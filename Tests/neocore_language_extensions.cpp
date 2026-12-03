@@ -195,6 +195,12 @@ int main()
         Expect("export int Probe(){map<string,int> m={\"a\":2};int s=3;int t=(s+=m[\"a\"]);return s*10+t;}", 55, "used compound result stays a plain load and add", debug);
         Expect("export int Probe(){map<string,int> m={\"a\":2};float f=0.5;f+=m[\"a\"];return int(f*10);}", 25, "widened element keeps conversion before the add", debug);
         FailsAtRuntime("export int Probe(){map<string,int> m={\"a\":1};int s=0;s+=m[\"zz\"];return s;}", "map key not found", "fused load add reports a missing map key", debug);
+        FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l=[Ship(1)];l[-1].hp+=2;return 0;}",
+            "from list", "compound field write checks the list index", debug);
+        FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l;return l[0].hp++;}",
+            "from null", "postfix field update checks a null list", debug);
+        Reject("struct Ship{int hp;};export int Probe(){list<Ship> l=[Ship(1)];l[0].hp+=true;return 0;}",
+            "bool delta rejected for an integer list element field");
         FailsAtRuntime("export int Probe(){list<int> l=[1];int s=0;s+=l[3];return s;}", "out of range", "fused load add reports a list index error", debug);
         FailsAtRuntime("export int Probe(){map<string,int> m;int s=0;s+=m[\"a\"];return s;}", "null map", "fused load add reports a null map", debug);
         // 참조 하나뿐인 문자열에 .. 결과를 쓰면 버퍼를 다시 쓴다. 별칭·인자·캡처·상수가 보는 값은 바뀌지 않아야 한다.

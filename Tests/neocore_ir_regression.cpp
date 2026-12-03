@@ -452,6 +452,53 @@ void MapMetadata(IRuntime& runtime, bool debug)
     }
 }
 
+void IndexedFieldMetadata(IRuntime& runtime, bool debug)
+{
+    NeoCore::StaticCompileResult valid;
+    Check(NeoCore::CompileStaticSource("struct S{int hp;};export void Update(list<S> rows,int i,int n){"
+        "rows[i].hp+=n;}", valid), "indexed field IR frontend");
+    if (!valid.success) return;
+    const auto& ir = valid.typedIR;
+    const auto index = FindOp(ir, NeoCore::IROp::AddAssign);
+    Check(index < ir.nodes.size() && FindOp(ir, NeoCore::IROp::LoadStorage) == ir.nodes.size(),
+        "compound field update carries one target and no separate field read");
+    if (index == ir.nodes.size()) return;
+    std::vector<uint8_t> bytes;
+    const Error compiled = runtime.CompileToBytecode(Description(valid, debug), bytes);
+    Check(compiled.ok(), "indexed field update bytecode: " + compiled.message);
+    if (!compiled.ok()) return;
+    std::string message;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &message);
+    Check(program != nullptr, "indexed field update image: " + message);
+    if (!program) return;
+    const int function = program->FindFunction("Update");
+    Check(function >= 0, "indexed update function exists");
+    if (function >= 0)
+    {
+        int owners = 0, reads = 0, stores = 0;
+        for (std::size_t pc = program->functions[function]._codePtr / sizeof(SVMOperation); pc < program->code.size(); ++pc)
+        {
+            const auto& op = program->code[pc];
+            if (op.op == NOP_RETURN || op.op == NOP_RETURN_L) break;
+            if (op.op == NOP_CLT_READ || op.op == NOP_CLT_READ_L) ++owners;
+            if (op.Code() == NOP_LIST_I64_LOAD) ++reads;
+            if (op.Code() == NOP_LIST_I64_STORE) ++stores;
+        }
+        Check(owners == 1 && reads == 1 && stores == 1, "update reads the row and field once and stores once");
+    }
+    program->Release();
+    for (int change = 0; change < 4; ++change)
+    {
+        auto altered = valid;
+        auto& node = altered.typedIR.nodes[index];
+        if (change == 0) node.inputs.pop_back();
+        else if (change == 1) node.inputs[1] = node.inputs[2];
+        else if (change == 2) node.inputs[2] = node.inputs[1];
+        else node.storage.fields[0] = 1;
+        RejectIR(runtime, altered, debug, "invalid list field target " + std::to_string(change));
+    }
+}
+
 void StorageStructure()
 {
     NeoCore::StaticCompileResult checked;
@@ -649,6 +696,19 @@ void ScalarWrites(IRuntime& runtime, bool debug)
             1, "integer increments preserve wrapping behavior"},
         {"export int Probe(){Vector3 value=Vector3(16777216.0,0.0,0.0);value.x+=-16777215.5;if(value.x==0.5)return 1;return 0;}",
             1, "local vector component compound computes in binary64 before float32 storage"},
+        {"struct Stats{int hp;};struct Ship{Stats stats;float fuel;};export int Probe(){"
+            "list<Ship> ships=[Ship(Stats(10),1.5)];Ship copy=ships[0];"
+            "int a=ships[0].stats.hp++;int b=++ships[0].stats.hp;int c=(ships[0].stats.hp+=3);"
+            "ships[0].fuel*=2;return a+b+c+ships[0].stats.hp+copy.stats.hp+int(ships[0].fuel);}",
+            65, "indexed nested field prefix, postfix, compound and struct copy"},
+        {"struct S{int hp;};list<S> old=[S(1)];list<S> rows=old;int trace=0;"
+            "int Rhs(){trace=trace*10+1;return 8;}list<S> Owner(){trace=trace*10+2;return rows;}"
+            "int Index(){trace=trace*10+3;rows=[S(9)];return 0;}"
+            "export int Probe(){Owner()[Index()].hp+=Rhs();return trace*100+old[0].hp*10+rows[0].hp;}",
+            12399, "indexed field captures receiver before index and after RHS"},
+        {"struct S{int hp;};list<S> rows=[S(2),S(7)];int seq=0;int Next(){return seq++;}"
+            "export int Probe(){rows[Next()].hp=rows[Next()].hp+3;return seq*100+rows[0].hp*10+rows[1].hp;}",
+            307, "explicit assignment preserves both index evaluations and their order"},
         {"struct S{Vector3 value;};export int Probe(){S object=S(Vector3(16777216.0,0.0,0.0));object.value.x+=-16777215.5;if(object.value.x==0.5)return 1;return 0;}",
             1, "struct vector component compound computes in binary64 before float32 storage"},
         {"export int Probe(){array<Vector3> values=array<Vector3>(1,Vector3(16777216.0,0.0,0.0));values[0].x+=-16777215.5;if(values[0].x==0.5)return 1;return 0;}",
@@ -1255,6 +1315,7 @@ int main()
         InvalidMetadata(*runtime, debug);
         ConditionalMetadata(*runtime, debug);
         MapMetadata(*runtime, debug);
+        IndexedFieldMetadata(*runtime, debug);
         InvalidStorageMetadata(*runtime, debug);
         InvalidCallMetadata(*runtime, debug);
         EvaluationOrder(*runtime, debug);

@@ -962,6 +962,10 @@ compound-arithmetic instructions or runtime numeric type dispatch. Receiver, ind
 and RHS evaluation follow the same RHS-first rule as array writes, including
 prefix/postfix results. Plain list/map assignment also follows this rule and
 preserves its stored value when used as an expression.
+For a list of structs, `ships[i].hp += n` updates the stored field in place.
+The RHS runs first, then the list and index are evaluated once. Nested scalar
+fields and numeric prefix/postfix updates follow the same rule. Reading a
+whole struct into a variable still copies it by value.
 Plain list/map writes snapshot a variable RHS only when evaluating the receiver or
 index could change that value. Container element reads are materialized before
 evaluating the target, and assignments, calls and possible host selectors retain
