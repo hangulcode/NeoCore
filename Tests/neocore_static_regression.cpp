@@ -53,6 +53,10 @@ static void CheckExecution(bool debug)
         4, "while control", debug);
     ExpectInt("export int Probe(){int sum=0;for(int i in 0,5){sum+=i;}return sum;}",
         10, "typed range", debug);
+    ExpectInt("export int Probe(){int sum=0;list<int> a=[1,2,3];foreach(int x in a)sum+=x;return sum;}",
+        6, "list foreach", debug);
+    ExpectInt("export int Probe(){int n=0;bool keep=true;while(keep){n+=1;keep=n<3;}return n;}",
+        3, "while with a bool variable", debug);
     ExpectInt("export int Probe(){int x=2;{int x=8;x+=1;}return x;}",
         2, "block shadowing", debug);
     ExpectInt("int x=1; int Change(){x=5;return 2;} export int Probe(){int y=x+Change();return y*10+x;}",

@@ -108,6 +108,13 @@ private:
 	}
 
 public:
+    static size_t UTF8PrefixBytes(const std::string& text, size_t limit)
+    {
+        if (limit >= text.size()) return text.size();
+        while (limit && (static_cast<u8>(text[limit]) & 0xc0) == 0x80) --limit;
+        return limit;
+    }
+
     // Return a Unicode scalar at a character index, never a UTF-8 byte.
     // -1 denotes a missing character or invalid UTF-8 before/at that index.
     static int CodePointAt(const std::string& text, int index)

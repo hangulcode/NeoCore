@@ -526,6 +526,23 @@ void CheckReentry(bool debug)
             "export int Nested(int n){Object.Value=n;return n+1;}export int Probe(){return Object.Reenter();}",
             "successful typed reentry", debug), 15, "callback passes scalar arguments and observes re-resolved receiver");
         Check(fixture.nestedSucceeded, "successful nested exported function result");
+        ExpectInt(Invoke(fixture, R"(
+            fn(int)->int callback;
+            export int Nested(int n) { Object.Value = 0; return callback(n); }
+            export int Probe() {
+                int state = 0;
+                callback = fn(int n)->int {
+                    if (n == 0) {
+                        state = 4;
+                        int nested = Object.Reenter();
+                        return state * 100 + nested;
+                    }
+                    state += n;
+                    return state;
+                };
+                return callback(0);
+            }
+        )", "closure reentry through host", debug), 1111, "host reentry shares the calling closure's state");
     }
     {
         Fixture fixture;

@@ -20,6 +20,43 @@ struct Listener : NeoCore::IDebugListener
     { location = at; }
 };
 
+std::string loggedError;
+void CaptureError(const char* message) { loggedError = message; }
+
+void FormattedDiagnostics(NeoCore::Instance& instance, bool debug)
+{
+    using namespace NeoCore;
+    const std::string syllable = u8"\uD55C";
+    std::string key;
+    for (int i = 0; i < 400; ++i) key += syllable;
+    SetLogHandler(nullptr, CaptureError);
+    loggedError.clear();
+    const Result decoded = instance.Call("Decode", {Scalar::String("{\"" + key + "\":false}")});
+    const std::string reason = "$." + key + ": expected int : IP(";
+    Check(!decoded.ok() && decoded.error.message.compare(0, reason.size(), reason) == 0,
+        "strict JSON diagnostic retains the entire Unicode path and type error");
+    Check(loggedError.compare(0, reason.size(), reason) == 0 &&
+        loggedError.find("\nScript Call Stack:", reason.size()) != std::string::npos,
+        "error hook receives the entire JSON reason followed by the VM stack");
+    if (debug) Check(decoded.error.line == 39 && decoded.error.sourceName == "error-locations.nc",
+        "long JSON diagnostic retains the decode call site");
+
+    key += key;
+    key += key;
+    const std::string prefix = "map key not found: ";
+    loggedError.clear();
+    const Result missing = instance.Call("Lookup", {Scalar::String(key)});
+    SetLogHandler(nullptr, nullptr);
+    const std::string full = prefix + key + " : IP(";
+    Check(!missing.ok() && missing.error.message.compare(0, full.size(), full) == 0,
+        "formatted map lookup diagnostic retains the full key");
+    const std::size_t cut = loggedError.find('\n');
+    Check(loggedError.size() <= 4096 && cut != std::string::npos && cut > prefix.size() &&
+        (cut - prefix.size()) % syllable.size() == 0 &&
+        loggedError.compare(0, cut, full, 0, cut) == 0 && loggedError.find("truncated", cut) != std::string::npos,
+        "bounded error hook stops at a complete Unicode character and marks truncation");
+}
+
 void RuntimeErrors(bool debug)
 {
     using namespace NeoCore;
@@ -63,7 +100,9 @@ void RuntimeErrors(bool debug)
         "export int Count(){return numbers.len()*10+texts.len();}\n"
         "import system;\n"
         "struct Data{map<string,float> values;};\n"
-        "export string Encode(float value){return system.jsonEncode(Data({\"bad\":value}));}\n",
+        "export string Encode(float value){return system.jsonEncode(Data({\"bad\":value}));}\n"
+        "export map<string,int> Decode(string text){return system.jsonDecode<map<string,int>>(text);}\n"
+        "export int Lookup(string name){return numbers[name];}\n",
         error, "error-locations.nc", debug);
     Check(bool(program), "compile error cases: " + error.message);
     if (!program) return;
@@ -110,6 +149,7 @@ void RuntimeErrors(bool debug)
         const Result json = instance->Call("Encode", {Scalar::Float((std::numeric_limits<double>::infinity)())});
         Check(!json.ok() && json.error.message.find("$.values.bad:") != std::string::npos,
             "nested JSON encode errors include their path: " + json.error.message);
+        FormattedDiagnostics(*instance, debug);
         if (debug) { debugger->Detach(*instance); debugger->SetListener(nullptr); }
         instance.reset();
         if (image == 0)

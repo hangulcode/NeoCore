@@ -62,12 +62,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::Call(int n1, int n2, int returnValueIndex, b
 #endif
 	// 캡처 함수가 일반 함수를 호출할 때만 부모 closure를 보조 스택에 넣는다.
 	if (callStack._ReturnIP & FLAG_CLOSURE)
-	{
-		SClosureCallState& state = m_pClosureCallStack->push_back();
-		state._closure = m_pActiveClosure;
-		state._iSP_Vars = callStack._iSP_Vars;
-		m_pActiveClosure = nullptr;
-	}
+		SaveCallerClosure();
 
 	SetCodePtr(fun._codePtr);
 	_iSP_Vars = _iSP_VarsMax;

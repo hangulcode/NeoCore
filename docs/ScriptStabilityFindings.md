@@ -2,13 +2,20 @@
 
 First verified on commit `a839a3f`, December 3–4, 2026. Each numbered entry describes an observed discrepancy and gives a way to recognize or reproduce it. IDs remain stable when a finding is updated or resolved.
 
-[Findings](#findings) · [Verified test coverage](#verified-test-coverage) · [Running the checks again](#running-the-checks-again) · [Next review](#next-review)
+[Fix verification](#fix-verification) · [Findings](#findings) · [Verified test coverage](#verified-test-coverage) · [Running the checks again](#running-the-checks-again) · [Next review](#next-review)
 
-**NC-045 affects error handling in 64-bit builds.** An ordinary typed JSON data error under a long field name can terminate the Linux process. The corresponding Windows diagnostic can lose the cause and contain invalid UTF-8.
+## Fix verification
 
-**NC-049 affects coroutine callbacks with captures.** The first resume can read zero in place of an initialized captured value and a Windows Release run ended abnormally. NC-048 describes a separate loss of updates during recursive calls to the same closure.
+The findings table records the behavior observed on `a839a3f`. The following entries have since been fixed.
 
-**Start with NC-028 when shipping 32-bit builds.** A three-iteration loop fails to compile on Win32 and Android ARMv7. Loading the equivalent 64-bit-produced image succeeds on both 32-bit targets. Android results below are from actual NDK binaries run under QEMU user mode. For interactive debugging failures, NC-024 distinguishes execution after resume from the initial execution slice, and NC-034 covers inspection of a failing sort comparator.
+| ID | Regression coverage |
+| --- | --- |
+| NC-028 | The compiler calculates backward branch offsets in signed instruction units. Range loops, list iteration and a `while` controlled by a bool variable run from source on Win32 and Android ARMv7 under QEMU, with and without debug metadata. A comparison-based `while` is the control. [Static regression](../Tests/neocore_static_regression.cpp) |
+| NC-045 | The script error retains the full UTF-8 message, including long JSON paths and map keys. The bounded log callback truncates at a character boundary. The regression covers compilation and loading a saved image. [Error location regression](../Tests/neocore_error_locations.cpp) |
+| NC-048 | Recursive and indirect calls to the same closure share its latest captured state. Tests cover scalar updates, rebinding reference and value types, native callback reentry, suspension and error unwinding. [Language regressions](../Tests/neocore_language_extensions.cpp) |
+| NC-049 | On the first resume, a coroutine installs captures in its own frame. A separate test resumes a closure with integer and string captures through a yield, closes the coroutine, and calls the same closure directly. [Coroutine regression](../Tests/neocore_language_extensions.cpp) |
+
+After these four fixes, the full Release suites passed on Windows x86 (91/91, previously 45/91), Windows x64 (91/91), and Ubuntu x64 (89/89). The four affected Windows x64 Debug regression targets also passed. The Android ARMv7 run covered NC-028 only.
 
 ## Findings
 
@@ -160,8 +167,7 @@ Pop-Location
 
 ## Next review
 
-1. Recheck **NC-028**, **NC-045** and **NC-049** on their affected targets first. Record the compiler architecture separately from the architecture that loads the image. For JSON and coroutine failures, keep the process exit status as well as the script output.
-2. For **NC-048**, use sequential calls to the same closure as the control for recursive calls. For **NC-024** and **NC-034**, compare the result and stack after debugger resume with uninterrupted execution. A passing CTest baseline on x64 did not catch these differences.
-3. Platform coverage still open includes physical Android devices, packaged Unity players (including IL2CPP), macOS and iOS. ARM emulation and Unity Editor coverage establish different things. The coroutine teardown observation in NC-049 still needs independent platform confirmation.
-4. For NC-054, use a Windows case-insensitive volume and compare CLI and DAP output from the same saved source. Keep a case-sensitive filesystem with two distinct modules as the control.
-5. On the next revision, add the commit, platform, build configuration and observed result to the existing finding. Keep the ID when a case is fixed and link its regression test. Assign each new discrepancy the next consecutive ID.
+1. For **NC-024** and **NC-034**, compare the result and stack after debugger resume with uninterrupted execution. A passing CTest baseline on x64 did not catch these differences.
+2. Platform coverage still open includes physical Android devices, packaged Unity players (including IL2CPP), macOS and iOS. ARM emulation and Unity Editor coverage establish different things.
+3. For NC-054, use a Windows case-insensitive volume and compare CLI and DAP output from the same saved source. Keep a case-sensitive filesystem with two distinct modules as the control.
+4. On the next revision, add the commit, platform, build configuration and observed result to the existing finding. Keep the ID when a case is fixed and link its regression test. Assign each new discrepancy the next consecutive ID.

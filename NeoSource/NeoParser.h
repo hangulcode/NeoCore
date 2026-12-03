@@ -862,6 +862,13 @@ struct SFunctionInfo
 	//}
 
 
+	static short JumpOperand(int destOffset, int opOffset)
+	{
+		if (destOffset == 0) return 0;
+		// 두 바이트 위치의 차이를 부호 있는 명령 수로 환산하고, 다음 명령을 기준으로 삼는다.
+		const int opSize = static_cast<int>(sizeof(SVMOperation));
+		return CompileShort("jump distance", (destOffset - opOffset) / opSize - 1);
+	}
 	void	Push_JMP(CArchiveRdWC& ar, int destOffset)
 	{
 		AddDebugData(ar);
@@ -869,7 +876,7 @@ struct SFunctionInfo
 
 		OperationCode op = NOP_JMP;
 		OpType optype = PrimaryOperation(op);
-		short add = destOffset == 0 ? 0 : CompileShort("jump distance", (destOffset - (_code->GetBufferOffset() + sizeof(SVMOperation))) / (int)sizeof(SVMOperation));
+		short add = JumpOperand(destOffset, _iLastOPOffset);
 		_code->Write(&optype, sizeof(optype));
 		//_code->Write(&add, sizeof(add));
 		Push_NoFlag(add, 0, 0);
@@ -885,7 +892,7 @@ struct SFunctionInfo
 		SVMOperation* op = GetOPPointer(_iLastOPOffset);
 		if (op->n1 != var) return false;
 		op->SetCode(jump);
-		op->n1 = destOffset == 0 ? 0 : CompileShort("jump distance", (destOffset - end) / (int)sizeof(SVMOperation));
+		op->n1 = JumpOperand(destOffset, _iLastOPOffset);
 		op->n3 = 0;
 		return true;
 	}
@@ -899,7 +906,7 @@ struct SFunctionInfo
 
 		OperationCode op = NOP_JMP_FALSE;
 		OpType optype = PrimaryOperation(op);
-		short add = destOffset == 0 ? 0 : CompileShort("jump distance", (destOffset - (_code->GetBufferOffset() + sizeof(SVMOperation))) / (int)sizeof(SVMOperation));
+		short add = JumpOperand(destOffset, _iLastOPOffset);
 		_code->Write(&optype, sizeof(optype));
 		//_code->Write(&var, sizeof(var));
 		//_code->Write(&add, sizeof(add));
@@ -915,7 +922,7 @@ struct SFunctionInfo
 
 		OperationCode op = NOP_JMP_TRUE;
 		OpType optype = PrimaryOperation(op);
-		short add = destOffset == 0 ? 0 : CompileShort("jump distance", (destOffset - (_code->GetBufferOffset() + sizeof(SVMOperation))) / (int)sizeof(SVMOperation));
+		short add = JumpOperand(destOffset, _iLastOPOffset);
 		_code->Write(&optype, sizeof(optype));
 		//_code->Write(&var, sizeof(var));
 		//_code->Write(&add, sizeof(add));
@@ -928,7 +935,7 @@ struct SFunctionInfo
 
 		OperationCode op = NOP_JMP_FOR;
 		OpType optype = PrimaryOperation(op);
-		short add = destOffset == 0 ? 0 : CompileShort("jump distance", (destOffset - (_code->GetBufferOffset() + sizeof(SVMOperation))) / (int)sizeof(SVMOperation));
+		short add = JumpOperand(destOffset, _iLastOPOffset);
 		_code->Write(&optype, sizeof(optype));
 		//_code->Write(&add, sizeof(add));
 		//_code->Write(&table, sizeof(table));
@@ -945,7 +952,7 @@ struct SFunctionInfo
 
 		OperationCode op = NOP_JMP_FOREACH;
 		OpType optype = PrimaryOperation(op);
-		short add = destOffset == 0 ? 0 : CompileShort("jump distance", (destOffset - (_code->GetBufferOffset() + sizeof(SVMOperation))) / (int)sizeof(SVMOperation));
+		short add = JumpOperand(destOffset, _iLastOPOffset);
 		_code->Write(&optype, sizeof(optype));
 		//_code->Write(&add, sizeof(add));
 		//_code->Write(&table, sizeof(table));

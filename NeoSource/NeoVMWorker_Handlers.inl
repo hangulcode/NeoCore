@@ -393,6 +393,10 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, int fu
 	if (!PayloadFrame && m_pActiveClosure != nullptr)
 		FinishClosureReturn(pSrc);
 
+	// 목적지가 호출자의 캡처 슬롯일 수 있으므로 복원 뒤에 반환값을 기록한다.
+	if (returnIP & FLAG_CLOSURE)
+		RestoreCallerClosure();
+
     if (callStack._iReturnValueIndex == RETURN_DISCARD)
     {
         // 결과를 쓰지 않는 호출문. 지역 결과는 프레임 정리가 해제한다.
@@ -428,13 +432,6 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, int fu
 	_iSP_Vars = callStack._iSP_Vars;
 	SetStackPointer(_iSP_Vars);
 	SelectFunction<CHECK_PROFILE>(callStack._functionIndex, profileEnabled);
-	if (returnIP & FLAG_CLOSURE)
-	{
-		SClosureCallState& state = m_pClosureCallStack->pop_back();
-		m_pActiveClosure = state._closure;
-		if (m_pCur)
-			m_pCur->_activeClosure = m_pActiveClosure;
-	}
     return false; // break, continue loop
 }
 
@@ -661,28 +658,9 @@ NEOS_FORCEINLINE bool handle_NONE(const SVMOperation& OP) {
 NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     if (m_jobCancelled) return true;
     const int actualIndex = _isErrorOPIndex;
-    const int idx = m_iLastErrorSourceOPIndex >= 0 ? m_iLastErrorSourceOPIndex : actualIndex;
-    bool blDebugInfo = IsDebugInfo();
-    int _lineseq = -1;
-    if (blDebugInfo)
-        _lineseq = GetDebugLine(idx);
-
-    char chMsg[256];
-#ifdef _WIN32
-    snprintf(chMsg, _countof(chMsg), "%s : IP(%d), Line(%d)", GetVM()->_pErrorMsg.c_str(), idx, _lineseq);
-#else
-    sprintf(chMsg, "%s : IP(%d), Line(%d)", GetVM()->_pErrorMsg.c_str(), idx, _lineseq);
-#endif
-
-    std::string detail = chMsg;
-#if 0
-    if (GetVM()->_sErrorMsgDetail.empty())
-        GetVM()->_sErrorMsgDetail = chMsg;
-#else
-    detail += FormatStackTrace(actualIndex);
+    const std::string detail = FormatErrorDetail(actualIndex);
     if (GetVM()->_sErrorMsgDetail.empty())
         GetVM()->_sErrorMsgDetail = detail;
-#endif
 
     // Report the VM error even when a debugger converts execution into a
     // fault snapshot.  Keep the VM log payload bounded as well; the editor
@@ -691,8 +669,9 @@ NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
         static const size_t kMaxErrorLogLength = 4096;
         if (detail.size() > kMaxErrorLogLength)
         {
-            std::string logDetail = detail.substr(0, kMaxErrorLogLength);
-            logDetail += "\n... Script call stack truncated in log (see debugger for full stack)";
+            static const char suffix[] = "\n... Error detail truncated in log";
+            const size_t prefix = utf_string::UTF8PrefixBytes(detail, kMaxErrorLogLength - (sizeof(suffix) - 1));
+            std::string logDetail = detail.substr(0, prefix) + suffix;
             NeoVMSystem::m_pFunError(logDetail.c_str());
         }
         else
@@ -709,7 +688,7 @@ NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     }
 
     _isErrorOPIndex = 0;
-	// 오류 unwind는 정상 return을 거치지 않는다. 현재/부모 closure의 캡처 슬롯을
+	// 오류 unwind는 정상 return을 거치지 않는다. 현재 closure의 캡처 슬롯을
 	// 먼저 동기화하고 실행 보유분을 모두 놓은 뒤, 모든 프레임의 소유 슬롯을 정책으로 해제한다.
 	UnwindActiveClosures();
     _iSP_Vars = 0;

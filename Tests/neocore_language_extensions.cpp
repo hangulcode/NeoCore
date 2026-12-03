@@ -42,6 +42,34 @@ static void FailsAtRuntime(const char* source, const char* messagePart, const ch
         std::string(label) + " runtime failure: " + result.error.message);
 }
 
+static void CheckClosureAfterUnwind(bool debug)
+{
+    const char* source = R"(
+        fn(int)->int callback;
+        fn(int)->int Make(int state) {
+            return fn(int depth)->int {
+                if (depth < 0) return state;
+                state += 1;
+                if (depth > 0) return callback(depth - 1);
+                int zero = 0;
+                return state / zero;
+            };
+        }
+        export int Fail() { callback = Make(0); return callback(2); }
+        export int Read() { return callback(-1); }
+    )";
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(source, error, "recursive closure unwind", debug);
+    Check(program != nullptr, "recursive closure unwind compile: " + error.message);
+    if (!program) return;
+    NeoCore::Result failure = program->Call("Fail");
+    Check(!failure.ok() && failure.error.message.find("division by zero") != std::string::npos,
+        "recursive closure reports the inner failure");
+    NeoCore::Result read = program->Call("Read");
+    Check(read.ok() && read.value.kind() == NeoCore::Scalar::Kind::Int && read.value.asInt() == 3,
+        "unwinding preserves the innermost capture write: " + read.error.message);
+}
+
 int main()
 {
     for (int mode = 0; mode != 2; ++mode)
@@ -50,6 +78,79 @@ int main()
         Expect("int Add(int a,int b){return a+b;}export int Probe(){fn(int,int)->int f=Add;return f(2,3);}", 5, "named function value", debug);
         Expect("int Apply(fn(int)->int f,int x){return f(x);}export int Probe(){return Apply(fn(int x)->int{return x*3;},7);}", 21, "higher order function", debug);
         Expect("fn()->int Make(int value){return fn()->int{value+=1;return value;};}export int Probe(){fn()->int a=Make(3);fn()->int b=Make(10);return a()*100+a()*10+b();}", 461, "independent persistent captures", debug);
+        Expect(R"(
+            fn(int)->int counter;
+            int digits = 0;
+            fn(int)->int Make(int state) {
+                return fn(int depth)->int {
+                    if (depth < 0) return state;
+                    state += 1;
+                    digits = digits * 10 + state;
+                    if (depth > 0) counter(depth - 1);
+                    return state;
+                };
+            }
+            export int Probe() {
+                counter = Make(0);
+                int result = counter(2);
+                return digits * 100 + result * 10 + counter(-1);
+            }
+        )", 12333, "recursive counter shares writes with every activation", debug);
+        Expect(R"(
+            struct Box { int value; };
+            fn(int)->int callback;
+            int Forward(int mode) { return callback(mode); }
+            fn(int)->int Make(int state, Box box, Vector3 v, list<int> items) {
+                return fn(int mode)->int {
+                    if (mode == 1) Forward(2);
+                    if (mode == 2) {
+                        state = 9; box = Box(8); v = Vector3(7, 0, 0); items = [6];
+                    }
+                    return state * 1000 + box.value * 100 + int(v.x) * 10 + items[0];
+                };
+            }
+            export int Probe() {
+                callback = Make(1, Box(2), Vector3(3, 0, 0), [4]);
+                int result = callback(1);
+                return result * 10000 + callback(0);
+            }
+        )", 98769876, "read-only caller retains rebindings through a named function", debug);
+        Expect(R"(
+            fn(int,int)->bool callback;
+            int result = 0;
+            fn(int,int)->bool Make(int state) {
+                return fn(int x, int y)->bool {
+                    if (x == 99) {
+                        state = 4;
+                        list<int> items = [2, 1];
+                        items.sort(callback);
+                        result = state * 10 + items[0];
+                    } else if (state == 4) state = 9;
+                    return x < y;
+                };
+            }
+            export int Probe() { callback = Make(0); callback(99, 0); return result; }
+        )", 91, "sort can reenter its calling closure", debug);
+        Expect(R"(
+            import coroutine;
+            fn(int)->void callback;
+            int seen = 0;
+            fn(int)->void Make(int state) {
+                return fn(int mode)->void {
+                    if (mode == 1) { state = 4; yield; seen = state; }
+                    if (mode == 2) state += 5;
+                };
+            }
+            export int Probe() {
+                callback = Make(0);
+                coroutine<fn(int)->void> task = coroutine.create(callback);
+                coroutine.resume(task, 1);
+                callback(2);
+                coroutine.resume(task, 1);
+                return seen;
+            }
+        )", 9, "parked coroutine observes writes by the same closure", debug);
+        CheckClosureAfterUnwind(debug);
         Expect("export int Probe(){int x=3;fn()->int f=fn()->int{return x;};x=9;return f()*10+x;}", 39, "capture snapshot", debug);
         Expect("fn()->fn()->int Make(int value){return fn()->fn()->int{return fn()->int{value+=1;return value;};};}export int Probe(){fn()->int f=Make(5)();return f()*10+f();}", 67, "nested capture lifetime", debug);
         Expect("struct Inner{int x;};struct Outer{Inner value;};export int Probe(){Outer original=Outer(Inner(3));fn()->int f=fn()->int{original.value.x+=1;return original.value.x;};original.value.x=9;return f()*100+f()*10+original.value.x;}", 459, "nested struct capture copies", debug);
@@ -310,6 +411,26 @@ int main()
         FailsAtRuntime("bool Fail(int a,int b){int zero=0;return a/zero<b;}bool Outer(int a,int b){list<int> inner=[2,1];inner.sort(Fail);return a<b;}"
             "export int Probe(){list<int> a=[3,1,2];a.sort(Outer);return 123;}",
             "division by zero", "nested sort keeps the failed comparator error trap", debug);
+        Expect(R"(
+            import coroutine;
+            int seen = 0;
+            fn(int)->void Make(int state, string label) {
+                return fn(int by)->void {
+                    if (label == "crew") seen = seen * 100 + state;
+                    state += by;
+                    if (by == 1) yield;
+                };
+            }
+            export int Probe() {
+                fn(int)->void tick = Make(42, "cr" .. "ew");
+                coroutine<fn(int)->void> task = coroutine.create(tick);
+                coroutine.resume(task, 1);
+                coroutine.resume(task, 99);
+                coroutine.close(task);
+                tick(2);
+                return seen;
+            }
+        )", 4243, "capturing coroutine starts in its own frame and preserves its captures", debug);
         Expect("import coroutine;int total=0;void Task(int x){total+=x;yield;total+=2;yield;total+=3;}export int Probe(){coroutine<fn(int)->void> c=coroutine.create(Task);coroutine.resume(c,4);int first=total;coroutine.resume(c,4);coroutine.resume(c,4);return first*10+total;}", 49, "typed coroutine suspension", debug);
         Expect("import system;export int Probe(){TimeSpan a=system.time_span_ms(5);TimeSpan b=a.add(system.time_span_ms(7));return b.total_milliseconds();}", 12, "opaque builtin methods", debug);
         Expect("const int Idle=0;const int Moving=Idle+1;int Pick(int state){switch(state){case Idle:return 1;case Moving,2:return 2;case -1:return 3;default:return 9;}}export int Probe(){return Pick(0)*1000+Pick(2)*100+Pick(-1)*10+Pick(7);}", 1239, "int switch with const labels and default", debug);

@@ -79,6 +79,7 @@ class CNeoVMWorker : public INeoVMWorker, public AllocBase, public CoroutineBase
 	friend		neo_libs;
 private:
 	class NativeFrameScope;
+	class NativeCallerClosure;
 	// 컴파일 이미지(코드/함수테이블/디버그정보/상수)는 프로그램이 소유하고 워커들이 공유한다.
 	CNeoVMProgram*			_pProgram = nullptr;
 	const u8 *				_pCodeBegin = nullptr;   // = _pProgram->GetCodeBegin()
@@ -173,7 +174,7 @@ private:
     void StopDebug(int iOPIndex, NeoDebugStopReason reason);
 	void ResetFaultStateForNewExecution();
     int GetFunctionIndexFromCodeOffset(int codeOffset);
-	std::string FormatStackTrace(int currentOpIndex);
+	std::string FormatErrorDetail(int currentOpIndex);
 	NEOS_FORCEINLINE int GetCodeptr() { return (int)((const u8*)_pCodeCurrent - _pCodeBegin); }
 	NEOS_FORCEINLINE void SetCodePtr(int off) { _pCodeCurrent = (const SVMOperation*)(_pCodeBegin + off); }
 	// 점프 offset 은 op(SVMOperation) 단위. SVMOperation* 포인터 산술로 op 수만큼 이동.
@@ -420,13 +421,8 @@ private:
         if (_activePlan == nullptr || index < 0 || index >= static_cast<int>(_activePlan->policies.size())) return StoragePolicy::Boxed;
         return static_cast<StoragePolicy>(_activePlan->policies[index]);
     }
-	// 이미 무효가 된 프레임의 closure는 sync하지 않는다. 실행 보유분만 반납한다.
-	void    ReleaseDetachedClosureWithoutSync(ClosureInfo*& closure);
-	// 오류로 실행을 폐기할 때, 컨텍스트의 실행 보유 closure 참조를 write-back
-	// 없이 반납한다.
-	void    ReleaseCoroutineClosuresWithoutSync(CoroutineInfo* pCI);
 	void    UnwindActiveClosures();                    // return을 거치지 않는 error/cancel 정리
-	void    ReleaseExecution(bool discardParkedClosuresWithoutSync = false); // 최상위 실행 컨텍스트를 풀로 반납
+	void    ReleaseExecution();                        // 최상위 실행 컨텍스트를 풀로 반납
 	int     RunSettle(bool retainCompletedResult = false);                                // Run() 후 완료/정지/에러 판정 (NeoExecStatus)
 	void    PoisonOutOfMemory() noexcept { m_bOutOfMemoryPoisoned = true; }
 	NEOS_NOINLINE bool ReportRunException();
@@ -621,14 +617,14 @@ private:
 	void Call(int n1, int n2, int returnValueIndex = -1);
 	void CallFunctionValue(int functionIndex, int argumentCount, int returnValueIndex = -1);
 	void Call(ClosureInfo* closure, int n2, int returnValueIndex = -1);
-	// return 값 슬롯은 Sync 뒤에도 caller가 읽으므로 보존한다. 나머지 캡처
-	// 슬롯은 closure 보관함으로 소유권을 넘긴다.
-	void SyncActiveClosure(ValueRef keepOnStack = nullptr);
-	void SyncClosureAtFrame(ClosureInfo* closure, int stackBase, ValueRef keepOnStack = nullptr,
-		ValueStack* varStack = nullptr);
+	// 실행 중에는 프레임 슬롯이 최신이다. 호출·전환 직전에 보관함에 게시하고, 복귀하면 다시 읽는다.
+	void SaveCallerClosure();
+	void RestoreCallerClosure();
+	void LoadClosureCaptures(ClosureInfo* closure, int stackBase);
+	void StoreClosureCaptures(ClosureInfo* closure, int stackBase, bool leavingFrame, VarInfo* returnSlot = nullptr);
 	// 반환값 슬롯은 호출자가 가져갈 때까지 남긴다. 뷰는 안에서 만들어 반환 핸들러에 16바이트 임시를 두지 않는다.
 	NEOS_NOINLINE void FinishClosureReturn(VarInfo* keepOnStack);
-	void DrainCoroutineClosures(CoroutineInfo* pCI); // close/cancel 시 실행 보유 closure를 동기화·반납
+	void DrainCoroutineClosures(CoroutineInfo* pCI); // 중단 시 이미 게시한 closure의 실행 참조를 반납
 
 	// pRet: 결과를 받을 슬롯(정책은 호출 계획의 반환 정책). nullptr이고 keepResult면 뒤따르는 MOV가
 	// 창 0번에서 가져가고, 둘 다 아니면 결과도 창과 함께 놓는다.
@@ -734,7 +730,8 @@ public:
 	void SetErrorFormat(const char* pErrMsg, ...);
 	// 런타임 에러 테이블(NeoVMError.h) 기반. 새 코드는 이쪽을 쓴다.
 	void SetError(ENeoRuntimeError e);
-	void SetErrorFormat(int error, ...);
+	template<typename... Args>
+	void SetErrorFormat(int error, Args... args) { SetErrorFormat(g_sNeoRuntimeErrors[error], args...); }
 	void SetErrorOperator(const char* op, ValueRef v1, ValueRef v2 = nullptr);
 public:
 	CNeoVMWorker(CNeoVM* pVM, u32 id, int iStackSize);

@@ -18,21 +18,38 @@ namespace NeoScript
 void	SetCompileError(const char*	lpszString, ...);
 
 
-// 네이티브가 보조 스크립트 프레임을 직접 실행할 때, 호출자 람다의 캡처를
-// 자식 RET가 동기화하거나 반납하지 못하게 한다. 이 포인터는 실행 보유 참조를
-// 나타내므로 AddRef/Release 없이 실행 범위에서만 분리한다.
-class ActiveClosureIsolation
+// 네이티브 창 위에서 스크립트를 다시 실행할 때, 호출자의 캡처를 게시하고 실행 참조를
+// 잠시 보관한다. 실패로 부모 프레임까지 폐기되면 슬롯에 다시 쓰지 않고 참조만 놓는다.
+class CNeoVMWorker::NativeCallerClosure
 {
-	ClosureInfo*& _active;
-	ClosureInfo* const _saved;
+	CNeoVMWorker& _worker;
+	ClosureInfo* _closure;
+	int _base = 0;
 public:
-	explicit ActiveClosureIsolation(ClosureInfo*& active) : _active(active), _saved(active)
+	explicit NativeCallerClosure(CNeoVMWorker& worker)
+		: _worker(worker), _closure(worker.m_pActiveClosure)
 	{
-		_active = nullptr;
+		if (_closure == nullptr) return;
+		auto& frames = worker.m_pCur->m_sNativeFrames;
+		_base = frames.size() > 0 && worker._iSP_Vars == worker._iSP_VarsMax
+			? frames[frames.size() - 1]._iSP_Vars : worker._iSP_Vars;
+		worker.StoreClosureCaptures(_closure, _base, false);
+		worker.m_pActiveClosure = nullptr;
+		worker.m_pCur->_activeClosure = nullptr;
 	}
-	~ActiveClosureIsolation()
+	void Restore()
 	{
-		_active = _saved;
+		if (_closure == nullptr) return;
+		_worker.LoadClosureCaptures(_closure, _base);
+		_worker.m_pActiveClosure = _closure;
+		_closure = nullptr;
+	}
+	~NativeCallerClosure()
+	{
+		if (_closure == nullptr) return;
+		BoundaryValue held(VAR_CLOSURE);
+		held._closure = _closure;
+		_worker.Var_Release(&held);
 	}
 };
 
@@ -487,7 +504,7 @@ int CNeoVMWorker::GetFunctionIndexFromCodeOffset(int codeOffset)
 	}
 	return iFind;
 }
-std::string CNeoVMWorker::FormatStackTrace(int currentOpIndex)
+std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
 {
 	// 오류 보고가 다시 대량 할당을 일으키지 않도록 총 64 프레임까지만 보인다.
 	// 현재 프레임을 포함한 앞 32개와 가장 오래된 뒤 32개를 남겨 재귀의 양 끝을
@@ -496,8 +513,10 @@ std::string CNeoVMWorker::FormatStackTrace(int currentOpIndex)
 	static const int kHeadFrames = 32;
 	static const int kTailFrames = kMaxFrames - kHeadFrames;
 
-	std::string trace;
-	trace.reserve(512);
+	const int sourceIndex = m_iLastErrorSourceOPIndex >= 0 ? m_iLastErrorSourceOPIndex : currentOpIndex;
+	const int line = IsDebugInfo() ? GetDebugLine(sourceIndex) : -1;
+	std::string trace = GetVM()->_pErrorMsg;
+	trace += " : IP(" + std::to_string(sourceIndex) + "), Line(" + std::to_string(line) + ")";
 	trace += "\nScript Call Stack:";
 	int visibleFrame = 0;
 
@@ -737,7 +756,7 @@ void CNeoVMWorker::CaptureErrorStack()
         frame.opIndex = opIndex;
         const auto name = _pProgram->debugFunctionNames.find(functionId);
         frame.functionName = name != _pProgram->debugFunctionNames.end()
-            ? name->second.substr(0, 4096) : "function#" + std::to_string(functionId);
+            ? name->second.substr(0, utf_string::UTF8PrefixBytes(name->second, 4096)) : "function#" + std::to_string(functionId);
         if (opIndex >= 0 && opIndex < static_cast<int>(DebugData().size())) {
             frame.file = DebugData()[opIndex]._fileseq;
             frame.line = DebugData()[opIndex]._lineseq;
@@ -799,16 +818,6 @@ void CNeoVMWorker::SetError(ENeoRuntimeError e)
 {
 	SetError(g_sNeoRuntimeErrors[e]);
 }
-void CNeoVMWorker::SetErrorFormat(int error, ...)
-{
-	char buff[1024];
-	va_list ap;
-	va_start(ap, error);
-	vsnprintf(buff, sizeof(buff), g_sNeoRuntimeErrors[error], ap);
-	va_end(ap);
-	buff[sizeof(buff) - 1] = '\0';
-	SetError(buff);
-}
 // 연산자 에러 전용. 피연산자 타입까지 붙여 "invalid operator '+' for 'string' and 'map'" 형태로 만든다.
 void CNeoVMWorker::SetErrorOperator(const char* op, ValueRef v1, ValueRef v2)
 {
@@ -822,25 +831,22 @@ void CNeoVMWorker::SetErrorOperator(const char* op, ValueRef v1, ValueRef v2)
 }
 void CNeoVMWorker::SetErrorUnsupport(const char* pErrMsg, ValueRef p)
 {
-	char buff[1024];
-#ifdef _WIN32
-	snprintf(buff, _countof(buff), pErrMsg, GetDataType(p.GetType()).c_str());
-#else
-	sprintf(buff, pErrMsg, GetDataType(p.GetType()).c_str());
-#endif
-	SetError(buff);
+	SetErrorFormat(pErrMsg, GetDataType(p.GetType()).c_str());
 }
 void CNeoVMWorker::SetErrorFormat(const char* fmt, ...)
 {
-	char buff[1024];
-
 	va_list ap;
 	va_start(ap, fmt);
-	vsnprintf(buff, sizeof(buff), fmt, ap);
+	const int size = vsnprintf(nullptr, 0, fmt, ap);
 	va_end(ap);
+	if (size < 0) { SetError(RTE_EXCEPTION); return; }
 
-	buff[sizeof(buff)-1] = '\0';
-	SetError(buff);
+	std::string message(static_cast<size_t>(size) + 1, '\0');
+	va_start(ap, fmt);
+	const int written = vsnprintf(&message[0], message.size(), fmt, ap);
+	va_end(ap);
+	if (written != size) { SetError(RTE_EXCEPTION); return; }
+	SetError(message.c_str());
 }
 
 // ─── 실행 컨텍스트(풀) 기반 최상위 실행/재개 ──────────────────────────────
@@ -1059,21 +1065,7 @@ bool CNeoVMWorker::StoreArgument(const SFunctionTable& fun, int base, int index,
 	return true;
 }
 
-void CNeoVMWorker::ReleaseDetachedClosureWithoutSync(ClosureInfo*& closure)
-{
-	if (closure == nullptr)
-		return;
-	if (m_pActiveClosure == closure)
-		m_pActiveClosure = nullptr;
-	if (m_pCur && m_pCur->_activeClosure == closure)
-		m_pCur->_activeClosure = nullptr;
-	BoundaryValue active(VAR_CLOSURE);
-	active._closure = closure;
-	closure = nullptr;
-	Var_Release(&active);
-}
-
-void CNeoVMWorker::ReleaseCoroutineClosuresWithoutSync(CoroutineInfo* pCI)
+void CNeoVMWorker::DrainCoroutineClosures(CoroutineInfo* pCI)
 {
 	if (pCI == nullptr)
 		return;
@@ -1104,32 +1096,9 @@ void CNeoVMWorker::UnwindActiveClosures()
 {
 	if (m_pVarStack_Base == nullptr) return;
 	if (m_pActiveClosure != nullptr)
-	{
-		SyncActiveClosure();
-		if (m_pCur && m_pCur->_activeClosure == m_pActiveClosure)
-			m_pCur->_activeClosure = nullptr;
-		BoundaryValue active(VAR_CLOSURE);
-		active._closure = m_pActiveClosure;
-		m_pActiveClosure = nullptr;
-		Var_Release(&active);
-	}
-	if (m_pClosureCallStack != nullptr)
-	{
-		for (int i = (int)m_pClosureCallStack->size() - 1; i >= 0; --i)
-		{
-			const SClosureCallState& state = (*m_pClosureCallStack)[i];
-			if (state._closure == nullptr) continue;
-			SyncClosureAtFrame(state._closure, state._iSP_Vars);
-			// The saved pointer can alias a parent when its named callee fails.
-			// Clear only that alias: a direct yield parks an independent active ref.
-			if (m_pCur && m_pCur->_activeClosure == state._closure)
-				m_pCur->_activeClosure = nullptr;
-			BoundaryValue active(VAR_CLOSURE);
-			active._closure = state._closure;
-			Var_Release(&active);
-		}
-		m_pClosureCallStack->clear();
-	}
+		FinishClosureReturn(nullptr);
+	// 대기 중인 호출자는 이미 최신 값을 게시했다. 현재 프레임의 변경을 덮어쓰지 않는다.
+	DrainCoroutineClosures(m_pCur);
 	// 캡처를 보관함으로 돌린 뒤, 아직 남은 모든 프레임의 소유 슬롯을 정책으로 해제한다.
 	// 콜스택을 지우면 프레임 배치를 다시 찾을 수 없으므로 반드시 그 전에 한다.
 	if (m_pCur != nullptr)
@@ -1147,7 +1116,7 @@ void CNeoVMWorker::UnwindActiveClosures()
 
 // 최상위 실행 종료: 메인 컨텍스트를 풀로 반납한다.
 // (코루틴 컨텍스트는 각자의 BoundaryValue 가 GC/스택 해제될 때 FreeCoroutine 으로 반납된다.)
-void CNeoVMWorker::ReleaseExecution(bool discardParkedClosuresWithoutSync)
+void CNeoVMWorker::ReleaseExecution()
 {
     m_sDebugLineSkips.clear();
 	// The running coroutine's saved high-water is updated only on a switch.
@@ -1161,26 +1130,9 @@ void CNeoVMWorker::ReleaseExecution(bool discardParkedClosuresWithoutSync)
 	// cancel/강제 정리는 RET를 밟지 않으므로, 아직 프레임에 남은 closure 참조와
 	// 캡처 슬롯을 실행 컨텍스트 반납 전에 정리한다.
 	UnwindActiveClosures();
-	// park되어 있던 컨텍스트도 이 실행과 함께 더 이상 재개되지 않는다. raw
-	// scheduler 목록을 clear하기 전에 실행 보유 closure를 해제해야 다음 pool
-	// Acquire의 clear()가 참조를 잃지 않는다. 오류일 때만 write-back을 생략한다.
-	if (m_pCur != nullptr)
-	{
-		if (discardParkedClosuresWithoutSync)
-			ReleaseCoroutineClosuresWithoutSync(m_pCur);
-		else
-			DrainCoroutineClosures(m_pCur);
-	}
 	for (CoroutineInfo* pCI : m_sCoroutines)
-	{
 		if (pCI != m_pCur)
-		{
-			if (discardParkedClosuresWithoutSync)
-				ReleaseCoroutineClosuresWithoutSync(pCI);
-			else
-				DrainCoroutineClosures(pCI);
-		}
-	}
+			DrainCoroutineClosures(pCI);
 	// These contexts belong to the discarded execution. Hold them until all
 	// stacks are cleared because a parent stack may own its running child.
 	if (activeCoroutine != nullptr) DeadCoroutine(activeCoroutine);
@@ -1226,7 +1178,7 @@ int CNeoVMWorker::RunSettle(bool retainCompletedResult)
 	int status;
 	if (ok == false)
 	{
-		ReleaseExecution(true);
+		ReleaseExecution();
 		status = m_jobCancelled ? NEOEXEC_CANCELLED : NEOEXEC_ERROR;
 	}
 	// 정지(retain) 조건: sleep, debugger pause, 또는 시간 제한 슬라이스.
@@ -1281,7 +1233,7 @@ int CNeoVMWorker::ExecuteTop(int iFunctionID, std::vector<BoundaryValue>& _args)
 	{
 		// Acquire/Setup은 Run()의 보호 범위보다 앞에 있으므로 여기서도 잡는다.
 		if (m_pMainCtx != nullptr)
-			ReleaseExecution(true);
+			ReleaseExecution();
 		PoisonOutOfMemory();
 		GetVM()->PublishAllocStats();
 		return NEOEXEC_ERROR;
@@ -1305,7 +1257,7 @@ int CNeoVMWorker::ResumeTop(bool retainCompletedResult)
 	catch (const std::bad_alloc&)
 	{
 		if (m_pMainCtx != nullptr)
-			ReleaseExecution(true);
+			ReleaseExecution();
 		PoisonOutOfMemory();
 		GetVM()->PublishAllocStats();
 		return NEOEXEC_ERROR;
@@ -1389,7 +1341,7 @@ void CNeoVMWorker::EndHostCall(NeoHostCallBegin begin)
 	// never retain the failed execution context for a later F5/F10/F11 resume.
 	if (m_bDebugFaulted || m_jobCancelled)
 	{
-		ReleaseExecution(true);
+		ReleaseExecution();
 	}
 	else if (IsSuspended())
 	{
@@ -1445,7 +1397,6 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 {
 	// BeginHostCall이 실행 컨텍스트를 확보한 뒤에만 이 경로로 진입한다. ExecuteTop은
 	// 완료 시 컨텍스트를 즉시 반납하므로, 반환 슬롯을 읽어야 하는 Invocation에는 맞지 않는다.
-	ClosureInfo* outerClosure = nullptr;
 	bool debugSuppressed = false;
 	try
 	{
@@ -1480,12 +1431,8 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			return NEOEXEC_ERROR;
 		// Native arguments remain live throughout reentry, including while the
 		// child Invocation is alive. Child locals must not reuse that window.
+		NativeCallerClosure caller(*this);
 		if (isNestedScriptCall) _iSP_Vars = nativeHighWater;
-		// 네이티브에서 재진입한 일반 함수는 부모 람다의 active closure를 공유하면
-		// 안 된다. 자식 RET가 부모 프레임 슬롯을 동기화하는 것을 막기 위해 실행 중
-		// 잠시 분리하고, Run이 끝난 뒤 원래 프레임에 복원한다.
-		outerClosure = m_pActiveClosure;
-		m_pActiveClosure = nullptr;
 		if (Setup(iFunctionID, _args) == false)
 		{
 			_iSP_Vars = nativeBase;
@@ -1494,15 +1441,13 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			SetStackPointer(nativeBase);
 			if (nativeFunction >= 0) SelectFunction(nativeFunction);
 			_activePlan = nativePlan;
-			m_pActiveClosure = outerClosure;
+			caller.Restore();
 			return NEOEXEC_ERROR;
 		}
 		if (closureValue != nullptr)
 		{
 			ClosureInfo* closure = closureValue->_closure;
-			const SFunctionTable& fun = Functions()[iFunctionID];
-			for (size_t i = 0; i < fun._captures.size(); ++i)
-				Move(GetVarPtr_L(fun._captures[i].second), closure->Capture(i));
+			LoadClosureCaptures(closure, _iSP_Vars);
 			++closure->_refCount; // 실행 프레임이 closure를 잡는다; RET/ERROR에서 반납.
 			m_pActiveClosure = closure;
 		}
@@ -1543,13 +1488,11 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			// 오류 opcode와 달리 C++ 예외는 자식 클로저가 아직 활성 상태일 수 있다.
 			// 호스트가 임시 슬롯을 정리하기 전에 현재 자식 프레임에서 캡처를 보존한다.
 			UnwindActiveClosures();
-			// outer를 되살리면 이후 ReleaseExecution이 자식 stack base에서 캡처를 sync한다.
-			ReleaseDetachedClosureWithoutSync(outerClosure);
 			SetCodePtr(0);
 		}
 		else if (!suspended)
 		{
-			m_pActiveClosure = outerClosure;
+			caller.Restore();
 		}
 		GetVM()->PublishAllocStats();
 		if (ok == false)
@@ -1560,9 +1503,6 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 	{
 		if (debugSuppressed)
 			--m_iDebugSuppressCount;
-		// OOM은 부모 Run까지 전파되어 해당 실행을 폐기한다. 부모 프레임을 복원해
-		// ReleaseExecution이 잘못된 stack base로 write-back하지 않게 한다.
-		ReleaseDetachedClosureWithoutSync(outerClosure);
 		PoisonOutOfMemory();
 		// 중첩 스크립트 호출의 OOM은 호출한 native 함수만 실패시키는 것으로
 		// 끝내면 바깥 인터프리터가 손상 가능 상태에서 계속 돈다.
@@ -1743,9 +1683,7 @@ struct NeoDebugSnapshotBudget
     std::unordered_set<const void*> visited;
     std::string Text(const std::string& value)
     {
-        size_t count = std::min(value.size(), std::min<size_t>(bytes, 4096));
-        if (count < value.size())
-            while (count && (static_cast<unsigned char>(value[count]) & 0xc0) == 0x80) --count;
+        const size_t count = utf_string::UTF8PrefixBytes(value, std::min<size_t>(bytes, 4096));
         bytes -= count;
         std::string text(value.data(), count);
         if (count < value.size()) text += "...";
@@ -2169,16 +2107,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 		try { throw; }
 		catch (const std::length_error& error) { SetError(error.what()); }
 		catch (...) { SetError(RTE_EXCEPTION); }
-		const int sourceIndex = m_iLastErrorSourceOPIndex >= 0 ? m_iLastErrorSourceOPIndex : _isErrorOPIndex;
-		bool blDebugInfo = IsDebugInfo();
-		int _lineseq = -1;
-		if (blDebugInfo)
-			_lineseq = GetDebugLine(sourceIndex);
-
-		char chMsg[256];
-		snprintf(chMsg, sizeof(chMsg), "%s : IP(%d), Line(%d)", GetVM()->_pErrorMsg.c_str(), sourceIndex, _lineseq);
-
-		GetVM()->_sErrorMsgDetail = std::string(chMsg) + FormatStackTrace(_isErrorOPIndex);
+		GetVM()->_sErrorMsgDetail = FormatErrorDetail(_isErrorOPIndex);
 		if (m_pDebugListener || m_iDebugBreakCount > 0 || m_eDebugRunMode != DBG_CONTINUE || m_bDebugPauseRequested)
 		{
 			if (_isErrorOPIndex >= 0 && _isErrorOPIndex < (int)DebugData().size())
@@ -2749,38 +2678,6 @@ void	CNeoVMWorker::DeadCoroutine(CoroutineInfo* pCI)
 	pCI->m_sAsyncWaitReturnStack.clear();
 }
 
-void CNeoVMWorker::DrainCoroutineClosures(CoroutineInfo* pCI)
-{
-	if (pCI == nullptr)
-		return;
-
-	// cancel/close는 RET를 밟지 않는다. 캡처 슬롯을 먼저 보관함으로 돌린 뒤,
-	// active 또는 일반 호출 프레임이 들고 있던 실행 참조를 정확히 한 번 반납한다.
-	ClosureInfo*& activeClosure = pCI->_activeClosure;
-	if (activeClosure != nullptr)
-	{
-		SyncClosureAtFrame(activeClosure, pCI->_info._iSP_Vars, nullptr, &pCI->m_sVarStack);
-		BoundaryValue active(VAR_CLOSURE);
-		active._closure = activeClosure;
-		if (m_pActiveClosure == activeClosure)
-			m_pActiveClosure = nullptr;
-		activeClosure = nullptr;
-		Var_Release(&active);
-	}
-
-	for (int i = (int)pCI->m_sClosureCallStack.size() - 1; i >= 0; --i)
-	{
-		SClosureCallState& state = pCI->m_sClosureCallStack[i];
-		if (state._closure == nullptr)
-			continue;
-		SyncClosureAtFrame(state._closure, state._iSP_Vars, nullptr, &pCI->m_sVarStack);
-		BoundaryValue active(VAR_CLOSURE);
-		active._closure = state._closure;
-		state._closure = nullptr;
-		Var_Release(&active);
-	}
-	pCI->m_sClosureCallStack.clear();
-}
 bool CNeoVMWorker::StopCoroutine(bool doDead)
 {
 	if (m_pCur == nullptr || (doDead && IsMainCoroutine(m_pCur)))
@@ -2789,6 +2686,7 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		return false;
 	}
 	CoroutineBase* pThis = (CoroutineBase*)this;
+	if (m_pActiveClosure) StoreClosureCaptures(m_pActiveClosure, _iSP_Vars, false);
 	m_pCur->_info = *pThis;
 	m_pCur->_activeClosure = m_pActiveClosure;
 	m_pActiveClosure = nullptr;
@@ -2818,6 +2716,7 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		m_pActiveClosure = m_pCur->_activeClosure;
 
 		*pThis = m_pCur->_info;
+		if (m_pActiveClosure) LoadClosureCaptures(m_pActiveClosure, _iSP_Vars);
 		SetStackPointer(_iSP_Vars);
 		RestoreFrameTables();
 		// 이 컨텍스트가 coroutine.resume으로 넘겨 둔 호출 창을 이제 놓는다. 창이 잡은 코루틴
@@ -2844,6 +2743,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 	if (m_pCur)
 	{
 		// Back up
+		if (m_pActiveClosure) StoreClosureCaptures(m_pActiveClosure, _iSP_Vars, false);
 		m_pCur->_info = *pThis;
 		m_pCur->_activeClosure = m_pActiveClosure;
 		//m_pCur->_info._iSP_Vars = sp;// _iSP_Vars;
@@ -2885,14 +2785,15 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 			_iSP_Vars = 0;// iSP_VarsMax;
 			_iSP_VarsMax = _iSP_Vars + fun._localAddCount;
 			_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
+			// 첫 재개의 캡처 슬롯도 부모가 아닌 새 코루틴 프레임을 가리켜야 한다.
+			SetStackPointer(_iSP_Vars);
 			if (m_pCur->_function.GetType() == VAR_CLOSURE)
 			{
 				ClosureInfo* closure = m_pCur->_function._closure;
 				if (closure == nullptr || closure->_funIndex != m_pCur->_fun_index ||
 					closure->_captures.size() != fun._captures.size())
 					return false;
-				for (size_t i = 0; i < fun._captures.size(); ++i)
-					Move(GetVarPtr_L(fun._captures[i].second), closure->Capture(i));
+				LoadClosureCaptures(closure, _iSP_Vars);
 				++closure->_refCount;
 				m_pActiveClosure = closure;
 				m_pCur->_activeClosure = closure;
@@ -2902,9 +2803,10 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 		else
 		{
 			*pThis = m_pCur->_info;
+			if (m_pActiveClosure) LoadClosureCaptures(m_pActiveClosure, _iSP_Vars);
 			RestoreFrameTables();
+			SetStackPointer(_iSP_Vars);
 		}
-		SetStackPointer(_iSP_Vars);
 	}
 	m_pRegisterActive = nullptr;
 	return true;
@@ -2924,7 +2826,7 @@ ValueRef CNeoVMWorker::testCall(int iFID, ValueRef args, int argc)
 	const int base = _iSP_Vars_Max2;
 	if (!EnsureStackRange(base, fun._stackSlotCount - 1))
 		return nullptr;
-	ActiveClosureIsolation activeClosureIsolation(m_pActiveClosure);
+	NativeCallerClosure caller(*this);
 	STestCallParent parent;
 	bool ok = BeginTestCall(fun, iFID, base, args, argc, parent);
 	if (ok)
@@ -2933,7 +2835,9 @@ ValueRef CNeoVMWorker::testCall(int iFID, ValueRef args, int argc)
 		ok = Run();
 		--m_iDebugSuppressCount;
 	}
-	return FinishTestCall(fun, base, ok, parent);
+	ValueRef result = FinishTestCall(fun, base, ok, parent);
+	if (ok) caller.Restore();
+	return result;
 }
 
 ValueRef CNeoVMWorker::testCall(ValueRef function, ValueRef args, int argc)
@@ -2959,20 +2863,21 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, ValueRef args, int argc)
 	if (argc != fun._argsCount || closure->_captures.size() != fun._captures.size() ||
 		!EnsureStackRange(base, fun._stackSlotCount - 1))
 		return nullptr;
-	ActiveClosureIsolation activeClosureIsolation(m_pActiveClosure);
+	NativeCallerClosure caller(*this);
 	STestCallParent parent;
 	bool ok = BeginTestCall(fun, closure->_funIndex, base, args, argc, parent);
 	if (ok)
 	{
-		for (size_t i = 0; i < fun._captures.size(); ++i)
-			Move(GetVarPtr_L(fun._captures[i].second), closure->Capture(i));
+		LoadClosureCaptures(closure, base);
 		++closure->_refCount; // RET/ERROR가 Sync 후 반납한다.
 		m_pActiveClosure = closure;
 		++m_iDebugSuppressCount;
 		ok = Run();
 		--m_iDebugSuppressCount;
 	}
-	return FinishTestCall(fun, base, ok, parent);
+	ValueRef result = FinishTestCall(fun, base, ok, parent);
+	if (ok) caller.Restore();
+	return result;
 }
 
 // 부모 레지스터는 호출별 보관함에 둔다. 자식의 중첩 testCall이 바깥 호출의 복원 상태를 덮지 않는다.
@@ -3086,12 +2991,7 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 	// 캡처 함수 안에서 다른 캡처 함수를 호출한 경우에도 부모 프레임은
 	// 일반 Call과 같은 보조 스택으로 복원한다.
 	if (callStack._ReturnIP & FLAG_CLOSURE)
-	{
-		SClosureCallState& state = m_pClosureCallStack->push_back();
-		state._closure = m_pActiveClosure;
-		state._iSP_Vars = callStack._iSP_Vars;
-		m_pActiveClosure = nullptr;
-	}
+		SaveCallerClosure();
 
 	SetCodePtr(fun._codePtr);
 	_iSP_Vars = _iSP_VarsMax;
@@ -3103,8 +3003,7 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
 		_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
 
-	for (size_t i = 0; i < fun._captures.size(); ++i)
-		Move(GetVarPtr_L(fun._captures[i].second), closure->Capture(i));
+	LoadClosureCaptures(closure, _iSP_Vars);
 
 	// 호출 중 콜백 값이 컨테이너에서 제거돼도 현재 실행 프레임은 살아 있어야 한다.
 	++closure->_refCount;
@@ -3112,9 +3011,32 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 	(void)n2; // 호출 인자는 기존 Call과 동일하게 부모 프레임의 arg 슬롯에 이미 배치돼 있다.
 }
 
-void CNeoVMWorker::SyncActiveClosure(ValueRef keepOnStack)
+void CNeoVMWorker::SaveCallerClosure()
 {
-	SyncClosureAtFrame(m_pActiveClosure, _iSP_Vars, keepOnStack);
+	SClosureCallState& state = m_pClosureCallStack->push_back();
+	state._closure = m_pActiveClosure;
+	state._iSP_Vars = _iSP_Vars;
+	StoreClosureCaptures(state._closure, _iSP_Vars, false);
+	m_pActiveClosure = nullptr;
+	m_pCur->_activeClosure = nullptr;
+}
+
+void CNeoVMWorker::RestoreCallerClosure()
+{
+	SClosureCallState& state = m_pClosureCallStack->pop_back();
+	LoadClosureCaptures(state._closure, state._iSP_Vars);
+	m_pActiveClosure = state._closure;
+	m_pCur->_activeClosure = m_pActiveClosure;
+}
+
+void CNeoVMWorker::LoadClosureCaptures(ClosureInfo* closure, int stackBase)
+{
+	const SFunctionTable& fun = Functions()[closure->_funIndex];
+	for (size_t i = 0; i < fun._captures.size(); ++i)
+	{
+		const int slot = fun._captures[i].second;
+		Move(ValueRef(m_pVarStackData + stackBase + slot, fun._slotTypes[slot]), closure->Capture(i));
+	}
 }
 
 NEOS_NOINLINE void CNeoVMWorker::FinishClosureReturn(VarInfo* keepOnStack)
@@ -3124,8 +3046,7 @@ NEOS_NOINLINE void CNeoVMWorker::FinishClosureReturn(VarInfo* keepOnStack)
 	ClosureInfo* closure = m_pActiveClosure;
 	if (closure == nullptr)
 		return;
-	// 뷰는 슬롯 주소 비교에만 쓰이므로 선언 타입이 필요 없다.
-	SyncClosureAtFrame(closure, _iSP_Vars, ValueRef(keepOnStack, VAR_NONE));
+	StoreClosureCaptures(closure, _iSP_Vars, true, keepOnStack);
 	if (m_pCur && m_pCur->_activeClosure == closure)
 		m_pCur->_activeClosure = nullptr;
 	m_pActiveClosure = nullptr;
@@ -3134,14 +3055,12 @@ NEOS_NOINLINE void CNeoVMWorker::FinishClosureReturn(VarInfo* keepOnStack)
 	Var_Release(&active);
 }
 
-void CNeoVMWorker::SyncClosureAtFrame(ClosureInfo* closure, int stackBase, ValueRef keepOnStack,
-	ValueStack* varStack)
+void CNeoVMWorker::StoreClosureCaptures(ClosureInfo* closure, int stackBase, bool leavingFrame, VarInfo* returnSlot)
 {
 	if (closure == nullptr || closure->_funIndex < 0 ||
 		closure->_funIndex >= (int)Functions().size())
 		return;
-	if (varStack == nullptr)
-		varStack = m_pVarStack_Base;
+	ValueStack* varStack = m_pVarStack_Base;
 	if (varStack == nullptr || stackBase < 0)
 		return;
 	const SFunctionTable& fun = Functions()[closure->_funIndex];
@@ -3157,12 +3076,11 @@ void CNeoVMWorker::SyncClosureAtFrame(ClosureInfo* closure, int stackBase, Value
 	for (size_t i = 0; i < fun._captures.size(); ++i)
 	{
 		ValueRef source(&(*varStack)[stackBase + fun._captures[i].second], fun._slotTypes[fun._captures[i].second]);
-		// 반환값으로 아직 사용될 슬롯만 복사로 남긴다. 나머지 캡처 슬롯은 호출
-		// 프레임이 끝난 뒤 쓰이지 않으므로 보관함에 소유권을 넘긴다.
+		// 대기 중인 프레임의 슬롯과 반환값 원본은 보존한다. 끝난 슬롯은 보관함에 넘긴다.
 		if (source.IsContainerType())
 			mayContainContainerChild = true;
 
-		if (source == keepOnStack)
+		if (!leavingFrame || source.Data() == returnSlot)
 			Move(closure->Capture(i), source);
 		else
 			MoveTake(closure->Capture(i), source);
@@ -3442,14 +3360,7 @@ bool CNeoVMWorker::ChangeNumber(ValueRef p)
 		default:
 			break;
 	}
-	char ch[256];
-#ifdef _WIN32
-	snprintf(ch, _countof(ch), "ChangeNumber (%s != number)", GetDataType(p.GetType()).c_str());
-#else
-	sprintf(ch, "ChangeNumber (%s != number)", GetDataType(p.GetType()).c_str());
-#endif
-
-	SetError(ch);
+	SetErrorFormat("ChangeNumber (%s != number)", GetDataType(p.GetType()).c_str());
 	return false;
 }
 
