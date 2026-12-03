@@ -3164,7 +3164,7 @@ class CoreIRValidator
             return Fail(index, "operation does not accept function metadata");
         int height = 1;
         const bool storage = node.op >= IROp::LoadStorage && node.op <= IROp::PostDecrement;
-        const bool indexedField = storage && node.storage.kind == NeoCore::IRStorageKind::ListElement;
+        const bool indexedField = storage && node.storage.kind == NeoCore::IRStorageKind::IndexedElement;
         if (node.inputs.size() != arity + (indexedField ? 2 : 0)) return Fail(index, "incorrect operand count");
         if (storage)
         {
@@ -3210,10 +3210,13 @@ class CoreIRValidator
         }
         if (indexedField)
         {
-            const auto& list = ir_.types.Get(ir_.nodes[node.inputs[arity]].typeId);
-            if (list.kind != NeoCore::TypeKind::List || ir_.nodes[node.inputs[arity + 1]].typeId != ir_.types.Int())
-                return Fail(index, "invalid indexed field receiver or index");
-            NeoCore::TypeId fieldType = list.element;
+            const auto& container = ir_.types.Get(ir_.nodes[node.inputs[arity]].typeId);
+            const bool map = container.kind == NeoCore::TypeKind::Map;
+            const auto key = ir_.nodes[node.inputs[arity + 1]].typeId;
+            if ((!map && container.kind != NeoCore::TypeKind::List) ||
+                (key != ir_.types.Int() && key != ir_.types.String()) || key != (map ? container.key : ir_.types.Int()))
+                return Fail(index, "invalid indexed field receiver or key");
+            NeoCore::TypeId fieldType = map ? container.value : container.element;
             for (std::size_t field : node.storage.fields)
             {
                 const auto& owner = ir_.types.Get(fieldType);
@@ -3550,15 +3553,22 @@ static bool EmitCoreIRIndexedInputs(const NeoCore::IRNode& node, std::size_t fir
 static bool ResolveCoreIRStorage(const NeoCore::IRNode& node, SOperand& target,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
-    if (node.storage.kind != NeoCore::IRStorageKind::ListElement)
+    if (node.storage.kind != NeoCore::IRStorageKind::IndexedElement)
         return ResolveCoreIRStorage(node.storage, node.source.line, target, ar, funs, vars);
     const std::size_t first = node.inputs.size() - 2;
     SOperand receiver, key;
     if (!EmitCoreIRIndexedInputs(node, first, receiver, key, ar, funs, vars)) return false;
     const auto& ir = *ar.m_coreTypedIR;
-    const auto element = ir.types.Get(ir.nodes[node.inputs[first]].typeId).element;
-    target = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, element)));
-    funs._cur->Push_OP(ar, NOP_CLT_READ, receiver._iVar, key.ReadSlot(funs), target._iVar, node.source.line);
+    const auto& container = ir.types.Get(ir.nodes[node.inputs[first]].typeId);
+    const bool map = container.kind == NeoCore::TypeKind::Map;
+    target = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, map ? container.value : container.element)));
+    if (map)
+    {
+        // 기존 검사형 읽기가 키를 한 번 찾고, 없으면 필드에 접근하기 전에 오류를 낸다.
+        const OperationCode read = container.key == ir.types.String() ? NOP_MAP_STRING_READ : NOP_MAP_I64_READ;
+        PushSlotOperands(ar, funs, read, target._iVar, receiver, key, node.source.line);
+    }
+    else funs._cur->Push_OP(ar, NOP_CLT_READ, receiver._iVar, key.ReadSlot(funs), target._iVar, node.source.line);
     ResolveCoreFieldOwner(node.storage, node.source.line, target, ar, funs);
     return true;
 }
@@ -3778,7 +3788,7 @@ static bool EmitCoreIRStorage(const NeoCore::IRNode& node, SOperand& result,
     if (plainVariable && !ResolveCoreIRStorage(node, target, ar, funs, vars)) return false;
     const int destination = plainVariable && node.discardResult ? target._iVar : INVALID_ERROR_PARSEJOB;
     SOperand value;
-    const bool indexed = node.storage.kind == NeoCore::IRStorageKind::ListElement;
+    const bool indexed = node.storage.kind == NeoCore::IRStorageKind::IndexedElement;
     const bool hasValue = node.inputs.size() > (indexed ? 2u : 0u);
     if (hasValue)
     {

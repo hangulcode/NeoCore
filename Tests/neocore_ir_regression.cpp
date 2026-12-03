@@ -455,8 +455,10 @@ void MapMetadata(IRuntime& runtime, bool debug)
 void IndexedFieldMetadata(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult valid;
-    Check(NeoCore::CompileStaticSource("struct S{int hp;};export void Update(list<S> rows,int i,int n){"
-        "rows[i].hp+=n;}", valid), "indexed field IR frontend");
+    Check(NeoCore::CompileStaticSource("struct S{int hp;};"
+        "export void Update(list<S> rows,int i,int n){rows[i].hp+=n;}"
+        "export void UpdateMap(map<string,S> rows,string key,int n){rows[key].hp+=n;}"
+        "export void StoreMap(map<int,S> rows,int key,int n){rows[key].hp=n;}", valid), "indexed field IR frontend");
     if (!valid.success) return;
     const auto& ir = valid.typedIR;
     const auto index = FindOp(ir, NeoCore::IROp::AddAssign);
@@ -471,20 +473,25 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
     CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &message);
     Check(program != nullptr, "indexed field update image: " + message);
     if (!program) return;
-    const int function = program->FindFunction("Update");
-    Check(function >= 0, "indexed update function exists");
-    if (function >= 0)
+    struct Access { const char* name; OperationCode lookup; int fieldReads; };
+    const Access cases[] = { { "Update", NOP_CLT_READ, 1 }, { "UpdateMap", NOP_MAP_STRING_READ, 1 },
+        { "StoreMap", NOP_MAP_I64_READ, 0 } };
+    for (const auto& access : cases)
     {
+        const int function = program->FindFunction(access.name);
+        Check(function >= 0, access.name);
+        if (function < 0) continue;
         int owners = 0, reads = 0, stores = 0;
         for (std::size_t pc = program->functions[function]._codePtr / sizeof(SVMOperation); pc < program->code.size(); ++pc)
         {
             const auto& op = program->code[pc];
             if (op.op == NOP_RETURN || op.op == NOP_RETURN_L) break;
-            if (op.op == NOP_CLT_READ || op.op == NOP_CLT_READ_L) ++owners;
+            if (op.Code() == access.lookup || (access.lookup == NOP_CLT_READ && op.op == NOP_CLT_READ_L)) ++owners;
             if (op.Code() == NOP_LIST_I64_LOAD) ++reads;
             if (op.Code() == NOP_LIST_I64_STORE) ++stores;
         }
-        Check(owners == 1 && reads == 1 && stores == 1, "update reads the row and field once and stores once");
+        Check(owners == 1 && reads == access.fieldReads && stores == 1,
+            std::string(access.name) + " looks up the row once and only reads the old field for a compound write");
     }
     program->Release();
     for (int change = 0; change < 4; ++change)
@@ -706,9 +713,36 @@ void ScalarWrites(IRuntime& runtime, bool debug)
             "int Index(){trace=trace*10+3;rows=[S(9)];return 0;}"
             "export int Probe(){Owner()[Index()].hp+=Rhs();return trace*100+old[0].hp*10+rows[0].hp;}",
             12399, "indexed field captures receiver before index and after RHS"},
+        {"struct Stats{int hp;};struct Ship{Stats stats;};export int Probe(){"
+            "map<string,Ship> ships={\"a\":Ship(Stats(8))};Ship copy=ships[\"a\"];map<string,Ship> alias=ships;"
+            "int a=ships[\"a\"].stats.hp++;int b=--ships[\"a\"].stats.hp;int c=(ships[\"a\"].stats.hp+=4);"
+            "int d=ships[\"a\"].stats.hp--;int e=++ships[\"a\"].stats.hp;"
+            "return a+b+c+d+e+alias[\"a\"].stats.hp+copy.stats.hp;}",
+            72, "string map row updates nested field in place while a struct copy stays independent"},
+        {"struct S{float f;};export int Probe(){map<int,S> m={-3:S(1.5)};float a=(m[-3].f+=2);"
+            "float b=m[-3].f--;return int((a+b+m[-3].f)*10);}",
+            95, "integer map key and floating field retain compound and postfix results"},
+        {"struct S{int hp;};map<int,S> rows={2:S(1)};map<int,S> old=rows;int trace=0;"
+            "int Rhs(){trace=trace*10+1;rows[2]=S(10);return 3;}map<int,S> Owner(){trace=trace*10+2;return rows;}"
+            "int Key(){trace=trace*10+3;rows={2:S(50)};return 2;}"
+            "export int Probe(){Owner()[Key()].hp+=Rhs();return trace*10000+old[2].hp*100+rows[2].hp;}",
+            1231350, "map compound evaluates RHS, receiver and key once in order"},
         {"struct S{int hp;};list<S> rows=[S(2),S(7)];int seq=0;int Next(){return seq++;}"
             "export int Probe(){rows[Next()].hp=rows[Next()].hp+3;return seq*100+rows[0].hp*10+rows[1].hp;}",
-            307, "explicit assignment preserves both index evaluations and their order"},
+            225, "list field assignment evaluates the RHS index before the target index"},
+        {"struct S{int hp;};map<int,S> rows={0:S(2),1:S(7)};int seq=0;int Next(){return seq++;}"
+            "export int Probe(){rows[Next()].hp=rows[Next()].hp+3;return seq*100+rows[0].hp*10+rows[1].hp;}",
+            225, "map field assignment evaluates both source keys in order"},
+        {"struct S{int hp;};list<S> rows=[S(7)];map<string,S> ships={\"a\":S(9)};"
+            "int Swap(){rows[0]=S(50);ships[\"a\"]=S(60);return 1;}"
+            "export int Probe(){int r=(rows[0].hp=Swap());int l=rows[0].hp;"
+            "ships[\"a\"].hp=Swap();return r*100+l*10+ships[\"a\"].hp;}",
+            111, "plain field stores target the replacement rows after the RHS"},
+        {"struct S{string label;bool active;};string value=\"first\";string Key(){value=\"next\";return \"a\";}"
+            "export int Probe(){map<string,S> rows={\"a\":S(null,false)};string result=(rows[Key()].label=value);"
+            "bool enabled=(rows[\"a\"].active=true);if(enabled&&rows[\"a\"].active&&rows[\"a\"].label==\"first\""
+            "&&result==\"first\"&&value==\"next\")return 1;return 0;}",
+            1, "plain scalar field assignment retains the RHS and the stored expression result"},
         {"struct S{Vector3 value;};export int Probe(){S object=S(Vector3(16777216.0,0.0,0.0));object.value.x+=-16777215.5;if(object.value.x==0.5)return 1;return 0;}",
             1, "struct vector component compound computes in binary64 before float32 storage"},
         {"export int Probe(){array<Vector3> values=array<Vector3>(1,Vector3(16777216.0,0.0,0.0));values[0].x+=-16777215.5;if(values[0].x==0.5)return 1;return 0;}",

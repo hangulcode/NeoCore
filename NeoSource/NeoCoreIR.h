@@ -27,11 +27,11 @@ enum class IROp
     ApiCall, NullLiteral, ListLiteral, BuiltinCall, ToString, Concat, HostCall
 };
 
-enum class IRStorageKind { Invalid, Variable, Cell, ListElement };
+enum class IRStorageKind { Invalid, Variable, Cell, IndexedElement };
 
 struct IRStorageTarget
 {
-    // ListElement의 마지막 두 입력은 수신 목록과 첨자다. 그 앞에 대입 우변이 올 수 있다.
+    // IndexedElement의 마지막 두 입력은 수신 목록·맵과 키다. 그 앞에 대입 우변이 올 수 있다.
     IRStorageKind kind = IRStorageKind::Invalid;
     std::string backendName;
     std::size_t symbolId = 0;

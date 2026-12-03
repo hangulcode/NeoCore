@@ -195,6 +195,19 @@ int main()
         Expect("export int Probe(){map<string,int> m={\"a\":2};int s=3;int t=(s+=m[\"a\"]);return s*10+t;}", 55, "used compound result stays a plain load and add", debug);
         Expect("export int Probe(){map<string,int> m={\"a\":2};float f=0.5;f+=m[\"a\"];return int(f*10);}", 25, "widened element keeps conversion before the add", debug);
         FailsAtRuntime("export int Probe(){map<string,int> m={\"a\":1};int s=0;s+=m[\"zz\"];return s;}", "map key not found", "fused load add reports a missing map key", debug);
+        FailsAtRuntime("struct S{int hp;};export int Probe(){map<string,S> m={};m[\"gone\"].hp+=2;return 0;}",
+            "map key not found: gone", "map field addition requires an existing string key", debug);
+        FailsAtRuntime("struct S{int hp;};export int Probe(){map<int,S> m={};return m[-3].hp++;}",
+            "map key not found: -3", "map field increment requires an existing integer key", debug);
+        FailsAtRuntime("struct S{int hp;};export int Probe(){map<int,S> m={};m[42].hp=7;return 0;}",
+            "map key not found: 42", "plain field assignment cannot create a map row", debug);
+        FailsAtRuntime("struct S{int hp;};map<int,S> m={1:S(4)};int Reset(){m={};return 8;}"
+            "export int Probe(){m[1].hp+=Reset();return 0;}",
+            "map key not found: 1", "lookup observes a key removed by the RHS", debug);
+        FailsAtRuntime("struct S{int hp;};export int Probe(){map<int,S> m;return --m[0].hp;}",
+            "null map", "map field decrement checks a null receiver", debug);
+        Reject("struct S{int hp;};export int Probe(){map<int,S> m={};m[1].hp+=true;return 0;}",
+            "map integer field rejects bool operand");
         FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l=[Ship(1)];l[-1].hp+=2;return 0;}",
             "from list", "compound field write checks the list index", debug);
         FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l;return l[0].hp++;}",

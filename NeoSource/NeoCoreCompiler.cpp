@@ -3605,13 +3605,14 @@ private:
             fields.push_back(root->fieldIndex);
             root = root->children[0].get();
         }
-        if (element && !fields.empty() && root->kind == ExprKind::Index &&
-            types_.Get(root->children[0]->type).kind == TypeKind::List)
+        if (element && !fields.empty() && root->kind == ExprKind::Index)
         {
+            const TypeKind owner = types_.Get(root->children[0]->type).kind;
+            if (owner != TypeKind::List && owner != TypeKind::Map) return false;
             *element = root;
             if (storage)
             {
-                storage->kind = IRStorageKind::ListElement;
+                storage->kind = IRStorageKind::IndexedElement;
                 storage->fields.assign(fields.rbegin(), fields.rend());
             }
             return true;
@@ -3630,19 +3631,19 @@ private:
         return true;
     }
 
-    bool ScalarStorage(const Expr& expression, bool allowIndexedField) const
+    bool ScalarStorage(const Expr& expression) const
     {
         const Expr* element = nullptr;
         const IRValueType type = IRType(expression.type);
         return (type == IRValueType::Int || type == IRValueType::Float || type == IRValueType::Bool
-            || type == IRValueType::String) && ValueStorage(expression, nullptr, allowIndexedField ? &element : nullptr);
+            || type == IRValueType::String) && ValueStorage(expression, nullptr, &element);
     }
 
     bool ScalarMutationIROp(const Expr& expression, IROp& operation) const
     {
         if (expression.kind != ExprKind::Assignment && expression.kind != ExprKind::Unary) return false;
         if (!expression.Rare().hostWriteHelper.empty() || !expression.Rare().typedWriteIntrinsic.empty()
-            || !ScalarStorage(*expression.children[0], expression.kind != ExprKind::Assignment || expression.op != "=")) return false;
+            || !ScalarStorage(*expression.children[0])) return false;
         if (expression.kind == ExprKind::Assignment && expression.op == "=")
         { operation = IROp::Assign; return true; }
         if (!types_.IsNumeric(expression.type)) return false;
@@ -3780,7 +3781,7 @@ private:
         node.source.end = expression.end;
         node.source.line = expression.token.line;
         node.source.column = expression.token.column;
-        const Expr* listElement = nullptr;
+        const Expr* indexedElement = nullptr;
         if (expression.kind == ExprKind::DefaultArgument &&
             (node.type == IRValueType::Int || node.type == IRValueType::Float || node.type == IRValueType::Bool))
         {
@@ -3907,7 +3908,7 @@ private:
         }
         else if (ScalarMutationIROp(expression, node.op))
         {
-            ValueStorage(*expression.children[0], &node.storage, &listElement);
+            ValueStorage(*expression.children[0], &node.storage, &indexedElement);
             node.discardResult = expression.discardResult;
             if (expression.kind == ExprKind::Assignment)
             {
@@ -4000,7 +4001,7 @@ private:
             node.symbolId = expression.symbol->storageId;
             node.backendName = expression.symbol->backendName;
         }
-        else if (ValueStorage(expression, &node.storage, &listElement))
+        else if (ValueStorage(expression, &node.storage, &indexedElement))
         {
             node.op = IROp::LoadStorage;
         }
@@ -4019,10 +4020,10 @@ private:
             node.source.column = static_cast<int>(expression.begin - (newline == std::string::npos ? 0 : newline + 1) + 1);
             node.legacySource = RenderExpr(expression, false, false);
         }
-        if (listElement)
+        if (indexedElement)
         {
-            node.inputs.push_back(BuildValueIR(*listElement->children[0]));
-            node.inputs.push_back(BuildValueIR(*listElement->children[1]));
+            node.inputs.push_back(BuildValueIR(*indexedElement->children[0]));
+            node.inputs.push_back(BuildValueIR(*indexedElement->children[1]));
         }
         const IRSourceSpan origin = node.source;
         std::size_t result = AppendIR(std::move(node));

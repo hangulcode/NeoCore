@@ -591,9 +591,9 @@ print(total);
 
 The end is exclusive; the optional third expression is the step. This is not a
 C-style three-clause `for`. Ordinary expression operands and call arguments retain
-left-to-right evaluation. Assignments finish the right-hand side before resolving
-the target. Indexed writes evaluate the collection and then its index exactly once
-after the RHS, for lists, maps, ordinary arrays and compact arrays alike. This
+left-to-right evaluation. Scalar assignments finish the right-hand side before
+resolving the target. Direct indexed writes evaluate the collection and then its
+index exactly once after the RHS, for lists, maps, ordinary arrays and compact arrays alike. This
 replaces the inherited left-target-first order of plain list/map assignment.
 Type checks and conversions must not reorder side effects.
 
@@ -962,10 +962,17 @@ compound-arithmetic instructions or runtime numeric type dispatch. Receiver, ind
 and RHS evaluation follow the same RHS-first rule as array writes, including
 prefix/postfix results. Plain list/map assignment also follows this rule and
 preserves its stored value when used as an expression.
-For a list of structs, `ships[i].hp += n` updates the stored field in place.
-The RHS runs first, then the list and index are evaluated once. Nested scalar
-fields and numeric prefix/postfix updates follow the same rule. Reading a
-whole struct into a variable still copies it by value.
+For scalar fields of structs in a list or map, both `ships[key].hp = n` and
+`ships[key].hp += n` evaluate the RHS first, then the target collection and its
+key once each. If the RHS replaces the entry, the write updates the replacement.
+An index written on both sides is evaluated twice, first on the right.
+Numeric prefix/postfix updates also resolve the target once and return the new
+or old field value, respectively. These rules apply to nested fields.
+The order change applies to `int`, `float`, `bool` and `string` fields. An
+assignment that replaces an entire collection field, such as `ships[i].items = Load()`,
+can still resolve the row before calling `Load()`. Reading a whole struct into a
+variable still copies it by value.
+
 Plain list/map writes snapshot a variable RHS only when evaluating the receiver or
 index could change that value. Container element reads are materialized before
 evaluating the target, and assignments, calls and possible host selectors retain
@@ -976,7 +983,9 @@ Maps accept `{}` or typed key/value literals, and gain entries through `m[key] =
 `m[key]` reads have type `V`. An absent key always raises a runtime error
 ("map key not found"), including reference-valued maps. A present key may hold null
 when V permits null; this is distinct from absence. Use `m.try_get(key, out value)`
-for an optional read with one lookup, or `m.contains(key)` for membership alone. The inherited `m[key] = null` behavior still removes that entry;
+for an optional read with one lookup, or `m.contains(key)` for membership alone.
+Writing a field of a stored struct (for example, `m[key].hp = 1` or `m[key].hp++`)
+looks up the existing entry and raises the same error if it is missing. The inherited `m[key] = null` behavior still removes that entry;
 JSON and host insertion can preserve a present null value. `contains` tests key
 existence without copying the value. `map.get` and its
 fallback argument have been removed. Indexed reads lower to typed VM operations
