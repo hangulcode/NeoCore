@@ -748,6 +748,19 @@ void ScalarWrites(IRuntime& runtime, bool debug)
             "bool enabled=(rows[\"a\"].active=true);if(enabled&&rows[\"a\"].active&&rows[\"a\"].label==\"first\""
             "&&result==\"first\"&&value==\"next\")return 1;return 0;}",
             1, "plain scalar field assignment retains the RHS and the stored expression result"},
+        {"struct H{fn()->int f;int tag;};int One(){return 1;}list<H> hs=[H(One,0)];"
+            "fn()->int Swap(int n){hs[0]=H(One,50);return fn()->int{return n;};}"
+            "export int Probe(){fn()->int f=(hs[0].f=Swap(9));return hs[0].f()*100+hs[0].tag+f();}",
+            959, "list callable field stores the returned closure in the replacement row"},
+        {"struct H{fn()->int f;};int One(){return 1;}int Nine(){return 9;}map<int,H> hs={};fn()->int next=Nine;"
+            "int Key(){hs[1]=H(null);next=One;return 1;}"
+            "export int Probe(){hs[Key()].f=next;int saved=hs[1].f();hs[1].f=One;"
+            "int named=hs[1].f();hs[1].f=null;if(hs[1].f!=null)return -1;return saved*10+named;}",
+            91, "map callable field snapshots the RHS before key evaluation and accepts named functions and null"},
+        {"struct H{fn()->int f;int tag;};struct State{H row;};int One(){return 1;}int Nine(){return 9;}"
+            "State s=State(H(One,0));fn()->int Swap(){s=State(H(One,50));return Nine;}"
+            "export int Probe(){s.row.f=Swap();return s.row.f()*100+s.row.tag;}",
+            950, "nested callable field resolves its struct after the RHS replaces it"},
         {"struct Health{int hp;};struct State{Health health;list<int> cargo;};struct Ship{State state;};"
             "State source=State(Health(5),[1]);list<Ship> rows=[Ship(State(Health(2),[0]))];int calls=0;"
             "int Key(){calls++;rows[0]=Ship(State(Health(50),[0]));source.health.hp=70;source.cargo[0]=3;return 0;}"

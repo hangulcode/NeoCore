@@ -1695,6 +1695,7 @@ private:
         TypeId valueType;
         int line;
         int component = -1;
+        bool discardResult = false;
     };
     std::vector<HostWrite> hostWrites_;
     void RecordScriptCall(const Token& call, const std::string& callee)
@@ -1826,7 +1827,7 @@ private:
         const bool listElement = indexed && types_.Get(property.children[0]->type).kind == TypeKind::List
             && (target.vectorComponent || (types_.IsNumeric(target.type) && operation != "="));
         if (!property.hostProperty && !target.vectorComponent && !vectorCompound && !arrayElement && !listElement) return;
-        if (!property.hostProperty && !arrayElement && !listElement)
+        if (!property.hostProperty && !indexed)
         {
             // 벡터 쓰기는 저장 셀을 전달한다. 성분 쓰기의 반환값은 저장된 float32를 다시 읽는다.
             Symbol* symbol = Writable(property);
@@ -1851,10 +1852,13 @@ private:
             std::string name;
             if (target.vectorComponent || vectorCompound)
             {
-                // 목록 원소와 구조체 필드는 같은 슬롯 읽기·쓰기를 사용하고, 배열은 전용 명령을 쓴다.
-                const bool fieldSlot = listElement || property.kind == ExprKind::Member;
-                name = (arrayElement ? "av" : "v") + std::to_string(VectorSize(property.type))
-                    + (arrayElement ? "write_C" : fieldSlot ? "fieldwrite_C" : "cellwrite_C")
+                // 맵은 키 타입에 맞는 검사형 읽기를 사용한다. 원소가 없으면 쓰기 전에 실패한다.
+                const char* write = arrayElement ? "write" :
+                    listElement || property.kind == ExprKind::Member ? "fieldwrite" : "cellwrite";
+                if (target.vectorComponent && indexed && types_.Get(property.children[0]->type).kind == TypeKind::Map)
+                    write = types_.Get(property.children[0]->type).key == types_.Int() ? "miwrite" : "mswrite";
+                name = (arrayElement ? "av" : "v") + std::to_string(VectorSize(property.type)) + write
+                    + (target.vectorComponent && expression.discardResult ? "_D_C" : "_C")
                     + std::to_string(target.vectorComponent ? target.fieldIndex : 4) + "_M" + std::to_string(mode);
                 expression.MutableRare().typedWriteFloat = target.vectorComponent || mode == 3 || mode == 4;
             }
@@ -1875,6 +1879,7 @@ private:
         write.valueType = valueType;
         write.line = expression.token.line;
         if (target.vectorComponent) write.component = static_cast<int>(target.fieldIndex);
+        write.discardResult = expression.discardResult;
         expression.MutableRare().hostWriteHelper = write.name;
         hostWrites_.push_back(write);
     }
@@ -3418,11 +3423,11 @@ private:
         case StatementKind::Expression:
         {
             Expr& expression = *statement.expressions[0];
-            CheckExpr(expression);
             // 결과를 버리는 대입·증감만 표시한다. a = (b = 1) 의 안쪽 대입이나 식 안의 대입은 결과를 소비한다.
             expression.discardResult = expression.kind == ExprKind::Assignment ||
                 (expression.kind == ExprKind::Unary && (expression.op == "++" || expression.op == "--" ||
                     expression.op == "post++" || expression.op == "post--"));
+            CheckExpr(expression);
             return FallsThrough;
         }
         case StatementKind::If:
@@ -3636,10 +3641,11 @@ private:
         const bool assign = expression.kind == ExprKind::Assignment && expression.op == "=";
         const bool scalar = IsScalarValue(target.type);
         // 목록·맵 원소의 필드 전체를 교체할 때도 우변 복사를 끝낸 뒤 대상 행을 찾는다.
-        if (!scalar && (!assign || target.kind != ExprKind::Member ||
-            !(IsStruct(target.type) || IsVector(target.type) || IsCollection(target.type)))) return false;
+        if (!scalar && (!assign || target.kind != ExprKind::Member)) return false;
         const Expr* element = nullptr;
-        if (!ValueStorage(target, nullptr, &element) || (!scalar && !element)) return false;
+        if (!ValueStorage(target, nullptr, &element)) return false;
+        if (!scalar && types_.Get(target.type).kind != TypeKind::Function &&
+            !(element && (IsStruct(target.type) || IsVector(target.type) || IsCollection(target.type)))) return false;
         if (assign)
         { operation = IROp::Assign; return true; }
         if (!types_.IsNumeric(expression.type)) return false;
@@ -4422,7 +4428,7 @@ private:
                 }
                 result += "vector=" + Intrinsic(vectorType + "set_C" + std::to_string(write.component), write.line) + "(vector,value);";
                 result += HostCall(write.property->setter) + "(self,vector);";
-                result += "return " + (postfix ? "old" : componentRead) + ";}";
+                result += "return " + (postfix ? "old" : write.discardResult ? "value" : componentRead) + ";}";
                 continue;
             }
             if (write.operation != "=")

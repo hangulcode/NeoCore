@@ -591,11 +591,12 @@ print(total);
 
 The end is exclusive; the optional third expression is the step. This is not a
 C-style three-clause `for`. Ordinary expression operands and call arguments retain
-left-to-right evaluation. Scalar assignments and whole struct, vector, or collection
-field assignments on list/map elements finish the right-hand side before resolving
-the target. Direct indexed writes evaluate the collection and then its
-index exactly once after the RHS, for lists, maps, ordinary arrays and compact arrays alike. This
-replaces the inherited left-target-first order of plain list/map assignment.
+left-to-right evaluation. Scalar assignments, function-valued field assignments, and
+whole struct, vector, or collection field assignments on list/map elements finish
+the right-hand side before resolving the target. Direct indexed writes evaluate the
+collection and then its index exactly once after the RHS, for lists, maps, ordinary
+arrays and compact arrays alike. This replaces the inherited left-target-first
+order of plain list/map assignment.
 Type checks and conversions must not reorder side effects.
 
 `switch` keeps the inherited table-dispatch form: the VM evaluates the selector
@@ -814,13 +815,15 @@ implicitly interchanged.
 Named component accesses are resolved during type checking and lowered to fixed
 indices. Missing components, such as `Vector2.z`, are compile errors. Assignment,
 numeric compound assignment, and pre/post-increment/decrement write back to the
-containing vector. For both `list<Vector3>` and `array<Vector3>`, `positions[i].z = 9.0`
-changes only `z` in the selected element. Every alias of the container sees the
+containing vector. For lists, arrays, and maps of vectors, `positions[i].z = 9.0`
+changes only `z` in the selected element. A map component write requires an existing
+key, including for plain `=`. Every alias of the container sees the
 update. A vector previously copied from that element and other elements initialized
 from the same vector keep their own values. The RHS, container and index are evaluated
 once each, in that order. The same rules apply to `Vector2`, `Vector4` and `Quaternion`.
 Scalar results of component mutations reflect the stored float32 value. A postfix
-result preserves the previous component value.
+result preserves the previous component value. Standalone component writes skip the
+final component read.
 
 Vectors copy by value through declarations, assignment, script arguments/returns,
 and struct fields. Language references, including `Vector3&`, component references,
@@ -974,9 +977,10 @@ key once each. If the RHS replaces the entry, the write updates the replacement.
 An index written on both sides is evaluated twice, first on the right.
 Numeric prefix/postfix updates also resolve the target once and return the new
 or old field value, respectively. These rules apply to nested fields.
-The same evaluation order applies when replacing an entire struct, vector, or
-collection field. For example, `ships[i].items = Load()` finishes `Load()` before
-looking up `ships[i]`. If the RHS removes the map key, the lookup raises the usual
+The same evaluation order applies when replacing a function, struct, vector, or
+collection field. If `Swap()` replaces the row in `rows[i].callback = Swap()`,
+its returned function is assigned to the replacement row. Similarly,
+`ships[i].items = Load()` finishes `Load()` before looking up `ships[i]`. If the RHS removes the map key, the lookup raises the usual
 missing-key error. Structs and vectors retain value semantics. Collections share
 their references, including collection fields inside a copied struct. When used
 as an expression, the assignment yields the stored value. A standalone assignment

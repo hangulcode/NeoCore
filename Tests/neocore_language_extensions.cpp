@@ -195,6 +195,12 @@ int main()
         Expect("export int Probe(){map<string,int> m={\"a\":2};int s=3;int t=(s+=m[\"a\"]);return s*10+t;}", 55, "used compound result stays a plain load and add", debug);
         Expect("export int Probe(){map<string,int> m={\"a\":2};float f=0.5;f+=m[\"a\"];return int(f*10);}", 25, "widened element keeps conversion before the add", debug);
         FailsAtRuntime("export int Probe(){map<string,int> m={\"a\":1};int s=0;s+=m[\"zz\"];return s;}", "map key not found", "fused load add reports a missing map key", debug);
+        FailsAtRuntime("export int Probe(){map<string,Vector3> m={};m[\"gone\"].z=9;return 0;}",
+            "map key not found: gone", "vector component assignment requires an existing string key", debug);
+        FailsAtRuntime("export int Probe(){map<int,Vector2> m={};m[-3].y++;return 0;}",
+            "map key not found: -3", "vector component increment requires an existing integer key", debug);
+        FailsAtRuntime("export int Probe(){map<string,Vector4> m=null;m[\"a\"].w=1;return 0;}",
+            "cannot access a null map", "vector component write checks for a null map", debug);
         FailsAtRuntime("struct S{int hp;};export int Probe(){map<string,S> m={};m[\"gone\"].hp+=2;return 0;}",
             "map key not found: gone", "map field addition requires an existing string key", debug);
         FailsAtRuntime("struct S{int hp;};export int Probe(){map<int,S> m={};return m[-3].hp++;}",

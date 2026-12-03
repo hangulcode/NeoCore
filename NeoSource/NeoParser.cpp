@@ -2845,8 +2845,8 @@ static SOperand EmitCoreNumber(OperationCode op, const SOperand& left, const SOp
 }
 
 // 쓰기 매크로는 컴파일 중에 전용 명령열로 펼친다. 우변과 대상은 이미 원래 순서로 확정되어 있다.
-static SOperand EmitCoreWrite(const std::string& family, bool array, bool field, int component, int mode,
-    const SOperand* arguments, CArchiveRdWC& ar, SFunctions& funs, int sourceLine)
+static SOperand EmitCoreWrite(const std::string& family, bool array, OperationCode indexedRead, int component, int mode,
+    bool discardResult, const SOperand* arguments, CArchiveRdWC& ar, SFunctions& funs, int sourceLine)
 {
     const bool vector = family[0] == 'v';
     const bool whole = !vector || component == 4;
@@ -2854,10 +2854,12 @@ static SOperand EmitCoreWrite(const std::string& family, bool array, bool field,
     SOperand old;
     if (mode != 0 || !whole)
     {
-        if (field)
+        if (indexedRead != NOP_NONE)
         {
             old = SOperand(funs._cur->AllocLocalTempVar());
-            funs._cur->Push_OP(ar, NOP_CLT_READ, arguments[1]._iVar, arguments[2].ReadSlot(funs), old._iVar, sourceLine);
+            if (indexedRead == NOP_CLT_READ)
+                funs._cur->Push_OP(ar, indexedRead, arguments[1]._iVar, arguments[2].ReadSlot(funs), old._iVar, sourceLine);
+            else PushSlotOperands(ar, funs, indexedRead, old._iVar, arguments[1], arguments[2], sourceLine);
         }
         else old = EmitCoreAggregate(array ? "a" + family + "get" : "cellget", readArguments, 0, ar, funs, sourceLine);
     }
@@ -2891,11 +2893,13 @@ static SOperand EmitCoreWrite(const std::string& family, bool array, bool field,
     }
     SOperand writeArguments[] = { stored, arguments[1], arguments[2] };
     SOperand result = stored;
-    if (field)
+    if (indexedRead != NOP_NONE)
         PushSlotOperands(ar, funs, NOP_CLT_MOV, arguments[1]._iVar, arguments[2], stored, sourceLine);
     else result = EmitCoreAggregate(array ? "a" + family + "set" : "cellset", writeArguments,
         0, ar, funs, sourceLine);
     if (mode == 5 || mode == 6) return oldValue;
+    // 단독 성분 쓰기에서는 float32 저장 결과를 식 값으로 다시 읽을 필요가 없다.
+    if (discardResult) return value;
     return whole ? result : EmitCoreAggregate(family + "get", &result, component, ar, funs, sourceLine);
 }
 
@@ -2922,7 +2926,8 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
     bool swapOperands = false;
     bool invert = false;
     bool arrayWrite = false;
-    bool fieldWrite = false;
+    OperationCode indexedRead = NOP_NONE;
+    bool discardResult = false;
     bool collectionSet = false;
     int component = -1;
     int mode = -1;
@@ -2934,14 +2939,23 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
             operation.clear();
         if (mode >= 0)
         {
+            if (component >= 0 && component < 4 && operation.size() >= 2 &&
+                operation.compare(operation.size() - 2, 2, "_D") == 0)
+            {
+                discardResult = true;
+                operation.resize(operation.size() - 2);
+            }
             for (int dimension = 2; dimension <= 4; ++dimension)
             {
+                if (!((component >= 0 && component < dimension && mode <= 6) || (component == 4 && mode <= 4))) continue;
                 const std::string family = "v" + std::to_string(dimension);
-                if (operation == family + "cellwrite" || operation == family + "fieldwrite" || operation == "a" + family + "write")
-                {
-                    if ((component >= 0 && component < dimension && mode <= 6) || (component == 4 && mode <= 4))
-                    { writeFamily = family; arrayWrite = operation[0] == 'a'; fieldWrite = operation == family + "fieldwrite"; }
-                }
+                if (operation == "a" + family + "write") arrayWrite = true;
+                else if (operation == family + "fieldwrite") indexedRead = NOP_CLT_READ;
+                else if (component < dimension && operation == family + "miwrite") indexedRead = NOP_MAP_I64_READ;
+                else if (component < dimension && operation == family + "mswrite") indexedRead = NOP_MAP_STRING_READ;
+                else if (operation != family + "cellwrite") continue;
+                writeFamily = family;
+                break;
             }
             if (component == -1 && (operation == "ai64write" || operation == "af64write" ||
                 operation == "ai32write" || operation == "af32write" ||
@@ -2950,7 +2964,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
             {
                 writeFamily = operation.substr(1, 3);
                 arrayWrite = operation[0] == 'a';
-                fieldWrite = operation[0] == 'c';
+                if (operation[0] == 'c') indexedRead = NOP_CLT_READ;
             }
         }
         else
@@ -2995,7 +3009,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
     }
     std::vector<int> effects;
     const bool scanned = ScanCallArguments(ar, effects);
-    const int arity = info ? info->arity : aggregate ? aggregate->arity : (arrayWrite || fieldWrite || collectionSet) ? 3 : 2;
+    const int arity = info ? info->arity : aggregate ? aggregate->arity : (arrayWrite || indexedRead != NOP_NONE || collectionSet) ? 3 : 2;
     SOperand arguments[4];
     for (int i = 0; i < arity; ++i)
     {
@@ -3029,7 +3043,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
     }
     if (!writeFamily.empty())
     {
-        result = EmitCoreWrite(writeFamily, arrayWrite, fieldWrite, component, mode, arguments, ar, funs, sourceLine);
+        result = EmitCoreWrite(writeFamily, arrayWrite, indexedRead, component, mode, discardResult, arguments, ar, funs, sourceLine);
         return true;
     }
     if (aggregate)

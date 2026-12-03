@@ -291,6 +291,23 @@ void Shapes(IRuntime& runtime, bool debug)
         {"map.contains","map.len"}, debug, "map membership and length are API calls");
     CheckApiShape(runtime, "export int Probe(int n){array<int> a=array<int>(n,7);a.append(5);a.resize(4);a.reserve(8);return a.len();}",
         {"array.append","array.resize","array.reserve","array.len"}, debug, "array methods are API calls");
+    {
+        const char* source = "struct S{Vector3 pos;};export void Write(Vector3 v,S s,list<Vector3> l,"
+            "array<Vector3> a,map<int,Vector3> m){v.z=1;s.pos.z=2;l[0].z=3;a[0].z=4;m[0].z=5;}";
+        std::vector<uint8_t> bytes;
+        NeoCore::StaticCompileResult checked;
+        if (CompileImage(runtime, source, debug, bytes, checked))
+        {
+            int reads = 0, writes = 0, lookups = 0;
+            for (const auto& op : Operations(bytes))
+            {
+                if (op.Code() == NOP_V3_GET) ++reads;
+                if (op.Code() == NOP_V3_SET) ++writes;
+                if (op.Code() == NOP_MAP_I64_READ) ++lookups;
+            }
+            Check(reads == 0 && writes == 5 && lookups == 1, "discarded writes set each component without extracting a result");
+        }
+    }
     struct NumericShape { const char* operation; OperationCode op; };
     const NumericShape numeric[] = {
         {"%",OP_I64_MOD},{"&",OP_I64_AND},{"|",OP_I64_OR},
@@ -349,6 +366,13 @@ void Shapes(IRuntime& runtime, bool debug)
 
 void Values(IRuntime& runtime, bool debug)
 {
+    Compare(runtime, "Vector3 initial=Vector3(1,2,3);map<string,Vector3> m={\"a\":initial,\"b\":initial};"
+        "export bool Probe(){Vector3 copy=m[\"a\"];m[\"a\"].z=9.0;float n=(m[\"a\"].x=16777217);"
+        "return n==16777216&&m[\"a\"].x==n&&m[\"a\"].y==2&&m[\"a\"].z==9"
+        "&&copy.z==3&&initial.x==1&&m[\"b\"].z==3;}", Bool(true), debug, "map component copy and narrowed result");
+    Compare(runtime, "map<int,Quaternion> m={1:Quaternion(1,2,3,4)};export bool Probe(){float old=m[1].y++;"
+        "float now=--m[1].x;return old==3&&now==1&&m[1].w==1&&m[1].y==4&&m[1].z==4;}",
+        Bool(true), debug, "integer map quaternion component prefix and postfix");
     const char* copies =
         "Vector3 copy=positions[0];float stored=(positions[0].z=9.0);"
         "return stored==9&&alias[0].x==1&&alias[0].y==2&&alias[0].z==9"
@@ -517,6 +541,11 @@ void MapCompounds(IRuntime& runtime, bool debug)
 
 void Order(IRuntime& runtime, bool debug)
 {
+    Compare(runtime, "int trace=0;map<int,Vector2> m={};float Rhs(){trace=trace*10+1;m[1]=Vector2(2,3);return 7;}"
+        "map<int,Vector2> Owner(){trace=trace*10+2;return m;}int Key(){trace=trace*10+3;m={};return 1;}"
+        "export bool Probe(){map<int,Vector2> saved=m;Owner()[Key()].y+=Rhs();"
+        "return trace==123&&saved[1].x==2&&saved[1].y==10&&!m.contains(1);}",
+        Bool(true), debug, "map vector write snapshots receiver and key after RHS");
     Compare(runtime, "int order=0;list<Vector4> data=[Vector4(1,2,3,4)];"
         "float Rhs(){order=order*10+1;data[0]=Vector4(5,6,7,8);return 2;}"
         "list<Vector4> Target(){order=order*10+2;return data;}"
@@ -559,6 +588,9 @@ void Errors(IRuntime& runtime, bool debug)
         const std::string source = std::string("export int Probe(){\n") + statement + "\nreturn 0;}";
         Compare(runtime, source.c_str(), Outcome(), debug, statement, 2);
     }
+    Compare(runtime, "map<int,Vector3> m={1:Vector3(1,2,3)};int Drop(){m.clear();return 9;}\n"
+        "export int Probe(){\nm[1].z=Drop();return 0;}", Outcome(), debug,
+        "missing map entry after RHS is not reinserted", 3, "29+m.len()");
     Compare(runtime, "array<int> data=array<int>(1,29);\nexport int Probe(){\ndata[1]=7;\nreturn 0;}",
         Outcome(), debug, "failed write retains existing array", 3, "data[0]");
     Compare(runtime, "array<int> data=array<int>(1,29);\nexport int Probe(){\ndata.resize(4294967296);\nreturn 0;}",
