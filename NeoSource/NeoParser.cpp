@@ -2862,7 +2862,7 @@ static SOperand EmitCoreWrite(const std::string& family, bool array, bool field,
         else old = EmitCoreAggregate(array ? "a" + family + "get" : "cellget", readArguments, 0, ar, funs, sourceLine);
     }
     SOperand oldValue = old;
-    if (!whole) oldValue = EmitCoreAggregate(family + "get", &old, component, ar, funs, sourceLine);
+    if (!whole && mode != 0) oldValue = EmitCoreAggregate(family + "get", &old, component, ar, funs, sourceLine);
     SOperand value = arguments[0];
     if (mode != 0)
     {

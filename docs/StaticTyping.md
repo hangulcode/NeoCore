@@ -814,8 +814,13 @@ implicitly interchanged.
 Named component accesses are resolved during type checking and lowered to fixed
 indices. Missing components, such as `Vector2.z`, are compile errors. Assignment,
 numeric compound assignment, and pre/post-increment/decrement write back to the
-containing vector. Scalar results of component mutations reflect the stored
-float32 value; a postfix result preserves the previous component value.
+containing vector. For both `list<Vector3>` and `array<Vector3>`, `positions[i].z = 9.0`
+changes only `z` in the selected element. Every alias of the container sees the
+update. A vector previously copied from that element and other elements initialized
+from the same vector keep their own values. The RHS, container and index are evaluated
+once each, in that order. The same rules apply to `Vector2`, `Vector4` and `Quaternion`.
+Scalar results of component mutations reflect the stored float32 value. A postfix
+result preserves the previous component value.
 
 Vectors copy by value through declarations, assignment, script arguments/returns,
 and struct fields. Language references, including `Vector3&`, component references,

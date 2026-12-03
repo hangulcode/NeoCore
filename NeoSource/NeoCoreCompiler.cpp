@@ -1817,19 +1817,14 @@ private:
         return scriptImplementations_.count(binding) ? internalPrefix_ + "mock_" + std::to_string(binding) : NativeHostCall(binding);
     }
 
-    bool IsArrayWriteTarget(const Expr& target) const
-    {
-        const Expr& owner = target.vectorComponent ? *target.children[0] : target;
-        return owner.kind == ExprKind::Index && IsArray(owner.children[0]->type);
-    }
-
     void HostWriteHelper(Expr& expression, Expr& target, const std::string& operation, TypeId valueType)
     {
         Expr& property = target.vectorComponent ? *target.children[0] : target;
         const bool vectorCompound = IsArithmeticVector(target.type) && operation != "=";
-        const bool arrayElement = IsArrayWriteTarget(target);
-        const bool listElement = target.kind == ExprKind::Index && types_.Get(target.children[0]->type).kind == TypeKind::List
-            && types_.IsNumeric(target.type) && operation != "=";
+        const bool indexed = property.kind == ExprKind::Index;
+        const bool arrayElement = indexed && IsArray(property.children[0]->type);
+        const bool listElement = indexed && types_.Get(property.children[0]->type).kind == TypeKind::List
+            && (target.vectorComponent || (types_.IsNumeric(target.type) && operation != "="));
         if (!property.hostProperty && !target.vectorComponent && !vectorCompound && !arrayElement && !listElement) return;
         if (!property.hostProperty && !arrayElement && !listElement)
         {
@@ -1856,8 +1851,10 @@ private:
             std::string name;
             if (target.vectorComponent || vectorCompound)
             {
+                // 목록 원소와 구조체 필드는 같은 슬롯 읽기·쓰기를 사용하고, 배열은 전용 명령을 쓴다.
+                const bool fieldSlot = listElement || property.kind == ExprKind::Member;
                 name = (arrayElement ? "av" : "v") + std::to_string(VectorSize(property.type))
-                    + (arrayElement ? "write_C" : property.kind == ExprKind::Member ? "fieldwrite_C" : "cellwrite_C")
+                    + (arrayElement ? "write_C" : fieldSlot ? "fieldwrite_C" : "cellwrite_C")
                     + std::to_string(target.vectorComponent ? target.fieldIndex : 4) + "_M" + std::to_string(mode);
                 expression.MutableRare().typedWriteFloat = target.vectorComponent || mode == 3 || mode == 4;
             }

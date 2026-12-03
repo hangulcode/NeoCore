@@ -349,6 +349,22 @@ void Shapes(IRuntime& runtime, bool debug)
 
 void Values(IRuntime& runtime, bool debug)
 {
+    const char* copies =
+        "Vector3 copy=positions[0];float stored=(positions[0].z=9.0);"
+        "return stored==9&&alias[0].x==1&&alias[0].y==2&&alias[0].z==9"
+        "&&positions[1].z==3&&source.z==3&&copy.z==3;}";
+    const std::string start = "export bool Probe(){Vector3 source=Vector3(1,2,3);";
+    Compare(runtime, (start + "list<Vector3> positions=[source,source];list<Vector3> alias=positions;" + copies).c_str(),
+        Bool(true), debug, "list component write changes only the selected vector");
+    Compare(runtime, (start + "array<Vector3> positions=array<Vector3>(2,source);array<Vector3> alias=positions;" + copies).c_str(),
+        Bool(true), debug, "array component write changes only the selected vector");
+    Compare(runtime, "export bool Probe(){list<Vector2> v=[Vector2(2,3)];float stored=(v[0].x=16777217);"
+        "float old=v[0].y++;float now=--v[0].y;return stored==16777216&&v[0].x==stored&&old==3&&now==3;}",
+        Bool(true), debug, "list component write returns float32 values and preserves postfix results");
+    Compare(runtime, "struct Pose{list<Quaternion> rotations;};export bool Probe(){Quaternion q=Quaternion(1,2,3,4);"
+        "Pose pose=Pose([q]);pose.rotations[0].x+=8;Quaternion r=pose.rotations[0];"
+        "return r.w==1&&r.x==10&&r.y==3&&r.z==4&&q.x==2;}",
+        Bool(true), debug, "quaternion component in a list field retains component order");
     Compare(runtime, "export int Probe(){array<int> a=array<int>(1,31);a[0]-=1;a[0]*=3;a[0]/=4;a[0]%=5;a[0]&=7;a[0]|=8;a[0]^=3;a[0]<<=2;a[0]>>=1;int pre=++a[0];int post=a[0]++;int dec=--a[0];int old=a[0]--;return pre*10000+post*1000+dec*100+old*10+a[0];}",
         Int(211108), debug, "all integer array compound and increment modes");
     Compare(runtime, "export float Probe(){array<float> a=array<float>(1,2.5);a[0]+=2;a[0]-=1;a[0]*=4;a[0]/=2;float pre=++a[0];float post=a[0]++;float dec=--a[0];float old=a[0]--;return pre+post+dec+old+a[0];}",
@@ -501,6 +517,13 @@ void MapCompounds(IRuntime& runtime, bool debug)
 
 void Order(IRuntime& runtime, bool debug)
 {
+    Compare(runtime, "int order=0;list<Vector4> data=[Vector4(1,2,3,4)];"
+        "float Rhs(){order=order*10+1;data[0]=Vector4(5,6,7,8);return 2;}"
+        "list<Vector4> Target(){order=order*10+2;return data;}"
+        "int Index(){order=order*10+3;data=[Vector4(0,0,0,0)];return 0;}"
+        "export bool Probe(){list<Vector4> original=data;Target()[Index()].w+=Rhs();"
+        "return order==123&&original[0].x==5&&original[0].w==10&&data[0].w==0;}",
+        Bool(true), debug, "list component write captures RHS, receiver and index once in order");
     Compare(runtime, "int order=0;int Size(){order=order*10+1;return 2;}int Fill(){order=order*10+2;return 7;}export int Probe(){array<int> a=array<int>(Size(),Fill());return order*10+a.len();}", Int(122), debug, "constructor argument order");
     Compare(runtime, "int order=0;array<Vector3> data=array<Vector3>(1);Vector3 Rhs(){order=order*10+1;return Vector3(1,2,3);}array<Vector3> Target(){order=order*10+2;return data;}int Index(){order=order*10+3;return 0;}export int Probe(){Target()[Index()]+=Rhs();return order;}", Int(123), debug, "whole vector RHS target index once");
     Compare(runtime, "int order=0;array<Vector3> data=array<Vector3>(1);float Rhs(){order=order*10+1;return 3;}array<Vector3> Target(){order=order*10+2;return data;}int Index(){order=order*10+3;return 0;}export int Probe(){Target()[Index()].x+=Rhs();return order;}", Int(123), debug, "component RHS target index once");
@@ -521,6 +544,7 @@ void Errors(IRuntime& runtime, bool debug)
         "array<int> a=array<int>(1);int n=a[-1];", "array<float> a=array<float>(1);a[1]=3;",
         "array<Vector3> a=array<Vector3>(1);float n=a[4294967296].x;",
         "array<Vector4> a=array<Vector4>(1);a[2147483648].w+=1;",
+        "list<Vector3> a=[Vector3()];a[1].z=9.0;", "list<Vector3> a=null;a[0].z=9.0;",
         "array<int> a=array<int>(1,7);a[0]/=0;", "array<int> a=array<int>(1,7);a[0]%=0;",
         "array<int> a=array<int>(1,-9223372036854775808);a[0]/=-1;",
         "array<int> a=array<int>(1,-9223372036854775808);a[0]%=-1;",
