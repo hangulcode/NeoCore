@@ -455,10 +455,14 @@ void MapMetadata(IRuntime& runtime, bool debug)
 void IndexedFieldMetadata(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult valid;
-    Check(NeoCore::CompileStaticSource("struct S{int hp;};"
+    Check(NeoCore::CompileStaticSource("struct Health{int hp;};struct S{int hp;Health stats;Vector3 pos;list<int> cargo;};"
         "export void Update(list<S> rows,int i,int n){rows[i].hp+=n;}"
         "export void UpdateMap(map<string,S> rows,string key,int n){rows[key].hp+=n;}"
-        "export void StoreMap(map<int,S> rows,int key,int n){rows[key].hp=n;}", valid), "indexed field IR frontend");
+        "export void StoreMap(map<int,S> rows,int key,int n){rows[key].hp=n;}"
+        "export void StoreStruct(list<S> rows,int i,Health s){rows[i].stats=s;}"
+        "export void StoreVector(map<int,S> rows,int i,Vector3 p){rows[i].pos=p;}"
+        "export void StoreList(map<string,S> rows,string k,list<int> cargo){rows[k].cargo=cargo;}", valid),
+        "indexed field IR frontend");
     if (!valid.success) return;
     const auto& ir = valid.typedIR;
     const auto index = FindOp(ir, NeoCore::IROp::AddAssign);
@@ -475,7 +479,8 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
     if (!program) return;
     struct Access { const char* name; OperationCode lookup; int fieldReads; };
     const Access cases[] = { { "Update", NOP_CLT_READ, 1 }, { "UpdateMap", NOP_MAP_STRING_READ, 1 },
-        { "StoreMap", NOP_MAP_I64_READ, 0 } };
+        { "StoreMap", NOP_MAP_I64_READ, 0 }, { "StoreStruct", NOP_CLT_READ, 0 },
+        { "StoreVector", NOP_MAP_I64_READ, 0 }, { "StoreList", NOP_MAP_STRING_READ, 0 } };
     for (const auto& access : cases)
     {
         const int function = program->FindFunction(access.name);
@@ -487,8 +492,8 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
             const auto& op = program->code[pc];
             if (op.op == NOP_RETURN || op.op == NOP_RETURN_L) break;
             if (op.Code() == access.lookup || (access.lookup == NOP_CLT_READ && op.op == NOP_CLT_READ_L)) ++owners;
-            if (op.Code() == NOP_LIST_I64_LOAD) ++reads;
-            if (op.Code() == NOP_LIST_I64_STORE) ++stores;
+            else if (op.Code() == NOP_LIST_I64_LOAD || op.op == NOP_CLT_READ || op.op == NOP_CLT_READ_L) ++reads;
+            if (op.Code() == NOP_LIST_I64_STORE || op.op == NOP_CLT_MOV || op.op == NOP_CLT_MOV_L) ++stores;
         }
         Check(owners == 1 && reads == access.fieldReads && stores == 1,
             std::string(access.name) + " looks up the row once and only reads the old field for a compound write");
@@ -501,7 +506,7 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
         if (change == 0) node.inputs.pop_back();
         else if (change == 1) node.inputs[1] = node.inputs[2];
         else if (change == 2) node.inputs[2] = node.inputs[1];
-        else node.storage.fields[0] = 1;
+        else node.storage.fields[0] = 4;
         RejectIR(runtime, altered, debug, "invalid list field target " + std::to_string(change));
     }
 }
@@ -743,6 +748,35 @@ void ScalarWrites(IRuntime& runtime, bool debug)
             "bool enabled=(rows[\"a\"].active=true);if(enabled&&rows[\"a\"].active&&rows[\"a\"].label==\"first\""
             "&&result==\"first\"&&value==\"next\")return 1;return 0;}",
             1, "plain scalar field assignment retains the RHS and the stored expression result"},
+        {"struct Health{int hp;};struct State{Health health;list<int> cargo;};struct Ship{State state;};"
+            "State source=State(Health(5),[1]);list<Ship> rows=[Ship(State(Health(2),[0]))];int calls=0;"
+            "int Key(){calls++;rows[0]=Ship(State(Health(50),[0]));source.health.hp=70;source.cargo[0]=3;return 0;}"
+            "export int Probe(){State result=(rows[Key()].state=source);result.health.hp=8;result.cargo[0]=9;"
+            "if(calls!=1||source.health.hp!=70||source.cargo[0]!=9||rows[0].state.cargo[0]!=9)return -1;"
+            "return rows[0].state.health.hp*10+result.health.hp;}",
+            58, "list field snapshots nested struct values before the key and shares their collections"},
+        {"struct Ship{Vector3 pos;};Vector3 source=Vector3(1,2,3);map<string,Ship> rows={};int trace=0;"
+            "Vector3 Rhs(){trace=trace*10+1;return source;}"
+            "map<string,Ship> Owner(){trace=trace*10+2;return rows;}"
+            "string Key(){trace=trace*10+3;rows[\"a\"]=Ship(Vector3(0,0,50));source.z=7;return \"a\";}"
+            "export int Probe(){Vector3 result=(Owner()[Key()].pos=Rhs());result.z=90;"
+            "if(trace!=123||source.z!=7||result.z!=90)return -1;return int(rows[\"a\"].pos.z);}",
+            3, "map vector field evaluates RHS then receiver then key and preserves independent vectors"},
+        {"struct Ship{list<int> cargo;};list<int> shared=[2];map<int,Ship> ships={};"
+            "list<int> Seed(){ships[1]=Ship([50]);return shared;}"
+            "export int Probe(){list<int> result=(ships[1].cargo=Seed());result[0]=7;if(ships[1].cargo[0]!=7)return -1;"
+            "ships[1].cargo[0]=8;list<int> empty=(ships[1].cargo=null);"
+            "if(empty!=null||ships[1].cargo!=null||result[0]!=8)return -2;return shared[0];}",
+            8, "collection assignment can create the target row on the RHS and shares its stored result"},
+        {"import system;struct Bag{map<int,int> counts;set<int> ids;array<int> slots;array32<float> weights;};struct Row{Bag bag;};"
+            "map<int,int> original={0:5};map<int,int> counts=original;list<Row> rows=[Row(Bag(null,null,null,null))];"
+            "int Key(){counts={0:99};return 0;}"
+            "export int Probe(){set<int> ids=set<int>();array<int> slots=array<int>(1,0);array32<float> w=array32<float>(1,0.0);"
+            "rows[Key()].bag.counts=counts;rows[0].bag.ids=ids;rows[0].bag.slots=slots;rows[0].bag.weights=w;"
+            "original[0]=6;ids.add(1);slots[0]=7;w[0]=8.0;"
+            "if(!rows[0].bag.ids.contains(1)||counts[0]!=99)return -1;"
+            "return rows[0].bag.counts[0]+rows[0].bag.slots[0]+int(rows[0].bag.weights[0]);}",
+            21, "nested collection fields retain the RHS reference across rebinding and share mutations"},
         {"struct S{Vector3 value;};export int Probe(){S object=S(Vector3(16777216.0,0.0,0.0));object.value.x+=-16777215.5;if(object.value.x==0.5)return 1;return 0;}",
             1, "struct vector component compound computes in binary64 before float32 storage"},
         {"export int Probe(){array<Vector3> values=array<Vector3>(1,Vector3(16777216.0,0.0,0.0));values[0].x+=-16777215.5;if(values[0].x==0.5)return 1;return 0;}",

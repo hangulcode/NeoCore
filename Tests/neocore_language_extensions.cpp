@@ -204,6 +204,9 @@ int main()
         FailsAtRuntime("struct S{int hp;};map<int,S> m={1:S(4)};int Reset(){m={};return 8;}"
             "export int Probe(){m[1].hp+=Reset();return 0;}",
             "map key not found: 1", "lookup observes a key removed by the RHS", debug);
+        FailsAtRuntime("struct S{list<int> items;};map<int,S> m={1:S([4])};list<int> Reset(){m={};return [8];}"
+            "export int Probe(){m[1].items=Reset();return 0;}",
+            "map key not found: 1", "aggregate field assignment checks the key after the RHS", debug);
         FailsAtRuntime("struct S{int hp;};export int Probe(){map<int,S> m;return --m[0].hp;}",
             "null map", "map field decrement checks a null receiver", debug);
         Reject("struct S{int hp;};export int Probe(){map<int,S> m={};m[1].hp+=true;return 0;}",

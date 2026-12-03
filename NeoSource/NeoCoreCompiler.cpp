@@ -3631,20 +3631,19 @@ private:
         return true;
     }
 
-    bool ScalarStorage(const Expr& expression) const
-    {
-        const Expr* element = nullptr;
-        const IRValueType type = IRType(expression.type);
-        return (type == IRValueType::Int || type == IRValueType::Float || type == IRValueType::Bool
-            || type == IRValueType::String) && ValueStorage(expression, nullptr, &element);
-    }
-
-    bool ScalarMutationIROp(const Expr& expression, IROp& operation) const
+    bool StorageMutationIROp(const Expr& expression, IROp& operation) const
     {
         if (expression.kind != ExprKind::Assignment && expression.kind != ExprKind::Unary) return false;
-        if (!expression.Rare().hostWriteHelper.empty() || !expression.Rare().typedWriteIntrinsic.empty()
-            || !ScalarStorage(*expression.children[0])) return false;
-        if (expression.kind == ExprKind::Assignment && expression.op == "=")
+        if (!expression.Rare().hostWriteHelper.empty() || !expression.Rare().typedWriteIntrinsic.empty()) return false;
+        const Expr& target = *expression.children[0];
+        const bool assign = expression.kind == ExprKind::Assignment && expression.op == "=";
+        const bool scalar = IsScalarValue(target.type);
+        // 목록·맵 원소의 필드 전체를 교체할 때도 우변 복사를 끝낸 뒤 대상 행을 찾는다.
+        if (!scalar && (!assign || target.kind != ExprKind::Member ||
+            !(IsStruct(target.type) || IsVector(target.type) || IsCollection(target.type)))) return false;
+        const Expr* element = nullptr;
+        if (!ValueStorage(target, nullptr, &element) || (!scalar && !element)) return false;
+        if (assign)
         { operation = IROp::Assign; return true; }
         if (!types_.IsNumeric(expression.type)) return false;
         if (expression.kind == ExprKind::Assignment)
@@ -3906,7 +3905,7 @@ private:
                 node.inputs.push_back(ConvertIR(input, function.parameterTypes[i - 1], source));
             }
         }
-        else if (ScalarMutationIROp(expression, node.op))
+        else if (StorageMutationIROp(expression, node.op))
         {
             ValueStorage(*expression.children[0], &node.storage, &indexedElement);
             node.discardResult = expression.discardResult;
@@ -4072,7 +4071,7 @@ private:
         std::string text;
         IROp operation;
         if (allowIR && !bareLogical && !expression.constantInitializer &&
-            (ScalarIROp(expression, operation) || ScalarMutationIROp(expression, operation) || ScalarCollectionIR(expression)
+            (ScalarIROp(expression, operation) || StorageMutationIROp(expression, operation) || ScalarCollectionIR(expression)
                 || (!expression.writeTarget && !expression.assignmentTarget && !expression.branchCondition &&
                     expression.type != InvalidType && types_.Get(expression.type).kind != TypeKind::Void && expression.kind != ExprKind::Name && expression.kind != ExprKind::Literal)
                 || expression.kind == ExprKind::Conditional || expression.outCall || DirectBuiltinCall(expression) || DirectHostCall(expression)
