@@ -3639,13 +3639,10 @@ private:
         if (!expression.Rare().hostWriteHelper.empty() || !expression.Rare().typedWriteIntrinsic.empty()) return false;
         const Expr& target = *expression.children[0];
         const bool assign = expression.kind == ExprKind::Assignment && expression.op == "=";
-        const bool scalar = IsScalarValue(target.type);
-        // 목록·맵 원소의 필드 전체를 교체할 때도 우변 복사를 끝낸 뒤 대상 행을 찾는다.
-        if (!scalar && (!assign || target.kind != ExprKind::Member)) return false;
+        // 구조체 필드의 단순 대입은 필드 타입과 관계없이 우변을 먼저 평가하고 저장 위치를 찾는다.
+        if (!(assign && target.kind == ExprKind::Member) && !IsScalarValue(target.type)) return false;
         const Expr* element = nullptr;
         if (!ValueStorage(target, nullptr, &element)) return false;
-        if (!scalar && types_.Get(target.type).kind != TypeKind::Function &&
-            !(element && (IsStruct(target.type) || IsVector(target.type) || IsCollection(target.type)))) return false;
         if (assign)
         { operation = IROp::Assign; return true; }
         if (!types_.IsNumeric(expression.type)) return false;

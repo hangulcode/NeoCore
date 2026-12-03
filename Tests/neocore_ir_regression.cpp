@@ -761,6 +761,28 @@ void ScalarWrites(IRuntime& runtime, bool debug)
             "State s=State(H(One,0));fn()->int Swap(){s=State(H(One,50));return Nine;}"
             "export int Probe(){s.row.f=Swap();return s.row.f()*100+s.row.tag;}",
             950, "nested callable field resolves its struct after the RHS replaces it"},
+        {"import coroutine;struct Row{coroutine<fn()->void> job;int tag;};list<Row> rows=[Row(null,0)];"
+            "int progress=0;void Work(){progress++;yield;progress+=2;}"
+            "coroutine<fn()->void> Swap(){rows[0]=Row(null,50);return coroutine.create(Work);}"
+            "export int Probe(){coroutine<fn()->void> saved=(rows[0].job=Swap());if(rows[0].job==null)return -1;"
+            "coroutine.resume(saved);coroutine.resume(rows[0].job);return progress*100+rows[0].tag;}",
+            350, "list field and assignment result share the coroutine stored in the replacement row"},
+        {"import system;struct Row{TimeSpan span;int tag;};map<int,Row> rows={};int order=0;"
+            "TimeSpan Swap(){order=order*10+1;rows[1]=Row(null,50);return system.time_span_ms(7);}"
+            "map<int,Row> Owner(){order=order*10+2;return rows;}int Key(){order=order*10+3;return 1;}"
+            "export int Probe(){Owner()[Key()].span=Swap();if(order!=123)return -1;"
+            "return rows[1].span.total_milliseconds()*100+rows[1].tag;}",
+            750, "builtin object field evaluates RHS before receiver and key once each"},
+        {"struct Data{Vector3 pos;list<int> items;};struct Row{Data data;int tag;};struct State{Row row;};"
+            "State s;Data source=Data(Vector3(1,2,3),[4]);"
+            "Data Swap(){s=State(Row(Data(Vector3(),[0]),50));return source;}"
+            "Vector3 SwapPos(){s.row=Row(Data(Vector3(),[0]),60);return source.pos;}"
+            "list<int> SwapItems(){s=State(Row(Data(Vector3(),[0]),70));return source.items;}"
+            "export int Probe(){Data copy=(s.row.data=Swap());copy.pos.z=9;copy.items[0]=6;"
+            "if(s.row.tag!=50||s.row.data.pos.z!=3||s.row.data.items[0]!=6||source.items[0]!=6)return -1;"
+            "s.row.data.pos=SwapPos();source.pos.z=8;if(s.row.tag!=60||s.row.data.pos.z!=3)return -2;"
+            "s.row.data.items=SwapItems();source.items[0]=7;return 10*s.row.tag+s.row.data.items[0];}",
+            707, "nested struct, vector and collection stores resolve the replacement and retain copy semantics"},
         {"struct Health{int hp;};struct State{Health health;list<int> cargo;};struct Ship{State state;};"
             "State source=State(Health(5),[1]);list<Ship> rows=[Ship(State(Health(2),[0]))];int calls=0;"
             "int Key(){calls++;rows[0]=Ship(State(Health(50),[0]));source.health.hp=70;source.cargo[0]=3;return 0;}"
@@ -830,6 +852,9 @@ void ScalarWriteErrors(IRuntime& runtime, bool debug)
 {
     struct Case { const char* source; const char* error; std::int64_t expected; };
     const Case cases[] = {
+        {"import coroutine;struct Row{coroutine<fn()->void> job;};map<int,Row> rows={1:Row(null)};int calls=0;\n"
+            "coroutine<fn()->void> Drop(){calls++;rows.clear();return null;}\nexport int Probe(){\nrows[1].job=Drop();return 0;}\n"
+            "export int State(){return calls*10+rows.len();}", "map key not found: 1", 10},
         {"int target=9;int calls=0;\nint RHS(){calls+=1;return 0;}\nexport int Probe(){\nreturn target/=RHS();\n}"
             "\nexport int State(){return target*10+calls;}", "integer division by zero", 91},
         {"int target=9;int calls=0;\nint RHS(){calls+=1;target=7;return 0;}\nexport int Probe(){\nreturn target%=RHS();\n}"

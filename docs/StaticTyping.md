@@ -159,10 +159,10 @@ truthiness conversion.
 
 Named `int`, `float`, `bool`, and `string` assignments have explicit storage targets
 in IR. Numeric compound assignments and prefix/postfix increment/decrement use the
-same path. A target records a resolved variable and an ordered flat struct-field
-path. This includes local/file variables and parameters,
-and scalar fields of named structs. Scalar collection elements also use typed IR;
-host properties and vector components retain their existing write paths.
+same path. For a plain assignment to any script struct field, the target records
+the root variable or indexed list/map element and the ordered field path.
+Scalar collection elements also use typed IR. Host properties and vector
+components retain their existing write paths.
 
 The RHS finishes before the target path is resolved or a compound assignment reads
 the old target value. Explicit numeric widening precedes the operation. Assignment
@@ -591,9 +591,10 @@ print(total);
 
 The end is exclusive; the optional third expression is the step. This is not a
 C-style three-clause `for`. Ordinary expression operands and call arguments retain
-left-to-right evaluation. Scalar assignments, function-valued field assignments, and
-whole struct, vector, or collection field assignments on list/map elements finish
-the right-hand side before resolving the target. Direct indexed writes evaluate the
+left-to-right evaluation. Scalar assignments and plain assignments (`=`) to any
+script struct field finish the right-hand side before resolving the target.
+This applies to nested fields and to structs stored in lists and maps.
+Direct indexed writes evaluate the
 collection and then its index exactly once after the RHS, for lists, maps, ordinary
 arrays and compact arrays alike. This replaces the inherited left-target-first
 order of plain list/map assignment.
@@ -977,14 +978,13 @@ key once each. If the RHS replaces the entry, the write updates the replacement.
 An index written on both sides is evaluated twice, first on the right.
 Numeric prefix/postfix updates also resolve the target once and return the new
 or old field value, respectively. These rules apply to nested fields.
-The same evaluation order applies when replacing a function, struct, vector, or
-collection field. If `Swap()` replaces the row in `rows[i].callback = Swap()`,
-its returned function is assigned to the replacement row. Similarly,
-`ships[i].items = Load()` finishes `Load()` before looking up `ships[i]`. If the RHS removes the map key, the lookup raises the usual
-missing-key error. Structs and vectors retain value semantics. Collections share
-their references, including collection fields inside a copied struct. When used
-as an expression, the assignment yields the stored value. A standalone assignment
-does not read the field back after writing it.
+Plain assignment follows this order for every field type. For example,
+`rows[i].job = Swap()` stores the returned coroutine in the row present after
+`Swap()` finishes. If the RHS removes the map key, the subsequent lookup raises
+the usual missing-key error. Structs and vectors copy by value. Collection,
+coroutine, and object fields retain their shared identities, including inside a
+copied struct. An assignment expression yields the stored value. A standalone
+assignment does not read the field back after writing it.
 
 Plain list/map writes snapshot a variable RHS only when evaluating the receiver or
 index could change that value. Container element reads are materialized before

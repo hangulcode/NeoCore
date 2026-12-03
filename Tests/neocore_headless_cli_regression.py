@@ -123,6 +123,11 @@ GameObject other=fake.MakeNode();
 other.AddEvent("OnClick",Callback(3));
 fake.Fire(other,7);
 Check(clicks==15&&other.Id!=child.Id);
+struct Link{GameObject target;int tag;};
+list<Link> links=[Link(null,0)];
+GameObject SwapLink(){links[0]=Link(null,50);return other;}
+GameObject saved=(links[0].target=SwapLink());
+Check(links[0].tag==50&&links[0].target!=null&&links[0].target.Id==other.Id&&saved.Id==other.Id);
 Check(Services.Resource.LoadText("missing.json")==null);
 print("HEADLESS_OK");
 '''
