@@ -23,38 +23,56 @@ struct Listener : NeoCore::IDebugListener
 std::string loggedError;
 void CaptureError(const char* message) { loggedError = message; }
 
+void CheckKeyDiagnostic(const std::string& text, const std::string& prefix, const std::string& key,
+    const std::string& reason, std::size_t padding, std::size_t width)
+{
+    const std::size_t end = text.find(reason + " : IP(");
+    Check(text.size() <= 1023 && end != std::string::npos && text.compare(0, prefix.size(), prefix) == 0,
+        "bounded diagnostic preserves the reason and instruction");
+    if (end == std::string::npos || end < prefix.size()) return;
+    const std::string shown = text.substr(prefix.size(), end - prefix.size());
+    if (prefix.size() + key.size() + reason.size() <= 959) {
+        Check(shown == key, "key that fits is unchanged");
+        return;
+    }
+    const std::size_t cut = shown.find("...");
+    Check(cut != std::string::npos && cut >= padding && cut + 3 == shown.size()
+        && cut < key.size() && key.compare(0, cut, shown, 0, cut) == 0 && (cut - padding) % width == 0,
+        "ellipsis follows a complete UTF-8 character from the original key");
+}
+
 void FormattedDiagnostics(NeoCore::Instance& instance, bool debug)
 {
     using namespace NeoCore;
-    const std::string syllable = u8"\uD55C";
-    std::string key;
-    for (int i = 0; i < 400; ++i) key += syllable;
     SetLogHandler(nullptr, CaptureError);
-    loggedError.clear();
-    const Result decoded = instance.Call("Decode", {Scalar::String("{\"" + key + "\":false}")});
-    const std::string reason = "$." + key + ": expected int : IP(";
-    Check(!decoded.ok() && decoded.error.message.compare(0, reason.size(), reason) == 0,
-        "strict JSON diagnostic retains the entire Unicode path and type error");
-    Check(loggedError.compare(0, reason.size(), reason) == 0 &&
-        loggedError.find("\nScript Call Stack:", reason.size()) != std::string::npos,
-        "error hook receives the entire JSON reason followed by the VM stack");
-    if (debug) Check(decoded.error.line == 39 && decoded.error.sourceName == "error-locations.nc",
-        "long JSON diagnostic retains the decode call site");
-
-    key += key;
-    key += key;
-    const std::string prefix = "map key not found: ";
-    loggedError.clear();
-    const Result missing = instance.Call("Lookup", {Scalar::String(key)});
+    for (const std::string unit : {u8"\u00e9", u8"\ud55c", u8"\U0001f600"}) {
+        for (std::size_t bytes : {12u, 939u, 940u, 941u, 942u, 943u, 944u, 945u, 946u, 947u,
+                                  1022u, 1023u, 1024u, 1200u, 4800u}) {
+            const std::size_t padding = bytes % unit.size();
+            std::string key(padding, 'a');
+            while (key.size() < bytes) key += unit;
+            for (bool json : {false, true}) {
+                loggedError.clear();
+                const Result result = json
+                    ? instance.Call("Decode", {Scalar::String("{\"" + key + "\":false}")})
+                    : instance.Call("Lookup", {Scalar::String(key)});
+                Check(!result.ok(), "invalid map key or JSON value returns a script error");
+                const std::string prefix = json ? "$." : "map key not found: ";
+                const std::string reason = json ? ": expected int" : "";
+                CheckKeyDiagnostic(result.error.message, prefix, key, reason, padding, unit.size());
+                CheckKeyDiagnostic(loggedError, prefix, key, reason, padding, unit.size());
+                if (debug) Check(result.error.line == (json ? 39 : 40) && result.error.sourceName == "error-locations.nc",
+                    "bounded diagnostic retains the source location");
+            }
+        }
+    }
+    const std::string longKey(8192, 'k');
+    const Result valid = instance.Call("Decode", {Scalar::String("{\"" + longKey + "\":7}")});
+    Check(valid.ok(), "long keys remain valid JSON input");
+    const Result sibling = instance.Call("Decode", {Scalar::String("{\"" + longKey + "\":7,\"bad\":false}")});
+    Check(!sibling.ok() && sibling.error.message.find("$.bad: expected int") == 0,
+        "a sibling error starts with its own JSON path");
     SetLogHandler(nullptr, nullptr);
-    const std::string full = prefix + key + " : IP(";
-    Check(!missing.ok() && missing.error.message.compare(0, full.size(), full) == 0,
-        "formatted map lookup diagnostic retains the full key");
-    const std::size_t cut = loggedError.find('\n');
-    Check(loggedError.size() <= 4096 && cut != std::string::npos && cut > prefix.size() &&
-        (cut - prefix.size()) % syllable.size() == 0 &&
-        loggedError.compare(0, cut, full, 0, cut) == 0 && loggedError.find("truncated", cut) != std::string::npos,
-        "bounded error hook stops at a complete Unicode character and marks truncation");
 }
 
 void RuntimeErrors(bool debug)

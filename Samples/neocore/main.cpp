@@ -1,4 +1,6 @@
 ﻿#include "NeoCore.h"
+#include "NeoStringLimits.h"
+#include <algorithm>
 #include "NeoCoreCompiler.h"
 #include "NeoCoreModules.h"
 #include "NeoCoreConsoleAccess.h"
@@ -79,6 +81,40 @@ static void PrintError(const NeoCore::Error& error)
     }
     else std::fprintf(stderr, "%s:%d:%d: %s\n", error.sourceName.c_str(),
         error.line, error.column, error.message.c_str());
+}
+
+static void PrintRuntimeError(const NeoCore::Error& error)
+{
+    char buffer[NeoScript::DiagnosticCapacity];
+    char location[40];
+    const int locationBytes = std::snprintf(location, sizeof(location), ":%d:%d: ", error.line, error.column);
+    const size_t header = error.message.find("\nCall stack");
+    const size_t reasonBytes = (std::min)(header, error.message.size());
+    // 원인과 행 번호를 먼저 보존하고 긴 파일 이름은 끝부분을 표시한다.
+    const size_t available = sizeof(buffer) - 8 - static_cast<size_t>(locationBytes);
+    const size_t pathBudget = available - (std::min)(available - 3, reasonBytes);
+    size_t start = 0;
+    if (error.sourceName.size() > pathBudget) {
+        start = error.sourceName.size() - (pathBudget - 3);
+        while (start < error.sourceName.size() && (static_cast<unsigned char>(error.sourceName[start]) & 0xc0) == 0x80)
+            ++start;
+    }
+    NeoScript::AppendDiagnostic(buffer, sizeof(buffer) - 1, 0, "%s%s%s%s",
+        start ? "..." : "", error.sourceName.c_str() + start, location, error.message.c_str());
+#ifdef _WIN32
+    // 텍스트 모드 stderr는 각 LF를 CRLF로 출력한다. 마지막 줄바꿈까지 상한에 포함한다.
+    size_t wireBytes = 2;
+    size_t i = 0;
+    for (; buffer[i]; ++i) {
+        wireBytes += buffer[i] == '\n' ? 2 : 1;
+        if (wireBytes > sizeof(buffer) - 1) break;
+    }
+    if (buffer[i]) {
+        const size_t cut = NeoScript::DiagnosticPrefix(buffer, i - 3);
+        std::memcpy(buffer + cut, "...", sizeof("..."));
+    }
+#endif
+    std::fprintf(stderr, "%s\n", buffer);
 }
 
 static FILE* Open(const std::string& path)
@@ -435,7 +471,7 @@ static int Execute(const std::string& mode, const std::string& argument,
         { std::puts("Expected division-by-zero error handled."); return 0; }
         std::fprintf(stderr, "expected division-by-zero error was not observed\n"); return 1;
     }
-    if (!result.ok()) { PrintError(result.error); return 1; }
+    if (!result.ok()) { PrintRuntimeError(result.error); return 1; }
     if (result.suspended()) { std::fprintf(stderr, "script is still suspended after the console wait limit\n"); return 1; }
     if (sample)
     {

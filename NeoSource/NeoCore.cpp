@@ -12,6 +12,7 @@
 #include "NeoCoreInstanceContext.h"
 #include "NeoCoreValueBoundary.h"
 #include "NeoScript.h"
+#include "NeoStringLimits.h"
 #include <stdexcept>
 #include <cmath>
 #include <limits>
@@ -993,7 +994,7 @@ std::string Program::ToJson(const Scalar& value, Error& error, bool sortKeys)
             throw std::invalid_argument("value cannot be encoded as JSON");
         if(value.kind()==Scalar::Kind::Null) return "null";
         const auto raw=BoundaryAccess::Copy(*impl_->runtime,types,type,impl_,value);
-        const auto normalized=ConvertJsonValue(*impl_->runtime,types,type,impl_,raw,false,false,"$",0);
+        const auto normalized=ConvertJsonValue(*impl_->runtime,types,type,impl_,raw,false,false);
         std::string result;
         std::vector<std::string> warnings;
         if(!NeoCoreBackend::EncodeJson(normalized,sortKeys,result,error.message,warnings)) return std::string();

@@ -1,4 +1,5 @@
-﻿#include "ConsoleTooling.h"
+﻿#include "NeoStringLimits.h"
+#include "ConsoleTooling.h"
 #include "ConsoleHost.h"
 #include "HttpTransport.h"
 #include "../../NeoSource/NeoCoreDebugger.h"
@@ -653,7 +654,10 @@ public:
         if (!result.ok())
         {
             lastStopError = result.error.message;
-            if (!lastStopError.empty()) SendErrorOutput(lastStopError + "\n");
+            if (!lastStopError.empty()) {
+                if (lastStopError.size() + 1 < NeoScript::DiagnosticCapacity) SendErrorOutput(lastStopError + "\n");
+                else SendErrorOutput(lastStopError);
+            }
         }
         if (pendingStop) { PublishStopped(); return; }
         if (!paused && !terminated)

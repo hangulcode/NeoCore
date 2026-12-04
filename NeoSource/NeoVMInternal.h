@@ -1409,7 +1409,8 @@ public:
 	static bool CallApi(int index, CNeoVMWorker* pWorker, ValueRef receiver, short args);
 	static const char* ApiName(int index);
 	static void InitLib();
-	void SetError(const std::string& msg);
+	void SetError(const char* msg, size_t size);
+	void SetError(const char* msg) { SetError(msg, std::strlen(msg)); }
 public:
 	CNeoVM();
 	~CNeoVM();
@@ -1421,7 +1422,6 @@ public:
 	bool IsLastErrorMsg() { return (_sErrorMsgDetail.empty() == false); }
 	// _pErrorMsg 까지 비운다: 이게 남아 있으면 SetError 가 계속 무시되어 첫 에러가 고정된다.
 	void ClearLastErrorMsg() { _bError = false; _sErrorMsgDetail.clear(); _pErrorMsg.clear(); }
-	void SetLastErrorMsg(const char* msg) { SetError(msg != nullptr ? std::string(msg) : std::string()); }
 	void Var_ReleaseInternal(ValueRef d);
 
 	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, void* pBuffer, int iSize, bool blMainWorker = true, bool init = false, int iStackSize = 50 * 1024); // 0 is error

@@ -367,6 +367,29 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 2
 
+            long_key = root / "long-key.nc"
+            key = "\ud55c\U0001f600" * 700
+            long_key.write_text("import system;\nmap<string,int> data=system.jsonDecode<map<string,int>>("
+                                + json.dumps(json.dumps({key: False}, ensure_ascii=False), ensure_ascii=False)
+                                + ");\n", encoding="utf-8")
+            cli = subprocess.run([str(exe), "--debug", "--file", str(long_key)], capture_output=True, timeout=10)
+            assert cli.returncode == 1 and len(cli.stderr) <= 1023, cli.stderr
+            assert "...: expected int : IP(" in cli.stderr.decode("utf-8"), cli.stderr
+            dap = start()
+            initialize(dap)
+            launch(dap, long_key, library)
+            dap.response(dap.request("configurationDone"))
+            dap.stop("exception")
+            output = next(m["body"]["output"] for m in dap.history if m.get("event") == "output"
+                          and m["body"].get("category") == "stderr" and "expected int" in m["body"]["output"])
+            assert len(output.encode("utf-8")) <= 1023, output
+            description = dap.response(dap.request("exceptionInfo"))["body"]["description"]
+            assert len(description.encode("utf-8")) <= 1023 and "...: expected int" in description, description
+            assert key.startswith(description.split("...:", 1)[0].split("$.", 1)[1]), description
+            dap.response(dap.request("disconnect"))
+            dap.exit_cleanly()
+            checks += 5
+
             # 한 단계 건너뛰기 중 자식 함수 중단점도 지키며, 호출자 프레임에 전역을 표시한다.
             calls = root / "stepping.nc"
             calls.write_text(

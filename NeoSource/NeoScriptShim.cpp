@@ -1345,7 +1345,10 @@ void RuntimeImpl::NativeFail(InstanceHandle h, int32_t code, StringView message)
     if (InstanceRec* instance = resolveInstance(h))
         if (instance->worker) static_cast<CNeoVMWorker*>(instance->worker)->RememberErrorLocation();
     if (m_vm)
-        m_vm->SetLastErrorMsg(message.empty() ? "native call failed" : message.str().c_str());
+    {
+        if (message.empty()) message = "native call failed";
+        m_vm->SetError(message.data(), message.size());
+    }
     if (code != 0)
         if (InstanceRec* inst = resolveInstance(h))
             if (inst->failCode == 0) inst->failCode = code;

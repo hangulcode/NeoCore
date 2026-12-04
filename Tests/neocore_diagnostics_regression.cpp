@@ -54,7 +54,8 @@ void Host() {
     NeoCore::HostBindings bindings(schema,[](void* p,NeoCore::TypeId,NeoCore::ObjectHandle)->void* {return p;},&alive);
     Require(bindings.BindGlobal("counter",NeoCore::ObjectHandle(1)),"bind global");
     Require(bindings.Bind(method,[](NeoCore::HostCall& call){call.CallScript("Inner");call.ReturnInt(0);return true;}),"reenter");
-    Require(bindings.Bind(target,[](NeoCore::HostCall& call){call.Fail("receiver failed");return false;}),"target");
+    std::string hostMessage = "receiver failed";
+    Require(bindings.Bind(target,[&](NeoCore::HostCall& call){call.Fail(hostMessage);return false;}),"target");
     const auto property = schema.FindProperty(object,"Value");
     bindings.Bind(property->getter,[](NeoCore::HostCall& call){call.ReturnInt(1);return true;});
     bindings.Bind(property->setter,[](NeoCore::HostCall&){return true;});
@@ -74,6 +75,12 @@ void Host() {
     Require(!failure.ok() && failure.error.line==8,"multiline receiver location: "+failure.error.message);
     failure=program->Call("Compound");
     Require(!failure.ok() && failure.error.line==12,"multiline compound receiver location: "+failure.error.message);
+    for (int i=0; i<1000; ++i) hostMessage += u8"\ud55c";
+    failure=program->Call("Receiver");
+    const auto cut=failure.error.message.find("... : IP(");
+    Require(!failure.ok() && failure.error.message.size()<=1023 && cut!=std::string::npos
+        && cut>=15 && (cut-15)%3==0 && hostMessage.compare(0,cut,failure.error.message,0,cut)==0
+        && failure.error.sourceName=="host.nc" && failure.error.line==8, "direct host error preserves UTF-8 and location");
 }
 void Retention() {
     NeoCore::Error error;

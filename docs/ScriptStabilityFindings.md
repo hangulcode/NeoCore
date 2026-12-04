@@ -11,7 +11,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | ID | Regression coverage |
 | --- | --- |
 | NC-028 | The compiler calculates backward branch offsets in signed instruction units. Range loops, list iteration and a `while` controlled by a bool variable run from source on Win32 and Android ARMv7 under QEMU, with and without debug metadata. A comparison-based `while` is the control. [Static regression](../Tests/neocore_static_regression.cpp) |
-| NC-045 | The script error retains the full UTF-8 message, including long JSON paths and map keys. The bounded log callback truncates at a character boundary. The regression covers compilation and loading a saved image. [Error location regression](../Tests/neocore_error_locations.cpp) |
+| NC-045 | Runtime error text and log callbacks carry at most 1,023 UTF-8 bytes. Long JSON keys are shortened before the reason and source location. Source and saved-image tests cover character boundaries. [Error location regression](../Tests/neocore_error_locations.cpp) |
 | NC-048 | Recursive and indirect calls to the same closure share its latest captured state. Tests cover scalar updates, rebinding reference and value types, native callback reentry, suspension and error unwinding. [Language regressions](../Tests/neocore_language_extensions.cpp) |
 | NC-049 | On the first resume, a coroutine installs captures in its own frame. A separate test resumes a closure with integer and string captures through a yield, closes the coroutine, and calls the same closure directly. [Coroutine regression](../Tests/neocore_language_extensions.cpp) |
 
@@ -165,15 +165,11 @@ python bulk_snapshots.py
 Pop-Location
 ```
 
-## NC-045 follow-up: restore bounded stack-buffer diagnostics (pending)
+## NC-045 bounded runtime diagnostics
 
-**Status:** Design request only; not implemented or retested in this entry. See [GitHub issue #1](https://github.com/hangulcode/NeoCore/issues/1).
+Runtime error formatting uses 1 KiB stack-local character arrays, including the terminating NUL. The VM reserves 64 bytes after the reason for the instruction and line. Long JSON paths are shortened before the reason. Truncation leaves complete UTF-8 code points followed by three ASCII dots. The same byte ceiling applies to the rendered call stack, host error messages, log callbacks and debugger exception descriptions. Valid JSON keys may exceed the diagnostic limit.
 
-The NC-045 fix changed runtime error formatting from a fixed-size local stack buffer to a dynamically sized `std::string`. **Requested change: restore the original stack-local fixed-size character-buffer approach instead of using a dynamically allocated `std::string` for formatting error messages**, while correcting the unsafe aspects of the original implementation. An error diagnostic must have a firm upper bound; very long JSON field names/paths should not trigger proportional diagnostic allocations or force log/debugger consumers to handle megabytes of text.
-
-**Implementation guidance:** Use an explicitly bounded stack buffer (prefer the existing 1 KiB size unless review of downstream interfaces justifies 2 or 4 KiB), with `snprintf`/`vsnprintf` and the correct buffer capacity on every platform; never use unbounded `sprintf`. Guarantee NUL termination and valid UTF-8 when truncating; indicate omission with `...`. Preserve the actionable reason (e.g. `expected int`) and source location, preferably by limiting the variable-length JSON field/path portion before formatting. Apply a consistent overall diagnostic limit to direct `SetError` paths as well. Do not reintroduce the NC-045 Linux crash or Windows broken/truncated reason. This is an error-output limit, not a global JSON parser input limit.
-
-**Acceptance:** Reproduce NC-045 with a long Korean UTF-8 key and wrong JSON type on Windows and Linux, without process termination; verify valid UTF-8, retained `expected int`, and the byte limit for short, boundary-sized and oversized inputs. Cover formatted and direct error paths and relevant log/debugger consumers. Preserve the existing NC-045 regression coverage.
+The [error-location regression](../Tests/neocore_error_locations.cpp) covers short, boundary-sized and oversized keys in source and saved images. It checks 2-, 3- and 4-byte characters, the type error and the source location. The [host diagnostic regression](../Tests/neocore_diagnostics_regression.cpp) and [debug adapter regression](../Tests/debug_adapter_regression.py) also check delivered error messages. See [issue #1](https://github.com/hangulcode/NeoCore/issues/1).
 
 ## Next review
 

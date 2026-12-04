@@ -1,5 +1,6 @@
 ﻿#include <cassert>
 #include "NeoCoreHostRuntime.h"
+#include "NeoStringLimits.h"
 #include "NeoCoreHostBridge.h"
 #include "NeoCoreInstanceContext.h"
 #include "NeoCoreValueBoundary.h"
@@ -182,7 +183,12 @@ struct HostCall::Impl
     std::vector<char> outputSet;
     std::string error;
 
-    void Fail(const std::string& message) { if (error.empty()) error = message.empty() ? "host call failed" : message; }
+    void Fail(const std::string& message)
+    {
+        if (!error.empty()) return;
+        if (message.empty()) error = "host call failed";
+        else NeoScript::AssignDiagnosticReason(error, message.data(), message.size());
+    }
     void* ResolveReceiver()
     {
         receiverPointer = HostRuntimeAccess::Resolve(*entry->state, entry->binding->ownerType, receiver);
@@ -515,7 +521,11 @@ bool HostRuntimeAccess::Dispatch(NeoScript::CallContext& ctx, NeoScript::StringV
         if (!call.impl_->error.empty()) { ctx.fail(0, call.impl_->error); return false; }
         return true;
     }
-    catch (const std::exception& error) { ctx.fail(0, std::string("host exception: ") + error.what()); }
+    catch (const std::exception& error) {
+        char message[NeoScript::DiagnosticCapacity];
+        NeoScript::AppendDiagnostic(message, sizeof(message), 0, "host exception: %s", error.what());
+        ctx.fail(0, message);
+    }
     catch (...) { ctx.fail(0, "host exception"); }
     return false;
 }

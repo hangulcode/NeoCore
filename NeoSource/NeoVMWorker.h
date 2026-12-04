@@ -174,7 +174,7 @@ private:
     void StopDebug(int iOPIndex, NeoDebugStopReason reason);
 	void ResetFaultStateForNewExecution();
     int GetFunctionIndexFromCodeOffset(int codeOffset);
-	std::string FormatErrorDetail(int currentOpIndex);
+	void FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity]);
 	NEOS_FORCEINLINE int GetCodeptr() { return (int)((const u8*)_pCodeCurrent - _pCodeBegin); }
 	NEOS_FORCEINLINE void SetCodePtr(int off) { _pCodeCurrent = (const SVMOperation*)(_pCodeBegin + off); }
 	// 점프 offset 은 op(SVMOperation) 단위. SVMOperation* 포인터 산술로 op 수만큼 이동.

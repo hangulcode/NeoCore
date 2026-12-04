@@ -16,7 +16,10 @@ NEOS_NOINLINE void StoreMapReference(ValueRef result, ValueRef found)
 // 키가 없을 때의 오류 문자열 생성은 드문 경로다. 핫 핸들러에 std::string 임시와 그 해제 코드를 남기지 않는다.
 NEOS_NOINLINE void MapKeyNotFound(VarInfo* key, VAR_TYPE keyType)
 {
-    SetErrorFormat("map key not found: %s", ToString(ValueRef(key, keyType)).c_str());
+    if (keyType == VAR_STRING)
+        SetErrorFormat("map key not found: %s", key->_str ? key->_str->_str.c_str() : "null");
+    else
+        SetErrorFormat("map key not found: %lld", static_cast<long long>(key->_int));
 }
 
 template<bool StringKey>

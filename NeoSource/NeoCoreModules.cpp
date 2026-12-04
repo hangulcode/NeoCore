@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreModules.h"
+#include "NeoStringLimits.h"
 
 #include "NeoCoreCompiler.h"
 #include "NeoCoreApi.h"
@@ -899,7 +900,7 @@ void ModuleBundle::Translate(Error& error) const
         }
     }
     if (!error.stackTrace.empty() && error.line > 0 && static_cast<std::size_t>(error.line) <= lines.size()) {
-        const auto header = error.message.find(" : IP(");
+        const auto header = error.message.rfind(" : IP(", error.message.rfind("\nScript Call Stack:"));
         if (header != std::string::npos) {
             const auto end = error.message.find('\n', header);
             const ModuleSourceLine& origin = lines[error.line - 1];
@@ -910,15 +911,19 @@ void ModuleBundle::Translate(Error& error) const
         }
     }
     if (!error.stackTrace.empty()) {
-        const auto marker = error.message.find("\nScript Call Stack:");
-        if (marker != std::string::npos) error.message.erase(marker);
-        error.message += "\nCall stack (innermost first):";
+        char detail[NeoScript::DiagnosticCapacity];
+        const auto marker = error.message.rfind("\nScript Call Stack:");
+        const auto length = std::min<std::size_t>(marker, error.message.size());
+        size_t used = NeoScript::AppendDiagnostic(detail, sizeof(detail), 0, "%.*s\nCall stack (innermost first):",
+            static_cast<int>(length), error.message.c_str());
         for (const auto& frame : error.stackTrace) {
-            error.message += "\n  " + frame.functionName + " at " +
-                (frame.sourceName.empty() ? "<unknown>" : frame.sourceName) + ":" + std::to_string(frame.line) +
-                " [IP(" + std::to_string(frame.instruction) + ")]";
+            if (used >= sizeof(detail)) break;
+            used = NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\n  %s at %s:%u [IP(%d)]",
+                frame.functionName.c_str(), frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str(),
+                static_cast<unsigned>(frame.line), frame.instruction);
         }
-        if (error.stackTruncated) error.message += "\n  ... middle frames omitted";
+        if (error.stackTruncated) NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\n  ... middle frames omitted");
+        error.message.assign(detail);
     }
     if (error.line <= 0 || static_cast<std::size_t>(error.line) > lines.size()) return;
     // VM이 붙인 위치 표기도 모듈 원본 행으로 되돌린다. 오류 본문의 임의 숫자는 바꾸지 않는다.
@@ -945,6 +950,10 @@ void ModuleBundle::Translate(Error& error) const
             const std::size_t next = error.message.find('\n', begin);
             if (next == std::string::npos) break;
             begin = next + 1;
+        }
+        if (error.message.size() >= NeoScript::DiagnosticCapacity) {
+            error.message.resize(NeoScript::DiagnosticPrefix(error.message.data(), NeoScript::DiagnosticCapacity - sizeof("...")));
+            error.message += "...";
         }
     }
     const ModuleSourceLine& location = lines[static_cast<std::size_t>(error.line - 1)];

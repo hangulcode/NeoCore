@@ -47,6 +47,7 @@ bool ReturnValue(NeoScript::CallContext& context, const ValuePtr& value);
 ValuePtr MakeValue(NeoScript::IRuntime& runtime, const ValueData& data, const std::shared_ptr<void>& lifetime);
 ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStorage storage, const std::shared_ptr<void>& lifetime);
 bool ReadValue(const ValuePtr& value, ValueData& data);
+const std::string* BorrowString(const ValuePtr& value);
 std::size_t ValueSize(const ValuePtr& value);
 ValuePtr ValueAt(const ValuePtr& value, std::size_t index);
 ValuePtr ValueKeyAt(const ValuePtr& value, std::size_t index);

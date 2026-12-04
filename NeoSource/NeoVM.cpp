@@ -2222,15 +2222,15 @@ CNeoVM::~CNeoVM()
 	PublishNeoVMAllocStatValue(g_iNeoVMStringIdleBytes, m_sPublishedAllocStats.stringIdleBytes, 0);
 }
 
-void CNeoVM::SetError(const std::string& msg)
+void CNeoVM::SetError(const char* msg, size_t size)
 {
 	if (_bError)
 	{	// already error msg
 		return;
 	}
-	if (msg.empty() == false)
+	if (size)
 	{
-		_pErrorMsg = msg;
+		AssignDiagnosticReason(_pErrorMsg, msg, size);
 		_bError = true;
 	}
 	else
@@ -2248,7 +2248,7 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, void* pBuffer, int iS
 	CNeoVMProgram* pProgram = CNeoVMProgram::Create(pBuffer, iSize, &err);
 	if (pProgram == nullptr)
 	{
-		SetError(err);
+		SetError(err.data(), err.size());
 		return nullptr;
 	}
 

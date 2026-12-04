@@ -658,27 +658,12 @@ NEOS_FORCEINLINE bool handle_NONE(const SVMOperation& OP) {
 NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     if (m_jobCancelled) return true;
     const int actualIndex = _isErrorOPIndex;
-    const std::string detail = FormatErrorDetail(actualIndex);
+    char detail[DiagnosticCapacity];
+    FormatErrorDetail(actualIndex, detail);
     if (GetVM()->_sErrorMsgDetail.empty())
-        GetVM()->_sErrorMsgDetail = detail;
-
-    // Report the VM error even when a debugger converts execution into a
-    // fault snapshot.  Keep the VM log payload bounded as well; the editor
-    // log stores only its first line.
-    if (NeoVMSystem::m_pFunError) {
-        static const size_t kMaxErrorLogLength = 4096;
-        if (detail.size() > kMaxErrorLogLength)
-        {
-            static const char suffix[] = "\n... Error detail truncated in log";
-            const size_t prefix = utf_string::UTF8PrefixBytes(detail, kMaxErrorLogLength - (sizeof(suffix) - 1));
-            std::string logDetail = detail.substr(0, prefix) + suffix;
-            NeoVMSystem::m_pFunError(logDetail.c_str());
-        }
-        else
-        {
-            NeoVMSystem::m_pFunError(detail.c_str());
-        }
-    }
+        GetVM()->_sErrorMsgDetail.assign(detail);
+    if (NeoVMSystem::m_pFunError)
+        NeoVMSystem::m_pFunError(detail);
 
     if (m_pDebugListener || m_iDebugBreakCount > 0 || m_eDebugRunMode != DBG_CONTINUE || m_bDebugPauseRequested)
     {

@@ -504,7 +504,7 @@ int CNeoVMWorker::GetFunctionIndexFromCodeOffset(int codeOffset)
 	}
 	return iFind;
 }
-std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
+void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity])
 {
 	// 오류 보고가 다시 대량 할당을 일으키지 않도록 총 64 프레임까지만 보인다.
 	// 현재 프레임을 포함한 앞 32개와 가장 오래된 뒤 32개를 남겨 재귀의 양 끝을
@@ -515,27 +515,19 @@ std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
 
 	const int sourceIndex = m_iLastErrorSourceOPIndex >= 0 ? m_iLastErrorSourceOPIndex : currentOpIndex;
 	const int line = IsDebugInfo() ? GetDebugLine(sourceIndex) : -1;
-	std::string trace = GetVM()->_pErrorMsg;
-	trace += " : IP(" + std::to_string(sourceIndex) + "), Line(" + std::to_string(line) + ")";
-	trace += "\nScript Call Stack:";
+	size_t used = AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(%d)\nScript Call Stack:",
+		GetVM()->_pErrorMsg.c_str(), sourceIndex, line);
 	int visibleFrame = 0;
 
 	auto appendFrame = [&](int, int opIndex, int stackBase)
 	{
-		if (IsGeneratedHelperOp(opIndex)) return;
-		int functionId = GetFunctionIndexFromCodeOffset(opIndex * (int)sizeof(SVMOperation));
-		std::string functionName;
-		if (functionId >= 0)
-		{
-			auto itName = _pProgram->debugFunctionNames.find(functionId);
-			if (itName != _pProgram->debugFunctionNames.end())
-				functionName = itName->second;
-		}
-		if (functionName.empty())
-		{
-			functionName = "function#";
-			functionName += std::to_string(functionId);
-		}
+		if (used >= sizeof(trace) || IsGeneratedHelperOp(opIndex)) return;
+		const int functionId = GetFunctionIndexFromCodeOffset(opIndex * (int)sizeof(SVMOperation));
+		auto name = _pProgram->debugFunctionNames.find(functionId);
+		if (name != _pProgram->debugFunctionNames.end() && !name->second.empty())
+			used = AppendDiagnostic(trace, sizeof(trace), used, "\n  #%d %s", visibleFrame++, name->second.c_str());
+		else
+			used = AppendDiagnostic(trace, sizeof(trace), used, "\n  #%d function#%d", visibleFrame++, functionId);
 
 		int file = -1;
 		int line = -1;
@@ -546,52 +538,29 @@ std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
 			line = dbg[opIndex]._lineseq;
 		}
 
-		trace += "\n  #";
-		trace += std::to_string(visibleFrame++);
-		trace += " ";
-		trace += functionName;
-		trace += " : IP(";
-		trace += std::to_string(opIndex);
-		trace += "), File(";
-		trace += std::to_string(file);
-		trace += "), Line(";
-		trace += std::to_string(line);
-		trace += "), SP(";
-		trace += std::to_string(stackBase);
-		trace += ")";
+		used = AppendDiagnostic(trace, sizeof(trace), used, " : IP(%d), File(%d), Line(%d), SP(%d)", opIndex, file, line, stackBase);
 
 		if (functionId >= 0 && functionId < (int)Functions().size())
 		{
 			const SFunctionTable& fun = Functions()[functionId];
-			trace += ", Args[";
-			for (int argIndex = 0; argIndex < fun._argsCount; ++argIndex)
+			used = AppendDiagnostic(trace, sizeof(trace), used, ", Args[");
+			const auto names = _pProgram->debugVarNames.find(functionId);
+			for (int argIndex = 0; argIndex < fun._argsCount && used < sizeof(trace); ++argIndex)
 			{
-				if (argIndex > 0)
-					trace += ", ";
-
-				int varIndex = stackBase + 1 + argIndex;
-				std::string argName;
-				auto itFunNames = _pProgram->debugVarNames.find(functionId);
-				if (itFunNames != _pProgram->debugVarNames.end())
+				const char* name = nullptr;
+				if (names != _pProgram->debugVarNames.end())
 				{
-					auto itName = itFunNames->second.find(1 + argIndex);
-					if (itName != itFunNames->second.end())
-						argName = itName->second;
+					const auto found = names->second.find(1 + argIndex);
+					if (found != names->second.end() && !found->second.empty()) name = found->second.c_str();
 				}
-				if (argName.empty())
-				{
-					argName = "arg";
-					argName += std::to_string(argIndex + 1);
-				}
-
-				trace += argName;
-				trace += ":";
-				if (varIndex >= 0 && varIndex < (int)m_pVarStack_Base->size())
-					trace += GetDataType(ValueRef((m_pVarStackData + (varIndex)), fun._slotTypes[1 + argIndex]).GetType());
-				else
-					trace += "out_of_range";
+				if (name) used = AppendDiagnostic(trace, sizeof(trace), used, "%s%s:", argIndex ? ", " : "", name);
+				else used = AppendDiagnostic(trace, sizeof(trace), used, "%sarg%d:", argIndex ? ", " : "", argIndex + 1);
+				const int slot = stackBase + 1 + argIndex;
+				const bool valid = slot >= 0 && slot < (int)m_pVarStack_Base->size();
+				used = AppendDiagnostic(trace, sizeof(trace), used, "%s", valid
+					? GetDataType(ValueRef(m_pVarStackData + slot, fun._slotTypes[1 + argIndex]).GetType()).c_str() : "out_of_range");
 			}
-			trace += "]";
+			used = AppendDiagnostic(trace, sizeof(trace), used, "]");
 		}
 	};
 
@@ -600,7 +569,7 @@ std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
 	appendFrame(0, currentOpIndex, _iSP_Vars);
 
 	if (m_pCallStack == nullptr)
-		return trace;
+		return;
 
 	const int callFrameCount = (int)m_pCallStack->size();
 	const int totalFrameCount = callFrameCount + 1; // 현재 실행 프레임 포함
@@ -615,7 +584,7 @@ std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
 				--opIndex;
 			appendFrame(callFrameCount - i, opIndex, cs._iSP_Vars);
 		}
-		return trace;
+		return;
 	}
 
 	for (int i = callFrameCount - 1; i >= callFrameCount - headCallFrameCount; --i)
@@ -628,9 +597,7 @@ std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
 	}
 
 	const int omitted = totalFrameCount - kMaxFrames;
-	trace += "\n  ... ";
-	trace += std::to_string(omitted);
-	trace += " frames omitted";
+	used = AppendDiagnostic(trace, sizeof(trace), used, "\n  ... %d frames omitted", omitted);
 
 	for (int i = kTailFrames - 1; i >= 0; --i)
 	{
@@ -640,7 +607,7 @@ std::string CNeoVMWorker::FormatErrorDetail(int currentOpIndex)
 			--opIndex;
 		appendFrame(callFrameCount - i, opIndex, cs._iSP_Vars);
 	}
-	return trace;
+	return;
 }
 bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
 {
@@ -728,7 +695,7 @@ void CNeoVMWorker::SetError(const char* pErrMsg)
 	if (m_jobCancelled) { SetCodePtr(0); return; }
 	RememberErrorLocation();
 	SetCodePtr(0); // Jump To Error
-	GetVM()->SetError(std::string(pErrMsg));
+	GetVM()->SetError(pErrMsg);
 }
 void CNeoVMWorker::RememberErrorLocation()
 {
@@ -835,18 +802,18 @@ void CNeoVMWorker::SetErrorUnsupport(const char* pErrMsg, ValueRef p)
 }
 void CNeoVMWorker::SetErrorFormat(const char* fmt, ...)
 {
+	char buffer[DiagnosticCapacity];
 	va_list ap;
 	va_start(ap, fmt);
-	const int size = vsnprintf(nullptr, 0, fmt, ap);
+	const int written = vsnprintf(buffer, sizeof(buffer), fmt, ap);
 	va_end(ap);
-	if (size < 0) { SetError(RTE_EXCEPTION); return; }
-
-	std::string message(static_cast<size_t>(size) + 1, '\0');
-	va_start(ap, fmt);
-	const int written = vsnprintf(&message[0], message.size(), fmt, ap);
-	va_end(ap);
-	if (written != size) { SetError(RTE_EXCEPTION); return; }
-	SetError(message.c_str());
+	if (written < 0) { SetError(RTE_EXCEPTION); return; }
+	if (static_cast<size_t>(written) >= sizeof(buffer))
+	{
+		const size_t cut = DiagnosticPrefix(buffer, sizeof(buffer) - sizeof("..."));
+		std::memcpy(buffer + cut, "...", sizeof("..."));
+	}
+	SetError(buffer);
 }
 
 // ─── 실행 컨텍스트(풀) 기반 최상위 실행/재개 ──────────────────────────────
@@ -2107,7 +2074,9 @@ NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 		try { throw; }
 		catch (const std::length_error& error) { SetError(error.what()); }
 		catch (...) { SetError(RTE_EXCEPTION); }
-		GetVM()->_sErrorMsgDetail = FormatErrorDetail(_isErrorOPIndex);
+		char detail[DiagnosticCapacity];
+		FormatErrorDetail(_isErrorOPIndex, detail);
+		GetVM()->_sErrorMsgDetail.assign(detail);
 		if (m_pDebugListener || m_iDebugBreakCount > 0 || m_eDebugRunMode != DBG_CONTINUE || m_bDebugPauseRequested)
 		{
 			if (_isErrorOPIndex >= 0 && _isErrorOPIndex < (int)DebugData().size())
