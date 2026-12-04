@@ -165,6 +165,16 @@ python bulk_snapshots.py
 Pop-Location
 ```
 
+## NC-045 follow-up: bound diagnostic output (pending)
+
+**Status:** Design request only; not implemented or retested in this entry. See [GitHub issue #1](https://github.com/hangulcode/NeoCore/issues/1).
+
+The NC-045 fix replaced fixed-size stack formatting buffers with dynamically allocated `std::string` messages, preventing the original truncation and unsafe formatting behavior. However, this does **not** imply that runtime diagnostics should have unlimited length. A very long JSON field name/path should not force a proportionally large error-message allocation or require logs, debugger clients, and other consumers to handle megabytes of diagnostic text.
+
+**Requested follow-up:** Define an explicit overall diagnostic byte limit (proposed 4 KiB; consider 1–4 KiB based on existing interfaces), independent of whether storage is stack-allocated or dynamic. Bound formatting allocations, including `SetErrorFormat`, and apply the limit consistently to direct `SetError` paths. Truncate variable-length field/path context at valid UTF-8 boundaries, mark truncation with an ellipsis, and preserve the actionable reason (e.g. `expected int`) and source location. Keep all delivered output within the limit. Do not introduce unbounded formatting calls or buffer overflow. This is a diagnostic-output policy, **not** a JSON parser input-size limit.
+
+**Acceptance:** Reproduce the NC-045 long Korean-key wrong-type case on Windows and Linux without a crash; assert valid UTF-8, preservation of the error reason, and the byte ceiling for short, boundary-sized, and oversized inputs. Cover both formatted and direct error paths, and relevant log/debugger consumers. Keep the existing NC-045 fix verification intact.
+
 ## Next review
 
 1. For **NC-024** and **NC-034**, compare the result and stack after debugger resume with uninterrupted execution. A passing CTest baseline on x64 did not catch these differences.
