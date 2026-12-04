@@ -165,15 +165,15 @@ python bulk_snapshots.py
 Pop-Location
 ```
 
-## NC-045 follow-up: bound diagnostic output (pending)
+## NC-045 follow-up: restore bounded stack-buffer diagnostics (pending)
 
 **Status:** Design request only; not implemented or retested in this entry. See [GitHub issue #1](https://github.com/hangulcode/NeoCore/issues/1).
 
-The NC-045 fix replaced fixed-size stack formatting buffers with dynamically allocated `std::string` messages, preventing the original truncation and unsafe formatting behavior. However, this does **not** imply that runtime diagnostics should have unlimited length. A very long JSON field name/path should not force a proportionally large error-message allocation or require logs, debugger clients, and other consumers to handle megabytes of diagnostic text.
+The NC-045 fix changed runtime error formatting from a fixed-size local stack buffer to a dynamically sized `std::string`. **Requested change: restore the original stack-local fixed-size character-buffer approach instead of using a dynamically allocated `std::string` for formatting error messages**, while correcting the unsafe aspects of the original implementation. An error diagnostic must have a firm upper bound; very long JSON field names/paths should not trigger proportional diagnostic allocations or force log/debugger consumers to handle megabytes of text.
 
-**Requested follow-up:** Define an explicit overall diagnostic byte limit (proposed 4 KiB; consider 1–4 KiB based on existing interfaces), independent of whether storage is stack-allocated or dynamic. Bound formatting allocations, including `SetErrorFormat`, and apply the limit consistently to direct `SetError` paths. Truncate variable-length field/path context at valid UTF-8 boundaries, mark truncation with an ellipsis, and preserve the actionable reason (e.g. `expected int`) and source location. Keep all delivered output within the limit. Do not introduce unbounded formatting calls or buffer overflow. This is a diagnostic-output policy, **not** a JSON parser input-size limit.
+**Implementation guidance:** Use an explicitly bounded stack buffer (prefer the existing 1 KiB size unless review of downstream interfaces justifies 2 or 4 KiB), with `snprintf`/`vsnprintf` and the correct buffer capacity on every platform; never use unbounded `sprintf`. Guarantee NUL termination and valid UTF-8 when truncating; indicate omission with `...`. Preserve the actionable reason (e.g. `expected int`) and source location, preferably by limiting the variable-length JSON field/path portion before formatting. Apply a consistent overall diagnostic limit to direct `SetError` paths as well. Do not reintroduce the NC-045 Linux crash or Windows broken/truncated reason. This is an error-output limit, not a global JSON parser input limit.
 
-**Acceptance:** Reproduce the NC-045 long Korean-key wrong-type case on Windows and Linux without a crash; assert valid UTF-8, preservation of the error reason, and the byte ceiling for short, boundary-sized, and oversized inputs. Cover both formatted and direct error paths, and relevant log/debugger consumers. Keep the existing NC-045 fix verification intact.
+**Acceptance:** Reproduce NC-045 with a long Korean UTF-8 key and wrong JSON type on Windows and Linux, without process termination; verify valid UTF-8, retained `expected int`, and the byte limit for short, boundary-sized and oversized inputs. Cover formatted and direct error paths and relevant log/debugger consumers. Preserve the existing NC-045 regression coverage.
 
 ## Next review
 
