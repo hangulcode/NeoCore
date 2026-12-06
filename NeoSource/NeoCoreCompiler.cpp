@@ -24,6 +24,27 @@
 
 namespace NeoCore
 {
+std::string QuotedLiteral(const std::string& text)
+{
+    std::string result = "\"";
+    for (std::size_t i = 0; i < text.size(); ++i)
+    {
+        const unsigned char c = static_cast<unsigned char>(text[i]);
+        if (c == '"' || c == '\\') { result += '\\'; result += static_cast<char>(c); }
+        else if (c == '\n') result += "\\n";
+        else if (c == '\r') result += "\\r";
+        else if (c == '\t') result += "\\t";
+        else if (c < 0x20)
+        {
+            char escape[8];
+            std::snprintf(escape, sizeof(escape), "\\u%04x", c);
+            result += escape;
+        }
+        else result += static_cast<char>(c);
+    }
+    return result + "\"";
+}
+
 const std::string& NormalizeScriptNewlines(const std::string& source, std::string& storage)
 {
     storage.clear();
@@ -1996,26 +2017,6 @@ private:
         std::string text = number.str();
         if (text.find_first_of(".eE") == std::string::npos) text += ".0";
         return text;
-    }
-    static std::string QuotedLiteral(const std::string& text)
-    {
-        std::string result = "\"";
-        for (std::size_t i = 0; i < text.size(); ++i)
-        {
-            const unsigned char c = static_cast<unsigned char>(text[i]);
-            if (c == '"' || c == '\\') { result += '\\'; result += static_cast<char>(c); }
-            else if (c == '\n') result += "\\n";
-            else if (c == '\r') result += "\\r";
-            else if (c == '\t') result += "\\t";
-            else if (c < 0x20)
-            {
-                char escape[8];
-                std::snprintf(escape, sizeof(escape), "\\u%04x", c);
-                result += escape;
-            }
-            else result += static_cast<char>(c);
-        }
-        return result + "\"";
     }
     std::string FieldDefaultValue(const StructField& field) const
     {

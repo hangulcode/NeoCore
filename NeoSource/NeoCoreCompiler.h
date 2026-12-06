@@ -12,6 +12,8 @@
 namespace NeoCore
 {
 
+std::string QuotedLiteral(const std::string& text);
+
 class HostSchema;
 struct ScriptHostCompileConfig;
 

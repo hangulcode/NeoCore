@@ -74,9 +74,11 @@ struct Debugger::Impl : NeoScript::IDebugListener
         if (depth > 16 || value.type == "omitted") return;
         const TypeRegistry& types = program.checked.types;
         const TypeDesc& type = types.Get(id);
+        const bool isNull = value.type == "none";
         value.type = types.DiagnosticName(id);
         // null 을 담을 수 있는 타입의 null 값은 자식 없이 그대로 보인다.
-        if (value.value == "null" && types.AllowsNull(id)) return;
+        if (isNull && types.AllowsNull(id)) { value.value = "null"; return; }
+        if (type.kind == TypeKind::String) { value.value = QuotedLiteral(value.value); return; }
         if (type.kind == TypeKind::Struct)
         {
             value.type = Name(program, type.name); value.value = value.type;

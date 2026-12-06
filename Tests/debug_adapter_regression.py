@@ -137,8 +137,9 @@ def check_sort_fault(dap, script, library, element_type, declaration, values):
         return {v["name"]: v["value"] for v in variables}
 
     comparator = locals_at(frames[0])
-    assert [comparator["a"], comparator["b"]] == pairs[0], comparator
-    assert comparator["context"] == "comparing" and comparator["lookup"] == "map(0)", comparator
+    expected_args = [json.dumps(x) for x in pairs[0]] if element_type == "string" else pairs[0]
+    assert [comparator["a"], comparator["b"]] == expected_args, comparator
+    assert comparator["context"] == '"comparing"' and comparator["lookup"] == "map(0)", comparator
     caller = locals_at(frames[1])
     assert caller["seed"] == "37" and caller["marker"] == "42", caller
     dap.response(dap.request("disconnect"))
@@ -185,6 +186,25 @@ def check_local_block_scopes(dap, script, library):
         assert dap.response(dap.request("continue"))["success"]
     dap.wait(lambda m: m.get("event") == "terminated")
     assert any(m.get("event") == "output" and m["body"]["output"].strip() == "40" for m in dap.history)
+    dap.exit_cleanly()
+
+
+def check_null_display(dap, root, library):
+    script = root / "null-display.nc"
+    script.write_text('string missing=null;\nstring noneText="none";\nstring nullText="null";\n'
+                      'string empty="";\nlist<string> values=[null,"none","null",""];\nprint(values.len());\n', encoding="utf-8")
+    initialize(dap)
+    launch(dap, script, library, [{"line": 6}])
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    expected = ["null", '"none"', '"null"', '""']
+    for name, display in zip(("missing", "noneText", "nullText", "empty"), expected):
+        watch = dap.response(dap.request("evaluate", {"expression": name}))["body"]
+        assert watch["result"] == display, watch
+    ref = dap.response(dap.request("evaluate", {"expression": "values"}))["body"]["variablesReference"]
+    children = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
+    assert [v["value"] for v in children] == expected, children
+    dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
 
 
@@ -669,6 +689,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_null_display(start(), root, library)
             check_omitted_children(start(), root, library)
             check_module_frame_globals(start(), root, library)
             checks += 4

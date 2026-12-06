@@ -203,6 +203,7 @@ local, parameter or capture has that name, Watch and Locals look for a global in
 the selected frame's source module. Selecting a caller switches to that caller's
 module globals. Saved debug images retain lexical scopes and global declaration
 locations. Recompile older images to get module-specific global lookup.
+String values are shown as quoted script literals, including escapes. A null reference displays as the unquoted word `null`.
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.
 During the stop notification, inspect snapshots and return to the host loop;
