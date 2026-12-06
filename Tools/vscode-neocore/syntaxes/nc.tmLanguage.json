@@ -24,8 +24,29 @@
       "match": "\\b(void|int|float|bool|string|list|map|set|array|array32|fn|coroutine|Vector2|Vector3|Vector4|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b"
     },
     {
+      "begin": "\\bimport\\b",
+      "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
+      "end": ";|(?=[{}])",
+      "patterns": [
+        { "include": "#comments" },
+        {
+          "begin": "[A-Za-z_][A-Za-z0-9_]*",
+          "end": "(?=[;{}])",
+          "patterns": [
+            { "include": "#comments" },
+            {
+              "begin": "\\bas\\b",
+              "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
+              "end": "(?=[;{}])",
+              "patterns": [{ "include": "#comments" }]
+            }
+          ]
+        }
+      ]
+    },
+    {
       "name": "keyword.control.neocore",
-      "match": "\\b(struct|if|else|switch|case|default|while|for|foreach|in|break|continue|return|import|as|yield)\\b"
+      "match": "\\b(struct|if|else|switch|case|default|while|for|foreach|in|break|continue|return|yield)\\b"
     },
     {
       "name": "constant.language.neocore",

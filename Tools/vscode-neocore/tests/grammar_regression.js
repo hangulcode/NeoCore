@@ -21,6 +21,13 @@ async function main() {
       .filter(token => token.scopes.includes(scope))
       .map(token => line.slice(token.startIndex, token.endIndex));
   }
+  const controlScope = "keyword.control.neocore";
+  assert.deepStrictEqual(scopedWords("import readings /* notes */ as library; struct P {int as;}; p.as;", controlScope),
+    ["import", "as", "struct"]);
+  assert.deepStrictEqual(scopedWords("import as as as; int as;", controlScope), ["import", "as"]);
+  const importHead = grammar.tokenizeLine("import readings /* split */", tm.INITIAL);
+  const importTail = grammar.tokenizeLine(" as library; p.as;", importHead.ruleStack);
+  assert.deepStrictEqual(importTail.tokens.filter(token => token.scopes.includes(controlScope)).map(token => token.startIndex), [1]);
   const functionScope = "entity.name.function.neocore";
   for (const method of ["jsonDecode", "jsonDecodeOr", "jsonDecodeLenient", "jsonDecodeLenientOr"]) {
     assert.deepStrictEqual(scopedWords("system." + method + " /* type */ <map<string,list<int>>>(data)", functionScope), [method]);
