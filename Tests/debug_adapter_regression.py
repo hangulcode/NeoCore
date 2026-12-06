@@ -84,7 +84,7 @@ class Session:
 
 
 def initialize(session):
-    assert session.response(session.request("initialize"))["success"]
+    assert session.response(session.request("initialize", {"supportsVariableType": True}))["success"]
 
 
 def launch(session, script, library, breakpoints=None):
@@ -187,6 +187,27 @@ def check_local_block_scopes(dap, script, library):
     dap.wait(lambda m: m.get("event") == "terminated")
     assert any(m.get("event") == "output" and m["body"]["output"].strip() == "40" for m in dap.history)
     dap.exit_cleanly()
+
+
+def check_variable_type_capability(start, root, library):
+    script = root / "variable-types.nc"
+    script.write_text("void Inspect(bool enabled){\nprint(enabled);\n}\nInspect(true);\n", encoding="utf-8")
+    for enabled in (True, False, None):
+        dap = start()
+        arguments = {} if enabled is None else {"supportsVariableType": enabled}
+        assert dap.response(dap.request("initialize", arguments))["success"]
+        launch(dap, script, library, [{"line": 2}])
+        dap.response(dap.request("configurationDone"))
+        dap.stop("breakpoint")
+        watch = dap.response(dap.request("evaluate", {"expression": "enabled"}))["body"]
+        ref = dap.response(dap.request("scopes", {"frameId": 0}))["body"]["scopes"][0]["variablesReference"]
+        entries = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
+        variable = next(v for v in entries if v["name"] == "enabled")
+        assert (watch["result"], variable["value"]) == ("true", "true"), (watch, variable)
+        for entry in (watch, variable):
+            assert (entry.get("type") == "bool") if enabled else ("type" not in entry), entry
+        dap.response(dap.request("disconnect"))
+        dap.exit_cleanly()
 
 
 def check_legacy_breakpoints(dap, root, library):
@@ -829,6 +850,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_variable_type_capability(start, root, library)
             check_legacy_breakpoints(start(), root, library)
             check_lsp_lifecycle(start)
             check_windows_script_suffixes(start, root, library)

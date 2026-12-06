@@ -390,6 +390,7 @@ public:
     std::vector<DebugStackFrame> stoppedFrames;
     std::mutex sendMutex;
     bool uriPaths = false;
+    bool supportsVariableType = false;
     int lineOffset = 0, columnOffset = 0;
     bool running = false;
     bool pendingStop = false;
@@ -434,6 +435,11 @@ public:
         return reference;
     }
 
+    void WriteVariableType(std::ostringstream& os, const DebugVariable& var) const
+    {
+        if (supportsVariableType) os << ",\"type\":\"" << JsonEscape(var.type) << "\"";
+    }
+
 	void WriteVariables(std::ostringstream& os, const std::vector<DebugVariable>& vars)
 	{
 		os << "{\"variables\":[";
@@ -441,8 +447,9 @@ public:
 		{
 			if (i) os << ",";
 			const int reference = StoreVariableChildren(vars[i].children);
-			os << "{\"name\":\"" << JsonEscape(vars[i].name) << "\",\"type\":\"" << JsonEscape(vars[i].type)
-				<< "\",\"value\":\"" << JsonEscape(vars[i].value) << "\",\"variablesReference\":" << reference << "}";
+			os << "{\"name\":\"" << JsonEscape(vars[i].name) << "\"";
+            WriteVariableType(os, vars[i]);
+            os << ",\"value\":\"" << JsonEscape(vars[i].value) << "\",\"variablesReference\":" << reference << "}";
 		}
 		os << "]}";
 	}
@@ -705,6 +712,7 @@ public:
         }
 		if (command == "initialize")
 		{
+            supportsVariableType = JsonBool(arguments, "supportsVariableType");
             uriPaths = JsonString(arguments, "pathFormat") == "uri";
             lineOffset = JsonBool(arguments, "linesStartAt1", true) ? 0 : 1;
             columnOffset = JsonBool(arguments, "columnsStartAt1", true) ? 0 : 1;
@@ -889,8 +897,9 @@ public:
 			if (found)
 			{
 				const int reference = StoreVariableChildren(found->children);
-				os << "{\"result\":\"" << JsonEscape(found->value) << "\",\"type\":\""
-					<< JsonEscape(found->type) << "\",\"variablesReference\":" << reference << "}";
+				os << "{\"result\":\"" << JsonEscape(found->value) << "\"";
+                WriteVariableType(os, *found);
+                os << ",\"variablesReference\":" << reference << "}";
 			}
 			else
 			{
