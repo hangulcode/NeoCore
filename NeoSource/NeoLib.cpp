@@ -1477,12 +1477,10 @@ struct neo_libs
 	// v[0..2] 를 제자리 정규화. 길이가 0 에 가까우면 실패(값은 그대로).
 	static bool NormalizeVec3(float v[3])
 	{
-		float lenSq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-		if (lenSq < (float)0.000001) return false;
-		float invLen = (float)((float)1.0 / (float)::sqrt(lenSq));
-		v[0] *= invLen;
-		v[1] *= invLen;
-		v[2] *= invLen;
+		const double lenSq = SquaredLength3(v[0], v[1], v[2]);
+		if (lenSq < 0.000001) return false;
+		const double invLen = 1.0 / std::sqrt(lenSq);
+		for (int i = 0; i < 3; ++i) v[i] = static_cast<float>(v[i] * invLen);
 		return true;
 	}
 	static bool Math_quat_from_basis(CNeoVMWorker* pN, ValueRef pVar, short args)

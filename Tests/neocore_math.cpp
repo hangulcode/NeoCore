@@ -114,12 +114,15 @@ export bool Vectors()
     Quaternion basis = math.quat_from_basis(Vector3(1, 0, 0), Vector3(0, 1, 0), Vector3(0, 0, 1));
     Quaternion blended = math.quat_slerp(q, basis, 0.5);
     Vector3 after = math.RotateVectorByQuat(blended, b);
+    Quaternion large = math.quat_from_basis(Vector3(1e20,0,0), Vector3(0,2e20,0), Vector3(0,0,3e20));
+    Vector3 largeAxis = math.RotateVectorByQuat(large, Vector3(1,0,0));
     return v2.y == 2 && v4.w == 4 && q.w == 1
         && middle.x == 1 && middle.y == 2 && middle.z == 3
         && math.abs(unit.y - 0.6) < 0.000001 && math.abs(unit.z - 0.8) < 0.000001
         && fallback.x == 1 && cross.z == 1
         && rotated.x == 2 && rotated.y == 4 && rotated.z == 6
         && after.x == 2 && after.y == 4 && after.z == 6
+        && largeAxis.x == 1 && largeAxis.y == 0 && largeAxis.z == 0
         && a.x == 0 && b.z == 6;
 }
 export bool Colors()
