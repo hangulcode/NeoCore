@@ -524,10 +524,21 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 		GetVM()->_pErrorMsg.c_str(), sourceIndex, line);
 	int visibleFrame = 0;
 
+	// 프레임 한 줄이 들어가지 않아 스택을 끝낼 때 남기는 줄이다. 이 줄이 없으면 끝이 잘린 스택이 완전한 스택처럼 읽힌다.
+	// 이 줄도 들어가지 않으면 마지막으로 완성된 줄에서 끝난다.
+	static const char kCutMarker[] = "\n  ...";
+	auto appendCut = [&]()
+	{
+		if (used + sizeof(kCutMarker) > sizeof(trace)) return;
+		std::memcpy(trace + used, kCutMarker, sizeof(kCutMarker));
+		used += sizeof(kCutMarker) - 1;
+	};
+
 	auto appendFrame = [&](int opIndex, int stackBase) -> bool
 	{
-		if (used >= sizeof(trace) - sizeof("\n  #")) return false;
+		// 보이지 않는 도우미 프레임은 자리가 없어도 생략으로 치지 않는다.
 		if (IsGeneratedHelperOp(opIndex)) return true;
+		if (used >= sizeof(trace) - sizeof("\n  #")) { appendCut(); return false; }
 		// 남은 공간 안에서만 한 줄을 조립한다. 끝까지 못 쓰면 앞서 완성된 줄을 그대로 남긴다.
 		char* frame = trace + used;
 		const size_t capacity = sizeof(trace) - used;
@@ -572,7 +583,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 			}
 			length = AppendDiagnostic(frame, capacity, length, "]");
 		}
-		if (length == capacity) { frame[0] = '\0'; return false; }
+		if (length == capacity) { frame[0] = '\0'; appendCut(); return false; }
 		used += length;
 		return true;
 	};
@@ -610,7 +621,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	const int omitted = totalFrameCount - kMaxFrames;
 	const size_t remaining = sizeof(trace) - used;
 	const int length = std::snprintf(trace + used, remaining, "\n  ... %d frames omitted", omitted);
-	if (length < 0 || static_cast<size_t>(length) >= remaining) { trace[used] = '\0'; return; }
+	if (length < 0 || static_cast<size_t>(length) >= remaining) { trace[used] = '\0'; appendCut(); return; }
 	used += static_cast<size_t>(length);
 
 	for (int i = kTailFrames - 1; i >= 0; --i)

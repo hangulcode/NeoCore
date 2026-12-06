@@ -24,9 +24,15 @@ the text keeps whole innermost frames, then a `... N frames omitted` line, then 
 outermost frame, so both ends of the call chain remain visible. When the snapshot
 itself has a gap, `... middle frames omitted` separates the retained inner and
 outer segments. Any remaining space can show more consecutive outer frames.
-The console applies the same rule after adding the source path. A reason
-too long to leave room for the outermost frame is followed by as many inner
-frames as fit. Use `Result.error.stackTrace` to read every captured
+The console applies the same rule after adding the source path. When the
+omission line and the outermost frame do not fit together, the text ends with a
+`... N frames omitted` line that counts every frame left out, the outermost
+included (`... remaining frames omitted` for a snapshot with a gap). Space for
+that line is reserved before the inner frames, so a stack that stops early says
+so; only when the line itself cannot fit does the text end at the last whole
+frame. The raw VM log (`Script Call Stack:`) keeps whole frame lines and ends
+with a bare `...` line when a frame is left out and that line fits. Use
+`Result.error.stackTrace` to read every captured
 frame and its instruction index, even when debug metadata is absent.
 The C++ `Error` layout has changed; rebuild embedding applications with the updated
 headers and library together. The C ABI's existing error-message accessor is unchanged.

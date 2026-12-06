@@ -67,8 +67,8 @@ void FormattedDiagnostics(NeoCore::Program& program, NeoCore::Instance& instance
                 if (!json && bytes == 1023) {
                     const std::string header = "\nScript Call Stack:";
                     const std::size_t stack = loggedError.rfind(header);
-                    Check(stack != std::string::npos && stack + header.size() == loggedError.size(),
-                        "raw VM log ends at the header when a complete frame cannot fit");
+                    Check(stack != std::string::npos && loggedError.substr(stack + header.size()) == "\n  ...",
+                        "raw VM log marks the omitted frame after the header when a complete frame cannot fit");
                 }
                 if (debug) Check(result.error.line == (json ? 39 : 40) && result.error.sourceName == "error-locations.nc",
                     "bounded diagnostic retains the source location");

@@ -13,6 +13,8 @@ namespace NeoScript
 // NUL을 포함한 전체 크기. 오류 원인 뒤에 IP와 줄 번호를 붙일 공간을 남긴다.
 enum : size_t { DiagnosticCapacity = 1024, MaxDiagnosticReason = DiagnosticCapacity - 1 - 64 };
 // 깊은 오류 스택에서 생략 구간 앞뒤로 각각 보관할 프레임 수다.
+// 스냅샷은 간격의 위치를 따로 담지 않는다. 잘린 스냅샷은 앞쪽을 정확히 이 수만큼 채운 뒤에만 건너뛰어야 하며,
+// 스택 글을 만드는 쪽(AppendCallStack)은 이 수 바로 뒤를 간격으로 본다. 수집 규칙을 바꾸면 그쪽도 함께 고친다.
 enum : size_t { DiagnosticStackFramesPerEnd = 32 };
 
 // limit 위치의 바이트를 읽을 수 있을 때만 호출한다.

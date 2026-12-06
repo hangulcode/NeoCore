@@ -63,6 +63,11 @@ const char CallStackHeading[] = "\nCall stack (innermost first):";
 // 오류의 호출 스택을 프레임마다 한 줄씩 buffer 에 덧붙이고 덧붙인 뒤의 길이를 돌려준다. capacity 는 NUL 을 포함한다.
 // 전부 들어가지 않으면 줄 중간에서 자르지 않는다. 안쪽 프레임을 온전한 줄로 남기고 생략한 프레임 수를 적은 뒤
 // 가장 바깥(진입) 프레임을 붙여, 구조화 스택을 읽지 않는 로그에서도 호출의 양 끝이 보이게 한다.
+// 스냅샷이 이미 가운데를 뺀 경우(stackTruncated)에는 그 간격 자리에 수 없는 표시를 넣고, 간격을 넘어 프레임을
+// 이어 붙이지 않는다. 남는 자리에는 진입 프레임 쪽부터 연속한 바깥 프레임을 더 넣는다. 간격은 앞쪽
+// NeoScript::DiagnosticStackFramesPerEnd 개 바로 뒤에 있다고 본다.
+// 표시와 진입 프레임을 함께 넣을 자리가 없으면 안쪽 프레임 뒤에 표시 한 줄로 끝나고, 그 줄도 못 넣으면
+// 마지막으로 온전히 들어간 프레임에서 끝난다.
 // lineCost 는 줄마다 더 드는 바이트다. 텍스트 모드 출력이 LF 마다 CR 을 붙일 때 1을 준다.
 std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used, const Error& error, std::size_t lineCost = 0);
 

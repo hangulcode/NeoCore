@@ -159,7 +159,8 @@ void SnapshotGap() {
 }
 
 void WholeFrameLines() {
-    // 첫 줄은 들어가지만 긴 외부 프레임을 예약할 수 없는 오류다. 중간 프레임은 한 글자도 쓰지 않아야 한다.
+    // 첫 줄은 들어가지만 긴 외부 프레임을 예약할 수 없는 오류다. 중간 프레임은 한 글자도 쓰지 않고,
+    // 빠진 프레임이 있다는 표시 한 줄로 끝나야 한다.
     const std::string key(840, 'k'), middle(190, 'M'), entry(220, 'R');
     const std::string source = "int I(){map<string,int> m={};return m[\""+key+"\"];}\n"
         "int "+middle+"(){return I();}\nexport int "+entry+"(){return "+middle+"();}";
@@ -171,18 +172,33 @@ void WholeFrameLines() {
     Require(!result.ok() && frames.size()==3 && !result.error.stackTruncated, "three frames for long reason");
     const std::string first = FrameLine(frames.front());
     const auto begin = result.error.message.find(NeoCore::CallStackHeading);
-    Require(begin!=std::string::npos && result.error.message.substr(begin)==NeoCore::CallStackHeading+first,
-        "long reason retains only a whole inner frame: "+result.error.message);
+    const auto omitted=[](std::size_t count){ return "\n  ... "+std::to_string(count)+" frames omitted"; };
+    Require(begin!=std::string::npos && result.error.message.substr(begin)==NeoCore::CallStackHeading+first+omitted(2),
+        "long reason retains a whole inner frame and marks the omitted ones: "+result.error.message);
 
     // 기본 LF와 Windows CRLF 양쪽에서 한 바이트 부족한 경우와 정확히 맞는 경우를 구별한다.
+    const auto render=[](const NeoCore::Error& stack, std::size_t capacity, std::size_t cr)->std::string{
+        std::vector<char> buffer(capacity+1);
+        NeoCore::AppendCallStack(buffer.data(), capacity, 0, stack, cr);
+        return std::string(buffer.data());
+    };
+    // 프레임이 둘뿐이면 정확히 맞을 때 표시 없이 전부 나온다. 한 바이트가 모자라면 둘째 줄을 쪼개지 않고 표시로 바꾼다.
+    NeoCore::Error two = result.error;
+    two.stackTrace.resize(2);
     const std::string pair = first+FrameLine(frames[1]);
     for (std::size_t cr : {0u,1u}) {
         const auto capacity = pair.size()+2*cr+1;
-        std::vector<char> buffer(capacity);
-        NeoCore::AppendCallStack(buffer.data(), capacity-1, 0, result.error, cr);
-        Require(buffer.data()==first, "do not split the second frame at the wire byte limit");
-        NeoCore::AppendCallStack(buffer.data(), capacity, 0, result.error, cr);
-        Require(buffer.data()==pair, "second frame fits exactly including line endings");
+        Require(render(two, capacity, cr)==pair, "second frame fits exactly including line endings");
+        Require(render(two, capacity-1, cr)==first+omitted(1), "do not split the second frame at the wire byte limit");
+    }
+    // 진입 프레임을 넣을 수 없는 세 프레임 스택이다. 표시 줄의 자리를 먼저 잡으므로, 첫 줄과 표시가 함께
+    // 들어가지 않으면 표시만 남고, 표시조차 들어가지 않을 때에만 표시 없이 온전한 줄에서 끝난다.
+    Require(first.size()<omitted(3).size(), "the first frame is shorter than the marker line");
+    for (std::size_t cr : {0u,1u}) {
+        const auto capacity = first.size()+omitted(2).size()+2*cr+1;
+        Require(render(result.error, capacity, cr)==first+omitted(2), "inner frame and marker fit exactly");
+        Require(render(result.error, capacity-1, cr)==omitted(3), "the marker wins when the frame no longer fits beside it");
+        Require(render(result.error, omitted(3).size()+cr, cr)==first, "no marker when its line cannot fit");
     }
 }
 }
