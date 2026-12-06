@@ -22,7 +22,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | NC-010 | Watch and Locals show the innermost visible declaration at the selected frame's instruction. The [DAP regression](../Tests/debug_adapter_regression.py) checks shadowing and sibling blocks. The [saved-image debugger regression](../Tests/neocore_debugger.cpp) checks caller frames at four calls on the same source line, including a shadowing declaration's initializer. |
 | NC-011 | Incoming breakpoints and outgoing frame and diagnostic positions honor the client line and column bases. [DAP regression](../Tests/debug_adapter_regression.py) |
 | NC-012 | Watch and Locals distinguish null strings from literal text and show escaped string contents. [Debugger regression](../Tests/debug_adapter_regression.py) |
-| NC-013 | Hover follows visible lexical declarations in blocks and functions. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
+| NC-013 | Hover follows visible lexical declarations in blocks and functions, including completed statements in a document still being edited. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
 | NC-014 | The editor ignores hover requests over comments and string contents while preserving actual API hover. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
 | NC-015 | Signature help retains the enclosing call and active parameter across grouping, comments, multiline qualification and nested function types. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
 | NC-016 | Unknown names in imported function bodies and default arguments use their source spelling. [Module regression](../Tests/neocore_module_regression.cpp) |

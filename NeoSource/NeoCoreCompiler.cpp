@@ -755,8 +755,8 @@ public:
     // 토큰 배열을 넘겨받는다. 파서가 `>>`를 둘로 나누며 배열을 고치므로 자기 것이어야 하고, 호출한 쪽은 파싱 뒤에
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
     // arena 가 있으면 노드를 거기서 받는다. 노드는 arena 보다 먼저 소멸해야 한다.
-    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr)
-        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena) {}
+    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr, bool allowOpenBlocks = false)
+        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), allowOpenBlocks_(allowOpenBlocks) {}
 
     std::unique_ptr<Expr> ReadDefault()
     {
@@ -804,6 +804,7 @@ private:
     int depth_ = 0;
     Recovery* recovery_;
     NodeArena* arena_;
+    bool allowOpenBlocks_;
 
     // 실패한 문장은 균형이 맞는 문장 끝 또는 블록 끝까지 버린다. 중간 AST는 실행에 사용하지 않는다.
     std::unique_ptr<Statement> ReadStatement(bool topLevel)
@@ -1035,7 +1036,12 @@ private:
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Block, at));
             while (!At("}"))
             {
-                if (Peek().kind == TokenKind::End) Fail(Peek(), "expected '}'");
+                if (Peek().kind == TokenKind::End)
+                {
+                    // 편집기의 선언 조회는 닫는 괄호를 입력하기 전에도 완성된 문장을 볼 수 있다.
+                    if (allowOpenBlocks_) { s->end = Peek().begin; return s; }
+                    Fail(Peek(), "expected '}'");
+                }
                 s->children.push_back(ReadStatement(false));
             }
             s->end = Take().end;
@@ -5037,7 +5043,15 @@ std::string FindStaticVariableType(const std::string& input, std::size_t cursor,
     Recovery recovery(context, 100);
     try
     {
-        auto statements = Parser(Lexer(source, texts).Read(), context.types, &recovery, &arena).Read();
+        std::vector<Token> tokens;
+        try { tokens = Lexer(source, texts).Read(); }
+        catch (const Diagnostic& error)
+        {
+            // 커서 뒤의 미완성 문자열 등은 그 앞에서 이미 읽을 수 있는 선언을 숨기지 않는다.
+            if (error.token.begin <= cursor) return "";
+            tokens = Lexer(source.substr(0, error.token.begin), texts).Read();
+        }
+        auto statements = Parser(std::move(tokens), context.types, &recovery, &arena, true).Read();
         HoverVariableLookup lookup(cursor, name);
         for (const auto& statement : statements) lookup.Visit(*statement);
         if (lookup.found)

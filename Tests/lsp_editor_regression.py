@@ -48,6 +48,23 @@ print(item);
         assert result and expected in result["contents"]["value"], (marker, result)
 
 
+def check_unfinished_scope(client, uri):
+    prefix = 'void F(){int tally=1; {string tally="inner"; print(tally);} print(tally);'
+    for suffix in ("", " print(tally", ' print("unfinished'):
+        source = prefix + suffix
+        client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri}, "contentChanges": [{"text": source}]}})
+        for marker, expected in (('"inner"; print(tally)', "string tally"), ("} print(tally)", "int tally")):
+            result = at(client, uri, "hover", source, marker, "tally")
+            assert result and expected in result["contents"]["value"], (source, marker, result)
+    # 편집용 복원은 실제 컴파일 진단을 바꾸지 않는다.
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": uri}, "contentChanges": [{"text": prefix}]}})
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                          m["params"]["uri"] == uri and m["params"]["diagnostics"])
+    assert any("unclosed delimiter" in d["message"] for d in message["params"]["diagnostics"]), message
+
+
 def check_hover_tokens(client, uri):
     source = """import math;
 // math.pow(2,3)
@@ -108,6 +125,7 @@ def main(exe):
         try:
             request(client, "initialize", {"capabilities": {}})
             check_scopes(client, (root / "scopes.nc").as_uri())
+            check_unfinished_scope(client, (root / "scopes.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
             check_signature_context(client, (root / "calls.nc").as_uri())
             request(client, "shutdown", {})
