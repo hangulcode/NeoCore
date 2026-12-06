@@ -25,6 +25,8 @@ async function main() {
   assert.deepStrictEqual(scopedWords(numbers.join(" + "), "constant.numeric.neocore"), numbers);
   assert.deepStrictEqual(scopedWords("1..2; s2; h.abc3;", "constant.numeric.neocore"), ["1", "2"]);
   for (const quote of ["'", '"']) {
+    const escapes = ["\\u0041", "\\uD83D", "\\uDE42", "\\u03a9", "\\n", "\\\\"];
+    assert.deepStrictEqual(scopedWords(quote + escapes.join("") + quote, "constant.character.escape.neocore"), escapes);
     for (const ending of ["oops", "oops\\"]) {
       const broken = grammar.tokenizeLine("string broken=" + quote + ending, tm.INITIAL);
       const next = grammar.tokenizeLine("int good=7;", broken.ruleStack);

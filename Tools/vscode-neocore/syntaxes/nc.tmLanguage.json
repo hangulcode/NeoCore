@@ -45,6 +45,10 @@
     }
   ],
   "repository": {
+    "stringEscape": {
+      "name": "constant.character.escape.neocore",
+      "match": "\\\\(?:u[0-9A-Fa-f]{4}|.)"
+    },
     "comments": {
       "patterns": [
         {
@@ -66,8 +70,7 @@
           "end": "\"|$",
           "patterns": [
             {
-              "name": "constant.character.escape.neocore",
-              "match": "\\\\."
+              "include": "#stringEscape"
             }
           ]
         },
@@ -77,8 +80,7 @@
           "end": "'|$",
           "patterns": [
             {
-              "name": "constant.character.escape.neocore",
-              "match": "\\\\."
+              "include": "#stringEscape"
             }
           ]
         }
