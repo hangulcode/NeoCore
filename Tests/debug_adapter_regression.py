@@ -188,6 +188,42 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_module_frame_globals(dap, root, library):
+    entry, a, b = (root / name for name in ("module-scopes.nc", "scope_a.nc", "scope_b.nc"))
+    entry.write_text('import scope_a;\nint offset=9;\nint entryOnly=19;\nprint(scope_a.Read()+offset);\n', encoding="utf-8")
+    a.write_text('import scope_b;\nint offset=300;\nint aOnly=301;\n'
+                 'public int Read(){\n int observed=offset;\n return scope_b.Read()+observed;\n}\n', encoding="utf-8")
+    b.write_text('int offset=500;\nint bOnly=501;\n'
+                 'int Shadow(){\n int offset=700;\n return offset;\n}\n'
+                 'public int Read(){\n int observed=offset;\n return Shadow()+observed;\n}\n', encoding="utf-8")
+    initialize(dap)
+    launch(dap, entry, library)
+    reply = dap.response(dap.request("setBreakpoints", {"source": {"path": str(b)}, "breakpoints": [{"line": 5}]}))
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    frames = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+    # 같은 정지 시점의 호출자들을 선택해 프레임마다 같은 이름이 어느 선언을 가리키는지 확인한다.
+    expected = [(b, 5, {"offset": "700", "bOnly": "501"}),
+                (b, 9, {"offset": "500", "bOnly": "501", "observed": "500"}),
+                (a, 6, {"offset": "300", "aOnly": "301", "observed": "300"}),
+                (entry, 4, {"offset": "9", "entryOnly": "19"})]
+    assert len(frames) == len(expected), frames
+    for frame, (path, line, values) in zip(frames, expected):
+        assert Path(frame["source"]["path"]).samefile(path) and frame["line"] == line, frame
+        scopes = dap.response(dap.request("scopes", {"frameId": frame["id"]}))["body"]["scopes"]
+        ref = next(s["variablesReference"] for s in scopes if s["name"] == "Locals")
+        variables = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
+        assert sorted((v["name"], v["value"]) for v in variables) == sorted(values.items()), (frame, variables)
+        for name in ("offset", "entryOnly", "aOnly", "bOnly", "observed"):
+            watch = dap.response(dap.request("evaluate", {"expression": name, "frameId": frame["id"], "context": "watch"}))
+            assert watch["success"] and watch["body"]["result"] == values.get(name, "not available"), (frame, name, watch)
+    assert dap.response(dap.request("continue"))["success"]
+    dap.wait(lambda m: m.get("event") == "terminated")
+    assert any(m.get("event") == "output" and m["body"]["output"].strip() == "1509" for m in dap.history)
+    dap.exit_cleanly()
+
+
 def check_null_case_diagnostics(exe, root, lsp):
     # 같은 파일의 두 함수에서 콘솔과 언어 서버가 각각 라벨의 첫 토큰을 가리켜야 한다.
     message = "case label cannot be null"
@@ -612,6 +648,8 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_module_frame_globals(start(), root, library)
+            checks += 4
             check_local_block_scopes(start(), root / "block-scopes.nc", library)
             checks += 3
 

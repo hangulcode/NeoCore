@@ -504,10 +504,10 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
         if (error.ok()) error = impl->BackendError("backend compilation failed");
         return std::unique_ptr<Program>();
     }
-    if (debug && !NeoCoreBackend::RemapSourceLines(*impl->runtime, impl->program, impl->checked.hostWriteSourceLines))
+    if (debug && !NeoCoreBackend::RemapSourceLines(*impl->runtime, impl->program, impl->checked.hostWriteSourceLines, &impl->bundle))
     {
         error.sourceName = sourceName;
-        error.message = "could not map host property diagnostics to source";
+        error.message = "could not configure NeoCore debug source information";
         return std::unique_ptr<Program>();
     }
     std::unique_ptr<Program> result(new Program(std::move(impl)));
@@ -613,7 +613,7 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>&
         if (function.exported) signatures.push_back(std::make_pair(function.name, function.parameterTypes.size()));
     if (!NeoCoreBackend::ValidateImageFunctions(*impl->runtime, impl->program, signatures, error.message))
         return std::unique_ptr<Program>();
-    if (impl->includeDebugInfo && !NeoCoreBackend::RemapSourceLines(*impl->runtime, impl->program, impl->checked.hostWriteSourceLines))
+    if (impl->includeDebugInfo && !NeoCoreBackend::RemapSourceLines(*impl->runtime, impl->program, impl->checked.hostWriteSourceLines, &impl->bundle))
     { error.message = "could not restore NeoCore image source locations"; return std::unique_ptr<Program>(); }
     std::unique_ptr<Program> result(new Program(std::move(impl)));
     result->defaultInstance_ = result->CreateInstance(error);

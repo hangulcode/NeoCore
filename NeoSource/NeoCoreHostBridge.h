@@ -9,6 +9,8 @@
 #include <vector>
 #include "NeoCoreProfile.h"
 
+namespace NeoCore { struct ModuleBundle; }
+
 namespace NeoScript
 {
 class CallContext;
@@ -84,9 +86,9 @@ std::string ReadString(const NeoScript::CallContext& context, std::size_t index)
 // 벡터 인자는 재진입과 COW 수정에 영향받지 않는 성분 스냅샷으로 복사한다.
 void ReadVector(const NeoScript::CallContext& context, std::size_t index, float out[4]);
 bool IsNull(const NeoScript::CallContext& context, std::size_t index);
-// 컴파일 직후 인스턴스 생성 전에만 호출한다. 루트 소스의 생성된 헬퍼 행을 원본 행으로 돌린다.
+// 인스턴스 생성 전에 헬퍼 행을 원본 행으로 돌리고 모듈별 디버그 전역을 연결한다.
 bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-    const std::vector<std::pair<int, int>>& mappings);
+    const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle = nullptr);
 // 이미지의 공개 함수 이름과 인자 수가 실제 바이트코드의 함수 표와 같은지 검사한다.
 bool ValidateImageFunctions(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
     const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);

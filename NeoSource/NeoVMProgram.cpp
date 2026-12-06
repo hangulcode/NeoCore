@@ -733,6 +733,22 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 }
             }
         }
+        else if (magic == DebugGlobalDeclarationsMagic)
+        {
+            u32 count = 0;
+            if (!IsDebugInfo() || !debugGlobalDeclarationLines.empty() || !ReadCount(ar, count) ||
+                !count || count > static_cast<u32>(header._iGlobalVarCount))
+                throw ImageLoadError{"Invalid debug global declaration count"};
+            RequireImageCount(ar, count, 2 * sizeof(int), "Truncated debug global declarations");
+            for (u32 i = 0; i < count; ++i)
+            {
+                int slot, line;
+                ReadRequired(ar, slot); ReadRequired(ar, line);
+                if (!IsGlobalVariable(slot) || !debugGlobalNames.count(slot) || line <= 0 ||
+                    !debugGlobalDeclarationLines.emplace(slot, line).second)
+                    throw ImageLoadError{"Invalid debug global declaration"};
+            }
+        }
         else if (magic == DebugLocalScopesMagic)
         {
             if (hasDebugLocalScopes) throw ImageLoadError{"Duplicate debug scope chunk"};

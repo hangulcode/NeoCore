@@ -96,6 +96,63 @@ void CheckSavedCallerScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugg
     }
     Check(result.ok() && !result.suspended() && result.value.asInt() == 65, "both inner blocks and the outer value executed");
 }
+
+void CheckSavedModuleGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& source, Error&) {
+        if (name != "child") return false;
+        source.sourceName = "modules/child.nc";
+        source.source =
+            "int offset=300;\n"
+            "int captured=1000;\n"
+            "public int Read(int captured){\n"
+            "fn()->int query=fn()->int{\n"
+            "return offset+captured;\n"
+            "};return query();}\n";
+        return true;
+    };
+    const char* source =
+        "import child;\n"
+        "int offset=9;list<list<int>> entryRows=[];\n"
+        "for(int row in 0,40){list<int> cells=[];for(int i in 0,40) cells.append(i);entryRows.append(cells);}\n"
+        "export int Probe(){return child.Read(7);}\n";
+    Error error;
+    auto compiled = runtime.Compile(source, error, "entry.nc", true, options);
+    std::vector<std::uint8_t> image;
+    Check(compiled && compiled->SaveImage(image, error), "save module debugger metadata: " + error.message);
+    if (image.empty()) return;
+    compiled.reset();
+    auto loaded = runtime.LoadImage(image, error);
+    Check(loaded != nullptr, "load module debugger metadata without source: " + error.message);
+    if (!loaded) return;
+    auto instance = loaded->CreateInstance(error);
+    Check(instance && instance->Run().ok() && debugger.Attach(*instance, error) &&
+        debugger.SetBreakpoints(*instance, {Point("modules/child.nc", 5)}, error), "break inside imported closure");
+    if (!instance) return;
+    Result result = instance->Call("Probe");
+    std::vector<DebugStackFrame> frames;
+    Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && !frames.empty() &&
+        frames[0].location.sourceName == "modules/child.nc" && frames[0].location.line == 5,
+        "imported closure stops on the saved module's return line");
+    if (frames.empty()) return;
+    std::vector<DebugVariable> vars;
+    Check(debugger.GetFrameVariables(*instance, frames[0].frameId, vars), "read imported closure frame");
+    int offsets = 0, captures = 0;
+    bool hasEntryRows = false;
+    for (const auto& var : vars)
+    {
+        if (var.name == "offset") { ++offsets; Check(var.value == "300", "closure reads its module global"); }
+        if (var.name == "captured") { ++captures; Check(var.value == "7", "capture shadows its module global"); }
+        if (var.name == "entryRows") hasEntryRows = true;
+    }
+    Check(!hasEntryRows, "entry collection is hidden in imported closure");
+    Check(offsets == 1 && captures == 1, "frame includes the global and capture once despite the large entry collection");
+    Check(debugger.Continue(*instance), "continue imported closure");
+    result = instance->Resume();
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 307, "closure uses the displayed values");
+}
 }
 
 int main()
@@ -235,6 +292,7 @@ int main()
         }
     }
     CheckSavedCallerScopes(*runtime, *debugger);
+    CheckSavedModuleGlobals(*runtime, *debugger);
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(
         "export int Sum(){int sum=0;for(int i in 0,1000){sum+=i;}return sum;}"

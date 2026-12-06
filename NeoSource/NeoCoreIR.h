@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 #include "NeoCoreTypes.h"
 
@@ -115,6 +116,8 @@ struct TypedIR
     std::vector<IRFunction> functions;
     std::vector<IRFunction> nativeCalls;
     std::vector<IRStorageSymbol> storageSymbols;
+    // 실제 파일 전역만 저장한다. 저장 심볼 번호와 모듈을 합친 원본의 이름 토큰 줄이다.
+    std::vector<std::pair<std::size_t, int>> globalDeclarationLines;
     std::vector<IRReturn> returns;
 };
 

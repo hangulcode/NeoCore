@@ -2087,7 +2087,23 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 			else append(slot, "temp" + std::to_string(slot - frame.argsCount - frame.localCount));
 		}
 	}
-	// 전역과 이름이 겹치면 현재 블록의 지역 변수가 우선한다.
+	// 지역 변수가 먼저다. 다른 모듈의 전역은 값이나 자식이 스냅샷 예산을 쓰기 전에 제외한다.
+	if (_pProgram->debugModuleGlobals)
+	{
+		const DebugModuleGlobals& globals = *_pProgram->debugModuleGlobals;
+		auto range = globals.firstLines.upper_bound(frame.line);
+		if (range != globals.firstLines.begin())
+		{
+			--range;
+			for (int slot : globals.slots[range->second])
+			{
+				if (budget.nodes <= 0) break;
+				append(slot, _pProgram->debugGlobalNames.at(slot));
+			}
+		}
+		return;
+	}
+	// 선언 모듈 정보가 없는 이전 이미지에서는 저장된 이름표를 사용한다.
 	for (const auto& global : _pProgram->debugGlobalNames)
 	{
 		if (budget.nodes <= 0) break;

@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <functional>
+#include <memory>
 #include "NeoVMInternal.h"
 
 namespace NeoScript
@@ -246,7 +247,15 @@ struct ProgramSwitchTable
 	int  Find(ValueRef pKey) const;           // 매칭 실패/지원 외 타입이면 defaultOffset
 };
 
+// 묶음 소스의 구간 시작 행을 모듈별 전역 슬롯 목록에 연결한다. 슬롯 목록 0은 비어 있다.
+struct DebugModuleGlobals
+{
+    std::map<int, std::size_t> firstLines;
+    std::vector<std::vector<int>> slots;
+};
+
 // 함수 첫 명령을 기준으로 한 [beginOp, endOp) 구간에서만 이 선언을 볼 수 있다.
+const u32 DebugGlobalDeclarationsMagic = 0x444c4744; // DGLD
 const u32 DebugLocalScopesMagic = 0x5043534c; // LSCP
 struct DebugLocalScope
 {
@@ -311,6 +320,8 @@ public:
 	// 디버그 정보 (IsDebugInfo() 일 때만 채워진다)
 	std::vector<debug_info>		debugData;
 	std::map<int, std::vector<DebugLocalScope>> debugLocalScopes;
+    std::unique_ptr<DebugModuleGlobals> debugModuleGlobals;
+    std::map<int, int> debugGlobalDeclarationLines; // 전역 슬롯 → 모듈을 합친 소스의 선언 줄
 	std::map<int, std::map<int, std::string>>	debugVarNames;   // 함수 ID → (스택 슬롯 → 이름)
 	std::map<int, std::string>	debugGlobalNames;                // 전역 슬롯 → 이름
 	std::map<int, std::string>	debugFunctionNames;              // 함수 ID → 이름

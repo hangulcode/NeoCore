@@ -198,8 +198,11 @@ snapshots rather than exposing backend pointers or handles. Inspect these while
 the instance is paused, or inspect the saved exception snapshot after failure.
 Local variables follow the lexical scope of the selected frame's instruction.
 When a block shadows a name, Watch and Locals show the inner variable after its
-initializer finishes and the outer variable again after the block ends. A saved
-debug image keeps these scope ranges. Recompile older images to get this information.
+initializer finishes and the outer variable again after the block ends. If no
+local, parameter or capture has that name, Watch and Locals look for a global in
+the selected frame's source module. Selecting a caller switches to that caller's
+module globals. Saved debug images retain lexical scopes and global declaration
+locations. Recompile older images to get module-specific global lookup.
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.
 During the stop notification, inspect snapshots and return to the host loop;

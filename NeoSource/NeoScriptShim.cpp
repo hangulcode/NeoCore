@@ -8,6 +8,7 @@
 #include "NeoScript.h"
 #include "NeoCoreHostBridge.h"
 #include "NeoCoreIR.h"
+#include "NeoCoreModules.h"
 
 // 내부 헤더 (공개 헤더는 이걸 include 하지 않는다 — 여기서만)
 #include "NeoVM.h"
@@ -584,7 +585,7 @@ class RuntimeImpl final : public IRuntime
     friend class DebuggerImpl;
     friend struct NeoCoreBackend::ValueAccess;
     friend bool NeoCoreBackend::RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-        const std::vector<std::pair<int, int>>& mappings);
+        const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle);
     friend bool NeoCoreBackend::ValidateImageFunctions(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
         const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);
 public:
@@ -2354,8 +2355,35 @@ void ReadVector(const NeoScript::CallContext& context, std::size_t index, float 
     Argument(context, index).CopyVectorComponents(out);
 }
 
+// 같은 파일이 import 앞뒤에 다시 나타나도 그 파일의 전역 슬롯 목록은 한 번만 만든다.
+static bool BindDebugGlobals(NeoScript::CNeoVMProgram& program, const NeoCore::ModuleBundle& bundle)
+{
+    if (program.debugGlobalDeclarationLines.empty()) return true;
+    std::unique_ptr<NeoScript::DebugModuleGlobals> globals(new NeoScript::DebugModuleGlobals);
+    globals->slots.emplace_back();
+    std::map<std::string, std::size_t> modules;
+    for (const auto& declaration : program.debugGlobalDeclarationLines)
+    {
+        const int line = declaration.second;
+        if (line <= 0 || static_cast<std::size_t>(line) > bundle.lines.size()) return false;
+        const auto added = modules.emplace(bundle.lines[line - 1].sourceName.str(), globals->slots.size());
+        if (added.second) globals->slots.emplace_back();
+        globals->slots[added.first->second].push_back(declaration.first);
+    }
+    for (std::size_t i = 0; i < bundle.lines.size(); ++i)
+    {
+        const std::string& source = bundle.lines[i].sourceName.str();
+        if (i && bundle.lines[i - 1].sourceName == source) continue;
+        const auto module = modules.find(source);
+        globals->firstLines.emplace(static_cast<int>(i + 1), module == modules.end() ? 0 : module->second);
+    }
+    globals->firstLines.emplace(static_cast<int>(bundle.lines.size() + 1), 0);
+    program.debugModuleGlobals = std::move(globals);
+    return true;
+}
+
 bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-    const std::vector<std::pair<int, int>>& mappings)
+    const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle)
 {
     // NeoCore가 CreateRuntime으로 만든 구현에만 연결하는 내부 브리지다.
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
@@ -2378,6 +2406,7 @@ bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle pro
         const auto inserted = lines.emplace(mapping.first, mapping.second);
         if (!inserted.second && inserted.first->second != mapping.second) return false;
     }
+    if (bundle && !BindDebugGlobals(*record->program, *bundle)) return false;
     // 루트 파일 번호는 0이다. 가져온 다른 파일에 우연히 같은 행 번호가 있어도 바꾸지 않는다.
     for (NeoScript::debug_info& info : record->program->debugData)
     {

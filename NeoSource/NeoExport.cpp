@@ -972,6 +972,20 @@ static void WriteDebugVarNames(CNArchive& ar, SFunctions& funs, SVars& vars, int
 	}
 }
 
+static void WriteDebugGlobalDeclarations(CNArchive& ar, const NeoCore::TypedIR& ir, const SVars& vars)
+{
+    // IR의 이름 토큰 위치와 백엔드가 이미 정한 전역 슬롯을 연결한다.
+    if (ir.globalDeclarationLines.empty()) return;
+    ar << DebugGlobalDeclarationsMagic;
+    ar.WriteCount(static_cast<u32>(ir.globalDeclarationLines.size()));
+    for (const auto& declaration : ir.globalDeclarationLines)
+    {
+        const int slot = vars.irSlots[declaration.first].slot;
+        CheckCompileRange("debug global slot", slot, -vars._globalVarCount - 1, COMPILE_GLOBAL_VAR_BEGIN);
+        ar << slot << declaration.second;
+    }
+}
+
 static void WriteDebugFunctionNames(CNArchive& ar, SFunctions& funs)
 {
 	const u32 magic = 0x4E44464E; // NDFN
@@ -1218,6 +1232,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
                 }
             }
         }
+        if (arText.m_coreTypedIR) WriteDebugGlobalDeclarations(ar, *arText.m_coreTypedIR, vars);
     }
 
 	int iSaveOffset2 = ar.GetBufferOffset();

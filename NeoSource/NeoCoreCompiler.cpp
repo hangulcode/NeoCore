@@ -2117,6 +2117,7 @@ private:
             result_.debugSymbols.push_back(debug);
             if (symbol.fileGlobal && symbol.declaration && !symbol.constant)
             {
+                result_.typedIR.globalDeclarationLines.emplace_back(symbol.storageId, symbol.name.line);
                 StaticGlobalSignature global;
                 global.name = symbol.backendName;
                 global.type = symbol.type;
