@@ -189,7 +189,7 @@ class NeoCoreLanguageClient {
     this.process.stdout.on("data", (data) => this.onData(data));
     this.process.on("exit", () => this.onExit());
     this.process.on("error", () => this.onExit());
-    this.request("initialize", { processId: process.pid, rootUri: null, capabilities: {} })
+    this.request("initialize", { processId: process.pid, rootUri: null, capabilities: { textDocument: { hover: { contentFormat: ["markdown", "plaintext"] } } } })
       .then(() => this.notify("initialized", {}));
     return true;
   }

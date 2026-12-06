@@ -1243,6 +1243,7 @@ public:
 	std::unordered_map<std::string, std::string> documents;
 	std::vector<BuiltinInfo> builtins;
 	bool terminated = false;
+    bool markdownHover = true;
     std::map<std::string, std::map<std::string, std::vector<std::string>>> diagnosticsByRoot;
     std::unique_ptr<ConsoleHost> host;
     std::vector<NeoCore::CompileDefine> defines;
@@ -1545,6 +1546,8 @@ public:
                     if (info.module.empty() && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
         }
         if (detail.empty()) return "null";
+        if (!markdownHover)
+            return "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"" + JsonEscape(detail) + "\"}}";
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```neocore\\n" + JsonEscape(detail) + "\\n```\"}}";
     }
 
@@ -1571,6 +1574,20 @@ public:
         yyjson_val* position = JsonMember(params, "position");
         if (method == "initialize")
         {
+            yyjson_val* textDocument = JsonMember(JsonMember(params, "capabilities"), "textDocument");
+            yyjson_val* formats = JsonMember(JsonMember(textDocument, "hover"), "contentFormat");
+            if (yyjson_is_arr(formats))
+            {
+                // 클라이언트가 선호하는 순서로, 서버가 제공할 수 있는 첫 형식을 선택한다.
+                markdownHover = false;
+                for (std::size_t i = 0; i < yyjson_arr_size(formats); ++i)
+                {
+                    const char* format = yyjson_get_str(yyjson_arr_get(formats, i));
+                    if (!format) continue;
+                    if (std::string(format) == "markdown") { markdownHover = true; break; }
+                    if (std::string(format) == "plaintext") break;
+                }
+            }
             if (request) SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
         }
         else if (method == "textDocument/didOpen")

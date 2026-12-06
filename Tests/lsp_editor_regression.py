@@ -81,9 +81,29 @@ print(Apply(fn()->list<int>{return [7];}, 0));
         assert result and result["activeParameter"] == 1 and label in result["signatures"][0]["label"], (marker, result)
 
 
+def check_hover_formats(exe, root):
+    uri = (root / "format.nc").as_uri()
+    source = "import math; float speed = math.sqrt(4.0); print(speed);"
+    for formats in (["plaintext"], ["plaintext", "markdown"], ["markdown", "plaintext"]):
+        client = Session(exe, "--lsp", root)
+        try:
+            request(client, "initialize", {"capabilities": {"textDocument": {"hover": {"contentFormat": formats}}}})
+            open_source(client, uri, source)
+            for marker, word, text in (("print(speed)", "speed", "float speed"), ("math.sqrt", "sqrt", "float math.sqrt")):
+                result = at(client, uri, "hover", source, marker, word)["contents"]
+                assert result["kind"] == formats[0] and text in result["value"], result
+                assert ("```" in result["value"]) == (formats[0] == "markdown"), result
+            request(client, "shutdown", {})
+            client.raw({"jsonrpc": "2.0", "method": "exit"})
+            client.exit_cleanly()
+        finally:
+            client.close()
+
+
 def main(exe):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
+        check_hover_formats(exe, root)
         client = Session(exe, "--lsp", root)
         try:
             request(client, "initialize", {"capabilities": {}})
