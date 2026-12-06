@@ -160,6 +160,10 @@ int main()
         Expect("void F(){return;print(1);}export int Probe(){F();return 7;}", 7, "unreachable statement after void return", debug);
         Expect("int G(){return 1;print(1);}export int Probe(){return G()+1;}", 2, "unreachable statement after value return", debug);
         Expect("int H(int x){if(x>0){return 1;print(1);}else{return 2;print(2);}}export int Probe(){return H(1)*10+H(-1);}", 12, "unreachable statements in both branches", debug);
+        Expect("int F(int k){return 1;if(k==0){return 2;}}export int Probe(){return F(0);}", 1,
+            "unreachable trailing if with return", debug);
+        Expect("int F(int k){return 1;if(k==0){print(1/k);}}export int Probe(){return F(0);}", 1,
+            "unreachable trailing if skips print and its argument", debug);
         Expect("int next=0;string Next(){next+=1;return tostring(next);}export int Probe(){"
             "string text=(Next() .. Next()) .. (Next() .. Next()) .. Next();if(text!=\"12345\")return -1;return next;}",
             5, "iterative concatenation keeps grouping and call order", debug);
