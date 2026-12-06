@@ -94,6 +94,7 @@ public:
     std::string DisplayName(TypeId id) const;
     // 타입 식별에 쓰는 이름과 모듈 원본을 보여 주는 이름을 분리한다.
     std::string DiagnosticName(TypeId id) const;
+    const std::string& DiagnosticIdentifier(const std::string& name) const;
     void SetDiagnosticNames(const std::map<std::string, std::string>& names) { diagnosticNames_ = names; }
 
     bool IsNumeric(TypeId id) const;

@@ -410,6 +410,12 @@ std::string TypeRegistry::DiagnosticName(TypeId id) const
     return FormatName(id, true);
 }
 
+const std::string& TypeRegistry::DiagnosticIdentifier(const std::string& name) const
+{
+    const auto found = diagnosticNames_.find(name);
+    return found == diagnosticNames_.end() ? name : found->second;
+}
+
 std::string TypeRegistry::FormatName(TypeId id, bool diagnostic) const
 {
     const TypeDesc& type = Get(id);
@@ -450,12 +456,7 @@ std::string TypeRegistry::FormatName(TypeId id, bool diagnostic) const
     case TypeKind::Struct:
     case TypeKind::Native:
     case TypeKind::BuiltinObject:
-        if (diagnostic)
-        {
-            const auto found = diagnosticNames_.find(type.name);
-            if (found != diagnosticNames_.end()) return found->second;
-        }
-        return type.name;
+        return diagnostic ? DiagnosticIdentifier(type.name) : type.name;
     case TypeKind::Coroutine:
         return "coroutine<" + FormatName(type.element, diagnostic) + ">";
     default:

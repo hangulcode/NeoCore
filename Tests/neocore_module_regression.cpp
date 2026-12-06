@@ -148,6 +148,19 @@ void CheckRejections()
     Reject(modules, "import a as return;", "reserved", "reserved words cannot become aliases");
     Reject(modules, "import a as system;", "conflicts", "module aliases cannot replace builtin modules");
     Reject(modules, "import a as Vector3;", "conflicts", "module aliases cannot replace builtin types");
+    NeoCore::CompileOptions options;
+    options.moduleLoader = Loader(modules);
+    for (const std::string name : {"badName", "Missing"})
+    {
+        modules["bad"] = name == "Missing" ? "public int Read(int value=Missing){return value;}"
+            : "public int Read(){return badName;}";
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile("import bad;", error, "root.nc", false, options);
+        const std::string expected = "unknown variable '" + name + "'";
+        Check(!program && error.sourceName == "bad.nc" && error.message == expected &&
+            !error.diagnostics.empty() && error.diagnostics[0].message == expected,
+            "module diagnostics use source spelling: " + error.message);
+    }
     modules["a"] = "import a;public int Read(){return 1;}";
     Reject(modules, "import a;", "cyclic", "self import");
     modules["a"] = "import b;public int Read(){return 1;}";

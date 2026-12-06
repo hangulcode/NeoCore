@@ -981,7 +981,7 @@ private:
             result.end = TypeClose().end;
         }
         if (result.type == InvalidType)
-            Fail(result.first, "unknown type '" + result.first.text + "'");
+            Fail(result.first, "unknown type '" + types_.DiagnosticIdentifier(result.first.text) + "'");
         const TypeKind kind = types_.Get(result.type).kind;
         if (kind != TypeKind::Void && !types_.IsStorable(result.type))
             Fail(result.first, "type '" + result.first.text + "' is not supported by this compiler stage");
@@ -1672,7 +1672,7 @@ private:
         case ExprKind::Name:
             if (!value.symbol || !value.symbol->constantValue)
                 Fail(value.token, checkingDefaultArgument_ ? "default arguments cannot reference non-constant variables or parameters"
-                    : "constant expression cannot reference non-constant variable '" + value.token.text + "'");
+                    : "constant expression cannot reference non-constant variable '" + types_.DiagnosticIdentifier(value.token.text) + "'");
             return;
         case ExprKind::Unary:
         case ExprKind::Binary:
@@ -2805,7 +2805,7 @@ private:
             expression.callName = ApiFunctionText(*moduleApi);
             return;
         }
-        Fail(callee.token, "unknown or untyped function '" + name + "'");
+        Fail(callee.token, "unknown or untyped function '" + types_.DiagnosticIdentifier(name) + "'");
     }
 
     void CheckInteger(Expr& expression, bool allowMinMagnitude)
@@ -2852,7 +2852,7 @@ private:
             if (!symbol)
             {
                 const auto function = functions_.find(expression.op);
-                if (function == functions_.end()) Fail(expression.token, "unknown variable '" + expression.op + "'");
+                if (function == functions_.end()) Fail(expression.token, "unknown variable '" + types_.DiagnosticIdentifier(expression.op) + "'");
                 expression.type = types_.FunctionOf(function->second.returnType, function->second.parameterTypes);
                 expression.callName = expression.op;
                 RecordScriptCall(expression.token, expression.op);
