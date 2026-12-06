@@ -161,9 +161,12 @@ struct Recovery
 {
     StaticCompileResult& result;
     std::size_t limit;
+    // 진단을 쓰지 않는 편집기 조회는 기록하지 않는다. 오류 수가 한도를 넘어도 파싱이 중단되지 않는다.
+    bool discard = false;
     Recovery(StaticCompileResult& output, std::size_t maximum) : result(output), limit((std::max)(std::size_t(1), maximum)) {}
     void Add(const Diagnostic& error)
     {
+        if (discard) return;
         for (const auto& previous : result.diagnostics)
             if (previous.line == error.token.line && previous.column == error.token.column && previous.message == error.message) return;
         CompileDiagnostic value; value.message = error.message; value.line = error.token.line; value.column = error.token.column;
@@ -762,8 +765,11 @@ public:
     // 토큰 배열을 넘겨받는다. 파서가 `>>`를 둘로 나누며 배열을 고치므로 자기 것이어야 하고, 호출한 쪽은 파싱 뒤에
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
     // arena 가 있으면 노드를 거기서 받는다. 노드는 arena 보다 먼저 소멸해야 한다.
-    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr, bool allowOpenBlocks = false)
-        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), allowOpenBlocks_(allowOpenBlocks) {}
+    // allowUnknownTypes 는 호스트 스키마와 가져온 모듈 없이 문서 하나만 읽는 편집기 조회에서만 켠다.
+    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr, bool allowOpenBlocks = false,
+        bool allowUnknownTypes = false)
+        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), allowOpenBlocks_(allowOpenBlocks),
+          allowUnknownTypes_(allowUnknownTypes) {}
 
     std::unique_ptr<Expr> ReadDefault()
     {
@@ -812,6 +818,7 @@ private:
     Recovery* recovery_;
     NodeArena* arena_;
     bool allowOpenBlocks_;
+    bool allowUnknownTypes_;
 
     // 실패한 문장은 균형이 맞는 문장 끝 또는 블록 끝까지 버린다. 중간 AST는 실행에 사용하지 않는다.
     std::unique_ptr<Statement> ReadStatement(bool topLevel)
@@ -923,6 +930,15 @@ private:
         return types_.LookupNamed(name);
     }
 
+    // 편집기 조회 전용. 타입표에 없는 이름으로 시작하는 `Type name` 또는 `alias.Type name` 을 선언으로 읽는다.
+    // 식에서는 식별자 둘이 잇달아 나오지 않으므로 식 문장을 선언으로 잘못 읽지 않는다.
+    bool UnknownTypeDeclarationAhead() const
+    {
+        if (!allowUnknownTypes_ || Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) return false;
+        const std::size_t name = Peek(1).text == "." && Peek(2).kind == TokenKind::Identifier ? 3 : 1;
+        return Peek(name).kind == TokenKind::Identifier && !IsReserved(Peek(name).text);
+    }
+
     TypeSyntax ParseType()
     {
         Depth guard(depth_, Peek());
@@ -989,6 +1005,21 @@ private:
                 result.type = types_.MapOf(first.type, value.type);
             }
             result.end = TypeClose().end;
+        }
+        if (result.type == InvalidType && allowUnknownTypes_ && result.first.kind == TokenKind::Identifier && !IsReserved(result.first.text))
+        {
+            // 편집기 조회에는 호스트 타입과 다른 모듈의 구조체가 등록돼 있지 않다. 모르는 이름을 자리 표시 타입으로 받아
+            // 그 타입을 쓰는 선언과 함수 본문을 계속 읽는다. alias.Type 은 한 이름으로 합친다.
+            std::string name = result.first.text;
+            if (At(".") && Peek(1).kind == TokenKind::Identifier)
+            {
+                Take();
+                const Token member = Take();
+                name += "." + member.text;
+                result.end = member.end;
+            }
+            result.type = types_.LookupNamed(name);
+            if (result.type == InvalidType) result.type = types_.DeclareStruct(name);
         }
         if (result.type == InvalidType)
             Fail(result.first, "unknown type '" + types_.DiagnosticIdentifier(result.first.text) + "'");
@@ -1157,7 +1188,8 @@ private:
             return s;
         }
         const bool arrayConstructor = (At("array") || At("array32") || At("set")) && Peek(1).text == "<" && Peek(3).text == ">" && Peek(4).text == "(";
-        if (At("public") || At("export") || At("const") || At("fn") || At("list") || At("map") || (At("coroutine") && Peek(1).text == "<") || ((At("array") || At("array32") || At("set")) && !arrayConstructor) || (FindType(Peek().text) != InvalidType && (Peek(1).kind == TokenKind::Identifier || Peek(1).text == "?" || Peek(1).text == "&")))
+        if (At("public") || At("export") || At("const") || At("fn") || At("list") || At("map") || (At("coroutine") && Peek(1).text == "<") || ((At("array") || At("array32") || At("set")) && !arrayConstructor) || (FindType(Peek().text) != InvalidType && (Peek(1).kind == TokenKind::Identifier || Peek(1).text == "?" || Peek(1).text == "&"))
+            || UnknownTypeDeclarationAhead())
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Declaration, at));
             while (At("public") || At("export") || At("const"))
@@ -5084,6 +5116,8 @@ std::string FindStaticVariableType(const std::string& input, std::size_t cursor,
     NodeArena arena;
     StaticCompileResult context;
     Recovery recovery(context, 100);
+    // 이 조회는 진단을 보고하지 않는다. 오류가 많은 문서에서도 커서 주변의 선언을 끝까지 읽는다.
+    recovery.discard = true;
     try
     {
         std::vector<Token> tokens;
@@ -5094,7 +5128,8 @@ std::string FindStaticVariableType(const std::string& input, std::size_t cursor,
             if (error.token.begin <= cursor) return "";
             tokens = Lexer(source.substr(0, error.token.begin), texts).Read();
         }
-        auto statements = Parser(std::move(tokens), context.types, &recovery, &arena, true).Read();
+        // 호스트 타입이나 alias.Type 매개변수가 있는 함수도 본문의 변수를 찾을 수 있게 모르는 타입 이름을 받는다.
+        auto statements = Parser(std::move(tokens), context.types, &recovery, &arena, true, true).Read();
         HoverVariableLookup lookup(cursor, name);
         for (const auto& statement : statements) lookup.Visit(*statement);
         if (lookup.found)

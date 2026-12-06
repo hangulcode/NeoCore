@@ -65,6 +65,32 @@ def check_unfinished_scope(client, uri):
     assert any("unclosed delimiter" in d["message"] for d in message["params"]["diagnostics"]), message
 
 
+def check_unknown_types(client, uri):
+    # 호스트 타입이나 다른 모듈의 alias.Type 은 문서 하나만 읽는 조회에 등록돼 있지 않다.
+    # 그런 타입을 쓰는 함수 안에서도 매개변수와 지역 변수의 타입이 표시되어야 한다.
+    functions = "".join("void Skip%d(Widget w%d){}\n" % (index, index) for index in range(120))
+    source = functions + """int Area(shapes.Shape s, list<Widget> xs, int scale){
+ Widget made = xs[0];
+ int local = scale * 2;
+ return local + xs.len();
+}
+"""
+    open_source(client, uri, source)
+    # 조회가 타입 이름을 받아들여도 컴파일 진단은 그대로 모르는 타입을 보고한다.
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                          m["params"]["uri"] == uri and m["params"]["diagnostics"])
+    assert any("unknown type" in d["message"] for d in message["params"]["diagnostics"]), message
+    for marker, word, expected in (
+        (" int local = scale * 2;", "scale", "int scale"),
+        (" return local", "local", "int local"),
+        ("local + xs.len()", "xs", "list<Widget> xs"),
+        (" Widget made = xs[0];", "made", "Widget made"),
+        ("Shape s, list<Widget>", "s, list", "shapes.Shape s"),
+    ):
+        result = at(client, uri, "hover", source, marker, word)
+        assert result and expected in result["contents"]["value"], (marker, result)
+
+
 def check_hover_tokens(client, uri):
     source = """import math;
 // math.pow(2,3)
@@ -126,6 +152,7 @@ def main(exe):
             request(client, "initialize", {"capabilities": {}})
             check_scopes(client, (root / "scopes.nc").as_uri())
             check_unfinished_scope(client, (root / "scopes.nc").as_uri())
+            check_unknown_types(client, (root / "unknown.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
             check_signature_context(client, (root / "calls.nc").as_uri())
             request(client, "shutdown", {})
