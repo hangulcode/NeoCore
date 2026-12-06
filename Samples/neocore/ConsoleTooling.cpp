@@ -344,6 +344,11 @@ static size_t Utf8CompletePrefix(const std::string& text)
 }
 
 
+static bool HasScriptExtension(const std::string& path)
+{
+    return path.size() >= 3 && ConsoleModuleSourceName(path.substr(path.size() - 3)) == ".nc";
+}
+
 static std::string UriPath(const std::string& uri);
 static std::string PathUri(std::string path);
 
@@ -562,7 +567,7 @@ public:
         ClearVariableReferences();
         compileError = NeoCore::Error();
         const std::string fullPath = FullPathOrSelf(path);
-        if (fullPath.size() < 3 || fullPath.substr(fullPath.size() - 3) != ".nc")
+        if (!HasScriptExtension(fullPath))
         { err = "NeoCore debugging requires a .nc source file"; return false; }
         std::string source;
         if (!ReadSource(fullPath, source)) { err = "cannot open program: " + fullPath; return false; }
@@ -1592,7 +1597,7 @@ public:
         }
         else if (method == "textDocument/didOpen")
         {
-            if (UriPath(uri).size() >= 3 && UriPath(uri).substr(UriPath(uri).size() - 3) == ".nc")
+            if (HasScriptExtension(UriPath(uri)))
             {
                 documents[uri] = JsonString(document, "text");
                 for (const auto& open : documents) PublishDiagnostics(open.first);

@@ -189,6 +189,36 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_windows_script_suffixes(start, root, library):
+    import os
+    if os.name != "nt":
+        return
+    source = root / "MixedSuffix.NC"
+    source.write_text("print(49);\n", encoding="utf-8")
+    for ext in (".NC", ".Nc", ".nC"):
+        alias = source.with_suffix(ext)
+        if not alias.exists():
+            continue
+        dap = start()
+        initialize(dap)
+        launch(dap, alias, library)
+        dap.response(dap.request("configurationDone"))
+        dap.wait(lambda m: m.get("event") == "terminated")
+        assert any(m.get("event") == "output" and m["body"]["output"].strip() == "49" for m in dap.history)
+        dap.exit_cleanly()
+        lsp = start("--lsp")
+        lsp.raw({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        lsp.wait(lambda m: m.get("id") == 1)
+        lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": alias.as_uri(), "text": "int n=Missing;", "version": 1}}})
+        msg = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == alias.as_uri())
+        assert "Missing" in msg["params"]["diagnostics"][0]["message"], msg
+        lsp.raw({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
+        lsp.wait(lambda m: m.get("id") == 2)
+        lsp.raw({"jsonrpc": "2.0", "method": "exit"})
+        lsp.exit_cleanly()
+
+
 def check_dap_file_uris(dap, root, library):
     from urllib.parse import urlsplit
     from urllib.request import url2pathname
@@ -747,6 +777,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_windows_script_suffixes(start, root, library)
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
