@@ -170,9 +170,13 @@
     }
   },
   "scripts": {
-    "check": "node --check src/extension.js"
+    "check": "node --check src/extension.js",
+    "test:grammar": "node tests/grammar_regression.js"
   },
-  "devDependencies": {},
+  "devDependencies": {
+    "vscode-oniguruma": "1.7.0",
+    "vscode-textmate": "9.4.0"
+  },
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,

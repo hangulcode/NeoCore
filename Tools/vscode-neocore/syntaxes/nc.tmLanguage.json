@@ -63,7 +63,7 @@
         {
           "name": "string.quoted.double.neocore",
           "begin": "\"",
-          "end": "\"",
+          "end": "\"|$",
           "patterns": [
             {
               "name": "constant.character.escape.neocore",
@@ -74,7 +74,7 @@
         {
           "name": "string.quoted.single.neocore",
           "begin": "'",
-          "end": "'",
+          "end": "'|$",
           "patterns": [
             {
               "name": "constant.character.escape.neocore",
