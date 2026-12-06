@@ -89,6 +89,9 @@ int main()
     schema.AddGlobal("this", object);
     schema.AddEvent(object, "OnClick", schema.Types().FunctionOf(schema.Types().Void(), {schema.Types().Int()}));
     Analyze("int hits;void Click(int value){hits+=value;}this.AddEvent(\"OnClick\",Click);", {}, &schema);
+    schema.AddMethod(object, "Peek", schema.Types().Int(), {schema.Types().Int()}, {"seed"}, {NeoCore::ApiParameterMode::Out});
+    Analyze("int seed=41;print(this.Peek(out seed));int other;other=1;",
+        {"global variable 'other' is written but never read"}, &schema);
     Images(false);
     Images(true);
     std::printf("NeoCore unused declarations: %d checks, %d failures\n", checks, failures);

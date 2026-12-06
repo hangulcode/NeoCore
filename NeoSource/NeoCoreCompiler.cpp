@@ -4787,8 +4787,8 @@ private:
         }
         if (expression.kind == ExprKind::Call && !expression.indirectCall)
             FunctionUse(expression.callName, owner);
-        // 멤버·원소 쓰기도 소유 값과 첨자를 읽는다. 이름이 같은 지역변수는 별도 Symbol이다. Out 인자는 호출이 값을 써 넣는다.
-        for (const auto& child : expression.children) Visit(*child, owner, child->outTarget);
+        // 멤버·원소 쓰기도 소유 값과 첨자를 읽는다. 이름이 같은 지역변수는 별도 Symbol이다. 호스트는 out 인자에 복사된 기존 값도 읽을 수 있다.
+        for (const auto& child : expression.children) Visit(*child, owner, child->outTarget && !expression.hostBinding);
         if (expression.Rare().lambda) Visit(*expression.Rare().lambda, owner);
     }
 };
