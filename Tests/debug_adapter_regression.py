@@ -189,6 +189,22 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_zero_based_dap(dap, root, library):
+    script = root / "zero-based.nc"
+    script.write_text("int step=1;\nstep=2;\nstep=3;\nstep=4;\nprint(step);\n", encoding="utf-8")
+    assert dap.response(dap.request("initialize", {"linesStartAt1": False, "columnsStartAt1": False}))["success"]
+    reply = launch(dap, script, library, [{"line": 3}])
+    assert reply["body"]["breakpoints"] == [{"verified": True, "line": 3}], reply
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+    assert (frame["line"], frame["column"]) == (3, 0), frame
+    value = dap.response(dap.request("evaluate", {"expression": "step"}))["body"]["result"]
+    assert value == "3", value
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_null_display(dap, root, library):
     script = root / "null-display.nc"
     script.write_text('string missing=null;\nstring noneText="none";\nstring nullText="null";\n'
@@ -689,6 +705,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_zero_based_dap(start(), root, library)
             check_null_display(start(), root, library)
             check_omitted_children(start(), root, library)
             check_module_frame_globals(start(), root, library)

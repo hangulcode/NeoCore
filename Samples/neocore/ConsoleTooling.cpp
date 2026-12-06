@@ -371,6 +371,7 @@ public:
     std::map<int, std::vector<DebugVariable>> frameVariables;
     std::vector<DebugStackFrame> stoppedFrames;
     std::mutex sendMutex;
+    int lineOffset = 0, columnOffset = 0;
     bool running = false;
     bool pendingStop = false;
     bool faultStopped = false;
@@ -685,6 +686,8 @@ public:
         }
 		if (command == "initialize")
 		{
+            lineOffset = JsonBool(arguments, "linesStartAt1", true) ? 0 : 1;
+            columnOffset = JsonBool(arguments, "columnsStartAt1", true) ? 0 : 1;
 			SendResponse(requestSeq, command, "{\"supportsConfigurationDoneRequest\":true,\"supportsStepInTargetsRequest\":false,\"supportsExceptionInfoRequest\":true,\"supportsEvaluateForHovers\":true}");
 		}
 		else if (command == "launch")
@@ -718,8 +721,8 @@ public:
                     std::string original;
                     if (ReadSource(fullPath, original)) column = Utf16Column(original, line, column) + 1;
 					std::ostringstream eventBody;
-					eventBody << "{\"source\":{\"path\":\"" << JsonEscape(fullPath) << "\"},\"line\":" << line
-						<< ",\"column\":" << column << ",\"message\":\"" << JsonEscape(message)
+					eventBody << "{\"source\":{\"path\":\"" << JsonEscape(fullPath) << "\"},\"line\":" << line - lineOffset
+						<< ",\"column\":" << column - columnOffset << ",\"message\":\"" << JsonEscape(message)
 						<< "\",\"raw\":\"" << JsonEscape(err) << "\"}";
 					SendEvent("neoCoreCompileError", eventBody.str());
 				}
@@ -737,9 +740,10 @@ public:
 		{
 			std::string bpSourcePath = JsonString(JsonMember(arguments, "source"), "path");
 			int bpFile = FileIdFromSourcePath(bpSourcePath);
-			            const auto requested = JsonBreakpoints(arguments);
+            const auto requested = JsonBreakpoints(arguments);
+            const auto vmLine = [&](int line) { return line >= 0 && line <= INT_MAX - lineOffset ? line + lineOffset : 0; };
             std::vector<int> breakpoints;
-            for (const auto& bp : requested) if (bp.supported && bp.line > 0) breakpoints.push_back(bp.line);
+            for (const auto& bp : requested) if (bp.supported && vmLine(bp.line) > 0) breakpoints.push_back(vmLine(bp.line));
 			if (bpFile >= 0)
 				breakpointsByFile[bpFile] = breakpoints;
 			ApplyBreakpoints();
@@ -748,7 +752,7 @@ public:
 			for (size_t i = 0; i < requested.size(); ++i)
 			{
 				if (i) os << ",";
-				bool verified = requested[i].supported && (bpFile >= 0) && IsExecutableLine(bpFile, requested[i].line);
+				bool verified = requested[i].supported && (bpFile >= 0) && IsExecutableLine(bpFile, vmLine(requested[i].line));
 				os << "{\"verified\":" << (verified ? "true" : "false") << ",\"line\":" << requested[i].line;
 				if (!verified)
 					os << ",\"message\":\"No executable instruction or unsupported breakpoint condition/log message\"";
@@ -807,7 +811,7 @@ public:
 				std::string frameSourcePath = frames[i].location.sourceName;
 				std::string frameSourceName = SourceNameFromPath(frameSourcePath);
 				os << "{\"id\":" << frames[i].frameId << ",\"name\":\"" << JsonEscape(name)
-					<< "\",\"line\":" << frames[i].location.line << ",\"column\":1,\"source\":{\"path\":\""
+					<< "\",\"line\":" << frames[i].location.line - lineOffset << ",\"column\":" << 1 - columnOffset << ",\"source\":{\"path\":\""
 					<< JsonEscape(frameSourcePath) << "\",\"name\":\"" << JsonEscape(frameSourceName) << "\"}}";
 			}
 			os << "],\"totalFrames\":" << frames.size() << "}";
