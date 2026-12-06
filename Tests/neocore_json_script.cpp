@@ -225,6 +225,14 @@ void EncodeVariants(bool debug)
     Error error;
     auto program=Program::Compile(R"NC(import system;
 struct Reading { list<float> values; };
+struct Node { int tag; list<Node> links; };
+struct Pair { list<Node> left; list<Node> right; };
+export string CycleError(){
+    list<Node> edges=[]; Node n=Node(7,edges); edges.append(n);
+    string encoded=system.jsonEncodeOrNull(n); string reason=system.jsonError();
+    edges.clear(); if(encoded!=null) return "accepted cycle"; return reason;
+}
+export string Shared(){list<Node> edges=[];return system.jsonEncode(Pair(edges,edges),true);}
 export string Try(float number){return system.jsonEncodeOrNull(Reading([1.0,number]),true);}
 export string Strict(float number){return system.jsonEncode(number);}
 export string Error(){return system.jsonError();}
@@ -238,6 +246,12 @@ export string Sorted(){map<string,int> value={"z":2,"a":1};return system.jsonEnc
     {
         if(pass) program=Program::LoadImage(image,error);
         Check(bool(program),"load encode variant image: "+error.message);
+        const auto cycle = program->Call("CycleError");
+        Check(cycle.ok() && cycle.value.asString() == "$.links[0].links: collection contains a cycle",
+            "cycle points to the repeated collection");
+        const auto shared = program->Call("Shared");
+        Check(shared.ok() && shared.value.asString() == R"({"left":[],"right":[]})",
+            "sharing a collection between sibling fields is valid");
         auto other=program->CreateInstance(error);
         for(double number:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()})
         {
