@@ -38,6 +38,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | NC-027 | Large struct and list expansions retain the separate omitted-items row after the 64 displayed children. [Debugger regression](../Tests/debug_adapter_regression.py) |
 | NC-028 | The compiler calculates backward branch offsets in signed instruction units. Range loops, list iteration and a `while` controlled by a bool variable run from source on Win32 and Android ARMv7 under QEMU, with and without debug metadata. A comparison-based `while` is the control. [Static regression](../Tests/neocore_static_regression.cpp) |
 | NC-029 | In DAP URI mode, launch, breakpoints and stack frames round-trip local file URIs with escaped non-ASCII and reserved characters. [DAP regression](../Tests/debug_adapter_regression.py) |
+| NC-030 | When two distinct sources share an import name, struct conversion errors identify each source path. Aliases of the same source still share one type. [Module regression](../Tests/neocore_module_regression.cpp) |
 | NC-031 | Floating random ranges retain their finite bounds, including an exactly selected endpoint and very wide intervals. [Math regression](../Tests/neocore_math.cpp) |
 | NC-032 | InverseLerp, SmoothStep and Remap normalize opposite finite endpoints without overflowing their width. [Math regression](../Tests/neocore_math.cpp) |
 | NC-033 | Hypot and the two- and three-dimensional distance helpers retain representable lengths at extreme component scales. [Math regression](../Tests/neocore_math.cpp) |

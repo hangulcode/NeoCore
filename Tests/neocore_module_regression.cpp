@@ -203,6 +203,35 @@ void CheckRejections()
     Reject(shapes, "import shape;list<shape.Hidden> items=[];", "module member is not public: Hidden", "private struct type in a generic argument");
 }
 
+void CheckModuleTypeDiagnostics()
+{
+    NeoCore::CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string& importer, NeoCore::ModuleSource& out, NeoCore::Error&) {
+        if (name == "state")
+        {
+            out.sourceName = importer.substr(0, importer.rfind('/') + 1) + "state.nc";
+            out.source = "public struct Item{int code;};";
+        }
+        else if (name == "left" || name == "right")
+        {
+            out.sourceName = name == "left" ? "/a/wrapper.nc" : "/b/wrapper.nc";
+            out.source = "import state;public state.Item Make(){return state.Item(1);}public int Read(state.Item i){return i.code;}";
+        }
+        else return false;
+        return true;
+    };
+    for (bool debug : {false, true})
+    {
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile("import left;import right;right.Read(left.Make());", error, "entry.nc", debug, options);
+        Check(!program && error.message == "cannot convert '/a/state.nc.Item' to '/b/state.nc.Item'",
+            "distinct same-name source types in conversion error: " + error.message);
+        program = NeoCore::Program::Compile("import left as x;import left as y;export int Same(){return y.Read(x.Make());}",
+            error, "entry.nc", debug, options);
+        Check(program && program->Call("Same").value.asInt() == 1, "two aliases of one source share the type");
+    }
+}
+
 void CheckImportCache()
 {
     Sources modules;
@@ -441,6 +470,7 @@ int main()
     CheckExecution(false);
     CheckExecution(true);
     CheckRejections();
+    CheckModuleTypeDiagnostics();
     CheckImportCache();
     CheckNewlines();
     CheckLocations();

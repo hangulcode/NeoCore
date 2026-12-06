@@ -673,13 +673,17 @@ public:
                 if (rename) unit.actions[index] = PrefixToken;
             }
         }
-        // 구조체 표시 이름은 첫 import의 모듈 이름으로 고정한다. 별칭과 내부 타입 정체성은 바꾸지 않는다.
+        // 서로 다른 소스가 같은 모듈 이름을 쓰면 진단에서 원본 경로로 구분한다.
+        std::map<std::string, unsigned> moduleNameCounts;
+        for (std::size_t i = 1; i < units_.size(); ++i) ++moduleNameCounts[units_[i]->diagnosticName];
         for (std::size_t i = 1; i < units_.size(); ++i)
             for (std::size_t token = 0; token + 1 < units_[i]->tokens.size(); ++token)
                 if (At(units_[i]->tokens, token, "struct") && units_[i]->tokens[token + 1].identifier)
                 {
                     const std::string name = units_[i]->tokens[token + 1].Text();
-                    output.symbolNames[units_[i]->prefix + name] = units_[i]->diagnosticName + "." + name;
+                    const Unit& unit = *units_[i];
+                    const std::string& owner = moduleNameCounts.at(unit.diagnosticName) > 1 ? unit.input.sourceName : unit.diagnosticName;
+                    output.symbolNames[unit.prefix + name] = owner + "." + name;
                 }
         for (std::size_t i = 0; i < units_.size(); ++i) Rewrite(i);
         // 접두사가 붙어 원본보다 길어진다. 넉넉히 잡아 두고 모자라면 늘린다.
