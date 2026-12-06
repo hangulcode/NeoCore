@@ -1381,8 +1381,11 @@ class DebugLexicalBlock
     }
 
 public:
+    // 함수 본문 블록의 깊이. 인자와 캡처(깊이 0, 1) 다음이고 안쪽 블록은 여기서 하나씩 깊어진다.
+    enum { FunctionBodyDepth = 2 };
+
     explicit DebugLexicalBlock(SFunctionInfo& function)
-        : function_(function), parent_(function._debugBlock), depth_(parent_ ? parent_->depth_ + 1 : 2)
+        : function_(function), parent_(function._debugBlock), depth_(parent_ ? parent_->depth_ + 1 : FunctionBodyDepth)
     {
         if (function_._pDebugData) function_._debugBlock = this;
     }
@@ -7968,7 +7971,17 @@ bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool add
 	const bool endsWithReturn = bodySize >= (int)sizeof(SVMOperation) &&
 		PrimaryOperation(funs._cur->GetOP(bodyEnd - (int)sizeof(SVMOperation))) == NOP_RETURN;
 	if (addOPFunEnd && (!bodyAlwaysReturns || !endsWithReturn || funs._cur->_jumpTargetOffsets.count(bodyEnd) != 0))
+	{
 		funs._cur->Push_RETURN(ar, 0, true);
+		// 닫는 중괄호의 암묵적 반환은 본문 블록이 끝난 뒤에 생성된다. 디버거가 그 명령에 멈췄을 때도
+		// 본문에서 선언한 지역 변수가 보이도록, 본문 블록 끝에서 닫힌 범위를 반환 명령 뒤까지 늘린다.
+		// 안쪽 블록의 변수는 깊이가 달라 늘어나지 않는다.
+		const int bodyEndOp = bodySize / (int)sizeof(SVMOperation);
+		const int functionEndOp = (funs._cur->_code->GetBufferOffset() - funs._cur->_iCode_Begin) / (int)sizeof(SVMOperation);
+		for (auto& scope : funs._cur->_debugLocalScopes)
+			if (scope.second.depth == DebugLexicalBlock::FunctionBodyDepth && scope.second.endOp == bodyEndOp)
+				scope.second.endOp = functionEndOp;
+	}
 
 	return true;
 }

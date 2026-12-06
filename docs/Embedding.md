@@ -198,7 +198,9 @@ snapshots rather than exposing backend pointers or handles. Inspect these while
 the instance is paused, or inspect the saved exception snapshot after failure.
 Local variables follow the lexical scope of the selected frame's instruction.
 When a block shadows a name, Watch and Locals show the inner variable after its
-initializer finishes and the outer variable again after the block ends. If no
+initializer finishes and the outer variable again after the block ends. Locals
+declared in a function body stay visible while execution is stopped on the
+closing brace of a function that ends without an explicit `return`. If no
 local, parameter or capture has that name, Watch and Locals look for a global in
 the selected frame's source module. Selecting a caller switches to that caller's
 module globals. Saved debug images retain lexical scopes and global declaration
