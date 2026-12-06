@@ -71,7 +71,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
     }
     static void Value(const Program::Impl& program, DebugVariable& value, TypeId id, unsigned depth = 0)
     {
-        if (depth > 16) return;
+        if (depth > 16 || value.type == "omitted") return;
         const TypeRegistry& types = program.checked.types;
         const TypeDesc& type = types.Get(id);
         value.type = types.DiagnosticName(id);
@@ -81,7 +81,11 @@ struct Debugger::Impl : NeoScript::IDebugListener
         {
             value.type = Name(program, type.name); value.value = value.type;
             for (std::size_t i = 0; i < value.children.size() && i < type.fields.size(); ++i)
-            { value.children[i].name = type.fields[i].name; Value(program, value.children[i], type.fields[i].type, depth + 1); }
+            {
+                if (value.children[i].type == "omitted") break;
+                value.children[i].name = type.fields[i].name;
+                Value(program, value.children[i], type.fields[i].type, depth + 1);
+            }
         }
         else if (type.kind == TypeKind::List || type.kind == TypeKind::Array || type.kind == TypeKind::Array32 || type.kind == TypeKind::Set)
             for (auto& child : value.children) Value(program, child, type.element, depth + 1);

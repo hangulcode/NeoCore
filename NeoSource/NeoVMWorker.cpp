@@ -1808,12 +1808,12 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 				}
 				out.children.push_back(std::move(child));
 			}
-			if (count > childCount)
+			if (out.children.size() < static_cast<std::size_t>(count))
 			{
 				NeoDebugVariable more;
 				more.name = "...";
-				more.type = "array";
-				more.value = std::to_string(count - childCount) + " more items";
+				more.type = "omitted";
+				more.value = std::to_string(count - out.children.size()) + " more items";
 				out.children.push_back(std::move(more));
 			}
 		}
@@ -1846,12 +1846,12 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 					out.children.push_back(std::move(child));
 					map->NextNode(iterator);
 				}
-				if (count > childCount)
+				if (out.children.size() < static_cast<std::size_t>(count))
 				{
 					NeoDebugVariable more;
 					more.name = "...";
-					more.type = "map";
-					more.value = std::to_string(count - childCount) + " more items";
+					more.type = "omitted";
+					more.value = std::to_string(count - out.children.size()) + " more items";
 					out.children.push_back(std::move(more));
 				}
 			}
@@ -1878,12 +1878,12 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 					NeoDebugFormatValue(pChildValue, child, budget, collectionDepth + 1);
 					out.children.push_back(std::move(child));
 				}
-				if (count > childCount)
+				if (out.children.size() < static_cast<std::size_t>(count))
 				{
 					NeoDebugVariable more;
 					more.name = "...";
-					more.type = "list";
-					more.value = std::to_string(count - childCount) + " more items";
+					more.type = "omitted";
+					more.value = std::to_string(count - out.children.size()) + " more items";
 					out.children.push_back(std::move(more));
 				}
 			}

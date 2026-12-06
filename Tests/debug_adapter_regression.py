@@ -188,6 +188,27 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_omitted_children(dap, root, library):
+    script = root / "omitted.nc"
+    fields = "".join(f"int score{i};" for i in range(66))
+    script.write_text(f"struct Wide{{{fields}}};\n"
+                      "struct Tiny{int score;};\nWide wide;\nwide.score64=964;\n"
+                      "list<Tiny> rows=[];\nfor(int i in 0,67) rows.append(Tiny(i));\n"
+                      "print(wide.score64);\n", encoding="utf-8")
+    initialize(dap)
+    launch(dap, script, library, [{"line": 7}])
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    for name, final, omitted in (("wide", "score63", "2 more items"), ("rows", "[63]", "3 more items")):
+        watch = dap.response(dap.request("evaluate", {"expression": name, "frameId": 0}))
+        ref = watch["body"]["variablesReference"]
+        children = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
+        assert len(children) == 65 and children[-2]["name"] == final, children
+        assert (children[-1]["name"], children[-1]["value"], children[-1]["variablesReference"]) == ("...", omitted, 0), children[-1]
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_module_frame_globals(dap, root, library):
     entry, a, b = (root / name for name in ("module-scopes.nc", "scope_a.nc", "scope_b.nc"))
     entry.write_text('import scope_a;\nint offset=9;\nint entryOnly=19;\nprint(scope_a.Read()+offset);\n', encoding="utf-8")
@@ -648,6 +669,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_omitted_children(start(), root, library)
             check_module_frame_globals(start(), root, library)
             checks += 4
             check_local_block_scopes(start(), root / "block-scopes.nc", library)
