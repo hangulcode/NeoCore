@@ -51,6 +51,10 @@ points, not UTF-8 bytes. `start` is required. `codepoint()` is equivalent to
 `codepoint(0)` and returns the first Unicode code point as an `int`. An embedded
 U+0000 counts as one code point. String methods preserve it and search past it.
 
+`upper()` converts ASCII `a` through `z` to uppercase. `lower()` converts ASCII
+`A` through `Z` to lowercase. Both preserve all other bytes regardless of the
+host locale. For example, `"café".upper()` returns `"CAFé"`.
+
 ```cpp
 string suffix = "abcdef".sub(2); // "cdef"
 string part = "abcdef".sub(2, 2); // "cd"

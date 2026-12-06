@@ -2,6 +2,7 @@
 #include "NeoCoreApi.h"
 #include "NeoCoreCompiler.h"
 
+#include <clocale>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -191,6 +192,47 @@ void EmbeddedNulStrings(bool debug)
         "find rejects a needle differing after NUL");
 }
 
+void StringCaseLocales()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(
+        "export string Upper(string s){return s.upper();} export string Lower(string s){return s.lower();}",
+        error, "string-case.nc");
+    Check(bool(program), "compile string case methods: " + error.message);
+    if (!program) return;
+
+    const std::string unicode = std::string(1, '\0') + u8"\u00e9\u00df\u0130\u0131\ud55c\U0001f600";
+    const auto input = NeoCore::Scalar::String("@aAzZiI[`{" + unicode + "iX");
+    const std::string saved = std::setlocale(LC_CTYPE, nullptr);
+    const char* locales[] = {"C",
+#ifdef _WIN32
+        "German_Germany.1252", "Turkish.1254", ".UTF8"
+#else
+        "de_DE.ISO-8859-1", "tr_TR.ISO-8859-9", "C.UTF-8"
+#endif
+    };
+    for (const char* locale : locales)
+    {
+        const char* active = std::setlocale(LC_CTYPE, locale);
+        if (!active)
+        {
+            std::printf("String case: %s unavailable\n", locale);
+            continue;
+        }
+        const std::string activeName = active;
+        std::printf("String case: testing %s\n", locale);
+        const auto upper = program->Call("Upper", {input});
+        Check(upper.ok() && upper.value.kind() == NeoCore::Scalar::Kind::String &&
+            upper.value.asString() == "@AAZZII[`{" + unicode + "IX", std::string("upper preserves UTF-8 bytes in ") + locale);
+        const auto lower = program->Call("Lower", {input});
+        Check(lower.ok() && lower.value.kind() == NeoCore::Scalar::Kind::String &&
+            lower.value.asString() == "@aazzii[`{" + unicode + "ix", std::string("lower preserves UTF-8 bytes in ") + locale);
+        Check(activeName == std::setlocale(LC_CTYPE, nullptr), std::string("string methods preserve host LC_CTYPE ") + locale);
+    }
+    const char* restored = std::setlocale(LC_CTYPE, saved.c_str());
+    Check(restored && saved == restored, "restore original LC_CTYPE");
+}
+
 void NumericAndNullable(bool debug)
 {
     NeoCore::TypeRegistry types;
@@ -247,6 +289,7 @@ int main()
         "unsupported dynamic vector indexing remains a compile error");
     EmbeddedNulStrings(false);
     EmbeddedNulStrings(true);
+    StringCaseLocales();
     NumericAndNullable(false);
     NumericAndNullable(true);
     std::printf("NeoCore builtin contracts: %d checks, %d failures\n",checks,failures);

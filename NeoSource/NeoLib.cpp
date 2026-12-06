@@ -121,7 +121,8 @@ struct neo_libs
 		assert(args == 0);
 
 		std::string str = pVar->_str->_str;
-		std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) { return ::toupper(c); });
+		for (char& c : str)
+			if (c >= 'a' && c <= 'z') c = static_cast<char>(c - 'a' + 'A');
 		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
@@ -131,7 +132,8 @@ struct neo_libs
 		assert(args == 0);
 
 		std::string str = pVar->_str->_str;
-		std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) { return ::tolower(c); });
+		for (char& c : str)
+			if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
 		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
