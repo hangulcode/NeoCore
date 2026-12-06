@@ -158,6 +158,31 @@ static void CheckExecution(bool debug)
         84, "field and helper-like user names remain distinct", debug);
 }
 
+static void CheckConditionalFieldDefaults(bool debug)
+{
+    ExpectInt("struct S{int f=true?7:1/0;};export int Probe(){S s;return s.f;}",
+        7, "true field default skips division in false arm", debug);
+    ExpectInt("const int SEVEN=7;struct S{int f=false?1/0:SEVEN;};export int Probe(){S s;return s.f;}",
+        7, "false field default skips division in true arm", debug);
+    ExpectFloat("struct S{Vector3 v=true?Vector3(7,2,3):Vector3(1/0,0,0);};export float Probe(){S s;return s.v.x;}",
+        7.0, "constant vector constructors are allowed in both arms", debug);
+
+    const struct { const char* source; const char* reason; } invalid[] = {
+        {"int Read(){return 6;}\nstruct S{int f=true?7:Read();};", "cannot call this function"},
+        {"int n=6;\nstruct S{int f=false?n:7;};", "non-constant variable 'n'"},
+        {"int Read(){return 6;}\nstruct S{int f=true?7:(false?Read():3);};", "cannot call this function"},
+        {"\nstruct S{float f=true?7.0:Vector3(1,2,3).x;};", "constant expression"},
+        {"\nstruct S{int f=true?1/0:7;};", "division by zero in constant expression"}
+    };
+    for (const auto& test : invalid)
+    {
+        NeoCore::Error error;
+        const auto program = NeoCore::Program::Compile(test.source, error, "conditional_field.nc", debug);
+        Check(!program && error.line == 2 && error.message.find(test.reason) != std::string::npos,
+            std::string(test.source) + " expected " + test.reason + ", got: " + error.message);
+    }
+}
+
 static void CheckRejections(bool debug)
 {
     const struct { const char* source; const char* label; } invalid[] = {
@@ -317,6 +342,7 @@ int main()
     {
         const bool debug = mode != 0;
         CheckExecution(debug);
+        CheckConditionalFieldDefaults(debug);
         CheckRejections(debug);
         CheckHostBoundary(debug);
         CheckDiagnostics(debug);

@@ -1483,7 +1483,6 @@ public:
         } constant(checkingConstant_), argument(checkingDefaultArgument_);
         Contextualize(value, type);
         CheckExpr(value);
-        CheckDefaultInputs(value);
         Convert(value, type);
         ResolveConstant(value);
         return *value.evaluatedConstant;
@@ -1641,14 +1640,38 @@ private:
     std::vector<std::pair<Expr*, Statement*>> defaultCalls_;
     std::map<std::pair<TypeId, std::string>, ConstantValue> apiDefaults_;
 
-    void CheckDefaultInputs(const Expr& value) const
+    // 삼항식의 두 가지 모두 상수식 문법을 따라야 한다. 여기서는 값을 계산하지 않는다.
+    void CheckConstantForm(const Expr& value) const
     {
-        if (value.kind == ExprKind::Name && (!value.symbol || !value.symbol->constantValue))
-            Fail(value.token, "default arguments cannot reference non-constant variables or parameters");
-        if (value.kind == ExprKind::Call && !value.vectorConstructor)
-            Fail(value.token, "default arguments cannot call functions; only vector constructors are allowed");
-        for (std::size_t i = value.kind == ExprKind::Call ? 1 : 0; i < value.children.size(); ++i)
-            CheckDefaultInputs(*value.children[i]);
+        std::size_t firstChild = 0;
+        switch (value.kind)
+        {
+        case ExprKind::Literal:
+            return;
+        case ExprKind::Name:
+            if (!value.symbol || !value.symbol->constantValue)
+                Fail(value.token, checkingDefaultArgument_ ? "default arguments cannot reference non-constant variables or parameters"
+                    : "constant expression cannot reference non-constant variable '" + value.token.text + "'");
+            return;
+        case ExprKind::Unary:
+        case ExprKind::Binary:
+            if (!types_.IsNumeric(value.type) || (value.kind == ExprKind::Unary &&
+                value.op != "+" && value.op != "-" && value.op != "~"))
+                Fail(value.token, "initializer must be a constant expression");
+            break;
+        case ExprKind::Call:
+            if (!value.vectorConstructor)
+                Fail(value.token, checkingDefaultArgument_ ? "default arguments cannot call functions; only vector constructors are allowed"
+                    : "constant expression cannot call this function; only vector constructors are allowed");
+            firstChild = 1; // 생성자 이름 다음부터 성분을 검사한다.
+            break;
+        case ExprKind::Conditional:
+            break;
+        default:
+            Fail(value.token, "initializer must be a constant expression");
+        }
+        for (std::size_t i = firstChild; i < value.children.size(); ++i)
+            CheckConstantForm(*value.children[i]);
     }
 
     void AppendDefault(Expr& call, TypeId type, const ConstantValue& value)
@@ -3107,8 +3130,6 @@ private:
             else return false;
             break;
         case ExprKind::Name:
-            if (!expression.symbol || !expression.symbol->constantValue)
-                Fail(expression.token, "constant expression cannot reference non-constant variable '" + expression.token.text + "'");
             out = *expression.symbol->constantValue;
             break;
         case ExprKind::Unary:
@@ -3192,9 +3213,6 @@ private:
         }
         case ExprKind::Call:
         {
-            // 반환형이 벡터인 일반 함수는 생성자가 아니다. 타입 검사에서 확정한 생성자만 평가한다.
-            if (!expression.vectorConstructor)
-                Fail(expression.token, "constant expression cannot call this function; only vector constructors are allowed");
             const std::size_t count = expression.children.size() - 1;
             out.kind = ConstantValue::Vector; out.vectorType = expression.type;
             for (int i = 0; i < 4; ++i) out.vector[i] = 0.0f;
@@ -3230,6 +3248,7 @@ private:
 
     void ResolveConstant(Expr& expression) const
     {
+        CheckConstantForm(expression);
         std::unique_ptr<ConstantValue> value(new ConstantValue());
         if (!EvaluateConstant(expression, *value))
             Fail(expression.token, "initializer must be a constant expression");
