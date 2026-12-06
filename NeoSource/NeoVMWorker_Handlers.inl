@@ -160,13 +160,13 @@ NEOS_NOINLINE bool handle_SLEEP(const SVMOperation& OP) {
 // 드문 경로의 본문은 별도 헬퍼로 분리하여 RunInternal의 크기를 줄인다.
 NEOS_NOINLINE void set_script_closure_value(ValueRef dst, int functionIndex) {
     const SFunctionTable& fun = Functions()[functionIndex];
-    ClosureInfo* closure = GetVM()->ClosureAlloc(functionIndex, fun._captureTypes);
+    ClosureInfo* closure = GetVM()->ClosureAlloc(functionIndex, fun._captureLayout);
     closure->_ownerWorkerId = GetWorkerID();
     bool mayContainContainerChild = false;
     for (size_t i = 0; i < fun._captures.size(); ++i)
     {
         // 원본 슬롯의 종류는 캡처 배치표가 준다. 부모 프레임 슬롯이라 현재 함수 표와 같다.
-        ValueRef source(GetVarRaw_L(fun._captures[i].first), (*fun._captureTypes)[i]);
+        ValueRef source(GetVarRaw_L(fun._captures[i].first), fun._captureLayout->types[i]);
         if (source.IsContainerType())
             mayContainContainerChild = true;
         Move(closure->Capture(i), source);

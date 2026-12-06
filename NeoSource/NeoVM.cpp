@@ -1237,7 +1237,7 @@ void CNeoVM::FreeAsync(ValueRef d)
 	m_sPool_Async.Confer(p);
 }
 
-ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const std::vector<VAR_TYPE>>& types)
+ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const ClosureCaptureLayout>& layout)
 {
 	ClosureInfo* closure = m_sPool_Closure.Receive();
 	closure->_pVM = this;
@@ -1246,8 +1246,8 @@ ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const
 	closure->_refCount = 0;
 	closure->_cycleState.Init(closure);
 	closure->_captures.clear();
-	closure->_captureTypes = types;
-	closure->_captures.resize(types->size());
+	closure->_captureLayout = layout;
+	closure->_captures.resize(layout->types.size());
 	LiveList_Insert(_sClosureHead, closure);
 	++m_sAllocStats.closures;
 	return closure;
@@ -1265,7 +1265,7 @@ void CNeoVM::FreeClosure(ClosureInfo* closure)
 	for (size_t i = 0; i < closure->_captures.size(); ++i)
 		Var_Release(closure->Capture(i));
 	closure->_captures.clear();
-	closure->_captureTypes.reset();
+	closure->_captureLayout.reset();
 	closure->_pVM = nullptr;
 	m_sPool_Closure.Confer(closure);
 	--m_sAllocStats.closures;

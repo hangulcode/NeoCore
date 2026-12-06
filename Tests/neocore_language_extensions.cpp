@@ -1,6 +1,7 @@
 ﻿#include "NeoCore.h"
 #include <cstdio>
 #include <string>
+#include <vector>
 
 static int checks = 0;
 static int failures = 0;
@@ -11,16 +12,30 @@ static void Check(bool condition, const std::string& message)
     if (!condition) { ++failures; std::fprintf(stderr, "FAIL: %s\n", message.c_str()); }
 }
 
-static void Expect(const char* source, long long expected, const char* label, bool debug)
+static void Expect(const char* source, long long expected, const char* label, bool debug, bool checkImage = false)
 {
     NeoCore::Error error;
     std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(source, error, label, debug);
     Check(program != nullptr, std::string(label) + " compile: " + error.message);
     if (!program) return;
-    NeoCore::Result result = program->Call("Probe");
-    Check(result.ok() && !result.suspended(), std::string(label) + " run: " + result.error.message);
-    if (!result.ok() || result.suspended()) return;
-    Check(result.value.kind() == NeoCore::Scalar::Kind::Int && result.value.asInt() == expected, label);
+    for (int pass = 0; pass < (checkImage ? 2 : 1); ++pass)
+    {
+        if (pass == 1)
+        {
+            std::vector<std::uint8_t> image;
+            bool saved = program->SaveImage(image, error);
+            Check(saved, std::string(label) + " save: " + error.message);
+            if (!saved) return;
+            program = NeoCore::Program::LoadImage(image, error);
+            Check(program != nullptr, std::string(label) + " load: " + error.message);
+            if (!program) return;
+        }
+        NeoCore::Result result = program->Call("Probe");
+        const std::string context = std::string(label) + (pass ? " (image)" : " (source)");
+        Check(result.ok() && !result.suspended(), context + " run: " + result.error.message);
+        if (!result.ok() || result.suspended()) return;
+        Check(result.value.kind() == NeoCore::Scalar::Kind::Int && result.value.asInt() == expected, context);
+    }
 }
 
 static void Reject(const char* source, const char* label)
@@ -81,21 +96,21 @@ int main()
         Expect(R"(
             fn(int)->int counter;
             int digits = 0;
-            fn(int)->int Make(int state) {
+            fn(int)->int Make(int state, int step) {
                 return fn(int depth)->int {
                     if (depth < 0) return state;
-                    state += 1;
+                    state += step;
                     digits = digits * 10 + state;
                     if (depth > 0) counter(depth - 1);
                     return state;
                 };
             }
             export int Probe() {
-                counter = Make(0);
+                counter = Make(0, 1);
                 int result = counter(2);
                 return digits * 100 + result * 10 + counter(-1);
             }
-        )", 12333, "recursive counter shares writes with every activation", debug);
+        )", 12333, "recursive counter shares writes with every activation", debug, true);
         Expect(R"(
             struct Box { int value; };
             fn(int)->int callback;
@@ -114,23 +129,51 @@ int main()
                 int result = callback(1);
                 return result * 10000 + callback(0);
             }
-        )", 98769876, "read-only caller retains rebindings through a named function", debug);
+        )", 98769876, "read-only caller retains rebindings through a named function", debug, true);
         Expect(R"(
             fn(int,int)->bool callback;
             int result = 0;
-            fn(int,int)->bool Make(int state) {
+            fn(int,int)->bool Make(int state, map<int,int> updates) {
                 return fn(int x, int y)->bool {
                     if (x == 99) {
-                        state = 4;
+                        updates.try_get(1, out state);
                         list<int> items = [2, 1];
                         items.sort(callback);
                         result = state * 10 + items[0];
-                    } else if (state == 4) state = 9;
+                    } else if (state == 4) updates.try_get(2, out state);
                     return x < y;
                 };
             }
-            export int Probe() { callback = Make(0); callback(99, 0); return result; }
-        )", 91, "sort can reenter its calling closure", debug);
+            export int Probe() {
+                callback = Make(0, {1:4, 2:9});
+                callback(99, 0);
+                return result;
+            }
+        )", 91, "sort reentry preserves a capture written only through out", debug, true);
+        const NeoCore::AllocationStats beforeReadOnly = NeoCore::GetAllocationStats();
+        Expect(R"(
+            fn(int)->int visit;
+            int Forward(int depth) { return visit(depth); }
+            fn(int)->int Make(string key, map<string,int> counts) {
+                return fn(int depth)->int {
+                    if (depth > 0) Forward(depth - 1);
+                    counts[key] = counts[key] + 1;
+                    return counts[key];
+                };
+            }
+            export int Probe() {
+                string key = "key" .. tostring(4);
+                map<string,int> counts = {};
+                counts[key] = 0;
+                visit = Make(key, counts);
+                int result = visit(2);
+                visit = null;
+                return result * 10 + counts[key];
+            }
+        )", 33, "read-only captures keep shared contents across indirect reentry", debug, true);
+        const NeoCore::AllocationStats afterReadOnly = NeoCore::GetAllocationStats();
+        Check(beforeReadOnly.strings == afterReadOnly.strings && beforeReadOnly.maps == afterReadOnly.maps &&
+            beforeReadOnly.closures == afterReadOnly.closures, "read-only capture references are released");
         Expect(R"(
             import coroutine;
             fn(int)->void callback;

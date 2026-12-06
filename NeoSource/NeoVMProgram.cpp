@@ -1,4 +1,5 @@
-﻿#include <limits.h>
+﻿#include <cstdlib>
+#include <limits.h>
 
 #include "NeoVMProgram.h"
 #include "NeoVMInternal.h"
@@ -223,7 +224,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		SetLoadError(err, "Not a NeoScript image");
 		return false;
 	}
-	if (header._dwNeoVersion != NEO_VER)
+	if (header._dwNeoVersion != NEO_VER && header._dwNeoVersion != NEO_VER_0168)
 	{
 		SetLoadError(err, "NeoScript image version mismatch");
 		return false;
@@ -292,7 +293,8 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		for (u16 c = 0; c < captureCount; ++c)
 		{
 			ReadRequired(ar, fun._captures[c].first); ReadRequired(ar, fun._captures[c].second);
-			if (fun._captures[c].first <= 0 || fun._captures[c].second <= 0)
+			const int local = fun._captures[c].second;
+			if (fun._captures[c].first <= 0 || local == 0 || (header._dwNeoVersion == NEO_VER_0168 && local < 0))
 			{
 				SetLoadError(err, "Invalid function closure capture slot");
 				return false;
@@ -321,7 +323,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		}
 		for (const std::pair<short, short>& capture : fun._captures)
 		{
-			if (capture.second >= fun._localAddCount)
+			if (std::abs(static_cast<int>(capture.second)) >= fun._localAddCount)
 			{
 				SetLoadError(err, "Invalid function closure local slot");
 				return false;
@@ -785,15 +787,18 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
             function._slotTypesFlagged[i] = static_cast<VAR_TYPE>(function._slotTypes[i] | NEOS_TYPE_READONLY);
         if (!function._captures.empty())
         {
-            std::shared_ptr<std::vector<VAR_TYPE>> types(new std::vector<VAR_TYPE>);
-            types->reserve(function._captures.size());
-            for (const std::pair<short, short>& capture : function._captures)
+            auto layout = std::make_shared<ClosureCaptureLayout>();
+            layout->types.reserve(function._captures.size());
+            for (std::size_t i = 0; i < function._captures.size(); ++i)
             {
-                const SlotKind kind = FindSlotKind(function._storage, capture.second);
+                short& local = function._captures[i].second;
+                if (local < 0) local = static_cast<short>(-local);
+                else layout->mutableCaptures.push_back(static_cast<u16>(i));
+                const SlotKind kind = FindSlotKind(function._storage, local);
                 if (kind == SlotKind::Boxed) { SetLoadError(err, "Missing capture storage type"); return false; }
-                types->push_back(StorageValueType(kind));
+                layout->types.push_back(StorageValueType(kind));
             }
-            function._captureTypes = types;
+            function._captureLayout = std::move(layout);
         }
         // 로더는 컴파일러의 정리 계획을 검증할 뿐 새 최적화를 선택하지 않는다.
         // 슬롯 정책은 저장표의 종류와 일치해야 하고, 소유 슬롯은 인자 뒤 연속 구간 안에만 있어야 한다.

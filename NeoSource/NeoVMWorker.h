@@ -628,7 +628,8 @@ private:
 	void SaveCallerClosure();
 	void RestoreCallerClosure();
 	void LoadClosureCaptures(ClosureInfo* closure, int stackBase);
-	void StoreClosureCaptures(ClosureInfo* closure, int stackBase, bool leavingFrame, VarInfo* returnSlot = nullptr);
+	template<bool Publish> void SyncMutableClosureCaptures(ClosureInfo* closure, int stackBase);
+	void StoreReturningClosureCaptures(ClosureInfo* closure, int stackBase, VarInfo* returnSlot);
 	// 반환값 슬롯은 호출자가 가져갈 때까지 남긴다. 뷰는 안에서 만들어 반환 핸들러에 16바이트 임시를 두지 않는다.
 	NEOS_NOINLINE void FinishClosureReturn(VarInfo* keepOnStack);
 	void DrainCoroutineClosures(CoroutineInfo* pCI); // 중단 시 이미 게시한 closure의 실행 참조를 반납

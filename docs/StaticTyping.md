@@ -285,10 +285,11 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-NeoCore bytecode images use version `0168` and must be regenerated; the NeoCore
-image container that carries the static type table is at version 4. Regenerate older
-images: generated-code source mappings now mark shared helpers so their failures
-report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
+The compiler writes backend image version `0169`. The loader also accepts `0168`
+and treats every capture in those images as writable. Recompile an older module
+to record its read-only captures. The outer image container with the static type
+table remains at version 4. Source mappings mark shared helpers so their
+failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and
 unused table-update helpers have been removed. Compound collection writes now
 emit a read, arithmetic operation and ordinary write; WREF pairs only with
@@ -1102,8 +1103,12 @@ Closures snapshot enclosing locals at creation. Scalars, structs, and vectors
 are independent captured values, including nested struct fields and vectors
 whose outer locals use internal component-write cells. Captured values persist
 between invocations. Collections and native handles retain their usual shared
-identities; globals remain globals. Nested returned closures retain their captures
-after enclosing calls finish. Capture creation and named function references are
+identities; globals remain globals. A nested invocation of the same closure sees
+assignments made before the call, and its own assignments are visible on return.
+The compiler records which captured bindings the closure can write, including
+through an `out` argument. Only those bindings need synchronization around
+nested calls. Updating an element of a captured collection preserves its shared
+identity. Nested returned closures retain their captures after enclosing calls finish. Capture creation and named function references are
 conservatively included in global-initialization dependency checks.
 
 Lowering uses private factory helpers and the existing backend closure storage.

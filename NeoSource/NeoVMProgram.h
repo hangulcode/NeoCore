@@ -197,7 +197,7 @@ struct SFunctionTable
 	// 값을 받을 숨은 지역 슬롯. 캡처가 없으면 빈 벡터라 기존 함수 호출은
 	// 추가 비용이 없다.
 	std::vector<std::pair<short, short>> _captures;
-    std::shared_ptr<const std::vector<VAR_TYPE>> _captureTypes;
+    std::shared_ptr<const ClosureCaptureLayout> _captureLayout;
     std::vector<SlotLayout> _storage;
     std::vector<CallStoragePlan> _calls;
     NEOS_FORCEINLINE StoragePolicy SlotPolicy(int slot) const { return SlotInfoPolicy(_slotInfo[slot]); }

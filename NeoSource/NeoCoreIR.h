@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -115,6 +116,8 @@ struct TypedIR
     std::vector<IRNode> nodes;
     std::vector<IRFunction> functions;
     std::vector<IRFunction> nativeCalls;
+    // 람다 팩토리 인자 순서의 쓰기 여부. 백엔드는 실제 캡처의 부모 슬롯으로 찾는다.
+    std::map<std::string, std::vector<bool>> lambdaCaptureWrites;
     std::vector<IRStorageSymbol> storageSymbols;
     // 실제 파일 전역만 저장한다. 저장 심볼 번호와 모듈을 합친 원본의 이름 토큰 줄이다.
     std::vector<std::pair<std::size_t, int>> globalDeclarationLines;

@@ -957,6 +957,12 @@ struct AsyncInfo : AllocBase
 	CycleState<AsyncInfo> _cycleState;
 };
 
+struct ClosureCaptureLayout
+{
+    std::vector<VAR_TYPE> types;
+    std::vector<u16> mutableCaptures;
+};
+
 // 값 캡처 익명 함수 인스턴스. _captures는 람다 생성 시 부모의 지역 VarInfo를
 // 정식 AddRef 복사한 값이며, 호출 종료 시 람다 프레임의 capture 슬롯에서 다시
 // 갱신된다. alloc 타입의 자식을 들 수 있어 순환 수집 대상이다.
@@ -968,8 +974,8 @@ struct ClosureInfo : AllocBase
 	u32         _ownerWorkerId = 0;
 	std::vector<VarInfo> _captures;
 	// 프로그램보다 오래 살아 있는 호스트 보유 클로저도 불변 배치의 수명을 공유한다.
-	std::shared_ptr<const std::vector<VAR_TYPE>> _captureTypes;
-	ValueRef Capture(size_t index) { return ValueRef(_captures.data() + index, (*_captureTypes)[index]); }
+	std::shared_ptr<const ClosureCaptureLayout> _captureLayout;
+	ValueRef Capture(size_t index) { return ValueRef(_captures.data() + index, _captureLayout->types[index]); }
 	CycleState<ClosureInfo> _cycleState;
 	ClosureInfo*	_livePrev = nullptr;
 	ClosureInfo*	_liveNext = nullptr;
@@ -1257,7 +1263,7 @@ public:
 
 	AsyncInfo* AsyncAlloc();
 	void FreeAsync(ValueRef d);
-	ClosureInfo* ClosureAlloc(int functionIndex, const std::shared_ptr<const std::vector<VAR_TYPE>>& types);
+	ClosureInfo* ClosureAlloc(int functionIndex, const std::shared_ptr<const ClosureCaptureLayout>& layout);
 	void FreeClosure(ClosureInfo* closure);
 
 	FunctionPtr* FunctionPtrAlloc(FunctionPtr* pOld);

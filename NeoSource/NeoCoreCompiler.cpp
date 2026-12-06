@@ -641,7 +641,14 @@ enum class ExprKind { Literal, Name, Unary, Binary, Assignment, Call, Member, In
 struct ExprExtra
 {
     std::unique_ptr<Statement> lambda;
-    std::vector<Symbol*> captures;
+    struct Capture { Symbol* symbol; bool writable; };
+    std::vector<Capture> captures;
+    Capture* FindCapture(Symbol* symbol)
+    {
+        for (Capture& capture : captures)
+            if (capture.symbol == symbol) return &capture;
+        return nullptr;
+    }
     std::vector<Symbol*> lambdaParameters;
     std::string hostWriteHelper;
     std::string typedWriteIntrinsic;
@@ -2222,6 +2229,12 @@ private:
         if (!symbol) Fail(expression.token, "assignment requires a variable");
         if (symbol->hostGlobal) Fail(expression.token, "host global handles cannot be rebound");
         if (symbol->constant) Fail(expression.token, "cannot modify a const value");
+        if (!activeLambdas_.empty() && !symbol->fileGlobal && symbol->functionDepth < functionDepth_)
+        {
+            // 중첩 람다는 별도 스냅샷을 쓴다. 지금 검사하는 람다에서 쓸 수 있는 캡처만 표시한다.
+            if (ExprExtra::Capture* capture = activeLambdas_.back()->MutableRare().FindCapture(symbol))
+                capture->writable = true;
+        }
         return symbol;
     }
 
@@ -2878,8 +2891,8 @@ private:
                 {
                     Expr* lambda = activeLambdas_[i];
                     if (symbol->functionDepth < static_cast<int>(lambda->fieldIndex) &&
-                        std::find(lambda->Rare().captures.begin(), lambda->Rare().captures.end(), symbol) == lambda->Rare().captures.end())
-                        lambda->MutableRare().captures.push_back(symbol);
+                        !lambda->MutableRare().FindCapture(symbol))
+                        lambda->MutableRare().captures.push_back(ExprExtra::Capture{symbol, false});
                 }
             if (symbol->fileGlobal && !currentFunction_->empty())
             {
@@ -4407,7 +4420,7 @@ private:
             for (std::size_t i = 0; i < expression.Rare().captures.size(); ++i)
             {
                 if (i) text += ",";
-                text += CaptureValue(*expression.Rare().captures[i], expression.token.line);
+                text += CaptureValue(*expression.Rare().captures[i].symbol, expression.token.line);
             }
             text += ")" + Lines(expression.begin, expression.end);
             break;
@@ -4658,9 +4671,17 @@ private:
         for (const Expr* lambda : lambdas_)
         {
             std::vector<std::pair<std::string, TypeId>> parameters;
-            for (const Symbol* capture : lambda->Rare().captures)
-                parameters.push_back(std::make_pair(capture->backendName,
-                    capture->boxed ? types_.ListOf(capture->type) : capture->type));
+            for (const ExprExtra::Capture& capture : lambda->Rare().captures)
+            {
+                const Symbol& symbol = *capture.symbol;
+                parameters.push_back(std::make_pair(symbol.backendName,
+                    symbol.boxed ? types_.ListOf(symbol.type) : symbol.type));
+            }
+            if (!parameters.empty())
+            {
+                std::vector<bool>& access = result_.typedIR.lambdaCaptureWrites[lambda->callName];
+                for (const ExprExtra::Capture& capture : lambda->Rare().captures) access.push_back(capture.writable);
+            }
             result += HelperDefinition(lambda->callName, lambda->type, parameters) + "return fun(";
             for (std::size_t i = 0; i < lambda->Rare().lambdaParameters.size(); ++i)
             {

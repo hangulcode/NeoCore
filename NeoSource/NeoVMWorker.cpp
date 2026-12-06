@@ -34,14 +34,14 @@ public:
 		auto& frames = worker.m_pCur->m_sNativeFrames;
 		_base = frames.size() > 0 && worker._iSP_Vars == worker._iSP_VarsMax
 			? frames[frames.size() - 1]._iSP_Vars : worker._iSP_Vars;
-		worker.StoreClosureCaptures(_closure, _base, false);
+		worker.SyncMutableClosureCaptures<true>(_closure, _base);
 		worker.m_pActiveClosure = nullptr;
 		worker.m_pCur->_activeClosure = nullptr;
 	}
 	void Restore()
 	{
 		if (_closure == nullptr) return;
-		_worker.LoadClosureCaptures(_closure, _base);
+		_worker.SyncMutableClosureCaptures<false>(_closure, _base);
 		_worker.m_pActiveClosure = _closure;
 		_closure = nullptr;
 	}
@@ -2699,7 +2699,7 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		return false;
 	}
 	CoroutineBase* pThis = (CoroutineBase*)this;
-	if (m_pActiveClosure) StoreClosureCaptures(m_pActiveClosure, _iSP_Vars, false);
+	if (m_pActiveClosure) SyncMutableClosureCaptures<true>(m_pActiveClosure, _iSP_Vars);
 	m_pCur->_info = *pThis;
 	m_pCur->_activeClosure = m_pActiveClosure;
 	m_pActiveClosure = nullptr;
@@ -2729,7 +2729,7 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		m_pActiveClosure = m_pCur->_activeClosure;
 
 		*pThis = m_pCur->_info;
-		if (m_pActiveClosure) LoadClosureCaptures(m_pActiveClosure, _iSP_Vars);
+		if (m_pActiveClosure) SyncMutableClosureCaptures<false>(m_pActiveClosure, _iSP_Vars);
 		SetStackPointer(_iSP_Vars);
 		RestoreFrameTables();
 		// 이 컨텍스트가 coroutine.resume으로 넘겨 둔 호출 창을 이제 놓는다. 창이 잡은 코루틴
@@ -2756,7 +2756,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 	if (m_pCur)
 	{
 		// Back up
-		if (m_pActiveClosure) StoreClosureCaptures(m_pActiveClosure, _iSP_Vars, false);
+		if (m_pActiveClosure) SyncMutableClosureCaptures<true>(m_pActiveClosure, _iSP_Vars);
 		m_pCur->_info = *pThis;
 		m_pCur->_activeClosure = m_pActiveClosure;
 		//m_pCur->_info._iSP_Vars = sp;// _iSP_Vars;
@@ -2816,7 +2816,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 		else
 		{
 			*pThis = m_pCur->_info;
-			if (m_pActiveClosure) LoadClosureCaptures(m_pActiveClosure, _iSP_Vars);
+			if (m_pActiveClosure) SyncMutableClosureCaptures<false>(m_pActiveClosure, _iSP_Vars);
 			RestoreFrameTables();
 			SetStackPointer(_iSP_Vars);
 		}
@@ -3024,12 +3024,32 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 	(void)n2; // 호출 인자는 기존 Call과 동일하게 부모 프레임의 arg 슬롯에 이미 배치돼 있다.
 }
 
+// 중첩 호출과 코루틴 전환 동안 부모 슬롯은 살아 있다. 다시 바인딩할 수 있는 캡처만
+// 보관함에 게시하고 복귀할 때 읽는다. 첫 진입과 최종 반환은 모든 캡처의 소유권을 처리한다.
+template<bool Publish>
+void CNeoVMWorker::SyncMutableClosureCaptures(ClosureInfo* closure, int stackBase)
+{
+	const SFunctionTable& fun = Functions()[closure->_funIndex];
+	for (const u16 index : fun._captureLayout->mutableCaptures)
+	{
+		const int slot = fun._captures[index].second;
+		ValueRef local(m_pVarStackData + stackBase + slot, fun._slotTypes[slot]);
+		ValueRef saved = closure->Capture(index);
+		if (Publish)
+		{
+			if (local.IsContainerType()) closure->_cycleState._mayContainContainerChild = true;
+			Move(saved, local);
+		}
+		else Move(local, saved);
+	}
+}
+
 void CNeoVMWorker::SaveCallerClosure()
 {
 	SClosureCallState& state = m_pClosureCallStack->push_back();
 	state._closure = m_pActiveClosure;
 	state._iSP_Vars = _iSP_Vars;
-	StoreClosureCaptures(state._closure, _iSP_Vars, false);
+	SyncMutableClosureCaptures<true>(state._closure, _iSP_Vars);
 	m_pActiveClosure = nullptr;
 	m_pCur->_activeClosure = nullptr;
 }
@@ -3037,7 +3057,7 @@ void CNeoVMWorker::SaveCallerClosure()
 void CNeoVMWorker::RestoreCallerClosure()
 {
 	SClosureCallState& state = m_pClosureCallStack->pop_back();
-	LoadClosureCaptures(state._closure, state._iSP_Vars);
+	SyncMutableClosureCaptures<false>(state._closure, state._iSP_Vars);
 	m_pActiveClosure = state._closure;
 	m_pCur->_activeClosure = m_pActiveClosure;
 }
@@ -3059,7 +3079,7 @@ NEOS_NOINLINE void CNeoVMWorker::FinishClosureReturn(VarInfo* keepOnStack)
 	ClosureInfo* closure = m_pActiveClosure;
 	if (closure == nullptr)
 		return;
-	StoreClosureCaptures(closure, _iSP_Vars, true, keepOnStack);
+	StoreReturningClosureCaptures(closure, _iSP_Vars, keepOnStack);
 	if (m_pCur && m_pCur->_activeClosure == closure)
 		m_pCur->_activeClosure = nullptr;
 	m_pActiveClosure = nullptr;
@@ -3068,7 +3088,7 @@ NEOS_NOINLINE void CNeoVMWorker::FinishClosureReturn(VarInfo* keepOnStack)
 	Var_Release(&active);
 }
 
-void CNeoVMWorker::StoreClosureCaptures(ClosureInfo* closure, int stackBase, bool leavingFrame, VarInfo* returnSlot)
+void CNeoVMWorker::StoreReturningClosureCaptures(ClosureInfo* closure, int stackBase, VarInfo* returnSlot)
 {
 	if (closure == nullptr || closure->_funIndex < 0 ||
 		closure->_funIndex >= (int)Functions().size())
@@ -3089,11 +3109,11 @@ void CNeoVMWorker::StoreClosureCaptures(ClosureInfo* closure, int stackBase, boo
 	for (size_t i = 0; i < fun._captures.size(); ++i)
 	{
 		ValueRef source(&(*varStack)[stackBase + fun._captures[i].second], fun._slotTypes[fun._captures[i].second]);
-		// 대기 중인 프레임의 슬롯과 반환값 원본은 보존한다. 끝난 슬롯은 보관함에 넘긴다.
+		// 반환값 원본은 호출자가 읽을 때까지 보존하고, 나머지 슬롯의 소유권은 보관함에 넘긴다.
 		if (source.IsContainerType())
 			mayContainContainerChild = true;
 
-		if (!leavingFrame || source.Data() == returnSlot)
+		if (source.Data() == returnSlot)
 			Move(closure->Capture(i), source);
 		else
 			MoveTake(closure->Capture(i), source);

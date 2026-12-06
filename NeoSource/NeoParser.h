@@ -302,6 +302,7 @@ struct SClosureCapture
 {
 	short _sourceSlot = 0;
 	short _localSlot = 0;
+	bool _readOnly = false;
 };
 
 

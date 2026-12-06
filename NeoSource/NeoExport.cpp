@@ -284,7 +284,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 	fun._captures.clear();
 	fun._captures.reserve(fi._captures.size());
 	for (const SClosureCapture& capture : fi._captures)
-		fun._captures.push_back(std::make_pair(capture._sourceSlot, capture._localSlot));
+		fun._captures.push_back(std::make_pair(capture._sourceSlot, static_cast<short>(capture._readOnly ? -capture._localSlot : capture._localSlot)));
 
 	int curFunStatkSize = 1 + fun._argsCount + fun._localVarCount + fun._localTempMax;
     int stackSlotCount = curFunStatkSize;
@@ -1067,8 +1067,17 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 			const FrameLayout* parentLayout = parent == parents.end() ? nullptr : &layouts[parent->second->_funID];
 			const int parentLocals = parent == parents.end() ? 0 : parent->second->_localVarCount;
 			const FrameLayout& own = layouts[fi->_funID];
+			const std::vector<bool>* writes = nullptr;
+			if (funs._typedIR && parent != parents.end())
+			{
+				const auto factory = funs._typedIR->lambdaCaptureWrites.find(parent->second->_name);
+				if (factory != funs._typedIR->lambdaCaptureWrites.end()) writes = &factory->second;
+			}
 			for (SClosureCapture& capture : fi->_captures)
 			{
+				// 팩토리 인자는 슬롯 1부터다. 검사기 정보가 없는 예전 경로는 쓰기 가능한 캡처로 둔다.
+				capture._readOnly = writes && capture._sourceSlot > 0 &&
+					static_cast<std::size_t>(capture._sourceSlot) <= writes->size() && !(*writes)[capture._sourceSlot - 1];
 				capture._sourceSlot = PermuteFrameSlot(parentLayout, CompileFrameSlot(capture._sourceSlot, parentLocals));
 				capture._localSlot = PermuteFrameSlot(&own, CompileFrameSlot(capture._localSlot, fi->_localVarCount));
 			}

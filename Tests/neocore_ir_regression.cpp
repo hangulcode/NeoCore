@@ -1041,6 +1041,49 @@ void DirectDestinationStructure(IRuntime& runtime, bool debug)
     program->Release();
 }
 
+void CaptureWriteLayout(IRuntime& runtime, bool debug)
+{
+    for (const unsigned writableCount : {0u, 1u, 3u})
+    {
+        // 0168 이미지는 모든 지역 슬롯이 양수다. 전부 쓰는 람다는 헤더를 빼면 같은 형식으로 저장된다.
+        const std::string source = std::string("export int Probe(){int a=2;int b=5;int c=8;") +
+            "fn()->int f=fn()->int{int sum=a+b+c;" + (writableCount ? "b+=1;" : "") +
+            (writableCount == 3 ? "a+=1;c+=1;" : "") + "return sum;};return f();}";
+        NeoCore::StaticCompileResult checked;
+        Check(NeoCore::CompileStaticSource(source,checked), "capture write layout frontend: " + checked.errorMessage);
+        if (!checked.success) continue;
+        std::vector<uint8_t> bytes;
+        const Error compiled = runtime.CompileToBytecode(Description(checked, debug), bytes);
+        Check(compiled.ok(), "capture write layout image: " + compiled.message);
+        if (!compiled.ok()) continue;
+        if (writableCount == 3)
+        {
+            SNeoVMHeader header;
+            std::memcpy(&header, bytes.data(), sizeof(header));
+            header._dwNeoVersion = NEO_VER_0168;
+            std::memcpy(bytes.data(), &header, sizeof(header));
+        }
+        std::string message;
+        CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &message);
+        Check(program != nullptr, "capture write layout load: " + message);
+        if (!program) continue;
+        int closures = 0;
+        for (const SFunctionTable& frame : program->functions)
+        {
+            if (frame._captures.empty()) continue;
+            ++closures;
+            Check(frame._captures.size() == 3 && frame._captureLayout->types.size() == 3, "all three captures are available on entry");
+            std::vector<u16> expected;
+            if (writableCount == 1) expected = {1};
+            if (writableCount == 3) expected = {0, 1, 2};
+            Check(frame._captureLayout->mutableCaptures == expected, "capture synchronization ordinals for " +
+                std::to_string(writableCount) + " writable bindings");
+        }
+        Check(closures == 1, "one captured lambda in layout fixture");
+        program->Release();
+    }
+}
+
 // 인자 생산자를 호출 창으로 옮긴 뒤 남은 빈 임시가 재귀 프레임 크기를 늘리지 않아야 한다.
 void CompactFrameStructure(IRuntime& runtime, bool debug)
 {
@@ -1431,6 +1474,7 @@ int main()
         DiscardedWrites(*runtime, debug);
         DirectDestinationStructure(*runtime, debug);
         CompactFrameStructure(*runtime, debug);
+        CaptureWriteLayout(*runtime, debug);
         CallTransfers(*runtime, debug);
         CallReturnKinds(*runtime, debug);
         CallErrors(*runtime, debug);
