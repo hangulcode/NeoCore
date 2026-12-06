@@ -37,7 +37,7 @@
     },
     {
       "name": "entity.name.function.neocore",
-      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+      "match": "\\b(?:jsonDecode(?:Lenient)?(?:Or)?(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*<)|[A-Za-z_][A-Za-z0-9_]*(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*\\())"
     },
     {
       "name": "keyword.operator.neocore",

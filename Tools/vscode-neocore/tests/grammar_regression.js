@@ -21,6 +21,11 @@ async function main() {
       .filter(token => token.scopes.includes(scope))
       .map(token => line.slice(token.startIndex, token.endIndex));
   }
+  const functionScope = "entity.name.function.neocore";
+  for (const method of ["jsonDecode", "jsonDecodeOr", "jsonDecodeLenient", "jsonDecodeLenientOr"]) {
+    assert.deepStrictEqual(scopedWords("system." + method + " /* type */ <map<string,list<int>>>(data)", functionScope), [method]);
+  }
+  assert.deepStrictEqual(scopedWords("Calculate /* call */ (x); left < right; obj.field;", functionScope), ["Calculate"]);
   const numbers = ["1.e-2", ".5", "1.", ".25E+1", "3e+18", "10", "0x1F"];
   assert.deepStrictEqual(scopedWords(numbers.join(" + "), "constant.numeric.neocore"), numbers);
   assert.deepStrictEqual(scopedWords("1..2; s2; h.abc3;", "constant.numeric.neocore"), ["1", "2"]);

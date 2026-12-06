@@ -65,6 +65,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | NC-053 | Hover selects a client-supported content format for both variables and built-in calls. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
 | NC-054 | On case-insensitive Windows, importing `wallet.nc` as `wallet` and `Wallet` shares one counter and one public struct type. On case-sensitive Linux, separate files with those names keep independent counters and incompatible struct types. The [CLI, debugger and language server regression](../Tests/debug_adapter_regression.py) exercises the same saved scripts across all three tools. |
 | NC-056 | All four digits of a Unicode escape and both escapes of a surrogate pair receive escape highlighting in both string styles. [TextMate regression](../Tools/vscode-neocore/tests/grammar_regression.js) |
+| NC-057 | Generic JSON calls and ordinary calls separated from their opening parenthesis by a block comment receive function-name highlighting. [TextMate regression](../Tools/vscode-neocore/tests/grammar_regression.js) |
 
 After the fixes for NC-028, NC-045, NC-048 and NC-049, the full Release suites passed on Windows x86 (91/91, previously 45/91), Windows x64 (91/91), and Ubuntu x64 (89/89). The four affected Windows x64 Debug regression targets also passed. The Android ARMv7 run covered NC-028 only.
 
