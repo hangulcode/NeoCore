@@ -1464,15 +1464,16 @@ struct neo_libs
 
 		float v[3];
 		ReadVec3(pN->GetStackVar(2), v);
-		const float qw = q[0], qx = q[1], qy = q[2], qz = q[3];
-		const float x = v[0], y = v[1], z = v[2];
-		float tx = (float)2.0 * (qy * z - qz * y);
-		float ty = (float)2.0 * (qz * x - qx * z);
-		float tz = (float)2.0 * (qx * y - qy * x);
+		// 외적의 두 배가 float32를 넘어도 최종 회전 벡터는 표현될 수 있다.
+		const double qw = q[0], qx = q[1], qy = q[2], qz = q[3];
+		const double x = v[0], y = v[1], z = v[2];
+		const double tx = 2 * (qy * z - qz * y);
+		const double ty = 2 * (qz * x - qx * z);
+		const double tz = 2 * (qx * y - qy * x);
 		return WriteVec3(pN,
-			(float)(x + qw * tx + (qy * tz - qz * ty)),
-			(float)(y + qw * ty + (qz * tx - qx * tz)),
-			(float)(z + qw * tz + (qx * ty - qy * tx)));
+			NeoNarrowFloat32(x + qw * tx + (qy * tz - qz * ty)),
+			NeoNarrowFloat32(y + qw * ty + (qz * tx - qx * tz)),
+			NeoNarrowFloat32(z + qw * tz + (qx * ty - qy * tx)));
 	}
 	// 기저 축은 0이 아닌 작은 벡터도 정규화한다.
 	static bool NormalizeVec3(float v[3])
