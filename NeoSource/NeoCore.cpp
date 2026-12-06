@@ -725,6 +725,7 @@ bool Instance::Reset(Error& error)
     { error = impl_->BackendError("could not reset cooperative execution"); return false; }
     impl_->initialized = impl_->initializing = impl_->suspended = false;
     impl_->initialization = Result();
+    impl_->jsonError.clear();
     return true;
 }
 

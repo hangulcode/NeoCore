@@ -388,6 +388,40 @@ void DecodeVariants(bool debug)
         "truncated input reports the parser position: " + truncated.value.asString());
 }
 
+void ResetJsonError(bool debug)
+{
+    Error error;
+    auto program = Program::Compile(R"NC(import system;
+string initial = system.jsonError();
+export string Initial() { return initial; }
+export string Current() { return system.jsonError(); }
+export int Decode() { return system.jsonDecodeOr<int>("false", 17); }
+)NC", error, "json-reset.nc", debug);
+    Check(program && error.ok(), "compile reset fixture: " + error.message);
+    auto instance = program->CreateInstance(error);
+    auto peer = program->CreateInstance(error);
+    Check(instance && peer && error.ok(), "create JSON reset instances");
+
+    const auto read = [](Instance& target, const char* name) -> std::string {
+        const Result result = target.Call(name);
+        Completed(result, name);
+        Check(result.value.kind() == Scalar::Kind::String, name);
+        return result.value.asString();
+    };
+    Integer(instance->Call("Decode"), 17, "failed decode returns fallback");
+    const std::string prior = read(*instance, "Current");
+    Check(prior == "$: expected int", "failed decode records its reason");
+    const std::string fresh = read(*peer, "Initial");
+    Check(fresh.empty() && read(*peer, "Current") == fresh, "fresh peer starts without a JSON error");
+    Integer(peer->Call("Decode"), 17, "peer records its own decode failure");
+
+    Check(instance->Reset(error), "reset instance after decode failure");
+    Completed(instance->Run(), "run global initialization after reset");
+    Check(read(*instance, "Initial") == fresh, "reset initializer sees the same JSON error as a fresh instance");
+    Check(read(*instance, "Current") == fresh, "reset clears the instance's current JSON error");
+    Check(read(*peer, "Current") == prior, "reset preserves the peer's JSON error");
+}
+
 void RejectedTypes()
 {
     const char* invalid[] = {
@@ -485,7 +519,7 @@ int main()
     const struct Test { const char* name; void (*run)(bool); } tests[] = {
         {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
         {"module types", &ImportedTypes}, {"runtime errors", &Failures}, {"host decode", &HostDecode},
-        {"decode variants", &DecodeVariants}, {"encode variants", &EncodeVariants}
+        {"decode variants", &DecodeVariants}, {"encode variants", &EncodeVariants}, {"reset error", &ResetJsonError}
     };
     for (bool debug : {false, true})
         for (const Test& test : tests)

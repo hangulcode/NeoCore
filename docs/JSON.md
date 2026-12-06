@@ -97,7 +97,8 @@ or `jsonDecodeLenientOr` call in the same instance; a successful call clears it 
 an empty string. The value is per instance, so two instances sharing a program do
 not see each other's errors. The error-throwing forms also record the reason
 before raising the runtime error, which is useful when the host inspects the
-instance after a failed call.
+instance after a failed call. A successful `Instance::Reset` clears the stored
+reason before global initializers run again.
 
 ### Error paths
 
