@@ -613,8 +613,11 @@ comparison chain. The selector must be `int` or `string`. `float` is rejected
 because exact comparison is unreliable, `bool` is rejected because `if` already
 expresses a two-way choice, and a null `string` selector falls to `default`. The
 selector type is known at compile time, so each `case` must list compile-time
-constants of exactly that type, including `const` names and constant arithmetic;
-a label of another type, a duplicate value, and a second `default` are compile errors.
+constants of exactly that type, including `const` names and constant arithmetic.
+A label that evaluates to `null` is a compile error, including a named constant
+or a conditional expression whose selected arm is null. An empty string is a valid
+label. A label of another type, a duplicate value, and a second `default` are
+compile errors.
 
 ```cpp
 const int Idle = 0;

@@ -145,6 +145,46 @@ def check_sort_fault(dap, script, library, element_type, declaration, values):
     dap.exit_cleanly()
 
 
+def check_null_case_diagnostics(exe, root, lsp):
+    # 같은 파일의 두 함수에서 콘솔과 언어 서버가 각각 라벨의 첫 토큰을 가리켜야 한다.
+    message = "case label cannot be null"
+    entry = root / "null_case.nc"
+    uri = entry.as_uri()
+    template = ('const string NoneText=null;\n'
+                'int First(string s){switch(s){\n'
+                '    case LABEL: return 1; default: return 0;}}\n'
+                'int Second(string s){switch(s){\n'
+                '        case "first",\n'
+                '             LABEL: return 2; default: return 0;}}\n')
+    for version, (label, rejected) in enumerate((
+            ("null", True), ("NoneText", True), ('true ? NoneText : "ok"', True),
+            ('(false ? "ok" : null)', True), ('false ? NoneText : "ok"', False)), 1):
+        source = template.replace("LABEL", label)
+        entry.write_text(source, encoding="utf-8")
+        cli = subprocess.run([str(exe), "--check", str(entry), "--max-errors", "10"],
+                             capture_output=True, text=True, encoding="utf-8", timeout=15)
+        expected = [(3, 10, message), (6, 14, message)] if rejected else []
+        assert cli.returncode == int(rejected), (label, cli.stderr)
+        cli_errors = []
+        for line in cli.stderr.splitlines():
+            filename, row, column, detail = line.rsplit(":", 3)
+            assert Path(filename).samefile(entry), line
+            cli_errors.append((int(row), int(column), detail.strip()))
+        assert cli_errors == expected, (label, cli.stderr)
+
+        if version == 1:
+            lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+                "textDocument": {"uri": uri, "text": source, "version": version}}})
+        else:
+            lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": source}]}})
+        diagnostics = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                               and m["params"]["uri"] == uri)["params"]["diagnostics"]
+        lsp_errors = [(d["range"]["start"]["line"] + 1, d["range"]["start"]["character"] + 1, d["message"])
+                      for d in diagnostics]
+        assert all(d["severity"] == 1 for d in diagnostics) and lsp_errors == expected, (label, diagnostics)
+
+
 def check_module_case_identity(exe, root, start):
     # 실제 파일 시스템에서 두 표기가 같은 파일인지 확인한 뒤, 같은 소스를 세 도구에 준다.
     wallet = ('public struct Box { int value; };\n'
@@ -299,6 +339,8 @@ def run_tests(exe):
             cleared = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
                                and m.get("params", {}).get("uri") == uri and m["params"].get("diagnostics") == [])
             assert cleared
+            check_null_case_diagnostics(exe, root, lsp)
+            checks += 5
             lsp.raw({"jsonrpc": "2.0", "method": "exit"})
             lsp.exit_cleanly()
             checks += 14

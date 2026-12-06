@@ -3328,10 +3328,24 @@ private:
             {
                 CheckExpr(*label);
                 if (!label->constant) Fail(label->token, "case value must be a compile-time constant");
-                if (label->type != key)
-                    Fail(label->token, "case value type '" + types_.DiagnosticName(label->type) + "' does not match switch value type '" + types_.DiagnosticName(key) + "'");
                 ResolveConstant(*label);
                 const ConstantValue& value = *label->evaluatedConstant;
+                if (value.kind == ConstantValue::Null)
+                {
+                    // 삼항식의 연산자(?) 대신 괄호를 포함한 라벨의 첫 토큰을 가리킨다.
+                    Token at;
+                    at.begin = at.end = label->begin;
+                    at.line = clause.token.line;
+                    at.column = clause.token.column;
+                    for (std::size_t i = clause.token.begin; i < at.begin; ++i)
+                    {
+                        if (source_[i] == '\n') { ++at.line; at.column = 1; }
+                        else ++at.column;
+                    }
+                    Fail(at, "case label cannot be null");
+                }
+                if (label->type != key)
+                    Fail(label->token, "case value type '" + types_.DiagnosticName(label->type) + "' does not match switch value type '" + types_.DiagnosticName(key) + "'");
                 for (const ConstantValue& previous : seen)
                     if (value.kind == previous.kind && (value.kind == ConstantValue::Int
                         ? value.integer == previous.integer : value.text == previous.text))
