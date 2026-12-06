@@ -131,6 +131,11 @@ export bool Random()
     math.srand(123);
     if (first != math.rand() || second != math.Rand01() || third != math.RandRange(-4, 7)) return false;
     if (first < 0 || first > 32767 || second < 0 || second > 1 || third < -4 || third > 7) return false;
+    math.srand(30091);
+    if (math.RandRange(-30000.0, -1.0e-14) != -1.0e-14) return false;
+    math.srand(1);
+    float draw = math.RandRange(-1.0e308, 1.0e308);
+    if (!(draw >= -1.0e308 && draw <= 1.0e308)) return false;
     return math.RandRange(3, 3) == 3 && math.Hash32(0) == 0 && math.Hash32(1) == 1753845952;
 }
 export bool Format()

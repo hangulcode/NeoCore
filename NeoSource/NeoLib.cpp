@@ -1635,7 +1635,7 @@ struct neo_libs
 		NS_FLOAT a = FloatArgument(pN, 1);
 		NS_FLOAT b = FloatArgument(pN, 2);
 		NS_FLOAT t = (NS_FLOAT)pN->m_sRand.rnd() / (NS_FLOAT)32767.0;
-		pN->ReturnValue(a + (b - a) * t);
+		pN->ReturnValue(LerpValue(a, b, t));
 		return true;
 	}
 	static bool Math_Hash32(CNeoVMWorker* pN, ValueRef pVar, short args)
