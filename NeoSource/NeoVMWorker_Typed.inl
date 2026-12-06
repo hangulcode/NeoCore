@@ -319,7 +319,7 @@ NEOS_FORCEINLINE BoundaryValue* ScalarContainerElement(VarInfo* receiver, VarInf
         const NS_UINT index = static_cast<NS_UINT>(key->_int);
         if (index >= static_cast<NS_UINT>(receiver->_lst->_itemCount))
         {
-            SetError(write ? RTE_ARRAY_INDEX_WRITE : RTE_ARRAY_INDEX_READ);
+            SetError(write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ);
             return nullptr;
         }
         // operator&가 뷰를 만들므로 포인터 산술로 원소 주소를 얻는다.

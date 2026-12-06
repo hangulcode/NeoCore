@@ -227,7 +227,8 @@ NEOS_NOINLINE void CNeoVMWorker::CltInsertRare(ValueRef pClt, ValueRef pKey, Val
 				Move(&lst->_Bucket[idx], pValue);
 				return;
 			}
-			break;   // 범위 밖
+			SetError(RTE_LIST_INDEX_WRITE);
+			return;
 		}
 		if (lst->_pIndexer != nullptr && pKey.GetType() == VAR_STRING)
 		{
@@ -455,7 +456,8 @@ NEOS_NOINLINE void CNeoVMWorker::CltReadRare(ValueRef pClt, ValueRef pKey, Value
 				Move(pValue, &lst->_Bucket[idx]);
 				return;
 			}
-			break;   // 범위 밖
+			SetError(RTE_LIST_INDEX_READ);
+			return;
 		}
 		if (lst->_pIndexer != nullptr && pKey.GetType() == VAR_STRING)
 		{

@@ -100,6 +100,29 @@ static void CheckDeclarationSpacing(bool debug)
     }
 }
 
+static void CheckListIndexDiagnostics(bool debug)
+{
+    const struct { const char* statement; const char* reason; } cases[] = {
+        {"list<int> x=[9];x[-1]=9;", "list index out of range on assign"},
+        {"list<string> x=[];x[0]=\"z\";", "list index out of range on assign"},
+        {"list<int> x=[];print(x[0]);", "list index out of range on read"},
+        {"list<string> x=[];print(x[0]);", "list index out of range on read"},
+        {"list<int> x=[9];x.append(1,2);", "list append index out of range"},
+        {"list<int> x=[9];x.insert(-1,1);", "list insert index out of range"},
+        {"array<int> x=array<int>(1,9);x[-1]=9;", "array index out of range on assign"}
+    };
+    for (const auto& test : cases)
+    {
+        NeoCore::Error error;
+        auto p = NeoCore::Program::Compile(std::string("export void Probe(){\n") + test.statement + "\n}", error, "indices.nc", debug);
+        Check(bool(p), std::string(test.statement) + ": " + error.message);
+        if (!p) continue;
+        const auto r = p->Call("Probe");
+        Check(!r.ok() && r.error.message.find(test.reason) != std::string::npos && (!debug || r.error.line == 2),
+            std::string(test.statement) + ": " + r.error.message);
+    }
+}
+
 static void CheckLists(bool debug)
 {
     ExpectInt("export int Probe(){list<int> a=[];return a.len();}", 0,
@@ -448,6 +471,7 @@ int main()
         const bool debug = mode != 0;
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
+        CheckListIndexDiagnostics(debug);
         CheckAssignmentOrder(debug);
         CheckMaps(debug);
         CheckTryGet(debug);

@@ -698,8 +698,11 @@ struct neo_libs
 		{
 			ValueRef pIndex = pN->GetStack(2);
 			assert(pIndex.GetType() == VAR_INT);
-			if (false == pVar->_lst->Insert(NeoNarrowInt(pIndex->_int), pN->GetStack(1)))
+			if (!pVar->_lst->Insert(NeoNarrowInt(pIndex->_int), pN->GetStack(1)))
+			{
+				pN->SetError(RTE_LIST_APPEND_INDEX);
 				return false;
+			}
 			pN->ReturnValue();
 			return true;
 		}
@@ -712,7 +715,7 @@ struct neo_libs
 		assert(index.GetType() == VAR_INT);
 		if (!pVar->_lst->Insert(NeoNarrowInt(index->_int), pN->GetStack(2)))
 		{
-			pN->SetError("list insert index out of range");
+			pN->SetError(RTE_LIST_INSERT_INDEX);
 			return false;
 		}
 		pN->ReturnValue();

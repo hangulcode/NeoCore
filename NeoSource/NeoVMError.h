@@ -15,7 +15,10 @@ namespace NeoScript
 	X(RTE_INDEX_READ,              "cannot read by index from %s") \
 	X(RTE_INDEX_WRITE,             "cannot assign by index to %s") \
 	X(RTE_NATIVE_PROPERTY_KEY,     "native object property name must be a string") \
-	X(RTE_LIST_INDEX_WRITE,       "list index out of range on assign") \
+	X(RTE_LIST_INDEX_READ,         "list index out of range on read") \
+	X(RTE_LIST_INDEX_WRITE,        "list index out of range on assign") \
+	X(RTE_LIST_APPEND_INDEX,       "list append index out of range") \
+	X(RTE_LIST_INSERT_INDEX,       "list insert index out of range") \
 	X(RTE_KEY_NOT_FOUND,           "key not found in map") \
 	X(RTE_VECTOR_INDEX_READ,       "vector index out of range on read") \
 	X(RTE_VECTOR_INDEX_WRITE,      "vector index out of range on assign") \
