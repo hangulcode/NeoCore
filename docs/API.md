@@ -108,7 +108,8 @@ takes `(a, b, value)`, and `SmoothStep` takes `(edge0, edge1, value)`. `Lerp` an
 weight for all three components. A weight of 0 returns the first endpoint and a
 weight of 1 returns the second. For example, `Lerp3(a, b, 0.99999999)` returns
 `b` because its weight rounds to 1. For a weight strictly between 0 and 1,
-interpolating between a finite value and an infinity gives that infinity, and
+interpolating between a finite value and an infinity gives that infinity,
+interpolating between two infinities of the same sign gives that infinity, and
 interpolating between opposite infinities gives NaN. `Remap` applies the scalar
 rule to its output range.
 `Normalize3(value, fallback)` returns the fallback for a near-zero input;
