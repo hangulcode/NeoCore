@@ -9,6 +9,7 @@
 #include "NeoVMInternal.h"
 #include "NeoVMWorker.h"
 #include "NeoArchive.h"
+#include "NeoNumberFormat.h"
 #include "UTFString.h"
 
 namespace NeoScript
@@ -359,7 +360,7 @@ NS_FLOAT CNeoVMWorker::ToFloat(ValueRef v1)
 	case VAR_NONE:
 		return -1;
 	case VAR_STRING:
-		return (NS_FLOAT)atof(v1->_str->_str.c_str());
+		return ParseFloatText(v1->_str->_str.c_str());
 	case VAR_FP_NATIVE:
 		return -1;
 	case VAR_ARRAY:

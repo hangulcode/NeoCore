@@ -260,6 +260,69 @@ void Rejected()
     }
 }
 
+void NumberTextRoundTrips()
+{
+    using NeoCore::Scalar;
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(
+        "import math; export string Save(float v){return math.tostr(v);}"
+        "export float Read(string s){return tofloat(s);}", error, "numeric-text.nc");
+    Check(bool(program), "compile numeric text round-trip fixture: " + error.message);
+    if (!program) return;
+
+    const std::string original = std::setlocale(LC_NUMERIC, nullptr);
+    std::vector<std::string> locales(1, "C");
+    for (const char* name : {"de_DE.ISO-8859-1", "de_DE.UTF-8", "German_Germany.1252", "de-DE"})
+    {
+        const char* active = std::setlocale(LC_NUMERIC, name);
+        if (active && std::strcmp(std::localeconv()->decimal_point, ",") == 0)
+        {
+            locales.push_back(active);
+            break;
+        }
+    }
+    if (locales.size() == 1) std::puts("Numeric text: comma-decimal locale unavailable");
+    const double values[] = {1.25, 0.1, -0.0, 12345.5, std::nextafter(1.0, 2.0), -1.2e-150,
+        (std::numeric_limits<double>::denorm_min)(), (std::numeric_limits<double>::min)(),
+        (std::numeric_limits<double>::max)()};
+    std::vector<std::string> canonical;
+    for (const auto& writer : locales)
+    {
+        Check(std::setlocale(LC_NUMERIC, writer.c_str()) != nullptr, "select writer locale " + writer);
+        std::vector<std::string> saved;
+        for (double value : values)
+        {
+            const auto result = program->Call("Save", {Scalar::Float(value)});
+            const bool ok = result.ok() && result.value.kind() == Scalar::Kind::String;
+            Check(ok, "math.tostr in " + writer + ": " + result.error.message);
+            saved.push_back(ok ? result.value.asString() : "");
+        }
+        Check(saved.front() == "1.25", "math.tostr uses a decimal point in " + writer);
+        if (writer == "C") canonical = saved;
+        else Check(saved == canonical, "math.tostr produces identical text in " + writer);
+        Check(writer == std::setlocale(LC_NUMERIC, nullptr) &&
+            std::strcmp(std::localeconv()->decimal_point, writer == "C" ? "." : ",") == 0,
+            "math.tostr preserves writer locale");
+        for (const auto& reader : locales)
+        {
+            Check(std::setlocale(LC_NUMERIC, reader.c_str()) != nullptr, "select reader locale " + reader);
+            std::printf("Numeric text: %s -> %s\n", writer.c_str(), reader.c_str());
+            for (std::size_t i = 0; i < saved.size(); ++i)
+            {
+                const auto result = program->Call("Read", {Scalar::String(saved[i])});
+                const bool ok = result.ok() && result.value.kind() == Scalar::Kind::Float;
+                const double actual = ok ? result.value.asFloat() : 0.0;
+                Check(ok && std::memcmp(&actual, &values[i], sizeof(actual)) == 0,
+                    "tofloat restores original bits for '" + saved[i] + "' from " + writer + " in " + reader);
+            }
+            Check(reader == std::setlocale(LC_NUMERIC, nullptr) &&
+                std::strcmp(std::localeconv()->decimal_point, reader == "C" ? "." : ",") == 0,
+                "tofloat preserves reader locale");
+        }
+    }
+    Check(std::setlocale(LC_NUMERIC, original.c_str()) != nullptr, "restore original numeric locale");
+}
+
 void FixedFormatting()
 {
     struct FixedCase { double value; unsigned decimals; const char* expected; };
@@ -339,6 +402,7 @@ int main()
     Run(false);
     Run(true);
     Rejected();
+    NumberTextRoundTrips();
     FixedFormatting();
     std::printf("NeoCore math: %d checks, %d failures\n", checks, failures);
     return failures == 0 ? 0 : 1;

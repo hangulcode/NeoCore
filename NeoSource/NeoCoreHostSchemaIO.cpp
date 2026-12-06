@@ -5,10 +5,8 @@
 #include "../ThirdParty/yyjson/yyjson.h"
 #include <cstdlib>
 #include <cstring>
-#include <iomanip>
 #include <limits>
 #include <memory>
-#include <sstream>
 #include <stdexcept>
 
 namespace NeoCore
@@ -48,7 +46,16 @@ bool Flag(yyjson_val* value)
 yyjson_val* Array(yyjson_val* value)
 { Require(yyjson_is_arr(value), "host schema array expected"); return value; }
 std::string Bits(std::uint64_t bits)
-{ std::ostringstream text; text << std::hex << std::setw(16) << std::setfill('0') << bits; return text.str(); }
+{
+    static const char digits[] = "0123456789abcdef";
+    std::string text(16, '0');
+    for (std::size_t i = text.size(); i > 0; --i)
+    {
+        text[i - 1] = digits[bits & 0xf];
+        bits >>= 4;
+    }
+    return text;
+}
 std::uint64_t Bits(yyjson_val* value)
 {
     const std::string text = Text(value);

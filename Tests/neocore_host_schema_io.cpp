@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cmath>
 #include <limits>
+#include <locale>
 
 namespace
 {
@@ -40,11 +41,52 @@ NeoCore::HostSchemaDocument Fixture()
     document.defines.push_back(CompileDefine("KEY_TEST",CompileDefineKind::Int,"17"));
     return document;
 }
+
+class GroupedNumbers : public std::numpunct<char>
+{
+    char do_decimal_point() const override { return ','; }
+    char do_thousands_sep() const override { return '.'; }
+    std::string do_grouping() const override { return "\3"; }
+};
+
+void CheckLocaleRoundTrip()
+{
+    using namespace NeoCore;
+    HostSchemaDocument document;
+    const TypeId type = document.schema.AddStruct("Settings");
+    StructField density("density", document.schema.Types().Float());
+    density.hasDefault = true;
+    density.defaultNumber = 1.25;
+    Check(document.schema.DefineStruct(type, {density}), "define float default");
+
+    const auto checkImport = [&](const std::string& json) {
+        HostSchemaDocument restored;
+        std::string error;
+        const bool ok = HostSchemaDocument::FromJson(json, restored, error);
+        Check(ok, "read schema from the other locale: " + error);
+        if (!ok) return;
+        const auto& fields = restored.schema.Types().Get(restored.schema.Types().LookupNamed("Settings")).fields;
+        Check(fields.size() == 1 && fields[0].hasDefault && fields[0].defaultNumber == density.defaultNumber,
+            "restore the exact float default from the other locale");
+    };
+    const std::locale original = std::locale::global(std::locale::classic());
+    std::string classicJson, groupedJson, error;
+    Check(document.ToJson(classicJson, error), "export under classic locale");
+    std::locale::global(std::locale(std::locale::classic(), new GroupedNumbers));
+    Check(document.ToJson(groupedJson, error), "export under grouped locale");
+    Check(groupedJson == classicJson && groupedJson.find("\"3ff4000000000000\"") != std::string::npos,
+        "export identical canonical hexadecimal bits regardless of locale");
+    checkImport(classicJson);
+    std::locale::global(std::locale::classic());
+    checkImport(groupedJson);
+    std::locale::global(original);
+}
 }
 
 int main(int argc,char** argv)
 {
     using namespace NeoCore;
+    CheckLocaleRoundTrip();
     HostSchemaDocument document=Fixture(),restored;
     std::string json,error,reencoded;
     Check(document.ToJson(json,error),"encode schema: "+error);

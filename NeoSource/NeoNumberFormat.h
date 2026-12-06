@@ -3,11 +3,71 @@
 #include <cassert>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <new>
+#include <locale.h>
+#ifdef __APPLE__
+#include <xlocale.h>
+#endif
 
 namespace NeoScript
 {
+namespace round_trip_detail
+{
+// C 로캘은 한 번만 만들고 모든 작업 스레드에서 읽기 전용으로 공유한다.
+struct NumericLocale
+{
+#ifdef _WIN32
+    _locale_t handle = _create_locale(LC_ALL, "C");
+    ~NumericLocale() { _free_locale(handle); }
+#else
+    locale_t handle = newlocale(LC_ALL_MASK, "C", nullptr);
+    ~NumericLocale() { freelocale(handle); }
+#endif
+    NumericLocale() { if (!handle) throw std::bad_alloc(); }
+    NumericLocale(const NumericLocale&) = delete;
+    NumericLocale& operator=(const NumericLocale&) = delete;
+};
+
+inline const NumericLocale& ClassicLocale()
+{
+    static const NumericLocale locale;
+    return locale;
+}
+
+#ifndef _WIN32
+// POSIX snprintf에는 로캘 인수가 없다. 변환하는 스레드에만 적용하고 호스트의 로캘을 복원한다.
+struct ScopedClassicLocale
+{
+    locale_t previous = uselocale(ClassicLocale().handle);
+    ~ScopedClassicLocale() { uselocale(previous); }
+};
+#endif
+}
+
+inline void FormatRoundTripNumber(double value, char (&text)[64])
+{
+#ifdef _WIN32
+    _snprintf_l(text, sizeof(text), "%.17g", round_trip_detail::ClassicLocale().handle, value);
+#else
+    const round_trip_detail::ScopedClassicLocale scope;
+    std::snprintf(text, sizeof(text), "%.17g", value);
+#endif
+}
+
+inline double ParseFloatText(const char* text)
+{
+#ifdef _WIN32
+    return _strtod_l(text, nullptr, round_trip_detail::ClassicLocale().handle);
+#else
+    const round_trip_detail::ScopedClassicLocale scope;
+    return std::strtod(text, nullptr);
+#endif
+}
+
 // binary64 최댓값의 부호·정수 309자리·점·소수 9자리·종료 문자를 모두 담는다.
 static const std::size_t FixedNumberBufferSize = 384;
 

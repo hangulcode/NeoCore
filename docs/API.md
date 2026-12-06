@@ -116,8 +116,15 @@ low 32 bits and returns the signed 32-bit result widened to `int`.
 Color channels are normalized values from 0 to 1, not integer bytes. They clamp
 to that interval, treat NaN as zero, and truncate after multiplying by 255. The
 packed `0xAABBGGRR` result is signed 32-bit widened to `int`; `ColorRGB` uses alpha
-255. `tostr` preserves 17 significant digits for binary64 round trips and is not
-interchangeable with the display-oriented `tostring` conversion.
+255.
+
+Use `tostring` for display. Use `math.tostr(value)` to save a float and
+`tofloat(text)` to read it back.
+They use `.` as the decimal separator regardless of the host numeric locale. With
+up to 17 significant digits, finite binary64 values round-trip exactly, including
+negative zero. For example, a value saved as `"1.25"` reads back as `1.25` even
+when the reader uses a comma-decimal locale. Older files written with a decimal
+comma need conversion to the dot spelling before loading.
 
 `math.fixed(value, decimals)` formats the actual binary64 value with exactly
 `decimals` fractional digits, including trailing zeros, and never uses exponent

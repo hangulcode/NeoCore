@@ -1596,7 +1596,7 @@ struct neo_libs
 		assert(args == 1);
 
 		char ch[64];
-		snprintf(ch, sizeof(ch), "%.17g", (double)FloatArgument(pN, 1));
+		FormatRoundTripNumber(FloatArgument(pN, 1), ch);
 		pN->ReturnValue(ch);
 		return true;
 	}

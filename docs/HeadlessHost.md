@@ -25,7 +25,9 @@ if (!document.SaveFile("host.json", error)) {
 The versioned JSON includes native types, structs and field defaults, nested
 collection/function/coroutine types, methods, readable/writable properties,
 event signatures, globals and typed compile defines. Integer defaults retain
-all 64 bits; floating defaults retain their bit patterns, including signed zero.
+all 64 bits. A floating-point field default is stored as 16 lowercase hexadecimal
+digits with no separators, preserving its bits (including signed zero) across
+exporters and readers with different host locales.
 Registration order and schema-local IDs are preserved. Resolver callbacks,
 implementations, live objects, object IDs and file paths are not serialized.
 
