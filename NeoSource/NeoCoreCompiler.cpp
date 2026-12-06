@@ -4944,6 +4944,70 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     return false;
 }
 
+// 형제 블록, 완료된 함수 및 다른 case의 변수는 현재 위치로 들이지 않는다.
+// 초기화 중인 선언은 이름 토큰에서만 자기 자신을 가리키며, 초기값 식에서는 바깥 변수가 보인다.
+class HoverVariableLookup
+{
+public:
+    HoverVariableLookup(std::size_t offset, const std::string& variable) : cursor(offset), name(variable) {}
+    void Visit(const Statement& statement)
+    {
+        if (statement.token.begin > cursor) return;
+        const std::size_t end = statement.children.empty() ? statement.end : (std::max)(statement.end, statement.children.back()->end);
+        const bool inside = cursor < end;
+        if (statement.kind == StatementKind::Declaration &&
+            (!inside || OnName(statement.name)))
+            Select(statement.name, statement.declared);
+        if (!inside) return;
+        const bool inBody = !statement.children.empty() && cursor >= statement.children.front()->token.begin;
+        if (statement.kind == StatementKind::For && (inBody || OnName(statement.name)))
+            Select(statement.name, statement.declared);
+        for (const Parameter& parameter : statement.parameters)
+            if ((inBody && statement.kind != StatementKind::Struct) || OnName(parameter.name))
+                Select(parameter.name, parameter.type);
+        for (const auto& expression : statement.expressions) Visit(*expression);
+        for (const auto& child : statement.children)
+            if (statement.kind == StatementKind::Block || statement.kind == StatementKind::Case || (cursor >= child->token.begin && cursor < child->end))
+                Visit(*child);
+    }
+    const TypeSyntax* found = nullptr;
+private:
+    std::size_t cursor;
+    const std::string& name;
+    bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
+    void Select(const Token& token, const TypeSyntax& type)
+    {
+        if (token.text == name) found = &type;
+    }
+    void Visit(const Expr& expression)
+    {
+        if (cursor < expression.begin || cursor >= expression.end) return;
+        if (expression.Rare().lambda) Visit(*expression.Rare().lambda);
+        for (const auto& child : expression.children) Visit(*child);
+    }
+};
+
+std::string FindStaticVariableType(const std::string& input, std::size_t cursor, const std::string& name)
+{
+    std::string normalized;
+    const std::string& source = NormalizeScriptNewlines(input, normalized);
+    TokenTexts texts;
+    NodeArena arena;
+    StaticCompileResult context;
+    Recovery recovery(context, 100);
+    try
+    {
+        auto statements = Parser(Lexer(source, texts).Read(), context.types, &recovery, &arena).Read();
+        HoverVariableLookup lookup(cursor, name);
+        for (const auto& statement : statements) lookup.Visit(*statement);
+        if (lookup.found)
+            return source.substr(lookup.found->first.begin, lookup.found->end - lookup.found->first.begin);
+    }
+    catch (const Diagnostic&) {}
+    catch (const DiagnosticLimit&) {}
+    return "";
+}
+
 // 편집 중인 문서는 문장이 미완성이어도 정적 타입 선언의 이름과 서명을 제공한다.
 // 타입 오류 판정은 CompileStaticSource가 담당하며 이 목록은 진단을 대체하지 않는다.
 void CollectStaticDeclarations(const std::string& input, std::vector<StaticDeclaration>& declarations)

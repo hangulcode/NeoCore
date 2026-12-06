@@ -1515,15 +1515,17 @@ public:
         std::string owner, name;
         GetLspCompletionContext(before, owner, name);
         std::string detail;
-        const std::vector<BuiltinInfo> available = DocumentBuiltins(source);
-        for (const BuiltinInfo& info : available)
-            if (info.module == owner && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
-        if (detail.empty() && owner.empty())
+        const std::size_t nameStart = end - name.size();
+        const std::string type = NeoCore::FindStaticVariableType(source, nameStart, owner.empty() ? name : owner);
+        if (!type.empty() && owner.empty()) detail = type + " " + name;
+        else
         {
-            std::vector<NeoCore::StaticDeclaration> declarations;
-            NeoCore::CollectStaticDeclarations(source, declarations);
-            for (const NeoCore::StaticDeclaration& declaration : declarations)
-                if (declaration.name == name && declaration.offset <= end) detail = declaration.type + " " + declaration.name;
+            const std::string module = type.empty() ? owner : type.substr(0, type.find('<'));
+            for (const BuiltinInfo& info : builtins)
+                if (info.module == module && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
+            if (detail.empty() && owner.empty())
+                for (const BuiltinInfo& info : DocumentBuiltins(source))
+                    if (info.module.empty() && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
         }
         if (detail.empty()) return "null";
         return "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```neocore\\n" + JsonEscape(detail) + "\\n```\"}}";

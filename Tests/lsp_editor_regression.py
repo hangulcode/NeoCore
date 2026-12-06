@@ -1,0 +1,66 @@
+"""Check cursor-sensitive LSP editor results over the console protocol."""
+from pathlib import Path
+import sys
+import tempfile
+
+from debug_adapter_regression import Session
+
+
+def request(client, method, params):
+    client.raw({"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
+    return client.wait(lambda message: message.get("id") == 1)["result"]
+
+
+def open_source(client, uri, source):
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+        "textDocument": {"uri": uri, "languageId": "neocore", "version": 1, "text": source}}})
+
+
+def at(client, uri, method, source, marker, within):
+    offset = source.index(marker) + marker.index(within)
+    prefix = source[:offset].split("\n")
+    position = {"line": len(prefix) - 1, "character": len(prefix[-1].encode("utf-16-le")) // 2}
+    return request(client, "textDocument/" + method, {"textDocument": {"uri": uri}, "position": position})
+
+
+def check_scopes(client, uri):
+    source = """int item=1;
+void First(bool param){
+ int outer=item;
+ {string item="inner"; print(item);}
+ {float other=0.0; print(other);}
+ print(item);
+ print(param);
+}
+void Second(string param){print(param);}
+print(item);
+"""
+    open_source(client, uri, source)
+    for marker, word, expected in (
+        ('"inner"; print(item)', "item", "string item"),
+        (' print(item);\n print(param);', "item", "int item"),
+        ("void First(bool param)", "param", "bool param"),
+        (" print(param);\n}", "param", "bool param"),
+        ("{print(param);}", "param", "string param"),
+        ("}\nprint(item);", "item", "int item"),
+    ):
+        result = at(client, uri, "hover", source, marker, word)
+        assert result and expected in result["contents"]["value"], (marker, result)
+
+
+def main(exe):
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        client = Session(exe, "--lsp", root)
+        try:
+            request(client, "initialize", {"capabilities": {}})
+            check_scopes(client, (root / "scopes.nc").as_uri())
+            request(client, "shutdown", {})
+            client.raw({"jsonrpc": "2.0", "method": "exit"})
+            client.exit_cleanly()
+        finally:
+            client.close()
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]).resolve())

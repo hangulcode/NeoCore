@@ -235,6 +235,9 @@ if(NEOCORE_BUILD_TESTS)
         add_test(NAME neocore_headless_cli_regression COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/Tests/neocore_headless_cli_regression.py $<TARGET_FILE:neocore> $<TARGET_FILE:neocore_host_schema_io>)
         set_tests_properties(neocore_headless_cli_regression PROPERTIES TIMEOUT 120)
+        add_test(NAME neocore_lsp_editor_regression COMMAND ${Python3_EXECUTABLE}
+            ${CMAKE_CURRENT_SOURCE_DIR}/Tests/lsp_editor_regression.py $<TARGET_FILE:neocore>)
+        set_tests_properties(neocore_lsp_editor_regression PROPERTIES TIMEOUT 60)
         add_test(NAME neocore_debug_adapter_regression COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/Tests/debug_adapter_regression.py $<TARGET_FILE:neocore>)
         set_tests_properties(neocore_debug_adapter_regression PROPERTIES TIMEOUT 120)
