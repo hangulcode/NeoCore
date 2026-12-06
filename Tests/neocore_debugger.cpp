@@ -135,6 +135,49 @@ int main()
             fault.reset();
         }
     }
+    auto nestedSortProgram = runtime->Compile(
+        "bool Inner(int a,int b){list<int> pairSum=[a+b];return pairSum[1]<b;}\n"
+        "bool Outer(int a,int b){list<int> inner=[a+b,5];inner.sort(Inner);return a<b;}\n"
+        "export void Sort(int seed){list<int> items=[seed,2];items.sort(Outer);}\n",
+        error, "nested-sort.nc", true);
+    Check(nestedSortProgram != nullptr, "compile nested sort fault: " + error.message);
+    if (nestedSortProgram)
+    {
+        auto sort = nestedSortProgram->CreateInstance(error);
+        Check(sort && debugger->Attach(*sort, error), "attach to nested sort");
+        if (sort)
+        {
+            for (bool breakBeforeSort : {false, true})
+            {
+                const int seed = breakBeforeSort ? 19 : 7;
+                int before = listener.count;
+                if (breakBeforeSort)
+                    Check(debugger->SetBreakpoints(*sort, {Point("nested-sort.nc", 3)}, error), "break before nested sort");
+                result = sort->Call("Sort", {Scalar::Int(seed)});
+                if (breakBeforeSort)
+                {
+                    Check(result.suspended() && listener.reason == DebugStopReason::Breakpoint, "nested sort reaches breakpoint");
+                    before = listener.count;
+                    Check(debugger->Continue(*sort), "continue from nested sort breakpoint");
+                    result = sort->Resume();
+                }
+                Check(!result.ok() && listener.reason == DebugStopReason::Exception,
+                    "nested comparator reports a failed execution");
+                Check(listener.count == before + 1,
+                    "nested comparator fault notifies the listener exactly once");
+                Check(debugger->GetStackTrace(*sort, frames) && frames.size() == 3 &&
+                    frames[0].functionName == "Inner" && frames[1].functionName == "Outer" && frames[2].functionName == "Sort",
+                    "nested comparator fault preserves both native callback boundaries");
+                if (frames.empty()) continue;
+                Check(debugger->GetFrameVariables(*sort, frames.front().frameId, values), "read unwound comparator locals");
+                bool found = false;
+                for (const DebugVariable& value : values)
+                    if (value.name == "pairSum" && value.children.size() == 1)
+                        found = value.children.front().value == std::to_string(seed + 7);
+                Check(found, "fault snapshot owns the comparator's collection contents for this call");
+            }
+        }
+    }
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(
         "export int Sum(){int sum=0;for(int i in 0,1000){sum+=i;}return sum;}"

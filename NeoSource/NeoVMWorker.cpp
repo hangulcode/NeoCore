@@ -654,6 +654,8 @@ bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
 
 void CNeoVMWorker::StopDebug(int iOPIndex, NeoDebugStopReason reason)
 {
+	// 네이티브가 자식 스크립트의 실패를 다시 전파해도 같은 예외를 두 번 알리지 않는다.
+	if (reason == NEO_DEBUG_STOP_EXCEPTION && m_bDebugFaulted) return;
 	const debug_info& info = DebugData()[iOPIndex];
 	m_sDebugLocation.opIndex = iOPIndex;
 	m_sDebugLocation.file = info._fileseq;
@@ -681,6 +683,7 @@ void CNeoVMWorker::ResetFaultStateForNewExecution()
 	m_iLastErrorOPIndex = -1;
 	m_iLastErrorSourceOPIndex = -1;
 	m_lastErrorFrames.clear();
+	m_lastErrorVariables.clear();
 	m_lastErrorStackTruncated = false;
 }
 const char* g_sNeoRuntimeErrors[RTE_COUNT] =
@@ -715,8 +718,12 @@ void CNeoVMWorker::RememberErrorLocation()
 void CNeoVMWorker::CaptureErrorStack()
 {
     m_lastErrorFrames.clear();
+    m_lastErrorVariables.clear();
+    if (!_pProgram) return;
+    const bool inspect = DebugStopsOnError() && m_iLastErrorOPIndex >= 0 &&
+        m_iLastErrorOPIndex < static_cast<int>(DebugData().size());
     const int callers = m_pCallStack ? static_cast<int>(m_pCallStack->size()) : 0;
-    auto append = [&](int opIndex, int functionId) {
+    auto append = [&](int opIndex, int functionId, int stackBase) {
         if (IsGeneratedHelperOp(opIndex)) return;
         NeoDebugStackFrame frame;
         frame.frameId = static_cast<int>(m_lastErrorFrames.size());
@@ -729,9 +736,16 @@ void CNeoVMWorker::CaptureErrorStack()
             frame.file = DebugData()[opIndex]._fileseq;
             frame.line = DebugData()[opIndex]._lineseq;
         }
+        // 중첩 호출이 실패하면 콜백의 슬롯과 네이티브 호출 창은 정리된다.
+        // 최초 오류의 실제 프레임에서 값과 자식 표시를 모두 복사하고 VM 참조는 보유하지 않는다.
+        if (inspect) {
+            frame.stackBase = stackBase;
+            SetDebugFrameLayout(frame);
+            m_lastErrorVariables.emplace_back();
+            ReadFrameVariables(frame, m_lastErrorVariables.back());
+        }
         m_lastErrorFrames.push_back(std::move(frame));
     };
-    if (!_pProgram) return;
     std::map<int, std::pair<int, int>> frames;
     for (int i = 0; i < callers; ++i) {
         const SCallStack& caller = (*m_pCallStack)[i];
@@ -752,7 +766,7 @@ void CNeoVMWorker::CaptureErrorStack()
             m_lastErrorStackTruncated = true;
             continue;
         }
-        append(it->second.first, it->second.second);
+        append(it->second.first, it->second.second, it->first);
     }
 }
 bool CNeoVMWorker::IsGeneratedHelperOp(int opIndex) const
@@ -1619,6 +1633,8 @@ void CNeoVMWorker::PruneDebugLineSkips(CoroutineInfo* context, int maxDepth)
 }
 void CNeoVMWorker::PrepareDebugResume(EDebugRunMode mode)
 {
+    // 오류 정지를 지우거나 디버거를 분리하면 복사해 둔 변수 트리도 함께 놓는다.
+    if (m_bDebugFaulted) m_lastErrorVariables.clear();
     m_bDebugPauseRequested = false;
     m_eDebugRunMode = mode;
     m_iDebugStepDepth = m_sDebugLocation.callDepth;
@@ -1932,6 +1948,11 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 {
 	frames.clear();
+	if (m_bDebugFaulted && !m_lastErrorFrames.empty())
+	{
+		frames = m_lastErrorFrames;
+		return;
+	}
 
 	int codeOffset = DebugIsPaused() ? m_sDebugLocation.opIndex * (int)sizeof(SVMOperation) : GetCodeptr();
 	if (codeOffset < 0)
@@ -1950,13 +1971,7 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 	cur.file = (cur.opIndex >= 0 && cur.opIndex < (int)DebugData().size()) ? DebugData()[cur.opIndex]._fileseq : -1;
 	cur.line = GetDebugLine(cur.opIndex);
 	cur.stackBase = _iSP_Vars;
-	if (cur.functionId >= 0)
-	{
-		const SFunctionTable& fun = Functions()[cur.functionId];
-		cur.argsCount = fun._argsCount;
-		cur.localCount = fun._localVarCount;
-		cur.tempCount = fun._localTempMax;
-	}
+	SetDebugFrameLayout(cur);
 	frames.push_back(cur);
 
 	if (m_pCallStack == nullptr)
@@ -1980,31 +1995,40 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 		}
 		frame.file = (frame.opIndex >= 0 && frame.opIndex < (int)DebugData().size()) ? DebugData()[frame.opIndex]._fileseq : -1;
 		frame.line = GetDebugLine(frame.opIndex);
-		if (frame.functionId >= 0)
-		{
-			const SFunctionTable& fun = Functions()[frame.functionId];
-			frame.argsCount = fun._argsCount;
-			frame.localCount = fun._localVarCount;
-			frame.tempCount = fun._localTempMax;
-		}
+		SetDebugFrameLayout(frame);
 		frames.push_back(frame);
 	}
+}
+void CNeoVMWorker::SetDebugFrameLayout(NeoDebugStackFrame& frame)
+{
+	if (frame.functionId < 0 || frame.functionId >= (int)Functions().size()) return;
+	const SFunctionTable& fun = Functions()[frame.functionId];
+	frame.argsCount = fun._argsCount;
+	frame.localCount = fun._localVarCount;
+	frame.tempCount = fun._localTempMax;
 }
 void CNeoVMWorker::DebugGetFrameVariables(int frameId, std::vector<NeoDebugVariable>& vars)
 {
 	vars.clear();
-    NeoDebugSnapshotBudget budget;
-	// Worker가 실행 컨텍스트에 바인딩되기 전에는 변수 스택이 없다.
-	// 이 시점의 디버그 UI 조회는 빈 변수 목록으로 처리한다.
-	if (m_pVarStack_Base == nullptr)
+	if (m_bDebugFaulted && !m_lastErrorFrames.empty())
+	{
+		if (frameId >= 0 && frameId < (int)m_lastErrorVariables.size())
+			vars = m_lastErrorVariables[frameId];
 		return;
+	}
+	if (m_pVarStack_Base == nullptr) return;
 
 	std::vector<NeoDebugStackFrame> frames;
 	DebugGetStackTrace(frames);
 	if (frameId < 0 || frameId >= (int)frames.size())
 		return;
 
-	const NeoDebugStackFrame& frame = frames[frameId];
+	ReadFrameVariables(frames[frameId], vars);
+}
+void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars)
+{
+	if (m_pVarStack_Base == nullptr) return;
+	NeoDebugSnapshotBudget budget;
 	int base = frame.stackBase;
 	int total = 1 + frame.argsCount + frame.localCount + frame.tempCount;
 	auto itFunNames = _pProgram->debugVarNames.find(frame.functionId);
@@ -2078,7 +2102,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 		char detail[DiagnosticCapacity];
 		FormatErrorDetail(_isErrorOPIndex, detail);
 		GetVM()->_sErrorMsgDetail.assign(detail);
-		if (m_pDebugListener || m_iDebugBreakCount > 0 || m_eDebugRunMode != DBG_CONTINUE || m_bDebugPauseRequested)
+		if (DebugStopsOnError())
 		{
 			if (_isErrorOPIndex >= 0 && _isErrorOPIndex < (int)DebugData().size())
 				StopDebug(_isErrorOPIndex, NEO_DEBUG_STOP_EXCEPTION);
@@ -2385,7 +2409,8 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		{
 			int iOPIndex = int((u8*)_pCodeCurrent - _pCodeBegin) / sizeof(SVMOperation);
 			if (CheckDebugStop(iOPIndex))
-				return true;
+				// 동기 콜백의 예외 정지는 바깥 루프에서도 재개할 수 없는 실패다.
+				return !m_bDebugFaulted;
 		}
 
 		const SVMOperation& OP = *GetOP();

@@ -665,7 +665,7 @@ NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     if (NeoVMSystem::m_pFunError)
         NeoVMSystem::m_pFunError(detail);
 
-    if (m_pDebugListener || m_iDebugBreakCount > 0 || m_eDebugRunMode != DBG_CONTINUE || m_bDebugPauseRequested)
+    if (DebugStopsOnError())
     {
         if (actualIndex >= 0 && actualIndex < (int)DebugData().size())
             StopDebug(actualIndex, NEO_DEBUG_STOP_EXCEPTION);

@@ -97,6 +97,54 @@ def launch(session, script, library, breakpoints=None):
     return result
 
 
+def check_sort_fault(dap, script, library, element_type, declaration, values):
+    script.write_text(
+        f"bool Compare({element_type} a, {element_type} b) {{\n"
+        ' string context="comparing";\n'
+        ' print("cmp|" .. a .. "|" .. b);\n'
+        ' map<string,int> lookup={};\n'
+        ' return lookup["absent"]>0;\n'
+        '}\n'
+        'void Caller(int seed) {\n'
+        ' int marker=seed+5;\n'
+        f' {declaration}\n'
+        ' items.sort(Compare);\n'
+        '}\n'
+        'Caller(37);\n', encoding="utf-8")
+    initialize(dap)
+    launch(dap, script, library)
+    dap.response(dap.request("configurationDone"))
+    dap.stop("exception")
+
+    # 정렬 구현마다 첫 비교 순서가 다를 수 있으므로 오류 직전 스크립트가 출력한 순서와 비교한다.
+    output = "".join(m["body"]["output"] for m in dap.history if m.get("event") == "output")
+    pairs = [line.split("|")[1:] for line in output.splitlines() if line.startswith("cmp|")]
+    assert len(pairs) == 1 and sorted(pairs[0]) == sorted(values), output
+
+    frames = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+    expected = [("Compare", 5), ("Caller", 10), ("##_global", 12)]
+    assert [(f["name"], f["line"]) for f in frames] == expected, frames
+    assert all(Path(f["source"]["path"]).resolve() == script.resolve() for f in frames), frames
+    description = dap.response(dap.request("exceptionInfo"))["body"]["description"]
+    assert "map key not found: absent" in description, description
+    error_frames = [s.strip().split(" [IP(")[0] for s in description.splitlines() if " [IP(" in s]
+    assert error_frames == [f'{f["name"]} at {f["source"]["path"]}:{f["line"]}' for f in frames], description
+
+    def locals_at(frame):
+        scopes = dap.response(dap.request("scopes", {"frameId": frame["id"]}))["body"]["scopes"]
+        ref = next(s["variablesReference"] for s in scopes if s["name"] == "Locals")
+        variables = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
+        return {v["name"]: v["value"] for v in variables}
+
+    comparator = locals_at(frames[0])
+    assert [comparator["a"], comparator["b"]] == pairs[0], comparator
+    assert comparator["context"] == "comparing" and comparator["lookup"] == "map(0)", comparator
+    caller = locals_at(frames[1])
+    assert caller["seed"] == "37" and caller["marker"] == "42", caller
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def run_tests(exe):
     checks = 0
     with tempfile.TemporaryDirectory(prefix="neo-debug-") as directory:
@@ -619,6 +667,13 @@ def run_tests(exe):
             dap.response(dap.request("disconnect"))
             dap.exit_cleanly()
             checks += 3
+
+            # 동기 정렬 콜백이 실패해도 비교 함수와 호출자의 정리 전 프레임을 조회할 수 있다.
+            for kind, element_type, declaration, values in (
+                    ("list", "int", "list<int> items=[7,2];", ("7", "2")),
+                    ("map", "string", 'map<int,string> items={1:"seven",2:"two"};', ("seven", "two"))):
+                check_sort_fault(start(), root / (kind + "_sort.nc"), library, element_type, declaration, values)
+                checks += 1
 
             # 출력 바이트 경계가 UTF-8을 자르지 않고, 출력 이벤트가 다음 정지보다 먼저 온다.
             output = root / "output.nc"

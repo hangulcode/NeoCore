@@ -90,8 +90,11 @@ private:
 	// 공통 도우미 안에서 실패하면 스택이 해제되기 전에 사용자 호출 위치도 따로 보관한다.
 	int					m_iLastErrorSourceOPIndex = -1;
 	std::vector<NeoDebugStackFrame> m_lastErrorFrames;
+	std::vector<std::vector<NeoDebugVariable>> m_lastErrorVariables;
 	bool m_lastErrorStackTruncated = false;
 	void CaptureErrorStack();
+	void SetDebugFrameLayout(NeoDebugStackFrame& frame);
+	void ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars);
 
 	bool					_isInitialized = false;
 	int						_iRemainSleep = 0;
@@ -171,6 +174,10 @@ private:
 	}
 	int GetDebugLine(int iOPIndex);
     bool CheckDebugStop(int iOPIndex);
+    bool DebugStopsOnError() const
+    {
+        return m_pDebugListener || m_iDebugBreakCount > 0 || m_eDebugRunMode != DBG_CONTINUE || m_bDebugPauseRequested;
+    }
     void StopDebug(int iOPIndex, NeoDebugStopReason reason);
 	void ResetFaultStateForNewExecution();
     int GetFunctionIndexFromCodeOffset(int codeOffset);

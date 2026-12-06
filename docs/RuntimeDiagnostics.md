@@ -36,6 +36,11 @@ The original error remains first-wins across a failed host callback. A later
 independent call starts a fresh error snapshot. Returned snapshots remain valid
 after another call, reset, or destruction of the originating instance.
 
+With a debugger attached, an exception in a script comparator passed to
+`list.sort` or `map.sort` preserves the comparator and its script callers.
+Inspecting a frame at the exception stop shows its arguments and locals as they
+were when the error occurred, even after the native sort has returned.
+
 ## Function and host profiling
 
 Profiling is off by default. Enable it on an idle `Instance` or the default
