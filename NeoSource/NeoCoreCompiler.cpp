@@ -4945,6 +4945,23 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     return false;
 }
 
+bool IsStaticIdentifierAt(const std::string& input, std::size_t offset)
+{
+    std::string normalized;
+    const std::string& source = NormalizeScriptNewlines(input, normalized);
+    TokenTexts texts;
+    Lexer lexer(source, texts);
+    Token token;
+    try
+    {
+        while (lexer.Next(token, false))
+            if (token.end > offset)
+                return token.begin == offset && token.kind == TokenKind::Identifier;
+    }
+    catch (const Diagnostic&) {}
+    return false;
+}
+
 // 형제 블록, 완료된 함수 및 다른 case의 변수는 현재 위치로 들이지 않는다.
 // 초기화 중인 선언은 이름 토큰에서만 자기 자신을 가리키며, 초기값 식에서는 바깥 변수가 보인다.
 class HoverVariableLookup

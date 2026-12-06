@@ -1520,6 +1520,7 @@ public:
         GetLspCompletionContext(before, owner, name);
         std::string detail;
         const std::size_t nameStart = end - name.size();
+        if (name.empty() || !NeoCore::IsStaticIdentifierAt(source, nameStart)) return "null";
         const std::string type = NeoCore::FindStaticVariableType(source, nameStart, owner.empty() ? name : owner);
         if (!type.empty() && owner.empty()) detail = type + " " + name;
         else

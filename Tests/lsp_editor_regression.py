@@ -48,6 +48,21 @@ print(item);
         assert result and expected in result["contents"]["value"], (marker, result)
 
 
+def check_hover_tokens(client, uri):
+    source = """import math;
+// math.pow(2,3)
+string one = 'math.pow(2,3)';
+string two = "math.pow(2,3)";
+/* across
+ math.pow(2,3) */
+float result = math.pow(2,3);
+"""
+    open_source(client, uri, source)
+    for marker in ("// math.pow", "'math.pow", '"math.pow', " math.pow(2,3) */"):
+        assert at(client, uri, "hover", source, marker, "pow") is None, marker
+    assert "math.pow" in at(client, uri, "hover", source, "= math.pow", "pow")["contents"]["value"]
+
+
 def main(exe):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -55,6 +70,7 @@ def main(exe):
         try:
             request(client, "initialize", {"capabilities": {}})
             check_scopes(client, (root / "scopes.nc").as_uri())
+            check_hover_tokens(client, (root / "tokens.nc").as_uri())
             request(client, "shutdown", {})
             client.raw({"jsonrpc": "2.0", "method": "exit"})
             client.exit_cleanly()
