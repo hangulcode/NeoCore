@@ -189,6 +189,26 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_dap_file_uris(dap, root, library):
+    from urllib.parse import urlsplit
+    from urllib.request import url2pathname
+    script = root / "공백 name #1.nc"
+    script.write_text("int n=42;\nprint(n);\n", encoding="utf-8")
+    uri = script.as_uri()
+    assert dap.response(dap.request("initialize", {"pathFormat": "uri"}))["success"]
+    launch(dap, uri, library.as_uri())
+    reply = dap.response(dap.request("setBreakpoints", {"source": {"path": uri}, "breakpoints": [{"line": 2}]}))
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+    returned = urlsplit(frame["source"]["path"])
+    assert returned.scheme == "file" and not returned.fragment and "%20" in returned.path, frame
+    assert Path(url2pathname(returned.path)).samefile(script) and frame["line"] == 2, frame
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_local_file_uris(start, root):
     folder = root / "uri dir"
     folder.mkdir()
@@ -727,6 +747,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
             check_null_display(start(), root, library)

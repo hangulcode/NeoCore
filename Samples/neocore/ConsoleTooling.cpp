@@ -344,6 +344,9 @@ static size_t Utf8CompletePrefix(const std::string& text)
 }
 
 
+static std::string UriPath(const std::string& uri);
+static std::string PathUri(std::string path);
+
 class NeoDapSession : public IDebugListener
 {
 public:
@@ -371,6 +374,7 @@ public:
     std::map<int, std::vector<DebugVariable>> frameVariables;
     std::vector<DebugStackFrame> stoppedFrames;
     std::mutex sendMutex;
+    bool uriPaths = false;
     int lineOffset = 0, columnOffset = 0;
     bool running = false;
     bool pendingStop = false;
@@ -686,6 +690,7 @@ public:
         }
 		if (command == "initialize")
 		{
+            uriPaths = JsonString(arguments, "pathFormat") == "uri";
             lineOffset = JsonBool(arguments, "linesStartAt1", true) ? 0 : 1;
             columnOffset = JsonBool(arguments, "columnsStartAt1", true) ? 0 : 1;
 			SendResponse(requestSeq, command, "{\"supportsConfigurationDoneRequest\":true,\"supportsStepInTargetsRequest\":false,\"supportsExceptionInfoRequest\":true,\"supportsEvaluateForHovers\":true}");
@@ -699,6 +704,12 @@ public:
 			noDebugMode = noDebug;
 			std::string libPath = JsonString(arguments, "libPath");
             libraryPath = libPath;
+            if (uriPaths)
+            {
+                const std::string uriProgram = UriPath(path), uriLibrary = UriPath(libPath);
+                if (!uriProgram.empty()) path = uriProgram;
+                if (!uriLibrary.empty()) libraryPath = uriLibrary;
+            }
 			std::string err;
 			bool ok = LoadProgram(path, err, !noDebug);
 			if (!ok)
@@ -721,7 +732,7 @@ public:
                     std::string original;
                     if (ReadSource(fullPath, original)) column = Utf16Column(original, line, column) + 1;
 					std::ostringstream eventBody;
-					eventBody << "{\"source\":{\"path\":\"" << JsonEscape(fullPath) << "\"},\"line\":" << line - lineOffset
+					eventBody << "{\"source\":{\"path\":\"" << JsonEscape(uriPaths ? PathUri(fullPath) : fullPath) << "\"},\"line\":" << line - lineOffset
 						<< ",\"column\":" << column - columnOffset << ",\"message\":\"" << JsonEscape(message)
 						<< "\",\"raw\":\"" << JsonEscape(err) << "\"}";
 					SendEvent("neoCoreCompileError", eventBody.str());
@@ -739,7 +750,8 @@ public:
 		else if (command == "setBreakpoints")
 		{
 			std::string bpSourcePath = JsonString(JsonMember(arguments, "source"), "path");
-			int bpFile = FileIdFromSourcePath(bpSourcePath);
+			const std::string nativePath = uriPaths ? UriPath(bpSourcePath) : bpSourcePath;
+            int bpFile = !bpSourcePath.empty() && nativePath.empty() ? -1 : FileIdFromSourcePath(nativePath);
             const auto requested = JsonBreakpoints(arguments);
             const auto vmLine = [&](int line) { return line >= 0 && line <= INT_MAX - lineOffset ? line + lineOffset : 0; };
             std::vector<int> breakpoints;
@@ -812,7 +824,7 @@ public:
 				std::string frameSourceName = SourceNameFromPath(frameSourcePath);
 				os << "{\"id\":" << frames[i].frameId << ",\"name\":\"" << JsonEscape(name)
 					<< "\",\"line\":" << frames[i].location.line - lineOffset << ",\"column\":" << 1 - columnOffset << ",\"source\":{\"path\":\""
-					<< JsonEscape(frameSourcePath) << "\",\"name\":\"" << JsonEscape(frameSourceName) << "\"}}";
+					<< JsonEscape(uriPaths ? PathUri(frameSourcePath) : frameSourcePath) << "\",\"name\":\"" << JsonEscape(frameSourceName) << "\"}}";
 			}
 			os << "],\"totalFrames\":" << frames.size() << "}";
 			SendResponse(requestSeq, command, os.str());
@@ -1194,10 +1206,14 @@ static std::string PathUri(std::string path)
     std::replace(path.begin(), path.end(), '\\', '/');
     std::string result = "file://";
     if (path.empty() || path[0] != '/') result += '/';
+#ifdef _WIN32
+    if (path.compare(0, 2, "//") == 0) path.erase(0, 2);
+#endif
     const char* hex = "0123456789ABCDEF";
     for (unsigned char c : path)
     {
-        if (std::isalnum(c) || c == '/' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~') result += static_cast<char>(c);
+        if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+            c == '/' || c == ':' || c == '-' || c == '_' || c == '.' || c == '~') result += static_cast<char>(c);
         else { result += '%'; result += hex[c >> 4]; result += hex[c & 15]; }
     }
     return result;
