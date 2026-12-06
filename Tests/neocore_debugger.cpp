@@ -40,6 +40,62 @@ struct Listener : NeoCore::IDebugListener
 };
 NeoCore::DebugLocation Point(const char* file, int line)
 { NeoCore::DebugLocation point; point.sourceName = file; point.line = line; return point; }
+
+void CheckSavedCallerScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    Error error;
+    const char* file = "caller-scopes.nc";
+    const char* source =
+        "int Probe(int value){\n"
+        "return value;\n"
+        "}\n"
+        "export int Caller(){\n"
+        "int n=10;int sum=0;\n"
+        "{int n=Probe(n+10);int left=2;sum+=Probe(n+left);} "
+        "{int n=30;int right=3;sum+=Probe(n+right);} sum+=Probe(n);\n"
+        "return sum;}\n";
+    std::vector<std::uint8_t> image;
+    auto compiled = runtime.Compile(source, error, file, true);
+    Check(compiled && compiled->SaveImage(image, error), "save caller scope metadata: " + error.message);
+    if (image.empty()) return;
+    compiled.reset();
+    auto loaded = runtime.LoadImage(image, error);
+    Check(loaded != nullptr, "reload caller scope metadata: " + error.message);
+    if (!loaded) return;
+    auto instance = loaded->CreateInstance(error);
+    Check(instance && debugger.Attach(*instance, error) && debugger.SetBreakpoints(*instance, {Point(file, 2)}, error),
+        "break inside Probe in the loaded image");
+    if (!instance) return;
+
+    Result result = instance->Call("Caller");
+    for (int n : {10, 20, 30, 10})
+    {
+        std::vector<DebugStackFrame> frames;
+        Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 2 &&
+            frames[0].functionName == "Probe" && frames[1].functionName == "Caller" && frames[1].location.line == 6,
+            "inspect the caller at four call instructions on the same source line");
+        if (frames.size() != 2) return;
+        std::vector<DebugVariable> locals;
+        Check(debugger.GetFrameVariables(*instance, frames[1].frameId, locals), "read the selected caller frame");
+        int matches = 0;
+        bool left = false, right = false;
+        for (const DebugVariable& local : locals)
+        {
+            if (local.name == "n")
+            {
+                ++matches;
+                Check(local.type == "int" && local.value == std::to_string(n), "caller exposes the active n");
+            }
+            if (local.name == "left") left = true;
+            if (local.name == "right") right = true;
+        }
+        Check(matches == 1 && left == (n == 20) && right == (n == 30), "caller exposes only its current block");
+        Check(debugger.Continue(*instance), "continue to the next call");
+        result = instance->Resume();
+    }
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 65, "both inner blocks and the outer value executed");
+}
 }
 
 int main()
@@ -178,6 +234,7 @@ int main()
             }
         }
     }
+    CheckSavedCallerScopes(*runtime, *debugger);
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(
         "export int Sum(){int sum=0;for(int i in 0,1000){sum+=i;}return sum;}"

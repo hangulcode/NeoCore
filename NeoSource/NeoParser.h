@@ -305,6 +305,8 @@ struct SClosureCapture
 };
 
 
+class DebugLexicalBlock;
+
 struct SFunctionInfo
 {
 	int							_funID; // Function Index
@@ -319,6 +321,8 @@ struct SFunctionInfo
     std::size_t ArgumentCount() const { return !_bodyParsed && _args.empty() ? _parameterStorage.size() : _args.size(); }
 	std::string					_moduleName;
 	std::map<int, std::string>	_debugVarNames;
+    std::map<int, DebugLocalScope> _debugLocalScopes;
+    DebugLexicalBlock* _debugBlock = nullptr;
 	std::vector<SClosureCapture>	_captures;
     std::map<int, SlotType> _storage;
     SlotType _returnStorage;
@@ -367,6 +371,7 @@ struct SFunctionInfo
 	{
 		_args.clear();
 		_debugVarNames.clear();
+        _debugLocalScopes.clear();
 		_captures.clear();
         _storage.clear(); _calls.clear();
         _globalGetterSlot = 0;

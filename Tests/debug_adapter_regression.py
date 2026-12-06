@@ -145,6 +145,49 @@ def check_sort_fault(dap, script, library, element_type, declaration, values):
     dap.exit_cleanly()
 
 
+def check_local_block_scopes(dap, script, library):
+    script.write_text(
+        'void BlockScopes() {\n'
+        ' int n=10;\n'
+        ' int seen=0;\n'
+        ' {\n'
+        '  int n=20;\n'
+        '  int leftOnly=21;\n'
+        '  seen=n;\n'
+        ' }\n'
+        ' {\n'
+        '  int rightOnly=30;\n'
+        '  seen+=n;\n'
+        ' }\n'
+        ' seen+=n;\n'
+        ' print(seen);\n'
+        '}\n'
+        'BlockScopes();\n', encoding="utf-8")
+    stops = [(7, {"n": "20", "seen": "0", "leftOnly": "21"}),
+             (11, {"n": "10", "seen": "20", "rightOnly": "30"}),
+             (13, {"n": "10", "seen": "30"})]
+    initialize(dap)
+    reply = launch(dap, script, library, [{"line": line} for line, _ in stops])
+    assert all(point["verified"] for point in reply["body"]["breakpoints"]), reply
+    dap.response(dap.request("configurationDone"))
+    for line, expected in stops:
+        dap.stop("breakpoint")
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        assert (frame["name"], frame["line"]) == ("BlockScopes", line), frame
+        scopes = dap.response(dap.request("scopes", {"frameId": frame["id"]}))["body"]["scopes"]
+        ref = next(scope["variablesReference"] for scope in scopes if scope["name"] == "Locals")
+        variables = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
+        # 같은 이름은 한 번만 보여야 한다. 딕셔너리로 바꾸면 중복된 n을 놓친다.
+        assert sorted((v["name"], v["value"]) for v in variables) == sorted(expected.items()), (line, variables)
+        for name in ("n", "leftOnly", "rightOnly"):
+            watch = dap.response(dap.request("evaluate", {"expression": name, "frameId": frame["id"], "context": "watch"}))
+            assert watch["success"] and watch["body"]["result"] == expected.get(name, "not available"), (line, name, watch)
+        assert dap.response(dap.request("continue"))["success"]
+    dap.wait(lambda m: m.get("event") == "terminated")
+    assert any(m.get("event") == "output" and m["body"]["output"].strip() == "40" for m in dap.history)
+    dap.exit_cleanly()
+
+
 def check_null_case_diagnostics(exe, root, lsp):
     # 같은 파일의 두 함수에서 콘솔과 언어 서버가 각각 라벨의 첫 토큰을 가리켜야 한다.
     message = "case label cannot be null"
@@ -568,6 +611,9 @@ def run_tests(exe):
             dap.response(dap.request("disconnect"))
             dap.exit_cleanly()
             checks += 5
+
+            check_local_block_scopes(start(), root / "block-scopes.nc", library)
+            checks += 3
 
             # 한 단계 건너뛰기 중 자식 함수 중단점도 지키며, 호출자 프레임에 전역을 표시한다.
             calls = root / "stepping.nc"

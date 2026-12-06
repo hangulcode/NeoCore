@@ -170,6 +170,45 @@ CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, int iSize, std::string
 	return nullptr;
 }
 
+void CNeoVMProgram::ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& codeOwners)
+{
+    u32 functionCount = 0;
+    if (!IsDebugInfo() || !ReadCount(ar, functionCount) || functionCount > functions.size())
+        throw ImageLoadError{"Invalid debug scope function count"};
+    for (u32 i = 0; i < functionCount; ++i)
+    {
+        int id;
+        ReadRequired(ar, id);
+        u32 count = 0;
+        const auto names = debugVarNames.find(id);
+        if (id < 0 || id >= static_cast<int>(functions.size()) || names == debugVarNames.end() ||
+            debugLocalScopes.count(id) || !ReadCount(ar, count) || count != names->second.size())
+            throw ImageLoadError{"Invalid debug scope table"};
+        RequireImageCount(ar, count, 4 * sizeof(int), "Truncated debug scope table");
+        const SFunctionTable& function = functions[id];
+        const int firstOp = function._codePtr / static_cast<int>(sizeof(SVMOperation));
+        auto& scopes = debugLocalScopes[id];
+        scopes.reserve(count);
+        for (const auto& name : names->second)
+        {
+            DebugLocalScope scope;
+            ReadRequired(ar, scope.slot); ReadRequired(ar, scope.beginOp);
+            ReadRequired(ar, scope.endOp); ReadRequired(ar, scope.depth);
+            const bool validSlot = (scope.slot > 0 && scope.slot < function._localAddCount) ||
+                (id == 0 && IsGlobalVariable(scope.slot));
+            if (scope.slot != name.first || !validSlot || scope.depth < 0 || scope.beginOp < 0 ||
+                scope.beginOp > scope.endOp || scope.endOp > static_cast<int>(code.size()) - firstOp ||
+                (scope.endOp > 0 && codeOwners[firstOp + scope.endOp - 1] != id))
+                throw ImageLoadError{"Invalid local variable scope"};
+            scopes.push_back(scope);
+        }
+        // 같은 원본 이름이면 가장 안쪽 선언이 먼저 보이도록 한다. 같은 깊이는 슬롯 순서를 유지한다.
+        std::stable_sort(scopes.begin(), scopes.end(), [](const DebugLocalScope& a, const DebugLocalScope& b) {
+            return a.depth > b.depth;
+        });
+    }
+}
+
 bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 {
 	memset(&header, 0, sizeof(header));
@@ -489,6 +528,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 
 	// 선택 청크: 디버그 변수명(BVDN) / 함수명(NFDN). 미지의 magic 을 만나면 되돌리고 종료.
     bool hasStorage = false;
+    bool hasDebugLocalScopes = false;
 	while (ImageBytesRemaining(ar) != 0)
 	{
 		u32 magic = 0;
@@ -692,6 +732,12 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                     }
                 }
             }
+        }
+        else if (magic == DebugLocalScopesMagic)
+        {
+            if (hasDebugLocalScopes) throw ImageLoadError{"Duplicate debug scope chunk"};
+            hasDebugLocalScopes = true;
+            ReadDebugLocalScopes(ar, codeOwners);
         }
 		else
 		{

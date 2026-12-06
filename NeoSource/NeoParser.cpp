@@ -1367,6 +1367,43 @@ bool UseableName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const std::str
 	return true;
 }
 
+// 블록에 속한 이름을 초기화가 끝난 다음 명령부터 블록 끝 직전까지 표시한다.
+class DebugLexicalBlock
+{
+    SFunctionInfo& function_;
+    DebugLexicalBlock* parent_;
+    int depth_;
+    std::vector<DebugLocalScope*> locals_;
+
+    int CurrentOp() const
+    {
+        return (function_._code->GetBufferOffset() - function_._iCode_Begin) / static_cast<int>(sizeof(SVMOperation));
+    }
+
+public:
+    explicit DebugLexicalBlock(SFunctionInfo& function)
+        : function_(function), parent_(function._debugBlock), depth_(parent_ ? parent_->depth_ + 1 : 2)
+    {
+        if (function_._pDebugData) function_._debugBlock = this;
+    }
+
+    ~DebugLexicalBlock()
+    {
+        if (!function_._pDebugData) return;
+        for (DebugLocalScope* local : locals_) local->endOp = CurrentOp();
+        function_._debugBlock = parent_;
+    }
+
+    void Declare(int slot)
+    {
+        // 파일 전역과 이름 없는 반복 보조 슬롯은 지역 이름표에 없다.
+        if (!function_._debugVarNames.count(slot)) return;
+        DebugLocalScope& range = function_._debugLocalScopes[slot];
+        range = {slot, CurrentOp(), 0, depth_};
+        locals_.push_back(&range);
+    }
+};
+
 int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport, bool blPublic, const std::string& name, bool checkName = true)
 {
 	if(false == UseableName(ar, funs, vars, name, checkName))
@@ -1396,8 +1433,8 @@ int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExp
 		if (iLocalVar < 0) vars._globalStorage[iLocalVar] = storage;
 		else funs._cur->_storage[iLocalVar] = storage;
 	}
-	if (funs.GetCurFunName() != GLOBAL_INIT_FUN_NAME && iLocalVar > 0)
-		funs._cur->_debugVarNames[iLocalVar] = name;
+	if (iLocalVar > 0 || (ar._debug && pCurLayer->_varsLayer.size() > 1))
+        funs._cur->_debugVarNames[iLocalVar] = name;
 	if (blExport)
 	{
 		if(vars._varsFunction.size() == 1)
@@ -6034,6 +6071,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 
 	AddLocalVar(vars.GetCurrentLayer());
+    DebugLexicalBlock loop(*funs._cur);
 
 	tkType1 = GetToken(ar, tk1);
 	if (tkType1 != TK_VAR) // var
@@ -6184,6 +6222,10 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	SJumpValue jmp1(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
 
 	int PosLoopTop = funs._cur->_code->GetBufferOffset(); // Loop 의 맨위
+    if (funs._cur->_debugBlock)
+    {
+        loop.Declare(iKey);
+    }
 
 
 	//	for {} Process
@@ -6252,6 +6294,7 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 
 	AddLocalVar(vars.GetCurrentLayer());
+    DebugLexicalBlock loop(*funs._cur);
 
 	tkType1 = GetToken(ar, tk1);
 	if (tkType1 != TK_VAR) // var
@@ -6380,6 +6423,11 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	SJumpValue jmp1(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
 
 	int PosLoopTop = funs._cur->_code->GetBufferOffset(); // Loop 의 맨위
+    if (funs._cur->_debugBlock)
+    {
+        loop.Declare(iKey);
+        if (bTwoVar) loop.Declare(iValue);
+    }
 
 
 	//	foreach {} Process
@@ -6772,6 +6820,7 @@ bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport,
         const int slot = AddLocalVarName(ar, funs, vars, blExport, blPublic, name);
         if (slot == -1) return false;
         funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, slot);
+        if (funs._cur->_debugBlock) funs._cur->_debugBlock->Declare(slot);
         return true;
     }
     if (next != TK_EQUAL)
@@ -6794,6 +6843,7 @@ bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport,
     else if (!funs._cur->RetargetConditional(slot, value._iVar) &&
         !TryStoreCallResult(ar, funs, slot, value) && !TryPushImmediate(ar, funs, slot, value))
         funs._cur->Push_OP2(ar, NOP_MOV, slot, value.ReadSlot(funs), value.IsShort());
+    if (funs._cur->_debugBlock) funs._cur->_debugBlock->Declare(slot);
     return true;
 }
 
@@ -7329,6 +7379,7 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysReturns, std::vector<SJumpValue>* pContinueJumps, bool bStopAtCase, bool allowEof, bool singleStatement)
 {
 	ParserDepthGuard depth(ar);
+    DebugLexicalBlock block(*funs._cur);
 	// 마지막 OP 대신 문과 분기의 구조로 블록 전체의 반환을 추적한다.
 	bool blockAlwaysReturns = false;
 	const std::size_t initialBreakJumps = pJumps ? pJumps->size() : 0;
@@ -7856,6 +7907,11 @@ void FinalizeFuction(SFunctions& funs)
 		int iSrcBeginDebugOff = iCode_Begin / 8;
 		int base = (int)funs.m_sDebugFinal.size();
 		int iPrologue = (int)prologue.size();
+        for (auto& scope : funs._cur->_debugLocalScopes)
+        {
+            scope.second.beginOp += iPrologue;
+            scope.second.endOp += iPrologue;
+        }
 		funs.m_sDebugFinal.resize(funs._codeFinal.GetBufferOffset() / 8);
 		// 프롤로그 op 에는 함수 본문 첫 줄의 디버그 정보를 그대로 붙인다.
 		for (int i = 0; i < iPrologue; i++)

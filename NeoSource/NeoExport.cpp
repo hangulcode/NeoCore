@@ -645,10 +645,22 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 	// 디버그 변수 이름도 실행 번호를 따른다.
 	{
 		std::map<int, std::string> names;
+        std::map<int, DebugLocalScope> scopes;
 		for (const auto& item : fi._debugVarNames)
-			names[item.first > 0 && item.first < COMPILE_STATIC_VAR_BEGIN
-				? PermuteFrameSlot(&layout, CompileFrameSlot(item.first, localCount)) : item.first] = item.second;
+        {
+            const int slot = item.first > 0 && item.first < COMPILE_STATIC_VAR_BEGIN
+                ? PermuteFrameSlot(&layout, CompileFrameSlot(item.first, localCount)) : item.first;
+            names[slot] = item.second;
+            if (fi._debugLocalScopes.empty()) continue;
+            // 인자와 캡처는 함수 전체에서 보인다. 본문의 안쪽 지역 선언이 같은 이름을 가릴 수 있다.
+            const auto local = fi._debugLocalScopes.find(item.first);
+            DebugLocalScope scope = local != fi._debugLocalScopes.end() ? local->second : DebugLocalScope{
+                slot, 0, fi._iCode_Size / static_cast<int>(sizeof(SVMOperation)), item.first <= fun._argsCount ? 1 : 0};
+            scope.slot = slot;
+            scopes[slot] = scope;
+        }
 		fi._debugVarNames.swap(names);
+        fi._debugLocalScopes.swap(scopes);
 	}
 	funPos[fi._funID] = std::move(fun);
 	int iNewCodeEnd = ar.GetBufferOffset();
@@ -1181,6 +1193,30 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
             ar.WriteCount(static_cast<u32>(call.types.size()));
             for (const SlotType& type : call.types) ar << type.kind;
             ar << call.outMask;
+        }
+    }
+
+    // 구형 로더는 마지막의 선택 청크를 건너뛴다. 범위가 있는 함수만 슬롯 순서로 기록한다.
+    if (header.m_iDebugCount)
+    {
+        u32 scopedFunctions = 0;
+        for (const SFunctionInfo* function : funs._funSequence)
+            if (!function->_debugLocalScopes.empty()) ++scopedFunctions;
+        if (scopedFunctions)
+        {
+            ar << DebugLocalScopesMagic;
+            ar.WriteCount(scopedFunctions);
+            for (const SFunctionInfo* function : funs._funSequence)
+            {
+                if (function->_debugLocalScopes.empty()) continue;
+                ar << function->_funID;
+                ar.WriteCount(static_cast<u32>(function->_debugLocalScopes.size()));
+                for (const auto& item : function->_debugLocalScopes)
+                {
+                    const DebugLocalScope& scope = item.second;
+                    ar << scope.slot << scope.beginOp << scope.endOp << scope.depth;
+                }
+            }
         }
     }
 

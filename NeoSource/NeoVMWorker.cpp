@@ -2029,67 +2029,69 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 {
 	if (m_pVarStack_Base == nullptr) return;
 	NeoDebugSnapshotBudget budget;
-	int base = frame.stackBase;
-	int total = 1 + frame.argsCount + frame.localCount + frame.tempCount;
-	auto itFunNames = _pProgram->debugVarNames.find(frame.functionId);
-	bool hasDebugVarNames = itFunNames != _pProgram->debugVarNames.end();
-	// 태그 없는 슬롯은 프레임 함수의 배치표가 타입을 준다. 창 슬롯과 범위 밖은 알 수 없는 값으로 본다.
+	const int total = 1 + frame.argsCount + frame.localCount + frame.tempCount;
 	const SFunctionTable* layout = frame.functionId >= 0 && frame.functionId < (int)Functions().size()
 		? &Functions()[frame.functionId] : nullptr;
-	auto slotType = [&](int slot) -> VAR_TYPE
-	{
-		return layout != nullptr && slot < (int)layout->_slotTypes.size() ? layout->_slotTypes[slot] : VAR_NONE;
-	};
-	for (int i = 0; i < total && budget.nodes > 0; ++i)
-	{
-		int stackIndex = base + i;
-		if (stackIndex < 0 || stackIndex >= (int)m_pVarStack_Base->size())
-			continue;
-
+	auto append = [&](int slot, const std::string& name) {
 		NeoDebugVariable var;
-		if (i == 0)
-			var.name = "return";
+		if (slot < 0)
+		{
+			if (!_pProgram->IsGlobalVariable(slot)) return;
+			var.stackIndex = slot;
+			var.name = budget.Text(name);
+			NeoDebugFormatValue(GetVarPtr_G(static_cast<short>(slot)), var, budget);
+		}
 		else
 		{
-			if (hasDebugVarNames)
-			{
-				auto itName = itFunNames->second.find(i);
-				if (itName != itFunNames->second.end())
-					var.name = budget.Text(itName->second);
-			}
-			if (hasDebugVarNames && var.name.empty())
-				continue;
-			if (var.name.empty())
-			{
-				if (i <= frame.argsCount)
-					var.name = "arg" + std::to_string(i);
-				else if (i <= frame.argsCount + frame.localCount)
-					var.name = "local" + std::to_string(i - frame.argsCount);
-				else
-					var.name = "temp" + std::to_string(i - frame.argsCount - frame.localCount);
-			}
+			if (slot >= total) return;
+			const int index = frame.stackBase + slot;
+			if (index < 0 || index >= (int)m_pVarStack_Base->size()) return;
+			var.stackIndex = index;
+			var.name = budget.Text(name);
+			const VAR_TYPE type = layout && slot < (int)layout->_slotTypes.size() ? layout->_slotTypes[slot] : VAR_NONE;
+			NeoDebugFormatValue(ValueRef(m_pVarStackData + index, type), var, budget);
+			if (slot == 0 && var.type == "none") return;
 		}
+		vars.push_back(std::move(var));
+	};
 
-		var.stackIndex = stackIndex;
-		NeoDebugFormatValue(ValueRef((m_pVarStackData + (stackIndex)), slotType(i)), var, budget);
-		if (i == 0 && var.type == "none")
-			continue;
-		vars.push_back(var);
-	}
-	// 선택한 호출 프레임에서도 전역을 표시한다. 같은 이름의 지역값은 앞에서 먼저 조회된다.
+	append(0, "return");
+	const auto names = _pProgram->debugVarNames.find(frame.functionId);
+	const auto scopes = _pProgram->debugLocalScopes.find(frame.functionId);
+	if (scopes != _pProgram->debugLocalScopes.end())
 	{
-		for (auto it = _pProgram->debugGlobalNames.begin(); it != _pProgram->debugGlobalNames.end() && budget.nodes > 0; ++it)
+		// 정지한 프레임은 현재 명령, 그 호출자는 호출 명령의 위치를 사용한다.
+		const int op = frame.opIndex - layout->_codePtr / static_cast<int>(sizeof(SVMOperation));
+		for (const DebugLocalScope& scope : scopes->second)
 		{
-			int globalIndex = it->first;
-			if (!_pProgram->IsGlobalVariable(globalIndex))
-				continue;
-
-			NeoDebugVariable var;
-			var.name = budget.Text(it->second);
-			var.stackIndex = globalIndex;
-			NeoDebugFormatValue(GetVarPtr_G(static_cast<short>(globalIndex)), var, budget);
-			vars.push_back(var);
+			if (budget.nodes <= 0) break;
+			if (scope.beginOp <= op && op < scope.endOp)
+				append(scope.slot, names->second.at(scope.slot));
 		}
+	}
+	else if (names != _pProgram->debugVarNames.end())
+	{
+		// 범위 정보가 없는 이전 이미지의 지역 변수는 저장된 슬롯 이름을 사용한다.
+		for (const auto& name : names->second)
+		{
+			if (budget.nodes <= 0) break;
+			if (name.first > 0) append(name.first, name.second);
+		}
+	}
+	else
+	{
+		for (int slot = 1; slot < total && budget.nodes > 0; ++slot)
+		{
+			if (slot <= frame.argsCount) append(slot, "arg" + std::to_string(slot));
+			else if (slot <= frame.argsCount + frame.localCount) append(slot, "local" + std::to_string(slot - frame.argsCount));
+			else append(slot, "temp" + std::to_string(slot - frame.argsCount - frame.localCount));
+		}
+	}
+	// 전역과 이름이 겹치면 현재 블록의 지역 변수가 우선한다.
+	for (const auto& global : _pProgram->debugGlobalNames)
+	{
+		if (budget.nodes <= 0) break;
+		append(global.first, global.second);
 	}
 }
 NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()

@@ -246,6 +246,16 @@ struct ProgramSwitchTable
 	int  Find(ValueRef pKey) const;           // 매칭 실패/지원 외 타입이면 defaultOffset
 };
 
+// 함수 첫 명령을 기준으로 한 [beginOp, endOp) 구간에서만 이 선언을 볼 수 있다.
+const u32 DebugLocalScopesMagic = 0x5043534c; // LSCP
+struct DebugLocalScope
+{
+    int slot;
+    int beginOp;
+    int endOp;
+    int depth;
+};
+
 // NOP_JMP_RANGE_*의 lower/upper operand. Program은 여러 VM이 공유되므로
 // BoundaryValue/포인터가 아니라 슬롯 번호와 descriptor flag만 보관한다.
 // 순수 수학 네이티브의 계산 함수를 인자 수와 무관하게 담는 포인터 형식. 쓸 때 원래 형식으로 되돌려 부른다.
@@ -271,6 +281,7 @@ class CNeoVMProgram
 	CNeoVMProgram& operator=(const CNeoVMProgram&) = delete;
 
 	bool Load(CNArchive& ar, std::string* err);
+	void ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& codeOwners);
 	bool VerifyCode(const std::vector<int>& codeOwners, std::string* err);
 	// 내장 API 호출의 연결 이름을 본체 번호로 바꾼다(PTRCALL2 → NATIVECALL, PTRCALL → APICALL).
 	// Create() 안에서 딱 한 번만 실행된다. 등록부에 없는 이름이 있으면 실패한다.
@@ -299,6 +310,7 @@ public:
 
 	// 디버그 정보 (IsDebugInfo() 일 때만 채워진다)
 	std::vector<debug_info>		debugData;
+	std::map<int, std::vector<DebugLocalScope>> debugLocalScopes;
 	std::map<int, std::map<int, std::string>>	debugVarNames;   // 함수 ID → (스택 슬롯 → 이름)
 	std::map<int, std::string>	debugGlobalNames;                // 전역 슬롯 → 이름
 	std::map<int, std::string>	debugFunctionNames;              // 함수 ID → 이름
