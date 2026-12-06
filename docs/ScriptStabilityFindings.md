@@ -10,6 +10,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 
 | ID | Regression coverage |
 | --- | --- |
+| NC-001 | A collection type can touch the following declaration name. The [collection regression](../Tests/neocore_collection_regression.cpp) compares compact and spaced declarations, including nested types and function parameters. |
 | NC-002 | Writing a vector or quaternion component in a `foreach` body updates the iteration variable. Lists, arrays and maps retain their stored elements. The [vector regression](../Tests/neocore_vector_regression.cpp) checks simple assignment, compound assignment and postfix increment with and without debug metadata. |
 | NC-003 | Substring, case conversion, trim, replacement and search preserve embedded U+0000. The [headless file test](../Tests/neocore_headless_cli_regression.py) reads both `41 00 42` and `41 00 43` and distinguishes them after the NUL. [String method regressions](../Tests/neocore_builtin_contracts.cpp) |
 | NC-007 | `math.tostr` writes a dot decimal separator and `tofloat` recovers the original finite binary64 value across host numeric locales. The test saves and reads values in both directions and compares their bits. [Math regression](../Tests/neocore_math.cpp) |

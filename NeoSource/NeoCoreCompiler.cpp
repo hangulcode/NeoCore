@@ -2112,6 +2112,9 @@ private:
         std::string text = spelling;
         for (std::size_t i = type.first.begin; i < type.end; ++i)
             if (source_[i] == '\n') text += '\n';
+        // list<int>a처럼 타입과 이름이 붙어 있어도 백엔드 키워드와 이름은 별도 토큰이다.
+        if (!text.empty() && text.back() != '\n' && type.end < source_.size() && IdentifierStart(source_[type.end]))
+            text += ' ';
         edits_.push_back(Edit(type.first.begin, type.end, text));
     }
 

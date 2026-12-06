@@ -388,6 +388,8 @@ source compilation also supplies filenames. The dedicated op path preserves this
 
 Every variable, parameter, and function return type is explicit. There is no `var`
 declaration, no `fun` declaration keyword, and no inferred function return type.
+Whitespace after the closing `>` of a collection type is optional. For example,
+`list<int>items` and `list<int> items` declare the same variable. This also applies to function parameters.
 The names `fn` and `any` are reserved for variable declarations, including
 parameters and loop variables. Use `fn` to introduce a function type or lambda.
 

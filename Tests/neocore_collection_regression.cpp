@@ -53,6 +53,53 @@ static void ExpectString(const char* source, const char* expected, const char* l
         std::string(label) + " result");
 }
 
+static void CheckDeclarationSpacing(bool debug)
+{
+    const struct { const char* label; const char* source; int expected; } cases[] = {
+        {"global collections", R"(
+            list<int> values=[2];
+            map<string,list<int>> rows={"first":values};
+            export int Probe(){return rows["first"][0];}
+        )", 2},
+        {"local arrays and sets", R"(
+            import system;
+            export int Probe(){
+                array<int> values=array<int>(1,4);
+                array32<int> small=array32<int>(1,5);
+                set<int> keys=set<int>([6]);
+                return values[0]*100+small[0]*10+keys.len();
+            }
+        )", 451},
+        {"nested collection parameters", R"(
+            int Read(map<string,list<int>> groups,list<list<int>> rows){
+                return groups["x"][0]+rows[1][0];
+            }
+            export int Probe(){return Read({"x":[4]},[[5],[6]]);}
+        )", 10},
+        {"collection return type", R"(
+            list<int> Make(){return [17];}
+            export int Probe(){return Make()[0];}
+        )", 17},
+        {"collection foreach variable", R"(
+            export int Probe(){
+                int sum=0;
+                list<list<int>> rows=[[7],[11]];
+                foreach(list<int> row in rows)sum+=row[0];
+                return sum;
+            }
+        )", 18}
+    };
+    for (const auto& sample : cases)
+    {
+        const std::string label = sample.label;
+        ExpectInt(sample.source, sample.expected, (label + " with space").c_str(), debug);
+        std::string compact = sample.source;
+        for (std::size_t pos = compact.find("> "); pos != std::string::npos; pos = compact.find("> ", pos + 1))
+            compact.erase(pos + 1, 1);
+        ExpectInt(compact.c_str(), sample.expected, (label + " without space").c_str(), debug);
+    }
+}
+
 static void CheckLists(bool debug)
 {
     ExpectInt("export int Probe(){list<int> a=[];return a.len();}", 0,
@@ -399,6 +446,7 @@ int main()
     for (int mode = 0; mode < 2; ++mode)
     {
         const bool debug = mode != 0;
+        CheckDeclarationSpacing(debug);
         CheckLists(debug);
         CheckAssignmentOrder(debug);
         CheckMaps(debug);
