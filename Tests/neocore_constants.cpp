@@ -150,6 +150,12 @@ void Rejections()
     Reject("struct S{Vector3 v=Vector3(1e100,0,0);};", "non-finite");
     Reject("const string A=\"a\";string value=A;switch(value){case A:;case \"\\u0061\":;}", "duplicate case");
     Reject("int value=0;switch(value){case 1<<4:;case 16:;}", "duplicate case");
+    Reject(R"(const string X="\u1";)", "incomplete Unicode escape in string literal");
+    Reject(R"(void Use(string s){} Use("\u1no3");)", "invalid Unicode escape in string literal");
+    Reject(R"(string s="x";switch(s){case "\uD800":;})", "missing low surrogate in string literal");
+    Reject(R"(const string X="\uD800\u0041";)", "invalid low surrogate in string literal");
+    Reject(R"(const string X="\uDC00";)", "unpaired low surrogate in string literal");
+    Reject(R"(const string X="\u0000";)", "NUL escape in string literal");
     Reject("const bool X=!false;", "logical");
     Reject("struct S{bool x=!false;};", "logical");
     Reject("const string X=\"a\"..\"b\";", "concatenation");

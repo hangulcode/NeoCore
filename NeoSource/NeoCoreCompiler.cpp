@@ -182,9 +182,9 @@ static bool IdentifierPart(unsigned char c)
     return IdentifierStart(c) || (c >= '0' && c <= '9');
 }
 
-static unsigned EventUnicodeEscape(const Token& token, std::size_t& position)
+static unsigned ReadUnicodeEscape(const Token& token, std::size_t& position)
 {
-    if (position + 4 > token.text.size() - 1) Fail(token, "incomplete Unicode escape in event name");
+    if (position + 4 > token.text.size() - 1) Fail(token, "incomplete Unicode escape in string literal");
     unsigned value = 0;
     for (int i = 0; i < 4; ++i)
     {
@@ -193,7 +193,7 @@ static unsigned EventUnicodeEscape(const Token& token, std::size_t& position)
         if (c >= '0' && c <= '9') digit = c - '0';
         else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
         else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
-        else Fail(token, "invalid Unicode escape in event name");
+        else Fail(token, "invalid Unicode escape in string literal");
         value = value * 16 + digit;
     }
     return value;
@@ -220,18 +220,20 @@ static std::string DecodeStringLiteral(const Token& token)
         else if (escaped == 't') name += '\t';
         else if (escaped == 'u')
         {
-            unsigned value = EventUnicodeEscape(token, position);
+            unsigned value = ReadUnicodeEscape(token, position);
             if (value >= 0xd800 && value <= 0xdbff)
             {
                 if (position + 2 > token.text.size() - 1 || token.text[position] != '\\' || token.text[position + 1] != 'u')
-                    Fail(token, "missing low surrogate in event name");
+                    Fail(token, "missing low surrogate in string literal");
                 position += 2;
-                const unsigned low = EventUnicodeEscape(token, position);
-                if (low < 0xdc00 || low > 0xdfff) Fail(token, "invalid low surrogate in event name");
+                const unsigned low = ReadUnicodeEscape(token, position);
+                if (low < 0xdc00 || low > 0xdfff) Fail(token, "invalid low surrogate in string literal");
                 value = 0x10000 + (value - 0xd800) * 0x400 + low - 0xdc00;
             }
-            else if (value == 0 || (value >= 0xdc00 && value <= 0xdfff))
-                Fail(token, "NUL or unpaired low surrogate in event name");
+            else if (value == 0)
+                Fail(token, "NUL escape in string literal");
+            else if (value >= 0xdc00 && value <= 0xdfff)
+                Fail(token, "unpaired low surrogate in string literal");
             if (value < 0x80) name += static_cast<char>(value);
             else
             {
