@@ -4134,27 +4134,50 @@ private:
             !child.writeTarget && !child.assignmentTarget;
     }
 
-    // 분기 문맥(if/while 조건)의 논리식 아래에 있는 논리식 자식을 괄호 없이 이어 써도 되는가. `||` 아래의 `||`·`&&`와
-    // `&&` 아래의 `&&`는 괄호를 빼도 우선순위와 왼쪽 결합이 같은 단락 평가 순서를 만든다. `&&` 아래의 `||`는 괄호가
-    // 있어야 한다. 괄호로 감싸면 파서가 그 묶음을 불린 값으로 만들었다가 다시 검사한다(MOV true/JMP/MOV false/JT).
-    bool BareLogicalChild(const Expr& parent, const Expr& child) const
+    // 논리식은 피연산자 순서로 한 번만 렌더링한다. 단락 여부는 백엔드의 조건 분기가 결정한다.
+    std::string RenderLogical(const Expr& root) const
     {
-        if (child.kind != ExprKind::Binary || (child.op != "&&" && child.op != "||")) return false;
-        if (child.op != parent.op && !(parent.op == "||" && child.op == "&&")) return false;
-        return child.callName.empty() && !child.evaluatedConstant && !child.constantInitializer && !child.widen && !child.box &&
-            !child.clone && !child.writeTarget && !child.assignmentTarget;
+        struct Part { const Expr* node; unsigned phase; bool grouped; };
+        std::vector<Part> pending(1, Part{&root, 0, !root.branchCondition});
+        std::string text;
+        while (!pending.empty())
+        {
+            Part& part = pending.back();
+            const Expr& node = *part.node;
+            const Expr& left = *node.children[0];
+            const Expr& right = *node.children[1];
+            if (part.phase == 2)
+            {
+                text += Lines(right.end, node.end);
+                if (part.grouped) text += ')';
+                pending.pop_back();
+                continue;
+            }
+            const bool first = part.phase++ == 0;
+            const Expr& child = first ? left : right;
+            if (first)
+            {
+                if (part.grouped) text += '(';
+                text += Lines(node.begin, left.begin);
+            }
+            else text += Lines(left.end, node.token.begin) + " " + node.op + " " + Lines(node.token.end, right.begin);
+
+            if (child.kind == ExprKind::Binary && (child.op == "&&" || child.op == "||") &&
+                child.callName.empty() && !child.evaluatedConstant && !child.constantInitializer &&
+                !child.widen && !child.box && !child.clone && !child.writeTarget && !child.assignmentTarget)
+                pending.push_back(Part{&child, 0, node.op == "&&" && child.op == "||"});
+            else text += RenderExpr(child);
+        }
+        return text;
     }
 
-    // bareLogical: 분기 문맥 논리식의 자식 논리식이다(BareLogicalChild). 괄호와 IR 참조 없이 부모 조건에 이어 붙어
-    //              파서가 조건 전체를 한 단락 평가 사슬로 보고 분기 점프만 낸다.
-    std::string RenderExpr(const Expr& expression, bool allowIR = true, bool applyWrappers = true,
-        bool bareLogical = false) const
+    std::string RenderExpr(const Expr& expression, bool allowIR = true, bool applyWrappers = true) const
     {
         if (expression.evaluatedConstant)
             return ConstantLiteral(*expression.evaluatedConstant) + Lines(expression.begin, expression.end);
         std::string text;
         IROp operation;
-        if (allowIR && !bareLogical && !expression.constantInitializer &&
+        if (allowIR && !expression.constantInitializer &&
             (ScalarIROp(expression, operation) || StorageMutationIROp(expression, operation) || ScalarCollectionIR(expression)
                 || (!expression.writeTarget && !expression.assignmentTarget && !expression.branchCondition &&
                     expression.type != InvalidType && types_.Get(expression.type).kind != TypeKind::Void && expression.kind != ExprKind::Name && expression.kind != ExprKind::Literal)
@@ -4226,20 +4249,19 @@ private:
                     + "," + Lines(expression.token.end, right.begin) + RenderExpr(right) + Lines(right.end, expression.end) + ")";
                 break;
             }
-            // 조건문의 최상위 논리식은 바깥 if/while 괄호로 충분하다. 추가 괄호는 분기를 불린 값 생성으로 바꾼다.
-            // 같은 결합으로 이어지는 자식 논리식도 괄호 없이 이어 쓴다(BareLogicalChild). 그 밖의 자식 괄호는 그대로
-            // 두어 중첩 논리식의 결합 순서와 단락 평가를 보존한다.
-            const bool directCondition = (expression.branchCondition || bareLogical) && (expression.op == "&&" || expression.op == "||");
+            if (expression.op == "&&" || expression.op == "||")
+            {
+                text = RenderLogical(expression);
+                break;
+            }
             if (expression.op == "..")
             {
                 text = result_.typedIR.prefix + std::to_string(BuildValueIR(expression)) + "()" + Lines(expression.begin, expression.end);
                 break;
             }
-            const bool leftBare = directCondition && BareLogicalChild(expression, left);
-            const bool rightBare = directCondition && BareLogicalChild(expression, right);
-            text = (directCondition ? "" : "(") + Lines(expression.begin, left.begin) + RenderExpr(left, !leftBare, true, leftBare)
+            text = "(" + Lines(expression.begin, left.begin) + RenderExpr(left)
                 + Lines(left.end, expression.token.begin) + " " + expression.op + " " + Lines(expression.token.end, right.begin)
-                + RenderExpr(right, !rightBare, true, rightBare) + Lines(right.end, expression.end) + (directCondition ? "" : ")");
+                + RenderExpr(right) + Lines(right.end, expression.end) + ")";
             break;
         }
         case ExprKind::Conditional:

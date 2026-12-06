@@ -6,7 +6,7 @@ First verified on commit `a839a3f`, December 3–4, 2026. Each numbered entry de
 
 ## Fix verification
 
-The findings table records the behavior observed on `a839a3f`. The following entries have since been fixed.
+The findings table records the behavior observed on `a839a3f` unless an entry names a later revision. The following entries have since been fixed.
 
 | ID | Regression coverage |
 | --- | --- |
@@ -68,6 +68,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | NC-056 | All four digits of a Unicode escape and both escapes of a surrogate pair receive escape highlighting in both string styles. [TextMate regression](../Tools/vscode-neocore/tests/grammar_regression.js) |
 | NC-057 | Generic JSON calls and ordinary calls separated from their opening parenthesis by a block comment receive function-name highlighting. [TextMate regression](../Tools/vscode-neocore/tests/grammar_regression.js) |
 | NC-058 | The contextual word as is highlighted in an import alias and stays an identifier as a struct field or variable. [TextMate regression](../Tools/vscode-neocore/tests/grammar_regression.js) |
+| NC-059 | The compiler renders logical chains with an explicit traversal. The [conditionals regression](../Tests/neocore_conditionals.cpp) checks mixed precedence, skipped calls, source compilation and image reload. The [math regression](../Tests/neocore_math.cpp) covers the original Windows Debug failure. |
 
 After the fixes for NC-028, NC-045, NC-048 and NC-049, the full Release suites passed on Windows x86 (91/91, previously 45/91), Windows x64 (91/91), and Ubuntu x64 (89/89). The four affected Windows x64 Debug regression targets also passed. The Android ARMv7 run covered NC-028 only.
 
@@ -135,6 +136,7 @@ For NC-003, NC-024 and NC-035 the full Release suites passed on Windows x64 (91/
 | NC-056 | VS Code highlighting splits Unicode string escapes | In `"\u0041"` the installed tokenizer applies the escape scope to `\u` only; the four hexadecimal digits remain ordinary string text. A surrogate pair has the same issue twice. Single-quoted strings behave the same. Runtime controls decode `A`, 🙂 and Ω correctly. | Apply the escape scope to each complete `\uXXXX` escape. This affects editor presentation. [String grammar](../Tools/vscode-neocore/syntaxes/nc.tmLanguage.json) |
 | NC-057 | VS Code highlighting misses typed call names | In `system.jsonDecode<int>(encoded)` the method name has no function scope, whereas `jsonEncode(encoded)` receives the normal function-name scope. The other typed decoders, nested type arguments, and an ordinary call with a block comment before `(` show the same omission. Each example compiles and executes. | A valid call should have consistent function-name highlighting across type arguments and token separators. [Typed JSON syntax](JSON.md) · [Call grammar](../Tools/vscode-neocore/syntaxes/nc.tmLanguage.json) |
 | NC-058 | VS Code colors the contextual word `as` as a keyword in struct fields | Both `int as;` inside a struct and a later `parcel.as` access receive the control-keyword scope. The script compiles and reads the field value `4`. | Keep keyword styling for the import alias clause; an ordinary field named `as` should receive identifier styling. [Extension grammar](../Tools/vscode-neocore/syntaxes/nc.tmLanguage.json) |
+| NC-059 | Debug compiler stack usage | On Windows x64 Debug at `a956bea`, compiling the math regression’s vector checks exhausts the default 1 MiB stack before the script can run. Each link in the boolean expression recursively alternates between rendering and building IR. | Compile ordinary boolean chains within the expression limit and preserve left-to-right short-circuit behavior in value and branch contexts. |
 
 ## Verified test coverage
 

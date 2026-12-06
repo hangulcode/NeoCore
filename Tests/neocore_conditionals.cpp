@@ -46,6 +46,11 @@ void Value(const char* source, const NeoCore::Scalar& expected, bool debug)
 
 void Matrix(bool debug)
 {
+    std::string chain = "int calls=0;bool Hit(){calls+=1;return true;}export int Probe(){bool ok=Hit()";
+    for (int i = 1; i < 32; ++i) chain += " && Hit()";
+    chain += " && (false || Hit()) && false && Hit() || Hit();return ok ? calls : -1;}";
+    Value(chain.c_str(), NeoCore::Scalar::Int(34), debug);
+
     const struct IntegerCase { const char* source; std::int64_t result; } cases[] = {
         {"export int Probe(){int a=7;int b=3;a==b?a:b;return a==b?a:b;}",3},
         {"export int Probe(){int a=3;int b=3;int d=3;int e=9;int f=4;int k=0;k=(a==b?a:b)==d?e:f;return k;}",9},
