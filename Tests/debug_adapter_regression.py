@@ -166,7 +166,9 @@ def check_local_block_scopes(dap, script, library):
         'BlockScopes();\n', encoding="utf-8")
     stops = [(7, {"n": "20", "seen": "0", "leftOnly": "21"}),
              (11, {"n": "10", "seen": "20", "rightOnly": "30"}),
-             (13, {"n": "10", "seen": "30"})]
+             (13, {"n": "10", "seen": "30"}),
+             # 함수의 닫는 중괄호에서 암묵적 반환을 실행하기 전에는 본문 변수만 남는다.
+             (15, {"n": "10", "seen": "40"})]
     initialize(dap)
     reply = launch(dap, script, library, [{"line": line} for line, _ in stops])
     assert all(point["verified"] for point in reply["body"]["breakpoints"]), reply
@@ -180,7 +182,7 @@ def check_local_block_scopes(dap, script, library):
         variables = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
         # 같은 이름은 한 번만 보여야 한다. 딕셔너리로 바꾸면 중복된 n을 놓친다.
         assert sorted((v["name"], v["value"]) for v in variables) == sorted(expected.items()), (line, variables)
-        for name in ("n", "leftOnly", "rightOnly"):
+        for name in ("n", "seen", "leftOnly", "rightOnly"):
             watch = dap.response(dap.request("evaluate", {"expression": name, "frameId": frame["id"], "context": "watch"}))
             assert watch["success"] and watch["body"]["result"] == expected.get(name, "not available"), (line, name, watch)
         assert dap.response(dap.request("continue"))["success"]

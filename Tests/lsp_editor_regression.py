@@ -68,7 +68,8 @@ def check_unfinished_scope(client, uri):
 def check_unknown_types(client, uri):
     # 호스트 타입이나 다른 모듈의 alias.Type 은 문서 하나만 읽는 조회에 등록돼 있지 않다.
     # 그런 타입을 쓰는 함수 안에서도 매개변수와 지역 변수의 타입이 표시되어야 한다.
-    functions = "".join("void Skip%d(Widget w%d){}\n" % (index, index) for index in range(120))
+    # 각 본문에 실제 구문 오류를 넣어 호버가 진단 한도 뒤의 선언까지 읽는지도 확인한다.
+    functions = "".join("void Skip%d(Widget w%d){int missing = ;}\n" % (index, index) for index in range(120))
     source = functions + """int Area(shapes.Shape s, list<Widget> xs, int scale){
  Widget made = xs[0];
  int local = scale * 2;

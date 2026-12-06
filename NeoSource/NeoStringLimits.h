@@ -12,6 +12,8 @@ namespace NeoScript
 {
 // NUL을 포함한 전체 크기. 오류 원인 뒤에 IP와 줄 번호를 붙일 공간을 남긴다.
 enum : size_t { DiagnosticCapacity = 1024, MaxDiagnosticReason = DiagnosticCapacity - 1 - 64 };
+// 깊은 오류 스택에서 생략 구간 앞뒤로 각각 보관할 프레임 수다.
+enum : size_t { DiagnosticStackFramesPerEnd = 32 };
 
 // limit 위치의 바이트를 읽을 수 있을 때만 호출한다.
 inline size_t DiagnosticPrefix(const char* text, size_t limit)

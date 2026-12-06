@@ -61,6 +61,15 @@ void FormattedDiagnostics(NeoCore::Program& program, NeoCore::Instance& instance
                 const std::string reason = json ? ": expected int" : "";
                 CheckKeyDiagnostic(result.error.message, prefix, key, reason, padding, unit.size());
                 CheckKeyDiagnostic(loggedError, prefix, key, reason, padding, unit.size());
+                if (!json && bytes == 12)
+                    Check(loggedError.find("\n  #0 ") != std::string::npos && loggedError.back() == ']',
+                        "raw VM log includes the whole frame and argument list when they fit");
+                if (!json && bytes == 1023) {
+                    const std::string header = "\nScript Call Stack:";
+                    const std::size_t stack = loggedError.rfind(header);
+                    Check(stack != std::string::npos && stack + header.size() == loggedError.size(),
+                        "raw VM log ends at the header when a complete frame cannot fit");
+                }
                 if (debug) Check(result.error.line == (json ? 39 : 40) && result.error.sourceName == "error-locations.nc",
                     "bounded diagnostic retains the source location");
             }

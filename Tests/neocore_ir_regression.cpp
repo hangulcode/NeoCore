@@ -1043,12 +1043,18 @@ void DirectDestinationStructure(IRuntime& runtime, bool debug)
 
 void CaptureWriteLayout(IRuntime& runtime, bool debug)
 {
-    for (const unsigned writableCount : {0u, 1u, 3u})
+    struct Case { const char* writes; std::vector<u16> syncOrder; std::size_t plainCount; bool legacy; };
+    const Case cases[] = {
+        {"", {}, 0, false},
+        {"b+=1;", {1}, 1, false},
+        {"a=\"x\";c=\"y\";", {0, 2}, 0, false},
+        {"a=\"x\";b+=1;c=\"y\";d+=1;", {1, 3, 0, 2}, 2, true}
+    };
+    for (const Case& test : cases)
     {
         // 0168 이미지는 모든 지역 슬롯이 양수다. 전부 쓰는 람다는 헤더를 빼면 같은 형식으로 저장된다.
-        const std::string source = std::string("export int Probe(){int a=2;int b=5;int c=8;") +
-            "fn()->int f=fn()->int{int sum=a+b+c;" + (writableCount ? "b+=1;" : "") +
-            (writableCount == 3 ? "a+=1;c+=1;" : "") + "return sum;};return f();}";
+        const std::string source = std::string("export int Probe(){string a=\"A\";int b=5;string c=\"C\";int d=8;") +
+            "fn()->int f=fn()->int{int sum=a.len()+b+c.len()+d;" + test.writes + "return sum;};return f();}";
         NeoCore::StaticCompileResult checked;
         Check(NeoCore::CompileStaticSource(source,checked), "capture write layout frontend: " + checked.errorMessage);
         if (!checked.success) continue;
@@ -1056,7 +1062,7 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         const Error compiled = runtime.CompileToBytecode(Description(checked, debug), bytes);
         Check(compiled.ok(), "capture write layout image: " + compiled.message);
         if (!compiled.ok()) continue;
-        if (writableCount == 3)
+        if (test.legacy)
         {
             SNeoVMHeader header;
             std::memcpy(&header, bytes.data(), sizeof(header));
@@ -1072,12 +1078,18 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         {
             if (frame._captures.empty()) continue;
             ++closures;
-            Check(frame._captures.size() == 3 && frame._captureLayout->types.size() == 3, "all three captures are available on entry");
-            std::vector<u16> expected;
-            if (writableCount == 1) expected = {1};
-            if (writableCount == 3) expected = {0, 1, 2};
-            Check(frame._captureLayout->mutableCaptures == expected, "capture synchronization ordinals for " +
-                std::to_string(writableCount) + " writable bindings");
+            const ClosureCaptureLayout& layout = *frame._captureLayout;
+            Check(frame._captures.size() == 4 && layout.types == std::vector<VAR_TYPE>{VAR_STRING, VAR_INT, VAR_STRING, VAR_INT},
+                "all four captures retain their entry types");
+            Check(layout.plainCount == test.plainCount, "scalar capture synchronization range");
+            Check(layout.mutableSlots.size() == test.syncOrder.size(), "only writable captures are synchronized");
+            for (std::size_t i = 0; i < layout.mutableSlots.size() && i < test.syncOrder.size(); ++i)
+            {
+                const u16 expected = test.syncOrder[i];
+                const auto& entry = layout.mutableSlots[i];
+                Check(entry.capture == expected && expected < frame._captures.size() && entry.slot == frame._captures[expected].second,
+                    "synchronize capture with its own frame slot in the correct range");
+            }
         }
         Check(closures == 1, "one captured lambda in layout fixture");
         program->Release();

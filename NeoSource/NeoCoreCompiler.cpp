@@ -161,12 +161,9 @@ struct Recovery
 {
     StaticCompileResult& result;
     std::size_t limit;
-    // 진단을 쓰지 않는 편집기 조회는 기록하지 않는다. 오류 수가 한도를 넘어도 파싱이 중단되지 않는다.
-    bool discard = false;
     Recovery(StaticCompileResult& output, std::size_t maximum) : result(output), limit((std::max)(std::size_t(1), maximum)) {}
     void Add(const Diagnostic& error)
     {
-        if (discard) return;
         for (const auto& previous : result.diagnostics)
             if (previous.line == error.token.line && previous.column == error.token.column && previous.message == error.message) return;
         CompileDiagnostic value; value.message = error.message; value.line = error.token.line; value.column = error.token.column;
@@ -762,14 +759,13 @@ inline ExprExtra::~ExprExtra() {}
 class Parser
 {
 public:
+    enum class Mode { Compile, EditorHover };
+
     // 토큰 배열을 넘겨받는다. 파서가 `>>`를 둘로 나누며 배열을 고치므로 자기 것이어야 하고, 호출한 쪽은 파싱 뒤에
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
     // arena 가 있으면 노드를 거기서 받는다. 노드는 arena 보다 먼저 소멸해야 한다.
-    // allowUnknownTypes 는 호스트 스키마와 가져온 모듈 없이 문서 하나만 읽는 편집기 조회에서만 켠다.
-    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr, bool allowOpenBlocks = false,
-        bool allowUnknownTypes = false)
-        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), allowOpenBlocks_(allowOpenBlocks),
-          allowUnknownTypes_(allowUnknownTypes) {}
+    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr, Mode mode = Mode::Compile)
+        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode) {}
 
     std::unique_ptr<Expr> ReadDefault()
     {
@@ -800,7 +796,7 @@ public:
                     CheckDeclarationName(name, NameRole::Structure);
                     if (!declarations.insert(name.text).second || types_.DeclareStruct(name.text) == InvalidType) Fail(name, "duplicate or invalid structure name");
                 }
-                catch (const Diagnostic& error) { if (!recovery_) throw; recovery_->Add(error); }
+                catch (const Diagnostic& error) { ReportParseError(error); }
             }
             if (tokens_[i].text == "{") ++braces;
             else if (tokens_[i].text == "}") --braces;
@@ -817,8 +813,15 @@ private:
     int depth_ = 0;
     Recovery* recovery_;
     NodeArena* arena_;
-    bool allowOpenBlocks_;
-    bool allowUnknownTypes_;
+    Mode mode_;
+
+    void ReportParseError(const Diagnostic& error) const
+    {
+        // 호버는 오류가 많은 문서에서도 커서 위치까지 읽는다. 진단 보고와 개수 제한은 컴파일할 때 적용한다.
+        if (mode_ == Mode::EditorHover) return;
+        if (!recovery_) throw;
+        recovery_->Add(error);
+    }
 
     // 실패한 문장은 균형이 맞는 문장 끝 또는 블록 끝까지 버린다. 중간 AST는 실행에 사용하지 않는다.
     std::unique_ptr<Statement> ReadStatement(bool topLevel)
@@ -828,8 +831,7 @@ private:
         try { return ParseStatement(topLevel); }
         catch (const Diagnostic& error)
         {
-            if (!recovery_) throw;
-            recovery_->Add(error); depth_ = depth;
+            ReportParseError(error); depth_ = depth;
             int braces = 0, parentheses = 0, brackets = 0;
             std::size_t next = first;
             for (; next + 1 < tokens_.size(); ++next)
@@ -934,7 +936,7 @@ private:
     // 식에서는 식별자 둘이 잇달아 나오지 않으므로 식 문장을 선언으로 잘못 읽지 않는다.
     bool UnknownTypeDeclarationAhead() const
     {
-        if (!allowUnknownTypes_ || Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) return false;
+        if (mode_ != Mode::EditorHover || Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) return false;
         const std::size_t name = Peek(1).text == "." && Peek(2).kind == TokenKind::Identifier ? 3 : 1;
         return Peek(name).kind == TokenKind::Identifier && !IsReserved(Peek(name).text);
     }
@@ -1006,7 +1008,7 @@ private:
             }
             result.end = TypeClose().end;
         }
-        if (result.type == InvalidType && allowUnknownTypes_ && result.first.kind == TokenKind::Identifier && !IsReserved(result.first.text))
+        if (result.type == InvalidType && mode_ == Mode::EditorHover && result.first.kind == TokenKind::Identifier && !IsReserved(result.first.text))
         {
             // 편집기 조회에는 호스트 타입과 다른 모듈의 구조체가 등록돼 있지 않다. 모르는 이름을 자리 표시 타입으로 받아
             // 그 타입을 쓰는 선언과 함수 본문을 계속 읽는다. alias.Type 은 한 이름으로 합친다.
@@ -1077,7 +1079,7 @@ private:
                 if (Peek().kind == TokenKind::End)
                 {
                     // 편집기의 선언 조회는 닫는 괄호를 입력하기 전에도 완성된 문장을 볼 수 있다.
-                    if (allowOpenBlocks_) { s->end = Peek().begin; return s; }
+                    if (mode_ == Mode::EditorHover) { s->end = Peek().begin; return s; }
                     Fail(Peek(), "expected '}'");
                 }
                 s->children.push_back(ReadStatement(false));
@@ -5114,10 +5116,7 @@ std::string FindStaticVariableType(const std::string& input, std::size_t cursor,
     const std::string& source = NormalizeScriptNewlines(input, normalized);
     TokenTexts texts;
     NodeArena arena;
-    StaticCompileResult context;
-    Recovery recovery(context, 100);
-    // 이 조회는 진단을 보고하지 않는다. 오류가 많은 문서에서도 커서 주변의 선언을 끝까지 읽는다.
-    recovery.discard = true;
+    TypeRegistry types;
     try
     {
         std::vector<Token> tokens;
@@ -5129,14 +5128,13 @@ std::string FindStaticVariableType(const std::string& input, std::size_t cursor,
             tokens = Lexer(source.substr(0, error.token.begin), texts).Read();
         }
         // 호스트 타입이나 alias.Type 매개변수가 있는 함수도 본문의 변수를 찾을 수 있게 모르는 타입 이름을 받는다.
-        auto statements = Parser(std::move(tokens), context.types, &recovery, &arena, true, true).Read();
+        auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::EditorHover).Read();
         HoverVariableLookup lookup(cursor, name);
         for (const auto& statement : statements) lookup.Visit(*statement);
         if (lookup.found)
             return source.substr(lookup.found->first.begin, lookup.found->end - lookup.found->first.begin);
     }
     catch (const Diagnostic&) {}
-    catch (const DiagnosticLimit&) {}
     return "";
 }
 

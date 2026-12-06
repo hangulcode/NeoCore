@@ -21,9 +21,10 @@ lines are translated back to their source files, including after image reload.
 The formatted VM error message can contain up to 1,023 UTF-8 bytes, including
 the reason, instruction location and rendered stack. When the stack does not fit,
 the text keeps whole innermost frames, then a `... N frames omitted` line, then the
-outermost frame, so both ends of the call chain remain visible. A snapshot that
-already dropped its middle frames shows `... middle frames omitted` instead of a
-count. The console applies the same rule after adding the source path. A reason
+outermost frame, so both ends of the call chain remain visible. When the snapshot
+itself has a gap, `... middle frames omitted` separates the retained inner and
+outer segments. Any remaining space can show more consecutive outer frames.
+The console applies the same rule after adding the source path. A reason
 too long to leave room for the outermost frame is followed by as many inner
 frames as fit. Use `Result.error.stackTrace` to read every captured
 frame and its instruction index, even when debug metadata is absent.

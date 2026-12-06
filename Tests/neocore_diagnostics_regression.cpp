@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreHost.h"
+#include "NeoCoreModules.h"
 #include <cstdio>
 #include <stdexcept>
 
@@ -6,6 +7,9 @@ namespace {
 int checks = 0;
 void Require(bool value, const std::string& label) {
     ++checks; if (!value) throw std::runtime_error(label);
+}
+std::string FrameLine(const NeoCore::RuntimeStackFrame& frame) {
+    return "\n  "+frame.functionName+" at "+frame.sourceName+":"+std::to_string(frame.line)+" [IP("+std::to_string(frame.instruction)+")]";
 }
 void Test(bool image, bool debug) {
     NeoCore::CompileOptions options;
@@ -96,9 +100,6 @@ void Retention() {
     Require(!result.ok() && result.error.stackTruncated && result.error.stackTrace.size()==64,"bounded recursion snapshot");
     Require(result.error.stackTrace.front().functionName=="Deep" && result.error.stackTrace.back().functionName=="Root","recursion preserves both ends");
     // 1 KiB 에 다 들어가지 않는 스택 글은 줄 중간에서 끊기지 않고, 생략 표시 뒤에 가장 바깥 프레임으로 끝난다.
-    const auto rendered=[](const NeoCore::RuntimeStackFrame& frame){
-        return "\n  "+frame.functionName+" at "+frame.sourceName+":"+std::to_string(frame.line)+" [IP("+std::to_string(frame.instruction)+")]";
-    };
     const auto endsWith=[](const std::string& text,const std::string& tail){
         return text.size()>=tail.size() && text.compare(text.size()-tail.size(),tail.size(),tail)==0;
     };
@@ -107,26 +108,83 @@ void Retention() {
         for(std::size_t at=text.find(word);at!=std::string::npos;at=text.find(word,at+1))++count;
         return count;
     };
-    const std::string snapshotMarker="\n  ... middle frames omitted"+rendered(result.error.stackTrace.back());
+    const std::string snapshotMarker="\n  ... middle frames omitted"+FrameLine(result.error.stackTrace.back());
     Require(result.error.message.size()<=1023 && endsWith(result.error.message,snapshotMarker),
         "truncated snapshot text ends with the entry frame: "+result.error.message);
     result=program->Call("Mid");
     const auto& frames=result.error.stackTrace;
     Require(!result.ok() && !result.error.stackTruncated && frames.size()==42 && frames.back().functionName=="Mid","complete snapshot");
     const int shown=countLines(result.error.message,"\n  Deep at ");
-    const std::string marker="\n  ... "+std::to_string(frames.size()-1-shown)+" frames omitted"+rendered(frames.back());
+    const std::string marker="\n  ... "+std::to_string(frames.size()-1-shown)+" frames omitted"+FrameLine(frames.back());
     Require(result.error.message.size()<=1023 && shown>0 && shown<41 && endsWith(result.error.message,marker),
         "long stack text keeps whole inner frames, the omitted count and the entry frame: "+result.error.message);
     // 다 들어가는 스택 글에는 생략 표시가 없다.
     result=program->Call("Shallow");
     Require(!result.ok() && result.error.stackTrace.size()==4 && result.error.message.find("omitted")==std::string::npos
-        && countLines(result.error.message,"\n  Deep at ")==3 && endsWith(result.error.message,rendered(result.error.stackTrace.back())),
+        && countLines(result.error.message,"\n  Deep at ")==3 && endsWith(result.error.message,FrameLine(result.error.stackTrace.back())),
         "short stack text is complete: "+result.error.message);
     Require(program->Call("Good").error.stackTrace.empty(),"success has no stale stack");
     Require(program->Call("Wait").suspended(),"wait suspends");
     result=program->Resume();
     Require(!result.ok() && result.error.line==3 && !result.error.stackTruncated && result.error.stackTrace.size()==2,"resume failure owns fresh stack");
 }
+
+void SnapshotGap() {
+    // 이름이 짧아 앞 32개를 다 출력하고도 공간이 남는다. 실제 호출은 번호가 하나씩 증가한다.
+    std::string source = "int A0(){int z=0;return 1/z;}\n";
+    for (int i=1; i<=100; ++i) {
+        if (i==100) source += "export ";
+        source += "int A"+std::to_string(i)+"(){return A"+std::to_string(i-1)+"();}\n";
+    }
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(source, error, "a", true);
+    Require(program!=nullptr, "compile distinct stack: "+error.message);
+    const auto result = program->Call("A100");
+    const auto& frames = result.error.stackTrace;
+    Require(!result.ok() && result.error.stackTruncated && frames.size()==64
+        && frames[31].functionName=="A31" && frames[32].functionName=="A69", "expected gap in captured call chain");
+    const std::string marker = "\n  ... middle frames omitted";
+    const auto begin = result.error.message.find(NeoCore::CallStackHeading);
+    const auto gap = result.error.message.find(marker);
+    Require(begin!=std::string::npos && gap!=std::string::npos, "stack heading and omission marker");
+    std::string head = NeoCore::CallStackHeading;
+    for (std::size_t i=0; i<32; ++i) head += FrameLine(frames[i]);
+    Require(result.error.message.substr(begin, gap-begin)==head, "marker follows the last contiguous inner frame");
+    // 표시한 바깥 프레임들도 실제 진입 프레임까지 연속이어야 한다.
+    std::string tail;
+    const auto afterGap = gap+marker.size();
+    for (std::size_t i=frames.size(); i>32 && tail.size()<result.error.message.size()-afterGap; --i)
+        tail = FrameLine(frames[i-1])+tail;
+    Require(!tail.empty() && result.error.message.substr(afterGap)==tail, "contiguous outer frames after omission");
 }
-int main() { try { for(bool debug:{false,true})for(bool image:{false,true})Test(image,debug);Host();Retention();std::printf("diagnostics regression: %d checks passed\n",checks);return 0; }
+
+void WholeFrameLines() {
+    // 첫 줄은 들어가지만 긴 외부 프레임을 예약할 수 없는 오류다. 중간 프레임은 한 글자도 쓰지 않아야 한다.
+    const std::string key(840, 'k'), middle(190, 'M'), entry(220, 'R');
+    const std::string source = "int I(){map<string,int> m={};return m[\""+key+"\"];}\n"
+        "int "+middle+"(){return I();}\nexport int "+entry+"(){return "+middle+"();}";
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(source, error, "a", true);
+    Require(program!=nullptr, "compile long frame: "+error.message);
+    const auto result = program->Call(entry);
+    const auto& frames = result.error.stackTrace;
+    Require(!result.ok() && frames.size()==3 && !result.error.stackTruncated, "three frames for long reason");
+    const std::string first = FrameLine(frames.front());
+    const auto begin = result.error.message.find(NeoCore::CallStackHeading);
+    Require(begin!=std::string::npos && result.error.message.substr(begin)==NeoCore::CallStackHeading+first,
+        "long reason retains only a whole inner frame: "+result.error.message);
+
+    // 기본 LF와 Windows CRLF 양쪽에서 한 바이트 부족한 경우와 정확히 맞는 경우를 구별한다.
+    const std::string pair = first+FrameLine(frames[1]);
+    for (std::size_t cr : {0u,1u}) {
+        const auto capacity = pair.size()+2*cr+1;
+        std::vector<char> buffer(capacity);
+        NeoCore::AppendCallStack(buffer.data(), capacity-1, 0, result.error, cr);
+        Require(buffer.data()==first, "do not split the second frame at the wire byte limit");
+        NeoCore::AppendCallStack(buffer.data(), capacity, 0, result.error, cr);
+        Require(buffer.data()==pair, "second frame fits exactly including line endings");
+    }
+}
+}
+int main() { try { for(bool debug:{false,true})for(bool image:{false,true})Test(image,debug);Host();Retention();SnapshotGap();WholeFrameLines();std::printf("diagnostics regression: %d checks passed\n",checks);return 0; }
 catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;} }

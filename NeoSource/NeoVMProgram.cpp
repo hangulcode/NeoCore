@@ -789,27 +789,32 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
         {
             auto layout = std::make_shared<ClosureCaptureLayout>();
             layout->types.reserve(function._captures.size());
+            const auto isPlain = [](VAR_TYPE type) { return type == VAR_INT || type == VAR_FLOAT || type == VAR_BOOL; };
+            std::size_t writableCount = 0;
+            for (const auto& capture : function._captures)
+            {
+                const VAR_TYPE type = function._slotTypes[std::abs(static_cast<int>(capture.second))];
+                if (type == VAR_NONE) { SetLoadError(err, "Missing capture storage type"); return false; }
+                layout->types.push_back(type);
+                if (capture.second > 0)
+                {
+                    ++writableCount;
+                    if (isPlain(type)) ++layout->plainCount;
+                }
+            }
+            // 두 구간의 시작 위치를 먼저 정하면 캡처 순서를 유지하면서 각 항목을 한 번만 쓸 수 있다.
+            layout->mutableSlots.resize(writableCount);
+            std::size_t nextPlain = 0, nextOther = layout->plainCount;
             for (std::size_t i = 0; i < function._captures.size(); ++i)
             {
                 short& local = function._captures[i].second;
-                const bool writable = local > 0;
-                if (local < 0) local = static_cast<short>(-local);
-                else layout->mutableCaptures.push_back(static_cast<u16>(i));
-                const SlotKind kind = FindSlotKind(function._storage, local);
-                if (kind == SlotKind::Boxed) { SetLoadError(err, "Missing capture storage type"); return false; }
-                layout->types.push_back(StorageValueType(kind));
-                if (writable)
+                if (local < 0)
                 {
-                    // 프레임 슬롯과 보관함은 같은 저장 타입이다. 숫자와 bool 은 payload 만 복사하면 되므로 앞쪽에 모은다.
-                    const VAR_TYPE type = layout->types.back();
-                    ClosureCaptureLayout::MutableSlot entry;
-                    entry.capture = static_cast<u16>(i);
-                    entry.slot = local;
-                    if (type == VAR_INT || type == VAR_FLOAT || type == VAR_BOOL)
-                        layout->mutableSlots.insert(layout->mutableSlots.begin() + layout->plainCount++, entry);
-                    else
-                        layout->mutableSlots.push_back(entry);
+                    local = static_cast<short>(-local);
+                    continue;
                 }
+                const std::size_t index = isPlain(layout->types[i]) ? nextPlain++ : nextOther++;
+                layout->mutableSlots[index] = {static_cast<u16>(i), local};
             }
             function._captureLayout = std::move(layout);
         }

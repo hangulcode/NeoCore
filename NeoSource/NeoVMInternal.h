@@ -962,10 +962,8 @@ struct AsyncInfo : AllocBase
 struct ClosureCaptureLayout
 {
     std::vector<VAR_TYPE> types;
-    std::vector<u16> mutableCaptures;
-    // 중첩 호출마다 도는 동기화 표. mutableCaptures 의 각 캡처에 프레임 슬롯을 붙여, 루프가 함수 표와 타입 표를
-    // 다시 읽지 않게 한다. 앞의 plainCount 개는 int·float·bool 처럼 참조 수가 없어 값만 옮기면 되는 캡처이고
-    // 나머지는 참조 수를 맞춰 옮기는 캡처다. 캡처끼리는 독립이라 순서를 바꿔도 결과가 같다.
+    // 중첩 호출에서 동기화할 캡처 번호와 프레임 슬롯. 앞의 plainCount 개는 int·float·bool이라
+    // 값만 복사하고, 나머지는 각 저장 타입의 복사 규칙을 따른다.
     struct MutableSlot { u16 capture; short slot; };
     std::vector<MutableSlot> mutableSlots;
     std::size_t plainCount = 0;
