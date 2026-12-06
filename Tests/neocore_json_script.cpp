@@ -349,6 +349,8 @@ void DecodeVariants(bool debug)
         "export float LenientSpawnY(string text) { return system.jsonDecodeLenient<Slot>(text).spawn.y; }\n"
         "export string LenientOrError(string text) { Slot s = system.jsonDecodeLenientOr<Slot>(text, Slot()); return system.jsonError(); }\n"
         "export int Strict(string text) { return system.jsonDecode<Slot>(text).gold; }\n"
+        "export string MapError(string text) {map<string,int> m=system.jsonDecodeOr<map<string,int>>(text, {});return system.jsonError();}\n"
+        "export string NestedError(string text) {map<string,map<string,int>> m=system.jsonDecodeOr<map<string,map<string,int>>>(text, {});return system.jsonError();}\n"
         "export string ListError(string text) { list<int> v = system.jsonDecodeOr<list<int>>(text, []); return system.jsonError(); }\n",
         error, "json-variants.nc", debug);
     Check(program && error.ok(), "compile JSON variants: " + error.message);
@@ -370,6 +372,10 @@ void DecodeVariants(bool debug)
     text("OrError", extra, "$.legacyScore: unknown field", "strict decode reports unknown fields");
     text("OrError", badType, "$.gold: expected int", "type mismatch reports its path");
     text("OrError", nestedBad, "$.inventory.items[1]: expected int", "nested paths include fields and indices");
+    text("MapError", R"({"a.b":false})", R"($["a.b"]: expected int)", "literal dot in key");
+    text("NestedError", R"({"a":{"b":false}})", "$.a.b: expected int", "nested keys remain distinct");
+    text("MapError", R"({"a[0]":false})", R"($["a[0]"]: expected int)", "bracket in key");
+    text("MapError", R"({"a\"\\":false})", R"($["a\"\\"]: expected int)", "escaped quote and slash");
     text("OrError", ok, "", "successful decode clears jsonError");
     Integer(program->Call("LenientTarget", {Scalar::String(old)}), -1, "lenient decode fills a missing field from its declared default");
     Integer(program->Call("LenientSlots", {Scalar::String(old)}), 20, "lenient decode fills nested struct defaults");

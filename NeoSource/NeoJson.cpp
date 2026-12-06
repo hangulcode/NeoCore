@@ -10,6 +10,36 @@
 #include <stdexcept>
 
 namespace NeoScript { namespace JsonInternal {
+size_t AppendPathKey(char* buffer, size_t capacity, size_t used, const std::string& key) {
+    if (used >= capacity) return used;
+    auto first = [](unsigned char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128; };
+    bool plain = !key.empty() && first(static_cast<unsigned char>(key[0]));
+    for (unsigned char c : key) {
+        if (!plain || !(first(c) || (c >= '0' && c <= '9'))) { plain = false; break; }
+    }
+    const int shown = static_cast<int>(std::min<size_t>(key.size(), capacity));
+    if (plain && key.size() + 1 < capacity - used) {
+        buffer[used++] = '.';
+        std::memcpy(buffer + used, key.data(), key.size());
+        used += key.size();
+        buffer[used] = 0;
+        return used;
+    }
+    if (plain) return AppendDiagnostic(buffer, capacity, used, ".%.*s", shown, key.c_str());
+
+    used = AppendDiagnostic(buffer, capacity, used, "[\"");
+    size_t begin = 0;
+    for (size_t i = 0; i < static_cast<size_t>(shown) && used < capacity; ++i) {
+        const unsigned char c = static_cast<unsigned char>(key[i]);
+        if (c >= 32 && c != '"' && c != '\\') continue;
+        used = AppendDiagnostic(buffer, capacity, used, "%.*s", static_cast<int>(i - begin), key.data() + begin);
+        if (c < 32) used = AppendDiagnostic(buffer, capacity, used, "\\u%04x", static_cast<unsigned>(c));
+        else used = AppendDiagnostic(buffer, capacity, used, "\\%c", c);
+        begin = i + 1;
+    }
+    return AppendDiagnostic(buffer, capacity, used, "%.*s\"]", shown - static_cast<int>(begin), key.c_str() + begin);
+}
+
 namespace {
 using Document = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
 using MutableDocument = std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)>;
@@ -19,30 +49,6 @@ struct HeldValue {
     explicit HeldValue(CNeoVMWorker& w) : worker(w) {}
     ~HeldValue() { worker.Var_Release(&value); }
 };
-
-// 원문 JSON은 정상 순회 중에 경로를 조립하지 않는다. 오류·경고가 생긴 시점에만 부모 키와 인덱스를 따라간다.
-size_t AppendField(char (&buffer)[DiagnosticCapacity], size_t used, const std::string& key) {
-    if (used >= sizeof(buffer)) return used;
-    auto first = [](unsigned char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128; };
-    bool plain = !key.empty() && first(static_cast<unsigned char>(key[0]));
-    for (unsigned char c : key) {
-        if (!plain || !(first(c) || (c >= '0' && c <= '9'))) { plain = false; break; }
-    }
-    const int shown = static_cast<int>(std::min<size_t>(key.size(), sizeof(buffer)));
-    if (plain) return AppendDiagnostic(buffer, sizeof(buffer), used, ".%.*s", shown, key.c_str());
-
-    used = AppendDiagnostic(buffer, sizeof(buffer), used, "[\"");
-    size_t begin = 0;
-    for (size_t i = 0; i < static_cast<size_t>(shown) && used < sizeof(buffer); ++i) {
-        const unsigned char c = static_cast<unsigned char>(key[i]);
-        if (c >= 32 && c != '"' && c != '\\') continue;
-        used = AppendDiagnostic(buffer, sizeof(buffer), used, "%.*s", static_cast<int>(i - begin), key.data() + begin);
-        if (c < 32) used = AppendDiagnostic(buffer, sizeof(buffer), used, "\\u%04x", static_cast<unsigned>(c));
-        else used = AppendDiagnostic(buffer, sizeof(buffer), used, "\\%c", c);
-        begin = i + 1;
-    }
-    return AppendDiagnostic(buffer, sizeof(buffer), used, "%.*s\"]", shown - static_cast<int>(begin), key.c_str() + begin);
-}
 
 struct JsonPath {
     const JsonPath* parent;
@@ -56,7 +62,7 @@ struct JsonPath {
     size_t Render(char (&buffer)[DiagnosticCapacity]) const {
         if (!parent) { buffer[0] = '$'; buffer[1] = 0; return 1; }
         const size_t used = parent->Render(buffer);
-        return key ? AppendField(buffer, used, *key)
+        return key ? AppendPathKey(buffer, sizeof(buffer), used, *key)
                    : AppendDiagnostic(buffer, sizeof(buffer), used, "[%zu]", index);
     }
     std::string Text() const {
@@ -118,7 +124,7 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
     auto path = [&]() { if (stack.empty()) return std::string("$"); const auto& f = stack.back();
         char buffer[DiagnosticCapacity];
         const size_t used = AppendDiagnostic(buffer, sizeof(buffer), 0, "%s", f.path.c_str());
-        if (f.object) AppendField(buffer, used, f.key);
+        if (f.object) AppendPathKey(buffer, sizeof(buffer), used, f.key);
         else AppendDiagnostic(buffer, sizeof(buffer), used, "[%zu]", f.index);
         return std::string(buffer); };
     size_t i = size >= 3 && std::memcmp(text, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;

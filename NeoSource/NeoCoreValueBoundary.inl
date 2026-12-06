@@ -365,43 +365,18 @@ bool BoundaryAccess::Return(Instance& owner, NeoScript::CallContext& context, Ty
 }
 
 // 경로는 최상위 호출의 지역 배열 하나를 공유한다. 각 호출은 자기 접두사 길이만 보관한다.
-static size_t AppendJsonPath(char* path, size_t used, const char* text, size_t bytes)
-{
-    if (used == std::string::npos) return used;
-    const size_t room = NeoScript::MaxDiagnosticReason - 3 - used;
-    const size_t count = bytes <= room ? bytes : NeoScript::DiagnosticPrefix(text, room);
-    if (count) std::memcpy(path + used, text, count);
-    used += count;
-    if (count == bytes) { path[used] = 0; return used; }
-    std::memcpy(path + used, "...", sizeof("..."));
-    return std::string::npos;
-}
-
 static size_t AppendJsonField(char* path, size_t used, const std::string& field)
 {
-    used = AppendJsonPath(path, used, ".", 1);
-    size_t offset = 0;
-    while (used != std::string::npos && offset < field.size())
-    {
-        const char* start = field.data() + offset;
-        const size_t left = field.size() - offset;
-        const char* end = start + std::min<size_t>(left, NeoScript::DiagnosticCapacity);
-        const char* control = std::find_if(start, end, [](char ch) { return ch == 0 || ch == '\r' || ch == '\n'; });
-        if (control == end) return AppendJsonPath(path, used, start, left);
-        const size_t count = static_cast<size_t>(control - start);
-        used = AppendJsonPath(path, used, start, count);
-        if (*control == 0) used = AppendJsonPath(path, used, "\\u0000", 6);
-        else used = AppendJsonPath(path, used, *control == '\n' ? "\\n" : "\\r", 2);
-        offset += count + 1;
-    }
-    return used;
+    const size_t capacity = NeoScript::MaxDiagnosticReason + 1;
+    const size_t length = NeoScript::JsonInternal::AppendPathKey(path, capacity, used, field);
+    return length < capacity ? length : std::string::npos;
 }
 
 static size_t AppendJsonIndex(char* path, size_t used, size_t index)
 {
-    char part[32];
-    const int count = std::snprintf(part, sizeof(part), "[%zu]", index);
-    return AppendJsonPath(path, used, part, static_cast<size_t>(count));
+    const size_t capacity = NeoScript::MaxDiagnosticReason + 1;
+    const size_t length = NeoScript::AppendDiagnostic(path, capacity, used, "[%zu]", index);
+    return length < capacity ? length : std::string::npos;
 }
 
 template<class Exception = std::invalid_argument>

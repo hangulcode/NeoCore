@@ -13,6 +13,7 @@
 #include "NeoCoreValueBoundary.h"
 #include "NeoScript.h"
 #include "NeoStringLimits.h"
+#include "NeoJson.h"
 #include <stdexcept>
 #include <cmath>
 #include <limits>

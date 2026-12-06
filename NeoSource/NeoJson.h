@@ -25,6 +25,7 @@ struct BoundaryValue;
 class ValueRef;
 namespace JsonInternal
 {
+size_t AppendPathKey(char* buffer, size_t capacity, size_t used, const std::string& key);
 bool Encode(const BoundaryValue& value, std::string& text, JsonResult& result, bool sortKeys,
     bool preserveNullMembers = false);
 bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
