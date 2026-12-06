@@ -189,6 +189,29 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_lsp_lifecycle(start):
+    lsp = start("--lsp")
+
+    def request(method, id):
+        lsp.raw({"jsonrpc": "2.0", "id": id, "method": method, "params": {}})
+        return lsp.wait(lambda m: m.get("id") == id)
+
+    assert request("textDocument/hover", 1)["error"]["code"] == -32002
+    assert "capabilities" in request("initialize", 2)["result"]
+    assert request("initialize", 3)["error"]["code"] == -32600
+    assert "result" in request("textDocument/hover", 4)
+    assert request("shutdown", 5)["result"] is None
+    assert request("textDocument/hover", 6)["error"]["code"] == -32600
+    lsp.raw({"jsonrpc": "2.0", "method": "exit"})
+    lsp.exit_cleanly()
+
+    early = start("--lsp")
+    early.raw({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+    early.wait(lambda m: m.get("id") == 1)
+    early.raw({"jsonrpc": "2.0", "method": "exit"})
+    assert early.process.wait(timeout=5) == 1
+
+
 def check_windows_script_suffixes(start, root, library):
     import os
     if os.name != "nt":
@@ -549,6 +572,8 @@ def run_tests(exe):
             assert cleared
             check_null_case_diagnostics(exe, root, lsp)
             checks += 5
+            lsp.raw({"jsonrpc": "2.0", "id": "shutdown", "method": "shutdown"})
+            lsp.wait(lambda m: m.get("id") == "shutdown")
             lsp.raw({"jsonrpc": "2.0", "method": "exit"})
             lsp.exit_cleanly()
             checks += 14
@@ -589,6 +614,8 @@ def run_tests(exe):
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": overlay_uri}}})
             published = published_after_edits(4)
             assert all(published[u] == [] for u in parent_uris), published
+            lsp.raw({"jsonrpc": "2.0", "id": "shutdown", "method": "shutdown"})
+            lsp.wait(lambda m: m.get("id") == "shutdown")
             lsp.raw({"jsonrpc": "2.0", "method": "exit"})
             lsp.exit_cleanly()
             checks += 4
@@ -777,6 +804,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_lsp_lifecycle(start)
             check_windows_script_suffixes(start, root, library)
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)

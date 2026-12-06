@@ -1249,6 +1249,9 @@ public:
 	std::vector<BuiltinInfo> builtins;
 	bool terminated = false;
     bool markdownHover = true;
+    enum class Phase { BeforeInitialize, Running, Shutdown };
+    Phase phase = Phase::BeforeInitialize;
+    int exitCode = 0;
     std::map<std::string, std::map<std::string, std::vector<std::string>>> diagnosticsByRoot;
     std::unique_ptr<ConsoleHost> host;
     std::vector<NeoCore::CompileDefine> defines;
@@ -1573,12 +1576,30 @@ public:
         if (!yyjson_is_obj(root) || JsonString(root, "jsonrpc") != "2.0" || method.empty() ||
             (request && !yyjson_is_str(idValue) && !yyjson_is_int(idValue) && !yyjson_is_null(idValue)))
         { SendError("null", -32600, "Invalid request"); return; }
+        if (method == "exit" && !request)
+        {
+            exitCode = phase == Phase::Shutdown ? 0 : 1;
+            terminated = true;
+            return;
+        }
+        if (phase == Phase::BeforeInitialize && method != "initialize")
+        {
+            if (request) SendError(id, -32002, "Server not initialized");
+            return;
+        }
+        if (phase == Phase::Shutdown || (method == "initialize" && phase == Phase::Running))
+        {
+            if (request) SendError(id, -32600, "Invalid request for the current server state");
+            return;
+        }
         yyjson_val* params = JsonMember(root, "params");
         yyjson_val* document = JsonMember(params, "textDocument");
         const std::string uri = JsonString(document, "uri");
         yyjson_val* position = JsonMember(params, "position");
         if (method == "initialize")
         {
+            if (!request) return;
+            phase = Phase::Running;
             yyjson_val* textDocument = JsonMember(JsonMember(params, "capabilities"), "textDocument");
             yyjson_val* formats = JsonMember(JsonMember(textDocument, "hover"), "contentFormat");
             if (yyjson_is_arr(formats))
@@ -1593,7 +1614,7 @@ public:
                     if (std::string(format) == "plaintext") break;
                 }
             }
-            if (request) SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
+            SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
         }
         else if (method == "textDocument/didOpen")
         {
@@ -1633,8 +1654,11 @@ public:
         {
             if (request) SendResponse(id, BuildHoverResult(uri, JsonInt(position, "line"), JsonInt(position, "character")));
         }
-        else if (method == "shutdown") { if (request) SendResponse(id, "null"); }
-        else if (method == "exit") terminated = true;
+        else if (method == "shutdown" && request)
+        {
+            phase = Phase::Shutdown;
+            SendResponse(id, "null");
+        }
         else if (request) SendError(id, -32601, "Method not found");
     }
 
@@ -1650,7 +1674,7 @@ int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostI
 	std::string body;
 	while (!session.terminated && DapReadMessage(body))
 		session.Handle(body);
-	return 0;
+	return session.exitCode;
 }
 
 }
