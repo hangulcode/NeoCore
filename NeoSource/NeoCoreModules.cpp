@@ -382,8 +382,10 @@ static void Analyze(Unit& unit, const StaticDefineTable& defines)
                 if (!At(tokens, end, ";")) Fail(unit.input.sourceName, tokens[i], "expected ';' after import");
                 import.last = end;
                 import.builtin = IsCoreApiModule(import.name);
-                if (ReservedImportName(import.name) || ReservedImportName(import.alias))
-                    Fail(unit.input.sourceName, tokens[i], "module names and aliases cannot be reserved words");
+                if (ReservedImportName(import.name))
+                    Fail(unit.input.sourceName, tokens[i + 1], "'" + import.name + "' is reserved and cannot be used as a module name");
+                if (end != i + 2 && ReservedImportName(import.alias))
+                    Fail(unit.input.sourceName, tokens[end - 1], "'" + import.alias + "' is reserved and cannot be used as a module alias");
                 if (import.builtin && end != i + 2)
                     Fail(unit.input.sourceName, tokens[i], "built-in module aliases are not supported");
                 if (!aliases.insert(import.alias).second && !import.builtin)
@@ -646,11 +648,14 @@ public:
             {
                 const Token& token = unit.tokens[index];
                 if (!token.identifier) continue;
-                // out 은 예약어가 아니다. 인자·매개변수 자리(`(` 나 `,` 뒤)에서 이름이 이어지면 방향 표식이므로 그대로 둔다.
-                // 같은 이름의 변수는 뒤에 이름이 올 수 없으므로 정상 치환된다.
-                if (token.Is("out") && index > 0 && index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier &&
-                    (unit.tokens[index - 1].Is("(") || unit.tokens[index - 1].Is(",")))
-                    continue;
+                // out 인자 표식과 struct out의 이름은 파서가 원래 철자로 검사한다. 일반 값 이름 out에는 접두사를 붙인다.
+                if (token.Is("out") && index > 0)
+                {
+                    const Token& previous = unit.tokens[index - 1];
+                    if (previous.Is("struct") || ((previous.Is("(") || previous.Is(",")) &&
+                        index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier))
+                        continue;
+                }
                 NameRef key; key.data = token.text; key.size = token.size;
                 const auto known = renamed.find(key);
                 bool rename;
@@ -790,7 +795,7 @@ private:
         for (const Import& import : unit.imports)
         {
             if (!import.builtin && Preserved(import.alias))
-                Fail(unit.input.sourceName, unit.tokens[import.first], "module alias conflicts with a built-in or host name: " + import.alias);
+                Fail(unit.input.sourceName, unit.tokens[import.last - 1], "module alias conflicts with a built-in or host name: " + import.alias);
             bool known = false;
             for (const Import* previous : aliases) if (previous->alias == import.alias) { known = true; break; }
             if (!known) aliases.push_back(&import);

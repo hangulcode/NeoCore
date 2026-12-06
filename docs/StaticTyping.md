@@ -390,8 +390,13 @@ Every variable, parameter, and function return type is explicit. There is no `va
 declaration, no `fun` declaration keyword, and no inferred function return type.
 Whitespace after the closing `>` of a collection type is optional. For example,
 `list<int>items` and `list<int> items` declare the same variable. This also applies to function parameters.
-The names `fn` and `any` are reserved for variable declarations, including
-parameters and loop variables. Use `fn` to introduce a function type or lambda.
+The compiler reserves `fn` for function types and lambdas and `set` for set types
+and constructors. Both names are valid struct fields, so `x.fn` and `x.set`
+can be read and written. Using either name for a variable, parameter, loop
+variable, function or struct produces a diagnostic at the declaration.
+The name `any` is also reserved. The spelling `coroutine` introduces a coroutine
+type, so a struct cannot take that name. A variable or function can use it
+where it would not shadow an imported module.
 
 ```cpp
 int count = 0;

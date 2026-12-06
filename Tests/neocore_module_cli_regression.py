@@ -51,7 +51,10 @@ def main():
         checks += 1
 
         entry = write("names.nc", "import declarations;")
-        for name in ("fn", "any"):
+        reasons = {"fn": "; 'fn' introduces a function type or lambda",
+                   "set": "; 'set' introduces a set type or constructor",
+                   "coroutine": "; 'coroutine' introduces a coroutine type"}
+        for name in ("fn", "any", "set"):
             for line in ("public int @ = 1;", "const int @ = 1;", "void F(){ int @; }",
                          "void F(int @){}", "for (int @ in 0, 2) {}",
                          "foreach (int @ in [1]) {}", "fn(int)->int f = fn(int @)->int { return 0; };"):
@@ -59,8 +62,54 @@ def main():
                 write("declarations.nc", "\n" + line.replace("@", name))
                 result = run(entry, mode="--check")
                 expected = f"declarations.nc:2:{column}: '{name}' is reserved and cannot be used as a variable name"
+                assert result.returncode == 1 and expected + reasons.get(name, "") in result.stderr, result.stderr
+                checks += 1
+
+        for name, role, line in (("fn", "function", "public int @(){return 7;}"),
+                                 ("set", "function", "public int @(){return 7;}"),
+                                 ("fn", "structure", "public struct @ {int value;};"),
+                                 ("set", "structure", "public struct @ {int value;};"),
+                                 ("coroutine", "structure", "public struct @ {int value;};")):
+            declarations = write("declarations.nc", "\n" + line.replace("@", name))
+            column = line.index("@") + 1
+            expected = (f"declarations.nc:2:{column}: '{name}' is reserved and cannot be used as a {role} name"
+                        + reasons[name])
+            for path in (declarations, entry):
+                result = run(path, mode="--check")
                 assert result.returncode == 1 and expected in result.stderr, result.stderr
                 checks += 1
+
+        declarations = write("declarations.nc", "\npublic struct out {int value;};")
+        for path in (declarations, entry):
+            result = run(path, mode="--check")
+            expected = "declarations.nc:2:15: out marks an output argument and cannot name a type"
+            assert result.returncode == 1 and expected in result.stderr, result.stderr
+            checks += 1
+
+        write("helper.nc", "public int Read(){return 1;}")
+        for name in ("fn", "set"):
+            result = run(write("alias.nc", "\nimport helper as " + name + ";"), mode="--check")
+            assert result.returncode == 1 and "alias.nc:2:18:" in result.stderr and "reserved" in result.stderr, result.stderr
+            checks += 1
+
+        declarations = write("declarations.nc", "\nstruct fn {int value;};\nint set=1;print(set);")
+        result = run(declarations, ("--max-errors", "10"), mode="--check")
+        assert result.returncode == 1 and result.stderr.count("declarations.nc:2:8:") == 1, result.stderr
+        assert "declarations.nc:3:5: 'set' is reserved" in result.stderr, result.stderr
+        checks += 1
+
+        write("declarations.nc", "public struct Box{int fn;int set;};")
+        fields = write("fields.nc", "import declarations as d;d.Box x=d.Box(1,2);"
+                       "x.fn+=3;x.set=x.fn+x.set;print(x.fn*10+x.set);")
+        result = run(fields)
+        assert result.returncode == 0 and result.stdout.splitlines() == ["46"], result.stdout + result.stderr
+        checks += 1
+
+        for source, expected in (("int coroutine=2;int as=3;int out=4;print(coroutine+as+out);", "9"),
+                                 ("int coroutine(){return 13;} print(coroutine());", "13")):
+            result = run(write("contextual.nc", source))
+            assert result.returncode == 0 and result.stdout.splitlines() == [expected], result.stdout + result.stderr
+            checks += 1
 
         write("wrong.nc", "// module diagnostic\npublic int Read(){return \"wrong\";}")
         diagnostic_root = write("diagnostic.nc", "import wrong;print(wrong.Read());")

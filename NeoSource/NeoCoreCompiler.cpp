@@ -761,8 +761,7 @@ public:
                 const Token& name = tokens_[i + 1];
                 try
                 {
-                    if (name.kind != TokenKind::Identifier || IsReserved(name.text)) Fail(name, "expected a structure name");
-                    if (name.text == "out") Fail(name, "out marks an output argument and cannot name a type");
+                    CheckDeclarationName(name, NameRole::Structure);
                     if (!declarations.insert(name.text).second || types_.DeclareStruct(name.text) == InvalidType) Fail(name, "duplicate or invalid structure name");
                 }
                 catch (const Diagnostic& error) { if (!recovery_) throw; recovery_->Add(error); }
@@ -862,11 +861,29 @@ private:
         return Take();
     }
 
-    Token VariableName()
+    enum class NameRole { Variable, Function, Structure };
+
+    static void CheckDeclarationName(const Token& name, NameRole role)
     {
-        if (At("fn") || At("any"))
-            Fail(Peek(), "'" + Peek().text + "' is reserved and cannot be used as a variable name");
-        return Name();
+        if (name.kind != TokenKind::Identifier)
+            Fail(name, role == NameRole::Structure ? "expected a structure name" : "expected an identifier");
+
+        // 단독 이름은 함수·타입 문법과 충돌할 수 있다. 점 뒤의 멤버 이름은 이 검사를 거치지 않는다.
+        const char* reason = "";
+        if (name.text == "fn") reason = "; 'fn' introduces a function type or lambda";
+        else if (name.text == "set") reason = "; 'set' introduces a set type or constructor";
+        else if (role == NameRole::Structure && name.text == "coroutine") reason = "; 'coroutine' introduces a coroutine type";
+        else if (role == NameRole::Structure && name.text == "out") Fail(name, "out marks an output argument and cannot name a type");
+        else if (!IsReserved(name.text)) return;
+
+        const char* kind = role == NameRole::Structure ? "structure" : role == NameRole::Function ? "function" : "variable";
+        Fail(name, "'" + name.text + "' is reserved and cannot be used as a " + kind + " name" + reason);
+    }
+
+    Token DeclarationName(NameRole role = NameRole::Variable)
+    {
+        CheckDeclarationName(Peek(), role);
+        return Take();
     }
 
     TypeId FindType(const std::string& name) const
@@ -964,7 +981,7 @@ private:
         if (!topLevel) Fail(at, "structures are only allowed at file scope");
         std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Struct, at));
         s->isPublic = isPublic;
-        s->name = Name();
+        s->name = DeclarationName(NameRole::Structure);
         s->declared.type = types_.LookupNamed(s->name.text);
         Expect("{");
         std::vector<StructField> fields;
@@ -1064,7 +1081,7 @@ private:
         if (Accept("for"))
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::For, at));
-            Expect("("); s->declared = ParseType(); s->name = VariableName(); Expect("in");
+            Expect("("); s->declared = ParseType(); s->name = DeclarationName(); Expect("in");
             s->expressions.push_back(ParseExpression()); Expect(","); s->expressions.push_back(ParseExpression());
             if (Accept(",")) s->expressions.push_back(ParseExpression());
             Expect(")"); s->children.push_back(ReadStatement(false));
@@ -1082,7 +1099,7 @@ private:
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Foreach, at));
             Expect("(");
-            do { Parameter p; p.type = ParseType(); p.name = VariableName(); s->parameters.push_back(p); } while (Accept(","));
+            do { Parameter p; p.type = ParseType(); p.name = DeclarationName(); s->parameters.push_back(p); } while (Accept(","));
             if (s->parameters.size() > 2) Fail(at, "foreach accepts one value or a key and value");
             Expect("in"); s->expressions.push_back(ParseExpression()); Expect(")");
             s->children.push_back(ReadStatement(false));
@@ -1126,7 +1143,7 @@ private:
             if (At("var") || At("fun") || At("int32") || At("float32") || At("any"))
                 Fail(Peek(), "declarations require a supported explicit type");
             s->declared = ParseType();
-            s->name = Peek(1).text == "(" ? Name() : VariableName();
+            s->name = DeclarationName(Peek(1).text == "(" ? NameRole::Function : NameRole::Variable);
             if (Accept("("))
             {
                 if (!topLevel) Fail(s->name, "named functions are only allowed at file scope");
@@ -1138,7 +1155,7 @@ private:
                     {
                         Parameter parameter;
                         parameter.type = ParseType();
-                        parameter.name = VariableName();
+                        parameter.name = DeclarationName();
                         if (Accept("=")) parameter.initializer = std::shared_ptr<Expr>(ParseExpression().release());
                         else if (!s->parameters.empty() && s->parameters.back().initializer)
                             Fail(parameter.name, "required parameters cannot follow default parameters");
@@ -1265,7 +1282,7 @@ private:
             result->MutableRare().lambda.reset(new (arena_) Statement(StatementKind::Function, token));
             Statement& function = *result->Rare().lambda;
             Expect("(");
-            if (!At(")")) do { Parameter p; p.type = ParseType(); p.name = VariableName(); function.parameters.push_back(p); } while (Accept(","));
+            if (!At(")")) do { Parameter p; p.type = ParseType(); p.name = DeclarationName(); function.parameters.push_back(p); } while (Accept(","));
             Expect(")"); Expect("->"); function.declared = ParseType();
             if (!At("{")) Fail(Peek(), "an anonymous function requires a body");
             function.children.push_back(ReadStatement(false));
