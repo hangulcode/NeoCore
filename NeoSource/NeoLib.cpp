@@ -1223,7 +1223,7 @@ struct neo_libs
 		NS_FLOAT outMin = FloatArgument(pN, 4);
 		NS_FLOAT outMax = FloatArgument(pN, 5);
 		NS_FLOAT t = inMax == inMin ? (NS_FLOAT)0 : (v - inMin) / (inMax - inMin);
-		pN->ReturnValue(outMin + (outMax - outMin) * t);
+		pN->ReturnValue(LerpValue(outMin, outMax, t));
 		return true;
 	}
 	static bool Math_SmoothStep(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -1307,7 +1307,15 @@ struct neo_libs
 		NS_FLOAT x = MathClamp01Value(v);
 		return x * x * ((NS_FLOAT)3.0 - (NS_FLOAT)2.0 * x);
 	}
-	static NS_FLOAT LerpValue(NS_FLOAT a, NS_FLOAT b, NS_FLOAT t) { return a + (b - a) * t; }
+	template<typename Float>
+	static Float LerpValue(Float a, Float b, Float t)
+	{
+		if (t == 0) return a;
+		if (t == 1) return b;
+		// 부호가 다른 두 끝값의 차가 표현 범위를 벗어날 수 있다.
+		if ((a < 0 && b > 0) || (a > 0 && b < 0)) return (1 - t) * a + t * b;
+		return t <= 0.5 ? a + t * (b - a) : b + (1 - t) * (a - b);
+	}
 	static NS_FLOAT InverseLerpValue(NS_FLOAT a, NS_FLOAT b, NS_FLOAT v) { return b == a ? (NS_FLOAT)0 : (v - a) / (b - a); }
 	static NS_FLOAT SmoothStepValue(NS_FLOAT e0, NS_FLOAT e1, NS_FLOAT x)
 	{
@@ -1380,12 +1388,10 @@ struct neo_libs
 		float a[3], b[3];
 		ReadVec3(pN->GetStackVar(1), a);
 		ReadVec3(pN->GetStackVar(2), b);
-		float t = NeoNarrowFloat32(FloatArgument(pN, 3));
+		const float t = NeoNarrowFloat32(FloatArgument(pN, 3));
 
 		return WriteVec3(pN,
-			(float)(a[0] + (b[0] - a[0]) * t),
-			(float)(a[1] + (b[1] - a[1]) * t),
-			(float)(a[2] + (b[2] - a[2]) * t));
+			LerpValue(a[0], b[0], t), LerpValue(a[1], b[1], t), LerpValue(a[2], b[2], t));
 	}
 	static bool Math_DistanceSquared3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
