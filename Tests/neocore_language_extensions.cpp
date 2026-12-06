@@ -323,7 +323,7 @@ int main()
         Reject("struct S{int hp;};export int Probe(){map<int,S> m={};m[1].hp+=true;return 0;}",
             "map integer field rejects bool operand");
         FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l=[Ship(1)];l[-1].hp+=2;return 0;}",
-            "from list", "compound field write checks the list index", debug);
+            "list index out of range on read", "compound field write checks the list index", debug);
         FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l;return l[0].hp++;}",
             "from null", "postfix field update checks a null list", debug);
         Reject("struct Ship{int hp;};export int Probe(){list<Ship> l=[Ship(1)];l[0].hp+=true;return 0;}",
