@@ -1222,7 +1222,7 @@ struct neo_libs
 		NS_FLOAT inMax = FloatArgument(pN, 3);
 		NS_FLOAT outMin = FloatArgument(pN, 4);
 		NS_FLOAT outMax = FloatArgument(pN, 5);
-		NS_FLOAT t = inMax == inMin ? (NS_FLOAT)0 : (v - inMin) / (inMax - inMin);
+		NS_FLOAT t = InverseLerpValue(inMin, inMax, v);
 		pN->ReturnValue(LerpValue(outMin, outMax, t));
 		return true;
 	}
@@ -1316,10 +1316,20 @@ struct neo_libs
 		if ((a < 0 && b > 0) || (a > 0 && b < 0)) return (1 - t) * a + t * b;
 		return t <= 0.5 ? a + t * (b - a) : b + (1 - t) * (a - b);
 	}
-	static NS_FLOAT InverseLerpValue(NS_FLOAT a, NS_FLOAT b, NS_FLOAT v) { return b == a ? (NS_FLOAT)0 : (v - a) / (b - a); }
+	static NS_FLOAT InverseLerpValue(NS_FLOAT a, NS_FLOAT b, NS_FLOAT v)
+	{
+		if (a == b) return 0;
+		const NS_FLOAT width = b - a;
+		const NS_FLOAT offset = v - a;
+		// 유한한 입력의 차가 넘치는 경우에만 분자와 분모를 같은 비율로 줄인다.
+		if ((!std::isfinite(width) || !std::isfinite(offset)) &&
+			std::isfinite(a) && std::isfinite(b) && std::isfinite(v))
+			return (0.5 * v - 0.5 * a) / (0.5 * b - 0.5 * a);
+		return offset / width;
+	}
 	static NS_FLOAT SmoothStepValue(NS_FLOAT e0, NS_FLOAT e1, NS_FLOAT x)
 	{
-		NS_FLOAT t = e1 == e0 ? (x < e0 ? (NS_FLOAT)0 : (NS_FLOAT)1) : MathClamp01Value((x - e0) / (e1 - e0));
+		NS_FLOAT t = e1 == e0 ? (x < e0 ? (NS_FLOAT)0 : (NS_FLOAT)1) : MathClamp01Value(InverseLerpValue(e0, e1, x));
 		return t * t * ((NS_FLOAT)3.0 - (NS_FLOAT)2.0 * t);
 	}
 	static bool Math_Clamp01(CNeoVMWorker* pN, ValueRef pVar, short args)
