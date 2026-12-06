@@ -70,6 +70,11 @@ void Run(bool debug)
         SetZone("UTC0");
         Text(*program,"Local",1704067200,"2024-01-01 00:00:00");
         Text(*program,"Utc",1704067200,"2024-01-01 00:00:00");
+#ifdef _WIN32
+        Text(*program,"Local",32503680000LL,"3000-01-01 00:00:00");
+        Text(*program,"Local",32535215999LL,"3000-12-31 23:59:59");
+        Check(!program->Call("Local",{NeoCore::Scalar::Int(32535216000LL)}).ok(),"first second of 3001 exceeds the Windows range");
+#endif
         SetZone("PST8PDT");
         Text(*program,"Local",1704067200,"2023-12-31 16:00:00");
         Text(*program,"Local",1719792000,"2024-06-30 17:00:00");

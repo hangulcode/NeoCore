@@ -2126,7 +2126,8 @@ struct neo_libs
 		bool valid = false;
 #ifdef _WIN32
 		// CRT가 지원하지 않는 시각은 변환 전에 거부한다. 로컬 달력은 해당 시각의 서머타임을 따른다.
-		if (seconds >= 0 && seconds <= 32503679999LL)
+		const NS_INT lastSecondOf3000 = 32535215999LL;
+		if (seconds >= 0 && seconds <= lastSecondOf3000)
 		{
 			const __time64_t timestamp = static_cast<__time64_t>(seconds);
 			valid = _localtime64_s(&calendar, &timestamp) == 0;
