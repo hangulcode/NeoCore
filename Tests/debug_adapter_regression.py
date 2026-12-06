@@ -189,6 +189,28 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_local_file_uris(start, root):
+    folder = root / "uri dir"
+    folder.mkdir()
+    (folder / "sibling.nc").write_text("public int Get(){return 1;}\n", encoding="utf-8")
+    entry = folder / "entry.nc"
+    path = entry.as_uri()[len("file://"):]
+    for prefix in ("file:", "FILE://", "file://LOCALHOST"):
+        uri = prefix + path
+        lsp = start("--lsp")
+        lsp.raw({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        lsp.wait(lambda m: m.get("id") == 1)
+        lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {
+            "uri": uri, "text": "import sibling;\nint n=sibling.Get()+Missing;\n", "version": 1}}})
+        msg = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)
+        errors = msg["params"]["diagnostics"]
+        assert len(errors) == 1 and "Missing" in errors[0]["message"] and errors[0]["range"]["start"]["line"] == 1, errors
+        lsp.raw({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
+        lsp.wait(lambda m: m.get("id") == 2)
+        lsp.raw({"jsonrpc": "2.0", "method": "exit"})
+        lsp.exit_cleanly()
+
+
 def check_zero_based_dap(dap, root, library):
     script = root / "zero-based.nc"
     script.write_text("int step=1;\nstep=2;\nstep=3;\nstep=4;\nprint(step);\n", encoding="utf-8")
@@ -705,6 +727,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
             check_null_display(start(), root, library)
             check_omitted_children(start(), root, library)

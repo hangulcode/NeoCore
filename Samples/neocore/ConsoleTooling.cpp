@@ -1178,17 +1178,41 @@ static int HexDigit(char value)
 
 static std::string UriPath(const std::string& uri)
 {
-    if (uri.compare(0, 7, "file://") != 0) return "";
+    const auto asciiLower = [](std::string s) {
+        for (char& c : s) if (c >= 'A' && c <= 'Z') c += 'a' - 'A';
+        return s;
+    };
+    if (asciiLower(uri.substr(0, 5)) != "file:" || uri.size() < 6 || uri[5] != '/') return {};
+    std::size_t start = 5;
     std::string result;
-    for (std::size_t i = 7; i < uri.size(); ++i)
+    if (uri.compare(start, 2, "//") == 0)
     {
-        if (uri[i] == '%' && i + 2 < uri.size() && HexDigit(uri[i + 1]) >= 0 && HexDigit(uri[i + 2]) >= 0)
-        { result += static_cast<char>(HexDigit(uri[i + 1]) * 16 + HexDigit(uri[i + 2])); i += 2; }
+        start = uri.find('/', 7);
+        if (start == std::string::npos) return {};
+        const std::string authority = uri.substr(7, start - 7);
+        if (!authority.empty() && asciiLower(authority) != "localhost")
+        {
+#ifdef _WIN32
+            result = "//" + authority;
+#else
+            return {};
+#endif
+        }
+    }
+    for (std::size_t i = start; i < uri.size(); ++i)
+    {
+        if (uri[i] == '%')
+        {
+            if (i + 2 >= uri.size() || HexDigit(uri[i + 1]) < 0 || HexDigit(uri[i + 2]) < 0) return {};
+            char decoded = static_cast<char>(HexDigit(uri[i + 1]) * 16 + HexDigit(uri[i + 2]));
+            if (!decoded) return {};
+            result += decoded;
+            i += 2;
+        }
         else result += uri[i];
     }
 #ifdef _WIN32
     if (result.size() > 2 && result[0] == '/' && result[2] == ':') result.erase(0, 1);
-    else if (!result.empty() && result[0] != '/') result = "//" + result;
 #endif
     return FullPathOrSelf(result);
 }
