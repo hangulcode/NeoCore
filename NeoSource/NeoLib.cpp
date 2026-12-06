@@ -1474,11 +1474,11 @@ struct neo_libs
 			(float)(y + qw * ty + (qz * tx - qx * tz)),
 			(float)(z + qw * tz + (qx * ty - qy * tx)));
 	}
-	// v[0..2] 를 제자리 정규화. 길이가 0 에 가까우면 실패(값은 그대로).
+	// 기저 축은 0이 아닌 작은 벡터도 정규화한다.
 	static bool NormalizeVec3(float v[3])
 	{
 		const double lenSq = SquaredLength3(v[0], v[1], v[2]);
-		if (lenSq < 0.000001) return false;
+		if (lenSq == 0) return false;
 		const double invLen = 1.0 / std::sqrt(lenSq);
 		for (int i = 0; i < 3; ++i) v[i] = static_cast<float>(v[i] * invLen);
 		return true;

@@ -125,6 +125,11 @@ export bool Vectors()
         && largeAxis.x == 1 && largeAxis.y == 0 && largeAxis.z == 0
         && a.x == 0 && b.z == 6;
 }
+export float BasisAxis(float length)
+{
+    Quaternion basis = math.quat_from_basis(Vector3(length,0,0), Vector3(0,1,0), Vector3(0,0,1));
+    return math.RotateVectorByQuat(basis, Vector3(1,0,0)).x;
+}
 export bool Colors()
 {
     int white = math.ColorRGB(1, 1, 1);
@@ -203,6 +208,12 @@ void Verify(NeoCore::Program& program, bool debug)
             Check(std::fabs(result.value.asFloat() - test.expected) <= test.tolerance,
                 std::string(test.expression) + " value");
     }
+    for (double scale : {0.000999, 1e-39})
+    {
+        const auto axis = program.Call("BasisAxis", {NeoCore::Scalar::Float(scale)});
+        Check(axis.ok() && axis.value.asFloat() == 1, "small nonzero basis axis preserves orientation");
+    }
+    Check(!program.Call("BasisAxis", {NeoCore::Scalar::Float(0)}).ok(), "zero basis axis fails");
     const char* boolTests[] = {"Vectors", "Colors", "Random", "Format", "Fixed", "EvaluationOrder"};
     for (const char* name : boolTests)
     {
