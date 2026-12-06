@@ -1200,6 +1200,15 @@ back to the source module. The runtime `system.load`/`pcall` functions have been
 removed from the backend: module contents must pass the same static frontend as
 the root script.
 
+The console, debugger and language server preserve the spelling of an import
+when looking for its file. All three build lowercase import cache keys. On
+a case-insensitive Windows filesystem, `import wallet as a;` and
+`import Wallet as b;` run the initializer once per instance. Either alias
+can name the same public struct.
+On a case-sensitive Linux filesystem, the cache key also records which letters
+were uppercase. Separate `wallet.nc` and `Wallet.nc` files therefore have
+independent globals and distinct public struct types.
+
 ## NeoCore benchmark programs
 
 [Samples/bench/check.nc](../Samples/bench/check.nc) runs the eight benchmark algorithms

@@ -23,6 +23,7 @@
 #include <sstream>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
@@ -131,12 +132,13 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
     for (const std::string& path : candidates)
     {
         const std::string full = FullPathOrSelf(path);
+        const std::string identity = ConsoleModuleSourceName(full);
         if (overlays)
         {
-            const auto found = overlays->find(full);
-            if (found != overlays->end()) { result.source = found->second; result.sourceName = full; return true; }
+            const auto found = overlays->find(identity);
+            if (found != overlays->end()) { result.source = found->second; result.sourceName = identity; return true; }
         }
-        if (ReadSource(full, result.source)) { result.sourceName = full; return true; }
+        if (ReadSource(full, result.source)) { result.sourceName = identity; return true; }
     }
     error.message = "module not found: " + name;
     return false;
@@ -490,10 +492,7 @@ public:
 	static std::string NormalizePathForCompare(std::string path)
 	{
 		std::replace(path.begin(), path.end(), '\\', '/');
-#ifdef _WIN32
-		std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return (char)tolower(c); });
-#endif
-		return path;
+		return ConsoleModuleSourceName(std::move(path));
 	}
 
 	int FileIdFromSourcePath(const std::string& path) const
@@ -572,7 +571,7 @@ public:
 #endif
         runtime = NeoCore::Runtime::Create(compileError, options);
         if (!runtime) { err = compileError.message; return false; }
-        owner = runtime->Compile(source, compileError, fullPath, enableDebug, options);
+        owner = runtime->Compile(source, compileError, ConsoleModuleSourceName(fullPath), enableDebug, options);
         if (!owner) { err = compileError.message; return false; }
         instance = owner->CreateInstance(compileError);
         if (!instance) { err = compileError.message; return false; }
@@ -1235,7 +1234,7 @@ public:
     std::string implementationPath;
 
     NeoLspSession(const std::string& schemaPath, const std::string& implementation, const std::string& resourceRoot, std::size_t limit)
-        : diagnosticLimit(limit), implementationPath(implementation.empty()?"":FullPathOrSelf(implementation))
+        : diagnosticLimit(limit), implementationPath(implementation.empty()?"":ConsoleModuleSourceName(FullPathOrSelf(implementation)))
     {
         TypedBuiltins(builtins);
         if (!schemaPath.empty())
@@ -1269,7 +1268,7 @@ public:
                 }
             };
             for (const NeoCore::HostGlobal& global : document.schema.Globals()) addHost(global.name, global.type, {});
-            host.reset(new ConsoleHost(document,implementation.empty()?"":FullPathOrSelf(implementation),resourceRoot));
+            host.reset(new ConsoleHost(document,implementationPath,resourceRoot));
         }
     }
 
@@ -1321,8 +1320,8 @@ public:
         const auto current = documents.find(uri);
         if (current == documents.end()) return;
         std::map<std::string, std::string> overlays;
-        for (const auto& document : documents) overlays[UriPath(document.first)] = document.second;
-        const std::string path = UriPath(uri);
+        for (const auto& document : documents) overlays[ConsoleModuleSourceName(UriPath(document.first))] = document.second;
+        const std::string path = ConsoleModuleSourceName(UriPath(uri));
         if (path.empty()) return;
         NeoCore::ModuleBundle bundle;
         NeoCore::Error error;
@@ -1390,7 +1389,7 @@ public:
             std::string target = PathUri(diagnostic.sourceName.empty() ? path : diagnostic.sourceName);
             std::string source;
             for (const auto& document : documents)
-                if (UriPath(document.first) == diagnostic.sourceName) { target = document.first; source = document.second; break; }
+                if (ConsoleModuleSourceName(UriPath(document.first)) == diagnostic.sourceName) { target = document.first; source = document.second; break; }
             if (source.empty()) ReadSource(diagnostic.sourceName, source);
             if (diagnostic.sourceName == path) target = uri;
             affected.insert(target);
@@ -1614,13 +1613,45 @@ int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostI
 }
 
 }
+// 소스 이름은 다음 import의 파일 경로이기도 하므로 대소문자를 구별하는 플랫폼에서는 철자를 보존한다.
+std::string ConsoleModuleSourceName(std::string path)
+{
+#ifdef _WIN32
+    for (char& ch : path)
+    {
+        if (ch == '\\') ch = '/';
+        else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+#endif
+    return path;
+}
+
 std::string ConsoleModuleCacheKey(const std::string& name, const std::string& importer)
 {
     // 가상 진입점은 같은 폴더의 실제 파일과 다른 모듈을 제공할 수 있다.
     static const char launcherSuffix[] = "#console-host";
     const std::size_t length = sizeof(launcherSuffix) - 1;
     if (importer.size() >= length && importer.compare(importer.size() - length, length, launcherSuffix) == 0) return {};
-    return Directory(importer) + "/" + name;
+    std::string request = Directory(importer) + "/" + name;
+#ifdef _WIN32
+    return ConsoleModuleSourceName(std::move(request));
+#else
+    // 조회 키만 소문자로 만든다. 대문자 앞에는 '~'를 두어 Wallet.nc와 wallet.nc를 구별한다.
+    // 파일명에 들어 있는 '~'도 이스케이프하므로 서로 다른 경로가 같은 키가 되지 않는다.
+    std::string key;
+    key.reserve(request.size());
+    for (char ch : request)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+        {
+            key += '~';
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        else if (ch == '~') key += '~';
+        key += ch;
+    }
+    return key;
+#endif
 }
 
 int RunNeoCoreDebugAdapter() { return RunDebugAdapterImpl(); }

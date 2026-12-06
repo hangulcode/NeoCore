@@ -145,6 +145,70 @@ def check_sort_fault(dap, script, library, element_type, declaration, values):
     dap.exit_cleanly()
 
 
+def check_module_case_identity(exe, root, start):
+    # 실제 파일 시스템에서 두 표기가 같은 파일인지 확인한 뒤, 같은 소스를 세 도구에 준다.
+    wallet = ('public struct Box { int value; };\n'
+              'public int state=0;\npublic int Tick(){state++;return state;}\n'
+              'print("wallet-init");\n')
+    (root / "wallet.nc").write_text(wallet, encoding="utf-8")
+    upper = root / "Wallet.nc"
+    shared = upper.exists()
+    if not shared:
+        upper.write_text(wallet.replace("state=0", "state=40"), encoding="utf-8")
+    imports = "import wallet as a;\nimport Wallet as b;\n"
+    (root / "Lib" / "relay.nc").write_text(
+        "import Wallet as b;\npublic int Tick(){return b.Tick();}\n", encoding="utf-8")
+    state_output = ["wallet-init", "1", "2"] if shared else ["wallet-init", "wallet-init", "1", "41"]
+    cases = [
+        ("state", imports + 'print(a.Tick());\nprint(b.Tick());\n', state_output),
+        ("transitive", 'import wallet as a;\nimport relay;\nprint(a.Tick());\nprint(relay.Tick());\n', state_output),
+        ("type", imports + 'a.Box first=a.Box(17);\nb.Box second=first;\nprint(second.value);\n',
+         ["wallet-init", "17"] if shared else None),
+    ]
+    for name, source, expected in cases:
+        entry = root / ("case_" + name + ".nc")
+        entry.write_text(source, encoding="utf-8")
+        accepted = expected is not None
+        mismatch = "cannot convert 'wallet.Box' to 'Wallet.Box'"
+
+        cli = subprocess.run([str(exe), "--file", str(entry)], capture_output=True,
+                             text=True, encoding="utf-8", timeout=15)
+        if accepted:
+            assert cli.returncode == 0 and cli.stdout.splitlines() == expected, (cli.stdout, cli.stderr)
+        else:
+            assert cli.returncode == 1 and mismatch in cli.stderr, cli.stderr
+
+        lsp = start("--lsp")
+        lsp.raw({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
+        lsp.wait(lambda m: m.get("id") == 1)
+        lsp.raw({"jsonrpc": "2.0", "method": "initialized", "params": {}})
+        lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
+            "textDocument": {"uri": entry.as_uri(), "text": source, "version": 1}}})
+        diagnostics = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                               and m["params"]["uri"] == entry.as_uri())["params"]["diagnostics"]
+        assert [d["message"] for d in diagnostics] == ([] if accepted else [mismatch]), diagnostics
+        lsp.raw({"jsonrpc": "2.0", "id": 2, "method": "shutdown"})
+        lsp.wait(lambda m: m.get("id") == 2)
+        lsp.raw({"jsonrpc": "2.0", "method": "exit"})
+        lsp.exit_cleanly()
+
+        dap = start()
+        initialize(dap)
+        reply = dap.response(dap.request("launch", {"program": str(entry)}))
+        assert reply["success"] == accepted, reply
+        if accepted:
+            dap.wait(lambda m: m.get("event") == "initialized")
+            dap.response(dap.request("configurationDone"))
+            finished = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
+            assert finished["event"] == "terminated", finished
+            output = "".join(m["body"]["output"] for m in dap.history if m.get("event") == "output")
+            assert [line for line in output.splitlines() if not line.startswith("[NeoCore]")] == expected, output
+        else:
+            assert any(mismatch in m["body"]["output"] for m in dap.history if m.get("event") == "output"), dap.history
+            dap.response(dap.request("disconnect"))
+        dap.exit_cleanly()
+
+
 def run_tests(exe):
     checks = 0
     with tempfile.TemporaryDirectory(prefix="neo-debug-") as directory:
@@ -240,33 +304,44 @@ def run_tests(exe):
             checks += 14
 
             # 열린 모듈의 저장 전 변경을 모든 가져오기 루트에 반영하며 진단을 합친다.
-            overlay = root / "overlay.nc"
+            overlay_dir = root / "Buffers"
+            overlay_dir.mkdir()
+            overlay = overlay_dir / "wallet.nc"
             overlay.write_text("public int Value(){return 1;}\n", encoding="utf-8")
-            overlay_uri = overlay.as_uri()
-            parent_uris = [(root / ("parent" + str(i) + ".nc")).as_uri() for i in range(2)]
+            mixed_case = (overlay_dir / "Wallet.nc").exists()
+            module_name = "Wallet" if mixed_case else "wallet"
+            overlay_uri = (overlay_dir / ("wAlLeT.nc" if mixed_case else "wallet.nc")).as_uri()
+            parent_uris = [(overlay_dir / ("Parent" + str(i) + ".nc")).as_uri() for i in range(2)]
             lsp = start("--lsp")
             lsp.raw({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             lsp.wait(lambda m: m.get("id") == 1)
+            def published_after_edits(request_id):
+                begin = len(lsp.history)
+                lsp.raw({"jsonrpc": "2.0", "id": request_id, "method": "textDocument/completion", "params": {}})
+                lsp.wait(lambda m: m.get("id") == request_id)
+                return {m["params"]["uri"]: [d["message"] for d in m["params"]["diagnostics"]]
+                        for m in lsp.history[begin:] if m.get("method") == "textDocument/publishDiagnostics"}
+
             for parent_uri in parent_uris:
                 lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
-                    "textDocument": {"uri": parent_uri, "text": "import overlay; int value=overlay.Value();"}}})
+                    "textDocument": {"uri": parent_uri, "text": f"import {module_name} as w; int value=w.Value();"}}})
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
                 "textDocument": {"uri": overlay_uri, "text": "public int Value(){return missing;}"}}})
-            lsp.raw({"jsonrpc": "2.0", "id": 2, "method": "textDocument/completion", "params": {}})
-            lsp.wait(lambda m: m.get("id") == 2)
-            published = [m["params"] for m in lsp.history if m.get("method") == "textDocument/publishDiagnostics"
-                         and m.get("params", {}).get("uri") == overlay_uri]
-            assert published and published[-1]["diagnostics"], published
+            published = published_after_edits(2)
+            assert {u for u, errors in published.items() if errors} == {overlay_uri}, published
+            assert "missing" in published[overlay_uri][0], published
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-                "textDocument": {"uri": overlay_uri}, "contentChanges": [{"text": "public int Value(){return 2;}"}]}})
-            lsp.raw({"jsonrpc": "2.0", "id": 3, "method": "textDocument/completion", "params": {}})
-            lsp.wait(lambda m: m.get("id") == 3)
-            published = [m["params"] for m in lsp.history if m.get("method") == "textDocument/publishDiagnostics"
-                         and m.get("params", {}).get("uri") == overlay_uri]
-            assert published[-1]["diagnostics"] == [], published
+                "textDocument": {"uri": overlay_uri}, "contentChanges": [{"text": 'public string Value(){return "edited";}'}]}})
+            published = published_after_edits(3)
+            assert published[overlay_uri] == [], published
+            assert {u for u, errors in published.items() if errors} == set(parent_uris), published
+            assert all("cannot convert" in published[u][0] for u in parent_uris), published
+            lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": overlay_uri}}})
+            published = published_after_edits(4)
+            assert all(published[u] == [] for u in parent_uris), published
             lsp.raw({"jsonrpc": "2.0", "method": "exit"})
             lsp.exit_cleanly()
-            checks += 2
+            checks += 4
 
             # 소문자 헤더와 잘못된 JSON을 처리하고 다음 정상 요청도 계속 받는다.
             dap = start()
@@ -338,6 +413,9 @@ def run_tests(exe):
             dap.response(dap.request("disconnect"))
             dap.exit_cleanly()
             checks += 3
+
+            check_module_case_identity(exe, root, start)
+            checks += 9
 
             structure = root / "struct.nc"
             structure.write_text("struct Point { float x; float y; };\nPoint point=Point(1.0,2.0);\nint stop=1;\nprint(stop);\n", encoding="utf-8")

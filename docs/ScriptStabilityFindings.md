@@ -12,6 +12,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | --- | --- |
 | NC-003 | Substring, case conversion, trim, replacement and search preserve embedded U+0000. The [headless file test](../Tests/neocore_headless_cli_regression.py) reads both `41 00 42` and `41 00 43` and distinguishes them after the NUL. [String method regressions](../Tests/neocore_builtin_contracts.cpp) |
 | NC-007 | `math.tostr` writes a dot decimal separator and `tofloat` recovers the original finite binary64 value across host numeric locales. The test saves and reads values in both directions and compares their bits. [Math regression](../Tests/neocore_math.cpp) |
+| NC-021 | On case-insensitive Windows, imports use the open module text when path casing differs. Diagnostics are sent to the URI the editor opened. Closing the buffer restores the saved signature for both importing documents. [LSP regression](../Tests/debug_adapter_regression.py) |
 | NC-023 | After a failed JSON decode, resetting the instance clears `system.jsonError()` before its global initializers run again. A fresh instance and a reset instance both start with an empty error. [JSON regression](../Tests/neocore_json_script.cpp) |
 | NC-024 | The debug adapter can resume and run native sorting and regular expressions after a breakpoint or an instruction slice. Explicit host execution limits still apply. [Debug adapter regression](../Tests/debug_adapter_regression.py) |
 | NC-025 | Host schemas serialize floating-point field defaults as 16 hexadecimal digits even when the host groups numbers. Import preserves the original bits across locales. [Host schema regression](../Tests/neocore_host_schema_io.cpp) |
@@ -22,6 +23,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | NC-045 | Runtime error text and log callbacks carry at most 1,023 UTF-8 bytes. Long JSON keys are shortened before the reason and source location. Source and saved-image tests cover character boundaries. [Error location regression](../Tests/neocore_error_locations.cpp) |
 | NC-048 | Recursive and indirect calls to the same closure share its latest captured state. Tests cover scalar updates, rebinding reference and value types, native callback reentry, suspension and error unwinding. [Language regressions](../Tests/neocore_language_extensions.cpp) |
 | NC-049 | On the first resume, a coroutine installs captures in its own frame. A separate test resumes a closure with integer and string captures through a yield, closes the coroutine, and calls the same closure directly. [Coroutine regression](../Tests/neocore_language_extensions.cpp) |
+| NC-054 | On case-insensitive Windows, importing `wallet.nc` as `wallet` and `Wallet` shares one counter and one public struct type. On case-sensitive Linux, separate files with those names keep independent counters and incompatible struct types. The [CLI, debugger and language server regression](../Tests/debug_adapter_regression.py) exercises the same saved scripts across all three tools. |
 
 After the fixes for NC-028, NC-045, NC-048 and NC-049, the full Release suites passed on Windows x86 (91/91, previously 45/91), Windows x64 (91/91), and Ubuntu x64 (89/89). The four affected Windows x64 Debug regression targets also passed. The Android ARMv7 run covered NC-028 only.
 
@@ -184,5 +186,4 @@ The [error-location regression](../Tests/neocore_error_locations.cpp) covers sho
 ## Next review
 
 1. Platform coverage still open includes physical Android devices, packaged Unity players (including IL2CPP), macOS and iOS. ARM emulation and Unity Editor coverage establish different things.
-2. For NC-054, use a Windows case-insensitive volume and compare CLI and DAP output from the same saved source. Keep a case-sensitive filesystem with two distinct modules as the control.
-3. On the next revision, add the commit, platform, build configuration and observed result to the existing finding. Keep the ID when a case is fixed and link its regression test. Assign each new discrepancy the next consecutive ID.
+2. On the next revision, add the commit, platform, build configuration and observed result to the existing finding. Keep the ID when a case is fixed and link its regression test. Assign each new discrepancy the next consecutive ID.

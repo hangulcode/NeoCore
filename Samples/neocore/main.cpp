@@ -19,6 +19,7 @@
 #endif
 #include <cstdio>
 #include <string>
+#include <utility>
 #include <vector>
 #ifdef _WIN32
 #include <windows.h>
@@ -189,16 +190,15 @@ static std::string CanonicalFromFile(FILE* file, const std::string& path)
     const DWORD size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED);
     std::vector<wchar_t> wide(static_cast<std::size_t>(size) + 1);
     const DWORD count = size ? GetFinalPathNameByHandleW(handle, wide.data(), size + 1, FILE_NAME_NORMALIZED) : 0;
-    if (!count || count > size) return path;
+    if (!count || count > size) return ConsoleModuleSourceName(path);
     const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), nullptr, 0, nullptr, nullptr);
-    if (bytes <= 0) return path;
+    if (bytes <= 0) return ConsoleModuleSourceName(path);
     std::string result(static_cast<std::size_t>(bytes), '\0');
     WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), &result[0], bytes, nullptr, nullptr);
     for (char& ch : result) if (ch == '\\') ch = '/';
     if (result.compare(0, 8, "//?/UNC/") == 0) result = "//" + result.substr(8);
     else if (result.compare(0, 4, "//?/") == 0) result.erase(0, 4);
-    for (char& ch : result) if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    return result;
+    return ConsoleModuleSourceName(std::move(result));
 }
 #endif
 
