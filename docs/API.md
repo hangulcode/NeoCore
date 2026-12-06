@@ -105,8 +105,9 @@ reverse. `Clamp` takes `(value, min, max)`, `Lerp` takes `(a, b, t)`, `InverseLe
 takes `(a, b, value)`, and `SmoothStep` takes `(edge0, edge1, value)`. `Lerp` and
 `InverseLerp` do not clamp their results; `quat_slerp` clamps `t` to `[0,1]`.
 `Normalize3(value, fallback)` returns the fallback for a near-zero input;
-`quat_from_basis` requires nonzero basis vectors. Vector helpers retain float32
-component calculations and value semantics. `fmod(x, 0)` returns zero.
+`quat_from_basis` requires nonzero basis vectors. Vectors retain float32 components and value
+semantics. `Length3`, `Distance3`, and `DistanceSquared3` compute their scalar
+results in float64 from those stored components. `fmod(x, 0)` returns zero.
 
 `srand` seeds the current execution worker; its seed is clamped to the signed
 32-bit range. `rand` returns an integer from 0 through 32767, `Rand01` includes both

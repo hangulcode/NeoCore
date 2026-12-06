@@ -1240,7 +1240,7 @@ struct neo_libs
 		assert(args == 4);
 		NS_FLOAT dx = FloatArgument(pN, 3) - FloatArgument(pN, 1);
 		NS_FLOAT dy = FloatArgument(pN, 4) - FloatArgument(pN, 2);
-		pN->ReturnValue(::sqrt(dx * dx + dy * dy));
+		pN->ReturnValue(HypotValue(dx, dy));
 		return true;
 	}
 	static bool Math_Dot3(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -1252,12 +1252,22 @@ struct neo_libs
 		pN->ReturnValue((NS_FLOAT)(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
 		return true;
 	}
+	// float32 성분의 차와 제곱은 double 범위 안에 있다.
+	static double SquaredLength3(double x, double y, double z)
+	{
+		return x * x + y * y + z * z;
+	}
+	static double SquaredDistance3(const float a[3], const float b[3])
+	{
+		return SquaredLength3(static_cast<double>(a[0]) - b[0],
+			static_cast<double>(a[1]) - b[1], static_cast<double>(a[2]) - b[2]);
+	}
 	static bool Math_Length3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 1);
 		float v[3];
 		ReadVec3(pN->GetStackVar(1), v);
-		pN->ReturnValue(static_cast<NS_FLOAT>(static_cast<float>(::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]))));
+		pN->ReturnValue(std::sqrt(SquaredLength3(v[0], v[1], v[2])));
 		return true;
 	}
 	static bool Math_Distance3(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -1266,10 +1276,7 @@ struct neo_libs
 		float a[3], b[3];
 		ReadVec3(pN->GetStackVar(1), a);
 		ReadVec3(pN->GetStackVar(2), b);
-		float dx = a[0] - b[0];
-		float dy = a[1] - b[1];
-		float dz = a[2] - b[2];
-		pN->ReturnValue(::sqrt(dx * dx + dy * dy + dz * dz));
+		pN->ReturnValue(std::sqrt(SquaredDistance3(a, b)));
 		return true;
 	}
 	static NS_FLOAT MathClamp01Value(NS_FLOAT v)
@@ -1288,7 +1295,7 @@ struct neo_libs
 	static NS_FLOAT AbsValue(NS_FLOAT v) { return ::abs(v); }
 	static NS_FLOAT DegValue(NS_FLOAT radian) { return ((radian) * (180.0f / MATH_PI)); }
 	static NS_FLOAT RadValue(NS_FLOAT degree) { return ((degree) * (MATH_PI / 180.0f)); }
-	static NS_FLOAT HypotValue(NS_FLOAT x, NS_FLOAT y) { return ::sqrt(x * x + y * y); }
+	static NS_FLOAT HypotValue(NS_FLOAT x, NS_FLOAT y) { return std::hypot(x, y); }
 	// C 의 fmod(x, 0) 은 NaN 이다. 스크립트에 NaN 을 흘리지 않는다.
 	static NS_FLOAT FmodValue(NS_FLOAT x, NS_FLOAT y) { return y == (NS_FLOAT)0 ? (NS_FLOAT)0 : ::fmod(x, y); }
 	static NS_FLOAT FractValue(NS_FLOAT x)
@@ -1411,10 +1418,7 @@ struct neo_libs
 		ReadVec3(pN->GetStackVar(1), a);
 		ReadVec3(pN->GetStackVar(2), b);
 
-		float dx = a[0] - b[0];
-		float dy = a[1] - b[1];
-		float dz = a[2] - b[2];
-		pN->ReturnValue(dx * dx + dy * dy + dz * dz);
+		pN->ReturnValue(SquaredDistance3(a, b));
 		return true;
 	}
 	static bool Math_Normalize3(CNeoVMWorker* pN, ValueRef pVar, short args)
