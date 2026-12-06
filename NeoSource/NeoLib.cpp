@@ -1545,8 +1545,17 @@ struct neo_libs
 		ReadQuat(pN->GetStackVar(2), b);
 		float t = static_cast<float>(MathClamp01Value(NeoNarrowFloat32(FloatArgument(pN, 3))));
 
-		float dot = a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
-		if (dot < (float)0.0)
+		// 곱은 double에 정확히 들어간다. 합산 중 상쇄된 작은 항까지 반영해 최단 호의 부호를 정한다.
+		double dot = 0, correction = 0;
+		for (int i = 0; i < 4; ++i)
+		{
+			const double product = static_cast<double>(a[i]) * b[i];
+			const double sum = dot + product;
+			correction += std::fabs(dot) >= std::fabs(product) ? (dot - sum) + product : (product - sum) + dot;
+			dot = sum;
+		}
+		dot += correction;
+		if (dot < 0)
 		{
 			dot = -dot;
 			b[0] = -b[0];

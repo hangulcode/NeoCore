@@ -128,6 +128,22 @@ export bool Vectors()
         && largeAxis.x == 1 && largeAxis.y == 0 && largeAxis.z == 0
         && a.x == 0 && b.z == 6;
 }
+export bool ShortestArc()
+{
+    Quaternion a = Quaternion(0.5, 0.5, 0.5, 0.5);
+    Quaternion b = Quaternion(0.4999999701976776, 0.5, -0.5, -0.5);
+    Quaternion neg = Quaternion(-b.w, -b.x, -b.y, -b.z);
+    Vector3 x = Vector3(1,0,0);
+    Vector3 p = math.RotateVectorByQuat(math.quat_slerp(a, b, 0.5), x);
+    Vector3 q = math.RotateVectorByQuat(math.quat_slerp(a, neg, 0.5), x);
+    if (p.x > -0.999999 || p.x != q.x || p.y != q.y || p.z != q.z) return false;
+    a = Quaternion(0.70710678, 1e-30, 0.70710678, 0);
+    b = Quaternion(0.70710678, -1e-30, -0.70710678, 0);
+    neg = Quaternion(-b.w, -b.x, -b.y, -b.z);
+    p = math.RotateVectorByQuat(math.quat_slerp(a, b, 0.5), x);
+    q = math.RotateVectorByQuat(math.quat_slerp(a, neg, 0.5), x);
+    return p.x < -0.999999 && p.x == q.x && p.y == q.y && p.z == q.z;
+}
 export float BasisAxis(float length)
 {
     Quaternion basis = math.quat_from_basis(Vector3(length,0,0), Vector3(0,1,0), Vector3(0,0,1));
@@ -217,7 +233,7 @@ void Verify(NeoCore::Program& program, bool debug)
         Check(axis.ok() && axis.value.asFloat() == 1, "small nonzero basis axis preserves orientation");
     }
     Check(!program.Call("BasisAxis", {NeoCore::Scalar::Float(0)}).ok(), "zero basis axis fails");
-    const char* boolTests[] = {"Vectors", "Colors", "Random", "Format", "Fixed", "EvaluationOrder"};
+    const char* boolTests[] = {"Vectors", "ShortestArc", "Colors", "Random", "Format", "Fixed", "EvaluationOrder"};
     for (const char* name : boolTests)
     {
         const NeoCore::Result result = program.Call(name);
