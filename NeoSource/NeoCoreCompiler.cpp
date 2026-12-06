@@ -4947,6 +4947,26 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     return false;
 }
 
+void CollectEditorTokens(const std::string& input, std::vector<std::string>& words)
+{
+    words.clear();
+    std::string normalized;
+    const std::string& source = NormalizeScriptNewlines(input, normalized);
+    TokenTexts texts;
+    Lexer lexer(source, texts);
+    Token token;
+    try
+    {
+        while (lexer.Next(token, false))
+        {
+            if (token.kind == TokenKind::Identifier || token.kind == TokenKind::Symbol)
+                words.push_back(source.substr(token.begin, token.end - token.begin));
+            else words.emplace_back();
+        }
+    }
+    catch (const Diagnostic&) {} // 편집 중인 마지막 토큰이 미완성이어도 열린 호출은 남는다.
+}
+
 bool IsStaticIdentifierAt(const std::string& input, std::size_t offset)
 {
     std::string normalized;
@@ -5046,10 +5066,12 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
     const auto readType = [&](std::size_t first, std::size_t& last) -> std::string
     {
         if (first >= tokens.size() || !types.count(tokens[first].text)) return "";
-        last = first + 1;
-        int angles = 0, parentheses = 0;
-        if (last < tokens.size() && (tokens[last].text == "<" || (tokens[first].text == "fn" && tokens[last].text == "(")))
+        last = first;
+        for (;;)
         {
+            const bool function = tokens[last++].text == "fn";
+            if (last >= tokens.size() || (tokens[last].text != "<" && !(function && tokens[last].text == "("))) break;
+            int angles = 0, parentheses = 0;
             do
             {
                 const std::string& word = tokens[last++].text;
@@ -5060,11 +5082,9 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
                 else if (word == ")") --parentheses;
             } while (last < tokens.size() && (angles > 0 || parentheses > 0));
             if (angles != 0 || parentheses != 0) return "";
-            if (tokens[first].text == "fn")
-            {
-                if (last + 1 >= tokens.size() || tokens[last].text != "->" || !types.count(tokens[last + 1].text)) return "";
-                last += 2;
-            }
+            if (!function) break;
+            if (last + 1 >= tokens.size() || tokens[last].text != "->" || !types.count(tokens[last + 1].text)) return "";
+            ++last; // 함수의 반환 타입도 같은 규칙으로 읽는다.
         }
         return source.substr(tokens[first].begin, tokens[last - 1].end - tokens[first].begin);
     };

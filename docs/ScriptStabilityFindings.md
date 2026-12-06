@@ -24,6 +24,7 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 | NC-012 | Watch and Locals distinguish null strings from literal text and show escaped string contents. [Debugger regression](../Tests/debug_adapter_regression.py) |
 | NC-013 | Hover follows visible lexical declarations in blocks and functions. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
 | NC-014 | The editor ignores hover requests over comments and string contents while preserving actual API hover. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
+| NC-015 | Signature help retains the enclosing call and active parameter across grouping, comments, multiline qualification and nested function types. [Editor protocol regression](../Tests/lsp_editor_regression.py) |
 | NC-016 | Unknown names in imported function bodies and default arguments use their source spelling. [Module regression](../Tests/neocore_module_regression.cpp) |
 | NC-017 | String escape diagnostics identify an invalid escape or surrogate in the literal, including constants, call arguments and case labels. [Constant regression](../Tests/neocore_constants.cpp) |
 | NC-019 | A global passed to a registered host out parameter counts as read because the callback receives its current value. Ordinary write-only globals still warn. [Unused declarations regression](../Tests/neocore_unused.cpp) |

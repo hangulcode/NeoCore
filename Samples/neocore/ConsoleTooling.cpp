@@ -1000,89 +1000,61 @@ static void GetLspCompletionContext(const std::string& linePrefix, std::string& 
 static const BuiltinInfo* FindLspSignature(const std::vector<BuiltinInfo>& builtins,
 	const std::string& linePrefix, int& activeParameter)
 {
-    activeParameter = 0;
-    struct Delimiter { char kind; size_t offset; int commas; };
+    std::vector<std::string> words;
+    NeoCore::CollectEditorTokens(linePrefix, words);
+    auto signatureAt = [&](std::size_t end, bool generic) -> const BuiltinInfo* {
+        if (!end || words[end - 1].empty()) return nullptr;
+        const std::string& name = words[--end];
+        if (!IsNeoIdentifierChar(name.front())) return nullptr;
+        std::string owner;
+        while (end >= 2 && words[end - 1] == "." && !words[end - 2].empty() && IsNeoIdentifierChar(words[end - 2].front()))
+        {
+            end -= 2;
+            owner = words[end] + (owner.empty() ? "" : "." + owner);
+        }
+        for (const BuiltinInfo& info : builtins)
+            if (info.name == name && info.module == owner && (!generic || !info.typeParameters.empty())) return &info;
+        return nullptr;
+    };
+
+    struct Delimiter { char kind; const BuiltinInfo* signature; int commas; };
     std::vector<Delimiter> stack;
-    char quote = 0;
-    bool escaped = false, lineComment = false, blockComment = false;
-    for (size_t i = 0; i < linePrefix.size(); ++i)
+    const BuiltinInfo* genericCall = nullptr;
+    for (std::size_t i = 0; i < words.size(); ++i)
     {
-        char c = linePrefix[i];
-        char next = i + 1 < linePrefix.size() ? linePrefix[i + 1] : 0;
-        if (lineComment) { if (c == '\r' || c == '\n') lineComment = false; continue; }
-        if (blockComment) { if (c == '*' && next == '/') { blockComment = false; ++i; } continue; }
-        if (quote)
+        const std::string& word = words[i];
+        const BuiltinInfo* priorGeneric = genericCall;
+        genericCall = nullptr;
+        if (word == "(")
+            stack.push_back({'(', priorGeneric ? priorGeneric : signatureAt(i, false), 0});
+        else if (word == "[" || word == "{") stack.push_back({word.front(), nullptr, 0});
+        else if (word == "<")
         {
-            if (escaped) escaped = false;
-            else if (c == '\\') escaped = true;
-            else if (c == quote) quote = 0;
-            continue;
+            const BuiltinInfo* generic = signatureAt(i, true);
+            if (generic || (!stack.empty() && stack.back().kind == '<')) stack.push_back({'<', generic, 0});
         }
-        if (c == '/' && next == '/') { lineComment = true; ++i; continue; }
-        if (c == '/' && next == '*') { blockComment = true; ++i; continue; }
-        if (c == '"' || c == '\'') { quote = c; continue; }
-        bool typeArgument = c == '<' && !stack.empty() && stack.back().kind == '<';
-        if (c == '<' && !typeArgument)
+        else if (word == ">" || word == ">>")
         {
-            std::string owner, name;
-            GetLspCompletionContext(linePrefix.substr(0, i), owner, name);
-            for (const BuiltinInfo& info : builtins)
-                if (!info.typeParameters.empty() && info.module == owner && info.name == name)
-                { typeArgument = true; break; }
+            for (std::size_t n = 0; n < word.size() && !stack.empty() && stack.back().kind == '<'; ++n)
+            {
+                genericCall = stack.back().signature;
+                stack.pop_back();
+            }
         }
-        if (c == '(' || c == '[' || c == '{' || typeArgument) stack.push_back({c, i, 0});
-        else if (c == '>' && !stack.empty() && stack.back().kind == '<') stack.pop_back();
-        else if (c == ')' || c == ']' || c == '}')
+        else if (word == ")" || word == "]" || word == "}")
         {
             if (!stack.empty()) stack.pop_back();
         }
-        else if (c == ',' && !stack.empty()) ++stack.back().commas;
+        else if (word == "," && !stack.empty()) ++stack.back().commas;
     }
-    auto call = std::find_if(stack.rbegin(), stack.rend(), [](const Delimiter& d) { return d.kind == '('; });
-    if (call == stack.rend()) return nullptr;
-    const size_t openParen = call->offset;
-    activeParameter = call->commas;
-
-	size_t nameEnd = openParen;
-	while (nameEnd > 0 && isspace((unsigned char)linePrefix[nameEnd - 1]))
-		--nameEnd;
-    const bool hasTypeArguments = nameEnd > 0 && linePrefix[nameEnd - 1] == '>';
-    if (hasTypeArguments)
-    {
-        int depth = 0;
-        do
+    // 괄호로 묶은 식, 인덱스, 리터럴을 건너뛰어 실제로 인자를 입력 중인 호출을 찾는다.
+    for (auto it = stack.rbegin(); it != stack.rend(); ++it)
+        if (it->signature && it->kind == '(')
         {
-            const char c = linePrefix[--nameEnd];
-            if (c == '>') ++depth;
-            else if (c == '<') --depth;
-        } while (nameEnd > 0 && depth != 0);
-        if (depth != 0) return nullptr;
-        while (nameEnd > 0 && isspace((unsigned char)linePrefix[nameEnd - 1])) --nameEnd;
-    }
-	size_t nameBegin = nameEnd;
-	while (nameBegin > 0 && IsNeoIdentifierChar(linePrefix[nameBegin - 1]))
-		--nameBegin;
-	if (nameBegin == nameEnd)
-		return nullptr;
-	const std::string name = linePrefix.substr(nameBegin, nameEnd - nameBegin);
-
-	std::string module;
-	if (nameBegin > 0 && linePrefix[nameBegin - 1] == '.')
-	{
-		size_t moduleEnd = nameBegin - 1;
-		size_t moduleBegin = moduleEnd;
-		while (moduleBegin > 0 && (IsNeoIdentifierChar(linePrefix[moduleBegin - 1]) || linePrefix[moduleBegin - 1] == '.'))
-			--moduleBegin;
-		module = linePrefix.substr(moduleBegin, moduleEnd - moduleBegin);
-	}
-
-	for (const BuiltinInfo& info : builtins)
-	{
-		if (info.name == name && info.module == module && !info.params.empty() &&
-            (!hasTypeArguments || !info.typeParameters.empty()))
-			return &info;
-	}
-	return nullptr;
+            activeParameter = it->commas;
+            return it->signature;
+        }
+    return nullptr;
 }
 
 static bool LspStartsWith(const std::string& value, const std::string& prefix)

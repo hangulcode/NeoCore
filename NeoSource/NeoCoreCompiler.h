@@ -51,6 +51,8 @@ struct StaticDeclaration
 
 // 단독 CR만 LF로 바꿔 토큰과 원본의 바이트 위치를 같게 유지한다. 필요할 때만 storage를 쓴다.
 const std::string& NormalizeScriptNewlines(const std::string& source, std::string& storage);
+// 시그니처 도움말은 입력 중인 식의 완성된 토큰까지 읽는다. 리터럴 본문은 복사하지 않는다.
+void CollectEditorTokens(const std::string& source, std::vector<std::string>& words);
 // 바이트 위치가 문자열이나 주석 안에 있으면 식별자처럼 보여도 false다.
 bool IsStaticIdentifierAt(const std::string& source, std::size_t offset);
 // 커서가 속한 구문 범위에서 사용할 수 있는 변수의 선언 타입을 찾는다.

@@ -63,6 +63,24 @@ float result = math.pow(2,3);
     assert "math.pow" in at(client, uri, "hover", source, "= math.pow", "pow")["contents"]["value"]
 
 
+def check_signature_context(client, uri):
+    source = """import math;
+int Pair(int a, int b){return a+b;}
+int Apply(fn()->list<int> cb, int index){return cb()[index];}
+print(Pair(1, (1 + 2)));
+print(Pair /* comment () */ (3,4));
+print(math.
+ pow(2.0,3.0));
+print(Apply(fn()->list<int>{return [7];}, 0));
+"""
+    open_source(client, uri, source)
+    for marker, word, label in (("1 + 2", "2", "int Pair("), ("3,4", "4", "int Pair("),
+                                ("2.0,3.0", "3.0", "float math.pow("),
+                                ("}, 0));", "0", "int Apply(fn()->list<int> cb")):
+        result = at(client, uri, "signatureHelp", source, marker, word)
+        assert result and result["activeParameter"] == 1 and label in result["signatures"][0]["label"], (marker, result)
+
+
 def main(exe):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
@@ -71,6 +89,7 @@ def main(exe):
             request(client, "initialize", {"capabilities": {}})
             check_scopes(client, (root / "scopes.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
+            check_signature_context(client, (root / "calls.nc").as_uri())
             request(client, "shutdown", {})
             client.raw({"jsonrpc": "2.0", "method": "exit"})
             client.exit_cleanly()
