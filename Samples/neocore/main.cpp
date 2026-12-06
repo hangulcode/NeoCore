@@ -89,7 +89,8 @@ static void PrintRuntimeError(const NeoCore::Error& error)
     char buffer[NeoScript::DiagnosticCapacity];
     char location[40];
     const int locationBytes = std::snprintf(location, sizeof(location), ":%d:%d: ", error.line, error.column);
-    const size_t header = error.message.find("\nCall stack");
+    // 라이브러리가 마지막에 붙인 표제를 찾는다. 사용자 오류 글에 같은 문구가 있어도 원인으로 남는다.
+    const size_t header = error.message.rfind(NeoCore::CallStackHeading);
     const size_t reasonBytes = (std::min)(header, error.message.size());
     // 원인과 행 번호를 먼저 보존하고 긴 파일 이름은 끝부분을 표시한다.
     const size_t available = sizeof(buffer) - 8 - static_cast<size_t>(locationBytes);
@@ -100,8 +101,25 @@ static void PrintRuntimeError(const NeoCore::Error& error)
         while (start < error.sourceName.size() && (static_cast<unsigned char>(error.sourceName[start]) & 0xc0) == 0x80)
             ++start;
     }
-    NeoScript::AppendDiagnostic(buffer, sizeof(buffer) - 1, 0, "%s%s%s%s",
-        start ? "..." : "", error.sourceName.c_str() + start, location, error.message.c_str());
+    // 파일 이름과 위치가 앞에 붙고 텍스트 모드가 LF마다 CR을 더하므로, 라이브러리가 1 KiB에 맞춘 스택 글을
+    // 그대로 이으면 끝의 진입 프레임이 다시 잘린다. 원인과 표제까지만 쓰고 스택은 남은 자리에 맞춰 다시 붙인다.
+    const bool hasStack = header != std::string::npos && !error.stackTrace.empty();
+    const size_t headBytes = hasStack ? header + sizeof(NeoCore::CallStackHeading) - 1 : error.message.size();
+    size_t used = NeoScript::AppendDiagnostic(buffer, sizeof(buffer) - 1, 0, "%s%s%s%.*s",
+        start ? "..." : "", error.sourceName.c_str() + start, location, static_cast<int>(headBytes), error.message.c_str());
+    if (hasStack && used < sizeof(buffer) - 1)
+    {
+        size_t capacity = sizeof(buffer) - 1;
+        size_t lineCost = 0;
+#ifdef _WIN32
+        // 이미 쓴 줄바꿈과 마지막 줄바꿈이 더할 CR을 상한에서 뺀다. 스택 줄의 CR은 줄마다 센다.
+        size_t carriageReturns = 1;
+        for (size_t i = 0; i < used; ++i) carriageReturns += buffer[i] == '\n' ? 1 : 0;
+        capacity = capacity > carriageReturns ? capacity - carriageReturns : 0;
+        lineCost = 1;
+#endif
+        if (used < capacity) NeoCore::AppendCallStack(buffer, capacity, used, error, lineCost);
+    }
 #ifdef _WIN32
     // 텍스트 모드 stderr는 각 LF를 CRLF로 출력한다. 마지막 줄바꿈까지 상한에 포함한다.
     size_t wireBytes = 2;

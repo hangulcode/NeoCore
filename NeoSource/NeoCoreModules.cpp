@@ -901,6 +901,69 @@ private:
 
 }
 
+std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used, const Error& error, std::size_t lineCost)
+{
+    if (used >= capacity) return used;
+    static const char frameFormat[] = "\n  %s at %s:%u [IP(%d)]";
+    static const char middleOmitted[] = "\n  ... middle frames omitted";
+    const std::vector<RuntimeStackFrame>& frames = error.stackTrace;
+    // 한 줄이 차지할 바이트. 줄마다 더 드는 바이트를 포함한다.
+    const auto frameCost = [&](const RuntimeStackFrame& frame) -> std::size_t
+    {
+        const int length = std::snprintf(nullptr, 0, frameFormat, frame.functionName.c_str(),
+            frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str(), static_cast<unsigned>(frame.line), frame.instruction);
+        return (length < 0 ? 0 : static_cast<std::size_t>(length)) + lineCost;
+    };
+    const auto appendFrame = [&](std::size_t at, const RuntimeStackFrame& frame) -> std::size_t
+    {
+        return NeoScript::AppendDiagnostic(buffer, capacity, at, frameFormat, frame.functionName.c_str(),
+            frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str(), static_cast<unsigned>(frame.line), frame.instruction);
+    };
+
+    // 스냅샷이 이미 가운데를 뺀 경우(64 프레임 초과)에는 끝에 그 사실을 적는다.
+    const std::size_t budget = capacity - 1;
+    const std::size_t suffixCost = error.stackTruncated ? sizeof(middleOmitted) - 1 + lineCost : 0;
+    std::size_t total = used + suffixCost;
+    for (const RuntimeStackFrame& frame : frames) total += frameCost(frame);
+    if (total <= budget || frames.empty())
+    {
+        for (const RuntimeStackFrame& frame : frames) used = appendFrame(used, frame);
+        if (error.stackTruncated) used = NeoScript::AppendDiagnostic(buffer, capacity, used, "%s", middleOmitted);
+        return used;
+    }
+
+    // 전부 들어가지 않는다. 생략 표시와 가장 바깥 프레임의 자리를 먼저 떼어 두고 안쪽 프레임을 채운다.
+    const std::size_t last = frames.size() - 1;
+    char marker[64];
+    const int markerLength = error.stackTruncated
+        ? std::snprintf(marker, sizeof(marker), "%s", middleOmitted)
+        : std::snprintf(marker, sizeof(marker), "\n  ... %u frames omitted", static_cast<unsigned>(last));
+    const std::size_t reserved = static_cast<std::size_t>(markerLength) + lineCost + frameCost(frames[last]);
+    if (used + reserved > budget)
+    {
+        // 원인 글이 길어 바깥 프레임조차 넣을 수 없으면 들어가는 만큼만 쓴다.
+        for (std::size_t i = 0; i < frames.size() && used < capacity; ++i) used = appendFrame(used, frames[i]);
+        return used;
+    }
+    std::size_t cost = used;
+    std::size_t shown = 0;
+    for (; shown < last; ++shown)
+    {
+        const std::size_t next = frameCost(frames[shown]);
+        if (cost + next + reserved > budget) break;
+        used = appendFrame(used, frames[shown]);
+        cost += next;
+    }
+    if (shown < last)
+    {
+        // 자릿수는 처음 잡은 값보다 늘지 않는다.
+        if (!error.stackTruncated)
+            std::snprintf(marker, sizeof(marker), "\n  ... %u frames omitted", static_cast<unsigned>(last - shown));
+        used = NeoScript::AppendDiagnostic(buffer, capacity, used, "%s", marker);
+    }
+    return appendFrame(used, frames[last]);
+}
+
 void ModuleBundle::Translate(Error& error) const
 {
     for (auto& frame : error.stackTrace) {
@@ -929,14 +992,8 @@ void ModuleBundle::Translate(Error& error) const
             used = NeoScript::AppendDiagnostic(detail, sizeof(detail), 0, "%.*s",
                 static_cast<int>(length), error.message.c_str());
         }
-        used = NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\nCall stack (innermost first):");
-        for (const auto& frame : error.stackTrace) {
-            if (used >= sizeof(detail)) break;
-            used = NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\n  %s at %s:%u [IP(%d)]",
-                frame.functionName.c_str(), frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str(),
-                static_cast<unsigned>(frame.line), frame.instruction);
-        }
-        if (error.stackTruncated) NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\n  ... middle frames omitted");
+        used = NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "%s", CallStackHeading);
+        AppendCallStack(detail, sizeof(detail), used, error);
         error.message.assign(detail);
     }
     else if (hasLocation && hasRawHeader)

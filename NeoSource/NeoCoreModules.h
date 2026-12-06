@@ -57,6 +57,15 @@ struct ModuleBundle
     void Translate(Error& error) const;
 };
 
+// 변환된 오류 글에서 호출 스택 구간이 시작하는 표제. 그 뒤에 AppendCallStack 의 줄이 온다.
+const char CallStackHeading[] = "\nCall stack (innermost first):";
+
+// 오류의 호출 스택을 프레임마다 한 줄씩 buffer 에 덧붙이고 덧붙인 뒤의 길이를 돌려준다. capacity 는 NUL 을 포함한다.
+// 전부 들어가지 않으면 줄 중간에서 자르지 않는다. 안쪽 프레임을 온전한 줄로 남기고 생략한 프레임 수를 적은 뒤
+// 가장 바깥(진입) 프레임을 붙여, 구조화 스택을 읽지 않는 로그에서도 호출의 양 끝이 보이게 한다.
+// lineCost 는 줄마다 더 드는 바이트다. 텍스트 모드 출력이 LF 마다 CR 을 붙일 때 1을 준다.
+std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used, const Error& error, std::size_t lineCost = 0);
+
 // 합친 결과도 반드시 정적 프런트엔드를 통과해야 한다. 동적 백엔드 소스는 생성하지 않는다.
 // externalNames에는 모듈에서 사용할 호스트 타입·전역 이름을 명시한다.
 // privateEntrySource는 콘솔 내부 진입점만 전달한다. 일반 임베딩 컴파일은 항상 nullptr을 사용한다.
