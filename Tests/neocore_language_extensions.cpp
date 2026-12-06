@@ -193,6 +193,48 @@ int main()
                 return seen;
             }
         )", 9, "parked coroutine observes writes by the same closure", debug);
+        // 호출 뒤 캡처를 다시 읽을지는 보관함 판 번호로 정한다. 일반 함수 호출로 대기하던 프레임은, 그 사이에
+        // 다른 문맥에서 같은 클로저가 실행됐으면 복귀할 때 그 값을 읽어야 한다.
+        Expect(R"(
+            import coroutine;
+            fn(int)->int step;
+            int seen = 0;
+            void Park() { yield; }
+            fn(int)->int Make(int state) {
+                return fn(int mode)->int {
+                    if (mode == 1) { state = 4; Park(); return state; }
+                    state += 5;
+                    return state;
+                };
+            }
+            void Task(int mode) { seen = step(mode); }
+            export int Probe() {
+                step = Make(0);
+                coroutine<fn(int)->void> task = coroutine.create(Task);
+                coroutine.resume(task, 1);
+                int direct = step(2);
+                coroutine.resume(task, 1);
+                return seen * 100 + direct * 10 + (step(2) - 10);
+            }
+        )", 994, "a frame waiting on a call reads writes made by another context", debug, true);
+        // 같은 클로저가 다시 실행되지 않은 호출은 캡처를 다시 읽지 않는다. 호출 전후에 쓴 값이 그대로 이어져야 한다.
+        Expect(R"(
+            int Twice(int value) { return value * 2; }
+            export int Probe() {
+                int total = 1;
+                string tag = "a";
+                list<int> xs = [3, 1, 2];
+                fn()->int run = fn()->int {
+                    total += 10;
+                    tag = tag .. "b";
+                    xs.sort(fn(int a, int b)->bool { return a < b; });
+                    total += Twice(xs[0]);
+                    tag = tag .. "c";
+                    return total * 10 + tag.len();
+                };
+                return run() * 1000 + run();
+            }
+        )", 133255, "calls without reentry keep the caller's captures", debug, true);
         CheckClosureAfterUnwind(debug);
         Expect("export int Probe(){int x=3;fn()->int f=fn()->int{return x;};x=9;return f()*10+x;}", 39, "capture snapshot", debug);
         Expect("fn()->fn()->int Make(int value){return fn()->fn()->int{return fn()->int{value+=1;return value;};};}export int Probe(){fn()->int f=Make(5)();return f()*10+f();}", 67, "nested capture lifetime", debug);

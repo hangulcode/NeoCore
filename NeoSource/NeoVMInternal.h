@@ -667,6 +667,8 @@ struct SClosureCallState
 {
 	ClosureInfo* _closure = nullptr;
 	int		_iSP_Vars = 0;
+	// 호출 전에 캡처를 게시한 직후의 보관함 판 번호. 복귀할 때 같으면 다시 읽지 않는다.
+	unsigned long long _boxVersion = 0;
 };
 
 // async.wait가 시작한 callback 프레임만 원래 native 반환 슬롯을 되돌린다.
@@ -961,6 +963,12 @@ struct ClosureCaptureLayout
 {
     std::vector<VAR_TYPE> types;
     std::vector<u16> mutableCaptures;
+    // 중첩 호출마다 도는 동기화 표. mutableCaptures 의 각 캡처에 프레임 슬롯을 붙여, 루프가 함수 표와 타입 표를
+    // 다시 읽지 않게 한다. 앞의 plainCount 개는 int·float·bool 처럼 참조 수가 없어 값만 옮기면 되는 캡처이고
+    // 나머지는 참조 수를 맞춰 옮기는 캡처다. 캡처끼리는 독립이라 순서를 바꿔도 결과가 같다.
+    struct MutableSlot { u16 capture; short slot; };
+    std::vector<MutableSlot> mutableSlots;
+    std::size_t plainCount = 0;
 };
 
 // 값 캡처 익명 함수 인스턴스. _captures는 람다 생성 시 부모의 지역 VarInfo를
@@ -975,6 +983,9 @@ struct ClosureInfo : AllocBase
 	std::vector<VarInfo> _captures;
 	// 프로그램보다 오래 살아 있는 호스트 보유 클로저도 불변 배치의 수명을 공유한다.
 	std::shared_ptr<const ClosureCaptureLayout> _captureLayout;
+	// 보관함(_captures)에 쓸 때마다 올리는 판 번호. 대기 중인 프레임은 자기가 게시한 뒤의 번호를 기억했다가,
+	// 복귀할 때 번호가 그대로면 그 사이에 같은 클로저가 다시 실행되지 않은 것이므로 캡처를 다시 읽지 않는다.
+	unsigned long long _boxVersion = 0;
 	ValueRef Capture(size_t index) { return ValueRef(_captures.data() + index, _captureLayout->types[index]); }
 	CycleState<ClosureInfo> _cycleState;
 	ClosureInfo*	_livePrev = nullptr;

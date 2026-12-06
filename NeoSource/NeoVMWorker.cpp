@@ -26,6 +26,7 @@ class CNeoVMWorker::NativeCallerClosure
 	CNeoVMWorker& _worker;
 	ClosureInfo* _closure;
 	int _base = 0;
+	unsigned long long _boxVersion = 0; // 게시한 직후의 보관함 판 번호
 public:
 	explicit NativeCallerClosure(CNeoVMWorker& worker)
 		: _worker(worker), _closure(worker.m_pActiveClosure)
@@ -35,13 +36,16 @@ public:
 		_base = frames.size() > 0 && worker._iSP_Vars == worker._iSP_VarsMax
 			? frames[frames.size() - 1]._iSP_Vars : worker._iSP_Vars;
 		worker.SyncMutableClosureCaptures<true>(_closure, _base);
+		_boxVersion = _closure->_boxVersion;
 		worker.m_pActiveClosure = nullptr;
 		worker.m_pCur->_activeClosure = nullptr;
 	}
 	void Restore()
 	{
 		if (_closure == nullptr) return;
-		_worker.SyncMutableClosureCaptures<false>(_closure, _base);
+		// 콜백이 이 클로저를 다시 실행하지 않았으면 보관함은 게시한 그대로다.
+		if (_closure->_boxVersion != _boxVersion)
+			_worker.SyncMutableClosureCaptures<false>(_closure, _base);
 		_worker.m_pActiveClosure = _closure;
 		_closure = nullptr;
 	}
@@ -3030,11 +3034,27 @@ template<bool Publish>
 void CNeoVMWorker::SyncMutableClosureCaptures(ClosureInfo* closure, int stackBase)
 {
 	const SFunctionTable& fun = Functions()[closure->_funIndex];
-	for (const u16 index : fun._captureLayout->mutableCaptures)
+	const ClosureCaptureLayout& layout = *fun._captureLayout;
+	const size_t count = layout.mutableSlots.size();
+	if (count == 0) return;
+	// 게시는 보관함을 바꾼다. 먼저 대기하던 다른 프레임이 복귀할 때 다시 읽도록 판 번호를 올린다.
+	if (Publish) ++closure->_boxVersion;
+	const ClosureCaptureLayout::MutableSlot* const slots = layout.mutableSlots.data();
+	VarInfo* const frame = m_pVarStackData + stackBase;
+	VarInfo* const box = closure->_captures.data();
+	// int·float·bool 은 참조 수도 null 표현도 없다. 타입 검사 없이 payload 만 옮긴다.
+	const size_t plainCount = layout.plainCount;
+	for (size_t i = 0; i < plainCount; ++i)
 	{
-		const int slot = fun._captures[index].second;
-		ValueRef local(m_pVarStackData + stackBase + slot, fun._slotTypes[slot]);
-		ValueRef saved = closure->Capture(index);
+		if (Publish) box[slots[i].capture] = frame[slots[i].slot];
+		else frame[slots[i].slot] = box[slots[i].capture];
+	}
+	for (size_t i = plainCount; i < count; ++i)
+	{
+		const ClosureCaptureLayout::MutableSlot entry = slots[i];
+		const u16 index = entry.capture;
+		ValueRef local(frame + entry.slot, fun._slotTypes[entry.slot]);
+		ValueRef saved(box + index, layout.types[index]);
 		if (Publish)
 		{
 			if (local.IsContainerType()) closure->_cycleState._mayContainContainerChild = true;
@@ -3050,6 +3070,7 @@ void CNeoVMWorker::SaveCallerClosure()
 	state._closure = m_pActiveClosure;
 	state._iSP_Vars = _iSP_Vars;
 	SyncMutableClosureCaptures<true>(state._closure, _iSP_Vars);
+	state._boxVersion = state._closure->_boxVersion;
 	m_pActiveClosure = nullptr;
 	m_pCur->_activeClosure = nullptr;
 }
@@ -3057,7 +3078,10 @@ void CNeoVMWorker::SaveCallerClosure()
 void CNeoVMWorker::RestoreCallerClosure()
 {
 	SClosureCallState& state = m_pClosureCallStack->pop_back();
-	SyncMutableClosureCaptures<false>(state._closure, state._iSP_Vars);
+	// 호출하는 동안 같은 클로저가 다시 실행되지 않았으면 보관함은 호출 전에 게시한 값 그대로이고
+	// 대기하던 프레임의 슬롯도 그대로다. 번호가 달라졌을 때만 다시 읽는다.
+	if (state._closure->_boxVersion != state._boxVersion)
+		SyncMutableClosureCaptures<false>(state._closure, state._iSP_Vars);
 	m_pActiveClosure = state._closure;
 	m_pCur->_activeClosure = m_pActiveClosure;
 }
@@ -3120,6 +3144,8 @@ void CNeoVMWorker::StoreReturningClosureCaptures(ClosureInfo* closure, int stack
 	}
 	if (mayContainContainerChild)
 		closure->_cycleState._mayContainContainerChild = true;
+	// 끝난 활성화가 보관함을 갱신했다. 대기 중인 같은 클로저의 프레임이 복귀할 때 이 값을 읽는다.
+	++closure->_boxVersion;
 }
 
 bool CNeoVMWorker::CallNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo* pStr, int n3, VarInfo* pRet, bool keepResult)

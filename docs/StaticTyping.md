@@ -1107,7 +1107,8 @@ identities; globals remain globals. A nested invocation of the same closure sees
 assignments made before the call, and its own assignments are visible on return.
 The compiler records which captured bindings the closure can write, including
 through an `out` argument. Only those bindings need synchronization around
-nested calls. Updating an element of a captured collection preserves its shared
+nested calls, and a frame waiting on a call rereads them only when the same
+closure ran again in the meantime. Updating an element of a captured collection preserves its shared
 identity. Nested returned closures retain their captures after enclosing calls finish. Capture creation and named function references are
 conservatively included in global-initialization dependency checks.
 
