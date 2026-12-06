@@ -189,6 +189,31 @@ def check_local_block_scopes(dap, script, library):
     dap.exit_cleanly()
 
 
+def check_legacy_breakpoints(dap, root, library):
+    entry, child = root / "legacy.nc", root / "legacy_child.nc"
+    entry.write_text("import legacy_child;\nint n=0;\nn=1;\nn=2;\nprint(legacy_child.Read());\n", encoding="utf-8")
+    child.write_text("public int Read(){\nreturn 7;\n}\n", encoding="utf-8")
+    initialize(dap)
+    launch(dap, entry, library)
+
+    def set_points(path, **options):
+        arg = {"source": {"path": str(path)}, **options}
+        return dap.response(dap.request("setBreakpoints", arg))["body"]["breakpoints"]
+
+    assert len(set_points(entry, breakpoints=[{"line": 2}, {"line": 3}])) == 2
+    assert set_points(child, breakpoints=[{"line": 2}]) == [{"verified": True, "line": 2}]
+    assert set_points(entry, breakpoints=[], lines=[2]) == []
+    assert set_points(entry, lines=[4]) == [{"verified": True, "line": 4}]
+    dap.response(dap.request("configurationDone"))
+    for path, line in ((entry, 4), (child, 2)):
+        dap.stop("breakpoint")
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        assert Path(frame["source"]["path"]).samefile(path) and frame["line"] == line, frame
+        dap.response(dap.request("continue"))
+    dap.wait(lambda m: m.get("event") == "terminated")
+    dap.exit_cleanly()
+
+
 def check_lsp_lifecycle(start):
     lsp = start("--lsp")
 
@@ -804,6 +829,7 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 5
 
+            check_legacy_breakpoints(start(), root, library)
             check_lsp_lifecycle(start)
             check_windows_script_suffixes(start, root, library)
             check_dap_file_uris(start(), root, library)

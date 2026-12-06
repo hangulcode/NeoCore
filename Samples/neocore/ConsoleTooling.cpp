@@ -290,13 +290,16 @@ public:
     yyjson_val* Root() const { return doc ? yyjson_doc_get_root(doc) : nullptr; }
 };
 static yyjson_val* JsonMember(yyjson_val* object, const char* key) { return yyjson_obj_get(object, key); }
-static int JsonInt(yyjson_val* object, const char* key, int fallback = 0)
+static int JsonInteger(yyjson_val* v, int fallback)
 {
-    yyjson_val* v = JsonMember(object, key);
     if (!yyjson_is_int(v)) return fallback;
     if (yyjson_is_uint(v) && yyjson_get_uint(v) > INT_MAX) return fallback;
     int64_t n = yyjson_get_sint(v);
     return n < INT_MIN || n > INT_MAX ? fallback : static_cast<int>(n);
+}
+static int JsonInt(yyjson_val* object, const char* key, int fallback = 0)
+{
+    return JsonInteger(JsonMember(object, key), fallback);
 }
 static bool JsonBool(yyjson_val* object, const char* key, bool fallback = false)
 {
@@ -323,6 +326,13 @@ static std::vector<ProtocolBreakpoint> JsonBreakpoints(yyjson_val* arguments)
 {
     std::vector<ProtocolBreakpoint> result;
     yyjson_val* list = JsonMember(arguments, "breakpoints");
+    if (!list)
+    {
+        yyjson_val* lines = JsonMember(arguments, "lines");
+        for (size_t i = 0; i < yyjson_arr_size(lines); ++i)
+            result.push_back({JsonInteger(yyjson_arr_get(lines, i), -1), true});
+        return result;
+    }
     for (size_t i = 0; i < yyjson_arr_size(list); ++i)
     {
         yyjson_val* bp = yyjson_arr_get(list, i);
