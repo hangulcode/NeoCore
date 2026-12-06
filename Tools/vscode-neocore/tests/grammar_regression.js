@@ -16,6 +16,14 @@ async function main() {
     loadGrammar: async () => tm.parseRawGrammar(fs.readFileSync(grammarPath, "utf8"), grammarPath)
   });
   const grammar = await registry.loadGrammar("source.neocore");
+  function scopedWords(line, scope) {
+    return grammar.tokenizeLine(line, tm.INITIAL).tokens
+      .filter(token => token.scopes.includes(scope))
+      .map(token => line.slice(token.startIndex, token.endIndex));
+  }
+  const numbers = ["1.e-2", ".5", "1.", ".25E+1", "3e+18", "10", "0x1F"];
+  assert.deepStrictEqual(scopedWords(numbers.join(" + "), "constant.numeric.neocore"), numbers);
+  assert.deepStrictEqual(scopedWords("1..2; s2; h.abc3;", "constant.numeric.neocore"), ["1", "2"]);
   for (const quote of ["'", '"']) {
     for (const ending of ["oops", "oops\\"]) {
       const broken = grammar.tokenizeLine("string broken=" + quote + ending, tm.INITIAL);
