@@ -223,6 +223,9 @@ enum TokenAction : unsigned char { KeepToken, DropToken, PrefixToken, MemberToke
 struct Unit
 {
     ModuleSource input;
+    // 같은 모듈을 다시 읽었을 때 바이트가 같은지는 원본으로 비교한다.
+    std::string normalizedSource;
+    const std::string& Source() const { return normalizedSource.empty() ? input.source : normalizedSource; }
     // define 치환 토큰이 가리키는 문자열. 토큰을 만든 뒤에는 바꾸지 않는다.
     std::vector<StaticDefineReplacement> defineValues;
     std::vector<Token> tokens;
@@ -302,7 +305,7 @@ static void TokenizeUnit(Unit& unit)
 {
     // 토큰 수는 소스 크기로 어림해 미리 잡는다. 늘리면서 옮기는 일과 그동안의 두 벌 메모리를 피한다.
     unit.tokens.reserve(unit.input.source.size() / 4 + 16);
-    Tokenize(unit.input.source, unit.input.sourceName, unit.tokens);
+    Tokenize(NormalizeScriptNewlines(unit.input.source, unit.normalizedSource), unit.input.sourceName, unit.tokens);
 }
 
 static void Analyze(Unit& unit, const StaticDefineTable& defines)
@@ -346,9 +349,10 @@ static void Analyze(Unit& unit, const StaticDefineTable& defines)
     }
     if (unit.tokens.capacity() > unit.tokens.size() + unit.tokens.size() / 4 + 16)
         std::vector<Token>(unit.tokens).swap(unit.tokens);
-    unit.lineStarts.push_back(unit.input.source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0);
-    for (std::size_t i = 0; i < unit.input.source.size(); ++i)
-        if (unit.input.source[i] == '\n') unit.lineStarts.push_back(i + 1);
+    const std::string& source = unit.Source();
+    unit.lineStarts.push_back(source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0);
+    for (std::size_t i = 0; i < source.size(); ++i)
+        if (source[i] == '\n') unit.lineStarts.push_back(i + 1);
     const std::vector<Token>& tokens = unit.tokens;
     int braces = 0, parentheses = 0, brackets = 0;
     std::set<std::string> aliases;
@@ -847,7 +851,7 @@ private:
         std::vector<const Import*> imports;
         for (const Import& import : unit.imports) if (!import.builtin) imports.push_back(&import);
         std::size_t nextImport = 0;
-        const std::string& source = unit.input.source;
+        const std::string& source = unit.Source();
         std::size_t offset = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
         std::string renamed;
         for (std::size_t i = 0; i < unit.tokens.size(); ++i)

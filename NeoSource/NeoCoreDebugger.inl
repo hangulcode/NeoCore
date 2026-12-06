@@ -198,7 +198,6 @@ void Debugger::Detach(Instance& instance)
         impl_->backend->SetSliceBudget(target->handle, 0);
         impl_->backend->Continue(target->handle);
     }
-    instance.impl_->debugSliceBudget = 0;
     impl_->targets.erase(std::remove_if(impl_->targets.begin(), impl_->targets.end(), [&](const Impl::Target& value) { return value.instance == &instance; }), impl_->targets.end());
 }
 void Debugger::SetListener(IDebugListener* listener) { impl_->listener = listener; }
@@ -242,7 +241,6 @@ bool Debugger::SetSliceBudget(Instance& instance, std::uint32_t budget)
     Impl::Target* target = impl_->Find(instance);
     if (!target || instance.IsExecuting()) return false;
     impl_->backend->SetSliceBudget(target->handle, budget);
-    instance.impl_->debugSliceBudget = budget;
     return true;
 }
 bool Debugger::GetLocation(Instance& instance, DebugLocation& location) const

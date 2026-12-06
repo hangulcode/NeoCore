@@ -33,6 +33,17 @@ def main():
         assert result.returncode == 0 and "module identity ok" in result.stdout, result.stdout + result.stderr
         checks += 1
 
+        line_file = directory / "line_endings.nc"
+        for ending in (b"\r", b"\r\n", b"\n"):
+            line_file.write_bytes(ending.join((b"int x=1;", b"// ignore print(99);", b"print(x+2);")))
+            result = run(line_file)
+            assert result.returncode == 0 and "3" in result.stdout.splitlines(), result.stdout + result.stderr
+            checks += 1
+        line_file.write_bytes(b"// heading\r\n\r/* block\ncomment */\rprint(unknown);")
+        result = run(line_file, mode="--check")
+        assert result.returncode == 1 and "line_endings.nc:5:7:" in result.stderr, result.stderr
+        checks += 1
+
         self_import = write("self.nc", "import self;public int Read(){return 1;}")
         result = run(directory / "nested" / ".." / self_import.name)
         assert result.returncode != 0 and "cyclic module import" in result.stderr, result.stdout + result.stderr

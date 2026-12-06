@@ -47,6 +47,8 @@ struct StaticDeclaration
     bool function = false;
 };
 
+// 단독 CR만 LF로 바꿔 토큰과 원본의 바이트 위치를 같게 유지한다. 필요할 때만 storage를 쓴다.
+const std::string& NormalizeScriptNewlines(const std::string& source, std::string& storage);
 void CollectStaticDeclarations(const std::string& source, std::vector<StaticDeclaration>& declarations);
 
 struct StaticCompileResult

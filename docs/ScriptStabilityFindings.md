@@ -10,12 +10,17 @@ The findings table records the behavior observed on `a839a3f`. The following ent
 
 | ID | Regression coverage |
 | --- | --- |
+| NC-003 | Substring, case conversion, trim, replacement and search preserve embedded U+0000. The [headless file test](../Tests/neocore_headless_cli_regression.py) reads both `41 00 42` and `41 00 43` and distinguishes them after the NUL. [String method regressions](../Tests/neocore_builtin_contracts.cpp) |
+| NC-024 | The debug adapter can resume and run native sorting and regular expressions after a breakpoint or an instruction slice. Explicit host execution limits still apply. [Debug adapter regression](../Tests/debug_adapter_regression.py) |
 | NC-028 | The compiler calculates backward branch offsets in signed instruction units. Range loops, list iteration and a `while` controlled by a bool variable run from source on Win32 and Android ARMv7 under QEMU, with and without debug metadata. A comparison-based `while` is the control. [Static regression](../Tests/neocore_static_regression.cpp) |
+| NC-035 | A line comment ends at CR, LF or CRLF. Each separator advances the source line once, including in module diagnostics and editor positions. [Module regression](../Tests/neocore_module_regression.cpp), [CLI regression](../Tests/neocore_module_cli_regression.py), [LSP regression](../Tests/debug_adapter_regression.py) |
 | NC-045 | Runtime error text and log callbacks carry at most 1,023 UTF-8 bytes. Long JSON keys are shortened before the reason and source location. Source and saved-image tests cover character boundaries. [Error location regression](../Tests/neocore_error_locations.cpp) |
 | NC-048 | Recursive and indirect calls to the same closure share its latest captured state. Tests cover scalar updates, rebinding reference and value types, native callback reentry, suspension and error unwinding. [Language regressions](../Tests/neocore_language_extensions.cpp) |
 | NC-049 | On the first resume, a coroutine installs captures in its own frame. A separate test resumes a closure with integer and string captures through a yield, closes the coroutine, and calls the same closure directly. [Coroutine regression](../Tests/neocore_language_extensions.cpp) |
 
-After these four fixes, the full Release suites passed on Windows x86 (91/91, previously 45/91), Windows x64 (91/91), and Ubuntu x64 (89/89). The four affected Windows x64 Debug regression targets also passed. The Android ARMv7 run covered NC-028 only.
+After the fixes for NC-028, NC-045, NC-048 and NC-049, the full Release suites passed on Windows x86 (91/91, previously 45/91), Windows x64 (91/91), and Ubuntu x64 (89/89). The four affected Windows x64 Debug regression targets also passed. The Android ARMv7 run covered NC-028 only.
+
+For NC-003, NC-024 and NC-035 the full Release suites passed on Windows x64 (91/91), Win32 (91/91) and Ubuntu x64 (89/89). The six affected Windows x64 Debug tests and all five Windows x64 Release console checks passed.
 
 ## Findings
 
@@ -173,7 +178,7 @@ The [error-location regression](../Tests/neocore_error_locations.cpp) covers sho
 
 ## Next review
 
-1. For **NC-024** and **NC-034**, compare the result and stack after debugger resume with uninterrupted execution. A passing CTest baseline on x64 did not catch these differences.
+1. For **NC-034**, compare the structured debugger stack with the textual error stack when a sort comparator fails. Inspect the comparator's arguments and locals at the exception stop.
 2. Platform coverage still open includes physical Android devices, packaged Unity players (including IL2CPP), macOS and iOS. ARM emulation and Unity Editor coverage establish different things.
 3. For NC-054, use a Windows case-insensitive volume and compare CLI and DAP output from the same saved source. Keep a case-sensitive filesystem with two distinct modules as the control.
 4. On the next revision, add the commit, platform, build configuration and observed result to the existing finding. Keep the ID when a case is fixed and link its regression test. Assign each new discrepancy the next consecutive ID.

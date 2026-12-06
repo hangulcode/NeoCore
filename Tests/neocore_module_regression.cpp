@@ -1,4 +1,5 @@
 ﻿#include "NeoCore.h"
+#include "NeoCoreCompiler.h"
 #include "NeoCoreModules.h"
 #include "NeoCoreHost.h"
 #include "NeoCoreConsoleAccess.h"
@@ -239,6 +240,48 @@ void CheckImportCache()
     }
 }
 
+void CheckNewlines()
+{
+    const char* endings[] = {"\r", "\n", "\r\n"};
+    for (const std::string newline : endings)
+    {
+        const std::string root = "// heading" + newline + "import worker;" + newline +
+            "export string Probe(){return worker.Read();}";
+        Sources modules;
+        modules["worker"] = "/* one" + newline + "two */" + newline + "// ignored" + newline +
+            "public string Read(){return \"a\\r\\nb\";}" + newline;
+        NeoCore::CompileOptions options;
+        options.moduleLoader = Loader(modules);
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile(root, error, "root.nc", true, options);
+        Check(bool(program), "comments end in in-memory entry and imported module: " + error.message);
+        if (program)
+        {
+            const auto result = program->Call("Probe");
+            Check(result.ok() && result.value.asString() == "a\r\nb", "escaped string preserves CR and LF");
+        }
+
+        modules["worker"] = "// heading" + newline + "public int Read(){" + newline + "    return \"bad\";" + newline + "}";
+        program = NeoCore::Program::Compile(root, error, "root.nc", false, options);
+        Check(!program && error.sourceName == "worker.nc" && error.line == 3 && error.column == 12,
+            "typed diagnostic retains module, line and byte column: " + error.message);
+
+        modules["worker"] = "// heading" + newline + "public string Read(){return \"a" + newline + "b\";}";
+        program = NeoCore::Program::Compile(root, error, "root.nc", true, options);
+        Check(!program && error.sourceName == "worker.nc" && error.line == 2 && error.column == 29 &&
+            error.message.find("raw newline") != std::string::npos, "raw newline in a string is rejected at opening quote");
+    }
+
+    const std::string mixed = "// one\r\n\r/* three\nfour */\rexport int Probe(){return missing;}";
+    NeoCore::StaticCompileResult checked;
+    Check(!NeoCore::CompileStaticSource(mixed, checked) && checked.errorLine == 5 && checked.errorColumn == 27,
+        "direct frontend reports mixed newline error at the original location");
+    std::vector<NeoCore::StaticDeclaration> declarations;
+    NeoCore::CollectStaticDeclarations(mixed, declarations);
+    Check(declarations.size() == 1 && declarations[0].offset == mixed.find("Probe"),
+        "tooling declaration offset is an original byte offset after mixed line endings");
+}
+
 void CheckLocations()
 {
     Sources modules;
@@ -386,6 +429,7 @@ int main()
     CheckExecution(true);
     CheckRejections();
     CheckImportCache();
+    CheckNewlines();
     CheckLocations();
     CheckNativeModuleNames();
     CheckConsoleAccess(false);

@@ -110,6 +110,12 @@ cooperative time slice and instruction budget. Native callbacks must return befo
 the VM can act on a slice boundary. Preliminary global initialization retains its
 existing execution policy.
 
+An attached debugger can set a default instruction slice with
+`Debugger::SetSliceBudget`. That slice lets the debugger service requests between
+VM runs. Synchronous operations such as list sorting and regex matching may
+finish within a run. An explicit host instruction budget on `Call` or `Resume`
+takes precedence and enforces the usual restrictions on those operations.
+
 Resume a suspended instance before starting another call. `Cancel` abandons its
 pending execution; `Reset` recreates its script state. Do not reset or destroy an
 executing instance or access shared runtime state concurrently. Positive `sleep`

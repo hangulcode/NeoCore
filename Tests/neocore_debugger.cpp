@@ -136,7 +136,10 @@ int main()
         }
     }
     auto alienRuntime = Runtime::Create(error);
-    auto budgetProgram = runtime->Compile("export int Sum(){int sum=0;for(int i in 0,1000){sum+=i;}return sum;}", error, "budget.nc", true);
+    auto budgetProgram = runtime->Compile(
+        "export int Sum(){int sum=0;for(int i in 0,1000){sum+=i;}return sum;}"
+        "export bool Match(){return \"abc\".regex_match(\"abc\");}"
+        "export bool MatchLater(){Sum();return Match();}", error, "budget.nc", true);
     Check(budgetProgram != nullptr, "compile budgeted function");
     if (budgetProgram)
     {
@@ -150,6 +153,18 @@ int main()
             Check(result.suspended() && !debugger->IsPaused(*budgeted), "default debugger budget also yields Resume");
             result = budgeted->Resume(0.0, 100000);
             Check(result.ok() && !result.suspended() && result.value.asInt() == 499500, "explicit Resume budget overrides debugger default and preserves return");
+            result = budgeted->Call("Match");
+            Check(result.ok() && !result.suspended() && result.value.asBool(), "debugger slice permits synchronous operations in typed Call");
+            ExecutionLimits limits;
+            limits.instructionBudget = 16;
+            result = budgeted->Call("Match", {}, limits);
+            Check(!result.ok() && result.error.message.find("time-limited execution") != std::string::npos,
+                "explicit Call budget equal to the debugger slice still restricts synchronous operations");
+            result = budgeted->Call("MatchLater");
+            Check(result.suspended(), "yield before regex in typed Call");
+            result = budgeted->Resume(0.0, 100000);
+            Check(!result.ok() && result.error.message.find("time-limited execution") != std::string::npos,
+                "explicit Resume budget still restricts synchronous operations");
             debugger->Detach(*budgeted);
             result = budgeted->Call("Sum");
             Check(result.ok() && !result.suspended() && result.value.asInt() == 499500, "detach clears default debugger budget");

@@ -278,6 +278,12 @@ struct InstanceRec
     // 외부 엔진이 보관 중인 캡처 콜백. Instance Reset/Destroy 전에 무효화해 핸들
     // 소멸자가 이미 파괴된 worker를 건드리지 않게 한다.
     std::unordered_set<FunctionRef*> closureHandles;
+
+    // 호스트 예산은 동기 콜백까지 제한한다. 디버거의 기본 예산은 바깥 실행만 분할한다.
+    void SetExecutionBudget(uint32_t hostBudget) const
+    {
+        worker->SetInstructionBudget(hostBudget ? hostBudget : debugSliceBudget, hostBudget != 0);
+    }
 };
 
 struct FunctionRef
@@ -1134,7 +1140,7 @@ RunStatus RuntimeImpl::RunGlobalInit(InstanceHandle h)
     FlushPendingCall(inst);
     if (inst->worker->GetExecutionState() != NeoExecutionState::Idle) return RunStatus::Failed;
     inst->worker->SetTimeout(-1, NEO_DEFAULT_CHECKOP);
-    inst->worker->SetInstructionBudget(inst->debugSliceBudget, false);
+    inst->SetExecutionBudget(0);
     BeginCallError(inst); // 스티키 VM 에러 제거(이번 실행 사유만 남김)
     std::vector<BoundaryValue> args;
     const RunStatus status = mapExecStatus(inst->worker->ExecuteTop(0, args));
@@ -1256,7 +1262,7 @@ RunStatus RuntimeImpl::Resume(InstanceHandle h, const ResumeDesc& desc)
     InstanceRec* inst = resolveInstance(h);
     if (!inst || inst->lifecycleBusy || inst->armedSeq || inst->worker->IsInterpreterRunning()) return RunStatus::Failed;
     if (inst->hostCallPending) return RunStatus::Failed;
-    inst->worker->SetInstructionBudget(desc.instructionBudget);
+    inst->SetExecutionBudget(desc.instructionBudget);
     return ResumeInstanceExecution(inst);
 }
 bool RuntimeImpl::Cancel(InstanceHandle h)
@@ -1885,7 +1891,7 @@ RunStatus Invocation::invoke()
             if (!nested)
             {
                 w->SetTimeout(timeoutMs, NEO_DEFAULT_CHECKOP);
-                w->SetInstructionBudget(budget);
+                inst->SetExecutionBudget(budget);
             }
             if (nested) w->BeginNestedScriptCall();
             execStatus = w->RunHostCall(fid, args, closure.GetType() == VAR_CLOSURE ? &closure : nullptr, &completedResult);
@@ -2202,7 +2208,7 @@ public:
         if (!w || w->IsInterpreterRunning() || w->GetExecutionState() == NeoExecutionState::Idle) return RunStatus::Failed;
         InstanceRec* inst = m_rt->resolveInstance(i);
         if (inst->hostCallPending || inst->armedSeq) return RunStatus::Failed;
-        w->SetInstructionBudget(inst->debugSliceBudget, false);
+        inst->SetExecutionBudget(0);
         return mapExecStatus(w->ResumeTop());
     }
     void SetSliceBudget(InstanceHandle i, uint64_t budget) override {

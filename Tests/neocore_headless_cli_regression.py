@@ -113,6 +113,9 @@ Check(Services.UserData.GetInt("absent")==7);
 struct Data{string name;int value;};
 Data loaded=system.jsonDecode<Data>(Services.Resource.LoadText("data.json"));
 Check(loaded.name=="테스트"&&loaded.value==7);
+string nulText=Services.Resource.LoadText("nul.txt");
+Check(nulText.len()==3&&nulText.sub(0,3).codepoint(2)==66);
+Check(nulText.find(Services.Resource.LoadText("other-nul.txt"))==-1);
 GameObject child=this.FindChildByRID("child");
 child.Position.x=3;
 Check(child.Position.x==3&&child.Id==this.Id);
@@ -142,6 +145,8 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     app = root / "main.nc"
     app.write_text(application, encoding="utf-8-sig")
     (root / "data.json").write_text(json.dumps({"name": "테스트", "value": 7}, ensure_ascii=False), encoding="utf-8-sig")
+    (root / "nul.txt").write_bytes(b"A\0B")
+    (root / "other-nul.txt").write_bytes(b"A\0C")
     base = ["--host", schema, "--host-impl", impl, "--resource-root", root]
     for debug in ([], ["--debug"]):
         result = run(*base, *debug, "--file", app)

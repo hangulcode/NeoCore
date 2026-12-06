@@ -143,6 +143,54 @@ void Runtime(const std::string& source, bool success, bool debug)
     if (!success && debug) Check(result.error.line>0,"runtime failure keeps its source location");
 }
 
+// 호스트에서 길이를 지정해 넘긴 문자열의 NUL과 그 뒤의 글자가 반환값에도 남는지 확인한다.
+void EmbeddedNulStrings(bool debug)
+{
+    const std::string nul(1, '\0');
+    const std::string first = u8"\uD55C";
+    const std::string content = first + nul + "aB" + nul;
+    const std::string input = " " + content + " ";
+    const std::string replacement = "!" + nul;
+    struct Case { const char* name; const char* expression; std::string expected; };
+    const Case cases[] = {
+        {"Slice", "s.sub(1, 5)", content},
+        {"SliceNul", "s.sub(5, 1)", nul},
+        {"Upper", "s.upper()", " " + first + nul + "AB" + nul + " "},
+        {"Lower", "s.lower()", " " + first + nul + "ab" + nul + " "},
+        {"Trim", "s.trim()", content},
+        {"TrimLeft", "s.ltrim()", content + " "},
+        {"TrimRight", "s.rtrim()", " " + content},
+        {"Replace", "s.replace(key, value)", " " + first + replacement + "aB" + nul + " "},
+        {"ReplaceAll", "s.replaceAll(key, value)", " " + first + replacement + "aB" + replacement + " "},
+        {"SplitAtNul", "s.split(key)[1]", "aB"},
+        {"SplitKeepsNul", "s.split(\"B\")[0]", " " + first + nul + "a"},
+        {"RegexCapture", "s.regex_search(key)[0]", nul},
+        {"RegexReplace", "s.regex_replace(key, value)", " " + first + replacement + "aB" + replacement + " "}
+    };
+    std::string source = "export int Find(string s, string key){return s.find(key);}\n";
+    for (const Case& entry : cases)
+        source += std::string("export string ") + entry.name + "(string s, string key, string value){return "
+            + entry.expression + ";}\n";
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(source, error, "embedded-nul.nc", debug);
+    Check(bool(program), "compile embedded-NUL string methods: " + error.message);
+    if (!program) return;
+    using NeoCore::Scalar;
+    const auto sourceValue = Scalar::String(input);
+    for (const Case& entry : cases)
+    {
+        const auto result = program->Call(entry.name, {sourceValue, Scalar::String(nul), Scalar::String(replacement)});
+        Check(result.ok() && result.value.kind() == Scalar::Kind::String && result.value.asString() == entry.expected,
+            std::string(entry.name) + " preserves all bytes: " + result.error.message);
+    }
+    const auto found = program->Call("Find", {sourceValue, Scalar::String(nul + " ")});
+    Check(found.ok() && found.value.kind() == Scalar::Kind::Int && found.value.asInt() == 5,
+        "find returns the character index of the entire matching needle");
+    const auto missing = program->Call("Find", {sourceValue, Scalar::String(nul + "C")});
+    Check(missing.ok() && missing.value.kind() == Scalar::Kind::Int && missing.value.asInt() == -1,
+        "find rejects a needle differing after NUL");
+}
+
 void NumericAndNullable(bool debug)
 {
     NeoCore::TypeRegistry types;
@@ -197,6 +245,8 @@ int main()
     NeoCore::StaticCompileResult result;
     Check(!NeoCore::CompileStaticSource("Vector3 v;int i=0;print(v[i]);",result),
         "unsupported dynamic vector indexing remains a compile error");
+    EmbeddedNulStrings(false);
+    EmbeddedNulStrings(true);
     NumericAndNullable(false);
     NumericAndNullable(true);
     std::printf("NeoCore builtin contracts: %d checks, %d failures\n",checks,failures);

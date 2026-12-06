@@ -82,8 +82,7 @@ struct neo_libs
 		p1 = utf_string::UTF8_OFFSET(*p, 0, p1);
 		p2 = utf_string::UTF8_OFFSET(*p, p1, p2) - p1;
 
-		std::string sTempString = p->substr(p1, p2);
-		pN->ReturnValue(sTempString.c_str());
+		pN->Var_SetStringA(pN->GetReturnVar(), p->substr(p1, p2));
 		return true;
 	}
 	static bool Str_len(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -111,9 +110,7 @@ struct neo_libs
 		ValueRef needle = pN->GetStack(1);
 		assert(needle.GetType() == VAR_STRING || needle.GetType() == VAR_NONE);
 		if (needle.GetType() == VAR_NONE) return false;
-		const char* p2 = needle->_str->_str.c_str();
-
-		const size_t found = p->find(p2);
+		const size_t found = p->find(needle->_str->_str);
 		int iFind = found == std::string::npos ? -1 : utf_string::UTF8_INDEX2OFFSET(*p, (int)found);
 		pN->ReturnValue((int)iFind);
 		return true;
@@ -124,8 +121,8 @@ struct neo_libs
 		assert(args == 0);
 
 		std::string str = pVar->_str->_str;
-		std::transform(str.begin(), str.end(), str.begin(), ::toupper);
-		pN->ReturnValue(str.c_str());
+		std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) { return ::toupper(c); });
+		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
 	static bool Str_lower(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -134,8 +131,8 @@ struct neo_libs
 		assert(args == 0);
 
 		std::string str = pVar->_str->_str;
-		std::transform(str.begin(), str.end(), str.begin(), ::tolower);
-		pN->ReturnValue(str.c_str());
+		std::transform(str.begin(), str.end(), str.begin(), [](unsigned char c) { return ::tolower(c); });
+		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
 	static bool Str_trim(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -147,7 +144,7 @@ struct neo_libs
 		std::string str = pVar->_str->_str;
 		str = str.erase(str.find_last_not_of(drop) + 1);
 		str = str.erase(0, str.find_first_not_of(drop));
-		pN->ReturnValue(str.c_str());
+		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
 	static bool Str_ltrim(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -158,7 +155,7 @@ struct neo_libs
 		std::string drop = " ";
 		std::string str = pVar->_str->_str;
 		str = str.erase(0, str.find_first_not_of(drop));
-		pN->ReturnValue(str.c_str());
+		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
 	static bool Str_rtrim(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -169,7 +166,7 @@ struct neo_libs
 		std::string drop = " ";
 		std::string str = pVar->_str->_str;
 		str = str.erase(str.find_last_not_of(drop) + 1);
-		pN->ReturnValue(str.c_str());
+		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
 	static bool Str_replace(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -191,7 +188,7 @@ struct neo_libs
 			CheckRuntimeStringGrowth(str.size() - pFind->_str->_str.size(), pReplace->_str->_str.size());
 			str.replace(found, pFind->_str->_str.length(), pReplace->_str->_str);
 		}
-		pN->ReturnValue(str.c_str());
+		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
 	static bool Str_replaceAll(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -223,7 +220,7 @@ struct neo_libs
 		}
 		CheckRuntimeStringGrowth(result.size(), source.size() - begin);
 		result.append(source, begin, std::string::npos);
-		pN->ReturnValue(result.c_str());
+		pN->Var_SetStringA(pN->GetReturnVar(), result);
 		return true;
 	}
 	// 결과를 완성한 뒤 반환 슬롯에 기록해 수신자와 슬롯이 겹치는 경우를 보호한다.

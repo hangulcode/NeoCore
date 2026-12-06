@@ -24,6 +24,18 @@
 
 namespace NeoCore
 {
+const std::string& NormalizeScriptNewlines(const std::string& source, std::string& storage)
+{
+    storage.clear();
+    for (std::size_t i = source.find('\r'); i != std::string::npos; i = source.find('\r', i + 1))
+    {
+        if (i + 1 < source.size() && source[i + 1] == '\n') continue;
+        if (storage.empty()) storage = source;
+        storage[i] = '\n';
+    }
+    return storage.empty() ? source : storage;
+}
+
 namespace
 {
 
@@ -4773,7 +4785,7 @@ const std::string* StaticDefineTable::Find(const char* text, std::size_t size) c
     return found == literals_.end() ? nullptr : &found->second;
 }
 
-bool StaticDefineTable::Expand(const std::string& source, std::vector<StaticDefineReplacement>& replacements,
+bool StaticDefineTable::Expand(const std::string& input, std::vector<StaticDefineReplacement>& replacements,
     std::string& error, int& line, int& column) const
 {
     replacements.clear(); error.clear(); line = column = 1;
@@ -4781,6 +4793,8 @@ bool StaticDefineTable::Expand(const std::string& source, std::vector<StaticDefi
     try
     {
         TokenTexts texts;
+        std::string normalized;
+        const std::string& source = NormalizeScriptNewlines(input, normalized);
         Lexer lexer(source, texts);
         Token token;
         while (lexer.Next(token, false))
@@ -4812,7 +4826,7 @@ bool ExpandStaticDefines(const std::string& source, const std::vector<CompileDef
     return table.Prepare(defines, error, line, column) && table.Expand(source, replacements, error, line, column);
 }
 
-bool CompileStaticSource(const std::string& source, StaticCompileResult& result, const HostSchema* hostSchema,
+bool CompileStaticSource(const std::string& input, StaticCompileResult& result, const HostSchema* hostSchema,
     const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
     const ScriptHostCompileConfig* scriptHost, const std::function<bool(int)>& implementationSource,
     const std::map<std::string, std::string>* diagnosticNames, std::vector<CompileDiagnostic>* unusedWarnings)
@@ -4831,6 +4845,8 @@ bool CompileStaticSource(const std::string& source, StaticCompileResult& result,
             if (!hostSchema->Validate(result.errorMessage)) return false;
             result.types = hostSchema->Types();
         }
+        std::string normalized;
+        const std::string& source = NormalizeScriptNewlines(input, normalized);
         if (diagnosticNames) result.types.SetDiagnosticNames(*diagnosticNames);
         std::vector<StaticDefineReplacement> replacements;
         if (defines && !ExpandStaticDefines(source, *defines, replacements, result.errorMessage, result.errorLine, result.errorColumn))
@@ -4867,9 +4883,11 @@ bool CompileStaticSource(const std::string& source, StaticCompileResult& result,
 
 // 편집 중인 문서는 문장이 미완성이어도 정적 타입 선언의 이름과 서명을 제공한다.
 // 타입 오류 판정은 CompileStaticSource가 담당하며 이 목록은 진단을 대체하지 않는다.
-void CollectStaticDeclarations(const std::string& source, std::vector<StaticDeclaration>& declarations)
+void CollectStaticDeclarations(const std::string& input, std::vector<StaticDeclaration>& declarations)
 {
     declarations.clear();
+    std::string normalized;
+    const std::string& source = NormalizeScriptNewlines(input, normalized);
     TokenTexts texts;
     std::vector<Token> tokens;
     try { tokens = Lexer(source, texts).Read(); }

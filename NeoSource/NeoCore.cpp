@@ -184,7 +184,6 @@ struct Instance::Impl
     bool suspended = false;
     unsigned executing = 0;
     Result initialization;
-    std::uint32_t debugSliceBudget = 0;
     NeoScript::Invocation pending;
     // 직전 jsonDecodeOr/jsonDecodeLenientOr 의 실패 이유. 성공하면 비어 있다.
     std::string jsonError;
@@ -1187,8 +1186,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
         }
     }
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing);
-    const std::uint32_t budget = limits.instructionBudget ? limits.instructionBudget : impl_->debugSliceBudget;
-    const NeoScript::RunStatus status = call.timeout(limits.timeoutMs).budget(budget).invoke();
+    const NeoScript::RunStatus status = call.timeout(limits.timeoutMs).budget(limits.instructionBudget).invoke();
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
         impl_->suspended = true;
@@ -1284,7 +1282,7 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
     if (!impl_->suspended) return Failure("instance has no suspended execution", impl_->sourceName);
     NeoScript::ResumeDesc desc;
     desc.deltaTime = static_cast<float>(deltaTime);
-    desc.instructionBudget = instructionBudget ? instructionBudget : impl_->debugSliceBudget;
+    desc.instructionBudget = instructionBudget;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing);
     impl_->suspended = false;
     const NeoScript::RunStatus status = impl_->runtime->Resume(impl_->instance, desc);

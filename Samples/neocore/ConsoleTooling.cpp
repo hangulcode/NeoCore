@@ -646,7 +646,7 @@ public:
         if (!instance || terminated || faultStopped) { running = false; return; }
         if (initial) SendOutput(noDebugMode ? "[NeoCore] Run started.\n" : "[NeoCore] Debug started.\n");
         StartCapture();
-        const NeoCore::Result result = initial ? instance->Run() : instance->Resume(0.0, 4096);
+        const NeoCore::Result result = initial ? instance->Run() : instance->Resume();
         const bool paused = dbg && dbg->IsPaused(*instance);
         running = result.suspended() && !paused && !pendingStop;
         if (running) { fflush(stdout); return; }
@@ -943,16 +943,24 @@ static bool IsNeoIdentifierChar(char c)
 		(c >= '0' && c <= '9') || c == '_';
 }
 
+static std::size_t LspLineStart(const std::string& source, int line)
+{
+    std::size_t begin = 0;
+    for (int current = 0; current < line; ++current)
+    {
+        const std::size_t end = source.find_first_of("\r\n", begin);
+        if (end == std::string::npos) return end;
+        begin = end + 1;
+        if (source[end] == '\r' && begin < source.size() && source[begin] == '\n') ++begin;
+    }
+    return begin;
+}
+
 static std::string GetLspLinePrefix(const std::string& source, int line, int character, bool wholePrefix = false)
 {
     if (line < 0 || character < 0) return "";
-    size_t begin = 0;
-    for (int current = 0; current < line; ++current)
-    {
-        begin = source.find('\n', begin);
-        if (begin == std::string::npos) return "";
-        ++begin;
-    }
+    const std::size_t begin = LspLineStart(source, line);
+    if (begin == std::string::npos) return "";
     size_t cursor = begin;
     int units = 0;
     while (cursor < source.size() && source[cursor] != '\n' && source[cursor] != '\r' && units < character)
@@ -998,7 +1006,7 @@ static const BuiltinInfo* FindLspSignature(const std::vector<BuiltinInfo>& built
     {
         char c = linePrefix[i];
         char next = i + 1 < linePrefix.size() ? linePrefix[i + 1] : 0;
-        if (lineComment) { if (c == '\n') lineComment = false; continue; }
+        if (lineComment) { if (c == '\r' || c == '\n') lineComment = false; continue; }
         if (blockComment) { if (c == '*' && next == '/') { blockComment = false; ++i; } continue; }
         if (quote)
         {
@@ -1198,13 +1206,8 @@ static std::string PathUri(std::string path)
 
 static int Utf16Column(const std::string& source, int line, int column)
 {
-    std::size_t begin = 0;
-    for (int current = 1; current < line; ++current)
-    {
-        begin = source.find('\n', begin);
-        if (begin == std::string::npos) return 0;
-        ++begin;
-    }
+    std::size_t begin = LspLineStart(source, line - 1);
+    if (begin == std::string::npos) return 0;
     if (begin == 0 && source.compare(0, 3, "\xef\xbb\xbf") == 0) begin = 3;
     const std::size_t end = begin + static_cast<std::size_t>(std::max(0, column - 1));
     int units = 0;

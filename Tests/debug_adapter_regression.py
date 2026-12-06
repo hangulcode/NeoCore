@@ -145,6 +145,14 @@ def run_tests(exe):
             lsp.raw({"jsonrpc": "2.0", "id": 6, "method": "textDocument/hover", "params": {
                 "textDocument": {"uri": uri}, "position": {"line": 1, "character": 1}}})
             assert "int Add" in lsp.wait(lambda m: m.get("id") == 6)["result"]["contents"]["value"]
+            cr_source = '// leading comment\rint Add(int a, int b){return a+b;}\rAdd(1, '
+            lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                "textDocument": {"uri": uri}, "contentChanges": [{"text": cr_source}]}})
+            lsp.raw({"jsonrpc": "2.0", "id": "cr-signature", "method": "textDocument/signatureHelp", "params": {
+                "textDocument": {"uri": uri}, "position": {"line": 2, "character": 7}}})
+            result = lsp.wait(lambda m: m.get("id") == "cr-signature")["result"]
+            assert result and result["activeParameter"] == 1, result
+            assert "int Add(int a, int b)" in result["signatures"][0]["label"], result
             source = 'import system; system.json'
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
                 "textDocument": {"uri": uri}, "contentChanges": [{"text": source}]}})
@@ -163,13 +171,16 @@ def run_tests(exe):
                 result = lsp.wait(lambda m: m.get("id") == request_id)["result"]
                 assert result and result["activeParameter"] == parameter, result
                 assert signature in result["signatures"][0]["label"], result
-            source = 'string text="한글😀"; int wrong="bad";'
-            lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-                "textDocument": {"uri": uri}, "contentChanges": [{"text": source}]}})
-            diagnostic = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
-                                  and m.get("params", {}).get("diagnostics"))["params"]["diagnostics"][0]
-            assert diagnostic["source"] == "NeoCore", diagnostic
-            assert diagnostic["range"]["start"]["character"] == len(source[:source.index('"bad"')].encode("utf-16-le")) // 2, diagnostic
+            bad_line = 'string text="한글😀"; int wrong="bad";'
+            for separator in ('\n', '\r\n', '\r'):
+                source = '// comment' + separator + bad_line
+                lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": uri}, "contentChanges": [{"text": source}]}})
+                diagnostic = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                                      and m.get("params", {}).get("diagnostics"))["params"]["diagnostics"][0]
+                assert diagnostic["source"] == "NeoCore", diagnostic
+                assert diagnostic["range"]["start"]["line"] == 1, diagnostic
+                assert diagnostic["range"]["start"]["character"] == len(bad_line[:bad_line.index('"bad"')].encode("utf-16-le")) // 2, diagnostic
             source = 'int value=1;'
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
                 "textDocument": {"uri": uri}, "contentChanges": [{"text": source}]}})
@@ -178,7 +189,7 @@ def run_tests(exe):
             assert cleared
             lsp.raw({"jsonrpc": "2.0", "method": "exit"})
             lsp.exit_cleanly()
-            checks += 11
+            checks += 14
 
             # 열린 모듈의 저장 전 변경을 모든 가져오기 루트에 반영하며 진단을 합친다.
             overlay = root / "overlay.nc"
@@ -542,6 +553,36 @@ def run_tests(exe):
             assert finished["event"] == "terminated", finished
             dap.exit_cleanly()
             checks += 2
+
+            # 중단점 직후와 자동 슬라이스 뒤에도 일반 실행처럼 동기 내장 함수를 쓸 수 있다.
+            sliced = root / "sliced-native.nc"
+            sliced.write_text(
+                "list<int> values=[3,1,2];\n"
+                "values.sort(fn(int a,int b)->bool {return a<b;});\n"
+                "int count=0;\n"
+                "for(int i in 0,12000){count+=1;}\n"
+                "map<int,int> scores={1:4,2:2};\n"
+                "scores.sort(fn(int a,int b)->bool {return a<b;});\n"
+                'if(count==12000 && values[0]==1 && scores.values()[0]==2 && "item42".regex_match("[a-z]+[0-9]+"))\n'
+                ' print("native-slice-ok");\n', encoding="utf-8")
+            for no_debug in (False, True):
+                dap = start()
+                initialize(dap)
+                if no_debug:
+                    reply = dap.response(dap.request("launch", {"program": str(sliced), "noDebug": True}))
+                    assert reply["success"], reply
+                else:
+                    reply = launch(dap, sliced, library, [{"line": 1}])
+                    assert reply["body"]["breakpoints"][0]["verified"], reply
+                    dap.response(dap.request("configurationDone"))
+                    dap.stop("breakpoint")
+                    assert dap.response(dap.request("continue"))["success"]
+                finished = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
+                assert finished["event"] == "terminated", finished
+                output = "".join(m["body"]["output"] for m in dap.history if m.get("event") == "output")
+                assert "native-slice-ok" in output, output
+                dap.exit_cleanly()
+                checks += 1
 
             # 실행 중 pause와 disconnect, 입력 EOF가 같은 스레드의 슬라이스 사이에서 처리된다.
             loop = root / "loop.nc"

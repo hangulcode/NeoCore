@@ -48,7 +48,8 @@ Strings support `len`, `sub(start, count = 2147483647)`, `codepoint(index = 0)`,
 `2147483647`, the current maximum supported string length, as `count`; the existing
 slice stops at the actual end of the string. Positions and counts use Unicode code
 points, not UTF-8 bytes. `start` is required. `codepoint()` is equivalent to
-`codepoint(0)` and returns the first Unicode code point as an `int`.
+`codepoint(0)` and returns the first Unicode code point as an `int`. An embedded
+U+0000 counts as one code point. String methods preserve it and search past it.
 
 ```cpp
 string suffix = "abcdef".sub(2); // "cdef"
