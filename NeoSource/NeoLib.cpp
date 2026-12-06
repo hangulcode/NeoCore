@@ -1324,6 +1324,9 @@ struct neo_libs
 		if (t == 1) return b;
 		// 부호가 다른 두 끝값의 차가 표현 범위를 벗어날 수 있다.
 		if ((a < 0 && b > 0) || (a > 0 && b < 0)) return (1 - t) * a + t * b;
+		// 끝값이 무한대이면 차가 무한대나 NaN이 되고, 가까운 끝값에서 더하는 식은 inf - inf 를 만든다.
+		// 이때는 가중 합으로 계산해 Lerp(0, inf, t)와 Lerp(inf, 0, t)가 0 < t < 1 에서 같은 무한대가 되게 한다.
+		if (!std::isfinite(b - a)) return (1 - t) * a + t * b;
 		return t <= 0.5 ? a + t * (b - a) : b + (1 - t) * (a - b);
 	}
 	static NS_FLOAT InverseLerpValue(NS_FLOAT a, NS_FLOAT b, NS_FLOAT v)

@@ -104,6 +104,9 @@ angle operations use radians, `deg` converts radians to degrees, and `rad` does 
 reverse. `Clamp` takes `(value, min, max)`, `Lerp` takes `(a, b, t)`, `InverseLerp`
 takes `(a, b, value)`, and `SmoothStep` takes `(edge0, edge1, value)`. `Lerp` and
 `InverseLerp` do not clamp their results; `quat_slerp` clamps `t` to `[0,1]`.
+`Lerp` and `Lerp3` return an infinite endpoint for every `t` strictly between 0
+and 1, whichever side it is on; two infinite endpoints of opposite sign give NaN.
+`Remap` follows the same rule for its output range.
 `Normalize3(value, fallback)` returns the fallback for a near-zero input;
 `quat_from_basis` requires nonzero basis vectors. Vectors retain float32 components and value
 semantics. `Length3`, `Distance3`, and `DistanceSquared3` compute their scalar

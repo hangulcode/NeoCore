@@ -73,6 +73,13 @@ const FloatCase floatCases[] = {
     {"math.Lerp(1.0e20, 1, 1)", 1, 0},
     {"math.Lerp(1.0e308, -1.0e308, 0)", 1e308, 0},
     {"math.Lerp(-1.0e308, 1.0e308, 0.5)", 0, 0},
+    // 무한대 끝값은 어느 쪽에 있어도 0 < t < 1 에서 그 무한대를 돌려준다. 비교 결과를 유한한 값으로 바꿔 확인한다.
+    {"(math.Lerp(0, math.exp(1000), 0.75) == math.exp(1000) ? 1.0 : 0.0)", 1, 0},
+    {"(math.Lerp(math.exp(1000), 0, 0.25) == math.exp(1000) ? 1.0 : 0.0)", 1, 0},
+    {"(math.Lerp(0, -math.exp(1000), 0.75) == -math.exp(1000) ? 1.0 : 0.0)", 1, 0},
+    {"(math.Lerp(math.exp(1000), math.exp(1000), 0.5) == math.exp(1000) ? 1.0 : 0.0)", 1, 0},
+    {"(math.Remap(0.75, 0, 1, 0, math.exp(1000)) == math.exp(1000) ? 1.0 : 0.0)", 1, 0},
+    {"math.Lerp(5, math.exp(1000), 0)", 5, 0},
     {"math.Lerp3(Vector3(30000,0,0), Vector3(0.001,0,0), 1).x", static_cast<double>(0.001f), 0},
     {"math.Remap(100, 0, 100, 10, 0.1)", 0.1, 0},
     {"math.Repeat(-5, 3)", 1, 0},
