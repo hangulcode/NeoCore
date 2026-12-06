@@ -238,7 +238,7 @@ RegexResult RegexEngine::Run(const std::string& subject, const std::string& patt
         copied = offsets[1];
         search = copied;
         retryNonempty = offsets[0] == offsets[1];
-        if (search == subject.size()) break;
+        if (retryNonempty && search == subject.size()) break;
     }
     if (operation == 2) Append(result.text, subject, copied, subject.size() - copied);
     return result;

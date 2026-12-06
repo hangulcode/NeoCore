@@ -192,6 +192,22 @@ void EmbeddedNulStrings(bool debug)
         "find rejects a needle differing after NUL");
 }
 
+void RegexMatchesAtEnd()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(
+        "export string Replace(string s,string pattern){return s.regex_replace(pattern,\"#\");}", error);
+    Check(bool(program), "compile regex replacement: " + error.message);
+    if (!program) return;
+    struct Case { const char* input; const char* pattern; const char* expected; };
+    const Case cases[] = {{"a", "a*", "##"}, {"a", "a+", "#"}, {"", "a*", "#"}, {"ab", "", "#a#b#"}};
+    for (const auto& c : cases)
+    {
+        auto value = program->Call("Replace", {NeoCore::Scalar::String(c.input), NeoCore::Scalar::String(c.pattern)});
+        Check(value.ok() && value.value.asString() == c.expected, std::string("regex replacement: ") + c.pattern);
+    }
+}
+
 void StringCaseLocales()
 {
     NeoCore::Error error;
@@ -289,6 +305,7 @@ int main()
         "unsupported dynamic vector indexing remains a compile error");
     EmbeddedNulStrings(false);
     EmbeddedNulStrings(true);
+    RegexMatchesAtEnd();
     StringCaseLocales();
     NumericAndNullable(false);
     NumericAndNullable(true);
