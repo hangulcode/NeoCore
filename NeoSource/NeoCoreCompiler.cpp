@@ -1372,7 +1372,7 @@ struct Symbol
     TypeId type;
     bool constant;
     const ConstantValue* constantValue = nullptr;
-    bool boxed = false, parameter = false, invalid = false;
+    bool boxed = false, parameter = false, foreachVariable = false, invalid = false;
     bool hostGlobal = false;
     bool fileGlobal = false;
     std::size_t hostGlobalIndex = 0;
@@ -1383,6 +1383,7 @@ struct Symbol
     std::size_t functionBody = 0;
     std::string defaultValue;
     int functionDepth = 0;
+    std::string BoxedInputName() const { return backendName + (foreachVariable ? "_input" : "$input"); }
     Symbol(TypeId t, bool c, const Token& n) : type(t), constant(c), name(n) {}
 };
 
@@ -2050,6 +2051,7 @@ private:
     {
         for (Symbol& symbol : symbols_)
         {
+            const bool boxedInput = symbol.boxed && (symbol.parameter || symbol.foreachVariable);
             if (!symbol.constant)
             {
                 symbol.storageId = result_.typedIR.storageSymbols.size() + 1;
@@ -2059,11 +2061,11 @@ private:
                 storage.boxed = false;
                 storage.parameter = symbol.parameter && !symbol.boxed;
                 result_.typedIR.storageSymbols.push_back(storage);
-                if (symbol.parameter && symbol.boxed)
+                if (boxedInput)
                 {
-                    storage.backendName += "$input";
+                    storage.backendName = symbol.BoxedInputName();
                     storage.type = symbol.type;
-                    storage.parameter = true;
+                    storage.parameter = symbol.parameter;
                     result_.typedIR.storageSymbols.push_back(storage);
                 }
             }
@@ -2082,7 +2084,7 @@ private:
                 result_.globals.push_back(global);
             }
             if (symbol.backendName != symbol.name.text) edits_.push_back(Edit(symbol.name.begin, symbol.name.end,
-                symbol.backendName + (symbol.parameter && symbol.boxed ? "$input" : "")));
+                boxedInput ? symbol.BoxedInputName() : symbol.backendName));
             if (symbol.parameter)
             {
                 // 인자 슬롯은 벡터 저장형으로 고정하고 성분 쓰기용 셀은 별도 지역 슬롯에 둔다.
@@ -3514,7 +3516,9 @@ private:
             {
                 const Parameter& parameter = statement.parameters[i];
                 if (parameter.type.type != expected[i]) Fail(parameter.name, "foreach variable type must exactly match the element type");
-                variables.push_back(&Define(parameter.name, expected[i], false));
+                Symbol& variable = Define(parameter.name, expected[i], false);
+                variable.foreachVariable = true;
+                variables.push_back(&variable);
                 ReplaceType(parameter.type, i == 0 ? "var" : "");
             }
             ++loopDepth_;
@@ -3526,8 +3530,13 @@ private:
                 std::string value;
                 if (source == types_.String()) value = "tostring(" + symbol->backendName + ")";
                 else if (IsStruct(symbol->type)) value = Helper("clone", symbol->type) + "(" + symbol->backendName + ")";
-                if (symbol->boxed) value = Intrinsic("cellnew", symbol->name.line) + "(" + symbol->backendName + ")";
-                if (!value.empty()) initialization += symbol->backendName + "=" + value + ";";
+                if (symbol->boxed)
+                {
+                    // 반복 명령은 원소 타입의 입력 슬롯에 쓴다. 성분 쓰기용 셀은 본문의 별도 지역 변수다.
+                    initialization += "var " + symbol->backendName + "=" + Intrinsic("cellnew", symbol->name.line)
+                        + "(" + symbol->BoxedInputName() + ");";
+                }
+                else if (!value.empty()) initialization += symbol->backendName + "=" + value + ";";
             }
             if (!initialization.empty())
             {

@@ -1051,8 +1051,11 @@ All sets reject null elements, including `set<string>`. This applies to construc
 
 `foreach (T value in collection)` iterates lists, arrays, or sets. Map iteration
 uses `foreach (K key, V value in map)`; use `map.values()` to iterate values alone.
-Iteration variable types must match exactly. Struct iteration variables are
-independent value copies. `foreach (string character in text)` produces one
+Iteration variable types must match exactly. Struct, vector and quaternion
+iteration variables are independent value copies. In a loop over a list or array
+of vectors, `v.z = 8` changes only `v`. The same rule applies to the value in
+`foreach (int key, Vector3 v in pointsById)`.
+`foreach (string character in text)` produces one
 ordinary string per Unicode code point, suitable for subsequent string methods.
 
 Lists and maps retain reference semantics: assignments, by-value parameters, and

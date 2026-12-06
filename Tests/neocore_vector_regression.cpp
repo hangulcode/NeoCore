@@ -120,6 +120,81 @@ static void CheckCopiesAndReferences(bool debug)
         10, "struct and field arguments are separate values", debug);
 }
 
+static void CheckForeachCopies(bool debug)
+{
+    ExpectBool(R"(
+        list<Vector3> points=[Vector3(1,2,3),Vector3(4,5,6)];
+        int visits=0;
+        bool localOK=true;
+        foreach(Vector3 v in points){
+            float originalZ=v.z;
+            v.z=8;
+            localOK=localOK && v.z==8 && v.x==originalZ-2 && v.y==originalZ-1;
+            visits++;
+        }
+        export bool Probe(){
+            Vector3 a=points[0]; Vector3 b=points[1];
+            return localOK && visits==2 && a.x==1 && a.y==2 && a.z==3 && b.x==4 && b.y==5 && b.z==6;
+        }
+    )", true, "file-scope foreach list Vector3 component writes are local", debug);
+    ExpectBool(R"(
+        export bool Probe(){
+            array<Vector4> points=array<Vector4>(2);
+            points[0]=Vector4(1,2,3,4);
+            points[1]=Vector4(5,6,7,8);
+            int visits=0;
+            foreach(Vector4 v in points){
+                float oldW=v.w++;
+                if(v.w!=oldW+1 || v.x!=oldW-3 || v.y!=oldW-2 || v.z!=oldW-1)return false;
+                visits++;
+            }
+            Vector4 a=points[0]; Vector4 b=points[1];
+            return visits==2 && a.x==1 && a.y==2 && a.z==3 && a.w==4
+                && b.x==5 && b.y==6 && b.z==7 && b.w==8;
+        }
+    )", true, "foreach array Vector4 postfix update is local", debug);
+    ExpectBool(R"(
+        export bool Probe(){
+            map<string,Vector3> points={"left":Vector3(1,2,3),"right":Vector3(4,5,6)};
+            int visits=0;
+            foreach(string key,Vector3 v in points){
+                float originalZ=v.z;
+                v.z+=10;
+                Vector3 stored=points[key];
+                if(v.z!=originalZ+10 || stored.z!=originalZ || v.x!=stored.x || v.y!=stored.y)return false;
+                visits++;
+            }
+            Vector3 left=points["left"]; Vector3 right=points["right"];
+            return visits==2 && left.x==1 && left.y==2 && left.z==3
+                && right.x==4 && right.y==5 && right.z==6;
+        }
+    )", true, "foreach map Vector3 component writes preserve keyed values", debug);
+    ExpectBool(R"(
+        export bool Probe(){
+            map<int,Quaternion> rotations={1:Quaternion(1,2,3,4),5:Quaternion(5,6,7,8)};
+            int visits=0;
+            foreach(int key,Quaternion q in rotations){
+                q.x+=10;
+                if(q.w!=key || q.x!=key+11 || q.y!=key+2 || q.z!=key+3)return false;
+                visits++;
+            }
+            Quaternion a=rotations[1]; Quaternion b=rotations[5];
+            return visits==2 && a.w==1 && a.x==2 && a.y==3 && a.z==4
+                && b.w==5 && b.x==6 && b.y==7 && b.z==8;
+        }
+    )", true, "foreach map quaternion update preserves keyed values", debug);
+    ExpectBool(R"(
+        export bool Probe(){
+            list<Vector2> points=[Vector2(2,3)];
+            foreach(Vector2 v in points){
+                v.y=9;
+                return v.x==2 && v.y==9 && points[0].x==2 && points[0].y==3;
+            }
+            return false;
+        }
+    )", true, "foreach Vector2 update preserves the source during iteration", debug);
+}
+
 static void CheckOrder(bool debug)
 {
     ExpectFloat("Vector3 g=Vector3(1,2,3);int Change(){g.x=9;return 0;}float Read(Vector3 v,int unused){return v.x;}export float Probe(){return Read(g,Change())*10+g.x;}",
@@ -343,6 +418,7 @@ int main()
         const bool debug = mode != 0;
         CheckValues(debug);
         CheckCopiesAndReferences(debug);
+        CheckForeachCopies(debug);
         CheckOrder(debug);
         CheckArithmetic(debug);
         CheckStorage(debug);
