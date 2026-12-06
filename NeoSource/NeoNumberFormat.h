@@ -51,7 +51,7 @@ struct ScopedClassicLocale
 inline void FormatRoundTripNumber(double value, char (&text)[64])
 {
 #ifdef _WIN32
-    _snprintf_l(text, sizeof(text), "%.17g", round_trip_detail::ClassicLocale().handle, value);
+    _sprintf_s_l(text, sizeof(text), "%.17g", round_trip_detail::ClassicLocale().handle, value);
 #else
     const round_trip_detail::ScopedClassicLocale scope;
     std::snprintf(text, sizeof(text), "%.17g", value);
