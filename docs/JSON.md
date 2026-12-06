@@ -118,6 +118,11 @@ the failure (`$.version: unexpected end of data at byte 16`). A struct with seve
 problems reports the first one in declaration order: missing fields first, then the
 first unknown key.
 
+When a path is too long to display, the diagnostic shortens the path at a UTF-8
+character boundary and adds `...` before the reason. For example, the suffix
+`: integer outside int64 range` is preserved in both a runtime error and
+`system.jsonError()`. Valid object keys can be longer than their displayed paths.
+
 ### Strict and lenient struct decoding
 
 For a struct target the decoder walks the declared fields in order:

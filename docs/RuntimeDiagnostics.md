@@ -18,8 +18,10 @@ contains the function name, source name, line, column, function ID and instructi
 index. Script frames across synchronous host reentry are preserved. Generated
 property helper frames with hidden debug locations are omitted. Module names and
 lines are translated back to their source files, including after image reload.
-The formatted `error.message` also includes these frames and prints `[IP(index)]`
-for every frame, even when debug metadata is absent.
+The formatted VM error message can contain up to 1,023 UTF-8 bytes, including
+the reason, instruction location and rendered stack. A long reason can leave room
+for only part of the stack. Use `Result.error.stackTrace` to read every captured
+frame and its instruction index, even when debug metadata is absent.
 The C++ `Error` layout has changed; rebuild embedding applications with the updated
 headers and library together. The C ABI's existing error-message accessor is unchanged.
 

@@ -44,6 +44,19 @@ inline size_t AppendDiagnostic(char* buffer, size_t capacity, size_t used, const
 	return capacity;
 }
 
+// JSON은 경로와 실패 원인을 따로 받아 원인과 뒤따를 VM 위치가 남도록 경로부터 줄인다.
+inline void FormatJsonDiagnostic(char (&message)[DiagnosticCapacity], const char* path, size_t length,
+    const char* reason, size_t reasonSize)
+{
+    const size_t available = MaxDiagnosticReason - 2;
+    const size_t pathLimit = available - (reasonSize < available - 3 ? reasonSize : available - 3);
+    const bool shorten = length > pathLimit;
+    const size_t count = shorten ? DiagnosticPrefix(path, pathLimit - 3) : length;
+    const size_t shown = reasonSize < DiagnosticCapacity ? reasonSize : static_cast<size_t>(DiagnosticCapacity);
+    AppendDiagnostic(message, MaxDiagnosticReason + 1, 0, "%.*s%s: %.*s",
+        static_cast<int>(count), path, shorten ? "..." : "", static_cast<int>(shown), reason);
+}
+
 inline void CheckRuntimeStringSize(size_t size)
 {
 	if (size > static_cast<size_t>(INT_MAX))

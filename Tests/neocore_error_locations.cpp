@@ -41,7 +41,7 @@ void CheckKeyDiagnostic(const std::string& text, const std::string& prefix, cons
         "ellipsis follows a complete UTF-8 character from the original key");
 }
 
-void FormattedDiagnostics(NeoCore::Instance& instance, bool debug)
+void FormattedDiagnostics(NeoCore::Program& program, NeoCore::Instance& instance, bool debug)
 {
     using namespace NeoCore;
     SetLogHandler(nullptr, CaptureError);
@@ -68,10 +68,47 @@ void FormattedDiagnostics(NeoCore::Instance& instance, bool debug)
     }
     const std::string longKey(8192, 'k');
     const Result valid = instance.Call("Decode", {Scalar::String("{\"" + longKey + "\":7}")});
-    Check(valid.ok(), "long keys remain valid JSON input");
+    Check(valid.ok() && valid.value.Contains(Scalar::String(longKey)), "valid JSON retains the complete long key");
     const Result sibling = instance.Call("Decode", {Scalar::String("{\"" + longKey + "\":7,\"bad\":false}")});
     Check(!sibling.ok() && sibling.error.message.find("$.bad: expected int") == 0,
         "a sibling error starts with its own JSON path");
+
+    const std::string overflowReason = ": integer outside int64 range";
+    const std::string syllable = u8"\uD55C";
+    std::string key;
+    for (int i = 0; i < 500; ++i) key += syllable;
+    const std::string json = "{\"" + key + "\":9223372036854775808}";
+    loggedError.clear();
+    const Result strict = instance.Call("Decode", {Scalar::String(json)});
+    Check(!strict.ok(), "raw integer overflow fails strict decoding");
+    CheckKeyDiagnostic(strict.error.message, "$.", key, overflowReason, 0, syllable.size());
+    CheckKeyDiagnostic(loggedError, "$.", key, overflowReason, 0, syllable.size());
+    if (debug) Check(strict.error.line == 39 && strict.error.sourceName == "error-locations.nc",
+        "raw integer overflow retains the script call site");
+    const std::string detail = strict.error.message.substr(0, strict.error.message.find(" : IP("));
+    const Result fallback = instance.Call("FallbackError", {Scalar::String(json)});
+    Check(fallback.ok() && fallback.value.asString() == detail,
+        "fallback returns the same bounded path and integer overflow reason");
+    Error error;
+    program.ParseJson("map<string, int>", json, error);
+    Check(!error.ok() && error.message == detail, "host ParseJson returns the same bounded overflow diagnostic");
+    program.ParseJson("map<string, int>", "{\"a.b\":9223372036854775808}", error);
+    Check(error.message == "$[\"a.b\"]" + overflowReason, "raw JSON retains short quoted key paths");
+
+    std::string malformed = "{\"\\u006deta";
+    for (int i = 0; i < 1200; ++i) malformed += "\\ud55c";
+    malformed += "\":";
+    const std::string syntaxReason = "...: unexpected character, expected a JSON value at byte " + std::to_string(malformed.size());
+    malformed += "?}";
+    program.ParseJson("map<string, int>", malformed, error);
+    const std::string prefix = "$.meta";
+    const std::size_t cut = error.message.find(syntaxReason);
+    Check(error.message.size() <= 1023 && cut != std::string::npos && cut + syntaxReason.size() == error.message.size()
+        && cut >= prefix.size() + syllable.size() && error.message.compare(0, prefix.size(), prefix) == 0
+        && key.compare(0, cut - prefix.size(), error.message, prefix.size(), cut - prefix.size()) == 0
+        && (cut - prefix.size()) % syllable.size() == 0, "escaped JSON path retains whole characters and the syntax error byte offset");
+    const Result syntax = instance.Call("FallbackError", {Scalar::String(malformed)});
+    Check(syntax.ok() && syntax.value.asString() == error.message, "fallback exposes the bounded syntax error from the raw parser");
     SetLogHandler(nullptr, nullptr);
 }
 
@@ -120,7 +157,9 @@ void RuntimeErrors(bool debug)
         "struct Data{map<string,float> values;};\n"
         "export string Encode(float value){return system.jsonEncode(Data({\"bad\":value}));}\n"
         "export map<string,int> Decode(string text){return system.jsonDecode<map<string,int>>(text);}\n"
-        "export int Lookup(string name){return numbers[name];}\n",
+        "export int Lookup(string name){return numbers[name];}\n"
+        "export string FallbackError(string text){map<string,int> v=system.jsonDecodeOr<map<string,int>>(text,null);"
+        "if(v==null)return system.jsonError();return \"\";}\n",
         error, "error-locations.nc", debug);
     Check(bool(program), "compile error cases: " + error.message);
     if (!program) return;
@@ -167,7 +206,7 @@ void RuntimeErrors(bool debug)
         const Result json = instance->Call("Encode", {Scalar::Float((std::numeric_limits<double>::infinity)())});
         Check(!json.ok() && json.error.message.find("$.values.bad:") != std::string::npos,
             "nested JSON encode errors include their path: " + json.error.message);
-        FormattedDiagnostics(*instance, debug);
+        FormattedDiagnostics(*program, *instance, debug);
         if (debug) { debugger->Detach(*instance); debugger->SetListener(nullptr); }
         instance.reset();
         if (image == 0)

@@ -899,23 +899,24 @@ void ModuleBundle::Translate(Error& error) const
             frame.line = origin.line;
         }
     }
-    if (!error.stackTrace.empty() && error.line > 0 && static_cast<std::size_t>(error.line) <= lines.size()) {
-        const auto header = error.message.rfind(" : IP(", error.message.rfind("\nScript Call Stack:"));
-        if (header != std::string::npos) {
-            const auto end = error.message.find('\n', header);
-            const ModuleSourceLine& origin = lines[error.line - 1];
-            const auto marker = error.message.find(", Line(", header);
-            const auto close = marker == std::string::npos ? marker : error.message.find(')', marker);
-            if (close != std::string::npos && (end == std::string::npos || close < end))
-                error.message.replace(marker + 7, close - marker - 7, std::to_string(origin.line));
-        }
-    }
+    const bool hasLocation = error.line > 0 && static_cast<std::size_t>(error.line) <= lines.size();
+    const auto rawStack = error.message.rfind("\nScript Call Stack:");
+    const auto header = rawStack == std::string::npos ? std::string::npos : error.message.rfind(" : IP(", rawStack);
+    // 사용자 오류 본문에도 같은 문구가 있을 수 있다. VM이 마지막 스택 표제 바로 앞에 쓴 위치부터 변환한다.
+    const bool hasRawHeader = header != std::string::npos && error.message.find('\n', header) == rawStack;
     if (!error.stackTrace.empty()) {
         char detail[NeoScript::DiagnosticCapacity];
-        const auto marker = error.message.rfind("\nScript Call Stack:");
-        const auto length = std::min<std::size_t>(marker, error.message.size());
-        size_t used = NeoScript::AppendDiagnostic(detail, sizeof(detail), 0, "%.*s\nCall stack (innermost first):",
-            static_cast<int>(length), error.message.c_str());
+        const auto marker = hasRawHeader ? error.message.find(", Line(", header) : std::string::npos;
+        size_t used;
+        if (hasLocation && marker < rawStack && error.message[rawStack - 1] == ')') {
+            used = NeoScript::AppendDiagnostic(detail, sizeof(detail), 0, "%.*s%d)",
+                static_cast<int>(marker + 7), error.message.c_str(), lines[error.line - 1].line);
+        } else {
+            const auto length = hasRawHeader ? rawStack : error.message.size();
+            used = NeoScript::AppendDiagnostic(detail, sizeof(detail), 0, "%.*s",
+                static_cast<int>(length), error.message.c_str());
+        }
+        used = NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\nCall stack (innermost first):");
         for (const auto& frame : error.stackTrace) {
             if (used >= sizeof(detail)) break;
             used = NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\n  %s at %s:%u [IP(%d)]",
@@ -925,11 +926,9 @@ void ModuleBundle::Translate(Error& error) const
         if (error.stackTruncated) NeoScript::AppendDiagnostic(detail, sizeof(detail), used, "\n  ... middle frames omitted");
         error.message.assign(detail);
     }
-    if (error.line <= 0 || static_cast<std::size_t>(error.line) > lines.size()) return;
-    // VM이 붙인 위치 표기도 모듈 원본 행으로 되돌린다. 오류 본문의 임의 숫자는 바꾸지 않는다.
-    if (error.message.find("\nScript Call Stack:") != std::string::npos)
+    else if (hasLocation && hasRawHeader)
     {
-        std::size_t begin = 0;
+        std::size_t begin = header;
         while (begin < error.message.size())
         {
             const std::size_t newline = error.message.find('\n', begin);
@@ -956,6 +955,7 @@ void ModuleBundle::Translate(Error& error) const
             error.message += "...";
         }
     }
+    if (!hasLocation) return;
     const ModuleSourceLine& location = lines[static_cast<std::size_t>(error.line - 1)];
     error.sourceName = location.sourceName;
     error.line = location.line;

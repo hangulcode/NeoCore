@@ -20,22 +20,51 @@ struct HeldValue {
     ~HeldValue() { worker.Var_Release(&value); }
 };
 
-std::string Quote(const std::string& key) {
-    std::string out = "\"";
-    const char hex[] = "0123456789abcdef";
-    for (unsigned char c : key) {
-        if (c == '"' || c == '\\') { out += '\\'; out += char(c); }
-        else if (c < 32) { out += "\\u00"; out += hex[c >> 4]; out += hex[c & 15]; }
-        else out += char(c);
-    }
-    return out + '"';
-}
-std::string KeyPath(const std::string& parent, const std::string& key) {
+// 원문 JSON은 정상 순회 중에 경로를 조립하지 않는다. 오류·경고가 생긴 시점에만 부모 키와 인덱스를 따라간다.
+size_t AppendField(char (&buffer)[DiagnosticCapacity], size_t used, const std::string& key) {
+    if (used >= sizeof(buffer)) return used;
     auto first = [](unsigned char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128; };
     bool plain = !key.empty() && first(static_cast<unsigned char>(key[0]));
-    for (unsigned char c : key) plain = plain && (first(c) || (c >= '0' && c <= '9'));
-    return plain ? parent + '.' + key : parent + '[' + Quote(key) + ']';
+    for (unsigned char c : key) {
+        if (!plain || !(first(c) || (c >= '0' && c <= '9'))) { plain = false; break; }
+    }
+    const int shown = static_cast<int>(std::min<size_t>(key.size(), sizeof(buffer)));
+    if (plain) return AppendDiagnostic(buffer, sizeof(buffer), used, ".%.*s", shown, key.c_str());
+
+    used = AppendDiagnostic(buffer, sizeof(buffer), used, "[\"");
+    size_t begin = 0;
+    for (size_t i = 0; i < static_cast<size_t>(shown) && used < sizeof(buffer); ++i) {
+        const unsigned char c = static_cast<unsigned char>(key[i]);
+        if (c >= 32 && c != '"' && c != '\\') continue;
+        used = AppendDiagnostic(buffer, sizeof(buffer), used, "%.*s", static_cast<int>(i - begin), key.data() + begin);
+        if (c < 32) used = AppendDiagnostic(buffer, sizeof(buffer), used, "\\u%04x", static_cast<unsigned>(c));
+        else used = AppendDiagnostic(buffer, sizeof(buffer), used, "\\%c", c);
+        begin = i + 1;
+    }
+    return AppendDiagnostic(buffer, sizeof(buffer), used, "%.*s\"]", shown - static_cast<int>(begin), key.c_str() + begin);
 }
+
+struct JsonPath {
+    const JsonPath* parent;
+    const std::string* key;
+    size_t index;
+
+    JsonPath() : parent(nullptr), key(nullptr), index(0) {}
+    JsonPath(const JsonPath& p, const std::string& k) : parent(&p), key(&k), index(0) {}
+    JsonPath(const JsonPath& p, size_t i) : parent(&p), key(nullptr), index(i) {}
+
+    size_t Render(char (&buffer)[DiagnosticCapacity]) const {
+        if (!parent) { buffer[0] = '$'; buffer[1] = 0; return 1; }
+        const size_t used = parent->Render(buffer);
+        return key ? AppendField(buffer, used, *key)
+                   : AppendDiagnostic(buffer, sizeof(buffer), used, "[%zu]", index);
+    }
+    std::string Text() const {
+        char buffer[DiagnosticCapacity];
+        Render(buffer);
+        return buffer;
+    }
+};
 bool ValidString(const char* data, size_t size) {
     // Validate without creating a second copy or depending on the locale.
     for (size_t i = 0; i < size;) {
@@ -56,6 +85,30 @@ bool ValidString(const char* data, size_t size) {
 
 // This scanner runs only after a syntax error. yyjson owns JSON validation;
 // the scanner recovers the enclosing key/index from its byte offset.
+void ReadDiagnosticKey(const char* token, size_t bytes, std::string& key) {
+    // JSON 이스케이프 한 글자는 최대 6바이트다. 진단에 보일 접두사만 yyjson에 전달한다.
+    const size_t encodedLimit = 6 * DiagnosticCapacity + 2;
+    if (bytes <= encodedLimit) {
+        Document doc(yyjson_read(token, bytes, 0), yyjson_doc_free);
+        if (doc && yyjson_is_str(yyjson_doc_get_root(doc.get()))) {
+            auto* value = yyjson_doc_get_root(doc.get());
+            key.assign(yyjson_get_str(value), yyjson_get_len(value));
+        }
+        return;
+    }
+    std::string prefix(token, encodedLimit);
+    // 자른 자리가 UTF-8 문자, 이스케이프, 서로게이트 쌍 중간이면 그 시작까지 물러난다.
+    for (unsigned back = 0; back < 12; ++back) {
+        prefix += '"';
+        Document doc(yyjson_read(prefix.data(), prefix.size(), 0), yyjson_doc_free);
+        if (doc) {
+            auto* value = yyjson_doc_get_root(doc.get());
+            key.assign(yyjson_get_str(value), yyjson_get_len(value));
+            return;
+        }
+        prefix.resize(prefix.size() - 2);
+    }
+}
 std::string ErrorPath(const char* text, size_t size, size_t stop) {
     struct Frame {
         Frame(bool isObject, const std::string& value) : object(isObject), path(value) {}
@@ -63,7 +116,11 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
     };
     std::vector<Frame> stack;
     auto path = [&]() { if (stack.empty()) return std::string("$"); const auto& f = stack.back();
-        return f.object ? KeyPath(f.path, f.key) : f.path + '[' + std::to_string(f.index) + ']'; };
+        char buffer[DiagnosticCapacity];
+        const size_t used = AppendDiagnostic(buffer, sizeof(buffer), 0, "%s", f.path.c_str());
+        if (f.object) AppendField(buffer, used, f.key);
+        else AppendDiagnostic(buffer, sizeof(buffer), used, "[%zu]", f.index);
+        return std::string(buffer); };
     size_t i = size >= 3 && std::memcmp(text, "\xef\xbb\xbf", 3) == 0 ? 3 : 0;
     while (i < size && i < stop) {
         char c = text[i];
@@ -71,11 +128,7 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
             size_t begin = i++;
             while (i < size) { if (text[i++] == '"') break; if (text[i-1] == '\\' && i < size) ++i; }
             if (!stack.empty() && stack.back().object && stack.back().expectKey) {
-                Document key(yyjson_read(text + begin, i - begin, 0), yyjson_doc_free);
-                if (key && yyjson_is_str(yyjson_doc_get_root(key.get()))) {
-                    auto* value = yyjson_doc_get_root(key.get());
-                    stack.back().key.assign(yyjson_get_str(value), yyjson_get_len(value));
-                }
+                ReadDiagnosticKey(text + begin, i - begin, stack.back().key);
                 stack.back().expectKey = false;
             }
             if (i > stop) break;
@@ -93,8 +146,8 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
 struct Encoder {
     yyjson_mut_doc* doc; JsonResult& result; bool sorted; bool preserveNullMembers;
     std::vector<const void*> active;
-    yyjson_mut_val* Fail(const std::string& path, const std::string& message) { result.Fail(path, message); return nullptr; }
-    yyjson_mut_val* Value(const BoundaryValue& v, const std::string& path, int depth) {
+    yyjson_mut_val* Fail(const JsonPath& path, const std::string& message) { result.Fail(path.Text(), message); return nullptr; }
+    yyjson_mut_val* Value(const BoundaryValue& v, const JsonPath& path, int depth) {
         switch (v.GetType()) {
         case VAR_INT: return yyjson_mut_sint(doc, v._int);
         case VAR_FLOAT: {
@@ -130,7 +183,10 @@ struct Encoder {
                 for (int i = 0; i < v._tbl->_BucketCapa; ++i) {
                     const auto& node = v._tbl->_Bucket[i];
                     if (!IsMapNodeUsed(node)) continue;
-                    if (node.data->key.GetType() != VAR_STRING) return Fail(path + "[<key>]", std::string("non-string key: ") + (node.data->key.GetType() == VAR_INT ? "int" : node.data->key.GetType() == VAR_FLOAT ? "float" : node.data->key.GetType() == VAR_BOOL ? "bool" : "unsupported value"));
+                    if (node.data->key.GetType() != VAR_STRING) {
+                        result.Fail(path.Text() + "[<key>]", std::string("non-string key: ") + (node.data->key.GetType() == VAR_INT ? "int" : node.data->key.GetType() == VAR_FLOAT ? "float" : node.data->key.GetType() == VAR_BOOL ? "bool" : "unsupported value"));
+                        return nullptr;
+                    }
                     members.push_back(node.data);
                 }
                 if (sorted) std::sort(members.begin(), members.end(), [](const MapData* a, const MapData* b) {
@@ -138,7 +194,7 @@ struct Encoder {
                 });
                 for (const MapData* member : members) {
                     const auto& key = member->key._str->_str;
-                    const std::string child = KeyPath(path, key);
+                    const JsonPath child(path, key);
                     if (!ValidString(key.data(), key.size())) return Fail(child, "invalid UTF-8 or NUL in key");
                     if (!preserveNullMembers && member->value.GetType() == VAR_NONE) continue;
                     auto* value = Value(member->value, child, depth); if (!value) return nullptr;
@@ -147,7 +203,7 @@ struct Encoder {
                 }
             } else {
                 for (int i = 0; i < v._lst->GetCount(); ++i) {
-                    auto* item = Value(*v._lst->GetValue(i), path + '[' + std::to_string(i) + ']', depth);
+                    auto* item = Value(*v._lst->GetValue(i), JsonPath(path, i), depth);
                     if (!item) return nullptr;
                     if (!yyjson_mut_arr_append(container, item)) throw std::bad_alloc();
                 }
@@ -163,7 +219,7 @@ struct Encoder {
 
 struct Decoder {
     CNeoVMWorker& worker; JsonResult& result; bool strict; bool preserveNullMembers;
-    bool Number(yyjson_val* value, ValueRef out, const std::string& path) {
+    bool Number(yyjson_val* value, ValueRef out, const JsonPath& path) {
         bool integer = yyjson_is_int(value);
         double number = yyjson_get_num(value);
         if (yyjson_is_sint(value)) {
@@ -175,35 +231,41 @@ struct Decoder {
         } else if (yyjson_is_raw(value)) {
             const std::string token(yyjson_get_raw(value), yyjson_get_len(value));
             integer = token.find_first_of(".eE") == std::string::npos;
-            if (integer && strict) return result.Fail(path, "integer outside int64 range");
+            if (integer && strict) return result.Fail(path.Text(), "integer outside int64 range");
             yyjson_val numeric; yyjson_read_err error;
             if (!yyjson_read_number(token.c_str(), &numeric, 0, nullptr, &error))
-                return result.Fail(path, "number outside float64 range");
+                return result.Fail(path.Text(), "number outside float64 range");
             number = yyjson_get_num(&numeric);
         }
-        if (integer && strict) return result.Fail(path, "integer outside int64 range");
+        if (integer && strict) return result.Fail(path.Text(), "integer outside int64 range");
         if (!std::isfinite(number) || std::fabs(number) > (std::numeric_limits<NS_FLOAT>::max)())
-            return result.Fail(path, "number outside float64 range");
-        if (integer) result.warnings.push_back(path + ": integer outside int64 range converted to float64");
+            return result.Fail(path.Text(), "number outside float64 range");
+        if (integer) {
+            const std::string where = path.Text();
+            static const char reason[] = "integer outside int64 range converted to float64";
+            char message[DiagnosticCapacity];
+            FormatJsonDiagnostic(message, where.data(), where.size(), reason, sizeof(reason) - 1);
+            result.warnings.push_back(message);
+        }
         worker.Var_SetFloat(&out, static_cast<NS_FLOAT>(number)); return true;
     }
-    bool Value(yyjson_val* value, ValueRef out, const std::string& path, int depth) {
+    bool Value(yyjson_val* value, ValueRef out, const JsonPath& path, int depth) {
         if (yyjson_is_null(value)) return true;
         if (yyjson_is_bool(value)) { worker.Var_SetBool(&out, yyjson_get_bool(value)); return true; }
         if (yyjson_is_num(value) || yyjson_is_raw(value)) return Number(value, out, path);
         if (yyjson_is_str(value)) {
             const char* str = yyjson_get_str(value); size_t len = yyjson_get_len(value);
-            if (std::memchr(str, 0, len)) return result.Fail(path, "NUL in string");
+            if (std::memchr(str, 0, len)) return result.Fail(path.Text(), "NUL in string");
             worker.Var_SetStringA(&out, std::string(str, len)); return true;
         }
-        if (++depth > 64) return result.Fail(path, "container depth exceeds 64");
+        if (++depth > 64) return result.Fail(path.Text(), "container depth exceeds 64");
         const size_t size = yyjson_get_len(value);
-        if (size > static_cast<size_t>(INT32_MAX)) return result.Fail(path, "container exceeds VM index range");
+        if (size > static_cast<size_t>(INT32_MAX)) return result.Fail(path.Text(), "container exceeds VM index range");
         if (yyjson_is_arr(value)) {
             auto* list = worker.GetVM()->ListAlloc(); worker.Var_SetList(&out, list); list->Resize(static_cast<int>(size));
             size_t i, max; yyjson_val* item;
             yyjson_arr_foreach(value, i, max, item) {
-                if (!Value(item, *list->GetValue(static_cast<int>(i)), path + '[' + std::to_string(i) + ']', depth)) return false;
+                if (!Value(item, *list->GetValue(static_cast<int>(i)), JsonPath(path, i), depth)) return false;
                 if (list->GetValue(static_cast<int>(i)).IsContainerType()) list->MarkContainerChild();
             }
         } else {
@@ -211,8 +273,8 @@ struct Decoder {
             size_t i, max; yyjson_val *key, *item;
             yyjson_obj_foreach(value, i, max, key, item) {
                 const std::string name(yyjson_get_str(key), yyjson_get_len(key));
-                const std::string child = KeyPath(path, name);
-                if (name.find('\0') != std::string::npos) return result.Fail(child, "NUL in key");
+                const JsonPath child(path, name);
+                if (name.find('\0') != std::string::npos) return result.Fail(child.Text(), "NUL in key");
                 HeldValue converted(worker), keyValue(worker);
                 if (!Value(item, &converted.value, child, depth)) return false;
                 worker.Var_SetStringA(&keyValue.value, name);
@@ -231,7 +293,7 @@ bool Encode(const BoundaryValue& value, std::string& text, JsonResult& result, b
         MutableDocument doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
         if (!doc) throw std::bad_alloc();
         Encoder encoder{doc.get(), result, sortKeys, preserveNullMembers, {}};
-        auto* root = encoder.Value(value, "$", 0);
+        auto* root = encoder.Value(value, JsonPath(), 0);
         if (!root) { if (result.error.empty()) throw std::bad_alloc(); return false; }
         yyjson_mut_doc_set_root(doc.get(), root);
         size_t size = 0; yyjson_write_err error;
@@ -253,7 +315,7 @@ bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
         auto* root = yyjson_doc_get_root(doc.get());
         if (requireMap && !yyjson_is_obj(root)) return result.Fail("$", "expected map");
         HeldValue decoded(worker); Decoder decoder{worker, result, strictIntegers, preserveNullMembers};
-        if (!decoder.Value(root, &decoded.value, "$", 0)) return false;
+        if (!decoder.Value(root, &decoded.value, JsonPath(), 0)) return false;
         // Commit only a complete value. The return slot can alias an input.
         worker.Move(&value, &decoded.value); return true;
     } catch (const std::exception& error) { return result.Fail("$", error.what()); }

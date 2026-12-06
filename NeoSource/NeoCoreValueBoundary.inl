@@ -408,14 +408,8 @@ template<class Exception = std::invalid_argument>
 static Exception JsonErrorAt(const char* path, size_t length, NeoScript::StringView reason)
 {
     if (length == std::string::npos) length = std::strlen(path);
-    const size_t available = NeoScript::MaxDiagnosticReason - 2;
-    const size_t pathLimit = available - std::min<size_t>(reason.size(), available - 3);
-    const bool shorten = length > pathLimit;
-    const size_t count = shorten ? NeoScript::DiagnosticPrefix(path, pathLimit - 3) : length;
     char message[NeoScript::DiagnosticCapacity];
-    NeoScript::AppendDiagnostic(message, NeoScript::MaxDiagnosticReason + 1, 0, "%.*s%s: %.*s",
-        static_cast<int>(count), path, shorten ? "..." : "",
-        static_cast<int>(std::min<size_t>(reason.size(), NeoScript::DiagnosticCapacity)), reason.data());
+    NeoScript::FormatJsonDiagnostic(message, path, length, reason.data(), reason.size());
     return Exception(message);
 }
 

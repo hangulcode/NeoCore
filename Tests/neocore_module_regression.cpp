@@ -265,6 +265,35 @@ void CheckLocations()
         Check(result.error.sourceName == "bad.nc" && result.error.line == 3, "runtime error original module line");
     }
 
+    const std::string key = "note : IP(7), Line(3)\nScript Call Stack:\nend";
+    const std::string reason = "map key not found: " + key;
+    modules["data"] = "public int Read(string key){\nmap<string,int> values={};\nreturn values[key];\n}";
+    NeoCore::CompileOptions options;
+    options.moduleLoader = Loader(modules);
+    program = NeoCore::Program::Compile("import data;\nexport int Probe(string key){return data.Read(key);}",
+        error, "root.nc", true, options);
+    Check(bool(program), "compile imported map lookup: " + error.message);
+    if (program)
+    {
+        const auto result = program->Call("Probe", {NeoCore::Scalar::String(key)});
+        Check(!result.ok() && result.error.sourceName == "data.nc" && result.error.line == 3 &&
+            !result.error.stackTrace.empty() && result.error.stackTrace.front().line == 3,
+            "map lookup points to the imported source line");
+        Check(result.error.message.find(reason + " : IP(") == 0 &&
+            result.error.message.find(", Line(3)\nCall stack (innermost first):", reason.size()) != std::string::npos,
+            "map key is preserved and the VM header is mapped once: " + result.error.message);
+    }
+
+    NeoCore::ModuleBundle rawBundle;
+    rawBundle.lines.resize(3);
+    rawBundle.lines[2].line = 17;
+    NeoCore::Error raw;
+    raw.line = 3;
+    raw.message = reason + " : IP(5), Line(3)\nScript Call Stack:\n  #0 Read : IP(5), File(0), Line(3), SP(0)";
+    rawBundle.Translate(raw);
+    Check(raw.line == 17 && raw.message == reason + " : IP(5), Line(17)\nScript Call Stack:\n  #0 Read : IP(5), File(0), Line(17), SP(0)",
+        "raw VM trace maps the header and frame and preserves the reason");
+
     modules["external"] = "public int Read(){return hostValue;}";
     std::vector<std::string> externalNames(1, "hostValue");
     Check(NeoCore::BundleModules("import external;", "root.nc", Loader(modules), bundle, error, externalNames), "explicit external names accepted");

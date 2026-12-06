@@ -1,4 +1,5 @@
 #pragma once
+#include "NeoStringLimits.h"
 #include <string>
 #include <vector>
 
@@ -9,7 +10,14 @@ struct JsonResult
     std::string error;
     std::vector<std::string> warnings;
     bool Fail(const std::string& path, const std::string& reason)
-    { if (error.empty()) error = path + ": " + reason; return false; }
+    {
+        if (error.empty()) {
+            char message[DiagnosticCapacity];
+            FormatJsonDiagnostic(message, path.data(), path.size(), reason.data(), reason.size());
+            error.assign(message);
+        }
+        return false;
+    }
 };
 
 class CNeoVMWorker;
