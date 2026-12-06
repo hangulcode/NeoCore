@@ -192,7 +192,7 @@ void EmbeddedNulStrings(bool debug)
         "find rejects a needle differing after NUL");
 }
 
-void RegexMatchesAtEnd()
+void RegexReplacementBoundaries()
 {
     NeoCore::Error error;
     auto program = NeoCore::Program::Compile(
@@ -200,7 +200,9 @@ void RegexMatchesAtEnd()
     Check(bool(program), "compile regex replacement: " + error.message);
     if (!program) return;
     struct Case { const char* input; const char* pattern; const char* expected; };
-    const Case cases[] = {{"a", "a*", "##"}, {"a", "a+", "#"}, {"", "a*", "#"}, {"ab", "", "#a#b#"}};
+    const Case cases[] = {{"a", "a*", "##"}, {"a", "a+", "#"}, {"", "a*", "#"}, {"ab", "", "#a#b#"},
+        {"A\r\nB", "(*CRLF)(?:)", "#A#\r\n#B#"}, {"\r\n", "(*ANY)(?:)", "#\r\n#"},
+        {"\r\n", "(*ANYCRLF)(?:)", "#\r\n#"}, {"\r\n", "(*LF)(?:)", "#\r#\n#"}};
     for (const auto& c : cases)
     {
         auto value = program->Call("Replace", {NeoCore::Scalar::String(c.input), NeoCore::Scalar::String(c.pattern)});
@@ -305,7 +307,7 @@ int main()
         "unsupported dynamic vector indexing remains a compile error");
     EmbeddedNulStrings(false);
     EmbeddedNulStrings(true);
-    RegexMatchesAtEnd();
+    RegexReplacementBoundaries();
     StringCaseLocales();
     NumericAndNullable(false);
     NumericAndNullable(true);

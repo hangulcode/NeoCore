@@ -202,6 +202,9 @@ RegexResult RegexEngine::Run(const std::string& subject, const std::string& patt
     pcre2_set_heap_limit(context.get(), 8192);
     RegexResult result;
     size_t search = 0, copied = 0;
+    uint32_t newline = 0;
+    if (operation == 2) pcre2_pattern_info(code, PCRE2_INFO_NEWLINE, &newline);
+    const bool crlf = newline == PCRE2_NEWLINE_CRLF || newline == PCRE2_NEWLINE_ANYCRLF || newline == PCRE2_NEWLINE_ANY;
     bool retryNonempty = false;
     for (;;)
     {
@@ -213,7 +216,13 @@ RegexResult RegexEngine::Run(const std::string& subject, const std::string& patt
             subject.size(), search, options, data.get(), context.get());
         if (status == PCRE2_ERROR_NOMATCH)
         {
-            if (retryNonempty && search < subject.size()) { ++search; retryNonempty = false; continue; }
+            if (retryNonempty && search < subject.size())
+            {
+                ++search;
+                if (crlf && subject[search - 1] == '\r' && search < subject.size() && subject[search] == '\n') ++search;
+                retryNonempty = false;
+                continue;
+            }
             break;
         }
         if (status < 0) throw std::runtime_error(LimitMessage(status));
