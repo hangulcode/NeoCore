@@ -396,8 +396,11 @@ and constructors. Both names are valid struct fields, so `x.fn` and `x.set`
 can be read and written. Using either name for a variable, parameter, loop
 variable, function or struct produces a diagnostic at the declaration.
 The name `any` is also reserved. The spelling `coroutine` introduces a coroutine
-type, so a struct cannot take that name. A variable or function can use it
-where it would not shadow an imported module.
+type, so a struct cannot take that name. A variable or function can be declared
+with it when the `coroutine` module is not imported, and the name can then be
+read, assigned and called. A member access such as `coroutine.x` always refers
+to the module, so it reports `coroutine must be imported before use` even when
+a variable has that name.
 
 ```cpp
 int count = 0;
@@ -1029,7 +1032,7 @@ Keys and values produce typed lists. A stored key such as `"contains"` or `"len"
 does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
-The current collection operations require backend image version 0168. Rebuild host libraries and
+The current collection operations require backend image version 0168 or later. Rebuild host libraries and
 recompile previously cached program images. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
