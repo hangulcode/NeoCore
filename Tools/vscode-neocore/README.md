@@ -69,6 +69,9 @@ step over, step out, call stacks, locals and globals, collection expansion,
 variable-name evaluation, and runtime exception details. Imported `.nc` files
 keep their original file/line locations. Locals use source names rather than
 generated backend names, and struct children use declared field names and types.
+For DAP clients, `setBreakpoints` accepts both `breakpoints` and the legacy
+`lines` array. If both are present, `breakpoints` takes precedence. An empty
+`breakpoints` array clears only the specified source's breakpoints.
 
 The debugger runs bounded VM slices on its request thread. Pause, disconnect,
 and input EOF are processed between slices. Native callbacks must return before

@@ -224,7 +224,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		SetLoadError(err, "Not a NeoScript image");
 		return false;
 	}
-	if (header._dwNeoVersion != NEO_VER && header._dwNeoVersion != NEO_VER_0168)
+	if (header._dwNeoVersion != NEO_VER)
 	{
 		SetLoadError(err, "NeoScript image version mismatch");
 		return false;
@@ -293,8 +293,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		for (u16 c = 0; c < captureCount; ++c)
 		{
 			ReadRequired(ar, fun._captures[c].first); ReadRequired(ar, fun._captures[c].second);
-			const int local = fun._captures[c].second;
-			if (fun._captures[c].first <= 0 || local == 0 || (header._dwNeoVersion == NEO_VER_0168 && local < 0))
+			if (fun._captures[c].first <= 0 || fun._captures[c].second == 0)
 			{
 				SetLoadError(err, "Invalid function closure capture slot");
 				return false;

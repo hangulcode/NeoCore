@@ -1043,16 +1043,15 @@ void DirectDestinationStructure(IRuntime& runtime, bool debug)
 
 void CaptureWriteLayout(IRuntime& runtime, bool debug)
 {
-    struct Case { const char* writes; std::vector<u16> syncOrder; std::size_t plainCount; bool legacy; };
+    struct Case { const char* writes; std::vector<u16> syncOrder; std::size_t plainCount; };
     const Case cases[] = {
-        {"", {}, 0, false},
-        {"b+=1;", {1}, 1, false},
-        {"a=\"x\";c=\"y\";", {0, 2}, 0, false},
-        {"a=\"x\";b+=1;c=\"y\";d+=1;", {1, 3, 0, 2}, 2, true}
+        {"", {}, 0},
+        {"b+=1;", {1}, 1},
+        {"a=\"x\";c=\"y\";", {0, 2}, 0},
+        {"a=\"x\";b+=1;c=\"y\";d+=1;", {1, 3, 0, 2}, 2}
     };
     for (const Case& test : cases)
     {
-        // 0168 이미지는 모든 지역 슬롯이 양수다. 전부 쓰는 람다는 헤더를 빼면 같은 형식으로 저장된다.
         const std::string source = std::string("export int Probe(){string a=\"A\";int b=5;string c=\"C\";int d=8;") +
             "fn()->int f=fn()->int{int sum=a.len()+b+c.len()+d;" + test.writes + "return sum;};return f();}";
         NeoCore::StaticCompileResult checked;
@@ -1062,13 +1061,6 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         const Error compiled = runtime.CompileToBytecode(Description(checked, debug), bytes);
         Check(compiled.ok(), "capture write layout image: " + compiled.message);
         if (!compiled.ok()) continue;
-        if (test.legacy)
-        {
-            SNeoVMHeader header;
-            std::memcpy(&header, bytes.data(), sizeof(header));
-            header._dwNeoVersion = NEO_VER_0168;
-            std::memcpy(bytes.data(), &header, sizeof(header));
-        }
         std::string message;
         CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &message);
         Check(program != nullptr, "capture write layout load: " + message);
@@ -1093,6 +1085,18 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         }
         Check(closures == 1, "one captured lambda in layout fixture");
         program->Release();
+
+        // 모든 캡처가 쓰기 가능해 본문이 0168과 같아도 헤더 버전에서 거부해야 한다.
+        std::vector<uint8_t> oldImage = bytes;
+        SNeoVMHeader header;
+        std::memcpy(&header, oldImage.data(), sizeof(header));
+        header._dwNeoVersion = ('0' << 24) | ('1' << 16) | ('6' << 8) | '8';
+        std::memcpy(oldImage.data(), &header, sizeof(header));
+        Error error;
+        ProgramHandle rejected = runtime.LoadProgram(oldImage, &error);
+        Check(!rejected && error.message.find("image version mismatch") != std::string::npos,
+            "0168 capture image rejected by header version: " + error.message);
+        if (rejected) runtime.DestroyProgram(rejected);
     }
 }
 

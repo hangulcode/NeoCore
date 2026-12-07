@@ -1,17 +1,17 @@
 # Pre-release compatibility and complexity cleanup review
 
-Status: review and proposed removals only. No runtime behavior has been changed by this commit.
+Status: image compatibility and breakpoint handling are settled. The remaining items are review proposals.
 
 ## Project policy
-NeoCore has not been released. Do not preserve compatibility with old compiled images or obsolete debugger request shapes solely for legacy users. Keep correctness, supported-platform behavior, and current DAP/LSP interoperability. Do not remove performance optimizations without benchmarks.
+NeoCore has not been released. Scripts can be recompiled when the bytecode format changes. Keep correctness, supported-platform behavior, and current DAP/LSP interoperability. Do not remove performance optimizations without benchmarks.
 
-## Remove (implementation + tests + documentation)
-1. **Compiled image 0168 fallback (NC-048 follow-up).** Current image format is 0169. Reject 0168 images rather than maintaining a legacy writable-capture interpretation. Remove the `NEO_VER_0168` compatibility path and any loader branch that accepts 0168. Update README and StaticTyping docs; replace legacy-load tests with explicit rejection tests. Preserve correct closure capture semantics for current images.
-2. **Legacy DAP `setBreakpoints.lines` support (NC-051).** Accept only the current `breakpoints` array. Remove the legacy request parser, associated regression coverage that expects acceptance, and outdated documentation. Preserve normal DAP error handling and current breakpoint behavior.
+## Compatibility decisions
+1. **Compiled images (NC-048 follow-up).** The loader accepts backend bytecode version `0169` only. Rebuild `0168` images from source. Test the slot layout of mixed scalar and reference captures in a current image and rejection of the older version separately.
+2. **DAP breakpoints (NC-051).** Keep `setBreakpoints.lines` for clients that send line numbers. When both fields are present, `breakpoints` takes precedence, including an empty array that clears the source's breakpoints.
 
 ## Simplify only after checking semantics and test coverage
-3. **Runtime call-stack diagnostic formatting (NC-045 follow-ups).** Recent changes add whole-frame budgeting, middle-frame omission counts, and inner/outer frame preservation. Review whether a smaller bounded formatter can retain the essential error reason, location, UTF-8 integrity, and a clear truncation indicator. Do not weaken memory-safety bounds or discard structured stack frames.
-4. **Closure capture synchronization (NC-048).** Review the extra writable-capture metadata, mutable slot layout, and box-version checks for measurable value. Keep reentrant/recursive/coroutine correctness and retain optimizations when benchmarks justify them; remove legacy image handling separately.
+3. **Runtime call-stack diagnostic formatting (NC-045 follow-ups).** Preserve the reason, location, UTF-8 integrity and structured frames. A bounded rendering keeps the innermost frame whenever it fits, with the actual omitted count and the entry frame as space permits.
+4. **Closure capture synchronization (NC-048).** Review the writable-capture metadata, mutable slot layout, and box-version checks for measurable value. Keep reentrant/recursive/coroutine correctness and retain optimizations when benchmarks justify them.
 5. **Editor recovery/Hover (NC-013).** A recent commit consolidated parser recovery flags into `EditorHover` mode. Check for remaining duplicate recovery paths, but retain useful hover behavior on incomplete documents.
 
 ## Keep
@@ -23,7 +23,7 @@ NeoCore has not been released. Do not preserve compatibility with old compiled i
 
 ## Acceptance criteria for follow-up code cleanup
 - No acceptance of pre-0169 bytecode images; current 0169 image round-trips pass.
-- DAP current breakpoint requests pass; obsolete `lines` shape is not silently accepted.
+- DAP requests with `breakpoints` and with `lines` both pass, and changing one source preserves other sources' breakpoints.
 - Existing closure reentrancy, coroutine, callback, and GC tests pass.
 - Release suites pass on Windows x86/x64 and Ubuntu x64; run targeted debug regressions.
 - Document any binary-size, memory, or runtime performance change before removing optimizations.

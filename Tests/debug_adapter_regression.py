@@ -224,7 +224,8 @@ def check_legacy_breakpoints(dap, root, library):
         return dap.response(dap.request("setBreakpoints", arg))["body"]["breakpoints"]
 
     assert len(set_points(entry, breakpoints=[{"line": 2}, {"line": 3}])) == 2
-    assert set_points(child, breakpoints=[{"line": 2}]) == [{"verified": True, "line": 2}]
+    # 두 형식이 함께 오면 최신 배열이 지정한 줄에서 멈춰야 한다.
+    assert set_points(child, breakpoints=[{"line": 2}], lines=[3]) == [{"verified": True, "line": 2}]
     assert set_points(entry, breakpoints=[], lines=[2]) == []
     assert set_points(entry, lines=[4]) == [{"verified": True, "line": 4}]
     dap.response(dap.request("configurationDone"))

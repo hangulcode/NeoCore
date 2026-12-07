@@ -163,11 +163,12 @@ void WholeFrameLines() {
     // 빠진 프레임이 있다는 표시 한 줄로 끝나야 한다.
     const std::string key(840, 'k'), middle(190, 'M'), entry(220, 'R');
     const std::string source = "int I(){map<string,int> m={};return m[\""+key+"\"];}\n"
-        "int "+middle+"(){return I();}\nexport int "+entry+"(){return "+middle+"();}";
+        "int "+middle+"(int n){if(n>0)return "+middle+"(n-1);return I();}\n"
+        "export int "+entry+"(int n){return "+middle+"(n);}\nexport int R(int n){return "+middle+"(n);}";
     NeoCore::Error error;
     auto program = NeoCore::Program::Compile(source, error, "a", true);
     Require(program!=nullptr, "compile long frame: "+error.message);
-    const auto result = program->Call(entry);
+    const auto result = program->Call(entry, {NeoCore::Scalar::Int(0)});
     const auto& frames = result.error.stackTrace;
     Require(!result.ok() && frames.size()==3 && !result.error.stackTruncated, "three frames for long reason");
     const std::string first = FrameLine(frames.front());
@@ -191,15 +192,40 @@ void WholeFrameLines() {
         Require(render(two, capacity, cr)==pair, "second frame fits exactly including line endings");
         Require(render(two, capacity-1, cr)==first+omitted(1), "do not split the second frame at the wire byte limit");
     }
-    // 진입 프레임을 넣을 수 없는 세 프레임 스택이다. 표시 줄의 자리를 먼저 잡으므로, 첫 줄과 표시가 함께
-    // 들어가지 않으면 표시만 남고, 표시조차 들어가지 않을 때에만 표시 없이 온전한 줄에서 끝난다.
+    // 두 줄을 함께 담지 못하면 실제 오류가 난 프레임을 남긴다.
     Require(first.size()<omitted(3).size(), "the first frame is shorter than the marker line");
+    NeoCore::Error longFrames;
+    longFrames.stackTrace.assign(frames.begin()+1, frames.end());
     for (std::size_t cr : {0u,1u}) {
         const auto capacity = first.size()+omitted(2).size()+2*cr+1;
         Require(render(result.error, capacity, cr)==first+omitted(2), "inner frame and marker fit exactly");
-        Require(render(result.error, capacity-1, cr)==omitted(3), "the marker wins when the frame no longer fits beside it");
+        Require(render(result.error, capacity-1, cr)==first, "the innermost frame wins when the marker cannot fit beside it");
         Require(render(result.error, omitted(3).size()+cr, cr)==first, "no marker when its line cannot fit");
+        Require(render(longFrames, omitted(2).size()+cr+1, cr)==omitted(2), "a marker still fits when no frame does");
     }
+
+    const auto ten = program->Call(entry, {NeoCore::Scalar::Int(7)});
+    const auto eleven = program->Call("R", {NeoCore::Scalar::Int(8)});
+    Require(ten.error.stackTrace.size()==10 && eleven.error.stackTrace.size()==11, "exact frame counts at the decimal boundary");
+    const std::string last = FrameLine(eleven.error.stackTrace.back());
+    for (std::size_t cr : {0u,1u}) {
+        // 첫 프레임을 넣으면 끝 표시의 개수가 10에서 9로 줄어 한 바이트가 생긴다.
+        const auto suffix = first.size()+omitted(9).size()+2*cr+1;
+        Require(render(ten.error, suffix, cr)==first+omitted(9), "terminal count shrinks from ten to nine at the exact limit");
+        Require(render(ten.error, suffix-1, cr)==first, "one byte below the terminal count boundary keeps the fault");
+        // 짧은 진입 프레임도 남기는 경우에는 가운데 표시의 개수가 같은 경계를 지난다.
+        const auto bothEnds = suffix+last.size()+cr;
+        Require(render(eleven.error, bothEnds, cr)==first+omitted(9)+last, "middle count shrinks from ten to nine at the exact limit");
+        Require(render(eleven.error, bothEnds-1, cr)==first+omitted(10), "one byte below the middle count boundary keeps the fault");
+    }
+
+    // 실제 64프레임 스냅샷에서 진입 프레임이 너무 길면 빠진 수를 추측하지 않는다.
+    const auto deep = program->Call(entry, {NeoCore::Scalar::Int(80)});
+    const auto deepHeading = deep.error.message.find(NeoCore::CallStackHeading);
+    Require(deep.error.stackTruncated && deep.error.stackTrace.size()==64 && deepHeading!=std::string::npos,
+        "deep stack with a long error reason");
+    Require(deep.error.message.substr(deepHeading)==NeoCore::CallStackHeading+first+"\n  ... remaining frames omitted",
+        "deep stack retains the fault and an uncounted terminal marker");
 }
 }
 int main() { try { for(bool debug:{false,true})for(bool image:{false,true})Test(image,debug);Host();Retention();SnapshotGap();WholeFrameLines();std::printf("diagnostics regression: %d checks passed\n",checks);return 0; }

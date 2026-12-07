@@ -101,7 +101,7 @@ String-key map reads hit interned keys through a pointer-returning lookup; null,
 non-interned and missing keys go through one out-of-line helper so the hot handler
 carries no call.
 
-Image version 0168 calls every built-in API through its registered signature.
+Image version 0168 introduced calls to built-in APIs through their registered signatures.
 The compiler emits the link name and the loader binds it to a body index
 (`NATIVECALL` for functions, `APICALL` for methods). Every API call selects its
 call plan with `PREPARE_CALL`; the earlier direct-compute opcodes for pure math
@@ -259,7 +259,7 @@ disassembly shows the original two instructions. Images with debug information
 keep one instruction per dispatch so breakpoints stop on every instruction. The
 pair list was chosen from dynamic adjacent-opcode counts of the benchmark suite
 and a game project's headless run. Math functions are ordinary built-in API calls
-(image version 0168); they no longer have a direct-compute path.
+(since image version 0168); they no longer have a direct-compute path.
 Nested `&&`/`||` groups inside an `if` or `while` condition (`a || b || c`,
 `a && b || c`) compile to direct branch jumps like the top-level group instead of
 producing a boolean that is tested again; only a `||` group under `&&` still needs

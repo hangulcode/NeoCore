@@ -905,6 +905,7 @@ std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used
 {
     if (used >= capacity || error.stackTrace.empty()) return used;
     static const char frameFormat[] = "\n  %s at %s:%u [IP(%d)]";
+    static const char omittedFormat[] = "\n  ... %u frames omitted";
     static const char middleOmitted[] = "\n  ... middle frames omitted";
     static const char remainingOmitted[] = "\n  ... remaining frames omitted";
     const std::vector<RuntimeStackFrame>& frames = error.stackTrace;
@@ -935,57 +936,53 @@ std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used
         }
     }
 
-    // 스냅샷에서 이미 빠진 구간을 건너 프레임을 이어 붙이지 않는다. 그 뒤는 실제 바깥쪽 끝부터 남긴다.
-    const std::size_t innerEnd = error.stackTruncated
-        ? (std::min)(frames.size(), static_cast<std::size_t>(NeoScript::DiagnosticStackFramesPerEnd)) : frames.size() - 1;
-    std::size_t outer = innerEnd < frames.size() ? frames.size() - 1 : frames.size();
-    char marker[64];
-    const int markerLength = error.stackTruncated
-        ? std::snprintf(marker, sizeof(marker), "%s", middleOmitted)
-        : std::snprintf(marker, sizeof(marker), "\n  ... %u frames omitted", static_cast<unsigned>(innerEnd));
-    const std::size_t reserved = static_cast<std::size_t>(markerLength) + lineCost +
-        (outer < frames.size() ? frameCost(frames[outer]) : 0);
-    const bool showGap = reserved <= available;
-    bool showCut = false;
-    if (showGap) available -= reserved;
-    else
-    {
-        // 생략 표시와 진입 프레임을 함께 넣을 자리가 없다. 끝이 잘린 스택이 완전한 스택처럼 읽히지 않도록
-        // 표시 한 줄의 자리만이라도 먼저 떼어 둔다. 잘린 스냅샷은 빠진 수를 모르므로 수를 적지 않는다.
-        const int cutLength = error.stackTruncated
-            ? std::snprintf(marker, sizeof(marker), "%s", remainingOmitted)
-            : std::snprintf(marker, sizeof(marker), "\n  ... %u frames omitted", static_cast<unsigned>(frames.size()));
-        const std::size_t cutCost = static_cast<std::size_t>(cutLength) + lineCost;
-        showCut = cutCost <= available;
-        if (showCut) available -= cutCost;
+    // 한 줄만 들어가도 오류가 난 위치가 남도록 가장 안쪽 프레임을 먼저 쓴다.
+    std::size_t shown = 0;
+    const std::size_t firstCost = frameCost(frames.front());
+    if (firstCost <= available) {
+        used = appendFrame(used, frames.front());
+        available -= firstCost;
+        ++shown;
     }
 
-    // 표시 한 줄도 못 넣으면 온전히 들어가는 안쪽 프레임까지만 출력한다.
-    std::size_t shown = 0;
+    const auto markerCost = [&](std::size_t omitted, bool hasOuter) -> std::size_t {
+        if (error.stackTruncated)
+            return (hasOuter ? sizeof(middleOmitted) : sizeof(remainingOmitted)) - 1 + lineCost;
+        return static_cast<std::size_t>(std::snprintf(nullptr, 0, omittedFormat, static_cast<unsigned>(omitted))) + lineCost;
+    };
+    // 스냅샷에서 이미 빠진 구간을 건너 프레임을 이어 붙이지 않는다.
+    const std::size_t innerEnd = error.stackTruncated
+        ? (std::min)(frames.size(), static_cast<std::size_t>(NeoScript::DiagnosticStackFramesPerEnd)) : frames.size() - 1;
+    std::size_t outer = frames.size();
+    if (innerEnd < outer && shown < outer) {
+        const std::size_t lastCost = frameCost(frames.back());
+        if (lastCost <= available && markerCost(outer - 1 - shown, true) <= available - lastCost) {
+            --outer;
+            available -= lastCost;
+        }
+    }
+    const bool hasOuter = outer < frames.size();
+    const bool showMarker = markerCost(outer - shown, hasOuter) <= available;
     for (; shown < innerEnd; ++shown)
     {
         const std::size_t next = frameCost(frames[shown]);
         if (next > available) break;
+        // 추가한 뒤의 생략 수를 쓴다. 10개가 9개가 되면 줄 하나를 더 넣을 수 있다.
+        if (showMarker && markerCost(outer - shown - 1, hasOuter) > available - next) break;
         used = appendFrame(used, frames[shown]);
         available -= next;
     }
-    if (!showGap)
-    {
-        if (!showCut) return used;
-        // 진입 프레임까지 포함해 남은 프레임이 모두 빠졌다. 자릿수는 처음 잡은 값보다 늘지 않는다.
-        if (!error.stackTruncated)
-            std::snprintf(marker, sizeof(marker), "\n  ... %u frames omitted", static_cast<unsigned>(frames.size() - shown));
-        return NeoScript::AppendDiagnostic(buffer, capacity, used, "%s", marker);
-    }
-    while (outer > innerEnd) {
+    if (!showMarker) return used;
+    while (hasOuter && outer > innerEnd) {
         const std::size_t next = frameCost(frames[outer - 1]);
-        if (next > available) break;
+        if (next > available || markerCost(outer - 1 - shown, true) > available - next) break;
         --outer;
         available -= next;
     }
-    if (!error.stackTruncated)
-        std::snprintf(marker, sizeof(marker), "\n  ... %u frames omitted", static_cast<unsigned>(outer - shown));
-    used = NeoScript::AppendDiagnostic(buffer, capacity, used, "%s", marker);
+    if (error.stackTruncated)
+        used = NeoScript::AppendDiagnostic(buffer, capacity, used, "%s", hasOuter ? middleOmitted : remainingOmitted);
+    else
+        used = NeoScript::AppendDiagnostic(buffer, capacity, used, omittedFormat, static_cast<unsigned>(outer - shown));
     for (; outer < frames.size(); ++outer) used = appendFrame(used, frames[outer]);
     return used;
 }

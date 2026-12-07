@@ -285,9 +285,9 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler writes backend image version `0169`. The loader also accepts `0168`
-and treats every capture in those images as writable. Recompile an older module
-to record its read-only captures. The outer image container with the static type
+The compiler and loader use backend image version `0169` only. It records which
+captures are writable. Recompile modules built with `0168` or earlier from
+source before loading them. The outer image container with the static type
 table remains at version 4. Source mappings mark shared helpers so their
 failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and
@@ -1032,8 +1032,8 @@ Keys and values produce typed lists. A stored key such as `"contains"` or `"len"
 does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
-The current collection operations require backend image version 0168 or later. Rebuild host libraries and
-recompile previously cached program images. Existing `map.get` calls must be
+Rebuild host libraries and recompile previously cached program images for
+backend version `0169`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

@@ -18,19 +18,20 @@ contains the function name, source name, line, column, function ID and instructi
 index. Script frames across synchronous host reentry are preserved. Generated
 property helper frames with hidden debug locations are omitted. Module names and
 lines are translated back to their source files, including after image reload.
-The formatted VM error message can contain up to 1,023 UTF-8 bytes, including
-the reason, instruction location and rendered stack. When the stack does not fit,
-the text keeps whole innermost frames, then a `... N frames omitted` line, then the
-outermost frame, so both ends of the call chain remain visible. When the snapshot
-itself has a gap, `... middle frames omitted` separates the retained inner and
-outer segments. Any remaining space can show more consecutive outer frames.
-The console applies the same rule after adding the source path. When the
-omission line and the outermost frame do not fit together, the text ends with a
-`... N frames omitted` line that counts every frame left out, the outermost
-included (`... remaining frames omitted` for a snapshot with a gap). Space for
-that line is reserved before the inner frames, so a stack that stops early says
-so; only when the line itself cannot fit does the text end at the last whole
-frame. The raw VM log (`Script Call Stack:`) keeps whole frame lines and ends
+The formatted error message can contain up to 1,023 UTF-8 bytes, including the
+reason, instruction location and stack. It keeps the innermost frame (where the
+error occurred) whenever that whole line fits. If there is room, it also shows
+the entry frame, with `... N frames omitted` in the gap. When the entry frame
+does not fit alongside the innermost frame and the marker, the marker counts
+all frames omitted from the end. If only the innermost line fits, the stack
+ends with that line. The count uses the number actually omitted, even when
+showing one more frame changes the count from 10 to 9.
+
+If the snapshot already dropped frames, the formatter uses
+`... middle frames omitted` between the two retained segments or
+`... remaining frames omitted` at the end. The console uses the same rules
+after accounting for the source path and line endings.
+The raw VM log (`Script Call Stack:`) keeps whole frame lines and ends
 with a bare `...` line when a frame is left out and that line fits. Use
 `Result.error.stackTrace` to read every captured
 frame and its instruction index, even when debug metadata is absent.

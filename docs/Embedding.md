@@ -174,8 +174,9 @@ and the host schema. `LoadImage` validates and loads that data without recompili
 source. Reattach callbacks, resolvers, transports and current object IDs through
 options/bindings. The current image format requires the same host schema and
 registration order. Live pointers are never serialized. Images have corruption
-checks, not cryptographic authentication. The current backend version is `0151`;
-older images must be regenerated after incompatible opcode changes.
+checks, not cryptographic authentication. The version 4 container must hold
+backend bytecode version `0169`. Recompile the scripts and replace any cached
+images or bundled assets containing `0168` or earlier bytecode before loading them.
 
 [JSON.md](JSON.md) describes typed JSON conversion.
 [Unity.md](Unity.md) describes the C ABI and managed wrappers.
