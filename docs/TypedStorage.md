@@ -110,6 +110,33 @@ natives and the method opcodes for `len`, `contains`, set operations and array
 argument slot of the plan: the runtime leaves that slot in place when it releases
 the window, and the following `MOV` takes ownership of it.
 
+Image version 0170 adds direct access to an `int`, `float` or `bool` field of
+a script struct in a list. Enum fields use the same storage as `int`. For
+eligible expressions such as `rows[i].hp` and
+`rows[i].active = true`, a single instruction looks up the row and reads or
+writes the field. The VM borrows the row only for that instruction, avoiding
+an owning temporary. Writes still evaluate the right-hand side first, then
+the list and index once each. Null and bounds checks, integer wrapping and
+whole-struct copy semantics are unchanged.
+
+The compiler can emit these instructions when the index is in a local slot
+and the zero-based field number fits the encoding.
+
+| Field access | Field numbers |
+| --- | --- |
+| Read or assign an `int` or `float` | 0–63 |
+| Read or assign a `bool` | 0–31 |
+| Update a numeric field with a standalone `+=` or `-=` statement | 0–15 |
+
+Larger field numbers, nested fields, reference fields and compound assignments
+whose results are used keep the existing access sequence. The encoding does
+not restrict the number of fields a script may declare.
+
+The `ROWS` chunk encodes the storage kind of each addressable field in two
+bits, covering up to the first 64 fields of a row. The loader checks the
+operands and field access against the saved layout. Loading a full program
+image also checks that layout against the static type table.
+
 String concatenation reuses the destination's buffer when the destination holds a
 string that nothing else references (reference count one, not interned) and the
 right operand is not that string: `s = s .. x` appends in place, and any other

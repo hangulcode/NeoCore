@@ -586,7 +586,7 @@ class RuntimeImpl final : public IRuntime
     friend struct NeoCoreBackend::ValueAccess;
     friend bool NeoCoreBackend::RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
         const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle);
-    friend bool NeoCoreBackend::ValidateImageFunctions(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
+    friend bool NeoCoreBackend::ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
         const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);
 public:
     explicit RuntimeImpl(const RuntimeDesc& desc);
@@ -2417,12 +2417,18 @@ bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle pro
     return true;
 }
 
-bool ValidateImageFunctions(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
+bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
     const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error)
 {
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
     NeoScript::ProgramRec* record = impl.resolveProgram(program);
     if (!record || !record->program) { error = "invalid NeoCore image program"; return false; }
+    for (const auto& row : record->program->rowLayouts)
+    {
+        NeoScript::ScalarRowLayout expected;
+        if (!expected.Describe(types, row.listType) || expected.fields != row.fields)
+        { error = "NeoCore image row layout does not match type metadata"; return false; }
+    }
     for (const auto& signature : signatures)
     {
         const int index = record->program->FindFunction(signature.first);

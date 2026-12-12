@@ -3611,16 +3611,56 @@ static bool EmitCoreIRIndexedInputs(const NeoCore::IRNode& node, std::size_t fir
     return true;
 }
 
-static bool ResolveCoreIRStorage(const NeoCore::IRNode& node, SOperand& target,
-    CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+// 우변·수신자·첨자가 이미 평가된 상태다. 첨자가 지역이면 그 위치 비트까지 필드 번호에 쓴다.
+// 결과가 필요한 복합 대입은 옛 값 또는 갱신 값을 별도로 보존하는 기존 경로로 보낸다.
+static bool TryEmitScalarRow(const NeoCore::IRNode& node, const SOperand& receiver, const SOperand& key,
+    SOperand& value, CArchiveRdWC& ar, SFunctions& funs)
 {
-    if (node.storage.kind != NeoCore::IRStorageKind::IndexedElement)
-        return ResolveCoreIRStorage(node.storage, node.source.line, target, ar, funs, vars);
-    const std::size_t first = node.inputs.size() - 2;
-    SOperand receiver, key;
-    if (!EmitCoreIRIndexedInputs(node, first, receiver, key, ar, funs, vars)) return false;
+    using NeoCore::IROp;
+    using NeoCore::IRValueType;
+    if (node.storage.fields.size() != 1 || key.IsNumericLiteral() ||
+        key._iVar <= 0 || key._iVar >= COMPILE_STATIC_VAR_BEGIN) return false;
     const auto& ir = *ar.m_coreTypedIR;
-    const auto& container = ir.types.Get(ir.nodes[node.inputs[first]].typeId);
+    const auto listType = ir.nodes[node.inputs[node.inputs.size() - 2]].typeId;
+    const auto& list = ir.types.Get(listType);
+    if (list.kind != NeoCore::TypeKind::List || ir.types.Get(list.element).kind != NeoCore::TypeKind::Struct)
+        return false;
+
+    const bool load = node.op == IROp::LoadStorage;
+    eNOperation op;
+    unsigned flags = 0;
+    if (node.type == IRValueType::Bool)
+    {
+        if (!load && node.op != IROp::Assign) return false;
+        op = NOP_ROW_BOOL;
+        if (!load) flags = ROW_BOOL_STORE;
+    }
+    else if (node.type == IRValueType::Int || node.type == IRValueType::Float)
+    {
+        if (load || node.op == IROp::Assign) op = load ? NOP_ROW_LOAD : NOP_ROW_STORE;
+        else if (node.discardResult && (node.op == IROp::AddAssign || node.op == IROp::SubtractAssign))
+        {
+            op = NOP_ROW_UPDATE;
+            if (node.type == IRValueType::Float) flags |= ROW_UPDATE_FLOAT;
+            if (node.op == IROp::SubtractAssign) flags |= ROW_UPDATE_SUB;
+        }
+        else return false;
+    }
+    else return false;
+    const auto field = node.storage.fields[0];
+    if (field > RowFieldMask(op)) return false;
+    if (load) value = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, node.typeId)));
+    funs._rowTypes.insert(listType);
+    funs._cur->Push_OP(ar, MakeOperation(op, flags | static_cast<unsigned>(field)),
+        value.ReadSlot(funs), receiver._iVar, key._iVar, node.source.line);
+    return true;
+}
+
+static void ResolveIndexedOwner(const NeoCore::IRNode& node, const SOperand& receiver, const SOperand& key,
+    SOperand& target, CArchiveRdWC& ar, SFunctions& funs)
+{
+    const auto& ir = *ar.m_coreTypedIR;
+    const auto& container = ir.types.Get(ir.nodes[node.inputs[node.inputs.size() - 2]].typeId);
     const bool map = container.kind == NeoCore::TypeKind::Map;
     target = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, map ? container.value : container.element)));
     if (map)
@@ -3631,7 +3671,6 @@ static bool ResolveCoreIRStorage(const NeoCore::IRNode& node, SOperand& target,
     }
     else funs._cur->Push_OP(ar, NOP_CLT_READ, receiver._iVar, key.ReadSlot(funs), target._iVar, node.source.line);
     ResolveCoreFieldOwner(node.storage, node.source.line, target, ar, funs);
-    return true;
 }
 
 // 호출 인자는 순서대로 평가한 뒤 한꺼번에 인자 창으로 옮긴다. 중첩 호출이 같은 창을 재사용한다.
@@ -3846,7 +3885,7 @@ static bool EmitCoreIRStorage(const NeoCore::IRNode& node, SOperand& result,
     const bool plainVariable = node.storage.kind == NeoCore::IRStorageKind::Variable && node.storage.fields.empty();
     SOperand target;
     // 일반 변수의 슬롯 조회는 코드나 부작용을 만들지 않는다. 필드·셀의 실행 경로는 여전히 우변 뒤에 찾는다.
-    if (plainVariable && !ResolveCoreIRStorage(node, target, ar, funs, vars)) return false;
+    if (plainVariable && !ResolveCoreIRStorage(node.storage, node.source.line, target, ar, funs, vars)) return false;
     const int destination = plainVariable && node.discardResult ? target._iVar : INVALID_ERROR_PARSEJOB;
     SOperand value;
     const bool indexed = node.storage.kind == NeoCore::IRStorageKind::IndexedElement;
@@ -3861,7 +3900,15 @@ static bool EmitCoreIRStorage(const NeoCore::IRNode& node, SOperand& result,
             MaterializeValue(value, ar, funs);
         else value = SnapshotCoreIRValue(value, ar, funs, node.source.line);
     }
-    if (!plainVariable && !ResolveCoreIRStorage(node, target, ar, funs, vars)) return false;
+    if (indexed)
+    {
+        SOperand receiver, key;
+        if (!EmitCoreIRIndexedInputs(node, node.inputs.size() - 2, receiver, key, ar, funs, vars)) return false;
+        if (TryEmitScalarRow(node, receiver, key, value, ar, funs)) { result = value; return true; }
+        ResolveIndexedOwner(node, receiver, key, target, ar, funs);
+    }
+    else if (!plainVariable && !ResolveCoreIRStorage(node.storage, node.source.line, target, ar, funs, vars))
+        return false;
     if (node.op == IROp::LoadStorage)
     {
         result = ReadCoreIRStorage(node, target, ar, funs);

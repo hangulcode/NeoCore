@@ -1111,6 +1111,7 @@ struct SFunctions
 {
 	std::set<std::string> _exportNames;
     const NeoCore::TypedIR* _typedIR = nullptr;
+    std::set<NeoCore::TypeId> _rowTypes; // 직접 필드 명령이 참조한 목록 타입만 내보낸다.
     std::unordered_map<std::string, DeclaredStorage> _declaredStorage;
     std::map<std::string, std::map<std::string, SlotType>> _helperStorage;
     // 생성 도우미의 지역 표는 함수마다 한 번만 찾는다. 함수 정보는 컴파일이 끝날 때까지 주소가 바뀌지 않는다.

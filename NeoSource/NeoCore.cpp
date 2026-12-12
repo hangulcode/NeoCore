@@ -612,7 +612,7 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>&
     std::vector<std::pair<std::string, std::size_t>> signatures;
     for (const StaticFunctionSignature& function : impl->checked.functions)
         if (function.exported) signatures.push_back(std::make_pair(function.name, function.parameterTypes.size()));
-    if (!NeoCoreBackend::ValidateImageFunctions(*impl->runtime, impl->program, signatures, error.message))
+    if (!NeoCoreBackend::ValidateImageContracts(*impl->runtime, impl->program, impl->checked.types, signatures, error.message))
         return std::unique_ptr<Program>();
     if (impl->includeDebugInfo && !NeoCoreBackend::RemapSourceLines(*impl->runtime, impl->program, impl->checked.hostWriteSourceLines, &impl->bundle))
     { error.message = "could not restore NeoCore image source locations"; return std::unique_ptr<Program>(); }

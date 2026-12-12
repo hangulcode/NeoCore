@@ -352,6 +352,35 @@ NEOS_FORCEINLINE void ScalarContainerLoadAdd(VarInfo* accumulator, VarInfo* rece
     else accumulator->_float += found->_float;
 }
 
+// 행 참조는 이 명령 안에서만 사용한다. 저장할 때 기존 필드의 태그를 유지한다.
+template<eNOperation Op>
+NEOS_FORCEINLINE void ScalarRowAccess(const SVMOperation& op)
+{
+    ListInfo* list = GetVarRaw2(op)->_lst;
+    const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
+    if (!list) { SetErrorFormat(RTE_INDEX_READ, GetDataType(VAR_NONE).c_str()); return; }
+    if (index >= static_cast<NS_UINT>(list->_itemCount)) { SetError(RTE_LIST_INDEX_READ); return; }
+    assert(list->_Bucket[index].GetType() == VAR_LIST);
+    ListInfo* row = list->_Bucket[index]._lst;
+    const unsigned field = op.argFlag & RowFieldMask(Op);
+    if (!row || field >= static_cast<unsigned>(row->_itemCount)) { SetError(RTE_LIST_INDEX_READ); return; }
+    VarInfo* payload = GetVarRawF1(op);
+    assert(row->_Bucket[field].GetType() == VAR_INT || row->_Bucket[field].GetType() == VAR_FLOAT ||
+        row->_Bucket[field].GetType() == VAR_BOOL);
+    VarInfo* member = row->_Bucket + field;
+    if (Op == NOP_ROW_LOAD) *payload = *member;
+    else if (Op == NOP_ROW_STORE) *member = *payload;
+    else if (Op == NOP_ROW_BOOL)
+    {
+        if (op.argFlag & ROW_BOOL_STORE) StoreNumberBool(member, payload->_bl);
+        else StoreNumberBool(payload, member->_bl);
+    }
+    else if (op.argFlag & ROW_UPDATE_FLOAT)
+        member->_float = (op.argFlag & ROW_UPDATE_SUB) ? member->_float - payload->_float : member->_float + payload->_float;
+    else
+        member->_int = (op.argFlag & ROW_UPDATE_SUB) ? NeoIntSub(member->_int, payload->_int) : NeoIntAdd(member->_int, payload->_int);
+}
+
 template<int Owner, VAR_TYPE Value>
 NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, VarInfo* key)
 {

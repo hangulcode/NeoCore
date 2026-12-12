@@ -2463,11 +2463,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		switch (OP.op)
 		{
 		case NOP_MOV:           handle_MOV(OP); break;
-		// 로드가 고른 지역 전용 복사·즉값 저장. 프레임 기준 하나로 쓴다.
-		case NOP_RT_MOV_PAYLOAD_L: m_pVarStack_Pointer[OP.n1]._int = m_pVarStack_Pointer[OP.n2]._int; break;
-		case NOP_RT_MOVI_L:     m_pVarStack_Pointer[OP.n1]._int = OP.n23; break;
-		case NOP_RT_MOVF_L:     MoveF(m_pVarStack_Pointer + OP.n1, OP.n23); break;
-		case NOP_RT_MOV_PAYLOAD_GL: m_pVarStack_Pointer[OP.n1]._int = m_pVarGlobal_Pointer[OP.n2]._int; break;
 		case NOP_VAR_CLEAR:     handle_VAR_CLEAR(OP); break;
 		case NOP_JMP:           SetCodeIncPtr(OP.n1); break;
 		// 조건은 컴파일러가 bool로 확정했다. payload만 읽는다.
@@ -2497,11 +2492,33 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_RETURN_L:
 			if (handle_RETURN_L<MODE != RunMode::Fast>(OP, collectProfile)) return true;
 			break;
-		// 타입이 확정된 범위 점프는 오류가 없어 점프 자체만 한다.
-		case NOP_RT_JMP_I64_RANGE_INSIDE: if (IsRangeInsideRT<false, true>(OP)) SetCodeIncPtr(OP.n1); break;
-		case NOP_RT_JMP_I64_RANGE_OUTSIDE: if (!IsRangeInsideRT<false, false>(OP)) SetCodeIncPtr(OP.n1); break;
-		case NOP_RT_JMP_F64_RANGE_INSIDE: if (IsRangeInsideRT<true, true>(OP)) SetCodeIncPtr(OP.n1); break;
-		case NOP_RT_JMP_F64_RANGE_OUTSIDE: if (!IsRangeInsideRT<true, false>(OP)) SetCodeIncPtr(OP.n1); break;
+		// 타입이 확정된 컨테이너 원소 접근과 맵 조회.
+		NEOCORE_SCALAR_ARRAY_ACCESS(I64, Int)
+		NEOCORE_SCALAR_ARRAY_ACCESS(F64, Float)
+		NEOCORE_SCALAR_ARRAY_ACCESS(BOOL, Bool)
+		NEOCORE_ARRAY_ACCESS_DISPATCH(V2, Vector2)
+		NEOCORE_ARRAY_ACCESS_DISPATCH(V3, Vector3)
+		NEOCORE_ARRAY_ACCESS_DISPATCH(V4, Vector4)
+		NEOCORE_ARRAY_ACCESS_DISPATCH(I32, Int32)
+		NEOCORE_ARRAY_ACCESS_DISPATCH(F32, Float32)
+		case NOP_MAP_I64_READ: TypedMapRead<false>(OP); break;
+		case NOP_MAP_STRING_READ: TypedMapRead<true>(OP); break;
+		case NOP_ROW_LOAD: ScalarRowAccess<NOP_ROW_LOAD>(OP); break;
+		case NOP_ROW_STORE: ScalarRowAccess<NOP_ROW_STORE>(OP); break;
+		case NOP_ROW_UPDATE: ScalarRowAccess<NOP_ROW_UPDATE>(OP); break;
+		case NOP_ROW_BOOL: ScalarRowAccess<NOP_ROW_BOOL>(OP); break;
+		NEOCORE_SCALAR_OWNER_DISPATCH(LIST, 0)
+		NEOCORE_SCALAR_OWNER_DISPATCH(MAP_INT, 1)
+		NEOCORE_SCALAR_OWNER_DISPATCH(MAP_STR, 2)
+		NEOCORE_SCALAR_ARRAY_STORE(I64, Int)
+		NEOCORE_SCALAR_ARRAY_STORE(F64, Float)
+		NEOCORE_SCALAR_ARRAY_STORE(BOOL, Bool)
+		NEOCORE_SCALAR_ARRAY_STORE(I32, Int32)
+		NEOCORE_SCALAR_ARRAY_STORE(F32, Float32)
+		case NOP_PREPARE_CALL: SelectCallPlan(OP.n1); break;
+		case NOP_ERROR:
+			handle_ERROR(OP);
+			return false;
 		// 로드가 펼친 런타임 opcode. 세부 연산이 템플릿 인자라 switch 한 번으로 끝난다.
 #define NEOCORE_RT_CASE_ARITH(T, N, S) \
 		case NOP_RT_##T##_##N: T##ArithmeticRT<ArithmeticOp::S, false>(OP); break; \
@@ -2509,12 +2526,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		NEOCORE_RUNTIME_I64_ARITH(NEOCORE_RT_CASE_ARITH)
 		NEOCORE_RUNTIME_F64_ARITH(NEOCORE_RT_CASE_ARITH)
 #undef NEOCORE_RT_CASE_ARITH
-#define NEOCORE_RT_CASE_IMM(T, N, S) case NOP_RT_##T##_##N##_IMM: T##ArithmeticImmRT<ArithmeticOp::S>(OP); break;
-		NEOCORE_RUNTIME_I64_IMM_ARITH(NEOCORE_RT_CASE_IMM)
-#undef NEOCORE_RT_CASE_IMM
-#define NEOCORE_RT_CASE_JMP_IMM(T, N, S) case NOP_RT_JMP_##T##_##N##_IMM: T##JumpCompareImmRT<ComparisonOp::S>(OP); break;
-		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_JMP_IMM, I64)
-#undef NEOCORE_RT_CASE_JMP_IMM
 		case NOP_RT_I64_NEG: I64ArithmeticRT<ArithmeticOp::Neg, false>(OP); break;
 		case NOP_RT_F64_NEG: F64ArithmeticRT<ArithmeticOp::Neg, false>(OP); break;
 		case NOP_RT_I64_TO_F64: { VarInfo *d, *s; GetVarRaw12(OP, d, s); StoreNumberFloat(d, static_cast<NS_FLOAT>(s->_int)); } break;
@@ -2525,26 +2536,22 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_COMPARE, I64)
 		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_COMPARE, F64)
 #undef NEOCORE_RT_CASE_COMPARE
-		// 타입이 확정된 컨테이너 원소 접근과 맵 조회.
-		case NOP_MAP_I64_READ: TypedMapRead<false>(OP); break;
-		case NOP_MAP_STRING_READ: TypedMapRead<true>(OP); break;
-		NEOCORE_SCALAR_OWNER_DISPATCH(LIST, 0)
-		NEOCORE_SCALAR_OWNER_DISPATCH(MAP_INT, 1)
-		NEOCORE_SCALAR_OWNER_DISPATCH(MAP_STR, 2)
-		NEOCORE_SCALAR_ARRAY_STORE(I64, Int)
-		NEOCORE_SCALAR_ARRAY_STORE(F64, Float)
-		NEOCORE_SCALAR_ARRAY_STORE(BOOL, Bool)
-		NEOCORE_SCALAR_ARRAY_STORE(I32, Int32)
-		NEOCORE_SCALAR_ARRAY_STORE(F32, Float32)
-		NEOCORE_SCALAR_ARRAY_ACCESS(I64, Int)
-		NEOCORE_SCALAR_ARRAY_ACCESS(F64, Float)
-		NEOCORE_SCALAR_ARRAY_ACCESS(BOOL, Bool)
-		NEOCORE_ARRAY_ACCESS_DISPATCH(V2, Vector2)
-		NEOCORE_ARRAY_ACCESS_DISPATCH(V3, Vector3)
-		NEOCORE_ARRAY_ACCESS_DISPATCH(V4, Vector4)
-		NEOCORE_ARRAY_ACCESS_DISPATCH(I32, Int32)
-		NEOCORE_ARRAY_ACCESS_DISPATCH(F32, Float32)
-		case NOP_PREPARE_CALL: SelectCallPlan(OP.n1); break;
+		// 타입이 확정된 범위 점프는 오류가 없어 점프 자체만 한다.
+		case NOP_RT_JMP_I64_RANGE_INSIDE: if (IsRangeInsideRT<false, true>(OP)) SetCodeIncPtr(OP.n1); break;
+		case NOP_RT_JMP_I64_RANGE_OUTSIDE: if (!IsRangeInsideRT<false, false>(OP)) SetCodeIncPtr(OP.n1); break;
+		case NOP_RT_JMP_F64_RANGE_INSIDE: if (IsRangeInsideRT<true, true>(OP)) SetCodeIncPtr(OP.n1); break;
+		case NOP_RT_JMP_F64_RANGE_OUTSIDE: if (!IsRangeInsideRT<true, false>(OP)) SetCodeIncPtr(OP.n1); break;
+#define NEOCORE_RT_CASE_IMM(T, N, S) case NOP_RT_##T##_##N##_IMM: T##ArithmeticImmRT<ArithmeticOp::S>(OP); break;
+		NEOCORE_RUNTIME_I64_IMM_ARITH(NEOCORE_RT_CASE_IMM)
+#undef NEOCORE_RT_CASE_IMM
+#define NEOCORE_RT_CASE_JMP_IMM(T, N, S) case NOP_RT_JMP_##T##_##N##_IMM: T##JumpCompareImmRT<ComparisonOp::S>(OP); break;
+		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_JMP_IMM, I64)
+#undef NEOCORE_RT_CASE_JMP_IMM
+		// 로드가 고른 지역 전용 복사·즉값 저장. 프레임 기준 하나로 쓴다.
+		case NOP_RT_MOV_PAYLOAD_L: m_pVarStack_Pointer[OP.n1]._int = m_pVarStack_Pointer[OP.n2]._int; break;
+		case NOP_RT_MOVI_L:     m_pVarStack_Pointer[OP.n1]._int = OP.n23; break;
+		case NOP_RT_MOVF_L:     MoveF(m_pVarStack_Pointer + OP.n1, OP.n23); break;
+		case NOP_RT_MOV_PAYLOAD_GL: m_pVarStack_Pointer[OP.n1]._int = m_pVarGlobal_Pointer[OP.n2]._int; break;
 		// 대상이 JMP_FOR인 무조건 점프(로드가 확인). 점프한 뒤 JMP_FOR를 실행한 것과 같다: 코드 위치는 JMP_FOR 다음이
 		// 되고 반복 몸체 오프셋은 JMP_FOR 기준이다. *_JMP_TO_FOR 쌍·묶음이 점프 명령 포인터로 합류하며, 그때 코드
 		// 위치는 점프 명령 다음이어야 한다(점프 거리의 기준).
@@ -2682,9 +2689,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			I64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
 			pairedOp = GetOP();
 			goto array_i64_store_loop;
-		case NOP_ERROR:
-			handle_ERROR(OP);
-			return false;
 		default:
 			if (ExecuteColdOp(OP)) return true;
 			break;

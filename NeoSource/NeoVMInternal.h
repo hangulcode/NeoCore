@@ -231,7 +231,15 @@ enum eNOperation : OpType
     NOP_I64_FIXED,
     NOP_F64_FIXED,
 #define NEOCORE_AGGREGATE_ENUM(op, name, suffix, arity, shape, dimension, controlMax) op,
-	NEOCORE_AGGREGATE_PRIMARY_OPS(NEOCORE_AGGREGATE_ENUM)
+	NEOCORE_AGGREGATE_BASE_OPS(NEOCORE_AGGREGATE_ENUM)
+    // n1은 값, n2는 구조체 목록, n3는 지역 첨자다. 하위 6비트를 필드 번호로 쓴다.
+    NOP_ROW_LOAD,
+    NOP_ROW_STORE,
+    // 결과를 버리는 복합 갱신은 필드 번호 4비트, 실수 여부 1비트, 뺄셈 여부 1비트.
+    NOP_ROW_UPDATE,
+    // 불리언은 필드 번호 5비트, 쓰기 여부 1비트. 값만 복사하지 않고 상위 바이트도 정리한다.
+    NOP_ROW_BOOL,
+	NEOCORE_SCALAR_ACCESS_OPS(NEOCORE_AGGREGATE_ENUM)
     NOP_V2_ARITH,
     NOP_V3_ARITH,
     NOP_V4_ARITH,
@@ -294,6 +302,17 @@ enum eNOperation : OpType
 	NOP_MAX,
 }; // Operation length
 static_assert(NOP_MAX <= 255, "Runtime opcodes must fit the one-byte instruction field");
+
+// 행 명령은 n3 위치 비트까지 사용하므로 일반적인 Code()의 하위 4비트로 해석하지 않는다.
+static const u8 ROW_NUMBER_MASK = 0x3f;
+static const u8 ROW_UPDATE_MASK = 0x0f;
+static const u8 ROW_UPDATE_FLOAT = 0x10;
+static const u8 ROW_UPDATE_SUB = 0x20;
+static const u8 ROW_BOOL_MASK = 0x1f;
+static const u8 ROW_BOOL_STORE = 0x20;
+inline bool IsRowOperation(eNOperation op) { return op >= NOP_ROW_LOAD && op <= NOP_ROW_BOOL; }
+constexpr u8 RowFieldMask(eNOperation op)
+{ return op == NOP_ROW_BOOL ? ROW_BOOL_MASK : op == NOP_ROW_UPDATE ? ROW_UPDATE_MASK : ROW_NUMBER_MASK; }
 
 enum class ArithmeticOp : u8 { Add, Sub, Mul, Div, Mod, BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight, Neg };
 enum class ComparisonOp : u8 { Equal, Less, LessEqual, NotEqual, Greater, GreaterEqual };
@@ -408,7 +427,8 @@ inline const AggregateOpInfo* AggregateOperations(unsigned& count)
 {
 	static const AggregateOpInfo operations[] = {
 #define NEOCORE_AGGREGATE_INFO(op, name, suffix, arity, shape, dimension, controlMax) { op, name, suffix, arity, AggregateOpShape::shape, dimension, controlMax },
-		NEOCORE_AGGREGATE_PRIMARY_OPS(NEOCORE_AGGREGATE_INFO)
+		NEOCORE_AGGREGATE_BASE_OPS(NEOCORE_AGGREGATE_INFO)
+		NEOCORE_SCALAR_ACCESS_OPS(NEOCORE_AGGREGATE_INFO)
 #define NEOCORE_VECTOR_INFO(op, family, sub, name, suffix, arity, shape, dimension, controlMax) NEOCORE_AGGREGATE_INFO(op, name, suffix, arity, shape, dimension, controlMax)
         NEOCORE_VECTOR_ARITHMETIC_FAMILIES(NEOCORE_VECTOR_INFO)
 #undef NEOCORE_VECTOR_INFO
@@ -476,14 +496,14 @@ inline bool NormalizeRuntimeOp(SVMOperation& op)
     // 아래에서 다시 이미지 형식으로 되돌린다.
     switch (op.op)
     {
+    case NOP_RT_JMP_I64_EQ_TO_FOR: op.op = NOP_RT_JMP_I64_EQ; break;
+    case NOP_RT_JMP_F64_LT_TO_FOR: op.op = NOP_RT_JMP_F64_LT; break;
 #define NEOCORE_RT_UNMAP_PAIR(NAME, FIRST, SECOND) case NOP_RT_PAIR_##NAME: op.op = FIRST; break;
     NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_UNMAP_PAIR)
 #undef NEOCORE_RT_UNMAP_PAIR
 #define NEOCORE_RT_UNMAP_CHAIN(NAME, FIRST, SECOND, THIRD, FOURTH) case NOP_RT_CHAIN_##NAME: op.op = FIRST; break;
     NEOCORE_RUNTIME_CHAINS(NEOCORE_RT_UNMAP_CHAIN)
 #undef NEOCORE_RT_UNMAP_CHAIN
-    case NOP_RT_JMP_I64_EQ_TO_FOR: op.op = NOP_RT_JMP_I64_EQ; break;
-    case NOP_RT_JMP_F64_LT_TO_FOR: op.op = NOP_RT_JMP_F64_LT; break;
     default: break;
     }
     if (!IsRuntimeOpcode(op.op)) return true;
@@ -507,10 +527,10 @@ inline bool NormalizeRuntimeOp(SVMOperation& op)
     NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_UNMAP_COMPARE, I64)
     NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_UNMAP_COMPARE, F64)
 #undef NEOCORE_RT_UNMAP_COMPARE
-    case NOP_RT_JMP_I64_RANGE_INSIDE:
-    case NOP_RT_JMP_F64_RANGE_INSIDE: meaning = MakeOperation(NOP_JMP_RANGE_INSIDE, 0u); break;
-    case NOP_RT_JMP_I64_RANGE_OUTSIDE:
-    case NOP_RT_JMP_F64_RANGE_OUTSIDE: meaning = MakeOperation(NOP_JMP_RANGE_OUTSIDE, 0u); break;
+    case NOP_RT_JMP_I64_RANGE_INSIDE: meaning = NOP_JMP_RANGE_INSIDE; break;
+    case NOP_RT_JMP_I64_RANGE_OUTSIDE: meaning = NOP_JMP_RANGE_OUTSIDE; break;
+    case NOP_RT_JMP_F64_RANGE_INSIDE: meaning = NOP_JMP_RANGE_INSIDE; break;
+    case NOP_RT_JMP_F64_RANGE_OUTSIDE: meaning = NOP_JMP_RANGE_OUTSIDE; break;
     // 즉값 형식은 같은 의미의 3항 형식으로 표기한다. n3는 상수 값이라 표기 쪽이 따로 다룬다.
 #define NEOCORE_RT_UNMAP_IMM(T, N, S) case NOP_RT_##T##_##N##_IMM: meaning = OP_##T##_##N; arithmetic = true; break;
     NEOCORE_RUNTIME_I64_IMM_ARITH(NEOCORE_RT_UNMAP_IMM)
@@ -597,6 +617,15 @@ inline bool FitsRuntimeImmediate(eNOperation immediate, NS_INT value)
 {
     if (immediate == NOP_RT_I64_SHL_IMM || immediate == NOP_RT_I64_SHR_IMM) return value >= 0 && value < 64;
     return value >= -32768 && value <= 32767;
+}
+// 비교 명령은 유효한 조건끼리, 행 명령은 모든 필드 번호가 같은 피연산자 배치를 쓴다.
+// 범위 밖의 비교 조건은 합치지 않아 이미지 검사에서 거부한다.
+inline OperationCode OperandLayoutCode(const SVMOperation& op)
+{
+    if (IsRowOperation(op.op) || ((op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE) &&
+        OperationSubCode(op.Code()) <= static_cast<unsigned>(ComparisonOp::GreaterEqual)))
+        return static_cast<OperationCode>(op.op);
+    return op.Code();
 }
 inline bool IsImmediateMove(const SVMOperation& op)
 {

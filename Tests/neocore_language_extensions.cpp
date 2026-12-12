@@ -57,6 +57,91 @@ static void FailsAtRuntime(const char* source, const char* messagePart, const ch
         std::string(label) + " runtime failure: " + result.error.message);
 }
 
+// 첨자는 지역 슬롯에 두고, 같은 함수의 전역 목록과 지역 별칭에서 모두 행을 읽고 쓴다.
+static void CheckRowFields(bool debug)
+{
+    Expect(R"(
+        struct Row { int hp; float x; bool active; list<int> cargo; };
+        list<Row> rows = [Row(5, 0.5, true, [1]), Row(8, 2.0, false, [2])];
+        export int Probe() {
+            int i = 1;
+            list<Row> alias = rows;
+            Row copy = rows[i];
+            rows[i].hp = rows[i-1].hp;
+            alias[i].hp += 4;
+            rows[i].hp -= 2;
+            rows[i].x = rows[i-1].x;
+            rows[i].x += 2;
+            alias[i].x -= 0.25;
+            rows[i].active = !alias[i].active;
+            copy.cargo[0] = 7;
+            if (copy.hp != 8 || copy.x != 2.0 || copy.active || rows[i].cargo[0] != 7) return 0;
+            if (rows[0].hp != 5 || rows[0].x != 0.5 || rows[0].cargo[0] != 1) return 0;
+            if (alias[i].hp == 7 && rows[i].x == 2.25 && alias[i].active) return 1;
+            return 0;
+        }
+    )", 1, "row fields preserve struct copies, list aliases and shared collection fields", debug, true);
+
+    // 우변이 행과 첨자를 바꾸면 새 행을 갱신한다. 첨자 계산 중에 바뀐 우변 변수는 이전 값을 쓴다.
+    Expect(R"(
+        struct Row { int hp; bool active; };
+        list<Row> rows = [Row(1, false), Row(2, false)];
+        int i = 0; int calls = 0; bool flag = true;
+        int Swap() { i = 1; rows[i] = Row(40, false); return 2; }
+        int Key() { calls++; flag = false; return i; }
+        export int Probe() {
+            rows[Key()].hp += Swap();
+            flag = true;
+            bool stored = (rows[Key()].active = flag);
+            if (calls != 2 || flag || !stored || !rows[1].active || rows[0].hp != 1) return 0;
+            return rows[1].hp;
+        }
+    )", 42, "row updates evaluate the RHS before the key and preserve the result", debug, true);
+
+    Expect("struct Row{int n;};export int Probe(){int i=0;list<Row> rows=[Row(9223372036854775807)];"
+        "rows[i].n+=1;if(rows[i].n>=0)return 0;rows[i].n-=1;return rows[i].n;}",
+        9223372036854775807LL, "row integer addition and subtraction wrap", debug, true);
+
+    // 반환값·중첩 목록·람다 캡처에서 꺼낸 수신자의 정확한 타입이 이미지에도 남아야 한다.
+    Expect(R"(
+        enum Mode { Off, On };
+        struct Row { int hp; bool alive; Mode mode; };
+        list<Row> rows = [Row(1, true, Mode.Off)];
+        list<Row> GetRows(){return rows;}
+        export int Probe() {
+            int i = 0;
+            list<list<Row>> grid=[rows];
+            list<Row> local = rows;
+            fn(int)->int read = fn(int k)->int { return local[k].hp; };
+            GetRows()[i].hp += 2;
+            grid[0][i].mode = Mode.On;
+            while (rows[i].alive) { rows[i].alive = false; grid[i][i].hp += 1; }
+            if (rows[i].mode != Mode.On) return 0;
+            return read(i);
+        }
+    )", 4, "row list types survive calls, nested lists and captures", debug, true);
+
+    // 필드 번호 4·5·6비트의 마지막 값과 바로 다음 값을 함께 써서 잘린 번호의 이웃 필드 덮어쓰기를 잡는다.
+    std::string wide = "struct Wide{";
+    for (int i = 0; i <= 64; ++i)
+        wide += (i == 31 || i == 32 ? "bool f" : "int f") + std::to_string(i) + ";";
+    wide += "};export int Probe(){Wide w;list<Wide> rows=[w];int i=0;"
+        "rows[i].f15+=3;rows[i].f16-=4;rows[i].f31=true;rows[i].f32=rows[i].f31;rows[i].f31=false;"
+        "rows[i].f63=17;rows[i].f64=23;"
+        "if(rows[i].f0!=0||rows[i].f15!=3||rows[i].f16!=-4||rows[i].f31||!rows[i].f32)return 0;"
+        "return rows[i].f63*100+rows[i].f64;}";
+    Expect(wide.c_str(), 1723, "row field encoding boundaries and fallback", debug, true);
+
+    FailsAtRuntime("struct S{int n;};export int Probe(){list<S> l=[S(1)];int i=-1;return l[i].n;}",
+        "list index out of range on read", "row load rejects a negative local index", debug);
+    FailsAtRuntime("struct S{float n;};export int Probe(){list<S> l=[S(1.0)];int i=1;l[i].n=0.5;return 0;}",
+        "list index out of range on read", "row store rejects an index equal to length", debug);
+    FailsAtRuntime("struct S{bool b;};export int Probe(){list<S> l;int i=0;l[i].b=true;return 0;}",
+        "from null", "boolean field store rejects a null list", debug);
+    FailsAtRuntime("struct S{int n;};export int Probe(){list<S> l=[];int i=0;l[i].n+=1;return 0;}",
+        "list index out of range on read", "row update rejects an empty list", debug);
+}
+
 static void CheckClosureAfterUnwind(bool debug)
 {
     const char* source = R"(
@@ -407,6 +492,7 @@ int main()
             "null map", "map field decrement checks a null receiver", debug);
         Reject("struct S{int hp;};export int Probe(){map<int,S> m={};m[1].hp+=true;return 0;}",
             "map integer field rejects bool operand");
+        CheckRowFields(debug);
         FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l=[Ship(1)];l[-1].hp+=2;return 0;}",
             "list index out of range on read", "compound field write checks the list index", debug);
         FailsAtRuntime("struct Ship{int hp;};export int Probe(){list<Ship> l;return l[0].hp++;}",

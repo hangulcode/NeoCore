@@ -4395,6 +4395,10 @@ private:
         IROp operation;
         if (allowIR && !expression.constantInitializer &&
             (ScalarIROp(expression, operation) || StorageMutationIROp(expression, operation) || ScalarCollectionIR(expression)
+                // if/while의 단독 불리언 필드도 구조체 목록의 직접 읽기 경로로 보낸다.
+                || (expression.branchCondition && expression.kind == ExprKind::Member &&
+                    expression.children[0]->kind == ExprKind::Index &&
+                    types_.Get(expression.children[0]->children[0]->type).kind == TypeKind::List)
                 || (!expression.writeTarget && !expression.assignmentTarget && !expression.branchCondition &&
                     expression.type != InvalidType && types_.Get(expression.type).kind != TypeKind::Void && expression.kind != ExprKind::Name && expression.kind != ExprKind::Literal)
                 || expression.kind == ExprKind::Conditional || expression.outCall || DirectBuiltinCall(expression) || DirectHostCall(expression)

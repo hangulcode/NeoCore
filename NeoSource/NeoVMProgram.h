@@ -1,8 +1,11 @@
 ﻿#pragma once
 
+#include <array>
 #include <functional>
 #include <memory>
 #include "NeoVMInternal.h"
+
+namespace NeoCore { class TypeRegistry; }
 
 namespace NeoScript
 {
@@ -60,7 +63,7 @@ struct SlotLayout
     bool IsNumber() const { return kind >= SlotKind::Int && kind <= SlotKind::Bool; }
 };
 static_assert(sizeof(SlotLayout) == 8, "Slot layouts must remain compact");
-inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, short slot)
+inline const SlotLayout* FindSlotLayout(const std::vector<SlotLayout>& layout, short slot)
 {
     std::size_t first = 0, last = layout.size();
     while (first < last)
@@ -69,8 +72,25 @@ inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, short slot)
         if (layout[middle].slot < slot) first = middle + 1;
         else last = middle;
     }
-    return first < layout.size() && layout[first].slot == slot ? layout[first].kind : SlotKind::Boxed;
+    return first < layout.size() && layout[first].slot == slot ? &layout[first] : nullptr;
 }
+inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, short slot)
+{
+    const SlotLayout* entry = FindSlotLayout(layout, slot);
+    return entry ? entry->kind : SlotKind::Boxed;
+}
+
+// 독립 바이트코드에는 전체 언어 타입표가 없다. 행 명령이 쓰는 목록 타입마다 앞 64개 필드의
+// 저장형만 2비트씩 기록한다. 0은 범위 밖 또는 전용 명령으로 접근할 수 없는 필드다.
+static const u32 RowLayoutsMagic = 0x53574f52; // ROWS
+struct ScalarRowLayout
+{
+    u32 listType = 0;
+    std::array<u8, (ROW_NUMBER_MASK + 1) / 4> fields{};
+    SlotKind Field(unsigned index) const
+    { return static_cast<SlotKind>((fields[index / 4] >> (2 * (index % 4))) & 3); }
+    bool Describe(const NeoCore::TypeRegistry& types, u32 id);
+};
 inline VAR_TYPE StorageValueType(SlotKind kind)
 {
     static const VAR_TYPE types[] = { VAR_NONE, VAR_INT, VAR_FLOAT, VAR_BOOL, VAR_STRING,
@@ -309,6 +329,7 @@ public:
 	int							localOpCount = 0;  // PatchLocalOps 가 _L 로 바꾼 op 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
+    std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
     std::vector<VAR_TYPE> globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치
     std::vector<VAR_TYPE> globalTypesFlagged; // globalTypes에 읽기 전용 비트를 더한 사본. 워커의 전역 뷰 전용.
 	std::map<std::string, int>	exportFunctions;   // 함수명 → 함수 ID

@@ -241,6 +241,28 @@ void EnumRoundTrip(bool debug)
     }
 }
 
+void RowLayoutMismatch(bool debug)
+{
+    using namespace NeoCore;
+    Error error;
+    // 사용하지 않는 필드만 바꿔 원시 명령 자체는 유효하게 유지한다.
+    const auto fixture = [&](const char* field) {
+        auto source = Program::Compile(std::string("struct Row{int hp;") + field +
+            " extra;}; export int Read(list<Row> rows,int i){return rows[i].hp;}",
+            error, "rows.nc", debug);
+        Require(source && error.ok(), "compile row metadata fixture: " + error.message);
+        Image::Data data;
+        Require(Image::Read(Save(*source), nullptr, data, error), "read row metadata fixture");
+        return data;
+    };
+    Image::Data data = fixture("bool");
+    data.bytecode = fixture("string").bytecode;
+    std::vector<std::uint8_t> rebuilt;
+    Require(Image::Write(data, nullptr, rebuilt, error), "write mismatched row metadata fixture");
+    Require(!Program::LoadImage(rebuilt, error) && error.message.find("row layout") != std::string::npos,
+        "row metadata checked against the public type registry: " + error.message);
+}
+
 void MalformedImages()
 {
     NeoCore::Error error;
@@ -304,7 +326,7 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); }
+        for (bool debug : {false, true}) { RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); }
         MalformedImages();
         std::printf("NeoCore image regression passed: %d checks\n", checks);
         return 0;

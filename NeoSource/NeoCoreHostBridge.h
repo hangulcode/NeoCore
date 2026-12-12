@@ -9,7 +9,7 @@
 #include <vector>
 #include "NeoCoreProfile.h"
 
-namespace NeoCore { struct ModuleBundle; }
+namespace NeoCore { struct ModuleBundle; class TypeRegistry; }
 
 namespace NeoScript
 {
@@ -89,8 +89,8 @@ bool IsNull(const NeoScript::CallContext& context, std::size_t index);
 // 인스턴스 생성 전에 헬퍼 행을 원본 행으로 돌리고 모듈별 디버그 전역을 연결한다.
 bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
     const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle = nullptr);
-// 이미지의 공개 함수 이름과 인자 수가 실제 바이트코드의 함수 표와 같은지 검사한다.
-bool ValidateImageFunctions(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
+// 공개 함수 서명과 구조체 목록의 필드 배치를 이미지의 언어 타입표와 대조한다.
+bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
     const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);
 // NeoCore 인스턴스의 sleep을 실행 제한과 무관하게 협력적 대기로 설정한다.
 class JobFactory;

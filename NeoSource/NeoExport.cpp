@@ -388,43 +388,28 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		//if (arText._debug)
 		//	ar << v.dbg;
 
-		switch (v.Code())
+        const bool rowOp = IsRowOperation(v.op);
+		switch (OperandLayoutCode(v))
 		{
-
-		case NOP_PREPARE_CALL:
-			if (v.n1 >= 0 && static_cast<std::size_t>(v.n1) < fi._calls.size()) activeCall = &fi._calls[v.n1];
-			break;
 		case NOP_MOV:
-		case NOP_LOG_NOT:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			break;
-
-		case OP_MOV_IMM_INT:
-		case OP_MOV_IMM_FLOAT:
 		case NOP_LOADK:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
 			break;
-
+		case NOP_LOG_NOT:
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
+			break;
 		case NOP_VAR_CLEAR:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-
 			break;
-
-		case OP_GREAT:		// >
-		case OP_GREAT_EQ:	// >=
-		case OP_LESS:		// <
-		case OP_LESS_EQ:	// <=
-		case OP_EQUAL2:	// ==
-		case OP_NEQUAL:	// !=
-		case NOP_STR_ADD: // ..
+		case NOP_COMPARE:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
-
 			break;
-
 		case NOP_JMP:
 			//ar << optype << v.n1;
 			break;
@@ -433,12 +418,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			break;
 
-		case OP_JMP_GREAT:		// >
-		case OP_JMP_GREAT_EQ:	// >=
-		case OP_JMP_LESS:		// <
-		case OP_JMP_LESS_EQ:	// <=
-		case OP_JMP_EQUAL2:	// ==
-		case OP_JMP_NEQUAL:	// !=
+		case NOP_JMP_COMPARE:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
 
@@ -455,6 +435,11 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			break;
 		case NOP_SWITCH:	// n1 = switch table index (변환 금지), n2 = 조건식 위치
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
+			break;
+		case NOP_STR_ADD:
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
 			break;
 		case NOP_TOSTRING:
 		case NOP_TOINT:
@@ -543,9 +528,6 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			break;
 		case NOP_YIELD:
 			break;
-		case NOP_NONE:
-			// 피연산자가 없는 빈 명령. 파서는 내지 않지만 로더와 디스어셈블러가 받아들이므로 그대로 쓴다.
-			break;
 		case NOP_JMP_RANGE_INSIDE:
 		case NOP_JMP_RANGE_OUTSIDE:
 		{
@@ -573,7 +555,27 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
             argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
             argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
             break;
+		case NOP_ROW_LOAD:
+		case NOP_ROW_STORE:
+		case NOP_ROW_UPDATE:
+		case NOP_ROW_BOOL:
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
+			// n3는 항상 지역 슬롯이다. 위치 비트를 쓰면 필드 번호나 갱신 종류가 달라진다.
+			if (ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout) != NEOS_ARG_N3_LOCAL)
+				throw std::logic_error("row index must be a local slot");
+			break;
+		case NOP_PREPARE_CALL:
+			if (v.n1 >= 0 && static_cast<std::size_t>(v.n1) < fi._calls.size()) activeCall = &fi._calls[v.n1];
+			break;
+		case NOP_NONE:
+			// 피연산자가 없는 빈 명령. 파서는 내지 않지만 로더와 디스어셈블러가 받아들이므로 그대로 쓴다.
+			break;
 		case NOP_ERROR:
+			break;
+		case OP_MOV_IMM_INT:
+		case OP_MOV_IMM_FLOAT:
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
 			break;
 		default:
 		{
@@ -598,7 +600,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
         const short locations[] = {v.n1, v.n2, v.n3};
         const u8 locationsFlags[] = {NEOS_ARG_N1_LOCAL, NEOS_ARG_N2_LOCAL, NEOS_ARG_N3_LOCAL};
         for (unsigned n = 0; n < 3; ++n)
-            if (argFlag & locationsFlags[n]) stackSlotCount = (std::max)(stackSlotCount, static_cast<int>(locations[n]) + 1);
+            if ((argFlag & locationsFlags[n]) || (rowOp && n == 2)) stackSlotCount = (std::max)(stackSlotCount, static_cast<int>(locations[n]) + 1);
         int outgoing = -1;
         if (v.op == NOP_CALL || v.op == NOP_PTRCALL2) outgoing = v.n2;
         else if (v.op == NOP_PTRCALL) outgoing = v.n3;
@@ -809,17 +811,12 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 		int off = arRead.GetBufferOffset();
 		arRead >> v;
 
-		switch (v.Code())
+		switch (OperandLayoutCode(v))
 		{
 		case NOP_JMP:
 		case NOP_JMP_FALSE:
 		case NOP_JMP_TRUE:
-		case OP_JMP_GREAT:		// >
-		case OP_JMP_GREAT_EQ:	// >=
-		case OP_JMP_LESS:		// <
-		case OP_JMP_LESS_EQ:	// <=
-		case OP_JMP_EQUAL2:	// ==
-		case OP_JMP_NEQUAL:	// !=
+		case NOP_JMP_COMPARE:
 		case NOP_JMP_FOR:	// for
 		case NOP_JMP_FOREACH:	// foreach
 		case NOP_JMP_RANGE_INSIDE:
@@ -1201,6 +1198,19 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         const auto found = vars._globalStorage.find(index);
         const SlotType type = found == vars._globalStorage.end() ? SlotType() : found->second;
         ar << slot << type.kind << type.typeId;
+    }
+
+    if (!funs._rowTypes.empty())
+    {
+        ar << RowLayoutsMagic;
+        ar.WriteCount(static_cast<u32>(funs._rowTypes.size()));
+        for (const auto id : funs._rowTypes)
+        {
+            ScalarRowLayout layout;
+            if (!layout.Describe(funs._typedIR->types, id)) throw std::logic_error("invalid row storage type");
+            ar << layout.listType;
+            ar.Write(layout.fields.data(), static_cast<int>(layout.fields.size()));
+        }
     }
 
     const u32 callMagic = 0x4c4c4143; // CALL

@@ -1,10 +1,9 @@
 # NeoCore Architecture
 
 How a `.nc` source becomes a checked image and runs inside the untagged eight-byte
-VM, which classes own what, and where the host, tooling and tests attach. Written
-against the `dev` branch on 2026-11-08 (image version `0164`). The same content with
-page styling is [Architecture.html](Architecture.html) for local viewing; the figures
-below are shared by both pages. The design documents this page summarizes are
+VM, which classes own what, and where the host, tooling and tests attach. This
+overview was first written against the `dev` branch on 2026-11-08. The styled
+[HTML version](Architecture.html) shares the figures below. The design documents this page summarizes are
 [StaticTyping.md](StaticTyping.md), [TypedStorage.md](TypedStorage.md),
 [HostBindings.md](HostBindings.md), [Embedding.md](Embedding.md) and
 [RuntimeContracts.md](RuntimeContracts.md).
@@ -14,7 +13,7 @@ below are shared by both pages. The design documents this page summarizes are
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0164` |
+| Image version (`NEO_VER`) | `0170` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·
@@ -113,6 +112,11 @@ checked metadata a host needs to bind the program without recompiling.
    branches, in-place loop-entry tests and paired adjacent instructions (the
    second instruction stays in place for incoming branches). These opcodes never
    appear in a stored image; the disassembler maps them back.
+
+For direct scalar field access in a list of structs, the `ROWS` chunk describes
+field storage kinds. The loader verifies the instructions against those layouts.
+When loading a saved program, NeoCore also checks the layouts against the outer
+image's type table.
 
 A loaded program is immutable and reference counted. Several VMs, instances and
 threads share one program.

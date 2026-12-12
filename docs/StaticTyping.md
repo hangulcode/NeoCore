@@ -14,9 +14,15 @@ and DAP debugging; see [the extension guide](../Tools/vscode-neocore/README.md).
 
 The instruction remains eight bytes: one opcode byte, one flag byte, and three
 16-bit operands (the last two may form a 32-bit immediate or index). The flag
-layout reserves bits 0-3 for an opcode-specific sub-operation, bit 4 for an
+layout normally reserves bits 0-3 for an opcode-specific sub-operation, bit 4 for an
 opcode-specific modifier, and bits 7/6/5 for the local-storage selection of
 operands n1/n2/n3. Sub-operation values are independent between opcode families.
+
+Direct field instructions for lists of structs use `n1` for the scalar value,
+`n2` for the list and `n3` for a local index. The index always refers to a frame
+slot, so these instructions can use bit 5 along with bits 0-4 to encode the
+field number and operation. See [TypedStorage.md](TypedStorage.md) for the
+selection rules.
 
 Arithmetic and comparison families retain their statically checked input types.
 Arithmetic sub-operations select addition, subtraction, multiplication, division,
@@ -285,15 +291,16 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0169` only. It records which
-captures are writable. Recompile modules built with `0168` or earlier from
+The compiler and loader use backend image version `0170` only. It adds direct
+field instructions for lists of structs and retains the writable capture
+metadata. Recompile modules built with `0169` or earlier from
 source before loading them. The outer image container with the static type
 table remains at version 4. Enum type entries store member names and signed
 64-bit codes. Source mappings mark shared helpers so their
 failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and
-unused table-update helpers have been removed. Compound collection writes now
-emit a read, arithmetic operation and ordinary write; WREF pairs only with
+unused table-update helpers have been removed. Compound writes to collection elements
+emit a read, arithmetic operation and ordinary write. WREF pairs only with
 `CLT_MOV`. Vector compound RHS values round to float32 on storage, not before arithmetic.
 Out-of-range compound writes fail at the initial read and report a read-index
 error; the destination remains unchanged.
@@ -1088,7 +1095,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0169`. Existing `map.get` calls must be
+backend version `0170`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

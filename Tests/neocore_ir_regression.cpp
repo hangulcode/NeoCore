@@ -452,6 +452,69 @@ void MapMetadata(IRuntime& runtime, bool debug)
     }
 }
 
+void ScalarRowImage(IRuntime& runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "struct Row{int hp;float x;bool alive;string name;};"
+        "export int Probe(list<Row> rows,int i,int n,float x,bool flag,list<int> plain){"
+        "rows[i].hp=n;rows[i].x=x;rows[i].hp+=n;rows[i].x-=x;rows[i].alive=flag;"
+        "if(rows[i].alive)return rows[i].hp;return 0;}", checked), "scalar row fixture");
+    if (!checked.success) return;
+    std::vector<uint8_t> bytes;
+    const Error compiled = runtime.CompileToBytecode(Description(checked, debug), bytes);
+    Check(compiled.ok(), "scalar row image: " + compiled.message);
+    if (!compiled.ok()) return;
+    Error error;
+    ProgramHandle valid = runtime.LoadProgram(bytes, &error);
+    Check(static_cast<bool>(valid), "valid row operands: " + error.message);
+    if (!valid) return;
+    runtime.DestroyProgram(valid);
+    SNeoVMHeader header;
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    int loads = 0, stores = 0, updates = 0, bools = 0;
+    for (int offset = 2 * sizeof(SVMOperation); offset < header._iCodeSize; offset += sizeof(SVMOperation))
+    {
+        SVMOperation op;
+        std::memcpy(&op, bytes.data() + sizeof(header) + offset, sizeof(op));
+        if (!IsRowOperation(op.op)) continue;
+        // 슬롯 번호는 유효하게 두고 타입 또는 필드 번호만 틀리게 만든다.
+        const auto reject = [&](const SVMOperation& changed, const char* label) {
+            std::vector<uint8_t> invalid = bytes;
+            std::memcpy(invalid.data() + sizeof(header) + offset, &changed, sizeof(changed));
+            ProgramHandle loaded = runtime.LoadProgram(invalid, &error);
+            Check(!loaded && error.message.find("Invalid scalar row operands") != std::string::npos,
+                std::string(label) + ": " + error.message);
+            if (loaded) runtime.DestroyProgram(loaded);
+        };
+        SVMOperation bad = op;
+        if (op.op == NOP_ROW_LOAD)
+        {
+            ++loads;
+            bad.n2 = 6; reject(bad, "ordinary list as row list");
+            bad = op; bad.n3 = 4; reject(bad, "float index");
+            bad = op; bad.argFlag |= ROW_NUMBER_MASK; reject(bad, "missing field");
+        }
+        else if (op.op == NOP_ROW_STORE)
+        {
+            ++stores;
+            bad.n1 = 5; reject(bad, "boolean stored in numeric field");
+            bad = op; bad.argFlag |= 3; reject(bad, "numeric store to string field");
+        }
+        else if (op.op == NOP_ROW_UPDATE)
+        {
+            ++updates;
+            bad.argFlag ^= ROW_UPDATE_FLOAT; reject(bad, "wrong arithmetic width");
+        }
+        else
+        {
+            ++bools;
+            bad.argFlag &= ~ROW_BOOL_MASK; reject(bad, "boolean access to integer field");
+        }
+    }
+    Check(loads == 1 && stores == 2 && updates == 2 && bools == 2, "one fused opcode per row access");
+}
+
 void IndexedFieldMetadata(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult valid;
@@ -478,7 +541,7 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
     Check(program != nullptr, "indexed field update image: " + message);
     if (!program) return;
     struct Access { const char* name; OperationCode lookup; int fieldReads; };
-    const Access cases[] = { { "Update", NOP_CLT_READ, 1 }, { "UpdateMap", NOP_MAP_STRING_READ, 1 },
+    const Access cases[] = { { "Update", NOP_ROW_UPDATE, 0 }, { "UpdateMap", NOP_MAP_STRING_READ, 1 },
         { "StoreMap", NOP_MAP_I64_READ, 0 }, { "StoreStruct", NOP_CLT_READ, 0 },
         { "StoreVector", NOP_MAP_I64_READ, 0 }, { "StoreList", NOP_MAP_STRING_READ, 0 } };
     for (const auto& access : cases)
@@ -491,6 +554,13 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
         {
             const auto& op = program->code[pc];
             if (op.op == NOP_RETURN || op.op == NOP_RETURN_L) break;
+            // 읽기와 저장이 한 명령에서 끝나는 경우 별도 조회가 추가되면 실패해야 한다.
+            if (op.op == NOP_ROW_UPDATE && access.lookup == NOP_ROW_UPDATE)
+            {
+                Check((op.argFlag & ROW_NUMBER_MASK) == 0, "integer add updates field zero");
+                ++owners; ++stores;
+                continue;
+            }
             if (op.Code() == access.lookup || (access.lookup == NOP_CLT_READ && op.op == NOP_CLT_READ_L)) ++owners;
             else if (op.Code() == NOP_LIST_I64_LOAD || op.op == NOP_CLT_READ || op.op == NOP_CLT_READ_L) ++reads;
             if (op.Code() == NOP_LIST_I64_STORE || op.op == NOP_CLT_MOV || op.op == NOP_CLT_MOV_L) ++stores;
@@ -1086,17 +1156,20 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         Check(closures == 1, "one captured lambda in layout fixture");
         program->Release();
 
-        // 모든 캡처가 쓰기 가능해 본문이 0168과 같아도 헤더 버전에서 거부해야 한다.
+        // 본문 형식이 우연히 같더라도 이전 버전은 명령 검증 전에 거부한다.
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        header._dwNeoVersion = ('0' << 24) | ('1' << 16) | ('6' << 8) | '8';
-        std::memcpy(oldImage.data(), &header, sizeof(header));
-        Error error;
-        ProgramHandle rejected = runtime.LoadProgram(oldImage, &error);
-        Check(!rejected && error.message.find("image version mismatch") != std::string::npos,
-            "0168 capture image rejected by header version: " + error.message);
-        if (rejected) runtime.DestroyProgram(rejected);
+        for (const char last : { '8', '9' })
+        {
+            header._dwNeoVersion = ('0' << 24) | ('1' << 16) | ('6' << 8) | last;
+            std::memcpy(oldImage.data(), &header, sizeof(header));
+            Error error;
+            ProgramHandle rejected = runtime.LoadProgram(oldImage, &error);
+            Check(!rejected && error.message.find("image version mismatch") != std::string::npos,
+                std::string("016") + last + " capture image rejected by header version: " + error.message);
+            if (rejected) runtime.DestroyProgram(rejected);
+        }
     }
 }
 
@@ -1480,6 +1553,7 @@ int main()
         InvalidMetadata(*runtime, debug);
         ConditionalMetadata(*runtime, debug);
         MapMetadata(*runtime, debug);
+        ScalarRowImage(*runtime, debug);
         IndexedFieldMetadata(*runtime, debug);
         InvalidStorageMetadata(*runtime, debug);
         InvalidCallMetadata(*runtime, debug);

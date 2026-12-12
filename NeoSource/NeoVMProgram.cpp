@@ -2,6 +2,7 @@
 #include <limits.h>
 
 #include "NeoVMProgram.h"
+#include "NeoCoreTypes.h"
 #include "NeoVMInternal.h"
 #include "NeoArchive.h"
 #include "NeoTextLoader.h"   // FormatAsm / FormatBytes
@@ -76,6 +77,27 @@ int ProgramSwitchTable::Find(ValueRef pKey) const
 		}
 	}
 	return defaultOffset;
+}
+
+// 저장과 외부 타입표 대조가 같은 규칙을 쓴다. enum의 저장형은 int와 같다.
+bool ScalarRowLayout::Describe(const NeoCore::TypeRegistry& types, u32 id)
+{
+    static_assert(static_cast<unsigned>(SlotKind::Boxed) == 0 && static_cast<unsigned>(SlotKind::Bool) == 3,
+        "Scalar field kinds must fit two bits");
+    const auto& list = types.Get(id);
+    if (list.kind != NeoCore::TypeKind::List) return false;
+    const auto& row = types.Get(list.element);
+    if (row.kind != NeoCore::TypeKind::Struct) return false;
+    listType = id;
+    fields.fill(0);
+    for (std::size_t i = 0; i < row.fields.size() && i <= ROW_NUMBER_MASK; ++i)
+    {
+        const auto type = row.fields[i].type;
+        const SlotKind kind = types.IsIntegerStorage(type) ? SlotKind::Int :
+            type == types.Float() ? SlotKind::Float : type == types.Bool() ? SlotKind::Bool : SlotKind::Boxed;
+        fields[i / 4] |= static_cast<u8>(static_cast<unsigned>(kind) << (2 * (i % 4)));
+    }
+    return true;
 }
 
 struct ImageLoadError { const char* message; };
@@ -376,11 +398,11 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		case NOP_CALL:
 		case NOP_CALL_L: outgoing = op.n2; break;
 		case NOP_PTRCALL:
-		case NOP_PTRCALL_L:
-		case NOP_APICALL: outgoing = op.n3; break;
+		case NOP_PTRCALL_L: outgoing = op.n3; break;
 		case NOP_PTRCALL2:
 		case NOP_PTRCALL2_L:
 		case NOP_NATIVECALL: outgoing = op.n2; break;
+		case NOP_APICALL: outgoing = op.n3; break;
 		default: break;
 		}
 		if (outgoing >= 0)
@@ -695,6 +717,22 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 previous = slot.slot;
             }
         }
+        else if (magic == RowLayoutsMagic)
+        {
+            u32 count = 0;
+            if (!rowLayouts.empty() || !ReadCount(ar, count) || !count || count > code.size())
+                throw ImageLoadError{"Invalid row layout count"};
+            RequireImageCount(ar, count, sizeof(u32) + sizeof(ScalarRowLayout::fields), "Truncated row layouts");
+            rowLayouts.resize(count);
+            u32 previous = 0;
+            for (auto& row : rowLayouts)
+            {
+                ReadRequired(ar, row.listType);
+                ReadRequired(ar, row.fields);
+                if (row.listType <= previous) throw ImageLoadError{"Invalid row layout type"};
+                previous = row.listType;
+            }
+        }
         else if (magic == 0x4c4c4143)
         {
             u32 count = 0;
@@ -896,6 +934,30 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
     return true;
 }
 
+// 피연산자 범위를 확인한 뒤에 호출한다. n3는 항상 지역 정수이고 호출 창과 반환 슬롯은 쓰지 않는다.
+// n2는 일반 목록과 구조체 자체도 List이므로 정확한 목록 타입의 필드표를 찾아야 한다.
+static bool ValidRowOperands(const CNeoVMProgram& program, const SFunctionTable& fun, const SVMOperation& op)
+{
+    if (op.n3 <= 0 || op.n3 >= fun._localAddCount || fun._slotTypes[op.n3] != VAR_INT) return false;
+    const auto& storage = (op.argFlag & NEOS_ARG_N2_LOCAL) ? fun._storage : program.globalStorage;
+    const SlotLayout* list = FindSlotLayout(storage, op.n2);
+    if (!list || list->kind != SlotKind::List) return false;
+    const auto layout = std::lower_bound(program.rowLayouts.begin(), program.rowLayouts.end(), list->typeId,
+        [](const ScalarRowLayout& row, u32 id) { return row.listType < id; });
+    if (layout == program.rowLayouts.end() || layout->listType != list->typeId) return false;
+    const SlotKind field = layout->Field(op.argFlag & RowFieldMask(op.op));
+    const bool local = (op.argFlag & NEOS_ARG_N1_LOCAL) != 0;
+    const bool load = op.op == NOP_ROW_LOAD || (op.op == NOP_ROW_BOOL && !(op.argFlag & ROW_BOOL_STORE));
+    if (load && !local) return false;
+    if (local && (op.n1 <= 0 || op.n1 >= fun._localAddCount)) return false;
+    const VAR_TYPE value = local ? fun._slotTypes[op.n1] : program.globalTypes[program.ConstantBase() + op.n1];
+    if (op.op == NOP_ROW_BOOL) return field == SlotKind::Bool && value == VAR_BOOL;
+    if (field != SlotKind::Int && field != SlotKind::Float) return false;
+    if (op.op == NOP_ROW_UPDATE && ((op.argFlag & ROW_UPDATE_FLOAT) != 0) != (field == SlotKind::Float))
+        return false;
+    return value == StorageValueType(field);
+}
+
 // 저장된 명령 형식을 한 번 검증한다. 로드 후 치환용 opcode는 파일에서 받지 않고,
 // 아래의 패치 단계에서 원본 명령 검증을 마친 뒤에만 만든다.
 bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
@@ -916,8 +978,9 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         const bool noResult = (op.argFlag & NEOS_OP_CALL_NORESULT) != 0;
         const bool immediateMove = IsImmediateMove(op);
         const bool fixedCopy = op.op == NOP_MOV && !immediateMove;
+        const bool rowOp = IsRowOperation(op.op);
         const OperationCode checkedCode = (op.op == NOP_MOV || op.op == NOP_LOADK || op.op == NOP_VAR_CLEAR)
-            ? static_cast<OperationCode>(op.op) : op.Code();
+            ? static_cast<OperationCode>(op.op) : OperandLayoutCode(op);
         // 창 슬롯(지역 배치 밖)은 호출 계획이 종류를 정한다. 고정 숫자 명령은 payload만 쓰므로 창 목적지를 받아들인다.
         if (IsFixedArithmetic(op) && !((op.argFlag & L1) && op.n1 >= fun._localAddCount))
         {
@@ -959,10 +1022,6 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         }
         switch (checkedCode)
         {
-        case NOP_PREPARE_CALL:
-            if (op.argFlag || op.n1 < 0 || static_cast<std::size_t>(op.n1) >= fun._calls.size() || op.n23)
-                return reject("Invalid call preparation");
-            break;
         case NOP_MOV: slots = immediateMove ? 1 : 3; writes = 1; break;
         case NOP_LOADK:
             slots = writes = 1;
@@ -971,21 +1030,11 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         case NOP_LOG_NOT:
             slots = 3; writes = 1; break;
         case NOP_VAR_CLEAR: slots = writes = 1; break;
-        case OP_EQUAL2:
-        case OP_LESS:
-        case OP_LESS_EQ:
-        case OP_NEQUAL:
-        case OP_GREAT:
-        case OP_GREAT_EQ: slots = 7; writes = 1; break;
+        case NOP_COMPARE: slots = 7; writes = 1; break;
         case NOP_JMP: jump = terminal = true; break;
         case NOP_JMP_FALSE:
         case NOP_JMP_TRUE: slots = 2; jump = true; break;
-        case OP_JMP_EQUAL2:
-        case OP_JMP_LESS:
-        case OP_JMP_LESS_EQ:
-        case OP_JMP_NEQUAL:
-        case OP_JMP_GREAT:
-        case OP_JMP_GREAT_EQ: slots = 6; jump = true; break;
+        case NOP_JMP_COMPARE: slots = 6; jump = true; break;
         case NOP_JMP_FOR:
             slots = writes = 2; jump = true;
             if (!(op.argFlag & L2) || op.n2 < 0 || op.n2 > fun._localAddCount - 4)
@@ -1038,6 +1087,15 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         case NOP_JMP_RANGE_INSIDE:
         case NOP_JMP_RANGE_OUTSIDE: slots = 2; jump = true; break;
         case NOP_CLT_WRITE_REF: slots = 7; writes = 5; break;
+        case NOP_ROW_LOAD:
+        case NOP_ROW_STORE:
+        case NOP_ROW_UPDATE:
+        case NOP_ROW_BOOL:
+            slots = 7; break;
+        case NOP_PREPARE_CALL:
+            if (op.argFlag || op.n1 < 0 || static_cast<std::size_t>(op.n1) >= fun._calls.size() || op.n23)
+                return reject("Invalid call preparation");
+            break;
         case NOP_NONE: break;
         case NOP_ERROR: terminal = true; break;
         default:
@@ -1074,11 +1132,12 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         {
             if (!(slots & (1u << n))) continue;
             const int value = values[n];
-            if (op.argFlag & flags[n]) {
+            if ((op.argFlag & flags[n]) || (rowOp && n == 2)) {
                 if (value < 0 || value >= fun._stackSlotCount) return reject("Invalid local operand");
             } else if ((writes & (1u << n)) ? !IsGlobalVariable(value) : !IsGlobalOperand(value))
                 return reject("Invalid global operand");
         }
+        if (rowOp && !ValidRowOperands(*this, fun, op)) return reject("Invalid scalar row operands");
         // 고정 숫자 슬롯에 다른 타입을 쓰는 이미지는 실행 전에 거부한다.
         if (fixedCopy || checkedCode == NOP_LOADK)
         {
@@ -1496,7 +1555,8 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	int byteCount = 0;
 	bool known = true;
 
-	switch (v.Code())
+    const bool rowOp = IsRowOperation(v.op);
+    switch (rowOp ? static_cast<OperationCode>(v.op) : v.Code())
 	{
 	case NOP_MOV:
 		if (storageSub == MOV_SUB_IMMEDIATE_INT)
@@ -1696,6 +1756,22 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	case NOP_CLT_WRITE_REF:
         byteCount = OpFlagByteChars + 2 * 3;
         outAssembly = FormatAsm("WREF %s.%s -> %s", context.operand(1).c_str(), context.operand(2).c_str(), context.operand(3).c_str());
+        break;
+    case NOP_ROW_LOAD:
+    case NOP_ROW_STORE:
+        byteCount = 8;
+        outAssembly = FormatAsm("%s %s, %s[S.%d].field(%d)", v.op == NOP_ROW_LOAD ? "ROW_LOAD" : "ROW_STORE",
+            context.operand(1).c_str(), context.operand(2).c_str(), v.n3, v.argFlag & ROW_NUMBER_MASK);
+        break;
+    case NOP_ROW_UPDATE:
+        byteCount = 8;
+        outAssembly = FormatAsm("ROW_%s_%s %s[S.%d].field(%d), %s", (v.argFlag & ROW_UPDATE_FLOAT) ? "F64" : "I64",
+            (v.argFlag & ROW_UPDATE_SUB) ? "SUB" : "ADD", context.operand(2).c_str(), v.n3, v.argFlag & ROW_UPDATE_MASK, context.operand(1).c_str());
+        break;
+    case NOP_ROW_BOOL:
+        byteCount = 8;
+        outAssembly = FormatAsm("ROW_BOOL_%s %s, %s[S.%d].field(%d)", (v.argFlag & ROW_BOOL_STORE) ? "STORE" : "LOAD",
+            context.operand(1).c_str(), context.operand(2).c_str(), v.n3, v.argFlag & ROW_BOOL_MASK);
         break;
     case NOP_PREPARE_CALL:
         byteCount = OpFlagByteChars + 2;
