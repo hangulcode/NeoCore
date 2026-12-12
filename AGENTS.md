@@ -22,17 +22,10 @@ Read [StaticTyping.md](docs/StaticTyping.md) before changing the language. The o
 
 - NeoCore requires explicit declarations: `int x;`, `int F(int x) { ... }`, `void F() { ... }`. Do not reintroduce `var` or `fun` in NeoCore source.
 - NeoCore source uses `.nc`. The separate NeoScript repository retains dynamic samples and regressions. Do not attach its dynamic LSP/parser to `.nc` as a typed language service.
-- `int` is int64; `float` is binary64. `int32` and `float32` are not user-declarable scalar types; 32-bit storage belongs only to compact arrays and vector components.
-- Nullability follows the type: `int`, `float`, `bool`, vectors, quaternions and structs never hold null; strings, collections, function values, coroutines and host objects always may. There is no `T?` spelling. Reference declarations default to null, null comparisons are allowed only on reference types, and member access on a null value is a runtime error, not a compile-time proof obligation.
-- Functions can call later functions and recurse. Variables and constants must be declared before use, including file variables referenced from function bodies.
+- Follow [StaticTyping.md](docs/StaticTyping.md) for scalar widths, nullability and declaration order.
 - Keep evaluation order, overflow/division behavior, value/reference semantics, and host error unwinding unless a language change is explicitly approved.
-- Built-in APIs are declared once in `NeoSource/NeoCoreApiTable.inc` (`NEOCORE_API(owner, "result name(params)", flags, body)`). The checker, storage inference, tooling and the runtime body table all read it; images keep the link name (`owner.name`) and the loader binds it to a body index. Never add a hand-coded checker branch, a name-string dispatch table or a dedicated VM opcode for a method or function API. Language operators (`m[key]`, `a[i]`, vector components, arithmetic, constructors) keep their instructions.
-- `out` is a parameter mode in that signature model, not a reference: the argument is copied into the call window and copied back after the call, so a body that does not write it leaves the variable unchanged. Only registered API parameters (built-in table or `HostSchema::AddMethod` with modes) may be `out`; user-defined functions, function types and lambdas reject it. `out` is a contextual keyword and cannot name a type.
-- Numeric expressions, scalar writes, script calls and returns emit from typed IR. Struct scalar targets use flat raw field paths; resolve writes after the RHS and preserve consumed expression results; statement-level assignments to plain variables store directly without a result temporary. Calls carry exact signatures, ordered arguments and explicit value copies. Ordinary built-in and bound host calls emit directly from typed IR. Calls with special lowering, aggregate intrinsics, declarations/control flow and unmigrated selectors retain ordered transitional paths. Unsupported features must fail explicitly.
-- Preserve typed operand provenance; never infer a payload type from a variable name or debug line. Slot reuse still requires destination reference cleanup. Typed op metadata is centralized in `NeoVMTypedOps.h`; default builds exclude generic arithmetic/negation/read-arithmetic instructions, and `NOP_LOG_NOT` consumes checked bools.
-- Structs, vectors, typed/compact arrays, nested collections/sets, modules, function values/closures, coroutine signatures and aggregate/native host schemas are checked today. The compiler/VM migration is ongoing. Do not claim the static VM is finished.
-- Vector components are float32; scalar reads are float64. Quaternion constructors/host values use w,x,y,z. Component writes preserve value semantics and stored-value results; host writes resolve the saved receiver ID separately for getter and setter.
-- No pointers or `T&` declarations, parameters, or returns. Structs/vectors copy by value; functions return modified values for explicit caller assignment. Struct clone helpers preserve nested copies; fields have no alias cells or in-place assignment helper. Internal boxed vector locals serve component writes only. Collections/native IDs keep their existing shared identity semantics.
+- Register built-in APIs once in `NeoSource/NeoCoreApiTable.inc`. The checker, tools and runtime share the signature and body table. Keep operator lowering separate.
+- For compiler or VM changes, consult [StaticTyping.md](docs/StaticTyping.md) and [TypedStorage.md](docs/TypedStorage.md) for typed IR, value copies, host writes and reference cleanup. Keep operand types explicit and reject unsupported lowering.
 - Keep the core, public API, C ABI, console, and mini game C++11-compatible. Do not introduce C++14+ syntax or library dependencies. Vendored PCRE2 requires C99.
 - Order `switch` cases by actual enum/numeric value; put `default` last and preserve fallthrough.
 
@@ -66,9 +59,7 @@ ctest --test-dir Build/neocore -C Release --output-on-failure
 ## Performance
 
 - Ask the user before starting timed benchmarks so video playback and other builds can stop.
-- Timed runs follow [Benchmarking.md](docs/Benchmarking.md): `Tools/bench/measure.py`, one warmup plus five rotated rounds, median per case with per-round ranges, all checksums verified.
-- Run baseline/trial binaries alternately in the same session. Record each NeoCore build's dispatch offset (`Tools/bench/dispatch_offset.py`) and compare builds only at equal offsets or when the ranges separate.
-- Build layout can change timings. Do not compare separate sessions as proof of an improvement, or report unmeasured numbers.
+- Follow [Benchmarking.md](docs/Benchmarking.md) for checksums, alternating runs, dispatch offsets and reporting. Report only measured results.
 - Inherited NeoScript benchmarks are not NeoCore performance claims. Static checking alone does not demonstrate faster VM execution.
 
 ## Documentation
