@@ -23,16 +23,17 @@ export int ReadCount() { return count; }
 `int` is signed 64-bit; `float` is binary64. Vector components use float32.
 Named functions may provide trailing constant defaults, for example
 `int Add(int a, int b = 1) { return a + b; }`. `Add(4)` compiles as `Add(4, 1)`.
-Defaults may use earlier constants, scalar literals, nullable `null`, and constant
-vector/Quaternion constructors. They cannot read variables or other parameters,
-call ordinary functions, or create collections/structs. Defaults belong to the
+Defaults may use earlier constants, scalar literals, enum members, constant enum
+conversions, nullable `null` and constant vector/Quaternion constructors. They
+cannot read variables or other parameters, call ordinary functions or create
+collections or structs. Defaults belong to the
 declaration: a function value assigned from `Add` still requires both arguments.
 Required parameters cannot follow defaults, and explicitly passing null does not
 select a default. Registered API defaults follow the same compile-time rule.
 `var`, `fun`, pointers, `T&`, and user-declared `int32`/`float32` scalars are not
 part of NeoCore. Functions always declare their result type, including `void`.
 Variables must be declared before use; functions can call later functions and
-recurse. Numeric, bool, vector and struct variables have defined initial values and
+recurse. Numeric, bool, enum, vector and struct variables have defined initial values and
 can never be null. Strings, collections, function values and host objects may be null
 and start as null when declared without an initializer; there is no `T?` spelling.
 Compare them with `null` when a value may be missing; using a null reference is a
@@ -41,6 +42,38 @@ runtime error.
 `public` exposes a file declaration to another module. `export` exposes supported
 functions or variables to the host. Neither keyword implies the other.
 `import`, `const`, `public` and `export` are file-scope constructs.
+
+## Enums
+
+Declare an enum at file scope. In `tasks.nc`, for example, give saved states
+explicit codes so reordering members keeps existing save files valid.
+
+```nc
+public enum State { Idle = 0, Ready = 10, Running = 11 };
+public State current = State.Idle;
+
+public void SetState(State next = State.Idle)
+{
+    current = next;
+}
+```
+
+From another module, qualify both the type and the member.
+
+```nc
+import tasks as t;
+
+t.State next = t.State.Ready;
+t.SetState(next);
+print("state = " .. t.current);
+```
+
+This prints `state = Ready`. Without `public`, the enum is private to its module
+and cannot appear in a public API. State variables and `array<t.State>(size)`
+elements default to the required zero member. Use `==` and `!=` with the same
+enum type. Use `int(next)` to get the code and `t.State(code)` to convert it back.
+Unnamed codes also round-trip. Include a `default` clause when switching on
+external data. See [enum rules](StaticTyping.md#enums).
 
 ## Values and collections
 
@@ -77,22 +110,34 @@ An ordinary `array<float>` stores binary64 and `array<int>` stores int64.
 Compact storage remains a separate array type; it does not introduce public
 32-bit scalar declarations.
 
-Conditions require bools. Strings concatenate with `..`. When one operand is a
-string, an `int`, `float`, or `bool` on the other side is converted using the
-same formatting as `tostring`: `"tick : " .. tick`. Both operands evaluate once,
-left to right. Two non-string operands and struct, vector, collection, function
-or host object operands are rejected. This conversion is specific to `..`;
-assignments and function arguments still require explicit `tostring`.
-Numeric conversions, division and shift counts keep their documented runtime
-boundary behavior even after static checking.
+## Scalar conversions and strings
+
+Write the destination type followed by one argument. For example, `int(-3.75)`
+returns `-3`, `float("1.25")` returns `1.25` and `string(42)` returns `"42"`.
+An `int` can widen to `float` implicitly. Use `int(value)` to convert a `float`
+to an integer. See [language intrinsics](API.md#language-intrinsics) for accepted
+argument types and migration instructions. Numeric conversions, division and
+shift counts keep their documented runtime boundary behavior even after static
+checking.
+
+Strings concatenate with `..`. When one operand is a string, an `int`, `float`,
+`bool` or enum on the other side uses the same formatting as `string(value)`.
+For example, `"tick : " .. tick` accepts an integer tick count. Both operands evaluate once,
+left to right. The compiler rejects two non-string operands and struct, vector,
+collection, function or host object operands. Use `string(value)` explicitly when
+assigning a number, bool or enum to a string or passing it to a string parameter.
 
 For fixed decimal display, import `math` and use `math.fixed(value, decimals)`:
 `math.fixed(2.0, 1)` returns `"2.0"`, and `math.fixed(0.25, 1)` returns `"0.2"`.
 Precision is 0 through 9; exact rounding ties go to the even final digit. The
 separator is always `.`, regardless of locale or thread rounding mode. This is
-display formatting; `math.tostr` remains the binary64 round-trip conversion.
+display formatting. Use `math.tostr(value)` and `float(text)` to save and read
+back a finite binary64 value exactly.
 
-Use a conditional expression to choose an initial value, argument or return value:
+## Conditional expressions
+
+Conditions require a `bool`. Use a conditional expression to choose an initial
+value, argument or return value.
 
 ```nc
 string key = enabled ? "b" : "a";
@@ -100,12 +145,12 @@ int selected = count == 0 ? 10 : count;
 int nested = (count == selected ? count : selected) == 10 ? 1 : 2;
 ```
 
-The condition must be `bool`; numeric, string and object conditions are compile
-errors. Only the selected result expression executes, and the condition executes
-once. Both result expressions must pass compile-time checking. Their types must
-match, except that `int` can widen to `float` and null can join a nullable reference
-type. The result is a value and cannot be an assignment target. Void branches are
-not supported. Nested conditionals associate to the right; parentheses can make
+Numeric, string and object conditions are compile errors. The condition executes
+once, and only the selected result expression executes. Both result expressions
+must pass compile-time checking. Their types must match, except that `int`
+can widen to `float` and null can join a nullable reference type. The result cannot
+be an assignment target. The compiler rejects void branches. Nested conditionals
+associate to the right. Parentheses can make
 the intended grouping explicit. Conditional expressions also work in constant
 initializers, case labels and field defaults under their existing constant rules.
 
@@ -124,7 +169,8 @@ Function types include every parameter and the return type. Closures capture
 values. Retained host callbacks use the same checked signatures; instance-owned
 closures cannot execute in another instance or after their owner is reset.
 
-`switch` dispatches on an `int` or `string` value through a jump table; `bool` and `float` selectors are rejected.
+`switch` dispatches on an `int`, `string` or enum value through a jump table.
+The compiler rejects `bool` and `float` selectors.
 Case labels are compile-time constants of the same type, several labels share one
 clause with commas, and there is no fallthrough between clauses:
 
@@ -150,10 +196,11 @@ See [the converted coroutine sample](../Samples/neocore/scripts/coroutine.nc).
 ## Modules and host objects
 
 A module import loads another `.nc` file and checks it with the same compiler.
-Only public declarations are accessible through its alias; `public struct` makes a
-type nameable as `alias.Type` in declarations and generic arguments. Import cycles
-and untyped source are rejected. A host module loader supplies canonical source names
-and contents; diagnostics and debugger locations retain the original module.
+Only public declarations are accessible through its alias. Use `alias.Type` to
+name a `public struct` or `public enum` in declarations and generic arguments.
+The compiler rejects import cycles and untyped source. A host module loader supplies
+canonical source names and contents. Diagnostics and debugger locations retain
+the original module.
 
 Host object types, properties and methods come from a `HostSchema`. The compiler
 resolves their names and signatures. Runtime object IDs still pass through the
@@ -176,7 +223,8 @@ decode text with `system.jsonDecode<T>(text)`. For example,
 struct fields from their declared defaults and ignores unknown fields.
 `system.jsonEncodeOrNull(value, sortKeys = false)` returns null on encoding failure
 and records its reason in `system.jsonError()`; successful encoding clears the error.
-Structs use named JSON object fields. Invalid text or a schema mismatch is a
+Structs use named JSON object fields. Enum values use integer codes. Enum map
+keys use canonical decimal strings. Invalid text or a schema mismatch is a
 runtime error; missing and extra struct fields are rejected. See [JSON.md](JSON.md).
 
 ## Run and debug

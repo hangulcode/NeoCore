@@ -99,7 +99,7 @@ int main()
             Run("const int B=2; int Add(int x=B*3){return x;} export int Probe(){int B=99;return Add();}", 6, debug);
             Run("int F(int n,int step=1){if(n==0)return 0;return step+F(n-1);} export int Probe(){return F(4);}", 4, debug);
             Run("int F(float a=2,bool b=true,string s=\"a\\n\",list<int> l=null,fn(int)->int f=null){if(a==2.0&&b&&s==\"a\\n\"&&l==null&&f==null)return 1;return 0;} export int Probe(){return F();}", 1, debug);
-            Run("int F(Vector3 p=Vector3(1,2,3),Quaternion q=Quaternion()){p.x=9.0;return toint(p.y+q.w);} export int Probe(){return F()+F();}", 6, debug);
+            Run("int F(Vector3 p=Vector3(1,2,3),Quaternion q=Quaternion()){p.x=9.0;return int(p.y+q.w);} export int Probe(){return F()+F();}", 6, debug);
             Run("int F(string s=\"text\"){return s==null?1:2;} export int Probe(){return F()+F(null);}", 3, debug);
             Run("int F(int n=-9223372036854775808){return n;} export int Probe(){return F();}", (-9223372036854775807LL-1), debug);
             Run("float F(float n=0.12345678901234567){return n;} export int Probe(){return F()==0.12345678901234567?1:0;}", 1, debug);

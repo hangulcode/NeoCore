@@ -32,7 +32,9 @@ input returns to the prompt; end-of-input exits normally.
 The original sample numbers 0 through 20 are retained, including `0` for `hello`
 and `1` for the manual `performance` workload. The appended entries are
 `21 fibonacci`, `22 structs`, `23 vectors`, `24 particles`, `25 https`,
-`26 math`, and `27 json`. The math sample covers scalar, color, random, vector,
+`26 math`, `27 json`, `28 jobs`, and `29 enums`. Run `neocore --run enums`
+to see a typed switch and a JSON round trip that preserves an unlisted state code.
+The math sample covers scalar, color, random, vector,
 and Quaternion functions. The JSON sample shows typed struct and collection
 round trips; see [JSON](JSON.md) for schema validation rules.
 Use `r` to repeat the last sample, `list` to display the menu again, and `q`, `quit`,

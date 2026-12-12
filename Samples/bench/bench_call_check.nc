@@ -79,11 +79,11 @@ int LoopRet3(int outer, int inner)
 bool allPassed = true;
 void Check(string name, int actual, int expected)
 {
-    print(name .. "|" .. tostring(actual));
+    print(name .. "|" .. string(actual));
     if (actual != expected)
     {
         allPassed = false;
-        print("FAIL|" .. name .. "|expected=" .. tostring(expected));
+        print("FAIL|" .. name .. "|expected=" .. string(expected));
     }
 }
 

@@ -53,14 +53,14 @@
     int checksum = 0;
     for (int i in 0, count)
     {
-        checksum += toint(positions[i].x * 16.0);
-        checksum += toint(positions[i].y * 16.0) * 3;
-        checksum += toint((velocities[i].x + 4.0) * 16.0) * 5;
-        checksum += toint((velocities[i].y + 4.0) * 16.0) * 7;
+        checksum += int(positions[i].x * 16.0);
+        checksum += int(positions[i].y * 16.0) * 3;
+        checksum += int((velocities[i].x + 4.0) * 16.0) * 5;
+        checksum += int((velocities[i].y + 4.0) * 16.0) * 7;
     }
     if (checksum != 133840)
     {
-        print("FAIL particles checksum: " .. tostring(checksum));
+        print("FAIL particles checksum: " .. string(checksum));
         return false;
     }
 
@@ -82,7 +82,7 @@
         return false;
     }
 
-    print("particles checksum|" .. tostring(checksum));
+    print("particles checksum|" .. string(checksum));
     return true;
 }
 

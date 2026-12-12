@@ -4,7 +4,7 @@
     for (int i in 0, values.len())
     {
         if (i != 0) text = text .. ", ";
-        text = text .. tostring(values[i]);
+        text = text .. string(values[i]);
     }
     return text .. "]";
 }
@@ -14,5 +14,5 @@ values.append(4);
 values.append(0, 0);
 values.resize(3);
 print("list : " .. FormatInts(values));
-print("len : " .. tostring(values.len()));
+print("len : " .. string(values.len()));
 if (values.len() != 3 || values[0] != 0 || values[2] != 2) { int zero = 0; print(1 / zero); }

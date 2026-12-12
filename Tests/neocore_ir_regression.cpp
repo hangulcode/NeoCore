@@ -263,7 +263,7 @@ void DirectCallsAndConcat(IRuntime& runtime, bool debug)
     const char* source =
         "import math;list<int> active;int Replace(){active=[8];return 4;}"
         "export string Probe(){list<int> original=[3];active=original;active.append(Replace());"
-        "return tostring(original.len())..\":\"..original[1]..\":\"..math.abs(-2)..\":\"..active[0];}";
+        "return string(original.len())..\":\"..original[1]..\":\"..math.abs(-2)..\":\"..active[0];}";
     for (bool image : {false, true})
     {
         const Value value = Run(runtime, source, debug, image, "typed API receivers and concatenation");
@@ -921,7 +921,7 @@ void DiscardedWrites(IRuntime& runtime, bool debug)
             51, "discarded writes to a global"},
         {"struct S{int x;};export int Probe(){S s=S(1);s.x+=5;s.x=s.x*2;return s.x;}",
             12, "discarded struct field writes keep the field path"},
-        {"export int Probe(){float f=1.5;f*=2.0;f+=f;f-=1;int c=0;c++;return toint(f)*10+c;}",
+        {"export int Probe(){float f=1.5;f*=2.0;f+=f;f-=1;int c=0;c++;return int(f)*10+c;}",
             51, "discarded float compound assignment"},
         {"export int Probe(){int x=9;x=x;x+=0;return x;}",
             9, "self assignment"},
@@ -1108,7 +1108,7 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         "int Fib(int n){if(n<2)return n;return Fib(n-1)+Fib(n-2);}"
         "export int Probe(){return Fib(10);}"
         "export void Empty(){}"
-        "export int Owned(){string s=tostring(4);return s.len();}", checked),
+        "export int Owned(){string s=string(4);return s.len();}", checked),
         "compact recursive frame frontend: " + checked.errorMessage);
     if (!checked.success) return;
     std::vector<uint8_t> bytes;

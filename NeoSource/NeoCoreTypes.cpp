@@ -114,6 +114,8 @@ TypeId TypeRegistry::Intern(TypeKind kind, const std::vector<TypeId>& arguments,
     case TypeKind::Coroutine:
         desc.element = arguments[0];
         break;
+    case TypeKind::Enum:
+        break;
     default:
         return InvalidType;
     }
@@ -234,6 +236,64 @@ TypeId TypeRegistry::DeclareStruct(const std::string& qualifiedName)
     return DeclareNominal(TypeKind::Struct, qualifiedName);
 }
 
+TypeId TypeRegistry::DeclareEnum(const std::string& qualifiedName)
+{
+    return DeclareNominal(TypeKind::Enum, qualifiedName);
+}
+
+bool TypeRegistry::DefineEnumMembers(TypeId id, const std::vector<EnumMember>& members, std::string* error)
+{
+    if (error) error->clear();
+    const TypeDesc& type = Get(id);
+    if (type.kind != TypeKind::Enum || !type.enumMembers.empty())
+    {
+        if (error) *error = "enum members require an undefined enum type";
+        return false;
+    }
+    if (members.empty())
+    {
+        if (error) *error = "enum requires at least one member";
+        return false;
+    }
+    std::set<std::string> names;
+    std::set<std::int64_t> values;
+    for (const EnumMember& member : members)
+    {
+        if (member.name.empty() || !names.insert(member.name).second)
+        {
+            if (error) *error = "invalid or duplicate enum member '" + member.name + "'";
+            return false;
+        }
+        if (!values.insert(member.value).second)
+        {
+            if (error) *error = "duplicate enum value " + std::to_string(member.value);
+            return false;
+        }
+    }
+    // 지역 변수, 필드, 배열이 공유하는 기본값 0에 항상 이름이 있어야 한다.
+    if (!values.count(0))
+    {
+        if (error) *error = "enum requires a member with value 0";
+        return false;
+    }
+    types_[id].enumMembers = members;
+    return true;
+}
+
+const EnumMember* TypeRegistry::FindEnumMember(TypeId id, const std::string& name) const
+{
+    for (const EnumMember& member : Get(id).enumMembers)
+        if (member.name == name) return &member;
+    return nullptr;
+}
+
+const EnumMember* TypeRegistry::FindEnumMember(TypeId id, std::int64_t value) const
+{
+    for (const EnumMember& member : Get(id).enumMembers)
+        if (member.value == value) return &member;
+    return nullptr;
+}
+
 TypeId TypeRegistry::DeclareNative(const std::string& qualifiedName)
 {
     return DeclareNominal(TypeKind::Native, qualifiedName);
@@ -268,12 +328,14 @@ bool TypeRegistry::IsJsonType(TypeId id) const
             pending.push_back(type.element);
             break;
         case TypeKind::Map:
-            if (type.key != String()) return false;
+            if (type.key != String() && Get(type.key).kind != TypeKind::Enum) return false;
             pending.push_back(type.value);
             break;
         case TypeKind::Struct:
             if (!type.fieldsDefined) return false;
             for (const StructField& field : type.fields) pending.push_back(field.type);
+            break;
+        case TypeKind::Enum:
             break;
         default: return false;
         }
@@ -459,6 +521,8 @@ std::string TypeRegistry::FormatName(TypeId id, bool diagnostic) const
         return diagnostic ? DiagnosticIdentifier(type.name) : type.name;
     case TypeKind::Coroutine:
         return "coroutine<" + FormatName(type.element, diagnostic) + ">";
+    case TypeKind::Enum:
+        return diagnostic ? DiagnosticIdentifier(type.name) : type.name;
     default:
         return "<invalid>";
     }

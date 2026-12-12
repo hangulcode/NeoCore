@@ -23,6 +23,16 @@
       "};"
     ]
   },
+  "Enum": {
+    "prefix": "enum",
+    "body": [
+      "enum ${1:State}",
+      "{",
+      "\t${2:Idle} = 0,",
+      "\t${3:Moving} = 1",
+      "};"
+    ]
+  },
   "Function value": {
     "prefix": "fn",
     "body": "fn(${1:int})->${2:int} ${3:transform} = fn(${1:int} ${4:value})->${2:int} { return ${4:value}; };"

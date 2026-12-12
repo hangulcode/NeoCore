@@ -52,7 +52,7 @@ int Particles(int count, int steps)
 
     int chk = 0;
     for (int i in 0, count, 1)
-        chk += toint(px[i] + py[i] + 1000.0);
+        chk += int(px[i] + py[i] + 1000.0);
     return chk;
 }
 
@@ -90,7 +90,7 @@ int ParticlesVec(int count, int steps)
     for (int i in 0, count, 1)
     {
         Vector2 p = pos[i];
-        chk += toint(p.x + p.y + 1000.0);
+        chk += int(p.x + p.y + 1000.0);
     }
     return chk;
 }
@@ -99,11 +99,11 @@ int ParticlesVec(int count, int steps)
 bool allPassed = true;
 void Check(string name, int actual, int expected)
 {
-    print(name .. "|" .. tostring(actual));
+    print(name .. "|" .. string(actual));
     if (actual != expected)
     {
         allPassed = false;
-        print("FAIL|" .. name .. "|expected=" .. tostring(expected));
+        print("FAIL|" .. name .. "|expected=" .. string(expected));
     }
 }
 

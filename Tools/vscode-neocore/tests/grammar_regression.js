@@ -22,6 +22,7 @@ async function main() {
       .map(token => line.slice(token.startIndex, token.endIndex));
   }
   const controlScope = "keyword.control.neocore";
+  assert.deepStrictEqual(scopedWords("public enum Mode { Idle, Moving = 3 };", controlScope), ["enum"]);
   assert.deepStrictEqual(scopedWords("import readings /* notes */ as library; struct P {int as;}; p.as;", controlScope),
     ["import", "as", "struct"]);
   assert.deepStrictEqual(scopedWords("import as as as; int as;", controlScope), ["import", "as"]);

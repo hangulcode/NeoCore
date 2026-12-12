@@ -71,6 +71,13 @@ const char CallStackHeading[] = "\nCall stack (innermost first):";
 // lineCost 는 줄마다 더 드는 바이트다. 텍스트 모드 출력이 LF 마다 CR 을 붙일 때 1을 준다.
 std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used, const Error& error, std::size_t lineCost = 0);
 
+// 언어 서버가 지정한 문서에서 보이는 열거형만 담는다. 가져온 타입은 실제로 쓴 별칭을 붙인다.
+struct ModuleEnumHints
+{
+    std::string sourceName;
+    std::map<std::string, std::vector<std::string>> members;
+};
+
 // 합친 결과도 반드시 정적 프런트엔드를 통과해야 한다. 동적 백엔드 소스는 생성하지 않는다.
 // externalNames에는 모듈에서 사용할 호스트 타입·전역 이름을 명시한다.
 // privateEntrySource는 콘솔 내부 진입점만 전달한다. 일반 임베딩 컴파일은 항상 nullptr을 사용한다.
@@ -78,6 +85,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     const ModuleLoader& loader, ModuleBundle& result, Error& error,
     const std::vector<std::string>& externalNames = std::vector<std::string>(),
     const std::vector<CompileDefine>* defines = nullptr, std::size_t diagnosticLimit = 100,
-    const std::string* privateEntrySource = nullptr, const ModuleCacheKey& cacheKey = ModuleCacheKey());
+    const std::string* privateEntrySource = nullptr, const ModuleCacheKey& cacheKey = ModuleCacheKey(),
+    ModuleEnumHints* enumHints = nullptr);
 
 }

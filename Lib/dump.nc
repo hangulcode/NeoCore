@@ -5,7 +5,7 @@ public string integers(list<int> values)
     for (int i in 0, values.len(), 1)
     {
         if (i != 0) result = result .. ", ";
-        result = result .. tostring(values[i]);
+        result = result .. string(values[i]);
     }
     return result .. "]";
 }
@@ -18,7 +18,7 @@ public string counts(map<string, int> values)
     {
         if (!first) result = result .. ", ";
         first = false;
-        result = result .. "\"" .. key .. "\" = " .. tostring(value);
+        result = result .. "\"" .. key .. "\" = " .. string(value);
     }
     return result .. "}";
 }

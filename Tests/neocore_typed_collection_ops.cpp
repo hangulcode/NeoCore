@@ -430,7 +430,7 @@ void Sets(IRuntime& runtime, bool debug)
 {
     Compare(runtime, "import system;export int Probe(){set<int> s=set<int>();if(!s.add(7)||s.add(7)||!s.contains(7)||s.contains(8))return 0;if(!s.remove(7)||s.remove(7)||s.contains(7))return 0;return s.len()+1;}",
         Int(1), debug, "integer set add contains remove return exact booleans");
-    Compare(runtime, "import system;export int Probe(){set<string> s=set<string>();string key=\"a\"..tostring(7);if(!s.add(key)||s.add(\"a7\")||!s.contains(\"a7\"))return 0;if(!s.remove(key)||s.remove(key))return 0;return s.len()+1;}",
+    Compare(runtime, "import system;export int Probe(){set<string> s=set<string>();string key=\"a\"..string(7);if(!s.add(key)||s.add(\"a7\")||!s.contains(\"a7\"))return 0;if(!s.remove(key)||s.remove(key))return 0;return s.len()+1;}",
         Int(1), debug, "string set dynamic keys use canonical equality");
     Compare(runtime, "import system;export int Probe(){set<int> s=set<int>();int lo=-9223372036854775808;int hi=9223372036854775807;if(!s.add(lo)||!s.add(hi)||!s.contains(lo)||!s.remove(hi))return 0;return s.len();}",
         Int(1), debug, "integer set full width keys");
@@ -450,7 +450,7 @@ void Sets(IRuntime& runtime, bool debug)
         Int(1), debug, "temporary set receivers survive until the result is stored");
     Compare(runtime, "import system;export int Probe(){map<int,set<string>> m={1:set<string>()};m[1].add(\"x\");if(m[1].contains(\"x\")&&m[1].remove(\"x\"))return 1;return 0;}",
         Int(1), debug, "set operations on stored receivers preserve ownership");
-    Compare(runtime, "import system;export int Probe(){set<string> s=set<string>();for(int i in 0,128){string key=\"item\"..tostring(i);s.add(key);}for(int i in 0,128){string key=\"item\"..tostring(i);if(!s.contains(key)||!s.remove(key))return -1;}return s.len();}",
+    Compare(runtime, "import system;export int Probe(){set<string> s=set<string>();for(int i in 0,128){string key=\"item\"..string(i);s.add(key);}for(int i in 0,128){string key=\"item\"..string(i);if(!s.contains(key)||!s.remove(key))return -1;}return s.len();}",
         Int(0), debug, "set growth and deletion preserve dynamic string keys");
     for (const char* statement : {
         "set<int> s=null;s.contains(1);", "set<int> s=null;s.add(1);", "set<int> s=null;s.remove(1);",

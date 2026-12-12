@@ -83,7 +83,7 @@ int LoopRet3(int outer, int inner)
 
 void Report(string name, float best, int chk)
 {
-    print(name .. "|" .. tostring(toint(best * 1000000.0)) .. "|" .. tostring(chk));
+    print(name .. "|" .. string(int(best * 1000000.0)) .. "|" .. string(chk));
 }
 
 print("# neocore call-decomp begin");

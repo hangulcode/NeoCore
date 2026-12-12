@@ -25,20 +25,36 @@ behavior remain separate. Host APIs use `HostSchema::SetMethodDefaults`; see
 
 ## Language intrinsics
 
-`print`, `tostring`, `toint`, `tofloat`, `sleep` and `yield` are checked language
-operations. Collection and string sizes use the `len()` method. There is no runtime
-type query; types are known at compile time. Numeric conversions do not permit
-arbitrary object or collection conversion. Use explicit typed declarations and `fn(...)->T`
-function values. Conditions require bools.
+`print`, `sleep`, `yield` and the scalar conversions below are checked language
+operations. Collection and string sizes use the `len()` method. Types are known at
+compile time. There is no runtime type query. Use explicit typed declarations and
+`fn(...)->T` function values. Conditions require bools.
+
+| Conversion | Accepted argument types | Example |
+| --- | --- | --- |
+| `int(value)` | `int`, `float`, `bool`, `string`, enum | `int(-3.75)` returns `-3` |
+| `float(value)` | `int`, `float`, `bool`, `string` | `float("1.25")` returns `1.25` |
+| `string(value)` | `int`, `float`, `bool`, `string`, enum, `null` | `string(true)` returns `"true"` |
+| `E(code)` for a declared enum `E` | `int` | `int(E(999))` returns `999` |
+
+For an [enum](StaticTyping.md#enums), `E(code)` and `int(value)` preserve every
+signed 64-bit code, including unnamed values. `print`, `string(value)` and `..`
+use the member name when available and the decimal code otherwise. Use
+`string(int(value))` to display the number for all values.
+
+**Migration.** Calls to `toint(x)`, `tofloat(x)` and `tostring(x)` are compile
+errors. Replace them with `int(x)`, `float(x)` and `string(x)`, respectively.
+Keep `math.tostr(x)` when saving a float for an exact round trip. The new `enum`
+keyword is reserved. Rename any variable or function previously called `enum`.
 
 ## Strings
 
-The `..` operator accepts a string on either side and automatically formats an
-`int`, `float`, or `bool` on the other side using `tostring` semantics, for example
-`"tick : " .. tick`. At least one operand must be a string; aggregate values and
-null literals are not accepted. String variables that contain null retain the
-existing `"null"` spelling. No implicit string conversion applies to assignments
-or function arguments.
+The `..` operator accepts a string on either side and formats an `int`, `float`,
+`bool` or enum on the other side as `string(value)` does. For example,
+`"tick : " .. tick` accepts an integer tick count. At least one operand must be
+a string. The compiler rejects aggregate values and null literals. A string
+variable that contains null contributes `"null"`. Assignments and function arguments
+require explicit conversion to a string.
 
 Strings support `len`, `sub(start, count = 2147483647)`, `codepoint(index = 0)`, `find(text)`,
 `upper`, `lower`, `trim`, `ltrim`, `rtrim`, `replace`, `replaceAll` and `split`.
@@ -127,13 +143,13 @@ to that interval, treat NaN as zero, and truncate after multiplying by 255. The
 packed `0xAABBGGRR` result is signed 32-bit widened to `int`; `ColorRGB` uses alpha
 255.
 
-Use `tostring` for display. Use `math.tostr(value)` to save a float and
-`tofloat(text)` to read it back.
-They use `.` as the decimal separator regardless of the host numeric locale. With
-up to 17 significant digits, finite binary64 values round-trip exactly, including
-negative zero. For example, a value saved as `"1.25"` reads back as `1.25` even
-when the reader uses a comma-decimal locale. Older files written with a decimal
-comma need conversion to the dot spelling before loading.
+Use `string(value)` for display. To save a float and read it back, use
+`math.tostr(value)` and `float(text)`. Both use `.` as the decimal separator
+regardless of the host numeric locale. With up to 17 significant digits, finite
+binary64 values round-trip exactly, including negative zero. For example,
+a value saved as `"1.25"` reads back as `1.25` even when the reader uses a
+comma-decimal locale. Older files written with a decimal comma need conversion
+to the dot spelling before loading.
 
 `math.fixed(value, decimals)` formats the actual binary64 value with exactly
 `decimals` fractional digits, including trailing zeros, and never uses exponent
@@ -145,9 +161,9 @@ Rounding is to nearest, with exact ties going to the even final digit:
 Because binary64 `0.15` is slightly below the midpoint, `fixed(0.15, 1)` is `"0.1"`.
 The decimal separator is always `.`, independent of the locale and thread rounding
 mode. Results that round to zero have no minus sign; `decimals == 0` omits the dot.
-NaN and infinity retain the current `tostring` spelling. Conversion uses fixed-size
-stack storage and allocates no temporary heap buffer; the runtime owns the final
-string. This does not change `tostring` or `math.tostr`.
+NaN and infinity use the same spelling as `string(value)`. Conversion uses fixed-size
+stack storage and allocates no temporary heap buffer. The runtime owns the final
+string.
 
 `Vector2`, `Vector3`, `Vector4` and `Quaternion` are explicit value types.
 Call their constructors directly, for example `Vector3(1, 2, 3)` or `Quaternion()`.
@@ -178,8 +194,9 @@ Set `contains`, `add` and `remove` return bool: membership,
 new insertion and successful removal respectively. Duplicate insertion and removal
 of an absent element return false. String null insertion fails; null membership
 and removal queries return false. A null set receiver fails for all three methods.
-Map keys and set elements must be `int` or `string`; `array` and `array32` keep
-their fixed element rules, and `list<T>` accepts any element type.
+Map keys and set elements must be `int`, `string` or an enum. An enum can also be
+a list or array element or a map value. `array32<T>` accepts only `int` and `float`.
+`array<E>` stores signed 64-bit codes and defaults to the zero member of `E`.
 The compiler checks operation names, argument counts and element types from the
 built-in API table. These methods are ordinary API calls, not dedicated VM
 instructions; only element access (`m[key]`, `a[i]`) and construction have instructions.

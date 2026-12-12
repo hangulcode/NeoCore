@@ -69,6 +69,16 @@ struct Debugger::Impl : NeoScript::IDebugListener
         for (const auto& child : source.children) result.children.push_back(Variable(child));
         return result;
     }
+    // 저장된 원시 숫자에 정적 타입을 결합한다. 미등록 값은 캐스팅 문법으로 그대로 나타낸다.
+    static std::string EnumValue(const TypeRegistry& types, TypeId id, const std::string& text)
+    {
+        std::int64_t number;
+        if (!ParseCanonicalInt64(text, number)) return text;
+        const EnumMember* member = types.FindEnumMember(id, number);
+        const std::string name = types.DiagnosticName(id);
+        if (member) return name + "." + member->name + " (" + text + ")";
+        return name + "(" + text + ")";
+    }
     static void Value(const Program::Impl& program, DebugVariable& value, TypeId id, unsigned depth = 0)
     {
         if (depth > 16 || value.type == "omitted") return;
@@ -79,6 +89,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
         // null 을 담을 수 있는 타입의 null 값은 자식 없이 그대로 보인다.
         if (isNull && types.AllowsNull(id)) { value.value = "null"; return; }
         if (type.kind == TypeKind::String) { value.value = QuotedLiteral(value.value); return; }
+        if (type.kind == TypeKind::Enum) { value.value = EnumValue(types, id, value.value); return; }
         if (type.kind == TypeKind::Struct)
         {
             value.type = Name(program, type.name); value.value = value.type;
@@ -92,7 +103,15 @@ struct Debugger::Impl : NeoScript::IDebugListener
         else if (type.kind == TypeKind::List || type.kind == TypeKind::Array || type.kind == TypeKind::Array32 || type.kind == TypeKind::Set)
             for (auto& child : value.children) Value(program, child, type.element, depth + 1);
         else if (type.kind == TypeKind::Map)
-            for (auto& child : value.children) Value(program, child, type.value, depth + 1);
+        {
+            const bool enumKey = types.Get(type.key).kind == TypeKind::Enum;
+            for (auto& child : value.children)
+            {
+                if (enumKey && child.name.size() > 2 && child.name.front() == '[' && child.name.back() == ']')
+                    child.name = "[" + EnumValue(types, type.key, child.name.substr(1, child.name.size() - 2)) + "]";
+                Value(program, child, type.value, depth + 1);
+            }
+        }
     }
     static void Variables(const Program::Impl& program, const std::vector<NeoScript::DebugVariable>& raw, std::vector<DebugVariable>& output)
     {

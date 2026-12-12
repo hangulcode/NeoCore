@@ -186,7 +186,7 @@ export bool Format()
 {
     float value = 0.1 + 0.2;
     string text = math.tostr(value);
-    return tofloat(text) == value && text != "0.3" && math.tostr(42) == "42";
+    return float(text) == value && text != "0.3" && math.tostr(42) == "42";
 }
 const int FIXED_PLACES = 3;
 export bool Fixed()
@@ -201,9 +201,9 @@ export bool Fixed()
         && math.fixed(0.0000001, 2) == "0.00" && math.fixed(1.0e20, 1) == "100000000000000000000.0"
         && math.fixed(42, 2) == "42.00" && math.fixed(Vector2(0.1, 0.0).x, 3) == "0.100"
         && math.fixed(0.0000000005, 9) == "0.000000001"
-        && math.fixed(math.sqrt(-1), 2) == tostring(math.sqrt(-1))
-        && math.fixed(math.pow(10, 400), 2) == tostring(math.pow(10, 400))
-        && math.fixed(-math.pow(10, 400), 2) == tostring(-math.pow(10, 400));
+        && math.fixed(math.sqrt(-1), 2) == string(math.sqrt(-1))
+        && math.fixed(math.pow(10, 400), 2) == string(math.pow(10, 400))
+        && math.fixed(-math.pow(10, 400), 2) == string(-math.pow(10, 400));
 }
 export string FixedValue(float value, int decimals) { return math.fixed(value, decimals); }
 export string FixedLiteralLow() { return math.fixed(1.0, -1); }
@@ -326,7 +326,7 @@ void NumberTextRoundTrips()
     NeoCore::Error error;
     auto program = NeoCore::Program::Compile(
         "import math; export string Save(float v){return math.tostr(v);}"
-        "export float Read(string s){return tofloat(s);}", error, "numeric-text.nc");
+        "export float Read(string s){return float(s);}", error, "numeric-text.nc");
     Check(bool(program), "compile numeric text round-trip fixture: " + error.message);
     if (!program) return;
 
@@ -373,11 +373,11 @@ void NumberTextRoundTrips()
                 const bool ok = result.ok() && result.value.kind() == Scalar::Kind::Float;
                 const double actual = ok ? result.value.asFloat() : 0.0;
                 Check(ok && std::memcmp(&actual, &values[i], sizeof(actual)) == 0,
-                    "tofloat restores original bits for '" + saved[i] + "' from " + writer + " in " + reader);
+                    "float(text) restores original bits for '" + saved[i] + "' from " + writer + " in " + reader);
             }
             Check(reader == std::setlocale(LC_NUMERIC, nullptr) &&
                 std::strcmp(std::localeconv()->decimal_point, reader == "C" ? "." : ",") == 0,
-                "tofloat preserves reader locale");
+                "float(text) preserves reader locale");
         }
     }
     Check(std::setlocale(LC_NUMERIC, original.c_str()) != nullptr, "restore original numeric locale");

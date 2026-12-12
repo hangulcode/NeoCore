@@ -69,7 +69,8 @@ static const SampleEntry Samples[] = {
     {"https", "HTTPS request [manual, live network]", false},
     {"math", "Scalar, color, random, vector and quaternion mathematics", true},
     {"json", "Typed JSON encoding and decoding", true},
-    {"jobs", "Parallel work on isolated script instances", true}
+    {"jobs", "Parallel work on isolated script instances", true},
+    {"enums", "Enum types, explicit casts, switch and JSON", true}
 };
 static const std::size_t SampleCount = sizeof(Samples) / sizeof(Samples[0]);
 

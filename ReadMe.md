@@ -41,11 +41,12 @@ These are development goals; the current state is described below.
 
 ## Current state
 
-The frontend checks scalar/vector declarations, structs, typed arrays, nested
-lists/maps, sets, typed function values and closures, named functions, calls and
-returns, including forward calls and recursion. It rejects `var`, `fun`, undeclared
-types, and implicit dynamic fallback. Numeric, bool, vector and struct values are
-never null and are initialized by default; strings, collections, function values
+The frontend checks scalar/vector declarations, [enums](docs/StaticTyping.md#enums),
+structs, typed arrays, nested lists/maps, sets, typed function values and closures,
+named functions, calls and returns, including forward calls and recursion.
+It rejects `var`, `fun`, undeclared types and implicit dynamic fallback. Numeric,
+bool, enum, vector and struct values are never null and are initialized by default.
+Strings, collections, function values
 and host objects may be null and default to null. Using a null reference is a
 runtime error.
 
@@ -76,6 +77,9 @@ print(result);
 ```
 
 `int` is a signed 64-bit integer and `float` is a 64-bit floating-point value.
+Each enum is a distinct type with a signed 64-bit code. See the
+[script guide](docs/ScriptAuthoring.md#enums) for module access and the
+[API reference](docs/API.md#language-intrinsics) for conversion syntax and migration.
 **`int32` and `float32` are not scalar types that scripts can declare;** 32-bit
 storage exists only in `array32<int>` / `array32<float>` and vector components.
 Compact-array reads produce ordinary int64 / float64 values; writes check the int32

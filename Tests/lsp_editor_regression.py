@@ -125,6 +125,56 @@ print(Apply(fn()->list<int>{return [7];}, 0));
         assert result and result["activeParameter"] == 1 and label in result["signatures"][0]["label"], (marker, result)
 
 
+def check_scalar_conversions(client, uri):
+    # 옛 호출은 위치와 교체 방법을 알리고, 서명 도움말은 타입 이름만 제공한다.
+    source = "print(int(1.25), float(7));\nprint(string(2));\nstring text=tostring(3);"
+    open_source(client, uri, source)
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)
+    errors = message["params"]["diagnostics"]
+    assert len(errors) == 1 and errors[0]["range"]["start"] == {"line": 2, "character": 12}, errors
+    assert "tostring" in errors[0]["message"] and "'string'" in errors[0]["message"], errors
+    for name, argument in (("int", "1.25"), ("float", "7"), ("string", "2")):
+        result = at(client, uri, "signatureHelp", source, f"{name}({argument})", argument)
+        assert result and result["signatures"][0]["label"].startswith(f"{name} {name}("), result
+        assert ("enum" in result["signatures"][0]["label"]) == (name != "float"), result
+    assert at(client, uri, "signatureHelp", source, "tostring(3)", "3") is None
+    items = at(client, uri, "completion", source, "int(1.25)", "int")["items"]
+    labels = [item["label"] for item in items]
+    for name in ("int", "float", "string"):
+        assert labels.count(name) == 1 and "to" + name not in labels, labels
+
+
+def check_enum_hints(client, root):
+    # 현재 문서와 직접 가져온 모듈의 항목만 제안한다. 같은 모듈을 가리키는 두 별칭은 모두 유효하다.
+    (root / "fleet.nc").write_text("public enum Mode{Idle,Moving=3};enum Hidden{Off};", encoding="utf-8")
+    uri = (root / "modes.nc").as_uri()
+    source = """import fleet as a;
+import fleet as b;
+enum Local{Ready,Running};
+Local Route(a.Mode state){return state==b.Mode.Moving?Local.Running:Local.Ready;}
+a.Mode mode=b.Mode(3);
+Local result=Route(mode);
+"""
+    open_source(client, uri, source)
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)
+    assert not message["params"]["diagnostics"], message
+    for marker, word, expected in (("b.Mode.Moving", "Moving", "b.Mode.Moving"),
+                                   ("Local.Running", "Running", "Local.Running"),
+                                   ("Route(mode)", "mode", "a.Mode mode"),
+                                   ("Local result", "Local", "enum Local")):
+        result = at(client, uri, "hover", source, marker, word)
+        assert result and expected in result["contents"]["value"], (marker, result)
+    for marker, argument, expected in (("b.Mode(3)", "3", "b.Mode b.Mode(int value)"),
+                                       ("Route(mode)", "mode", "Local Route(a.Mode state)")):
+        result = at(client, uri, "signatureHelp", source, marker, argument)
+        assert result and result["signatures"][0]["label"] == expected, (marker, result)
+    for marker, word, expected in (("a.Mode state", "Mode", {"Mode": 13}),
+                                   ("b.Mode.Moving", "Moving", {"Idle": 20, "Moving": 20}),
+                                   ("Local.Running", "Running", {"Ready": 20, "Running": 20})):
+        result = at(client, uri, "completion", source, marker, word)
+        assert {item["label"]: item["kind"] for item in result["items"]} == expected, (marker, result)
+
+
 def check_hover_formats(exe, root):
     uri = (root / "format.nc").as_uri()
     source = "import math; float speed = math.sqrt(4.0); print(speed);"
@@ -156,6 +206,8 @@ def main(exe):
             check_unknown_types(client, (root / "unknown.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
             check_signature_context(client, (root / "calls.nc").as_uri())
+            check_scalar_conversions(client, (root / "conversions.nc").as_uri())
+            check_enum_hints(client, root)
             request(client, "shutdown", {})
             client.raw({"jsonrpc": "2.0", "method": "exit"})
             client.exit_cleanly()

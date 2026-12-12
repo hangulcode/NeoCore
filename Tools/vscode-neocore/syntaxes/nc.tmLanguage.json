@@ -46,7 +46,7 @@
     },
     {
       "name": "keyword.control.neocore",
-      "match": "\\b(struct|if|else|switch|case|default|while|for|foreach|in|break|continue|return|yield)\\b"
+      "match": "\\b(struct|enum|if|else|switch|case|default|while|for|foreach|in|break|continue|return|yield)\\b"
     },
     {
       "name": "constant.language.neocore",

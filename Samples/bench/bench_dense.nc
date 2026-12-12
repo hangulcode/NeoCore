@@ -58,7 +58,7 @@ int Particles(int count, int steps)
 
     int chk = 0;
     for (int i in 0, count, 1)
-        chk += toint(px[i] + py[i] + 1000.0);
+        chk += int(px[i] + py[i] + 1000.0);
     return chk;
 }
 
@@ -96,7 +96,7 @@ int ParticlesVec(int count, int steps)
     for (int i in 0, count, 1)
     {
         Vector2 p = pos[i];
-        chk += toint(p.x + p.y + 1000.0);
+        chk += int(p.x + p.y + 1000.0);
     }
     return chk;
 }
@@ -104,7 +104,7 @@ int ParticlesVec(int count, int steps)
 // ============================================================================
 void Report(string name, float best, int chk)
 {
-    print(name .. "|" .. tostring(toint(best * 1000000.0)) .. "|" .. tostring(chk));
+    print(name .. "|" .. string(int(best * 1000000.0)) .. "|" .. string(chk));
 }
 
 print("# neocore dense bench begin");

@@ -7,8 +7,9 @@
     NeoCoreBackend::ValuePtr value;
 };
 
+// 스크립트 타입 검사는 선언별로 구분하지만 호스트 스칼라와 배열 버퍼에는 정수 그대로 전달한다.
 static TypeId Underlying(const TypeRegistry& types, TypeId type)
-{ (void)types; return type; }
+{ return types.Get(type).kind == TypeKind::Enum ? types.Int() : type; }
 
 std::string Scalar::typeName() const
 {
@@ -35,7 +36,7 @@ static NeoCoreBackend::ArrayStorage StorageOf(const TypeRegistry& types, TypeId 
     const TypeDesc& desc = types.Get(type);
     if (desc.kind == TypeKind::Array32)
         return types.Get(desc.element).kind == TypeKind::Int ? ArrayStorage::Int32 : ArrayStorage::Float32;
-    switch (types.Get(desc.element).kind)
+    switch (types.Get(Underlying(types, desc.element)).kind)
     {
     case TypeKind::Int: return ArrayStorage::Int64;
     case TypeKind::Float: return ArrayStorage::Float64;
@@ -74,7 +75,7 @@ static NeoCoreBackend::ValuePtr NewCollection(NeoScript::IRuntime& runtime,
 // 구조체 필드에 선언된 기본값을 호스트 값으로 만든다. 컴파일러의 default 헬퍼와 같은 데이터다.
 static Scalar FieldDefaultScalar(const TypeRegistry& types, const StructField& field)
 {
-    switch (types.Get(field.type).kind)
+    switch (types.Get(Underlying(types, field.type)).kind)
     {
     case TypeKind::Int: return Scalar::Int(field.defaultInteger);
     case TypeKind::Float: return Scalar::Float(field.defaultNumber);
@@ -91,7 +92,7 @@ static Scalar FieldDefaultScalar(const TypeRegistry& types, const StructField& f
 static Scalar DefaultBoundaryValue(NeoScript::IRuntime& runtime, const TypeRegistry& types,
     TypeId type, const std::shared_ptr<void>& lifetime)
 {
-    const TypeDesc& desc = types.Get(type);
+    const TypeDesc& desc = types.Get(Underlying(types, type));
     float vector[4] = {};
     if (types.AllowsNull(type)) return Scalar::Null();
     switch (desc.kind)
@@ -388,6 +389,25 @@ static Exception JsonErrorAt(const char* path, size_t length, NeoScript::StringV
     return Exception(message);
 }
 
+// 한 값에 한 표기만 허용해 "01"과 "1", "-0"과 "0"이 같은 키로 합쳐지지 않게 한다.
+// 음수로 누적하면 INT64_MIN도 양수로 바꾸지 않고 검사할 수 있다.
+static bool ParseCanonicalInt64(const std::string& text, std::int64_t& value)
+{
+    const bool negative = !text.empty() && text[0] == '-';
+    std::size_t i = negative ? 1 : 0;
+    if (i == text.size() || (text[i] == '0' && text.size() != 1)) return false;
+    const std::int64_t limit = negative ? INT64_MIN : -INT64_MAX;
+    std::int64_t result = 0;
+    for (; i < text.size(); ++i)
+    {
+        const int digit = text[i] - '0';
+        if (digit < 0 || digit > 9 || result < (limit + digit) / 10) return false;
+        result = result * 10 - digit;
+    }
+    value = negative ? result : -result;
+    return true;
+}
+
 // 현재 경로에 있는 컬렉션만 비교하므로 형제 필드가 같은 값을 공유해도 순환이 아니다.
 struct JsonAncestor
 {
@@ -412,7 +432,6 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
             throw fail("null is not allowed for "+types.DiagnosticName(type));
         return value;
     }
-    type=Underlying(types,type);
     const TypeDesc& desc=types.Get(type);
     const JsonAncestor node = {value, ancestors};
     if (!decoding && (desc.kind == TypeKind::List || desc.kind == TypeKind::Map))
@@ -492,18 +511,42 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
     }
     case TypeKind::Map:
     {
-        if(desc.key!=types.String()) throw fail("JSON objects require map<string, T>");
+        const bool enumKey = types.Get(desc.key).kind == TypeKind::Enum;
+        if (!enumKey && desc.key != types.String()) throw fail("JSON objects require string or enum keys");
         if(data.kind!=ValueKind::Map) throw fail("expected an object for "+types.DiagnosticName(type));
         const auto result=MakeCollection(runtime,ValueKind::Map,ArrayStorage::Int64,lifetime);
         std::vector<std::pair<ValuePtr,ValuePtr>> entries;
         if(!SnapshotMap(value,entries)) throw fail("could not enumerate JSON object");
         for(const auto& entry:entries)
         {
-            const auto* key=BorrowString(entry.first);
-            if(!key)
-                throw fail("JSON object keys must be non-null strings");
-            const size_t child=AppendJsonField(path,pathLength,*key);
-            if(!ValuePut(result,entry.first,ConvertJsonValue(runtime,types,desc.value,lifetime,entry.second,decoding,lenient,path,child,depth+1,ancestors)))
+            // JSON 객체의 이름만 10진 문자열이어야 한다. VM의 열거형 키는 정수로 유지한다.
+            ValuePtr convertedKey;
+            size_t child;
+            if (enumKey && !decoding)
+            {
+                ValueData key;
+                if (!ReadValue(entry.first, key) || key.kind != ValueKind::Int)
+                    throw fail("enum map key must be an integer");
+                key.kind = ValueKind::String;
+                key.text = std::to_string(key.integer);
+                child = AppendJsonField(path, pathLength, key.text);
+                convertedKey = MakeValue(runtime, key, lifetime);
+            }
+            else
+            {
+                const auto* text = BorrowString(entry.first);
+                if (!text) throw fail("JSON object keys must be non-null strings");
+                child = AppendJsonField(path, pathLength, *text);
+                if (enumKey)
+                {
+                    ValueData key;
+                    key.kind = ValueKind::Int;
+                    if (!ParseCanonicalInt64(*text, key.integer))
+                        throw JsonErrorAt(path, child, "expected a canonical int64 key for " + types.DiagnosticName(desc.key));
+                    convertedKey = MakeValue(runtime, key, lifetime);
+                }
+            }
+            if(!ValuePut(result,enumKey ? convertedKey : entry.first,ConvertJsonValue(runtime,types,desc.value,lifetime,entry.second,decoding,lenient,path,child,depth+1,ancestors)))
                 throw JsonErrorAt<std::runtime_error>(path,child,"could not store JSON object field");
         }
         return result;
@@ -546,6 +589,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
         }
         return result;
     }
+    case TypeKind::Enum: if (data.kind == ValueKind::Int) return value; break;
     default: throw fail("JSON does not support this declared type: "+types.DiagnosticName(type));
     }
     throw fail("expected "+types.DiagnosticName(type));

@@ -73,6 +73,13 @@ Their types, function indices and captured execution state remain program-local.
 Transfer plain values or reconstruct a destination-typed collection explicitly
 when implementing a cross-program host API.
 
+Script [enums](StaticTyping.md#enums) cross the C++ scalar boundary as
+`NeoCore::Scalar::Int(code)`. For example, pass `NeoCore::Scalar::Int(10)`
+to an exported function with a `State` parameter. The script receives `State(10)`.
+All signed 64-bit codes are preserved, including unnamed values. `HostSchema`
+has no enum registration API. Declare an integer parameter on a native method
+and use `int(state)` at the script call site.
+
 `At`, `KeyAt`, `Get`, `Set`, `Put`, `Append`, `Remove`, `Resize`, `Reserve`, `Clear`,
 `Clone` and `SameStorage` expose checked host collection operations. Invalid kinds,
 indices and values report failure rather than enabling untyped storage.
@@ -175,8 +182,10 @@ source. Reattach callbacks, resolvers, transports and current object IDs through
 options/bindings. The current image format requires the same host schema and
 registration order. Live pointers are never serialized. Images have corruption
 checks, not cryptographic authentication. The version 4 container must hold
-backend bytecode version `0169`. Recompile the scripts and replace any cached
-images or bundled assets containing `0168` or earlier bytecode before loading them.
+backend bytecode version `0169`. When a program declares enums, its type table
+also stores their member names and signed 64-bit codes. Recompile the scripts
+and replace any cached images or bundled assets containing `0168` or earlier
+bytecode before loading them.
 
 [JSON.md](JSON.md) describes typed JSON conversion.
 [Unity.md](Unity.md) describes the C ABI and managed wrappers.

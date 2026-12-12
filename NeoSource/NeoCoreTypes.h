@@ -38,7 +38,8 @@ enum class TypeKind : std::uint8_t
     Struct,
     Native,
     BuiltinObject,
-    Coroutine
+    Coroutine,
+    Enum
 };
 
 struct StructField
@@ -48,13 +49,21 @@ struct StructField
     // 선언된 기본값. hasDefault 가 false 면 타입 종류의 기본값(0, 0.0, false, 영벡터, 단위 쿼터니언, null)을 쓴다.
     // 컴파일러의 default 헬퍼와 호스트 경계의 기본값 생성이 같은 데이터를 읽으므로 평가된 값만 보관한다.
     bool hasDefault = false;
-    std::int64_t defaultInteger = 0;   // int 와 bool(0/1)
+    std::int64_t defaultInteger = 0;   // int, enum, bool(0/1)
     double defaultNumber = 0.0;        // float
     std::string defaultText;           // string
     float defaultVector[4];            // 벡터·쿼터니언 성분. 쿼터니언은 w,x,y,z 순서다.
     StructField() { defaultVector[0] = defaultVector[1] = defaultVector[2] = defaultVector[3] = 0.0f; }
     StructField(const std::string& fieldName, TypeId fieldType) : name(fieldName), type(fieldType)
     { defaultVector[0] = defaultVector[1] = defaultVector[2] = defaultVector[3] = 0.0f; }
+};
+
+// 열거형은 이름별로 독립된 타입을 가진다. 등록되지 않은 정숫값도 저장할 수 있다.
+struct EnumMember
+{
+    std::string name;
+    std::int64_t value;
+    EnumMember(const std::string& memberName, std::int64_t memberValue) : name(memberName), value(memberValue) {}
 };
 
 struct TypeDesc
@@ -68,6 +77,7 @@ struct TypeDesc
     std::string name;
     std::vector<StructField> fields;
     bool fieldsDefined = false;
+    std::vector<EnumMember> enumMembers;
 };
 
 // 타입 번호는 이 레지스트리의 수명 동안 유지된다. 서로 다른 레지스트리나 파일 형식 사이의 ID는 아니다.
@@ -98,6 +108,8 @@ public:
     void SetDiagnosticNames(const std::map<std::string, std::string>& names) { diagnosticNames_ = names; }
 
     bool IsNumeric(TypeId id) const;
+    // 슬롯 표현만 공유한다. 산술과 암시적 변환의 허용 여부는 IsNumeric과 CanAssign이 정한다.
+    bool IsIntegerStorage(TypeId id) const { return id == Int() || Get(id).kind == TypeKind::Enum; }
     // JSON 경계에서 표현 가능한 타입인지 중첩 필드와 원소까지 검사한다.
     bool IsJsonType(TypeId id) const;
     // null 을 담을 수 있는 타입: 문자열, 컬렉션, 함수값, 코루틴, 호스트·내장 객체. 숫자·bool·벡터·구조체는 담을 수 없다.
@@ -122,6 +134,10 @@ public:
 
     // 구조체·호스트 객체의 이름을 먼저 등록한다. 구조체의 필드는 한 번만 확정한다.
     TypeId DeclareStruct(const std::string& qualifiedName);
+    TypeId DeclareEnum(const std::string& qualifiedName);
+    bool DefineEnumMembers(TypeId id, const std::vector<EnumMember>& members, std::string* error = nullptr);
+    const EnumMember* FindEnumMember(TypeId id, const std::string& name) const;
+    const EnumMember* FindEnumMember(TypeId id, std::int64_t value) const;
     TypeId DeclareNative(const std::string& qualifiedName);
     TypeId DeclareBuiltinObject(const std::string& qualifiedName);
     bool DeclareJobTypes();

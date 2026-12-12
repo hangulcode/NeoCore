@@ -243,14 +243,14 @@ static void Arithmetic(IRuntime* runtime, bool debug)
         {"export float Probe(){float a=0.0;float b=-2.0;return a/b;}", Float(-0.0), "division preserves signed zero"},
         {"export float Probe(){float a=1.0;float b=0.0;return a/b;}", Float((std::numeric_limits<double>::infinity)()), "float positive infinity"},
         {"export float Probe(){float a=0.0;return a/a;}", Float((std::numeric_limits<double>::quiet_NaN)()), "float NaN"},
-        {"export float Probe(){int a=9007199254740993;return tofloat(a);}", Float(9007199254740992.0), "integer promotion rounds binary64"},
+        {"export float Probe(){int a=9007199254740993;return float(a);}", Float(9007199254740992.0), "integer promotion rounds binary64"},
         {"export float Probe(){int a=5;float b=0.5;return a+b;}", Float(5.5), "mixed operation widens input"},
         {"export int Probe(){float a=7.75;return int(a);}", Int(7), "explicit float conversion truncates"},
-        {"export int Probe(){float a=-7.75;return toint(a);}", Int(-7), "negative float conversion truncates"},
-        {"export int Probe(){float a=1e300;return toint(a);}", Int(maximum), "positive conversion saturates"},
-        {"export int Probe(){float a=-1e300;return toint(a);}", Int(minimum), "negative conversion saturates"},
-        {"export int Probe(){float z=0.0;return toint(z/z);}", Int(0), "NaN conversion is zero"},
-        {"export int Probe(){float z=0.0;return toint(1.0/z);}", Int(maximum), "infinity conversion saturates"},
+        {"export int Probe(){float a=-7.75;return int(a);}", Int(-7), "negative float conversion truncates"},
+        {"export int Probe(){float a=1e300;return int(a);}", Int(maximum), "positive conversion saturates"},
+        {"export int Probe(){float a=-1e300;return int(a);}", Int(minimum), "negative conversion saturates"},
+        {"export int Probe(){float z=0.0;return int(z/z);}", Int(0), "NaN conversion is zero"},
+        {"export int Probe(){float z=0.0;return int(1.0/z);}", Int(maximum), "infinity conversion saturates"},
         {"export int Probe(){int a=7;int b=3;a=a-b;b=a*b;return b;}", Int(12), "destination aliases inputs"},
         {"export float Probe(){float a=7.5;float b=2.0;a=b+a;b=a/b;return b;}", Float(4.75), "float destination aliases inputs"},
         {"int x=1;int Change(){x=5;return 2;}export int Probe(){int value=x+Change();return value*10+x;}", Int(35), "left operand snapshot"},
@@ -772,16 +772,16 @@ static void StringConversionShapes(IRuntime* runtime, bool debug)
 {
     struct Shape { const char* source; int optimizedConversions; };
     const Shape cases[] = {
-        {"export string Probe(int x){return \"v\"..tostring(x);}", 0},
-        {"export string Probe(int x){return tostring(x)..\"v\";}", 0},
+        {"export string Probe(int x){return \"v\"..string(x);}", 0},
+        {"export string Probe(int x){return string(x)..\"v\";}", 0},
         {"export string Probe(int x){return \"v\"..x;}", 0},
         {"export string Probe(int x){return x..\"v\";}", 0},
         {"export string Probe(float x){return \"v\"..x;}", 0},
         {"export string Probe(bool x){return x..\"v\";}", 0},
         {"int x=1;string Change(){x=7;return \"v\";}export string Probe(){return x..Change();}", 1},
-        {"export string Probe(int x){string s=tostring(x);return s..\"v\";}", 1},
-        {"int x=1;string Change(){x=7;return \"v\";}export string Probe(){return tostring(x)..Change();}", 1},
-        {"export string Probe(int x,bool test){string s=\"before\";if(test)s=tostring(x);return s..\"v\";}", 1}
+        {"export string Probe(int x){string s=string(x);return s..\"v\";}", 1},
+        {"int x=1;string Change(){x=7;return \"v\";}export string Probe(){return string(x)..Change();}", 1},
+        {"export string Probe(int x,bool test){string s=\"before\";if(test)s=string(x);return s..\"v\";}", 1}
     };
     for (const auto& item : cases)
     {
@@ -806,6 +806,73 @@ static void StringConversionShapes(IRuntime* runtime, bool debug)
         Check(conversions == (debug ? 1 : item.optimizedConversions) && concatenations == 1,
             std::string(item.source) + " only immediate temporary conversion is folded");
     }
+}
+
+static void EnumStorage(IRuntime* runtime, bool debug)
+{
+    // 열거형의 변환·대입·비교·분기는 같은 정수 상수를 쓴 함수와 명령이 같아야 한다.
+    std::vector<OperationCode> baseline;
+    for (bool cast : {false, true})
+    {
+        const char* source = cast
+            ? "enum Mode{Idle,Move};Mode Pass(int x){return Mode(x);}"
+              "export int Probe(int x){Mode s=Pass(x);if(s==Mode.Idle)return 7;"
+              "switch(s){case Mode.Move:return 11;default:return int(s);}}"
+            : "int Pass(int x){return x;}"
+              "export int Probe(int x){int s=Pass(x);if(s==0)return 7;"
+              "switch(s){case 1:return 11;default:return s;}}";
+        NeoCore::StaticCompileResult checked;
+        const bool ok = NeoCore::CompileStaticSource(source, checked);
+        Check(ok, "enum cast frontend: " + checked.errorMessage);
+        if (!ok) continue;
+        int casts = 0;
+        for (const auto& node : checked.typedIR.nodes)
+            if (node.op == NeoCore::IROp::EnumCast) ++casts;
+        Check(casts == (cast ? 2 : 0), "both explicit conversions survive static type checking");
+        CompileDesc desc;
+        desc.source = checked.loweredSource;
+        desc.sourceName = "enum-storage.nc";
+        desc.includeDebugInfo = debug;
+        desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+        desc.coreTypedIR = &checked.typedIR;
+        std::vector<uint8_t> bytes;
+        const Error error = runtime->CompileToBytecode(desc, bytes);
+        Check(error.ok(), "enum cast image: " + error.message);
+        std::vector<OperationCode> codes;
+        for (const auto& operation : Operations(bytes)) codes.push_back(operation.Code());
+        if (!cast) baseline = codes;
+        else Check(!codes.empty() && codes == baseline, "enum casts, comparison and switch add no VM instructions");
+    }
+
+    // 하위 32비트가 같은 세 키가 구별되고 등록되지 않은 값도 원형을 유지해야 한다.
+    const std::string mode = "enum Mode{Idle,Move,High=4294967297};";
+    Compare(runtime, mode +
+        "export bool Probe(){Mode other=Mode(-4294967295);map<Mode,Mode> m={};"
+        "m[Mode.Move]=other;m[Mode.High]=Mode.Move;m[other]=Mode.High;"
+        "if(m.len()!=3||!m.contains(other)||m[other]!=Mode.High||m[Mode.High]!=Mode.Move)return false;"
+        "Mode result=Mode.Idle;if(!m.try_get(Mode.Move,out result)||result!=other)return false;"
+        "if(m.try_get(Mode.Idle,out result)||result!=other)return false;"
+        "int sum=0;foreach(Mode key,Mode value in m){sum+=int(key)+int(value);}"
+        "return sum==6&&int(result)==-4294967295;}",
+        Bool(true), nullptr, 0, debug, "enum map keys, out values and iteration preserve int64");
+    Compare(runtime, mode +
+        "export bool Probe(){list<Mode> states=[Mode.High,Mode.Idle];"
+        "array<Mode> a=array<Mode>(2);if(a[0]!=Mode.Idle)return false;"
+        "states[1]=Mode(-4294967295);a[0]=states[0];a[1]=states[1];a.append(Mode.Move);"
+        "int sum=0;foreach(Mode value in states)sum+=int(value);"
+        "foreach(Mode value in a)sum+=int(value);"
+        "return sum==5&&int(a[0])==4294967297&&int(a[1])==-4294967295;}",
+        Bool(true), nullptr, 0, debug, "enum list and array default, writes and iteration");
+    Compare(runtime, "import system;" + mode +
+        "export bool Probe(){set<Mode> states=set<Mode>();Mode other=Mode(-4294967295);"
+        "if(!states.add(Mode.Move)||!states.add(Mode.High)||!states.add(other)||states.add(other))return false;"
+        "int sum=0;foreach(Mode value in states)sum+=int(value);"
+        "return sum==3&&states.contains(other)&&states.remove(other)&&!states.contains(other)&&states.len()==2;}",
+        Bool(true), nullptr, 0, debug, "enum set keys preserve int64");
+    Compare(runtime, mode +
+        "struct Item{Mode state;};export int Probe(){map<Mode,Item> m={Mode.High:Item()};"
+        "m[Mode.High].state=Mode(-9223372036854775808);return int(m[Mode.High].state);}",
+        Int((std::numeric_limits<std::int64_t>::min)()), nullptr, 0, debug, "enum key and enum field preserve int64 minimum");
 }
 
 static void StaticProfile(IRuntime* runtime)
@@ -915,6 +982,7 @@ int main()
         ComparisonShapes(runtime, debug);
         ReferenceCleanup(runtime, debug);
         StringConversionShapes(runtime, debug);
+        EnumStorage(runtime, debug);
     }
     DestroyRuntime(runtime);
     std::printf("NeoCore typed-op regression: %d/%d passed\n", checks - failures, checks);

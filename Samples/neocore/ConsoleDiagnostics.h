@@ -68,7 +68,7 @@ inline int RunPoolTrim(bool debug, bool measure)
         "list<Record> keep = [];\n"
         "export int Build(int count) {\n"
         "  for (int i in 0, count)\n"
-        "    keep.append(Record(\"map/area/segment/\" .. tostring(i) .. \"/mesh.bin\", i));\n"
+        "    keep.append(Record(\"map/area/segment/\" .. string(i) .. \"/mesh.bin\", i));\n"
         "  return keep.len();\n"
         "}\n"
         "export int Drop() { keep = []; return keep.len(); }\n";

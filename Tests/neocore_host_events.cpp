@@ -265,7 +265,7 @@ void LiteralContracts(bool debug)
 const char* Source()
 {
     return "int total=0;\n"
-        "void Update(float dt){total+=toint(dt);}\n"
+        "void Update(float dt){total+=int(dt);}\n"
         "void Damage(int amount){total+=amount;GameObject.Value+=amount;}\n"
         "int Query(int value){return total+value;}\n"
         "void Delayed(){sleep(0);total+=100;}\n"

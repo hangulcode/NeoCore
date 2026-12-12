@@ -61,7 +61,7 @@ static void CheckExecution(bool debug)
         5.0, "constructor field promotion", debug);
     ExpectInt("struct S{int x;float y;bool active;string name;list<int> values;};export int Probe(){S s;if(s.x==0&&s.y==0.0&&!s.active&&s.name==null&&s.values==null)return 1;return 0;}",
         1, "scalar and reference field defaults", debug);
-    ExpectInt("struct S{int x;float y;};export int Probe(){S s=S();s.x=3;return s.x+toint(s.y);}",
+    ExpectInt("struct S{int x;float y;};export int Probe(){S s=S();s.x=3;return s.x+int(s.y);}",
         3, "empty constructor defaults", debug);
     ExpectInt("struct Empty{};export int Probe(){Empty a;Empty b=Empty();a=b;return 1;}",
         1, "empty struct values", debug);

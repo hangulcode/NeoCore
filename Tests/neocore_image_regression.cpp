@@ -1,4 +1,4 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreHost.h"
 #include "NeoCoreImage.h"
 
@@ -59,12 +59,12 @@ void RoundTrip(bool debug)
         "list<int> values = [2, 3];\n"
         "export int count = 10;\n"
         "export int Step(int amount) { count += amount; return child.Add(count); }\n"
-        "export int Check() { fn(int)->int twice = fn(int x)->int { return x * 2; }; return twice(values[0]) + toint(point.x + point.y); }\n"
+        "export int Check() { fn(int)->int twice = fn(int x)->int { return x * 2; }; return twice(values[0]) + int(point.x + point.y); }\n"
         "export int Wait(int x) { sleep(0); return x + count; }\n"
         "export int Broken() { return child.Broken(); }\n"
         "export string Echo(string text) { return text; }\n"
         "export int Pick(int state) { switch (state) { case 1, 2: return 20; case 3: return 30; default: return 90; } }\n"
-        "export int Defaults() { Config c; return c.limit * 100 + c.tag.len() * 10 + toint(c.up.y); }\n", error, "image.nc", debug, options);
+        "export int Defaults() { Config c; return c.limit * 100 + c.tag.len() * 10 + int(c.up.y); }\n", error, "image.nc", debug, options);
     Require(original && error.ok(), "compile typed image fixture: " + error.message);
     Require(moduleLoads == 1, "source imports resolved once before saving");
     Int(original->Call("Step", {NeoCore::Scalar::Int(1)}), 15, "original program executes");
@@ -162,6 +162,85 @@ void HostRoundTrip(bool debug)
         "loaded host failure preserves source location");
 }
 
+// 원본 모듈 없이 이미지를 복원해도 멤버 이름, 부호 있는 64비트 값, 선언 기본값이 유지된다.
+void EnumRoundTrip(bool debug)
+{
+    using namespace NeoCore;
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& module, Error&) {
+        if (name != "states") return false;
+        module.sourceName = "states.nc";
+        module.source = "public enum Mode { Idle, Active = -7, Large = 9007199254740993 };";
+        return true;
+    };
+    Error error;
+    auto source = Program::Compile(R"NC(
+        import system;
+        import states as s;
+        struct Record { s.Mode value = s.Mode.Active; };
+        struct SaveData {
+            array<s.Mode> dense;
+            set<s.Mode> flags;
+            map<s.Mode, list<s.Mode>> groups;
+            Record record;
+        };
+        export s.Mode current = s.Mode.Idle;
+        export s.Mode Identity(s.Mode value) { return value; }
+        export s.Mode Default() { return system.jsonDecodeLenient<Record>("{}").value; }
+        export string RoundTrip(string json) {
+            SaveData data = system.jsonDecode<SaveData>(json);
+            return system.jsonEncode(data, true);
+        }
+        export string ReadError(string json) {
+            map<s.Mode, s.Mode> values = system.jsonDecodeOr<map<s.Mode, s.Mode>>(json, {});
+            return system.jsonError();
+        }
+    )NC", error, "enum-image.nc", debug, options);
+    Require(source && error.ok(), "compile enum image fixture: " + error.message);
+    const std::vector<std::uint8_t> bytes = Save(*source);
+    source.reset();
+    Image::Data data;
+    Require(Image::Read(bytes, nullptr, data, error), "read enum metadata: " + error.message);
+    const TypeRegistry& types = data.checked.types;
+    const TypeId mode = data.checked.globals.front().type;
+    const EnumMember* active = types.FindEnumMember(mode, "Active");
+    const EnumMember* large = types.FindEnumMember(mode, INT64_C(9007199254740993));
+    Require(active && active->value == -7 && large && large->name == "Large" &&
+        types.DiagnosticName(mode) == "states.Mode", "image retains signed values, names and module identity");
+    auto program = Program::LoadImage(bytes, error);
+    Require(program && error.ok() && Save(*program) == bytes, "reload enum image deterministically: " + error.message);
+    Int(program->Call("Identity", {Scalar::Int(INT64_MIN)}), INT64_MIN, "host supplies an unlisted enum");
+    Require(!program->Call("Identity", {Scalar::Float(1)}).ok(), "host enum signature rejects a float");
+    Int(program->Call("Default"), -7, "enum field default survives lenient JSON decoding");
+    Scalar record = program->CreateValue("Record", error);
+    Require(error.ok() && record.At(0).asInt() == -7, "enum default in host-created struct");
+    auto instance = program->CreateInstance(error);
+    Require(instance && instance->WriteGlobal("current", Scalar::Int(INT64_MAX)).ok(), "write enum global");
+    Int(instance->ReadGlobal("current"), INT64_MAX, "read enum global");
+    const std::string json = R"({"dense":[-7,0,999],"flags":[9007199254740993],"groups":{"-9223372036854775808":[9223372036854775807],"0":[-7],"9223372036854775807":[-9223372036854775808]},"record":{"value":999}})";
+    Result roundTrip = program->Call("RoundTrip", {Scalar::String(json)});
+    Require(roundTrip.ok() && roundTrip.value.asString() == json, "script enum JSON round trip: " + roundTrip.error.message);
+    Scalar saved = program->ParseJson("SaveData", json, error);
+    Require(error.ok() && program->ToJson(saved, error, true) == json && error.ok(), "host enum JSON round trip");
+    Require(saved.At(2).Get(Scalar::Int(INT64_MIN)).At(0).asInt() == INT64_MAX, "enum map keys stay numeric in memory");
+    const std::int64_t replacement[] = {INT64_MIN, INT64_MAX};
+    saved.At(0).WriteArray(replacement, 2);
+    Require(saved.At(0).At(0).asInt() == INT64_MIN && saved.At(0).At(1).asInt() == INT64_MAX, "enum arrays use int64 storage");
+    // 표기가 다른 키가 같은 정수로 합쳐지거나 범위 밖의 값이 잘리면 안 된다.
+    for (const std::string key : {"01", "-0", "+7", "1.0", "9223372036854775808", "-9223372036854775809"})
+    {
+        Result bad = program->Call("ReadError", {Scalar::String("{\"" + key + "\":1}")});
+        Require(bad.ok() && bad.value.asString().find(key) != std::string::npos &&
+            bad.value.asString().find("canonical int64 key for states.Mode") != std::string::npos,
+            "enum JSON rejects noncanonical key " + key);
+    }
+    for (const std::string invalid : {"null", "1.0", "\"Active\"", "true", "9223372036854775808"})
+    {
+        program->ParseJson("states.Mode", invalid, error);
+        Require(!error.ok(), "JSON enum rejects non-int64 value " + invalid);
+    }
+}
+
 void MalformedImages()
 {
     NeoCore::Error error;
@@ -225,7 +304,7 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { RoundTrip(debug); HostRoundTrip(debug); }
+        for (bool debug : {false, true}) { RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); }
         MalformedImages();
         std::printf("NeoCore image regression passed: %d checks\n", checks);
         return 0;

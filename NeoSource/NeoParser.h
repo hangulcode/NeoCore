@@ -120,6 +120,7 @@ inline SlotType CoreStorageType(const NeoCore::TypeRegistry& types, NeoCore::Typ
     case TypeKind::Native: storage.kind = SlotKind::ObjectId; break;
     case TypeKind::BuiltinObject: storage.kind = type.name == "AsyncRequest" ? SlotKind::Async : SlotKind::Native; break;
     case TypeKind::Coroutine: storage.kind = SlotKind::Coroutine; break;
+    case TypeKind::Enum: storage.kind = SlotKind::Int; break;
     default: break;
     }
     return storage;

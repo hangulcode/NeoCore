@@ -99,7 +99,7 @@ void FragmentConstants(bool debug)
     const std::string source =
         "import math;const int N=2;const float R=-1.25;const string KEY=\"v\";const bool ON=true;"
         "export int Probe(){list<list<int>> rows=[[3,5],[7,11]];map<string,int> m={};m[KEY]=13;"
-        "if(!ON)return 0;return rows[N-1][toint(math.abs(R))]+m[KEY]+toint(math.abs(R));}";
+        "if(!ON)return 0;return rows[N-1][int(math.abs(R))]+m[KEY]+int(math.abs(R));}";
     NeoCore::StaticCompileResult checked;
     Check(NeoCore::CompileStaticSource(source, checked), "fragment constants frontend: " + checked.errorMessage);
     int fragments = 0;
@@ -113,7 +113,7 @@ void FragmentConstants(bool debug)
         std::string many = "import math;";
         for (int i = 0; i != 128; ++i)
             many += "const int K" + std::to_string(i) + "=" + std::to_string(run+i) + ";";
-        many += "export int Probe(){list<int> items=[K127,K0];return items[0]+toint(math.abs(float(items[1])));}";
+        many += "export int Probe(){list<int> items=[K127,K0];return items[0]+int(math.abs(float(items[1])));}";
         Value(many, NeoCore::Scalar::Int(127+2*run), debug);
     }
     NeoCore::Error error;
@@ -179,7 +179,7 @@ void Modules(bool debug)
         return true;
     };
     NeoCore::Error error;
-    auto program = NeoCore::Program::Compile("import cfg;export int Probe(){cfg.Data d;switch(d.size){case cfg.SIZE:return toint(d.ratio*100);default:return 0;}}",
+    auto program = NeoCore::Program::Compile("import cfg;export int Probe(){cfg.Data d;switch(d.size){case cfg.SIZE:return int(d.ratio*100);default:return 0;}}",
         error, "module-constants.nc", debug, options);
     Check(bool(program), "module constants compile: " + error.message);
     if (!program) return;

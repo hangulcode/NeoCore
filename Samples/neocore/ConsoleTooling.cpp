@@ -1166,9 +1166,9 @@ static void TypedBuiltins(std::vector<BuiltinInfo>& builtins)
         }
     }
     // 아래는 API 가 아니라 언어 구문이다(변환·일시 정지·생성자).
-    AddBuiltin(builtins, "", "tostring", "string", {"scalar value"});
-    AddBuiltin(builtins, "", "toint", "int", {"number/bool/string value"});
-    AddBuiltin(builtins, "", "tofloat", "float", {"number/bool/string value"});
+    AddBuiltin(builtins, "", "string", "string", {"number/bool/string/enum/null value"});
+    AddBuiltin(builtins, "", "int", "int", {"number/bool/string/enum value"});
+    AddBuiltin(builtins, "", "float", "float", {"number/bool/string value"});
     AddBuiltin(builtins, "", "sleep", "void", {"int milliseconds"});
     AddBuiltin(builtins, "", "Vector2", "Vector2", {"float x", "float y"});
     AddBuiltin(builtins, "", "Vector3", "Vector3", {"float x", "float y", "float z"});
@@ -1272,6 +1272,7 @@ public:
     Phase phase = Phase::BeforeInitialize;
     int exitCode = 0;
     std::map<std::string, std::map<std::string, std::vector<std::string>>> diagnosticsByRoot;
+    std::map<std::string, NeoCore::ModuleEnumHints> enumHintsByRoot;
     std::unique_ptr<ConsoleHost> host;
     std::vector<NeoCore::CompileDefine> defines;
     std::size_t diagnosticLimit;
@@ -1316,6 +1317,13 @@ public:
         }
     }
 
+
+    const NeoCore::ModuleEnumHints& EnumHints(const std::string& uri) const
+    {
+        static const NeoCore::ModuleEnumHints empty;
+        const auto found = enumHintsByRoot.find(uri);
+        return found == enumHintsByRoot.end() ? empty : found->second;
+    }
 
     std::vector<BuiltinInfo> DocumentBuiltins(const std::string& source)
     {
@@ -1400,7 +1408,12 @@ public:
             };
             bundleSource="import __console_host_impl;\nimport __console_host_app;\n";
         }
-        if (error.ok() && NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,external,&defines,diagnosticLimit,nullptr,ConsoleModuleCacheKey))
+        // 호스트 구현을 합친 임시 진입점 대신 실제로 편집 중인 파일의 공개 범위와 별칭을 사용한다.
+        NeoCore::ModuleEnumHints& enums = enumHintsByRoot[uri];
+        enums.sourceName = path;
+        if (!error.ok()) enums.members.clear();
+        if (error.ok() && NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
+            external, &defines, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums))
         {
             NeoCore::StaticCompileResult checked;
             const auto config=host?host->Config():std::shared_ptr<const NeoCore::ScriptHostCompileConfig>();
@@ -1474,6 +1487,19 @@ public:
 		os << "{\"isIncomplete\":false,\"items\":[";
 		bool first = true;
 		std::set<std::string> emitted;
+        const auto& enums = EnumHints(uri).members;
+        for (const auto& type : enums)
+        {
+            std::string owner, name;
+            GetLspCompletionContext(type.first, owner, name);
+            if (owner == module && LspStartsWith(name, prefix))
+                AppendLspCompletionItem(os, first, emitted, name, 13, "enum " + type.first);
+        }
+        const auto enumeration = enums.find(module);
+        if (enumeration != enums.end())
+            for (const auto& member : enumeration->second)
+                if (LspStartsWith(member, prefix))
+                    AppendLspCompletionItem(os, first, emitted, member, 20, module + "." + member);
 		if (!module.empty())
 		{
 			for (const BuiltinInfo& info : available)
@@ -1486,7 +1512,7 @@ public:
 		else
 		{
 			static const char* keywords[] = {
-				"int", "float", "bool", "string", "void", "struct", "fn", "list", "map", "array", "array32", "set", "Vector2", "Vector3", "Vector4", "Quaternion",
+				"int", "float", "bool", "string", "void", "struct", "enum", "fn", "list", "map", "array", "array32", "set", "Vector2", "Vector3", "Vector4", "Quaternion",
                 "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "export", "if", "else", "switch", "case", "default", "while", "for", "foreach", "in", "continue", "break", "return",
 				"true", "false", "null", "import", "public", "const", "yield", "sleep"
 			};
@@ -1531,7 +1557,13 @@ public:
 			source = document->second;
 
 		int activeParameter = 0;
-        const std::vector<BuiltinInfo> available = DocumentBuiltins(source);
+        std::vector<BuiltinInfo> available = DocumentBuiltins(source);
+        for (const auto& type : EnumHints(uri).members)
+        {
+            std::string owner, name;
+            GetLspCompletionContext(type.first, owner, name);
+            AddBuiltin(available, owner, name, type.first, {"int value"});
+        }
 		const BuiltinInfo* info = FindLspSignature(available, GetLspLinePrefix(source, line, character, true), activeParameter);
 		if (info == nullptr)
 			return "null";
@@ -1571,6 +1603,16 @@ public:
             if (detail.empty() && owner.empty())
                 for (const BuiltinInfo& info : DocumentBuiltins(source))
                     if (info.module.empty() && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
+        }
+        if (detail.empty())
+        {
+            const auto& enums = EnumHints(uri).members;
+            const std::string fullName = owner.empty() ? name : owner + "." + name;
+            if (enums.count(fullName)) detail = "enum " + fullName;
+            const auto enumeration = enums.find(owner);
+            if (enumeration != enums.end() &&
+                std::find(enumeration->second.begin(), enumeration->second.end(), name) != enumeration->second.end())
+                detail = fullName;
         }
         if (detail.empty()) return "null";
         if (!markdownHover)
@@ -1656,6 +1698,7 @@ public:
         else if (method == "textDocument/didClose")
         {
             documents.erase(uri);
+            enumHintsByRoot.erase(uri);
             const auto previous = diagnosticsByRoot[uri];
             diagnosticsByRoot.erase(uri);
             for (const auto& target : previous) PublishDiagnosticTarget(target.first);

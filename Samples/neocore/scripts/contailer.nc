@@ -35,7 +35,7 @@ map2["a"] = 3;
 map2["X"] = 4;
 map2["Y"] = 5;
 print("Map:");
-foreach (string key, int value in map1) print(key .. "=" .. tostring(value), " ");
+foreach (string key, int value in map1) print(key .. "=" .. string(value), " ");
 print("\nMap keys:");
 foreach (string key in map1.keys()) print(key, " ");
 print("\nMap values:");

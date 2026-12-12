@@ -95,6 +95,7 @@
     <None Include="scripts\cycle.nc" />
     <None Include="scripts\delegate.nc" />
     <None Include="scripts\divide_by_zero.nc" />
+    <None Include="scripts\enums.nc" />
     <None Include="scripts\fibonacci.nc" />
     <None Include="scripts\hello.nc" />
     <None Include="scripts\jobs.nc" />

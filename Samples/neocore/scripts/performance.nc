@@ -39,14 +39,14 @@ int Fibonacci(int n)
 
 print("Start ...");
 float started = system.clock();
-print("Loop Sum :" .. tostring(CalculateSum(100000001)));
-print("Time :" .. tostring(system.clock() - started));
+print("Loop Sum :" .. string(CalculateSum(100000001)));
+print("Time :" .. string(system.clock() - started));
 started = system.clock();
-print("Math :" .. tostring(CalculateMath(100000001)));
-print("Time :" .. tostring(system.clock() - started));
+print("Math :" .. string(CalculateMath(100000001)));
+print("Time :" .. string(system.clock() - started));
 started = system.clock();
-print("PrimeCount :" .. tostring(PrimeCount(5000001)));
-print("Time :" .. tostring(system.clock() - started));
+print("PrimeCount :" .. string(PrimeCount(5000001)));
+print("Time :" .. string(system.clock() - started));
 started = system.clock();
-print("fibonacci :" .. tostring(Fibonacci(40)));
-print("Time :" .. tostring(system.clock() - started));
+print("fibonacci :" .. string(Fibonacci(40)));
+print("Time :" .. string(system.clock() - started));

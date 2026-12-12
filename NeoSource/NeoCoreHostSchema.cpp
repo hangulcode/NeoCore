@@ -40,7 +40,7 @@ bool HostSchema::IsNameAllowed(const std::string& name) const
     static const char* const reserved[] = {
         "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any",
         "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return",
-        "break", "continue", "import", "public", "export", "const", "struct", "class",
+        "break", "continue", "import", "public", "export", "const", "struct", "enum", "class",
         "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize",
         "sleep", "yield", "list", "map", "array", "array32", "set",
         "math", "system", "jobs", "JobPool", "JobResult"

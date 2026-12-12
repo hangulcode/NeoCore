@@ -18,5 +18,5 @@ Transform transform;
 transform.position = position;
 transform.position.z = 5.0;
 
-print(tostring(position.x) .. " " .. tostring(snapshot.x) .. " " ..
-    tostring(transform.position.z) .. " " .. tostring(transform.rotation.w));
+print(string(position.x) .. " " .. string(snapshot.x) .. " " ..
+    string(transform.position.z) .. " " .. string(transform.rotation.w));

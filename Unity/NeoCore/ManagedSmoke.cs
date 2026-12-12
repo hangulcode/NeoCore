@@ -169,7 +169,7 @@ internal static class ManagedSmoke
             };
             options.Event(entity, "OnUpdate", options.Function(ScriptTypes.Void, ScriptTypes.Float), save);
             options.Event(entity, "OnQuery", options.Function(ScriptTypes.Int, ScriptTypes.String), save);
-            string source = "int count=0; void OnUpdate(float dt){count+=toint(dt);}\n"
+            string source = "int count=0; void OnUpdate(float dt){count+=int(dt);}\n"
                 + "int OnQuery(string name){return count+name.len();}\n"
                 + "GameObject.AddEvent(\"OnUpdate\",OnUpdate); GameObject.AddEvent(\"OnQuery\",OnQuery);\n"
                 + "export int Count(){return count;}\n";

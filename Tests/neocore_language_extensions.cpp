@@ -162,7 +162,7 @@ int main()
                 };
             }
             export int Probe() {
-                string key = "key" .. tostring(4);
+                string key = "key" .. string(4);
                 map<string,int> counts = {};
                 counts[key] = 0;
                 visit = Make(key, counts);
@@ -249,7 +249,7 @@ int main()
             "unreachable trailing if with return", debug);
         Expect("int F(int k){return 1;if(k==0){print(1/k);}}export int Probe(){return F(0);}", 1,
             "unreachable trailing if skips print and its argument", debug);
-        Expect("int next=0;string Next(){next+=1;return tostring(next);}export int Probe(){"
+        Expect("int next=0;string Next(){next+=1;return string(next);}export int Probe(){"
             "string text=(Next() .. Next()) .. (Next() .. Next()) .. Next();if(text!=\"12345\")return -1;return next;}",
             5, "iterative concatenation keeps grouping and call order", debug);
         // 루프 안에서 쓰인 구조체 필드 키 상수는 숨은 지역 슬롯으로 옮겨진다. 루프 밖의 같은 필드 읽기도 필드 타입을 유지해야 한다.
@@ -365,8 +365,8 @@ int main()
         FailsAtRuntime("export int Probe(){array<float> a=array<float>(3);float f=0.0;for(int i in 0,4){f=f+a[i+1]-a[i];}return int(f);}", "out of range", "paired array reads report an index error", debug);
         FailsAtRuntime("export int Probe(){array<bool> a;int c=0;for(int i in 0,2){if(a[i])c+=1;}return c;}", "null array", "array read before a bool jump reports a null array", debug);
         // float→int 변환의 끝값: NaN은 0, 범위 초과는 부호에 맞는 끝값, 정확한 최소 정수는 그대로다.
-        Expect("export int Probe(){float z=0.0;float n=z/z;float p=1.0/z;float m=-1.0/z;int a=toint(n);int b=toint(p);int c=toint(m);"
-            "float big=-9223372036854775808.0;int d=toint(big);int r=0;if(a==0)r+=1;if(b==9223372036854775807)r+=10;if(c<0&&c-1>0)r+=100;if(d==c)r+=1000;return r;}",
+        Expect("export int Probe(){float z=0.0;float n=z/z;float p=1.0/z;float m=-1.0/z;int a=int(n);int b=int(p);int c=int(m);"
+            "float big=-9223372036854775808.0;int d=int(big);int r=0;if(a==0)r+=1;if(b==9223372036854775807)r+=10;if(c<0&&c-1>0)r+=100;if(d==c)r+=1000;return r;}",
             1111, "float to int keeps NaN and range edges", debug);
         // while 조건은 본문 뒤로 옮겨 쓴다. 조건 안의 직접 호출(PREPARE_CALL 없음) 계획도 함께 옮겨야
         // 본문의 문자열 인자 호출 계획이 조건의 float 인자 복사에 쓰이지 않는다.
@@ -422,10 +422,10 @@ int main()
         Expect("export int Probe(){string s=\"a\";fn()->string f=fn()->string{return s;};s=s..\"b\";if(f()!=\"a\")return 0;return s.len();}", 2, "capture keeps the value before the append", debug);
         Expect("export int Probe(){string s=\"k\";s=s..\"x\";string c=\"k\";if(s!=\"kx\"||c!=\"k\")return 0;return s.len();}", 2, "constant string is not rewritten", debug);
         Expect("export int Probe(){string s=\"ab\";s=s..s;s=s..s;if(s!=\"abababab\")return 0;s=\"<\"..s;if(s!=\"<abababab\")return 0;return s.len();}", 9, "self and prepend concatenation", debug);
-        Expect("export int Probe(){string s=\"\";for(int i in 0,3)s=s..\"a\"..tostring(i)..\"b\";if(s!=\"a0ba1ba2b\")return 0;return s.len();}", 9, "chain into target keeps order and content", debug);
+        Expect("export int Probe(){string s=\"\";for(int i in 0,3)s=s..\"a\"..string(i)..\"b\";if(s!=\"a0ba1ba2b\")return 0;return s.len();}", 9, "chain into target keeps order and content", debug);
         Expect("export int Probe(){string s=\"ab\";s=s..\"-\"..s;if(s!=\"ab-ab\")return 0;return s.len();}", 5, "chain whose right side is the target stays separate", debug);
-        Expect(u8"export int Probe(){string s=\"가\";for(int i in 0,3)s=s..\"나\"..tostring(i);string t=\"é\";t=t..\"x\";return s.len()*10+t.len();}", 72, "character counts after appends", debug);
-        Expect("export int Probe(){string s=\"hp \"..tostring(12)..\" / 100\";if(s!=\"hp 12 / 100\")return 0;return s.len();}", 11, "literal-led chain builds the full text", debug);
+        Expect(u8"export int Probe(){string s=\"가\";for(int i in 0,3)s=s..\"나\"..string(i);string t=\"é\";t=t..\"x\";return s.len()*10+t.len();}", 72, "character counts after appends", debug);
+        Expect("export int Probe(){string s=\"hp \"..string(12)..\" / 100\";if(s!=\"hp 12 / 100\")return 0;return s.len();}", 11, "literal-led chain builds the full text", debug);
         Expect("export int Probe(){int tick=12;float dt=0.25;bool ready=true;"
             "string s=\"tick : \"..tick..\", dt : \"..dt..\", ready : \"..ready;"
             "return s==\"tick : 12, dt : 0.25, ready : true\"?1:0;}", 1, "implicit scalar display in mixed chains", debug);
@@ -454,8 +454,8 @@ int main()
             for (int i = 0; i < 199; ++i) chain += " .. \"x\"";
             chain += ";return s.len();}";
             Expect(chain.c_str(), 200, "long string concatenation chain", debug);
-            std::string calls = "export int Probe(){int v=7;string s=tostring(v)";
-            for (int i = 0; i < 99; ++i) calls += " .. tostring(v)";
+            std::string calls = "export int Probe(){int v=7;string s=string(v)";
+            for (int i = 0; i < 99; ++i) calls += " .. string(v)";
             calls += ";return s.len();}";
             Expect(calls.c_str(), 100, "long concatenation chain of calls", debug);
             std::string implicit = "export int Probe(){int v=7;string s=\"\"";

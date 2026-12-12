@@ -12,7 +12,7 @@ int InsertInt(int n)
 int InsertStr(int n)
 {
     map<string, int> m = {};
-    for (int i in 0, n, 1) m["k" .. tostring(i)] = i;
+    for (int i in 0, n, 1) m["k" .. string(i)] = i;
     return m.len();
 }
 
@@ -60,11 +60,11 @@ int Churn(int n, int reps)
 bool allPassed = true;
 void Check(string name, int actual, int expected)
 {
-    print(name .. "|" .. tostring(actual));
+    print(name .. "|" .. string(actual));
     if (actual != expected)
     {
         allPassed = false;
-        print("FAIL|" .. name .. "|expected=" .. tostring(expected));
+        print("FAIL|" .. name .. "|expected=" .. string(expected));
     }
 }
 

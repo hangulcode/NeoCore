@@ -16,10 +16,10 @@ float repeatedValue = math.RandRange(-2, 2);
 float preciseValue = 0.1 + 0.2;
 string preciseText = math.tostr(preciseValue);
 
-print("clamp: " .. tostring(clamped));
-print("lerp: " .. tostring(blended));
+print("clamp: " .. string(clamped));
+print("lerp: " .. string(blended));
 print("angle: " .. math.tostr(angle));
-print("color: " .. tostring(tint));
+print("color: " .. string(tint));
 print("random: " .. math.tostr(randomValue));
 print("round trip: " .. preciseText);
 
@@ -31,5 +31,5 @@ export bool CheckPassed()
         && math.abs(rotated.y - 0.6) < 0.000001
         && math.abs(rotated.z - 0.8) < 0.000001
         && randomValue >= -2 && randomValue <= 2 && randomValue == repeatedValue
-        && tofloat(preciseText) == preciseValue;
+        && float(preciseText) == preciseValue;
 }

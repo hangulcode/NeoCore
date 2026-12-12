@@ -75,7 +75,7 @@ void Matrix(bool debug)
         {"export int Probe(){list<int> a=[1];list<int> b=[2];list<int> selected=false?a:b;selected[0]=9;return a[0]*10+b[0];}",19},
         {"struct S{int n;};export int Probe(){S a=S(1);S b=S(2);S selected=true?a:b;selected.n=9;return a.n*10+b.n;}",12},
         {"struct Inner{int n;};struct S{Inner i;};export int Probe(){S a=S(Inner(1));S b=S(Inner(2));S selected=false?a:b;selected.i.n=9;return a.i.n*10+b.i.n;}",12},
-        {"export int Probe(){Vector3 a=Vector3(1,2,3);Vector3 b=Vector3(4,5,6);Vector3 selected=false?a:b;selected.x=9;return toint(a.x*10+b.x);}",14},
+        {"export int Probe(){Vector3 a=Vector3(1,2,3);Vector3 b=Vector3(4,5,6);Vector3 selected=false?a:b;selected.x=9;return int(a.x*10+b.x);}",14},
         {"int A(int x){return x+3;}int B(int x){return x+7;}export int Probe(){fn(int)->int f=false?A:B;return f(2);}",9},
         {"export int Probe(){int seed=5;fn()->int f=true?fn()->int{return seed;}:null;return f();}",5},
         {"export int Probe(){string s=null;string t=false?\"a\":null;if(t==null)return 7;return 0;}",7},
@@ -83,7 +83,7 @@ void Matrix(bool debug)
         {"export int Probe(){int total=0;for(int i in false?9:0,3){total+=i;}return total;}",3},
         {"export int Probe(){int n=0;while(n<3?true:false)n+=1;return n;}",3},
         {"const bool C=true;const int K=C?7:1/0;struct S{int n=C?9:1/0;};export int Probe(){S s;switch(s.n){case C?9:1/0:return K;default:return 0;}}",7},
-        {"const bool C=false;struct S{Vector3 p=C?Vector3(9,9,9):Vector3(1,2,3);string name=C?\"a\":\"bb\";};export int Probe(){S s;return toint(s.p.z)*10+s.name.len();}",32}
+        {"const bool C=false;struct S{Vector3 p=C?Vector3(9,9,9):Vector3(1,2,3);string name=C?\"a\":\"bb\";};export int Probe(){S s;return int(s.p.z)*10+s.name.len();}",32}
     };
     for (const auto& item : cases) Value(item.source, NeoCore::Scalar::Int(item.result), debug);
     Value("export string Probe(){bool c=true;string k=c?\"b\":\"a\";return k;}",NeoCore::Scalar::String("b"),debug);

@@ -7,7 +7,7 @@ import system;
 int REPS = 5;
 int N = 200000;
 
-void Report(string name, float sec, int chk) { print(name .. "|" .. tostring(sec * 1000000) .. "|" .. tostring(chk)); }
+void Report(string name, float sec, int chk) { print(name .. "|" .. string(sec * 1000000) .. "|" .. string(chk)); }
 
 // 1) 정수 키 대량 삽입. 맵 크기를 늘리며 재해시를 포함한 삽입을 수행한다.
 int InsertInt(int n)
@@ -21,7 +21,7 @@ int InsertInt(int n)
 int InsertStr(int n)
 {
     map<string, int> m = {};
-    for (int i in 0, n, 1) m["k" .. tostring(i)] = i;
+    for (int i in 0, n, 1) m["k" .. string(i)] = i;
     return m.len();
 }
 

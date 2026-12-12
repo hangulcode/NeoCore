@@ -5,7 +5,7 @@ void Worker(int start)
 {
     for (int i in start, 5)
     {
-        print("Coroutine " .. tostring(i));
+        print("Coroutine " .. string(i));
         completedSteps += 1;
         yield;
     }
@@ -18,7 +18,7 @@ export void Test()
     {
         string state = coroutine.status(task);
         if (state == "suspended") coroutine.resume(task, 2);
-        print("Main " .. state .. tostring(i));
+        print("Main " .. state .. string(i));
     }
     if (completedSteps != 3) { int zero = 0; print(1 / zero); }
     coroutine.close(task);

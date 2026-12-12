@@ -5,6 +5,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace NeoCore
 {
@@ -150,6 +151,16 @@ void WriteTypes(Writer& writer, const TypeRegistry& types)
         writer.U32(type.returnType);
         writer.Ids(type.parameters);
         writer.Text(type.name);
+        // 새 종류의 기술자에만 항목을 붙여 열거형이 없는 v4 이미지의 바이트 배열을 보존한다.
+        if (type.kind == TypeKind::Enum)
+        {
+            writer.Count(type.enumMembers.size());
+            for (const EnumMember& member : type.enumMembers)
+            {
+                writer.Text(member.name);
+                writer.U64(static_cast<std::uint64_t>(member.value));
+            }
+        }
         writer.U32(type.fieldsDefined ? 1 : 0);
         writer.Count(type.fields.size());
         for (const StructField& field : type.fields)
@@ -193,7 +204,7 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
     {
         TypeDesc type;
         const std::uint32_t kind = reader.U32();
-        if (kind > static_cast<std::uint32_t>(TypeKind::Coroutine)) throw std::runtime_error("invalid NeoCore image type kind");
+        if (kind > static_cast<std::uint32_t>(TypeKind::Enum)) throw std::runtime_error("invalid NeoCore image type kind");
         type.kind = static_cast<TypeKind>(kind);
         type.element = reader.U32();
         type.key = reader.U32();
@@ -201,6 +212,19 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
         type.returnType = reader.U32();
         type.parameters = reader.Ids();
         type.name = reader.Text();
+        if (type.kind == TypeKind::Enum)
+        {
+            const std::uint32_t members = reader.Count(12);
+            type.enumMembers.reserve(members);
+            for (std::uint32_t i = 0; i < members; ++i)
+            {
+                const std::string name = reader.Text();
+                const std::uint64_t bits = reader.U64();
+                std::int64_t value;
+                std::memcpy(&value, &bits, sizeof(value));
+                type.enumMembers.emplace_back(name, value);
+            }
+        }
         type.fieldsDefined = reader.Flag();
         const std::uint32_t fields = reader.Count(8);
         for (std::uint32_t field = 0; field < fields; ++field)
@@ -238,6 +262,7 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
             case TypeKind::Native: created = types.DeclareNative(type.name); break;
             case TypeKind::BuiltinObject: created = types.DeclareBuiltinObject(type.name); break;
             case TypeKind::Coroutine: created = types.CoroutineOf(type.element); break;
+            case TypeKind::Enum: created = types.DeclareEnum(type.name); break;
             default: break;
             }
         }
@@ -248,6 +273,12 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
             actual.value != type.value || actual.returnType != type.returnType || actual.parameters != type.parameters || actual.name != type.name ||
             (type.kind != TypeKind::Struct && (type.fieldsDefined != actual.fieldsDefined || !type.fields.empty())))
             throw std::runtime_error("inconsistent NeoCore image type descriptor");
+        if (type.kind == TypeKind::Enum)
+        {
+            std::string error;
+            if (!types.DefineEnumMembers(created, type.enumMembers, &error))
+                throw std::runtime_error("invalid NeoCore image enum: " + error);
+        }
         unsigned depth = 1;
         std::vector<TypeId> dependencies;
         switch (type.kind)
@@ -272,7 +303,7 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
         // 소스 파서와 같은 합성 타입 깊이 한도를 적용해 진단 중 재귀 폭주를 막는다.
         if (depth > 256) throw std::runtime_error("NeoCore image type nesting exceeds compiler limit");
         depths.push_back(depth);
-        descriptors.push_back(type);
+        descriptors.push_back(std::move(type));
     }
     // 구조체는 이름을 모두 복구한 뒤 필드를 확정하여 전방 참조와 값 순환 검사를 보존한다.
     for (TypeId id = 0; id < count; ++id)

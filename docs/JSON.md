@@ -149,6 +149,35 @@ substituting a default for a value that is present but wrong would hide corrupti
 Lists, arrays, sets and maps decode identically in both modes; leniency applies
 inside their struct elements and values.
 
+### Enum values and map keys
+
+Enum values use signed 64-bit JSON integers, including in struct fields and
+collections. A missing enum field in lenient mode gets its declared default or
+the member with code zero. Assign explicit codes to persisted members so that
+reordering declarations does not reinterpret old data.
+
+```nc
+import system;
+
+enum State { Idle = 0, Ready = 10 };
+struct Task { State state = State.Idle; };
+string text = system.jsonEncode(Task(State.Ready));
+Task restored = system.jsonDecode<Task>(text);
+State future = system.jsonDecode<State>("999");
+```
+
+Here `text` is `{"state":10}`, `restored.state` is `State.Ready` and
+`int(future)` is `999`. Unnamed codes survive a round trip in all decode modes.
+`"Ready"` is a display name and cannot replace the integer in a JSON value.
+
+A map with enum keys uses canonical signed decimal strings as JSON object keys.
+For example, `{"10":3,"999":1}` decodes as a `map<State,int>` with keys
+`State.Ready` and `State(999)`. Use `"0"` for zero. Negative codes use a
+single minus sign. Keys such as `"-0"`, `"+1"`, `"01"`, `"Ready"` and codes
+outside the signed 64-bit range fail decoding. This rule applies only to enum
+keys. A `map<string,T>` retains its original keys and `map<int,T>` remains
+unsupported for JSON.
+
 ### Where field defaults come from
 
 A declared default is evaluated once when the struct is checked and stored as a
@@ -199,24 +228,26 @@ fixed return contract.
 | NeoCore type | JSON representation |
 | --- | --- |
 | int / float / bool / string | Corresponding scalar |
+| enum | Signed 64-bit integer code, including unnamed codes |
 | string / collection (reference types) | null or the representation |
 | list / array / compact array / set | Array of checked elements |
-| map<string,T> | Object whose values have type T |
+| `map<string,T>` | Object whose values have type T |
+| `map<E,T>` for enum `E` | Object with canonical decimal keys and values of type T |
 | struct | Object with the declared fields; strict decoding requires exactly those fields, lenient decoding fills missing fields and ignores extras |
 | Vector2 / Vector3 / Vector4 / Quaternion | Array with exactly 2 / 3 / 4 / 4 numeric components |
 
 Quaternion component order is `w,x,y,z`. Vector decoding checks float32 narrowing
 and rejects nonfinite components. Integer values can widen to float; a fractional
 JSON number does not silently become an int. Strict integer decoding rejects
-values outside the script integer range. Map keys must be non-null strings. Encoding
-and decoding errors include the affected path, such as `$.values.bad` or `$[1]`. Strict struct
-input must contain every declared field and no extra field; the error names the
-first missing or unknown field.
+values outside the script integer range. JSON maps accept non-null string keys
+or enum keys. Encoding and decoding errors include the affected path, such as
+`$.values.bad` or `$[1]`. Strict struct input must contain every declared field
+and no extra field. The error names the first missing or unknown field.
 
 Functions, native object IDs, coroutine handles and builtin service handles are
 not JSON data. Script calls reject unsupported types recursively during compilation,
-including an empty collection of functions or a struct containing a non-string-key
-map. Nonfinite scalar/vector output is rejected. Nesting is bounded;
+including an empty collection of functions or a struct containing a map with
+`int` keys. Nonfinite scalar/vector output is rejected. Nesting is bounded and
 cyclic collections cannot be serialized. Set decoding applies set uniqueness.
 All sets reject null elements, including `set<string>`. `[null]` fails at `$[0]`;
 a null set value itself is still allowed. Lists and map values with reference types

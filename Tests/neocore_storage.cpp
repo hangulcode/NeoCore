@@ -56,13 +56,13 @@ export int ObjectCopies() {
 }
 int Add(int x) { int result = x + 1; return result; }
 int Recurse(int n) {
-    string held = tostring(n);
+    string held = string(n);
     if (n == 0) return held.len();
     int next = Recurse(n - 1);
     return next + held.len();
 }
 void Allocate(int n) {
-    string s = tostring(n);
+    string s = string(n);
     list<string> a = [s]; list<string> alias = a;
     alias = alias; a = null;
     array<int> values = array<int>(2, n);
@@ -106,7 +106,7 @@ export int BlockChurn(int n) {
     fn()->string first = null; fn()->string current = null;
     for (int i in 0,n) {
         {
-            string value = tostring(i);
+            string value = string(i);
             list<string> payload = [value]; list<string> alias = payload;
             payload = null; payload = alias;
             escaped = payload;
@@ -120,18 +120,18 @@ export int BlockChurn(int n) {
         {
             string value; list<int> payload; fn()->int action;
             if (value != null || payload != null || action != null) return -1;
-            value = tostring(i); payload = [i];
+            value = string(i); payload = [i];
             action = fn()->int { return i; };
             if (action() != i) return -2;
         }
         if ((i & 1) == 0) {
-            string branch = tostring(i);
+            string branch = string(i);
             if (branch != escaped[0]) return -3;
         } else {
             array<int> branch = array<int>(2, i);
             if (branch[0] != i) return -4;
         }
-        if (current() != tostring(i) || first() != "0" || escaped[0] != tostring(i)) return -5;
+        if (current() != string(i) || first() != "0" || escaped[0] != string(i)) return -5;
         if (i == 7) live = Probe.Live();
         if (i > 7 && (i & 63) == 7) {
             int currentLive = Probe.Live();
@@ -141,7 +141,7 @@ export int BlockChurn(int n) {
     return sum;
 }
 export string BlockReturn(bool choose) {
-    string saved = tostring(31);
+    string saved = string(31);
     if (choose) { list<string> item = [saved]; return item[0]; }
     else { array<int> item = array<int>(1, 7); if (item[0] != 7) return "bad"; }
     return saved;
@@ -149,7 +149,7 @@ export string BlockReturn(bool choose) {
 export int BlockControl() {
     int count = 0;
     for (int i in 0,10) {
-        string value = tostring(i); list<string> payload = [value];
+        string value = string(i); list<string> payload = [value];
         if (i == 2) continue;
         if (i == 5) break;
         count += payload[0].len();
@@ -158,10 +158,10 @@ export int BlockControl() {
 }
 export int BlockFail(bool choose) {
     if (choose) {
-        string value = tostring(1); list<string> payload = [value];
+        string value = string(1); list<string> payload = [value];
         int zero = 0; return payload[0].len() / zero;
     } else {
-        list<int> value = [1]; string payload = tostring(2);
+        list<int> value = [1]; string payload = string(2);
         int zero = 0; return (value[0] + payload.len()) / zero;
     }
 }
@@ -173,22 +173,22 @@ export string Captured() {
     fn()->string f = Capture("kept");
     Allocate(4); return f();
 }
-export string Keep() { string local = "value" .. tostring(42); return local; }
+export string Keep() { string local = "value" .. string(42); return local; }
 export int Recursive() { return Recurse(12); }
 export int Skip(bool condition) {
-    if (condition) { string skipped=tostring(12); list<string> items=[skipped]; }
+    if (condition) { string skipped=string(12); list<string> items=[skipped]; }
     return 42;
 }
 export int Fail() {
-    string s = tostring(42); list<string> a = [s];
+    string s = string(42); list<string> a = [s];
     int zero = 0; return a[0].len() / zero;
 }
 export int Wait() {
-    string s = tostring(1234); list<string> a = [s];
+    string s = string(1234); list<string> a = [s];
     sleep(0); return a[0].len();
 }
-export void Fill(int n) { saved = [tostring(n)]; }
-string MakeName(int i) { return "n" .. tostring(i); }
+export void Fill(int n) { saved = [string(n)]; }
+string MakeName(int i) { return "n" .. string(i); }
 Vector3 MakePosition(float x) { return Vector3(x, 1.0, 2.0); }
 list<int> MakeList(int i) { return [i, i + 1]; }
 export int DiscardedResults(int n) {

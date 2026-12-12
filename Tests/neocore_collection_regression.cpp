@@ -311,7 +311,7 @@ int Key(){value=11;return 0;}
 export int Snapshot(){list<int> x=[1];int result=(x[Key()]=value);return result*100+x[0]*10+value;}
 export int Results(){list<int> x=[1];int sum=(x[0]=2)+(x[0]=3);return sum*10+x[0];}
 export int Nested(){trace=0;list<list<int>> x=[[1]];x[F()][F()]=G();return trace*10+x[0][0];}
-export int StringMap(){trace=0;map<string,string> x={};x[tostring(F())]=tostring(G());return trace*10+x["0"].len();}
+export int StringMap(){trace=0;map<string,string> x={};x[string(F())]=string(G());return trace*10+x["0"].len();}
 int Named(){return 7;}
 export int Functions(){list<fn()->int> a=[null];map<string,fn()->int> m={};a[0]=Named;m["f"]=Named;return a[0]()*10+m["f"]();}
 struct Copy {int n;};

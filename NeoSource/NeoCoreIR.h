@@ -26,7 +26,9 @@ enum class IROp
     PreIncrement, PreDecrement, PostIncrement, PostDecrement,
     ScriptCall, NullableConvert, CopyStruct, MapRead, StringLiteral, Conditional, CollectionRead, CollectionWrite,
     // Out 인자가 있는 API 호출. 호출은 legacySource 의 표기로 컴파일하고, 끝난 뒤 outputs 의 대상에 값을 되돌려 쓴다.
-    ApiCall, NullLiteral, ListLiteral, BuiltinCall, ToString, Concat, HostCall
+    ApiCall, NullLiteral, ListLiteral, BuiltinCall, ToString, Concat, HostCall,
+    // int와 enum 사이의 명시적 변환은 타입 검증만 하고 같은 64비트 값을 사용한다.
+    EnumCast
 };
 
 enum class IRStorageKind { Invalid, Variable, Cell, IndexedElement };

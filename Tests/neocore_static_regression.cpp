@@ -65,7 +65,10 @@ static void CheckExecution(bool debug)
         12, "argument snapshot", debug);
     ExpectInt("export int Probe(){string x; list<int> s=null; if(x==null && s==null)return 1;return 0;}",
         1, "reference defaults are null", debug);
-    ExpectInt("export int Probe(){return toint(3.75);}", 3, "explicit narrowing", debug);
+    ExpectInt("export int Probe(){return int(3.75);}", 3, "explicit narrowing", debug);
+    ExpectInt("export int Probe(){string s=string(int(float(\"-7.75\")));"
+        "if(s!=\"-7\"||string(true)!=\"true\"||string(null)!=\"null\")return 0;return int(s);}",
+        -7, "nested scalar conversions use type names", debug);
     ExpectInt("export int Probe(){string s=\"a\"..\"b\"; if(s==\"ab\")return 1;return 0;}",
         1, "typed strings", debug);
     ExpectInt("export int Probe(){int x=1; x<<=4;return ~x;}", -17, "integer operators", debug);
@@ -108,6 +111,59 @@ static void CheckExecution(bool debug)
         valueString.value.asString() == "new", "string return owns updated value");
 }
 
+static void CheckEnum(bool debug)
+{
+    // 이름만 같은 다른 타입이나 정수는 자동 변환하지 않는다. 명시한 변환은 등록 여부와 관계없이 64비트를 유지한다.
+    const std::string mode =
+        "const int Base=1<<32;enum Mode{Failed=-1,Idle,Active=Base+1,Done,};"
+        "const Mode Initial=Mode.Active;const Mode Other=Mode(999);";
+    ExpectInt(mode +
+        "struct Task{Mode state=Initial;Mode previous;};Mode global;"
+        "Mode Next(Mode m=Mode.Done){return m;}"
+        "export int Probe(){Task t;if(global!=Mode.Idle||t.state!=Initial||t.previous!=Mode.Idle)return -1;"
+        "t.state=Next();Mode s=true?t.state:Mode.Failed;if(s!=Mode.Done)return -2;return int(s);}",
+        4294967298LL, "enum fields, defaults, parameters and conditional", debug);
+    ExpectInt(mode +
+        "int Pick(Mode m){switch(m){case Mode.Idle,Initial:return 1;case Mode(999):return 2;case Mode.Failed:return 3;default:return 4;}}"
+        "int ByCode(int n){switch(n){case int(Mode.Active):return 5;default:return 6;}}"
+        "export int Probe(){return Pick(Mode.Active)*10000+Pick(Other)*1000+Pick(Mode.Failed)*100+Pick(Mode(7))*10+ByCode(int(Initial));}",
+        12345, "enum and int switch labels use explicit casts in both directions", debug);
+    ExpectInt(mode +
+        "int calls;Mode Read(){calls++;return Mode.Done;}"
+        "export int Probe(){string text=string(Read())..\"!\";if(text!=\"Done!\"||calls!=1)return -1;"
+        "if((\"mode=\"..Mode.Failed)!=\"mode=Failed\"||string(Other)!=\"999\")return -2;"
+        "if((Read()..\"?\")!=\"Done?\")return -3;return calls;}",
+        2, "enum text uses symbolic names or decimal integers with single evaluation", debug);
+    ExpectInt(mode +
+        "export int Probe(){Mode current=Mode.Failed;fn(Mode)->Mode take=fn(Mode next)->Mode{Mode old=current;current=next;return old;};"
+        "if(take(Mode.Active)!=Mode.Failed)return 0;return int(take(Other));}",
+        4294967297LL, "enum capture and function values", debug);
+    ExpectInt("enum E{Low=-9223372036854775808,Zero=0,High=9223372036854775807};"
+        "export int Probe(){if(string(E.Low)!=\"Low\"||string(E.High)!=\"High\")return -1;"
+        "if(int(E(-9223372036854775808))!=int(E.Low))return -2;return int(E.High);}",
+        (std::numeric_limits<std::int64_t>::max)(), "enum int64 endpoints", debug);
+}
+
+static void CheckEnumErrors()
+{
+    const std::string prefix = "enum E{Zero,One};enum F{Zero,One};E e=E.One;int i=1; ";
+    const char* invalid[] = {
+        "E x=1;", "int x=e;", "float x=e;", "E x=F.One;", "E x=null;", "E x=One;", "E x=E.Bad;",
+        "E x=E(1.0);", "E x=E(true);", "E x=E(F.One);", "float x=float(e);", "E x=E();",
+        "e++;", "e+=1;", "if(e);", "if(e<i);", "if(e<E.One);", "if(e==1);", "if(e==F.One);",
+        "E.One=e;", "int x=e&1;", "list<E> xs=[1];", "array32<E> a;", "map<E,int> m={1:5};",
+        "switch(e){case 1:;}", "switch(i){case E.One:;}", "switch(e){case F.One:;}",
+        "switch(e){case E.One:;case E(1):;}", "switch(e){case E(i):;}",
+        "public E exposed;", "public void Show(list<E> x){}", "public struct S{E x;};",
+        "public E Read(){return e;}", "enum E{A};", "struct E{int x;};",
+        "enum Bad{};", "enum Bad{A=1};", "enum Bad{A,A};", "enum Bad{A,B=0};",
+        "enum Bad{A,B=i};", "enum Bad{A,B=1.0};", "enum Bad{A,B=9223372036854775807,C};",
+        "enum math{A};", "enum system{A};", "enum jobs{A};", "enum coroutine{A};",
+        "export enum Bad{A};", "void Bad(){enum Local{A};}"
+    };
+    for (const char* source : invalid) Reject(prefix + source, std::string("enum: ") + source);
+}
+
 static void CheckStringConcatenation(bool debug)
 {
     using namespace NeoCore;
@@ -125,23 +181,23 @@ static void CheckStringConcatenation(bool debug)
         "export int Key(string a,string b){string key=a..b;map<string,int> m={key:7};return m[a..b];}\n"
         "string Change(){saved=\"changed\";return \"right\";}\n"
         "export string Order(){saved=\"left\";return saved..Change()..\"|\"..saved;}\n"
-        "export string Right(int x){return \"v\"..tostring(x);}\n"
-        "export string Left(int x){return tostring(x)..\"v\";}\n"
+        "export string Right(int x){return \"v\"..string(x);}\n"
+        "export string Left(int x){return string(x)..\"v\";}\n"
         "export string ImplicitRight(int x){return \"v\"..x;}\n"
         "export string ImplicitLeft(int x){return x..\"v\";}\n"
-        "export string Both(int x,int y){return tostring(x)..tostring(y);}\n"
-        "export string Retained(int x){string text=tostring(x);string joined=text..\"x\";return text..\"|\"..joined;}\n"
-        "export string PlainFloat(float x){return tostring(x);}\n"
-        "export string JoinFloat(float x){return \"v\"..tostring(x);}\n"
+        "export string Both(int x,int y){return string(x)..string(y);}\n"
+        "export string Retained(int x){string text=string(x);string joined=text..\"x\";return text..\"|\"..joined;}\n"
+        "export string PlainFloat(float x){return string(x);}\n"
+        "export string JoinFloat(float x){return \"v\"..string(x);}\n"
         "export string ImplicitFloat(float x){return \"v\"..x;}\n"
         "export string ImplicitFloatLeft(float x){return x..\"v\";}\n"
-        "export string JoinBool(bool x){return tostring(x)..\"v\";}\n"
+        "export string JoinBool(bool x){return string(x)..\"v\";}\n"
         "export string ImplicitBool(bool x){return \"v\"..x..\"|\"..x..\"v\";}\n"
         "export string ImplicitBoolLeft(bool x){return x..\"v\";}\n"
         "export string NullableScalar(string x){return x..1..\"|\"..(2..x);}\n"
-        "export string JoinNull(string x){return \"v\"..tostring(x);}\n"
+        "export string JoinNull(string x){return \"v\"..string(x);}\n"
         "int number;string Bump(){number=7;return \"R\";}\n"
-        "export string ScalarOrder(){number=1;return tostring(number)..Bump();}\n"
+        "export string ScalarOrder(){number=1;return string(number)..Bump();}\n"
         "export string ImplicitScalarOrder(){number=1;return number..Bump();}\n",
         error, "string-concat.nc", debug);
     Check(bool(program), "string concatenation compile: " + error.message);
@@ -255,6 +311,9 @@ int main()
         {"any x=1;", "no any"},
         {"int F(float32 x){return 1;}", "no float32 parameter"},
         {"int x=1.5;", "no implicit narrowing"},
+        {"string s=string();", "missing string conversion argument"},
+        {"string s=string(1,2);", "excess string conversion arguments"},
+        {"list<int> xs=[1];string s=string(xs);", "no collection conversion to string"},
         {"int x=true;", "bool is not int"},
         {"float x=false;", "bool is not float"},
         {"string s=1;", "no implicit string assignment"},
@@ -316,6 +375,19 @@ int main()
         {"int x=0;int* p=x;", "no pointer"}
     };
     for (const auto& item : invalid) Reject(item.source, item.label);
+    // 옛 변환 이름을 쓴 위치에서 새 타입 이름까지 안내해야 한다.
+    for (const std::string type : {"int", "float", "string"})
+    {
+        const std::string oldName = "to" + type;
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile("\nprint(" + oldName + "(1));", error, "conversion.nc");
+        Check(!program && error.line == 2 && error.column == 7 &&
+            error.message.find(oldName) != std::string::npos && error.message.find("'" + type + "'") != std::string::npos,
+            "replacement for " + oldName + " at call site: " + error.message);
+    }
+    CheckEnumErrors();
+    CheckEnum(false);
+    CheckEnum(true);
     CheckExecution(false);
     CheckExecution(true);
     CheckStringConcatenation(false);

@@ -1,4 +1,4 @@
-#include "NeoCoreDebugger.h"
+﻿#include "NeoCoreDebugger.h"
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -95,6 +95,51 @@ void CheckSavedCallerScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugg
         result = instance->Resume();
     }
     Check(result.ok() && !result.suspended() && result.value.asInt() == 65, "both inner blocks and the outer value executed");
+}
+
+// 열거형의 선언 이름과 값은 원본 소스가 없는 이미지의 중단점에서도 표시해야 한다.
+void CheckSavedEnums(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "enum-debug.nc";
+    const char* source =
+        "enum Mode { Idle, Active = -7 };\n"
+        "export Mode Probe(Mode unknown){\n"
+        "Mode current = Mode.Active;\n"
+        "map<Mode, Mode> states = {current: unknown};\n"
+        "return states[current];\n"
+        "}\n";
+    Error error;
+    std::vector<std::uint8_t> image;
+    auto compiled = runtime.Compile(source, error, file, true);
+    Check(compiled && compiled->SaveImage(image, error), "save enum debugger metadata: " + error.message);
+    if (image.empty()) return;
+    compiled.reset();
+    auto loaded = runtime.LoadImage(image, error);
+    Check(loaded != nullptr, "reload enum debugger metadata: " + error.message);
+    if (!loaded) return;
+    auto instance = loaded->CreateInstance(error);
+    Check(instance && debugger.Attach(*instance, error) && debugger.SetBreakpoints(*instance, {Point(file, 5)}, error),
+        "break before reading an enum map");
+    if (!instance) return;
+    Result result = instance->Call("Probe", {Scalar::Int(999)});
+    std::vector<DebugStackFrame> frames;
+    Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && !frames.empty(), "inspect enum frame");
+    if (frames.empty()) return;
+    std::vector<DebugVariable> locals;
+    Check(debugger.GetFrameVariables(*instance, frames[0].frameId, locals), "read enum locals");
+    bool known = false, unknown = false, nested = false;
+    for (const DebugVariable& local : locals)
+    {
+        if (local.name == "current") known = local.type == "Mode" && local.value == "Mode.Active (-7)";
+        if (local.name == "unknown") unknown = local.type == "Mode" && local.value == "Mode(999)";
+        if (local.name == "states" && local.children.size() == 1)
+            nested = local.children[0].name == "[Mode.Active (-7)]" && local.children[0].value == "Mode(999)";
+    }
+    Check(known && unknown && nested, "debugger displays names and numbers for enums and map entries");
+    Check(debugger.Continue(*instance), "continue enum probe");
+    result = instance->Resume();
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 999, "enum inspection preserves unknown values");
 }
 
 void CheckSavedModuleGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
@@ -293,6 +338,7 @@ int main()
     }
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);
+    CheckSavedEnums(*runtime, *debugger);
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(
         "export int Sum(){int sum=0;for(int i in 0,1000){sum+=i;}return sum;}"

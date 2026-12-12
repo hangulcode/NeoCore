@@ -31,16 +31,16 @@ int FloatMath(int outer, int inner)
     float last = 0.0;
     for (int o in 0, outer, 1)
     {
-        int bias = toint(last) & 1;    // 직전 결과 의존
+        int bias = int(last) & 1;    // 직전 결과 의존
         float acc = 0.0;
         for (int i in 0, inner, 1)
         {
-            float x = ((i + bias + toint(acc)) & 15) * 0.5;   // acc 의존 → 예측 불가
+            float x = ((i + bias + int(acc)) & 15) * 0.5;   // acc 의존 → 예측 불가
             acc += x * 1.5 - x * 0.25;
         }
         last = acc;
     }
-    return toint(last);
+    return int(last);
 }
 
 // ---------------------------------------------------------------- 3. 함수 호출
@@ -127,7 +127,7 @@ int StringOps(int outer, int inner)
         int total = 0;
         for (int i in 0, inner, 1)
         {
-            string s = "item" .. tostring(i);
+            string s = "item" .. string(i);
             total += s.len();
         }
         last = total;
@@ -171,7 +171,7 @@ int Particles(int count, int steps)
     // +1000 오프셋: 위치가 음수가 될 수 있어(반사 직전) truncate/floor 차이가 생기는 것을 막는다.
     int chk = 0;
     for (int i in 0, count, 1)
-        chk += toint(px[i] + py[i] + 1000.0);
+        chk += int(px[i] + py[i] + 1000.0);
     return chk;
 }
 
@@ -179,11 +179,11 @@ int Particles(int count, int steps)
 bool allPassed = true;
 void Check(string name, int actual, int expected)
 {
-    print(name .. "|" .. tostring(actual));
+    print(name .. "|" .. string(actual));
     if (actual != expected)
     {
         allPassed = false;
-        print("FAIL|" .. name .. "|expected=" .. tostring(expected));
+        print("FAIL|" .. name .. "|expected=" .. string(expected));
     }
 }
 

@@ -6,7 +6,7 @@
 // 기존과 같은 작은 예열 후 REPS=5 중 최소값을 보고한다.
 // 체크섬은 언어 사이 결과 대조용이며, 안쪽 누산을 반복마다 초기화하는 원래 순서를 유지한다.
 // 맵 읽기는 정적 타입의 누락 가능성을 처리하려고 get(key, 0)을 쓴다.
-// 문자열 연결의 숫자 변환은 tostring으로 명시한다. 출력은 이름|마이크로초|체크섬이다.
+// 문자열 연결의 숫자 변환은 string으로 명시한다. 출력은 이름|마이크로초|체크섬이다.
 // ============================================================================
 import math;
 import system;
@@ -37,16 +37,16 @@ int FloatMath(int outer, int inner)
     float last = 0.0;
     for (int o in 0, outer, 1)
     {
-        int bias = toint(last) & 1;    // 직전 결과 의존
+        int bias = int(last) & 1;    // 직전 결과 의존
         float acc = 0.0;
         for (int i in 0, inner, 1)
         {
-            float x = ((i + bias + toint(acc)) & 15) * 0.5;   // acc 의존 → 예측 불가
+            float x = ((i + bias + int(acc)) & 15) * 0.5;   // acc 의존 → 예측 불가
             acc += x * 1.5 - x * 0.25;
         }
         last = acc;
     }
-    return toint(last);
+    return int(last);
 }
 
 // ---------------------------------------------------------------- 3. 함수 호출
@@ -133,7 +133,7 @@ int StringOps(int outer, int inner)
         int total = 0;
         for (int i in 0, inner, 1)
         {
-            string s = "item" .. tostring(i);
+            string s = "item" .. string(i);
             total += s.len();
         }
         last = total;
@@ -177,7 +177,7 @@ int Particles(int count, int steps)
     // +1000 오프셋: 위치가 음수가 될 수 있어(반사 직전) truncate/floor 차이가 생기는 것을 막는다.
     int chk = 0;
     for (int i in 0, count, 1)
-        chk += toint(px[i] + py[i] + 1000.0);
+        chk += int(px[i] + py[i] + 1000.0);
     return chk;
 }
 
@@ -186,7 +186,7 @@ int Particles(int count, int steps)
 // ============================================================================
 void Report(string name, float best, int chk)
 {
-    print(name .. "|" .. tostring(toint(best * 1000000.0)) .. "|" .. tostring(chk));
+    print(name .. "|" .. string(int(best * 1000000.0)) .. "|" .. string(chk));
 }
 
 print("# neocore bench begin");

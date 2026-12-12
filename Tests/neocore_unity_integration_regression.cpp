@@ -298,7 +298,7 @@ void OutParameters(bool debug)
         "export int Run(){int v=1;if(!Host.TryGet(1,out v))return -1;int a=v;if(Host.TryGet(2,out v))return -2;\n"
         "string s=\"x\";Host.TryText(out s);list<int> xs=[5];Host.Keep(xs);list<int> got=[];Host.TryList(out got);\n"
         "Vector3 p=Vector3(0,0,0);Host.TryVector(out p);\n"
-        "return a*100+v+s.len()*1000+got[0]*10000+toint(p.x+p.y+p.z)*100000;}\n"
+        "return a*100+v+s.len()*1000+got[0]*10000+int(p.x+p.y+p.z)*100000;}\n"
         "export bool Bad(){return Host.WriteInput(1);}\n", debug, options.get());
     Instance instance = Create(program.get()); host.instance = instance.get();
     Int(Call(instance.get(), "Run"), 659141, "C ABI out parameters write back");
@@ -357,7 +357,7 @@ void Events(bool debug)
     Rejected(rejectedRaw, "event callback mismatch rejected at compile time");
     Check(!rejected, "invalid event callback has no program");
     Program program = Compile(
-        "int count=0; void OnUpdate(float dt){count+=toint(dt);}\n"
+        "int count=0; void OnUpdate(float dt){count+=int(dt);}\n"
         "int OnQuery(string name){return count+name.len();}\n"
         "GameObject.AddEvent(\"OnUpdate\",OnUpdate);\n"
         "GameObject.AddEvent(\"OnQuery\",OnQuery);\n"
@@ -685,7 +685,7 @@ void HostStructObjects(bool debug)
     Check(NcSchemaProperty(options.get(),entity,"Value",5,NcTypeBuiltin(NC_INT),Getter,0,&host,0)!=0,"nested object property");
     Check(NcSchemaMethod(options.get(),entity,"Echo",4,bundle,&bundle,1,Echo,&host,0)!=0,"host struct return callback");
     Check(NcSchemaGlobal(options.get(),"Host",4,entity,7)!=0,"host struct service global");
-    Program program=Compile("export Bundle Echo(Bundle b){return Host.Echo(b);}export int Read(Bundle b){return b.owner.Value+toint(b.position.x);}",debug,options.get());
+    Program program=Compile("export Bundle Echo(Bundle b){return Host.Echo(b);}export int Read(Bundle b){return b.owner.Value+int(b.position.x);}",debug,options.get());
     Arguments values(NcArgumentsCreate(),&NcArgumentsDestroy);const float position[]={2,3,4};
     Check(NcArgumentsObject(values.get(),"Entity",6,7)&&NcArgumentsVector(values.get(),NC_VECTOR3,position),"host struct typed fields");
     Value source=Capture(NcValueCreateFields(program.get(),"Bundle",6,values.get()),NC_STRUCT,"host struct with object and vector");

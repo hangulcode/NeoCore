@@ -81,7 +81,9 @@ void WriteTypes(yyjson_mut_doc* doc, yyjson_mut_val* array, const TypeRegistry& 
     {
         const TypeDesc& type = types.Get(id);
         yyjson_mut_val* item = yyjson_mut_obj(doc);
-        Put(doc,item,"kind",std::string(KindNames[static_cast<unsigned>(type.kind)]));
+        const unsigned kind = static_cast<unsigned>(type.kind);
+        Require(kind < sizeof(KindNames)/sizeof(KindNames[0]), "unsupported host schema type kind");
+        Put(doc,item,"kind",std::string(KindNames[kind]));
         Put(doc,item,"name",type.name); Put(doc,item,"element",type.element); Put(doc,item,"key",type.key);
         Put(doc,item,"value",type.value); Put(doc,item,"returnType",type.returnType); Put(doc,item,"defined",type.fieldsDefined);
         yyjson_mut_val* parameters = yyjson_mut_arr(doc);

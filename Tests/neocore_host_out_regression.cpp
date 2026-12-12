@@ -136,9 +136,9 @@ void Values(bool debug)
     ExpectInt(host, "export int Probe(){float f=0.0;bool b=false;if(!Host.TryGetFloat(out f)||!Host.TryGetFlag(out b))return -1;return b&&f==2.5?1:0;}", 1,
         "host out float and bool", debug);
     ExpectInt(host, "export int Probe(){Vector3 v=Vector3(1,2,3);v.x=4;Host.TryGetVector(false,out v);float miss=v.x+v.z;"
-        "Host.TryGetVector(true,out v);v.y=5;return toint(miss*1000+v.x+v.y+v.z);}", 7045,
+        "Host.TryGetVector(true,out v);v.y=5;return int(miss*1000+v.x+v.y+v.z);}", 7045,
         "host out vector with a component-written local", debug);
-    ExpectInt(host, "export int Probe(){Quaternion q=Quaternion();Host.TryGetQuaternion(out q);return toint(q.w*1000+q.x*100+q.y*10+q.z);}", 1234,
+    ExpectInt(host, "export int Probe(){Quaternion q=Quaternion();Host.TryGetQuaternion(out q);return int(q.w*1000+q.x*100+q.y*10+q.z);}", 1234,
         "host out quaternion keeps w,x,y,z", debug);
     ExpectInt(host, "export int Probe(){Store other=null;if(!Host.TryGetStore(true,out other)||other==null||other==Host)return -1;"
         "Host.TryGetStore(false,out other);return other==null?1:0;}", 1, "host out native object and null", debug);

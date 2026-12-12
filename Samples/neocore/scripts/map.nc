@@ -20,8 +20,8 @@ for (int i in 0, 10)
     else numbers[i] = i;
 }
 children.remove(0);
-foreach (int key, int value in numbers) print(tostring(key) .. ":" .. tostring(value));
-print("Map Size : " .. tostring(numbers.len() + children.len() + labels.len()));
+foreach (int key, int value in numbers) print(string(key) .. ":" .. string(value));
+print("Map Size : " .. string(numbers.len() + children.len() + labels.len()));
 
 map<int, int> sortable = {};
 sortable[0] = 5;
@@ -60,4 +60,4 @@ many.sort(fn(int a, int b)->bool { return a > b; });
 int total = 0;
 foreach (int key, int value in many) total += value;
 if (many.len() != 10000 || total != 50005000) { int zero = 0; print(1 / zero); }
-print("Sum " .. tostring(total));
+print("Sum " .. string(total));

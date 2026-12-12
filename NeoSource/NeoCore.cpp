@@ -1104,7 +1104,8 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
         hostKind != TypeKind::Vector2 && hostKind != TypeKind::Vector3 && hostKind != TypeKind::Vector4 &&
         hostKind != TypeKind::Quaternion && hostKind != TypeKind::Native && hostKind != TypeKind::Array &&
         hostKind != TypeKind::Array32 && hostKind != TypeKind::List && hostKind != TypeKind::Map &&
-        hostKind != TypeKind::Set && hostKind != TypeKind::Function && hostKind != TypeKind::Struct)
+        hostKind != TypeKind::Set && hostKind != TypeKind::Function && hostKind != TypeKind::Struct &&
+        hostKind != TypeKind::Enum)
     {
         // 호스트 경계로 전달할 수 없는 반환형이면 전역 초기화나 함수 본문도 실행하지 않는다.
         result.error.message = "host API does not support return type " + types.DisplayName(signature->returnType);
@@ -1266,7 +1267,7 @@ Result Instance::Impl::ReadResult(NeoScript::Invocation& call, const StaticFunct
     // 실제 값의 타입도 대조하여 변환 누락을 호스트로 조용히 전달하지 않는다.
     TypeId actual = result.value.kind() == Scalar::Kind::Object
         ? types.LookupNamed(result.value.objectType()) : ScalarType(types, result.value.kind());
-    expected = signature.returnType;
+    expected = Underlying(types, expected);
     if (expected != actual && !(types.AllowsNull(expected) && actual == types.Null()))
         result.error.message = "backend result type disagrees with the static signature of " + name;
     result.status = result.error.ok() ? ExecutionStatus::Completed : ExecutionStatus::Failed;

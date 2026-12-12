@@ -738,7 +738,7 @@ void CheckRejectedSource(bool debug)
         {"export int Probe(){int value=Object.NullableInt();return value;}", "string return does not convert to int"},
         {"export int Probe(){Object value=Object();return 1;}", "native types cannot be constructed"},
         {"export int Probe(){int value=Object;return value;}", "native opaque IDs do not become integers"},
-        {"export int Probe(){return toint(Object);}", "native opaque ID numeric conversion"},
+        {"export int Probe(){return int(Object);}", "native opaque ID numeric conversion"},
         {"export int Probe(){Object=Other;return 1;}", "script cannot rebind host global"},
         {"export int Probe(){int& value=Object.Value;return 1;}", "host property cannot escape as reference"},
         {"struct S{int value;};export int Probe(){return Object.EchoInt(S(1));}", "struct cannot enter scalar thunk"},

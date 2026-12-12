@@ -89,10 +89,10 @@ void CheckExecution(bool debug)
     ExpectInt(modules, "import text;export int Probe(){return text.Read().len();}",
         30, "strings and comments are unchanged", debug);
     modules["numeric"] = "public float Read(){return 1.25e2+0x10+0.5;}";
-    ExpectInt(modules, "import numeric;export int Probe(){return toint(numeric.Read());}",
+    ExpectInt(modules, "import numeric;export int Probe(){return int(numeric.Read());}",
         141, "exponents hexadecimal literals and decimals", debug);
-    modules["trig"] = "import math;public int Read(){return toint(math.cos(0));}";
-    ExpectInt(modules, "import math;import trig;export int Probe(){return trig.Read()+toint(math.cos(0));}",
+    modules["trig"] = "import math;public int Read(){return int(math.cos(0));}";
+    ExpectInt(modules, "import math;import trig;export int Probe(){return trig.Read()+int(math.cos(0));}",
         2, "builtins imported independently by each file", debug);
     // jobs 를 가져오지 않은 파일에서는 그 이름이 보통 식별자다.
     ExpectInt(modules, "list<int> jobs=[];export int Probe(){jobs.append(3);jobs.append(4);return jobs.len();}",
@@ -113,7 +113,7 @@ void CheckExecution(bool debug)
         "public Target Make(int id,float x){return Target(id,x);}public list<Target> targets=[];public Hidden MakeHidden(){return Hidden(1);}";
     ExpectInt(modules, "import shape;shape.Target t=shape.Make(1,2.5);list<shape.Target> items=[t];items.append(shape.Target(4,0.5));"
         "shape.targets.append(items[1]);map<string,shape.Target> named={\"a\":t};int Sum(shape.Target v){return v.id;}"
-        "export int Probe(){return Sum(items[0])*1000+items[1].id*100+shape.targets[0].id*10+named[\"a\"].id+toint(t.x);}",
+        "export int Probe(){return Sum(items[0])*1000+items[1].id*100+shape.targets[0].id*10+named[\"a\"].id+int(t.x);}",
         1443, "public struct types across modules", debug);
     modules["holder"] = "import shape;public shape.Target current=shape.Make(7,1.0);public list<shape.Target> all=[current];"
         "public int Id(shape.Target v){return v.id;}public fn(shape.Target)->int picker=fn(shape.Target v)->int{return v.id*2;};";
@@ -132,6 +132,40 @@ void CheckExecution(bool debug)
     std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(bundle.source, error, "bundle.nc", debug);
     Check(program != nullptr, "module export typed compile");
     if (program) Check(!program->Call("__ncmodule_1_HostOnly").ok(), "imported export does not expose a host function");
+}
+
+void CheckEnumModules(bool debug)
+{
+    // 같은 타입은 두 별칭 사이에서도 공유한다. 항목과 상수의 철자가 같아도 상수 쪽만 모듈 접두사를 받는다.
+    Sources modules;
+    modules["base"] = "public const int START=10;";
+    modules["fleet"] = "import base as b;const int Moving=2;enum Hidden{None};"
+        "public enum State{Idle,Moving=b.START+Moving,Returning,};"
+        "public State current=State.Idle;public void Change(State s){current=s;}";
+    modules["control"] = "import fleet as ship;public ship.State Next(ship.State s){"
+        "switch(s){case ship.State.Moving:return ship.State.Returning;default:return ship.State.Idle;}}";
+    ExpectInt(modules, "import fleet as a;import fleet as b;import control;"
+        "export int Probe(){list<a.State> states=[b.State.Moving];a.Change(control.Next(states[0]));"
+        "if(b.current!=a.State.Returning)return -1;return int(a.current)+int(b.State(999));}",
+        1012, "public enum has one identity through aliases, signatures and a transitive import", debug);
+    Reject(modules, "import fleet;fleet.Hidden x;", "not public: Hidden", "private enum type name");
+    Reject(modules, "import fleet;int x=int(fleet.Hidden.None);", "not public: Hidden", "private enum member");
+    Reject(modules, "import fleet as enum;", "reserved", "enum keyword is not a module alias");
+
+    // 서로 다른 모듈의 이름과 정숫값이 같아도 타입은 다르고 오류에는 원래 모듈 이름이 나온다.
+    modules["other"] = "public enum State{Idle,Moving=12};";
+    NeoCore::CompileOptions options;
+    options.moduleLoader = Loader(modules);
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile("import fleet;import other;other.State bad=fleet.State.Moving;",
+        error, "entry.nc", debug, options);
+    Check(!program && error.sourceName == "entry.nc" && error.message.find("fleet.State") != std::string::npos &&
+        error.message.find("other.State") != std::string::npos && error.message.find("__ncmodule_") == std::string::npos,
+        "separate enum types use module names in diagnostics: " + error.message);
+    modules["leak"] = "enum PrivateMode{Off,On};\npublic int Read(list<PrivateMode> modes){return modes.len();}";
+    program = NeoCore::Program::Compile("import leak;", error, "entry.nc", debug, options);
+    Check(!program && error.sourceName == "leak.nc" && error.line == 2 && error.message.find("private enum") != std::string::npos,
+        "private enum in a public parameter is rejected in its declaring module: " + error.message);
 }
 
 void CheckRejections()
@@ -166,7 +200,7 @@ void CheckRejections()
     modules["a"] = "import b;public int Read(){return 1;}";
     modules["b"] = "import a;public int Read(){return 2;}";
     Reject(modules, "import a;", "cyclic", "indirect cycle");
-    modules["a"] = "public int Read(){return toint(math.cos(0));}";
+    modules["a"] = "public int Read(){return int(math.cos(0));}";
     Reject(modules, "import math;import a;", "must be imported", "builtin imports do not leak between modules");
     Reject(modules, "export int Probe(){return jobs.open(\"w\",1).workers();}", "must be imported", "jobs module requires its import");
     modules["a"] = "import jobs;public int Read(){return 1;}";
@@ -469,6 +503,8 @@ int main()
 {
     CheckExecution(false);
     CheckExecution(true);
+    CheckEnumModules(false);
+    CheckEnumModules(true);
     CheckRejections();
     CheckModuleTypeDiagnostics();
     CheckImportCache();

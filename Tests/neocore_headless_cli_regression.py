@@ -262,7 +262,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
             "application cannot write directly: " + result.stderr)
     # 호스트 속성 setter에 넘긴 Vector3·string은 호출이 끝나면 해제되어야 한다. 끝난 뒤 남은 개수가 0이어야 한다.
     leak = root / "setter_leak.nc"
-    leak.write_text('for(int i in 0,1000){Vector3 p=this.Position;p.x+=1.0;this.Position=p;this.Name="n"..tostring(i);}'
+    leak.write_text('for(int i in 0,1000){Vector3 p=this.Position;p.x+=1.0;this.Position=p;this.Name="n"..string(i);}'
                     'print("SETTERS_DONE "..this.Name);', encoding="utf-8-sig")
     for debug in ([], ["--debug"]):
         result = run(*base, *debug, "--stats", "--file", leak)

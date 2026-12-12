@@ -441,7 +441,7 @@ static std::string DefineLiteral(const CompileDefine& define)
     static const char* const reserved[] = {
         "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any", "null", "true", "false",
         "if", "else", "while", "for", "foreach", "in", "return", "break", "continue", "import", "public", "export", "const",
-        "struct", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep",
+        "struct", "enum", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep",
         "yield", "list", "map", "array", "array32", "set", "fn", "coroutine", "math", "system", "jobs",
         "Vector2", "Vector3", "Vector4", "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult"
     };
@@ -684,6 +684,7 @@ struct Expr
     bool constant = false;
     bool constantInitializer = false;
     bool vectorConstructor = false;
+    bool enumCast = false;
     bool scriptHostRegistration = false;
     bool branchCondition = false;
     bool cellStorage = false, widen = false, constantWiden = false, clone = false, box = false;
@@ -731,7 +732,7 @@ struct Parameter
     std::shared_ptr<Expr> initializer;
 };
 
-enum class StatementKind { Empty, Block, Declaration, Function, Expression, If, While, For, Return, Break, Continue, Import, Struct, Foreach, Yield, Switch, Case };
+enum class StatementKind { Empty, Block, Declaration, Function, Expression, If, While, For, Return, Break, Continue, Import, Struct, Foreach, Yield, Switch, Case, Enum };
 struct Statement
 {
     StatementKind kind;
@@ -776,7 +777,7 @@ public:
 
     std::vector<std::unique_ptr<Statement>> Read()
     {
-        // 이름을 먼저 등록하여 뒤에서 정의된 구조체도 필드·함수 서명에서 찾는다.
+        // 이름을 먼저 등록하여 뒤에서 정의된 구조체·열거형도 필드·함수 서명에서 찾는다.
         int braces = 0;
         std::set<std::string> declarations;
         bool jobTypesDeclared = false;
@@ -788,13 +789,16 @@ public:
                 if (!types_.DeclareJobTypes()) Fail(tokens_[i + 1], "jobs requires the built-in types JobPool and JobResult");
                 jobTypesDeclared = true;
             }
-            if (braces == 0 && tokens_[i].text == "struct")
+            if (braces == 0 && (tokens_[i].text == "struct" || tokens_[i].text == "enum"))
             {
                 const Token& name = tokens_[i + 1];
                 try
                 {
-                    CheckDeclarationName(name, NameRole::Structure);
-                    if (!declarations.insert(name.text).second || types_.DeclareStruct(name.text) == InvalidType) Fail(name, "duplicate or invalid structure name");
+                    const bool isEnum = tokens_[i].text == "enum";
+                    CheckDeclarationName(name, isEnum ? NameRole::Enum : NameRole::Structure);
+                    if (!declarations.insert(name.text).second ||
+                        (isEnum ? types_.DeclareEnum(name.text) : types_.DeclareStruct(name.text)) == InvalidType)
+                        Fail(name, isEnum ? "duplicate or invalid enum name" : "duplicate or invalid structure name");
                 }
                 catch (const Diagnostic& error) { ReportParseError(error); }
             }
@@ -889,7 +893,7 @@ private:
 
     static bool IsReserved(const std::string& name)
     {
-        static const char* const names[] = { "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any", "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return", "break", "continue", "import", "public", "export", "const", "struct", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep", "yield", "list", "map", "array", "array32" };
+        static const char* const names[] = { "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any", "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return", "break", "continue", "import", "public", "export", "const", "struct", "enum", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep", "yield", "list", "map", "array", "array32" };
         // 이름 토큰마다 목록 전체와 비교하지 않도록 한 번 만든 집합에서 찾는다.
         static const std::unordered_set<std::string> reserved(names, names + sizeof(names) / sizeof(names[0]));
         return reserved.count(name) != 0;
@@ -901,22 +905,27 @@ private:
         return Take();
     }
 
-    enum class NameRole { Variable, Function, Structure };
+    enum class NameRole { Variable, Function, Structure, Enum };
 
     static void CheckDeclarationName(const Token& name, NameRole role)
     {
+        const bool typeName = role == NameRole::Structure || role == NameRole::Enum;
         if (name.kind != TokenKind::Identifier)
-            Fail(name, role == NameRole::Structure ? "expected a structure name" : "expected an identifier");
+            Fail(name, role == NameRole::Enum ? "expected an enum name" :
+                role == NameRole::Structure ? "expected a structure name" : "expected an identifier");
 
         // 단독 이름은 함수·타입 문법과 충돌할 수 있다. 점 뒤의 멤버 이름은 이 검사를 거치지 않는다.
         const char* reason = "";
         if (name.text == "fn") reason = "; 'fn' introduces a function type or lambda";
         else if (name.text == "set") reason = "; 'set' introduces a set type or constructor";
-        else if (role == NameRole::Structure && name.text == "coroutine") reason = "; 'coroutine' introduces a coroutine type";
-        else if (role == NameRole::Structure && name.text == "out") Fail(name, "out marks an output argument and cannot name a type");
+        else if (typeName && name.text == "coroutine") reason = "; 'coroutine' introduces a coroutine type";
+        else if (role == NameRole::Enum && IsCoreApiModule(name.text))
+            Fail(name, "an enum cannot have the same name as a built-in module: " + name.text);
+        else if (typeName && name.text == "out") Fail(name, "out marks an output argument and cannot name a type");
         else if (!IsReserved(name.text)) return;
 
-        const char* kind = role == NameRole::Structure ? "structure" : role == NameRole::Function ? "function" : "variable";
+        const char* kind = role == NameRole::Enum ? "enum" : role == NameRole::Structure ? "structure" :
+            role == NameRole::Function ? "function" : "variable";
         Fail(name, "'" + name.text + "' is reserved and cannot be used as a " + kind + " name" + reason);
     }
 
@@ -979,9 +988,9 @@ private:
             else if (result.first.text == "array")
             {
                 const TypeKind element = types_.Get(first.type).kind;
-                if (element != TypeKind::Int && element != TypeKind::Float && element != TypeKind::Bool
+                if (element != TypeKind::Int && element != TypeKind::Enum && element != TypeKind::Float && element != TypeKind::Bool
                     && element != TypeKind::Vector2 && element != TypeKind::Vector3 && element != TypeKind::Vector4 && element != TypeKind::Quaternion)
-                    Fail(first.first, "array elements must be non-null int, float, bool, or vector types");
+                    Fail(first.first, "array elements must be non-null int, float, bool, enum, or vector types");
                 result.type = types_.ArrayOf(first.type);
             }
             else if (result.first.text == "list")
@@ -992,14 +1001,14 @@ private:
             }
             else if (result.first.text == "set")
             {
-                // 집합 원소는 맵 키와 같은 규칙이다: 해시·동등 비교가 안정적인 int 와 string 만 허용한다.
-                if (first.type != types_.Int() && first.type != types_.String())
-                    Fail(first.first, "set elements must be int or string");
+                // 집합 원소는 맵 키와 같은 규칙이다: 정수·열거형과 문자열만 허용한다.
+                if (!types_.IsIntegerStorage(first.type) && first.type != types_.String())
+                    Fail(first.first, "set elements must be int, enum or string");
                 result.type = types_.SetOf(first.type);
             }
             else
             {
-                if (first.type != types_.Int() && first.type != types_.String()) Fail(first.first, "map keys must be int or string");
+                if (!types_.IsIntegerStorage(first.type) && first.type != types_.String()) Fail(first.first, "map keys must be int, enum or string");
                 Expect(",");
                 const TypeSyntax value = ParseType();
                 if (!types_.IsStorable(value.type))
@@ -1066,6 +1075,27 @@ private:
         return s;
     }
 
+    std::unique_ptr<Statement> ParseEnum(const Token& at, bool topLevel, bool isPublic)
+    {
+        if (!topLevel) Fail(at, "enums are only allowed at file scope");
+        std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Enum, at));
+        s->isPublic = isPublic;
+        s->name = DeclarationName(NameRole::Enum);
+        s->declared.type = types_.LookupNamed(s->name.text);
+        Expect("{");
+        while (!At("}"))
+        {
+            Parameter member;
+            member.name = Name();
+            if (Accept("=")) member.initializer.reset(ParseExpression().release());
+            s->parameters.push_back(member);
+            if (!Accept(",")) break;
+        }
+        Expect("}");
+        s->end = Expect(";").end;
+        return s;
+    }
+
     std::unique_ptr<Statement> ParseStatement(bool topLevel)
     {
         Depth guard(depth_, Peek());
@@ -1090,6 +1120,7 @@ private:
         if (At("var") || At("fun")) Fail(at, "NeoCore requires explicit types; 'var' and 'fun' declarations are not supported");
         if (At("int32") || At("float32") || At("any")) Fail(at, "this name is not a user-declarable type");
         if (Accept("struct")) return ParseStruct(at, topLevel, false);
+        if (Accept("enum")) return ParseEnum(at, topLevel, false);
         if (At("class")) Fail(at, "this statement is not supported by this compiler stage");
         if (At("case") || At("default")) Fail(at, "'case' and 'default' are only allowed inside a switch");
         if (Accept("switch"))
@@ -1201,6 +1232,12 @@ private:
                 bool& flag = modifier.text == "public" ? s->isPublic : modifier.text == "export" ? s->isExported : s->isConst;
                 if (flag) Fail(modifier, "duplicate declaration modifier");
                 flag = true;
+            }
+            if (At("enum"))
+            {
+                if (s->isExported || s->isConst) Fail(Peek(), "an enum declaration only accepts the public modifier");
+                Take();
+                return ParseEnum(at, topLevel, s->isPublic);
             }
             if (At("struct"))
             {
@@ -1599,6 +1636,12 @@ public:
             try
             {
                 if (node->invalid) continue;
+                if (node->kind == StatementKind::Enum)
+                {
+                    if (hostSchema_ && hostSchema_->FindGlobal(node->name.text)) Fail(node->name, "an enum cannot hide a host global");
+                    hasEnums_ = true;
+                    if (!node->isPublic) privateEnums_.insert(node->declared.type);
+                }
                 if (node->kind == StatementKind::Struct)
                 {
                     if (hostSchema_ && hostSchema_->FindGlobal(node->name.text)) Fail(node->name, "a structure cannot hide a host global");
@@ -1730,9 +1773,9 @@ private:
                 Fail(value.token, "initializer must be a constant expression");
             break;
         case ExprKind::Call:
-            if (!value.vectorConstructor)
-                Fail(value.token, checkingDefaultArgument_ ? "default arguments cannot call functions; only vector constructors are allowed"
-                    : "constant expression cannot call this function; only vector constructors are allowed");
+            if (!value.vectorConstructor && !value.enumCast)
+                Fail(value.token, checkingDefaultArgument_ ? "default arguments cannot call functions; only vector constructors and enum casts are allowed"
+                    : "constant expression cannot call this function; only vector constructors and enum casts are allowed");
             firstChild = 1; // 생성자 이름 다음부터 성분을 검사한다.
             break;
         case ExprKind::Conditional:
@@ -1794,6 +1837,8 @@ private:
     std::size_t checkedExpressionCount_ = 0;
     std::vector<Expr*> roots_;
     std::vector<TypeId> structures_;
+    bool hasEnums_ = false;
+    std::set<TypeId> privateEnums_, enumTextHelpers_;
     std::set<std::string> imports_;
     std::vector<Edit> edits_;
     TypeId returnType_ = InvalidType;
@@ -1903,10 +1948,34 @@ private:
         }
     }
 
+    bool IsEnum(TypeId type) const { return types_.Get(type).kind == TypeKind::Enum; }
+
+    // 컬렉션·함수 타입을 거쳐서도 외부 모듈에 비공개 열거형을 노출할 수 없다.
+    void CheckPublicType(const TypeSyntax& syntax) const
+    {
+        std::vector<TypeId> pending(1, syntax.type);
+        std::set<TypeId> visited;
+        while (!pending.empty())
+        {
+            const TypeId id = pending.back();
+            pending.pop_back();
+            if (!visited.insert(id).second) continue;
+            if (privateEnums_.count(id))
+                Fail(syntax.first, "public declaration exposes private enum '" + types_.DiagnosticName(id) + "'");
+            const TypeDesc& type = types_.Get(id);
+            if (type.element) pending.push_back(type.element);
+            if (type.key) pending.push_back(type.key);
+            if (type.value) pending.push_back(type.value);
+            if (type.returnType) pending.push_back(type.returnType);
+            pending.insert(pending.end(), type.parameters.begin(), type.parameters.end());
+            for (const auto& field : type.fields) pending.push_back(field.type);
+        }
+    }
+
     bool IsStruct(TypeId type) const { return types_.Get(type).kind == TypeKind::Struct; }
     bool IsScalarValue(TypeId type) const
     {
-        return type == types_.Int() || type == types_.Float() || type == types_.Bool() || type == types_.String() || type == types_.Null();
+        return types_.IsIntegerStorage(type) || type == types_.Float() || type == types_.Bool() || type == types_.String() || type == types_.Null();
     }
     bool IsVector(TypeId type) const
     {
@@ -1925,7 +1994,7 @@ private:
         const TypeDesc& storage = types_.Get(type);
         if (storage.kind == TypeKind::Array32) return storage.element == types_.Int() ? "i32" : "f32";
         if (storage.kind == TypeKind::Array) type = storage.element;
-        if (type == types_.Int()) return "i64";
+        if (types_.IsIntegerStorage(type)) return "i64";
         if (type == types_.Float()) return "f64";
         if (type == types_.Bool()) return "b";
         return "v" + std::to_string(VectorSize(type));
@@ -1979,7 +2048,7 @@ private:
                 const char* write = arrayElement ? "write" :
                     listElement || property.kind == ExprKind::Member ? "fieldwrite" : "cellwrite";
                 if (target.vectorComponent && indexed && types_.Get(property.children[0]->type).kind == TypeKind::Map)
-                    write = types_.Get(property.children[0]->type).key == types_.Int() ? "miwrite" : "mswrite";
+                    write = types_.IsIntegerStorage(types_.Get(property.children[0]->type).key) ? "miwrite" : "mswrite";
                 name = (arrayElement ? "av" : "v") + std::to_string(VectorSize(property.type)) + write
                     + (target.vectorComponent && expression.discardResult ? "_D_C" : "_C")
                     + std::to_string(target.vectorComponent ? target.fieldIndex : 4) + "_M" + std::to_string(mode);
@@ -2030,7 +2099,7 @@ private:
 
     bool Defaultable(TypeId type) const
     {
-        if (type == types_.Int() || type == types_.Float() || type == types_.Bool() || IsVector(type) || types_.AllowsNull(type)) return true;
+        if (types_.IsIntegerStorage(type) || type == types_.Float() || type == types_.Bool() || IsVector(type) || types_.AllowsNull(type)) return true;
         if (!IsStruct(type)) return false;
         // 반복 필드가 같은 구조체를 가리켜도 기본값 가능 여부를 타입마다 한 번만 계산한다.
         std::vector<TypeId> pending(1, type);
@@ -2049,7 +2118,7 @@ private:
                     if (found == defaultable_.end()) { pending.push_back(field.type); complete = false; break; }
                     value = value && found->second;
                 }
-                else value = value && (field.type == types_.Int() || field.type == types_.Float() || field.type == types_.Bool() || IsVector(field.type) || types_.AllowsNull(field.type));
+                else value = value && (types_.IsIntegerStorage(field.type) || field.type == types_.Float() || field.type == types_.Bool() || IsVector(field.type) || types_.AllowsNull(field.type));
             }
             if (complete) { defaultable_[current] = value; pending.pop_back(); }
         }
@@ -2071,7 +2140,7 @@ private:
     {
         if (!field.hasDefault) return DefaultValue(field.type);
         const TypeKind kind = types_.Get(field.type).kind;
-        if (kind == TypeKind::Int) return std::to_string(field.defaultInteger);
+        if (types_.IsIntegerStorage(field.type)) return std::to_string(field.defaultInteger);
         if (kind == TypeKind::Float) return FloatLiteral(field.defaultNumber);
         if (kind == TypeKind::Bool) return field.defaultInteger ? "true" : "false";
         if (kind == TypeKind::String) return QuotedLiteral(field.defaultText);
@@ -2086,7 +2155,7 @@ private:
 
     std::string DefaultValue(TypeId type) const
     {
-        if (type == types_.Int()) return "0";
+        if (types_.IsIntegerStorage(type)) return "0";
         if (type == types_.Float()) return "0.0";
         if (type == types_.Bool()) return "false";
         if (types_.AllowsNull(type)) return "null";
@@ -2280,9 +2349,9 @@ private:
         {
             const TypeId other = left == types_.String() ? right : left;
             if ((left == types_.String() || right == types_.String()) &&
-                (other == types_.String() || types_.IsNumeric(other) || other == types_.Bool()))
+                (other == types_.String() || types_.IsNumeric(other) || other == types_.Bool() || IsEnum(other)))
                 return types_.String();
-            Fail(token, "string concatenation requires at least one string operand and only string, int, float or bool operands");
+            Fail(token, "string concatenation requires at least one string operand and only string, int, float, bool or enum operands");
         }
         if (IsStruct(left) || IsStruct(right)) Fail(token, "structure operators and equality are not supported by this compiler stage");
         if ((op == "==" || op == "!=") && (left == types_.Null() || right == types_.Null()))
@@ -2579,6 +2648,28 @@ private:
         expression.callName = ApiMethodText(*declaration);
     }
 
+    // 출력할 때만 열거형 이름을 찾는다. 변환 대상 식은 한 번만 평가하며 선언되지 않은 값은 정수로 표시한다.
+    std::string EnumTextHelper(TypeId type)
+    {
+        enumTextHelpers_.insert(type);
+        return Helper("enumtext", type);
+    }
+
+    void FormatEnum(std::unique_ptr<Expr>& value)
+    {
+        if (!IsEnum(value->type)) return;
+        Token token = value->token;
+        token.begin = token.end = value->begin;
+        token.line = BeginLine(*value);
+        std::unique_ptr<Expr> call(new Expr(ExprKind::Call, token));
+        call->type = types_.String();
+        call->callName = EnumTextHelper(value->type);
+        call->end = value->end;
+        call->children.emplace_back(new Expr(ExprKind::Name, token));
+        call->children.push_back(std::move(value));
+        value = std::move(call);
+    }
+
     void CheckCall(Expr& expression)
     {
         Expr& callee = *expression.children[0];
@@ -2708,7 +2799,7 @@ private:
             expression.type = callee.constructorType;
             return;
         }
-        const TypeId structure = types_.LookupNamed(name);
+        const TypeId structure = namedType;
         if (IsNative(structure)) Fail(callee.token, "host objects must be obtained from registered bindings, not constructed by scripts");
         if (IsVector(structure))
         {
@@ -2775,26 +2866,36 @@ private:
         {
             if (count < 1 || count > 2) Fail(callee.token, "print requires one or two arguments");
             for (std::size_t i = 1; i < expression.children.size(); ++i)
+            {
                 if (!IsScalarValue(expression.children[i]->type)) Fail(expression.children[i]->token, "print supports scalar values only");
+                FormatEnum(expression.children[i]);
+            }
             expression.type = types_.Void();
             return;
         }
-        if (name == "tostring" || name == "toint" || name == "tofloat" || name == "int" || name == "float")
+        if (IsEnum(namedType) || (namedType == types_.Int() && count == 1 && IsEnum(expression.children[1]->type)))
+        {
+            if (count != 1) Fail(callee.token, "enum conversion requires exactly one int argument");
+            Expr& input = *expression.children[1];
+            if (IsEnum(namedType)) Require(input, types_.Int(), "enum conversion");
+            // 정수와 열거형은 64비트를 그대로 공유한다. 명시적 변환에서 미등록 값도 보존한다.
+            expression.type = namedType;
+            expression.enumCast = true;
+            expression.constant = input.constant;
+            return;
+        }
+        if (types_.IsNumeric(namedType) || namedType == types_.String())
         {
             if (count != 1) Fail(callee.token, "conversion requires exactly one argument");
             const TypeId argument = expression.children[1]->type;
-            if (name == "tostring")
+            if (namedType == types_.String())
             {
-                if (!IsScalarValue(argument)) Fail(callee.token, "tostring supports scalar values only");
-                expression.type = types_.String();
+                if (!IsScalarValue(argument)) Fail(callee.token, "string conversion supports scalar values only");
+                if (IsEnum(argument)) expression.callName = EnumTextHelper(argument);
             }
-            else
-            {
-                if (!types_.IsNumeric(argument) && argument != types_.Bool() && argument != types_.String())
-                    Fail(callee.token, "numeric conversion requires a non-null number, bool or string");
-                expression.type = (name == "int" || name == "toint") ? types_.Int() : types_.Float();
-                if (name == "int" || name == "float") expression.callName = "to" + name;
-            }
+            else if (!types_.IsNumeric(argument) && argument != types_.Bool() && argument != types_.String())
+                Fail(callee.token, "numeric conversion requires a non-null number, bool or string");
+            expression.type = namedType;
             return;
         }
         if (name == "system.jsonError")
@@ -2854,12 +2955,14 @@ private:
             if (count != 1 || types_.Get(expression.children[1]->type).kind != TypeKind::List)
                 Fail(callee.token, "system.set requires one typed list");
             const TypeId element = types_.Get(expression.children[1]->type).element;
-            if (element != types_.Int() && element != types_.String()) Fail(callee.token, "set elements must be int or string");
+            if (!types_.IsIntegerStorage(element) && element != types_.String()) Fail(callee.token, "set elements must be int, enum or string");
             expression.type = types_.SetOf(element);
             expression.api = moduleApi->index;
             expression.callName = ApiFunctionText(*moduleApi);
             return;
         }
+        if (name == "toint" || name == "tofloat" || name == "tostring")
+            Fail(callee.token, "'" + name + "' has been removed; use '" + name.substr(2) + "' instead");
         Fail(callee.token, "unknown or untyped function '" + types_.DiagnosticIdentifier(name) + "'");
     }
 
@@ -3027,6 +3130,11 @@ private:
         case ExprKind::Binary:
             CheckExpr(*expression.children[0]); CheckExpr(*expression.children[1]);
             expression.type = BinaryType(expression.token, expression.op, expression.children[0]->type, expression.children[1]->type);
+            if (expression.op == "..")
+            {
+                FormatEnum(expression.children[0]);
+                FormatEnum(expression.children[1]);
+            }
             if (types_.Get(expression.type).kind == TypeKind::List && expression.op == "+")
             {
                 expression.callName = internalPrefix_ + "concat";
@@ -3099,6 +3207,23 @@ private:
         case ExprKind::Member:
         {
             Expr& owner = *expression.children[0];
+            if (hasEnums_ && owner.kind == ExprKind::Name)
+            {
+                const TypeId enumeration = types_.LookupNamed(owner.op);
+                if (IsEnum(enumeration))
+                {
+                    const EnumMember* member = types_.FindEnumMember(enumeration, expression.op.str());
+                    if (!member) Fail(expression.token, "unknown enum member '" + types_.DiagnosticName(enumeration) + "." + expression.op + "'");
+                    // 이름은 여기서 해석하고 이후 단계에는 타입이 붙은 정수 리터럴만 넘긴다.
+                    expression.kind = ExprKind::Literal;
+                    expression.token.kind = TokenKind::Integer;
+                    expression.integerValue = member->value;
+                    expression.type = enumeration;
+                    expression.constant = true;
+                    expression.children.clear();
+                    return;
+                }
+            }
             CheckExpr(owner);
             if (IsNativeValue(owner.type))
             {
@@ -3270,6 +3395,11 @@ private:
         }
         case ExprKind::Call:
         {
+            if (expression.enumCast)
+            {
+                if (!EvaluateConstant(*expression.children[1], out, depth + 1) || out.kind != ConstantValue::Int) return false;
+                break;
+            }
             const std::size_t count = expression.children.size() - 1;
             out.kind = ConstantValue::Vector; out.vectorType = expression.type;
             for (int i = 0; i < 4; ++i) out.vector[i] = 0.0f;
@@ -3342,7 +3472,7 @@ private:
         field.hasDefault = true;
         const TypeKind kind = types_.Get(declared.type).kind;
         bool valid = false;
-        if (kind == TypeKind::Int && value.kind == ConstantValue::Int) { field.defaultInteger = value.integer; valid = true; }
+        if (types_.IsIntegerStorage(declared.type) && value.kind == ConstantValue::Int) { field.defaultInteger = value.integer; valid = true; }
         else if (kind == TypeKind::Float && (value.kind == ConstantValue::Int || value.kind == ConstantValue::Float)) { field.defaultNumber = value.Number(); valid = true; }
         else if (kind == TypeKind::Bool && value.kind == ConstantValue::Bool) { field.defaultInteger = value.boolean ? 1 : 0; valid = true; }
         else if (kind == TypeKind::String && value.kind == ConstantValue::String) { field.defaultText = value.text; valid = true; }
@@ -3365,8 +3495,8 @@ private:
         CheckExpr(selector);
         const TypeId key = selector.type;
         if (key == types_.Float()) Fail(selector.token, "float is not allowed as a switch value because exact comparison is unreliable; use int or string");
-        if (key != types_.Int() && key != types_.String())
-            Fail(selector.token, "switch requires an int or string value, not '" + types_.DiagnosticName(key) + "'");
+        if (!types_.IsIntegerStorage(key) && key != types_.String())
+            Fail(selector.token, "switch requires an int, enum or string value, not '" + types_.DiagnosticName(key) + "'");
         bool hasDefault = false;
         std::vector<ConstantValue> seen;
         int flow = 0;
@@ -3459,8 +3589,45 @@ private:
         return statement.kind == StatementKind::Return ? Returns : FallsThrough;
     }
 
+    void CheckEnum(Statement& statement)
+    {
+        std::vector<EnumMember> members;
+        members.reserve(statement.parameters.size());
+        for (const Parameter& member : statement.parameters)
+        {
+            std::int64_t value = 0;
+            if (member.initializer)
+            {
+                // 앞서 선언한 정수 상수와 같은 평가기를 사용한다. 생략된 값의 증가만 별도로 검사한다.
+                Expr& initializer = *member.initializer;
+                const bool savedConstant = checkingConstant_;
+                checkingConstant_ = true;
+                CheckExpr(initializer);
+                Require(initializer, types_.Int(), "enum member initializer");
+                ResolveConstant(initializer);
+                value = initializer.evaluatedConstant->integer;
+                checkingConstant_ = savedConstant;
+            }
+            else if (!members.empty())
+            {
+                if (members.back().value == (std::numeric_limits<std::int64_t>::max)())
+                    Fail(member.name, "enum auto-increment exceeds the 64-bit integer range");
+                value = members.back().value + 1;
+            }
+            members.emplace_back(member.name.text.str(), value);
+        }
+        std::string error;
+        if (!types_.DefineEnumMembers(statement.declared.type, members, &error)) Fail(statement.name, error);
+        edits_.push_back(Edit(statement.token.begin, statement.end, Lines(statement.token.begin, statement.end)));
+    }
+
     int CheckStatement(Statement& statement)
     {
+        if (statement.isPublic && !privateEnums_.empty() && statement.kind != StatementKind::Enum)
+        {
+            if (statement.kind != StatementKind::Struct) CheckPublicType(statement.declared);
+            for (const Parameter& parameter : statement.parameters) CheckPublicType(parameter.type);
+        }
         if (statement.kind != StatementKind::Return)
             for (const auto& expression : statement.expressions) roots_.push_back(expression.get());
         switch (statement.kind)
@@ -3638,7 +3805,7 @@ private:
             for (Symbol* symbol : variables)
             {
                 std::string value;
-                if (source == types_.String()) value = "tostring(" + symbol->backendName + ")";
+                if (source == types_.String()) value = "string(" + symbol->backendName + ")";
                 else if (IsStruct(symbol->type)) value = Helper("clone", symbol->type) + "(" + symbol->backendName + ")";
                 if (symbol->boxed)
                 {
@@ -3683,8 +3850,8 @@ private:
                 if (!parameter.initializer) continue;
                 Expr& initializer = *parameter.initializer;
                 const TypeKind kind = types_.Get(parameter.type.type).kind;
-                if (kind != TypeKind::Int && kind != TypeKind::Float && kind != TypeKind::Bool && kind != TypeKind::String && !IsVector(parameter.type.type))
-                    Fail(initializer.token, "only int, float, bool, string and vector fields can declare a default; other fields start as null or use their own field defaults");
+                if (kind != TypeKind::Int && kind != TypeKind::Enum && kind != TypeKind::Float && kind != TypeKind::Bool && kind != TypeKind::String && !IsVector(parameter.type.type))
+                    Fail(initializer.token, "only int, float, bool, string, enum and vector fields can declare a default; other fields start as null or use their own field defaults");
                 const bool savedConstant = checkingConstant_;
                 checkingConstant_ = true;
                 CheckExpr(initializer);
@@ -3693,11 +3860,12 @@ private:
                 checkingConstant_ = savedConstant;
                 ApplyFieldDefault(initializer.token, statement.declared.type, i, description.fields[i], *initializer.evaluatedConstant);
             }
-            std::string lines;
-            for (std::size_t i = statement.token.begin; i < statement.end; ++i) if (source_[i] == '\n') lines += '\n';
-            edits_.push_back(Edit(statement.token.begin, statement.end, lines));
+            edits_.push_back(Edit(statement.token.begin, statement.end, Lines(statement.token.begin, statement.end)));
             return FallsThrough;
         }
+        case StatementKind::Enum:
+            CheckEnum(statement);
+            return FallsThrough;
         }
         return FallsThrough;
     }
@@ -3722,7 +3890,7 @@ private:
 
     IRValueType IRType(TypeId type) const
     {
-        return type == types_.Int() ? IRValueType::Int : type == types_.Float() ? IRValueType::Float
+        return types_.IsIntegerStorage(type) ? IRValueType::Int : type == types_.Float() ? IRValueType::Float
             : type == types_.Bool() ? IRValueType::Bool : type == types_.String() ? IRValueType::String
             : type == types_.Void() ? IRValueType::Void
             : type == types_.Null() || types_.IsStorable(type) ? IRValueType::Value : IRValueType::Invalid;
@@ -3838,8 +4006,9 @@ private:
         if (expression.kind == ExprKind::Call && expression.children.size() == 2)
         {
             const TypeId argument = expression.children[1]->type;
-            if (expression.callName == "tofloat" && argument == types_.Int()) operation = IROp::ToFloat;
-            else if (expression.callName == "toint" && argument == types_.Float()) operation = IROp::ToInt;
+            if (expression.enumCast) operation = IROp::EnumCast;
+            else if (expression.callName == "float" && argument == types_.Int()) operation = IROp::ToFloat;
+            else if (expression.callName == "int" && argument == types_.Float()) operation = IROp::ToInt;
             else return false;
             return true;
         }
@@ -3880,7 +4049,7 @@ private:
     bool ScalarCollectionIR(const Expr& expression) const
     {
         const Expr& target = expression.kind == ExprKind::Assignment ? *expression.children[0] : expression;
-        if (target.kind != ExprKind::Index || (!types_.IsNumeric(target.type) && target.type != types_.Bool())) return false;
+        if (target.kind != ExprKind::Index || (!types_.IsNumeric(target.type) && !IsEnum(target.type) && target.type != types_.Bool())) return false;
         const TypeKind owner = types_.Get(target.children[0]->type).kind;
         return owner == TypeKind::List || owner == TypeKind::Map || owner == TypeKind::Array || owner == TypeKind::Array32;
     }
@@ -3979,7 +4148,7 @@ private:
                 node.inputs.push_back(ConvertIR(input, ResolveApiType(types_, api.parameters[i - 1].type, receiver), origin));
             }
         }
-        else if (expression.kind == ExprKind::Call && expression.callName == "tostring")
+        else if (expression.kind == ExprKind::Call && expression.callName == "string")
         {
             node.op = IROp::ToString;
             node.inputs.push_back(BuildValueIR(*expression.children[1]));
@@ -4240,7 +4409,7 @@ private:
         switch (expression.kind)
         {
         case ExprKind::Literal:
-            text = expression.token.text;
+            text = IsEnum(expression.type) ? std::to_string(expression.integerValue) : expression.token.text.str();
             if (expression.token.kind == TokenKind::Float)
             {
                 if (text[0] == '.') text.insert(0, "0");
@@ -4416,7 +4585,7 @@ private:
                     + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + ","
                     + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + ")";
             else if (expression.checkedMapRead)
-                text = Intrinsic(types_.Get(owner.type).key == types_.Int() ? "miread" : "msread", expression.token.line)
+                text = Intrinsic(types_.IsIntegerStorage(types_.Get(owner.type).key) ? "miread" : "msread", expression.token.line)
                     + "(" + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + ","
                     + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + ")";
             else text = Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + "["
@@ -4603,6 +4772,13 @@ private:
             }
             result += HostCall(write.property->setter) + "(self,value);";
             result += "return " + std::string(postfix ? "old" : "value") + ";}";
+        }
+        for (TypeId type : enumTextHelpers_)
+        {
+            result += HelperDefinition(Helper("enumtext", type), types_.String(), {{"v", type}}) + "switch(v){";
+            for (const EnumMember& member : types_.Get(type).enumMembers)
+                result += "case " + std::to_string(member.value) + ":return " + QuotedLiteral(member.name) + ";";
+            result += "default:return string(v);}}";
         }
         for (TypeId type : structures_)
         {
@@ -5081,7 +5257,8 @@ public:
         if (statement.kind == StatementKind::Declaration &&
             (!inside || OnName(statement.name)))
             Select(statement.name, statement.declared);
-        if (!inside) return;
+        // 열거형 항목은 매개변수와 저장 구조만 공유하며 이름만으로 변수를 조회할 수 없다.
+        if (!inside || statement.kind == StatementKind::Enum) return;
         const bool inBody = !statement.children.empty() && cursor >= statement.children.front()->token.begin;
         if (statement.kind == StatementKind::For && (inBody || OnName(statement.name)))
             Select(statement.name, statement.declared);
@@ -5151,14 +5328,30 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
     catch (const Diagnostic&) { return; }
     std::set<std::string> types = {"void", "int", "float", "bool", "string", "Vector2", "Vector3", "Vector4",
         "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "list", "map", "set", "array", "array32", "fn", "coroutine"};
+    std::set<std::string> aliases;
     for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
-        if (tokens[i].text == "struct" && tokens[i + 1].kind == TokenKind::Identifier) types.insert(tokens[i + 1].text);
+    {
+        if (tokens[i + 1].kind != TokenKind::Identifier) continue;
+        if (tokens[i].text == "struct" || tokens[i].text == "enum") types.insert(tokens[i + 1].text);
+        if (tokens[i].text == "import")
+        {
+            const bool renamed = i + 3 < tokens.size() && tokens[i + 2].text == "as" && tokens[i + 3].kind == TokenKind::Identifier;
+            aliases.insert(tokens[i + (renamed ? 3 : 1)].text);
+        }
+    }
     const auto readType = [&](std::size_t first, std::size_t& last) -> std::string
     {
-        if (first >= tokens.size() || !types.count(tokens[first].text)) return "";
         last = first;
         for (;;)
         {
+            // 다른 모듈의 열거형·구조체를 쓰는 서명도 별칭을 포함한 원본 타입 이름으로 보여 준다.
+            if (last + 2 < tokens.size() && tokens[last + 1].text == "." && tokens[last + 2].kind == TokenKind::Identifier &&
+                aliases.count(tokens[last].text))
+            {
+                last += 3;
+                break;
+            }
+            if (last >= tokens.size() || !types.count(tokens[last].text)) return "";
             const bool function = tokens[last++].text == "fn";
             if (last >= tokens.size() || (tokens[last].text != "<" && !(function && tokens[last].text == "("))) break;
             int angles = 0, parentheses = 0;
@@ -5173,13 +5366,14 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
             } while (last < tokens.size() && (angles > 0 || parentheses > 0));
             if (angles != 0 || parentheses != 0) return "";
             if (!function) break;
-            if (last + 1 >= tokens.size() || tokens[last].text != "->" || !types.count(tokens[last + 1].text)) return "";
+            if (last + 1 >= tokens.size() || tokens[last].text != "->") return "";
             ++last; // 함수의 반환 타입도 같은 규칙으로 읽는다.
         }
         return source.substr(tokens[first].begin, tokens[last - 1].end - tokens[first].begin);
     };
     for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
     {
+        if (i && tokens[i - 1].text == ".") continue;
         std::size_t name = i;
         const std::string type = readType(i, name);
         if (type.empty() || name + 1 >= tokens.size() || tokens[name].kind != TokenKind::Identifier) continue;

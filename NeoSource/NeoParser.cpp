@@ -682,9 +682,9 @@ int InitDefaultTokenString()
 	TOKEN_STR2(TK_EXPORT, "export");
 	TOKEN_STR2(TK_PUBLIC, "public");
 
-	TOKEN_STR3(TK_TOSTRING, "tostring", 20, NOP_TOSTRING);
-	TOKEN_STR3(TK_TOINT, "toint", 20, NOP_TOINT);
-	TOKEN_STR3(TK_TOFLOAT, "tofloat", 20, NOP_TOFLOAT);
+	TOKEN_STR3(TK_TOSTRING, "string", 20, NOP_TOSTRING);
+	TOKEN_STR3(TK_TOINT, "int", 20, NOP_TOINT);
+	TOKEN_STR3(TK_TOFLOAT, "float", 20, NOP_TOFLOAT);
 	TOKEN_STR3(TK_SLEEP, "sleep", 20, NOP_SLEEP);
 
 	TOKEN_STR2(TK_RETURN, "return");
@@ -3153,6 +3153,7 @@ class CoreIRValidator
         case TypeKind::Float: return node.type == IRValueType::Float;
         case TypeKind::Bool: return node.type == IRValueType::Bool;
         case TypeKind::String: return node.type == IRValueType::String;
+        case TypeKind::Enum: return node.type == IRValueType::Int;
         default: return node.type == IRValueType::Value;
         }
     }
@@ -3212,6 +3213,7 @@ class CoreIRValidator
         case IROp::Conditional: arity = 3; break;
         case IROp::CollectionRead: arity = 2; break;
         case IROp::CollectionWrite: arity = 3; break;
+        case IROp::EnumCast: arity = 1; break;
         default: return Fail(index, "unknown operation");
         }
         if (node.op != IROp::ScriptCall && node.op != IROp::BuiltinCall && node.op != IROp::HostCall && node.functionIndex != static_cast<std::size_t>(-1))
@@ -3268,7 +3270,7 @@ class CoreIRValidator
             const bool map = container.kind == NeoCore::TypeKind::Map;
             const auto key = ir_.nodes[node.inputs[arity + 1]].typeId;
             if ((!map && container.kind != NeoCore::TypeKind::List) ||
-                (key != ir_.types.Int() && key != ir_.types.String()) || key != (map ? container.key : ir_.types.Int()))
+                (!ir_.types.IsIntegerStorage(key) && key != ir_.types.String()) || key != (map ? container.key : ir_.types.Int()))
                 return Fail(index, "invalid indexed field receiver or key");
             NeoCore::TypeId fieldType = map ? container.value : container.element;
             for (std::size_t field : node.storage.fields)
@@ -3282,7 +3284,8 @@ class CoreIRValidator
         }
         const IRValueType input = arity ? ir_.nodes[node.inputs[0]].type : IRValueType::Invalid;
         const NeoCore::TypeId inputType = arity ? ir_.nodes[node.inputs[0]].typeId : NeoCore::InvalidType;
-        const bool numeric = input == IRValueType::Int || input == IRValueType::Float;
+        // enum은 저장 형식만 정수와 같다. 연산의 허용 여부는 선언 타입으로 판정한다.
+        const bool numeric = ir_.types.IsNumeric(inputType);
         const bool sameOperands = arity == 2 && inputType == ir_.nodes[node.inputs[1]].typeId;
         bool valid = false;
         switch (node.op)
@@ -3300,12 +3303,12 @@ class CoreIRValidator
             valid = sameOperands && numeric && node.typeId == inputType; break;
         case IROp::Remainder: case IROp::BitAnd: case IROp::BitOr: case IROp::BitXor:
         case IROp::ShiftLeft: case IROp::ShiftRight:
-            valid = sameOperands && input == IRValueType::Int && node.type == IRValueType::Int; break;
+            valid = sameOperands && inputType == ir_.types.Int() && node.typeId == ir_.types.Int(); break;
         case IROp::Equal: case IROp::NotEqual:
         {
             const NeoCore::TypeId rhs = ir_.nodes[node.inputs[1]].typeId;
             valid = node.type == IRValueType::Bool && ((inputType == rhs &&
-                (numeric || input == IRValueType::Bool || ir_.types.AllowsNull(inputType))) ||
+                (input == IRValueType::Int || input == IRValueType::Float || input == IRValueType::Bool || ir_.types.AllowsNull(inputType))) ||
                 (inputType == ir_.types.Null() && ir_.types.AllowsNull(rhs)) ||
                 (rhs == ir_.types.Null() && ir_.types.AllowsNull(inputType)));
             break;
@@ -3313,10 +3316,10 @@ class CoreIRValidator
         case IROp::Less: case IROp::LessEqual: case IROp::Greater: case IROp::GreaterEqual:
             valid = sameOperands && numeric && node.type == IRValueType::Bool; break;
         case IROp::Negate: valid = numeric && node.typeId == inputType; break;
-        case IROp::BitNot: valid = input == IRValueType::Int && node.type == IRValueType::Int; break;
+        case IROp::BitNot: valid = inputType == ir_.types.Int() && node.typeId == ir_.types.Int(); break;
         case IROp::LogicalNot: valid = input == IRValueType::Bool && node.type == IRValueType::Bool; break;
-        case IROp::ToFloat: valid = input == IRValueType::Int && node.type == IRValueType::Float; break;
-        case IROp::ToInt: valid = input == IRValueType::Float && node.type == IRValueType::Int; break;
+        case IROp::ToFloat: valid = inputType == ir_.types.Int() && node.type == IRValueType::Float; break;
+        case IROp::ToInt: valid = input == IRValueType::Float && node.typeId == ir_.types.Int(); break;
         case IROp::LoadStorage:
             valid = node.type != IRValueType::Void; break;
         case IROp::Assign: valid = node.typeId == inputType && input != IRValueType::Void; break;
@@ -3324,9 +3327,9 @@ class CoreIRValidator
             valid = numeric && node.typeId == inputType; break;
         case IROp::RemainderAssign: case IROp::BitAndAssign: case IROp::BitOrAssign: case IROp::BitXorAssign:
         case IROp::ShiftLeftAssign: case IROp::ShiftRightAssign:
-            valid = input == IRValueType::Int && node.type == IRValueType::Int; break;
+            valid = inputType == ir_.types.Int() && node.typeId == ir_.types.Int(); break;
         case IROp::PreIncrement: case IROp::PreDecrement: case IROp::PostIncrement: case IROp::PostDecrement:
-            valid = node.type == IRValueType::Int || node.type == IRValueType::Float; break;
+            valid = ir_.types.IsNumeric(node.typeId); break;
         case IROp::ScriptCall:
         {
             const NeoCore::IRFunction& function = ir_.functions[node.functionIndex];
@@ -3346,7 +3349,7 @@ class CoreIRValidator
             const NeoCore::TypeDesc& map = ir_.types.Get(inputType);
             valid = map.kind == NeoCore::TypeKind::Map && map.value == node.typeId &&
                 (node.type == IRValueType::Int || node.type == IRValueType::Float) &&
-                (map.key == ir_.types.Int() || map.key == ir_.types.String()) &&
+                (ir_.types.IsIntegerStorage(map.key) || map.key == ir_.types.String()) &&
                 map.key == ir_.nodes[node.inputs[1]].typeId;
             break;
         }
@@ -3417,12 +3420,16 @@ class CoreIRValidator
                 valid = valid && inputType == node.typeId &&
                     (node.text == "=" || node.text == "+=" || node.text == "-=" || node.text == "*=" || node.text == "/=" ||
                      node.text == "%=" || node.text == "&=" || node.text == "|=" || node.text == "^=" || node.text == "<<=" || node.text == ">>=");
-                if (node.text != "=") valid = valid && node.type != IRValueType::Bool;
+                if (node.text != "=") valid = valid && ir_.types.IsNumeric(node.typeId);
                 if (node.type == IRValueType::Float) valid = valid &&
                     (node.text == "=" || node.text == "+=" || node.text == "-=" || node.text == "*=" || node.text == "/=");
             }
             break;
         }
+        case IROp::EnumCast:
+            valid = (inputType == ir_.types.Int() && ir_.types.Get(node.typeId).kind == NeoCore::TypeKind::Enum) ||
+                (ir_.types.Get(inputType).kind == NeoCore::TypeKind::Enum && node.typeId == ir_.types.Int());
+            break;
         default: break;
         }
         if (!valid) return Fail(index, "operation type contract does not match");
@@ -3710,8 +3717,8 @@ static OperationCode CoreIRCollectionOp(const NeoCore::TypeDesc& owner, NeoCore:
     if (owner.kind == NeoCore::TypeKind::List) { NEOCORE_SELECT_ACCESS(LIST); }
     if (owner.kind == NeoCore::TypeKind::Map)
     {
-        if (owner.key == static_cast<NeoCore::TypeId>(NeoCore::TypeKind::Int)) { NEOCORE_SELECT_ACCESS(MAP_INT); }
-        NEOCORE_SELECT_ACCESS(MAP_STR);
+        if (owner.key == static_cast<NeoCore::TypeId>(NeoCore::TypeKind::String)) { NEOCORE_SELECT_ACCESS(MAP_STR); }
+        NEOCORE_SELECT_ACCESS(MAP_INT);
     }
 #undef NEOCORE_SELECT_ACCESS
     if (owner.kind == NeoCore::TypeKind::Array32)
@@ -4060,6 +4067,9 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
             node.functionIndex < funs._irFunctions.size() ? funs._irFunctions[node.functionIndex] : nullptr);
     case IROp::NullableConvert:
         return EmitCoreIRNode(node.inputs[0], result, ar, funs, vars);
+    case IROp::EnumCast:
+        // 대입·호출 창의 최종 목적지까지 넘겨 변환용 임시 슬롯이나 MOV를 만들지 않는다.
+        return EmitCoreIRNode(node.inputs[0], result, ar, funs, vars, destination);
     case IROp::CopyStruct:
         return EmitCoreIRCall(node, node.backendName, result, ar, funs, vars);
     case IROp::MapRead:
@@ -8123,7 +8133,6 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 	funs._typedIR = ar.m_coreTypedIR;
 	if (ar.m_coreTypedIR)
 	{
-		using NeoCore::TypeKind;
         for (const std::string& name : ar.m_coreTypedIR->nativeGlobals)
         {
             SlotType native; native.kind = SlotKind::Native;
@@ -8134,29 +8143,7 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
         for (std::size_t i = 0; i < symbols.size(); ++i)
         {
             const auto& symbol = symbols[i];
-			SlotType storage;
-			storage.typeId = symbol.type;
-			switch (ar.m_coreTypedIR->types.Get(symbol.type).kind)
-			{
-			case TypeKind::Int: storage.kind = SlotKind::Int; break;
-			case TypeKind::Float: storage.kind = SlotKind::Float; break;
-			case TypeKind::Bool: storage.kind = SlotKind::Bool; break;
-			case TypeKind::String: storage.kind = SlotKind::String; break;
-			case TypeKind::Vector2: storage.kind = SlotKind::Vector2; break;
-			case TypeKind::Vector3: storage.kind = SlotKind::Vector3; break;
-			case TypeKind::Vector4: case TypeKind::Quaternion: storage.kind = SlotKind::Vector4; break;
-			case TypeKind::Array: case TypeKind::Array32: storage.kind = SlotKind::Array; break;
-			case TypeKind::List: case TypeKind::Struct: storage.kind = SlotKind::List; break;
-			case TypeKind::Map: storage.kind = SlotKind::Map; break;
-			case TypeKind::Set: storage.kind = SlotKind::Set; break;
-			case TypeKind::Function: storage.kind = SlotKind::Function; break;
-			case TypeKind::Native: storage.kind = SlotKind::ObjectId; break;
-			case TypeKind::BuiltinObject:
-				storage.kind = ar.m_coreTypedIR->types.Get(symbol.type).name == "AsyncRequest" ? SlotKind::Async : SlotKind::Native;
-				break;
-			case TypeKind::Coroutine: storage.kind = SlotKind::Coroutine; break;
-			default: break;
-			}
+			SlotType storage = CoreStorageType(ar.m_coreTypedIR->types, symbol.type);
 			if (symbol.boxed) storage.kind = symbol.parameter ? SlotKind::Boxed : SlotKind::List;
 			if (symbol.ownerFunction.empty()) funs._declaredStorage.emplace(symbol.backendName, DeclaredStorage(storage, i + 1));
 			else funs._helperStorage[symbol.ownerFunction].emplace(symbol.backendName, storage);

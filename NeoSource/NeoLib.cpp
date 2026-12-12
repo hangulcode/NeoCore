@@ -1645,7 +1645,7 @@ struct neo_libs
 		}
 		char text[FixedNumberBufferSize];
 		const NS_FLOAT value = FloatArgument(pN, 1);
-		// 특수값은 tostring과 같은 %g 표기를 쓰되 std::string 임시는 만들지 않는다.
+		// 특수값은 string()과 같은 %g 표기를 쓰되 std::string 임시는 만들지 않는다.
 		if (!FormatFixedNumber(value, static_cast<unsigned>(decimals), text))
 			snprintf(text, sizeof(text), "%g", static_cast<double>(value));
 		pN->ReturnValue(text);

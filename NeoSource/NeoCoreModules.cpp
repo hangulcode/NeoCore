@@ -73,7 +73,7 @@ static bool ReservedImportName(const std::string& name)
     static const char* const reserved[] = {
         "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any",
         "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return",
-        "break", "continue", "import", "public", "export", "const", "struct", "class", "switch",
+        "break", "continue", "import", "public", "export", "const", "struct", "enum", "class", "switch",
         "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep",
         "yield", "list", "map", "array", "array32", "set", "fn"
     };
@@ -233,6 +233,8 @@ struct Unit
     std::vector<Import> imports;
     std::map<std::string, bool> symbols;
     std::set<std::size_t> fieldNames, strippedExports;
+    // 공개·비공개 타입 이름의 토큰 번호를 진단과 편집기에서 재사용한다.
+    std::vector<std::size_t> typeNames;
     std::vector<unsigned char> actions;
     std::map<std::size_t, std::string> memberNames;
     std::string prefix, diagnosticName;
@@ -270,7 +272,7 @@ static bool SkipType(const std::vector<Token>& tokens, std::size_t& index, unsig
 {
     if (depth > 128 || index >= tokens.size() || !tokens[index].identifier) return false;
     const bool function = tokens[index++].Is("fn");
-    // 다른 모듈의 공개 구조체는 alias.Type 으로 쓴다. 제네릭 인자와 함수 타입 안에서도 같은 규칙이다.
+    // 다른 모듈의 공개 구조체·열거형은 alias.Type 으로 쓴다. 제네릭 인자와 함수 타입 안에서도 같은 규칙이다.
     if (!function && At(tokens, index, ".") && index + 1 < tokens.size() && tokens[index + 1].identifier) index += 2;
     if (function)
     {
@@ -355,6 +357,7 @@ static void Analyze(Unit& unit, const StaticDefineTable& defines)
         if (source[i] == '\n') unit.lineStarts.push_back(i + 1);
     const std::vector<Token>& tokens = unit.tokens;
     int braces = 0, parentheses = 0, brackets = 0;
+    bool enumBody = false;
     std::set<std::string> aliases;
     // 여는 괄호 글자와 그 토큰 위치.
     std::vector<std::pair<char, std::size_t>> delimiters;
@@ -411,9 +414,21 @@ static void Analyze(Unit& unit, const StaticDefineTable& defines)
             if ((publicSymbol || exported || constant) && i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
                 Fail(unit.input.sourceName, tokens[i], "public, export and const are only allowed at file scope");
             if (exported && constant) Fail(unit.input.sourceName, tokens[i], "export const is not supported");
-            if (At(tokens, name, "struct") && name + 2 < tokens.size() && tokens[name + 1].identifier && At(tokens, name + 2, "{"))
+            if (At(tokens, name, "enum") && name + 2 < tokens.size() && tokens[name + 1].identifier && At(tokens, name + 2, "{"))
+            {
+                // 이름을 바꾸기 전에 검사해야 다른 파일의 열거형도 같은 규칙을 따른다.
+                const std::string enumName = tokens[name + 1].Text();
+                if (IsCoreApiModule(enumName))
+                    Fail(unit.input.sourceName, tokens[name + 1], "an enum cannot have the same name as a built-in module: " + enumName);
+                unit.symbols[enumName] = publicSymbol;
+                unit.typeNames.push_back(name + 1);
+                enumBody = true;
+                i = name;
+            }
+            else if (At(tokens, name, "struct") && name + 2 < tokens.size() && tokens[name + 1].identifier && At(tokens, name + 2, "{"))
             {
                 unit.symbols[tokens[name + 1].Text()] = publicSymbol;
+                unit.typeNames.push_back(name + 1);
                 std::size_t field = name + 3;
                 while (field < tokens.size() && !At(tokens, field, "}"))
                 {
@@ -444,6 +459,13 @@ static void Analyze(Unit& unit, const StaticDefineTable& defines)
                 unit.strippedExports.insert(exports.begin(), exports.end());
                 i = name;
             }
+        }
+        else if (enumBody && braces == 1 && !parentheses && !brackets)
+        {
+            // 항목 이름만 그대로 둔다. 초기값의 상수나 가져온 타입에는 모듈 이름 치환이 필요하다.
+            if (tokens[i].Is("}")) enumBody = false;
+            else if (tokens[i].identifier && (tokens[i - 1].Is("{") || tokens[i - 1].Is(",")))
+                unit.fieldNames.insert(i);
         }
         // 괄호 글자는 모두 한 글자 토큰이다.
         const char delimiter = tokens[i].size == 1 ? tokens[i].text[0] : '\0';
@@ -570,7 +592,7 @@ public:
         static const char* const words[] = {
             "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any",
             "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return",
-            "break", "continue", "import", "public", "export", "const", "struct", "class",
+            "break", "continue", "import", "public", "export", "const", "struct", "enum", "class",
             "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize",
             "sleep", "yield", "list", "map", "array", "array32", "set", "fn", "Vector2", "Vector3",
             "Vector4", "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "Coroutine", "math", "system", "coroutine", "jobs"
@@ -585,7 +607,8 @@ public:
         }
     }
 
-    void Build(const std::string& source, const std::string& sourceName, ModuleBundle& output, const std::vector<CompileDefine>* defines)
+    void Build(const std::string& source, const std::string& sourceName, ModuleBundle& output,
+        const std::vector<CompileDefine>* defines, ModuleEnumHints* enumHints)
     {
         std::unique_ptr<Unit> root(new Unit);
         root->input.source = source;
@@ -609,6 +632,18 @@ public:
             failure.error.message=diagnostics_.front().message; failure.error.sourceName=diagnostics_.front().sourceName;
             failure.error.line=diagnostics_.front().line; failure.error.column=diagnostics_.front().column;
             failure.error.diagnostics=diagnostics_; throw failure;
+        }
+        // 편집하다 "별칭."에서 멈추면 Rewrite가 실패한다. 이미 읽은 선언은 그 전에 전달한다.
+        if (enumHints)
+        {
+            const auto owner = identities_.find(enumHints->sourceName);
+            if (owner != identities_.end())
+            {
+                const Unit& current = *units_[owner->second];
+                CollectEnumHints(current, "", *enumHints);
+                for (const Import& import : current.imports)
+                    if (!import.builtin) CollectEnumHints(*units_[import.target], import.alias + ".", *enumHints);
+            }
         }
         std::string prefix = "__ncmodule_";
         for (;;)
@@ -648,11 +683,11 @@ public:
             {
                 const Token& token = unit.tokens[index];
                 if (!token.identifier) continue;
-                // out 인자 표식과 struct out의 이름은 파서가 원래 철자로 검사한다. 일반 값 이름 out에는 접두사를 붙인다.
+                // out 인자 표식과 out이라는 구조체·열거형 이름은 파서가 원래 철자로 검사한다. 일반 값 이름 out에는 접두사를 붙인다.
                 if (token.Is("out") && index > 0)
                 {
                     const Token& previous = unit.tokens[index - 1];
-                    if (previous.Is("struct") || ((previous.Is("(") || previous.Is(",")) &&
+                    if (previous.Is("struct") || previous.Is("enum") || ((previous.Is("(") || previous.Is(",")) &&
                         index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier))
                         continue;
                 }
@@ -677,14 +712,15 @@ public:
         std::map<std::string, unsigned> moduleNameCounts;
         for (std::size_t i = 1; i < units_.size(); ++i) ++moduleNameCounts[units_[i]->diagnosticName];
         for (std::size_t i = 1; i < units_.size(); ++i)
-            for (std::size_t token = 0; token + 1 < units_[i]->tokens.size(); ++token)
-                if (At(units_[i]->tokens, token, "struct") && units_[i]->tokens[token + 1].identifier)
-                {
-                    const std::string name = units_[i]->tokens[token + 1].Text();
-                    const Unit& unit = *units_[i];
-                    const std::string& owner = moduleNameCounts.at(unit.diagnosticName) > 1 ? unit.input.sourceName : unit.diagnosticName;
-                    output.symbolNames[unit.prefix + name] = owner + "." + name;
-                }
+        {
+            const Unit& unit = *units_[i];
+            const std::string& owner = moduleNameCounts.at(unit.diagnosticName) > 1 ? unit.input.sourceName : unit.diagnosticName;
+            for (std::size_t index : unit.typeNames)
+            {
+                const std::string name = unit.tokens[index].Text();
+                output.symbolNames[unit.prefix + name] = owner + "." + name;
+            }
+        }
         for (std::size_t i = 0; i < units_.size(); ++i) Rewrite(i);
         // 접두사가 붙어 원본보다 길어진다. 넉넉히 잡아 두고 모자라면 늘린다.
         output.source.reserve(total + total / 2 + 64);
@@ -712,6 +748,19 @@ private:
     std::vector<CompileDiagnostic> diagnostics_;
     std::size_t diagnosticLimit_;
     std::string privateEntrySource_;
+
+    static void CollectEnumHints(const Unit& unit, const std::string& prefix, ModuleEnumHints& hints)
+    {
+        for (std::size_t index : unit.typeNames)
+        {
+            if (!unit.tokens[index - 1].Is("enum")) continue;
+            const std::string name = unit.tokens[index].Text();
+            if (!prefix.empty() && !unit.symbols.at(name)) continue;
+            auto& members = hints.members[prefix + name];
+            for (std::size_t i = index + 2; i < unit.tokens.size() && !unit.tokens[i].Is("}"); ++i)
+                if (unit.fieldNames.count(i)) members.push_back(unit.tokens[i].Text());
+        }
+    }
 
     bool Preserved(const std::string& name) const
     {
@@ -1066,14 +1115,15 @@ void ModuleBundle::Translate(Error& error) const
 bool BundleModules(const std::string& source, const std::string& sourceName,
     const ModuleLoader& loader, ModuleBundle& result, Error& error,
     const std::vector<std::string>& externalNames, const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
-    const std::string* privateEntrySource, const ModuleCacheKey& cacheKey)
+    const std::string* privateEntrySource, const ModuleCacheKey& cacheKey, ModuleEnumHints* enumHints)
 {
+    if (enumHints) enumHints->members.clear();
     result = ModuleBundle();
     error = Error();
     try
     {
         Bundler bundler(loader, externalNames, diagnosticLimit, privateEntrySource, cacheKey);
-        bundler.Build(source, sourceName, result, defines);
+        bundler.Build(source, sourceName, result, defines, enumHints);
         return true;
     }
     catch (const Diagnostic& failure)

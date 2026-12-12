@@ -181,7 +181,7 @@ public:
 };
 }
 
-// 유한한 값만 변환한다. NaN·무한대는 false를 돌려 호출자가 기존 tostring 표기를 재사용하게 한다.
+// 유한한 값만 변환한다. NaN·무한대는 false를 돌려 호출자가 기존 string() 표기를 재사용하게 한다.
 // 부동소수 연산·로케일 API 없이 정수로 계산하므로 스레드의 반올림 모드와 FTZ 설정도 결과에 영향을 주지 않는다.
 inline bool FormatFixedNumber(double value, unsigned decimals, char (&output)[FixedNumberBufferSize])
 {

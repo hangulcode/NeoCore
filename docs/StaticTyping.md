@@ -157,7 +157,7 @@ Numeric negation selects the `Neg` sub-operation of `NOP_I64_ARITH` or `NOP_F64_
 integer XOR. `NOP_LOG_NOT` reads a checked bool payload in NeoCore, without dynamic
 truthiness conversion.
 
-Named `int`, `float`, `bool`, and `string` assignments have explicit storage targets
+Named `int`, `float`, `bool`, `string` and enum assignments have explicit storage targets
 in IR. Numeric compound assignments and prefix/postfix increment/decrement use the
 same path. For a plain assignment to any script struct field, the target records
 the root variable or indexed list/map element and the ordered field path.
@@ -240,7 +240,7 @@ grouped, and debug stepping sees exactly the instructions in the image.
 String concatenation writes directly into the final string buffer and retains
 both input values until the result is complete. Null spelling, byte-length limits,
 and UTF-8 character counts are unchanged. In non-debug compilation, an adjacent
-`tostring` that produces only a temporary for concatenation is performed by the
+`string(value)` that produces only a temporary for concatenation is performed by the
 existing concatenation instruction, avoiding an intermediate VM string. Stored
 conversion results, intervening instructions, control-flow joins, and debug-info
 programs retain the separate conversion. Implicit scalar conversions in `..` use
@@ -288,7 +288,8 @@ not a complete typed-AST-to-bytecode backend replacement.
 The compiler and loader use backend image version `0169` only. It records which
 captures are writable. Recompile modules built with `0168` or earlier from
 source before loading them. The outer image container with the static type
-table remains at version 4. Source mappings mark shared helpers so their
+table remains at version 4. Enum type entries store member names and signed
+64-bit codes. Source mappings mark shared helpers so their
 failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and
 unused table-update helpers have been removed. Compound collection writes now
@@ -316,7 +317,7 @@ The shared VM code required by typed execution remains; the generic arithmetic,
 logical, increment and runtime type-query opcodes of the dynamic language have been
 deleted from the source rather than compiled out.
 
-The current frontend covers scalar and vector declarations, nominal structs and their fields,
+The current frontend covers scalars, vectors, enums, nominal structs and their fields,
 typed arrays, homogeneous lists/maps/sets, nested collections, named functions,
 function values and closures, forward and recursive calls, block scopes, conditions,
 range loops, `foreach`, returns, and checked library calls. String, regex, UTC time,
@@ -395,8 +396,8 @@ The compiler reserves `fn` for function types and lambdas and `set` for set type
 and constructors. Both names are valid struct fields, so `x.fn` and `x.set`
 can be read and written. Using either name for a variable, parameter, loop
 variable, function or struct produces a diagnostic at the declaration.
-The name `any` is also reserved. The spelling `coroutine` introduces a coroutine
-type, so a struct cannot take that name. A variable or function can be declared
+The names `any` and `enum` are also reserved. A struct cannot be named `coroutine`
+because it introduces a coroutine type. A variable or function can be declared
 with it when the `coroutine` module is not imported, and the name can then be
 read, assigned and called. A member access such as `coroutine.x` always refers
 to the module, so it reports `coroutine must be imported before use` even when
@@ -439,12 +440,12 @@ int answer = Add(4); // compiled as Add(4, 3)
 ```
 
 Defaults are checked at the declaration, using the same constant evaluator as
-`const` and field defaults. Earlier constants, scalar literals, nullable `null`,
-and Vector2/3/4 or Quaternion constant constructors are supported. Variables,
-parameter references, ordinary function calls, struct/collection construction,
-and non-finite constants are rejected. Existing nullability and numeric widening
-rules apply. Required parameters cannot follow defaults; named arguments and
-skipping a middle argument are not supported.
+`const` and field defaults. Earlier constants, scalar literals, enum members,
+constant enum conversions, nullable `null` and constant Vector2/3/4 or Quaternion
+constructors are supported. The compiler rejects variables, parameter references,
+ordinary function calls, struct or collection construction and non-finite constants.
+Existing nullability and numeric widening rules apply. Required parameters cannot
+follow defaults. Named arguments and skipping a middle argument are unsupported.
 
 The compiler fills omitted arguments at each resolved named call, including calls
 to later declarations, recursive calls and imported functions. Supplied arguments
@@ -479,9 +480,10 @@ Host access and module access must eventually check the declared signatures at
 their boundaries, not merely rely on the source declaration.
 
 `const`, `public`, and `export` declarations are file-scoped. A constant needs an
-initializer. Scalar literals, earlier constants, numeric arithmetic, and integer
-bit operations are supported. Logical operators (including `!`), comparisons, and
-string concatenation in constant initializers remain unsupported. Nonfinite constant
+initializer. Scalar literals, earlier constants, enum members, constant enum
+conversions, numeric arithmetic and integer bit operations are supported. Logical
+operators (including `!`), comparisons and string concatenation in constant
+initializers remain unsupported. Nonfinite constant
 results, division by zero, integer division overflow and shift counts outside
 `[0,63]` are compile errors at the original expression. The same logical and string
 operators remain available in ordinary
@@ -508,14 +510,15 @@ writable variable of exactly the parameter type. See [API.md](API.md).
 | Type | Meaning | Default without initializer |
 | --- | --- | --- |
 | `int` | Signed 64-bit integer | `0` |
+| [Enum](#enums) | Distinct type with a signed 64-bit code | The member with code `0` |
 | `float` | IEEE binary64 floating-point value | `0.0` |
 | `bool` | Boolean | `false` |
 | `string` | String reference; may be null | `null` |
 | `void` | No returned value | Not a variable or parameter type |
 
 Nullability is a property of the type category rather than a per-declaration marker.
-`int`, `float`, `bool`, `Vector2/3/4`, `Quaternion` and structs can never hold null;
-assigning `null` to them or comparing them with `null` is a compile error.
+`int`, `float`, `bool`, enums, `Vector2/3/4`, `Quaternion` and structs can never hold null.
+Assigning `null` to them or comparing them with `null` is a compile error.
 Strings, lists, arrays, maps, sets, function values, coroutines and host objects can
 always hold null, default to null when declared without an initializer, and may be
 compared with `null`. The `T?` spelling is rejected with a message that names the
@@ -529,10 +532,12 @@ Float-to-int conversion is explicit. Integer-to-float conversion can lose precis
 for integer magnitudes above 2^53. A bool is not a numeric value or an integer alias.
 Conditions must have type `bool`; numeric and string truthiness are not supported.
 
-The scalar intrinsics `print`, `tostring`, `toint`, and `tofloat` are checked using
-their frontend signatures. `int(value)` and `float(value)` are explicit conversion
-spellings for `toint` and `tofloat`. This does not expose arbitrary backend native functions.
-Use an explicit conversion when assigning a floating-point value to an integer.
+The frontend checks `print` and explicit scalar conversions. Each conversion
+takes one argument. `int(value)` and `float(value)` accept numbers, bools and
+strings. `int(value)` also accepts enums. `string(value)` accepts all of these
+and formats `null` as `"null"`. Use `int(value)` to convert a float to an integer.
+The [API reference](API.md#language-intrinsics) lists the removed spellings
+and their replacements.
 
 `math`, `system`, and `coroutine` are built-in imports. Numeric math calls currently
 include `sin`, `cos`, `sqrt`, `abs`, `floor`, `ceil`, and `pow`; integer arguments
@@ -547,6 +552,49 @@ zero divisors and the minimum-integer divided by minus-one case. `%` is integer-
 Shifts require an integer count in `0..63`. Floating-point arithmetic retains signed
 zero, NaN, and infinity. Runtime failures remain failures rather than becoming
 unchecked native operations simply because source types are known.
+
+## Enums
+
+Each file-level `enum` declares a distinct, non-nullable value type.
+
+```nc
+const int BASE = 10;
+public enum State { Failed = -1, Idle, Ready = BASE, Running, };
+const State Start = State.Idle;
+struct Task { State state = State.Ready; };
+State Choose(bool active, State fallback = State.Idle)
+{
+    return active ? State.Running : fallback;
+}
+```
+
+The first member defaults to zero. Each subsequent member without an initializer
+uses the preceding code plus one. Here the codes are -1, 0, 10 and 11. An explicit
+initializer must be an `int` constant expression and can use earlier constants.
+The enum's members become available after its declaration. An enum name
+cannot be a built-in module name (`math`, `system`, `coroutine` or `jobs`).
+A trailing comma is optional. The closing semicolon is required. Empty enums,
+duplicate names or codes, automatic increment past the signed 64-bit maximum
+and declarations without a member at zero are compile errors. The zero member
+is the default for variables, fields and array elements without an explicit fill.
+
+Use `State.Ready` or, after an import, `alias.State.Ready`. Members have the
+declared enum type. Assignment, equality (`==`, `!=`), conditional branches and
+`case` labels require matching types. The same rule applies to arguments, return
+values and callback signatures. Enums have no implicit numeric or boolean
+conversion, ordering, arithmetic, increment, decrement or bitwise flag operators.
+
+`State(code)` accepts an `int` and `int(state)` recovers its signed 64-bit code.
+Both conversions preserve all bits, including codes with no declared name.
+For example, `int(State(999))` is `999`. Neither conversion checks membership.
+The VM reuses integer storage and operations while the compiler keeps each enum
+distinct. Use `int(state)` for an array index or to pass the code to an integer
+API. A float or another enum requires an explicit intermediate `int` conversion.
+
+`string(State.Ready)`, `print(State.Ready)` and string concatenation use the
+member name `Ready`. An unnamed value such as `State(999)` displays as `999`.
+The debugger displays `State.Ready (10)` or `State(999)` respectively.
+[JSON](JSON.md#enum-values-and-map-keys) always uses the numeric code.
 
 ## Control flow
 
@@ -613,7 +661,7 @@ Type checks and conversions must not reorder side effects.
 
 `switch` keeps the inherited table-dispatch form: the VM evaluates the selector
 once and jumps through a per-switch table, so matching does not grow into a
-comparison chain. The selector must be `int` or `string`. `float` is rejected
+comparison chain. The selector must be `int`, `string` or an enum. `float` is rejected
 because exact comparison is unreliable, `bool` is rejected because `if` already
 expresses a two-way choice, and a null `string` selector falls to `default`. The
 selector type is known at compile time, so each `case` must list compile-time
@@ -622,6 +670,11 @@ A label that evaluates to `null` is a compile error, including a named constant
 or a conditional expression whose selected arm is null. An empty string is a valid
 label. A label of another type, a duplicate value, and a second `default` are
 compile errors.
+
+For a `State` selector, `case State.Ready:` and `case State(999):` are valid.
+For an `int` selector, use `case int(State.Ready):`. The compiler does not require
+exhaustive matching. Include `default` to handle unnamed codes even when every
+declared member has a case.
 
 ```cpp
 const int Idle = 0;
@@ -766,20 +819,21 @@ The [complete sample](../Samples/neocore/scripts/structs.nc) prints
 
 `Position(x, y)` is a positional constructor with one argument per field. Ordinary
 numeric conversion rules apply to each field. `Position()` and `Position p;` use
-recursive defaults: numeric zero, `false`, zero vectors, the identity quaternion,
-null for string, collection, function and host-object fields, or a nested struct
-whose fields have defaults. The positional constructor still requires one argument
-per field; declared defaults do not shorten it.
+recursive defaults including numeric zero, the zero enum member, `false`, zero
+vectors, the identity quaternion, null for string, collection, function and
+host-object fields, or a nested struct whose fields have defaults. The positional
+constructor still requires one argument per field even with declared defaults.
 
-A field of type `int`, `float`, `bool`, `string`, `Vector2/3/4` or `Quaternion` may
-declare its own default: `int target = -1;`, `float best = 999.0;`,
-`string name = LABEL;`, `Vector3 spawn = Vector3(0, 1, 0);`. The initializer is a
-compile-time constant: a literal, a `const` name, a sign, constant arithmetic, or a
-vector constructor whose components are constants. Collection, function, host-object
-and struct fields cannot declare defaults; they start as null or use their own field
-defaults. Declared defaults apply to `Position p;`, `Position()`, and to fields that
-lenient JSON decoding finds missing. They are evaluated once, stored in the type
-table and the image, and reused by the host boundary.
+A field of type `int`, `float`, `bool`, `string`, enum, `Vector2/3/4` or `Quaternion`
+may declare its own default, such as `int target = -1;`, `State state = State.Ready;`
+or `Vector3 spawn = Vector3(0, 1, 0);`. The initializer must be a compile-time
+constant. Supported forms include literals, `const` names, enum members, constant
+enum conversions, signs, constant arithmetic and constant vector constructors.
+Collection, function, host-object and struct fields cannot declare defaults. They
+start as null or use their own field defaults. Declared defaults apply to
+`Position p;`, `Position()` and missing fields in lenient JSON decoding.
+The compiler evaluates defaults once and stores them in the type table and the
+image. The host boundary reuses those values.
 Nonconstant field initializer expressions, methods, and `const` struct declarations
 remain deferred. Copying a struct copies its nested struct values, while its
 collection fields keep their shared-container identities.
@@ -874,8 +928,8 @@ vector copy is independent; mutating it does not implicitly call a host setter.
 ## Typed arrays
 
 `array<T>` uses the existing native array storage with a fixed element type.
-Supported elements are `int`, `float`, `bool`, `Vector2`, `Vector3`, `Vector4`,
-and `Quaternion`. Integers are int64, scalar floats are binary64, and vectors
+Supported elements are `int`, `float`, `bool`, enums, `Vector2`, `Vector3`, `Vector4`
+and `Quaternion`. Integers and enums use int64, floats use binary64 and vectors
 retain float32 components. Array variables require an initializer.
 
 ```cpp
@@ -890,10 +944,11 @@ positions[0].x *= 2.0;
 `array<T>()` creates an empty array with the type's default fill.
 `array<T>(size)` uses that default; `array<T>(size, fill)` evaluates size first,
 then the compatible fill value once. Default scalar fills are zero/false,
-default vectors are zero, and Quaternion defaults to identity. Integer fill
-values widen for float arrays. Array types are invariant: `array<int>` cannot
+enums use their zero member, vectors are zero and Quaternion defaults to identity.
+Integer fill values widen for float arrays. Array types are invariant: `array<int>` cannot
 be assigned or passed as `array<float>`, and `array<Quaternion>` differs from
-`array<Vector4>` despite shared backend component storage.
+`array<Vector4>` despite shared backend component storage. Likewise `array<State>`
+and `array<int>` are distinct. Compact arrays do not accept enums.
 
 Supported methods are:
 
@@ -954,11 +1009,11 @@ timing the workload.
 
 The collection forms are `list<T>`, `map<K, V>`, and `set<T>`. Lists and map
 values can contain scalar, vector, struct, collection, function, or object values.
-Map keys and set elements follow the same rule: only `int` or `string`, because the
-backend hashes and compares them by value. Nested collections and collection fields
-in structs are supported. A collection variable declared without an initializer is
-null; reference-typed list elements and map values may hold null while value-typed
-elements cannot. Map keys and set elements must never be null. Insertion and set
+Map keys and set elements can be `int`, `string` or an enum. Enum keys use their
+integer codes for hashing and retain the declared enum type during iteration.
+Nested collections and collection fields in structs are supported. Collections
+default to null. Reference-typed list elements and map values may hold null.
+Value-typed elements cannot. Map keys and set elements must never be null. Insertion and set
 construction reject null at runtime before storing it, including nullable strings.
 Language element references remain unsupported. Mutable collection types are invariant.
 
@@ -1124,16 +1179,15 @@ backend function representation or public host callback API.
 ## Strings, time, HTTP, and coroutines
 
 String concatenation with `..` requires at least one `string` operand. The other
-operand may be `string`, `int`, `float`, or `bool`; scalars are converted as if
-`tostring` were written explicitly. For example, `"tick : " .. tick` and
+operand may be `string`, `int`, `float`, `bool` or an enum. Scalars use the same formatting
+as `string(value)`. For example, `"tick : " .. tick` and
 `tick .. " ticks"` both work for an int. Operands evaluate once, left to right,
 and chains associate left to right: `"v=" .. 1 .. 2` is `"v=12"`, while
 `1 .. 2 .. "v"` is rejected at its first link. Two non-string operands, a null
 literal, or any struct, vector, collection, function or host object operand are
 compile errors. A nullable string variable keeps the existing `"null"` spelling.
-This conversion applies only to `..`, not assignments, function arguments or
-other operators. Float display is identical to `tostring`; use `math.fixed`
-explicitly when a fixed number of fractional digits is required.
+Only `..` applies this conversion implicitly. Use `math.fixed` for a fixed
+number of fractional digits.
 
 Strings expose `len`, `sub(start,count)`, `codepoint(index)`, `find`, `upper`,
 `lower`, `trim`, `ltrim`, `rtrim`, `replace`, `replaceAll`, and `split`.
@@ -1151,9 +1205,8 @@ inherited byte-oriented behavior.
 binary value to nearest, with ties to even, independently of the locale and thread
 rounding mode. Argument types and count are checked at compilation; precision is
 checked at runtime before narrowing, including constants. Negative results rounded to zero lose
-their minus sign. NaN and infinity use the existing `tostring` spelling. The
-C++11-compatible formatter uses bounded integer arithmetic and stack buffers;
-neither `tostring` nor round-trip `math.tostr` changes.
+their minus sign. NaN and infinity use the same spelling as `string(value)`.
+The C++11-compatible formatter uses bounded integer arithmetic and stack buffers.
 
 `system.time`, `time_ms`, `utc_date`, `utc_time_ms`, `utc_parts`, `utc_format_ms`,
 and `utc_parse_ms` have checked signatures. UTC parts are `map<string,int>`.
@@ -1185,12 +1238,13 @@ after an image round trip; internal nominal names still determine type identity.
 `system.jsonDecode<T>(text)` requires an explicit supported target
 type and returns exactly that type; nested collection arguments are supported.
 Both require `import system;`. Structs use JSON objects with their declared field
-names, and all fields/elements are checked during conversion. Functions, native
-IDs, coroutine/service handles and maps with non-string keys are rejected
-recursively at compile time. Malformed text or a value that violates the declared
-shape is a runtime error. This built-in syntax does not add user-defined generic
-functions. Host callbacks can use `HostCall::ReturnJson` to decode against their
-declared return type in the calling program; see [JSON.md](JSON.md).
+names, and all fields/elements are checked during conversion. Maps support string
+and enum keys. Enum values use integer codes and enum keys use canonical decimal
+strings. Functions, native IDs, coroutine/service handles and maps with `int`
+keys are rejected recursively at compile time. Malformed text or a value that
+violates the declared shape is a runtime error. This syntax is specific to built-in
+operations. Host callbacks can use `HostCall::ReturnJson` to decode against their
+declared return type in the calling program. See [JSON.md](JSON.md).
 
 After `import jobs;`, `jobs.open` returns a nullable `JobPool`. Its methods use typed numeric arrays to exchange data with separate worker runtimes. `pool.run` returns `list<JobResult>` in input order. Each result has `ok`, `error`, `floats` and `ints` fields. Worker exports are resolved by name at execution. A file that does not import `jobs` can use `jobs` as an ordinary variable or parameter name. The entry file cannot use that name when another module of the program imports `jobs`. See [parallel jobs](Jobs.md).
 
@@ -1209,16 +1263,22 @@ does not marshal coroutine handles.
 `CompileOptions.moduleLoader`. A dependency initializes at its first import site,
 after preceding importer statements and before following ones. Repeated imports
 share the same module state within an instance. Only `public` members are visible
-across modules, including `public struct` types: an importer names such a type as
+across modules, including `public struct` and `public enum` types. Use
 `alias.Type` in every type position, including local, parameter and return types,
 generic arguments such as `list<alias.Type>` and `map<string, alias.Type>`, function
-types, and constructor calls. All importers share one type identity. `export struct`
+types and constructor calls. All importers share one type identity. `export struct`
 and `const struct` are rejected. A private struct may still appear in a public
-signature; importers can use such values but cannot name their type. Imported
-`export` declarations do not expose new entry points to the outer host. Private module declarations are isolated by
-name rewriting. Self-imports, import cycles, inconsistent loader results, and
-untyped module contents are rejected. Diagnostics translate rewritten locations
-back to the source module. The runtime `system.load`/`pcall` functions have been
+signature. Importers can use such values but cannot name their type.
+
+Only `public` may modify an enum declaration. Both `const enum` and `export enum`
+are compile errors. `public enum` exposes every member.
+A public variable, constant, function or struct cannot expose a private enum,
+including through a collection, a nested field or a callback signature.
+Imported `export` declarations do not expose new entry points to the outer host.
+Private module declarations are isolated by name rewriting. The compiler rejects
+self-imports, cycles, inconsistent loader results and untyped module contents.
+Diagnostics translate rewritten locations back to the source module.
+The runtime `system.load`/`pcall` functions have been
 removed from the backend: module contents must pass the same static frontend as
 the root script.
 
@@ -1226,17 +1286,17 @@ The console, debugger and language server preserve the spelling of an import
 when looking for its file. All three build lowercase import cache keys. On
 a case-insensitive Windows filesystem, `import wallet as a;` and
 `import Wallet as b;` run the initializer once per instance. Either alias
-can name the same public struct.
+can name the same public struct or enum.
 On a case-sensitive Linux filesystem, the cache key also records which letters
 were uppercase. Separate `wallet.nc` and `Wallet.nc` files therefore have
-independent globals and distinct public struct types.
+independent globals and distinct public struct and enum types.
 
 ## NeoCore benchmark programs
 
 [Samples/bench/check.nc](../Samples/bench/check.nc) runs the eight benchmark algorithms
 with small inputs and checks expected results without timers. The full
 [Samples/bench/bench.nc](../Samples/bench/bench.nc) retains the original workloads and
-iteration counts, using explicit types, `tostring`, and checked `map[key]` reads.
+iteration counts, using explicit types, `string(value)`, and checked `map[key]` reads.
 All queried map keys are present; missing keys raise runtime errors.
 
 These adaptations preserve the intended work and results, not identical bytecode or
