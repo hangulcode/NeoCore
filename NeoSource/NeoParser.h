@@ -1104,6 +1104,7 @@ struct SFunctions
 {
 	std::set<std::string> _exportNames;
     const NeoCore::TypedIR* _typedIR = nullptr;
+    std::vector<RowListAccess> _rowListAccesses;
     std::set<NeoCore::TypeId> _rowTypes; // 직접 필드 명령이 참조한 목록 타입만 내보낸다.
     std::unordered_map<std::string, DeclaredStorage> _declaredStorage;
     std::map<std::string, std::map<std::string, SlotType>> _helperStorage;

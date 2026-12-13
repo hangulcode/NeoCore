@@ -141,7 +141,13 @@ static void CollectFrameGroups(SFunctions& funs, SFunctionInfo& fi, std::vector<
 		arRead.Read(&v, sizeof(v));
 		// 참조되지 않는 임시만 없앤다. 제어값이 임시 번호와 우연히 같으면 보수적으로 남긴다.
 		// 모든 명령의 세 필드를 확인하므로 새 명령을 추가해도 피연산자를 빠뜨려 지우지 않는다.
-		Use(v.n1); Use(v.n2); Use(v.n3);
+		Use(v.n1); Use(v.n2);
+		if (v.op == NOP_ROW_LIST)
+		{
+			const auto& access = funs._rowListAccesses.at(v.n3);
+			Use(access.row); Use(access.item);
+		}
+		else Use(v.n3);
 		const int closureId = v.op == NOP_FMOV1 ? v.n2 : v.op == NOP_FMOV2 ? v.n3 : -1;
 		const auto closure = funs._funIDs.find(closureId);
 		if (closure != funs._funIDs.end())
@@ -541,6 +547,18 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			if (ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout) != NEOS_ARG_N3_LOCAL)
 				throw std::logic_error("row index must be a local slot");
 			break;
+		case NOP_ROW_LIST:
+		{
+			// n3는 명령별 표 번호다. 두 첨자도 이 함수의 최종 슬롯 배치를 따른다.
+			auto& access = funs._rowListAccesses.at(v.n3);
+			if (ChangeRangeOperand(staticCount, localCount, curFunStatkSize, access.row, &layout))
+				access.flags |= ROW_LIST_ROW_LOCAL;
+			if (ChangeRangeOperand(staticCount, localCount, curFunStatkSize, access.item, &layout))
+				access.flags |= ROW_LIST_ITEM_LOCAL;
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
+			break;
+		}
 		case NOP_PREPARE_CALL:
 			if (v.n1 >= 0 && static_cast<std::size_t>(v.n1) < fi._calls.size()) activeCall = &fi._calls[v.n1];
 			break;
@@ -1177,6 +1195,14 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
             ar << layout.listType;
             ar.Write(layout.fields.data(), static_cast<int>(layout.fields.size()));
         }
+    }
+
+    if (!funs._rowListAccesses.empty())
+    {
+        ar << RowListMagic;
+        ar.WriteCount(static_cast<u32>(funs._rowListAccesses.size()));
+        for (const auto& access : funs._rowListAccesses)
+            ar << access.listType << access.row << access.item << access.field << access.flags;
     }
 
     const u32 callMagic = 0x4c4c4143; // CALL

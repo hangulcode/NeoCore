@@ -2429,6 +2429,18 @@ bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHand
         if (!expected.Describe(types, row.listType) || expected.fields != row.fields)
         { error = "NeoCore image row layout does not match type metadata"; return false; }
     }
+    // 두 목록이 단지 같은 저장 형식을 쓴다는 이유로 다른 필드나 다른 숫자 타입을 읽지 않게 한다.
+    for (const auto& access : record->program->rowListAccesses)
+    {
+        const auto& list = types.Get(access.listType);
+        const auto& row = types.Get(list.element);
+        if (list.kind != NeoCore::TypeKind::List || row.kind != NeoCore::TypeKind::Struct || access.field >= row.fields.size())
+        { error = "NeoCore image row list field does not match type metadata"; return false; }
+        const auto& field = types.Get(row.fields[access.field].type);
+        const auto element = (access.flags & NeoScript::ROW_LIST_FLOAT) ? types.Float() : types.Int();
+        if (field.kind != NeoCore::TypeKind::List || field.element != element)
+        { error = "NeoCore image row list element does not match type metadata"; return false; }
+    }
     for (const auto& signature : signatures)
     {
         const int index = record->program->FindFunction(signature.first);

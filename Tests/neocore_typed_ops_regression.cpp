@@ -552,6 +552,133 @@ static std::string FormatOperation(const SVMOperation& op)
     return text;
 }
 
+// 첫 읽기가 색인 칸을 직접 덮는 유효한 이미지를 만든다. 둘째 읽기는 바뀐 색인으로 다시 조회해야 한다.
+static void RowPairIndexAlias(IRuntime* runtime, std::vector<uint8_t> bytes, std::size_t pc, bool debug)
+{
+    SVMOperation ops[3];
+    std::memcpy(ops, bytes.data() + sizeof(SNeoVMHeader) + pc * sizeof(SVMOperation), sizeof(ops));
+    if (ops[0].op != NOP_ROW_LOAD || ops[1].op != NOP_ROW_LOAD || ops[0].n3 != ops[1].n3 ||
+        ops[2].Code() != OP_I64_ADD || ops[2].n2 != ops[0].n1)
+    {
+        Check(false, "row alias fixture has two loads followed by an addition");
+        return;
+    }
+    ops[0].n1 = ops[2].n2 = ops[0].n3;
+    std::memcpy(bytes.data() + sizeof(SNeoVMHeader) + pc * sizeof(SVMOperation), ops, sizeof(ops));
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(program && program->code[pc].op == (debug ? NOP_ROW_LOAD : NOP_RT_PAIR_ROW_LOAD_ROW_LOAD),
+        "overwritten index prevents same-row reuse");
+    if (program) program->Release();
+    Error error;
+    ProgramHandle handle = runtime->LoadProgram(bytes, &error);
+    Check(bool(handle), "row alias image: " + error.message);
+    if (!handle) return;
+    InstanceHandle instance = runtime->CreateInstance(handle);
+    Check(bool(instance), "row alias instance");
+    if (instance)
+    {
+        Check(Same(Invoke(runtime, instance, "SameRow"), Int(23)), "second load uses row 1 after replacing index 0");
+        runtime->DestroyInstance(instance);
+    }
+    runtime->DestroyProgram(handle);
+}
+
+// 같은 저장 이미지를 기준으로 디버그 실행은 명령별 정지 위치를, 일반 실행은 쌍의 종류와 실패한 명령 위치를 확인한다.
+static void RowPairs(IRuntime* runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "struct Row{int next;int value;float weight;bool active;};"
+        "list<Row> rows=[Row(1,11,2.5,true),Row(0,22,1.5,false)];"
+        "int calls=0;int Touch(int x){calls++;return x;}int Mix(int x,float y){return x*10+int(y);}"
+        "export int SameRow(){int i=0;return rows[i].next+rows[i].value;}"
+        "export int Different(){int i=0;int j=1;return rows[i].next+rows[j].value;}"
+        "export int Other(){list<Row> other=[Row(0,33,0.0,false)];int i=0;return rows[i].next+other[i].value;}"
+        "export int Arguments(){int i=0;return Mix(rows[i].value,rows[i].weight);}"
+        "export int Single(){int i=1;return Touch(rows[i].value);}"
+        "export int Skip(){int s=0;int k=0;for(int i in 0,2){if(rows[i].next==k)s+=i;}return s;}"
+        "export int Flags(){int s=0;for(int i in 0,2){if(rows[i].active)s+=i+1;}return s;}"
+        "export int Store(){bool b=true;int i=0;rows[i].active=b;if(b)return 1;return 0;}"
+        "export int BadFirst(){int i=-1;int j=0;return rows[i].next+rows[j].value;}\n"
+        "export int BadSecond(){int i=0;int j=2;return rows[i].next+\n"
+        "rows[j].value;}\n"
+        "export int BadCall(){int i=2;return Touch(rows[i].value);}"
+        "export int BadFlag(){int i=2;if(rows[i].active)return 1;return 0;}"
+        "export int BadSkip(){int k=1;int s=0;for(int i in 2,3){if(rows[i].next==k)s+=i;}return s;}"
+        "export int Calls(){return calls;}", checked), "row pair frontend");
+    if (!checked.success) return;
+    CompileDesc desc;
+    desc.source = checked.loweredSource;
+    desc.sourceName = "row-pairs.nc";
+    desc.includeDebugInfo = debug;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    std::vector<uint8_t> bytes;
+    Error error = runtime->CompileToBytecode(desc, bytes);
+    Check(error.ok(), "row pair image: " + error.message);
+    if (!error.ok()) return;
+    const auto stored = Operations(bytes);
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    ProgramHandle handle = runtime->LoadProgram(bytes, &error);
+    InstanceHandle instance;
+    if (handle) instance = runtime->CreateInstance(handle);
+    Check(program && instance, "row pair load and instance: " + error.message);
+    if (program && instance)
+    {
+        struct Case { const char* name; eNOperation pair; int result; int fault; };
+        const Case cases[] = {
+            {"SameRow", NOP_RT_PAIR_ROW_LOAD_SAME_ROW, 12, -1},
+            {"Different", NOP_RT_PAIR_ROW_LOAD_ROW_LOAD, 23, -1},
+            {"Other", NOP_RT_PAIR_ROW_LOAD_ROW_LOAD, 34, -1},
+            {"Arguments", NOP_RT_PAIR_ROW_LOAD_SAME_ROW, 112, -1},
+            {"Single", NOP_RT_PAIR_ROW_LOAD_CALL_L, 22, -1},
+            {"Skip", NOP_RT_PAIR_ROW_LOAD_JMP_I64_EQ_TO_FOR, 1, -1},
+            {"Flags", NOP_RT_PAIR_ROW_BOOL_LOAD_JMP_FALSE, 1, -1},
+            {"Store", NOP_ROW_BOOL, 1, -1},
+            {"BadFirst", NOP_RT_PAIR_ROW_LOAD_ROW_LOAD, 0, 0},
+            {"BadSecond", NOP_RT_PAIR_ROW_LOAD_ROW_LOAD, 0, 1},
+            {"BadCall", NOP_RT_PAIR_ROW_LOAD_CALL_L, 0, 0},
+            {"BadFlag", NOP_RT_PAIR_ROW_BOOL_LOAD_JMP_FALSE, 0, 0},
+            {"BadSkip", NOP_RT_PAIR_ROW_LOAD_JMP_I64_EQ_TO_FOR, 0, 0}
+        };
+        for (const Case& c : cases)
+        {
+            const std::string label = std::string(c.name) + (debug ? " debug" : " normal");
+            const int function = program->FindFunction(c.name);
+            Check(function >= 0, label + " export");
+            if (function < 0) continue;
+            std::size_t pc = program->functions[function]._codePtr / sizeof(SVMOperation);
+            while (pc < stored.size() && !IsRowOperation(stored[pc].op) && stored[pc].op != NOP_RETURN) ++pc;
+            if (pc + 2 >= stored.size() || !IsRowOperation(stored[pc].op))
+            {
+                Check(false, label + " row instruction");
+                continue;
+            }
+            const SVMOperation& op = program->code[pc];
+            Check(op.op == (debug ? stored[pc].op : c.pair), label + " runtime opcode");
+            Check(FormatOperation(op) == FormatOperation(stored[pc]), label + " original disassembly");
+            if (c.pair == NOP_ROW_BOOL)
+                Check((op.argFlag & ROW_BOOL_STORE) && stored[pc+1].op == NOP_JMP_FALSE, "bool store before jump stays separate");
+            if (c.fault < 0)
+                Check(Same(Invoke(runtime, instance, c.name), Int(c.result)), label + " result");
+            else
+            {
+                auto call = runtime->Call(instance, c.name);
+                Check(call.invoke() == RunStatus::Failed, label + " index error");
+                const Error failure = call.error();
+                Check(failure.message.find("list index out of range on read") == 0 && !failure.stackTrace.empty() &&
+                    failure.stackTrace.front().instruction == static_cast<int>(pc) + c.fault, label + " failing instruction");
+                if (debug && c.fault == 1) Check(failure.line == 3, label + " second load source line");
+            }
+            if (std::strcmp(c.name, "SameRow") == 0) RowPairIndexAlias(runtime, bytes, pc, debug);
+        }
+        Check(Same(Invoke(runtime, instance, "Calls"), Int(1)), "failed row load skips the paired call");
+    }
+    if (instance) runtime->DestroyInstance(instance);
+    if (handle) runtime->DestroyProgram(handle);
+    if (program) program->Release();
+}
+
 // -32768은 부호를 바꾸면 16비트에 들어가지 않으므로 원래 상수 슬롯을 읽는다.
 static void ImmediateSubtraction(IRuntime* runtime, bool debug)
 {
@@ -1042,6 +1169,11 @@ static void StaticProfile(IRuntime* runtime)
 // 기본 opcode는 같아도 정의되지 않은 세부 연산을 이미지 로더가 받으면 안 된다.
 static void SubOperationImages(IRuntime* runtime)
 {
+    // 마지막 두 명령은 이미지에서 쓰므로 런타임 전용 구간 밖이다.
+    Check(!IsRuntimeOpcode(NOP_PREPARE_CALL) && IsRuntimeOpcode(NOP_RT_I64_ADD) &&
+        IsRuntimeOpcode(static_cast<eNOperation>(NOP_NONE - 1)) &&
+        !IsRuntimeOpcode(NOP_NONE) && !IsRuntimeOpcode(NOP_ERROR) && !IsRuntimeOpcode(NOP_MAX),
+        "runtime opcode interval excludes image sentinels");
     const char* source =
         "export int I(int a,int b){return a-b;}"
         "export float F(float a,float b){return a/b;}"
@@ -1113,6 +1245,7 @@ int main()
     {
         Arithmetic(runtime, debug);
         ImmediateSubtraction(runtime, debug);
+        RowPairs(runtime, debug);
         Comparisons(runtime, debug);
         Shapes(runtime, debug);
         ComparisonShapes(runtime, debug);

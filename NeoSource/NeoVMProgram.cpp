@@ -730,6 +730,22 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 previous = row.listType;
             }
         }
+        else if (magic == RowListMagic)
+        {
+            u32 count = 0;
+            if (!rowListAccesses.empty() || !ReadCount(ar, count) || !count || count > SHRT_MAX + 1u || count > code.size())
+                throw ImageLoadError{"Invalid row list access count"};
+            RequireImageCount(ar, count, sizeof(u32) + 2 * sizeof(short) + 2 * sizeof(u8), "Truncated row list access");
+            rowListAccesses.resize(count);
+            for (auto& access : rowListAccesses)
+            {
+                ReadRequired(ar, access.listType);
+                ReadRequired(ar, access.row); ReadRequired(ar, access.item);
+                ReadRequired(ar, access.field); ReadRequired(ar, access.flags);
+                if (!access.listType || (access.flags & ~(ROW_LIST_ROW_LOCAL | ROW_LIST_ITEM_LOCAL | ROW_LIST_FLOAT)))
+                    throw ImageLoadError{"Invalid row list access"};
+            }
+        }
         else if (magic == 0x4c4c4143)
         {
             u32 count = 0;
@@ -931,10 +947,43 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
     return true;
 }
 
+// 한 호출의 직접 인자를 만드는 구간에는 다른 호출이 없다. 구간을 한 번만 훑어 실제 소비하는 호출을 찾는다.
+// 숫자만 주고받는 직접 호출은 PREPARE_CALL이 생략되므로 피호출자의 서명으로도 검사해야 한다.
+static VAR_TYPE RowArgumentType(const CNeoVMProgram& program, const std::vector<int>& owners,
+    std::size_t i, int argument, const CallStoragePlan* prepared, std::size_t& nextCall)
+{
+    if (nextCall <= i)
+    {
+        nextCall = i + 1;
+        while (nextCall < program.code.size() && owners[nextCall] == owners[i])
+        {
+            const auto op = program.code[nextCall].op;
+            if (op == NOP_CALL || op == NOP_PTRCALL || op == NOP_NATIVECALL) break;
+            if (op == NOP_PREPARE_CALL || op == NOP_RETURN || op == NOP_ERROR || op == NOP_SWITCH) return VAR_NONE;
+            ++nextCall;
+        }
+        if (nextCall == program.code.size() || owners[nextCall] != owners[i]) return VAR_NONE;
+    }
+    const SVMOperation& call = program.code[nextCall];
+    const int count = call.op == NOP_PTRCALL ? call.n3 : call.n2;
+    if (argument <= 0 || argument > count) return VAR_NONE;
+    if (prepared && prepared->types.size() != static_cast<std::size_t>(count + 1)) return VAR_NONE;
+    if (call.op != NOP_CALL) return prepared ? prepared->types[argument] : VAR_NONE;
+    // 다음 명령들은 아직 검증 전이다. 잘못된 함수 번호나 인자 수로 슬롯 표를 읽지 않는다.
+    if (call.n1 < 0 || static_cast<std::size_t>(call.n1) >= program.functions.size()) return VAR_NONE;
+    const SFunctionTable& callee = program.functions[call.n1];
+    if (count != callee._argsCount) return VAR_NONE;
+    const VAR_TYPE type = callee._slotTypes[argument];
+    return prepared && prepared->types[argument] != type ? VAR_NONE : type;
+}
+
 // 피연산자 범위를 확인한 뒤에 호출한다. n3는 항상 지역 정수이고 호출 창과 반환 슬롯은 쓰지 않는다.
 // n2는 일반 목록과 구조체 자체도 List이므로 정확한 목록 타입의 필드표를 찾아야 한다.
-static bool ValidRowOperands(const CNeoVMProgram& program, const SFunctionTable& fun, const SVMOperation& op)
+static bool ValidRowOperands(const CNeoVMProgram& program, const std::vector<int>& owners, std::size_t i,
+    const CallStoragePlan* prepared, std::size_t& nextCall)
 {
+    const SFunctionTable& fun = program.functions[owners[i]];
+    const SVMOperation& op = program.code[i];
     if (op.n3 <= 0 || op.n3 >= fun._localAddCount || fun._slotTypes[op.n3] != VAR_INT) return false;
     const auto& storage = (op.argFlag & NEOS_ARG_N2_LOCAL) ? fun._storage : program.globalStorage;
     const SlotLayout* list = FindSlotLayout(storage, op.n2);
@@ -946,13 +995,35 @@ static bool ValidRowOperands(const CNeoVMProgram& program, const SFunctionTable&
     const bool local = (op.argFlag & NEOS_ARG_N1_LOCAL) != 0;
     const bool load = op.op == NOP_ROW_LOAD || (op.op == NOP_ROW_BOOL && !(op.argFlag & ROW_BOOL_STORE));
     if (load && !local) return false;
-    if (local && (op.n1 <= 0 || op.n1 >= fun._localAddCount)) return false;
-    const VAR_TYPE value = local ? fun._slotTypes[op.n1] : program.globalTypes[program.ConstantBase() + op.n1];
+    if (local && (op.n1 <= 0 || op.n1 == fun._localAddCount)) return false;
+    VAR_TYPE value;
+    if (!local) value = program.globalTypes[program.ConstantBase() + op.n1];
+    else if (op.n1 < fun._localAddCount) value = fun._slotTypes[op.n1];
+    else if (load) value = RowArgumentType(program, owners, i, op.n1 - fun._localAddCount, prepared, nextCall);
+    else return false;
     if (op.op == NOP_ROW_BOOL) return field == SlotKind::Bool && value == VAR_BOOL;
     if (field != SlotKind::Int && field != SlotKind::Float) return false;
     if (op.op == NOP_ROW_UPDATE && ((op.argFlag & ROW_UPDATE_FLOAT) != 0) != (field == SlotKind::Float))
         return false;
     return value == StorageValueType(field);
+}
+
+// n3는 슬롯이 아니다. 명령이 속한 함수에서 두 첨자를 따로 검사하고 수신 목록의 정확한 타입을 대조한다.
+static bool ValidRowListOperands(const CNeoVMProgram& program, const SFunctionTable& fun, const SVMOperation& op)
+{
+    if (op.n3 < 0 || static_cast<size_t>(op.n3) >= program.rowListAccesses.size()) return false;
+    const RowListAccess& access = program.rowListAccesses[op.n3];
+    const auto& storage = (op.argFlag & NEOS_ARG_N2_LOCAL) ? fun._storage : program.globalStorage;
+    const SlotLayout* list = FindSlotLayout(storage, op.n2);
+    if (!list || list->kind != SlotKind::List || list->typeId != access.listType) return false;
+    const auto valid = [&](short slot, bool local, VAR_TYPE kind) -> bool
+    {
+        if (local) return slot > 0 && slot < fun._localAddCount && fun._slotTypes[slot] == kind;
+        return program.IsGlobalOperand(slot) && program.globalTypes[program.ConstantBase() + slot] == kind;
+    };
+    return valid(access.row, (access.flags & ROW_LIST_ROW_LOCAL) != 0, VAR_INT) &&
+        valid(access.item, (access.flags & ROW_LIST_ITEM_LOCAL) != 0, VAR_INT) &&
+        valid(op.n1, (op.argFlag & NEOS_ARG_N1_LOCAL) != 0, (access.flags & ROW_LIST_FLOAT) ? VAR_FLOAT : VAR_INT);
 }
 
 // 저장된 명령 형식을 한 번 검증한다. 로드 후 치환용 opcode는 파일에서 받지 않고,
@@ -964,6 +1035,8 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         owners[2] < 0)
         return reject("Invalid script entry instructions");
     const u8 L1 = NEOS_ARG_N1_LOCAL, L2 = NEOS_ARG_N2_LOCAL, L3 = NEOS_ARG_N3_LOCAL;
+    const CallStoragePlan* prepared = nullptr;
+    std::size_t nextRowCall = 0;
     for (size_t i = 2; i < code.size(); ++i)
     {
         if (owners[i] < 0) return reject("Instruction outside function");
@@ -1086,9 +1159,17 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         case NOP_ROW_UPDATE:
         case NOP_ROW_BOOL:
             slots = 7; break;
+        case NOP_ROW_LIST:
+            if ((op.argFlag & ~(L1 | L2 | NEOS_OP_SUB_MASK)) ||
+                OperationSubCode(op.Code()) > static_cast<unsigned>(RowListOp::Sub))
+                return reject("Invalid row list flags");
+            slots = 3;
+            writes = OperationSubCode(op.Code()) == static_cast<unsigned>(RowListOp::Load) ? 1 : 0;
+            break;
         case NOP_PREPARE_CALL:
             if (op.argFlag || op.n1 < 0 || static_cast<std::size_t>(op.n1) >= fun._calls.size() || op.n23)
                 return reject("Invalid call preparation");
+            prepared = &fun._calls[op.n1];
             break;
         case NOP_NONE: break;
         case NOP_ERROR: terminal = true; break;
@@ -1183,7 +1264,10 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
                 !matches(op.n2 + 1, true, VAR_ARRAY) || !matches(op.n2 + 2, true, VAR_INT))
                 return reject("Invalid array write operands");
         }
-        if (rowOp && !ValidRowOperands(*this, fun, op)) return reject("Invalid scalar row operands");
+        if (rowOp && !ValidRowOperands(*this, owners, i, prepared, nextRowCall)) return reject("Invalid scalar row operands");
+        // 인자 삼항식의 JMP는 같은 호출 창 안에서 합류한다. 다음 인자도 준비된 타입을 사용한다.
+        if (argumentCount >= 0 || (terminal && !jump)) prepared = nullptr;
+        if (op.op == NOP_ROW_LIST && !ValidRowListOperands(*this, fun, op)) return reject("Invalid row list operands");
         // 고정 숫자 슬롯에 다른 타입을 쓰는 이미지는 실행 전에 거부한다.
         if (fixedCopy || checkedCode == NOP_LOADK)
         {
@@ -1493,6 +1577,8 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		{
 			if (owners[i] < 0 || owners[i] != owners[i + 1]) continue;
 			const eNOperation first = code[i].op, second = code[i + 1].op;
+			// bool 행 읽기와 쓰기는 같은 opcode다. 읽기만 쌍으로 만든다.
+			if (first == NOP_ROW_BOOL && (code[i].argFlag & ROW_BOOL_STORE)) continue;
 			bool grouped = false;
 			for (size_t r = 0; r < sizeof(chains) / sizeof(chains[0]) && !grouped; ++r)
 			{
@@ -1509,6 +1595,15 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 			for (size_t r = 0; r < sizeof(rules) / sizeof(rules[0]) && !grouped; ++r)
 			{
 				if (rules[r].first != first || rules[r].second != second) continue;
+				if (rules[r].pair == NOP_RT_PAIR_ROW_LOAD_SAME_ROW)
+				{
+					// 같은 목록 슬롯과 같은 색인 슬롯을 읽을 때만 행을 재사용한다.
+					// 첫 결과가 색인이나 지역 목록을 덮으면 다음 일반 쌍으로 두 번 조회한다.
+					const SVMOperation& a = code[i];
+					const SVMOperation& b = code[i + 1];
+					if (a.n2 != b.n2 || ((a.argFlag ^ b.argFlag) & NEOS_ARG_N2_LOCAL) || a.n3 != b.n3 ||
+						a.n1 == a.n3 || ((a.argFlag & NEOS_ARG_N2_LOCAL) && a.n1 == a.n2)) continue;
+				}
 				code[i].op = rules[r].pair;
 				++patched;
 				grouped = true;
@@ -1588,7 +1683,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	int byteCount = 0;
 	bool known = true;
 
-    const bool rowOp = IsRowOperation(v.op);
+    const bool rowOp = IsRowOperation(v.op) || v.op == NOP_ROW_LIST;
     switch (rowOp ? static_cast<OperationCode>(v.op) : v.Code())
 	{
 	case NOP_MOV:
@@ -1781,6 +1876,15 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
         outAssembly = FormatAsm("ROW_BOOL_%s %s, %s[S.%d].field(%d)", (v.argFlag & ROW_BOOL_STORE) ? "STORE" : "LOAD",
             context.operand(1).c_str(), context.operand(2).c_str(), v.n3, v.argFlag & ROW_BOOL_MASK);
         break;
+    case NOP_ROW_LIST:
+    {
+        const char* const names[] = { "LOAD", "STORE", "ADD", "SUB" };
+        const unsigned mode = OperationSubCode(v.Code());
+        byteCount = 8;
+        outAssembly = FormatAsm("ROW_LIST_%s %s, %s, access[%d]", mode < 4 ? names[mode] : "?",
+            context.operand(1).c_str(), context.operand(2).c_str(), v.n3);
+        break;
+    }
     case NOP_PREPARE_CALL:
         byteCount = OpFlagByteChars + 2;
         outAssembly = FormatAsm("PREPARE_CALL plan[%d]", v.n1); break;

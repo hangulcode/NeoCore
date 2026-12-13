@@ -369,19 +369,32 @@ NEOS_FORCEINLINE void ScalarContainerLoadAdd(VarInfo* accumulator, VarInfo* rece
     else accumulator->_float += found->_float;
 }
 
-// 행 참조는 이 명령 안에서만 사용한다. 저장할 때 기존 필드의 태그를 유지한다.
-template<eNOperation Op>
-NEOS_FORCEINLINE void ScalarRowAccess(const SVMOperation& op)
+// 쌍마다 오류 메시지 조립 코드가 반복되지 않도록 디스패치 루프 밖에 둔다.
+NEOS_NOINLINE void ScalarRowAccessError(bool nullList)
+{
+    if (nullList) SetErrorFormat(RTE_INDEX_READ, GetDataType(VAR_NONE).c_str());
+    else SetError(RTE_LIST_INDEX_READ);
+}
+
+// 행 포인터는 현재 명령 또는 같은 행의 연속 읽기 두 개에서만 빌린다.
+NEOS_FORCEINLINE ListInfo* ResolveScalarRow(const SVMOperation& op)
 {
     ListInfo* list = GetVarRaw2(op)->_lst;
     const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
-    if (!list) { SetErrorFormat(RTE_INDEX_READ, GetDataType(VAR_NONE).c_str()); return; }
-    if (index >= static_cast<NS_UINT>(list->_itemCount)) { SetError(RTE_LIST_INDEX_READ); return; }
+    if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return nullptr; }
     assert(list->_Bucket[index].GetType() == VAR_LIST);
     ListInfo* row = list->_Bucket[index]._lst;
+    if (!row) ScalarRowAccessError(false);
+    return row;
+}
+
+template<eNOperation Op>
+NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
+{
     const unsigned field = op.argFlag & RowFieldMask(Op);
-    if (!row || field >= static_cast<unsigned>(row->_itemCount)) { SetError(RTE_LIST_INDEX_READ); return; }
-    VarInfo* payload = GetVarRawF1(op);
+    if (field >= static_cast<unsigned>(row->_itemCount)) { ScalarRowAccessError(false); return false; }
+    // 로더가 숫자 읽기의 결과를 지역 슬롯 또는 호출 인자 창으로 제한한다.
+    VarInfo* payload = Op == NOP_ROW_LOAD ? GetVarRaw_L(op.n1) : GetVarRawF1(op);
     assert(row->_Bucket[field].GetType() == VAR_INT || row->_Bucket[field].GetType() == VAR_FLOAT ||
         row->_Bucket[field].GetType() == VAR_BOOL);
     VarInfo* member = row->_Bucket + field;
@@ -396,6 +409,45 @@ NEOS_FORCEINLINE void ScalarRowAccess(const SVMOperation& op)
         member->_float = (op.argFlag & ROW_UPDATE_SUB) ? member->_float - payload->_float : member->_float + payload->_float;
     else
         member->_int = (op.argFlag & ROW_UPDATE_SUB) ? NeoIntSub(member->_int, payload->_int) : NeoIntAdd(member->_int, payload->_int);
+    return true;
+}
+
+template<eNOperation Op>
+NEOS_FORCEINLINE bool ScalarRowAccess(const SVMOperation& op)
+{
+    ListInfo* row = ResolveScalarRow(op);
+    return row && ScalarRowField<Op>(row, op);
+}
+
+// 행과 목록은 이 명령 안에서만 빌린다. 안쪽 첨자 오류는 단순 저장만 쓰기 오류이고 복합 대입은 읽기 오류다.
+NEOS_NOINLINE void NumericRowListAccess(const SVMOperation& op)
+{
+    const auto& access = _pProgram->rowListAccesses[op.n3];
+    ListInfo* list = GetVarRaw2(op)->_lst;
+    const VarInfo* rowIndex = (access.flags & ROW_LIST_ROW_LOCAL) ? GetVarRaw_L(access.row) : GetVarRaw_G(access.row);
+    const NS_UINT index = static_cast<NS_UINT>(rowIndex->_int);
+    if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return; }
+    // 독립 바이트코드에는 구조체의 전체 타입 표가 없으므로 다른 종류의 값을 포인터로 해석하지 않는다.
+    const BoundaryValue& entry = list->_Bucket[index];
+    ListInfo* row = entry.GetType() == VAR_LIST ? entry._lst : nullptr;
+    if (!row || access.field >= row->_itemCount) { SetError(RTE_LIST_INDEX_READ); return; }
+    BoundaryValue* field = row->_Bucket + access.field;
+    if (field->GetType() != VAR_LIST) { SetError("cannot access a null list"); return; }
+
+    const RowListOp mode = static_cast<RowListOp>(op.argFlag & NEOS_OP_SUB_MASK);
+    VarInfo* item = (access.flags & ROW_LIST_ITEM_LOCAL) ? GetVarRaw_L(access.item) : GetVarRaw_G(access.item);
+    BoundaryValue* element = ScalarContainerElement<0>(field, item, mode == RowListOp::Store);
+    if (!element) return;
+    if (element->GetType() != ((access.flags & ROW_LIST_FLOAT) ? VAR_FLOAT : VAR_INT))
+    { SetError("invalid row list element type"); return; }
+    VarInfo* payload = GetVarRawF1(op);
+    VarInfo* target = element;
+    if (mode == RowListOp::Load) *payload = *target;
+    else if (mode == RowListOp::Store) *target = *payload;
+    else if (access.flags & ROW_LIST_FLOAT)
+        target->_float = mode == RowListOp::Sub ? target->_float - payload->_float : target->_float + payload->_float;
+    else
+        target->_int = mode == RowListOp::Sub ? NeoIntSub(target->_int, payload->_int) : NeoIntAdd(target->_int, payload->_int);
 }
 
 template<int Owner, bool Boolean>

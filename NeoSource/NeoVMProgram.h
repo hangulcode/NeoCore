@@ -83,6 +83,17 @@ inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, short slot)
 // 독립 바이트코드에는 전체 언어 타입표가 없다. 행 명령이 쓰는 목록 타입마다 앞 64개 필드의
 // 저장형만 2비트씩 기록한다. 0은 범위 밖 또는 전용 명령으로 접근할 수 없는 필드다.
 static const u32 RowLayoutsMagic = 0x53574f52; // ROWS
+// 두 첨자는 프레임 배치 후의 실제 슬롯이다. 포인터나 실행 중의 원소 주소를 캐시하지 않는다.
+static const u32 RowListMagic = 0x54534c52; // RLST
+struct RowListAccess
+{
+    u32 listType;
+    short row;
+    short item;
+    u8 field;
+    u8 flags;
+};
+
 struct ScalarRowLayout
 {
     u32 listType = 0;
@@ -329,6 +340,7 @@ public:
 	int							localOpCount = 0;  // PatchLocalOps 가 _L 로 바꾼 op 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
+    std::vector<RowListAccess> rowListAccesses;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
     std::vector<VAR_TYPE> globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치
     std::vector<VAR_TYPE> globalTypesFlagged; // globalTypes에 읽기 전용 비트를 더한 사본. 워커의 전역 뷰 전용.

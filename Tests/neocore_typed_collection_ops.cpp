@@ -702,6 +702,116 @@ void ListWrites(IRuntime& runtime, bool debug)
     }
 }
 
+// 독립 바이트코드의 필드 번호가 다른 목록으로 바뀌어도 참조를 숫자로 덮어쓰면 안 된다.
+void RowListElementMismatch(IRuntime& runtime, bool debug)
+{
+    std::vector<uint8_t> bytes;
+    NeoCore::StaticCompileResult checked;
+    const char* source = "struct R{list<int> a;list<string> b;};export int Probe(){"
+        "list<R> rows=[R([1],[\"text\"])];rows[0].a[0]=7;return 0;}";
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    for (std::size_t i = 0; i + 16 <= bytes.size(); ++i)
+    {
+        u32 magic;
+        std::memcpy(&magic, bytes.data() + i, sizeof(magic));
+        if (magic != RowListMagic) continue;
+        bytes[i + 14] = 1;
+        Error error;
+        const auto program = runtime.LoadProgram(bytes, &error);
+        if (!program) { Check(!error.ok(), "invalid inner field image rejected"); return; }
+        const auto instance = runtime.CreateInstance(program);
+        const Outcome result = Invoke(runtime, instance, "Probe");
+        Check(result.status == RunStatus::Failed && result.error.message.find("invalid row list element type") != std::string::npos,
+            "raw row list store rejects reference elements");
+        runtime.DestroyInstance(instance);
+        runtime.DestroyProgram(program);
+        return;
+    }
+    Check(false, "inner field store emits row list metadata");
+}
+
+void RowLists(IRuntime& runtime, bool debug)
+{
+    RowListElementMismatch(runtime, debug);
+    // 같은 목록을 공유하는 행, 슬롯 재배치, 동적 첨자와 상수 첨자, 정수 넘침을 함께 검사한다.
+    Compare(runtime, "struct R{string label;list<int> q;list<float> f;};"
+        "export float Probe(){list<int> q=[2,5];list<R> rows=[R(\"a\",q,[1.0]),R(\"b\",q,[2.0])];"
+        "int i=1;string label=\"a\";int j=0;rows[i].q[j]=4;rows[0].q[j]+=3;rows[i].q[0]-=2;"
+        "rows[i].f[j]=5.5;rows[i].f[j]+=3;rows[i].f[j]-=1.25;"
+        "if(rows[0].label!=label||q[1]!=5||rows[0].f[j]!=1.0)return -1;"
+        "return rows[i].f[j]+rows[0].q[0]+q[0];}", Float(17.25), debug, "row lists preserve aliases and adjacent fields");
+    Compare(runtime, "struct R{list<int> q;};export int Probe(){list<R> rows=[R([9223372036854775807])];"
+        "rows[0].q[0]+=1;return rows[0].q[0];}", Int((std::numeric_limits<std::int64_t>::min)()), debug, "row list integer wrap");
+    Compare(runtime, "struct R{list<int> q;};list<R> rows=[R([1])];int j=0;"
+        "int Swap(){rows[0]=R([30]);return 4;}export int Probe(){rows[0].q[j]+=Swap();return rows[0].q[j];}",
+        Int(34), debug, "row list RHS replaces row before lookup");
+    Compare(runtime, "struct R{list<int> q;};list<int> q=[2];list<R> rows=[R(q)];"
+        "int Key(){rows[0].q=[7];return 0;}export int Probe(){rows[0].q[Key()]+=1;return q[0]*10+rows[0].q[0];}",
+        Int(37), debug, "row list receiver retained across inner index call");
+    Compare(runtime, "struct R{list<int> q;};export int Probe(){list<R> rows=[R([2])];int j=0;"
+        "int n=(rows[0].q[j]+=5);rows[0].q[j]=4;return n*10+rows[0].q[j];}",
+        Int(74), debug, "consumed row list assignment result preserved");
+    // 외부 조회 오류가 우선이며 내부 복합 대입은 읽기에 먼저 실패한다.
+    struct Failure { const char* rows; const char* statement; const char* message; };
+    const Failure cases[] = {
+        {"null", "rows[0].q[0]=7;", "cannot read by index"},
+        {"[]", "rows[0].q[0]=7;", "list index out of range on read"},
+        {"[R(null)]", "rows[0].q[0]+=7;", "cannot access a null list"},
+        {"[R([1])]", "rows[0].q[4294967296]-=7;", "list index out of range on read"},
+        {"[R([1])]", "rows[0].q[1]=7;", "list index out of range on assign"},
+        {"[R([1])]", "int i=-1;int n=rows[0].q[i];", "list index out of range on read"}
+    };
+    for (const auto& failure : cases)
+    {
+        const std::string source = std::string("struct R{list<int> q;};\nexport int Probe(){list<R> rows=") +
+            failure.rows + ";\n" + failure.statement + "\nreturn 0;}\nexport int Recovery(){return 29;}";
+        const Outcome result = Run(runtime, source, debug, true, "row list error");
+        Check(result.valid && result.status == RunStatus::Failed && result.error.message.find(failure.message) != std::string::npos &&
+            (!debug || result.error.line == 3), std::string(failure.statement) + ": " + result.error.message);
+    }
+
+    std::vector<uint8_t> bytes;
+    NeoCore::StaticCompileResult checked;
+    const char* source = "struct R{list<float> q;};export float Probe(list<R> rows,int i,int j,float v,list<int> other){"
+        "rows[i].q[j]=v;rows[i].q[j]+=v;rows[i].q[j]-=v;return rows[i].q[j];}";
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    const auto ops = Operations(bytes);
+    int count = 0;
+    for (std::size_t i = 0; i < ops.size(); ++i)
+    {
+        const auto& op = ops[i];
+        if (op.op != NOP_ROW_LIST) continue;
+        ++count;
+        SVMOperation bad = op;
+        bad.n3 = -1; RejectInstruction(runtime, bytes, i, bad, "row list invalid access id");
+        bad = op; bad.n2 = 5; RejectInstruction(runtime, bytes, i, bad, "row list wrong list type");
+        bad = op; bad.n1 = 3; RejectInstruction(runtime, bytes, i, bad, "row list wrong payload type");
+        bad = op; bad.argFlag |= NEOS_OP_MODIFIER; RejectInstruction(runtime, bytes, i, bad, "row list unexpected modifier");
+    }
+    Check(count == 4, "one row list instruction per numeric access");
+    // 표가 가리키는 슬롯은 번호뿐 아니라 소유 함수의 타입까지 검증해야 한다.
+    for (std::size_t i = 0; i + 16 <= bytes.size(); ++i)
+    {
+        u32 magic;
+        std::memcpy(&magic, bytes.data() + i, sizeof(magic));
+        if (magic != RowListMagic) continue;
+        // 첫 슬롯은 매직 4바이트, 개수 2바이트, 목록 타입 4바이트 뒤에 온다.
+        for (const int offset : {10, 12})
+        {
+            std::vector<uint8_t> invalid = bytes;
+            const short bad = offset == 10 ? 4 : 0;
+            std::memcpy(invalid.data() + i + offset, &bad, sizeof(bad));
+            Error error;
+            ProgramHandle loaded = runtime.LoadProgram(invalid, &error);
+            Check(!loaded && error.message.find("Invalid row list operands") != std::string::npos,
+                "row list rejects float index and return slot");
+            if (loaded) runtime.DestroyProgram(loaded);
+        }
+        return;
+    }
+    Check(false, "row list image table emitted");
+}
+
 void MapCompounds(IRuntime& runtime, bool debug)
 {
     const char* operators[] = {"+=", "-=", "*=", "/="};
@@ -847,6 +957,7 @@ int main()
         Values(*runtime, debug);
         Order(*runtime, debug);
         ListWrites(*runtime, debug);
+        RowLists(*runtime, debug);
         Sets(*runtime, debug);
         MapCompounds(*runtime, debug);
         Errors(*runtime, debug);

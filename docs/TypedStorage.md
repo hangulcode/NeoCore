@@ -114,8 +114,11 @@ Image version 0170 introduced direct access to an `int`, `float` or `bool` field
 a script struct in a list. Enum fields use the same storage as `int`. For
 eligible expressions such as `rows[i].hp` and
 `rows[i].active = true`, a single instruction looks up the row and reads or
-writes the field. The VM borrows the row only for that instruction, avoiding
-an owning temporary. Writes still evaluate the right-hand side first, then
+writes the field. The VM borrows the row within a single dispatch, avoiding
+an owning temporary. A scalar field read can write directly into a call argument
+slot once no later argument can call another function. The loader checks that
+slot against the actual call's arity and the function signature or prepared
+argument layout. An earlier argument before a nested call retains its temporary. Writes still evaluate the right-hand side first, then
 the list and index once each. Null and bounds checks, integer wrapping and
 whole-struct copy semantics are unchanged.
 
@@ -128,14 +131,30 @@ and the zero-based field number fits the encoding.
 | Read or assign a `bool` | 0–31 |
 | Update a numeric field with a standalone `+=` or `-=` statement | 0–15 |
 
-Larger field numbers, nested fields, reference fields and compound assignments
-whose results are used keep the existing access sequence. The encoding does
-not restrict the number of fields a script may declare.
+Other field numbers and assignments whose results are used retain the general
+access sequence where a single operation cannot preserve their semantics.
+The encoding does not restrict the number of fields a script may declare.
 
 The `ROWS` chunk encodes the storage kind of each addressable field in two
 bits, covering up to the first 64 fields of a row. The loader checks the
 operands and field access against the saved layout. Loading a full program
 image also checks that layout against the static type table.
+
+Version 0175 adds `ROW_LIST` for an indexed numeric list field such as
+`rows[i].items[j]`. A single instruction handles a read or a standalone
+`=`, `+=` or `-=` on an `int` or `float` element. The outer list must be a
+variable, and both indices must be simple variable or integer literal reads.
+Effectful indices, other element types and assignments used as expressions
+retain the general sequence. A write evaluates its right-hand side before
+looking up the current row. The existing inner list is updated in place,
+including through aliases. Both levels still check null and index bounds.
+
+The optional `RLST` image chunk records the outer list type, two index slots,
+zero-based field number (0–255) and storage flags. A signed 16-bit instruction
+operand selects a descriptor. After 32,768 descriptors further accesses use the
+general sequence. The loader checks the slots against the owning frame and
+globals. A full program image must also match the declared field and element
+types. No instance or row pointer is saved in the table.
 
 String concatenation reuses the destination's buffer when the destination holds a
 string that nothing else references (reference count one, not interned) and the
@@ -305,9 +324,8 @@ the typed IR as literals, like string constants; as untyped legacy expressions t
 were assumed to have side effects, which copied every local read before them and
 the receiving global container of an indexed access such as `g[f * K + r] = v`.
 Payload copies from a global variable or the constant pool into a local slot have
-their own load-time opcode, and a pair's first instruction is restricted to
-operations that cannot fail, transfer control or re-enter the VM (`IsPairFirstOpcode`,
-checked by the loader); the generic policy copy is no longer paired. Reads of
+their own load-time opcode, and the loader restricts the first operation of a pair to the safe or
+guarded cases below. Generic policy copies are not paired. Reads of
 `int`, `float` and `bool` arrays run inside the dispatch loop instead of calling an
 out-of-line handler. A comparison of a `bool` with a `true`/`false` constant compiles
 to a test of the value itself (`x == true` is `x`, `x == false` is `!x`), and a
@@ -329,10 +347,15 @@ current lists; earlier pairs that the profiles no longer showed were removed):
 - Every instruction but the last must be unable to transfer control or re-enter
   the VM. It is either unable to fail (`IsPairFirstOpcode`: payload copies,
   immediates, wrapping integer arithmetic, float arithmetic, pure math natives) or
-  a scalar array read or write (`IsPairGuardedFirst`), in which case the handler
-  continues only after the access succeeded; a null array or an index error ends
-  the group with the same error as the single instruction. The loader checks every
-  rule against these two predicates.
+  a checked scalar array access or struct-list field read
+  (`IsPairGuardedFirst`). The handler continues only after the access succeeds.
+  A null receiver or an index error ends the group at the failing instruction.
+  The loader checks every rule against these two predicates.
+- A numeric row read can precede a second numeric row read, a local call or an
+  integer equality branch to a loop test. Two adjacent reads reuse the row only
+  when the list and index slots match and the first result overwrites neither.
+  Both fields are checked in order. A boolean row read can precede a false
+  branch. Boolean stores never start this pair.
 - A conditional jump whose target is a range-loop test (`if (...) continue;`, an
   `if` that ends the loop body) performs the test in place when it jumps; integer
   equality and float less-than have this form.
@@ -343,9 +366,17 @@ current lists; earlier pairs that the profiles no longer showed were removed):
   shared copy of it. The plain `JMP_FOR` and array-read handlers keep their own
   bodies: as join points their fast paths picked up register reloads for the
   worst incoming path.
-- Version 0174 keeps one-byte opcodes and eight-byte instructions. Its 95
-  base opcodes and 81 `NOP_RT_*` specializations use 176 of the 255 values
-  allowed by `NOP_MAX <= 255`, leaving 79 available. The loader resolves the
+- Keep the final three entries of `eNOperation` in the order `NOP_NONE`,
+  `NOP_ERROR`, `NOP_MAX`. The first two are image instructions. The last
+  denotes the count and is never dispatched. Only the half-open interval
+  `[NOP_RT_BEGIN, NOP_NONE)` is reserved for runtime specializations.
+  Add image operations before this interval and runtime variants inside it.
+  Keep switch cases in numeric order after macro expansion, with
+  `default` last. Moving either image instruction changes its encoded byte,
+  so update the image version when changing the runtime opcode count too.
+- Version 0175 keeps one-byte opcodes and eight-byte instructions. Its 96
+  base opcodes and 86 `NOP_RT_*` specializations use 182 of the 255 values
+  allowed by `NOP_MAX <= 255`, leaving 73 available. The loader resolves the
   name in a function-style `NATIVECALL` to an API index and marks it linked.
   Saved images cannot supply that linked form. The compiler already requires
   integer range-loop bounds and steps, so they need no conversion instruction.

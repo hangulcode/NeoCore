@@ -250,8 +250,10 @@ generated helper bodies still use the transitional statement compiler.
 
 Scalar list, map, array and compact-array accesses retain the checked receiver,
 key, value and evaluation order in IR. They emit typed load/store primitives;
-scalar struct fields use the same storage primitives. Each typed primitive is
-dispatched individually; there is no instruction-fusion pass. A general scalar
+eligible struct-list fields use checked row operations. Numeric elements of
+list fields can use one operation for a read or a standalone assignment,
+addition or subtraction. See [Typed storage](TypedStorage.md) for the matching
+conditions and the load-time groups used by non-debug execution. A general scalar
 fusion pass (`FUSED` roots with `EXTEND` slots executed outside the dispatch loop)
 existed between image versions `0160` and `0162` and was removed in version
 `0163`: paired measurements on 2026-11-08 showed that its execution plan cost
@@ -310,9 +312,9 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0174` only. The new
-opcode numbering and sub-operations require recompiling modules built
-with `0173` or earlier from source. The outer image container with the
+The compiler and loader use backend image version `0175` only. The new
+row-list opcode, operand rules and metadata require recompiling modules built
+with `0174` or earlier from source. The outer image container with the
 static type table remains at version 4. Enum type entries store member
 names and signed 64-bit codes. Source mappings mark shared helpers so
 their failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
@@ -1113,7 +1115,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0174`. Existing `map.get` calls must be
+backend version `0175`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

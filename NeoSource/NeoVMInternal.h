@@ -230,6 +230,8 @@ enum eNOperation : OpType
     NOP_ROW_UPDATE,
     // 불리언은 필드 번호 5비트, 쓰기 여부 1비트. 값만 복사하지 않고 상위 바이트도 정리한다.
     NOP_ROW_BOOL,
+    // n1은 숫자 값, n2는 구조체 목록, n3는 두 첨자와 필드를 담은 표의 번호다.
+    NOP_ROW_LIST,
 #define NEOCORE_SCALAR_ENUM(O, I, S) \
     NOP_##O##_NUMBER_LOAD, NOP_##O##_I64_STORE, NOP_##O##_F64_STORE, \
     NOP_##O##_BOOL_LOAD, NOP_##O##_BOOL_STORE, NOP_##O##_I64_LOAD_ADD, NOP_##O##_F64_LOAD_ADD,
@@ -239,13 +241,9 @@ enum eNOperation : OpType
 #undef NEOCORE_AGGREGATE_ENUM
 	// 인자 평가가 끝난 뒤 호출 창의 고정 배치와 수명을 선택한다.
 	NOP_PREPARE_CALL,
-	NOP_NONE,
-	NOP_ERROR,
 
 	// 아래는 런타임 전용 opcode다. PatchLocalOps가 숫자 계열의 (기본 opcode, 세부 연산, 제자리 여부)를
 	// 펼쳐 만들며 이미지에는 없다. 표기와 검증은 NormalizeRuntimeOp으로 이미지 형식으로 되돌린다.
-	// 경계 표시는 번호를 차지하지 않는다(마지막 이미지 opcode와 같은 값).
-	NOP_RT_BEGIN = NOP_ERROR,
 #define NEOCORE_RT_ENUM_ARITH(T, N, S) NOP_RT_##T##_##N, NOP_RT_##T##_##N##2,
 	NEOCORE_RUNTIME_I64_ARITH(NEOCORE_RT_ENUM_ARITH)
 	NEOCORE_RUNTIME_F64_ARITH(NEOCORE_RT_ENUM_ARITH)
@@ -291,8 +289,14 @@ enum eNOperation : OpType
 	NEOCORE_RUNTIME_CHAINS(NEOCORE_RT_ENUM_CHAIN)
 #undef NEOCORE_RT_ENUM_CHAIN
 
+	// 이 둘은 이미지에도 기록한다. 새 실행 전용 명령은 항상 NOP_NONE 앞에 넣는다.
+	NOP_NONE,
+	NOP_ERROR,
 	NOP_MAX,
 }; // Operation length
+// 별도의 명령 번호를 쓰지 않는 실행 전용 구간 [NOP_RT_BEGIN, NOP_NONE).
+constexpr eNOperation NOP_RT_BEGIN = NOP_RT_I64_ADD;
+static_assert(NOP_NONE + 1 == NOP_ERROR && NOP_ERROR + 1 == NOP_MAX, "Keep NONE and ERROR immediately before MAX");
 static_assert(NOP_MAX <= 255, "Runtime opcodes must fit the one-byte instruction field");
 
 // 행 명령은 n3 위치 비트까지 사용하므로 일반적인 Code()의 하위 4비트로 해석하지 않는다.
@@ -305,6 +309,11 @@ static const u8 ROW_BOOL_STORE = 0x20;
 inline bool IsRowOperation(eNOperation op) { return op >= NOP_ROW_LOAD && op <= NOP_ROW_BOOL; }
 constexpr u8 RowFieldMask(eNOperation op)
 { return op == NOP_ROW_BOOL ? ROW_BOOL_MASK : op == NOP_ROW_UPDATE ? ROW_UPDATE_MASK : ROW_NUMBER_MASK; }
+
+enum class RowListOp : u8 { Load, Store, Add, Sub };
+static const u8 ROW_LIST_ROW_LOCAL = 1;
+static const u8 ROW_LIST_ITEM_LOCAL = 2;
+static const u8 ROW_LIST_FLOAT = 4;
 
 enum class ArithmeticOp : u8 { Add, Sub, Mul, Div, Mod, BitAnd, BitOr, BitXor, ShiftLeft, ShiftRight, Neg };
 enum class ComparisonOp : u8 { Equal, Less, LessEqual, NotEqual, Greater, GreaterEqual };
@@ -449,7 +458,7 @@ inline eNOperation RuntimeOpcode(OperationCode meaning, bool update)
     default: return NOP_NONE;
     }
 }
-inline bool IsRuntimeOpcode(eNOperation op) { return op > NOP_RT_BEGIN && op < NOP_MAX; }
+inline bool IsRuntimeOpcode(eNOperation op) { return op >= NOP_RT_BEGIN && op < NOP_NONE; }
 
 inline const TypedOpInfo* TypedOperations(unsigned& count)
 {
@@ -707,7 +716,8 @@ inline bool IsPairFirstOpcode(eNOperation op)
 // 오류 트랩만 세운다. 이 명령 뒤에 다른 명령을 잇는 핸들러는 성공을 확인한 뒤에만 다음 명령을 실행해야 한다.
 inline bool IsPairGuardedFirst(eNOperation op)
 {
-    return op == NOP_ARRAY_I64_GET || op == NOP_ARRAY_F64_GET || op == NOP_ARRAY_BOOL_GET || op == NOP_ARRAY_I64_STORE;
+    return op == NOP_ARRAY_I64_GET || op == NOP_ARRAY_F64_GET || op == NOP_ARRAY_BOOL_GET ||
+        op == NOP_ARRAY_I64_STORE || op == NOP_ROW_LOAD || op == NOP_ROW_BOOL;
 }
 // 쌍 명령이면 첫 명령의 opcode, 아니면 그대로. 표기가 첫 명령의 형식(즉값 n3 등)을 알아야 할 때 쓴다.
 inline eNOperation PairFirstRuntimeOpcode(eNOperation op)
@@ -749,7 +759,7 @@ inline eNOperation ImmediateRuntimeOpcode(eNOperation runtime, NS_INT value)
 // 정의되지 않은 세부 코드는 그대로 두어 이미지 검사에서 거부한다.
 inline OperationCode OperandLayoutCode(const SVMOperation& op)
 {
-    if (IsRowOperation(op.op) || op.Code() == OP_LIST_ALLOC || op.Code() == OP_JMP_RANGE_OUTSIDE ||
+    if (IsRowOperation(op.op) || op.op == NOP_ROW_LIST || op.Code() == OP_LIST_ALLOC || op.Code() == OP_JMP_RANGE_OUTSIDE ||
         ((op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE) &&
          OperationSubCode(op.Code()) <= static_cast<unsigned>(ComparisonOp::GreaterEqual)))
         return static_cast<OperationCode>(op.op);

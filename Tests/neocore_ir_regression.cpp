@@ -515,6 +515,65 @@ void ScalarRowImage(IRuntime& runtime, bool debug)
     Check(loads == 1 && stores == 2 && updates == 2 && bools == 2, "one fused opcode per row access");
 }
 
+void ScalarRowArguments(IRuntime& runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "struct Row{int hp;float x;bool alive;};"
+        "int Wide(int a,int b,int c,int d){return a+b+c+d;}"
+        "int Mix(int hp,float x,bool alive){if(alive&&x==2.5)return hp;return -1;}"
+        "export int Probe(){int i=0;int n=Wide(1,2,3,4);list<Row> rows=[Row(n,2.5,true)];"
+        "return Mix(rows[i].hp,rows[i].x,rows[i].alive);}", checked), "row argument fixture");
+    if (!checked.success) return;
+    std::vector<uint8_t> bytes;
+    Error error = runtime.CompileToBytecode(Description(checked, debug), bytes);
+    Check(error.ok(), "row argument image: " + error.message);
+    if (!error.ok()) return;
+    ProgramHandle program = runtime.LoadProgram(bytes, &error);
+    Check(bool(program), "valid row arguments: " + error.message);
+    if (!program) return;
+    InstanceHandle instance = runtime.CreateInstance(program);
+    Check(bool(instance), "row argument instance");
+    if (instance)
+    {
+        const Value result = Invoke(runtime, instance, "Probe");
+        Check(result.status == RunStatus::Completed && result.integer == 10, "row arguments reach the callee");
+        runtime.DestroyInstance(instance);
+    }
+    runtime.DestroyProgram(program);
+
+    SNeoVMHeader header;
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    // 세 필드를 차례로 인자 창에 읽어 MOV 없이 호출한다. 저장 이미지에서도 같은 슬롯 계약을 지켜야 한다.
+    SVMOperation ops[4];
+    for (std::size_t offset = 2 * sizeof(SVMOperation); offset + sizeof(ops) <= static_cast<std::size_t>(header._iCodeSize);
+        offset += sizeof(SVMOperation))
+    {
+        std::memcpy(ops, bytes.data() + sizeof(header) + offset, sizeof(ops));
+        if (ops[0].op != NOP_ROW_LOAD || ops[1].op != NOP_ROW_LOAD || ops[2].op != NOP_ROW_BOOL ||
+            ops[3].op != NOP_CALL || ops[3].n2 != 3) continue;
+        const int first = ops[0].n1;
+        Check(ops[1].n1 == first + 1 && ops[2].n1 == first + 2, "consecutive row argument slots");
+        const auto reject = [&](int index, int slot, const char* label) {
+            SVMOperation bad = ops[index];
+            bad.n1 = static_cast<short>(slot);
+            std::vector<uint8_t> invalid = bytes;
+            std::memcpy(invalid.data() + sizeof(header) + offset + index * sizeof(bad), &bad, sizeof(bad));
+            ProgramHandle loaded = runtime.LoadProgram(invalid, &error);
+            Check(!loaded && error.message.find("Invalid scalar row operands") != std::string::npos,
+                std::string(label) + ": " + error.message);
+            if (loaded) runtime.DestroyProgram(loaded);
+        };
+        reject(0, first - 1, "row load into window return slot");
+        reject(0, first + 1, "integer field into float argument");
+        reject(2, first, "boolean field into integer argument");
+        // Wide 덕분에 프레임에는 네 번째 인자 칸이 있지만 Mix에는 없다.
+        reject(0, first + 3, "row argument beyond actual call arity");
+        return;
+    }
+    Check(false, "three direct row loads followed by call without MOV");
+}
+
 void IndexedFieldMetadata(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult valid;
@@ -778,6 +837,21 @@ void ScalarWrites(IRuntime& runtime, bool debug)
             1, "integer increments preserve wrapping behavior"},
         {"export int Probe(){Vector3 value=Vector3(16777216.0,0.0,0.0);value.x+=-16777215.5;if(value.x==0.5)return 1;return 0;}",
             1, "local vector component compound computes in binary64 before float32 storage"},
+        // 중간 호출이 창을 재사용하고 행을 바꾼다. 앞 인자는 옛 값, 뒤 인자는 새 값이어야 한다.
+        {"struct Row{int n;};list<Row> rows=[Row(2)];int Swap(int x){rows[0]=Row(9);return x;}"
+            "int Join(int a,int b,int c){return a*100+b*10+c;}export int Probe(){int i=0;"
+            "return Join(rows[i].n,Swap(4),rows[i].n);}", 249, "row arguments around a nested call"},
+        {"struct Row{int n;bool ok;};int Read(string s,int n,bool ok){if(ok)return s.len()+n;return 0;}"
+            "export int Probe(){list<Row> rows=[Row(8,true)];int i=0;fn(string,int,bool)->int f=Read;"
+            "return Read(\"abc\",rows[i].n,rows[i].ok)+f(\"de\",rows[i].n,rows[i].ok);}",
+            21, "row arguments in prepared direct and indirect calls"},
+        // 앞 삼항식의 분기 점프가 뒤쪽 행 인자의 내장 호출 계획을 지우면 안 된다.
+        {"import math;struct R{float x;};int Test(bool b){list<R> rows=[R(3.0)];int i=0;"
+            "return int(math.Min(b?1.0:2.0,rows[i].x));}export int Probe(){return Test(true)*10+Test(false);}",
+            12, "row argument after branching native argument"},
+        {"struct R{int n;};int Test(bool b){list<R> rows=[R(2)];int i=0;string s=\"abcd\";"
+            "return s.sub(b?0:1,rows[i].n)==\"bc\"?1:0;}export int Probe(){return Test(true)*10+Test(false);}",
+            1, "row argument after branching method argument"},
         {"struct Stats{int hp;};struct Ship{Stats stats;float fuel;};export int Probe(){"
             "list<Ship> ships=[Ship(Stats(10),1.5)];Ship copy=ships[0];"
             "int a=ships[0].stats.hp++;int b=++ships[0].stats.hp;int c=(ships[0].stats.hp+=3);"
@@ -1160,7 +1234,7 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173" })
+        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174" })
         {
             header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));
@@ -1554,6 +1628,7 @@ int main()
         ConditionalMetadata(*runtime, debug);
         MapMetadata(*runtime, debug);
         ScalarRowImage(*runtime, debug);
+        ScalarRowArguments(*runtime, debug);
         IndexedFieldMetadata(*runtime, debug);
         InvalidStorageMetadata(*runtime, debug);
         InvalidCallMetadata(*runtime, debug);

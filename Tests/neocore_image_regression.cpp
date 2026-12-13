@@ -263,6 +263,29 @@ void RowLayoutMismatch(bool debug)
         "row metadata checked against the public type registry: " + error.message);
 }
 
+void RowListMismatch(bool debug)
+{
+    using namespace NeoCore;
+    Error error;
+    // 내부 슬롯과 명령은 일치하지만 외부 타입표의 안쪽 목록 원소형만 다른 이미지를 만든다.
+    const auto fixture = [&](const char* type) -> Image::Data {
+        auto source = Program::Compile(std::string("struct R{list<") + type +
+            "> q;};export void Write(list<R> rows,int i,int j){rows[i].q[j]=1;}", error, "lists.nc", debug);
+        Require(source && error.ok(), "compile row list metadata fixture: " + error.message);
+        Image::Data data;
+        const auto bytes = Save(*source);
+        Require(Program::LoadImage(bytes, error) && error.ok(), "valid row list image: " + error.message);
+        Require(Image::Read(bytes, nullptr, data, error), "read row list image");
+        return data;
+    };
+    Image::Data data = fixture("int");
+    data.bytecode = fixture("float").bytecode;
+    std::vector<std::uint8_t> rebuilt;
+    Require(Image::Write(data, nullptr, rebuilt, error), "write mismatched row list image");
+    Require(!Program::LoadImage(rebuilt, error) && error.message.find("row list") != std::string::npos,
+        "row list image rejects mismatched field metadata: " + error.message);
+}
+
 void MalformedImages()
 {
     NeoCore::Error error;
@@ -326,7 +349,7 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); }
+        for (bool debug : {false, true}) { RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
         MalformedImages();
         std::printf("NeoCore image regression passed: %d checks\n", checks);
         return 0;

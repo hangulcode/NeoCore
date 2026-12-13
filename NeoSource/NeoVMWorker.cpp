@@ -2338,7 +2338,6 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_CELL_SET: TypedCellSet(OP); break;
 	case NOP_ARRAY_NEW: DispatchArray<true>(OP); break;
 	case NOP_ARRAY_SET: DispatchArray<false>(OP); break;
-	case NOP_NONE:          handle_NONE(OP); break;
 	default:
 		SetError(RTE_UNKNOWN_OP);
 		break;
@@ -2481,6 +2480,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_ROW_STORE: ScalarRowAccess<NOP_ROW_STORE>(OP); break;
 		case NOP_ROW_UPDATE: ScalarRowAccess<NOP_ROW_UPDATE>(OP); break;
 		case NOP_ROW_BOOL: ScalarRowAccess<NOP_ROW_BOOL>(OP); break;
+		case NOP_ROW_LIST: NumericRowListAccess(OP); break;
 		NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_OWNER_DISPATCH)
 		NEOCORE_SCALAR_ARRAY_STORE(I64, Int)
 		NEOCORE_SCALAR_ARRAY_STORE(F64, Float)
@@ -2488,9 +2488,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		NEOCORE_SCALAR_ARRAY_STORE(I32, Int32)
 		NEOCORE_SCALAR_ARRAY_STORE(F32, Float32)
 		case NOP_PREPARE_CALL: SelectCallPlan(OP.n1); break;
-		case NOP_ERROR:
-			handle_ERROR(OP);
-			return false;
 		// 로드가 펼친 런타임 opcode. 세부 연산이 템플릿 인자라 switch 한 번으로 끝난다.
 #define NEOCORE_RT_CASE_ARITH(T, N, S) \
 		case NOP_RT_##T##_##N: T##ArithmeticRT<ArithmeticOp::S, false>(OP); break; \
@@ -2538,7 +2535,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			break;
 		// 대상이 JMP_FOR인 조건 점프(로드가 확인). 점프했으면 그 자리의 반복 점검을 디스패치 없이 이어서 한다.
 		// 떨어졌으면(코드 위치가 그대로면) 아무것도 더 하지 않는다. 거리 0인 점프는 떨어진 것과 같은 자리다.
-		// ARRAY_I64_GET_JMP_I64_EQ_TO_FOR가 비교 명령 포인터로 합류한다.
+		// 배열이나 구조체 행을 읽은 쌍도 비교 명령 포인터로 합류한다.
 		case NOP_RT_JMP_I64_EQ_TO_FOR: pairedOp = &OP;
 		jump_i64_eq_to_for:
 		{
@@ -2636,6 +2633,34 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			if (!GetVarRaw2(next)->_bl) SetCodeIncPtr(next.n1);
 			break;
 		}
+		// 첫 번째 행 읽기가 실패하면 GetOP()를 부르지 않아 오류 트랩과 오류 위치를 보존한다.
+		case NOP_RT_PAIR_ROW_LOAD_JMP_I64_EQ_TO_FOR:
+			if (!ScalarRowAccess<NOP_ROW_LOAD>(OP)) break;
+			pairedOp = GetOP();
+			goto jump_i64_eq_to_for;
+		case NOP_RT_PAIR_ROW_LOAD_CALL_L:
+			if (!ScalarRowAccess<NOP_ROW_LOAD>(OP)) break;
+			pairedOp = GetOP();
+			goto call_local;
+		case NOP_RT_PAIR_ROW_LOAD_SAME_ROW:
+		{
+			// 첫 필드를 기록한 뒤에만 둘째로 진행해 범위 오류 위치를 지킨다.
+			ListInfo* row = ResolveScalarRow(OP);
+			if (!row || !ScalarRowField<NOP_ROW_LOAD>(row, OP)) break;
+			ScalarRowField<NOP_ROW_LOAD>(row, *GetOP());
+			break;
+		}
+		case NOP_RT_PAIR_ROW_LOAD_ROW_LOAD:
+			if (!ScalarRowAccess<NOP_ROW_LOAD>(OP)) break;
+			ScalarRowAccess<NOP_ROW_LOAD>(*GetOP());
+			break;
+		case NOP_RT_PAIR_ROW_BOOL_LOAD_JMP_FALSE:
+		{
+			if (!ScalarRowAccess<NOP_ROW_BOOL>(OP)) break;
+			const SVMOperation& next = *GetOP();
+			if (!GetVarRaw2(next)->_bl) SetCodeIncPtr(next.n1);
+			break;
+		}
 		// 로드가 묶은 묶음 명령(NEOCORE_RUNTIME_CHAINS). 세 개나 네 개의 명령을 차례로 원래 의미로 실행한다.
 		case NOP_RT_CHAIN_I64_ADD_ADD2_JMP_FOR:
 			I64ArithmeticRT<ArithmeticOp::Add, false>(OP);
@@ -2660,6 +2685,10 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			I64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
 			pairedOp = GetOP();
 			goto array_i64_store_loop;
+		case NOP_NONE: handle_NONE(OP); break;
+		case NOP_ERROR:
+			handle_ERROR(OP);
+			return false;
 		default:
 			if (ExecuteColdOp(OP)) return true;
 			break;
