@@ -2520,119 +2520,128 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_RT_MOVI_L:     m_pVarStack_Pointer[OP.n1]._int = OP.n23; break;
 		case NOP_RT_MOVF_L:     MoveF(m_pVarStack_Pointer + OP.n1, OP.n23); break;
 		case NOP_RT_MOV_PAYLOAD_GL: m_pVarStack_Pointer[OP.n1]._int = m_pVarGlobal_Pointer[OP.n2]._int; break;
-		// 대상이 JMP_FOR인 무조건 점프(로드가 확인). 점프한 뒤 JMP_FOR를 실행한 것과 같다: 코드 위치는 JMP_FOR 다음이
-		// 되고 반복 몸체 오프셋은 JMP_FOR 기준이다. *_JMP_TO_FOR 쌍·묶음이 점프 명령 포인터로 합류하며, 그때 코드
-		// 위치는 점프 명령 다음이어야 한다(점프 거리의 기준).
-		// 반복 점검으로 이어지는 명령(JMP_*_TO_FOR, *_JMP_FOR 쌍·묶음)은 JMP_FOR 명령 포인터로 loop_test에 합류한다.
-		// 그때 코드 위치는 JMP_FOR 다음이어야 한다(몸체 오프셋의 기준). 기본 JMP_FOR는 자기 본문을 따로 둔다:
-		// 합류점이 되면 빠른 경로에 레지스터 복원이 붙는다.
-		case NOP_RT_JMP_TO_FOR: pairedOp = &OP;
-		jump_to_for:
-			pairedOp = _pCodeCurrent + pairedOp->n1;
-			_pCodeCurrent = pairedOp + 1;
-		loop_test:
-			if (For(GetVarRaw_L(pairedOp->n2))) SetCodeIncPtr(pairedOp->n1);
+		// 점프 거리의 기준은 점프 명령 다음, 반복 몸체 거리의 기준은 JMP_FOR 다음이다.
+		// 쌍·묶음은 이미 종류를 알기 때문에 해당 레이블로 곧바로 합류한다.
+		// 기본 JMP_FOR는 합류점으로 만들면 레지스터 복원이 붙으므로 자기 본문을 따로 둔다.
+		case NOP_RT_TO_FOR:
+			switch (static_cast<ToForOp>(OP.argFlag & NEOS_OP_SUB_MASK))
+			{
+			case ToForOp::Jump: pairedOp = &OP;
+			jump_to_for:
+				pairedOp = _pCodeCurrent + pairedOp->n1;
+				_pCodeCurrent = pairedOp + 1;
+			loop_test:
+				if (For(GetVarRaw_L(pairedOp->n2))) SetCodeIncPtr(pairedOp->n1);
+				break;
+			// 대상이 JMP_FOR인 조건 점프(로드가 확인). 점프했으면 그 자리의 반복 점검을 디스패치 없이 이어서 한다.
+			// 떨어졌으면(코드 위치가 그대로면) 아무것도 더 하지 않는다. 거리 0인 점프는 떨어진 것과 같은 자리다.
+			// 배열이나 구조체 행을 읽은 쌍도 비교 명령 포인터로 합류한다.
+			case ToForOp::I64Eq: pairedOp = &OP;
+			jump_i64_eq_to_for:
+			{
+				const SVMOperation* const fallthrough = _pCodeCurrent;
+				I64JumpCompareRT<ComparisonOp::Equal>(*pairedOp);
+				if (_pCodeCurrent == fallthrough) break;
+				pairedOp = GetOP();
+				goto loop_test;
+			}
+			case ToForOp::F64Lt:
+			{
+				const SVMOperation* const fallthrough = _pCodeCurrent;
+				F64JumpCompareRT<ComparisonOp::Less>(OP);
+				if (_pCodeCurrent == fallthrough) break;
+				pairedOp = GetOP();
+				goto loop_test;
+			}
+			default: assert(false); return false;
+			}
 			break;
-		// 대상이 JMP_FOR인 조건 점프(로드가 확인). 점프했으면 그 자리의 반복 점검을 디스패치 없이 이어서 한다.
-		// 떨어졌으면(코드 위치가 그대로면) 아무것도 더 하지 않는다. 거리 0인 점프는 떨어진 것과 같은 자리다.
-		// 배열이나 구조체 행을 읽은 쌍도 비교 명령 포인터로 합류한다.
-		case NOP_RT_JMP_I64_EQ_TO_FOR: pairedOp = &OP;
-		jump_i64_eq_to_for:
-		{
-			const SVMOperation* const fallthrough = _pCodeCurrent;
-			I64JumpCompareRT<ComparisonOp::Equal>(*pairedOp);
-			if (_pCodeCurrent == fallthrough) break;
-			pairedOp = GetOP();
-			goto loop_test;
-		}
-		case NOP_RT_JMP_F64_LT_TO_FOR:
-		{
-			const SVMOperation* const fallthrough = _pCodeCurrent;
-			F64JumpCompareRT<ComparisonOp::Less>(OP);
-			if (_pCodeCurrent == fallthrough) break;
-			pairedOp = GetOP();
-			goto loop_test;
-		}
 		// 로드가 묶은 쌍 명령(NEOCORE_RUNTIME_PAIRS). 첫 명령을 실행한 뒤 바로 뒤의 둘째 명령을 디스패치 없이
 		// 원래 의미로 실행한다. 둘째의 opcode 바이트는 보지 않는다(다음 쌍의 첫 명령일 수 있다).
-		case NOP_RT_PAIR_MOVL_MOVL:
-		{
-			m_pVarStack_Pointer[OP.n1]._int = m_pVarStack_Pointer[OP.n2]._int;
-			const SVMOperation& next = *GetOP();
-			m_pVarStack_Pointer[next.n1]._int = m_pVarStack_Pointer[next.n2]._int;
+		case NOP_RT_PAIR:
+			switch (static_cast<PairOp>(OP.argFlag & NEOS_OP_SUB_MASK))
+			{
+			case PairOp::MOVL_MOVL:
+			{
+				m_pVarStack_Pointer[OP.n1]._int = m_pVarStack_Pointer[OP.n2]._int;
+				const SVMOperation& next = *GetOP();
+				m_pVarStack_Pointer[next.n1]._int = m_pVarStack_Pointer[next.n2]._int;
+				break;
+			}
+			case PairOp::MOVL_CALL_L:
+				m_pVarStack_Pointer[OP.n1]._int = m_pVarStack_Pointer[OP.n2]._int;
+				pairedOp = GetOP();
+				goto call_local;
+			case PairOp::MOVG_MOVG:
+			{
+				m_pVarStack_Pointer[OP.n1]._int = m_pVarGlobal_Pointer[OP.n2]._int;
+				const SVMOperation& next = *GetOP();
+				m_pVarStack_Pointer[next.n1]._int = m_pVarGlobal_Pointer[next.n2]._int;
+				break;
+			}
+			case PairOp::MOVI_L_JMP_TO_FOR:
+				m_pVarStack_Pointer[OP.n1]._int = OP.n23;
+				pairedOp = GetOP();
+				goto jump_to_for;
+			case PairOp::MOVI_L_MOVI_L:
+			{
+				m_pVarStack_Pointer[OP.n1]._int = OP.n23;
+				const SVMOperation& next = *GetOP();
+				m_pVarStack_Pointer[next.n1]._int = next.n23;
+				break;
+			}
+			case PairOp::I64_MUL_IMM_ADD:
+				I64ArithmeticImmRT<ArithmeticOp::Mul>(OP);
+				I64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
+				break;
+			case PairOp::F64_SUB_F64_SUB:
+				F64ArithmeticRT<ArithmeticOp::Sub, false>(OP);
+				F64ArithmeticRT<ArithmeticOp::Sub, false>(*GetOP());
+				break;
+			// 첫 명령이 스칼라 배열 접근인 쌍(IsPairGuardedFirst). 배열이 null이거나 색인이 범위를 벗어나면 첫 명령이
+			// 오류 트랩을 세우므로 둘째를 실행하지 않고 끝낸다.
+			// int 배열 쓰기와 반복 점검. 묶음(I64_MUL_IMM_ADD_ARRAY_I64_STORE_JMP_FOR)이 쓰기 명령 포인터로 합류한다.
+			case PairOp::ARRAY_I64_STORE_JMP_FOR: pairedOp = &OP;
+			array_i64_store_loop:
+			{
+				VarInfo *a, *b, *c; GetVarRaw123(*pairedOp, a, b, c);
+				if (!ScalarArrayStore<NeoArrayElementType::Int>(a, b, c)) break;
+				pairedOp = GetOP();
+				goto loop_test;
+			}
+			case PairOp::ARRAY_I64_GET_JMP_I64_EQ_TO_FOR:
+			{
+				VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
+				if (!ScalarArrayLoad<NeoArrayElementType::Int>(a, b, c)) break;
+				pairedOp = GetOP();
+				goto jump_i64_eq_to_for;
+			}
+			case PairOp::ARRAY_F64_GET_CALL_L:
+			{
+				VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
+				if (!ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c)) break;
+				pairedOp = GetOP();
+				goto call_local;
+			}
+			case PairOp::ARRAY_F64_GET_ARRAY_F64_GET:
+			{
+				VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
+				if (!ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c)) break;
+				GetVarRaw123(*GetOP(), a, b, c);
+				ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c);
+				break;
+			}
+			case PairOp::ARRAY_BOOL_GET_JMP_FALSE:
+			{
+				VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
+				if (!ScalarArrayLoad<NeoArrayElementType::Bool>(a, b, c)) break;
+				const SVMOperation& next = *GetOP();
+				if (!GetVarRaw2(next)->_bl) SetCodeIncPtr(next.n1);
+				break;
+			}
+			default: assert(false); return false;
+			}
 			break;
-		}
-		case NOP_RT_PAIR_MOVL_CALL_L:
-			m_pVarStack_Pointer[OP.n1]._int = m_pVarStack_Pointer[OP.n2]._int;
-			pairedOp = GetOP();
-			goto call_local;
-		case NOP_RT_PAIR_MOVG_MOVG:
-		{
-			m_pVarStack_Pointer[OP.n1]._int = m_pVarGlobal_Pointer[OP.n2]._int;
-			const SVMOperation& next = *GetOP();
-			m_pVarStack_Pointer[next.n1]._int = m_pVarGlobal_Pointer[next.n2]._int;
-			break;
-		}
-		case NOP_RT_PAIR_MOVI_L_JMP_TO_FOR:
-			m_pVarStack_Pointer[OP.n1]._int = OP.n23;
-			pairedOp = GetOP();
-			goto jump_to_for;
-		case NOP_RT_PAIR_MOVI_L_MOVI_L:
-		{
-			m_pVarStack_Pointer[OP.n1]._int = OP.n23;
-			const SVMOperation& next = *GetOP();
-			m_pVarStack_Pointer[next.n1]._int = next.n23;
-			break;
-		}
-		case NOP_RT_PAIR_I64_MUL_IMM_ADD:
-			I64ArithmeticImmRT<ArithmeticOp::Mul>(OP);
-			I64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
-			break;
-		case NOP_RT_PAIR_F64_SUB_F64_SUB:
-			F64ArithmeticRT<ArithmeticOp::Sub, false>(OP);
-			F64ArithmeticRT<ArithmeticOp::Sub, false>(*GetOP());
-			break;
-		// 첫 명령이 스칼라 배열 접근인 쌍(IsPairGuardedFirst). 배열이 null이거나 색인이 범위를 벗어나면 첫 명령이
-		// 오류 트랩을 세우므로 둘째를 실행하지 않고 끝낸다.
-		// int 배열 쓰기와 반복 점검. 묶음(I64_MUL_IMM_ADD_ARRAY_I64_STORE_JMP_FOR)이 쓰기 명령 포인터로 합류한다.
-		case NOP_RT_PAIR_ARRAY_I64_STORE_JMP_FOR: pairedOp = &OP;
-		array_i64_store_loop:
-		{
-			VarInfo *a, *b, *c; GetVarRaw123(*pairedOp, a, b, c);
-			if (!ScalarArrayStore<NeoArrayElementType::Int>(a, b, c)) break;
-			pairedOp = GetOP();
-			goto loop_test;
-		}
-		case NOP_RT_PAIR_ARRAY_I64_GET_JMP_I64_EQ_TO_FOR:
-		{
-			VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
-			if (!ScalarArrayLoad<NeoArrayElementType::Int>(a, b, c)) break;
-			pairedOp = GetOP();
-			goto jump_i64_eq_to_for;
-		}
-		case NOP_RT_PAIR_ARRAY_F64_GET_CALL_L:
-		{
-			VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
-			if (!ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c)) break;
-			pairedOp = GetOP();
-			goto call_local;
-		}
-		case NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET:
-		{
-			VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
-			if (!ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c)) break;
-			GetVarRaw123(*GetOP(), a, b, c);
-			ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c);
-			break;
-		}
-		case NOP_RT_PAIR_ARRAY_BOOL_GET_JMP_FALSE:
-		{
-			VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
-			if (!ScalarArrayLoad<NeoArrayElementType::Bool>(a, b, c)) break;
-			const SVMOperation& next = *GetOP();
-			if (!GetVarRaw2(next)->_bl) SetCodeIncPtr(next.n1);
-			break;
-		}
 		// 첫 번째 행 읽기가 실패하면 GetOP()를 부르지 않아 오류 트랩과 오류 위치를 보존한다.
 		case NOP_RT_PAIR_ROW_LOAD_JMP_I64_EQ_TO_FOR:
 			if (!ScalarRowAccess<NOP_ROW_LOAD>(OP)) break;

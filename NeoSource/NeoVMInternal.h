@@ -273,16 +273,12 @@ enum eNOperation : OpType
 	NOP_RT_MOVF_L,
 	// 전역 변수·상수 풀에서 지역 슬롯으로 가는 payload 복사. 일반 MOV의 정책 분기 없이 두 기준 포인터만 쓴다.
 	NOP_RT_MOV_PAYLOAD_GL,
-	// 대상이 범위 반복 점검(JMP_FOR)인 무조건 점프. 점검을 제자리에서 해 반복 진입마다 디스패치 하나를 줄인다.
-	// n1은 원래 점프 오프셋 그대로다.
-	NOP_RT_JMP_TO_FOR,
-	// 대상이 JMP_FOR인 조건 점프(`if (...) continue;`, 몸통 끝을 건너뛰는 if). 점프했을 때 반복 점검을 제자리에서 한다.
-	// 반전 비트와 피연산자는 원래 비교 점프 그대로다.
-	NOP_RT_JMP_I64_EQ_TO_FOR,
-	NOP_RT_JMP_F64_LT_TO_FOR,
-	// 인접 두 명령을 한 디스패치로 실행하는 쌍 명령(NEOCORE_RUNTIME_PAIRS). 둘째 명령은 바로 뒤에 그대로 있다.
+	// 반복 점검(JMP_FOR)으로 가는 무조건·조건 점프와 일반 인접 쌍은 각각 하위 4비트로 세분한다.
+	NOP_RT_TO_FOR,
+	NOP_RT_PAIR,
+	// 행 읽기는 필드 번호를 보존해야 하므로 쌍 종류를 opcode에 담는다.
 #define NEOCORE_RT_ENUM_PAIR(NAME, FIRST, SECOND) NOP_RT_PAIR_##NAME,
-	NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_ENUM_PAIR)
+	NEOCORE_RUNTIME_ROW_PAIRS(NEOCORE_RT_ENUM_PAIR)
 #undef NEOCORE_RT_ENUM_PAIR
 	// 세 개나 네 개의 명령을 한 디스패치로 실행하는 묶음(NEOCORE_RUNTIME_CHAINS). 뒤의 명령들은 바로 뒤에 그대로 있다.
 #define NEOCORE_RT_ENUM_CHAIN(NAME, FIRST, SECOND, THIRD, FOURTH) NOP_RT_CHAIN_##NAME,
@@ -319,6 +315,16 @@ enum class ArithmeticOp : u8 { Add, Sub, Mul, Div, Mod, BitAnd, BitOr, BitXor, S
 enum class ComparisonOp : u8 { Equal, Less, LessEqual, NotEqual, Greater, GreaterEqual };
 enum class ConversionOp : u8 { IntToFloat, FloatToInt };
 
+enum class ToForOp : u8 { Jump, I64Eq, F64Lt };
+enum class PairOp : u8
+{
+#define NEOCORE_RT_PAIR_SUB(NAME, FIRST, SECOND) NAME,
+    NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_PAIR_SUB)
+#undef NEOCORE_RT_PAIR_SUB
+    Count
+};
+static_assert(static_cast<unsigned>(PairOp::Count) <= NEOS_OP_SUB_MASK + 1, "Runtime pairs must fit the subcode");
+
 // 숫자 비교의 하위 3비트는 조건, 비트 3은 실수 여부다. 비교 반전 비트(4)는 독립적으로 유지한다.
 static const u8 NUM_COMPARE_RELATION_MASK = 0x07;
 static const u8 NUM_COMPARE_FLOAT = 0x08;
@@ -336,6 +342,11 @@ constexpr eNOperation PrimaryOperation(OperationCode code)
 { return static_cast<eNOperation>(code & 0xff); }
 constexpr u8 OperationSubCode(OperationCode code)
 { return static_cast<u8>(code >> 8); }
+
+// 쌍과 묶음의 규칙에서 같은 opcode를 쓰는 점프 세 종류를 구분한다.
+constexpr OperationCode OP_RT_JMP_TO_FOR = MakeOperation(NOP_RT_TO_FOR, static_cast<unsigned>(ToForOp::Jump));
+constexpr OperationCode OP_RT_JMP_I64_EQ_TO_FOR = MakeOperation(NOP_RT_TO_FOR, static_cast<unsigned>(ToForOp::I64Eq));
+constexpr OperationCode OP_RT_JMP_F64_LT_TO_FOR = MakeOperation(NOP_RT_TO_FOR, static_cast<unsigned>(ToForOp::F64Lt));
 
 // NOP_MOV의 세부 코드. 0~11은 StoragePolicy, 아래 둘은 즉값, 15는 종류를 정하지 못한 복사다.
 // 소유 정책에 NEOS_OP_MODIFIER가 붙으면 참조 증감 없이 원본의 소유권을 옮기고 원본을 비운다.
@@ -623,23 +634,50 @@ inline bool RestoreRuntimeComparison(SVMOperation& op, eNOperation family)
     return true;
 }
 
+// 쌍 명령이면 첫 명령의 opcode, 아니면 그대로. 표기가 첫 명령의 형식(즉값 n3 등)을 알아야 할 때 쓴다.
+inline eNOperation PairFirstRuntimeOpcode(const SVMOperation& op)
+{
+    switch (op.op)
+    {
+    case NOP_RT_PAIR:
+        switch (static_cast<PairOp>(op.argFlag & NEOS_OP_SUB_MASK))
+        {
+#define NEOCORE_RT_SUB_FIRST(NAME, FIRST, SECOND) case PairOp::NAME: return FIRST;
+        NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_SUB_FIRST)
+#undef NEOCORE_RT_SUB_FIRST
+        default: return NOP_RT_PAIR;
+        }
+#define NEOCORE_RT_PAIR_FIRST(NAME, FIRST, SECOND) case NOP_RT_PAIR_##NAME: return FIRST;
+    NEOCORE_RUNTIME_ROW_PAIRS(NEOCORE_RT_PAIR_FIRST)
+#undef NEOCORE_RT_PAIR_FIRST
+#define NEOCORE_RT_CHAIN_FIRST(NAME, FIRST, SECOND, THIRD, FOURTH) case NOP_RT_CHAIN_##NAME: return FIRST;
+    NEOCORE_RUNTIME_CHAINS(NEOCORE_RT_CHAIN_FIRST)
+#undef NEOCORE_RT_CHAIN_FIRST
+    default: return op.op;
+    }
+}
+
 inline bool NormalizeRuntimeOp(SVMOperation& op)
 {
     if (!IsRuntimeOpcode(op.op)) return false;
-    // 쌍 명령은 첫 명령으로 표기한다. 둘째 명령은 뒤에 그대로 있어 따로 표기된다. 첫 명령이 런타임 opcode면
-    // 아래에서 다시 이미지 형식으로 되돌린다.
-    switch (op.op)
+    if (op.op == NOP_RT_TO_FOR)
     {
-    case NOP_RT_JMP_I64_EQ_TO_FOR: op.op = NOP_RT_JMP_I64_EQ; break;
-    case NOP_RT_JMP_F64_LT_TO_FOR: op.op = NOP_RT_JMP_F64_LT; break;
-#define NEOCORE_RT_UNMAP_PAIR(NAME, FIRST, SECOND) case NOP_RT_PAIR_##NAME: op.op = FIRST; break;
-    NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_UNMAP_PAIR)
-#undef NEOCORE_RT_UNMAP_PAIR
-#define NEOCORE_RT_UNMAP_CHAIN(NAME, FIRST, SECOND, THIRD, FOURTH) case NOP_RT_CHAIN_##NAME: op.op = FIRST; break;
-    NEOCORE_RUNTIME_CHAINS(NEOCORE_RT_UNMAP_CHAIN)
-#undef NEOCORE_RT_UNMAP_CHAIN
-    default: break;
+        // 로더가 원래 비교식이 == 또는 <인 경우만 묶는다. 위치와 비교 반전 비트는 그대로 둔다.
+        switch (static_cast<ToForOp>(op.argFlag & NEOS_OP_SUB_MASK))
+        {
+        case ToForOp::Jump:  op.SetCode(NOP_JMP); break;
+        case ToForOp::I64Eq: op.SetCode(OP_JMP_I64_EQ); break;
+        case ToForOp::F64Lt: op.SetCode(OP_JMP_F64_LT); break;
+        default: return false;
+        }
+        return true;
     }
+    // 일반 쌍의 하위 비트만 비운다. 배열은 그대로 복원되고, 이동·산술은 아래에서 원래 세부 코드를 채운다.
+    // 행 쌍과 묶음은 첫 명령의 필드 번호와 세부 코드를 이미 보존하고 있다.
+    const eNOperation first = PairFirstRuntimeOpcode(op);
+    if (first == NOP_RT_PAIR) return false; // 알 수 없는 쌍을 첫 번째 세부 연산으로 바꾸지 않는다.
+    if (op.op == NOP_RT_PAIR) op.SetCode(first);
+    else op.op = first;
     if (!IsRuntimeOpcode(op.op)) return true;
     // 원래 뺄셈의 즉값도 n3에 들어갈 때만 로드가 덧셈으로 바꿨다.
     if (op.op == NOP_RT_I64_ADD_IMM && OperationSubCode(op.Code()) == static_cast<u8>(ArithmeticOp::Sub))
@@ -682,7 +720,6 @@ inline bool NormalizeRuntimeOp(SVMOperation& op)
     case NOP_RT_MOVI_L: meaning = MakeOperation(NOP_MOV, MOV_SUB_IMMEDIATE_INT); break;
     case NOP_RT_MOVF_L: meaning = MakeOperation(NOP_MOV, MOV_SUB_IMMEDIATE_FLOAT); break;
     case NOP_RT_MOV_PAYLOAD_GL: meaning = MakeOperation(NOP_MOV, 0u); break;
-    case NOP_RT_JMP_TO_FOR: meaning = MakeOperation(NOP_JMP, 0u); break;
     default: return false;
     }
     op.SetCode(meaning);
@@ -718,20 +755,6 @@ inline bool IsPairGuardedFirst(eNOperation op)
 {
     return op == NOP_ARRAY_I64_GET || op == NOP_ARRAY_F64_GET || op == NOP_ARRAY_BOOL_GET ||
         op == NOP_ARRAY_I64_STORE || op == NOP_ROW_LOAD || op == NOP_ROW_BOOL;
-}
-// 쌍 명령이면 첫 명령의 opcode, 아니면 그대로. 표기가 첫 명령의 형식(즉값 n3 등)을 알아야 할 때 쓴다.
-inline eNOperation PairFirstRuntimeOpcode(eNOperation op)
-{
-    switch (op)
-    {
-#define NEOCORE_RT_PAIR_FIRST(NAME, FIRST, SECOND) case NOP_RT_PAIR_##NAME: return FIRST;
-    NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_PAIR_FIRST)
-#undef NEOCORE_RT_PAIR_FIRST
-#define NEOCORE_RT_CHAIN_FIRST(NAME, FIRST, SECOND, THIRD, FOURTH) case NOP_RT_CHAIN_##NAME: return FIRST;
-    NEOCORE_RUNTIME_CHAINS(NEOCORE_RT_CHAIN_FIRST)
-#undef NEOCORE_RT_CHAIN_FIRST
-    default: return op;
-    }
 }
 // n3에 정수 상수 값을 담은 런타임 opcode인가. 표기와 피연산자 해석은 n3를 슬롯으로 읽으면 안 된다.
 inline bool IsImmediateRuntimeOp(OpType op)

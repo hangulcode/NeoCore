@@ -1518,38 +1518,37 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 	// 디버그 정보가 있는 이미지는 명령마다 정지 검사를 하므로 두 명령을 한 디스패치로 묶지 않는다.
 	if (!IsDebugInfo())
 	{
-		// 대상이 JMP_FOR인 무조건 점프(범위 반복 진입)는 점검을 제자리에서 하는 형식으로 바꾼다. 오프셋은 그대로다.
+		// 반복 점검으로 가는 점프를 한 계열로 묶는다. 원래 거리와 비교 반전 비트는 그대로 둔다.
 		for (int i = 0; i < opCount; ++i)
 		{
 			SVMOperation& op = code[i];
-			if (op.op != NOP_JMP) continue;
-			const int target = i + 1 + op.n1;
-			if (target < 0 || target >= opCount || owners[target] != owners[i] || code[target].op != NOP_JMP_FOR) continue;
-			op.op = NOP_RT_JMP_TO_FOR;
-			++patched;
-		}
-		// 대상이 JMP_FOR인 조건 점프도 점프했을 때 점검을 제자리에서 한다. 동적 빈도가 높은 두 비교만 다룬다.
-		for (int i = 0; i < opCount; ++i)
-		{
-			SVMOperation& op = code[i];
-			if (op.op != NOP_RT_JMP_I64_EQ && op.op != NOP_RT_JMP_F64_LT) continue;
+			OperationCode jump;
+			if (op.op == NOP_JMP) jump = OP_RT_JMP_TO_FOR;
 			// 같은 실행 명령을 쓰는 정수 !=와 실수 >는 기존과 같은 명령 예산 단위를 유지한다.
-			const OperationCode original = op.op == NOP_RT_JMP_I64_EQ ? OP_JMP_I64_EQ : OP_JMP_F64_LT;
-			if (OperationSubCode(op.Code()) != OperationSubCode(original)) continue;
+			else if (op.op == NOP_RT_JMP_I64_EQ && OperationSubCode(op.Code()) == OperationSubCode(OP_JMP_I64_EQ))
+				jump = OP_RT_JMP_I64_EQ_TO_FOR;
+			else if (op.op == NOP_RT_JMP_F64_LT && OperationSubCode(op.Code()) == OperationSubCode(OP_JMP_F64_LT))
+				jump = OP_RT_JMP_F64_LT_TO_FOR;
+			else continue;
 			const int target = i + 1 + op.n1;
 			if (target < 0 || target >= opCount || owners[target] != owners[i] || code[target].op != NOP_JMP_FOR) continue;
-			op.op = op.op == NOP_RT_JMP_I64_EQ ? NOP_RT_JMP_I64_EQ_TO_FOR : NOP_RT_JMP_F64_LT_TO_FOR;
+			op.SetCode(jump);
 			++patched;
 		}
-		// 인접 쌍은 첫 명령만 쌍 opcode로 바꾸고 둘째는 남긴다(NEOCORE_RUNTIME_PAIRS 참조). 둘째의 원래 opcode로
-		// 판정하므로 둘째가 다음 쌍의 첫 명령이 되어도 된다. 같은 함수 안의 명령만 묶는다. 위에서 바꾼 JMP_*_TO_FOR는
-		// 규칙이 그 이름으로 가리킨다.
-		static const struct { eNOperation first, second, pair; } rules[] = {
-#define NEOCORE_RT_PAIR_RULE(NAME, FIRST, SECOND) { FIRST, SECOND, NOP_RT_PAIR_##NAME },
+		// 쌍과 묶음은 첫 명령만 바꾼다. 뒤의 명령이 다른 묶음을 시작하거나 별도 점프의 대상이 될 수 있다.
+		// TO_FOR만 세부 연산까지 비교한다. 다른 명령의 하위 비트는 필드 번호나 이미 확정한 연산일 수 있다.
+		const auto groupKey = [](const SVMOperation& op) -> OperationCode {
+			return op.op == NOP_RT_TO_FOR ? op.Code() : static_cast<OperationCode>(op.op);
+		};
+		static const struct { eNOperation first; OperationCode second, pair; } rules[] = {
+#define NEOCORE_RT_PAIR_RULE(NAME, FIRST, SECOND) { FIRST, SECOND, MakeOperation(NOP_RT_PAIR, static_cast<unsigned>(PairOp::NAME)) },
 			NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_PAIR_RULE)
 #undef NEOCORE_RT_PAIR_RULE
+#define NEOCORE_RT_ROW_PAIR_RULE(NAME, FIRST, SECOND) { FIRST, SECOND, NOP_RT_PAIR_##NAME },
+			NEOCORE_RUNTIME_ROW_PAIRS(NEOCORE_RT_ROW_PAIR_RULE)
+#undef NEOCORE_RT_ROW_PAIR_RULE
 		};
-		static const struct { eNOperation ops[4]; eNOperation chain; } chains[] = {
+		static const struct { OperationCode ops[4]; eNOperation chain; } chains[] = {
 #define NEOCORE_RT_CHAIN_RULE(NAME, FIRST, SECOND, THIRD, FOURTH) { { FIRST, SECOND, THIRD, FOURTH }, NOP_RT_CHAIN_##NAME },
 			NEOCORE_RUNTIME_CHAINS(NEOCORE_RT_CHAIN_RULE)
 #undef NEOCORE_RT_CHAIN_RULE
@@ -1567,7 +1566,8 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 			const int length = chains[r].ops[3] == NOP_NONE ? 3 : 4;
 			for (int k = 0; k + 1 < length; ++k)
 			{
-				if (IsPairFirstOpcode(chains[r].ops[k]) || IsPairGuardedFirst(chains[r].ops[k])) continue;
+				const eNOperation op = PrimaryOperation(chains[r].ops[k]);
+				if (IsPairFirstOpcode(op) || IsPairGuardedFirst(op)) continue;
 				SetLoadError(err, "Invalid runtime chain rule");
 				return false;
 			}
@@ -1576,7 +1576,8 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		for (int i = 0; i + 1 < opCount; ++i)
 		{
 			if (owners[i] < 0 || owners[i] != owners[i + 1]) continue;
-			const eNOperation first = code[i].op, second = code[i + 1].op;
+			const eNOperation first = code[i].op;
+			const OperationCode second = groupKey(code[i + 1]);
 			// bool 행 읽기와 쓰기는 같은 opcode다. 읽기만 쌍으로 만든다.
 			if (first == NOP_ROW_BOOL && (code[i].argFlag & ROW_BOOL_STORE)) continue;
 			bool grouped = false;
@@ -1586,7 +1587,7 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 				if (i + length > opCount) continue;
 				bool match = true;
 				for (int k = 0; k < length && match; ++k)
-					match = owners[i + k] == owners[i] && code[i + k].op == chains[r].ops[k];
+					match = owners[i + k] == owners[i] && groupKey(code[i + k]) == chains[r].ops[k];
 				if (!match) continue;
 				code[i].op = chains[r].chain;
 				++patched;
@@ -1604,7 +1605,9 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 					if (a.n2 != b.n2 || ((a.argFlag ^ b.argFlag) & NEOS_ARG_N2_LOCAL) || a.n3 != b.n3 ||
 						a.n1 == a.n3 || ((a.argFlag & NEOS_ARG_N2_LOCAL) && a.n1 == a.n2)) continue;
 				}
-				code[i].op = rules[r].pair;
+				// 행 쌍은 하위 비트의 필드 번호를 덮어쓰지 않는다.
+				if (PrimaryOperation(rules[r].pair) == NOP_RT_PAIR) code[i].SetCode(rules[r].pair);
+				else code[i].op = PrimaryOperation(rules[r].pair);
 				++patched;
 				grouped = true;
 			}
@@ -1668,7 +1671,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	SVMOperation v = *context.operation;
 	bool isLocalVariant = false;
 	// 즉값 형식의 n3는 슬롯이 아니라 상수 값이다. 되돌리기 전에 기억해 그대로 찍는다.
-	const bool immediate3 = IsImmediateRuntimeOp(PairFirstRuntimeOpcode(v.op));
+	const bool immediate3 = IsImmediateRuntimeOp(PairFirstRuntimeOpcode(v));
 	// 로드가 펼친 런타임 opcode는 이미지 형식으로 되돌려 같은 표기를 쓴다.
 	NormalizeRuntimeOp(v);
 	v.SetCode(NormalizeLocalOp((OperationCode)v.Code(), &isLocalVariant));

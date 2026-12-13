@@ -140,7 +140,7 @@ bits, covering up to the first 64 fields of a row. The loader checks the
 operands and field access against the saved layout. Loading a full program
 image also checks that layout against the static type table.
 
-Version 0175 adds `ROW_LIST` for an indexed numeric list field such as
+Version 0175 introduced `ROW_LIST` for an indexed numeric list field such as
 `rows[i].items[j]`. A single instruction handles a read or a standalone
 `=`, `+=` or `-=` on an `int` or `float` element. The outer list must be a
 variable, and both indices must be simple variable or integer literal reads.
@@ -302,9 +302,9 @@ adjacent instruction pairs with one dispatch, such as local payload copies and
 local immediates before another copy or a local call and `k * c + i` index
 arithmetic (the rules and the current list are described at the end of this
 section). A range-loop entry jump whose target is the loop test
-performs the test in place. Only the first instruction's opcode changes; the
-second stays in the code, so a branch into it executes it alone, and the
-disassembly shows the original two instructions. Images with debug information
+performs the test in place. The loader marks a pair on its first instruction.
+The second remains a valid branch target, and disassembly shows both
+original instructions. Images with debug information
 keep one instruction per dispatch so breakpoints stop on every instruction. The
 pair list was chosen from dynamic adjacent-opcode counts of the benchmark suite
 and a game project's headless run. Math functions are ordinary built-in API calls
@@ -337,16 +337,23 @@ Since 2026-11-11 a conditional expression writes each branch straight into the
 variable it initializes or is assigned to (`int m = a > b ? a : b;`) instead of a
 temporary that is copied afterwards, and its condition compiles to a compare-and-jump
 like an `if` condition. Returning from a frame with owned slots skips the slots
-that are still null. The load-time groups now follow these rules
-(`NEOCORE_RUNTIME_PAIRS` and `NEOCORE_RUNTIME_CHAINS` in `NeoVMTypedOps.h` are the
-current lists; earlier pairs that the profiles no longer showed were removed):
+that are still null. `NeoVMTypedOps.h` lists the load-time groups in
+`NEOCORE_RUNTIME_PAIRS`, `NEOCORE_RUNTIME_ROW_PAIRS` and `NEOCORE_RUNTIME_CHAINS`.
 
-- A group is two instructions (a pair) or three or four (a chain). Only the first
-  instruction's opcode changes, so every later instruction still executes alone
-  when a branch targets it, and may itself start another group.
+- A group is two instructions (a pair) or three or four (a chain). The loader
+  marks only the first instruction. Each later instruction remains a valid
+  branch target and may itself start another group.
+- The 12 ordinary pairs share `NOP_RT_PAIR`. Three jumps to a range-loop test
+  share `NOP_RT_TO_FOR` (unconditional, integer equality and float less-than).
+  For each opcode, a nested switch selects the variant from the low four bits
+  of `argFlag`. The upper bits retain operand locations and comparison inversion.
+  Pair and chain rules match the specific jump variant.
+- The five row pairs keep separate opcodes because numeric reads use the low
+  six bits for the field number and boolean reads use five for the field and
+  one for the access mode. The four chains also keep their own opcodes.
 - Every instruction but the last must be unable to transfer control or re-enter
-  the VM. It is either unable to fail (`IsPairFirstOpcode`: payload copies,
-  immediates, wrapping integer arithmetic, float arithmetic, pure math natives) or
+  the VM. It is either unable to fail (`IsPairFirstOpcode` covers payload copies,
+  immediates, wrapping integer arithmetic, float arithmetic and call preparation) or
   a checked scalar array access or struct-list field read
   (`IsPairGuardedFirst`). The handler continues only after the access succeeds.
   A null receiver or an index error ends the group at the failing instruction.
@@ -374,10 +381,11 @@ current lists; earlier pairs that the profiles no longer showed were removed):
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
-- Version 0175 keeps one-byte opcodes and eight-byte instructions. Its 96
-  base opcodes and 86 `NOP_RT_*` specializations use 182 of the 255 values
-  allowed by `NOP_MAX <= 255`, leaving 73 available. The loader resolves the
-  name in a function-style `NATIVECALL` to an API index and marks it linked.
+- Version 0176 keeps one-byte opcodes and eight-byte instructions. Grouping
+  pairs and loop jumps reduces `NOP_MAX` from 182 to 169. The 96 image opcodes
+  and 73 runtime opcodes leave 86 available under the `NOP_MAX <= 255` limit.
+- The loader resolves the name in a function-style `NATIVECALL` to an API
+  index and marks it linked.
   Saved images cannot supply that linked form. The compiler already requires
   integer range-loop bounds and steps, so they need no conversion instruction.
 

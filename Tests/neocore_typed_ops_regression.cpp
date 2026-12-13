@@ -552,6 +552,125 @@ static std::string FormatOperation(const SVMOperation& op)
     return text;
 }
 
+// 일반 쌍과 반복 점프는 하위 4비트만 다시 쓴다. 원래 위치·반전 비트와 즉값을 포함한 표기를 확인한다.
+static void RuntimeGroups(IRuntime* runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "int g=2;int h=5;int calls=0;array<float> data=array<float>(2,3.5);"
+        "int Mix(int a,int b){return a*37+b;}int Inc(int x){return x+1;}"
+        "int Touch(float x){calls++;return int(x);}"
+        "float Delta(float a,float b,float c,float d){return (a-b)+(c-d);}"
+        "export int Locals(){int a=3;int b=4;return Mix(a,b);}"
+        "export int Single(){int a=7;return Inc(a);}"
+        "export int Globals(){return Mix(g,h);}"
+        "export float Subs(){return Delta(9.5,1.0,5.0,2.0);}"
+        "export int Ints(){array<int> a=array<int>(3);for(int i in 0,3){a[i]=i;}"
+        "int k=1;int s=0;for(int i in 0,3){if(a[i]==k)s+=i+2;}return s;}"
+        "export int Equal(){int k=1;int s=0;for(int i in 0,3){int x=7;if(i==k)s+=x;}return s;}"
+        "export int Less(){int s=0;for(int i in 0,3){if(float(i)<1.5)s+=i+2;}return s;}"
+        "export int Other(){int k=1;int s=0;for(int i in 0,3){if(i!=k)s+=i+2;}"
+        "for(int i in 0,3){if(float(i)>1.5)s+=i;}return s;}"
+        "export int Flags(){array<bool> a=array<bool>(3,true);a[2]=false;int s=0;"
+        "for(int i in 0,3){if(a[i])s+=i+2;}return s;}"
+        "export float Two(){int i=0;int j=1;data[j]=4.5;return data[i]-data[j];}"
+        "export int Read(){int i=0;return Touch(data[i]);}"
+        "export int Bad(){int i=2;return Touch(data[i]);}"
+        "export int Calls(){return calls;}", checked), "runtime group frontend");
+    if (!checked.success) return;
+    CompileDesc desc;
+    desc.source = checked.loweredSource;
+    desc.sourceName = "runtime-groups.nc";
+    desc.includeDebugInfo = debug;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    std::vector<uint8_t> bytes;
+    Error error = runtime->CompileToBytecode(desc, bytes);
+    Check(error.ok(), "runtime group image: " + error.message);
+    if (!error.ok()) return;
+    const auto stored = Operations(bytes);
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(program && program->code.size() == stored.size(), "runtime groups keep instruction offsets");
+    if (!program) return;
+    bool pairs[NEOS_OP_SUB_MASK + 1] = {};
+    bool jump = false, equal = false, less = false;
+    for (std::size_t pc = 0; pc < stored.size() && pc < program->code.size(); ++pc)
+    {
+        const SVMOperation& op = program->code[pc];
+        if (op.op != NOP_RT_PAIR && op.op != NOP_RT_TO_FOR) continue;
+        const std::string label = "runtime group at " + std::to_string(pc);
+        Check(!debug, label + " disabled for debug images");
+        const SVMOperation& original = stored[pc];
+        if (op.op == NOP_RT_PAIR)
+        {
+            const u8 sub = OperationSubCode(op.Code());
+            pairs[sub] = true;
+            if (static_cast<PairOp>(sub) == PairOp::MOVI_L_JMP_TO_FOR)
+                Check(pc + 1 < program->code.size() && program->code[pc+1].Code() == OP_RT_JMP_TO_FOR,
+                    label + " immediate pairs only with an unconditional loop jump");
+            if (static_cast<PairOp>(sub) == PairOp::ARRAY_I64_GET_JMP_I64_EQ_TO_FOR)
+                Check(pc + 1 < program->code.size() && program->code[pc+1].Code() == OP_RT_JMP_I64_EQ_TO_FOR,
+                    label + " integer load pairs only with an equality loop jump");
+        }
+        else
+        {
+            jump |= op.Code() == OP_RT_JMP_TO_FOR;
+            equal |= op.Code() == OP_RT_JMP_I64_EQ_TO_FOR;
+            less |= op.Code() == OP_RT_JMP_F64_LT_TO_FOR;
+            const int target = static_cast<int>(pc) + 1 + op.n1;
+            Check(target >= 0 && target < static_cast<int>(stored.size()) && stored[target].op == NOP_JMP_FOR,
+                label + " jump still targets the loop test");
+        }
+        SVMOperation restored = op;
+        const bool immediate = original.Code() == OP_I64_MUL;
+        Check(((op.argFlag ^ original.argFlag) & ~NEOS_OP_SUB_MASK) == 0 &&
+            NormalizeRuntimeOp(restored) && restored.op == original.op && restored.argFlag == original.argFlag &&
+            restored.n1 == original.n1 && restored.n2 == original.n2 && restored.n3 == (immediate ? 37 : original.n3),
+            label + " original operation, flags and operands");
+        if (immediate)
+            Check(FormatOperation(op).find(", #37") != std::string::npos, label + " multiply immediate");
+        else Check(FormatOperation(op) == FormatOperation(original), label + " original disassembly");
+    }
+    program->Release();
+    if (!debug)
+    {
+#define CHECK_RUNTIME_PAIR(NAME, FIRST, SECOND) Check(pairs[static_cast<u8>(PairOp::NAME)], #NAME " pair selected");
+        NEOCORE_RUNTIME_PAIRS(CHECK_RUNTIME_PAIR)
+#undef CHECK_RUNTIME_PAIR
+        Check(jump && equal && less, "all three loop jump subcodes selected");
+        // 정의되지 않은 세부 코드를 복원하려 해도 다음 조회에서 다른 명령으로 보이면 안 된다.
+        for (eNOperation family : {NOP_RT_PAIR, NOP_RT_TO_FOR})
+        {
+            SVMOperation invalid = {};
+            const OperationCode code = MakeOperation(family, NEOS_OP_SUB_MASK);
+            invalid.SetCode(code);
+            Check(!NormalizeRuntimeOp(invalid) && invalid.Code() == code, "invalid group remains invalid");
+        }
+    }
+
+    ProgramHandle handle = runtime->LoadProgram(bytes, &error);
+    InstanceHandle instance;
+    if (handle) instance = runtime->CreateInstance(handle);
+    Check(bool(instance), "runtime group instance: " + error.message);
+    if (instance)
+    {
+        struct Case { const char* name; Outcome expected; };
+        const Case cases[] = {
+            {"Locals", Int(115)}, {"Single", Int(8)}, {"Globals", Int(79)}, {"Subs", Float(11.5)},
+            {"Ints", Int(3)}, {"Equal", Int(7)}, {"Less", Int(5)}, {"Other", Int(8)}, {"Flags", Int(5)},
+            {"Two", Float(-1.0)}, {"Read", Int(3)}
+        };
+        for (const Case& c : cases)
+            Check(Same(Invoke(runtime, instance, c.name), c.expected), std::string(c.name) + " group result");
+        const Outcome bad = Invoke(runtime, instance, "Bad");
+        Check(bad.status == RunStatus::Failed && bad.text.find("array index out of range on read") == 0,
+            "paired array read fails before call");
+        Check(Same(Invoke(runtime, instance, "Calls"), Int(1)), "failed array read skips paired call");
+        runtime->DestroyInstance(instance);
+    }
+    if (handle) runtime->DestroyProgram(handle);
+}
+
 // 첫 읽기가 색인 칸을 직접 덮는 유효한 이미지를 만든다. 둘째 읽기는 바뀐 색인으로 다시 조회해야 한다.
 static void RowPairIndexAlias(IRuntime* runtime, std::vector<uint8_t> bytes, std::size_t pc, bool debug)
 {
@@ -1245,6 +1364,7 @@ int main()
     {
         Arithmetic(runtime, debug);
         ImmediateSubtraction(runtime, debug);
+        RuntimeGroups(runtime, debug);
         RowPairs(runtime, debug);
         Comparisons(runtime, debug);
         Shapes(runtime, debug);

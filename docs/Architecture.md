@@ -13,7 +13,7 @@ overview was first written against the `dev` branch on 2026-11-08. The styled
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0175` |
+| Image version (`NEO_VER`) | `0176` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·
@@ -90,9 +90,9 @@ signatures, ordered arguments and explicit value copies. Per-function state live
 
 ![Instruction encoding](architecture/instruction.svg)
 
-*Figure 2. The instruction word. The one-byte opcode is why the dispatch loop can
-select a handler with a single jump table, and the low nibble is where a copy
-carries its storage policy.*
+*Figure 2. The opcode byte selects the primary handler. The low four bits of
+`argFlag` carry the storage policy for a copy or the variant for `NOP_RT_PAIR`
+and `NOP_RT_TO_FOR`.*
 
 ## 4. Image format and loader
 
