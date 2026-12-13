@@ -245,9 +245,23 @@ bool HostSchema::SetMethodEnumParameter(HostBindingId method, std::size_t index,
     if (!IsNameAllowed(name) || types_.LookupNamed(name) != InvalidType || FindGlobal(name))
         return Fail("invalid or conflicting predefined enum name: " + name);
     auto& enums = bindings_[method - 1].parameterEnums;
-    if (enums.empty()) enums.resize(binding->parameters.size());
+    if (enums.empty())
+    {
+        enums.resize(binding->parameters.size());
+        enumParameterMethods_.push_back(method);
+    }
     enums[index] = name;
     return true;
+}
+
+bool HostSchema::HasMethodEnumParameter(const std::string& name) const
+{
+    // 입력의 열거형은 다시 지정할 수 있으므로 메서드의 현재 이름을 확인한다.
+    if (name.empty()) return false;
+    for (HostBindingId method : enumParameterMethods_)
+        for (const auto& current : bindings_[method - 1].parameterEnums)
+            if (current == name) return true;
+    return false;
 }
 
 HostBindingId HostSchema::AddEvent(TypeId owner, const std::string& eventName, TypeId callbackType,

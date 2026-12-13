@@ -1625,6 +1625,9 @@ public:
                 if (node->kind == StatementKind::Enum)
                 {
                     if (hostSchema_ && hostSchema_->FindGlobal(node->name.text)) Fail(node->name, "an enum cannot hide a host global");
+                    // 같은 이름의 사전 열거형을 스크립트의 비공개 타입으로 등록하기 전에 충돌을 알린다.
+                    if (types_.Get(node->declared.type).preparedEnum)
+                        Fail(node->name, "enum '" + node->name.text + "' conflicts with a predefined enum");
                     if (!node->isPublic) privateEnums_.insert(node->declared.type);
                 }
                 if (node->kind == StatementKind::Struct)

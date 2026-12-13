@@ -157,8 +157,31 @@ void SharedSymbols(bool debug)
     Check(!invalid && error.line == 1, "predefined enum keeps its distinct type");
     invalid = runtime->Compile("\nexport int Bad(){return int(KeyCode.Missing);}", error, "bad.nc", debug, options);
     Check(!invalid && error.line == 2 && error.message.find("Missing") != std::string::npos, "unknown enum member");
-    invalid = runtime->Compile("enum KeyCode { Other };", error, "bad.nc", debug, options);
-    Check(!invalid, "script cannot redefine a prepared enum");
+    invalid = runtime->Compile("\nenum KeyCode { Other };", error, "bad.nc", debug, options);
+    Check(!invalid && error.sourceName == "bad.nc" && error.line == 2 && error.column == 6 &&
+        error.message == "enum 'KeyCode' conflicts with a predefined enum",
+        "identify the predefined enum at the conflicting declaration: " + error.message);
+
+    // 사전 정의 이름과 충돌한 모듈 멤버를 참조해도 진단에는 원래 이름이 남아야 한다.
+    for (bool function : {false, true})
+    {
+        options.moduleLoader = [function](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+            out.sourceName = name + ".nc";
+            out.source = function ? "public int KeyCode(){return 4;}" : "public int KeyCode=4;";
+            return true;
+        };
+        invalid = runtime->Compile(function ? "import names as n;\nprint(n.KeyCode());" : "import names as n;\nprint(n.KeyCode);",
+            error, "bad.nc", debug, options);
+        const char* expected = function ? "unknown or untyped function 'KeyCode'" : "unknown variable 'KeyCode'";
+        Check(!invalid && error.sourceName == "names.nc" && error.line == 1 && error.column == 12 &&
+            error.message.find("same name as a declared type") != std::string::npos && error.diagnostics.size() == 2 &&
+            error.diagnostics[1].sourceName == "bad.nc" && error.diagnostics[1].line == 2 &&
+            error.diagnostics[1].message == expected, std::string("module reference should report ") + expected);
+    }
+    auto field = runtime->Compile("struct Record{int KeyCode;};"
+        "export int Probe(){Record r=Record();r.KeyCode=4;return r.KeyCode+int(KeyCode.Enter);}",
+        error, "field.nc", debug, options);
+    Check(field && field->Call("Probe").value.asInt() == 17, "a struct field may use a predefined enum name: " + error.message);
     ModuleBundle bundle;
     Check(!BundleModules("\nint a=int(KeyCode.Space);", "collision.nc", {}, bundle, error, {"KeyCode"},
         nullptr, 100, nullptr, {}, nullptr, options.symbols.get()) && error.line == 2 &&

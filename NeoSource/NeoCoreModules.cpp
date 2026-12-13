@@ -692,11 +692,10 @@ public:
                         symbols_.table->Find(token.text, token.size);
                     rename = (!aliasTarget && preserved_.count(key) == 0) || (unit.jobsName && token.Is("jobs"));
                     renamed.insert(std::make_pair(key, rename));
-                    if (rename)
-                    {
-                        const std::string name = token.Text();
+                    // 사전 열거형과 겹쳐 선언의 철자를 보존해도 별칭을 통한 멤버 참조에는 접두사가 붙는다.
+                    const std::string name = token.Text();
+                    if (rename || unit.symbols.count(name))
                         output.symbolNames[unit.prefix + name] = name;
-                    }
                 }
                 if (rename) unit.actions[index] = PrefixToken;
             }

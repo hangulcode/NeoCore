@@ -68,6 +68,7 @@ public:
     // 마지막 N개 In 인자의 기본값을 검증·등록한다. 실패하면 기존 기본값을 유지한다. 빈 목록은 해제한다.
     bool SetMethodDefaults(HostBindingId method, const std::vector<std::string>& defaults);
     bool SetMethodEnumParameter(HostBindingId method, std::size_t index, const std::string& name);
+    bool HasMethodEnumParameter(const std::string& name) const;
     HostBindingId AddEvent(TypeId owner, const std::string& eventName, TypeId callbackType,
         const std::string& registrationMethod = "AddEvent");
     bool AddProperty(TypeId owner, const std::string& name, TypeId type,
@@ -98,6 +99,8 @@ private:
     TypeRegistry types_;
     std::vector<Object> objects_;
     std::vector<HostBinding> bindings_;
+    // 이전 형식의 열거형 입력이 있는 메서드만 기록한다. 바인딩 배열이 옮겨져도 번호는 유지된다.
+    std::vector<HostBindingId> enumParameterMethods_;
     std::vector<HostGlobal> globals_;
     mutable std::string lastError_;
 

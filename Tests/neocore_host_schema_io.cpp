@@ -1,4 +1,4 @@
-#include "NeoCoreHostSchemaIO.h"
+﻿#include "NeoCoreHostSchemaIO.h"
 #include "NeoCoreHost.h"
 #include "NeoCoreCompiler.h"
 #include <cstdio>
@@ -49,6 +49,50 @@ class GroupedNumbers : public std::numpunct<char>
     std::string do_grouping() const override { return "\3"; }
 };
 
+void CheckEnumRegistration()
+{
+    using namespace NeoCore;
+    HostSchemaDocument doc = Fixture(), restored;
+    doc.enums = {{"Mode", {{"Off",0},{"On",1}}}, {"Tint", {{"None",0},{"Red",1}}}};
+    std::string error, json, again;
+    const auto symbols = PrepareSymbols(doc.defines, doc.enums, error);
+    Check(bool(symbols), "prepare host enums: " + error);
+    if (!symbols) return;
+    auto& schema = doc.schema;
+    auto& types = schema.Types();
+    const TypeId owner = types.LookupNamed("Services");
+    const auto method = schema.AddMethod(owner, "Apply", types.Void(), {types.Int(), types.Int()});
+    Check(schema.SetMethodEnumParameter(method, 0, "Mode") && schema.SetMethodDefaults(method, {"3"}),
+        "register a legacy enum input and an ordinary default");
+
+    // 먼저 등록한 방식은 그대로 두고, 같은 이름의 두 번째 등록만 거부한다.
+    Check(ImportHostEnum(schema, symbols, "Mode") == InvalidType && types.LookupNamed("Mode") == InvalidType,
+        "legacy input blocks a typed import without inserting a type");
+    Check(doc.ToJson(json, error) && HostSchemaDocument::FromJson(json, restored, error),
+        "a rejected import leaves a readable legacy schema");
+    Check(ImportHostEnum(restored.schema, symbols, "Mode") == InvalidType,
+        "reloading a legacy input preserves the registration conflict");
+
+    // 타입 레지스트리를 직접 수정해도 잘못된 조합을 파일에 쓰지 않는다.
+    HostSchemaDocument conflict = doc;
+    const auto mode = symbols->Find("Mode", 4);
+    Check(mode && conflict.schema.Types().ImportEnum(mode->enumeration) != InvalidType &&
+        !ValidateHostSymbols(conflict.schema, symbols, error) && error.find("Mode") != std::string::npos &&
+        !conflict.ToJson(again, error) && error.find("Mode") != std::string::npos,
+        "reject conflicting enum registrations at validation and export");
+
+    Check(schema.SetMethodEnumParameter(method, 0, "Tint"), "replace a legacy input name");
+    const TypeId id = ImportHostEnum(schema, symbols, "Mode");
+    Check(id != InvalidType && ImportHostEnum(schema, symbols, "Mode") == id &&
+        schema.AddProperty(owner, "Current", id), "release the old enum name for use as a type");
+    Check(!schema.SetMethodEnumParameter(method, 0, "Mode") && schema.LastError().find("Mode") != std::string::npos &&
+        ImportHostEnum(schema, symbols, "Tint") == InvalidType, "typed import blocks a legacy input and preserves its old name");
+
+    // 서로 다른 이름은 함께 쓸 수 있다. 타입·열거형과 상수·기본값 배열도 각각 보존한다.
+    Check(doc.ToJson(json, error) && HostSchemaDocument::FromJson(json, restored, error) &&
+        restored.ToJson(again, error) && json == again, "round trip typed and legacy inputs with distinct names");
+}
+
 void CheckLocaleRoundTrip()
 {
     using namespace NeoCore;
@@ -87,6 +131,7 @@ int main(int argc,char** argv)
 {
     using namespace NeoCore;
     CheckLocaleRoundTrip();
+    CheckEnumRegistration();
     HostSchemaDocument document=Fixture(),restored;
     std::string json,error,reencoded;
     Check(document.ToJson(json,error),"encode schema: "+error);

@@ -31,7 +31,7 @@ exporters and readers with different host locales.
 Registration order and schema-local IDs are preserved. Resolver callbacks,
 implementations, live objects, object IDs and file paths are not serialized.
 
-The reader accepts three versions. Version 1 has ordinary methods. Version 2
+The reader accepts four versions. Version 1 has ordinary methods. Version 2
 adds `parameterDefaults` for trailing inputs. Loading validates each default.
 The compiler fills omissions and mock implementations receive the full signature.
 See [default registration](HostBindings.md#default-arguments).
@@ -50,7 +50,8 @@ Each entry names a definition in `enums`. Method parameters and results,
 properties, struct fields and callback signatures use the corresponding type
 ID. An enum default uses a typed expression such as `Mode.Off`. Headless
 implementations must use the declared enum type for these slots. A bare
-integer is rejected. The loader still accepts versions 1 through 3.
+integer is rejected. A name listed as an enum in `types` cannot also appear
+in `parameterEnums`. The loader still accepts versions 1 through 3.
 
 Export again whenever the registered interface or compile defines change.
 

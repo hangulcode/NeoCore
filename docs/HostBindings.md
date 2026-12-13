@@ -471,7 +471,11 @@ host image contract.
 type descriptor shares the prepared members and index. Only import types
 needed in signatures. Other predefined names are resolved on first source use.
 Version 3's `SetMethodEnumParameter` remains available for legacy, required
-integer inputs. Use version 4 type references for new bindings.
+integer inputs. Use version 4 type references for new bindings. Each enum name
+must use one representation throughout a schema. If you use both APIs for
+the same name, the second registration fails and the first remains intact.
+Different names may use different representations. A script cannot declare
+an enum with the same name as a predefined enum.
 
 ## Host migration responsibilities
 
