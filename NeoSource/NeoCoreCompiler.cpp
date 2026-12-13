@@ -116,23 +116,9 @@ public:
     }
 
 private:
-    struct Key { const char* data; std::size_t size; };
-    struct Hash
-    {
-        std::size_t operator()(const Key& key) const
-        {
-            std::size_t hash = static_cast<std::size_t>(1469598103934665603ull);
-            for (std::size_t i = 0; i < key.size; ++i)
-                hash = (hash ^ static_cast<unsigned char>(key.data[i])) * static_cast<std::size_t>(1099511628211ull);
-            return hash;
-        }
-    };
-    struct Equal
-    {
-        bool operator()(const Key& a, const Key& b) const { return a.size == b.size && std::memcmp(a.data, b.data, a.size) == 0; }
-    };
+    using Key = NameRef;
     std::deque<std::string> strings_;
-    std::unordered_map<Key, const std::string*, Hash, Equal> index_;
+    std::unordered_map<Key, const std::string*, NameHash, NameEqual> index_;
 };
 
 struct Token
@@ -432,6 +418,14 @@ private:
         }
     }
 };
+
+static bool IsReserved(const std::string& name)
+{
+    static const char* const names[] = { "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any", "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return", "break", "continue", "import", "public", "export", "const", "struct", "enum", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep", "yield", "list", "map", "array", "array32" };
+    // 이름 토큰마다 목록 전체와 비교하지 않도록 한 번 만든 집합에서 찾는다.
+    static const std::unordered_set<std::string> reserved(names, names + sizeof(names) / sizeof(names[0]));
+    return reserved.count(name) != 0;
+}
 
 static std::string DefineLiteral(const CompileDefine& define)
 {
@@ -889,14 +883,6 @@ private:
             return first;
         }
         return Expect(">");
-    }
-
-    static bool IsReserved(const std::string& name)
-    {
-        static const char* const names[] = { "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any", "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return", "break", "continue", "import", "public", "export", "const", "struct", "enum", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep", "yield", "list", "map", "array", "array32" };
-        // 이름 토큰마다 목록 전체와 비교하지 않도록 한 번 만든 집합에서 찾는다.
-        static const std::unordered_set<std::string> reserved(names, names + sizeof(names) / sizeof(names[0]));
-        return reserved.count(name) != 0;
     }
 
     Token Name()
@@ -1639,7 +1625,6 @@ public:
                 if (node->kind == StatementKind::Enum)
                 {
                     if (hostSchema_ && hostSchema_->FindGlobal(node->name.text)) Fail(node->name, "an enum cannot hide a host global");
-                    hasEnums_ = true;
                     if (!node->isPublic) privateEnums_.insert(node->declared.type);
                 }
                 if (node->kind == StatementKind::Struct)
@@ -1837,7 +1822,6 @@ private:
     std::size_t checkedExpressionCount_ = 0;
     std::vector<Expr*> roots_;
     std::vector<TypeId> structures_;
-    bool hasEnums_ = false;
     std::set<TypeId> privateEnums_, enumTextHelpers_;
     std::set<std::string> imports_;
     std::vector<Edit> edits_;
@@ -2499,6 +2483,19 @@ private:
             Contextualize(argument, parameter);
             CheckExpr(argument);
             if (argument.type == types_.Void()) Fail(argument.token, "a void call cannot be used as an argument");
+            // 호스트에는 int 슬롯만 전달한다. 소스에서는 등록한 사전 열거형만 허용한다.
+            if (signature.binding && !signature.binding->parameterEnums.empty())
+            {
+                const std::string& expected = signature.binding->parameterEnums[i];
+                if (!expected.empty())
+                {
+                    const auto& actual = types_.Get(argument.type).preparedEnum;
+                    if (!actual || actual->Name() != expected)
+                        Fail(argument.token, "'" + SignatureName(signature) + "' " + SignatureParameterName(signature, i)
+                            + " requires predefined enum '" + expected + "', not '" + types_.DiagnosticName(argument.type) + "'");
+                    continue;
+                }
+            }
             if (!types_.CanAssign(parameter, argument.type))
                 Fail(argument.token, "'" + SignatureName(signature) + "' " + SignatureParameterName(signature, i) + " requires '"
                     + types_.DiagnosticName(parameter) + "', not '" + types_.DiagnosticName(argument.type) + "'");
@@ -3207,7 +3204,7 @@ private:
         case ExprKind::Member:
         {
             Expr& owner = *expression.children[0];
-            if (hasEnums_ && owner.kind == ExprKind::Name)
+            if (types_.HasEnums() && owner.kind == ExprKind::Name)
             {
                 const TypeId enumeration = types_.LookupNamed(owner.op);
                 if (IsEnum(enumeration))
@@ -4038,7 +4035,8 @@ private:
         if (result_.typedIR.nodes[input].typeId == target) return input;
         if (target == types_.Float()) return WidenIR(input, source);
         IRNode conversion;
-        conversion.op = IROp::NullableConvert;
+        conversion.op = target == types_.Int() && IsEnum(result_.typedIR.nodes[input].typeId)
+            ? IROp::EnumCast : IROp::NullableConvert;
         conversion.type = IRType(target);
         conversion.typeId = target;
         conversion.source = source;
@@ -4780,7 +4778,7 @@ private:
         for (TypeId type : enumTextHelpers_)
         {
             result += HelperDefinition(Helper("enumtext", type), types_.String(), {{"v", type}}) + "switch(v){";
-            for (const EnumMember& member : types_.Get(type).enumMembers)
+            for (const EnumMember& member : types_.Get(type).EnumMembers())
                 result += "case " + std::to_string(member.value) + ":return " + QuotedLiteral(member.name) + ";";
             result += "default:return string(v);}}";
         }
@@ -5074,6 +5072,8 @@ bool HostSchema::SetMethodDefaults(HostBindingId method, const std::vector<std::
         const std::size_t parameter = first + i;
         if (parameter < binding->parameterModes.size() && binding->parameterModes[parameter] == ApiParameterMode::Out)
             return Fail("out parameters cannot have default arguments");
+        if (!binding->parameterEnums.empty() && !binding->parameterEnums[parameter].empty())
+            return Fail("enum parameters cannot have integer defaults");
         try { EvaluateApiDefault(types_, binding->parameters[parameter], defaults[i]); }
         catch (const Diagnostic& error)
         { return Fail("default argument " + std::to_string(parameter + 1) + ": " + error.message); }
@@ -5082,20 +5082,63 @@ bool HostSchema::SetMethodDefaults(HostBindingId method, const std::vector<std::
     return true;
 }
 
-bool StaticDefineTable::Prepare(const std::vector<CompileDefine>& defines, std::string& error, int& line, int& column)
+PredefinedSymbols PrepareSymbols(const std::vector<CompileDefine>& defines,
+    const std::vector<CompileEnum>& enums, std::string& error)
+{
+    auto table = std::make_shared<StaticDefineTable>();
+    int line, column;
+    if (!table->Prepare(defines, error, line, column, &enums)) return {};
+    return table;
+}
+
+bool StaticDefineTable::Prepare(const std::vector<CompileDefine>& defines, std::string& error, int& line, int& column,
+    const std::vector<CompileEnum>* enums)
 {
     error.clear(); line = column = 1;
     try
     {
         StaticDefineTable table;
+        const std::size_t count = defines.size() + (enums ? enums->size() : 0);
+        table.names_.reserve(count);
+        table.entries_.reserve(count);
+        const auto add = [&](const std::string& name) -> Symbol& {
+            table.names_.push_back(name);
+            const std::string& key = table.names_.back();
+            const auto entry = table.entries_.emplace(NameRef{key.data(), key.size()}, Symbol());
+            if (!entry.second) Fail(Token(), "duplicate compile define: " + name);
+            table.firstCharacters_[static_cast<unsigned char>(name.front())] = true;
+            table.shortest_ = (std::min)(table.shortest_, name.size());
+            table.longest_ = (std::max)(table.longest_, name.size());
+            return entry.first->second;
+        };
         for (const CompileDefine& define : defines)
         {
-            const std::string literal = DefineLiteral(define);
-            if (!table.literals_.emplace(define.name, literal).second)
-                Fail(Token(), "duplicate compile define: " + define.name);
-            table.firstCharacters_[static_cast<unsigned char>(define.name.front())] = true;
-            table.shortest_ = (std::min)(table.shortest_, define.name.size());
-            table.longest_ = (std::max)(table.longest_, define.name.size());
+            std::string literal = DefineLiteral(define);
+            Symbol& symbol = add(define.name);
+            symbol.literal = std::move(literal);
+            TokenTexts texts;
+            Lexer lexer(symbol.literal, texts);
+            Token part;
+            while (lexer.Next(part, false))
+                symbol.parts.push_back({part.begin, part.end, part.kind == TokenKind::Identifier});
+        }
+        if (enums) for (const CompileEnum& definition : *enums)
+        {
+            const auto valid = [](const std::string& name) {
+                return !name.empty() && IdentifierStart(name.front()) &&
+                    std::all_of(name.begin() + 1, name.end(), IdentifierPart) && !IsReserved(name);
+            };
+            static const TypeRegistry builtins;
+            const std::string& name = definition.name;
+            if (!valid(name) || name == "out" || name == "fn" || name == "set" || name == "coroutine" ||
+                name == "JobPool" || name == "JobResult" || IsCoreApiModule(name) || builtins.LookupNamed(name) != InvalidType)
+                Fail(Token(), "invalid predefined enum name: " + name);
+            for (const auto& member : definition.members)
+                if (!valid(member.name)) Fail(Token(), "invalid predefined enum member: " + name + "." + member.name);
+            std::string why;
+            auto ready = PreparedEnum::Create(name, definition.members, why);
+            if (!ready) Fail(Token(), name + ": " + why);
+            add(name).enumeration = std::move(ready);
         }
         *this = std::move(table);
         return true;
@@ -5107,11 +5150,11 @@ bool StaticDefineTable::Prepare(const std::vector<CompileDefine>& defines, std::
     }
 }
 
-const std::string* StaticDefineTable::Find(const char* text, std::size_t size) const
+const StaticDefineTable::Symbol* StaticDefineTable::Find(const char* text, std::size_t size) const
 {
     if (size < shortest_ || size > longest_ || !firstCharacters_[static_cast<unsigned char>(text[0])]) return nullptr;
-    const auto found = literals_.find(std::string(text, size));
-    return found == literals_.end() ? nullptr : &found->second;
+    const auto found = entries_.find(NameRef{text, size});
+    return found == entries_.end() ? nullptr : &found->second;
 }
 
 bool StaticDefineTable::Expand(const std::string& input, std::vector<StaticDefineReplacement>& replacements,
@@ -5130,11 +5173,10 @@ bool StaticDefineTable::Expand(const std::string& input, std::vector<StaticDefin
         {
             if (token.kind != TokenKind::Identifier) continue;
             const std::size_t length = token.end - token.begin;
-            if (length < shortest_ || length > longest_ || !firstCharacters_[static_cast<unsigned char>(source[token.begin])]) continue;
-            const auto found = literals_.find(source.substr(token.begin, length));
-            if (found == literals_.end()) continue;
+            const Symbol* found = Find(source.data() + token.begin, length);
+            if (!found || found->enumeration) continue;
             StaticDefineReplacement replacement;
-            replacement.begin = token.begin; replacement.end = token.end; replacement.text = found->second;
+            replacement.begin = token.begin; replacement.end = token.end; replacement.text = found->literal;
             replacements.push_back(replacement);
         }
         return true;
@@ -5158,7 +5200,8 @@ bool ExpandStaticDefines(const std::string& source, const std::vector<CompileDef
 bool CompileStaticSource(const std::string& input, StaticCompileResult& result, const HostSchema* hostSchema,
     const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
     const ScriptHostCompileConfig* scriptHost, const std::function<bool(int)>& implementationSource,
-    const std::map<std::string, std::string>* diagnosticNames, std::vector<CompileDiagnostic>* unusedWarnings)
+    const std::map<std::string, std::string>* diagnosticNames, std::vector<CompileDiagnostic>* unusedWarnings,
+    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums)
 {
     if (unusedWarnings) unusedWarnings->clear();
     result = StaticCompileResult();
@@ -5174,6 +5217,9 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
             if (!hostSchema->Validate(result.errorMessage)) return false;
             result.types = hostSchema->Types();
         }
+        if (usedEnums) for (const auto& definition : *usedEnums)
+            if (result.types.ImportEnum(definition) == InvalidType)
+                Fail(Token(), "predefined enum conflicts with a host type: " + definition->Name());
         std::string normalized;
         const std::string& source = NormalizeScriptNewlines(input, normalized);
         if (diagnosticNames) result.types.SetDiagnosticNames(*diagnosticNames);

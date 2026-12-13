@@ -229,6 +229,24 @@ HostBindingId HostSchema::AddMethod(TypeId owner, const std::string& name, TypeI
     return id;
 }
 
+bool HostSchema::SetMethodEnumParameter(HostBindingId method, std::size_t index, const std::string& name)
+{
+    lastError_.clear();
+    const HostBinding* binding = FindBinding(method);
+    if (!binding || binding->kind != HostBindingKind::Method || !binding->eventName.empty() ||
+        index >= binding->parameters.size() || binding->parameters[index] != types_.Int() ||
+        (index < binding->parameterModes.size() && binding->parameterModes[index] == ApiParameterMode::Out))
+        return Fail("an enum parameter requires an ordinary int input slot");
+    if (index >= binding->parameters.size() - binding->parameterDefaults.size())
+        return Fail("enum parameters cannot have integer defaults");
+    if (!IsNameAllowed(name) || types_.LookupNamed(name) != InvalidType || FindGlobal(name))
+        return Fail("invalid or conflicting predefined enum name: " + name);
+    auto& enums = bindings_[method - 1].parameterEnums;
+    if (enums.empty()) enums.resize(binding->parameters.size());
+    enums[index] = name;
+    return true;
+}
+
 HostBindingId HostSchema::AddEvent(TypeId owner, const std::string& eventName, TypeId callbackType,
     const std::string& registrationMethod)
 {

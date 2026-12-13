@@ -1274,7 +1274,8 @@ public:
     std::map<std::string, std::map<std::string, std::vector<std::string>>> diagnosticsByRoot;
     std::map<std::string, NeoCore::ModuleEnumHints> enumHintsByRoot;
     std::unique_ptr<ConsoleHost> host;
-    std::vector<NeoCore::CompileDefine> defines;
+    NeoCore::PredefinedSymbols symbols;
+    NeoCore::ModuleEnumHints hostEnums;
     std::size_t diagnosticLimit;
     std::string implementationPath;
 
@@ -1285,8 +1286,13 @@ public:
         if (!schemaPath.empty())
         {
             NeoCore::HostSchemaDocument document; std::string error;
-            if (!NeoCore::HostSchemaDocument::LoadFile(FullPathOrSelf(schemaPath),document,error)) throw std::runtime_error(error);
-            defines=document.defines;
+            if (!NeoCore::HostSchemaDocument::LoadFile(FullPathOrSelf(schemaPath),document,error,&symbols)) throw std::runtime_error(error);
+            // 문서마다 사전 열거형을 복사하지 않고 세션에서 한 번만 자동 완성 후보를 준비한다.
+            for (auto& type : document.enums)
+            {
+                auto& names = hostEnums.members[type.name];
+                for (auto& member : type.members) names.push_back(std::move(member.name));
+            }
             // 전역 수신자와 읽기 전용 서비스 경로의 서명도 같은 스키마 기본값을 표시한다.
             std::function<void(const std::string&, NeoCore::TypeId, std::set<NeoCore::TypeId>)> addHost;
             addHost = [&](const std::string& path, NeoCore::TypeId owner, std::set<NeoCore::TypeId> seen) {
@@ -1303,7 +1309,8 @@ public:
                     for (std::size_t i = 0; i < method.parameters.size(); ++i)
                     {
                         std::string parameter = i < method.parameterModes.size() && method.parameterModes[i] == NeoCore::ApiParameterMode::Out ? "out " : "";
-                        parameter += types.DiagnosticName(method.parameters[i]) + " "
+                        parameter += (!method.parameterEnums.empty() && !method.parameterEnums[i].empty()
+                            ? method.parameterEnums[i] : types.DiagnosticName(method.parameters[i])) + " "
                             + (i < method.parameterNames.size() && !method.parameterNames[i].empty() ? method.parameterNames[i] : "arg" + std::to_string(i + 1));
                         const std::size_t first = method.parameters.size() - method.parameterDefaults.size();
                         if (i >= first) parameter += " = " + method.parameterDefaults[i - first];
@@ -1413,12 +1420,12 @@ public:
         enums.sourceName = path;
         if (!error.ok()) enums.members.clear();
         if (error.ok() && NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
-            external, &defines, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums))
+            external, nullptr, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums, symbols.get()))
         {
             NeoCore::StaticCompileResult checked;
             const auto config=host?host->Config():std::shared_ptr<const NeoCore::ScriptHostCompileConfig>();
             const auto allowed=[&](int line){return config && line>0 && static_cast<std::size_t>(line)<=bundle.lines.size() && config->allowsSource(bundle.lines[static_cast<std::size_t>(line-1)].sourceName);};
-            if (!NeoCore::CompileStaticSource(bundle.source, checked,host?&host->Schema():nullptr,nullptr,diagnosticLimit,config.get(),allowed,&bundle.symbolNames))
+            if (!NeoCore::CompileStaticSource(bundle.source, checked,host?&host->Schema():nullptr,nullptr,diagnosticLimit,config.get(),allowed,&bundle.symbolNames,nullptr,&bundle.usedEnums))
             {
                 error.sourceName = path; error.message = checked.errorMessage; error.line = checked.errorLine; error.column = checked.errorColumn;
                 bundle.Translate(error);
@@ -1487,6 +1494,15 @@ public:
 		os << "{\"isIncomplete\":false,\"items\":[";
 		bool first = true;
 		std::set<std::string> emitted;
+        if (module.empty())
+            for (const auto& type : hostEnums.members)
+                if (LspStartsWith(type.first, prefix))
+                    AppendLspCompletionItem(os, first, emitted, type.first, 13, "enum " + type.first);
+        const auto predefined = hostEnums.members.find(module);
+        if (predefined != hostEnums.members.end())
+            for (const auto& member : predefined->second)
+                if (LspStartsWith(member, prefix))
+                    AppendLspCompletionItem(os, first, emitted, member, 20, module + "." + member);
         const auto& enums = EnumHints(uri).members;
         for (const auto& type : enums)
         {
@@ -1606,7 +1622,8 @@ public:
         }
         if (detail.empty())
         {
-            const auto& enums = EnumHints(uri).members;
+            const auto& enums = hostEnums.members.count(owner.empty() ? name : owner)
+                ? hostEnums.members : EnumHints(uri).members;
             const std::string fullName = owner.empty() ? name : owner + "." + name;
             if (enums.count(fullName)) detail = "enum " + fullName;
             const auto enumeration = enums.find(owner);

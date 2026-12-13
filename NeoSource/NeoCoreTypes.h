@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <deque>
 #include <map>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -66,6 +67,22 @@ struct EnumMember
     EnumMember(const std::string& memberName, std::int64_t memberValue) : name(memberName), value(memberValue) {}
 };
 
+// 사전 열거형의 검증과 이름 색인 생성은 한 번만 한다. 쓰는 프로그램만 해당 형식을 공유한다.
+class PreparedEnum
+{
+public:
+    static std::shared_ptr<const PreparedEnum> Create(const std::string& name,
+        const std::vector<EnumMember>& members, std::string& error);
+    const std::string& Name() const { return name_; }
+    const std::vector<EnumMember>& Members() const { return members_; }
+    const EnumMember* Find(const std::string& name) const;
+private:
+    PreparedEnum() = default;
+    std::string name_;
+    std::vector<EnumMember> members_;
+    std::unordered_map<std::string, std::size_t> index_;
+};
+
 struct TypeDesc
 {
     TypeKind kind = TypeKind::Invalid;
@@ -78,6 +95,9 @@ struct TypeDesc
     std::vector<StructField> fields;
     bool fieldsDefined = false;
     std::vector<EnumMember> enumMembers;
+    std::shared_ptr<const PreparedEnum> preparedEnum;
+    const std::vector<EnumMember>& EnumMembers() const
+    { return preparedEnum ? preparedEnum->Members() : enumMembers; }
 };
 
 // 타입 번호는 이 레지스트리의 수명 동안 유지된다. 서로 다른 레지스트리나 파일 형식 사이의 ID는 아니다.
@@ -134,7 +154,9 @@ public:
 
     // 구조체·호스트 객체의 이름을 먼저 등록한다. 구조체의 필드는 한 번만 확정한다.
     TypeId DeclareStruct(const std::string& qualifiedName);
+    bool HasEnums() const { return hasEnums_; }
     TypeId DeclareEnum(const std::string& qualifiedName);
+    TypeId ImportEnum(const std::shared_ptr<const PreparedEnum>& definition);
     bool DefineEnumMembers(TypeId id, const std::vector<EnumMember>& members, std::string* error = nullptr);
     const EnumMember* FindEnumMember(TypeId id, const std::string& name) const;
     const EnumMember* FindEnumMember(TypeId id, std::int64_t value) const;
@@ -157,6 +179,7 @@ private:
     };
 
     std::deque<TypeDesc> types_;
+    bool hasEnums_ = false;
     std::map<Key, TypeId> interned_;
     std::map<std::string, TypeId> names_;
     // names_ 와 같은 내용의 조회용 표. 이름 조회가 식별자마다 일어나므로 해시로 찾는다.

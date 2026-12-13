@@ -154,8 +154,8 @@ void WriteTypes(Writer& writer, const TypeRegistry& types)
         // 새 종류의 기술자에만 항목을 붙여 열거형이 없는 v4 이미지의 바이트 배열을 보존한다.
         if (type.kind == TypeKind::Enum)
         {
-            writer.Count(type.enumMembers.size());
-            for (const EnumMember& member : type.enumMembers)
+            writer.Count(type.EnumMembers().size());
+            for (const EnumMember& member : type.EnumMembers())
             {
                 writer.Text(member.name);
                 writer.U64(static_cast<std::uint64_t>(member.value));
@@ -374,6 +374,12 @@ std::vector<std::uint8_t> SchemaDescription(const HostSchema* schema)
             writer.U32(binding.id); writer.Count(binding.parameterDefaults.size());
             for (const std::string& value : binding.parameterDefaults) writer.Text(value);
         }
+    }
+    for (const HostBinding& binding : schema->Bindings())
+    {
+        if (binding.parameterEnums.empty()) continue;
+        writer.Text("host-enum-parameters"); writer.U32(binding.id);
+        for (const std::string& name : binding.parameterEnums) writer.Text(name);
     }
     return writer.bytes;
 }

@@ -5,6 +5,8 @@
 #include "NeoCoreDiagnostics.h"
 #include <string>
 #include <functional>
+#include <cstring>
+#include <unordered_map>
 #include <map>
 #include <utility>
 #include <vector>
@@ -90,19 +92,54 @@ struct StaticDefineReplacement
     std::size_t begin = 0, end = 0;
     std::string text;
 };
-// 컴파일 한 번에서 공유하는 호스트 define 표. 치환 위치와 오류 좌표는 소스별로 만든다.
+// 이름 표의 열쇠. 가리키는 글자는 표보다 오래 사는 문자열(모듈 소스, 보존 이름 저장소)에 있다.
+struct NameRef
+{
+    const char* data;
+    std::size_t size;
+};
+struct NameHash
+{
+    std::size_t operator()(const NameRef& name) const
+    {
+        std::size_t hash = static_cast<std::size_t>(1469598103934665603ull);
+        for (std::size_t i = 0; i < name.size; ++i)
+            hash = (hash ^ static_cast<unsigned char>(name.data[i])) * static_cast<std::size_t>(1099511628211ull);
+        return hash;
+    }
+};
+struct NameEqual
+{
+    bool operator()(const NameRef& a, const NameRef& b) const { return a.size == b.size && std::memcmp(a.data, b.data, a.size) == 0; }
+};
+
+struct CompileEnum;
 class StaticDefineTable
 {
 public:
-    bool Prepare(const std::vector<CompileDefine>& defines, std::string& error, int& line, int& column);
+    struct Symbol
+    {
+        // 부호가 있는 수는 괄호까지 여러 토큰이다. 저장 문자열 안의 구간만 기록한다.
+        struct Part { std::size_t begin, end; bool identifier; };
+        std::string literal;
+        std::vector<Part> parts;
+        std::shared_ptr<const PreparedEnum> enumeration;
+    };
+    StaticDefineTable() = default;
+    StaticDefineTable(const StaticDefineTable&) = delete;
+    StaticDefineTable& operator=(const StaticDefineTable&) = delete;
+    bool Prepare(const std::vector<CompileDefine>& defines, std::string& error, int& line, int& column,
+        const std::vector<CompileEnum>* enums = nullptr);
     bool Expand(const std::string& source, std::vector<StaticDefineReplacement>& replacements,
         std::string& error, int& line, int& column) const;
-    // 식별자 글자가 define 이름이면 치환할 리터럴을, 아니면 nullptr 를 돌려준다. 이미 토큰을 가진 호출자가 쓴다.
-    const std::string* Find(const char* text, std::size_t size) const;
-    bool Empty() const { return literals_.empty(); }
+    const Symbol* Find(const char* text, std::size_t size) const;
+    bool Empty() const { return entries_.empty(); }
 
 private:
-    std::map<std::string, std::string> literals_;
+    StaticDefineTable& operator=(StaticDefineTable&&) = default;
+    // 색인 키는 names_의 저장소를 빌린다. 등록 전에 전체 크기를 확보한다.
+    std::vector<std::string> names_;
+    std::unordered_map<NameRef, Symbol, NameHash, NameEqual> entries_;
     bool firstCharacters_[256] = {};
     std::size_t shortest_ = static_cast<std::size_t>(-1), longest_ = 0;
 };
@@ -113,6 +150,7 @@ bool CompileStaticSource(const std::string& source, StaticCompileResult& result,
     const ScriptHostCompileConfig* scriptHost = nullptr,
     const std::function<bool(int)>& implementationSource = std::function<bool(int)>(),
     const std::map<std::string, std::string>* diagnosticNames = nullptr,
-    std::vector<CompileDiagnostic>* unusedWarnings = nullptr);
+    std::vector<CompileDiagnostic>* unusedWarnings = nullptr,
+    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums = nullptr);
 
 }

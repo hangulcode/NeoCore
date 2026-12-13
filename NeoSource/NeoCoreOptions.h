@@ -1,6 +1,8 @@
-#pragma once
+﻿#pragma once
 
 #include "NeoHttp.h"
+#include "NeoCoreTypes.h"
+#include <memory>
 #include <cstdint>
 #include <functional>
 #include <string>
@@ -33,6 +35,18 @@ struct CompileDefine
         : name(defineName), kind(defineKind), text(literal) {}
 };
 
+struct CompileEnum
+{
+    std::string name;
+    std::vector<EnumMember> members;
+};
+
+class StaticDefineTable;
+using PredefinedSymbols = std::shared_ptr<const StaticDefineTable>;
+// 검증이 끝난 불변 표를 여러 컴파일에 공유한다. 입력 목록은 호출 뒤 버려도 된다.
+PredefinedSymbols PrepareSymbols(const std::vector<CompileDefine>& defines,
+    const std::vector<CompileEnum>& enums, std::string& error);
+
 // Post는 다른 스레드에 작업을 제출한다. 제출한 스레드에서 실행하거나 완료를 기다리지 않는다.
 class IJobExecutor
 {
@@ -53,6 +67,8 @@ struct CompileOptions
     std::shared_ptr<const ScriptHostCompileConfig> scriptHost;
     // 한 번의 컴파일에서 같은 키는 같은 모듈을 뜻한다. 빈 키는 매번 로더로 확인한다.
     ModuleCacheKey moduleCacheKey;
+    // 대량 컴파일용. 일회성 defines와 동시에 지정할 수 없다.
+    PredefinedSymbols symbols;
 };
 
 struct ExecutionLimits

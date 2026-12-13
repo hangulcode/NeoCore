@@ -81,35 +81,32 @@ static bool ReservedImportName(const std::string& name)
     return false;
 }
 
-// 이름 표의 열쇠. 가리키는 글자는 표보다 오래 사는 문자열(모듈 소스, 보존 이름 저장소)에 있다.
-struct NameRef
-{
-    const char* data;
-    std::size_t size;
-};
-struct NameHash
-{
-    std::size_t operator()(const NameRef& name) const
-    {
-        std::size_t hash = static_cast<std::size_t>(1469598103934665603ull);
-        for (std::size_t i = 0; i < name.size; ++i)
-            hash = (hash ^ static_cast<unsigned char>(name.data[i])) * static_cast<std::size_t>(1099511628211ull);
-        return hash;
-    }
-};
-struct NameEqual
-{
-    bool operator()(const NameRef& a, const NameRef& b) const { return a.size == b.size && std::memcmp(a.data, b.data, a.size) == 0; }
-};
-
 // ASCII 는 바로 가리고, 그 밖의 바이트는 C 라이브러리의 판정을 그대로 따른다.
 static bool SpaceCharacter(unsigned char c)
 {
     return c < 0x80 ? (c == ' ' || (c >= '\t' && c <= '\r')) : std::isspace(c) != 0;
 }
 
-// 문자열·주석을 그대로 두고 식별자 경계만 읽는다. 문법과 타입 판정은 정적 컴파일러의 일이다.
-static void Tokenize(const std::string& source, const std::string& name, std::vector<Token>& tokens)
+// 한 번의 컴파일에서만 빌리는 표와 실제 참조한 열거형 목록이다.
+struct ModuleSymbols
+{
+    const StaticDefineTable* table = nullptr;
+    std::vector<std::shared_ptr<const PreparedEnum>>* used = nullptr;
+    std::unordered_set<NameRef, NameHash, NameEqual>* preserved = nullptr;
+
+    void UseEnum(const std::shared_ptr<const PreparedEnum>& type, const std::string& sourceName, const Token& at)
+    {
+        const std::string& name = type->Name();
+        const auto entry = preserved->insert(NameRef{name.data(), name.size()});
+        if (entry.second) used->push_back(type);
+        // 같은 열거형의 재참조는 항상 같은 이름 저장소를 가리킨다. 호스트 이름과의 충돌은 첫 사용에서 보고한다.
+        else if (entry.first->data != name.data())
+            Fail(sourceName, at, "predefined enum conflicts with a host or reserved name: " + name);
+    }
+};
+
+static void Tokenize(const std::string& source, const std::string& name, std::vector<Token>& tokens,
+    ModuleSymbols* symbols)
 {
     std::size_t at = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
     int line = 1, column = 1;
@@ -204,6 +201,32 @@ static void Tokenize(const std::string& source, const std::string& name, std::ve
         token.end = at;
         token.text = source.data() + token.begin;
         token.size = token.end - token.begin;
+        // 기존 토큰 순회에서 조회한다. 미사용 이름은 복사하거나 별도 표에 옮기지 않는다.
+        if (token.identifier && symbols)
+        {
+            const auto* entry = symbols->table->Find(token.text, token.size);
+            if (entry && !entry->enumeration)
+            {
+                // 등록 때 읽은 토큰 구간을 사용한다. 치환한 글자는 다시 치환하지 않는다.
+                for (const auto& part : entry->parts)
+                {
+                    Token value = token;
+                    value.text = entry->literal.data() + part.begin;
+                    value.size = part.end - part.begin;
+                    value.identifier = part.identifier;
+                    value.expanded = true;
+                    if (part.end != entry->literal.size()) value.end = token.begin;
+                    if (value.identifier)
+                    {
+                        const auto* target = symbols->table->Find(value.text, value.size);
+                        if (target && target->enumeration) symbols->UseEnum(target->enumeration, name, token);
+                    }
+                    tokens.push_back(value);
+                }
+                continue;
+            }
+            if (entry && (tokens.empty() || !tokens.back().Is("."))) symbols->UseEnum(entry->enumeration, name, token);
+        }
         tokens.push_back(token);
     }
 }
@@ -226,8 +249,6 @@ struct Unit
     // 같은 모듈을 다시 읽었을 때 바이트가 같은지는 원본으로 비교한다.
     std::string normalizedSource;
     const std::string& Source() const { return normalizedSource.empty() ? input.source : normalizedSource; }
-    // define 치환 토큰이 가리키는 문자열. 토큰을 만든 뒤에는 바꾸지 않는다.
-    std::vector<StaticDefineReplacement> defineValues;
     std::vector<Token> tokens;
     std::vector<std::size_t> lineStarts;
     std::vector<Import> imports;
@@ -303,52 +324,16 @@ static bool SkipType(const std::vector<Token>& tokens, std::size_t& index, unsig
     return true;
 }
 
-static void TokenizeUnit(Unit& unit)
+static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
 {
     // 토큰 수는 소스 크기로 어림해 미리 잡는다. 늘리면서 옮기는 일과 그동안의 두 벌 메모리를 피한다.
     unit.tokens.reserve(unit.input.source.size() / 4 + 16);
-    Tokenize(NormalizeScriptNewlines(unit.input.source, unit.normalizedSource), unit.input.sourceName, unit.tokens);
+    Tokenize(NormalizeScriptNewlines(unit.input.source, unit.normalizedSource), unit.input.sourceName, unit.tokens,
+        symbols.table ? &symbols : nullptr);
 }
 
-static void Analyze(Unit& unit, const StaticDefineTable& defines)
+static void Analyze(Unit& unit)
 {
-    if (!defines.Empty())
-    {
-        // 식별자 경계는 정적 컴파일러의 어휘 분석과 같다. 이미 읽은 토큰에서 치환 자리를 찾고 소스를 다시 읽지 않는다.
-        // 어휘 오류는 define 이 없을 때와 같이 합친 소스의 검사가 원래 위치로 보고한다.
-        for (const Token& token : unit.tokens)
-        {
-            if (!token.identifier) continue;
-            const std::string* const literal = defines.Find(token.text, token.size);
-            if (!literal) continue;
-            StaticDefineReplacement replacement;
-            replacement.begin = token.begin; replacement.end = token.end; replacement.text = *literal;
-            unit.defineValues.push_back(std::move(replacement));
-        }
-        // 치환할 자리가 없으면 토큰은 그대로다.
-        if (!unit.defineValues.empty())
-        {
-            std::vector<Token> expanded;
-            expanded.reserve(unit.tokens.size() + unit.defineValues.size());
-            std::vector<Token> values;
-            std::size_t replacement = 0;
-            for (const Token& original : unit.tokens)
-            {
-                if (replacement == unit.defineValues.size() || unit.defineValues[replacement].begin != original.begin)
-                { expanded.push_back(original); continue; }
-                values.clear();
-                Tokenize(unit.defineValues[replacement++].text, unit.input.sourceName, values);
-                for (std::size_t i = 0; i < values.size(); ++i)
-                {
-                    values[i].begin = original.begin;
-                    values[i].end = i + 1 == values.size() ? original.end : original.begin;
-                    values[i].line = original.line; values[i].column = original.column; values[i].expanded = true;
-                    expanded.push_back(values[i]);
-                }
-            }
-            unit.tokens.swap(expanded);
-        }
-    }
     if (unit.tokens.capacity() > unit.tokens.size() + unit.tokens.size() / 4 + 16)
         std::vector<Token>(unit.tokens).swap(unit.tokens);
     const std::string& source = unit.Source();
@@ -608,19 +593,25 @@ public:
     }
 
     void Build(const std::string& source, const std::string& sourceName, ModuleBundle& output,
-        const std::vector<CompileDefine>* defines, ModuleEnumHints* enumHints)
+        const std::vector<CompileDefine>* defines, ModuleEnumHints* enumHints, const StaticDefineTable* prepared)
     {
         std::unique_ptr<Unit> root(new Unit);
         root->input.source = source;
         root->input.sourceName = sourceName;
-        TokenizeUnit(*root);
         if (defines && !defines->empty())
         {
             Token at;
+            if (prepared) Fail(sourceName, at, "supply either symbols or defines, not both");
             std::string error;
-            if (!defines_.Prepare(*defines, error, at.line, at.column)) Fail(sourceName, at, error);
+            local_.reset(new StaticDefineTable);
+            if (!local_->Prepare(*defines, error, at.line, at.column)) Fail(sourceName, at, error);
+            prepared = local_.get();
         }
-        Analyze(*root, defines_);
+        symbols_.table = prepared && !prepared->Empty() ? prepared : nullptr;
+        symbols_.used = &output.usedEnums;
+        symbols_.preserved = &preserved_;
+        TokenizeUnit(*root, symbols_);
+        Analyze(*root);
         identities_[sourceName] = 0;
         units_.push_back(std::move(root));
         Visit(0, 0);
@@ -697,7 +688,9 @@ public:
                 if (known != renamed.end()) rename = known->second;
                 else
                 {
-                    rename = preserved_.count(key) == 0 || (unit.jobsName && token.Is("jobs"));
+                    const bool aliasTarget = token.expanded && symbols_.table &&
+                        symbols_.table->Find(token.text, token.size);
+                    rename = (!aliasTarget && preserved_.count(key) == 0) || (unit.jobsName && token.Is("jobs"));
                     renamed.insert(std::make_pair(key, rename));
                     if (rename)
                     {
@@ -740,7 +733,8 @@ private:
     const ModuleLoader& loader_;
     const ModuleCacheKey& cacheKey_;
     std::unordered_map<std::string, std::size_t> resolvedImports_;
-    StaticDefineTable defines_;
+    std::unique_ptr<StaticDefineTable> local_;
+    ModuleSymbols symbols_;
     std::vector<std::unique_ptr<Unit>> units_;
     std::map<std::string, std::size_t> identities_;
     std::vector<std::string> preservedNames_;
@@ -765,7 +759,7 @@ private:
     bool Preserved(const std::string& name) const
     {
         NameRef key; key.data = name.data(); key.size = name.size();
-        return preserved_.count(key) != 0;
+        return preserved_.count(key) != 0 || (symbols_.table && symbols_.table->Find(key.data, key.size));
     }
 
     void Visit(std::size_t index, unsigned depth)
@@ -817,8 +811,8 @@ private:
                 std::unique_ptr<Unit> loaded(new Unit);
                 loaded->diagnosticName = import.name;
                 loaded->input = std::move(input);
-                TokenizeUnit(*loaded);
-                Analyze(*loaded, defines_);
+                TokenizeUnit(*loaded, symbols_);
+                Analyze(*loaded);
                 if (!loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
                     Fail(loaded->input.sourceName, loaded->tokens.back(), "incomplete statement at end of module source");
                 import.target = units_.size();
@@ -1115,7 +1109,8 @@ void ModuleBundle::Translate(Error& error) const
 bool BundleModules(const std::string& source, const std::string& sourceName,
     const ModuleLoader& loader, ModuleBundle& result, Error& error,
     const std::vector<std::string>& externalNames, const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
-    const std::string* privateEntrySource, const ModuleCacheKey& cacheKey, ModuleEnumHints* enumHints)
+    const std::string* privateEntrySource, const ModuleCacheKey& cacheKey, ModuleEnumHints* enumHints,
+    const StaticDefineTable* symbols)
 {
     if (enumHints) enumHints->members.clear();
     result = ModuleBundle();
@@ -1123,7 +1118,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     try
     {
         Bundler bundler(loader, externalNames, diagnosticLimit, privateEntrySource, cacheKey);
-        bundler.Build(source, sourceName, result, defines, enumHints);
+        bundler.Build(source, sourceName, result, defines, enumHints, symbols);
         return true;
     }
     catch (const Diagnostic& failure)

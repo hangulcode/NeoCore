@@ -393,9 +393,8 @@ static int Execute(const std::string& mode, const std::string& argument,
     if (!settings.hostSchema.empty())
     {
         NeoCore::HostSchemaDocument document;
-        if (!NeoCore::HostSchemaDocument::LoadFile(Canonical(settings.hostSchema), document, error.message))
+        if (!NeoCore::HostSchemaDocument::LoadFile(Canonical(settings.hostSchema), document, error.message, &options.symbols))
         { PrintError(error); return 1; }
-        options.defines = document.defines;
         const std::string implementation = settings.hostImplementation.empty() ? "" : Canonical(settings.hostImplementation);
         try { consoleHost.reset(new ConsoleHost(document, implementation,
             settings.resourceRoot.empty() ? Directory(path) : Canonical(settings.resourceRoot),
@@ -429,14 +428,14 @@ static int Execute(const std::string& mode, const std::string& argument,
             for (const auto& global : consoleHost->Schema().Globals()) external.push_back(global.name);
             for (const auto& type : consoleHost->Schema().Types().NamedTypes()) external.push_back(type.first);
         }
-        if (!NeoCore::BundleModules(source, path, options.moduleLoader, bundle, error, external, &options.defines, options.diagnosticLimit, nullptr, options.moduleCacheKey)) { PrintError(error); return 1; }
+        if (!NeoCore::BundleModules(source, path, options.moduleLoader, bundle, error, external, &options.defines, options.diagnosticLimit, nullptr, options.moduleCacheKey, nullptr, options.symbols.get())) { PrintError(error); return 1; }
         NeoCore::StaticCompileResult result;
         const auto implementationSource = [&](int line) {
             return options.scriptHost && line > 0 && static_cast<std::size_t>(line) <= bundle.lines.size() &&
                 options.scriptHost->allowsSource(bundle.lines[static_cast<std::size_t>(line - 1)].sourceName);
         };
         if (!NeoCore::CompileStaticSource(bundle.source, result, consoleHost ? &consoleHost->Schema() : nullptr,
-            nullptr, options.diagnosticLimit, options.scriptHost.get(), implementationSource, &bundle.symbolNames))
+            nullptr, options.diagnosticLimit, options.scriptHost.get(), implementationSource, &bundle.symbolNames, nullptr, &bundle.usedEnums))
         {
             error.sourceName = path; error.message = result.errorMessage;
             error.line = result.errorLine; error.column = result.errorColumn;

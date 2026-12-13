@@ -1,5 +1,8 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreCompiler.h"
+#include "NeoCoreModules.h"
+#include "NeoCoreHost.h"
+#include "NeoCoreHostSchema.h"
 
 #include <cmath>
 #include <cstdio>
@@ -118,6 +121,133 @@ void Defines(bool debug)
     Check(!program && error.message.find("duplicate") != std::string::npos, "duplicate defines rejected");
 }
 
+void SharedSymbols(bool debug)
+{
+    using namespace NeoCore;
+    Error error;
+    std::string why;
+    CompileOptions options;
+    {
+        std::vector<CompileDefine> defs = {
+            {"LIMIT", CompileDefineKind::Int, "-5"},
+            {"TYPE_ALIAS", CompileDefineKind::Identifier, "KeyCode"},
+            {"LONG_CONSTANT_NAME_123456", CompileDefineKind::String, "\"LIMIT\""}
+        };
+        std::vector<CompileEnum> enums = {{"KeyCode", {{"None", 0}, {"Enter", 13}, {"Space", 32}}}};
+        options.symbols = PrepareSymbols(defs, enums, why);
+        Check(options.symbols != nullptr, "prepare symbols: " + why);
+    }
+    if (!options.symbols) return;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+        out.sourceName = name + ".nc";
+        out.source = "public KeyCode Read(){return TYPE_ALIAS.Space;} public int Add(){return LIMIT;}";
+        return true;
+    };
+    auto runtime = Runtime::Create(error);
+    const std::string source =
+        "import values as v;\n"
+        "export int Value(){KeyCode k=v.Read();return int(k)+v.Add()+LIMIT;}\n"
+        "export string Text(){return string(KeyCode.Enter) .. LONG_CONSTANT_NAME_123456;}\n";
+    auto program = runtime->Compile(source, error, "main.nc", debug, options);
+    Check(program && program->Call("Value").value.asInt() == 22, "prepared symbols in imports: " + error.message);
+    if (!program) return;
+    Check(program->Call("Text").value.asString() == "EnterLIMIT", "predefined enum formatting and string boundaries");
+    auto invalid = runtime->Compile("export bool Bad(){return KeyCode.Space==32;}", error, "bad.nc", debug, options);
+    Check(!invalid && error.line == 1, "predefined enum keeps its distinct type");
+    invalid = runtime->Compile("\nexport int Bad(){return int(KeyCode.Missing);}", error, "bad.nc", debug, options);
+    Check(!invalid && error.line == 2 && error.message.find("Missing") != std::string::npos, "unknown enum member");
+    invalid = runtime->Compile("enum KeyCode { Other };", error, "bad.nc", debug, options);
+    Check(!invalid, "script cannot redefine a prepared enum");
+    ModuleBundle bundle;
+    Check(!BundleModules("\nint a=int(KeyCode.Space);", "collision.nc", {}, bundle, error, {"KeyCode"},
+        nullptr, 100, nullptr, {}, nullptr, options.symbols.get()) && error.line == 2 &&
+        error.message.find("conflicts") != std::string::npos, "host name collision at enum use");
+
+    CompileOptions mixed = options;
+    mixed.defines.emplace_back("LIMIT", CompileDefineKind::Int, "44");
+    Check(!runtime->Compile("int a=1;", error, "mixed.nc", debug, mixed), "ambiguous definition sources");
+    mixed.symbols.reset();
+    auto changed = runtime->Compile("export int Value(){return LIMIT;}", error, "next.nc", debug, mixed);
+    Check(changed && changed->Call("Value").value.asInt() == 44, "one-off defines remain isolated");
+    std::weak_ptr<const StaticDefineTable> lifetime = options.symbols;
+    options.symbols.reset();
+    Check(lifetime.expired(), "ordinary programs release the shared table at compile return");
+    Check(program->Call("Value").value.asInt() == 22, "independent lifetime after caller releases the table");
+    std::vector<std::uint8_t> image;
+    Check(program->SaveImage(image, error), "save referenced enum without the original table: " + error.message);
+    auto restored = Program::LoadImage(image, error);
+    Check(restored && restored->Call("Text").value.asString() == "EnterLIMIT", "predefined enum image round trip: " + error.message);
+    Check(!PrepareSymbols({}, {{"Bad", {{"First", 1}}}}, why), "predefined enum must include zero");
+    Check(!PrepareSymbols({}, {{"Bad", {{"First", 0}, {"Next", 0}}}}, why), "duplicate enum value");
+    Check(!PrepareSymbols({}, {{"Bad", {{"int", 0}}}}, why), "reserved enum member");
+    Check(!PrepareSymbols({}, {{"int", {{"First", 0}}}}, why), "reserved enum name");
+    Check(!PrepareSymbols({{"Limit", CompileDefineKind::Int, "7"}}, {{"Limit", {{"First", 0}}}}, why), "name collision");
+    Check(!PrepareSymbols({{"BAD", CompileDefineKind::Int, "1+1"}}, {}, why), "malformed unused define");
+    // 사용하지 않은 표는 프로그램 타입·명령어·이미지에 흔적을 남기지 않는다.
+    std::vector<CompileDefine> unused;
+    std::vector<CompileEnum> types;
+    for (int i = 0; i < 1000; ++i)
+    {
+        unused.emplace_back("UNUSED_CONSTANT_" + std::to_string(i), CompileDefineKind::Int, "1");
+        types.push_back(CompileEnum{"UnusedEnum" + std::to_string(i), {{"Zero", 0}, {"Next", 1}}});
+    }
+    options.symbols = PrepareSymbols(unused, types, why);
+    const std::string tiny = "// UnusedEnum15.Next\nexport string Text(){return \"UNUSED_CONSTANT_1\";}";
+    std::vector<std::uint8_t> baseline, withTable;
+    Check(options.symbols && Program::CompileImage(tiny, baseline, error, "unused.nc", debug) &&
+        Program::CompileImage(tiny, withTable, error, "unused.nc", debug, options) && baseline == withTable,
+        "unused constant and enum tables leave byte-identical images: " + error.message);
+}
+
+void HostEnumInput(bool debug)
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    auto& t = schema.Types();
+    const auto device = schema.AddObject("Device");
+    const auto read = schema.AddMethod(device, "Read", t.Int(), {t.Int(), t.Int()});
+    Check(schema.SetMethodEnumParameter(read, 1, "KeyCode"), "annotate second input");
+    Check(!schema.SetMethodDefaults(read, {"0"}), "integer defaults cannot bypass the enum contract");
+    Check(!schema.SetMethodEnumParameter(read, 2, "KeyCode"), "reject out-of-range annotation");
+    Check(schema.AddGlobal("Input", device), "declare enum input receiver");
+    int calls = 0;
+    HostBindings host(schema, [](void* data, TypeId, ObjectHandle id) -> void* { return id.value == 1 ? data : nullptr; }, &calls);
+    Check(host.BindGlobal("Input", ObjectHandle(1)) && host.Bind(read, [&calls](HostCall& call) {
+        ++calls;
+        call.ReturnInt(call.Int(0) + call.Int(1));
+        return true;
+    }), "bind enum input");
+    CompileOptions options;
+    Error error;
+    options.symbols = PrepareSymbols({{"KEY_SPACE", CompileDefineKind::Int, "32"}},
+        {{"KeyCode", {{"None",0},{"Space",32}}}, {"Other", {{"None",0},{"Space",32}}}}, error.message);
+    const auto compile = [&](const std::string& expression) {
+        return Program::Compile("export int Probe(){KeyCode key=KeyCode.Space; int n=32; return Input.Read(1,"
+            + expression + ");}", host, error, "key.nc", debug, options);
+    };
+    for (const char* invalid : {"32", "n", "KEY_SPACE", "Other.Space", "int(key)", "null", "32.0"})
+    {
+        auto program = compile(invalid);
+        Check(!program && error.message.find("KeyCode") != std::string::npos,
+            std::string("reject non-enum input ") + invalid + ": " + error.message);
+    }
+    Check(calls == 0, "invalid inputs never call the host");
+    for (const char* valid : {"KeyCode.Space", "key", "KeyCode(n)"})
+    {
+        auto program = compile(valid);
+        Check(program && program->Call("Probe").value.asInt() == 33, "host receives enum code: " + error.message);
+        if (!program) continue;
+        std::vector<std::uint8_t> bytes;
+        Check(program->SaveImage(bytes, error), "save enum host call");
+        auto loaded = Program::LoadImage(bytes, host, error);
+        Check(loaded && loaded->Call("Probe").value.asInt() == 33, "restore enum host call: " + error.message);
+    }
+    Check(calls == 6, "one host invocation per call");
+    auto spoof = Program::Compile("enum KeyCode { None, Space=32 }; export int Probe(){return Input.Read(1, KeyCode.Space);}",
+        host, error, "spoof.nc", debug);
+    Check(!spoof, "local enum cannot stand in for a missing predefined enum");
+}
+
 void CompactArrays(bool debug)
 {
     using namespace NeoCore;
@@ -155,7 +285,7 @@ void CompactArrays(bool debug)
 
 int main()
 {
-    for (bool debug : {false, true}) { Defines(debug); CompactArrays(debug); }
+    for (bool debug : {false, true}) { Defines(debug); SharedSymbols(debug); HostEnumInput(debug); CompactArrays(debug); }
     std::printf("NeoCore defines and compact arrays: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

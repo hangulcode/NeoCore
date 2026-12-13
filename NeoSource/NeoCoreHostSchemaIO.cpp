@@ -21,12 +21,12 @@ using Doc = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
 using MutDoc = std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)>;
 void Require(bool condition, const std::string& error)
 { if (!condition) throw std::runtime_error(error); }
-void ValidateDefines(const std::vector<CompileDefine>& defines)
+PredefinedSymbols ValidateSymbols(const HostSchemaDocument& document)
 {
-    std::vector<StaticDefineReplacement> replacements;
     std::string error;
-    int line=1,column=1;
-    Require(ExpandStaticDefines("",defines,replacements,error,line,column),error);
+    auto symbols = PrepareHostSymbols(document.schema, document.defines, document.enums, error);
+    Require(bool(symbols), error);
+    return symbols;
 }
 yyjson_val* Member(yyjson_val* object, const char* name)
 {
@@ -188,18 +188,45 @@ void ReadTypes(yyjson_val* array, HostSchema& schema)
 }
 }
 
+PredefinedSymbols PrepareHostSymbols(const HostSchema& schema, const std::vector<CompileDefine>& defines,
+    const std::vector<CompileEnum>& enums, std::string& error)
+{
+    auto symbols = PrepareSymbols(defines, enums, error);
+    if (!symbols) return {};
+    for (const auto& type : enums)
+    {
+        if (schema.FindGlobal(type.name) || schema.Types().LookupNamed(type.name) != InvalidType)
+        {
+            error = "predefined enum conflicts with a host name: " + type.name;
+            return {};
+        }
+    }
+    for (const auto& binding : schema.Bindings())
+        for (const auto& name : binding.parameterEnums)
+        {
+            if (name.empty()) continue;
+            const auto* entry = symbols->Find(name.data(), name.size());
+            if (!entry || !entry->enumeration)
+            {
+                error = "unknown predefined enum parameter: " + name;
+                return {};
+            }
+        }
+    return symbols;
+}
+
 bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
 {
     error.clear();
     try
     {
         Require(schema.Validate(error),error);
-        ValidateDefines(defines);
+        ValidateSymbols(*this);
         MutDoc doc(yyjson_mut_doc_new(nullptr),&yyjson_mut_doc_free); Require(bool(doc),"cannot allocate host schema document");
         yyjson_mut_val* root = yyjson_mut_obj(doc.get()); yyjson_mut_doc_set_root(doc.get(),root);
         bool defaults = false;
         for (const HostBinding& binding : schema.Bindings()) defaults = defaults || !binding.parameterDefaults.empty();
-        Put(doc.get(),root,"format",std::string("NeoCore.HostSchema")); Put(doc.get(),root,"version",std::uint32_t(defaults ? 2 : 1));
+        Put(doc.get(),root,"format",std::string("NeoCore.HostSchema")); Put(doc.get(),root,"version",std::uint32_t(!enums.empty() ? 3 : defaults ? 2 : 1));
         yyjson_mut_val* types = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"types",types); WriteTypes(doc.get(),types,schema.Types());
         yyjson_mut_val* members = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"members",members);
         for (const HostBinding& binding : schema.Bindings())
@@ -229,6 +256,11 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
                     yyjson_mut_val* values=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),member,"parameterDefaults",values);
                     for(const std::string& value:binding.parameterDefaults) yyjson_mut_arr_add_strncpy(doc.get(),values,value.data(),value.size());
                 }
+                if(!binding.parameterEnums.empty())
+                {
+                    auto* names = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),member,"parameterEnums",names);
+                    for(const auto& name : binding.parameterEnums) yyjson_mut_arr_add_strncpy(doc.get(),names,name.data(),name.size());
+                }
                 if(!binding.parameterModes.empty())
                 {
                     // 0 = in, 1 = out
@@ -244,6 +276,23 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
         yyjson_mut_val* values=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"defines",values);
         for(const CompileDefine& define:defines)
         { yyjson_mut_val* item=yyjson_mut_obj(doc.get()); Put(doc.get(),item,"name",define.name); Put(doc.get(),item,"kind",static_cast<std::uint32_t>(define.kind)); Put(doc.get(),item,"text",define.text); yyjson_mut_arr_append(values,item); }
+        if (!enums.empty())
+        {
+            auto* types = yyjson_mut_arr(doc.get());
+            yyjson_mut_obj_add_val(doc.get(),root,"enums",types);
+            for (const auto& type : enums)
+            {
+                auto* item = yyjson_mut_obj(doc.get()); Put(doc.get(),item,"name",type.name);
+                auto* entries = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),item,"members",entries);
+                for (const auto& member : type.members)
+                {
+                    auto* entry = yyjson_mut_obj(doc.get()); Put(doc.get(),entry,"name",member.name);
+                    yyjson_mut_obj_add_sint(doc.get(),entry,"value",member.value);
+                    yyjson_mut_arr_append(entries,entry);
+                }
+                yyjson_mut_arr_append(types,item);
+            }
+        }
         std::size_t length=0; char* text=yyjson_mut_write(doc.get(),YYJSON_WRITE_PRETTY,&length);
         Require(text!=nullptr,"cannot encode host schema JSON");
         std::unique_ptr<char,decltype(&std::free)> output(text,&std::free); json.assign(text,length); return true;
@@ -251,7 +300,7 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
     catch(const std::exception& failure) { error=failure.what(); return false; }
 }
 
-bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& output, std::string& error)
+bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& output, std::string& error, PredefinedSymbols* symbols)
 {
     error.clear();
     try
@@ -261,13 +310,15 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
         Require(bool(doc),std::string("invalid host schema JSON: ")+(failure.msg?failure.msg:"parse failed"));
         yyjson_val* root=yyjson_doc_get_root(doc.get());
         const std::uint32_t version = Integer(Member(root,"version"));
-        Require(Text(Member(root,"format"))=="NeoCore.HostSchema" && (version==1 || version==2),"unsupported host schema format/version");
+        Require(Text(Member(root,"format"))=="NeoCore.HostSchema" && (version==1 || version==2 || version==3),"unsupported host schema format/version");
         HostSchemaDocument result; ReadTypes(Array(Member(root,"types")),result.schema);
         yyjson_val* members=Array(Member(root,"members"));
         for(std::size_t i=0;i<yyjson_arr_size(members);++i)
         {
             yyjson_val* member=yyjson_arr_get(members,i); const std::string kind=Text(Member(member,"kind"));
             const TypeId owner=Integer(Member(member,"owner")); const std::string name=Text(Member(member,"name"));
+            yyjson_val* enumNames = yyjson_obj_get(member,"parameterEnums");
+            Require(!enumNames || (version>=3 && kind=="method"), "enum parameters require a version 3 host method");
             bool ok=false;
             if(kind=="property") ok=result.schema.AddProperty(owner,name,Integer(Member(member,"type")),Flag(Member(member,"readable")),Flag(Member(member,"writable")));
             else
@@ -292,6 +343,15 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
                         ? result.schema.AddMethod(owner,name,returns,parameters)
                         : result.schema.AddMethod(owner,name,returns,parameters,parameterNames,parameterModes));
                     ok=method!=0;
+                    if (ok && enumNames)
+                    {
+                        Require(yyjson_arr_size(Array(enumNames)) == parameters.size(),"enum parameter count mismatch");
+                        for (std::size_t p=0; p<parameters.size() && ok; ++p)
+                        {
+                            const auto type = Text(yyjson_arr_get(enumNames,p));
+                            if (!type.empty()) ok = result.schema.SetMethodEnumParameter(method,p,type);
+                        }
+                    }
                     if (ok)
                         if (yyjson_val* values=yyjson_obj_get(member,"parameterDefaults"))
                         {
@@ -316,15 +376,37 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
             Require(kind<=static_cast<std::uint32_t>(CompileDefineKind::Null),"invalid compile define kind");
             result.defines.push_back(CompileDefine(Text(Member(item,"name")),static_cast<CompileDefineKind>(kind),Text(Member(item,"text"))));
         }
-        Require(result.schema.Validate(error),error); ValidateDefines(result.defines);
+        if (yyjson_val* types = yyjson_obj_get(root,"enums"))
+        {
+            Require(version>=3,"predefined enums require host schema version 3");
+            for (std::size_t i=0; i<yyjson_arr_size(Array(types)); ++i)
+            {
+                auto* item = yyjson_arr_get(types,i);
+                CompileEnum type;
+                type.name = Text(Member(item,"name"));
+                auto* entries = Array(Member(item,"members"));
+                for (std::size_t m=0; m<yyjson_arr_size(entries); ++m)
+                {
+                    auto* entry = yyjson_arr_get(entries,m);
+                    auto* value = Member(entry,"value");
+                    Require(yyjson_is_int(value) && (!yyjson_is_uint(value) || yyjson_get_uint(value)<=INT64_MAX),
+                        "invalid host enum value");
+                    type.members.emplace_back(Text(Member(entry,"name")),yyjson_get_sint(value));
+                }
+                result.enums.push_back(std::move(type));
+            }
+        }
+        Require(result.schema.Validate(error),error);
+        auto prepared = ValidateSymbols(result);
+        if (symbols) *symbols = std::move(prepared);
         output=std::move(result); return true;
     }
     catch(const std::exception& failure) { error=failure.what(); return false; }
 }
 bool HostSchemaDocument::SaveFile(const std::string& path, std::string& error) const
 { std::string json; return ToJson(json,error) && TextFile::Write(path,json,error); }
-bool HostSchemaDocument::LoadFile(const std::string& path, HostSchemaDocument& output, std::string& error)
-{ std::string json; return TextFile::Read(path,json,error) && FromJson(json,output,error); }
+bool HostSchemaDocument::LoadFile(const std::string& path, HostSchemaDocument& output, std::string& error, PredefinedSymbols* symbols)
+{ std::string json; return TextFile::Read(path,json,error) && FromJson(json,output,error,symbols); }
 std::string HostMemberPath(const HostSchema& schema, const HostBinding& binding)
 {
     std::string path = schema.Types().DisplayName(binding.ownerType) + "." + binding.name;

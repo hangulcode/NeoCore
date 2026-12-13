@@ -358,13 +358,17 @@ void Test()
     CompileOptions options;
     if (std::thread::hardware_concurrency() < 2) options.jobExecutor = std::make_shared<TwoThreadExecutor>();
     const auto caller = std::this_thread::get_id();
+    std::string why;
+    options.symbols = PrepareSymbols({{"BASE", CompileDefineKind::Int, "4"}},
+        {{"Mode", {{"Off", 0}, {"On", 4}}}}, why);
+    Check(bool(options.symbols), why);
     int entries = 0, dependencies = 0;
     options.moduleLoader = [&](const std::string& name, const std::string& requester, ModuleSource& out, Error&) {
         Check(std::this_thread::get_id() == caller, "worker invoked the source loader");
         out.sourceName = name + ".nc";
         if (name == "worker" && requester == "main.nc") { ++entries; out.source = worker; return true; }
         if (name == "arithmetic" && requester == "worker.nc")
-        { ++dependencies; out.source = "public float Add(float x,float y){return x+y;}"; return true; }
+        { ++dependencies; out.source = "public float Add(float x,float y){return x+y+(int(Mode.On)-BASE);}"; return true; }
         return false;
     };
     std::vector<std::uint8_t> image;

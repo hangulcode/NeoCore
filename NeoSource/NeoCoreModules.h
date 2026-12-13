@@ -53,6 +53,8 @@ struct ModuleBundle
     // 모든 줄의 열 대응을 줄 순서대로 이어 둔다. 줄마다 따로 할당하지 않는다.
     std::vector<ModuleSourceColumn> columns;
     std::map<std::string, std::string> symbolNames;
+    // 소스에서 직접 만난 열거형만 정적 검사 단계로 넘긴다.
+    std::vector<std::shared_ptr<const PreparedEnum>> usedEnums;
     // 이름 치환으로 길이가 달라진 토큰도 원래 파일·줄·열로 되돌린다.
     void Translate(Error& error) const;
 };
@@ -86,6 +88,6 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     const std::vector<std::string>& externalNames = std::vector<std::string>(),
     const std::vector<CompileDefine>* defines = nullptr, std::size_t diagnosticLimit = 100,
     const std::string* privateEntrySource = nullptr, const ModuleCacheKey& cacheKey = ModuleCacheKey(),
-    ModuleEnumHints* enumHints = nullptr);
+    ModuleEnumHints* enumHints = nullptr, const StaticDefineTable* symbols = nullptr);
 
 }

@@ -238,18 +238,13 @@ TypeId TypeRegistry::DeclareStruct(const std::string& qualifiedName)
 
 TypeId TypeRegistry::DeclareEnum(const std::string& qualifiedName)
 {
-    return DeclareNominal(TypeKind::Enum, qualifiedName);
+    const TypeId id = DeclareNominal(TypeKind::Enum, qualifiedName);
+    if (id != InvalidType) hasEnums_ = true;
+    return id;
 }
 
-bool TypeRegistry::DefineEnumMembers(TypeId id, const std::vector<EnumMember>& members, std::string* error)
+static bool ValidateEnumMembers(const std::vector<EnumMember>& members, std::string* error)
 {
-    if (error) error->clear();
-    const TypeDesc& type = Get(id);
-    if (type.kind != TypeKind::Enum || !type.enumMembers.empty())
-    {
-        if (error) *error = "enum members require an undefined enum type";
-        return false;
-    }
     if (members.empty())
     {
         if (error) *error = "enum requires at least one member";
@@ -276,20 +271,62 @@ bool TypeRegistry::DefineEnumMembers(TypeId id, const std::vector<EnumMember>& m
         if (error) *error = "enum requires a member with value 0";
         return false;
     }
+    return true;
+}
+
+std::shared_ptr<const PreparedEnum> PreparedEnum::Create(const std::string& name,
+    const std::vector<EnumMember>& members, std::string& error)
+{
+    error.clear();
+    if (!ValidateEnumMembers(members, &error)) return {};
+    std::shared_ptr<PreparedEnum> result(new PreparedEnum);
+    result->name_ = name;
+    result->members_ = members;
+    result->index_.reserve(members.size());
+    for (std::size_t i = 0; i < members.size(); ++i) result->index_.emplace(members[i].name, i);
+    return result;
+}
+
+const EnumMember* PreparedEnum::Find(const std::string& name) const
+{
+    const auto found = index_.find(name);
+    return found == index_.end() ? nullptr : &members_[found->second];
+}
+
+TypeId TypeRegistry::ImportEnum(const std::shared_ptr<const PreparedEnum>& definition)
+{
+    if (!definition || LookupNamed(definition->Name()) != InvalidType) return InvalidType;
+    const TypeId id = DeclareEnum(definition->Name());
+    if (id != InvalidType) types_[id].preparedEnum = definition;
+    return id;
+}
+
+bool TypeRegistry::DefineEnumMembers(TypeId id, const std::vector<EnumMember>& members, std::string* error)
+{
+    if (error) error->clear();
+    const TypeDesc& type = Get(id);
+    if (type.kind != TypeKind::Enum || !type.EnumMembers().empty())
+    {
+        if (error) *error = "enum members require an undefined enum type";
+        return false;
+    }
+    if (!ValidateEnumMembers(members, error)) return false;
     types_[id].enumMembers = members;
     return true;
 }
 
 const EnumMember* TypeRegistry::FindEnumMember(TypeId id, const std::string& name) const
 {
-    for (const EnumMember& member : Get(id).enumMembers)
+    const TypeDesc& type = Get(id);
+    if (type.preparedEnum) return type.preparedEnum->Find(name);
+    for (const EnumMember& member : type.enumMembers)
         if (member.name == name) return &member;
     return nullptr;
 }
 
 const EnumMember* TypeRegistry::FindEnumMember(TypeId id, std::int64_t value) const
 {
-    for (const EnumMember& member : Get(id).enumMembers)
+    for (const EnumMember& member : Get(id).EnumMembers())
         if (member.value == value) return &member;
     return nullptr;
 }

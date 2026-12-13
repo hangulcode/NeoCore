@@ -113,6 +113,17 @@ int main(int argc,char** argv)
         Check(!HostSchemaDocument::FromJson(invalid,restored,error) && !error.empty(),"invalid schema is rejected");
         std::string after;Check(restored.ToJson(after,error) && after==json,"failed load preserves the previous schema");
     }
+    HostSchemaDocument typed=Fixture();
+    typed.enums.push_back(CompileEnum{"Mode",{{"None",0},{"Low",-1},{"High",INT64_MAX}}});
+    const TypeId owner=typed.schema.Types().LookupNamed("Services");
+    const auto slot=typed.schema.AddMethod(owner,"SetMode",typed.schema.Types().Void(),{typed.schema.Types().Int()});
+    Check(typed.schema.SetMethodEnumParameter(slot,0,"Mode"),"declare a predefined enum parameter");
+    PredefinedSymbols symbols;
+    std::string encoded, again;
+    Check(typed.ToJson(encoded,error) && HostSchemaDocument::FromJson(encoded,restored,error,&symbols) && symbols &&
+        restored.ToJson(again,error) && encoded==again,"version 3 round trip: "+error);
+    typed.enums.clear();
+    Check(!typed.ToJson(again,error),"reject a missing enum parameter definition");
     if(argc==3 && std::string(argv[1])=="--write") Check(document.SaveFile(argv[2],error),"write fixture: "+error);
     std::printf("NeoCore host schema IO: %d checks, %d failures\n",checks,failures);
     return failures?1:0;

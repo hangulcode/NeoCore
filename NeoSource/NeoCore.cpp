@@ -429,7 +429,8 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
     impl->sourceName = sourceName;
     impl->includeDebugInfo = debug;
     std::vector<std::string> externalNames;
-    for(const auto& define:options.defines) externalNames.push_back(define.name);
+    // 모듈 로더가 실행되는 동안에도 빌린 문자열의 원본을 유지한다.
+    const PredefinedSymbols symbols = options.symbols;
     if (impl->host)
     {
         const HostSchema& schema = impl->host->Schema();
@@ -438,7 +439,7 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
             if (schema.Types().Get(type.second).kind == TypeKind::Native || schema.Types().Get(type.second).kind == TypeKind::Struct) externalNames.push_back(type.first);
     }
     if (!BundleModules(source, sourceName, options.moduleLoader, impl->bundle, error, externalNames, &options.defines,
-        options.diagnosticLimit, privateEntrySource, options.moduleCacheKey))
+        options.diagnosticLimit, privateEntrySource, options.moduleCacheKey, nullptr, symbols.get()))
         return {};
     const auto implementationSource = [&](int line) {
         return options.scriptHost && options.scriptHost->allowsSource && line > 0 &&
@@ -446,7 +447,8 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
             options.scriptHost->allowsSource(impl->bundle.lines[static_cast<std::size_t>(line - 1)].sourceName);
     };
     if (!CompileStaticSource(impl->bundle.source, impl->checked, impl->host ? &impl->host->Schema() : nullptr,
-        nullptr, options.diagnosticLimit, options.scriptHost.get(), implementationSource, &impl->bundle.symbolNames, unusedWarnings))
+        nullptr, options.diagnosticLimit, options.scriptHost.get(), implementationSource, &impl->bundle.symbolNames,
+        unusedWarnings, &impl->bundle.usedEnums))
     {
         error.message = impl->checked.errorMessage;
         error.sourceName = sourceName;
@@ -462,11 +464,14 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
         }
         return {};
     }
-    if (impl->checked.types.LookupNamed("JobPool") != InvalidType)
+    // 사용한 형식은 타입 레지스트리에 있으므로 임시 목록은 더 이상 필요 없다.
+    impl->bundle.usedEnums.clear();
+    if (options.moduleLoader && impl->checked.types.LookupNamed("JobPool") != InvalidType)
     {
         impl->jobOptions.moduleLoader = options.moduleLoader;
         impl->jobOptions.moduleCacheKey = options.moduleCacheKey;
         impl->jobOptions.defines = options.defines;
+        impl->jobOptions.symbols = symbols;
         impl->jobOptions.jobExecutor = runtime->jobExecutor;
     }
     return impl;
@@ -589,11 +594,12 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>&
     impl->runtime = runtime->runtime;
     impl->host = runtime->host;
     impl->checked = std::move(data.checked);
-    if (impl->checked.types.LookupNamed("JobPool") != InvalidType)
+    if (options.moduleLoader && impl->checked.types.LookupNamed("JobPool") != InvalidType)
     {
         impl->jobOptions.moduleLoader = options.moduleLoader;
         impl->jobOptions.moduleCacheKey = options.moduleCacheKey;
         impl->jobOptions.defines = options.defines;
+        impl->jobOptions.symbols = options.symbols;
         impl->jobOptions.jobExecutor = runtime->jobExecutor;
     }
     impl->bundle = std::move(data.bundle);

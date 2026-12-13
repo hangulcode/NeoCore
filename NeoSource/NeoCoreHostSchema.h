@@ -28,6 +28,8 @@ struct HostBinding
     std::vector<ApiParameterMode> parameterModes;
     // 마지막 N개 입력 매개변수의 상수 기본값 식. 실행 콜백에는 전체 인자가 전달된다.
     std::vector<std::string> parameterDefaults;
+    // 정수 ABI를 쓰는 사전 열거형 입력. 목록이 비었거나 해당 칸이 비었으면 일반 인자다.
+    std::vector<std::string> parameterEnums;
     // 비어 있지 않으면 이 이름의 이벤트 등록에만 사용하는 메서드다.
     std::string eventName;
 };
@@ -65,6 +67,7 @@ public:
         const std::vector<ApiParameterMode>& parameterModes = std::vector<ApiParameterMode>());
     // 마지막 N개 In 인자의 기본값을 검증·등록한다. 실패하면 기존 기본값을 유지한다. 빈 목록은 해제한다.
     bool SetMethodDefaults(HostBindingId method, const std::vector<std::string>& defaults);
+    bool SetMethodEnumParameter(HostBindingId method, std::size_t index, const std::string& name);
     HostBindingId AddEvent(TypeId owner, const std::string& eventName, TypeId callbackType,
         const std::string& registrationMethod = "AddEvent");
     bool AddProperty(TypeId owner, const std::string& name, TypeId type,

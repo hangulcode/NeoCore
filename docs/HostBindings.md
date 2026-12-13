@@ -430,6 +430,37 @@ the current format requires matching registration order. Callbacks, resolvers,
 object IDs and transports are reattached rather than serialized. Do not persist
 live pointers or treat IDs as stable across independently constructed schemas.
 
+## Predefined enum inputs
+
+A method can require a particular predefined enum at compile time. Its host
+callback receives the signed 64-bit code through `call.Int(index)`. Declare an
+ordinary integer input slot and attach the enum name by zero-based index.
+
+```cpp
+NeoCore::HostSchemaDocument doc;
+auto& schema = doc.schema;
+auto& types = schema.Types();
+const auto device = schema.AddObject("Device");
+schema.AddGlobal("Input", device);
+doc.enums.push_back({"KeyCode", {{"None", 0}, {"Space", 32}}});
+const auto read = schema.AddMethod(device, "Read", types.Bool(), {types.Int()});
+if (!schema.SetMethodEnumParameter(read, 0, "KeyCode"))
+    throw std::runtime_error(schema.LastError());
+
+std::string error;
+NeoCore::CompileOptions options;
+options.symbols = NeoCore::PrepareHostSymbols(schema, doc.defines, doc.enums, error);
+if (!options.symbols) throw std::runtime_error(error);
+```
+
+Pass the same options to each compile. `Input.Read(KeyCode.Space)` is valid.
+An integer literal, integer constant, another enum, or a script declaration
+with the same name cannot satisfy this contract. An explicit `KeyCode(n)` cast
+preserves all bits, including unnamed values. Validate the range in the
+callback when the device requires it. Enum annotations apply to required
+input slots only. The schema rejects output slots and integer defaults on
+these parameters. Changing the annotation changes the host image contract.
+
 ## Host migration responsibilities
 
 Export registered types, members, globals and compile defines with

@@ -81,9 +81,9 @@ when implementing a cross-program host API.
 Script [enums](StaticTyping.md#enums) cross the C++ scalar boundary as
 `NeoCore::Scalar::Int(code)`. For example, pass `NeoCore::Scalar::Int(10)`
 to an exported function with a `State` parameter. The script receives `State(10)`.
-All signed 64-bit codes are preserved, including unnamed values. `HostSchema`
-has no enum registration API. Declare an integer parameter on a native method
-and use `int(state)` at the script call site.
+All signed 64-bit codes are preserved, including unnamed values. For a native
+method with a [predefined enum input](HostBindings.md#predefined-enum-inputs),
+pass the matching enum directly. Use `int(state)` for an ordinary integer input.
 
 `At`, `KeyAt`, `Get`, `Set`, `Put`, `Append`, `Remove`, `Resize`, `Reserve`, `Clear`,
 `Clone` and `SameStorage` expose checked host collection operations. Invalid kinds,
@@ -147,8 +147,8 @@ replace identifier tokens before module resolution and static checking; comments
 and string contents are untouched. An identifier replacement is expanded once,
 not recursively. Signed numeric definitions remain one expression. Duplicate or
 reserved names, invalid literals and out-of-range int64 literals are rejected even
-when unused. Each source compilation prepares the definition table once and shares
-it with its imported modules. Diagnostics retain the original use location.
+when unused. The one-off vector is validated and indexed again for each compilation.
+All modules in the same compilation share that index. Diagnostics retain the original use location.
 String definitions must be representable as source literals; embedded NUL,
 `\0`, `\u0000` and unpaired Unicode surrogates are rejected. Runtime host strings
 remain separate length-aware values.
@@ -158,6 +158,50 @@ NeoCore::CompileOptions options;
 options.defines.push_back(NeoCore::CompileDefine(
     "MAX_ITEMS", NeoCore::CompileDefineKind::Int, "256"));
 ```
+
+### Reusing constants and enum types
+
+For repeated compilation, call `PrepareSymbols` once during host initialization.
+It validates the inputs, indexes names and enum members, and prepares the literal
+tokens. The returned immutable table owns its data. Check the result before use.
+The input lists can be destroyed after preparation.
+
+```cpp
+std::string problem;
+auto symbols = NeoCore::PrepareSymbols(
+    {{"MAX_ITEMS", NeoCore::CompileDefineKind::Int, "256"}},
+    {{"KeyCode", {{"None", 0}, {"Enter", 13}, {"Space", 32}}}}, problem);
+if (!symbols) throw std::runtime_error(problem);
+
+NeoCore::CompileOptions options;
+options.symbols = symbols;
+NeoCore::Error error;
+auto runtime = NeoCore::Runtime::Create(error);
+if (!runtime) throw std::runtime_error(error.message);
+auto program = runtime->Compile(
+    "export int Read(){return MAX_ITEMS + int(KeyCode.Space);}",
+    error, "example.nc", false, options);
+if (!program) throw std::runtime_error(error.message);
+```
+
+Pass the same options or share `symbols` with other options. Use either
+`options.symbols` or nonempty `options.defines` for each compile. Combining them
+is an error. Publishing a new table for future compiles leaves existing programs
+unchanged. No global cache or table identity based on a caller's vector address
+is used.
+
+The bundler looks up identifiers directly in the table while tokenizing the
+entry and imports. A miss requires no temporary string and no per-definition
+work. A hit uses the literal's token spans or adds the referenced enum to the
+program's type registry. Enum members share immutable metadata. An ordinary
+program does not retain the full table. A program that can compile job modules
+later keeps a shared reference for those compilations.
+
+Predefined enum names are available without an import. They follow the
+[script enum rules](StaticTyping.md#enums). For schema-backed programs use
+`PrepareHostSymbols` to verify enum parameter names at registration time.
+[Host schema version 3](HeadlessHost.md) carries enum definitions and method
+input types to the console and language service.
 
 Each module receives the same definitions. Saved images retain the resolved
 compiled values; load options do not recompile them. Source-based hosts can change
