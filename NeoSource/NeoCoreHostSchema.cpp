@@ -102,6 +102,9 @@ bool HostSchema::IsSupportedType(TypeId type, bool allowVoid) const
             if (object == nullptr || object->name != descriptor.name) return false;
             break;
         }
+        case TypeKind::Enum:
+            if (!descriptor.preparedEnum) return false;
+            break;
         default:
             return false;
         }

@@ -3,6 +3,7 @@
 #include "NeoCoreModules.h"
 #include "NeoCoreHost.h"
 #include "NeoCoreHostSchema.h"
+#include "NeoCoreHostSchemaIO.h"
 
 #include <cmath>
 #include <cstdio>
@@ -248,6 +249,78 @@ void HostEnumInput(bool debug)
     Check(!spoof, "local enum cannot stand in for a missing predefined enum");
 }
 
+void HostEnumTypes(bool debug)
+{
+    using namespace NeoCore;
+    HostSchemaDocument doc;
+    doc.enums = {{"Mode", {{"None", 0}, {"Fast", 7}}}, {"Other", {{"None", 0}, {"Fast", 7}}}};
+    Error error;
+    CompileOptions options;
+    options.symbols = PrepareSymbols({}, doc.enums, error.message);
+    auto& schema = doc.schema;
+    auto& t = schema.Types();
+    const TypeId device = schema.AddObject("Device");
+    const TypeId mode = ImportHostEnum(schema, options.symbols, "Mode");
+    Check(mode && ImportHostEnum(schema, options.symbols, "Mode") == mode &&
+        ImportHostEnum(schema, options.symbols, "Unknown") == InvalidType &&
+        t.LookupNamed("Other") == InvalidType, "only signature enums enter the type registry");
+    Check(schema.AddGlobal("Input", device) && schema.AddProperty(device, "Current", mode), "enum property");
+    const TypeId packet = schema.AddStruct("Packet");
+    Check(schema.DefineStruct(packet, {{"Code", mode}}), "enum field");
+    const auto read = schema.AddMethod(device, "Read", mode, {mode});
+    Check(!schema.SetMethodDefaults(read, {"7"}) && !schema.SetMethodDefaults(read, {"Other.Fast"}) &&
+        schema.SetMethodDefaults(read, {"Mode.Fast"}), "typed default: " + schema.LastError());
+    const auto visit = schema.AddMethod(device, "Visit", mode, {t.FunctionOf(mode, {mode})});
+    const auto fetch = schema.AddMethod(device, "Fetch", t.Bool(), {mode}, {"value"}, {ApiParameterMode::Out});
+    const auto* prop = schema.FindProperty(device, "Current");
+    if (!prop) return;
+    std::string json;
+    HostSchemaDocument copy;
+    Check(doc.ToJson(json, error.message) && HostSchemaDocument::FromJson(json, copy, error.message, &options.symbols),
+        "enum schema round trip: " + error.message);
+    if (!options.symbols || copy.schema.Bindings().empty()) return;
+    doc.enums[0].members[1].value = 8;
+    Check(!doc.ToJson(json, error.message), "reject mismatched enum tables");
+    std::int64_t value = 0;
+    HostBindings host(copy.schema, [](void* data, TypeId, ObjectHandle) -> void* { return data; }, &value);
+    Check(host.BindGlobal("Input", ObjectHandle(1)) &&
+        host.Bind(prop->setter, [&](HostCall& c) { value = c.Int(0); return true; }) &&
+        host.Bind(prop->getter, [&](HostCall& c) { c.ReturnInt(value); return true; }) &&
+        host.Bind(read, [](HostCall& c) { c.ReturnValue(c.Argument(0)); return true; }) &&
+        host.Bind(fetch, [&](HostCall& c) { c.OutInt(0, value); c.ReturnBool(true); return true; }) &&
+        host.Bind(visit, [&](HostCall& c) {
+            const Result r = c.CallScript(c.Argument(0), {Scalar::Int(value)});
+            if (!r.ok()) return false;
+            c.ReturnInt(r.value.asInt());
+            return true;
+        }), "enum host adapters");
+    for (const char* invalid : {"Input.Current=7;", "Input.Read(7);", "Input.Read(Other.Fast);",
+        "int n=Input.Current;", "int n=Input.Read();", "Packet p=Packet(); p.Code=7;",
+        "Input.Visit(Wrong);", "Mode m=Other.Fast;", "int v=0; Input.Fetch(out v);"})
+    {
+        Check(!Program::Compile(std::string("int Wrong(int n){return n;} export void Test(){") + invalid + "}",
+            host, error, "bad.nc", debug, options), std::string("reject ") + invalid);
+    }
+    auto program = Program::Compile(
+        "Mode Echo(Mode m){return m;} export int Probe(){Packet p=Packet(); p.Code=Input.Read();"
+        "Input.Current=p.Code; Mode m=Input.Visit(Echo); Mode v=Mode.None;"
+        "Input.Fetch(out v); return int(Input.Current)+int(m)+int(v);}",
+        host, error, "typed.nc", debug, options);
+    Check(bool(program), "compile typed enum host path: " + error.message);
+    if (!program) return;
+    auto run = [&](Program& p) {
+        value = 0;
+        const Result r = p.Call("Probe");
+        Check(r.ok() && r.value.asInt() == 21 && value == 7, "typed enum runtime: " + r.error.message);
+    };
+    run(*program);
+    std::vector<std::uint8_t> image;
+    Check(program->SaveImage(image, error), "save enum signature image");
+    auto loaded = Program::LoadImage(image, host, error);
+    Check(bool(loaded), "reload enum signature image: " + error.message);
+    if (loaded) run(*loaded);
+}
+
 void CompactArrays(bool debug)
 {
     using namespace NeoCore;
@@ -285,7 +358,7 @@ void CompactArrays(bool debug)
 
 int main()
 {
-    for (bool debug : {false, true}) { Defines(debug); SharedSymbols(debug); HostEnumInput(debug); CompactArrays(debug); }
+    for (bool debug : {false, true}) { Defines(debug); SharedSymbols(debug); HostEnumInput(debug); HostEnumTypes(debug); CompactArrays(debug); }
     std::printf("NeoCore defines and compact arrays: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

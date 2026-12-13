@@ -76,6 +76,7 @@ public:
     const std::string& Name() const { return name_; }
     const std::vector<EnumMember>& Members() const { return members_; }
     const EnumMember* Find(const std::string& name) const;
+    bool Matches(const PreparedEnum& other) const;
 private:
     PreparedEnum() = default;
     std::string name_;

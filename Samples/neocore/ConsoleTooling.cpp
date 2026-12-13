@@ -1390,7 +1390,8 @@ public:
         if (host)
         {
             for (const auto& global:host->Schema().Globals()) external.push_back(global.name);
-            for (const auto& type:host->Schema().Types().NamedTypes()) external.push_back(type.first);
+            for (const auto& type:host->Schema().Types().NamedTypes())
+                if (host->Schema().Types().Get(type.second).kind != NeoCore::TypeKind::Enum) external.push_back(type.first);
         }
         std::string bundleSource=current->second, bundlePath=path;
         if (!implementationPath.empty())

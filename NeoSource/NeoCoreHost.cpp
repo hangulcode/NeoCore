@@ -247,7 +247,7 @@ Scalar HostCall::Argument(std::size_t i) const
     if (argument.null) return Scalar::Null();
     const TypeRegistry& types = impl_->entry->state->bindings.Schema().Types();
     const TypeId type = impl_->entry->binding->parameters.at(i);
-    switch (types.Get(type).kind)
+    switch (impl_->entry->arguments[i].kind)
     {
     case TypeKind::Int: return Scalar::Int(argument.integer);
     case TypeKind::Float: return Scalar::Float(argument.number);
@@ -535,6 +535,11 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
     if (!state.bindings.Validate(error)) return false;
     const HostSchema& schema = state.bindings.schema_;
     const TypeRegistry& types = schema.Types();
+    // 타입 ID는 그대로 보존하고 슬롯을 읽고 쓰는 방법만 링크할 때 결정한다.
+    const auto storageKind = [&types](TypeId type) {
+        const TypeKind kind = types.Get(type).kind;
+        return kind == TypeKind::Enum ? TypeKind::Int : kind;
+    };
     const std::size_t count = schema.Bindings().size();
     state.entries.resize(count + schema.Globals().size());
     for (std::size_t i = 0; i < state.entries.size(); ++i)
@@ -551,18 +556,18 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
             name += "b" + std::to_string(entry.binding->id);
             TypeId result = entry.binding->returnType;
             entry.nullableReturn = types.AllowsNull(result);
-            entry.returnKind = types.Get(result).kind;
+            entry.returnKind = storageKind(result);
             for (std::size_t index = 0; index < entry.binding->parameters.size(); ++index)
             {
                 const TypeId parameter = entry.binding->parameters[index];
                 ArgumentPlan plan;
                 plan.type = parameter;
-                plan.kind = types.Get(parameter).kind;
+                plan.kind = storageKind(parameter);
                 plan.output = index < entry.binding->parameterModes.size() &&
                     entry.binding->parameterModes[index] == ApiParameterMode::Out;
                 // null 을 담을 수 있는 타입의 인자는 null 을 그대로 호스트에 넘긴다. 호스트가 판단한다.
                 plan.nullable = types.AllowsNull(parameter);
-                switch (types.Get(parameter).kind)
+                switch (plan.kind)
                 {
                 case TypeKind::Int: plan.read = &ReadInteger; break;
                 case TypeKind::Float: plan.read = &ReadNumber; break;

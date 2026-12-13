@@ -45,6 +45,13 @@ Use the optional final output argument to `HostSchemaDocument::LoadFile` or
 without enums continue to use version 1 or 2. See
 [predefined enum inputs](HostBindings.md#predefined-enum-inputs).
 
+Version 4 adds `Enum` entries in `types` for enums used in host signatures.
+Each entry names a definition in `enums`. Method parameters and results,
+properties, struct fields and callback signatures use the corresponding type
+ID. An enum default uses a typed expression such as `Mode.Off`. Headless
+implementations must use the declared enum type for these slots. A bare
+integer is rejected. The loader still accepts versions 1 through 3.
+
 Export again whenever the registered interface or compile defines change.
 
 ## Check files or use language diagnostics

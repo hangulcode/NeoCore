@@ -198,10 +198,11 @@ program does not retain the full table. A program that can compile job modules
 later keeps a shared reference for those compilations.
 
 Predefined enum names are available without an import. They follow the
-[script enum rules](StaticTyping.md#enums). For schema-backed programs use
-`PrepareHostSymbols` to verify enum parameter names at registration time.
-[Host schema version 3](HeadlessHost.md) carries enum definitions and method
-input types to the console and language service.
+[script enum rules](StaticTyping.md#enums). Register [typed enum signatures](HostBindings.md#predefined-enum-inputs)
+with `ImportHostEnum` and verify the completed schema with `ValidateHostSymbols`.
+[Host schema version 4](HeadlessHost.md) carries those types to the console
+and language service. Enums used in host signatures belong to the schema and
+image contract even if the current script omits those calls.
 
 Each module receives the same definitions. Saved images retain the resolved
 compiled values; load options do not recompile them. Source-based hosts can change

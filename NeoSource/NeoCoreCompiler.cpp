@@ -5218,8 +5218,12 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
             result.types = hostSchema->Types();
         }
         if (usedEnums) for (const auto& definition : *usedEnums)
+        {
+            const auto& existing = result.types.Get(result.types.LookupNamed(definition->Name())).preparedEnum;
+            if (existing && existing->Matches(*definition)) continue;
             if (result.types.ImportEnum(definition) == InvalidType)
                 Fail(Token(), "predefined enum conflicts with a host type: " + definition->Name());
+        }
         std::string normalized;
         const std::string& source = NormalizeScriptNewlines(input, normalized);
         if (diagnosticNames) result.types.SetDiagnosticNames(*diagnosticNames);

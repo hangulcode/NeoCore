@@ -426,7 +426,8 @@ static int Execute(const std::string& mode, const std::string& argument,
         if (consoleHost)
         {
             for (const auto& global : consoleHost->Schema().Globals()) external.push_back(global.name);
-            for (const auto& type : consoleHost->Schema().Types().NamedTypes()) external.push_back(type.first);
+            for (const auto& type : consoleHost->Schema().Types().NamedTypes())
+                if (consoleHost->Schema().Types().Get(type.second).kind != NeoCore::TypeKind::Enum) external.push_back(type.first);
         }
         if (!NeoCore::BundleModules(source, path, options.moduleLoader, bundle, error, external, &options.defines, options.diagnosticLimit, nullptr, options.moduleCacheKey, nullptr, options.symbols.get())) { PrintError(error); return 1; }
         NeoCore::StaticCompileResult result;

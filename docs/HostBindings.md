@@ -432,34 +432,46 @@ live pointers or treat IDs as stable across independently constructed schemas.
 
 ## Predefined enum inputs
 
-A method can require a particular predefined enum at compile time. Its host
-callback receives the signed 64-bit code through `call.Int(index)`. Declare an
-ordinary integer input slot and attach the enum name by zero-based index.
+Use the same enum type ID for methods, defaults, properties, struct fields,
+and function signatures. Register it once during schema setup. Include
+`NeoCoreHostSchemaIO.h` and pass the prepared table to each compilation.
 
 ```cpp
 NeoCore::HostSchemaDocument doc;
-auto& schema = doc.schema;
-auto& types = schema.Types();
-const auto device = schema.AddObject("Device");
-schema.AddGlobal("Input", device);
-doc.enums.push_back({"KeyCode", {{"None", 0}, {"Space", 32}}});
-const auto read = schema.AddMethod(device, "Read", types.Bool(), {types.Int()});
-if (!schema.SetMethodEnumParameter(read, 0, "KeyCode"))
-    throw std::runtime_error(schema.LastError());
-
+doc.enums.push_back({"Mode", {{"Off", 0}, {"On", 1}}});
 std::string error;
 NeoCore::CompileOptions options;
-options.symbols = NeoCore::PrepareHostSymbols(schema, doc.defines, doc.enums, error);
+options.symbols = NeoCore::PrepareSymbols(doc.defines, doc.enums, error);
 if (!options.symbols) throw std::runtime_error(error);
+
+auto& schema = doc.schema;
+auto& types = schema.Types();
+const auto mode = NeoCore::ImportHostEnum(schema, options.symbols, "Mode");
+const auto device = schema.AddObject("Device");
+const auto changed = types.FunctionOf(types.Void(), {mode});
+const auto packet = schema.AddStruct("Packet");
+const auto set = schema.AddMethod(device, "Set", mode, {mode});
+if (!mode || !schema.AddGlobal("Input", device) ||
+    !schema.SetMethodDefaults(set, {"Mode.Off"}) ||
+    !schema.AddProperty(device, "Current", mode) ||
+    !schema.DefineStruct(packet, {{"Value", mode}}) ||
+    !schema.AddMethod(device, "Watch", types.Void(), {changed}) ||
+    !NeoCore::ValidateHostSymbols(schema, options.symbols, error))
+    throw std::runtime_error(error.empty() ? schema.LastError() : error);
 ```
 
-Pass the same options to each compile. `Input.Read(KeyCode.Space)` is valid.
-An integer literal, integer constant, another enum, or a script declaration
-with the same name cannot satisfy this contract. An explicit `KeyCode(n)` cast
-preserves all bits, including unnamed values. Validate the range in the
-callback when the device requires it. Enum annotations apply to required
-input slots only. The schema rejects output slots and integer defaults on
-these parameters. Changing the annotation changes the host image contract.
+`Input.Set()` and `Input.Set(Mode.On)` compile. Passing `1`, an integer constant,
+or another enum fails at compile time. A callback for `Watch` must accept
+`Mode`. The native adapter uses `call.Int(index)` and `call.ReturnInt(code)`.
+An explicit `Mode(n)` preserves unnamed values. Validate the range when the
+device accepts only specific codes. A change to enum values affects the
+host image contract.
+
+`ImportHostEnum` returns the existing ID for a matching definition. The
+type descriptor shares the prepared members and index. Only import types
+needed in signatures. Other predefined names are resolved on first source use.
+Version 3's `SetMethodEnumParameter` remains available for legacy, required
+integer inputs. Use version 4 type references for new bindings.
 
 ## Host migration responsibilities
 

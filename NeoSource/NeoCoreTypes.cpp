@@ -287,6 +287,15 @@ std::shared_ptr<const PreparedEnum> PreparedEnum::Create(const std::string& name
     return result;
 }
 
+bool PreparedEnum::Matches(const PreparedEnum& other) const
+{
+    if (this == &other) return true;
+    if (name_ != other.name_ || members_.size() != other.members_.size()) return false;
+    for (std::size_t i = 0; i < members_.size(); ++i)
+        if (members_[i].name != other.members_[i].name || members_[i].value != other.members_[i].value) return false;
+    return true;
+}
+
 const EnumMember* PreparedEnum::Find(const std::string& name) const
 {
     const auto found = index_.find(name);

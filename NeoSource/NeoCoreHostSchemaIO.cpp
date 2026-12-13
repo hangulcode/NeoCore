@@ -14,7 +14,7 @@ namespace NeoCore
 namespace
 {
 const char* KindNames[] = {"Invalid","Void","Int","Float","Bool","String","Null","Vector2","Vector3","Vector4","Quaternion",
-    "Array","Array32","List","Map","Set","Function","Struct","Native","BuiltinObject","Coroutine"};
+    "Array","Array32","List","Map","Set","Function","Struct","Native","BuiltinObject","Coroutine","Enum"};
 std::size_t TypeCount(const TypeRegistry& types)
 { TypeId i = 1; while (types.Get(i).kind != TypeKind::Invalid) ++i; return i; }
 using Doc = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
@@ -109,7 +109,7 @@ void WriteTypes(yyjson_mut_doc* doc, yyjson_mut_val* array, const TypeRegistry& 
         yyjson_mut_arr_append(array,item);
     }
 }
-void ReadTypes(yyjson_val* array, HostSchema& schema)
+void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& symbols, std::uint32_t version)
 {
     const std::size_t count = yyjson_arr_size(Array(array)), builtins = TypeCount(schema.Types());
     Require(count >= builtins && count <= (std::numeric_limits<TypeId>::max)(), "invalid host schema type count");
@@ -162,6 +162,10 @@ void ReadTypes(yyjson_val* array, HostSchema& schema)
             case TypeKind::Native: created = schema.AddObject(type.name); break;
             case TypeKind::BuiltinObject: created = schema.Types().DeclareBuiltinObject(type.name); break;
             case TypeKind::Coroutine: created = schema.Types().CoroutineOf(type.element); break;
+            case TypeKind::Enum:
+                Require(version >= 4, "enum type references require host schema version 4");
+                created = ImportHostEnum(schema, symbols, type.name);
+                break;
             default: break;
             }
         }
@@ -192,13 +196,50 @@ PredefinedSymbols PrepareHostSymbols(const HostSchema& schema, const std::vector
     const std::vector<CompileEnum>& enums, std::string& error)
 {
     auto symbols = PrepareSymbols(defines, enums, error);
-    if (!symbols) return {};
-    for (const auto& type : enums)
+    if (!symbols || !ValidateHostSymbols(schema, symbols, error)) return {};
+    return symbols;
+}
+
+TypeId ImportHostEnum(HostSchema& schema, const PredefinedSymbols& symbols, const std::string& name)
+{
+    const auto* entry = symbols ? symbols->Find(name.data(), name.size()) : nullptr;
+    if (!entry || !entry->enumeration || schema.FindGlobal(name)) return InvalidType;
+    auto& types = schema.Types();
+    const TypeId id = types.LookupNamed(name);
+    if (id == InvalidType) return types.ImportEnum(entry->enumeration);
+    const auto& existing = types.Get(id).preparedEnum;
+    return existing && existing->Matches(*entry->enumeration) ? id : InvalidType;
+}
+
+bool ValidateHostSymbols(const HostSchema& schema, const PredefinedSymbols& symbols, std::string& error)
+{
+    error.clear();
+    if (!symbols) { error = "missing predefined symbols"; return false; }
+    for (const auto& named : schema.Types().NamedTypes())
     {
-        if (schema.FindGlobal(type.name) || schema.Types().LookupNamed(type.name) != InvalidType)
+        const auto& desc = schema.Types().Get(named.second);
+        const auto* entry = symbols->Find(named.first.data(), named.first.size());
+        if (desc.kind == TypeKind::Enum)
         {
-            error = "predefined enum conflicts with a host name: " + type.name;
-            return {};
+            if (!desc.preparedEnum || !entry || !entry->enumeration || !desc.preparedEnum->Matches(*entry->enumeration))
+            {
+                error = "missing or inconsistent host enum: " + named.first;
+                return false;
+            }
+        }
+        else if (entry && entry->enumeration)
+        {
+            error = "predefined enum conflicts with a host name: " + named.first;
+            return false;
+        }
+    }
+    for (const auto& global : schema.Globals())
+    {
+        const auto* entry = symbols->Find(global.name.data(), global.name.size());
+        if (entry && entry->enumeration)
+        {
+            error = "predefined enum conflicts with a host name: " + global.name;
+            return false;
         }
     }
     for (const auto& binding : schema.Bindings())
@@ -209,10 +250,10 @@ PredefinedSymbols PrepareHostSymbols(const HostSchema& schema, const std::vector
             if (!entry || !entry->enumeration)
             {
                 error = "unknown predefined enum parameter: " + name;
-                return {};
+                return false;
             }
         }
-    return symbols;
+    return true;
 }
 
 bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
@@ -224,9 +265,12 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
         ValidateSymbols(*this);
         MutDoc doc(yyjson_mut_doc_new(nullptr),&yyjson_mut_doc_free); Require(bool(doc),"cannot allocate host schema document");
         yyjson_mut_val* root = yyjson_mut_obj(doc.get()); yyjson_mut_doc_set_root(doc.get(),root);
+        bool typedEnums = false;
+        for (const auto& named : schema.Types().NamedTypes())
+            if (schema.Types().Get(named.second).kind == TypeKind::Enum) typedEnums = true;
         bool defaults = false;
         for (const HostBinding& binding : schema.Bindings()) defaults = defaults || !binding.parameterDefaults.empty();
-        Put(doc.get(),root,"format",std::string("NeoCore.HostSchema")); Put(doc.get(),root,"version",std::uint32_t(!enums.empty() ? 3 : defaults ? 2 : 1));
+        Put(doc.get(),root,"format",std::string("NeoCore.HostSchema")); Put(doc.get(),root,"version",std::uint32_t(typedEnums ? 4 : !enums.empty() ? 3 : defaults ? 2 : 1));
         yyjson_mut_val* types = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"types",types); WriteTypes(doc.get(),types,schema.Types());
         yyjson_mut_val* members = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"members",members);
         for (const HostBinding& binding : schema.Bindings())
@@ -310,8 +354,38 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
         Require(bool(doc),std::string("invalid host schema JSON: ")+(failure.msg?failure.msg:"parse failed"));
         yyjson_val* root=yyjson_doc_get_root(doc.get());
         const std::uint32_t version = Integer(Member(root,"version"));
-        Require(Text(Member(root,"format"))=="NeoCore.HostSchema" && (version==1 || version==2 || version==3),"unsupported host schema format/version");
-        HostSchemaDocument result; ReadTypes(Array(Member(root,"types")),result.schema);
+        Require(Text(Member(root,"format"))=="NeoCore.HostSchema" && (version==1 || version==2 || version==3 || version==4),"unsupported host schema format/version");
+        HostSchemaDocument result;
+        yyjson_val* values=Array(Member(root,"defines"));
+        for(std::size_t i=0;i<yyjson_arr_size(values);++i)
+        {
+            yyjson_val* item=yyjson_arr_get(values,i); const std::uint32_t kind=Integer(Member(item,"kind"));
+            Require(kind<=static_cast<std::uint32_t>(CompileDefineKind::Null),"invalid compile define kind");
+            result.defines.push_back(CompileDefine(Text(Member(item,"name")),static_cast<CompileDefineKind>(kind),Text(Member(item,"text"))));
+        }
+        if (yyjson_val* types = yyjson_obj_get(root,"enums"))
+        {
+            Require(version>=3,"predefined enums require host schema version 3");
+            for (std::size_t i=0; i<yyjson_arr_size(Array(types)); ++i)
+            {
+                auto* item = yyjson_arr_get(types,i);
+                CompileEnum type;
+                type.name = Text(Member(item,"name"));
+                auto* entries = Array(Member(item,"members"));
+                for (std::size_t m=0; m<yyjson_arr_size(entries); ++m)
+                {
+                    auto* entry = yyjson_arr_get(entries,m);
+                    auto* value = Member(entry,"value");
+                    Require(yyjson_is_int(value) && (!yyjson_is_uint(value) || yyjson_get_uint(value)<=INT64_MAX),
+                        "invalid host enum value");
+                    type.members.emplace_back(Text(Member(entry,"name")),yyjson_get_sint(value));
+                }
+                result.enums.push_back(std::move(type));
+            }
+        }
+        auto prepared = PrepareSymbols(result.defines, result.enums, error);
+        Require(bool(prepared), error);
+        ReadTypes(Array(Member(root,"types")),result.schema,prepared,version);
         yyjson_val* members=Array(Member(root,"members"));
         for(std::size_t i=0;i<yyjson_arr_size(members);++i)
         {
@@ -369,35 +443,8 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
         yyjson_val* globals=Array(Member(root,"globals"));
         for(std::size_t i=0;i<yyjson_arr_size(globals);++i)
         { yyjson_val* item=yyjson_arr_get(globals,i); Require(result.schema.AddGlobal(Text(Member(item,"name")),Integer(Member(item,"type"))),result.schema.LastError()); }
-        yyjson_val* values=Array(Member(root,"defines"));
-        for(std::size_t i=0;i<yyjson_arr_size(values);++i)
-        {
-            yyjson_val* item=yyjson_arr_get(values,i); const std::uint32_t kind=Integer(Member(item,"kind"));
-            Require(kind<=static_cast<std::uint32_t>(CompileDefineKind::Null),"invalid compile define kind");
-            result.defines.push_back(CompileDefine(Text(Member(item,"name")),static_cast<CompileDefineKind>(kind),Text(Member(item,"text"))));
-        }
-        if (yyjson_val* types = yyjson_obj_get(root,"enums"))
-        {
-            Require(version>=3,"predefined enums require host schema version 3");
-            for (std::size_t i=0; i<yyjson_arr_size(Array(types)); ++i)
-            {
-                auto* item = yyjson_arr_get(types,i);
-                CompileEnum type;
-                type.name = Text(Member(item,"name"));
-                auto* entries = Array(Member(item,"members"));
-                for (std::size_t m=0; m<yyjson_arr_size(entries); ++m)
-                {
-                    auto* entry = yyjson_arr_get(entries,m);
-                    auto* value = Member(entry,"value");
-                    Require(yyjson_is_int(value) && (!yyjson_is_uint(value) || yyjson_get_uint(value)<=INT64_MAX),
-                        "invalid host enum value");
-                    type.members.emplace_back(Text(Member(entry,"name")),yyjson_get_sint(value));
-                }
-                result.enums.push_back(std::move(type));
-            }
-        }
         Require(result.schema.Validate(error),error);
-        auto prepared = ValidateSymbols(result);
+        Require(ValidateHostSymbols(result.schema, prepared, error),error);
         if (symbols) *symbols = std::move(prepared);
         output=std::move(result); return true;
     }
