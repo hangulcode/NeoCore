@@ -9,8 +9,13 @@ endif()
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 # 소스와 실행 문자열을 UTF-8로 통일해 시스템 코드 페이지에 따른 경고와 문자열 변형을 막는다.
+# Release에서도 NaN과 무한대 판정 및 비교 규칙을 유지한다.
 if(MSVC)
-    add_compile_options(/utf-8)
+    add_compile_options(/utf-8 /fp:precise)
+elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    add_compile_options(-fno-fast-math)
+    # 상위 빌드의 -ffast-math가 링크 시 부동소수점 초기화 코드를 추가하지 않도록 한다.
+    add_link_options(-fno-fast-math)
 endif()
 # PCRE2 공급 소스는 C99이며, C++ 코어의 언어 표준은 바꾸지 않는다.
 set_source_files_properties(NeoSource/NeoRegexVendor.c PROPERTIES LANGUAGE C)

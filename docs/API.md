@@ -96,6 +96,7 @@ to an `int` requires an explicit conversion. Names are case-sensitive.
 | Functions | Arguments and result |
 | --- | --- |
 | `abs`, `acos`, `asin`, `atan`, `ceil`, `floor`, `round`, `sin`, `cos`, `tan`, `log`, `log10`, `exp`, `deg`, `rad`, `sqrt`, `trunc`, `fract`, `sinh`, `cosh`, `tanh`, `Sign`, `Clamp01`, `SmoothStep01`, `WrapAngle` | `(float) -> float` |
+| `IsNaN`, `IsFinite`, `IsInfinity` | `(float value) -> bool` |
 | `pow`, `atan2`, `hypot`, `fmod`, `Min`, `Max`, `Repeat`, `PingPong`, `DeltaAngle`, `RandRange` | `(float, float) -> float` |
 | `Clamp`, `Lerp`, `LerpAngle`, `MoveToward`, `MoveTowardAngle`, `InverseLerp`, `SmoothStep` | `(float, float, float) -> float` |
 | `Remap` | `(value, inMin, inMax, outMin, outMax) -> float` |
@@ -114,6 +115,11 @@ to an `int` requires an explicit conversion. Names are case-sensitive.
 | `fixed` | `(float value, int decimals) -> string` |
 | `ColorRGB` | `(float r, float g, float b) -> int` |
 | `ColorARGB` | `(float a, float r, float g, float b) -> int` |
+
+`math.IsNaN(value)` returns `true` for NaN, and `math.IsInfinity(value)` returns
+`true` for either positive or negative infinity. `math.IsFinite(value)` returns
+`true` for all finite numbers, including `0.0` and `-0.0`. Exactly one of the
+three functions returns `true` for any given `float`.
 
 The established argument order and behavior are retained. `atan2` takes `(y, x)`;
 angle operations use radians, `deg` converts radians to degrees, and `rad` does the

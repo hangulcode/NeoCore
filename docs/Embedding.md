@@ -8,6 +8,11 @@ Native Windows hosts reference `Windows/NeoCore.vcxproj`; the outputs follow
 `NeoCore32/64[-d].lib`. The library and public C++ API require C++11. Modern MSVC's
 default C++14 mode does not change that source-compatibility requirement.
 
+The CMake and Windows MSBuild projects disable fast math for NeoCore. If you
+compile the sources directly, use `/fp:precise` with MSVC or `-fno-fast-math`
+with GCC and Clang in all configurations, including Release. Fast math can change
+comparison results and invalidate [NaN and infinity checks](API.md#mathematics-and-vectors).
+
 ```cpp
 NeoCore::Error error;
 auto runtime = NeoCore::Runtime::Create(error);

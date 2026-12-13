@@ -182,6 +182,31 @@ export bool Random()
     if (!(draw >= -1.0e308 && draw <= 1.0e308)) return false;
     return math.RandRange(3, 3) == 3 && math.Hash32(0) == 0 && math.Hash32(1) == 1753845952;
 }
+bool FiniteOnly(float value)
+{
+    return math.IsFinite(value) && !math.IsNaN(value) && !math.IsInfinity(value);
+}
+export bool FiniteValues()
+{
+    int n = -42;
+    return FiniteOnly(0.0) && FiniteOnly(-0.0) && FiniteOnly(-2.5) && FiniteOnly(1.0e308)
+        && math.IsFinite(n) && !math.IsNaN(n) && !math.IsInfinity(n);
+}
+// 0으로 나누는 연산을 VM에서 실행해 NaN과 양쪽 부호의 무한대를 구분하는지 확인한다.
+export bool NaNValue()
+{
+    float zero = 0.0;
+    float value = zero / zero;
+    return math.IsNaN(value) && !math.IsFinite(value) && !math.IsInfinity(value);
+}
+export bool InfiniteValues()
+{
+    float zero = 0.0;
+    float pos = 1.0 / zero;
+    float neg = -1.0 / zero;
+    return math.IsInfinity(pos) && !math.IsNaN(pos) && !math.IsFinite(pos)
+        && math.IsInfinity(neg) && !math.IsNaN(neg) && !math.IsFinite(neg);
+}
 export bool Format()
 {
     float value = 0.1 + 0.2;
@@ -240,7 +265,8 @@ void Verify(NeoCore::Program& program, bool debug)
         Check(axis.ok() && axis.value.asFloat() == 1, "small nonzero basis axis preserves orientation");
     }
     Check(!program.Call("BasisAxis", {NeoCore::Scalar::Float(0)}).ok(), "zero basis axis fails");
-    const char* boolTests[] = {"Vectors", "ShortestArc", "Colors", "Random", "Format", "Fixed", "EvaluationOrder"};
+    const char* boolTests[] = {"Vectors", "ShortestArc", "Colors", "Random",
+        "FiniteValues", "NaNValue", "InfiniteValues", "Format", "Fixed", "EvaluationOrder"};
     for (const char* name : boolTests)
     {
         const NeoCore::Result result = program.Call(name);
@@ -295,6 +321,11 @@ void Rejected()
         "import math; float x = math.RandRange(\"0\", 1);",
         "import math; int x = math.Clamp(1, 0, 2);",
         "import math; int x = math.Min(1, 2);",
+        "import math; bool x = math.IsNaN();",
+        "import math; bool x = math.IsFinite(1, 2);",
+        "import math; bool x = math.IsInfinity(true);",
+        "import math; bool x = math.IsNaN(\"NaN\");",
+        "import math; float x = math.IsFinite(0);",
         "import math; math.srand(1.5);",
         "import math; int x = math.Hash32(1.5);",
         "import math; int x = math.ColorRGB(1, 0);",

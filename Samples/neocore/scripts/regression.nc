@@ -16,6 +16,10 @@ Position Shift(Position value) { value.x += 3.0; return value; }
 Check(Fibonacci(12) == 144);
 Check((17 % 5) == 2 && ((7 << 2) | 1) == 29);
 Check(math.sqrt(81) == 9.0);
+float zeroDivisor = 0.0;
+Check(math.IsNaN(zeroDivisor / zeroDivisor));
+Check(math.IsInfinity(-1.0 / zeroDivisor));
+Check(math.IsFinite(42) && !math.IsFinite(1.0 / zeroDivisor));
 Check(math.fixed(12.75, 1) == "12.8" && math.fixed(2.0, 1) == "2.0");
 Check(math.fixed(0.07, 1) == "0.1" && math.fixed(-0.05, 1) == "-0.1");
 Check(math.fixed(-0.04, 1) == "0.0" && math.fixed(-0.0, 2) == "0.00");

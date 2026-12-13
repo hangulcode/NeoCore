@@ -146,6 +146,8 @@ continue to use their existing generic instructions.
 
 Negation inverts the comparison result rather than replacing an ordered comparison
 with its apparent opposite. Thus `!(nan < x)` is true while `nan >= x` is false.
+After `import math;`, use [`math.IsNaN`, `math.IsFinite` and `math.IsInfinity`](API.md#mathematics-and-vectors)
+to classify a value explicitly. Each takes a `float` and returns a `bool`.
 Ordinary supported `if` range conditions retain the inherited single range instruction.
 Source-negated ordered range conditions remain two typed comparison branches so that
 the NaN behavior of each original comparison is preserved.

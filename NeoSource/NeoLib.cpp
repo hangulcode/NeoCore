@@ -1089,6 +1089,24 @@ struct neo_libs
 		pN->ReturnValue(::tanh(FloatArgument(pN, 1)));
 		return true;
 	}
+	static bool Math_IsNaN(CNeoVMWorker* pN, ValueRef pVar, short args)
+	{
+		assert(args == 1);
+		pN->ReturnValue(std::isnan(FloatArgument(pN, 1)));
+		return true;
+	}
+	static bool Math_IsFinite(CNeoVMWorker* pN, ValueRef pVar, short args)
+	{
+		assert(args == 1);
+		pN->ReturnValue(std::isfinite(FloatArgument(pN, 1)));
+		return true;
+	}
+	static bool Math_IsInfinity(CNeoVMWorker* pN, ValueRef pVar, short args)
+	{
+		assert(args == 1);
+		pN->ReturnValue(std::isinf(FloatArgument(pN, 1)));
+		return true;
+	}
 	static bool Math_Sign(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 1);
