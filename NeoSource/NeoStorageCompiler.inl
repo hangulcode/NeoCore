@@ -265,7 +265,8 @@ class StorageCompiler
         const SlotType& integer = integer_, & number = number_, & boolean = boolean_;
         if (const TypedOpInfo* typed = GetTypedOpInfo(op.Code()))
         {
-            const bool floating = op.op == NOP_F64_ARITH || op.op == NOP_F64_COMPARE || op.op == NOP_JMP_F64_COMPARE || op.Code() == OP_F64_TO_I64;
+            const bool floating = op.op == NOP_F64_ARITH || op.Code() == OP_F64_TO_I64 ||
+                (typed->comparison && (op.argFlag & NUM_COMPARE_FLOAT));
             Bind(function, op.n2, floating ? number : integer);
             if (typed->arity == 2) Bind(function, op.n3, floating ? number : integer);
             if (!typed->jump) Bind(function, op.n1, typed->comparison ? boolean : op.Code() == OP_I64_TO_F64 ? number : op.Code() == OP_F64_TO_I64 ? integer : floating ? number : integer);
@@ -275,32 +276,21 @@ class StorageCompiler
         {
             if (aggregate->shape == AggregateOpShape::Store)
             { Bind(function, op.n3, Element(function, op.n1, op.n2)); return; }
+            if (IsVectorOperation(op.op))
+            {
+                const SlotType vector = Primitive(static_cast<TypeKind>(static_cast<unsigned>(TypeKind::Vector2) + aggregate->dimension - 2));
+                VisitVectorSlots(op, [&](int slot, bool, VAR_TYPE type) {
+                    Bind(function, slot, type == VAR_FLOAT ? number : vector);
+                    return true;
+                });
+                return;
+            }
             const std::string name = aggregate->suffix;
             if (op.op == NOP_CELL_NEW) Bind(function, op.n1, Physical(SlotKind::List));
             else if (op.op == NOP_CELL_GET) Bind(function, op.n1, Element(function, op.n2, -1));
             else if (op.op == NOP_CELL_SET) Copy(function, op.n1, op.n2);
             else if (name.find("read") != std::string::npos || name.find("load") != std::string::npos)
                 Bind(function, op.n1, Element(function, op.n2, op.n3));
-            else if (name.size() > 1 && name[0] == 'v')
-            {
-                const SlotType vector = Primitive(static_cast<TypeKind>(static_cast<unsigned>(TypeKind::Vector2) + aggregate->dimension - 2));
-                Bind(function, op.n1, name.find("get") != std::string::npos ? number : vector);
-                if (name.find("make") != std::string::npos)
-                {
-                    if (aggregate->shape == AggregateOpShape::Window)
-                        for (int i = 0; i < aggregate->arity; ++i) Bind(function, op.n2 + i, number);
-                    else { Bind(function, op.n2, number); Bind(function, op.n3, number); }
-                }
-                else if (name.find("set") != std::string::npos)
-                { Bind(function, op.n2, vector); Bind(function, op.n2 + 1, number); }
-                else
-                {
-                    Bind(function, op.n2, vector);
-                    if (aggregate->shape == AggregateOpShape::Binary)
-                        Bind(function, op.n3, (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(ArithmeticOp::Mul) ||
-                            (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(ArithmeticOp::Div) ? number : vector);
-                }
-            }
             else if (name.size() > 1 && name[0] == 'a')
             {
                 if (name.find("new") != std::string::npos) Bind(function, op.n1, Physical(SlotKind::Array));
@@ -364,10 +354,10 @@ class StorageCompiler
                 }
             break;
         }
-        case NOP_CLT_MOV: Bind(function, op.n3, Element(function, op.n1, op.n2)); break;
-        case NOP_LIST_ALLOC: Bind(function, op.n1, Physical(SlotKind::List)); break;
-        case NOP_TABLE_ALLOC: Bind(function, op.n1, Physical(SlotKind::Map)); break;
+        case NOP_CLT_ALLOC:
+            Bind(function, op.n1, Physical(op.Code() == OP_TABLE_ALLOC ? SlotKind::Map : SlotKind::List)); break;
         case NOP_CLT_READ: Bind(function, op.n3, Element(function, op.n1, op.n2)); break;
+        case NOP_CLT_MOV: Bind(function, op.n3, Element(function, op.n1, op.n2)); break;
         case NOP_RETURN:
             if (!functions_._typedIR && function._returnStorage.kind == SlotKind::Boxed)
             {
@@ -378,7 +368,6 @@ class StorageCompiler
         case NOP_TOINT: Bind(function, op.n1, integer); break;
         case NOP_TOFLOAT: Bind(function, op.n1, number); break;
         case NOP_TOSTRING: Bind(function, op.n1, Primitive(TypeKind::String)); break;
-        case NOP_CHANGE_INT: Bind(function, op.n1, integer); break;
         default: break;
         }
     }

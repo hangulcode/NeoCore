@@ -233,13 +233,13 @@ private:
 		return (lowerInclusive ? v >= lo : v > lo) && (upperInclusive ? hi >= v : hi > v);
 	}
 	template<bool negateOutside = false>
-	NEOS_FORCEINLINE bool IsRangeInside(const SVMOperation& op, bool allLocal)
+	NEOS_FORCEINLINE bool IsRangeInside(const SVMOperation& op)
 	{
 		const ProgramRangeJump& range = _pProgram->rangeJumps[(u16)op.n3];
-		ValueRef test = allLocal ? GetVarPtr_L(op.n2) : GetVarPtr2(op);
-		ValueRef lower = allLocal || (range.flags & NEOS_RANGE_LOWER_LOCAL)
+		ValueRef test = GetVarPtr2(op);
+		ValueRef lower = (range.flags & NEOS_RANGE_LOWER_LOCAL)
 			? GetVarPtr_L(range.lower) : GetVarPtr_G(range.lower);
-		ValueRef upper = allLocal || (range.flags & NEOS_RANGE_UPPER_LOCAL)
+		ValueRef upper = (range.flags & NEOS_RANGE_UPPER_LOCAL)
 			? GetVarPtr_L(range.upper) : GetVarPtr_G(range.upper);
 
 		const bool lowerInclusive = (range.flags & NEOS_RANGE_LOWER_INCLUSIVE) != 0;
@@ -529,12 +529,7 @@ private:
 	}
 
 	// 피연산자의 선언 타입·정책. 종류가 필요한 범용 명령만 배치표를 읽는다.
-	// 두 표(m_pSlotTypes, m_pGlobalTypes)는 읽기 전용 비트가 든 사본이라 값으로 쓸 때는 비트를 벗긴다.
-	NEOS_FORCEINLINE VAR_TYPE SlotType_L(short n) const { return static_cast<VAR_TYPE>(m_pSlotTypes[n] & ~NEOS_TYPE_READONLY); }
 	NEOS_FORCEINLINE VAR_TYPE SlotType_G(short n) const { return static_cast<VAR_TYPE>(m_pGlobalTypes[n] & ~NEOS_TYPE_READONLY); }
-	NEOS_FORCEINLINE VAR_TYPE SlotType1(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N1_LOCAL) ? SlotType_L(OP.n1) : SlotType_G(OP.n1); }
-	NEOS_FORCEINLINE VAR_TYPE SlotType2(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N2_LOCAL) ? SlotType_L(OP.n2) : SlotType_G(OP.n2); }
-	NEOS_FORCEINLINE VAR_TYPE SlotType3(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N3_LOCAL) ? SlotType_L(OP.n3) : SlotType_G(OP.n3); }
 	NEOS_FORCEINLINE StoragePolicy SlotPolicy_L(short n) const { return m_pFunction->SlotPolicy(n); }
 	NEOS_FORCEINLINE StoragePolicy SlotPolicy_G(short n) const { return PolicyOfType(SlotType_G(n)); }
 	NEOS_FORCEINLINE StoragePolicy SlotPolicy1(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N1_LOCAL) ? SlotPolicy_L(OP.n1) : SlotPolicy_G(OP.n1); }

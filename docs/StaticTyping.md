@@ -117,24 +117,28 @@ widening and explicit float-to-integer conversion. Mixed arithmetic still emits 
 conversion before the floating-point operation. Overflow, divisor and shift-count
 checks are unchanged. Literal folding can eliminate an instruction entirely.
 
-Integer and floating-point comparison families each have value and branch forms.
-Their six sub-operations directly encode `==`, `<`, `<=`, `!=`, `>` and `>=`.
-Both operands are evaluated left to right; no operand swap is needed for `>` or
-`>=`. A source-level negation or a branch on false uses the independent modifier
-bit, preserving NaN behavior. These seven numeric primary opcodes represent 42
-supported opcode/sub-operation combinations. Definitions in `NeoVMTypedOps.h`
-generate semantic codes and validation/display metadata from shared family lists.
+Numeric comparisons use one value opcode and one branch opcode. In each,
+bits 0–2 select `==`, `<`, `<=`, `!=`, `>` or `>=` (0–5). Bit 3 selects
+binary64 instead of int64. Bit 4 independently inverts the result for a negated
+condition or a branch on false. The five numeric primary opcodes represent 42
+valid combinations. The loader rejects undefined combinations before dispatch.
 
-At execution, integer `!=`, `>` and `>=` use `==`, `<=` and `<` respectively
-with the inversion bit toggled. This also applies to branches with an immediate
-integer operand. For floats only `!=` uses inverted equality. Ordered float
-comparisons keep their own handlers because `a > b` and `!(a <= b)` differ
-when either operand is NaN.
+The compiler evaluates both operands from left to right. The loader selects
+dedicated runtime handlers. Integer `!=`, `>` and `>=` use `==`, `<=` and `<`
+respectively with the inversion bit toggled. For floats only `!=` uses inverted
+equality. The loader swaps the evaluated operand slots and their location bits
+for `a > b` and `a >= b`, giving `b < a` and `b <= a`. These forms preserve NaN
+behavior and the original inversion bit. Disassembly restores source operand
+order. Only an original float `<` qualifies for fusion with a loop test.
 
-Generic comparisons use one value family and one branch family, with a local-only
-branch variant. Vector2/3/4 arithmetic uses one family per dimension and the shared
-add/subtract/multiply/divide sub-operations. `NOP_JMP_FOR` and `NOP_JMP_FOREACH`
-remain separate primary opcodes and keep their dedicated loop handlers. The old
+Generic comparisons retain a value family, a branch family and a local branch
+variant. Each vector dimension has one opcode with sub-operations for addition,
+subtraction, multiplication, division, construction, component read and component
+write. Component indices stay in `n3`. Cells use separate primary opcodes for
+creation (`CELL_NEW`), reads (`CELL_GET`) and writes (`CELL_SET`). List and map
+allocation share one opcode, as do generic inside and outside range tests.
+Homogeneous numeric ranges retain their specialized runtime handlers.
+`NOP_JMP_FOR` and `NOP_JMP_FOREACH` remain separate primary opcodes and keep their dedicated loop handlers. The old
 map-only arithmetic opcodes are removed; scalar map accesses use the typed
 load/store primitives instead.
 
@@ -306,9 +310,9 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0171` only. The new
+The compiler and loader use backend image version `0174` only. The new
 opcode numbering and sub-operations require recompiling modules built
-with `0170` or earlier from source. The outer image container with the
+with `0173` or earlier from source. The outer image container with the
 static type table remains at version 4. Enum type entries store member
 names and signed 64-bit codes. Source mappings mark shared helpers so
 their failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
@@ -1109,7 +1113,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0171`. Existing `map.get` calls must be
+backend version `0174`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

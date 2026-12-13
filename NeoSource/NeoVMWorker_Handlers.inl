@@ -231,97 +231,47 @@ NEOS_FORCEINLINE bool handle_CALL_L(const SVMOperation& OP, bool profileEnabled)
     return false;
 }
 
-// 본문은 base/_L 공용. pFunNamePre 가 있으면 그것을 쓰고(=_L, 로컬 확정),
-// nullptr 이면 기존대로 필요한 분기에서만 늦게 뽑는다(n2 == -1 센티널 보호).
-// 네이티브 라이브러리 디스패치. 본문 명령어의 대부분이 여기이고 PTRCALL/PTRCALL_L 두 곳에
-// 전개되므로 드문 경로는 루프 밖으로 분리한다.
-// pFunName 은 원본과 같이 분기 안에서 늦게 뽑는다(n2 == -1 센티널 보호).
-NEOS_NOINLINE bool handle_PTRCALL_native(const SVMOperation& OP, ValueRef pVar1, ValueRef pFunNamePre) {
-    short n3 = OP.n3;
-    // 결과를 쓰지 않는 호출문은 창에 남는 결과를 바로 해제한다. 쓰는 호출은 뒤따르는 MOV가 가져간다.
-    const bool keepResult = (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0;
-    const int discard = keepResult ? -1 : RETURN_DISCARD;
-    if ((OP.argFlag & NEOS_ARG_N2_LOCAL) == 0 && OP.n2 == -1) {
-        SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], pVar1);
+// 함수값 호출(n2=-1)에는 이름 슬롯이 없다. 호스트 멤버 호출에서만 이름을 읽는다.
+NEOS_NOINLINE bool handle_PTRCALL_native(const SVMOperation& OP, ValueRef receiver) {
+    const ValueRef name = GetVarPtr2(OP);
+    if (name.GetType() != VAR_STRING) {
+        SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], receiver);
         return false;
     }
-    ValueRef pFunName = nullptr;
-    // 문자열·컬렉션의 메서드는 서명으로 검사한 내장 API 호출(APICALL)로만 들어온다. 이름으로 찾는 경로는 없다.
-    switch (pVar1.GetType())
-    {
-    case VAR_FP_NATIVE:
-        pFunName = pFunNamePre ? pFunNamePre : GetVarPtr2(OP);
-        CallNative(pVar1->_fpNative->_fun, pVar1->_fpNative->_pUserData, pFunName->_str, n3, nullptr, keepResult);
-        break;
-    default:
-        // 함수값 호출(n2=-1)은 이름 슬롯이 없다. 멤버 호출만 이름을 읽는다.
-        if ((OP.argFlag & NEOS_ARG_N2_LOCAL) || OP.n2 != -1)
-        {
-            pFunName = pFunNamePre ? pFunNamePre : GetVarPtr2(OP);
-            if (pFunName.GetType() == VAR_STRING)
-            {
-                SetErrorFormat(pVar1.GetType() == VAR_NONE ? RTE_CALL_NULL_RECEIVER : RTE_CALL_NAMED, pFunName->_str->_str.c_str());
-                break;
-            }
-        }
-        SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], pVar1);
-        break;
+    if (receiver.GetType() == VAR_FP_NATIVE) {
+        const bool keepResult = (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0;
+        CallNative(receiver->_fpNative->_fun, receiver->_fpNative->_pUserData, name->_str, OP.n3, nullptr, keepResult);
+    } else {
+        SetErrorFormat(receiver.GetType() == VAR_NONE ? RTE_CALL_NULL_RECEIVER : RTE_CALL_NAMED, name->_str->_str.c_str());
     }
     return false;
-}
-
-// 스크립트/네이티브 함수값을 바로 부르는 세 경우만 인라인에 남긴다. 각 두 줄이라
-// 디스패치 루프를 거의 키우지 않으면서, 호출당 분기 하나로 끝난다.
-NEOS_FORCEINLINE bool handle_PTRCALL_impl(const SVMOperation& OP, ValueRef pVar1, ValueRef pFunNamePre) {
-    const int discard = (OP.argFlag & NEOS_OP_CALL_NORESULT) ? RETURN_DISCARD : -1;
-    switch (pVar1.GetType())
-    {
-    case VAR_FUN:
-        if ((OP.argFlag & NEOS_ARG_N2_LOCAL) == 0 && -1 == OP.n2) {
-            CallFunctionValue(pVar1.FunctionIndex(), OP.n3, discard);
-            return false;
-        }
-        break;
-    case VAR_FUN_NATIVE:
-        if ((OP.argFlag & NEOS_ARG_N2_LOCAL) == 0 && -1 == OP.n2) {
-            Call(pVar1->_funPtr, OP.n3, nullptr, discard == -1);
-            return false;
-        }
-        break;
-    case VAR_CLOSURE:
-        if ((OP.argFlag & NEOS_ARG_N2_LOCAL) == 0 && -1 == OP.n2) {
-            Call(pVar1->_closure, OP.n3, discard);
-            return false;
-        }
-        break;
-    default:
-        break;
-    }
-    return handle_PTRCALL_native(OP, pVar1, pFunNamePre);
 }
 
 NEOS_FORCEINLINE bool handle_PTRCALL(const SVMOperation& OP) {
-    return handle_PTRCALL_impl(OP, GetVarPtr1(OP), nullptr);
-}
-
-NEOS_FORCEINLINE bool handle_PTRCALL_L(const SVMOperation& OP) {
-    // n1/n2 모두 로컬로 확정 → 메서드명 슬롯도 미리 뽑아 넘긴다.
-    return handle_PTRCALL_impl(OP, GetVarPtr_L(OP.n1), GetVarPtr_L(OP.n2));
-}
-
-NEOS_FORCEINLINE bool handle_PTRCALL2(const SVMOperation& OP) {
-    // 연결 이름이 남은 호출은 로드에서 거부된다. 여기 오는 것은 손상된 코드뿐이다.
-    const short n2 = OP.n2;
-    const ValueRef pFunName = GetVarPtr1(OP);
-    if (pFunName.GetType() == VAR_STRING) SetErrorFormat(RTE_CALL_NAMED, pFunName->_str->_str.c_str());
-    else SetError(RTE_CALL_INVALID);
-
-    if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n2))
-        _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n2);
-    return false;
+    const ValueRef target = GetVarPtr1(OP);
+    if ((OP.argFlag & NEOS_ARG_N2_LOCAL) == 0 && OP.n2 == -1) {
+        const int discard = (OP.argFlag & NEOS_OP_CALL_NORESULT) ? RETURN_DISCARD : -1;
+        switch (target.GetType())
+        {
+        case VAR_FUN:
+            CallFunctionValue(target.FunctionIndex(), OP.n3, discard);
+            return false;
+        case VAR_FUN_NATIVE:
+            Call(target->_funPtr, OP.n3, nullptr, discard == -1);
+            return false;
+        case VAR_CLOSURE:
+            Call(target->_closure, OP.n3, discard);
+            return false;
+        default:
+            SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], target);
+            return false;
+        }
+    }
+    return handle_PTRCALL_native(OP, target);
 }
 
 NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
+    assert(OP.Code() == OP_NATIVECALL_LINKED);
     short n2 = OP.n2;
     CallApi(OP.n1, false, ValueRef(nullptr), n2, (OP.argFlag & NEOS_OP_CALL_NORESULT) ? nullptr : GetVarRaw3(OP), false);
 
@@ -448,9 +398,11 @@ NEOS_FORCEINLINE bool handle_RETURN_L(const SVMOperation& OP, bool profileEnable
     return handle_RETURN_owned<CHECK_PROFILE>(GetVarRaw_L(OP.n1), true, OP.n2, static_cast<u16>(OP.n3), profileEnabled);
 }
 
-NEOS_NOINLINE bool handle_TABLE_ALLOC(const SVMOperation& OP) {
-    Var_SetTable(GetVarPtr1(OP), GetVM()->TableAlloc(OP.n23));
-    return false;
+// 할당 대상의 위치는 공통으로 해석한다. 크기는 양쪽 모두 32비트 즉값이다.
+NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
+    const ValueRef target = GetVarPtr1(OP);
+    if (OP.Code() == OP_TABLE_ALLOC) Var_SetTable(target, GetVM()->TableAlloc(OP.n23));
+    else Var_SetList(target, GetVM()->ListAlloc(OP.n23));
 }
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& OP) {
@@ -538,30 +490,6 @@ NEOS_NOINLINE void handle_CLT_WRITE_REF(const SVMOperation& OP) {
 }
 
 
-
-NEOS_NOINLINE bool handle_LIST_ALLOC(const SVMOperation& OP) {
-    Var_SetList(GetVarPtr1(OP), GetVM()->ListAlloc(OP.n23));
-    return false;
-}
-
-NEOS_NOINLINE bool handle_LIST_ALLOC_L(const SVMOperation& OP) {
-    Var_SetList(GetVarPtr_L(OP.n1), GetVM()->ListAlloc(OP.n23));
-    return false;
-}
-
-// 정수 슬롯은 내보내기가 이 명령을 빈 명령으로 바꾼다. 남는 것은 실수 슬롯의 정수 변환뿐이다.
-NEOS_FORCEINLINE void ChangeSlotToInt(VarInfo* slot, VAR_TYPE declared) {
-    if (declared == VAR_FLOAT) slot->_int = NeoFloatToInt(slot->_float);
-}
-NEOS_FORCEINLINE bool handle_CHANGE_INT(const SVMOperation& OP) {
-    ChangeSlotToInt(GetVarRawF1(OP), SlotType1(OP));
-    return false;
-}
-
-NEOS_FORCEINLINE bool handle_CHANGE_INT_L(const SVMOperation& OP) {
-    ChangeSlotToInt(GetVarRaw_L(OP.n1), SlotType_L(OP.n1));
-    return false;
-}
 
 NEOS_NOINLINE bool handle_YIELD(const SVMOperation& OP) {
 	if (m_iNativeScriptCallDepth > 0) {

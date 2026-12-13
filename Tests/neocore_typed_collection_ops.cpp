@@ -186,8 +186,8 @@ void Compare(IRuntime& runtime, const char* source, const Outcome& expected, boo
 
 bool IsRuntimeCall(OperationCode op)
 {
-    return op == NOP_CALL || op == NOP_CALL_L || op == NOP_PTRCALL || op == NOP_PTRCALL_L ||
-        op == NOP_PTRCALL2 || op == NOP_NATIVECALL;
+    return op == NOP_CALL || op == NOP_CALL_L || op == NOP_PTRCALL ||
+        op == NOP_NATIVECALL || op == OP_NATIVECALL_LINKED || op == NOP_APICALL;
 }
 
 bool IsGenericAggregate(OperationCode op)
@@ -264,8 +264,36 @@ void CheckShape(IRuntime& runtime, const char* source, const std::vector<Operati
                 else bad.SetCode(floating ? OP_ARRAY_I64_SET : OP_ARRAY_F64_SET);
                 RejectInstruction(runtime, bytes, i, bad, std::string(label) + " mismatched array element type rejected");
             }
+            // 같은 차원의 덧셈과 곱셈은 오른쪽 피연산자의 타입이 서로 다르다.
+            if (IsVectorOperation(op.op) && OperationSubCode(op.Code()) == static_cast<unsigned>(VectorOp::Add))
+            {
+                SVMOperation bad = op;
+                bad.SetCode(MakeOperation(op.op, static_cast<unsigned>(VectorOp::Mul)));
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " vector instead of scalar multiplier rejected");
+            }
+            if (IsCellOperation(op.op))
+            {
+                // 생성·읽기·쓰기는 서로 다른 기본 명령이며, 이전의 세부 코드도 허용하지 않는다.
+                Check(OperationSubCode(op.Code()) == 0, std::string(label) + " cell opcode has no sub-operation");
+                for (unsigned sub = 1; sub <= NEOS_OP_SUB_MASK; ++sub)
+                {
+                    SVMOperation bad = op;
+                    bad.SetCode(MakeOperation(op.op, sub));
+                    RejectInstruction(runtime, bytes, i, bad, std::string(label) + " invalid cell sub-operation rejected");
+                }
+                // 셀 자리(생성 n1, 읽기 n2, 쓰기 n3)에 같은 명령의 벡터 슬롯을 넣는다.
+                SVMOperation bad = op;
+                const u8 cellFlag = op.op == NOP_CELL_NEW ? NEOS_ARG_N1_LOCAL :
+                    op.op == NOP_CELL_GET ? NEOS_ARG_N2_LOCAL : NEOS_ARG_N3_LOCAL;
+                const u8 valueFlag = op.op == NOP_CELL_GET ? NEOS_ARG_N1_LOCAL : NEOS_ARG_N2_LOCAL;
+                if (op.op == NOP_CELL_NEW) bad.n1 = op.n2;
+                else if (op.op == NOP_CELL_GET) bad.n2 = op.n1;
+                else bad.n3 = op.n2;
+                bad.argFlag = static_cast<u8>((bad.argFlag & ~cellFlag) | ((op.argFlag & valueFlag) ? cellFlag : 0));
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " vector used as a cell rejected");
+            }
             // 기본 명령이 유효해도 등록되지 않은 세부 명령은 로드할 수 없다.
-            if (arrayOperation || numberLoad)
+            if (arrayOperation || numberLoad || IsVectorOperation(op.op))
             {
                 SVMOperation bad = op;
                 bad.argFlag |= NEOS_OP_SUB_MASK;
@@ -316,8 +344,112 @@ void CheckApiShape(IRuntime& runtime, const char* source, const std::vector<cons
     if (loaded) runtime.DestroyProgram(loaded);
 }
 
+// 함수형 내장 호출은 이미지에서는 이름을 보관하고, 연결한 명령에서만 본체 번호를 쓴다.
+void CheckNativeCallShape(IRuntime& runtime, bool debug)
+{
+    const char* source = "import math; export float Probe(){math.srand(42);return math.sqrt(81.0);}";
+    Compare(runtime, source, Float(9), debug, "native call with and without a result");
+    std::vector<uint8_t> bytes;
+    NeoCore::StaticCompileResult checked;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    std::string error;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &error);
+    Check(program != nullptr, "native call image loads: " + error);
+    if (!program) return;
+    const auto saved = Operations(bytes);
+    int calls = 0;
+    for (std::size_t i = 0; i < saved.size(); ++i)
+    {
+        const SVMOperation& op = saved[i];
+        if (op.Code() != NOP_NATIVECALL) continue;
+        ++calls;
+        const SVMOperation& linked = program->code[i];
+        Check(linked.Code() == OP_NATIVECALL_LINKED && op.n1 >= 0 &&
+            static_cast<std::size_t>(op.n1) < program->staticValues.size() &&
+            NeoCore::FindCoreApiIndex(program->staticValues[op.n1]._str) == linked.n1,
+            "native image name resolves to a runtime API index");
+        DebugInstructionFormatContext context;
+        context.operand = [](int) { return std::string("slot"); };
+        std::string text;
+        context.operation = &op;
+        Check(FormatDebugOperation(context, text) && text.find("PCA2 ") == 0, "native image listing");
+        context.operation = &linked;
+        Check(FormatDebugOperation(context, text) && text.find("NCAL ") == 0 &&
+            text.find(program->staticValues[op.n1]._str) != std::string::npos, "linked native listing");
+        RejectInstruction(runtime, bytes, i, linked, "image cannot supply linked native index");
+        SVMOperation bad = op;
+        bad.argFlag |= NEOS_ARG_N1_LOCAL;
+        bad.n1 = 0;
+        RejectInstruction(runtime, bytes, i, bad, "native name must be a constant");
+        bad = op;
+        bad.n2 = -1;
+        RejectInstruction(runtime, bytes, i, bad, "negative native argument count rejected");
+    }
+    Check(calls == 2, "both native call forms emitted");
+    program->Release();
+}
+
+// 할당 종류는 목적 슬롯과 일치해야 하고, 숫자 범위만 로드할 때 전용 명령으로 펼친다.
+void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
+{
+    const char* source =
+        "int I(int x,int lo,int hi){if(x<lo||x>hi)return -1;if(x>=lo&&x<=hi)return 1;return 0;}"
+        "int F(float x,float lo,float hi){if(x<lo||x>hi)return -1;if(x>=lo&&x<=hi)return 1;return 0;}"
+        "int S(string x,string lo,string hi){if(x<lo||x>hi)return -1;if(x>=lo&&x<=hi)return 1;return 0;}"
+        "export int Probe(){list<int> xs=[7,8];map<int,int> ys={1:2};"
+        "return xs[0]+ys[1]+I(2,1,3)+F(2.0,1.0,3.0)+S(\"b\",\"a\",\"c\")+S(\"x\",\"a\",\"c\");}";
+    Compare(runtime, source, Int(11), debug, "list/map allocation and numeric/string ranges");
+    std::vector<uint8_t> bytes;
+    NeoCore::StaticCompileResult checked;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    std::string error;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &error);
+    Check(program != nullptr, "allocation and range image loads: " + error);
+    if (!program) return;
+
+    const OperationCode expected[] = {OP_TABLE_ALLOC, OP_LIST_ALLOC, OP_JMP_RANGE_INSIDE, OP_JMP_RANGE_OUTSIDE,
+        NOP_RT_JMP_I64_RANGE_INSIDE, NOP_RT_JMP_I64_RANGE_OUTSIDE,
+        NOP_RT_JMP_F64_RANGE_INSIDE, NOP_RT_JMP_F64_RANGE_OUTSIDE};
+    const auto saved = Operations(bytes);
+    for (const auto code : expected)
+    {
+        bool found = false;
+        for (std::size_t i = 0; i < saved.size(); ++i)
+        {
+            const SVMOperation& op = saved[i];
+            const SVMOperation& live = program->code[i];
+            if (live.Code() != code) continue;
+            found = true;
+            if (op.op == NOP_CLT_ALLOC)
+            {
+                SVMOperation bad = op;
+                bad.SetCode(op.Code() == OP_TABLE_ALLOC ? OP_LIST_ALLOC : OP_TABLE_ALLOC);
+                RejectInstruction(runtime, bytes, i, bad, "allocation must match destination type");
+                bad = op;
+                bad.n23 = -1;
+                RejectInstruction(runtime, bytes, i, bad, "negative allocation count rejected");
+            }
+            SVMOperation normalized = live;
+            NormalizeRuntimeOp(normalized);
+            Check(std::memcmp(&normalized, &op, sizeof(op)) == 0, "allocation or range restores image encoding");
+            DebugInstructionFormatContext context;
+            context.operation = &live;
+            context.operand = [](int) { return std::string("slot"); };
+            context.jumpLabel = [](int) { return std::string(); };
+            const char* name = op.Code() == OP_TABLE_ALLOC ? "Table Alloc " : op.Code() == OP_LIST_ALLOC ? "List Alloc " :
+                op.Code() == OP_JMP_RANGE_INSIDE ? "JRIN " : "JROT ";
+            std::string text;
+            Check(FormatDebugOperation(context, text) && text.find(name) == 0, std::string("linked listing: ") + name);
+        }
+        Check(found, "expected allocation or range instruction " + std::to_string(code));
+    }
+    program->Release();
+}
+
 void Shapes(IRuntime& runtime, bool debug)
 {
+    CheckNativeCallShape(runtime, debug);
+    CheckAllocationAndRangeShapes(runtime, debug);
     CheckApiShape(runtime, "export bool Probe(set<int> s,int key){bool a=s.add(key);bool b=s.contains(key);bool c=s.remove(key);return a&&b&&c;}",
         {"set.add","set.contains","set.remove"}, debug, "integer set operations are API calls");
     CheckApiShape(runtime, "export bool Probe(set<string> s,string key){bool a=s.add(key);bool b=s.contains(key);bool c=s.remove(key);return a&&b&&c;}",
@@ -336,8 +468,8 @@ void Shapes(IRuntime& runtime, bool debug)
             int reads = 0, writes = 0, lookups = 0;
             for (const auto& op : Operations(bytes))
             {
-                if (op.Code() == NOP_V3_GET) ++reads;
-                if (op.Code() == NOP_V3_SET) ++writes;
+                if (op.Code() == OP_V3_GET) ++reads;
+                if (op.Code() == OP_V3_SET) ++writes;
                 if (op.Code() == NOP_MAP_I64_READ) ++lookups;
             }
             Check(reads == 0 && writes == 5 && lookups == 1, "discarded writes set each component without extracting a result");
@@ -390,15 +522,17 @@ void Shapes(IRuntime& runtime, bool debug)
         }
     }
     CheckShape(runtime, "export float Probe(float a,float b){Vector2 v=Vector2(a,b);Vector2 w=Vector2(b,a);v+=w;v-=w;v*=a;v/=b;v.x=a;return v.y;}",
-        {NOP_V2_MAKE,OP_V2_ADD,OP_V2_SUB,OP_V2_MUL,OP_V2_DIV,NOP_V2_GET,NOP_V2_SET}, debug, "Vector2 primitive shape");
+        {OP_V2_MAKE,OP_V2_ADD,OP_V2_SUB,OP_V2_MUL,OP_V2_DIV,OP_V2_GET,OP_V2_SET}, debug, "Vector2 primitive shape");
     CheckShape(runtime, "export float Probe(float a,float b){Vector3 v=Vector3(a,b,a);Vector3 w=Vector3(b,a,b);v+=w;v-=w;v*=a;v/=b;v.z=a;return v.y;}",
-        {NOP_V3_MAKE,OP_V3_ADD,OP_V3_SUB,OP_V3_MUL,OP_V3_DIV,NOP_V3_GET,NOP_V3_SET}, debug, "Vector3 primitive shape");
+        {OP_V3_MAKE,OP_V3_ADD,OP_V3_SUB,OP_V3_MUL,OP_V3_DIV,OP_V3_GET,OP_V3_SET}, debug, "Vector3 primitive shape");
     CheckShape(runtime, "export float Probe(float a,float b){Vector4 v=Vector4(a,b,a,b);Vector4 w=Vector4(b,a,b,a);v+=w;v-=w;v*=a;v/=b;v.w=a;return v.y;}",
-        {NOP_V4_MAKE,OP_V4_ADD,OP_V4_SUB,OP_V4_MUL,OP_V4_DIV,NOP_V4_GET,NOP_V4_SET}, debug, "Vector4 primitive shape");
+        {OP_V4_MAKE,OP_V4_ADD,OP_V4_SUB,OP_V4_MUL,OP_V4_DIV,OP_V4_GET,OP_V4_SET}, debug, "Vector4 primitive shape");
     CheckShape(runtime, "export float Probe(float a){Quaternion q=Quaternion(1,a,2,3);q.w=a;return q.x;}",
-        {NOP_V4_MAKE,NOP_V4_GET,NOP_V4_SET}, debug, "Quaternion uses validated Vec4 physical ops");
+        {OP_V4_MAKE,OP_V4_GET,OP_V4_SET}, debug, "Quaternion uses validated Vec4 physical ops");
+    static_assert(NOP_CELL_NEW != NOP_CELL_GET && NOP_CELL_NEW != NOP_CELL_SET && NOP_CELL_GET != NOP_CELL_SET,
+        "cell operations must have distinct primary opcodes");
     CheckShape(runtime, "export float Probe(float a){Vector3 v=Vector3(a,2,3);v.x=a;v=Vector3(4,5,6);return v.z;}",
-        {NOP_CELL_GET,NOP_CELL_SET}, debug, "internal vector storage uses direct cell operations");
+        {NOP_CELL_NEW,NOP_CELL_GET,NOP_CELL_SET}, debug, "internal vector storage uses direct cell operations");
     {
         std::vector<uint8_t> bytes;
         NeoCore::StaticCompileResult checked;
@@ -408,7 +542,7 @@ void Shapes(IRuntime& runtime, bool debug)
         if (CompileImage(runtime, source, debug, bytes, checked))
         {
             for (const SVMOperation& op : Operations(bytes))
-                Check(op.Code() != NOP_CELL_NEW && op.Code() != NOP_CELL_GET && op.Code() != NOP_CELL_SET,
+                Check(!IsCellOperation(op.op),
                     "struct roots and fields require no alias cells");
             Check(checked.loweredSource.find("__neocore_assign_") == std::string::npos,
                 "struct replacement requires no in-place assignment helper");
@@ -433,7 +567,7 @@ void Shapes(IRuntime& runtime, bool debug)
     CheckShape(runtime, "export bool Probe(int n){array<bool> a=array<bool>(n,true);a[0]=false;return a[0];}",
         {OP_ARRAY_BOOL_NEW,NOP_ARRAY_BOOL_GET,NOP_ARRAY_BOOL_STORE}, debug, "bool array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<Vector2> a=array<Vector2>(n,Vector2(1,2));a[0]=Vector2(3,4);a[0].x+=2;return a[0].y;}",
-        {OP_ARRAY_V2_NEW,NOP_ARRAY_V2_GET,OP_ARRAY_V2_SET,NOP_V2_GET,NOP_V2_SET}, debug, "vector2 array primitive shape");
+        {OP_ARRAY_V2_NEW,NOP_ARRAY_V2_GET,OP_ARRAY_V2_SET,OP_V2_GET,OP_V2_SET}, debug, "vector2 array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<Vector3> a=array<Vector3>(n,Vector3(1,2,3));a[0]=Vector3(3,4,5);return a[0].z;}",
         {OP_ARRAY_V3_NEW,NOP_ARRAY_V3_GET,OP_ARRAY_V3_SET}, debug, "vector3 array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<Vector4> a=array<Vector4>(n,Vector4(1,2,3,4));a[0]=Vector4(3,4,5,6);return a[0].w;}",

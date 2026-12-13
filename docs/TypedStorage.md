@@ -164,7 +164,7 @@ or an existing host-facing slow path needs one. Synchronous native-to-script cal
 keep parent registers in a C++ local snapshot per invocation, so nested comparators
 cannot overwrite an outer call's restoration state.
 
-The compiler assigns compatible temporary slots. In image version 0171,
+The compiler assigns compatible temporary slots. Since image version 0171,
 `I64_ARITH` and `F64_ARITH` also cover fixed numeric destinations. The loader
 checks the destination against the slot layout. Arithmetic, numeric copies
 and immediate stores write only the payload, including in fused operations.
@@ -272,8 +272,10 @@ each operation with one switch. The general fusion pass was removed on
 2026-11-08 because it was slower than plain dispatch. Three-operand integer
 arithmetic (add, subtract, multiply, bitwise operations and shifts by 0-63) and
 integer comparison jumps whose right operand is a 16-bit integer constant become
-immediate forms that carry the value in `n3`; division and remainder keep their
-zero check and are not converted. Payload copies between local slots and integer
+immediate forms that carry the value in `n3`. The loader rewrites subtraction
+as addition of the negated constant. Subtracting `-32768` keeps the original
+constant slot because `32768` does not fit in a signed 16-bit operand.
+Division and remainder keep their zero check and are not converted. Payload copies between local slots and integer
 or float immediates stored into a local slot get dedicated opcodes that read no
 policy or location bits. Loop-constant hoisting leaves such immediate-eligible
 integer constants in place. Since 2026-11-10 the loader also executes frequent
@@ -341,13 +343,12 @@ current lists; earlier pairs that the profiles no longer showed were removed):
   shared copy of it. The plain `JMP_FOR` and array-read handlers keep their own
   bodies: as join points their fast paths picked up register reloads for the
   worst incoming path.
-- Version 0171 keeps one-byte opcodes and eight-byte instructions. The 115
-  base opcodes and 86 `NOP_RT_*` specializations use 201 of the 255 values
-  allowed by `NOP_MAX <= 255`, leaving 54 available. The 31 reclaimed values
-  come from merging array creation and writes that return a value (14),
-  numeric list and map loads (3), and fixed arithmetic (2), removing the
-  unreachable `PTRCALL2_L` specialization (1), and reusing the
-  [comparison inversion bit](StaticTyping.md#implementation-boundary) (11).
+- Version 0174 keeps one-byte opcodes and eight-byte instructions. Its 95
+  base opcodes and 81 `NOP_RT_*` specializations use 176 of the 255 values
+  allowed by `NOP_MAX <= 255`, leaving 79 available. The loader resolves the
+  name in a function-style `NATIVECALL` to an API index and marks it linked.
+  Saved images cannot supply that linked form. The compiler already requires
+  integer range-loop bounds and steps, so they need no conversion instruction.
 
 Scalar array bodies inlined in the dispatch loop report failures through one
 out-of-line function, and the inlined float-to-int conversion and `int32` range

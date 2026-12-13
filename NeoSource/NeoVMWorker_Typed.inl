@@ -82,12 +82,12 @@ NEOS_NOINLINE void TypedVectorMake(const SVMOperation& op)
     StoreVector(GetVarPtr1(op), Dimension, components[0], components[1], components[2], components[3]);
 }
 
-template<int Dimension, int Operation>
+template<int Dimension, VectorOp Operation>
 NEOS_NOINLINE void TypedVectorArithmetic(const SVMOperation& op)
 {
     float left[4], right[4];
     ReadTypedVector<Dimension>(GetVarRaw2(op), left);
-    if (Operation < 2)
+    if (Operation == VectorOp::Add || Operation == VectorOp::Sub)
         ReadTypedVector<Dimension>(GetVarRaw3(op), right);
     else
     {
@@ -96,8 +96,8 @@ NEOS_NOINLINE void TypedVectorArithmetic(const SVMOperation& op)
     }
     // 목적지가 어느 입력과 같아도 해제나 COW 전에 모든 입력 성분을 확보한다.
     for (int i = 0; i < Dimension; ++i)
-        left[i] = Operation == 0 ? left[i] + right[i] : Operation == 1 ? left[i] - right[i]
-            : Operation == 2 ? left[i] * right[i] : left[i] / right[i];
+        left[i] = Operation == VectorOp::Add ? left[i] + right[i] : Operation == VectorOp::Sub ? left[i] - right[i]
+            : Operation == VectorOp::Mul ? left[i] * right[i] : left[i] / right[i];
     StoreVector(GetVarPtr1(op), Dimension, left[0], left[1], left[2], left[3]);
 }
 
@@ -757,94 +757,48 @@ inline void handle_NUM_CONVERT(const SVMOperation& OP)
     }
 }
 
-inline void handle_I64_COMPARE(const SVMOperation& OP)
+// 숫자 비교를 실행 전용 명령으로 펼치지 못한 경우에만 하위 비트로 조건을 고른다.
+template<bool Jump, typename Number>
+inline void CompareNumbers(const SVMOperation& op, Number a, Number b)
 {
-    switch (static_cast<ComparisonOp>(OP.argFlag & NEOS_OP_SUB_MASK))
+    bool result;
+    switch (static_cast<ComparisonOp>(op.argFlag & NUM_COMPARE_RELATION_MASK))
     {
-    case ComparisonOp::Equal: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int == GetVarRaw3(OP)->_int)); break;
-    case ComparisonOp::Less: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int < GetVarRaw3(OP)->_int)); break;
-    case ComparisonOp::LessEqual: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int <= GetVarRaw3(OP)->_int)); break;
-    case ComparisonOp::NotEqual: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int != GetVarRaw3(OP)->_int)); break;
-    case ComparisonOp::Greater: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int > GetVarRaw3(OP)->_int)); break;
-    case ComparisonOp::GreaterEqual: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int >= GetVarRaw3(OP)->_int)); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
+    case ComparisonOp::Equal: result = a == b; break;
+    case ComparisonOp::Less: result = a < b; break;
+    case ComparisonOp::LessEqual: result = a <= b; break;
+    case ComparisonOp::NotEqual: result = a != b; break;
+    case ComparisonOp::Greater: result = a > b; break;
+    case ComparisonOp::GreaterEqual: result = a >= b; break;
+    default: SetError(RTE_UNKNOWN_OP); return;
     }
+    if (op.argFlag & NEOS_OP_COMPARE_INVERT) result = !result;
+    if (!Jump) StoreNumberBool(GetVarRawF1(op), result);
+    else if (result) SetComparisonJump(op.n1);
 }
 
-inline void handle_F64_COMPARE(const SVMOperation& OP)
+template<bool Jump>
+inline void DispatchNumberComparison(const SVMOperation& op)
 {
-    switch (static_cast<ComparisonOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ComparisonOp::Equal: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float == GetVarRaw3(OP)->_float)); break;
-    case ComparisonOp::Less: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float < GetVarRaw3(OP)->_float)); break;
-    case ComparisonOp::LessEqual: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float <= GetVarRaw3(OP)->_float)); break;
-    case ComparisonOp::NotEqual: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float != GetVarRaw3(OP)->_float)); break;
-    case ComparisonOp::Greater: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float > GetVarRaw3(OP)->_float)); break;
-    case ComparisonOp::GreaterEqual: StoreNumberBool(GetVarRawF1(OP), ((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float >= GetVarRaw3(OP)->_float)); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
+    if (op.argFlag & NUM_COMPARE_FLOAT)
+        CompareNumbers<Jump>(op, GetVarRaw2(op)->_float, GetVarRaw3(op)->_float);
+    else
+        CompareNumbers<Jump>(op, GetVarRaw2(op)->_int, GetVarRaw3(op)->_int);
 }
 
-inline void handle_JMP_I64_COMPARE(const SVMOperation& OP)
+// 차원은 바깥 switch에서 확정한다. 개별 연산은 기존의 차원별 구현을 사용한다.
+template<int Dimension>
+inline void DispatchVector(const SVMOperation& op)
 {
-    switch (static_cast<ComparisonOp>(OP.argFlag & NEOS_OP_SUB_MASK))
+    switch (static_cast<VectorOp>(op.argFlag & NEOS_OP_SUB_MASK))
     {
-    case ComparisonOp::Equal: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int == GetVarRaw3(OP)->_int)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::Less: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int < GetVarRaw3(OP)->_int)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::LessEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int <= GetVarRaw3(OP)->_int)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::NotEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int != GetVarRaw3(OP)->_int)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::Greater: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int > GetVarRaw3(OP)->_int)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::GreaterEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_int >= GetVarRaw3(OP)->_int)) SetComparisonJump(OP.n1); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-
-inline void handle_JMP_F64_COMPARE(const SVMOperation& OP)
-{
-    switch (static_cast<ComparisonOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ComparisonOp::Equal: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float == GetVarRaw3(OP)->_float)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::Less: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float < GetVarRaw3(OP)->_float)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::LessEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float <= GetVarRaw3(OP)->_float)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::NotEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float != GetVarRaw3(OP)->_float)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::Greater: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float > GetVarRaw3(OP)->_float)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::GreaterEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == (GetVarRaw2(OP)->_float >= GetVarRaw3(OP)->_float)) SetComparisonJump(OP.n1); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-
-inline void handle_V2_ARITH(const SVMOperation& OP)
-{
-    switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ArithmeticOp::Add: TypedVectorArithmetic<2, 0>(OP); break;
-    case ArithmeticOp::Sub: TypedVectorArithmetic<2, 1>(OP); break;
-    case ArithmeticOp::Mul: TypedVectorArithmetic<2, 2>(OP); break;
-    case ArithmeticOp::Div: TypedVectorArithmetic<2, 3>(OP); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-
-inline void handle_V3_ARITH(const SVMOperation& OP)
-{
-    switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ArithmeticOp::Add: TypedVectorArithmetic<3, 0>(OP); break;
-    case ArithmeticOp::Sub: TypedVectorArithmetic<3, 1>(OP); break;
-    case ArithmeticOp::Mul: TypedVectorArithmetic<3, 2>(OP); break;
-    case ArithmeticOp::Div: TypedVectorArithmetic<3, 3>(OP); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-
-inline void handle_V4_ARITH(const SVMOperation& OP)
-{
-    switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ArithmeticOp::Add: TypedVectorArithmetic<4, 0>(OP); break;
-    case ArithmeticOp::Sub: TypedVectorArithmetic<4, 1>(OP); break;
-    case ArithmeticOp::Mul: TypedVectorArithmetic<4, 2>(OP); break;
-    case ArithmeticOp::Div: TypedVectorArithmetic<4, 3>(OP); break;
+    case VectorOp::Add: TypedVectorArithmetic<Dimension, VectorOp::Add>(op); break;
+    case VectorOp::Sub: TypedVectorArithmetic<Dimension, VectorOp::Sub>(op); break;
+    case VectorOp::Mul: TypedVectorArithmetic<Dimension, VectorOp::Mul>(op); break;
+    case VectorOp::Div: TypedVectorArithmetic<Dimension, VectorOp::Div>(op); break;
+    case VectorOp::Make: TypedVectorMake<Dimension>(op); break;
+    case VectorOp::Get: TypedVectorGet<Dimension>(op); break;
+    case VectorOp::Set: TypedVectorSet<Dimension>(op); break;
     default: SetError(RTE_UNKNOWN_OP); break;
     }
 }

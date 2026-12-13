@@ -468,11 +468,8 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			break;
-		case NOP_PTRCALL2:
+		case NOP_NATIVECALL:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
-			break;
-		case NOP_NATIVECALL: // 컴파일에 나오지 않고, LoadVM 에서 NOP_PTRCALL2 인경우 System 함수이름을 찾어서 함수 Index 화
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
 			break;
 		case NOP_RETURN:
@@ -492,9 +489,8 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		//case NOP_FUNEND:
 		//	//ar << optype;
 		//	break;
-		case NOP_TABLE_ALLOC:
+		case NOP_CLT_ALLOC:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-			//ar << optype << v.n1;
 			break;
 		case NOP_CLT_READ:
 		case NOP_CLT_MOV:
@@ -507,29 +503,9 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 
 			break;
 
-		case NOP_LIST_ALLOC:
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-			//ar << optype << v.n1;
-			break;
-/*		case NOP_LIST_MOV:
-		case NOP_LIST_READ:
-		case NOP_LIST_ADD2:
-		case NOP_LIST_SUB2:
-		case NOP_LIST_MUL2:
-		case NOP_LIST_DIV2:
-		case NOP_LIST_PERSENT2:
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
-
-			break;*/
-		case NOP_CHANGE_INT:
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-			break;
 		case NOP_YIELD:
 			break;
-		case NOP_JMP_RANGE_INSIDE:
-		case NOP_JMP_RANGE_OUTSIDE:
+		case NOP_JMP_RANGE:
 		{
 			// n3는 operand가 아니라 전역 range descriptor index다. 검사 값(n2)만
 			// 일반 slot 변환을 하고, descriptor의 lower/upper는 여기서 같은 함수
@@ -602,7 +578,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
         for (unsigned n = 0; n < 3; ++n)
             if ((argFlag & locationsFlags[n]) || (rowOp && n == 2)) stackSlotCount = (std::max)(stackSlotCount, static_cast<int>(locations[n]) + 1);
         int outgoing = -1;
-        if (v.op == NOP_CALL || v.op == NOP_PTRCALL2) outgoing = v.n2;
+        if (v.op == NOP_CALL || v.op == NOP_NATIVECALL) outgoing = v.n2;
         else if (v.op == NOP_PTRCALL) outgoing = v.n3;
         if (outgoing >= 0) stackSlotCount = (std::max)(stackSlotCount, curFunStatkSize + outgoing + 1);
         PackArithmeticUpdate(v);
@@ -632,12 +608,6 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		{
 			if (destinationPolicy == StoragePolicy::Boxed) ++g_exportGenericCopies;
 			v.argFlag = static_cast<u8>((v.argFlag & ~NEOS_OP_SUB_MASK) | static_cast<u8>(destinationPolicy));
-		}
-		else if (v.op == NOP_CHANGE_INT && destinationKind == SlotKind::Int)
-		{
-			// 정수 슬롯은 태그가 없어 바꿀 것이 없다. 점프 거리를 지키려고 빈 명령으로 둔다.
-			memset(&v, 0, sizeof(v));
-			v.SetCode(NOP_NONE);
 		}
 		ar << v;
 	}
@@ -816,8 +786,7 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 		case NOP_JMP_COMPARE:
 		case NOP_JMP_FOR:	// for
 		case NOP_JMP_FOREACH:	// foreach
-		case NOP_JMP_RANGE_INSIDE:
-		case NOP_JMP_RANGE_OUTSIDE:
+		case NOP_JMP_RANGE:
 			// op 인덱스로 기록 (다음 op = off/8 + 1, 거기에 op 단위 상대 offset n1)
 			sJumpMark[off / (int)sizeof(SVMOperation) + 1 + v.n1] = 0;
 			break;

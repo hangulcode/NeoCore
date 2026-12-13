@@ -494,7 +494,7 @@ struct SFunctionInfo
 	}
 
 	int _iLastOPOffset = -1;
-	int _callOpEmitCount = 0; // CALL/PTRCALL/PTRCALL2 emit 횟수 (인자 융합 안전성 판정용)
+	int _callOpEmitCount = 0; // CALL/PTRCALL/NATIVECALL 생성 횟수 (인자 융합 안전성 판정용)
 	// 방금 끝난 삼항식의 결과 임시, 그 임시에 쓰는 두 가지의 마지막 명령 위치, 삼항식이 끝난 코드 위치.
 	// 바로 뒤의 대입이 그 임시를 단순 변수로 옮기려 하면 두 쓰기의 목적지를 변수로 바꾼다(RetargetConditional).
 	int _conditionalTemp = -1;
@@ -549,7 +549,7 @@ struct SFunctionInfo
 		case NOP_TOSTRING:
 		case NOP_TOINT:
 		case NOP_TOFLOAT:
-		case NOP_TABLE_ALLOC:
+		case OP_TABLE_ALLOC:
 			return true;
 		default:
 			return false;
@@ -694,7 +694,7 @@ struct SFunctionInfo
 		//_code->Write(&args, sizeof(args));
 		Push_Flag(isRet ? NEOS_OP_CALL_NORESULT : 0,table, index, args);
 	}
-	void	Push_CallPtr2(CArchiveRdWC& ar, int index, int args, int res, int iDebugLine = -1)
+	void	Push_NativeCall(CArchiveRdWC& ar, int index, int args, int res, int iDebugLine = -1)
 	{
 		OperandTemps temps(*this);
 		index = ReadOperand(ar, index);
@@ -705,7 +705,7 @@ struct SFunctionInfo
 		_iLastOPOffset = _code->GetBufferOffset();
 		++_callOpEmitCount;
 
-		OpType optype = PrimaryOperation(NOP_PTRCALL2);
+		OpType optype = PrimaryOperation(NOP_NATIVECALL);
 		_code->Write(&optype, sizeof(optype));
 		//_code->Write(&table, sizeof(table));
 		//_code->Write(&index, sizeof(index));
@@ -985,24 +985,17 @@ struct SFunctionInfo
 		*((short*)((u8*)_code->GetData() + sJmp._iCodePosOffset)) = CompileShort("jump distance", (destOffset - sJmp._iBaseJmpOffset) / (int)sizeof(SVMOperation));
 		_jumpTargetOffsets.insert(destOffset);
 	}
-	void	Push_ListAlloc(CArchiveRdWC& ar, int r, int count = 0, int sourceLine = -1)
+	// 크기는 슬롯 번호가 아니므로 두 피연산자로 쪼개지 않고 32비트 그대로 쓴다.
+	void	Push_CollectionAlloc(CArchiveRdWC& ar, OperationCode op, int r, int count = 0, int sourceLine = -1)
 	{
 		AddDebugData(ar, sourceLine);
 		_iLastOPOffset = _code->GetBufferOffset();
 
-		OpType optype = PrimaryOperation(NOP_LIST_ALLOC);
-		_code->Write(&optype, sizeof(optype));
-		Push_NoFlag(r, count);
-	}
-	void	Push_TableAlloc(CArchiveRdWC& ar, int r)
-	{
-		AddDebugData(ar);
-		_iLastOPOffset = _code->GetBufferOffset();
-
-		OpType optype = PrimaryOperation(NOP_TABLE_ALLOC);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&r, sizeof(r));
-		Push_NoFlag(r, 0, 0);
+		SVMOperation alloc = {};
+		alloc.SetCode(op);
+		alloc.n1 = CompileShort("operand", r);
+		alloc.n23 = count;
+		_code->Write(&alloc, sizeof(alloc));
 	}
 	void	Push_Table_MASMDP(CArchiveRdWC& ar, OperationCode op, int nTable, int nArray, int nValue, bool b1, bool b2, bool b3)
 	{
@@ -1153,7 +1146,7 @@ struct SFunctions
 	// NOP_SWITCH.n1 = 이 배열의 인덱스이고, Export 가 'SWIT' 청크로 써서
 	// 런타임에 CNeoVMProgram::switchTables 가 된다.
 	std::vector<SSwitchTableCompile>	_switchTables;
-	// NOP_JMP_RANGE_*.n3 = 이 배열의 인덱스. 인덱스는 unsigned short로 저장한다.
+	// NOP_JMP_RANGE.n3 = 이 배열의 인덱스. 인덱스는 unsigned short로 저장한다.
 	std::vector<SRangeJumpCompile>	_rangeJumps;
 
 	CNArchive		_codeFinal;

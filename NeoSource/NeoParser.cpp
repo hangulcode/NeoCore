@@ -1590,7 +1590,7 @@ void ClearTempVars(SFunctions& funs)
 			funs._cur->ClearLastOP();
 		}
 	}
-	else if(opLast == NOP_CALL || opLast == NOP_PTRCALL2)
+	else if(opLast == NOP_CALL || opLast == NOP_NATIVECALL)
 	{
 		SVMOperation* op = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset); // 3rd
 		if (IsTempVar(op->n3))
@@ -2269,7 +2269,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 				//SetCompileError(ar, "Error (%d, %d):  Built-In", ar.CurLine(), ar.CurCol());
 				int iArrayIndex = funs.AddStaticString(pFun->_name);
 				iResultStack = funs._cur->AllocLocalTempVar();
-				funs._cur->Push_CallPtr2(ar, iArrayIndex, iParamCount, iResultStack._iVar, iCallLine);
+				funs._cur->Push_NativeCall(ar, iArrayIndex, iParamCount, iResultStack._iVar, iCallLine);
 				//funs._cur->Push_OP2(ar, tkTypePre != TK_MINUS ? NOP_MOV : RejectLegacyArithmetic(ar), iResultStack._iVar, STACK_POS_RETURN, false);
 				if (tkTypePre == TK_MINUS)
 					funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), iResultStack._iVar, iResultStack._iVar, false);
@@ -2309,7 +2309,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 		{
 			int iArrayIndex = iResultStack._iArrayIndex;
 			iResultStack = funs._cur->AllocLocalTempVar();
-			funs._cur->Push_CallPtr2(ar, iArrayIndex, iParamCount, iResultStack._iVar, iCallLine);
+			funs._cur->Push_NativeCall(ar, iArrayIndex, iParamCount, iResultStack._iVar, iCallLine);
 //			funs._cur->Push_OP2(ar, tkTypePre != TK_MINUS ? NOP_MOV : RejectLegacyArithmetic(ar), iResultStack._iVar, STACK_POS_RETURN, false);
 			if (tkTypePre == TK_MINUS)
 				funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), iResultStack._iVar, iResultStack._iVar, false);
@@ -2424,7 +2424,7 @@ TK_TYPE ParseListDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs,
 
 	// // List alloc
 	iResultStack = funs._cur->AllocLocalTempVar();
-	funs._cur->Push_ListAlloc(ar, iResultStack._iVar);
+	funs._cur->Push_CollectionAlloc(ar, OP_LIST_ALLOC, iResultStack._iVar);
 
 	int off_cnt = funs._cur->_code->GetBufferOffset() - sizeof(int);
 
@@ -2512,7 +2512,7 @@ TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs
 
 	// Table alloc
 	iResultStack = funs._cur->AllocLocalTempVar();
-	funs._cur->Push_TableAlloc(ar, iResultStack._iVar);
+	funs._cur->Push_CollectionAlloc(ar, OP_TABLE_ALLOC, iResultStack._iVar);
 
 	int off_cnt = funs._cur->_code->GetBufferOffset() - sizeof(int);
 
@@ -4162,7 +4162,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
             funs._cur->Push_CallPtr(ar, receiver._iVar, key, static_cast<int>(node.inputs.size() - 1), false, node.source.line);
             funs._cur->Push_OP2(ar, NOP_MOV, result._iVar, STACK_POS_RETURN, false, node.source.line);
         }
-        else funs._cur->Push_CallPtr2(ar, key, static_cast<int>(node.inputs.size()), result._iVar, node.source.line);
+        else funs._cur->Push_NativeCall(ar, key, static_cast<int>(node.inputs.size()), result._iVar, node.source.line);
         return true;
     }
     case IROp::Concat:
@@ -4196,7 +4196,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     {
         // 원소 식이 대입 목적지를 다시 읽을 수 있다. 별도 목록에 왼쪽부터 저장한 뒤 결과를 넘긴다.
         result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId)));
-        funs._cur->Push_ListAlloc(ar, result._iVar, static_cast<int>(node.inputs.size()), node.source.line);
+        funs._cur->Push_CollectionAlloc(ar, OP_LIST_ALLOC, result._iVar, static_cast<int>(node.inputs.size()), node.source.line);
         for (std::size_t i = 0; i < node.inputs.size(); ++i)
         {
             SFunctionInfo::OperandTemps elementTemps(*funs._cur);
@@ -5587,15 +5587,15 @@ static ERangeCompareRelation GetRangeCompareRelation(OperationCode op)
 	{
 	case OP_JMP_LESS:     return RANGE_REL_LESS;
 	case OP_JMP_I64_LT:  return RANGE_REL_LESS;
-	case OP_JMP_F64_LT:  return RANGE_REL_LESS;
 	case OP_JMP_LESS_EQ:  return RANGE_REL_LESS_EQ;
 	case OP_JMP_I64_LE:  return RANGE_REL_LESS_EQ;
-	case OP_JMP_F64_LE:  return RANGE_REL_LESS_EQ;
 	case OP_JMP_GREAT:    return RANGE_REL_GREAT;
 	case OP_JMP_I64_GT:  return RANGE_REL_GREAT;
-	case OP_JMP_F64_GT:  return RANGE_REL_GREAT;
 	case OP_JMP_GREAT_EQ: return RANGE_REL_GREAT_EQ;
 	case OP_JMP_I64_GE:  return RANGE_REL_GREAT_EQ;
+	case OP_JMP_F64_LT:  return RANGE_REL_LESS;
+	case OP_JMP_F64_LE:  return RANGE_REL_LESS_EQ;
+	case OP_JMP_F64_GT:  return RANGE_REL_GREAT;
 	case OP_JMP_F64_GE:  return RANGE_REL_GREAT_EQ;
 	default:                return RANGE_REL_NONE;
 	}
@@ -5673,14 +5673,14 @@ static bool TryFuseRangeJump(SFunctions& funs, const std::vector<SJumpValue>& tr
 		secondJump = &falseJumps[0];
 		firstJumpWhenTrue = true;
 		secondJumpWhenTrue = false;
-		rangeOp = NOP_JMP_RANGE_INSIDE;
+		rangeOp = OP_JMP_RANGE_INSIDE;
 	}
 	else if (trueJumps.empty() && falseJumps.size() == 2)
 	{
 		// AND: 두 비교 모두 거짓이면 body 밖으로 간다.
 		firstJump = &falseJumps[0];
 		secondJump = &falseJumps[1];
-		rangeOp = NOP_JMP_RANGE_OUTSIDE;
+		rangeOp = OP_JMP_RANGE_OUTSIDE;
 	}
 	else
 	{
@@ -5703,7 +5703,7 @@ static bool TryFuseRangeJump(SFunctions& funs, const std::vector<SJumpValue>& tr
 	SVMOperation* secondOp = funs._cur->GetOPPointer(secondOpOffset);
 	SRangeBoundCandidate firstCandidates[2];
 	SRangeBoundCandidate secondCandidates[2];
-	const bool buildInsideRange = rangeOp == NOP_JMP_RANGE_INSIDE;
+	const bool buildInsideRange = rangeOp == OP_JMP_RANGE_INSIDE;
 	const int firstCount = BuildRangeBoundCandidates(*firstOp, firstJumpWhenTrue, buildInsideRange, firstCandidates);
 	const int secondCount = BuildRangeBoundCandidates(*secondOp, secondJumpWhenTrue, buildInsideRange, secondCandidates);
 	if (firstCount == 0 || secondCount == 0)
@@ -5744,8 +5744,8 @@ static bool TryFuseRangeJump(SFunctions& funs, const std::vector<SJumpValue>& tr
 
 	// 첫 opcode를 재사용하고, 아직 어느 곳에서도 참조하지 않은 마지막 opcode는
 	// write cursor를 되돌려 다음 emission이 덮어쓰게 한다. NOP_IDLE을 남기지 않는다.
-	firstOp->SetCode(rangeOp);
 	firstOp->argFlag = 0;
+	firstOp->SetCode(rangeOp);
 	firstOp->n1 = 0;
 	firstOp->n2 = lower._test;
 	firstOp->n3 = rangeIndex;
@@ -6100,12 +6100,21 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	return true;
 }
 #else
-// 범위 루프의 시작·끝·증분 슬롯을 정수로 맞추는 명령. 타입 검사기가 세 식을 모두 int로 확정하는 .nc에서는
-// 할 일이 없어 내지 않는다. 내보내기가 빈 명령으로 바꾸던 자리가 그대로 사라진다. 동적 경로만 실수 경계를 바꾼다.
-static void PushRangeIntConversion(CArchiveRdWC& ar, SFunctions& funs, int slot)
+// .nc의 시작·끝·증분은 이미 int다. 타입 IR 없이 백엔드를 직접 쓸 때만
+// 원본 슬롯의 타입을 유지한 채 기존 int 변환 명령으로 반복 슬롯에 쓴다.
+static void PushRangeBound(CArchiveRdWC& ar, SFunctions& funs, int slot, SOperand& value)
 {
-	if (ar.m_coreTypedIR != nullptr) return;
-	funs._cur->Push_OP(ar, NOP_CHANGE_INT, slot, 0, 0);
+	if (!ar.m_coreTypedIR)
+	{
+		MaterializeValue(value, ar, funs);
+		funs._cur->Push_OP2(ar, NOP_TOINT, slot, value.ReadSlot(funs), false);
+		return;
+	}
+	if (value.IsFun()) MaterializeValue(value, ar, funs);
+	if (value._iArrayIndex == INVALID_ERROR_PARSEJOB)
+		funs._cur->Push_OP2(ar, NOP_MOV, slot, value.ReadSlot(funs), false);
+	else
+		ReadElement(value, slot, ar, funs);
 }
 bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
@@ -6197,12 +6206,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "',' after for-loop begin value", tk1.c_str());
 			return false;
 		}
-		if (iTempVar.IsFun()) MaterializeValue(iTempVar, ar, funs);
-		if (iTempVar._iArrayIndex == INVALID_ERROR_PARSEJOB)
-			funs._cur->Push_OP2(ar, NOP_MOV, i_Begin, iTempVar.ReadSlot(funs), false);
-		else
-			ReadElement(iTempVar, i_Begin, ar, funs);
-		PushRangeIntConversion(ar, funs, i_Begin);
+		PushRangeBound(ar, funs, i_Begin, iTempVar);
 	}
 
 	int iDebugLoopLine = ar.CurLine();
@@ -6230,12 +6234,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			return false;
 		}
 		tkEndTerm = r;
-		if (iTempVar.IsFun()) MaterializeValue(iTempVar, ar, funs);
-		if (iTempVar._iArrayIndex == INVALID_ERROR_PARSEJOB)
-			funs._cur->Push_OP2(ar, NOP_MOV, i_End, iTempVar.ReadSlot(funs), false);
-		else
-			ReadElement(iTempVar, i_End, ar, funs);
-		PushRangeIntConversion(ar, funs, i_End);
+		PushRangeBound(ar, funs, i_End, iTempVar);
 	}
 
 	// step 은 선택 인자. 생략하면 1 (Lua/Python 과 동일한 관례).
@@ -6266,12 +6265,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 				SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "')' after for-loop step value", tk1.c_str());
 				return false;
 			}
-			if (iTempVar.IsFun()) MaterializeValue(iTempVar, ar, funs);
-			if (iTempVar._iArrayIndex == INVALID_ERROR_PARSEJOB)
-				funs._cur->Push_OP2(ar, NOP_MOV, i_Step, iTempVar.ReadSlot(funs), false);
-			else
-				ReadElement(iTempVar, i_Step, ar, funs);
-			PushRangeIntConversion(ar, funs, i_Step);
+			PushRangeBound(ar, funs, i_Step, iTempVar);
 		}
 	}
 
@@ -7750,8 +7744,8 @@ static bool IsRelativeJumpOp(OperationCode op)
 	{
 	case NOP_JMP:			case NOP_JMP_FALSE:		case NOP_JMP_TRUE:
 	case OP_JMP_EQUAL2:		case NOP_JMP_FOR:
-	case NOP_JMP_FOREACH:		case NOP_JMP_RANGE_INSIDE:
-	case NOP_JMP_RANGE_OUTSIDE:	case OP_JMP_LESS:
+	case NOP_JMP_FOREACH:		case OP_JMP_RANGE_INSIDE:
+	case OP_JMP_RANGE_OUTSIDE:	case OP_JMP_LESS:
 	case OP_JMP_LESS_EQ:		case OP_JMP_NEQUAL:
 	case OP_JMP_GREAT:	case OP_JMP_GREAT_EQ:
 		return true;
@@ -7774,8 +7768,7 @@ static bool ImmediateRightOperand(const SVMOperation& v, const SFunctions& funs)
 		return false;
 	const OperationCode meaning = CanonicalComparison(v.Code());
 	const eNOperation runtime = RuntimeOpcode(meaning, IsArithmeticUpdate(v));
-	const eNOperation immediate = runtime == NOP_NONE ? NOP_NONE : ImmediateRuntimeOpcode(runtime);
-	return immediate != NOP_NONE && FitsRuntimeImmediate(immediate, funs._staticVars[index]._int);
+	return ImmediateRuntimeOpcode(runtime, funs._staticVars[index]._int) != NOP_NONE;
 }
 
 static int HoistableOperandMask(const SVMOperation& v, const SFunctions& funs)
@@ -7856,8 +7849,8 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 		if ((mask & 0x4) && IsStaticOperand(ops[i].n3)) useInLoop[ops[i].n3]++;
 
 		// range descriptor의 lower/upper는 opcode n3가 아니라 별도 테이블에 있다.
-		// 여기서 함께 hidden local로 올려야 load-time PatchLocalOps가 range _L을 고를 수 있다.
-		if (ops[i].op == NOP_JMP_RANGE_INSIDE || ops[i].op == NOP_JMP_RANGE_OUTSIDE)
+		// 두 경계도 반복문 안에서 얼마나 자주 사용하는지 세어 지역 슬롯 승격 대상에 포함한다.
+		if (ops[i].op == NOP_JMP_RANGE)
 		{
 			const u16 rangeIndex = (u16)ops[i].n3;
 			if ((size_t)rangeIndex >= funs._rangeJumps.size())
@@ -7917,7 +7910,7 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 			if (it != remap.end()) ops[i].n3 = it->second;
 		}
 
-		if (ops[i].op == NOP_JMP_RANGE_INSIDE || ops[i].op == NOP_JMP_RANGE_OUTSIDE)
+		if (ops[i].op == NOP_JMP_RANGE)
 		{
 			const u16 rangeIndex = (u16)ops[i].n3;
 			if ((size_t)rangeIndex >= funs._rangeJumps.size())

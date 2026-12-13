@@ -15,36 +15,35 @@
     X(OP_I64_XOR, NOP_I64_ARITH, ArithmeticOp::BitXor, "I64_XOR", "ixor", 2, 7, 1, false, false, NOP_NONE) \
     X(OP_I64_SHL, NOP_I64_ARITH, ArithmeticOp::ShiftLeft, "I64_SHL", "ishl", 2, 7, 1, false, false, NOP_NONE) \
     X(OP_I64_SHR, NOP_I64_ARITH, ArithmeticOp::ShiftRight, "I64_SHR", "ishr", 2, 7, 1, false, false, NOP_NONE)
-#define NEOCORE_COMPARISON_PAIR(X, T, S, REL, NAME, SUB) \
-    X(OP_##T##_##REL, NOP_##T##_COMPARE, ComparisonOp::SUB, #T "_" #REL, S NAME, 2, 7, 1, true, false, OP_JMP_##T##_##REL) \
-    X(OP_JMP_##T##_##REL, NOP_JMP_##T##_COMPARE, ComparisonOp::SUB, "JMP_" #T "_" #REL, "", 2, 6, 0, true, true, NOP_NONE)
-#define NEOCORE_COMPARISONS(X, T, S) \
-    NEOCORE_COMPARISON_PAIR(X, T, S, EQ, "eq", Equal) \
-    NEOCORE_COMPARISON_PAIR(X, T, S, LT, "lt", Less) \
-    NEOCORE_COMPARISON_PAIR(X, T, S, LE, "le", LessEqual) \
-    NEOCORE_COMPARISON_PAIR(X, T, S, NE, "ne", NotEqual) \
-    NEOCORE_COMPARISON_PAIR(X, T, S, GT, "gt", Greater) \
-    NEOCORE_COMPARISON_PAIR(X, T, S, GE, "ge", GreaterEqual)
+#define NEOCORE_COMPARISON_PAIR(X, T, S, FLAG, REL, NAME, SUB) \
+    X(OP_##T##_##REL, NOP_NUM_COMPARE, FLAG | static_cast<unsigned>(ComparisonOp::SUB), #T "_" #REL, S NAME, 2, 7, 1, true, false, OP_JMP_##T##_##REL) \
+    X(OP_JMP_##T##_##REL, NOP_JMP_NUM_COMPARE, FLAG | static_cast<unsigned>(ComparisonOp::SUB), "JMP_" #T "_" #REL, "", 2, 6, 0, true, true, NOP_NONE)
+#define NEOCORE_COMPARISONS(X, T, S, FLAG) \
+    NEOCORE_COMPARISON_PAIR(X, T, S, FLAG, EQ, "eq", Equal) \
+    NEOCORE_COMPARISON_PAIR(X, T, S, FLAG, LT, "lt", Less) \
+    NEOCORE_COMPARISON_PAIR(X, T, S, FLAG, LE, "le", LessEqual) \
+    NEOCORE_COMPARISON_PAIR(X, T, S, FLAG, NE, "ne", NotEqual) \
+    NEOCORE_COMPARISON_PAIR(X, T, S, FLAG, GT, "gt", Greater) \
+    NEOCORE_COMPARISON_PAIR(X, T, S, FLAG, GE, "ge", GreaterEqual)
 #define NEOCORE_TYPED_OPS(X) \
     NEOCORE_COMMON_ARITHMETIC(X, I64, "i") \
     NEOCORE_COMMON_ARITHMETIC(X, F64, "f") \
     NEOCORE_INTEGER_ARITHMETIC(X) \
     X(OP_I64_TO_F64, NOP_NUM_CONVERT, ConversionOp::IntToFloat, "I64_TO_F64", "itof", 1, 3, 1, false, false, NOP_NONE) \
     X(OP_F64_TO_I64, NOP_NUM_CONVERT, ConversionOp::FloatToInt, "F64_TO_I64", "ftoi", 1, 3, 1, false, false, NOP_NONE) \
-    NEOCORE_COMPARISONS(X, I64, "i") \
-    NEOCORE_COMPARISONS(X, F64, "f")
+    NEOCORE_COMPARISONS(X, I64, "i", 0u) \
+    NEOCORE_COMPARISONS(X, F64, "f", NUM_COMPARE_FLOAT)
 
 // 집합 명령의 물리 피연산자 모양은 숫자 명령과 분리한다. Window는 연속 지역 슬롯을 읽는다.
-#define NEOCORE_VECTOR_PRIMARY_OPS(X, D, MAKE_SHAPE) \
-    X(NOP_V##D##_MAKE, "V" #D "_MAKE", "v" #D "make", D, MAKE_SHAPE, D, 0) \
-    X(NOP_V##D##_GET, "V" #D "_GET", "v" #D "get", 1, Unary, D, D - 1) \
-    X(NOP_V##D##_SET, "V" #D "_SET", "v" #D "set", 2, Window, D, D - 1)
-// 각 차원은 기본 opcode 하나를 공유하고 사칙연산은 ArithmeticOp으로 구별한다.
-#define NEOCORE_VECTOR_ARITHMETIC_OPS(X, D) \
-    X(OP_V##D##_ADD, NOP_V##D##_ARITH, ArithmeticOp::Add, "V" #D "_ADD", "v" #D "add", 2, Binary, D, 0) \
-    X(OP_V##D##_SUB, NOP_V##D##_ARITH, ArithmeticOp::Sub, "V" #D "_SUB", "v" #D "sub", 2, Binary, D, 0) \
-    X(OP_V##D##_MUL, NOP_V##D##_ARITH, ArithmeticOp::Mul, "V" #D "_MUL", "v" #D "mul", 2, Binary, D, 0) \
-    X(OP_V##D##_DIV, NOP_V##D##_ARITH, ArithmeticOp::Div, "V" #D "_DIV", "v" #D "div", 2, Binary, D, 0)
+// 차원마다 한 명령을 사용한다. GET/SET의 성분 번호는 세부 연산과 별도로 n3에 둔다.
+#define NEOCORE_VECTOR_OPS(X, D, MAKE_SHAPE) \
+    X(OP_V##D##_ADD,  NOP_V##D, VectorOp::Add,  "V" #D "_ADD",  "v" #D "add",  2, Binary, D, 0) \
+    X(OP_V##D##_SUB,  NOP_V##D, VectorOp::Sub,  "V" #D "_SUB",  "v" #D "sub",  2, Binary, D, 0) \
+    X(OP_V##D##_MUL,  NOP_V##D, VectorOp::Mul,  "V" #D "_MUL",  "v" #D "mul",  2, Binary, D, 0) \
+    X(OP_V##D##_DIV,  NOP_V##D, VectorOp::Div,  "V" #D "_DIV",  "v" #D "div",  2, Binary, D, 0) \
+    X(OP_V##D##_MAKE, NOP_V##D, VectorOp::Make, "V" #D "_MAKE", "v" #D "make", D, MAKE_SHAPE, D, 0) \
+    X(OP_V##D##_GET,  NOP_V##D, VectorOp::Get,  "V" #D "_GET",  "v" #D "get",  1, Unary, D, D - 1) \
+    X(OP_V##D##_SET,  NOP_V##D, VectorOp::Set,  "V" #D "_SET",  "v" #D "set",  2, Window, D, D - 1)
 
 // 배열 생성과 결과를 돌려주는 쓰기는 원소형을 하위 비트에 넣는다. 읽기는 전용 명령을 유지한다.
 // NeoArrayElementType 순서대로 코드 상수, 검증 정보와 실행 분기를 함께 생성한다.
@@ -58,10 +57,13 @@
     X(I32,  Int32,   "i32", 0, VAR_INT) \
     X(F32,  Float32, "f32", 0, VAR_FLOAT)
 
-#define NEOCORE_AGGREGATE_BASE_OPS(X) \
-    NEOCORE_VECTOR_PRIMARY_OPS(X, 2, Binary) \
-    NEOCORE_VECTOR_PRIMARY_OPS(X, 3, Window) \
-    NEOCORE_VECTOR_PRIMARY_OPS(X, 4, Window) \
+#define NEOCORE_VECTOR_FAMILIES(X) \
+    NEOCORE_VECTOR_OPS(X, 2, Binary) \
+    NEOCORE_VECTOR_OPS(X, 3, Window) \
+    NEOCORE_VECTOR_OPS(X, 4, Window)
+
+// 셀 읽기와 쓰기는 벡터 값 복사에서도 반복되므로 기본 명령으로 직접 분기한다.
+#define NEOCORE_CELL_OPS(X) \
     X(NOP_CELL_NEW, "CELL_NEW", "cellnew", 1, Unary, 0, 0) \
     X(NOP_CELL_GET, "CELL_GET", "cellget", 1, Unary, 0, 0) \
     X(NOP_CELL_SET, "CELL_SET", "cellset", 2, Binary, 0, 0)
@@ -85,11 +87,6 @@
     X(NOP_ARRAY_I32_STORE, "ARRAY_I32_STORE", "", 3, Store, 0, 0) \
     X(NOP_ARRAY_F32_STORE, "ARRAY_F32_STORE", "", 3, Store, 0, 0)
 
-#define NEOCORE_VECTOR_ARITHMETIC_FAMILIES(X) \
-    NEOCORE_VECTOR_ARITHMETIC_OPS(X, 2) \
-    NEOCORE_VECTOR_ARITHMETIC_OPS(X, 3) \
-    NEOCORE_VECTOR_ARITHMETIC_OPS(X, 4)
-
 // 로드 시 (기본 opcode, 세부 연산, 제자리 여부)를 한 바이트 opcode로 펼치는 런타임 전용 명령 목록.
 // 이미지에는 나타나지 않는다. 디스패치 루프와 퓨전 실행기가 switch 한 번으로 고르고, 세부 연산은
 // 템플릿 인자로 고정되어 핸들러 안의 두 번째 분기가 사라진다. X(T, NAME, SUB)에서 T는 I64/F64,
@@ -101,19 +98,17 @@
     X(F64, ADD, Add) X(F64, SUB, Sub) X(F64, MUL, Mul) X(F64, DIV, Div)
 // 오른쪽 피연산자가 16비트 정수 상수인 3항 정수 산술은 로드 시 즉값 형식(NOP_RT_I64_NAME_IMM)으로 바뀐다.
 // n3에 상수 값이 들어가 상수 슬롯을 읽지 않는다. 나눗셈·나머지는 0 검사가 남으므로 제외하고, 시프트는
-// 0~63의 상수만 바꾼다. 정수 비교 점프(NOP_RT_JMP_I64_NAME_IMM)도 같은 조건으로 바뀐다.
+// 0~63의 상수만 바꾼다. 뺄셈은 부호를 바꾼 즉값이 들어갈 때만 ADD_IMM으로 실행한다.
 #define NEOCORE_RUNTIME_I64_IMM_ARITH(X) \
-    X(I64, ADD, Add) X(I64, SUB, Sub) X(I64, MUL, Mul) X(I64, AND, BitAnd) X(I64, OR, BitOr) \
+    X(I64, ADD, Add) X(I64, MUL, Mul) X(I64, AND, BitAnd) X(I64, OR, BitOr) \
     X(I64, XOR, BitXor) X(I64, SHL, ShiftLeft) X(I64, SHR, ShiftRight)
 // 비교는 값 형식(NOP_RT_T_NAME)과 점프 형식(NOP_RT_JMP_T_NAME)을 만든다. 반전 비트는 argFlag에 남는다.
-// 정수의 !=, >, >=와 실수의 !=는 반전 비트로 표현한다. NaN 때문에 실수 >, >=는 독립 명령이다.
+// 정수의 !=, >, >=와 실수의 !=는 반전 비트로 표현한다. 실수의 >, >=는 두 입력을 바꿔 NaN의 순서 없음도 보존한다.
 #define NEOCORE_RUNTIME_COMPARE_BASE(X, T) \
     X(T, EQ, Equal) X(T, LT, Less) X(T, LE, LessEqual)
-#define NEOCORE_RUNTIME_COMPARE_FLOAT(X, T) \
-    NEOCORE_RUNTIME_COMPARE_BASE(X, T) X(T, GT, Greater) X(T, GE, GreaterEqual)
 #define NEOCORE_RUNTIME_COMPARE(X) \
     NEOCORE_RUNTIME_COMPARE_BASE(X, I64) \
-    NEOCORE_RUNTIME_COMPARE_FLOAT(X, F64)
+    NEOCORE_RUNTIME_COMPARE_BASE(X, F64)
 
 // 로드 시 인접한 두 명령을 한 디스패치로 실행하는 쌍 명령 목록. 첫 명령의 opcode만 NOP_RT_PAIR_NAME으로
 // 바뀌고 둘째 명령은 바로 뒤에 그대로 남는다. 둘째로 들어오는 점프는 둘째만 실행하고, 둘째가 다시 다음 쌍의

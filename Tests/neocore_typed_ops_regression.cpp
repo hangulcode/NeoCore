@@ -345,6 +345,10 @@ static void Comparisons(IRuntime* runtime, bool debug)
         Int(126), nullptr, 0, debug, "inverted immediate integer branches and unordered inequality");
 
     Compare(runtime,
+        "float limit=1.0;float z=0.0;export int Probe(){float nan=z/z;float a=2.0;"
+        "if(nan>limit||limit>=nan||!(a>limit))return 0;return !(nan>=limit)&&!(limit>nan)?1:0;}",
+        Int(1), nullptr, 0, debug, "reversed float comparisons preserve mixed slots and unordered results");
+    Compare(runtime,
         "int trace=0;int A(){trace=trace*10+1;return 3;}int B(){trace=trace*10+2;return 2;}"
         "export int Probe(){bool first=A()>B();bool second=A()>=B();if(!first||!second)return -1;return trace;}",
         Int(1212), nullptr, 0, debug, "reversed comparison preserves call order");
@@ -533,7 +537,63 @@ static void Shapes(IRuntime* runtime, bool debug)
     Check(!imageError.ok() && image.empty(), "ordinary image compiler rejects gated intrinsics");
 }
 
-// 실행 명령은 반전 비트를 공유하지만 디버거는 원래의 비교식과 분기 방향을 보여야 한다.
+// 디버거의 슬롯 조회는 정규화한 복사본이 아니라 실제 명령에 연결된다.
+static std::string FormatOperation(const SVMOperation& op)
+{
+    DebugInstructionFormatContext context;
+    context.operation = &op;
+    context.operand = [&](int index) {
+        const int slot = index == 1 ? op.n1 : index == 2 ? op.n2 : op.n3;
+        return ((op.argFlag & (NEOS_ARG_N1_LOCAL >> (index - 1))) ? "S" : "G") + std::to_string(slot);
+    };
+    context.jumpLabel = [](int) { return std::string(); };
+    std::string text;
+    Check(FormatDebugOperation(context, text), "typed operation disassembly");
+    return text;
+}
+
+// -32768은 부호를 바꾸면 16비트에 들어가지 않으므로 원래 상수 슬롯을 읽는다.
+static void ImmediateSubtraction(IRuntime* runtime, bool debug)
+{
+    for (int value : {-32768, -32767, 7, 32767, 32768})
+    {
+        const std::string source = "const int delta=" + std::to_string(value) +
+            ";export int Sub(int x){return x-delta;}export int Probe(){return Sub(8);}";
+        const std::string label = "subtract literal " + std::to_string(value);
+        Compare(runtime, source, Int(8 - value), nullptr, 0, debug, label);
+        NeoCore::StaticCompileResult checked;
+        Check(NeoCore::CompileStaticSource(source, checked), label + " frontend");
+        if (!checked.success) continue;
+        CompileDesc desc;
+        desc.source = checked.loweredSource;
+        desc.sourceName = "subtract.nc";
+        desc.includeDebugInfo = debug;
+        desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+        desc.coreTypedIR = &checked.typedIR;
+        std::vector<uint8_t> bytes;
+        Check(runtime->CompileToBytecode(desc, bytes).ok(), label + " image");
+        const auto stored = Operations(bytes);
+        Check(CountTyped(stored, OP_I64_SUB) == 1, label + " stored subtraction");
+        CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+        Check(program && program->code.size() == stored.size(), label + " loaded");
+        if (!program) continue;
+        for (std::size_t i = 0; i < stored.size() && i < program->code.size(); ++i)
+        {
+            if (stored[i].Code() != OP_I64_SUB) continue;
+            const SVMOperation& op = program->code[i];
+            if (value >= -32767 && value <= 32767)
+            {
+                Check(op.op == NOP_RT_I64_ADD_IMM && op.n3 == -value, label + " negated immediate");
+                Check(FormatOperation(op).find("I64_SUB ") == 0 &&
+                    FormatOperation(op).find(", #" + std::to_string(value)) != std::string::npos, label + " original text");
+            }
+            else Check(op.op == NOP_RT_I64_SUB && op.n3 == stored[i].n3, label + " constant slot");
+        }
+        program->Release();
+    }
+}
+
+// 반전과 입력 교환은 실행할 때만 적용하고 디버거는 원래의 비교식과 분기 방향을 보여야 한다.
 static void CheckComparisonDispatch(const std::vector<uint8_t>& bytes, std::size_t index,
     const SVMOperation& stored, OperationCode relation, bool branch, bool immediate, const std::string& label)
 {
@@ -542,7 +602,9 @@ static void CheckComparisonDispatch(const std::vector<uint8_t>& bytes, std::size
         {OP_I64_NE, NOP_RT_I64_EQ, NOP_RT_JMP_I64_EQ, NOP_RT_JMP_I64_EQ_IMM},
         {OP_I64_GT, NOP_RT_I64_LE, NOP_RT_JMP_I64_LE, NOP_RT_JMP_I64_LE_IMM},
         {OP_I64_GE, NOP_RT_I64_LT, NOP_RT_JMP_I64_LT, NOP_RT_JMP_I64_LT_IMM},
-        {OP_F64_NE, NOP_RT_F64_EQ, NOP_RT_JMP_F64_EQ, NOP_NONE}
+        {OP_F64_NE, NOP_RT_F64_EQ, NOP_RT_JMP_F64_EQ, NOP_NONE},
+        {OP_F64_GT, NOP_RT_F64_LT, NOP_RT_JMP_F64_LT, NOP_NONE},
+        {OP_F64_GE, NOP_RT_F64_LE, NOP_RT_JMP_F64_LE, NOP_NONE}
     };
     for (const auto& mapping : mappings)
     {
@@ -555,8 +617,17 @@ static void CheckComparisonDispatch(const std::vector<uint8_t>& bytes, std::size
         {
             SVMOperation op = program->code[index];
             const eNOperation expected = immediate ? mapping.literal : branch ? mapping.jump : mapping.value;
-            Check(op.op == expected && ((op.argFlag ^ stored.argFlag) & NEOS_OP_COMPARE_INVERT) != 0,
-                label + " canonical comparison toggles the inversion flag");
+            const bool reversed = relation == OP_F64_GT || relation == OP_F64_GE;
+            Check(op.op == expected && (((op.argFlag ^ stored.argFlag) & NEOS_OP_COMPARE_INVERT) == 0) == reversed,
+                label + " only complemented comparisons toggle the inversion flag");
+            if (reversed)
+            {
+                Check(op.n2 == stored.n3 && op.n3 == stored.n2 &&
+                    ((op.argFlag & NEOS_ARG_N2_LOCAL) != 0) == ((stored.argFlag & NEOS_ARG_N3_LOCAL) != 0) &&
+                    ((op.argFlag & NEOS_ARG_N3_LOCAL) != 0) == ((stored.argFlag & NEOS_ARG_N2_LOCAL) != 0),
+                    label + " operands swap with their location flags");
+                Check(FormatOperation(op) == FormatOperation(stored), label + " original comparison text");
+            }
             // 즉값은 상수 슬롯 번호 대신 실제 값이 n3에 남는다.
             Check(NormalizeRuntimeOp(op) && op.argFlag == stored.argFlag && op.op == stored.op &&
                 op.n1 == stored.n1 && op.n2 == stored.n2 && op.n3 == (immediate ? 7 : stored.n3),
@@ -589,15 +660,21 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
             "comparison branch descriptor treats n1 as offset");
         if (!jumpInfo) continue;
 
-        const int forms = PrimaryOperation(shape.op) == NOP_I64_COMPARE ? 8 : 6;
+        const bool floating = std::strcmp(shape.type, "float") == 0;
+        Check(PrimaryOperation(shape.op) == NOP_NUM_COMPARE &&
+            PrimaryOperation(valueInfo->branchOp) == NOP_JMP_NUM_COMPARE &&
+            OperationSubCode(shape.op) == OperationSubCode(valueInfo->branchOp) &&
+            ((OperationSubCode(shape.op) & NUM_COMPARE_FLOAT) != 0) == floating,
+            "value and branch use matching numeric comparison sub-operations");
+        const int forms = !floating || shape.op == OP_F64_GT || shape.op == OP_F64_GE ? 8 : 6;
         for (int form = 0; form < forms; ++form)
         {
             const bool branch = form >= 2;
-            const bool immediate = form >= 6;
+            const bool immediate = form >= 6 && !floating;
             const bool negated = form == 1 || form == 3 || form == 7;
             const std::string label = std::string(shape.type) + " " + shape.relation +
                 " form=" + std::to_string(form) + " debug=" + std::to_string(debug);
-            std::string condition = "a" + std::string(shape.relation) + (immediate ? "7" : "b");
+            std::string condition = "a" + std::string(shape.relation) + (form < 6 ? "b" : immediate ? "7" : "7.0");
             if (negated) condition = "!(" + condition + ")";
             else if (form == 4) condition = "!!(" + condition + ")";
             std::string source = "export " + std::string(branch ? "int" : "bool") + " Probe(" +
@@ -641,10 +718,11 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
                 const bool jumpWhenFalse = branch && form != 5;
                 Check(invert == (shape.inverted != (negated != jumpWhenFalse)),
                     label + " branch inversion preserves comparison including unordered values" + DescribeOperations(operations));
-                for (int change = 0; change < (branch ? 5 : 3); ++change)
+                // 비교 조건 6과 7은 두 타입 모두 비어 있다. 타입만 바꾸면 입력 슬롯과 맞지 않는다.
+                for (int change = 0; change < (branch ? 7 : 5); ++change)
                 {
                     std::vector<SVMOperation> altered = operations;
-                    if (change == 0) altered[index].argFlag |= NEOS_OP_SUB_MASK;
+                    if (change == 0) altered[index].argFlag |= NUM_COMPARE_RELATION_MASK;
                     else if (change == 1)
                     {
                         altered[index].argFlag |= NEOS_ARG_N2_LOCAL;
@@ -659,13 +737,15 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
                             altered[index].n1 = 0;
                         }
                     }
-                    else altered[index].n1 = change == 3 ? 32767 : -32768;
+                    else if (change == 3) altered[index].SetCode(MakeOperation(altered[index].op, (floating ? 8u : 0u) | 6u));
+                    else if (change == 4) altered[index].argFlag ^= NUM_COMPARE_FLOAT;
+                    else altered[index].n1 = change == 5 ? 32767 : -32768;
                     std::vector<uint8_t> malformed = bytes;
                     std::memcpy(malformed.data() + sizeof(SNeoVMHeader), altered.data(),
                         altered.size() * sizeof(SVMOperation));
                     Error rejected;
                     ProgramHandle invalid = runtime->LoadProgram(malformed, &rejected);
-                    Check(!invalid && !rejected.ok(), "typed comparison rejects malformed slots or jump target");
+                    Check(!invalid && !rejected.ok(), label + " rejects malformed comparison " + std::to_string(change));
                     if (invalid) runtime->DestroyProgram(invalid);
                 }
                 break;
@@ -722,8 +802,7 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
         const auto operations = Operations(image);
         for (const auto& operation : operations)
         {
-            if (operation.Code() == NOP_JMP_RANGE_INSIDE || operation.Code() == NOP_JMP_RANGE_OUTSIDE ||
-                operation.Code() == NOP_JMP_RANGE_INSIDE_L || operation.Code() == NOP_JMP_RANGE_OUTSIDE_L)
+            if (operation.Code() == OP_JMP_RANGE_INSIDE || operation.Code() == OP_JMP_RANGE_OUTSIDE)
                 ++rangesFound;
             const TypedOpInfo* info = GetTypedOpInfo(operation.Code());
             if (info && info->comparison && info->jump) ++typedBranches;
@@ -738,6 +817,15 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
 // 숫자·참조는 고정 슬롯을 따로 쓴다. 타입을 바꾸는 백엔드 입력은 실행 전에 거부한다.
 static void ReferenceCleanup(IRuntime* runtime, bool debug)
 {
+    // 타입 IR이 없는 백엔드 입력은 실수 경계를 정수 반복 슬롯으로 옮기면서 한 번만 변환한다.
+    for (bool image : {false, true})
+    {
+        const std::string source = "export fun Probe(){var a=1.5;var b=6.8;var c=2.1;var last=0;"
+            "for(var i in a,b,c){last=i;}return last;}export fun Recovery(){return 29;}";
+        Check(Same(RunBackend(runtime, source, "__range_", debug, image, "raw range bounds"), Int(5)),
+            "raw range converts variable begin, end and step");
+    }
+
     CompileDesc invalid;
     invalid.source = "export fun Probe(){var cell=[3];cell=__invalid_iadd_L1(7,2);return cell;}";
     invalid.coreIntrinsicPrefix = "__invalid_";
@@ -963,6 +1051,7 @@ static void SubOperationImages(IRuntime* runtime)
         "export int SJ(string a,string b){if(a==b)return 1;return 0;}"
         "export Vector3 V(Vector3 a,float b){return a*b;}"
         "export float Convert(int a){return float(a);}"
+        "export int Range(int x,int a,int b){if(x>=a&&x<b)return 1;return 0;}"
         "export int Loop(){int s=0;for(int i in 0,3){s+=i;}list<int> a=[4,5];foreach(int x in a){s+=x;}return s;}"
         "export float Immediate(){float x=1.5;return x;}";
     NeoCore::StaticCompileResult checked;
@@ -986,6 +1075,7 @@ static void SubOperationImages(IRuntime* runtime)
                 (op.op==NOP_MOV ? sub<=static_cast<unsigned>(StoragePolicy::Callable) ||
                     sub==MOV_SUB_IMMEDIATE_INT || sub==MOV_SUB_IMMEDIATE_FLOAT || sub==MOV_SUB_BOXED :
                     (op.op==NOP_LOADK||op.op==NOP_VAR_CLEAR) ? sub<=static_cast<unsigned>(StoragePolicy::Callable) || sub==MOV_SUB_BOXED :
+                    (op.op==NOP_CLT_ALLOC||op.op==NOP_JMP_RANGE) ? sub<2 :
                     (op.op==NOP_COMPARE||op.op==NOP_JMP_COMPARE) ? sub<6 : sub==0);
             if(known)continue;
             auto malformed=bytes;
@@ -1022,6 +1112,7 @@ int main()
     for (bool debug : {false, true})
     {
         Arithmetic(runtime, debug);
+        ImmediateSubtraction(runtime, debug);
         Comparisons(runtime, debug);
         Shapes(runtime, debug);
         ComparisonShapes(runtime, debug);

@@ -285,7 +285,7 @@ struct DebugLocalScope
     int depth;
 };
 
-// NOP_JMP_RANGE_*의 lower/upper operand. Program은 여러 VM이 공유되므로
+// NOP_JMP_RANGE의 lower/upper operand. Program은 여러 VM이 공유되므로
 // BoundaryValue/포인터가 아니라 슬롯 번호와 descriptor flag만 보관한다.
 // 순수 수학 네이티브의 계산 함수를 인자 수와 무관하게 담는 포인터 형식. 쓸 때 원래 형식으로 되돌려 부른다.
 
@@ -312,7 +312,7 @@ class CNeoVMProgram
 	bool Load(CNArchive& ar, std::string* err);
 	void ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& codeOwners);
 	bool VerifyCode(const std::vector<int>& codeOwners, std::string* err);
-	// 내장 API 호출의 연결 이름을 본체 번호로 바꾼다(PTRCALL2 → NATIVECALL, PTRCALL → APICALL).
+	// 내장 API 호출의 연결 이름을 본체 번호로 바꾼다(NATIVECALL의 n1, PTRCALL → APICALL의 n2).
 	// Create() 안에서 딱 한 번만 실행된다. 등록부에 없는 이름이 있으면 실패한다.
 	bool PatchNativeCalls(std::string* err);
 	// n2가 static 문자열인 READ를 문자열 키 전용 opcode로 치환한다.
@@ -336,7 +336,7 @@ public:
 	std::map<std::string, int>	exportVariables;   // 전역 변수명 → 전역 슬롯 인덱스
 	std::vector<SStaticConst>	staticValues;
 	std::vector<ProgramSwitchTable>	switchTables;      // NOP_SWITCH.n1 이 이 배열의 인덱스
-	std::vector<ProgramRangeJump>	rangeJumps;          // NOP_JMP_RANGE_*.n3 이 이 배열의 인덱스
+	std::vector<ProgramRangeJump>	rangeJumps;          // NOP_JMP_RANGE.n3이 이 배열의 인덱스
 
 	// 디버그 정보 (IsDebugInfo() 일 때만 채워진다)
 	std::vector<debug_info>		debugData;

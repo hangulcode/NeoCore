@@ -397,9 +397,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		{
 		case NOP_CALL:
 		case NOP_CALL_L: outgoing = op.n2; break;
-		case NOP_PTRCALL:
-		case NOP_PTRCALL_L: outgoing = op.n3; break;
-		case NOP_PTRCALL2:
+		case NOP_PTRCALL: outgoing = op.n3; break;
 		case NOP_NATIVECALL: outgoing = op.n2; break;
 		case NOP_APICALL: outgoing = op.n3; break;
 		default: break;
@@ -905,7 +903,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 				return false;
 			}
 		}
-		if (op.Code() != NOP_JMP_RANGE_INSIDE && op.Code() != NOP_JMP_RANGE_OUTSIDE)
+		if (op.op != NOP_JMP_RANGE)
 			continue;
 		const int rangeIndex = (int)(u16)op.n3;
 		if (rangeIndex < 0 || rangeIndex >= (int)rangeJumps.size() || codeOwners[opIndex] < 0)
@@ -1057,7 +1055,9 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
             slots = ((op.argFlag & L2) || op.n2 != -1) ? 3 : 1;
             argumentCount = op.n3;
             break;
-        case NOP_PTRCALL2:
+        case NOP_NATIVECALL:
+            // n1은 이름 상수, n2는 인자 수다. 본체 번호를 담은 연결 완료 형식은 이미지에 없다.
+            if (op.argFlag & (L1 | L2)) return reject("Invalid native call flags");
             slots = noResult ? 1 : 5; writes = noResult ? 0 : 4; argumentCount = op.n2; break;
         case NOP_RETURN:
         {
@@ -1070,14 +1070,16 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
             if (static_cast<unsigned>(op.n3) != expected) return reject("Invalid return storage policy");
             slots = noResult ? 0 : 1; terminal = true; break;
         }
-        case NOP_TABLE_ALLOC: slots = writes = 1; break;
+        case NOP_CLT_ALLOC:
+            if (op.argFlag & ~(L1 | NEOS_OP_SUB_MASK)) return reject("Invalid collection allocation flags");
+            if (op.n23 < 0) return reject("Invalid collection allocation count");
+            slots = writes = 1; break;
         case NOP_CLT_READ: slots = 7; writes = 4; break;
         case NOP_CLT_MOV: slots = 7; writes = 1; break;
-        case NOP_LIST_ALLOC: slots = writes = 1; break;
-        case NOP_CHANGE_INT: slots = writes = 1; break;
         case NOP_YIELD: break;
-        case NOP_JMP_RANGE_INSIDE:
-        case NOP_JMP_RANGE_OUTSIDE: slots = 2; jump = true; break;
+        case NOP_JMP_RANGE:
+            if (op.argFlag & ~(L2 | NEOS_OP_SUB_MASK)) return reject("Invalid range jump flags");
+            slots = 2; jump = true; break;
         case NOP_CLT_WRITE_REF: slots = 7; writes = 5; break;
         case NOP_ROW_LOAD:
         case NOP_ROW_STORE:
@@ -1114,10 +1116,8 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
             break;
         }
         }
-        if ((op.Code() == NOP_CALL || op.Code() == NOP_PTRCALL || op.Code() == NOP_PTRCALL2) && argumentCount < 0)
+        if ((op.Code() == NOP_CALL || op.Code() == NOP_PTRCALL || op.Code() == NOP_NATIVECALL) && argumentCount < 0)
             return reject("Invalid call argument count");
-        if ((op.Code() == NOP_TABLE_ALLOC || op.Code() == NOP_LIST_ALLOC) && op.n23 < 0)
-            return reject("Invalid collection allocation count");
         const short values[] = {op.n1, op.n2, op.n3};
         const u8 flags[] = {L1, L2, L3};
         for (unsigned n = 0; n < 3; ++n)
@@ -1135,12 +1135,31 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
             if (local && slot >= fun._localAddCount) return true;
             return (local ? fun._slotTypes[slot] : globalTypes[ConstantBase() + slot]) == expected;
         };
+        if (op.op == NOP_NUM_COMPARE || op.op == NOP_JMP_NUM_COMPARE)
+        {
+            // 유효한 비교끼리도 실수 비트만 바꾸면 다른 저장형의 페이로드를 읽게 된다.
+            const VAR_TYPE inputType = (op.argFlag & NUM_COMPARE_FLOAT) ? VAR_FLOAT : VAR_INT;
+            if (!matches(op.n2, (op.argFlag & L2) != 0, inputType) || !matches(op.n3, (op.argFlag & L3) != 0, inputType) ||
+                (op.op == NOP_NUM_COMPARE && !matches(op.n1, (op.argFlag & L1) != 0, VAR_BOOL)))
+                return reject("Invalid numeric comparison operands");
+        }
         const bool numberLoad = op.op == NOP_LIST_NUMBER_LOAD || op.op == NOP_MAP_INT_NUMBER_LOAD || op.op == NOP_MAP_STR_NUMBER_LOAD;
         if (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH || numberLoad)
         {
             const bool floating = numberLoad ? OperationSubCode(op.Code()) == 1 : op.op == NOP_F64_ARITH;
             if (!matches(op.n1, (op.argFlag & L1) != 0, floating ? VAR_FLOAT : VAR_INT))
                 return reject("Invalid fixed storage destination");
+        }
+        // 같은 기본 명령 안에서 세부 연산만 바뀌어도 슬롯의 저장 타입이 맞아야 한다.
+        if (op.op == NOP_CLT_ALLOC && !matches(op.n1, (op.argFlag & L1) != 0, op.Code() == OP_TABLE_ALLOC ? VAR_MAP : VAR_LIST))
+            return reject("Invalid collection allocation destination");
+        if (IsVectorOperation(op.op) && !VisitVectorSlots(op, matches))
+            return reject("Invalid vector operands");
+        if (IsCellOperation(op.op))
+        {
+            const int cell = op.op == NOP_CELL_NEW ? 0 : op.op == NOP_CELL_GET ? 1 : 2;
+            if (!matches(values[cell], (op.argFlag & flags[cell]) != 0, VAR_LIST))
+                return reject("Invalid cell operand");
         }
         if (op.op == NOP_ARRAY_NEW || op.op == NOP_ARRAY_SET)
         {
@@ -1216,7 +1235,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
 
 // 내장 API 호출을 연결한다. 이미지에는 본체 번호 대신 연결 이름(소유자.이름) 상수가 남아 있으므로 등록부에서 번호를
 // 한 번 찾아 명령에 적는다. 실행 중에는 이름을 다시 보지 않는다.
-//   PTRCALL2 n1=이름 상수            → NATIVECALL n1=번호      (함수형: math.sin, print …)
+//   NATIVECALL n1=이름 상수          → NATIVECALL n1=번호      (함수형: math.sin, print …)
 //   PTRCALL  n2=이름 상수('.' 포함)  → APICALL    n2=번호      (메서드형: map.contains …)
 // 등록부에 없는 이름은 다른 버전의 등록부로 만든 이미지이므로 로드를 거부한다.
 bool CNeoVMProgram::PatchNativeCalls(std::string* err)
@@ -1237,9 +1256,9 @@ bool CNeoVMProgram::PatchNativeCalls(std::string* err)
 	for (int i = 0; i < opCount; ++i)
 	{
 		SVMOperation& op = code[i];
-		if (op.Code() == NOP_PTRCALL2)
+		if (op.Code() == NOP_NATIVECALL)
 		{
-			const std::string* name = (op.argFlag & NEOS_ARG_N1_LOCAL) ? nullptr : linkName(op.n1);
+			const std::string* name = linkName(op.n1);
 			if (name == nullptr)
 			{
 				if (err) *err = "native call without a built-in API name";
@@ -1247,7 +1266,7 @@ bool CNeoVMProgram::PatchNativeCalls(std::string* err)
 			}
 			const int index = CNeoVM::FindApiIndex(*name);
 			if (index < 0 || index > SHRT_MAX) return reject(*name);
-			op.SetCode(NOP_NATIVECALL);
+			op.SetCode(OP_NATIVECALL_LINKED);
 			op.n1 = (short)index;
 		}
 		else if (op.Code() == NOP_PTRCALL)
@@ -1342,6 +1361,29 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 			if (sub == MOV_SUB_IMMEDIATE_FLOAT && (f & L1)) { op.op = NOP_RT_MOVF_L; ++patched; continue; }
 		}
 
+		if (op.op == NOP_JMP_RANGE)
+		{
+			if ((size_t)(u16)op.n3 >= rangeJumps.size()) continue;
+			const ProgramRangeJump& range = rangeJumps[(u16)op.n3];
+			const bool inside = op.Code() == OP_JMP_RANGE_INSIDE;
+			// 검사값과 두 경계가 모두 int이거나 모두 float이면 뷰와 타입 검사 없이 payload만 비교하는
+			// 런타임 opcode로 바꾼다. 섞인 타입은 기존 범용 경로에 남긴다.
+			const VAR_TYPE test = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
+			const VAR_TYPE lower = SlotTypeOf(owners[i], range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0);
+			const VAR_TYPE upper = SlotTypeOf(owners[i], range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0);
+			if (test == VAR_INT && lower == VAR_INT && upper == VAR_INT)
+			{
+				op.SetCode(inside ? NOP_RT_JMP_I64_RANGE_INSIDE : NOP_RT_JMP_I64_RANGE_OUTSIDE);
+				++patched;
+			}
+			else if (test == VAR_FLOAT && lower == VAR_FLOAT && upper == VAR_FLOAT)
+			{
+				op.SetCode(inside ? NOP_RT_JMP_F64_RANGE_INSIDE : NOP_RT_JMP_F64_RANGE_OUTSIDE);
+				++patched;
+			}
+			continue;
+		}
+
 		switch (op.Code())
 		{
 
@@ -1351,42 +1393,10 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		case NOP_TOINT:        if ((f & (L1|L2)) == (L1|L2)) to = NOP_TOINT_L;      break;
 
 		case NOP_CALL:         if (!noResult && (f & L3)) to = NOP_CALL_L;           break;
-		case NOP_PTRCALL:      if ((f & (L1|L2)) == (L1|L2)) to = NOP_PTRCALL_L;     break;
 		case NOP_RETURN:       if (!noResult && (f & L1)) to = NOP_RETURN_L;         break;
 		case NOP_CLT_READ:     if ((f & (L1|L2|L3)) == (L1|L2|L3)) to = NOP_CLT_READ_L;  break;
 		case NOP_CLT_MOV:      if ((f & (L1|L2|L3)) == (L1|L2|L3)) to = NOP_CLT_MOV_L;   break;
 
-		case NOP_LIST_ALLOC:   if (f & L1) to = NOP_LIST_ALLOC_L;                   break;
-		case NOP_CHANGE_INT:   if (f & L1) to = NOP_CHANGE_INT_L;                   break;
-
-		case NOP_JMP_RANGE_INSIDE:
-		case NOP_JMP_RANGE_OUTSIDE:
-		{
-			if ((size_t)(u16)op.n3 >= rangeJumps.size()) break;
-			const ProgramRangeJump& range = rangeJumps[(u16)op.n3];
-			const bool inside = op.Code() == NOP_JMP_RANGE_INSIDE;
-			// 검사값과 두 경계가 모두 int이거나 모두 float이면 뷰와 타입 검사 없이 payload만 비교하는
-			// 런타임 opcode로 바꾼다. 섞인 타입은 기존 범용 경로에 남긴다.
-			const VAR_TYPE test = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
-			const VAR_TYPE lower = SlotTypeOf(owners[i], range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0);
-			const VAR_TYPE upper = SlotTypeOf(owners[i], range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0);
-			if (test == VAR_INT && lower == VAR_INT && upper == VAR_INT)
-			{
-				op.op = inside ? NOP_RT_JMP_I64_RANGE_INSIDE : NOP_RT_JMP_I64_RANGE_OUTSIDE;
-				++patched;
-				continue;
-			}
-			if (test == VAR_FLOAT && lower == VAR_FLOAT && upper == VAR_FLOAT)
-			{
-				op.op = inside ? NOP_RT_JMP_F64_RANGE_INSIDE : NOP_RT_JMP_F64_RANGE_OUTSIDE;
-				++patched;
-				continue;
-			}
-			if ((f & L2) && (range.flags & (NEOS_RANGE_LOWER_LOCAL | NEOS_RANGE_UPPER_LOCAL)) ==
-				(NEOS_RANGE_LOWER_LOCAL | NEOS_RANGE_UPPER_LOCAL))
-				to = inside ? NOP_JMP_RANGE_INSIDE_L : NOP_JMP_RANGE_OUTSIDE_L;
-			break;
-		}
 		case OP_JMP_LESS:     if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_LESS_L;     break;
 		case OP_JMP_LESS_EQ:  if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_LESS_EQ_L;  break;
 		case OP_JMP_NEQUAL:   if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_NEQUAL_L;   break;
@@ -1408,16 +1418,17 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		const OperationCode meaning = CanonicalComparison(op.Code());
 		const eNOperation runtime = RuntimeOpcode(meaning, IsArithmeticUpdate(op));
 		if (runtime == NOP_NONE) continue;
-		if (meaning != op.Code()) op.argFlag ^= NEOS_OP_COMPARE_INVERT;
+		if (meaning != op.Code()) TransformComparison(op);
 		op.op = runtime;
 		// 오른쪽이 16비트 정수 상수(정적 풀)면 n3에 값을 넣은 즉값 형식으로 바꾼다. 상수 슬롯 적재와
 		// 위치 해독이 사라진다. 검증은 이 단계 전에 끝났다.
-		const eNOperation immediate = ImmediateRuntimeOpcode(runtime);
-		if (immediate != NOP_NONE && (f & L3) == 0 && op.n3 >= 0 && op.n3 < (int)staticValues.size() &&
-			staticValues[op.n3]._type == VAR_INT && FitsRuntimeImmediate(immediate, staticValues[op.n3]._int))
+		if ((op.argFlag & L3) == 0 && op.n3 >= 0 && op.n3 < (int)staticValues.size() && staticValues[op.n3]._type == VAR_INT)
 		{
+			const NS_INT value = staticValues[op.n3]._int;
+			const eNOperation immediate = ImmediateRuntimeOpcode(runtime, value);
+			if (immediate == NOP_NONE) continue;
 			op.op = immediate;
-			op.n3 = static_cast<short>(staticValues[op.n3]._int);
+			op.n3 = static_cast<short>(runtime == NOP_RT_I64_SUB ? -value : value);
 		}
 	}
 	// 디버그 정보가 있는 이미지는 명령마다 정지 검사를 하므로 두 명령을 한 디스패치로 묶지 않는다.
@@ -1438,8 +1449,9 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		{
 			SVMOperation& op = code[i];
 			if (op.op != NOP_RT_JMP_I64_EQ && op.op != NOP_RT_JMP_F64_LT) continue;
-			// 같은 실행 명령을 쓰게 된 !=는 기존과 같은 명령 예산 단위를 유지한다.
-			if (op.op == NOP_RT_JMP_I64_EQ && OperationSubCode(op.Code()) != static_cast<u8>(ComparisonOp::Equal)) continue;
+			// 같은 실행 명령을 쓰는 정수 !=와 실수 >는 기존과 같은 명령 예산 단위를 유지한다.
+			const OperationCode original = op.op == NOP_RT_JMP_I64_EQ ? OP_JMP_I64_EQ : OP_JMP_F64_LT;
+			if (OperationSubCode(op.Code()) != OperationSubCode(original)) continue;
 			const int target = i + 1 + op.n1;
 			if (target < 0 || target >= opCount || owners[target] != owners[i] || code[target].op != NOP_JMP_FOR) continue;
 			op.op = op.op == NOP_RT_JMP_I64_EQ ? NOP_RT_JMP_I64_EQ_TO_FOR : NOP_RT_JMP_F64_LT_TO_FOR;
@@ -1533,14 +1545,9 @@ static OperationCode NormalizeLocalOp(OperationCode op, bool* outIsLocal)
 	case NOP_STR_ADD_L:      base = NOP_STR_ADD;      break;
 	case NOP_TOINT_L:        base = NOP_TOINT;        break;
 	case NOP_CALL_L:         base = NOP_CALL;         break;
-	case NOP_PTRCALL_L:      base = NOP_PTRCALL;      break;
 	case NOP_RETURN_L:       base = NOP_RETURN;       break;
 	case NOP_CLT_READ_L:     base = NOP_CLT_READ;     break;
 	case NOP_CLT_MOV_L:      base = NOP_CLT_MOV;      break;
-	case NOP_LIST_ALLOC_L:   base = NOP_LIST_ALLOC;   break;
-	case NOP_CHANGE_INT_L:   base = NOP_CHANGE_INT;   break;
-	case NOP_JMP_RANGE_INSIDE_L:  base = NOP_JMP_RANGE_INSIDE;  break;
-	case NOP_JMP_RANGE_OUTSIDE_L: base = NOP_JMP_RANGE_OUTSIDE; break;
 	case OP_JMP_LESS_L:     base = OP_JMP_LESS;     break;
 	case OP_JMP_LESS_EQ_L:  base = OP_JMP_LESS_EQ;  break;
 	case OP_JMP_NEQUAL_L:   base = OP_JMP_NEQUAL;   break;
@@ -1695,7 +1702,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		else
 			outAssembly = FormatAsm("PCAL %s arg:%d", context.operand(1).c_str(), v.n3);
 		break;
-	case NOP_PTRCALL2:
+	case NOP_NATIVECALL:
 		if (v.argFlag & NEOS_OP_CALL_NORESULT)
 		{
 			byteCount = OpFlagByteChars + 2 * 2;
@@ -1705,18 +1712,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		{
 			byteCount = OpFlagByteChars + 2 * 3;
 			outAssembly = FormatAsm("PCA2 %s = %s arg:%d", context.operand(3).c_str(), context.operand(1).c_str(), v.n2);
-		}
-		break;
-	case NOP_NATIVECALL: // 컴파일에 나오지 않는다. 로드가 PTRCALL2 의 연결 이름을 내장 API 본체 번호로 바꾼 것이다.
-		if (v.argFlag & NEOS_OP_CALL_NORESULT)
-		{
-			byteCount = OpFlagByteChars + 2 * 2;
-			outAssembly = FormatAsm("NCAL %s arg:%d", CNeoVM::ApiName(v.n1), v.n2);
-		}
-		else
-		{
-			byteCount = OpFlagByteChars + 2 * 3;
-			outAssembly = FormatAsm("NCAL %s = %s arg:%d", context.operand(3).c_str(), CNeoVM::ApiName(v.n1), v.n2);
 		}
 		break;
 	case NOP_APICALL: // 컴파일에 나오지 않는다. 로드가 PTRCALL 의 연결 이름을 내장 API 본체 번호로 바꾼 것이다.
@@ -1738,7 +1733,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	//case NOP_FUNEND:
 	//	outAssembly = FormatAsm("- End -");
 	//	break;
-	case NOP_TABLE_ALLOC:
+	case OP_TABLE_ALLOC:
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("Table Alloc %s, %d", context.operand(1).c_str(), v.n23);
 		break;
@@ -1749,14 +1744,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	case NOP_CLT_MOV:
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("MOV  %s.%s = %s", context.operand(1).c_str(), context.operand(2).c_str(), context.operand(3).c_str());
-		break;
-	case NOP_LIST_ALLOC:
-		byteCount = OpFlagByteChars + 2 * 3;
-		outAssembly = FormatAsm("List Alloc %s, %d", context.operand(1).c_str(), v.n23);
-		break;
-	case NOP_CHANGE_INT:
-		byteCount = OpFlagByteChars + 2 * 1;
-		outAssembly = FormatAsm("Change Int %s", context.operand(1).c_str());
 		break;
 	case NOP_YIELD:
 		byteCount = OpFlagByteChars + 2 * 2;
@@ -1769,14 +1756,9 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("READ.S %s = %s.%s", context.operand(3).c_str(), context.operand(1).c_str(), context.operand(2).c_str());
 		break;
-	case NOP_JMP_RANGE_INSIDE:
+	case OP_JMP_RANGE_INSIDE:
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("JRIN %d%s,  %s in range[%u]", v.n1,
-			context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), context.operand(2).c_str(), (unsigned)(u16)v.n3);
-		break;
-	case NOP_JMP_RANGE_OUTSIDE:
-		byteCount = OpFlagByteChars + 2 * 3;
-		outAssembly = FormatAsm("JROT %d%s,  %s outside range[%u]", v.n1,
 			context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), context.operand(2).c_str(), (unsigned)(u16)v.n3);
 		break;
 	case NOP_CLT_WRITE_REF:
@@ -1803,7 +1785,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
         byteCount = OpFlagByteChars + 2;
         outAssembly = FormatAsm("PREPARE_CALL plan[%d]", v.n1); break;
     case NOP_NONE:
-        // 정수 슬롯의 CHANGE_INT처럼 내보내기가 비운 명령. 실행은 건너뛴다.
         byteCount = OpFlagByteChars;
         outAssembly = FormatAsm("NONE"); break;
 	case NOP_ERROR:
@@ -1816,6 +1797,27 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	case OP_JMP_LESS:		// <
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("%s %d%s,  %s < %s", (v.argFlag & NEOS_OP_COMPARE_INVERT) ? "JLS.NOT" : "JLS", v.n1, context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), context.operand(2).c_str(), context.operand(3).c_str());
+		break;
+	case OP_NATIVECALL_LINKED:
+		if (v.argFlag & NEOS_OP_CALL_NORESULT)
+		{
+			byteCount = OpFlagByteChars + 2 * 2;
+			outAssembly = FormatAsm("NCAL %s arg:%d", CNeoVM::ApiName(v.n1), v.n2);
+		}
+		else
+		{
+			byteCount = OpFlagByteChars + 2 * 3;
+			outAssembly = FormatAsm("NCAL %s = %s arg:%d", context.operand(3).c_str(), CNeoVM::ApiName(v.n1), v.n2);
+		}
+		break;
+	case OP_LIST_ALLOC:
+		byteCount = OpFlagByteChars + 2 * 3;
+		outAssembly = FormatAsm("List Alloc %s, %d", context.operand(1).c_str(), v.n23);
+		break;
+	case OP_JMP_RANGE_OUTSIDE:
+		byteCount = OpFlagByteChars + 2 * 3;
+		outAssembly = FormatAsm("JROT %d%s,  %s outside range[%u]", v.n1,
+			context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), context.operand(2).c_str(), (unsigned)(u16)v.n3);
 		break;
 	case OP_LESS_EQ:	// <=
 		byteCount = OpFlagByteChars + 2 * 3;
@@ -1865,13 +1867,19 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
                 outAssembly = FormatAsm("%s2 %s %s %s", typed->name, context.operand(1).c_str(),
                     sub < sizeof(signs) / sizeof(signs[0]) ? signs[sub] : "?=", context.operand(2).c_str());
             }
-            else if (typed->jump)
-                outAssembly = FormatAsm("%s%s %d%s, %s, %s", typed->name, invert, v.n1,
-					context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), context.operand(2).c_str(),
-					immediate3 ? FormatAsm("#%d", v.n3).c_str() : context.operand(3).c_str());
 			else if (typed->arity == 2)
-				outAssembly = FormatAsm("%s%s %s = %s, %s", typed->name, invert, context.operand(1).c_str(), context.operand(2).c_str(),
-					immediate3 ? FormatAsm("#%d", v.n3).c_str() : context.operand(3).c_str());
+			{
+				// operand 콜백은 복구한 v가 아니라 실제 명령을 읽으므로 교환 전 순서로 조회한다.
+				const bool reversed = IsRuntimeOpcode(context.operation->op) && ReversesComparisonInputs(v.Code());
+				const std::string left = context.operand(reversed ? 3 : 2);
+				const std::string right = immediate3 ? FormatAsm("#%d", v.n3) : context.operand(reversed ? 2 : 3);
+				if (typed->jump)
+					outAssembly = FormatAsm("%s%s %d%s, %s, %s", typed->name, invert, v.n1,
+						context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), left.c_str(), right.c_str());
+				else
+					outAssembly = FormatAsm("%s%s %s = %s, %s", typed->name, invert, context.operand(1).c_str(),
+						left.c_str(), right.c_str());
+			}
 			else outAssembly = FormatAsm("%s %s = %s", typed->name, context.operand(1).c_str(), context.operand(2).c_str());
 		}
 		else if (aggregate != nullptr)
