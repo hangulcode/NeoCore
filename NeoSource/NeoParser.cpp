@@ -3571,8 +3571,8 @@ static SOperand ReadCoreIRStorage(const NeoCore::IRNode& node, const SOperand& t
     {
         const int value = funs._cur->AllocLocalTempVar();
         const int key = funs.AddStaticInt(static_cast<NS_INT>(node.storage.fields.back()));
-        const OperationCode op = node.type == NeoCore::IRValueType::Int ? NOP_LIST_I64_LOAD :
-            node.type == NeoCore::IRValueType::Float ? NOP_LIST_F64_LOAD :
+        const OperationCode op = node.type == NeoCore::IRValueType::Int ? OP_LIST_I64_LOAD :
+            node.type == NeoCore::IRValueType::Float ? OP_LIST_F64_LOAD :
             node.type == NeoCore::IRValueType::Bool ? NOP_LIST_BOOL_LOAD : NOP_NONE;
         if (op != NOP_NONE) funs._cur->Push_OP(ar, op, value, target._iVar, key, node.source.line);
         else funs._cur->Push_OP(ar, NOP_CLT_READ, target._iVar, key, value, node.source.line);
@@ -3752,7 +3752,7 @@ static OperationCode CoreIRCollectionOp(const NeoCore::TypeDesc& owner, NeoCore:
     const bool integer = value == NeoCore::IRValueType::Int, floating = value == NeoCore::IRValueType::Float;
 #define NEOCORE_SELECT_ACCESS(OWNER) \
     return write ? (integer ? NOP_##OWNER##_I64_STORE : floating ? NOP_##OWNER##_F64_STORE : NOP_##OWNER##_BOOL_STORE) \
-        : (integer ? NOP_##OWNER##_I64_LOAD : floating ? NOP_##OWNER##_F64_LOAD : NOP_##OWNER##_BOOL_LOAD)
+        : (integer ? OP_##OWNER##_I64_LOAD : floating ? OP_##OWNER##_F64_LOAD : NOP_##OWNER##_BOOL_LOAD)
     if (owner.kind == NeoCore::TypeKind::List) { NEOCORE_SELECT_ACCESS(LIST); }
     if (owner.kind == NeoCore::TypeKind::Map)
     {
@@ -3830,12 +3830,12 @@ static bool TryFuseContainerLoadAdd(SFunctions& funs, const SOperand& target, SO
     switch (load->Code())
     {
 #define NEOCORE_FUSE_LOAD_ADD(OWNER, VALUE, TYPE) \
-    case NOP_##OWNER##_##VALUE##_LOAD: if (type == NeoCore::IRValueType::TYPE) fused = NOP_##OWNER##_##VALUE##_LOAD_ADD; break;
+    case OP_##OWNER##_##VALUE##_LOAD: if (type == NeoCore::IRValueType::TYPE) fused = NOP_##OWNER##_##VALUE##_LOAD_ADD; break;
     NEOCORE_FUSE_LOAD_ADD(LIST, I64, Int)
-    NEOCORE_FUSE_LOAD_ADD(LIST, F64, Float)
     NEOCORE_FUSE_LOAD_ADD(MAP_INT, I64, Int)
-    NEOCORE_FUSE_LOAD_ADD(MAP_INT, F64, Float)
     NEOCORE_FUSE_LOAD_ADD(MAP_STR, I64, Int)
+    NEOCORE_FUSE_LOAD_ADD(LIST, F64, Float)
+    NEOCORE_FUSE_LOAD_ADD(MAP_INT, F64, Float)
     NEOCORE_FUSE_LOAD_ADD(MAP_STR, F64, Float)
 #undef NEOCORE_FUSE_LOAD_ADD
     default: break;
@@ -7772,7 +7772,7 @@ static bool ImmediateRightOperand(const SVMOperation& v, const SFunctions& funs)
 	const int index = v.n3 - COMPILE_STATIC_VAR_BEGIN;
 	if (index < 0 || index >= (int)funs._staticVars.size() || funs._staticVars[index].GetType() != VAR_INT)
 		return false;
-	const OperationCode meaning = ArithmeticMeaning(v.Code());
+	const OperationCode meaning = CanonicalComparison(v.Code());
 	const eNOperation runtime = RuntimeOpcode(meaning, IsArithmeticUpdate(v));
 	const eNOperation immediate = runtime == NOP_NONE ? NOP_NONE : ImmediateRuntimeOpcode(runtime);
 	return immediate != NOP_NONE && FitsRuntimeImmediate(immediate, funs._staticVars[index]._int);

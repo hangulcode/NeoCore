@@ -185,7 +185,6 @@ enum eNOperation : OpType
 	NOP_PTRCALL,	// Multiple Call
 	NOP_PTRCALL_L,
 	NOP_PTRCALL2,	// Native Call
-	NOP_PTRCALL2_L,
 	NOP_NATIVECALL,	// 함수형 내장 API. 로드가 PTRCALL2 의 연결 이름을 본체 번호로 바꾼 것(n1=번호, n2=인자 수, n3=결과)
 	NOP_APICALL,	// 메서드형 내장 API. 로드가 PTRCALL 의 연결 이름을 본체 번호로 바꾼 것(n1=수신자, n2=번호, n3=인자 수)
 	NOP_RETURN,
@@ -227,11 +226,14 @@ enum eNOperation : OpType
     NOP_F64_COMPARE,
     NOP_JMP_I64_COMPARE,
     NOP_JMP_F64_COMPARE,
-    // 목적지 저장형이 고정된 산술. 타입별 임시 슬롯 배치 후 컴파일러만 선택한다.
-    NOP_I64_FIXED,
-    NOP_F64_FIXED,
 #define NEOCORE_AGGREGATE_ENUM(op, name, suffix, arity, shape, dimension, controlMax) op,
-	NEOCORE_AGGREGATE_BASE_OPS(NEOCORE_AGGREGATE_ENUM)
+    NEOCORE_AGGREGATE_BASE_OPS(NEOCORE_AGGREGATE_ENUM)
+    NOP_ARRAY_NEW,
+#define NEOCORE_ARRAY_GET_ENUM(T, E, S, D, V) NOP_ARRAY_##T##_GET,
+    NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_GET_ENUM)
+#undef NEOCORE_ARRAY_GET_ENUM
+    NOP_ARRAY_SET,
+    NEOCORE_IDENTITY_OPS(NEOCORE_AGGREGATE_ENUM)
     // n1은 값, n2는 구조체 목록, n3는 지역 첨자다. 하위 6비트를 필드 번호로 쓴다.
     NOP_ROW_LOAD,
     NOP_ROW_STORE,
@@ -239,7 +241,12 @@ enum eNOperation : OpType
     NOP_ROW_UPDATE,
     // 불리언은 필드 번호 5비트, 쓰기 여부 1비트. 값만 복사하지 않고 상위 바이트도 정리한다.
     NOP_ROW_BOOL,
-	NEOCORE_SCALAR_ACCESS_OPS(NEOCORE_AGGREGATE_ENUM)
+#define NEOCORE_SCALAR_ENUM(O, I, S) \
+    NOP_##O##_NUMBER_LOAD, NOP_##O##_I64_STORE, NOP_##O##_F64_STORE, \
+    NOP_##O##_BOOL_LOAD, NOP_##O##_BOOL_STORE, NOP_##O##_I64_LOAD_ADD, NOP_##O##_F64_LOAD_ADD,
+    NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_ENUM)
+#undef NEOCORE_SCALAR_ENUM
+    NEOCORE_ARRAY_STORE_OPS(NEOCORE_AGGREGATE_ENUM)
     NOP_V2_ARITH,
     NOP_V3_ARITH,
     NOP_V4_ARITH,
@@ -262,8 +269,7 @@ enum eNOperation : OpType
 	NOP_RT_I64_TO_F64,
 	NOP_RT_F64_TO_I64,
 #define NEOCORE_RT_ENUM_COMPARE(T, N, S) NOP_RT_##T##_##N, NOP_RT_JMP_##T##_##N,
-	NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_ENUM_COMPARE, I64)
-	NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_ENUM_COMPARE, F64)
+	NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_ENUM_COMPARE)
 #undef NEOCORE_RT_ENUM_COMPARE
 	// 검사값과 두 경계가 모두 같은 숫자 타입인 범위 점프. 로드 시 배치표로 고르며 뷰 없이 payload만 비교한다.
 	NOP_RT_JMP_I64_RANGE_INSIDE,
@@ -275,7 +281,7 @@ enum eNOperation : OpType
 	NEOCORE_RUNTIME_I64_IMM_ARITH(NEOCORE_RT_ENUM_IMM)
 #undef NEOCORE_RT_ENUM_IMM
 #define NEOCORE_RT_ENUM_JMP_IMM(T, N, S) NOP_RT_JMP_##T##_##N##_IMM,
-	NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_ENUM_JMP_IMM, I64)
+	NEOCORE_RUNTIME_COMPARE_BASE(NEOCORE_RT_ENUM_JMP_IMM, I64)
 #undef NEOCORE_RT_ENUM_JMP_IMM
 	// 지역 슬롯끼리의 payload 복사와 지역 슬롯에 쓰는 즉값. 정책·위치 비트를 실행 중에 보지 않는다.
 	NOP_RT_MOV_PAYLOAD_L,
@@ -358,6 +364,18 @@ constexpr OperationCode OP_JMP_EQUAL2_L = MakeOperation(NOP_JMP_COMPARE_L, Compa
 constexpr OperationCode OP_NEQUAL = MakeOperation(NOP_COMPARE, ComparisonOp::NotEqual);
 constexpr OperationCode OP_JMP_NEQUAL = MakeOperation(NOP_JMP_COMPARE, ComparisonOp::NotEqual);
 constexpr OperationCode OP_JMP_NEQUAL_L = MakeOperation(NOP_JMP_COMPARE_L, ComparisonOp::NotEqual);
+// 타입 정보는 검증·저장소 추론·역어셈블에 쓰고, 실행할 때는 기본 명령으로 분기한다.
+#define NEOCORE_ARRAY_CODE(T, E, S, D, V) \
+    constexpr OperationCode OP_ARRAY_##T##_NEW = MakeOperation(NOP_ARRAY_NEW, static_cast<unsigned>(NeoArrayElementType::E)); \
+    constexpr OperationCode OP_ARRAY_##T##_SET = MakeOperation(NOP_ARRAY_SET, static_cast<unsigned>(NeoArrayElementType::E));
+NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_CODE)
+#undef NEOCORE_ARRAY_CODE
+#define NEOCORE_SCALAR_CODE(O, I, S) \
+    constexpr OperationCode OP_##O##_I64_LOAD = MakeOperation(NOP_##O##_NUMBER_LOAD, 0u); \
+    constexpr OperationCode OP_##O##_F64_LOAD = MakeOperation(NOP_##O##_NUMBER_LOAD, 1u);
+NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_CODE)
+#undef NEOCORE_SCALAR_CODE
+
 #define NEOCORE_VECTOR_CODE(op, family, sub, name, suffix, arity, shape, dimension, controlMax) \
     constexpr OperationCode op = MakeOperation(family, sub);
 NEOCORE_VECTOR_ARITHMETIC_FAMILIES(NEOCORE_VECTOR_CODE)
@@ -367,25 +385,64 @@ NEOCORE_VECTOR_ARITHMETIC_FAMILIES(NEOCORE_VECTOR_CODE)
 NEOCORE_TYPED_OPS(NEOCORE_TYPED_CODE)
 #undef NEOCORE_TYPED_CODE
 
-// 숫자 계열 명령을 펼칠 런타임 opcode. 고정 저장형(FIXED)은 ArithmeticMeaning으로 먼저 정규화해서 넘긴다.
-// 펼칠 조합이 없으면 NOP_NONE을 돌려준다.
+// 로드할 때 반전 비트로 표현할 수 있는 비교만 바꾼다. 실수는 NaN 때문에 >, >=를 그대로 둔다.
+inline OperationCode CanonicalComparison(OperationCode code)
+{
+    switch (code)
+    {
+    case OP_I64_NE: return OP_I64_EQ;
+    case OP_F64_NE: return OP_F64_EQ;
+    case OP_JMP_I64_NE: return OP_JMP_I64_EQ;
+    case OP_JMP_F64_NE: return OP_JMP_F64_EQ;
+    case OP_I64_GT: return OP_I64_LE;
+    case OP_JMP_I64_GT: return OP_JMP_I64_LE;
+    case OP_I64_GE: return OP_I64_LT;
+    case OP_JMP_I64_GE: return OP_JMP_I64_LT;
+    default: return code;
+    }
+}
+
+// 정규화한 숫자 명령을 실행 전용 opcode로 펼친다. 지원하지 않는 조합은 NOP_NONE이다.
 inline eNOperation RuntimeOpcode(OperationCode meaning, bool update)
 {
-    switch (meaning)
+    switch (PrimaryOperation(meaning))
     {
 #define NEOCORE_RT_MAP_ARITH(T, N, S) case OP_##T##_##N: return update ? NOP_RT_##T##_##N##2 : NOP_RT_##T##_##N;
-    NEOCORE_RUNTIME_I64_ARITH(NEOCORE_RT_MAP_ARITH)
-    NEOCORE_RUNTIME_F64_ARITH(NEOCORE_RT_MAP_ARITH)
+    case NOP_I64_ARITH:
+        switch (meaning)
+        {
+        NEOCORE_RUNTIME_I64_ARITH(NEOCORE_RT_MAP_ARITH)
+        case OP_I64_NEG: return NOP_RT_I64_NEG;
+        default: return NOP_NONE;
+        }
+    case NOP_F64_ARITH:
+        switch (meaning)
+        {
+        NEOCORE_RUNTIME_F64_ARITH(NEOCORE_RT_MAP_ARITH)
+        case OP_F64_NEG: return NOP_RT_F64_NEG;
+        default: return NOP_NONE;
+        }
 #undef NEOCORE_RT_MAP_ARITH
-    case OP_I64_NEG: return NOP_RT_I64_NEG;
-    case OP_F64_NEG: return NOP_RT_F64_NEG;
-    case OP_I64_TO_F64: return NOP_RT_I64_TO_F64;
-    case OP_F64_TO_I64: return NOP_RT_F64_TO_I64;
-#define NEOCORE_RT_MAP_COMPARE(T, N, S) \
-    case OP_##T##_##N: return NOP_RT_##T##_##N; \
-    case OP_JMP_##T##_##N: return NOP_RT_JMP_##T##_##N;
-    NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_MAP_COMPARE, I64)
-    NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_MAP_COMPARE, F64)
+    case NOP_NUM_CONVERT:
+        switch (meaning)
+        {
+        case OP_I64_TO_F64: return NOP_RT_I64_TO_F64;
+        case OP_F64_TO_I64: return NOP_RT_F64_TO_I64;
+        default: return NOP_NONE;
+        }
+#define NEOCORE_RT_MAP_COMPARE(T, N, S) case OP_##T##_##N: return NOP_RT_##T##_##N;
+#define NEOCORE_RT_MAP_FAMILY(T, CONDITIONS) \
+    case NOP_##T##_COMPARE: \
+        switch (meaning) \
+        { \
+        CONDITIONS(NEOCORE_RT_MAP_COMPARE, T) \
+        default: return NOP_NONE; \
+        }
+    NEOCORE_RT_MAP_FAMILY(I64, NEOCORE_RUNTIME_COMPARE_BASE)
+    NEOCORE_RT_MAP_FAMILY(F64, NEOCORE_RUNTIME_COMPARE_FLOAT)
+    NEOCORE_RT_MAP_FAMILY(JMP_I64, NEOCORE_RUNTIME_COMPARE_BASE)
+    NEOCORE_RT_MAP_FAMILY(JMP_F64, NEOCORE_RUNTIME_COMPARE_FLOAT)
+#undef NEOCORE_RT_MAP_FAMILY
 #undef NEOCORE_RT_MAP_COMPARE
     default: return NOP_NONE;
     }
@@ -404,8 +461,6 @@ inline const TypedOpInfo* TypedOperations(unsigned& count)
 }
 inline const TypedOpInfo* GetTypedOpInfo(OperationCode op)
 {
-    if (PrimaryOperation(op) == NOP_I64_FIXED) op = MakeOperation(NOP_I64_ARITH, OperationSubCode(op));
-    else if (PrimaryOperation(op) == NOP_F64_FIXED) op = MakeOperation(NOP_F64_ARITH, OperationSubCode(op));
     struct Index
     {
         const TypedOpInfo* entries[NOP_JMP_F64_COMPARE - NOP_I64_ARITH + 1][16];
@@ -428,7 +483,25 @@ inline const AggregateOpInfo* AggregateOperations(unsigned& count)
 	static const AggregateOpInfo operations[] = {
 #define NEOCORE_AGGREGATE_INFO(op, name, suffix, arity, shape, dimension, controlMax) { op, name, suffix, arity, AggregateOpShape::shape, dimension, controlMax },
 		NEOCORE_AGGREGATE_BASE_OPS(NEOCORE_AGGREGATE_INFO)
-		NEOCORE_SCALAR_ACCESS_OPS(NEOCORE_AGGREGATE_INFO)
+#define NEOCORE_ARRAY_INFO(T, E, S, D, V) \
+        NEOCORE_AGGREGATE_INFO(OP_ARRAY_##T##_NEW, "ARRAY_" #T "_NEW", "a" S "new", 2, Binary, D, 0) \
+        NEOCORE_AGGREGATE_INFO(NOP_ARRAY_##T##_GET, "ARRAY_" #T "_GET", "a" S "get", 2, Binary, D, 0) \
+        NEOCORE_AGGREGATE_INFO(OP_ARRAY_##T##_SET, "ARRAY_" #T "_SET", "a" S "set", 3, Window, D, 0)
+        NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_INFO)
+#undef NEOCORE_ARRAY_INFO
+        NEOCORE_IDENTITY_OPS(NEOCORE_AGGREGATE_INFO)
+#define NEOCORE_SCALAR_INFO(O, I, S) \
+        NEOCORE_AGGREGATE_INFO(OP_##O##_I64_LOAD, #O "_I64_LOAD", S "iload", 2, Binary, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(OP_##O##_F64_LOAD, #O "_F64_LOAD", S "fload", 2, Binary, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(NOP_##O##_I64_STORE, #O "_I64_STORE", "", 3, Store, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(NOP_##O##_F64_STORE, #O "_F64_STORE", "", 3, Store, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(NOP_##O##_BOOL_LOAD, #O "_BOOL_LOAD", S "bload", 2, Binary, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(NOP_##O##_BOOL_STORE, #O "_BOOL_STORE", "", 3, Store, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(NOP_##O##_I64_LOAD_ADD, #O "_I64_LOAD_ADD", S "iloadadd", 2, Binary, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(NOP_##O##_F64_LOAD_ADD, #O "_F64_LOAD_ADD", S "floadadd", 2, Binary, 0, 0)
+        NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_INFO)
+#undef NEOCORE_SCALAR_INFO
+        NEOCORE_ARRAY_STORE_OPS(NEOCORE_AGGREGATE_INFO)
 #define NEOCORE_VECTOR_INFO(op, family, sub, name, suffix, arity, shape, dimension, controlMax) NEOCORE_AGGREGATE_INFO(op, name, suffix, arity, shape, dimension, controlMax)
         NEOCORE_VECTOR_ARITHMETIC_FAMILIES(NEOCORE_VECTOR_INFO)
 #undef NEOCORE_VECTOR_INFO
@@ -485,10 +558,14 @@ struct SVMOperation
 static_assert((NEOS_ARG_N1_LOCAL | NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL | NEOS_OP_MODIFIER | NEOS_OP_SUB_MASK) == 0xff, "Instruction flags fill exactly one byte");
 static_assert(sizeof(SVMOperation) == 8, "NeoScript instructions must remain eight bytes");
 
-inline bool IsFixedArithmetic(const SVMOperation& op)
-{ return op.op == NOP_I64_FIXED || op.op == NOP_F64_FIXED; }
-// 런타임 opcode를 이미지 형식(기본 opcode, 하위 4비트 세부 연산, 산술의 제자리 플래그)으로 되돌린다.
-// 비교의 반전 비트는 argFlag에 그대로 남아 있다. 고정 저장형 표시는 복원하지 않는다.
+// 원래 조건은 하위 비트에 남아 있다. 디버거에는 로드 시 뒤집은 반전 비트도 복구해 보여준다.
+inline bool RestoreRuntimeComparison(SVMOperation& op, eNOperation family)
+{
+    op.op = family;
+    if (CanonicalComparison(op.Code()) != op.Code()) op.argFlag ^= NEOS_OP_COMPARE_INVERT;
+    return true;
+}
+
 inline bool NormalizeRuntimeOp(SVMOperation& op)
 {
     if (!IsRuntimeOpcode(op.op)) return false;
@@ -522,10 +599,9 @@ inline bool NormalizeRuntimeOp(SVMOperation& op)
     case NOP_RT_I64_TO_F64: meaning = OP_I64_TO_F64; break;
     case NOP_RT_F64_TO_I64: meaning = OP_F64_TO_I64; break;
 #define NEOCORE_RT_UNMAP_COMPARE(T, N, S) \
-    case NOP_RT_##T##_##N: meaning = OP_##T##_##N; break; \
-    case NOP_RT_JMP_##T##_##N: meaning = OP_JMP_##T##_##N; break;
-    NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_UNMAP_COMPARE, I64)
-    NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_UNMAP_COMPARE, F64)
+    case NOP_RT_##T##_##N: return RestoreRuntimeComparison(op, NOP_##T##_COMPARE); \
+    case NOP_RT_JMP_##T##_##N: return RestoreRuntimeComparison(op, NOP_JMP_##T##_COMPARE);
+    NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_UNMAP_COMPARE)
 #undef NEOCORE_RT_UNMAP_COMPARE
     case NOP_RT_JMP_I64_RANGE_INSIDE: meaning = NOP_JMP_RANGE_INSIDE; break;
     case NOP_RT_JMP_I64_RANGE_OUTSIDE: meaning = NOP_JMP_RANGE_OUTSIDE; break;
@@ -535,8 +611,8 @@ inline bool NormalizeRuntimeOp(SVMOperation& op)
 #define NEOCORE_RT_UNMAP_IMM(T, N, S) case NOP_RT_##T##_##N##_IMM: meaning = OP_##T##_##N; arithmetic = true; break;
     NEOCORE_RUNTIME_I64_IMM_ARITH(NEOCORE_RT_UNMAP_IMM)
 #undef NEOCORE_RT_UNMAP_IMM
-#define NEOCORE_RT_UNMAP_JMP_IMM(T, N, S) case NOP_RT_JMP_##T##_##N##_IMM: meaning = OP_JMP_##T##_##N; break;
-    NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_UNMAP_JMP_IMM, I64)
+#define NEOCORE_RT_UNMAP_JMP_IMM(T, N, S) case NOP_RT_JMP_##T##_##N##_IMM: return RestoreRuntimeComparison(op, NOP_JMP_##T##_COMPARE);
+    NEOCORE_RUNTIME_COMPARE_BASE(NEOCORE_RT_UNMAP_JMP_IMM, I64)
 #undef NEOCORE_RT_UNMAP_JMP_IMM
     // 하위 4비트 0은 StoragePolicy::Payload다(NeoVMProgram.h).
     case NOP_RT_MOV_PAYLOAD_L: meaning = MakeOperation(NOP_MOV, 0u); break;
@@ -596,7 +672,7 @@ inline eNOperation PairFirstRuntimeOpcode(eNOperation op)
 // n3에 정수 상수 값을 담은 런타임 opcode인가. 표기와 피연산자 해석은 n3를 슬롯으로 읽으면 안 된다.
 inline bool IsImmediateRuntimeOp(OpType op)
 {
-    return op >= NOP_RT_I64_ADD_IMM && op <= NOP_RT_JMP_I64_GE_IMM;
+    return op >= NOP_RT_I64_ADD_IMM && op <= NOP_RT_JMP_I64_LE_IMM;
 }
 // 3항 정수 산술·정수 비교 점프의 런타임 opcode에 대응하는 즉값 형식. 없으면 NOP_NONE.
 inline eNOperation ImmediateRuntimeOpcode(eNOperation runtime)
@@ -607,7 +683,7 @@ inline eNOperation ImmediateRuntimeOpcode(eNOperation runtime)
     NEOCORE_RUNTIME_I64_IMM_ARITH(NEOCORE_RT_TO_IMM)
 #undef NEOCORE_RT_TO_IMM
 #define NEOCORE_RT_TO_JMP_IMM(T, N, S) case NOP_RT_JMP_##T##_##N: return NOP_RT_JMP_##T##_##N##_IMM;
-    NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_TO_JMP_IMM, I64)
+    NEOCORE_RUNTIME_COMPARE_BASE(NEOCORE_RT_TO_JMP_IMM, I64)
 #undef NEOCORE_RT_TO_JMP_IMM
     default: return NOP_NONE;
     }
@@ -632,22 +708,15 @@ inline bool IsImmediateMove(const SVMOperation& op)
     const unsigned sub = op.argFlag & NEOS_OP_SUB_MASK;
     return op.op == NOP_MOV && (sub == MOV_SUB_IMMEDIATE_INT || sub == MOV_SUB_IMMEDIATE_FLOAT);
 }
-inline OperationCode ArithmeticMeaning(OperationCode op)
-{
-    return MakeOperation(PrimaryOperation(op) == NOP_I64_FIXED ? NOP_I64_ARITH :
-        PrimaryOperation(op) == NOP_F64_FIXED ? NOP_F64_ARITH : PrimaryOperation(op), OperationSubCode(op));
-}
-
-// 제자리 산술은 n1을 읽고 갱신하며 n2를 오른쪽 입력으로 쓴다. n3는 항상 0이다.
 inline bool SupportsArithmeticUpdate(OperationCode code)
 {
     const TypedOpInfo* info = GetTypedOpInfo(code);
     return info && info->arity == 2 &&
-        (PrimaryOperation(ArithmeticMeaning(code)) == NOP_I64_ARITH || PrimaryOperation(ArithmeticMeaning(code)) == NOP_F64_ARITH);
+        (PrimaryOperation(code) == NOP_I64_ARITH || PrimaryOperation(code) == NOP_F64_ARITH);
 }
 inline bool IsArithmeticUpdate(const SVMOperation& op)
 {
-    return (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH || IsFixedArithmetic(op)) &&
+    return (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH) &&
         (op.argFlag & NEOS_OP_ARITH_UPDATE) != 0;
 }
 inline void PackArithmeticUpdate(SVMOperation& op)

@@ -309,26 +309,16 @@ NEOS_FORCEINLINE bool handle_PTRCALL_L(const SVMOperation& OP) {
     return handle_PTRCALL_impl(OP, GetVarPtr_L(OP.n1), GetVarPtr_L(OP.n2));
 }
 
-// 본문 공용. pRet 은 NORESULT 를 이미 반영한 반환 슬롯(없으면 nullptr = 결과를 버린다).
-NEOS_FORCEINLINE bool handle_PTRCALL2_impl(short n2, ValueRef pFunName, VarInfo* pRet) {
+NEOS_FORCEINLINE bool handle_PTRCALL2(const SVMOperation& OP) {
     // 연결 이름이 남은 호출은 로드에서 거부된다. 여기 오는 것은 손상된 코드뿐이다.
-    (void)pRet;
+    const short n2 = OP.n2;
+    const ValueRef pFunName = GetVarPtr1(OP);
     if (pFunName.GetType() == VAR_STRING) SetErrorFormat(RTE_CALL_NAMED, pFunName->_str->_str.c_str());
     else SetError(RTE_CALL_INVALID);
 
     if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n2))
         _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n2);
     return false;
-}
-
-NEOS_FORCEINLINE bool handle_PTRCALL2(const SVMOperation& OP) {
-    return handle_PTRCALL2_impl(OP.n2, GetVarPtr1(OP),
-        (OP.argFlag & NEOS_OP_CALL_NORESULT) ? nullptr : GetVarRaw3(OP));
-}
-
-NEOS_FORCEINLINE bool handle_PTRCALL2_L(const SVMOperation& OP) {
-    return handle_PTRCALL2_impl(OP.n2, GetVarPtr_L(OP.n1),
-        (OP.argFlag & NEOS_OP_CALL_NORESULT) ? nullptr : GetVarRaw_L(OP.n3));
 }
 
 NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {

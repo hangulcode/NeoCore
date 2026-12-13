@@ -18,6 +18,13 @@ layout normally reserves bits 0-3 for an opcode-specific sub-operation, bit 4 fo
 opcode-specific modifier, and bits 7/6/5 for the local-storage selection of
 operands n1/n2/n3. Sub-operation values are independent between opcode families.
 
+Array construction and writes that return a value each use one primary opcode.
+Bits 0-2 select the element type. Array reads and plain scalar stores retain
+their dedicated opcodes. Lists, integer-keyed maps and string-keyed maps each
+have one numeric load opcode. Its sub-operation preserves the checked integer
+or float type for validation, disassembly and accumulating reads. The VM copies
+the eight-byte numeric payload directly.
+
 Direct field instructions for lists of structs use `n1` for the scalar value,
 `n2` for the list and `n3` for a local index. The index always refers to a frame
 slot, so these instructions can use bit 5 along with bits 0-4 to encode the
@@ -117,6 +124,12 @@ Both operands are evaluated left to right; no operand swap is needed for `>` or
 bit, preserving NaN behavior. These seven numeric primary opcodes represent 42
 supported opcode/sub-operation combinations. Definitions in `NeoVMTypedOps.h`
 generate semantic codes and validation/display metadata from shared family lists.
+
+At execution, integer `!=`, `>` and `>=` use `==`, `<=` and `<` respectively
+with the inversion bit toggled. This also applies to branches with an immediate
+integer operand. For floats only `!=` uses inverted equality. Ordered float
+comparisons keep their own handlers because `a > b` and `!(a <= b)` differ
+when either operand is NaN.
 
 Generic comparisons use one value family and one branch family, with a local-only
 branch variant. Vector2/3/4 arithmetic uses one family per dimension and the shared
@@ -291,13 +304,12 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0170` only. It adds direct
-field instructions for lists of structs and retains the writable capture
-metadata. Recompile modules built with `0169` or earlier from
-source before loading them. The outer image container with the static type
-table remains at version 4. Enum type entries store member names and signed
-64-bit codes. Source mappings mark shared helpers so their
-failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
+The compiler and loader use backend image version `0171` only. The new
+opcode numbering and sub-operations require recompiling modules built
+with `0170` or earlier from source. The outer image container with the
+static type table remains at version 4. Enum type entries store member
+names and signed 64-bit codes. Source mappings mark shared helpers so
+their failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and
 unused table-update helpers have been removed. Compound writes to collection elements
 emit a read, arithmetic operation and ordinary write. WREF pairs only with
@@ -1095,7 +1107,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0170`. Existing `map.get` calls must be
+backend version `0171`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

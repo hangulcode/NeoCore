@@ -400,7 +400,6 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		case NOP_PTRCALL:
 		case NOP_PTRCALL_L: outgoing = op.n3; break;
 		case NOP_PTRCALL2:
-		case NOP_PTRCALL2_L:
 		case NOP_NATIVECALL: outgoing = op.n2; break;
 		case NOP_APICALL: outgoing = op.n3; break;
 		default: break;
@@ -981,13 +980,6 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         const bool rowOp = IsRowOperation(op.op);
         const OperationCode checkedCode = (op.op == NOP_MOV || op.op == NOP_LOADK || op.op == NOP_VAR_CLEAR)
             ? static_cast<OperationCode>(op.op) : OperandLayoutCode(op);
-        // 창 슬롯(지역 배치 밖)은 호출 계획이 종류를 정한다. 고정 숫자 명령은 payload만 쓰므로 창 목적지를 받아들인다.
-        if (IsFixedArithmetic(op) && !((op.argFlag & L1) && op.n1 >= fun._localAddCount))
-        {
-            const SlotKind actual = FindSlotKind((op.argFlag & L1) ? fun._storage : globalStorage, op.n1);
-            const SlotKind expected = op.op == NOP_F64_FIXED ? SlotKind::Float : SlotKind::Int;
-            if (actual != expected) return reject("Invalid fixed storage destination");
-        }
         if (immediateMove)
         {
             // 즉값은 숫자 슬롯에만 쓴다. 소유 참조 슬롯에 payload를 덮어쓰는 이미지는 거부한다.
@@ -1136,6 +1128,41 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
                 if (value < 0 || value >= fun._stackSlotCount) return reject("Invalid local operand");
             } else if ((writes & (1u << n)) ? !IsGlobalVariable(value) : !IsGlobalOperand(value))
                 return reject("Invalid global operand");
+        }
+        // 범위를 확인한 뒤 반환 슬롯(0)까지 포함해 고정 타입을 검사한다. 호출 창의 타입은 호출 계획이 정한다.
+        const auto matches = [&](int slot, bool local, VAR_TYPE expected)
+        {
+            if (local && slot >= fun._localAddCount) return true;
+            return (local ? fun._slotTypes[slot] : globalTypes[ConstantBase() + slot]) == expected;
+        };
+        const bool numberLoad = op.op == NOP_LIST_NUMBER_LOAD || op.op == NOP_MAP_INT_NUMBER_LOAD || op.op == NOP_MAP_STR_NUMBER_LOAD;
+        if (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH || numberLoad)
+        {
+            const bool floating = numberLoad ? OperationSubCode(op.Code()) == 1 : op.op == NOP_F64_ARITH;
+            if (!matches(op.n1, (op.argFlag & L1) != 0, floating ? VAR_FLOAT : VAR_INT))
+                return reject("Invalid fixed storage destination");
+        }
+        if (op.op == NOP_ARRAY_NEW || op.op == NOP_ARRAY_SET)
+        {
+            // 등록된 세부 명령끼리 바뀌어도 입력과 결과의 슬롯 타입이 다르면 실행 전에 거부한다.
+            VAR_TYPE element;
+            switch (static_cast<NeoArrayElementType>(OperationSubCode(op.Code())))
+            {
+#define NEOCORE_ARRAY_VALUE_TYPE(T, E, S, D, V) case NeoArrayElementType::E: element = V; break;
+            NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_VALUE_TYPE)
+#undef NEOCORE_ARRAY_VALUE_TYPE
+            default: return reject("Invalid array element type");
+            }
+            if (op.op == NOP_ARRAY_NEW)
+            {
+                if (!matches(op.n1, (op.argFlag & L1) != 0, VAR_ARRAY) ||
+                    !matches(op.n2, (op.argFlag & L2) != 0, VAR_INT) ||
+                    !matches(op.n3, (op.argFlag & L3) != 0, element))
+                    return reject("Invalid array creation operands");
+            }
+            else if (!matches(op.n1, (op.argFlag & L1) != 0, element) || !matches(op.n2, true, element) ||
+                !matches(op.n2 + 1, true, VAR_ARRAY) || !matches(op.n2 + 2, true, VAR_INT))
+                return reject("Invalid array write operands");
         }
         if (rowOp && !ValidRowOperands(*this, fun, op)) return reject("Invalid scalar row operands");
         // 고정 숫자 슬롯에 다른 타입을 쓰는 이미지는 실행 전에 거부한다.
@@ -1325,9 +1352,6 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 
 		case NOP_CALL:         if (!noResult && (f & L3)) to = NOP_CALL_L;           break;
 		case NOP_PTRCALL:      if ((f & (L1|L2)) == (L1|L2)) to = NOP_PTRCALL_L;     break;
-		case NOP_PTRCALL2:
-			if ((f & L1) && (noResult || (f & L3))) to = NOP_PTRCALL2_L;
-			break;
 		case NOP_RETURN:       if (!noResult && (f & L1)) to = NOP_RETURN_L;         break;
 		case NOP_CLT_READ:     if ((f & (L1|L2|L3)) == (L1|L2|L3)) to = NOP_CLT_READ_L;  break;
 		case NOP_CLT_MOV:      if ((f & (L1|L2|L3)) == (L1|L2|L3)) to = NOP_CLT_MOV_L;   break;
@@ -1381,8 +1405,10 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		}
 		// 숫자 계열은 (기본 opcode, 세부 연산, 제자리 여부)를 한 바이트 런타임 opcode로 펼친다.
 		// 디스패치 루프가 switch 한 번으로 고르고, 표기는 NormalizeRuntimeOp이 되돌린다.
-		const eNOperation runtime = RuntimeOpcode(ArithmeticMeaning(op.Code()), IsArithmeticUpdate(op));
+		const OperationCode meaning = CanonicalComparison(op.Code());
+		const eNOperation runtime = RuntimeOpcode(meaning, IsArithmeticUpdate(op));
 		if (runtime == NOP_NONE) continue;
+		if (meaning != op.Code()) op.argFlag ^= NEOS_OP_COMPARE_INVERT;
 		op.op = runtime;
 		// 오른쪽이 16비트 정수 상수(정적 풀)면 n3에 값을 넣은 즉값 형식으로 바꾼다. 상수 슬롯 적재와
 		// 위치 해독이 사라진다. 검증은 이 단계 전에 끝났다.
@@ -1412,6 +1438,8 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		{
 			SVMOperation& op = code[i];
 			if (op.op != NOP_RT_JMP_I64_EQ && op.op != NOP_RT_JMP_F64_LT) continue;
+			// 같은 실행 명령을 쓰게 된 !=는 기존과 같은 명령 예산 단위를 유지한다.
+			if (op.op == NOP_RT_JMP_I64_EQ && OperationSubCode(op.Code()) != static_cast<u8>(ComparisonOp::Equal)) continue;
 			const int target = i + 1 + op.n1;
 			if (target < 0 || target >= opCount || owners[target] != owners[i] || code[target].op != NOP_JMP_FOR) continue;
 			op.op = op.op == NOP_RT_JMP_I64_EQ ? NOP_RT_JMP_I64_EQ_TO_FOR : NOP_RT_JMP_F64_LT_TO_FOR;
@@ -1506,7 +1534,6 @@ static OperationCode NormalizeLocalOp(OperationCode op, bool* outIsLocal)
 	case NOP_TOINT_L:        base = NOP_TOINT;        break;
 	case NOP_CALL_L:         base = NOP_CALL;         break;
 	case NOP_PTRCALL_L:      base = NOP_PTRCALL;      break;
-	case NOP_PTRCALL2_L:     base = NOP_PTRCALL2;     break;
 	case NOP_RETURN_L:       base = NOP_RETURN;       break;
 	case NOP_CLT_READ_L:     base = NOP_CLT_READ;     break;
 	case NOP_CLT_MOV_L:      base = NOP_CLT_MOV;      break;
@@ -1543,7 +1570,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	// 로드가 펼친 런타임 opcode는 이미지 형식으로 되돌려 같은 표기를 쓴다.
 	NormalizeRuntimeOp(v);
 	v.SetCode(NormalizeLocalOp((OperationCode)v.Code(), &isLocalVariant));
-	const bool fixedStore = IsFixedArithmetic(v);
 	// MOV·LOADK·CLR은 하위 4비트에 정책이나 즉값 종류를 싣는다. 표기 뒤에 정책 이름을 붙인다.
 	const unsigned storageSub = v.argFlag & NEOS_OP_SUB_MASK;
 	const bool storageOp = v.op == NOP_MOV || v.op == NOP_LOADK || v.op == NOP_VAR_CLEAR;
@@ -1873,7 +1899,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	// 로컬 전용 변형이었다는 표시. 같은 명령이지만 실행 경로가 다르다는 걸 볼 수 있게 한다.
 	if (isLocalVariant)
 		outAssembly += "  ;L";
-	if (fixedStore) outAssembly += "  ;fixed";
 	if (storageOp && !immediateMove)
 	{
 		outAssembly += "  ;";

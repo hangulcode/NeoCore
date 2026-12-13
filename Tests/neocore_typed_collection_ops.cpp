@@ -80,7 +80,7 @@ Outcome Invoke(IRuntime& runtime, InstanceHandle instance, const char* name)
     return result;
 }
 
-std::vector<SVMOperation> Operations(const std::vector<uint8_t>& bytes, bool expand = true)
+std::vector<SVMOperation> Operations(const std::vector<uint8_t>& bytes)
 {
     std::vector<SVMOperation> result;
     if (bytes.size() < sizeof(SNeoVMHeader)) return result;
@@ -90,8 +90,6 @@ std::vector<SVMOperation> Operations(const std::vector<uint8_t>& bytes, bool exp
         static_cast<std::size_t>(header._iCodeSize) > bytes.size() - sizeof(header)) return result;
     result.resize(static_cast<std::size_t>(header._iCodeSize) / sizeof(SVMOperation));
     if (!result.empty()) std::memcpy(result.data(), bytes.data() + sizeof(header), header._iCodeSize);
-    // 퓨전이 제거되어 이미지의 명령이 곧 실행 명령이다. 확장할 묶음이 없다.
-    (void)expand;
     return result;
 }
 
@@ -189,13 +187,25 @@ void Compare(IRuntime& runtime, const char* source, const Outcome& expected, boo
 bool IsRuntimeCall(OperationCode op)
 {
     return op == NOP_CALL || op == NOP_CALL_L || op == NOP_PTRCALL || op == NOP_PTRCALL_L ||
-        op == NOP_PTRCALL2 || op == NOP_PTRCALL2_L || op == NOP_NATIVECALL;
+        op == NOP_PTRCALL2 || op == NOP_NATIVECALL;
 }
 
 bool IsGenericAggregate(OperationCode op)
 {
     return op == NOP_CLT_READ || op == NOP_CLT_READ_L || op == NOP_CLT_READ_STATIC_STRING ||
         op == NOP_CLT_MOV || op == NOP_CLT_MOV_L || op == NOP_CLT_WRITE_REF;
+}
+
+// 원본 이미지의 다른 명령·슬롯 배치를 유지한 채 검증할 명령 하나만 바꾼다.
+void RejectInstruction(IRuntime& runtime, const std::vector<uint8_t>& bytes, std::size_t index,
+    const SVMOperation& changed, const std::string& label)
+{
+    std::vector<uint8_t> malformed = bytes;
+    std::memcpy(malformed.data() + sizeof(SNeoVMHeader) + index * sizeof(changed), &changed, sizeof(changed));
+    Error error;
+    ProgramHandle rejected = runtime.LoadProgram(malformed, &error);
+    Check(!rejected && !error.ok(), label);
+    if (rejected) runtime.DestroyProgram(rejected);
 }
 
 void CheckShape(IRuntime& runtime, const char* source, const std::vector<OperationCode>& required,
@@ -219,7 +229,7 @@ void CheckShape(IRuntime& runtime, const char* source, const std::vector<Operati
             for (OperationCode expected : required)
             {
                 bool found = false;
-                for (const auto& op : operations) found = found || ArithmeticMeaning(op.Code()) == expected;
+                for (const auto& op : operations) found = found || op.Code() == expected;
                 const AggregateOpInfo* info = GetAggregateOpInfo(expected);
                 const TypedOpInfo* scalar = GetTypedOpInfo(expected);
                 Check((info || scalar) && found, std::string(label) + " emits " + (info ? info->name : scalar ? scalar->name : "missing metadata"));
@@ -232,19 +242,44 @@ void CheckShape(IRuntime& runtime, const char* source, const std::vector<Operati
         if (loaded) runtime.DestroyProgram(loaded);
         for (std::size_t i = 0; i < operations.size(); ++i)
         {
-            const AggregateOpInfo* info = GetAggregateOpInfo(operations[i].Code());
+            const SVMOperation& op = operations[i];
+            const bool numberLoad = op.op == NOP_LIST_NUMBER_LOAD ||
+                op.op == NOP_MAP_INT_NUMBER_LOAD || op.op == NOP_MAP_STR_NUMBER_LOAD;
+            // 정수(0)와 실수(1)는 모두 유효하지만 목적지 슬롯의 선언과 다른 쪽을 쓰면 안 된다.
+            if (numberLoad)
+            {
+                SVMOperation bad = op;
+                bad.argFlag ^= 1;
+                Check(GetAggregateOpInfo(bad.Code()) != nullptr, std::string(label) + " alternate numeric load exists");
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " numeric load destination type mismatch rejected");
+            }
+            // 배열의 원소형만 바꾸고 초기값 또는 쓰기 창과 결과 슬롯은 그대로 둔다.
+            const bool arrayOperation = op.op == NOP_ARRAY_NEW || op.op == NOP_ARRAY_SET;
+            if (arrayOperation)
+            {
+                const auto element = static_cast<NeoArrayElementType>(OperationSubCode(op.Code()));
+                const bool floating = element == NeoArrayElementType::Float || element == NeoArrayElementType::Float32;
+                SVMOperation bad = op;
+                if (op.op == NOP_ARRAY_NEW) bad.SetCode(floating ? OP_ARRAY_I64_NEW : OP_ARRAY_F64_NEW);
+                else bad.SetCode(floating ? OP_ARRAY_I64_SET : OP_ARRAY_F64_SET);
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " mismatched array element type rejected");
+            }
+            // 기본 명령이 유효해도 등록되지 않은 세부 명령은 로드할 수 없다.
+            if (arrayOperation || numberLoad)
+            {
+                SVMOperation bad = op;
+                bad.argFlag |= NEOS_OP_SUB_MASK;
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " unknown sub-operation rejected");
+            }
+            const AggregateOpInfo* info = GetAggregateOpInfo(op.Code());
             if (!info || info->shape != AggregateOpShape::Window) continue;
             for (int change = 0; change < 3; ++change)
             {
-                auto altered = Operations(bytes, false);
-                if (change == 0) altered[i].argFlag &= ~NEOS_ARG_N2_LOCAL;
-                else if (change == 1) altered[i].n2 = 32767;
-                else altered[i].n3 = static_cast<decltype(altered[i].n3)>(info->controlMax + 1);
-                std::vector<uint8_t> malformed = bytes;
-                std::memcpy(malformed.data() + sizeof(SNeoVMHeader), altered.data(), altered.size() * sizeof(SVMOperation));
-                ProgramHandle rejected = runtime.LoadProgram(malformed, &error);
-                Check(!rejected && !error.ok(), std::string(label) + " invalid input window/control rejected");
-                if (rejected) runtime.DestroyProgram(rejected);
+                SVMOperation bad = op;
+                if (change == 0) bad.argFlag &= ~NEOS_ARG_N2_LOCAL;
+                else if (change == 1) bad.n2 = 32767;
+                else bad.n3 = static_cast<decltype(bad.n3)>(info->controlMax + 1);
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " invalid input window/control rejected");
             }
         }
     }
@@ -308,6 +343,35 @@ void Shapes(IRuntime& runtime, bool debug)
             Check(reads == 0 && writes == 5 && lookups == 1, "discarded writes set each component without extracting a result");
         }
     }
+    // 목록 읽기와 덧셈 결과를 타입이 다른 두 번째 인자나 bool 반환 슬롯(0)에 쓸 수 없다.
+    {
+        const char* source = "export bool AddInt(list<int> a,float b){return a[0]+1>0;}"
+            "export bool AddFloat(list<float> a,int b){return a[0]+1.0>0.0;}";
+        std::vector<uint8_t> bytes;
+        NeoCore::StaticCompileResult checked;
+        if (CompileImage(runtime, source, debug, bytes, checked))
+        {
+            Error error;
+            ProgramHandle loaded = runtime.LoadProgram(bytes, &error);
+            Check(bool(loaded) && error.ok(), "numeric destination image loads: " + error.message);
+            if (loaded) runtime.DestroyProgram(loaded);
+            const auto operations = Operations(bytes);
+            int additions = 0, loads = 0;
+            for (std::size_t i = 0; i < operations.size(); ++i)
+            {
+                SVMOperation bad = operations[i];
+                if (bad.Code() == OP_I64_ADD || bad.Code() == OP_F64_ADD) ++additions;
+                else if (bad.op == NOP_LIST_NUMBER_LOAD) ++loads;
+                else continue;
+                bad.argFlag |= NEOS_ARG_N1_LOCAL;
+                bad.n1 = 2;
+                RejectInstruction(runtime, bytes, i, bad, "destination of wrong numeric type rejected");
+                bad.n1 = 0;
+                RejectInstruction(runtime, bytes, i, bad, "numeric write to boolean return slot rejected");
+            }
+            Check(additions == 2 && loads == 2, "integer and floating-point load and addition destinations checked");
+        }
+    }
     struct NumericShape { const char* operation; OperationCode op; };
     const NumericShape numeric[] = {
         {"%",OP_I64_MOD},{"&",OP_I64_AND},{"|",OP_I64_OR},
@@ -321,7 +385,7 @@ void Shapes(IRuntime& runtime, bool debug)
             NeoCore::StaticCompileResult checked;
             if (!CompileImage(runtime, source.c_str(), debug, bytes, checked)) continue;
             int count = 0;
-            for (const auto& op : Operations(bytes)) if (ArithmeticMeaning(op.Code()) == shape.op) ++count;
+            for (const auto& op : Operations(bytes)) if (op.Code() == shape.op) ++count;
             Check(count == 1, std::string("dedicated scalar integer operation ") + shape.operation);
         }
     }
@@ -350,18 +414,30 @@ void Shapes(IRuntime& runtime, bool debug)
                 "struct replacement requires no in-place assignment helper");
         }
     }
+    CheckShape(runtime, "export int Probe(list<int> l,int i){return l[i];}",
+        {OP_LIST_I64_LOAD}, debug, "integer list load");
+    CheckShape(runtime, "export float Probe(list<float> l,int i){return l[i];}",
+        {OP_LIST_F64_LOAD}, debug, "float list load");
+    CheckShape(runtime, "export int Probe(array<int> a){return ++a[0];}",
+        {OP_ARRAY_I64_SET}, debug, "integer array increment returns stored value");
+    CheckShape(runtime, "export float Probe(array<float> a){return ++a[0];}",
+        {OP_ARRAY_F64_SET}, debug, "float array increment returns stored value");
+    CheckShape(runtime, "export int Probe(int n){array32<int> a=array32<int>(n,7);a[0]=9;return a[0];}",
+        {OP_ARRAY_I32_NEW,NOP_ARRAY_I32_GET,NOP_ARRAY_I32_STORE}, debug, "int32 array primitive shape");
+    CheckShape(runtime, "export float Probe(int n){array32<float> a=array32<float>(n,1.5);a[0]=2.5;return a[0];}",
+        {OP_ARRAY_F32_NEW,NOP_ARRAY_F32_GET,NOP_ARRAY_F32_STORE}, debug, "float32 array primitive shape");
     CheckShape(runtime, "export int Probe(int n){array<int> a=array<int>(n,7);a[0]=9;return a[0];}",
-        {NOP_ARRAY_I64_NEW,NOP_ARRAY_I64_GET,NOP_ARRAY_I64_STORE}, debug, "int array primitive shape");
+        {OP_ARRAY_I64_NEW,NOP_ARRAY_I64_GET,NOP_ARRAY_I64_STORE}, debug, "int array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<float> a=array<float>(n,1.5);a[0]=2.5;return a[0];}",
-        {NOP_ARRAY_F64_NEW,NOP_ARRAY_F64_GET,NOP_ARRAY_F64_STORE}, debug, "float array primitive shape");
+        {OP_ARRAY_F64_NEW,NOP_ARRAY_F64_GET,NOP_ARRAY_F64_STORE}, debug, "float array primitive shape");
     CheckShape(runtime, "export bool Probe(int n){array<bool> a=array<bool>(n,true);a[0]=false;return a[0];}",
-        {NOP_ARRAY_BOOL_NEW,NOP_ARRAY_BOOL_GET,NOP_ARRAY_BOOL_STORE}, debug, "bool array primitive shape");
+        {OP_ARRAY_BOOL_NEW,NOP_ARRAY_BOOL_GET,NOP_ARRAY_BOOL_STORE}, debug, "bool array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<Vector2> a=array<Vector2>(n,Vector2(1,2));a[0]=Vector2(3,4);a[0].x+=2;return a[0].y;}",
-        {NOP_ARRAY_V2_NEW,NOP_ARRAY_V2_GET,NOP_ARRAY_V2_SET,NOP_V2_GET,NOP_V2_SET}, debug, "vector2 array primitive shape");
+        {OP_ARRAY_V2_NEW,NOP_ARRAY_V2_GET,OP_ARRAY_V2_SET,NOP_V2_GET,NOP_V2_SET}, debug, "vector2 array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<Vector3> a=array<Vector3>(n,Vector3(1,2,3));a[0]=Vector3(3,4,5);return a[0].z;}",
-        {NOP_ARRAY_V3_NEW,NOP_ARRAY_V3_GET,NOP_ARRAY_V3_SET}, debug, "vector3 array primitive shape");
+        {OP_ARRAY_V3_NEW,NOP_ARRAY_V3_GET,OP_ARRAY_V3_SET}, debug, "vector3 array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<Vector4> a=array<Vector4>(n,Vector4(1,2,3,4));a[0]=Vector4(3,4,5,6);return a[0].w;}",
-        {NOP_ARRAY_V4_NEW,NOP_ARRAY_V4_GET,NOP_ARRAY_V4_SET}, debug, "vector4 array primitive shape");
+        {OP_ARRAY_V4_NEW,NOP_ARRAY_V4_GET,OP_ARRAY_V4_SET}, debug, "vector4 array primitive shape");
 }
 
 void Values(IRuntime& runtime, bool debug)
@@ -506,8 +582,8 @@ void MapCompounds(IRuntime& runtime, bool debug)
         {
             const std::string update = "x" + std::string(operators[operation]) + "m[" + key + "];";
             const std::string shape = "export " + type + " Probe(" + mapType + " m){" + type + " x=12;" + update + "return x;}";
-            const OperationCode read = stringKey ? (floating ? NOP_MAP_STR_F64_LOAD : NOP_MAP_STR_I64_LOAD)
-                : (floating ? NOP_MAP_INT_F64_LOAD : NOP_MAP_INT_I64_LOAD);
+            const OperationCode read = stringKey ? (floating ? OP_MAP_STR_F64_LOAD : OP_MAP_STR_I64_LOAD)
+                : (floating ? OP_MAP_INT_F64_LOAD : OP_MAP_INT_I64_LOAD);
             const OperationCode arithmetic = static_cast<OperationCode>((floating ? OP_F64_ADD : OP_I64_ADD) + (operation << 8));
             // `x += m[k];` 문장은 읽기와 제자리 덧셈이 누적 읽기 한 명령으로 합쳐진다. 다른 연산자는 두 명령 그대로다.
             const OperationCode fused = stringKey ? (floating ? NOP_MAP_STR_F64_LOAD_ADD : NOP_MAP_STR_I64_LOAD_ADD)

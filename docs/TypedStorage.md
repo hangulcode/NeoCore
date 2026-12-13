@@ -110,7 +110,7 @@ natives and the method opcodes for `len`, `contains`, set operations and array
 argument slot of the plan: the runtime leaves that slot in place when it releases
 the window, and the following `MOV` takes ownership of it.
 
-Image version 0170 adds direct access to an `int`, `float` or `bool` field of
+Image version 0170 introduced direct access to an `int`, `float` or `bool` field of
 a script struct in a list. Enum fields use the same storage as `int`. For
 eligible expressions such as `rows[i].hp` and
 `rows[i].active = true`, a single instruction looks up the row and reads or
@@ -164,11 +164,12 @@ or an existing host-facing slow path needs one. Synchronous native-to-script cal
 keep parent registers in a C++ local snapshot per invocation, so nested comparators
 cannot overwrite an outer call's restoration state.
 
-The compiler assigns separate compatible temporary slots and emits fixed
-integer/float arithmetic, copies and immediate stores. Those instructions write
-only the payload, including in fused operations. Numeric declaration values are
-not initialized again in the frame prologue. Reference locals start empty.
-Arguments retain the values installed by the caller.
+The compiler assigns compatible temporary slots. In image version 0171,
+`I64_ARITH` and `F64_ARITH` also cover fixed numeric destinations. The loader
+checks the destination against the slot layout. Arithmetic, numeric copies
+and immediate stores write only the payload, including in fused operations.
+Numeric declarations skip redundant initialization in the frame prologue.
+Reference locals start empty. Arguments retain the values set by the caller.
 
 The compiler records one call plan per call site after the argument expressions
 have finished, so nested argument calls cannot overwrite already evaluated
@@ -340,8 +341,13 @@ current lists; earlier pairs that the profiles no longer showed were removed):
   shared copy of it. The plain `JMP_FOR` and array-read handlers keep their own
   bodies: as join points their fast paths picked up register reloads for the
   worst incoming path.
-- Opcodes stay one byte and instructions eight bytes; the runtime opcode space is
-  nearly full, so a new group has to replace one that the profiles no longer show.
+- Version 0171 keeps one-byte opcodes and eight-byte instructions. The 115
+  base opcodes and 86 `NOP_RT_*` specializations use 201 of the 255 values
+  allowed by `NOP_MAX <= 255`, leaving 54 available. The 31 reclaimed values
+  come from merging array creation and writes that return a value (14),
+  numeric list and map loads (3), and fixed arithmetic (2), removing the
+  unreachable `PTRCALL2_L` specialization (1), and reusing the
+  [comparison inversion bit](StaticTyping.md#implementation-boundary) (11).
 
 Scalar array bodies inlined in the dispatch loop report failures through one
 out-of-line function, and the inlined float-to-int conversion and `int32` range

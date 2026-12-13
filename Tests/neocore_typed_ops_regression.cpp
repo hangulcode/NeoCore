@@ -120,7 +120,7 @@ static int CountTyped(const std::vector<SVMOperation>& operations, OperationCode
 {
     int count = 0;
     for (const auto& operation : operations)
-        if (GetTypedOpInfo(operation.Code()) && (only == NOP_NONE || only == ArithmeticMeaning(operation.Code()))) ++count;
+        if (GetTypedOpInfo(operation.Code()) && (only == NOP_NONE || only == operation.Code())) ++count;
     return count;
 }
 
@@ -336,6 +336,14 @@ static void Comparisons(IRuntime* runtime, bool debug)
         }
     }
 
+    // 즉값의 양쪽 경계와 NaN을 함께 사용해 이미 반전된 점프의 조건을 다시 반전하는지 검사한다.
+    Compare(runtime,
+        "export int Probe(){int a=-32768;int b=32767;int n=0;float z=0.0;float nan=z/z;"
+        "if(a!=-32768)n+=1;if(!(a>32767))n+=2;if(a>=-32768)n+=4;"
+        "if(b!=0)n+=8;if(b>0)n+=16;if(!(a>=0))n+=32;"
+        "if(nan!=nan)n+=64;if(!(nan!=nan))n+=128;return n;}",
+        Int(126), nullptr, 0, debug, "inverted immediate integer branches and unordered inequality");
+
     Compare(runtime,
         "int trace=0;int A(){trace=trace*10+1;return 3;}int B(){trace=trace*10+2;return 2;}"
         "export int Probe(){bool first=A()>B();bool second=A()>=B();if(!first||!second)return -1;return trace;}",
@@ -482,7 +490,7 @@ static void Shapes(IRuntime* runtime, bool debug)
             {
                 for (std::size_t index = 0; index < operations.size(); ++index)
                 {
-                    if (ArithmeticMeaning(operations[index].Code()) != shape.expected) continue;
+                    if (operations[index].Code() != shape.expected) continue;
                     for (int change = 0; change < 3; ++change)
                     {
                         std::vector<SVMOperation> altered = operations;
@@ -525,6 +533,40 @@ static void Shapes(IRuntime* runtime, bool debug)
     Check(!imageError.ok() && image.empty(), "ordinary image compiler rejects gated intrinsics");
 }
 
+// 실행 명령은 반전 비트를 공유하지만 디버거는 원래의 비교식과 분기 방향을 보여야 한다.
+static void CheckComparisonDispatch(const std::vector<uint8_t>& bytes, std::size_t index,
+    const SVMOperation& stored, OperationCode relation, bool branch, bool immediate, const std::string& label)
+{
+    struct Mapping { OperationCode relation; eNOperation value, jump, literal; };
+    const Mapping mappings[] = {
+        {OP_I64_NE, NOP_RT_I64_EQ, NOP_RT_JMP_I64_EQ, NOP_RT_JMP_I64_EQ_IMM},
+        {OP_I64_GT, NOP_RT_I64_LE, NOP_RT_JMP_I64_LE, NOP_RT_JMP_I64_LE_IMM},
+        {OP_I64_GE, NOP_RT_I64_LT, NOP_RT_JMP_I64_LT, NOP_RT_JMP_I64_LT_IMM},
+        {OP_F64_NE, NOP_RT_F64_EQ, NOP_RT_JMP_F64_EQ, NOP_NONE}
+    };
+    for (const auto& mapping : mappings)
+    {
+        if (mapping.relation != relation) continue;
+        std::string error;
+        CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &error);
+        Check(program && index < program->code.size(), label + " comparison dispatch: " + error);
+        if (!program) return;
+        if (index < program->code.size())
+        {
+            SVMOperation op = program->code[index];
+            const eNOperation expected = immediate ? mapping.literal : branch ? mapping.jump : mapping.value;
+            Check(op.op == expected && ((op.argFlag ^ stored.argFlag) & NEOS_OP_COMPARE_INVERT) != 0,
+                label + " canonical comparison toggles the inversion flag");
+            // 즉값은 상수 슬롯 번호 대신 실제 값이 n3에 남는다.
+            Check(NormalizeRuntimeOp(op) && op.argFlag == stored.argFlag && op.op == stored.op &&
+                op.n1 == stored.n1 && op.n2 == stored.n2 && op.n3 == (immediate ? 7 : stored.n3),
+                label + " debugger recovers original comparison and operands");
+        }
+        program->Release();
+        return;
+    }
+}
+
 static void ComparisonShapes(IRuntime* runtime, bool debug)
 {
     struct Shape { const char* type; const char* relation; OperationCode op; bool inverted; };
@@ -547,13 +589,15 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
             "comparison branch descriptor treats n1 as offset");
         if (!jumpInfo) continue;
 
-        for (int form = 0; form < 6; ++form)
+        const int forms = PrimaryOperation(shape.op) == NOP_I64_COMPARE ? 8 : 6;
+        for (int form = 0; form < forms; ++form)
         {
             const bool branch = form >= 2;
-            const bool negated = form == 1 || form == 3;
+            const bool immediate = form >= 6;
+            const bool negated = form == 1 || form == 3 || form == 7;
             const std::string label = std::string(shape.type) + " " + shape.relation +
                 " form=" + std::to_string(form) + " debug=" + std::to_string(debug);
-            std::string condition = "a" + std::string(shape.relation) + "b";
+            std::string condition = "a" + std::string(shape.relation) + (immediate ? "7" : "b");
             if (negated) condition = "!(" + condition + ")";
             else if (form == 4) condition = "!!(" + condition + ")";
             std::string source = "export " + std::string(branch ? "int" : "bool") + " Probe(" +
@@ -591,6 +635,7 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
             for (std::size_t index = 0; index < operations.size(); ++index)
             {
                 if (operations[index].Code() != expected) continue;
+                CheckComparisonDispatch(bytes, index, operations[index], shape.op, branch, immediate, label);
                 const bool invert = (operations[index].argFlag & NEOS_OP_COMPARE_INVERT) != 0;
                 // if는 거짓일 때 건너뛰고, while의 뒤쪽 비교는 참일 때 본문으로 돌아간다.
                 const bool jumpWhenFalse = branch && form != 5;

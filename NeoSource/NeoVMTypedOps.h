@@ -46,48 +46,17 @@
     X(OP_V##D##_MUL, NOP_V##D##_ARITH, ArithmeticOp::Mul, "V" #D "_MUL", "v" #D "mul", 2, Binary, D, 0) \
     X(OP_V##D##_DIV, NOP_V##D##_ARITH, ArithmeticOp::Div, "V" #D "_DIV", "v" #D "div", 2, Binary, D, 0)
 
-#define NEOCORE_ARRAY_OPS(X, TYPE, SUFFIX, D) \
-    X(NOP_ARRAY_##TYPE##_NEW, "ARRAY_" #TYPE "_NEW", "a" SUFFIX "new", 2, Binary, D, 0) \
-    X(NOP_ARRAY_##TYPE##_GET, "ARRAY_" #TYPE "_GET", "a" SUFFIX "get", 2, Binary, D, 0) \
-    X(NOP_ARRAY_##TYPE##_SET, "ARRAY_" #TYPE "_SET", "a" SUFFIX "set", 3, Window, D, 0)
-
-// 맵은 저장소를 공유한다. 뒤 인자의 부작용이 있을 때만 입력의 정체성을 보존한다. 존재 검사·집합 연산 같은
-// 메서드는 명령이 아니라 내장 API 호출이다(NeoCoreApiTable.inc).
-#define NEOCORE_IDENTITY_OPS(X) \
-    X(NOP_MAP_I64_READ, "MAP_I64_READ", "miread", 2, Binary, 0, 0) \
-    X(NOP_MAP_STRING_READ, "MAP_STRING_READ", "msread", 2, Binary, 0, 0)
-
-// 스칼라 접근은 저장소와 원소 타입을 컴파일 때 확정한다. Store는 n1[ n2 ] = n3이다.
-#define NEOCORE_SCALAR_ACCESS_FOR(X, OWNER, VALUE, SUFFIX) \
-    X(NOP_##OWNER##_##VALUE##_LOAD, #OWNER "_" #VALUE "_LOAD", SUFFIX "load", 2, Binary, 0, 0) \
-    X(NOP_##OWNER##_##VALUE##_STORE, #OWNER "_" #VALUE "_STORE", "", 3, Store, 0, 0)
-
-// 누적 읽기 n1 += n2[n3]. 컴파일러가 `x += c[k];` 문장의 읽기와 제자리 덧셈을 하나로 합칠 때 낸다.
-// 접미사에 load가 들어 있어 저장 종류 추론이 읽기와 같은 규칙(n1 = 원소 종류)을 적용한다.
-#define NEOCORE_SCALAR_ACCUMULATE_FOR(X, OWNER, VALUE, SUFFIX) \
-    X(NOP_##OWNER##_##VALUE##_LOAD_ADD, #OWNER "_" #VALUE "_LOAD_ADD", SUFFIX "loadadd", 2, Binary, 0, 0)
-
-#define NEOCORE_SCALAR_ACCESS_OPS(X) \
-    NEOCORE_SCALAR_ACCESS_FOR(X, LIST, I64, "li") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, LIST, F64, "lf") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, LIST, BOOL, "lb") \
-    NEOCORE_SCALAR_ACCUMULATE_FOR(X, LIST, I64, "li") \
-    NEOCORE_SCALAR_ACCUMULATE_FOR(X, LIST, F64, "lf") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, MAP_INT, I64, "mii") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, MAP_INT, F64, "mif") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, MAP_INT, BOOL, "mib") \
-    NEOCORE_SCALAR_ACCUMULATE_FOR(X, MAP_INT, I64, "mii") \
-    NEOCORE_SCALAR_ACCUMULATE_FOR(X, MAP_INT, F64, "mif") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, MAP_STR, I64, "msi") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, MAP_STR, F64, "msf") \
-    NEOCORE_SCALAR_ACCESS_FOR(X, MAP_STR, BOOL, "msb") \
-    NEOCORE_SCALAR_ACCUMULATE_FOR(X, MAP_STR, I64, "msi") \
-    NEOCORE_SCALAR_ACCUMULATE_FOR(X, MAP_STR, F64, "msf") \
-    X(NOP_ARRAY_I64_STORE, "ARRAY_I64_STORE", "", 3, Store, 0, 0) \
-    X(NOP_ARRAY_F64_STORE, "ARRAY_F64_STORE", "", 3, Store, 0, 0) \
-    X(NOP_ARRAY_BOOL_STORE, "ARRAY_BOOL_STORE", "", 3, Store, 0, 0) \
-    X(NOP_ARRAY_I32_STORE, "ARRAY_I32_STORE", "", 3, Store, 0, 0) \
-    X(NOP_ARRAY_F32_STORE, "ARRAY_F32_STORE", "", 3, Store, 0, 0)
+// 배열 생성과 결과를 돌려주는 쓰기는 원소형을 하위 비트에 넣는다. 읽기는 전용 명령을 유지한다.
+// NeoArrayElementType 순서대로 코드 상수, 검증 정보와 실행 분기를 함께 생성한다.
+#define NEOCORE_ARRAY_ELEMENTS(X) \
+    X(BOOL, Bool,    "b",   0, VAR_BOOL) \
+    X(I64,  Int,     "i64", 0, VAR_INT) \
+    X(F64,  Float,   "f64", 0, VAR_FLOAT) \
+    X(V2,   Vector2, "v2",  2, VAR_VEC) \
+    X(V3,   Vector3, "v3",  3, VAR_VEC3) \
+    X(V4,   Vector4, "v4",  4, VAR_VEC4) \
+    X(I32,  Int32,   "i32", 0, VAR_INT) \
+    X(F32,  Float32, "f32", 0, VAR_FLOAT)
 
 #define NEOCORE_AGGREGATE_BASE_OPS(X) \
     NEOCORE_VECTOR_PRIMARY_OPS(X, 2, Binary) \
@@ -95,16 +64,26 @@
     NEOCORE_VECTOR_PRIMARY_OPS(X, 4, Window) \
     X(NOP_CELL_NEW, "CELL_NEW", "cellnew", 1, Unary, 0, 0) \
     X(NOP_CELL_GET, "CELL_GET", "cellget", 1, Unary, 0, 0) \
-    X(NOP_CELL_SET, "CELL_SET", "cellset", 2, Binary, 0, 0) \
-    NEOCORE_ARRAY_OPS(X, I64, "i64", 0) \
-    NEOCORE_ARRAY_OPS(X, F64, "f64", 0) \
-    NEOCORE_ARRAY_OPS(X, BOOL, "b", 0) \
-    NEOCORE_ARRAY_OPS(X, V2, "v2", 2) \
-    NEOCORE_ARRAY_OPS(X, V3, "v3", 3) \
-    NEOCORE_ARRAY_OPS(X, V4, "v4", 4) \
-    NEOCORE_ARRAY_OPS(X, I32, "i32", 0) \
-    NEOCORE_ARRAY_OPS(X, F32, "f32", 0) \
-    NEOCORE_IDENTITY_OPS(X)
+    X(NOP_CELL_SET, "CELL_SET", "cellset", 2, Binary, 0, 0)
+
+// 맵은 저장소를 공유한다. 뒤 인자의 부작용이 있을 때만 입력의 정체성을 보존한다. 존재 검사·집합 연산 같은
+// 메서드는 명령이 아니라 내장 API 호출이다(NeoCoreApiTable.inc).
+#define NEOCORE_IDENTITY_OPS(X) \
+    X(NOP_MAP_I64_READ, "MAP_I64_READ", "miread", 2, Binary, 0, 0) \
+    X(NOP_MAP_STRING_READ, "MAP_STRING_READ", "msread", 2, Binary, 0, 0)
+
+// 숫자 읽기는 저장소마다 8바이트를 그대로 복사한다. 쓰기와 누적은 원소형에 따라 처리한다.
+#define NEOCORE_SCALAR_OWNERS(X) \
+    X(LIST,    0, "l") \
+    X(MAP_INT, 1, "mi") \
+    X(MAP_STR, 2, "ms")
+
+#define NEOCORE_ARRAY_STORE_OPS(X) \
+    X(NOP_ARRAY_I64_STORE, "ARRAY_I64_STORE", "", 3, Store, 0, 0) \
+    X(NOP_ARRAY_F64_STORE, "ARRAY_F64_STORE", "", 3, Store, 0, 0) \
+    X(NOP_ARRAY_BOOL_STORE, "ARRAY_BOOL_STORE", "", 3, Store, 0, 0) \
+    X(NOP_ARRAY_I32_STORE, "ARRAY_I32_STORE", "", 3, Store, 0, 0) \
+    X(NOP_ARRAY_F32_STORE, "ARRAY_F32_STORE", "", 3, Store, 0, 0)
 
 #define NEOCORE_VECTOR_ARITHMETIC_FAMILIES(X) \
     NEOCORE_VECTOR_ARITHMETIC_OPS(X, 2) \
@@ -127,8 +106,14 @@
     X(I64, ADD, Add) X(I64, SUB, Sub) X(I64, MUL, Mul) X(I64, AND, BitAnd) X(I64, OR, BitOr) \
     X(I64, XOR, BitXor) X(I64, SHL, ShiftLeft) X(I64, SHR, ShiftRight)
 // 비교는 값 형식(NOP_RT_T_NAME)과 점프 형식(NOP_RT_JMP_T_NAME)을 만든다. 반전 비트는 argFlag에 남는다.
-#define NEOCORE_RUNTIME_COMPARE(X, T) \
-    X(T, EQ, Equal) X(T, LT, Less) X(T, LE, LessEqual) X(T, NE, NotEqual) X(T, GT, Greater) X(T, GE, GreaterEqual)
+// 정수의 !=, >, >=와 실수의 !=는 반전 비트로 표현한다. NaN 때문에 실수 >, >=는 독립 명령이다.
+#define NEOCORE_RUNTIME_COMPARE_BASE(X, T) \
+    X(T, EQ, Equal) X(T, LT, Less) X(T, LE, LessEqual)
+#define NEOCORE_RUNTIME_COMPARE_FLOAT(X, T) \
+    NEOCORE_RUNTIME_COMPARE_BASE(X, T) X(T, GT, Greater) X(T, GE, GreaterEqual)
+#define NEOCORE_RUNTIME_COMPARE(X) \
+    NEOCORE_RUNTIME_COMPARE_BASE(X, I64) \
+    NEOCORE_RUNTIME_COMPARE_FLOAT(X, F64)
 
 // 로드 시 인접한 두 명령을 한 디스패치로 실행하는 쌍 명령 목록. 첫 명령의 opcode만 NOP_RT_PAIR_NAME으로
 // 바뀌고 둘째 명령은 바로 뒤에 그대로 남는다. 둘째로 들어오는 점프는 둘째만 실행하고, 둘째가 다시 다음 쌍의

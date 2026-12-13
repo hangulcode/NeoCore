@@ -609,10 +609,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		// 저장형은 이름이나 실행 중 태그가 아니라 프런트엔드 계약과 임시 슬롯 배치로 결정한다.
 		// 복사·해제 정책은 명령의 하위 4비트에 실어 VM이 실행 중 배치표를 읽지 않게 한다.
 		const StoragePolicy destinationPolicy = PolicyOf(destinationKind);
-		if ((v.op == NOP_I64_ARITH && destinationKind == SlotKind::Int) ||
-			(v.op == NOP_F64_ARITH && destinationKind == SlotKind::Float))
-			v.op = v.op == NOP_I64_ARITH ? NOP_I64_FIXED : NOP_F64_FIXED;
-		else if (slotMove)
+		if (slotMove)
 		{
 			const StoragePolicy sourcePolicy = PolicyOf(sourceKind);
 			if (destinationPolicy != StoragePolicy::Boxed && sourcePolicy == destinationPolicy)

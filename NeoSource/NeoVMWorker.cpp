@@ -2268,29 +2268,28 @@ void CNeoVMWorker::JumpAsyncMsg()
 	m_pCur->m_sAsyncResumeCodePtrs.push_back(resume);
 	SetCodePtr(sizeof(SVMOperation));
 }
-// 원소 읽기·쓰기는 루프 안에, 생성은 루프 밖 ExecuteColdOp에 둔다.
+// 자주 쓰는 읽기와 결과를 버리는 쓰기는 전용 명령을 유지한다. 생성과 값 반환 쓰기는 루프 밖에서 원소형을 고른다.
 #define NEOCORE_ARRAY_ACCESS_DISPATCH(NAME, ELEMENT) \
-		case NOP_ARRAY_##NAME##_GET: TypedArrayGet<NeoArrayElementType::ELEMENT>(OP); break; \
-		case NOP_ARRAY_##NAME##_SET: TypedArraySet<NeoArrayElementType::ELEMENT>(OP); break;
-#define NEOCORE_ARRAY_COLD_DISPATCH(NAME, ELEMENT) \
-		case NOP_ARRAY_##NAME##_NEW: TypedArrayNew<NeoArrayElementType::ELEMENT>(OP); break;
-#define NEOCORE_SCALAR_CONTAINER_DISPATCH(OWNER, INDEX, TYPE, TAG) \
-        case NOP_##OWNER##_##TYPE##_LOAD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoad<INDEX, TAG>(a, b, c); } break; \
+        case NOP_ARRAY_##NAME##_GET: TypedArrayGet<NeoArrayElementType::ELEMENT>(OP); break;
+#define NEOCORE_SCALAR_LOAD(OWNER, INDEX, TYPE, BOOLEAN) \
+        case NOP_##OWNER##_##TYPE##_LOAD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoad<INDEX, BOOLEAN>(a, b, c, OP); } break;
+#define NEOCORE_SCALAR_STORE(OWNER, INDEX, TYPE, TAG) \
         case NOP_##OWNER##_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerStore<INDEX, TAG>(a, b, c); } break;
 #define NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, TYPE, TAG) \
         case NOP_##OWNER##_##TYPE##_LOAD_ADD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoadAdd<INDEX, TAG>(a, b, c); } break;
-#define NEOCORE_SCALAR_OWNER_DISPATCH(OWNER, INDEX) \
-        NEOCORE_SCALAR_CONTAINER_DISPATCH(OWNER, INDEX, I64, VAR_INT) \
-        NEOCORE_SCALAR_CONTAINER_DISPATCH(OWNER, INDEX, F64, VAR_FLOAT) \
-        NEOCORE_SCALAR_CONTAINER_DISPATCH(OWNER, INDEX, BOOL, VAR_BOOL) \
+#define NEOCORE_SCALAR_OWNER_DISPATCH(OWNER, INDEX, SUFFIX) \
+        NEOCORE_SCALAR_LOAD(OWNER, INDEX, NUMBER, false) \
+        NEOCORE_SCALAR_STORE(OWNER, INDEX, I64, VAR_INT) \
+        NEOCORE_SCALAR_STORE(OWNER, INDEX, F64, VAR_FLOAT) \
+        NEOCORE_SCALAR_LOAD(OWNER, INDEX, BOOL, true) \
+        NEOCORE_SCALAR_STORE(OWNER, INDEX, BOOL, VAR_BOOL) \
         NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, I64, VAR_INT) \
         NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, F64, VAR_FLOAT)
 #define NEOCORE_SCALAR_ARRAY_STORE(TYPE, ELEMENT) \
         case NOP_ARRAY_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarArrayStore<NeoArrayElementType::ELEMENT>(a, b, c); } break;
 // int·float·bool 배열의 읽기는 루프 안에서 끝낸다. 값을 돌려주는 SET과 나머지 원소 형식은 루프 밖 함수를 쓴다.
 #define NEOCORE_SCALAR_ARRAY_ACCESS(NAME, ELEMENT) \
-		case NOP_ARRAY_##NAME##_GET: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarArrayLoad<NeoArrayElementType::ELEMENT>(a, b, c); } break; \
-		case NOP_ARRAY_##NAME##_SET: TypedArraySet<NeoArrayElementType::ELEMENT>(OP); break;
+		case NOP_ARRAY_##NAME##_GET: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarArrayLoad<NeoArrayElementType::ELEMENT>(a, b, c); } break;
 
 // 드문 명령의 처리. 디스패치 루프를 작게 유지하려고 루프 밖에 둔다. 실행을 멈춰야 하면 true를 돌려준다.
 // 뜨거운 명령의 목록은 벤치·스모크의 동적 계측과 게임 스크립트의 정적 빈도로 정했다(RunInternal 참조).
@@ -2330,15 +2329,13 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_JMP_RANGE_OUTSIDE_L: if (IsRangeInside(OP, true) == false) SetComparisonJump(OP.n1); break;
 	case NOP_CLT_WRITE_REF: handle_CLT_WRITE_REF(OP); break;
 	// 펼치지 못한 조합은 세부 연산을 실행 중 고르는 기존 경로로 간다.
-	case NOP_I64_ARITH: handle_I64_ARITH<false>(OP); break;
-	case NOP_F64_ARITH: handle_F64_ARITH<false>(OP); break;
+	case NOP_I64_ARITH: handle_I64_ARITH(OP); break;
+	case NOP_F64_ARITH: handle_F64_ARITH(OP); break;
 	case NOP_NUM_CONVERT: handle_NUM_CONVERT(OP); break;
 	case NOP_I64_COMPARE: handle_I64_COMPARE(OP); break;
 	case NOP_F64_COMPARE: handle_F64_COMPARE(OP); break;
 	case NOP_JMP_I64_COMPARE: handle_JMP_I64_COMPARE(OP); break;
 	case NOP_JMP_F64_COMPARE: handle_JMP_F64_COMPARE(OP); break;
-	case NOP_I64_FIXED: handle_I64_ARITH<true>(OP); break;
-	case NOP_F64_FIXED: handle_F64_ARITH<true>(OP); break;
 	case NOP_V2_MAKE: TypedVectorMake<2>(OP); break;
 	case NOP_V2_GET: TypedVectorGet<2>(OP); break;
 	case NOP_V2_SET: TypedVectorSet<2>(OP); break;
@@ -2351,14 +2348,8 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_CELL_NEW: TypedCellNew(OP); break;
 	case NOP_CELL_GET: TypedCellGet(OP); break;
 	case NOP_CELL_SET: TypedCellSet(OP); break;
-	NEOCORE_ARRAY_COLD_DISPATCH(I64, Int)
-	NEOCORE_ARRAY_COLD_DISPATCH(F64, Float)
-	NEOCORE_ARRAY_COLD_DISPATCH(BOOL, Bool)
-	NEOCORE_ARRAY_COLD_DISPATCH(V2, Vector2)
-	NEOCORE_ARRAY_COLD_DISPATCH(V3, Vector3)
-	NEOCORE_ARRAY_COLD_DISPATCH(V4, Vector4)
-	NEOCORE_ARRAY_COLD_DISPATCH(I32, Int32)
-	NEOCORE_ARRAY_COLD_DISPATCH(F32, Float32)
+	case NOP_ARRAY_NEW: DispatchArray<true>(OP); break;
+	case NOP_ARRAY_SET: DispatchArray<false>(OP); break;
 	case NOP_V2_ARITH: handle_V2_ARITH(OP); break;
 	case NOP_V3_ARITH: handle_V3_ARITH(OP); break;
 	case NOP_V4_ARITH: handle_V4_ARITH(OP); break;
@@ -2483,7 +2474,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_CALL_L:        pairedOp = &OP;
 		call_local:             handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile); break;
 		case NOP_PTRCALL2:      handle_PTRCALL2(OP); break;
-		case NOP_PTRCALL2_L:    handle_PTRCALL2_L(OP); break;
 		case NOP_NATIVECALL:    handle_NATIVECALL(OP); break;
 		case NOP_APICALL:       handle_APICALL(OP); break;
 		case NOP_RETURN:
@@ -2493,9 +2483,9 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			if (handle_RETURN_L<MODE != RunMode::Fast>(OP, collectProfile)) return true;
 			break;
 		// 타입이 확정된 컨테이너 원소 접근과 맵 조회.
+		NEOCORE_SCALAR_ARRAY_ACCESS(BOOL, Bool)
 		NEOCORE_SCALAR_ARRAY_ACCESS(I64, Int)
 		NEOCORE_SCALAR_ARRAY_ACCESS(F64, Float)
-		NEOCORE_SCALAR_ARRAY_ACCESS(BOOL, Bool)
 		NEOCORE_ARRAY_ACCESS_DISPATCH(V2, Vector2)
 		NEOCORE_ARRAY_ACCESS_DISPATCH(V3, Vector3)
 		NEOCORE_ARRAY_ACCESS_DISPATCH(V4, Vector4)
@@ -2507,9 +2497,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_ROW_STORE: ScalarRowAccess<NOP_ROW_STORE>(OP); break;
 		case NOP_ROW_UPDATE: ScalarRowAccess<NOP_ROW_UPDATE>(OP); break;
 		case NOP_ROW_BOOL: ScalarRowAccess<NOP_ROW_BOOL>(OP); break;
-		NEOCORE_SCALAR_OWNER_DISPATCH(LIST, 0)
-		NEOCORE_SCALAR_OWNER_DISPATCH(MAP_INT, 1)
-		NEOCORE_SCALAR_OWNER_DISPATCH(MAP_STR, 2)
+		NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_OWNER_DISPATCH)
 		NEOCORE_SCALAR_ARRAY_STORE(I64, Int)
 		NEOCORE_SCALAR_ARRAY_STORE(F64, Float)
 		NEOCORE_SCALAR_ARRAY_STORE(BOOL, Bool)
@@ -2533,8 +2521,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 #define NEOCORE_RT_CASE_COMPARE(T, N, S) \
 		case NOP_RT_##T##_##N: T##CompareRT<ComparisonOp::S>(OP); break; \
 		case NOP_RT_JMP_##T##_##N: T##JumpCompareRT<ComparisonOp::S>(OP); break;
-		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_COMPARE, I64)
-		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_COMPARE, F64)
+		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_COMPARE)
 #undef NEOCORE_RT_CASE_COMPARE
 		// 타입이 확정된 범위 점프는 오류가 없어 점프 자체만 한다.
 		case NOP_RT_JMP_I64_RANGE_INSIDE: if (IsRangeInsideRT<false, true>(OP)) SetCodeIncPtr(OP.n1); break;
@@ -2545,7 +2532,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		NEOCORE_RUNTIME_I64_IMM_ARITH(NEOCORE_RT_CASE_IMM)
 #undef NEOCORE_RT_CASE_IMM
 #define NEOCORE_RT_CASE_JMP_IMM(T, N, S) case NOP_RT_JMP_##T##_##N##_IMM: T##JumpCompareImmRT<ComparisonOp::S>(OP); break;
-		NEOCORE_RUNTIME_COMPARE(NEOCORE_RT_CASE_JMP_IMM, I64)
+		NEOCORE_RUNTIME_COMPARE_BASE(NEOCORE_RT_CASE_JMP_IMM, I64)
 #undef NEOCORE_RT_CASE_JMP_IMM
 		// 로드가 고른 지역 전용 복사·즉값 저장. 프레임 기준 하나로 쓴다.
 		case NOP_RT_MOV_PAYLOAD_L: m_pVarStack_Pointer[OP.n1]._int = m_pVarStack_Pointer[OP.n2]._int; break;
@@ -2699,9 +2686,9 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 
 #undef NEOCORE_ARRAY_ACCESS_DISPATCH
 #undef NEOCORE_SCALAR_ARRAY_ACCESS
-#undef NEOCORE_ARRAY_COLD_DISPATCH
 #undef NEOCORE_SCALAR_ARRAY_STORE
-#undef NEOCORE_SCALAR_CONTAINER_DISPATCH
+#undef NEOCORE_SCALAR_LOAD
+#undef NEOCORE_SCALAR_STORE
 #undef NEOCORE_SCALAR_ACCUMULATE_DISPATCH
 #undef NEOCORE_SCALAR_OWNER_DISPATCH
 

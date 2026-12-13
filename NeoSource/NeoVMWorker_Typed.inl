@@ -271,6 +271,23 @@ NEOS_NOINLINE void TypedArraySet(const SVMOperation& op)
     ReadTypedArrayValue<Element>(array, static_cast<int>(index), GetVarRawF1(op));
 }
 
+// 생성과 값 반환 쓰기의 하위 비트는 이미지 로드 때 검증된 원소형이다.
+template<bool Create>
+NEOS_FORCEINLINE void DispatchArray(const SVMOperation& op)
+{
+    switch (static_cast<NeoArrayElementType>(op.argFlag & NEOS_OP_SUB_MASK))
+    {
+#define NEOCORE_DISPATCH_ARRAY(T, E, S, D, V) \
+    case NeoArrayElementType::E: \
+        if (Create) TypedArrayNew<NeoArrayElementType::E>(op); \
+        else TypedArraySet<NeoArrayElementType::E>(op); \
+        break;
+    NEOCORE_ARRAY_ELEMENTS(NEOCORE_DISPATCH_ARRAY)
+#undef NEOCORE_DISPATCH_ARRAY
+    default: SetError(RTE_UNKNOWN_OP); break;
+    }
+}
+
 NEOS_NOINLINE void TypedIntegerRemainder(const SVMOperation& op)
 {
     const NS_INT left = GetVarRaw2(op)->_int, right = GetVarRaw3(op)->_int;
@@ -381,15 +398,16 @@ NEOS_FORCEINLINE void ScalarRowAccess(const SVMOperation& op)
         member->_int = (op.argFlag & ROW_UPDATE_SUB) ? NeoIntSub(member->_int, payload->_int) : NeoIntAdd(member->_int, payload->_int);
 }
 
-template<int Owner, VAR_TYPE Value>
-NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, VarInfo* key)
+template<int Owner, bool Boolean>
+NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, VarInfo* key, const SVMOperation& op)
 {
     const BoundaryValue* found = ScalarContainerElement<Owner>(receiver, key, false);
     if (found == nullptr) return;
-    assert(found->GetType() == Value);
-    if (Value == VAR_INT) result->_int = found->_int;
-    else if (Value == VAR_FLOAT) result->_float = found->_float;
-    else { result->_int = 0; result->_bl = found->_bl; }
+    // 숫자는 int와 float 모두 8바이트다. 원소형은 디버그 검사에서만 구분한다.
+    assert(found->GetType() == (Boolean ? VAR_BOOL : ((op.argFlag & NEOS_OP_SUB_MASK) ? VAR_FLOAT : VAR_INT)));
+    (void)op;
+    if (Boolean) { result->_int = 0; result->_bl = found->_bl; }
+    else *result = static_cast<const VarInfo&>(*found);
 }
 
 template<int Owner, VAR_TYPE Value>
@@ -523,12 +541,6 @@ inline void UpdateFloatArithmetic(const SVMOperation& OP)
     default: SetError(RTE_UNKNOWN_OP); break;
     }
 }
-
-// 숫자 목적지는 컴파일러가 확정했다. 고정 여부와 관계없이 payload만 쓴다.
-template<bool Fixed>
-NEOS_FORCEINLINE void StoreArithmeticInt(VarInfo* target, NS_INT value) { target->_int = value; }
-template<bool Fixed>
-NEOS_FORCEINLINE void StoreArithmeticFloat(VarInfo* target, NS_FLOAT value) { target->_float = value; }
 
 // 숫자 산술의 한 단계. 세부 연산이 템플릿 인자라 분기가 접힌다. 검사에 실패하면 오류를 올리고 false.
 // 디스패치 루프의 런타임 opcode 핸들러와 퓨전 실행기가 같은 본문을 쓴다.
@@ -689,50 +701,48 @@ NEOS_FORCEINLINE void I64JumpCompareImmRT(const SVMOperation& OP)
     if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareStep<Sub>(a, static_cast<NS_INT>(OP.n3))) SetCodeIncPtr(OP.n1);
 }
 
-template<bool Fixed>
 inline void handle_I64_ARITH(const SVMOperation& OP)
 {
     if (OP.argFlag & NEOS_OP_ARITH_UPDATE) { UpdateIntegerArithmetic(OP); return; }
     switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
     {
-    case ArithmeticOp::Add: StoreArithmeticInt<Fixed>(GetVarRawF1(OP), NeoIntAdd(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
-    case ArithmeticOp::Sub: StoreArithmeticInt<Fixed>(GetVarRawF1(OP), NeoIntSub(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
-    case ArithmeticOp::Mul: StoreArithmeticInt<Fixed>(GetVarRawF1(OP), NeoIntMul(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
+    case ArithmeticOp::Add: StoreNumberInt(GetVarRawF1(OP), NeoIntAdd(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
+    case ArithmeticOp::Sub: StoreNumberInt(GetVarRawF1(OP), NeoIntSub(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
+    case ArithmeticOp::Mul: StoreNumberInt(GetVarRawF1(OP), NeoIntMul(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
     case ArithmeticOp::Div:
         if (CheckIntegerDivision(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int))
-            StoreArithmeticInt<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_int / GetVarRaw3(OP)->_int);
+            StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int / GetVarRaw3(OP)->_int);
         break;
     case ArithmeticOp::Mod:
         if (CheckIntegerDivision(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int))
-            StoreArithmeticInt<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_int % GetVarRaw3(OP)->_int);
+            StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int % GetVarRaw3(OP)->_int);
         break;
-    case ArithmeticOp::BitAnd: StoreArithmeticInt<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_int & GetVarRaw3(OP)->_int); break;
-    case ArithmeticOp::BitOr: StoreArithmeticInt<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_int | GetVarRaw3(OP)->_int); break;
-    case ArithmeticOp::BitXor: StoreArithmeticInt<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_int ^ GetVarRaw3(OP)->_int); break;
+    case ArithmeticOp::BitAnd: StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int & GetVarRaw3(OP)->_int); break;
+    case ArithmeticOp::BitOr: StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int | GetVarRaw3(OP)->_int); break;
+    case ArithmeticOp::BitXor: StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int ^ GetVarRaw3(OP)->_int); break;
     case ArithmeticOp::ShiftLeft:
         if (CheckShiftCount(GetVarRaw3(OP)->_int))
-            StoreArithmeticInt<Fixed>(GetVarRawF1(OP), NeoShiftLeft(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int));
+            StoreNumberInt(GetVarRawF1(OP), NeoShiftLeft(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int));
         break;
     case ArithmeticOp::ShiftRight:
         if (CheckShiftCount(GetVarRaw3(OP)->_int))
-            StoreArithmeticInt<Fixed>(GetVarRawF1(OP), NeoShiftRight(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int));
+            StoreNumberInt(GetVarRawF1(OP), NeoShiftRight(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int));
         break;
-    case ArithmeticOp::Neg: StoreArithmeticInt<Fixed>(GetVarRawF1(OP), NeoIntNeg(GetVarRaw2(OP)->_int)); break;
+    case ArithmeticOp::Neg: StoreNumberInt(GetVarRawF1(OP), NeoIntNeg(GetVarRaw2(OP)->_int)); break;
     default: SetError(RTE_UNKNOWN_OP); break;
     }
 }
 
-template<bool Fixed>
 inline void handle_F64_ARITH(const SVMOperation& OP)
 {
     if (OP.argFlag & NEOS_OP_ARITH_UPDATE) { UpdateFloatArithmetic(OP); return; }
     switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
     {
-    case ArithmeticOp::Add: StoreArithmeticFloat<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_float + GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Sub: StoreArithmeticFloat<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_float - GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Mul: StoreArithmeticFloat<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_float * GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Div: StoreArithmeticFloat<Fixed>(GetVarRawF1(OP), GetVarRaw2(OP)->_float / GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Neg: StoreArithmeticFloat<Fixed>(GetVarRawF1(OP), -GetVarRaw2(OP)->_float); break;
+    case ArithmeticOp::Add: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float + GetVarRaw3(OP)->_float); break;
+    case ArithmeticOp::Sub: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float - GetVarRaw3(OP)->_float); break;
+    case ArithmeticOp::Mul: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float * GetVarRaw3(OP)->_float); break;
+    case ArithmeticOp::Div: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float / GetVarRaw3(OP)->_float); break;
+    case ArithmeticOp::Neg: StoreNumberFloat(GetVarRawF1(OP), -GetVarRaw2(OP)->_float); break;
     default: SetError(RTE_UNKNOWN_OP); break;
     }
 }

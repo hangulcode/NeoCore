@@ -562,7 +562,7 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
                 continue;
             }
             if (op.Code() == access.lookup || (access.lookup == NOP_CLT_READ && op.op == NOP_CLT_READ_L)) ++owners;
-            else if (op.Code() == NOP_LIST_I64_LOAD || op.op == NOP_CLT_READ || op.op == NOP_CLT_READ_L) ++reads;
+            else if (op.Code() == OP_LIST_I64_LOAD || op.op == NOP_CLT_READ || op.op == NOP_CLT_READ_L) ++reads;
             if (op.Code() == NOP_LIST_I64_STORE || op.op == NOP_CLT_MOV || op.op == NOP_CLT_MOV_L) ++stores;
         }
         Check(owners == 1 && reads == access.fieldReads && stores == 1,
@@ -1160,14 +1160,14 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char last : { '8', '9' })
+        for (const char* version : { "0168", "0169", "0170" })
         {
-            header._dwNeoVersion = ('0' << 24) | ('1' << 16) | ('6' << 8) | last;
+            header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));
             Error error;
             ProgramHandle rejected = runtime.LoadProgram(oldImage, &error);
             Check(!rejected && error.message.find("image version mismatch") != std::string::npos,
-                std::string("016") + last + " capture image rejected by header version: " + error.message);
+                std::string(version) + " capture image rejected by header version: " + error.message);
             if (rejected) runtime.DestroyProgram(rejected);
         }
     }
