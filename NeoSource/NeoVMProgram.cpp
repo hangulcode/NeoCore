@@ -1544,9 +1544,10 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 #define NEOCORE_RT_PAIR_RULE(NAME, FIRST, SECOND) { FIRST, SECOND, MakeOperation(NOP_RT_PAIR, static_cast<unsigned>(PairOp::NAME)) },
 			NEOCORE_RUNTIME_PAIRS(NEOCORE_RT_PAIR_RULE)
 #undef NEOCORE_RT_PAIR_RULE
-#define NEOCORE_RT_ROW_PAIR_RULE(NAME, FIRST, SECOND) { FIRST, SECOND, NOP_RT_PAIR_##NAME },
-			NEOCORE_RUNTIME_ROW_PAIRS(NEOCORE_RT_ROW_PAIR_RULE)
-#undef NEOCORE_RT_ROW_PAIR_RULE
+#define NEOCORE_RT_DIRECT_PAIR_RULE(NAME, FIRST, SECOND) { FIRST, SECOND, NOP_RT_PAIR_##NAME },
+			NEOCORE_RUNTIME_ARRAY_PAIRS(NEOCORE_RT_DIRECT_PAIR_RULE)
+			NEOCORE_RUNTIME_ROW_PAIRS(NEOCORE_RT_DIRECT_PAIR_RULE)
+#undef NEOCORE_RT_DIRECT_PAIR_RULE
 		};
 		static const struct { OperationCode ops[4]; eNOperation chain; } chains[] = {
 #define NEOCORE_RT_CHAIN_RULE(NAME, FIRST, SECOND, THIRD, FOURTH) { { FIRST, SECOND, THIRD, FOURTH }, NOP_RT_CHAIN_##NAME },
@@ -1605,7 +1606,7 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 					if (a.n2 != b.n2 || ((a.argFlag ^ b.argFlag) & NEOS_ARG_N2_LOCAL) || a.n3 != b.n3 ||
 						a.n1 == a.n3 || ((a.argFlag & NEOS_ARG_N2_LOCAL) && a.n1 == a.n2)) continue;
 				}
-				// 행 쌍은 하위 비트의 필드 번호를 덮어쓰지 않는다.
+				// 독립 쌍은 첫 명령의 하위 비트(행 필드 번호 등)를 그대로 둔다.
 				if (PrimaryOperation(rules[r].pair) == NOP_RT_PAIR) code[i].SetCode(rules[r].pair);
 				else code[i].op = PrimaryOperation(rules[r].pair);
 				++patched;

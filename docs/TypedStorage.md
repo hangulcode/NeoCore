@@ -338,16 +338,20 @@ variable it initializes or is assigned to (`int m = a > b ? a : b;`) instead of 
 temporary that is copied afterwards, and its condition compiles to a compare-and-jump
 like an `if` condition. Returning from a frame with owned slots skips the slots
 that are still null. `NeoVMTypedOps.h` lists the load-time groups in
-`NEOCORE_RUNTIME_PAIRS`, `NEOCORE_RUNTIME_ROW_PAIRS` and `NEOCORE_RUNTIME_CHAINS`.
+`NEOCORE_RUNTIME_PAIRS`, `NEOCORE_RUNTIME_ARRAY_PAIRS`,
+`NEOCORE_RUNTIME_ROW_PAIRS` and `NEOCORE_RUNTIME_CHAINS`.
 
 - A group is two instructions (a pair) or three or four (a chain). The loader
   marks only the first instruction. Each later instruction remains a valid
   branch target and may itself start another group.
-- The 12 ordinary pairs share `NOP_RT_PAIR`. Three jumps to a range-loop test
+- Ten pairs share `NOP_RT_PAIR`. Three jumps to a range-loop test
   share `NOP_RT_TO_FOR` (unconditional, integer equality and float less-than).
   For each opcode, a nested switch selects the variant from the low four bits
   of `argFlag`. The upper bits retain operand locations and comparison inversion.
   Pair and chain rules match the specific jump variant.
+- Two array pairs bypass the nested switch. `NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET`
+  executes two consecutive `float` array reads. `NOP_RT_PAIR_ARRAY_BOOL_GET_JMP_FALSE`
+  reads a `bool` array element and branches if it is false.
 - The five row pairs keep separate opcodes because numeric reads use the low
   six bits for the field number and boolean reads use five for the field and
   one for the access mode. The four chains also keep their own opcodes.
@@ -381,9 +385,9 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
-- Version 0176 keeps one-byte opcodes and eight-byte instructions. Grouping
-  pairs and loop jumps reduces `NOP_MAX` from 182 to 169. The 96 image opcodes
-  and 73 runtime opcodes leave 86 available under the `NOP_MAX <= 255` limit.
+- Version 0177 keeps one-byte opcodes and eight-byte instructions. The 96
+  image opcodes and 75 runtime opcodes bring `NOP_MAX` to 171, leaving 84
+  available under the `NOP_MAX <= 255` limit.
 - The loader resolves the name in a function-style `NATIVECALL` to an API
   index and marks it linked.
   Saved images cannot supply that linked form. The compiler already requires

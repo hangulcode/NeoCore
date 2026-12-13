@@ -276,8 +276,9 @@ enum eNOperation : OpType
 	// 반복 점검(JMP_FOR)으로 가는 무조건·조건 점프와 일반 인접 쌍은 각각 하위 4비트로 세분한다.
 	NOP_RT_TO_FOR,
 	NOP_RT_PAIR,
-	// 행 읽기는 필드 번호를 보존해야 하므로 쌍 종류를 opcode에 담는다.
+	// 배열 두 쌍은 직접 디스패치하고, 행 쌍은 하위 비트의 필드 번호를 보존한다.
 #define NEOCORE_RT_ENUM_PAIR(NAME, FIRST, SECOND) NOP_RT_PAIR_##NAME,
+	NEOCORE_RUNTIME_ARRAY_PAIRS(NEOCORE_RT_ENUM_PAIR)
 	NEOCORE_RUNTIME_ROW_PAIRS(NEOCORE_RT_ENUM_PAIR)
 #undef NEOCORE_RT_ENUM_PAIR
 	// 세 개나 네 개의 명령을 한 디스패치로 실행하는 묶음(NEOCORE_RUNTIME_CHAINS). 뒤의 명령들은 바로 뒤에 그대로 있다.
@@ -648,6 +649,7 @@ inline eNOperation PairFirstRuntimeOpcode(const SVMOperation& op)
         default: return NOP_RT_PAIR;
         }
 #define NEOCORE_RT_PAIR_FIRST(NAME, FIRST, SECOND) case NOP_RT_PAIR_##NAME: return FIRST;
+    NEOCORE_RUNTIME_ARRAY_PAIRS(NEOCORE_RT_PAIR_FIRST)
     NEOCORE_RUNTIME_ROW_PAIRS(NEOCORE_RT_PAIR_FIRST)
 #undef NEOCORE_RT_PAIR_FIRST
 #define NEOCORE_RT_CHAIN_FIRST(NAME, FIRST, SECOND, THIRD, FOURTH) case NOP_RT_CHAIN_##NAME: return FIRST;
@@ -673,7 +675,7 @@ inline bool NormalizeRuntimeOp(SVMOperation& op)
         return true;
     }
     // 일반 쌍의 하위 비트만 비운다. 배열은 그대로 복원되고, 이동·산술은 아래에서 원래 세부 코드를 채운다.
-    // 행 쌍과 묶음은 첫 명령의 필드 번호와 세부 코드를 이미 보존하고 있다.
+    // 독립 쌍과 묶음은 첫 명령의 필드 번호와 세부 코드를 이미 보존하고 있다.
     const eNOperation first = PairFirstRuntimeOpcode(op);
     if (first == NOP_RT_PAIR) return false; // 알 수 없는 쌍을 첫 번째 세부 연산으로 바꾸지 않는다.
     if (op.op == NOP_RT_PAIR) op.SetCode(first);

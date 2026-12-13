@@ -2623,25 +2623,26 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 				pairedOp = GetOP();
 				goto call_local;
 			}
-			case PairOp::ARRAY_F64_GET_ARRAY_F64_GET:
-			{
-				VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
-				if (!ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c)) break;
-				GetVarRaw123(*GetOP(), a, b, c);
-				ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c);
-				break;
-			}
-			case PairOp::ARRAY_BOOL_GET_JMP_FALSE:
-			{
-				VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
-				if (!ScalarArrayLoad<NeoArrayElementType::Bool>(a, b, c)) break;
-				const SVMOperation& next = *GetOP();
-				if (!GetVarRaw2(next)->_bl) SetCodeIncPtr(next.n1);
-				break;
-			}
 			default: assert(false); return false;
 			}
 			break;
+		// 배열 읽기에 실패하면 다음 명령을 소비하지 않아 오류 위치와 트랩을 보존한다.
+		case NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET:
+		{
+			VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
+			if (!ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c)) break;
+			GetVarRaw123(*GetOP(), a, b, c);
+			ScalarArrayLoad<NeoArrayElementType::Float>(a, b, c);
+			break;
+		}
+		case NOP_RT_PAIR_ARRAY_BOOL_GET_JMP_FALSE:
+		{
+			VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c);
+			if (!ScalarArrayLoad<NeoArrayElementType::Bool>(a, b, c)) break;
+			const SVMOperation& next = *GetOP();
+			if (!GetVarRaw2(next)->_bl) SetCodeIncPtr(next.n1);
+			break;
+		}
 		// 첫 번째 행 읽기가 실패하면 GetOP()를 부르지 않아 오류 트랩과 오류 위치를 보존한다.
 		case NOP_RT_PAIR_ROW_LOAD_JMP_I64_EQ_TO_FOR:
 			if (!ScalarRowAccess<NOP_ROW_LOAD>(OP)) break;

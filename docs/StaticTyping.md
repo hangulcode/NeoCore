@@ -312,10 +312,11 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0176` only. Grouping runtime
-opcodes changed the encoded values of `NOP_NONE` and `NOP_ERROR`. Recompile
-modules built with `0175` or earlier from source. The outer image container with the
-static type table remains at version 4. Enum type entries store member
+The compiler and loader use backend image version `0177` only. Restoring two
+dedicated runtime opcodes for array pairs changed the encoded values of
+`NOP_NONE` and `NOP_ERROR`. Recompile modules built with `0176` or earlier
+from source. The outer image container with the static type table remains
+at version 4. Enum type entries store member
 names and signed 64-bit codes. Source mappings mark shared helpers so
 their failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and
@@ -1115,7 +1116,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0176`. Existing `map.get` calls must be
+backend version `0177`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

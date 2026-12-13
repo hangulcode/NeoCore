@@ -576,6 +576,10 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         "export float Two(){int i=0;int j=1;data[j]=4.5;return data[i]-data[j];}"
         "export int Read(){int i=0;return Touch(data[i]);}"
         "export int Bad(){int i=2;return Touch(data[i]);}"
+        "export float BadFirst(){int i=2;int j=0;return data[i]-data[j];}\n"
+        "export float BadSecond(){int i=0;int j=2;return data[i]-\n"
+        "data[j];}\n"
+        "export int BadFlag(){array<bool> a=array<bool>(1,true);int i=1;if(a[i])calls++;return calls;}"
         "export int Calls(){return calls;}", checked), "runtime group frontend");
     if (!checked.success) return;
     CompileDesc desc;
@@ -593,15 +597,23 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
     Check(program && program->code.size() == stored.size(), "runtime groups keep instruction offsets");
     if (!program) return;
     bool pairs[NEOS_OP_SUB_MASK + 1] = {};
+    bool arrayPairs[NOP_MAX] = {};
     bool jump = false, equal = false, less = false;
     for (std::size_t pc = 0; pc < stored.size() && pc < program->code.size(); ++pc)
     {
         const SVMOperation& op = program->code[pc];
-        if (op.op != NOP_RT_PAIR && op.op != NOP_RT_TO_FOR) continue;
+        const bool arrayPair = op.op == NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET ||
+            op.op == NOP_RT_PAIR_ARRAY_BOOL_GET_JMP_FALSE;
+        if (!arrayPair && op.op != NOP_RT_PAIR && op.op != NOP_RT_TO_FOR) continue;
         const std::string label = "runtime group at " + std::to_string(pc);
         Check(!debug, label + " disabled for debug images");
         const SVMOperation& original = stored[pc];
-        if (op.op == NOP_RT_PAIR)
+        if (arrayPair)
+        {
+            arrayPairs[op.op] = true;
+            Check(op.argFlag == original.argFlag, label + " standalone array pair preserves all flag bits");
+        }
+        else if (op.op == NOP_RT_PAIR)
         {
             const u8 sub = OperationSubCode(op.Code());
             pairs[sub] = true;
@@ -631,12 +643,14 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
             Check(FormatOperation(op).find(", #37") != std::string::npos, label + " multiply immediate");
         else Check(FormatOperation(op) == FormatOperation(original), label + " original disassembly");
     }
-    program->Release();
     if (!debug)
     {
 #define CHECK_RUNTIME_PAIR(NAME, FIRST, SECOND) Check(pairs[static_cast<u8>(PairOp::NAME)], #NAME " pair selected");
         NEOCORE_RUNTIME_PAIRS(CHECK_RUNTIME_PAIR)
 #undef CHECK_RUNTIME_PAIR
+#define CHECK_ARRAY_PAIR(NAME, FIRST, SECOND) Check(arrayPairs[NOP_RT_PAIR_##NAME], #NAME " pair selected");
+        NEOCORE_RUNTIME_ARRAY_PAIRS(CHECK_ARRAY_PAIR)
+#undef CHECK_ARRAY_PAIR
         Check(jump && equal && less, "all three loop jump subcodes selected");
         // 정의되지 않은 세부 코드를 복원하려 해도 다음 조회에서 다른 명령으로 보이면 안 된다.
         for (eNOperation family : {NOP_RT_PAIR, NOP_RT_TO_FOR})
@@ -665,10 +679,34 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         const Outcome bad = Invoke(runtime, instance, "Bad");
         Check(bad.status == RunStatus::Failed && bad.text.find("array index out of range on read") == 0,
             "paired array read fails before call");
-        Check(Same(Invoke(runtime, instance, "Calls"), Int(1)), "failed array read skips paired call");
+        struct Fault { const char* name; eNOperation first, pair; int offset, line; };
+        const Fault faults[] = {
+            {"BadFirst", NOP_ARRAY_F64_GET, NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET, 0, 1},
+            {"BadSecond", NOP_ARRAY_F64_GET, NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET, 1, 3},
+            {"BadFlag", NOP_ARRAY_BOOL_GET, NOP_RT_PAIR_ARRAY_BOOL_GET_JMP_FALSE, 0, 4}
+        };
+        for (const Fault& f : faults)
+        {
+            const std::string label = std::string(f.name) + (debug ? " debug" : " normal");
+            const int function = program->FindFunction(f.name);
+            Check(function >= 0, label + " export");
+            if (function < 0) continue;
+            std::size_t pc = program->functions[function]._codePtr / sizeof(SVMOperation);
+            while (pc < stored.size() && stored[pc].op != f.first && stored[pc].op != NOP_RETURN) ++pc;
+            Check(pc + 1 < program->code.size() && program->code[pc].op == (debug ? f.first : f.pair),
+                label + " array read opcode");
+            auto call = runtime->Call(instance, f.name);
+            Check(call.invoke() == RunStatus::Failed, label + " index error");
+            const Error failure = call.error();
+            Check(failure.message.find("array index out of range on read") == 0 && !failure.stackTrace.empty() &&
+                failure.stackTrace.front().instruction == static_cast<int>(pc) + f.offset, label + " failing instruction");
+            if (debug) Check(failure.line == f.line, label + " failing source line");
+        }
+        Check(Same(Invoke(runtime, instance, "Calls"), Int(1)), "failed array reads skip subsequent calls");
         runtime->DestroyInstance(instance);
     }
     if (handle) runtime->DestroyProgram(handle);
+    program->Release();
 }
 
 // 첫 읽기가 색인 칸을 직접 덮는 유효한 이미지를 만든다. 둘째 읽기는 바뀐 색인으로 다시 조회해야 한다.
