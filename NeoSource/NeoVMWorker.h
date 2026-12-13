@@ -633,9 +633,9 @@ private:
 	// pRet: 결과를 받을 슬롯(정책은 호출 계획의 반환 정책). nullptr이고 keepResult면 뒤따르는 MOV가
 	// 창 0번에서 가져가고, 둘 다 아니면 결과도 창과 함께 놓는다.
 	bool CallNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo *pStr, int n3, VarInfo* pRet = nullptr, bool keepResult = true);
-	// 내장 API 를 본체 번호로 부른다. hasReceiver 면 receiver 는 메서드의 수신자 슬롯(호출 창 밖)이다.
+	// 내장 API를 본체 번호로 부른다. receiver는 호출 창 밖의 수신자 슬롯을 가리키며, 수신자가 없으면 nullptr이다.
 	// pRet 이 있으면 결과를 그 슬롯으로 옮기고, 없으면 keepResult 일 때 창 0번에 남긴다(뒤따르는 MOV 가 가져간다).
-	bool CallApi(int index, bool hasReceiver, ValueRef receiver, int argc, VarInfo* pRet, bool keepResult);
+	bool CallApi(int index, const ValueRef* receiver, int argc, VarInfo* pRet, bool keepResult);
 	bool PropertyNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo* pStr, ValueRef pRet, bool get,
         int* deferredTransferFrame = nullptr);
     bool FinishPropertyTransfer(int argSP_Vars);

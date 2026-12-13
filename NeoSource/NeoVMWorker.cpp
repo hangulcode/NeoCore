@@ -2443,7 +2443,8 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		// 조건은 컴파일러가 bool로 확정했다. payload만 읽는다.
 		case NOP_JMP_FALSE:     if (!GetVarRaw2(OP)->_bl) SetCodeIncPtr(OP.n1); break;
 		case NOP_JMP_TRUE:      if (GetVarRaw2(OP)->_bl) SetCodeIncPtr(OP.n1); break;
-		case NOP_JMP_FOR:       if (For(GetVarRaw_L(OP.n2))) SetCodeIncPtr(OP.n1); break;
+		// 단독 JMP_FOR와 묶음 명령이 같은 반복 검사를 쓴다. 단독 명령은 하위 연산 분기를 거치지 않는다.
+		case NOP_JMP_FOR:       pairedOp = &OP; goto loop_test;
 		case NOP_JMP_FOREACH:
 			// 키·값·반복자·버전 슬롯은 n3부터 연속이다. 값 슬롯은 자기 선언 타입의 뷰로 넘긴다.
 			if (ForEach(GetVarPtr2(OP), GetVarPtr3(OP),
@@ -3266,12 +3267,12 @@ bool CNeoVMWorker::CallNative(FunctionPtrNative functionPtrNative, void* pUserDa
 	}
 	return true;
 }
-bool CNeoVMWorker::CallApi(int index, bool hasReceiver, ValueRef receiver, int n3, VarInfo* pRet, bool keepResult)
+bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo* pRet, bool keepResult)
 {
 	if (!EnsureStackRange(_iSP_VarsMax, n3))
 		return false;
 	// 수신자 타입은 컴파일러가 서명으로 확정했다. 실행 중에는 null 만 검사한다.
-	if (hasReceiver && receiver.GetType() == VAR_NONE)
+	if (receiver && receiver->GetType() == VAR_NONE)
 	{
 		const std::string name = CNeoVM::ApiName(index);
 		SetErrorFormat("cannot call '%s' on a null %s", name.c_str(), name.substr(0, name.find('.')).c_str());
@@ -3285,7 +3286,7 @@ bool CNeoVMWorker::CallApi(int index, bool hasReceiver, ValueRef receiver, int n
 	if (_iSP_Vars_Max2 < _iSP_VarsMax + 1 + n3)
 		_iSP_Vars_Max2 = _iSP_VarsMax + 1 + n3;
 
-	bool nativeResult = CNeoVM::CallApi(index, this, hasReceiver ? receiver : ValueRef(nullptr), (short)n3);
+	bool nativeResult = CNeoVM::CallApi(index, this, receiver ? *receiver : ValueRef(nullptr), (short)n3);
 	if (!frame.IsCurrent())
 		return false;
 	if (nativeResult == false)

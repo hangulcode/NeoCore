@@ -273,7 +273,8 @@ NEOS_FORCEINLINE bool handle_PTRCALL(const SVMOperation& OP) {
 NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
     assert(OP.Code() == OP_NATIVECALL_LINKED);
     short n2 = OP.n2;
-    CallApi(OP.n1, false, ValueRef(nullptr), n2, (OP.argFlag & NEOS_OP_CALL_NORESULT) ? nullptr : GetVarRaw3(OP), false);
+    // 수신자가 없는 호출은 포인터만 넘긴다. 빈 뷰의 타입 주소를 디스패치 루프에 유지할 필요가 없다.
+    CallApi(OP.n1, nullptr, n2, (OP.argFlag & NEOS_OP_CALL_NORESULT) ? nullptr : GetVarRaw3(OP), false);
 
     if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n2))
         _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n2);
@@ -284,7 +285,8 @@ NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
 // 뒤따르는 MOV 가 가져가며, 결과를 쓰지 않는 호출문(NORESULT)은 창과 함께 놓는다.
 NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
     short n3 = OP.n3;
-    CallApi(OP.n2, true, GetVarPtr1(OP), n3, nullptr, (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0);
+    const ValueRef receiver = GetVarPtr1(OP);
+    CallApi(OP.n2, std::addressof(receiver), n3, nullptr, (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0);
 
     if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n3))
         _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n3);

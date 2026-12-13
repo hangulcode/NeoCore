@@ -27,19 +27,11 @@ NEOS_FORCEINLINE void TypedMapRead(const SVMOperation& op)
 {
     VarInfo* receiver = GetVarRaw2(op);
     VarInfo* key = GetVarRaw3(op);
-    if (receiver->_tbl == nullptr)
+    // 스칼라 읽기와 키 검색·오류 처리를 공유한다. 찾은 원소만 소유권 처리용 뷰로 만든다.
+    BoundaryValue* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
+    if (item)
     {
-        SetError("cannot access a null map");
-        return;
-    }
-    // 키 종류는 컴파일 때 확정된다. 문자열 키의 null과 키 존재 여부만 실행 중 검사한다.
-    ValueRef found = StringKey
-        ? (key->_str == nullptr ? ValueRef(nullptr) : receiver->_tbl->FindString(key->_str))
-        : receiver->_tbl->FindInt(key->_int);
-    if (!found)
-        MapKeyNotFound(key, StringKey ? VAR_STRING : VAR_INT);
-    else
-    {
+        ValueRef found(item);
         ValueRef result = GetVarPtr1(op);
         // 두 값 모두 비참조형이면 소유권 분기·해제 없이 슬롯만 복사한다.
         if (!found.IsAllocType() && !result.IsAllocType()) *result = *found;
@@ -326,7 +318,7 @@ NEOS_NOINLINE BoundaryValue* ScalarMapStringRare(MapInfo* table, VarInfo* key)
 template<int Owner>
 NEOS_FORCEINLINE BoundaryValue* ScalarContainerElement(VarInfo* receiver, VarInfo* key, bool write)
 {
-    if (receiver->_int == 0)
+    if (Owner == 0 ? !receiver->_lst : !receiver->_tbl)
     {
         SetError(Owner == 0 ? "cannot access a null list" : "cannot access a null map");
         return nullptr;
