@@ -81,6 +81,9 @@ costs this snapshot about 2% of the sum (mostly `particles`).
 
 ## Same-position comparison
 
+This historical experiment used padding. Follow the current
+[benchmarking rules](Benchmarking.md#code-placement) for new comparisons.
+
 In the same session, the pre-change tree (commit `a871cb4`) and the measured tree were
 built with 0, 16, 32 and 48 bytes of `nop` at the top of `RunInternal`, which shifts the
 whole dispatch loop without changing any logic, and the eight builds ran alternately

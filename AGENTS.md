@@ -59,6 +59,7 @@ ctest --test-dir Build/neocore -C Release --output-on-failure
 ## Performance
 
 - Ask the user before starting timed benchmarks so video playback and other builds can stop.
+- Never insert NOPs or dummy operations for alignment, including in benchmark variants. Report natural dispatch offsets.
 - Follow [Benchmarking.md](docs/Benchmarking.md) for checksums, alternating runs, dispatch offsets and reporting. Report only measured results.
 - Inherited NeoScript benchmarks are not NeoCore performance claims. Static checking alone does not demonstrate faster VM execution.
 

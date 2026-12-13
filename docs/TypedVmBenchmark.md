@@ -193,8 +193,9 @@ only their addresses differ. Inserting 16, 32 or 48 bytes of `nop` at the top of
 185 ms in both sources: fast when the 45-byte dispatch sequence starts at offset 0 or 16
 of a 64-byte line, slow at 32 or 48. `c74df0c` happened to land at 32 and the restored
 handler at 0. The split return handler is therefore kept. Hardware counters were not
-available, so the micro-architectural mechanism is not identified. When comparing builds,
-record the dispatch offset and compare at equal offsets.
+available, so the micro-architectural mechanism is not identified. This was a historical
+experiment. Current [benchmarking rules](Benchmarking.md#code-placement) require natural
+dispatch offsets and prohibit adding NOPs for alignment.
 
 Two items of the list above were then implemented. Loop-constant hoisting now covers
 typed numeric instructions, and the runtime arithmetic and comparison-jump handlers read

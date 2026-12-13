@@ -83,16 +83,19 @@ real change.
 
 - Report the offset with `python Tools/bench/dispatch_offset.py <neocore.exe>`; the last
   site (no timeout, no debugger, no profiling) is the one `neocore --file` runs. The runner stores it in the record.
-- **Compare two NeoCore builds at equal offsets.** To move a build without changing its
-  logic, insert `if (MODE == RunMode::Fast) { __nop(); ... }` (k nops, `#include <intrin.h>`)
-  right after the `_isInitialized` check at the top of `RunInternal` and rebuild the
-  console; recheck the actual offset because padding can also change instruction
-  alignment. Build the variants that land on the same
-  offsets as the other build, time them alternately in one session, and remove the
-  padding afterwards. Measure all four offsets (0, 16, 32, 48).
-- A change that is faster at every offset is a real change. A change that is faster at
-  one offset and slower at another is placement, not source, and must not be reported
-  as an improvement.
+- **Never insert NOPs for alignment.** This applies to the VM, benchmark variants
+  and scripts. Do not add dummy operations or force the dispatch loop to a chosen
+  address. Older reports describe padding experiments for historical context.
+- Use the unmodified Release builds. Prefer matching offsets when they occur
+  naturally. If offsets differ, report both and flag code placement as a possible
+  cause. A timing difference alone cannot identify the responsible source change.
+- Inspect the optimized machine code on hot paths, including the branches back to
+  dispatch. A compiler may emit alignment NOPs even when the source contains none.
+  Distinguish these from VM opcodes. Remove unnecessary work at the source and
+  verify the generated code again after rebuilding. Keep benchmark binaries and
+  shipping binaries free of manual machine-code edits.
+- If the direction changes across naturally occurring layouts, report the variation
+  and avoid claiming a general improvement.
 
 ## Quick checks during development
 
@@ -117,9 +120,9 @@ real change.
    cases are faster, which ranges overlap).
 3. Rewrite [`docs/FourWayBenchmark.md`](FourWayBenchmark.md) as the record of that
    session: method, environment, executables with hashes and dispatch offsets, medians,
-   per-round ranges, same-offset comparison if one was made, observations, and what the
+   per-round ranges, any naturally matched offsets, observations, and what the
    comparison cannot isolate. Earlier records stay in the repository history.
-4. State the dispatch offsets of the compared NeoCore builds. If they differ, say which
-   cases that affects and add the same-offset comparison.
+4. State the dispatch offsets of the compared NeoCore builds and identify cases
+   sensitive to layout. Report unmatched offsets as a limitation.
 5. Commit the code change and the readme/record refresh separately; commit messages
    carry no performance numbers.
