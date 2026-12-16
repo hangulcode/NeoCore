@@ -53,6 +53,10 @@ namespace NeoScript
 	X(RTE_ASYNC_RESUME_STATE,      "async resume state is missing") \
 	/* native 재진입 제약 (Script -> native -> Script) */ \
 	X(RTE_NESTED_NOT_ALLOWED,      "%s is not allowed in a synchronous native-to-script call") \
+	/* 문자열 -> 숫자 변환 */ \
+	X(RTE_CONVERT_TEXT,            "cannot convert string '%s' to %s") \
+	X(RTE_CONVERT_TEXT_RANGE,      "string '%s' is out of range for %s") \
+	X(RTE_CONVERT_NULL_TEXT,       "cannot convert a null string to %s") \
 	/* 기타 */ \
 	X(RTE_SLEEP_VALUE,             "invalid sleep value") \
 	X(RTE_FOR_STEP_ZERO,           "'for' step is zero") \

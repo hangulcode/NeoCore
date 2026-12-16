@@ -68,6 +68,56 @@ inline double ParseFloatText(const char* text)
 #endif
 }
 
+// int(text)·float(text)의 판정. 문자열 전체가 문법에 맞아야 하며 공백, 16진, inf·nan 철자는 받지 않는다.
+enum class NumberTextStatus { Ok, Invalid, OutOfRange };
+
+// 문법: [+-]숫자+. 부호 있는 64비트 범위를 벗어나면 OutOfRange다.
+inline NumberTextStatus ParseIntTextStrict(const char* text, std::size_t size, std::int64_t& value)
+{
+    const bool negative = size != 0 && text[0] == '-';
+    std::size_t at = size != 0 && (text[0] == '-' || text[0] == '+') ? 1 : 0;
+    if (at == size) return NumberTextStatus::Invalid;
+    for (std::size_t i = at; i < size; ++i)
+        if (text[i] < '0' || text[i] > '9') return NumberTextStatus::Invalid;
+    const std::uint64_t limit = negative ? 9223372036854775808ull : 9223372036854775807ull;
+    std::uint64_t magnitude = 0;
+    for (; at < size; ++at)
+    {
+        const std::uint64_t digit = static_cast<std::uint64_t>(text[at] - '0');
+        if (magnitude > (limit - digit) / 10) return NumberTextStatus::OutOfRange;
+        magnitude = magnitude * 10 + digit;
+    }
+    if (!negative) value = static_cast<std::int64_t>(magnitude);
+    else value = magnitude == 0 ? 0 : -static_cast<std::int64_t>(magnitude - 1) - 1;
+    return NumberTextStatus::Ok;
+}
+
+// 문법: [+-](숫자+[.숫자*] | .숫자+)[(e|E)[+-]숫자+]. 유한한 값으로 반올림되지 않으면 OutOfRange다.
+// text[size]는 종료 문자여야 한다. 0으로 반올림되는 작은 값은 받는다.
+inline NumberTextStatus ParseFloatTextStrict(const char* text, std::size_t size, double& value)
+{
+    std::size_t at = 0, digits = 0;
+    if (at < size && (text[at] == '-' || text[at] == '+')) ++at;
+    for (; at < size && text[at] >= '0' && text[at] <= '9'; ++at) ++digits;
+    if (at < size && text[at] == '.')
+        for (++at; at < size && text[at] >= '0' && text[at] <= '9'; ++at) ++digits;
+    if (digits == 0) return NumberTextStatus::Invalid;
+    if (at < size && (text[at] == 'e' || text[at] == 'E'))
+    {
+        ++at;
+        if (at < size && (text[at] == '-' || text[at] == '+')) ++at;
+        const std::size_t exponent = at;
+        while (at < size && text[at] >= '0' && text[at] <= '9') ++at;
+        if (at == exponent) return NumberTextStatus::Invalid;
+    }
+    if (at != size) return NumberTextStatus::Invalid;
+    const double parsed = ParseFloatText(text);
+    const double largest = (std::numeric_limits<double>::max)();
+    if (parsed > largest || parsed < -largest) return NumberTextStatus::OutOfRange;
+    value = parsed;
+    return NumberTextStatus::Ok;
+}
+
 // binary64 최댓값의 부호·정수 309자리·점·소수 9자리·종료 문자를 모두 담는다.
 static const std::size_t FixedNumberBufferSize = 384;
 

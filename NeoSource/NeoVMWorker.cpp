@@ -337,9 +337,17 @@ NS_INT CNeoVMWorker::ToInt(ValueRef v1)
 	case VAR_BOOL:
 		return v1->_bl ? 1 : 0;
 	case VAR_NONE:
-		return -1;
+		// int(value)가 받는 타입 중 null이 될 수 있는 것은 string뿐이다.
+		SetErrorFormat(RTE_CONVERT_NULL_TEXT, "int");
+		return 0;
 	case VAR_STRING:
-		return std::strtoll(v1->_str->_str.c_str(), nullptr, 10);
+	{
+		const std::string& text = v1->_str->_str;
+		std::int64_t value = 0;
+		const NumberTextStatus status = ParseIntTextStrict(text.data(), text.size(), value);
+		if (status != NumberTextStatus::Ok) SetNumberTextError(status == NumberTextStatus::OutOfRange, text, "int");
+		return value;
+	}
 	case VAR_FP_NATIVE:
 		return -1;
 	case VAR_ARRAY:
@@ -362,9 +370,16 @@ NS_FLOAT CNeoVMWorker::ToFloat(ValueRef v1)
 	case VAR_BOOL:
 		return v1->_bl ? (NS_FLOAT)1 : (NS_FLOAT)0;
 	case VAR_NONE:
-		return -1;
+		SetErrorFormat(RTE_CONVERT_NULL_TEXT, "float");
+		return 0;
 	case VAR_STRING:
-		return ParseFloatText(v1->_str->_str.c_str());
+	{
+		const std::string& text = v1->_str->_str;
+		double value = 0;
+		const NumberTextStatus status = ParseFloatTextStrict(text.c_str(), text.size(), value);
+		if (status != NumberTextStatus::Ok) SetNumberTextError(status == NumberTextStatus::OutOfRange, text, "float");
+		return value;
+	}
 	case VAR_FP_NATIVE:
 		return -1;
 	case VAR_ARRAY:
@@ -375,6 +390,14 @@ NS_FLOAT CNeoVMWorker::ToFloat(ValueRef v1)
 		break;
 	}
 	return -1;
+}
+// 진단에는 문자열 앞부분만 싣는다. UTF-8 글자 중간에서 자르지 않는다.
+void CNeoVMWorker::SetNumberTextError(bool outOfRange, const std::string& text, const char* target)
+{
+	const size_t shownLimit = 40;
+	const bool cut = text.size() > shownLimit;
+	const std::string shown = cut ? text.substr(0, DiagnosticPrefix(text.c_str(), shownLimit)) + "..." : text;
+	SetErrorFormat(outOfRange ? RTE_CONVERT_TEXT_RANGE : RTE_CONVERT_TEXT, shown.c_str(), target);
 }
 void CNeoVMWorker::Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue, bool keepResult)
 {

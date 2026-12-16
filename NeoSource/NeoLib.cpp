@@ -2053,6 +2053,37 @@ struct neo_libs
 		pN->ReturnValue(static_cast<NS_INT>(std::chrono::duration_cast<std::chrono::seconds>(now).count()));
 		return true;
 	}
+	// 변환 실패를 오류로 만들지 않는 형태. 문법과 범위 판정은 int(text)·float(text)와 같다.
+	static bool sys_intOr(CNeoVMWorker* pN, ValueRef, short args)
+	{
+		assert(args == 2 && pN->GetStack(2).GetType() == VAR_INT);
+		ValueRef text = pN->GetStack(1);
+		assert(text.GetType() == VAR_STRING || text.GetType() == VAR_NONE);
+		std::int64_t value = pN->GetStack(2)->_int;
+		if (text.GetType() == VAR_STRING)
+		{
+			const std::string& source = text->_str->_str;
+			std::int64_t parsed = 0;
+			if (ParseIntTextStrict(source.data(), source.size(), parsed) == NumberTextStatus::Ok) value = parsed;
+		}
+		pN->ReturnValue(static_cast<NS_INT>(value));
+		return true;
+	}
+	static bool sys_floatOr(CNeoVMWorker* pN, ValueRef, short args)
+	{
+		assert(args == 2 && pN->GetStack(2).GetType() == VAR_FLOAT);
+		ValueRef text = pN->GetStack(1);
+		assert(text.GetType() == VAR_STRING || text.GetType() == VAR_NONE);
+		double value = pN->GetStack(2)->_float;
+		if (text.GetType() == VAR_STRING)
+		{
+			const std::string& source = text->_str->_str;
+			double parsed = 0;
+			if (ParseFloatTextStrict(source.c_str(), source.size(), parsed) == NumberTextStatus::Ok) value = parsed;
+		}
+		pN->ReturnValue(static_cast<NS_FLOAT>(value));
+		return true;
+	}
 	static bool DateDirective(char code, char modifier)
 	{
 		if (code == 0 || std::strchr("aAbBcCdDeFgGhHIjmMnprRStTuUVwWxXyYzZ%", code) == nullptr)

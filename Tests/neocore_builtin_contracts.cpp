@@ -3,6 +3,7 @@
 #include "NeoCoreCompiler.h"
 
 #include <clocale>
+#include <cmath>
 #include <cstdio>
 #include <string>
 #include <vector>
@@ -322,6 +323,116 @@ void YieldOutsideCoroutine(bool debug)
     }
 }
 
+// int(text)·float(text)는 문자열 전체가 문법에 맞을 때만 값을 돌려주고, 그렇지 않으면 런타임 오류다.
+// system.intOr·floatOr는 같은 판정으로 오류 대신 기본값을 돌려준다.
+void NumericTextConversions(bool debug)
+{
+    using NeoCore::Scalar;
+    NeoCore::Error error;
+    auto program=NeoCore::Program::Compile(
+        "import system;"
+        "export int ToInt(string s){return int(s);}"
+        "export float ToFloat(string s){return float(s);}"
+        "export int IntOr(string s,int d){return system.intOr(s,d);}"
+        "export float FloatOr(string s,float d){return system.floatOr(s,d);}"
+        "export int NullInt(){string s=null;return int(s);}"
+        "export float NullFloat(){string s=null;return float(s);}"
+        "export int NullOr(){string s=null;return system.intOr(s,-5)+int(system.floatOr(s,-7.0));}"
+        "export int After(){int seen=1;seen=int(\"l00\")+5;return seen;}",
+        error,"numeric-text.nc",debug);
+    Check(bool(program),"compile numeric text conversions: "+error.message);
+    if (!program) return;
+
+    struct IntCase { const char* text; long long value; };
+    const IntCase ints[]={
+        {"0",0},{"-0",0},{"+7",7},{"-7",-7},{"007",7},{"12345",12345},
+        {"9223372036854775807",9223372036854775807LL},{"-9223372036854775808",-9223372036854775807LL-1}
+    };
+    for (const IntCase& item:ints)
+    {
+        const auto result=program->Call("ToInt",{Scalar::String(item.text)});
+        Check(result.ok() && result.value.asInt()==item.value,std::string("int(text) accepts '")+item.text+"': "+result.error.message);
+        const auto fallback=program->Call("IntOr",{Scalar::String(item.text),Scalar::Int(-99)});
+        Check(fallback.ok() && fallback.value.asInt()==item.value,std::string("system.intOr reads '")+item.text+"'");
+    }
+    struct FloatCase { const char* text; double value; };
+    const FloatCase floats[]={
+        {"0",0.0},{"1.25",1.25},{"-1.25",-1.25},{"+2",2.0},{"1.",1.0},{".5",0.5},{"1e3",1000.0},{"1E3",1000.0},
+        {"1.5e-3",0.0015},{"1e+2",100.0},{"12",12.0},{"1e-400",0.0},{"1.7976931348623157e+308",1.7976931348623157e308}
+    };
+    for (const FloatCase& item:floats)
+    {
+        const auto result=program->Call("ToFloat",{Scalar::String(item.text)});
+        Check(result.ok() && result.value.asFloat()==item.value,std::string("float(text) accepts '")+item.text+"': "+result.error.message);
+        const auto fallback=program->Call("FloatOr",{Scalar::String(item.text),Scalar::Float(-99.0)});
+        Check(fallback.ok() && fallback.value.asFloat()==item.value,std::string("system.floatOr reads '")+item.text+"'");
+    }
+    const auto negativeZero=program->Call("ToFloat",{Scalar::String("-0")});
+    Check(negativeZero.ok() && std::signbit(negativeZero.value.asFloat()),"float(text) keeps negative zero");
+
+    const std::string nul("12\0" "3",4);
+    const std::string invalidInts[]={"","abc","12abc","12.9","1e3","0x10"," 12","12 ","--7","+","-","1 2","1_000","\xEF\xBC\x91",nul};
+    for (const std::string& text:invalidInts)
+    {
+        const auto result=program->Call("ToInt",{Scalar::String(text)});
+        Check(!result.ok() && !result.suspended() && result.error.message.find("cannot convert string '")!=std::string::npos
+            && result.error.message.find("' to int")!=std::string::npos,"int(text) rejects '"+text+"': "+result.error.message);
+        const auto fallback=program->Call("IntOr",{Scalar::String(text),Scalar::Int(-99)});
+        Check(fallback.ok() && fallback.value.asInt()==-99,"system.intOr falls back for '"+text+"'");
+    }
+    const std::string invalidFloats[]={"","abc","1.5abc","1,5","0x10","0x1p3","inf","-inf","infinity","nan","NaN"," 1.5","1.5 ",".","e3","1e","1e+","1.2.3","--1",nul};
+    for (const std::string& text:invalidFloats)
+    {
+        const auto result=program->Call("ToFloat",{Scalar::String(text)});
+        Check(!result.ok() && !result.suspended() && result.error.message.find("cannot convert string '")!=std::string::npos
+            && result.error.message.find("' to float")!=std::string::npos,"float(text) rejects '"+text+"': "+result.error.message);
+        const auto fallback=program->Call("FloatOr",{Scalar::String(text),Scalar::Float(-99.0)});
+        Check(fallback.ok() && fallback.value.asFloat()==-99.0,"system.floatOr falls back for '"+text+"'");
+    }
+    const char* const intRange[]={"9223372036854775808","-9223372036854775809","99999999999999999999999999"};
+    for (const char* text:intRange)
+    {
+        const auto result=program->Call("ToInt",{Scalar::String(text)});
+        Check(!result.ok() && result.error.message.find("is out of range for int")!=std::string::npos,
+            std::string("int(text) reports the range for '")+text+"': "+result.error.message);
+        const auto fallback=program->Call("IntOr",{Scalar::String(text),Scalar::Int(-99)});
+        Check(fallback.ok() && fallback.value.asInt()==-99,std::string("system.intOr falls back for '")+text+"'");
+    }
+    const char* const floatRange[]={"1e400","-1e400","1.8e308"};
+    for (const char* text:floatRange)
+    {
+        const auto result=program->Call("ToFloat",{Scalar::String(text)});
+        Check(!result.ok() && result.error.message.find("is out of range for float")!=std::string::npos,
+            std::string("float(text) reports the range for '")+text+"': "+result.error.message);
+        const auto fallback=program->Call("FloatOr",{Scalar::String(text),Scalar::Float(-99.0)});
+        Check(fallback.ok() && fallback.value.asFloat()==-99.0,std::string("system.floatOr falls back for '")+text+"'");
+    }
+    {
+        // null 문자열은 변환에서는 오류이고, 기본값 지정형에서는 기본값이다.
+        const auto nullInt=program->Call("NullInt");
+        Check(!nullInt.ok() && nullInt.error.message.find("cannot convert a null string to int")!=std::string::npos,
+            "int(null string) fails: "+nullInt.error.message);
+        const auto nullFloat=program->Call("NullFloat");
+        Check(!nullFloat.ok() && nullFloat.error.message.find("cannot convert a null string to float")!=std::string::npos,
+            "float(null string) fails: "+nullFloat.error.message);
+        const auto nullOr=program->Call("NullOr");
+        Check(nullOr.ok() && nullOr.value.asInt()==-12,"fallback forms accept a null string: "+nullOr.error.message);
+    }
+    {
+        // 실패한 변환 뒤의 문장은 실행되지 않고, 디버그 정보가 있으면 위치가 남는다.
+        const auto after=program->Call("After");
+        Check(!after.ok() && after.error.message.find("cannot convert string 'l00' to int")!=std::string::npos,
+            "a failed conversion stops the call: "+after.error.message);
+        if (debug) Check(after.error.line>0,"conversion failure keeps its source location");
+    }
+    {
+        // 긴 문자열은 진단에서 잘린다.
+        const auto result=program->Call("ToInt",{Scalar::String(std::string(200,'x'))});
+        Check(!result.ok() && result.error.message.find(std::string(40,'x')+"...' to int")!=std::string::npos
+            && result.error.message.find(std::string(41,'x'))==std::string::npos,"long text is shortened in the diagnostic");
+    }
+}
+
 void StringCaseLocales()
 {
     NeoCore::Error error;
@@ -423,6 +534,8 @@ int main()
     RegexUnicode();
     YieldOutsideCoroutine(false);
     YieldOutsideCoroutine(true);
+    NumericTextConversions(false);
+    NumericTextConversions(true);
     StringCaseLocales();
     NumericAndNullable(false);
     NumericAndNullable(true);

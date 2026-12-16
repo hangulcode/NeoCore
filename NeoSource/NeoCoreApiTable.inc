@@ -176,6 +176,9 @@ NEOCORE_API("math", "int ColorARGB(float a, float r, float g, float b)", ApiNone
 NEOCORE_API("system", "float clock()", ApiNone, &neo_libs::sys_clock)
 NEOCORE_API("system", "int time()", ApiNone, &neo_libs::sys_time)
 NEOCORE_API("system", "int time_ms()", ApiNone, &TimeLibrary::TimeMilliseconds)
+// int(text)·float(text)와 같은 문법으로 읽고, 문자열이 null이거나 문법·범위를 벗어나면 fallback을 돌려준다.
+NEOCORE_API("system", "int intOr(string text, int fallback)", ApiNone, &neo_libs::sys_intOr)
+NEOCORE_API("system", "float floatOr(string text, float fallback)", ApiNone, &neo_libs::sys_floatOr)
 NEOCORE_API("system", "string date(string format, int time)", ApiNone, &neo_libs::sys_date)
 NEOCORE_API("system", "string utc_date(string format, int time)", ApiNone, &neo_libs::sys_utc_date)
 NEOCORE_API("system", "int utc_time_ms(int year, int month, int day, int hour = 0, int minute = 0, int second = 0, int millisecond = 0)", ApiNone, &TimeLibrary::UtcTimeMilliseconds)

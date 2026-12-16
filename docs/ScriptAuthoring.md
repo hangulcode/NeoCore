@@ -115,7 +115,10 @@ Compact storage remains a separate array type; it does not introduce public
 Write the destination type followed by one argument. For example, `int(-3.75)`
 returns `-3`, `float("1.25")` returns `1.25` and `string(42)` returns `"42"`.
 An `int` can widen to `float` implicitly. Use `int(value)` to convert a `float`
-to an integer. See [language intrinsics](API.md#language-intrinsics) for accepted
+to an integer. `int(text)` and `float(text)` require the whole string to be a
+decimal number and stop with a runtime error otherwise; after `import system;`,
+`system.intOr(text, fallback)` and `system.floatOr(text, fallback)` return the
+fallback for text that may be damaged. See [language intrinsics](API.md#language-intrinsics) for accepted
 argument types and migration instructions. Numeric conversions, division and
 shift counts keep their documented runtime boundary behavior even after static
 checking.

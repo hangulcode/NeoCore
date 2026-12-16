@@ -737,6 +737,8 @@ public:
 	template<typename... Args>
 	void SetErrorFormat(int error, Args... args) { SetErrorFormat(g_sNeoRuntimeErrors[error], args...); }
 	void SetErrorOperator(const char* op, ValueRef v1, ValueRef v2 = nullptr);
+	// int(text)·float(text)가 거부한 문자열을 진단에 싣는다.
+	void SetNumberTextError(bool outOfRange, const std::string& text, const char* target);
 public:
 	CNeoVMWorker(CNeoVM* pVM, u32 id, int iStackSize);
 	virtual ~CNeoVMWorker();

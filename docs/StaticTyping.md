@@ -564,6 +564,12 @@ The frontend checks `print` and explicit scalar conversions. Each conversion
 takes one argument. `int(value)` and `float(value)` accept numbers, bools and
 strings. `int(value)` also accepts enums. `string(value)` accepts all of these
 and formats `null` as `"null"`. Use `int(value)` to convert a float to an integer.
+A string argument must be a complete decimal number: `int(text)` takes a signed
+integer in the 64-bit range and `float(text)` a finite decimal with an optional
+fraction and exponent. Any other text, including surrounding whitespace, a
+numeric prefix followed by other characters, hexadecimal, `inf`, `nan` and a null
+string, is a runtime error. `system.intOr(text, fallback)` and
+`system.floatOr(text, fallback)` return the fallback instead.
 The [API reference](API.md#language-intrinsics) lists the removed spellings
 and their replacements.
 

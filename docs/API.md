@@ -37,6 +37,34 @@ compile time. There is no runtime type query. Use explicit typed declarations an
 | `string(value)` | `int`, `float`, `bool`, `string`, enum, `null` | `string(true)` returns `"true"` |
 | `E(code)` for a declared enum `E` | `int` | `int(E(999))` returns `999` |
 
+`int(text)` and `float(text)` read the whole string and stop with a runtime
+error when it does not match the grammar below. A null string is also an error.
+
+| Conversion | Accepted text | Out of range |
+| --- | --- | --- |
+| `int(text)` | Optional `+` or `-`, then decimal digits: `42`, `-7`, `+7`, `007` | Outside signed 64-bit is an error |
+| `float(text)` | Optional sign, digits with an optional `.` fraction, optional exponent: `12`, `1.5`, `1.`, `.5`, `1e3`, `1.5E-3` | Too large for a finite binary64 value is an error; too small rounds to zero |
+
+Whitespace, digit separators, a decimal comma, hexadecimal text, `inf` and `nan`
+are rejected. `int(text)` does not read a fraction or an exponent: `int("12.9")`
+is an error and `int(float("12.9"))` returns `12`. The errors are
+`cannot convert string '12abc' to int`,
+`string '9223372036854775808' is out of range for int` and
+`cannot convert a null string to int`, with `float` in place of `int` for the
+other conversion. Long text is shortened in the message.
+
+After `import system;`, `system.intOr(text, fallback)` and
+`system.floatOr(text, fallback)` apply the same grammar and range and return
+`fallback` instead of stopping, including for a null string. Use them for saved
+or user-entered text that may be damaged: `system.intOr("12abc", 0)` returns `0`
+and `system.intOr("12", 0)` returns `12`.
+
+**Migration.** Earlier builds returned `0` for unreadable text, used a leading
+numeric prefix (`int("12abc")` was `12`), saturated out-of-range integers,
+accepted surrounding whitespace, returned `-1` for a null string, and read
+hexadecimal, `inf` and `nan` in `float(text)` only. Code that relied on any of
+these should call the `Or` forms or validate the text first.
+
 For an [enum](StaticTyping.md#enums), `E(code)` and `int(value)` preserve every
 signed 64-bit code, including unnamed values. `print`, `string(value)` and `..`
 use the member name when available and the decimal code otherwise. Use
@@ -160,7 +188,8 @@ regardless of the host numeric locale. With up to 17 significant digits, finite
 binary64 values round-trip exactly, including negative zero. For example,
 a value saved as `"1.25"` reads back as `1.25` even when the reader uses a
 comma-decimal locale. Older files written with a decimal comma need conversion
-to the dot spelling before loading.
+to the dot spelling before loading. The round trip covers finite values only:
+`float(text)` rejects the text that `math.tostr` writes for infinity and NaN.
 
 `math.fixed(value, decimals)` formats the actual binary64 value with exactly
 `decimals` fractional digits, including trailing zeros, and never uses exponent
