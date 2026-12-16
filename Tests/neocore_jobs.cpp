@@ -72,6 +72,9 @@ export void BatchItem(array<float> a, array<float> f, array<int> i) {
 export void Small(array<float> a, array<float> f, array32<int> i) {
     i.resize(1); i[0] = -123;
 }
+export void Yielding(array<float> a, array<float> f, array<int> i) {
+    f.resize(1); yield; f[0] = a[0];
+}
 )";
 
 const char* mainSource = R"(
@@ -128,6 +131,12 @@ export int FailedResult() {
     int id = pool.take(f, i, info);
     if (id != 0 && (info[0] != 0 || pool.error() == "")) return -1;
     return id;
+}
+export bool YieldRejected() {
+    list<array<float>> inputs = [a];
+    list<JobResult> r = pool.run("Yielding", inputs);
+    if (r.len() != 1 || r[0].ok || r[0].floats.len() != 0) return false;
+    return r[0].error.find("yield is not allowed outside a coroutine") >= 0;
 }
 export void InvalidBatch() { list<array<float>> inputs = [a, null]; pool.run("BatchItem", inputs); }
 export bool QueuedTimeout() {
@@ -393,6 +402,9 @@ void Test()
     Check(Poll(*main, "SmallResult") == 3, "compact output");
     Check(Poll(*main, "FailedResult") == 4, "missing export");
     Check(main->Call("Pending").value.asInt() == 0, "unconsumed results");
+    // 워커 export의 yield는 완료로 보고되지 않는다.
+    auto yielded = main->Call("YieldRejected");
+    Check(yielded.ok() && yielded.value.asBool(), "worker export yield reported completion: " + yielded.error.message);
     Check(!main->Call("InvalidBatch").ok(), "accepted null batch item");
     Check(main->Call("Pending").value.asInt() == 0, "partially submitted invalid batch");
     Check(main->Call("Close").ok(), "idempotent close");

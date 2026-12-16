@@ -498,6 +498,12 @@ NEOS_NOINLINE bool handle_YIELD(const SVMOperation& OP) {
 		SetErrorFormat(RTE_NESTED_NOT_ALLOWED, "yield");
 		return false;
 	}
+	// 재개자가 없는 컨텍스트(메인 실행, 잡 워커 export)에는 돌아갈 곳이 없다.
+	// 남은 문장을 버린 채 완료로 끝내지 않고 오류로 중단한다.
+	if (m_pCur == nullptr || m_sCoroutines.empty()) {
+		SetError(RTE_YIELD_OUTSIDE_COROUTINE);
+		return false;
+	}
     if (StopCoroutine(false) == false)
         return true; // Exit RunInternal
     return false; // Continue RunInternal

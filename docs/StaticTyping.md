@@ -1285,7 +1285,12 @@ entry takes an int and returns void. `coroutine.create(function)` fixes that
 signature; `resume(handle,args...)` checks it on every call, `status(handle)`
 returns a string, and `close(handle)` closes the handle. Entry arguments are
 consumed at initial start; subsequent resumes supply the same checked signature.
-`yield;` suspends execution through the existing VM scheduler. Coroutine values
+`yield;` suspends the running coroutine and returns control to the code that
+resumed it; a function called from the coroutine can yield for it. `yield;` is
+valid only while a script coroutine is running. Outside one, including an export
+called by the host and a job worker export, it is the runtime error
+`yield is not allowed outside a coroutine`; at file scope it is a compile error.
+Use `sleep(0)` to return control to the host for one resume. Coroutine values
 are distinct from host-driven `Instance::Resume`; the public scalar host boundary
 does not marshal coroutine handles.
 

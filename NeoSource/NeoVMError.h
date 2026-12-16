@@ -48,6 +48,7 @@ namespace NeoScript
 	/* 코루틴 / async */ \
 	X(RTE_COROUTINE_INVALID,       "invalid coroutine operation") \
 	X(RTE_COROUTINE_STATE,         "invalid coroutine state") \
+	X(RTE_YIELD_OUTSIDE_COROUTINE, "yield is not allowed outside a coroutine") \
 	X(RTE_ASYNC_NO_CONTEXT,        "async dispatch without an execution context") \
 	X(RTE_ASYNC_RESUME_STATE,      "async resume state is missing") \
 	/* native 재진입 제약 (Script -> native -> Script) */ \

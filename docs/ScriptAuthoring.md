@@ -188,9 +188,11 @@ default:
 }
 ```
 
-`sleep(milliseconds)` and `yield;` use the existing VM execution machinery.
-Hosts resume suspended instances through `Instance::Resume`. Script coroutines
+`sleep(milliseconds)` suspends the instance; hosts resume suspended instances
+through `Instance::Resume`, and `sleep(0)` yields to the host once. Script coroutines
 use signature-bound `coroutine<fn(...)->void>` handles after `import coroutine;`.
+`yield;` returns from a running coroutine to the code that resumed it. Outside a
+coroutine it is a runtime error, so use `sleep(0)` there.
 See [the converted coroutine sample](../Samples/neocore/scripts/coroutine.nc).
 
 ## Modules and host objects

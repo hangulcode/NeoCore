@@ -275,6 +275,53 @@ void RegexUnicode()
     }
 }
 
+// 코루틴 밖의 yield는 남은 문장을 버린 채 완료로 끝나지 않고 런타임 오류로 멈춘다.
+void YieldOutsideCoroutine(bool debug)
+{
+    const char* const message="yield is not allowed outside a coroutine";
+    const char* const exports[]={
+        "export int Probe(){yield;return 1;}",
+        "void Step(){yield;}export int Probe(){Step();return 1;}",
+        "int Value(){yield;return 42;}export int Probe(){return Value();}",
+        // 끝난 코루틴이 남긴 상태가 메인의 yield를 허용하지 않는다.
+        "import coroutine;void Task(int n){yield;}export int Probe(){coroutine<fn(int)->void> co=coroutine.create(Task);"
+            "coroutine.resume(co,1);coroutine.resume(co,1);yield;return 1;}"
+    };
+    for (const char* source:exports)
+    {
+        NeoCore::Error error;
+        auto program=NeoCore::Program::Compile(source,error,"yield.nc",debug);
+        Check(bool(program),std::string("compile yield case: ")+error.message+" source: "+source);
+        if (!program) continue;
+        const auto result=program->Call("Probe");
+        Check(!result.ok() && !result.suspended(),std::string("yield outside a coroutine fails: ")+source);
+        Check(result.error.message.find(message)!=std::string::npos,"yield failure names the cause: "+result.error.message);
+        if (debug) Check(result.error.line>0,"yield failure keeps its source location");
+    }
+    {
+        // 최상위 코드의 yield는 컴파일 단계에서 거부한다.
+        NeoCore::Error error;
+        auto program=NeoCore::Program::Compile("int after=0;\nyield;\nafter=1;",error,"yield.nc",debug);
+        Check(!program && error.message.find("yield is only allowed in a function")!=std::string::npos,
+            "top-level yield is a compile error: "+error.message);
+    }
+    {
+        // 코루틴 안의 yield는 그대로 재개자에게 돌아가고, 중첩 함수의 yield도 코루틴을 멈춘다.
+        NeoCore::Error error;
+        auto program=NeoCore::Program::Compile(
+            "import coroutine;int seen=0;void Park(){yield;}void Task(int n){seen=1;yield;seen=2;Park();seen=n;}"
+            "export int Probe(){coroutine<fn(int)->void> co=coroutine.create(Task);int trace=0;"
+            "for(int i in 0,3){coroutine.resume(co,7);trace=trace*10+seen;}return trace;}",
+            error,"yield.nc",debug);
+        Check(bool(program),"compile coroutine yield: "+error.message);
+        if (program)
+        {
+            const auto result=program->Call("Probe");
+            Check(result.ok() && result.value.asInt()==127,"yield inside a coroutine returns to its resumer: "+result.error.message);
+        }
+    }
+}
+
 void StringCaseLocales()
 {
     NeoCore::Error error;
@@ -374,6 +421,8 @@ int main()
     EmbeddedNulStrings(true);
     RegexReplacementBoundaries();
     RegexUnicode();
+    YieldOutsideCoroutine(false);
+    YieldOutsideCoroutine(true);
     StringCaseLocales();
     NumericAndNullable(false);
     NumericAndNullable(true);
