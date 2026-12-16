@@ -1,6 +1,7 @@
 ﻿#include "NeoCoreApi.h"
 
 #include <cassert>
+#include <cstring>
 #include <unordered_map>
 
 namespace NeoCore
@@ -272,9 +273,23 @@ int FindCoreApiIndex(const std::string& key)
     return found == registry.keys.end() ? -1 : found->second;
 }
 
+const char* CoreApiNameModule(const char* text, std::size_t size)
+{
+    // 모듈 이름과, 그 모듈을 가져올 때 선언되는 타입 이름(TypeRegistry::DeclareJobTypes)이다.
+    struct Entry { const char* name; std::size_t size; const char* module; };
+    static const Entry entries[] = {
+        {"math", 4, "math"}, {"system", 6, "system"}, {"coroutine", 9, "coroutine"}, {"jobs", 4, "jobs"},
+        {"JobPool", 7, "jobs"}, {"JobResult", 9, "jobs"}
+    };
+    for (const Entry& entry : entries)
+        if (entry.size == size && std::memcmp(entry.name, text, size) == 0) return entry.module;
+    return nullptr;
+}
+
 bool IsCoreApiModule(const std::string& owner)
 {
-    return owner == "math" || owner == "system" || owner == "coroutine" || owner == "jobs";
+    const char* const module = CoreApiNameModule(owner.data(), owner.size());
+    return module && owner == module;
 }
 
 std::string CoreApiOwner(const TypeRegistry& types, TypeId receiver)

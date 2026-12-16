@@ -98,6 +98,9 @@ const ApiDeclaration* FindCoreApi(const std::string& owner, const std::string& n
 int FindCoreApiIndex(const std::string& key);
 // 소유자 이름이 내장 모듈(import 대상)인가.
 bool IsCoreApiModule(const std::string& owner);
+// 내장 모듈을 가져와야 뜻을 갖는 이름이면 그 모듈의 이름을 돌려준다. 모듈 이름 자신과, 가져올 때 선언되는
+// 타입 이름이 해당한다. 그 밖의 이름은 nullptr 이다.
+const char* CoreApiNameModule(const char* text, std::size_t size);
 // 수신자 타입이 쓰는 소유자 이름. 내장 API 를 갖지 않는 타입이면 빈 문자열이다.
 std::string CoreApiOwner(const TypeRegistry& types, TypeId receiver);
 

@@ -264,9 +264,16 @@ struct Unit
     // 줄 찾기의 시작 위치. 한 모듈의 내보내기는 앞에서 뒤로 가므로 직전 줄부터 찾는다.
     mutable std::size_t lineCursor = 0;
     bool visiting = false, visited = false, emitted = false;
-    // jobs 를 가져오지 않고 그 이름을 값 자리에 쓰는 모듈. 이 모듈에서 jobs 는 보통 식별자다.
-    bool jobsName = false;
-    std::size_t jobsToken = 0;
+    // 내장 모듈을 가져오지 않은 채 그 모듈의 이름(모듈 이름, 가져올 때 선언되는 타입 이름)을 자기 이름으로 쓰는
+    // 자리. 이름마다 처음 나온 토큰 번호 하나를 적는다. 이 파일에서 그 이름은 보통 식별자다.
+    std::vector<std::size_t> ownNames;
+
+    bool Owns(const Token& token) const
+    {
+        for (std::size_t index : ownNames)
+            if (tokens[index].size == token.size && std::memcmp(tokens[index].text, token.text, token.size) == 0) return true;
+        return false;
+    }
 };
 
 static bool At(const std::vector<Token>& tokens, std::size_t index, const char* value)
@@ -274,18 +281,24 @@ static bool At(const std::vector<Token>& tokens, std::size_t index, const char* 
     return index < tokens.size() && tokens[index].Is(value);
 }
 
-// jobs 는 변수 이름으로 흔하다. 모듈이 jobs 를 가져오지 않았고 그 이름이 뒤에 '.' 없이 나오면(선언·인자·대입)
-// 사용자 이름으로 본다. 가져오기를 빠뜨린 jobs.open(...) 은 모든 자리에 '.'이 따르므로 오류로 남는다.
-// 그 자리의 토큰 번호를 돌려준다(없으면 토큰 수).
-static std::size_t FindJobsName(const Unit& unit)
+// 내장 모듈의 이름은 그 모듈을 가져온 파일에서만 내장 이름이다. 가져오지 않은 파일에서는 사용자 이름으로 본다.
+// 모듈 이름(math, jobs 등)은 뒤에 '.' 없이 나오는 자리(선언·인자·대입)가 하나라도 있어야 한다. 가져오기를 빠뜨린
+// jobs.open(...) 은 모든 자리에 '.'이 따르므로 오류로 남는다. coroutine<...> 은 가져오지 않아도 쓰는 타입 표기라서
+// 세지 않는다. 모듈이 선언하는 타입 이름(JobPool 등)은 가져오지 않으면 타입이 아니므로 어느 자리든 사용자 이름이다.
+static void FindOwnNames(Unit& unit)
 {
-    for (const Import& import : unit.imports)
-        if (import.builtin && import.name == "jobs") return unit.tokens.size();
     for (std::size_t i = 0; i < unit.tokens.size(); ++i)
-        if (unit.tokens[i].identifier && unit.tokens[i].size == 4 && unit.tokens[i].Is("jobs") && !unit.fieldNames.count(i) &&
-            !(i && At(unit.tokens, i - 1, ".")) && !At(unit.tokens, i + 1, "."))
-            return i;
-    return unit.tokens.size();
+    {
+        const Token& token = unit.tokens[i];
+        if (!token.identifier) continue;
+        const char* const module = CoreApiNameModule(token.text, token.size);
+        if (!module || unit.fieldNames.count(i) || (i && At(unit.tokens, i - 1, ".")) || unit.Owns(token)) continue;
+        if (token.Is(module) && (At(unit.tokens, i + 1, ".") || (At(unit.tokens, i + 1, "<") && token.Is("coroutine")))) continue;
+        bool imported = false;
+        for (const Import& import : unit.imports)
+            if (import.builtin && import.name == module) { imported = true; break; }
+        if (!imported) unit.ownNames.push_back(i);
+    }
 }
 
 // 타입의 모양만 건너뛰며 지원 여부는 합친 소스의 타입 검사에서 결정한다.
@@ -580,7 +593,7 @@ public:
             "break", "continue", "import", "public", "export", "const", "struct", "enum", "class",
             "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize",
             "sleep", "yield", "list", "map", "array", "array32", "set", "fn", "Vector2", "Vector3",
-            "Vector4", "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "Coroutine", "math", "system", "coroutine", "jobs"
+            "Vector4", "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "math", "system", "coroutine", "jobs"
         };
         // 저장소를 다 채운 뒤에 표를 만든다. 표의 열쇠가 저장소의 문자열을 가리킨다.
         preservedNames_.assign(words, words + sizeof(words) / sizeof(words[0]));
@@ -649,19 +662,32 @@ public:
         std::size_t total = 0;
         for (std::size_t i = 0; i < units_.size(); ++i) total += units_[i]->input.source.size();
         for (std::size_t i = 1; i < units_.size(); ++i) units_[i]->prefix = prefix + std::to_string(i) + "_";
-        bool jobsImported = false;
+        // 프로그램의 어느 파일이든 가져온 내장 모듈. 종류가 몇 안 되어 차례로 찾는다.
+        std::vector<const std::string*> imported;
         for (std::size_t i = 0; i < units_.size(); ++i)
         {
-            units_[i]->jobsToken = FindJobsName(*units_[i]);
-            units_[i]->jobsName = units_[i]->jobsToken < units_[i]->tokens.size();
+            FindOwnNames(*units_[i]);
             for (const Import& import : units_[i]->imports)
-                if (import.builtin && import.name == "jobs") jobsImported = true;
+                if (import.builtin) imported.push_back(&import.name);
         }
-        // 진입 파일의 이름은 접두사를 받지 않아 합친 소스에서 다른 모듈이 가져온 내장 모듈과 같은 글자가 된다.
-        // 타입 검사가 내는 "모듈을 가릴 수 없다"보다 원인을 알 수 있는 오류를 여기서 낸다.
-        if (jobsImported && units_[0]->jobsName)
-            Fail(sourceName, units_[0]->tokens[units_[0]->jobsToken],
-                "jobs names a built-in module imported by another module; rename it in the entry file");
+        // 진입 파일의 이름은 접두사를 받지 않아 합친 소스에서 다른 모듈이 가져온 내장 모듈의 이름과 같은 글자가 된다.
+        // 타입 검사가 내는 "모듈을 가릴 수 없다"보다 원인을 알 수 있는 오류를 여기서 낸다. 타입 이름은 진입 파일이
+        // 구조체·열거형으로 선언한 경우만 여기서 막는다. 변수·함수로 선언하면 타입 검사가 선언 자리에서 알린다.
+        const Unit& entry = *units_[0];
+        for (std::size_t index : entry.ownNames)
+        {
+            const Token& token = entry.tokens[index];
+            const char* const module = CoreApiNameModule(token.text, token.size);
+            bool used = false;
+            for (const std::string* name : imported) if (*name == module) { used = true; break; }
+            if (!used) continue;
+            if (token.Is(module))
+                Fail(sourceName, token, token.Text() + " names a built-in module imported by another module; rename it in the entry file");
+            for (std::size_t declared : entry.typeNames)
+                if (entry.tokens[declared].size == token.size && std::memcmp(entry.tokens[declared].text, token.text, token.size) == 0)
+                    Fail(sourceName, entry.tokens[declared], token.Text() + " names a type of the built-in module " + module +
+                        " imported by another module; rename it in the entry file");
+        }
         for (std::size_t i = 0; i < units_.size(); ++i)
         {
             // 식별자가 접두사를 받는지는 글자만으로 정해진다. 모듈 안에서 같은 이름은 한 번만 판정하고, 원래 이름
@@ -690,7 +716,7 @@ public:
                 {
                     const bool aliasTarget = token.expanded && symbols_.table &&
                         symbols_.table->Find(token.text, token.size);
-                    rename = (!aliasTarget && preserved_.count(key) == 0) || (unit.jobsName && token.Is("jobs"));
+                    rename = (!aliasTarget && preserved_.count(key) == 0) || unit.Owns(token);
                     renamed.insert(std::make_pair(key, rename));
                     // 사전 열거형과 겹쳐 선언의 철자를 보존해도 별칭을 통한 멤버 참조에는 접두사가 붙는다.
                     const std::string name = token.Text();
@@ -699,6 +725,9 @@ public:
                 }
                 if (rename) unit.actions[index] = PrefixToken;
             }
+            // coroutine 이라는 구조체 이름은 타입 표기와 겹쳐 어느 파일에서든 쓸 수 없다. 원래 철자로 두어 파서가 거부한다.
+            for (std::size_t index : unit.typeNames)
+                if (unit.tokens[index].Is("coroutine")) unit.actions[index] = KeepToken;
         }
         // 서로 다른 소스가 같은 모듈 이름을 쓰면 진단에서 원본 경로로 구분한다.
         std::map<std::string, unsigned> moduleNameCounts;
@@ -878,9 +907,14 @@ private:
                 i += 2;
                 continue;
             }
-            if ((token.Is("math") || token.Is("system") || token.Is("coroutine") || (token.Is("jobs") && !unit.jobsName)) &&
-                At(unit.tokens, i + 1, "."))
-                Fail(unit.input.sourceName, token, token.Text() + " must be imported before use");
+            // 가져오지 않은 내장 모듈의 이름에 '.'이 따르면 가져오기를 빠뜨린 것이다. 이 파일이 그 이름을 자기 이름으로
+            // 쓰면 그 값의 멤버 접근이다.
+            if (At(unit.tokens, i + 1, "."))
+            {
+                const char* const module = CoreApiNameModule(token.text, token.size);
+                if (module && token.Is(module) && !unit.Owns(token))
+                    Fail(unit.input.sourceName, token, token.Text() + " must be imported before use");
+            }
             // 나머지 식별자는 Build가 적어 둔 대로다: 보존 이름이 아니면 모듈 접두사를 받는다.
             if (index && unit.strippedExports.count(i)) unit.actions[i] = DropToken;
         }

@@ -134,6 +134,101 @@ void CheckExecution(bool debug)
     if (program) Check(!program->Call("__ncmodule_1_HostOnly").ok(), "imported export does not expose a host function");
 }
 
+// 내장 모듈의 이름(모듈 이름, 모듈이 선언하는 타입 이름)은 그 모듈을 가져온 파일에서만 내장 이름이다.
+// 가져오지 않은 모듈에서는 그 모듈만의 이름이어서 다른 모듈·진입 파일과 섞이지 않는다.
+void CheckBuiltinNames(bool debug)
+{
+    Sources modules;
+    // Coroutine 은 내장 이름이 아니다. 두 모듈의 비공개 변수가 따로 있다.
+    modules["left"] = "int Coroutine=10;public int Read(){return Coroutine;}";
+    modules["right"] = "int Coroutine=11;public int Read(){return Coroutine;}";
+    ExpectInt(modules, "import left;import right;export int Probe(){return left.Read()+right.Read();}",
+        21, "private names in two modules stay separate", debug);
+
+    // 비공개 이름은 진입 파일에서 보이지 않고, 공개 이름은 별칭으로 읽는다.
+    modules["vault"] = "int math=1;public int Read(){return math;}";
+    ExpectInt(modules, "import vault;int math=50;export int Probe(){return math*10+vault.Read();}",
+        501, "a private module variable named math is separate from the entry variable", debug);
+    {
+        NeoCore::CompileOptions options;
+        options.moduleLoader = Loader(modules);
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile("import vault;export int Probe(){return math;}", error, "entry.nc", debug, options);
+        Check(!program && error.sourceName == "entry.nc" && error.message.find("unknown variable 'math'") != std::string::npos,
+            "a private module variable named math is not visible in the entry file: " + error.message);
+    }
+    modules["cfg"] = "public int system=4;public int math=6;public struct JobResult{int v;};public int JobPool(){return 8;}"
+        "public list<int> coroutine=[1,2];";
+    ExpectInt(modules, "import cfg;export int Probe(){cfg.JobResult r=cfg.JobResult(2);cfg.system+=1;"
+        "return cfg.system*1000+cfg.math*100+r.v*10+cfg.JobPool()+cfg.coroutine.len();}",
+        5630, "public members named like built-in modules and types", debug);
+
+    // 다른 모듈이 그 내장 모듈을 가져와도, 가져온 순서가 어떻든 결과가 같다.
+    modules["util"] = "struct P{int x;};public int Three(){int math=3;return math;}"
+        "public int Nine(){P system=P(1);system.x=9;return system.x;}"
+        "public int Five(){int coroutine=5;if(coroutine<9)return coroutine;return 0;}"
+        "struct JobPool{int n;};public int Seven(){JobPool pool=JobPool(7);list<int> jobs=[pool.n];return jobs[0];}"
+        "public int All(){return Three()*1000+Nine()*100+Five()*10+Seven();}";
+    modules["uses"] = "import math;import system;import coroutine;import jobs;"
+        "public int Two(JobPool pool){return system.intOr(\"1\",0)+int(math.sqrt(4.0))-1;}";
+    ExpectInt(modules, "import util;import uses;export int Probe(){return util.All()+uses.Two(null);}",
+        3959, "own names before a module that imports the built-in modules", debug);
+    ExpectInt(modules, "import uses;import util;export int Probe(){return util.All()+uses.Two(null);}",
+        3959, "own names after a module that imports the built-in modules", debug);
+    ExpectInt(modules, "import math;import util;export int Probe(){return util.All()+int(math.sqrt(4.0));}",
+        3959, "own names beside an entry file that imports the built-in module", debug);
+    // 가져오지 않아도 쓰는 타입 표기 coroutine<...> 은 그대로 둔다.
+    modules["handle"] = "public bool Empty(coroutine<fn(int)->void> c){return c==null;}";
+    ExpectInt(modules, "import handle;export int Probe(){return handle.Empty(null)?1:0;}",
+        1, "coroutine type notation in a module that does not import coroutine", debug);
+    // 필드 이름과 멤버 이름은 바꾸지 않는다.
+    modules["fields"] = "import math;import jobs;public struct S{int math;int JobPool;};"
+        "public int Read(){S s=S(3,4);return s.math+s.JobPool+int(math.sqrt(4.0));}";
+    ExpectInt(modules, "import fields;export int Probe(){fields.S s=fields.S(1,2);return fields.Read()*10+s.math+s.JobPool;}",
+        93, "field names spelled like built-in names", debug);
+    // 진입 파일 하나뿐이면 가져오지 않은 내장 모듈의 이름을 값의 이름으로 쓴다.
+    ExpectInt(modules, "struct P{int x;};P math=P(1);export int Probe(){math.x=9;return math.x;}",
+        9, "entry variable named math with a field access", debug);
+
+    // 진입 파일의 이름은 접두사를 받지 않는다. 다른 모듈이 가져온 내장 모듈의 이름과 겹치면 여기서 알린다.
+    modules["a"] = "import math;import system;import coroutine;import jobs;public int Read(){return 1;}";
+    Reject(modules, "import a;int math=3;", "math names a built-in module imported by another module", "entry variable named math");
+    Reject(modules, "import a;struct P{int x;};int F(){P system=P(1);return system.x;}",
+        "system names a built-in module imported by another module", "entry local named system");
+    Reject(modules, "import a;int coroutine=5;", "coroutine names a built-in module imported by another module",
+        "entry variable named coroutine");
+    Reject(modules, "import a;struct JobPool{int n;};", "JobPool names a type of the built-in module jobs imported by another module",
+        "entry structure named JobPool");
+    Reject(modules, "import a;enum JobResult{None};", "JobResult names a type of the built-in module jobs imported by another module",
+        "entry enum named JobResult");
+    // 가져오기를 빠뜨린 호출은 다른 모듈이 가져왔어도, 같은 이름의 값이 없으면 오류다.
+    modules["b"] = "public float Root(){return math.sqrt(4.0);}";
+    Reject(modules, "import a;import b;", "math must be imported before use", "a missing import is not covered by another module");
+    modules["b"] = "public int Text(){return system.intOr(\"1\",0);}";
+    Reject(modules, "import a;import b;", "system must be imported before use", "a missing system import is not covered by another module");
+    // 모듈이 선언하는 타입은 가져온 파일에서만 타입이다.
+    modules["b"] = "public bool Empty(JobPool pool){return pool==null;}";
+    {
+        NeoCore::CompileOptions options;
+        options.moduleLoader = Loader(modules);
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile("import a;import b;", error, "entry.nc", debug, options);
+        Check(!program && error.sourceName == "b.nc" && error.message.find("__ncmodule_") == std::string::npos,
+            "JobPool is not a type in a module that does not import jobs: " + error.sourceName + ": " + error.message);
+    }
+    // 구조체 이름 coroutine 은 모듈에서도 거부한다.
+    modules["b"] = "public struct coroutine{int value;};public int Read(){coroutine c=coroutine(1);return c.value;}";
+    {
+        NeoCore::CompileOptions options;
+        options.moduleLoader = Loader(modules);
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile("import b;", error, "entry.nc", debug, options);
+        Check(!program && error.message.find("'coroutine' is reserved and cannot be used as a structure name") != std::string::npos,
+            "a structure named coroutine is rejected in a module: " + error.message);
+    }
+    Reject(modules, "import cfg as math;", "module alias conflicts with a built-in or host name", "module alias named math");
+}
+
 void CheckEnumModules(bool debug)
 {
     // 같은 타입은 두 별칭 사이에서도 공유한다. 항목과 상수의 철자가 같아도 상수 쪽만 모듈 접두사를 받는다.
@@ -505,6 +600,8 @@ int main()
     CheckExecution(true);
     CheckEnumModules(false);
     CheckEnumModules(true);
+    CheckBuiltinNames(false);
+    CheckBuiltinNames(true);
     CheckRejections();
     CheckModuleTypeDiagnostics();
     CheckImportCache();

@@ -1335,7 +1335,7 @@ violates the declared shape is a runtime error. This syntax is specific to built
 operations. Host callbacks can use `HostCall::ReturnJson` to decode against their
 declared return type in the calling program. See [JSON.md](JSON.md).
 
-After `import jobs;`, `jobs.open` returns a nullable `JobPool`. Its methods use typed numeric arrays to exchange data with separate worker runtimes. `pool.run` returns `list<JobResult>` in input order. Each result has `ok`, `error`, `floats` and `ints` fields. Worker exports are resolved by name at execution. A file that does not import `jobs` can use `jobs` as an ordinary variable or parameter name. The entry file cannot use that name when another module of the program imports `jobs`. See [parallel jobs](Jobs.md).
+After `import jobs;`, `jobs.open` returns a nullable `JobPool`. Its methods use typed numeric arrays to exchange data with separate worker runtimes. `pool.run` returns `list<JobResult>` in input order. Each result has `ok`, `error`, `floats` and `ints` fields. Worker exports are resolved by name at execution. A file that does not import `jobs` can use `jobs`, `JobPool` and `JobResult` as ordinary names; [Script modules](#script-modules) gives the rule and the entry-file restriction. See [parallel jobs](Jobs.md).
 
 After `import coroutine;`, `coroutine<fn(int)->void>` describes a coroutine whose
 entry takes an int and returns void. `coroutine.create(function)` fixes that
@@ -1375,6 +1375,26 @@ Diagnostics translate rewritten locations back to the source module.
 The runtime `system.load`/`pcall` functions have been
 removed from the backend: module contents must pass the same static frontend as
 the root script.
+
+The names of a built-in module are built-in only in a file that imports it. They
+are the module name (`math`, `system`, `coroutine` or `jobs`) and the types its
+import declares (`JobPool` and `JobResult` for `jobs`). In a module that does not
+import the built-in module they are ordinary identifiers, isolated like any other
+name. Whether another file imports the built-in module, and in which order, does
+not change this. A public member with such a name is read as `alias.name`.
+A module name is an identifier of the file when it appears at least once without
+a following `.`, as in a declaration. A file where every use is `name.member` has
+omitted the import and reports `name must be imported before use`. A module must
+therefore import `jobs` to use `JobPool` and `JobResult` as types. The type
+notation `coroutine<...>` needs no import and is unchanged.
+
+The entry file is not rewritten. It cannot declare a variable, parameter or
+function with the name of a built-in module that another module of the program
+imports, nor a struct or enum named `JobPool` or `JobResult` when another module
+imports `jobs`. The compiler reports `names a built-in module imported by another
+module; rename it in the entry file`, or `names a type of the built-in module`
+for the two types. A module alias cannot be any of these names. A struct cannot
+be named `coroutine` in any file.
 
 The console, debugger and language server preserve the spelling of an import
 when looking for its file. All three build lowercase import cache keys. On
