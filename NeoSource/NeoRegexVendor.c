@@ -1,4 +1,4 @@
-﻿// 상류 PCRE2 C99 소스를 한 번역 단위로 빌드한다. JIT와 Unicode 확장은 사용하지 않는다.
+﻿// 상류 PCRE2 C99 소스를 한 번역 단위로 빌드한다. Unicode(UTF-8)는 config.h에서 켜고 JIT는 사용하지 않는다.
 #define HAVE_CONFIG_H 1
 #define PCRE2_STATIC 1
 #define PCRE2_CODE_UNIT_WIDTH 8

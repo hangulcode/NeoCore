@@ -83,7 +83,12 @@ Regular expressions use `regex_match(pattern, ignoreCase?)`,
 `regex_replace(pattern, replacement, ignoreCase?)`. Search returns a
 `list<string>` containing the match/captures, or null when nothing matched. PCRE2 enforces the backend's bounded
 pattern, work and memory policies; errors remain runtime errors. This is PCRE2
-syntax, not a promise of JavaScript RegExp compatibility. See
+syntax, not a promise of JavaScript RegExp compatibility. Matching is by Unicode
+code point: `"é".regex_match("^.$")` is true, `[가-힣]` is a range of characters,
+`ignoreCase` folds letters beyond ASCII, and `\p{L}` style properties work. `\d`,
+`\w`, `\s` and `\b` remain ASCII unless the pattern begins with `(*UCP)`. The byte
+escape `\C` is rejected. A subject or pattern that is not valid UTF-8 raises a
+runtime error. See
 [regex.nc](../Samples/neocore/scripts/regex.nc) for checked examples.
 
 ## Mathematics and vectors

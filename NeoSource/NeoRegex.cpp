@@ -83,6 +83,7 @@ const char* LimitMessage(int status)
     if (status == PCRE2_ERROR_MATCHLIMIT) return "regular expression backtracking limit exceeded";
     if (status == PCRE2_ERROR_DEPTHLIMIT) return "regular expression depth limit exceeded";
     if (status == PCRE2_ERROR_HEAPLIMIT) return "regular expression memory limit exceeded";
+    if (status <= PCRE2_ERROR_UTF8_ERR1 && status >= PCRE2_ERROR_UTF8_ERR21) return "regular expression subject is not valid UTF-8";
     return "regular expression matching failed";
 }
 
@@ -153,8 +154,10 @@ struct RegexEngine::Impl {
         // (*COMMIT)·(*SKIP) 같은 제어 구문은 시작 최적화가 시도를 건너뛰면 의미가 달라진다.
         // 그런 패턴만 최적화를 끄고, 일반 패턴은 첫 문자·필수 문자·최소 길이 최적화를 그대로 쓴다.
         const bool controlVerbs = pattern.find("(*") != std::string::npos;
+        // 패턴과 대상은 UTF-8 코드 포인트 단위로 해석한다. \C 는 코드 포인트를 바이트로 쪼갤 수 있어 막는다.
+        // \d·\w·\s·\b 는 ASCII 기준이며, 패턴 앞의 (*UCP) 로만 유니코드 속성 기준으로 바꾼다.
         const uint32_t options = PCRE2_ALT_BSUX | PCRE2_MATCH_UNSET_BACKREF | PCRE2_DOLLAR_ENDONLY |
-            PCRE2_NEVER_UTF | PCRE2_NEVER_UCP | PCRE2_AUTO_CALLOUT |
+            PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C | PCRE2_AUTO_CALLOUT |
             (controlVerbs ? PCRE2_NO_START_OPTIMIZE : 0) | (ignoreCase ? PCRE2_CASELESS : 0);
         Code code(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()), pattern.size(), options,
             &error, &offset, context.get()));
@@ -206,20 +209,27 @@ RegexResult RegexEngine::Run(const std::string& subject, const std::string& patt
     if (operation == 2) pcre2_pattern_info(code, PCRE2_INFO_NEWLINE, &newline);
     const bool crlf = newline == PCRE2_NEWLINE_CRLF || newline == PCRE2_NEWLINE_ANYCRLF || newline == PCRE2_NEWLINE_ANY;
     bool retryNonempty = false;
+    // 첫 호출이 대상 전체의 UTF-8 유효성을 검사한다. 그 뒤 호출은 검사를 생략해 치환 횟수만큼
+    // 남은 대상을 다시 훑지 않는다. 시작 위치는 항상 코드 포인트 경계에 둔다.
+    bool validated = false;
     for (;;)
     {
         if (budget.remaining == 0) throw std::runtime_error("regular expression work limit exceeded");
         --budget.remaining;
         uint32_t options = operation == 0 ? PCRE2_ANCHORED | PCRE2_ENDANCHORED : 0;
         if (retryNonempty) options |= PCRE2_NOTEMPTY_ATSTART | PCRE2_ANCHORED;
+        if (validated) options |= PCRE2_NO_UTF_CHECK;
         const int status = pcre2_match(code, reinterpret_cast<PCRE2_SPTR>(subject.data()),
             subject.size(), search, options, data.get(), context.get());
+        validated = true;
         if (status == PCRE2_ERROR_NOMATCH)
         {
             if (retryNonempty && search < subject.size())
             {
                 ++search;
                 if (crlf && subject[search - 1] == '\r' && search < subject.size() && subject[search] == '\n') ++search;
+                // 빈 일치 뒤에는 코드 포인트 하나를 통째로 건너뛴다.
+                while (search < subject.size() && (static_cast<unsigned char>(subject[search]) & 0xC0) == 0x80) ++search;
                 retryNonempty = false;
                 continue;
             }

@@ -1225,8 +1225,12 @@ Unicode code points; inherited case-conversion and trimming behavior is unchange
 `regex_search(pattern[, ignoreCase])` returns `list<string>`, and
 `regex_replace(pattern,replacement[, ignoreCase])` returns string. A successful
 search includes the complete match at index zero followed by captured groups;
-no match returns null, so compare the result with `null` before indexing it. Regex character classes retain their
-inherited byte-oriented behavior.
+no match returns null, so compare the result with `null` before indexing it. Patterns and
+subjects are UTF-8 and match by Unicode code point: `.`, a character class member and an
+empty match each cover a whole character, case-insensitive matching folds letters beyond
+ASCII, and `\p{...}` properties are available. `\d`, `\w`, `\s` and `\b` stay ASCII unless the
+pattern starts with `(*UCP)`. `\C` is rejected, and a subject or pattern that is not valid
+UTF-8 is a runtime error, so results on valid text are valid UTF-8.
 
 `math.fixed(float value, int decimals) -> string` formats binary64 values with
 0 through 9 fractional digits and no exponent notation. It rounds the actual

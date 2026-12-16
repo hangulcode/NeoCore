@@ -210,6 +210,71 @@ void RegexReplacementBoundaries()
     }
 }
 
+// 정규식은 UTF-8 코드 포인트 단위로 일치하며, 유효한 입력에서 깨진 UTF-8을 만들지 않는다.
+void RegexUnicode()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(
+        "export string Replace(string s,string pattern,string to,bool fold){return s.regex_replace(pattern,to,fold);}\n"
+        "export bool Match(string s,string pattern,bool fold){return s.regex_match(pattern,fold);}\n"
+        "export string Capture(string s,string pattern){return s.regex_search(pattern)[1];}", error);
+    Check(bool(program), "compile regex unicode: " + error.message);
+    if (!program) return;
+    using NeoCore::Scalar;
+    const std::string han = u8"한", acute = u8"é", grave = u8"è", upperAcute = u8"É";
+    const std::string emoji = u8"\U0001F600";
+    struct ReplaceCase { const char* name; std::string input, pattern, to; bool fold; std::string expected; };
+    const ReplaceCase replaces[] = {
+        {"empty pattern keeps a character whole", han, "", "-", false, "-" + han + "-"},
+        {"empty pattern between characters", han + "a" + emoji, "", "-", false, "-" + han + "-a-" + emoji + "-"},
+        {"class member is a character", acute + grave, "[" + acute + "]", "", false, grave},
+        {"dot consumes a character", han + "a" + emoji, ".", "#", false, "###"},
+        {"optional match advances by character", han + han, "x*", "-", false, "-" + han + "-" + han + "-"},
+        {"newline convention with characters", han + "\r\n" + han, "(*CRLF)(?:)", "-", false, "-" + han + "-\r\n-" + han + "-"},
+        {"case folding beyond ASCII", upperAcute, acute, "x", true, "x"},
+        {"case kept without folding", upperAcute, acute, "x", false, upperAcute},
+        {"group reference", han + "=" + emoji, "(.+)=(.+)", "$2=$1", false, emoji + "=" + han}
+    };
+    for (const auto& c : replaces)
+    {
+        auto value = program->Call("Replace", {Scalar::String(c.input), Scalar::String(c.pattern), Scalar::String(c.to), Scalar::Bool(c.fold)});
+        Check(value.ok() && value.value.asString() == c.expected, std::string("regex unicode replacement: ") + c.name);
+    }
+    struct MatchCase { const char* name; std::string input, pattern; bool fold, expected; };
+    const MatchCase matches[] = {
+        {"dot is one character", acute, "^.$", false, true},
+        {"dot is not one byte", acute, "^..$", false, false},
+        {"character range", han, u8"[가-힣]", false, true},
+        {"range excludes a neighbor block", u8"ㄱ", u8"[가-힣]", false, false},
+        {"unicode property", han, "\\p{L}", false, true},
+        {"word class stays ASCII", han, "\\w", false, false},
+        {"word class with UCP", han, "(*UCP)\\w", false, true},
+        {"BMP escape", han, "\\uD55C", false, true},
+        {"character outside the BMP", emoji, "^.$", false, true},
+        {"ASCII folding", "E", "e", true, true}
+    };
+    for (const auto& c : matches)
+    {
+        auto value = program->Call("Match", {Scalar::String(c.input), Scalar::String(c.pattern), Scalar::Bool(c.fold)});
+        Check(value.ok() && value.value.asBool() == c.expected, std::string("regex unicode match: ") + c.name);
+    }
+    auto capture = program->Call("Capture", {Scalar::String(acute + "a"), Scalar::String("(.)a")});
+    Check(capture.ok() && capture.value.asString() == acute, "regex unicode capture is a whole character");
+    struct ErrorCase { const char* name; std::string input, pattern; const char* message; };
+    const ErrorCase errors[] = {
+        {"byte escape", acute, "\\C", "invalid regular expression"},
+        {"invalid pattern bytes", "a", "\xFF", "invalid regular expression"},
+        {"invalid subject bytes", "a\xFF", ".", "not valid UTF-8"},
+        {"truncated subject character", han.substr(0, 2), ".", "not valid UTF-8"}
+    };
+    for (const auto& c : errors)
+    {
+        auto value = program->Call("Match", {Scalar::String(c.input), Scalar::String(c.pattern), Scalar::Bool(false)});
+        Check(!value.ok() && value.error.message.find(c.message) != std::string::npos,
+            std::string("regex unicode error: ") + c.name + " -> " + value.error.message);
+    }
+}
+
 void StringCaseLocales()
 {
     NeoCore::Error error;
@@ -308,6 +373,7 @@ int main()
     EmbeddedNulStrings(false);
     EmbeddedNulStrings(true);
     RegexReplacementBoundaries();
+    RegexUnicode();
     StringCaseLocales();
     NumericAndNullable(false);
     NumericAndNullable(true);

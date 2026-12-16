@@ -69,6 +69,7 @@ The findings table records the behavior observed on `a839a3f` unless an entry na
 | NC-057 | Generic JSON calls and ordinary calls separated from their opening parenthesis by a block comment receive function-name highlighting. [TextMate regression](../Tools/vscode-neocore/tests/grammar_regression.js) |
 | NC-058 | The contextual word as is highlighted in an import alias and stays an identifier as a struct field or variable. [TextMate regression](../Tools/vscode-neocore/tests/grammar_regression.js) |
 | NC-059 | The compiler renders logical chains with an explicit traversal. The [conditionals regression](../Tests/neocore_conditionals.cpp) checks mixed precedence, skipped calls, source compilation and image reload. The [math regression](../Tests/neocore_math.cpp) covers the original Windows Debug failure. |
+| NC-060 | Regular expressions compile and match as UTF-8. `.`, class members, empty-match iteration, captures and case folding work on whole characters, `\C` is rejected, and invalid UTF-8 in a subject or pattern is a runtime error. [String method regression](../Tests/neocore_builtin_contracts.cpp) |
 
 After the fixes for NC-028, NC-045, NC-048 and NC-049, the full Release suites passed on Windows x86 (91/91, previously 45/91), Windows x64 (91/91), and Ubuntu x64 (89/89). The four affected Windows x64 Debug regression targets also passed. The Android ARMv7 run covered NC-028 only.
 

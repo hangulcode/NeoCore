@@ -20,3 +20,5 @@ print("replace: " .. "a1 b2".regex_replace("([a-z])([0-9])", "$2$1"));
 print("redact: " .. "id=123, score=456".regex_replace("[0-9]+", "#"));
 print("empty match: " .. "ab".regex_replace("", "-"));
 print("literal UTF-8: " .. string("한글".regex_match("한글")));
+print("one character: " .. string("한".regex_match("^.$")));
+print("character range: " .. "가a나".regex_replace("[가-힣]", "#"));
