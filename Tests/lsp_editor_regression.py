@@ -65,6 +65,22 @@ def check_unfinished_scope(client, uri):
     assert any("unclosed delimiter" in d["message"] for d in message["params"]["diagnostics"]), message
 
 
+def check_discarded_branches(client, uri):
+    # 버린 if 문에 이어진 else 가지는 새 문장으로 읽지 않는다. 한계를 넘은 연쇄 하나에 진단 하나만 나오고,
+    # 그 뒤 문장의 진단과 선언 조회는 그대로다.
+    source = ("void Check(bool flag){\nif (flag) {}\n" + "else if (flag) {}\n" * 300 +
+              "else {}\nint wrong = false;\nint after = 1;\nprint(after);\n}")
+    open_source(client, uri, source)
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                          m["params"]["uri"] == uri and m["params"]["diagnostics"])
+    errors = sorted(message["params"]["diagnostics"], key=lambda error: error["range"]["start"]["line"])
+    assert [error["range"]["start"]["line"] for error in errors] == [258, 303], errors
+    assert "else-if chain exceeds compiler limit" in errors[0]["message"], errors
+    assert "cannot convert" in errors[1]["message"], errors
+    result = at(client, uri, "hover", source, "print(after)", "after")
+    assert result and "int after" in result["contents"]["value"], result
+
+
 def check_unknown_types(client, uri):
     # 호스트 타입이나 다른 모듈의 alias.Type 은 문서 하나만 읽는 조회에 등록돼 있지 않다.
     # 그런 타입을 쓰는 함수 안에서도 매개변수와 지역 변수의 타입이 표시되어야 한다.
@@ -203,6 +219,7 @@ def main(exe):
             request(client, "initialize", {"capabilities": {}})
             check_scopes(client, (root / "scopes.nc").as_uri())
             check_unfinished_scope(client, (root / "scopes.nc").as_uri())
+            check_discarded_branches(client, (root / "branches.nc").as_uri())
             check_unknown_types(client, (root / "unknown.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
             check_signature_context(client, (root / "calls.nc").as_uri())

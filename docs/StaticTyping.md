@@ -739,6 +739,57 @@ loop, and each clause body is its own block scope. A switch returns on every pat
 only when it has a `default` and every clause returns. The clause order does not
 affect matching, and an unmatched value runs `default` or skips the switch.
 
+## Nesting and chain limits
+
+The compiler bounds its recursion by counting levels, not by measuring the
+stack. A source is therefore accepted or rejected at the same point in every
+build configuration, and a source over a limit ends with a diagnostic.
+
+| Limit | Value | Diagnostic |
+| --- | --- | --- |
+| Parser recursion | 136 units | `source nesting exceeds compiler limit` |
+| Expression tree height | 256 | `expression chain exceeds compiler limit` |
+| `else if` branches after one `if` | 256 | `else-if chain exceeds compiler limit` |
+| Statement tree height | 384 | `source nesting exceeds compiler limit` |
+| Lowering recursion | 256 units | `expression chain exceeds compiler limit` |
+| Backend parser and typed IR | 128 levels | `parser nesting depth limit exceeded` or `expression nesting exceeds limit` |
+
+A parser unit is one active statement, type, expression or unary parse. One
+level of parentheses, call arguments, an index or a list literal costs two
+units, an operator operand inside that level costs one more, and a braced
+statement costs two. The lowering budget is shared by typed IR construction
+(one unit per level) and backend text rendering (two units per level); vector
+operations and constructor calls alternate between the two.
+
+Measured on a top-level statement, the limits accept:
+
+| Shape | Accepted |
+| --- | --- |
+| Nested calls `F(F(...))`, parentheses, indexes `l[l[...]]`, method arguments | 65 levels |
+| Nested levels that also hold an operator, such as `(a + (a + ...))` or `F(-F(...))` | 43 levels |
+| Nested lambdas | 33 levels |
+| Nested braced `if` or `while` statements | 62 levels |
+| Nested blocks | 124 levels |
+| `&&` or `||` chain of comparisons | 255 terms |
+| `..` chain | 256 terms |
+| `else if` chain | 256 branches |
+| `+`, `-`, `*` or `|` chain of integers | 126 terms |
+| Method call chain `t.trim().trim()...` | 124 calls |
+| Right-nested conditional chain `c ? x : c ? y : ...` | 124 arms |
+| `Vector3` chain `v + v + ...` | 43 terms |
+| Nested `Vector3` sums `(v + (v + ...))` | 42 levels |
+
+Shapes share the budgets when combined: 33 nested `if` statements leave room
+for 33 nested calls inside them. `&&`, `||`, `..` and `else if` chains are
+processed iteratively and do not use the nesting budget. Other operator chains
+recurse in the backend and stop at its limit of 128 levels. Generated code
+that needs a longer expression should split it into typed locals.
+
+The limits are sized for unoptimized builds on a 1 MiB thread stack, the
+Windows default. The [nesting regression](../Tests/neocore_nesting_limits.cpp)
+compiles the boundary cases on an 896 KiB thread on Windows. A host that
+compiles scripts on its own thread should give that thread at least 1 MiB.
+
 ## Current host-call boundary
 
 `NeoCore::Instance::Call(name, arguments)` invokes exported functions and validates

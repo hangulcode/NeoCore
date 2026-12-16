@@ -4091,6 +4091,221 @@ static bool FoldBoolEquality(OperationCode op, SOperand& left, SOperand& right, 
     return true;
 }
 
+// 아래 함수들은 EmitCoreIRNodeImpl 의 case 본문이다. 한 함수에 두면 지역 변수가 모두 그 프레임에 잡혀,
+// 최적화하지 않는 빌드에서 식 중첩 한 단계가 쓰는 스택이 그만큼 커진다.
+static bool EmitCoreIRApiCall(const NeoCore::IRNode& node, SOperand& result,
+    CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+{
+    // 호출은 프런트엔드가 서명으로 검사한 표기 그대로 컴파일한다. 인자 평가·호출 창·결과 처리는 다른 API 호출과 같다.
+    if (!EmitCoreLegacySource(node, result, ar, funs, vars)) return false;
+    const auto& types = ar.m_coreTypedIR->types;
+    // 방금 낸 호출의 계획에 Out 슬롯을 표시한다. 중첩 호출의 계획은 인자 평가 중에 먼저 만들어지므로
+    // 마지막 계획이 이 호출의 것이다. 내장 API 와 호스트 API 가 같은 표시를 쓴다.
+    if (funs._cur->_calls.empty()) { SetCompileError(ar, "API call with output arguments has no call plan"); return false; }
+    CompileCallStorage& plan = funs._cur->_calls.back();
+    for (const NeoCore::IROutput& output : node.outputs)
+    {
+        if (output.parameter >= plan.sources.size())
+        { SetCompileError(ar, "output argument is outside the call window"); return false; }
+        plan.outMask |= 1u << output.parameter;
+    }
+    // Out 인자의 값은 호출 창 슬롯에 남아 있다(런타임이 그 슬롯을 놓지 않는다). 대입이나 복제가 창을 다시 쓰기 전에
+    // 먼저 모두 임시로 옮겨 소유권을 가져온다.
+    std::vector<int> values;
+    for (const NeoCore::IROutput& output : node.outputs)
+    {
+        const int value = funs._cur->AllocLocalTempVar(CoreStorageType(types, output.typeId));
+        funs._cur->Push_OP2(ar, NOP_MOV, value, COMPILE_CALLARG_VAR_BEGIN + 1 + static_cast<int>(output.parameter), false, node.source.line);
+        values.push_back(value);
+    }
+    for (std::size_t i = 0; i < node.outputs.size(); ++i)
+    {
+        const NeoCore::IROutput& output = node.outputs[i];
+        SOperand stored(values[i]);
+        if (!output.cloneHelper.empty())
+        {
+            // 구조체는 값이다. 컬렉션이 가진 객체를 변수와 공유하지 않도록 복제해서 대입한다.
+            SFunctionInfo* clone = funs.FindFun(output.cloneHelper);
+            if (!clone || clone->ArgumentCount() != 1)
+            { SetCompileError(ar, "unresolved struct copy for an out argument"); return false; }
+            std::vector<int> sources(1, values[i]);
+            funs._cur->PrepareCall(ar, sources, node.source.line, SFunctionInfo::CallWindowNeedsPrepare(clone, 1));
+            funs._cur->Push_OP2(ar, NOP_MOV, COMPILE_CALLARG_VAR_BEGIN + 1, values[i], false, node.source.line);
+            stored = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(types, output.typeId)));
+            funs._cur->Push_Call(ar, NOP_CALL, clone->_funID, 1, stored._iVar, node.source.line);
+        }
+        SOperand target;
+        if (!ResolveCoreIRStorage(output.storage, node.source.line, target, ar, funs, vars)) return false;
+        if (output.storage.kind == NeoCore::IRStorageKind::Cell)
+        {
+            SOperand writeArguments[] = { stored, target };
+            EmitCoreAggregate("cellset", writeArguments, 0, ar, funs, node.source.line);
+        }
+        else funs._cur->Push_OP2(ar, NOP_MOV, target._iVar, stored._iVar, false, node.source.line);
+    }
+    funs._cur->ClearLastOP();
+    return true;
+}
+
+static bool EmitCoreIRHostCall(const NeoCore::IRNode& node, SOperand& result,
+    CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+{
+    const auto& ir = *ar.m_coreTypedIR;
+    const auto& signature = ir.nativeCalls[node.functionIndex];
+    SOperand target(FindReadableVar(funs, vars, signature.backendName));
+    if (target.IsInvalidValue() || target.IsNone())
+    { SetCompileError(ar, "unresolved typed host binding '%s'", signature.backendName.c_str()); return false; }
+    if (!EmitCoreCallArguments(node, 0, nullptr, ar, funs, vars)) return false;
+    // 바인딩 객체는 바뀌지 않는다. 사용자 수신 객체는 첫 인자로 이미 순서대로 평가했다.
+    funs._cur->Push_CallPtr(ar, target._iVar, funs.AddStaticString("call"), static_cast<int>(node.inputs.size()), false, node.source.line);
+    result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, node.typeId)));
+    funs._cur->Push_OP2(ar, NOP_MOV, result._iVar, STACK_POS_RETURN, false, node.source.line);
+    return true;
+}
+
+static bool EmitCoreIRBuiltinCall(const NeoCore::IRNode& node, SOperand& result,
+    CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+{
+    const auto& api = NeoCore::CoreApi()[node.functionIndex];
+    const bool method = !api.owner.empty() && !NeoCore::IsCoreApiModule(api.owner);
+    SOperand receiver;
+    if (method)
+    {
+        if (!EmitCoreIRNode(node.inputs.front(), receiver, ar, funs, vars)) return false;
+        MaterializeValue(receiver, ar, funs);
+        int effects = 0;
+        for (std::size_t i = 1; i < node.inputs.size(); ++i) effects |= (*ar.m_coreIREffects)[node.inputs[i]];
+        if (NeedsSnapshot(receiver, effects)) SnapshotValue(receiver, ar, funs);
+    }
+    if (!EmitCoreCallArguments(node, method ? 1 : 0, nullptr, ar, funs, vars)) return false;
+    const int key = funs.AddStaticString(api.key);
+    result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId)));
+    if (method)
+    {
+        funs._cur->Push_CallPtr(ar, receiver._iVar, key, static_cast<int>(node.inputs.size() - 1), false, node.source.line);
+        funs._cur->Push_OP2(ar, NOP_MOV, result._iVar, STACK_POS_RETURN, false, node.source.line);
+    }
+    else funs._cur->Push_NativeCall(ar, key, static_cast<int>(node.inputs.size()), result._iVar, node.source.line);
+    return true;
+}
+
+static bool EmitCoreIRConcat(const NeoCore::IRNode& node, SOperand& result,
+    CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+{
+    using NeoCore::IROp;
+    const auto& ir = *ar.m_coreTypedIR;
+    // 앞의 연결을 끝낸 뒤 다음 항을 평가한다. 뒤 항의 호출·대입이 앞 문자열을 바꾸어도 처음 값을 쓴다.
+    for (std::size_t i = 0; i < node.inputs.size(); ++i)
+    {
+        const std::size_t child = node.inputs[i];
+        if (i && NeedsSnapshot(result, (*ar.m_coreIREffects)[child])) SnapshotValue(result, ar, funs);
+        SOperand value;
+        if (!EmitCoreIRNode(child, value, ar, funs, vars)) return false;
+        MaterializeValue(value, ar, funs);
+        if (node.op == IROp::ToString || ir.nodes[child].type != NeoCore::IRValueType::String)
+        {
+            const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
+            funs._cur->Push_ToType(ar, NOP_TOSTRING, slot, value.ReadSlot(funs), ir.nodes[child].source.line);
+            value = SOperand(slot);
+        }
+        if (!i) { result = value; continue; }
+        ElideImmediateSnapshot(result, ar, funs);
+        ElideConcatConversion(result, value, ar, funs);
+        const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
+        funs._cur->Push_OP(ar, NOP_STR_ADD, slot, result._iVar, value.ReadSlot(funs), ir.nodes[child].source.line);
+        result = SOperand(slot);
+    }
+    return true;
+}
+
+static bool EmitCoreIRListLiteral(const NeoCore::IRNode& node, SOperand& result,
+    CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+{
+    // 원소 식이 대입 목적지를 다시 읽을 수 있다. 별도 목록에 왼쪽부터 저장한 뒤 결과를 넘긴다.
+    result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId)));
+    funs._cur->Push_CollectionAlloc(ar, OP_LIST_ALLOC, result._iVar, static_cast<int>(node.inputs.size()), node.source.line);
+    for (std::size_t i = 0; i < node.inputs.size(); ++i)
+    {
+        SFunctionInfo::OperandTemps elementTemps(*funs._cur);
+        SOperand value;
+        if (!EmitCoreIRNode(node.inputs[i], value, ar, funs, vars)) return false;
+        MaterializeValue(value, ar, funs);
+        const int indexSlot = funs.AddStaticInt(i);
+        funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, result._iVar, indexSlot, value.ReadSlot(funs), false, false, value.IsShort());
+    }
+    return true;
+}
+
+static bool EmitCoreIRConditional(const NeoCore::IRNode& node, SOperand& result,
+    CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int destination)
+{
+    SOperand condition;
+    if (!EmitCoreIRNode(node.inputs[0], condition, ar, funs, vars)) return false;
+    MaterializeValue(condition, ar, funs);
+    // 조건이 방금 낸 비교의 결과면 if 문처럼 비교와 점프를 한 명령으로 합친다. 비교가 바로 앞 명령이고 그 결과가
+    // 이 조건이며 그 사이로 들어오는 점프가 없을 때만 한다.
+    SJumpValue falseJump;
+    bool fused = false;
+    if (funs._cur->_iLastOPOffset >= 0 && IsTempVar(condition._iVar))
+    {
+        const int end = funs._cur->_code->GetBufferOffset();
+        if (funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == end &&
+            funs._cur->_jumpTargetOffsets.count(end) == 0 &&
+            funs._cur->GetOPPointer(funs._cur->_iLastOPOffset)->n1 == condition._iVar)
+            fused = TryFuseCompareJump(false, condition, funs, falseJump);
+    }
+    if (!fused)
+    {
+        funs._cur->Push_JMPFalse(ar, condition._iVar, 0);
+        const int falseBase = funs._cur->_code->GetBufferOffset();
+        falseJump.Set(falseBase - static_cast<int>(sizeof(short) * 3), falseBase);
+    }
+    // 호출자가 준 목적지가 있으면 결과를 거기에 바로 둔다. 가지의 값은 자기 임시에서 다 계산한 뒤 마지막에
+    // 옮기고 실행되는 가지는 하나뿐이므로, 가지가 목적지의 옛 값을 읽어도 순서가 바뀌지 않는다. 없으면 새 임시를 쓴다.
+    const int selected = destination != INVALID_ERROR_PARSEJOB ? destination
+        : funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
+    SJumpValue endJump;
+    int writers[2] = { -1, -1 };
+    for (std::size_t branch = 1; branch < 3; ++branch)
+    {
+        funs._cur->ClearLastOP();
+        SOperand value;
+        if (!EmitCoreIRNode(node.inputs[branch], value, ar, funs, vars)) return false;
+        MaterializeValue(value, ar, funs);
+        // 가지의 값이 목적지 변수 자신이면(`x = c ? y : x`) 옮길 것이 없다.
+        if ((value.IsArray() || value._iVar != selected) && !TryPushImmediate(ar, funs, selected, value, node.source.line))
+            funs._cur->Push_OP2(ar, NOP_MOV, selected, value.ReadSlot(funs), value.IsShort(), node.source.line);
+        // 이 가지에서 결과 임시에 쓰는 마지막 명령. 방금 낸 복사·즉값이거나 목적지가 접힌 생산 명령이다.
+        writers[branch - 1] = -1;
+        if (funs._cur->_iLastOPOffset >= 0 &&
+            funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == funs._cur->_code->GetBufferOffset() &&
+            funs._cur->GetOPPointer(funs._cur->_iLastOPOffset)->n1 == selected &&
+            (funs._cur->GetLastOP() == NOP_MOV || SFunctionInfo::IsRetargetableProducerOP(funs._cur->GetLastOP())))
+            writers[branch - 1] = funs._cur->_iLastOPOffset;
+        if (branch == 1)
+        {
+            funs._cur->Push_JMP(ar, 0);
+            const int endBase = funs._cur->_code->GetBufferOffset();
+            endJump.Set(endBase - static_cast<int>(sizeof(short) * 3), endBase);
+            funs._cur->Set_JumpOffet(falseJump, endBase);
+        }
+    }
+    funs._cur->Set_JumpOffet(endJump, funs._cur->_code->GetBufferOffset());
+    result = SOperand(selected);
+    // 마지막 이동은 거짓 가지 전용이다. 합류 뒤의 반환·목적지 접기를 금지한다.
+    funs._cur->ClearLastOP();
+    // 결과를 새 임시에 두었고 두 가지의 쓰기 위치를 알면, 바로 뒤의 변수 대입이 두 쓰기를 그 변수로 돌릴 수 있다.
+    funs._cur->_conditionalTemp = -1;
+    if (destination == INVALID_ERROR_PARSEJOB && writers[0] >= 0 && writers[1] >= 0)
+    {
+        funs._cur->_conditionalTemp = selected;
+        funs._cur->_conditionalWriters[0] = writers[0];
+        funs._cur->_conditionalWriters[1] = writers[1];
+        funs._cur->_conditionalEnd = funs._cur->_code->GetBufferOffset();
+    }
+    return true;
+}
+
 static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int destination)
 {
@@ -4114,57 +4329,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     case IROp::LegacyExpression:
         return EmitCoreLegacySource(node, result, ar, funs, vars);
     case IROp::ApiCall:
-    {
-        // 호출은 프런트엔드가 서명으로 검사한 표기 그대로 컴파일한다. 인자 평가·호출 창·결과 처리는 다른 API 호출과 같다.
-        if (!EmitCoreLegacySource(node, result, ar, funs, vars)) return false;
-        const auto& types = ar.m_coreTypedIR->types;
-        // 방금 낸 호출의 계획에 Out 슬롯을 표시한다. 중첩 호출의 계획은 인자 평가 중에 먼저 만들어지므로
-        // 마지막 계획이 이 호출의 것이다. 내장 API 와 호스트 API 가 같은 표시를 쓴다.
-        if (funs._cur->_calls.empty()) { SetCompileError(ar, "API call with output arguments has no call plan"); return false; }
-        CompileCallStorage& plan = funs._cur->_calls.back();
-        for (const NeoCore::IROutput& output : node.outputs)
-        {
-            if (output.parameter >= plan.sources.size())
-            { SetCompileError(ar, "output argument is outside the call window"); return false; }
-            plan.outMask |= 1u << output.parameter;
-        }
-        // Out 인자의 값은 호출 창 슬롯에 남아 있다(런타임이 그 슬롯을 놓지 않는다). 대입이나 복제가 창을 다시 쓰기 전에
-        // 먼저 모두 임시로 옮겨 소유권을 가져온다.
-        std::vector<int> values;
-        for (const NeoCore::IROutput& output : node.outputs)
-        {
-            const int value = funs._cur->AllocLocalTempVar(CoreStorageType(types, output.typeId));
-            funs._cur->Push_OP2(ar, NOP_MOV, value, COMPILE_CALLARG_VAR_BEGIN + 1 + static_cast<int>(output.parameter), false, node.source.line);
-            values.push_back(value);
-        }
-        for (std::size_t i = 0; i < node.outputs.size(); ++i)
-        {
-            const NeoCore::IROutput& output = node.outputs[i];
-            SOperand stored(values[i]);
-            if (!output.cloneHelper.empty())
-            {
-                // 구조체는 값이다. 컬렉션이 가진 객체를 변수와 공유하지 않도록 복제해서 대입한다.
-                SFunctionInfo* clone = funs.FindFun(output.cloneHelper);
-                if (!clone || clone->ArgumentCount() != 1)
-                { SetCompileError(ar, "unresolved struct copy for an out argument"); return false; }
-                std::vector<int> sources(1, values[i]);
-                funs._cur->PrepareCall(ar, sources, node.source.line, SFunctionInfo::CallWindowNeedsPrepare(clone, 1));
-                funs._cur->Push_OP2(ar, NOP_MOV, COMPILE_CALLARG_VAR_BEGIN + 1, values[i], false, node.source.line);
-                stored = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(types, output.typeId)));
-                funs._cur->Push_Call(ar, NOP_CALL, clone->_funID, 1, stored._iVar, node.source.line);
-            }
-            SOperand target;
-            if (!ResolveCoreIRStorage(output.storage, node.source.line, target, ar, funs, vars)) return false;
-            if (output.storage.kind == NeoCore::IRStorageKind::Cell)
-            {
-                SOperand writeArguments[] = { stored, target };
-                EmitCoreAggregate("cellset", writeArguments, 0, ar, funs, node.source.line);
-            }
-            else funs._cur->Push_OP2(ar, NOP_MOV, target._iVar, stored._iVar, false, node.source.line);
-        }
-        funs._cur->ClearLastOP();
-        return true;
-    }
+        return EmitCoreIRApiCall(node, result, ar, funs, vars);
     case IROp::ScriptCall:
         return EmitCoreIRCall(node, ar.m_coreTypedIR->functions[node.functionIndex].backendName, result, ar, funs, vars, destination,
             node.functionIndex < funs._irFunctions.size() ? funs._irFunctions[node.functionIndex] : nullptr);
@@ -4184,86 +4349,14 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         return true;
     }
     case IROp::HostCall:
-    {
-        const auto& ir = *ar.m_coreTypedIR;
-        const auto& signature = ir.nativeCalls[node.functionIndex];
-        SOperand target(FindReadableVar(funs, vars, signature.backendName));
-        if (target.IsInvalidValue() || target.IsNone())
-        { SetCompileError(ar, "unresolved typed host binding '%s'", signature.backendName.c_str()); return false; }
-        if (!EmitCoreCallArguments(node, 0, nullptr, ar, funs, vars)) return false;
-        // 바인딩 객체는 바뀌지 않는다. 사용자 수신 객체는 첫 인자로 이미 순서대로 평가했다.
-        funs._cur->Push_CallPtr(ar, target._iVar, funs.AddStaticString("call"), static_cast<int>(node.inputs.size()), false, node.source.line);
-        result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, node.typeId)));
-        funs._cur->Push_OP2(ar, NOP_MOV, result._iVar, STACK_POS_RETURN, false, node.source.line);
-        return true;
-    }
+        return EmitCoreIRHostCall(node, result, ar, funs, vars);
     case IROp::BuiltinCall:
-    {
-        const auto& api = NeoCore::CoreApi()[node.functionIndex];
-        const bool method = !api.owner.empty() && !NeoCore::IsCoreApiModule(api.owner);
-        SOperand receiver;
-        if (method)
-        {
-            if (!EmitCoreIRNode(node.inputs.front(), receiver, ar, funs, vars)) return false;
-            MaterializeValue(receiver, ar, funs);
-            int effects = 0;
-            for (std::size_t i = 1; i < node.inputs.size(); ++i) effects |= (*ar.m_coreIREffects)[node.inputs[i]];
-            if (NeedsSnapshot(receiver, effects)) SnapshotValue(receiver, ar, funs);
-        }
-        if (!EmitCoreCallArguments(node, method ? 1 : 0, nullptr, ar, funs, vars)) return false;
-        const int key = funs.AddStaticString(api.key);
-        result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId)));
-        if (method)
-        {
-            funs._cur->Push_CallPtr(ar, receiver._iVar, key, static_cast<int>(node.inputs.size() - 1), false, node.source.line);
-            funs._cur->Push_OP2(ar, NOP_MOV, result._iVar, STACK_POS_RETURN, false, node.source.line);
-        }
-        else funs._cur->Push_NativeCall(ar, key, static_cast<int>(node.inputs.size()), result._iVar, node.source.line);
-        return true;
-    }
+        return EmitCoreIRBuiltinCall(node, result, ar, funs, vars);
     case IROp::Concat:
     case IROp::ToString:
-    {
-        const auto& ir = *ar.m_coreTypedIR;
-        // 앞의 연결을 끝낸 뒤 다음 항을 평가한다. 뒤 항의 호출·대입이 앞 문자열을 바꾸어도 처음 값을 쓴다.
-        for (std::size_t i = 0; i < node.inputs.size(); ++i)
-        {
-            const std::size_t child = node.inputs[i];
-            if (i && NeedsSnapshot(result, (*ar.m_coreIREffects)[child])) SnapshotValue(result, ar, funs);
-            SOperand value;
-            if (!EmitCoreIRNode(child, value, ar, funs, vars)) return false;
-            MaterializeValue(value, ar, funs);
-            if (node.op == IROp::ToString || ir.nodes[child].type != NeoCore::IRValueType::String)
-            {
-                const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
-                funs._cur->Push_ToType(ar, NOP_TOSTRING, slot, value.ReadSlot(funs), ir.nodes[child].source.line);
-                value = SOperand(slot);
-            }
-            if (!i) { result = value; continue; }
-            ElideImmediateSnapshot(result, ar, funs);
-            ElideConcatConversion(result, value, ar, funs);
-            const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
-            funs._cur->Push_OP(ar, NOP_STR_ADD, slot, result._iVar, value.ReadSlot(funs), ir.nodes[child].source.line);
-            result = SOperand(slot);
-        }
-        return true;
-    }
+        return EmitCoreIRConcat(node, result, ar, funs, vars);
     case IROp::ListLiteral:
-    {
-        // 원소 식이 대입 목적지를 다시 읽을 수 있다. 별도 목록에 왼쪽부터 저장한 뒤 결과를 넘긴다.
-        result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId)));
-        funs._cur->Push_CollectionAlloc(ar, OP_LIST_ALLOC, result._iVar, static_cast<int>(node.inputs.size()), node.source.line);
-        for (std::size_t i = 0; i < node.inputs.size(); ++i)
-        {
-            SFunctionInfo::OperandTemps elementTemps(*funs._cur);
-            SOperand value;
-            if (!EmitCoreIRNode(node.inputs[i], value, ar, funs, vars)) return false;
-            MaterializeValue(value, ar, funs);
-            const int indexSlot = funs.AddStaticInt(i);
-            funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, result._iVar, indexSlot, value.ReadSlot(funs), false, false, value.IsShort());
-        }
-        return true;
-    }
+        return EmitCoreIRListLiteral(node, result, ar, funs, vars);
     case IROp::NullLiteral:
         result = SOperand(funs._cur->AllocLocalTempVar());
         funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, result._iVar);
@@ -4271,73 +4364,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     case IROp::StringLiteral:
         result = SOperand(funs.AddStaticString(node.text)); return true;
     case IROp::Conditional:
-    {
-        SOperand condition;
-        if (!EmitCoreIRNode(node.inputs[0], condition, ar, funs, vars)) return false;
-        MaterializeValue(condition, ar, funs);
-        // 조건이 방금 낸 비교의 결과면 if 문처럼 비교와 점프를 한 명령으로 합친다. 비교가 바로 앞 명령이고 그 결과가
-        // 이 조건이며 그 사이로 들어오는 점프가 없을 때만 한다.
-        SJumpValue falseJump;
-        bool fused = false;
-        if (funs._cur->_iLastOPOffset >= 0 && IsTempVar(condition._iVar))
-        {
-            const int end = funs._cur->_code->GetBufferOffset();
-            if (funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == end &&
-                funs._cur->_jumpTargetOffsets.count(end) == 0 &&
-                funs._cur->GetOPPointer(funs._cur->_iLastOPOffset)->n1 == condition._iVar)
-                fused = TryFuseCompareJump(false, condition, funs, falseJump);
-        }
-        if (!fused)
-        {
-            funs._cur->Push_JMPFalse(ar, condition._iVar, 0);
-            const int falseBase = funs._cur->_code->GetBufferOffset();
-            falseJump.Set(falseBase - static_cast<int>(sizeof(short) * 3), falseBase);
-        }
-        // 호출자가 준 목적지가 있으면 결과를 거기에 바로 둔다. 가지의 값은 자기 임시에서 다 계산한 뒤 마지막에
-        // 옮기고 실행되는 가지는 하나뿐이므로, 가지가 목적지의 옛 값을 읽어도 순서가 바뀌지 않는다. 없으면 새 임시를 쓴다.
-        const int selected = destination != INVALID_ERROR_PARSEJOB ? destination
-            : funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
-        SJumpValue endJump;
-        int writers[2] = { -1, -1 };
-        for (std::size_t branch = 1; branch < 3; ++branch)
-        {
-            funs._cur->ClearLastOP();
-            SOperand value;
-            if (!EmitCoreIRNode(node.inputs[branch], value, ar, funs, vars)) return false;
-            MaterializeValue(value, ar, funs);
-            // 가지의 값이 목적지 변수 자신이면(`x = c ? y : x`) 옮길 것이 없다.
-            if ((value.IsArray() || value._iVar != selected) && !TryPushImmediate(ar, funs, selected, value, node.source.line))
-                funs._cur->Push_OP2(ar, NOP_MOV, selected, value.ReadSlot(funs), value.IsShort(), node.source.line);
-            // 이 가지에서 결과 임시에 쓰는 마지막 명령. 방금 낸 복사·즉값이거나 목적지가 접힌 생산 명령이다.
-            writers[branch - 1] = -1;
-            if (funs._cur->_iLastOPOffset >= 0 &&
-                funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == funs._cur->_code->GetBufferOffset() &&
-                funs._cur->GetOPPointer(funs._cur->_iLastOPOffset)->n1 == selected &&
-                (funs._cur->GetLastOP() == NOP_MOV || SFunctionInfo::IsRetargetableProducerOP(funs._cur->GetLastOP())))
-                writers[branch - 1] = funs._cur->_iLastOPOffset;
-            if (branch == 1)
-            {
-                funs._cur->Push_JMP(ar, 0);
-                const int endBase = funs._cur->_code->GetBufferOffset();
-                endJump.Set(endBase - static_cast<int>(sizeof(short) * 3), endBase);
-                funs._cur->Set_JumpOffet(falseJump, endBase);
-            }
-        }
-        funs._cur->Set_JumpOffet(endJump, funs._cur->_code->GetBufferOffset());
-        result = SOperand(selected);
-        // 마지막 이동은 거짓 가지 전용이다. 합류 뒤의 반환·목적지 접기를 금지한다.
-        funs._cur->ClearLastOP();
-        // 결과를 새 임시에 두었고 두 가지의 쓰기 위치를 알면, 바로 뒤의 변수 대입이 두 쓰기를 그 변수로 돌릴 수 있다.
-        funs._cur->_conditionalTemp = -1;
-        if (destination == INVALID_ERROR_PARSEJOB && writers[0] >= 0 && writers[1] >= 0)
-        {
-            funs._cur->_conditionalTemp = selected;
-            funs._cur->_conditionalWriters[0] = writers[0];
-            funs._cur->_conditionalWriters[1] = writers[1];
-            funs._cur->_conditionalEnd = funs._cur->_code->GetBufferOffset();
-        }
-        return true;
-    }
+        return EmitCoreIRConditional(node, result, ar, funs, vars, destination);
     case IROp::CollectionRead: case IROp::CollectionWrite:
         return EmitCoreIRCollection(node, result, ar, funs, vars, destination);
     default: break;
@@ -6738,181 +6765,193 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 
 	SOperand iTempOffset;
 
-	tkType1 = GetToken(ar, tk1);
-	if (tkType1 != TK_L_SMALL) // (
+	// else if 연쇄는 재귀 없이 처리한다. 가지 수가 파서 깊이를 쓰지 않으며 생성되는 코드는 재귀할 때와 같다.
+	// then 끝의 점프는 연쇄가 끝난 위치로 한꺼번에 맞추고, 모든 가지가 반환할 때만 반환을 증명한다.
+	std::vector<SJumpValue> endJumps;
+	bool allReturn = true, chained = false;
+	for (;;)
 	{
-		SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "'(' after 'if'", tk1.c_str());
-		return false;
-	}
+		tkType1 = GetToken(ar, tk1);
+		if (tkType1 != TK_L_SMALL) // (
+		{
+			SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "'(' after 'if'", tk1.c_str());
+			return false;
+		}
 
-	//==> if( xxx )
-	iTempOffset.Reset();
-	// 조건식은 분기 컨텍스트로 파싱한다. &&/|| 가 있으면 불린 값을 만들지 않고
-	// false 점프 목록(condFalseJumps)만 받아 아래에서 직접 패치한다.
-	std::vector<SJumpValue> condFalseJumps;
-	if (TK_R_SMALL != ParseShortCircuitLogic(true, iTempOffset, ar, funs, vars,
-		TK_SEMICOLON, TK_COMMA, TK_R_SMALL, TK_R_ARRAY, &condFalseJumps))
-	{
-		return false;
-	}
-	if (iTempOffset.IsInvalidValue())
-	{
-		SetParserCompileError(ar, PCE_EXPECTED_EXPRESSION);
-		return false;
-	}
+		//==> if( xxx )
+		iTempOffset.Reset();
+		// 조건식은 분기 컨텍스트로 파싱한다. &&/|| 가 있으면 불린 값을 만들지 않고
+		// false 점프 목록(condFalseJumps)만 받아 아래에서 직접 패치한다.
+		std::vector<SJumpValue> condFalseJumps;
+		if (TK_R_SMALL != ParseShortCircuitLogic(true, iTempOffset, ar, funs, vars,
+			TK_SEMICOLON, TK_COMMA, TK_R_SMALL, TK_R_ARRAY, &condFalseJumps))
+		{
+			return false;
+		}
+		if (iTempOffset.IsInvalidValue())
+		{
+			SetParserCompileError(ar, PCE_EXPECTED_EXPRESSION);
+			return false;
+		}
 
-	// 조건이 컨테이너 읽기(a[i]) 하나뿐이면 값을 꺼내야 한다. 여기까지 오는
-	// 피연산자는 베이스 슬롯과 키를 따로 들고 있어서, 그대로 점프에 넘기면
-	// 배열 객체 자체를 검사하게 된다 - VAR_ARRAY 는 IsTrue 가 늘 거짓이라
-	// if (bools[i]) 가 한 번도 참이 되지 않았다. &&/|| 가 있는 조건은
-	// ParseShortCircuitLogic 안에서 이미 같은 처리를 한다.
-	MaterializeValue(iTempOffset, ar, funs);
-	SJumpValue jmp1;
-	SJumpValue jmp2;
+		// 조건이 컨테이너 읽기(a[i]) 하나뿐이면 값을 꺼내야 한다. 여기까지 오는
+		// 피연산자는 베이스 슬롯과 키를 따로 들고 있어서, 그대로 점프에 넘기면
+		// 배열 객체 자체를 검사하게 된다 - VAR_ARRAY 는 IsTrue 가 늘 거짓이라
+		// if (bools[i]) 가 한 번도 참이 되지 않았다. &&/|| 가 있는 조건은
+		// ParseShortCircuitLogic 안에서 이미 같은 처리를 한다.
+		MaterializeValue(iTempOffset, ar, funs);
+		SJumpValue jmp1;
+		SJumpValue jmp2;
 
-	// 논리 연산자가 있어 분기 목록을 받은 경우 — jmp1 대신 그 목록 전체를 패치한다.
-	const bool blCondBranch = !condFalseJumps.empty();
-	auto SetCondFalseTarget = [&](int iPos)
-	{
+		// 논리 연산자가 있어 분기 목록을 받은 경우 — jmp1 대신 그 목록 전체를 패치한다.
+		const bool blCondBranch = !condFalseJumps.empty();
+		auto SetCondFalseTarget = [&](int iPos)
+		{
+			if (blCondBranch)
+			{
+				for (const SJumpValue& jump : condFalseJumps)
+					funs._cur->Set_JumpOffet(jump, iPos);
+			}
+			else
+			{
+				funs._cur->Set_JumpOffet(jmp1, iPos);
+			}
+		};
+
+		OperationCode opCheck = funs._cur->GetLastOP();
+		bool isCheckOPOpt = false;
+		OperationCode opOpz = NOP_NONE;
+		if (false == blCondBranch && IsTempVar(iTempOffset._iVar))
+		{
+			opOpz = ConvertCheckOPToOptimizeInv(opCheck);
+			if (opOpz != NOP_NONE)
+			{
+				isCheckOPOpt = true;
+			}
+		}
 		if (blCondBranch)
 		{
-			for (const SJumpValue& jump : condFalseJumps)
-				funs._cur->Set_JumpOffet(jump, iPos);
+			// 분기 코드는 ParseShortCircuitLogic 이 이미 생성했다. 여기서 추가할 점프가 없다.
+		}
+		else if (false == isCheckOPOpt)
+		{
+			funs._cur->Push_JMPFalse(ar, iTempOffset._iVar, 0);
+			jmp1.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset()); // before "- 2"
 		}
 		else
 		{
-			funs._cur->Set_JumpOffet(jmp1, iPos);
-		}
-	};
-
-	OperationCode opCheck = funs._cur->GetLastOP();
-	bool isCheckOPOpt = false;
-	OperationCode opOpz = NOP_NONE;
-	if (false == blCondBranch && IsTempVar(iTempOffset._iVar))
-	{
-		opOpz = ConvertCheckOPToOptimizeInv(opCheck);
-		if (opOpz != NOP_NONE)
-		{
-			isCheckOPOpt = true;
-		}
-	}
-	if (blCondBranch)
-	{
-		// 분기 코드는 ParseShortCircuitLogic 이 이미 생성했다. 여기서 추가할 점프가 없다.
-	}
-	else if (false == isCheckOPOpt)
-	{
-		funs._cur->Push_JMPFalse(ar, iTempOffset._iVar, 0);
-		jmp1.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset()); // before "- 2"
-	}
-	else
-	{
-		int argLen = sizeof(short) * 3;
-		funs._cur->_code->SetPointer(-((int)sizeof(OpType) + (int)sizeof(ArgFlag) + argLen), SEEK_CUR); // OP + flag +  n1, n2, n3
+			int argLen = sizeof(short) * 3;
+			funs._cur->_code->SetPointer(-((int)sizeof(OpType) + (int)sizeof(ArgFlag) + argLen), SEEK_CUR); // OP + flag +  n1, n2, n3
 		
-		OpType optype = PrimaryOperation(opOpz);
-		funs._cur->_code->Write(&optype, sizeof(optype));
-		funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->SetCode(opOpz);
-		if (UsesCompareInvert(opCheck))
-			funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->argFlag ^= NEOS_OP_COMPARE_INVERT;
-		funs._cur->_code->SetPointer((int)sizeof(ArgFlag), SEEK_CUR);
+			OpType optype = PrimaryOperation(opOpz);
+			funs._cur->_code->Write(&optype, sizeof(optype));
+			funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->SetCode(opOpz);
+			if (UsesCompareInvert(opCheck))
+				funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->argFlag ^= NEOS_OP_COMPARE_INVERT;
+			funs._cur->_code->SetPointer((int)sizeof(ArgFlag), SEEK_CUR);
 
-		int cur = funs._cur->_code->GetBufferOffset();
-		funs._cur->SetN(cur - (int)sizeof(OpType) - (int)sizeof(ArgFlag), 0, 0);
-		funs._cur->_code->SetPointer(argLen, SEEK_CUR);
+			int cur = funs._cur->_code->GetBufferOffset();
+			funs._cur->SetN(cur - (int)sizeof(OpType) - (int)sizeof(ArgFlag), 0, 0);
+			funs._cur->_code->SetPointer(argLen, SEEK_CUR);
 
-		jmp1.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
-	}
-
-	bool thenAlwaysReturns = false;
-	tkType1 = GetToken(ar, tk1);
-	if (tkType1 == TK_L_MIDDLE)
-	{
-		AddLocalVar(vars.GetCurrentLayer());
-
-		if (false == ParseMiddleArea(pJumps, ar, funs, vars, &thenAlwaysReturns, pContinueJumps))
-			return false;
-
-		DelLocalVar(vars.GetCurrentLayer());
-	}
-	else
-	{
-            ar.PushToken(tkType1, tk1);
-            if (!ParseSingleStatement(pJumps, ar, funs, vars, &thenAlwaysReturns, pContinueJumps)) return false;
-        }
-
-	ClearTempVars(funs);
-
-	tkType1 = GetToken(ar, tk1);
-	// else 바로 뒤의 if 는 조건 분기 체인으로 처리한다.
-	bool blElseIf = false;
-	if (tkType1 == TK_ELSE)
-	{
-		std::string tkNext;
-		TK_TYPE tkNextType = GetToken(ar, tkNext);
-		if (tkNextType == TK_IF)
-			blElseIf = true;
-		else
-			ar.PushToken(tkNextType, tkNext);
-	}
-	if (blElseIf)
-	{
-		// 마지막 OP 가 return 인 것과 분기의 모든 경로가 반환하는 것은 다르다.
-		// 중첩 if 의 거짓 경로는 내려올 수 있으므로, 구문으로 반환을 증명할 때만 점프를 뺀다.
-		if (!thenAlwaysReturns)
-		{
-			funs._cur->Push_JMP(ar, 0);
-			jmp2.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
+			jmp1.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
 		}
 
-		SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
-
-		bool elseAlwaysReturns = false;
-		if (false == ParseIF(pJumps, ar, funs, vars, &elseAlwaysReturns, pContinueJumps))
-			return false;
-
-		ClearTempVars(funs);
-		if (!thenAlwaysReturns)
-			funs._cur->Set_JumpOffet(jmp2, funs._cur->_code->GetBufferOffset());
-		// 뒤쪽 체인만 반환한다고 함수의 기본 반환까지 생략해서는 안 된다.
-		if (alwaysReturns) *alwaysReturns = thenAlwaysReturns && elseAlwaysReturns;
-	}
-	else if (tkType1 == TK_ELSE)
-	{
-		// then 전체가 반환할 때만 실행되지 않을 점프를 생략한다.
-		if (!thenAlwaysReturns)
-		{
-			funs._cur->Push_JMP(ar, 0);
-			jmp2.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
-		}
-		SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
-
-		bool elseAlwaysReturns = false;
+		bool thenAlwaysReturns = false;
 		tkType1 = GetToken(ar, tk1);
 		if (tkType1 == TK_L_MIDDLE)
 		{
 			AddLocalVar(vars.GetCurrentLayer());
 
-			if (false == ParseMiddleArea(pJumps, ar, funs, vars, &elseAlwaysReturns, pContinueJumps))
+			if (false == ParseMiddleArea(pJumps, ar, funs, vars, &thenAlwaysReturns, pContinueJumps))
 				return false;
 
 			DelLocalVar(vars.GetCurrentLayer());
 		}
 		else
 		{
-            ar.PushToken(tkType1, tk1);
-            if (!ParseSingleStatement(pJumps, ar, funs, vars, &elseAlwaysReturns, pContinueJumps)) return false;
-        }
+			ar.PushToken(tkType1, tk1);
+			if (!ParseSingleStatement(pJumps, ar, funs, vars, &thenAlwaysReturns, pContinueJumps)) return false;
+		}
+
 		ClearTempVars(funs);
-		if (!thenAlwaysReturns)
-			funs._cur->Set_JumpOffet(jmp2, funs._cur->_code->GetBufferOffset());
-		if (alwaysReturns) *alwaysReturns = thenAlwaysReturns && elseAlwaysReturns;
+
+		tkType1 = GetToken(ar, tk1);
+		// else 바로 뒤의 if 는 조건 분기 체인으로 처리한다.
+		bool blElseIf = false;
+		if (tkType1 == TK_ELSE)
+		{
+			std::string tkNext;
+			TK_TYPE tkNextType = GetToken(ar, tkNext);
+			if (tkNextType == TK_IF)
+				blElseIf = true;
+			else
+				ar.PushToken(tkNextType, tkNext);
+		}
+		if (blElseIf)
+		{
+			// 마지막 OP 가 return 인 것과 분기의 모든 경로가 반환하는 것은 다르다.
+			// 중첩 if 의 거짓 경로는 내려올 수 있으므로, 구문으로 반환을 증명할 때만 점프를 뺀다.
+			if (!thenAlwaysReturns)
+			{
+				funs._cur->Push_JMP(ar, 0);
+				jmp2.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
+				endJumps.push_back(jmp2);
+			}
+
+			SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
+
+			// 뒤쪽 체인만 반환한다고 함수의 기본 반환까지 생략해서는 안 된다.
+			allReturn = allReturn && thenAlwaysReturns;
+			chained = true;
+			continue;
+		}
+		else if (tkType1 == TK_ELSE)
+		{
+			// then 전체가 반환할 때만 실행되지 않을 점프를 생략한다.
+			if (!thenAlwaysReturns)
+			{
+				funs._cur->Push_JMP(ar, 0);
+				jmp2.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
+			}
+			SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
+
+			bool elseAlwaysReturns = false;
+			tkType1 = GetToken(ar, tk1);
+			if (tkType1 == TK_L_MIDDLE)
+			{
+				AddLocalVar(vars.GetCurrentLayer());
+
+				if (false == ParseMiddleArea(pJumps, ar, funs, vars, &elseAlwaysReturns, pContinueJumps))
+					return false;
+
+				DelLocalVar(vars.GetCurrentLayer());
+			}
+			else
+			{
+			ar.PushToken(tkType1, tk1);
+			if (!ParseSingleStatement(pJumps, ar, funs, vars, &elseAlwaysReturns, pContinueJumps)) return false;
+		}
+			ClearTempVars(funs);
+			if (!thenAlwaysReturns)
+				funs._cur->Set_JumpOffet(jmp2, funs._cur->_code->GetBufferOffset());
+			allReturn = allReturn && thenAlwaysReturns && elseAlwaysReturns;
+		}
+		else
+		{
+			ar.PushToken(tkType1, tk1);
+			SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
+			allReturn = false;
+		}
+		break;
 	}
-	else
+	if (chained)
 	{
-		ar.PushToken(tkType1, tk1);
-		SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
+		ClearTempVars(funs);
+		for (const SJumpValue& jump : endJumps)
+			funs._cur->Set_JumpOffet(jump, funs._cur->_code->GetBufferOffset());
 	}
+	if (alwaysReturns) *alwaysReturns = allReturn;
 	return true;
 }
 

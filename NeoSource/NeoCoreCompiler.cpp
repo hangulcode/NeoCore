@@ -7,6 +7,7 @@
 #include "NeoNumberLiteral.h"
 
 #include <algorithm>
+#include <cassert>
 #include <cctype>
 #include <deque>
 #include <cstdio>
@@ -629,6 +630,25 @@ inline void ReleaseNode(void* pointer)
     if (*reinterpret_cast<const std::size_t*>(base) == 0) ::operator delete(base);
 }
 
+// 재귀 깊이의 한계. Debug 빌드가 기본 스택(1 MiB)에서 한계에 닿은 소스를 진단으로 끝내도록 맞춘 값이다.
+// 값을 올리려면 한계에 닿는 소스를 Debug 빌드의 기본 스택에서 컴파일해 여유를 다시 확인한다.
+enum : int
+{
+    // 파서의 재귀 단위. 괄호·호출 인자·색인·리터럴·중괄호 문장 한 단계가 두 단위다. 함수 본문의 문장 하나가
+    // 쓰는 단위를 더해, 그 안의 식이 64단계까지 중첩되도록 잡는다.
+    MaxParseDepth = 2 * 64 + 8,
+    // 연쇄(이항 연산의 왼쪽 피연산자, 후위 호출·멤버·색인)를 포함한 식 트리의 높이. 람다는 본문 높이를 더한다.
+    MaxExpressionHeight = 256,
+    // else if 가 이어지는 가지 수.
+    MaxElseIfChain = 256,
+    // 문장과 그 안의 식을 합친 트리 높이.
+    MaxStatementHeight = 384,
+    // 식을 IR 과 백엔드 텍스트로 내리는 재귀의 예산. BuildValueIR 과 RenderExpr 은 서로를 부르므로(벡터 연산,
+    // 생성자 호출 등) 한 예산을 나눠 쓴다. RenderExpr 은 종류별 함수까지 프레임이 둘이라 두 단위로 센다.
+    // 백엔드가 받는 깊이(128)보다 깊은 식만 여기에 닿는다.
+    MaxLowerDepth = 2 * 128
+};
+
 enum class ExprKind { Literal, Name, Unary, Binary, Assignment, Call, Member, Index, List, Map, Lambda, Conditional, DefaultArgument };
 // 드물게 쓰는 식 정보: 람다의 본문·캡처·매개변수와 호스트·타입 지정 쓰기의 헬퍼 이름. 대부분의 식 노드에는 없으므로
 // 필요한 노드만 따로 가진다. 생성자·소멸자는 Statement 정의 뒤에 둔다(본문 소유).
@@ -738,6 +758,8 @@ struct Statement
     // switch 의 default 절이다. case 절은 expressions 에 상수 레이블을 둔다.
     bool isDefault = false;
     bool invalid = false;
+    // 자식 문장과 식을 합친 트리 높이. 파서가 정하고 한계를 검사한다.
+    int height = 1;
     std::vector<Parameter> parameters;
     std::vector<std::unique_ptr<Expr>> expressions;
     std::vector<std::unique_ptr<Statement>> children;
@@ -826,38 +848,71 @@ private:
     {
         const std::size_t first = position_;
         const int depth = depth_;
-        try { return ParseStatement(topLevel); }
-        catch (const Diagnostic& error)
+        try
         {
-            ReportParseError(error); depth_ = depth;
-            int braces = 0, parentheses = 0, brackets = 0;
-            std::size_t next = first;
-            for (; next + 1 < tokens_.size(); ++next)
-            {
-                const std::string& text = tokens_[next].text;
-                if (text == "{") ++braces;
-                else if (text == "}")
-                {
-                    if (braces == 0) break;
-                    if (--braces == 0 && parentheses == 0 && brackets == 0) { ++next; if (tokens_[next].text == ";") ++next; break; }
-                }
-                else if (text == "(") ++parentheses;
-                else if (text == ")") { if (parentheses > 0) --parentheses; }
-                else if (text == "[") ++brackets;
-                else if (text == "]") { if (brackets > 0) --brackets; }
-                else if (text == ";" && braces == 0 && parentheses == 0 && brackets == 0) { ++next; break; }
-            }
-            position_ = next;
-            if (topLevel && position_ == first && Peek().kind != TokenKind::End) ++position_;
-            std::unique_ptr<Statement> empty(new (arena_) Statement(StatementKind::Empty, tokens_[first]));
-            empty->invalid = true; empty->end = Peek().begin; return empty;
+            std::unique_ptr<Statement> statement = ParseStatement(topLevel);
+            MeasureStatement(*statement);
+            return statement;
         }
+        catch (const Diagnostic& error) { return SkipFailedStatement(error, first, depth, topLevel); }
+    }
+
+    // catch 절 안에서만 호출한다. 복구하지 않는 모드에서는 잡은 진단을 다시 던진다.
+    std::unique_ptr<Statement> SkipFailedStatement(const Diagnostic& error, std::size_t first, int depth, bool topLevel)
+    {
+        ReportParseError(error); depth_ = depth;
+        int braces = 0, parentheses = 0, brackets = 0;
+        // if 문은 이어진 else 가지까지가 한 문장이다. 가지 하나에서 끊으면 남은 else 가 문장마다 오류를 낸다.
+        const bool conditional = tokens_[first].text == "if";
+        std::size_t next = first;
+        for (; next + 1 < tokens_.size(); ++next)
+        {
+            const std::string& text = tokens_[next].text;
+            if (text == "{") ++braces;
+            else if (text == "}")
+            {
+                if (braces == 0) break;
+                if (--braces == 0 && parentheses == 0 && brackets == 0)
+                {
+                    if (conditional && tokens_[next + 1].text == "else") continue;
+                    ++next; if (tokens_[next].text == ";") ++next; break;
+                }
+            }
+            else if (text == "(") ++parentheses;
+            else if (text == ")") { if (parentheses > 0) --parentheses; }
+            else if (text == "[") ++brackets;
+            else if (text == "]") { if (brackets > 0) --brackets; }
+            else if (text == ";" && braces == 0 && parentheses == 0 && brackets == 0)
+            {
+                if (conditional && tokens_[next + 1].text == "else") continue;
+                ++next; break;
+            }
+        }
+        position_ = next;
+        if (topLevel && position_ == first && Peek().kind != TokenKind::End) ++position_;
+        std::unique_ptr<Statement> empty(new (arena_) Statement(StatementKind::Empty, tokens_[first]));
+        empty->invalid = true; empty->end = Peek().begin; return empty;
+    }
+
+    // 자식이 정해진 뒤에 부른다. 연쇄의 안쪽 문장부터 불러야 한다.
+    static void MeasureStatement(Statement& statement)
+    {
+        for (const auto& child : statement.children) statement.height = std::max(statement.height, child->height + 1);
+        for (const auto& expression : statement.expressions) statement.height = std::max(statement.height, expression->treeDepth + 1);
+        for (const Parameter& parameter : statement.parameters)
+            if (parameter.initializer) statement.height = std::max(statement.height, parameter.initializer->treeDepth + 1);
+        if (statement.height > MaxStatementHeight) Fail(statement.token, "source nesting exceeds compiler limit");
     }
 
     struct Depth
     {
         int& value;
-        Depth(int& v, const Token& at) : value(v) { if (++value > 256) Fail(at, "source nesting exceeds compiler limit"); }
+        // 실패하면 값을 올리지 않는다. 생성자가 던지면 소멸자가 돌지 않기 때문이다.
+        Depth(int& v, const Token& at) : value(v)
+        {
+            if (value >= MaxParseDepth) Fail(at, "source nesting exceeds compiler limit");
+            ++value;
+        }
         ~Depth() { --value; }
     };
 
@@ -1133,6 +1188,7 @@ private:
                     clause->children.push_back(ReadStatement(false));
                     clause->end = clause->children.back()->end;
                 }
+                MeasureStatement(*clause);
                 s->children.push_back(std::move(clause));
             }
             s->end = Take().end;
@@ -1152,8 +1208,36 @@ private:
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::If, at));
             Expect("("); s->expressions.push_back(ParseExpression()); Expect(")");
             s->children.push_back(ReadStatement(false));
-            if (Accept("else")) s->children.push_back(ReadStatement(false));
-            s->end = s->children.back()->end;
+            // else if 연쇄는 재귀 없이 읽는다. 트리 모양은 그대로(else 가지에 다음 if)이고 파서 깊이를 쓰지 않는다.
+            std::vector<Statement*> chain(1, s.get());
+            while (Accept("else"))
+            {
+                Statement& tail = *chain.back();
+                if (!At("if")) { tail.children.push_back(ReadStatement(false)); break; }
+                // 이어지는 if 의 머리에서 난 오류는 그 가지만 버린다. 한 문장으로 읽을 때와 같은 복구다.
+                const std::size_t first = position_;
+                const int depth = depth_;
+                try
+                {
+                    if (chain.size() > MaxElseIfChain) Fail(Peek(), "else-if chain exceeds compiler limit");
+                    std::unique_ptr<Statement> next(new (arena_) Statement(StatementKind::If, Take()));
+                    Expect("("); next->expressions.push_back(ParseExpression()); Expect(")");
+                    next->children.push_back(ReadStatement(false));
+                    chain.push_back(next.get());
+                    tail.children.push_back(std::move(next));
+                }
+                catch (const Diagnostic& error)
+                {
+                    tail.children.push_back(SkipFailedStatement(error, first, depth, false));
+                    break;
+                }
+            }
+            // 끝 위치와 높이는 안쪽 가지부터 정한다. 가장 바깥 문장의 높이는 ReadStatement 가 잰다.
+            for (std::size_t i = chain.size(); i-- > 0;)
+            {
+                chain[i]->end = chain[i]->children.back()->end;
+                if (i != 0) MeasureStatement(*chain[i]);
+            }
             return s;
         }
         if (Accept("while"))
@@ -1293,7 +1377,8 @@ private:
     {
         for (const auto& child : expression.children)
             expression.treeDepth = std::max(expression.treeDepth, child->treeDepth + 1);
-        if (expression.treeDepth > 256) Fail(expression.token, "expression nesting exceeds compiler limit");
+        // 중첩은 파서 깊이가 먼저 막는다. 이 높이에 닿는 것은 긴 연쇄다.
+        if (expression.treeDepth > MaxExpressionHeight) Fail(expression.token, "expression chain exceeds compiler limit");
     }
 
     std::unique_ptr<Expr> ParseExpression(int minimum = 1)
@@ -1381,6 +1466,10 @@ private:
             function.children.push_back(ReadStatement(false));
             result->end = tokens_[position_ - 1].end;
             function.end = result->end;
+            // 본문 안의 식도 이 람다를 지나 재귀하므로 높이를 이어서 센다.
+            MeasureStatement(function);
+            result->treeDepth = function.height + 1;
+            CheckTreeDepth(*result);
         }
         else if (token.kind == TokenKind::Integer || token.kind == TokenKind::Float || token.kind == TokenKind::String || At("true") || At("false") || At("null"))
         {
@@ -1823,6 +1912,10 @@ private:
     ScopeTable scopes_;
     std::deque<Symbol> symbols_;
     std::size_t checkedExpressionCount_ = 0;
+    // 연쇄 검사 상태: 이미 검사해 한 번 건너뛸 자식과, 검사 중인 연쇄의 노드 목록.
+    Expr* checkedOperand_ = nullptr;
+    mutable int lowerDepth_ = 0;
+    std::vector<Expr*> chainNodes_;
     std::vector<Expr*> roots_;
     std::vector<TypeId> structures_;
     std::set<TypeId> privateEnums_, enumTextHelpers_;
@@ -2985,7 +3078,334 @@ private:
         std::memcpy(&expression.integerValue, &magnitude, sizeof(magnitude));
     }
 
+    static bool IsChainKind(ExprKind kind)
+    {
+        return kind == ExprKind::Binary || kind == ExprKind::Member || kind == ExprKind::Index || kind == ExprKind::Call;
+    }
+
+    // 연쇄 노드가 가장 먼저 검사하는 왼쪽 피연산자나 수신자. 그 자식도 연쇄 노드일 때만 돌려준다.
+    // CheckNode 의 각 분기가 이 자식을 다른 일보다 먼저 CheckExpr 로 넘긴다는 것에 기대므로 함께 고친다.
+    static Expr* ChainOperand(Expr& expression)
+    {
+        if (!IsChainKind(expression.kind)) return nullptr;
+        Expr* inner = expression.children[0].get();
+        // 메서드 호출은 호출 대상(Member)이 아니라 그 수신자를 검사한다.
+        if (expression.kind == ExprKind::Call && inner->kind == ExprKind::Member) inner = inner->children[0].get();
+        return IsChainKind(inner->kind) ? inner : nullptr;
+    }
+
+    // 긴 연쇄(a && b && ..., t.f().g() ..., l[0][1] ...)는 가장 안쪽 노드부터 차례로 검사한다.
+    // 검사 순서와 결과는 재귀와 같고, 연쇄 길이만큼 스택을 쓰지 않는다.
     void CheckExpr(Expr& expression, bool allowMinMagnitude = false)
+    {
+        if (&expression == checkedOperand_) { checkedOperand_ = nullptr; return; }
+        Expr* const inner = ChainOperand(expression);
+        if (!inner || !ChainOperand(*inner)) { CheckNode(expression, allowMinMagnitude); return; }
+        const std::size_t base = chainNodes_.size();
+        for (Expr* node = &expression; node; node = ChainOperand(*node)) chainNodes_.push_back(node);
+        const std::size_t count = chainNodes_.size() - base;
+        // 마지막 노드의 첫 자식은 연쇄 노드가 아니다. 그 아래는 평소처럼 검사한다.
+        CheckNode(*chainNodes_[base + count - 1], false);
+        for (std::size_t i = count - 1; i-- > 0;)
+        {
+            // 부모가 이 자식을 검사하려 할 때 한 번 건너뛴다. 자식은 모아 둔 것을 쓴다. 검사하면서 종류가 바뀌는
+            // 노드(리터럴이 되는 열거형 멤버)는 ChainOperand 로 다시 찾을 수 없고, 두 번 검사하면 타입이 틀어진다.
+            checkedOperand_ = chainNodes_[base + i + 1];
+            CheckNode(*chainNodes_[base + i], i == 0 && allowMinMagnitude);
+            assert(checkedOperand_ == nullptr);
+            checkedOperand_ = nullptr;
+        }
+        chainNodes_.resize(base);
+    }
+
+    void CheckName(Expr& expression)
+    {
+        Symbol* symbol = Lookup(expression.op);
+        if (!symbol)
+        {
+            const auto function = functions_.find(expression.op);
+            if (function == functions_.end()) Fail(expression.token, "unknown variable '" + types_.DiagnosticIdentifier(expression.op) + "'");
+            expression.type = types_.FunctionOf(function->second.returnType, function->second.parameterTypes);
+            expression.callName = expression.op;
+            RecordScriptCall(expression.token, expression.op);
+            return;
+        }
+        if (symbol->invalid) throw DependentDiagnostic();
+        if (scriptHost_ && symbol->hostGlobal && symbol->name.text == scriptHost_->apiGlobal &&
+            (!implementationSource_ || !implementationSource_(expression.token.line)))
+            Fail(expression.token, "console host implementation API is only available in the implementation module");
+        expression.type = symbol->type;
+        expression.constant = symbol->constant;
+        expression.symbol = symbol;
+        if (!symbol->fileGlobal && !symbol->hostGlobal)
+            for (std::size_t i = 0; i < activeLambdas_.size(); ++i)
+            {
+                Expr* lambda = activeLambdas_[i];
+                if (symbol->functionDepth < static_cast<int>(lambda->fieldIndex) &&
+                    !lambda->MutableRare().FindCapture(symbol))
+                    lambda->MutableRare().captures.push_back(ExprExtra::Capture{symbol, false});
+            }
+        if (symbol->fileGlobal && !currentFunction_->empty())
+        {
+            if (requiredOwner_ != currentFunction_)
+            {
+                requiredSlot_ = &requiredGlobalEnd_[*currentFunction_];
+                requiredOwner_ = currentFunction_;
+            }
+            *requiredSlot_ = std::max(*requiredSlot_, symbol->declaration->end);
+        }
+    }
+
+    void CheckUnary(Expr& expression)
+    {
+        Expr& value = *expression.children[0];
+        CheckExpr(value, expression.op == "-" && value.kind == ExprKind::Literal && value.begin == value.token.begin);
+        if (checkingConstant_ && expression.op == "!") Fail(expression.token, std::string("logical operators in ") + ConstantContext() + " are not supported by this compiler stage");
+        if (expression.op == "!") { Require(value, types_.Bool(), "logical negation"); expression.type = types_.Bool(); }
+        else if (expression.op == "~") { Require(value, types_.Int(), "bitwise negation"); expression.type = types_.Int(); }
+        else
+        {
+            const bool vectorSign = IsArithmeticVector(value.type) && (expression.op == "+" || expression.op == "-");
+            if (!types_.IsNumeric(value.type) && !vectorSign) Fail(expression.token, "unary arithmetic requires a non-null number or a Vector2/3/4 sign operator");
+            expression.type = value.type;
+            if (expression.op == "++" || expression.op == "--" || expression.op == "post++" || expression.op == "post--")
+            {
+                if (value.kind == ExprKind::Index && types_.Get(value.children[0]->type).kind == TypeKind::Map)
+                    Fail(expression.token, "increments on a map element are not supported; read with get and assign the result");
+                Writable(value);
+                HostWriteHelper(expression, value, expression.op, value.type);
+            }
+        }
+        expression.constant = value.constant && expression.op != "++" && expression.op != "--" && expression.op != "post++" && expression.op != "post--";
+    }
+
+    void CheckBinary(Expr& expression)
+    {
+        CheckExpr(*expression.children[0]); CheckExpr(*expression.children[1]);
+        expression.type = BinaryType(expression.token, expression.op, expression.children[0]->type, expression.children[1]->type);
+        if (expression.op == "..")
+        {
+            FormatEnum(expression.children[0]);
+            FormatEnum(expression.children[1]);
+        }
+        if (types_.Get(expression.type).kind == TypeKind::List && expression.op == "+")
+        {
+            expression.callName = internalPrefix_ + "concat";
+            const TypeId element = types_.Get(expression.type).element;
+            if (IsStruct(element))
+            {
+                structListConcats_.insert(element);
+                structListClones_.insert(element);
+                expression.callName += "_" + std::to_string(element);
+            }
+            else
+            {
+                concatHelpers_.insert(expression.type);
+                expression.callName += "_typed_" + std::to_string(expression.type);
+            }
+        }
+        else if (types_.Get(expression.type).kind == TypeKind::Set)
+        {
+            if (expression.op == "|") { unionHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "union"; }
+            else if (expression.op == "&") { intersectionHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "intersection"; }
+            else { differenceHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "difference"; }
+            expression.callName += "_typed_" + std::to_string(expression.type);
+        }
+        else if (expression.op == "*" && types_.IsNumeric(expression.children[0]->type) && IsArithmeticVector(expression.children[1]->type))
+        {
+            Convert(*expression.children[0], types_.Float());
+            expression.callName = Intrinsic("v" + std::to_string(VectorSize(expression.type)) + "rmul", expression.token.line);
+        }
+        else if (IsArithmeticVector(expression.type))
+        {
+            if (types_.IsNumeric(expression.children[1]->type)) Convert(*expression.children[1], types_.Float());
+            const char* operation = expression.op == "+" ? "add" : expression.op == "-" ? "sub" : expression.op == "*" ? "mul" : "div";
+            expression.callName = Intrinsic("v" + std::to_string(VectorSize(expression.type)) + operation, expression.token.line);
+        }
+        if (checkingConstant_ && (expression.type == types_.Bool() || expression.type == types_.String()))
+            Fail(expression.token, std::string("comparison, logical and concatenation operators in ") + ConstantContext() + " are not supported by this compiler stage");
+        expression.constant = expression.children[0]->constant && expression.children[1]->constant;
+    }
+
+    void CheckAssignment(Expr& expression)
+    {
+        Expr& target = *expression.children[0];
+        Expr& source = *expression.children[1];
+        target.writeTarget = expression.op == "=";
+        target.assignmentTarget = true;
+        CheckExpr(target); Writable(target);
+        // 맵 원소의 읽기-수정-쓰기는 없는 키의 의미가 정해져 있지 않아 명시적으로 거부한다.
+        if (expression.op != "=" && target.kind == ExprKind::Index && types_.Get(target.children[0]->type).kind == TypeKind::Map)
+            Fail(expression.token, "compound assignment on a map element is not supported; read with map[key] and assign the result");
+        TypeId writeType = target.type;
+        if (expression.op == "=" && target.kind == ExprKind::Index && types_.Get(target.children[0]->type).kind == TypeKind::Map)
+            writeType = types_.Get(target.children[0]->type).value;
+        Contextualize(source, writeType);
+        CheckExpr(source);
+        if (expression.op == "=")
+        {
+            Convert(source, writeType);
+        }
+        else
+        {
+            const TypeId computed = BinaryType(expression.token, expression.op.substr(0, expression.op.size() - 1), target.type, source.type);
+            if (!types_.CanAssign(target.type, computed)) Fail(expression.token, "compound assignment would narrow its result");
+        }
+        expression.type = writeType;
+        HostWriteHelper(expression, target, expression.op, source.type);
+    }
+
+    void CheckMember(Expr& expression)
+    {
+        Expr& owner = *expression.children[0];
+        if (types_.HasEnums() && owner.kind == ExprKind::Name)
+        {
+            const TypeId enumeration = types_.LookupNamed(owner.op);
+            if (IsEnum(enumeration))
+            {
+                const EnumMember* member = types_.FindEnumMember(enumeration, expression.op.str());
+                if (!member) Fail(expression.token, "unknown enum member '" + types_.DiagnosticName(enumeration) + "." + expression.op + "'");
+                // 이름은 여기서 해석하고 이후 단계에는 타입이 붙은 정수 리터럴만 넘긴다.
+                expression.kind = ExprKind::Literal;
+                expression.token.kind = TokenKind::Integer;
+                expression.integerValue = member->value;
+                expression.type = enumeration;
+                expression.constant = true;
+                expression.children.clear();
+                return;
+            }
+        }
+        CheckExpr(owner);
+        if (IsNativeValue(owner.type))
+        {
+            const TypeId ownerType = NativeReceiverType(owner);
+            const HostProperty* property = hostSchema_ ? hostSchema_->FindProperty(ownerType, expression.op) : nullptr;
+            if (!property) Fail(expression.token, "unknown host property '" + expression.op + "'");
+            if (!expression.writeTarget && !property->getter) Fail(expression.token, "host property is write-only");
+            if (!expression.writeTarget) RecordHostUse(expression.token, property->getter);
+            expression.hostProperty = property;
+            expression.type = property->type;
+            return;
+        }
+        if (IsVector(owner.type))
+        {
+            const std::string components = owner.type == types_.Quaternion() ? "wxyz" : "xyzw";
+            const std::size_t component = expression.op.size() == 1 ? components.find(expression.op[0]) : std::string::npos;
+            if (component >= static_cast<std::size_t>(VectorSize(owner.type))) Fail(expression.token, "unknown vector component '" + expression.op + "'");
+            expression.vectorComponent = true;
+            expression.fieldIndex = component;
+            expression.type = types_.Float();
+            return;
+        }
+        if (!IsStruct(owner.type)) Fail(expression.token, "field access requires a non-null structure");
+        const StructField* field = types_.FindStructField(owner.type, expression.op, &expression.fieldIndex);
+        if (!field) Fail(expression.token, "unknown structure field '" + expression.op + "'");
+        expression.type = field->type;
+    }
+
+    void CheckIndex(Expr& expression)
+    {
+        Expr& owner = *expression.children[0];
+        Expr& key = *expression.children[1];
+        CheckExpr(owner); CheckExpr(key);
+        const TypeDesc& type = types_.Get(owner.type);
+        if (type.kind == TypeKind::List || type.kind == TypeKind::Array || type.kind == TypeKind::Array32)
+        {
+            Require(key, types_.Int(), IsArray(owner.type) ? "array index" : "list index");
+            expression.type = type.element;
+        }
+        else if (type.kind == TypeKind::Map)
+        {
+            Require(key, type.key, "map key");
+            expression.type = type.value;
+            // 값의 종류와 무관하게 없는 키는 오류다. 존재하는 키의 null 값은 그대로 반환한다.
+            expression.checkedMapRead = !expression.writeTarget && !expression.assignmentTarget;
+        }
+        else Fail(expression.token, "indexing requires a typed array, list, or map");
+    }
+
+    void CheckList(Expr& expression)
+    {
+        if (types_.Get(expression.type).kind != TypeKind::List) Fail(expression.token, "a list literal requires an explicit list type context");
+        const TypeId element = types_.Get(expression.type).element;
+        for (const auto& value : expression.children) { Contextualize(*value, element); CheckExpr(*value); Convert(*value, element); }
+    }
+
+    void CheckMap(Expr& expression)
+    {
+        if (types_.Get(expression.type).kind != TypeKind::Map) Fail(expression.token, "a map literal requires an explicit map type context");
+        const TypeDesc& type = types_.Get(expression.type);
+        for (std::size_t i = 0; i < expression.children.size(); i += 2)
+        {
+            CheckExpr(*expression.children[i]); Require(*expression.children[i], type.key, "map key");
+            Contextualize(*expression.children[i + 1], type.value);
+            CheckExpr(*expression.children[i + 1]); Convert(*expression.children[i + 1], type.value);
+        }
+    }
+
+    void CheckLambda(Expr& expression)
+    {
+        if (checkingConstant_) Fail(expression.token, "a function value is not a constant initializer");
+        Statement& function = *expression.Rare().lambda;
+        std::vector<TypeId> parameters;
+        for (const Parameter& parameter : function.parameters) parameters.push_back(parameter.type.type);
+        expression.type = types_.FunctionOf(function.declared.type, parameters);
+        if (expression.type == InvalidType) Fail(expression.token, "invalid anonymous function signature");
+        expression.callName = internalPrefix_ + "lambda_" + std::to_string(lambdas_.size());
+        lambdas_.push_back(&expression);
+        RecordScriptCall(expression.token, expression.callName);
+        const TypeId savedReturn = returnType_;
+        const std::string* const savedFunction = currentFunction_;
+        const int savedLoop = loopDepth_;
+        const int savedSwitch = switchDepth_;
+        currentFunction_ = &expression.callName;
+        returnType_ = function.declared.type;
+        loopDepth_ = 0;
+        switchDepth_ = 0;
+        // 클로저는 생성 시점의 값을 복사해 잡으므로 람다 안에서 대입하지 않는 변수의 증명은 유지된다.
+        ++functionDepth_;
+        expression.fieldIndex = static_cast<std::size_t>(functionDepth_);
+        activeLambdas_.push_back(&expression);
+        scopes_.Push();
+        for (const Parameter& parameter : function.parameters)
+        {
+            Symbol& symbol = Define(parameter.name, parameter.type.type, false, true);
+            symbol.functionBody = function.children[0]->token.end;
+            expression.MutableRare().lambdaParameters.push_back(&symbol);
+        }
+        const int flow = CheckStatement(*function.children[0]);
+        if (returnType_ != types_.Void() && (flow & FallsThrough)) Fail(expression.token, "not all anonymous function paths return a value");
+        scopes_.Pop();
+        activeLambdas_.pop_back();
+        --functionDepth_;
+        returnType_ = savedReturn;
+        currentFunction_ = savedFunction;
+        loopDepth_ = savedLoop;
+        switchDepth_ = savedSwitch;
+    }
+
+    void CheckConditional(Expr& expression)
+    {
+        Expr& condition = *expression.children[0];
+        Expr& yes = *expression.children[1];
+        Expr& no = *expression.children[2];
+        CheckExpr(condition);
+        Require(condition, types_.Bool(), "conditional expression condition");
+        CheckExpr(yes); CheckExpr(no);
+        TypeId common = types_.CommonNumericType(yes.type, no.type);
+        if (yes.type == no.type && yes.type != types_.Void()) common = yes.type;
+        else if (yes.type == types_.Null() && types_.AllowsNull(no.type)) common = no.type;
+        else if (no.type == types_.Null() && types_.AllowsNull(yes.type)) common = yes.type;
+        if (common == InvalidType)
+            Fail(expression.token, "conditional branches require compatible value types, got '"
+                + types_.DiagnosticName(yes.type) + "' and '" + types_.DiagnosticName(no.type) + "'");
+        expression.type = common;
+        // 구조체 복사는 삼항식의 소비 위치에서 한 번 적용한다. 가지에는 숫자 승격만 붙인다.
+        if (common == types_.Float()) { Convert(yes, common); Convert(no, common); }
+        expression.constant = condition.constant && yes.constant && no.constant;
+    }
+
+    void CheckNode(Expr& expression, bool allowMinMagnitude)
     {
         ++checkedExpressionCount_;
         // 표식을 받아들이는 것은 서명에 Out 매개변수가 있는 API 호출뿐이다(CheckOutArgument). 여기까지 남았다면
@@ -2994,6 +3414,8 @@ private:
             Fail(expression.token, "out is only allowed for an API parameter declared out; user-defined functions and other calls cannot take out arguments");
         if (expression.kind == ExprKind::DefaultArgument) return;
         expression.constantInitializer = checkingConstant_;
+        // 종류별 본문은 따로 둔 함수가 검사한다. 한 함수에 모으면 진단 문자열의 임시 객체가 모두 이 프레임에 잡혀,
+        // 최적화하지 않는 빌드에서 중첩 한 단계가 쓰는 스택이 그만큼 커진다.
         switch (expression.kind)
         {
         case ExprKind::Literal:
@@ -3004,294 +3426,17 @@ private:
                 : expression.token.kind == TokenKind::String ? types_.String() : expression.op == "null" ? types_.Null() : types_.Bool();
             expression.constant = true;
             return;
-        case ExprKind::Name:
-        {
-            Symbol* symbol = Lookup(expression.op);
-            if (!symbol)
-            {
-                const auto function = functions_.find(expression.op);
-                if (function == functions_.end()) Fail(expression.token, "unknown variable '" + types_.DiagnosticIdentifier(expression.op) + "'");
-                expression.type = types_.FunctionOf(function->second.returnType, function->second.parameterTypes);
-                expression.callName = expression.op;
-                RecordScriptCall(expression.token, expression.op);
-                return;
-            }
-            if (symbol->invalid) throw DependentDiagnostic();
-            if (scriptHost_ && symbol->hostGlobal && symbol->name.text == scriptHost_->apiGlobal &&
-                (!implementationSource_ || !implementationSource_(expression.token.line)))
-                Fail(expression.token, "console host implementation API is only available in the implementation module");
-            expression.type = symbol->type;
-            expression.constant = symbol->constant;
-            expression.symbol = symbol;
-            if (!symbol->fileGlobal && !symbol->hostGlobal)
-                for (std::size_t i = 0; i < activeLambdas_.size(); ++i)
-                {
-                    Expr* lambda = activeLambdas_[i];
-                    if (symbol->functionDepth < static_cast<int>(lambda->fieldIndex) &&
-                        !lambda->MutableRare().FindCapture(symbol))
-                        lambda->MutableRare().captures.push_back(ExprExtra::Capture{symbol, false});
-                }
-            if (symbol->fileGlobal && !currentFunction_->empty())
-            {
-                if (requiredOwner_ != currentFunction_)
-                {
-                    requiredSlot_ = &requiredGlobalEnd_[*currentFunction_];
-                    requiredOwner_ = currentFunction_;
-                }
-                *requiredSlot_ = std::max(*requiredSlot_, symbol->declaration->end);
-            }
-            return;
-        }
-        case ExprKind::Lambda:
-        {
-            if (checkingConstant_) Fail(expression.token, "a function value is not a constant initializer");
-            Statement& function = *expression.Rare().lambda;
-            std::vector<TypeId> parameters;
-            for (const Parameter& parameter : function.parameters) parameters.push_back(parameter.type.type);
-            expression.type = types_.FunctionOf(function.declared.type, parameters);
-            if (expression.type == InvalidType) Fail(expression.token, "invalid anonymous function signature");
-            expression.callName = internalPrefix_ + "lambda_" + std::to_string(lambdas_.size());
-            lambdas_.push_back(&expression);
-            RecordScriptCall(expression.token, expression.callName);
-            const TypeId savedReturn = returnType_;
-            const std::string* const savedFunction = currentFunction_;
-            const int savedLoop = loopDepth_;
-            const int savedSwitch = switchDepth_;
-            currentFunction_ = &expression.callName;
-            returnType_ = function.declared.type;
-            loopDepth_ = 0;
-            switchDepth_ = 0;
-            // 클로저는 생성 시점의 값을 복사해 잡으므로 람다 안에서 대입하지 않는 변수의 증명은 유지된다.
-            ++functionDepth_;
-            expression.fieldIndex = static_cast<std::size_t>(functionDepth_);
-            activeLambdas_.push_back(&expression);
-            scopes_.Push();
-            for (const Parameter& parameter : function.parameters)
-            {
-                Symbol& symbol = Define(parameter.name, parameter.type.type, false, true);
-                symbol.functionBody = function.children[0]->token.end;
-                expression.MutableRare().lambdaParameters.push_back(&symbol);
-            }
-            const int flow = CheckStatement(*function.children[0]);
-            if (returnType_ != types_.Void() && (flow & FallsThrough)) Fail(expression.token, "not all anonymous function paths return a value");
-            scopes_.Pop();
-            activeLambdas_.pop_back();
-            --functionDepth_;
-            returnType_ = savedReturn;
-            currentFunction_ = savedFunction;
-            loopDepth_ = savedLoop;
-            switchDepth_ = savedSwitch;
-            return;
-        }
-        case ExprKind::Conditional:
-        {
-            Expr& condition = *expression.children[0];
-            Expr& yes = *expression.children[1];
-            Expr& no = *expression.children[2];
-            CheckExpr(condition);
-            Require(condition, types_.Bool(), "conditional expression condition");
-            CheckExpr(yes); CheckExpr(no);
-            TypeId common = types_.CommonNumericType(yes.type, no.type);
-            if (yes.type == no.type && yes.type != types_.Void()) common = yes.type;
-            else if (yes.type == types_.Null() && types_.AllowsNull(no.type)) common = no.type;
-            else if (no.type == types_.Null() && types_.AllowsNull(yes.type)) common = yes.type;
-            if (common == InvalidType)
-                Fail(expression.token, "conditional branches require compatible value types, got '"
-                    + types_.DiagnosticName(yes.type) + "' and '" + types_.DiagnosticName(no.type) + "'");
-            expression.type = common;
-            // 구조체 복사는 삼항식의 소비 위치에서 한 번 적용한다. 가지에는 숫자 승격만 붙인다.
-            if (common == types_.Float()) { Convert(yes, common); Convert(no, common); }
-            expression.constant = condition.constant && yes.constant && no.constant;
-            return;
-        }
-        case ExprKind::Unary:
-        {
-            Expr& value = *expression.children[0];
-            CheckExpr(value, expression.op == "-" && value.kind == ExprKind::Literal && value.begin == value.token.begin);
-            if (checkingConstant_ && expression.op == "!") Fail(expression.token, std::string("logical operators in ") + ConstantContext() + " are not supported by this compiler stage");
-            if (expression.op == "!") { Require(value, types_.Bool(), "logical negation"); expression.type = types_.Bool(); }
-            else if (expression.op == "~") { Require(value, types_.Int(), "bitwise negation"); expression.type = types_.Int(); }
-            else
-            {
-                const bool vectorSign = IsArithmeticVector(value.type) && (expression.op == "+" || expression.op == "-");
-                if (!types_.IsNumeric(value.type) && !vectorSign) Fail(expression.token, "unary arithmetic requires a non-null number or a Vector2/3/4 sign operator");
-                expression.type = value.type;
-                if (expression.op == "++" || expression.op == "--" || expression.op == "post++" || expression.op == "post--")
-                {
-                    if (value.kind == ExprKind::Index && types_.Get(value.children[0]->type).kind == TypeKind::Map)
-                        Fail(expression.token, "increments on a map element are not supported; read with get and assign the result");
-                    Writable(value);
-                    HostWriteHelper(expression, value, expression.op, value.type);
-                }
-            }
-            expression.constant = value.constant && expression.op != "++" && expression.op != "--" && expression.op != "post++" && expression.op != "post--";
-            return;
-        }
-        case ExprKind::Binary:
-            CheckExpr(*expression.children[0]); CheckExpr(*expression.children[1]);
-            expression.type = BinaryType(expression.token, expression.op, expression.children[0]->type, expression.children[1]->type);
-            if (expression.op == "..")
-            {
-                FormatEnum(expression.children[0]);
-                FormatEnum(expression.children[1]);
-            }
-            if (types_.Get(expression.type).kind == TypeKind::List && expression.op == "+")
-            {
-                expression.callName = internalPrefix_ + "concat";
-                const TypeId element = types_.Get(expression.type).element;
-                if (IsStruct(element))
-                {
-                    structListConcats_.insert(element);
-                    structListClones_.insert(element);
-                    expression.callName += "_" + std::to_string(element);
-                }
-                else
-                {
-                    concatHelpers_.insert(expression.type);
-                    expression.callName += "_typed_" + std::to_string(expression.type);
-                }
-            }
-            else if (types_.Get(expression.type).kind == TypeKind::Set)
-            {
-                if (expression.op == "|") { unionHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "union"; }
-                else if (expression.op == "&") { intersectionHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "intersection"; }
-                else { differenceHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "difference"; }
-                expression.callName += "_typed_" + std::to_string(expression.type);
-            }
-            else if (expression.op == "*" && types_.IsNumeric(expression.children[0]->type) && IsArithmeticVector(expression.children[1]->type))
-            {
-                Convert(*expression.children[0], types_.Float());
-                expression.callName = Intrinsic("v" + std::to_string(VectorSize(expression.type)) + "rmul", expression.token.line);
-            }
-            else if (IsArithmeticVector(expression.type))
-            {
-                if (types_.IsNumeric(expression.children[1]->type)) Convert(*expression.children[1], types_.Float());
-                const char* operation = expression.op == "+" ? "add" : expression.op == "-" ? "sub" : expression.op == "*" ? "mul" : "div";
-                expression.callName = Intrinsic("v" + std::to_string(VectorSize(expression.type)) + operation, expression.token.line);
-            }
-            if (checkingConstant_ && (expression.type == types_.Bool() || expression.type == types_.String()))
-                Fail(expression.token, std::string("comparison, logical and concatenation operators in ") + ConstantContext() + " are not supported by this compiler stage");
-            expression.constant = expression.children[0]->constant && expression.children[1]->constant;
-            return;
-        case ExprKind::Assignment:
-        {
-            Expr& target = *expression.children[0];
-            Expr& source = *expression.children[1];
-            target.writeTarget = expression.op == "=";
-            target.assignmentTarget = true;
-            CheckExpr(target); Writable(target);
-            // 맵 원소의 읽기-수정-쓰기는 없는 키의 의미가 정해져 있지 않아 명시적으로 거부한다.
-            if (expression.op != "=" && target.kind == ExprKind::Index && types_.Get(target.children[0]->type).kind == TypeKind::Map)
-                Fail(expression.token, "compound assignment on a map element is not supported; read with map[key] and assign the result");
-            TypeId writeType = target.type;
-            if (expression.op == "=" && target.kind == ExprKind::Index && types_.Get(target.children[0]->type).kind == TypeKind::Map)
-                writeType = types_.Get(target.children[0]->type).value;
-            Contextualize(source, writeType);
-            CheckExpr(source);
-            if (expression.op == "=")
-            {
-                Convert(source, writeType);
-            }
-            else
-            {
-                const TypeId computed = BinaryType(expression.token, expression.op.substr(0, expression.op.size() - 1), target.type, source.type);
-                if (!types_.CanAssign(target.type, computed)) Fail(expression.token, "compound assignment would narrow its result");
-            }
-            expression.type = writeType;
-            HostWriteHelper(expression, target, expression.op, source.type);
-            return;
-        }
-        case ExprKind::Call:
-            CheckCall(expression);
-            return;
-        case ExprKind::Member:
-        {
-            Expr& owner = *expression.children[0];
-            if (types_.HasEnums() && owner.kind == ExprKind::Name)
-            {
-                const TypeId enumeration = types_.LookupNamed(owner.op);
-                if (IsEnum(enumeration))
-                {
-                    const EnumMember* member = types_.FindEnumMember(enumeration, expression.op.str());
-                    if (!member) Fail(expression.token, "unknown enum member '" + types_.DiagnosticName(enumeration) + "." + expression.op + "'");
-                    // 이름은 여기서 해석하고 이후 단계에는 타입이 붙은 정수 리터럴만 넘긴다.
-                    expression.kind = ExprKind::Literal;
-                    expression.token.kind = TokenKind::Integer;
-                    expression.integerValue = member->value;
-                    expression.type = enumeration;
-                    expression.constant = true;
-                    expression.children.clear();
-                    return;
-                }
-            }
-            CheckExpr(owner);
-            if (IsNativeValue(owner.type))
-            {
-                const TypeId ownerType = NativeReceiverType(owner);
-                const HostProperty* property = hostSchema_ ? hostSchema_->FindProperty(ownerType, expression.op) : nullptr;
-                if (!property) Fail(expression.token, "unknown host property '" + expression.op + "'");
-                if (!expression.writeTarget && !property->getter) Fail(expression.token, "host property is write-only");
-                if (!expression.writeTarget) RecordHostUse(expression.token, property->getter);
-                expression.hostProperty = property;
-                expression.type = property->type;
-                return;
-            }
-            if (IsVector(owner.type))
-            {
-                const std::string components = owner.type == types_.Quaternion() ? "wxyz" : "xyzw";
-                const std::size_t component = expression.op.size() == 1 ? components.find(expression.op[0]) : std::string::npos;
-                if (component >= static_cast<std::size_t>(VectorSize(owner.type))) Fail(expression.token, "unknown vector component '" + expression.op + "'");
-                expression.vectorComponent = true;
-                expression.fieldIndex = component;
-                expression.type = types_.Float();
-                return;
-            }
-            if (!IsStruct(owner.type)) Fail(expression.token, "field access requires a non-null structure");
-            const StructField* field = types_.FindStructField(owner.type, expression.op, &expression.fieldIndex);
-            if (!field) Fail(expression.token, "unknown structure field '" + expression.op + "'");
-            expression.type = field->type;
-            return;
-        }
-        case ExprKind::Index:
-        {
-            Expr& owner = *expression.children[0];
-            Expr& key = *expression.children[1];
-            CheckExpr(owner); CheckExpr(key);
-            const TypeDesc& type = types_.Get(owner.type);
-            if (type.kind == TypeKind::List || type.kind == TypeKind::Array || type.kind == TypeKind::Array32)
-            {
-                Require(key, types_.Int(), IsArray(owner.type) ? "array index" : "list index");
-                expression.type = type.element;
-            }
-            else if (type.kind == TypeKind::Map)
-            {
-                Require(key, type.key, "map key");
-                expression.type = type.value;
-                // 값의 종류와 무관하게 없는 키는 오류다. 존재하는 키의 null 값은 그대로 반환한다.
-                expression.checkedMapRead = !expression.writeTarget && !expression.assignmentTarget;
-            }
-            else Fail(expression.token, "indexing requires a typed array, list, or map");
-            return;
-        }
-        case ExprKind::List:
-        {
-            if (types_.Get(expression.type).kind != TypeKind::List) Fail(expression.token, "a list literal requires an explicit list type context");
-            const TypeId element = types_.Get(expression.type).element;
-            for (const auto& value : expression.children) { Contextualize(*value, element); CheckExpr(*value); Convert(*value, element); }
-            return;
-        }
-        case ExprKind::Map:
-        {
-            if (types_.Get(expression.type).kind != TypeKind::Map) Fail(expression.token, "a map literal requires an explicit map type context");
-            const TypeDesc& type = types_.Get(expression.type);
-            for (std::size_t i = 0; i < expression.children.size(); i += 2)
-            {
-                CheckExpr(*expression.children[i]); Require(*expression.children[i], type.key, "map key");
-                Contextualize(*expression.children[i + 1], type.value);
-                CheckExpr(*expression.children[i + 1]); Convert(*expression.children[i + 1], type.value);
-            }
-            return;
-        }
+        case ExprKind::Name: CheckName(expression); return;
+        case ExprKind::Unary: CheckUnary(expression); return;
+        case ExprKind::Binary: CheckBinary(expression); return;
+        case ExprKind::Assignment: CheckAssignment(expression); return;
+        case ExprKind::Call: CheckCall(expression); return;
+        case ExprKind::Member: CheckMember(expression); return;
+        case ExprKind::Index: CheckIndex(expression); return;
+        case ExprKind::List: CheckList(expression); return;
+        case ExprKind::Map: CheckMap(expression); return;
+        case ExprKind::Lambda: CheckLambda(expression); return;
+        case ExprKind::Conditional: CheckConditional(expression); return;
         case ExprKind::DefaultArgument:
             return;
         }
@@ -3575,10 +3720,12 @@ private:
         const int loops = loopDepth_, switches = switchDepth_, functions = functionDepth_;
         const bool constant = checkingConstant_;
         const std::string* const function = currentFunction_;
+        const std::size_t chain = chainNodes_.size();
         try { return CheckStatement(statement); }
         catch (const Diagnostic& error) { if (!recovery_) throw; recovery_->Add(error); }
         catch (const DependentDiagnostic&) { if (!recovery_) throw; }
         scopes_.Resize(scopes); activeLambdas_.resize(lambdas);
+        chainNodes_.resize(chain); checkedOperand_ = nullptr;
         returnType_ = resultType; loopDepth_ = loops; switchDepth_ = switches; functionDepth_ = functions;
         checkingConstant_ = constant; currentFunction_ = function;
         if (statement.kind == StatementKind::Declaration && !Lookup(statement.name.text) && types_.IsStorable(statement.declared.type))
@@ -3723,11 +3870,23 @@ private:
         }
         case StatementKind::If:
         {
-            CheckExpr(*statement.expressions[0]); Require(*statement.expressions[0], types_.Bool(), "if condition");
-            statement.expressions[0]->branchCondition = true;
-            const int yes = ScopedStatement(*statement.children[0]);
-            const int no = statement.children.size() == 2 ? ScopedStatement(*statement.children[1]) : FallsThrough;
-            return yes | no;
+            // else if 연쇄는 재귀 없이 검사한다. else 가지의 if 는 자기 스코프 안에서 같은 순서로 이어진다.
+            int flow = 0;
+            std::size_t opened = 0;
+            for (Statement* node = &statement;;)
+            {
+                CheckExpr(*node->expressions[0]); Require(*node->expressions[0], types_.Bool(), "if condition");
+                node->expressions[0]->branchCondition = true;
+                flow |= ScopedStatement(*node->children[0]);
+                if (node->children.size() != 2) { flow |= FallsThrough; break; }
+                Statement& other = *node->children[1];
+                if (other.kind != StatementKind::If) { flow |= ScopedStatement(other); break; }
+                scopes_.Push(); ++opened;
+                roots_.push_back(other.expressions[0].get());
+                node = &other;
+            }
+            for (; opened != 0; --opened) scopes_.Pop();
+            return flow;
         }
         case StatementKind::While:
         {
@@ -4072,8 +4231,22 @@ private:
             !expression.scriptHostRegistration && !scriptImplementations_.count(expression.hostBinding);
     }
 
+    // 실패하면 값을 올리지 않는다. 생성자가 던지면 소멸자가 돌지 않기 때문이다.
+    struct LowerDepth
+    {
+        int& value;
+        const int units;
+        LowerDepth(int& v, int cost, const Token& at) : value(v), units(cost)
+        {
+            if (value + units > MaxLowerDepth) Fail(at, "expression chain exceeds compiler limit");
+            value += units;
+        }
+        ~LowerDepth() { value -= units; }
+    };
+
     std::size_t BuildValueIR(const Expr& expression) const
     {
+        LowerDepth guard(lowerDepth_, 1, expression.token);
         IRNode node;
         node.type = IRType(expression.type);
         node.typeId = expression.type;
@@ -4388,10 +4561,254 @@ private:
         return text;
     }
 
+    std::string RenderLiteral(const Expr& expression) const
+    {
+        std::string text;
+        text = IsEnum(expression.type) ? std::to_string(expression.integerValue) : expression.token.text.str();
+        if (expression.token.kind == TokenKind::Float)
+        {
+            if (text[0] == '.') text.insert(0, "0");
+            const std::size_t dot = text.find('.');
+            if (dot != std::string::npos && (dot + 1 == text.size() || text[dot + 1] == 'e' || text[dot + 1] == 'E')) text.insert(dot + 1, "0");
+        }
+        text = Lines(expression.begin, expression.token.begin) + text + Lines(expression.token.end, expression.end);
+        return text;
+    }
+
+    std::string RenderName(const Expr& expression) const
+    {
+        std::string text;
+        if (!expression.symbol)
+        {
+            text = Lines(expression.begin, expression.token.begin) + expression.callName + Lines(expression.token.end, expression.end);
+            return text;
+        }
+        text = expression.symbol->hostGlobal ? result_.hostPrefix + "g" + std::to_string(expression.symbol->hostGlobalIndex) + ".call()" : expression.symbol->backendName;
+        if (!expression.cellStorage && expression.symbol->boxed)
+            text = IsVector(expression.type) && !expression.writeTarget
+                ? Intrinsic("cellget", expression.token.line) + "(" + text + ")" : text + "[0]";
+        text = Lines(expression.begin, expression.token.begin) + text + Lines(expression.token.end, expression.end);
+        return text;
+    }
+
+    std::string RenderUnary(const Expr& expression) const
+    {
+        std::string text;
+        const Expr& value = *expression.children[0];
+        if (!expression.Rare().typedWriteIntrinsic.empty())
+        {
+            text = expression.Rare().typedWriteIntrinsic + "(" + (expression.Rare().typedWriteFloat ? "1.0," : "1,")
+                + Lines(expression.begin, value.begin) + WriteReceiverArguments(value) + Lines(value.end, expression.end) + ")";
+            return text;
+        }
+        if (!expression.Rare().hostWriteHelper.empty())
+        {
+            const Expr& receiver = WriteReceiver(value);
+            text = expression.Rare().hostWriteHelper + "(" + Lines(expression.begin, receiver.begin) + WriteReceiverArguments(value) + Lines(receiver.end, expression.end) + ")";
+            return text;
+        }
+        if (expression.op == "post++" || expression.op == "post--")
+            text = "(" + Lines(expression.begin, value.begin) + RenderExpr(value) + Lines(value.end, expression.token.begin) + expression.op.substr(4) + Lines(expression.token.end, expression.end) + ")";
+        else if (expression.op == "-" && IsArithmeticVector(value.type))
+            text = Intrinsic("v" + std::to_string(VectorSize(value.type)) + "mul", expression.token.line)
+                + "(" + Lines(expression.begin, expression.token.begin) + Lines(expression.token.end, value.begin)
+                + RenderExpr(value) + ", -1.0" + Lines(value.end, expression.end) + ")";
+        else text = "(" + Lines(expression.begin, expression.token.begin) + (expression.op == "+" ? "" : expression.op.str())
+            + Lines(expression.token.end, value.begin) + RenderExpr(value) + Lines(value.end, expression.end) + ")";
+        return text;
+    }
+
+    std::string RenderBinary(const Expr& expression) const
+    {
+        std::string text;
+        const Expr& left = *expression.children[0];
+        const Expr& right = *expression.children[1];
+        if (!expression.callName.empty())
+        {
+            text = expression.callName + "(" + Lines(expression.begin, left.begin) + RenderExpr(left) + Lines(left.end, expression.token.begin)
+                + "," + Lines(expression.token.end, right.begin) + RenderExpr(right) + Lines(right.end, expression.end) + ")";
+            return text;
+        }
+        if (expression.op == "&&" || expression.op == "||")
+        {
+            text = RenderLogical(expression);
+            return text;
+        }
+        if (expression.op == "..")
+        {
+            text = result_.typedIR.prefix + std::to_string(BuildValueIR(expression)) + "()" + Lines(expression.begin, expression.end);
+            return text;
+        }
+        text = "(" + Lines(expression.begin, left.begin) + RenderExpr(left)
+            + Lines(left.end, expression.token.begin) + " " + expression.op + " " + Lines(expression.token.end, right.begin)
+            + RenderExpr(right) + Lines(right.end, expression.end) + ")";
+        return text;
+    }
+
+    std::string RenderAssignment(const Expr& expression) const
+    {
+        std::string text;
+        const Expr& target = *expression.children[0];
+        const Expr& value = *expression.children[1];
+        if (!expression.Rare().typedWriteIntrinsic.empty())
+        {
+            std::string receiver = WriteReceiverArguments(target);
+            receiver.erase(std::remove(receiver.begin(), receiver.end(), '\n'), receiver.end());
+            std::string argument = RenderExpr(value);
+            if (expression.Rare().typedWriteFloat && value.type == types_.Int() && !value.widen)
+                argument = Intrinsic("itof", BeginLine(value)) + "(" + argument + ")";
+            text = expression.Rare().typedWriteIntrinsic + "(" + Lines(expression.begin, value.begin) + argument + ","
+                + receiver + Lines(value.end, expression.end) + ")";
+        }
+        else if (!expression.Rare().hostWriteHelper.empty())
+        {
+            // 우변을 먼저 확정한 뒤 전체 수신 객체 경로를 한 번만 계산한다.
+            std::string receiver = WriteReceiverArguments(target);
+            receiver.erase(std::remove(receiver.begin(), receiver.end(), '\n'), receiver.end());
+            text = expression.Rare().hostWriteHelper + "(" + Lines(expression.begin, value.begin) + RenderExpr(value) + "," + receiver + Lines(value.end, expression.end) + ")";
+        }
+        else if (expression.op == "=" && target.kind == ExprKind::Index &&
+            (types_.Get(target.children[0]->type).kind == TypeKind::List ||
+             types_.Get(target.children[0]->type).kind == TypeKind::Map))
+        {
+            // 일반 컬렉션도 배열과 같이 우변, 저장소, 키 순서로 한 번씩 평가한다.
+            std::string receiver = WriteReceiverArguments(target);
+            receiver.erase(std::remove(receiver.begin(), receiver.end(), '\n'), receiver.end());
+            text = Intrinsic("cset", expression.token.line) + "(" + Lines(expression.begin, value.begin)
+                + RenderExpr(value) + "," + receiver + Lines(value.end, expression.end) + ")";
+        }
+        else if (IsVector(target.type) && expression.op == "=" &&
+            target.kind == ExprKind::Name && target.symbol->boxed)
+        {
+            std::string cell = target.symbol->backendName;
+            cell.erase(std::remove(cell.begin(), cell.end(), '\n'), cell.end());
+            text = Intrinsic("cellset", expression.token.line) + "(" + Lines(expression.begin, value.begin)
+                + RenderExpr(value) + "," + cell + Lines(value.end, expression.end) + ")";
+        }
+        else text = "(" + Lines(expression.begin, target.begin) + RenderExpr(target) + Lines(target.end, expression.token.begin)
+            + " " + expression.op + " " + Lines(expression.token.end, value.begin) + RenderExpr(value) + Lines(value.end, expression.end) + ")";
+        return text;
+    }
+
+    std::string RenderCall(const Expr& expression) const
+    {
+        std::string text;
+        const Expr& callee = *expression.children[0];
+        if (expression.scriptHostRegistration) { text = "null" + Lines(expression.begin, expression.end); return text; }
+        std::string callName = expression.hostBinding ? HostCall(expression.hostBinding) : expression.callName;
+        if (expression.indirectCall) callName = "(" + RenderExpr(callee) + ")";
+        const bool builtinMethod = !callName.empty() && callName[0] == '.';
+        if (builtinMethod)
+            callName = "(" + RenderExpr(*callee.children[0]) + ")" + callName;
+        text = Lines(expression.begin, callee.begin) + callName + "(";
+        if (expression.jsonType != InvalidType) text += std::to_string(expression.jsonType);
+        if (expression.receiverArgument)
+        {
+            const Expr& receiver = *callee.children[0];
+            text += Lines(callee.begin, receiver.begin) + RenderExpr(receiver) + Lines(receiver.end, callee.end);
+        }
+        else if (builtinMethod) text += Lines(callee.children[0]->end, callee.end);
+        else if (!expression.indirectCall) text += Lines(callee.begin, callee.end);
+        std::size_t previous = callee.end;
+        for (std::size_t i = 1; i < expression.children.size(); ++i)
+        {
+            if (i != 1 || expression.receiverArgument || expression.jsonType != InvalidType) text += ",";
+            text += Lines(previous, expression.children[i]->begin);
+            text += RenderExpr(*expression.children[i]);
+            previous = expression.children[i]->end;
+        }
+        if (!expression.Rare().extraArgument.empty()) text += (expression.children.size() > 1 || expression.receiverArgument ? "," : "") + expression.Rare().extraArgument;
+        text += Lines(previous, expression.end) + ")";
+        return text;
+    }
+
+    std::string RenderMember(const Expr& expression) const
+    {
+        std::string text;
+        const Expr& owner = *expression.children[0];
+        if (expression.hostProperty)
+        {
+            text = HostCall(expression.hostProperty->getter) + "(" + Lines(expression.begin, owner.begin) + RenderExpr(owner)
+                + Lines(owner.end, expression.end) + ")";
+            return text;
+        }
+        if (expression.vectorComponent)
+        {
+            text = Intrinsic("v" + std::to_string(VectorSize(owner.type)) + "get_C" + std::to_string(expression.fieldIndex), expression.token.line)
+                + "(" + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.end) + ")";
+            return text;
+        }
+        text = Lines(expression.begin, owner.begin) + RenderExpr(owner) + "[" + Lines(owner.end, expression.token.begin) + std::to_string(expression.fieldIndex) + "]";
+        text += Lines(expression.token.end, expression.end);
+        return text;
+    }
+
+    std::string RenderIndex(const Expr& expression) const
+    {
+        std::string text;
+        const Expr& owner = *expression.children[0];
+        const Expr& key = *expression.children[1];
+        if (IsArray(owner.type))
+            text = Intrinsic("a" + ArrayStorage(owner.type) + "get", expression.token.line) + "("
+                + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + ","
+                + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + ")";
+        else if (expression.checkedMapRead)
+            text = Intrinsic(types_.IsIntegerStorage(types_.Get(owner.type).key) ? "miread" : "msread", expression.token.line)
+                + "(" + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + ","
+                + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + ")";
+        else text = Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + "["
+                + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + "]";
+        return text;
+    }
+
+    std::string RenderList(const Expr& expression) const
+    {
+        std::string text;
+        text = Lines(expression.begin, expression.token.begin) + "[";
+        std::size_t previous = expression.token.end;
+        for (std::size_t i = 0; i < expression.children.size(); ++i)
+        {
+            if (i) text += ",";
+            text += Lines(previous, expression.children[i]->begin) + RenderExpr(*expression.children[i]);
+            previous = expression.children[i]->end;
+        }
+        text += Lines(previous, expression.end) + "]";
+        return text;
+    }
+
+    std::string RenderMap(const Expr& expression) const
+    {
+        std::string text;
+        text = "{";
+        std::size_t previous = expression.begin;
+        for (std::size_t i = 0; i < expression.children.size(); ++i)
+        {
+            if (i) text += i % 2 ? ":" : ",";
+            text += Lines(previous, expression.children[i]->begin) + RenderExpr(*expression.children[i]);
+            previous = expression.children[i]->end;
+        }
+        text += Lines(previous, expression.end) + "}";
+        return text;
+    }
+
+    std::string RenderLambda(const Expr& expression) const
+    {
+        std::string text;
+        text = expression.callName + "(";
+        for (std::size_t i = 0; i < expression.Rare().captures.size(); ++i)
+        {
+            if (i) text += ",";
+            text += CaptureValue(*expression.Rare().captures[i].symbol, expression.token.line);
+        }
+        text += ")" + Lines(expression.begin, expression.end);
+        return text;
+    }
+
     std::string RenderExpr(const Expr& expression, bool allowIR = true, bool applyWrappers = true) const
     {
         if (expression.evaluatedConstant)
             return ConstantLiteral(*expression.evaluatedConstant) + Lines(expression.begin, expression.end);
+        LowerDepth guard(lowerDepth_, 2, expression.token);
         std::string text;
         IROp operation;
         if (allowIR && !expression.constantInitializer &&
@@ -4411,227 +4828,25 @@ private:
             if (applyWrappers && expression.box) text = Intrinsic("cellnew", BeginLine(expression)) + "(" + text + ")";
             return text;
         }
+        // 종류별 본문은 따로 둔 함수가 만든다. 한 함수에 모으면 임시 문자열이 모두 이 프레임에 잡혀,
+        // 최적화하지 않는 빌드에서 재귀 한 단계가 쓰는 스택이 수십 배로 커진다.
         switch (expression.kind)
         {
-        case ExprKind::Literal:
-            text = IsEnum(expression.type) ? std::to_string(expression.integerValue) : expression.token.text.str();
-            if (expression.token.kind == TokenKind::Float)
-            {
-                if (text[0] == '.') text.insert(0, "0");
-                const std::size_t dot = text.find('.');
-                if (dot != std::string::npos && (dot + 1 == text.size() || text[dot + 1] == 'e' || text[dot + 1] == 'E')) text.insert(dot + 1, "0");
-            }
-            text = Lines(expression.begin, expression.token.begin) + text + Lines(expression.token.end, expression.end);
-            break;
-        case ExprKind::Name:
-            if (!expression.symbol)
-            {
-                text = Lines(expression.begin, expression.token.begin) + expression.callName + Lines(expression.token.end, expression.end);
-                break;
-            }
-            text = expression.symbol->hostGlobal ? result_.hostPrefix + "g" + std::to_string(expression.symbol->hostGlobalIndex) + ".call()" : expression.symbol->backendName;
-            if (!expression.cellStorage && expression.symbol->boxed)
-                text = IsVector(expression.type) && !expression.writeTarget
-                    ? Intrinsic("cellget", expression.token.line) + "(" + text + ")" : text + "[0]";
-            text = Lines(expression.begin, expression.token.begin) + text + Lines(expression.token.end, expression.end);
-            break;
-        case ExprKind::Unary:
-        {
-            const Expr& value = *expression.children[0];
-            if (!expression.Rare().typedWriteIntrinsic.empty())
-            {
-                text = expression.Rare().typedWriteIntrinsic + "(" + (expression.Rare().typedWriteFloat ? "1.0," : "1,")
-                    + Lines(expression.begin, value.begin) + WriteReceiverArguments(value) + Lines(value.end, expression.end) + ")";
-                break;
-            }
-            if (!expression.Rare().hostWriteHelper.empty())
-            {
-                const Expr& receiver = WriteReceiver(value);
-                text = expression.Rare().hostWriteHelper + "(" + Lines(expression.begin, receiver.begin) + WriteReceiverArguments(value) + Lines(receiver.end, expression.end) + ")";
-                break;
-            }
-            if (expression.op == "post++" || expression.op == "post--")
-                text = "(" + Lines(expression.begin, value.begin) + RenderExpr(value) + Lines(value.end, expression.token.begin) + expression.op.substr(4) + Lines(expression.token.end, expression.end) + ")";
-            else if (expression.op == "-" && IsArithmeticVector(value.type))
-                text = Intrinsic("v" + std::to_string(VectorSize(value.type)) + "mul", expression.token.line)
-                    + "(" + Lines(expression.begin, expression.token.begin) + Lines(expression.token.end, value.begin)
-                    + RenderExpr(value) + ", -1.0" + Lines(value.end, expression.end) + ")";
-            else text = "(" + Lines(expression.begin, expression.token.begin) + (expression.op == "+" ? "" : expression.op.str())
-                + Lines(expression.token.end, value.begin) + RenderExpr(value) + Lines(value.end, expression.end) + ")";
-            break;
-        }
-        case ExprKind::Binary:
-        {
-            const Expr& left = *expression.children[0];
-            const Expr& right = *expression.children[1];
-            if (!expression.callName.empty())
-            {
-                text = expression.callName + "(" + Lines(expression.begin, left.begin) + RenderExpr(left) + Lines(left.end, expression.token.begin)
-                    + "," + Lines(expression.token.end, right.begin) + RenderExpr(right) + Lines(right.end, expression.end) + ")";
-                break;
-            }
-            if (expression.op == "&&" || expression.op == "||")
-            {
-                text = RenderLogical(expression);
-                break;
-            }
-            if (expression.op == "..")
-            {
-                text = result_.typedIR.prefix + std::to_string(BuildValueIR(expression)) + "()" + Lines(expression.begin, expression.end);
-                break;
-            }
-            text = "(" + Lines(expression.begin, left.begin) + RenderExpr(left)
-                + Lines(left.end, expression.token.begin) + " " + expression.op + " " + Lines(expression.token.end, right.begin)
-                + RenderExpr(right) + Lines(right.end, expression.end) + ")";
-            break;
-        }
+        case ExprKind::Literal: text = RenderLiteral(expression); break;
+        case ExprKind::Name: text = RenderName(expression); break;
+        case ExprKind::Unary: text = RenderUnary(expression); break;
+        case ExprKind::Binary: text = RenderBinary(expression); break;
+        case ExprKind::Assignment: text = RenderAssignment(expression); break;
+        case ExprKind::Call: text = RenderCall(expression); break;
+        case ExprKind::Member: text = RenderMember(expression); break;
+        case ExprKind::Index: text = RenderIndex(expression); break;
+        case ExprKind::List: text = RenderList(expression); break;
+        case ExprKind::Map: text = RenderMap(expression); break;
+        case ExprKind::Lambda: text = RenderLambda(expression); break;
         case ExprKind::Conditional:
             // 삼항식은 분기 IR에서만 방출한다. 이전 식 잎에서 재진입해도 두 가지를 먼저 계산하지 않는다.
             text = result_.typedIR.prefix + std::to_string(BuildValueIR(expression)) + "()" + Lines(expression.begin, expression.end);
             return text;
-        case ExprKind::Assignment:
-        {
-            const Expr& target = *expression.children[0];
-            const Expr& value = *expression.children[1];
-            if (!expression.Rare().typedWriteIntrinsic.empty())
-            {
-                std::string receiver = WriteReceiverArguments(target);
-                receiver.erase(std::remove(receiver.begin(), receiver.end(), '\n'), receiver.end());
-                std::string argument = RenderExpr(value);
-                if (expression.Rare().typedWriteFloat && value.type == types_.Int() && !value.widen)
-                    argument = Intrinsic("itof", BeginLine(value)) + "(" + argument + ")";
-                text = expression.Rare().typedWriteIntrinsic + "(" + Lines(expression.begin, value.begin) + argument + ","
-                    + receiver + Lines(value.end, expression.end) + ")";
-            }
-            else if (!expression.Rare().hostWriteHelper.empty())
-            {
-                // 우변을 먼저 확정한 뒤 전체 수신 객체 경로를 한 번만 계산한다.
-                std::string receiver = WriteReceiverArguments(target);
-                receiver.erase(std::remove(receiver.begin(), receiver.end(), '\n'), receiver.end());
-                text = expression.Rare().hostWriteHelper + "(" + Lines(expression.begin, value.begin) + RenderExpr(value) + "," + receiver + Lines(value.end, expression.end) + ")";
-            }
-            else if (expression.op == "=" && target.kind == ExprKind::Index &&
-                (types_.Get(target.children[0]->type).kind == TypeKind::List ||
-                 types_.Get(target.children[0]->type).kind == TypeKind::Map))
-            {
-                // 일반 컬렉션도 배열과 같이 우변, 저장소, 키 순서로 한 번씩 평가한다.
-                std::string receiver = WriteReceiverArguments(target);
-                receiver.erase(std::remove(receiver.begin(), receiver.end(), '\n'), receiver.end());
-                text = Intrinsic("cset", expression.token.line) + "(" + Lines(expression.begin, value.begin)
-                    + RenderExpr(value) + "," + receiver + Lines(value.end, expression.end) + ")";
-            }
-            else if (IsVector(target.type) && expression.op == "=" &&
-                target.kind == ExprKind::Name && target.symbol->boxed)
-            {
-                std::string cell = target.symbol->backendName;
-                cell.erase(std::remove(cell.begin(), cell.end(), '\n'), cell.end());
-                text = Intrinsic("cellset", expression.token.line) + "(" + Lines(expression.begin, value.begin)
-                    + RenderExpr(value) + "," + cell + Lines(value.end, expression.end) + ")";
-            }
-            else text = "(" + Lines(expression.begin, target.begin) + RenderExpr(target) + Lines(target.end, expression.token.begin)
-                + " " + expression.op + " " + Lines(expression.token.end, value.begin) + RenderExpr(value) + Lines(value.end, expression.end) + ")";
-            break;
-        }
-        case ExprKind::Call:
-        {
-            const Expr& callee = *expression.children[0];
-            if (expression.scriptHostRegistration) { text = "null" + Lines(expression.begin, expression.end); break; }
-            std::string callName = expression.hostBinding ? HostCall(expression.hostBinding) : expression.callName;
-            if (expression.indirectCall) callName = "(" + RenderExpr(callee) + ")";
-            const bool builtinMethod = !callName.empty() && callName[0] == '.';
-            if (builtinMethod)
-                callName = "(" + RenderExpr(*callee.children[0]) + ")" + callName;
-            text = Lines(expression.begin, callee.begin) + callName + "(";
-            if (expression.jsonType != InvalidType) text += std::to_string(expression.jsonType);
-            if (expression.receiverArgument)
-            {
-                const Expr& receiver = *callee.children[0];
-                text += Lines(callee.begin, receiver.begin) + RenderExpr(receiver) + Lines(receiver.end, callee.end);
-            }
-            else if (builtinMethod) text += Lines(callee.children[0]->end, callee.end);
-            else if (!expression.indirectCall) text += Lines(callee.begin, callee.end);
-            std::size_t previous = callee.end;
-            for (std::size_t i = 1; i < expression.children.size(); ++i)
-            {
-                if (i != 1 || expression.receiverArgument || expression.jsonType != InvalidType) text += ",";
-                text += Lines(previous, expression.children[i]->begin);
-                text += RenderExpr(*expression.children[i]);
-                previous = expression.children[i]->end;
-            }
-            if (!expression.Rare().extraArgument.empty()) text += (expression.children.size() > 1 || expression.receiverArgument ? "," : "") + expression.Rare().extraArgument;
-            text += Lines(previous, expression.end) + ")";
-            break;
-        }
-        case ExprKind::Member:
-        {
-            const Expr& owner = *expression.children[0];
-            if (expression.hostProperty)
-            {
-                text = HostCall(expression.hostProperty->getter) + "(" + Lines(expression.begin, owner.begin) + RenderExpr(owner)
-                    + Lines(owner.end, expression.end) + ")";
-                break;
-            }
-            if (expression.vectorComponent)
-            {
-                text = Intrinsic("v" + std::to_string(VectorSize(owner.type)) + "get_C" + std::to_string(expression.fieldIndex), expression.token.line)
-                    + "(" + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.end) + ")";
-                break;
-            }
-            text = Lines(expression.begin, owner.begin) + RenderExpr(owner) + "[" + Lines(owner.end, expression.token.begin) + std::to_string(expression.fieldIndex) + "]";
-            text += Lines(expression.token.end, expression.end);
-            break;
-        }
-        case ExprKind::Index:
-        {
-            const Expr& owner = *expression.children[0];
-            const Expr& key = *expression.children[1];
-            if (IsArray(owner.type))
-                text = Intrinsic("a" + ArrayStorage(owner.type) + "get", expression.token.line) + "("
-                    + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + ","
-                    + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + ")";
-            else if (expression.checkedMapRead)
-                text = Intrinsic(types_.IsIntegerStorage(types_.Get(owner.type).key) ? "miread" : "msread", expression.token.line)
-                    + "(" + Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + ","
-                    + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + ")";
-            else text = Lines(expression.begin, owner.begin) + RenderExpr(owner) + Lines(owner.end, expression.token.begin) + "["
-                    + Lines(expression.token.end, key.begin) + RenderExpr(key) + Lines(key.end, expression.end) + "]";
-            break;
-        }
-        case ExprKind::List:
-        {
-            text = Lines(expression.begin, expression.token.begin) + "[";
-            std::size_t previous = expression.token.end;
-            for (std::size_t i = 0; i < expression.children.size(); ++i)
-            {
-                if (i) text += ",";
-                text += Lines(previous, expression.children[i]->begin) + RenderExpr(*expression.children[i]);
-                previous = expression.children[i]->end;
-            }
-            text += Lines(previous, expression.end) + "]";
-            break;
-        }
-        case ExprKind::Map:
-        {
-            text = "{";
-            std::size_t previous = expression.begin;
-            for (std::size_t i = 0; i < expression.children.size(); ++i)
-            {
-                if (i) text += i % 2 ? ":" : ",";
-                text += Lines(previous, expression.children[i]->begin) + RenderExpr(*expression.children[i]);
-                previous = expression.children[i]->end;
-            }
-            text += Lines(previous, expression.end) + "}";
-            break;
-        }
-        case ExprKind::Lambda:
-            text = expression.callName + "(";
-            for (std::size_t i = 0; i < expression.Rare().captures.size(); ++i)
-            {
-                if (i) text += ",";
-                text += CaptureValue(*expression.Rare().captures[i].symbol, expression.token.line);
-            }
-            text += ")" + Lines(expression.begin, expression.end);
-            break;
         case ExprKind::DefaultArgument:
             text = ConstantLiteral(*expression.evaluatedConstant);
             break;
