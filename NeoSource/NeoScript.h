@@ -483,6 +483,14 @@ struct CompileDefine
     StringView text;   // "37" / "1.5" / "hi"(따옴표 없이) / "true" 등. Null 은 text 무시.
 };
 
+// 컴파일하는 소스의 줄 하나가 디버그 정보에 남길 위치. file 은 호출자가 정한 소스 파일 번호, line 은 그 파일 안의
+// 줄이다. line 이 0 이면 원본 소스에 없는 생성 코드다.
+struct DebugSourceLine
+{
+    uint16_t file = 0;
+    uint16_t line = 0;
+};
+
 struct CompileDesc
 {
     StringView source;
@@ -499,6 +507,9 @@ struct CompileDesc
     // import 로 끌려온 소스 파일 경로 목록(out). 파일 인덱스는 이 목록 순서.
     StringView                debugSourcePath;
     std::vector<std::string>* debugSourceFiles = nullptr;
+    // 여러 파일을 합친 소스의 디버그 위치(선택). [n] 은 소스의 n+1 번째 줄이며, 표 밖의 줄은 생성 코드로 본다.
+    // 주면 명령마다 소스의 줄 대신 이 표의 (파일, 줄)을 적으므로 줄 한계가 합친 소스가 아니라 파일마다 적용된다.
+    Span<const DebugSourceLine> debugSourceLines;
 };
 
 struct CompileResult

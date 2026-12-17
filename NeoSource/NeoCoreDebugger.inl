@@ -46,15 +46,13 @@ struct Debugger::Impl : NeoScript::IDebugListener
 #endif
         return path;
     }
-    static DebugLocation Location(const Program::Impl& program, int line)
+    // 백엔드의 위치는 (파일 번호, 그 파일 안의 줄)이다. 파일 번호를 소스 이름으로 바꾼다.
+    static DebugLocation Location(const Program::Impl& program, int file, int line)
     {
         DebugLocation value;
-        value.sourceName = program.sourceName; value.line = line;
-        if (line > 0 && static_cast<std::size_t>(line) <= program.bundle.lines.size())
-        {
-            const ModuleSourceLine& source = program.bundle.lines[static_cast<std::size_t>(line - 1)];
-            value.sourceName = source.sourceName; value.line = source.line;
-        }
+        value.sourceName = file > 0 && static_cast<std::size_t>(file) < program.debugSourceNames.size()
+            ? program.debugSourceNames[static_cast<std::size_t>(file)] : program.sourceName;
+        value.line = line;
         return value;
     }
     static std::string Name(const Program::Impl& program, const std::string& name)
@@ -132,7 +130,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
     {
         const Program::Impl& program = *target.instance->impl_->module;
         target.stopped = true; target.faulted = faulted;
-        target.location = Location(program, location.line);
+        target.location = Location(program, location.file, location.line);
         target.frames.clear(); target.variables.clear();
         std::vector<NeoScript::DebugStackFrame> frames;
         backend->GetStackTrace(target.handle, frames);
@@ -143,7 +141,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
             if (frame.line == 0) continue;
             DebugStackFrame translated;
             translated.frameId = frame.frameId; translated.functionName = Name(program, frame.functionName);
-            translated.location = Location(program, frame.line); target.frames.push_back(translated);
+            translated.location = Location(program, frame.file, frame.line); target.frames.push_back(translated);
             std::vector<NeoScript::DebugVariable> variables;
             backend->GetFrameVariables(target.handle, frame.frameId, variables);
             Variables(program, variables, target.variables[frame.frameId]);
@@ -241,15 +239,21 @@ bool Debugger::SetBreakpoints(Instance& instance, const std::vector<DebugLocatio
     Impl::Target* target = impl_->Find(instance);
     if (!target || instance.IsExecuting()) { error.message = "debug instance is not attached or is executing"; return false; }
     std::vector<NeoScript::DebugBreakpoint> backend;
-    const ModuleBundle& bundle = instance.impl_->module->bundle;
+    // 파일 이름은 점마다 다시 정규화하지 않도록 한 번만 바꿔 둔다.
+    const std::vector<std::string>& names = instance.impl_->module->debugSourceNames;
+    std::vector<std::string> files;
+    files.reserve(names.size());
+    for (const std::string& name : names) files.push_back(Impl::Normalize(name));
     for (const DebugLocation& point : points)
     {
         if (point.line <= 0) { error.message = "breakpoint line must be positive"; return false; }
+        // 줄을 적지 못한 구간(65,535 번째 줄 이후)에는 걸 수 없다. 실행 가능 위치에도 나오지 않는다.
+        if (point.line >= DebugLineUnknown) continue;
         const std::string path = Impl::Normalize(point.sourceName);
-        for (std::size_t i = 0; i < bundle.lines.size(); ++i)
+        for (std::size_t i = 0; i < files.size(); ++i)
         {
-            if (bundle.lines[i].line != point.line || Impl::Normalize(bundle.lines[i].sourceName) != path) continue;
-            NeoScript::DebugBreakpoint bp; bp.file = 0; bp.line = static_cast<int>(i + 1); backend.push_back(bp);
+            if (files[i] != path) continue;
+            NeoScript::DebugBreakpoint bp; bp.file = static_cast<int>(i); bp.line = point.line; backend.push_back(bp);
         }
     }
     impl_->backend->SetBreakpoints(target->handle, backend); return true;
@@ -296,7 +300,7 @@ bool Debugger::GetExecutableLocations(const Program& program, std::vector<DebugL
     std::set<std::pair<std::string, int>> seen;
     for (const auto& item : raw)
     {
-        DebugLocation location = Impl::Location(*program.impl_, item.line);
+        DebugLocation location = Impl::Location(*program.impl_, item.file, item.line);
         if (location.line > 0 && seen.insert(std::make_pair(location.sourceName, location.line)).second) locations.push_back(location);
     }
     return true;

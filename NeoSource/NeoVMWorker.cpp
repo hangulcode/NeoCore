@@ -543,8 +543,12 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 
 	const int sourceIndex = m_iLastErrorSourceOPIndex >= 0 ? m_iLastErrorSourceOPIndex : currentOpIndex;
 	const int line = IsDebugInfo() ? GetDebugLine(sourceIndex) : -1;
-	size_t used = AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(%d)\nScript Call Stack:",
-		GetVM()->_pErrorMsg.c_str(), sourceIndex, line);
+	// 줄을 적지 못한 구간(파일의 65,535 번째 줄 이후)은 숫자 대신 '?' 로 적는다.
+	size_t used = line == NeoCore::DebugLineUnknown
+		? AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(?)\nScript Call Stack:",
+			GetVM()->_pErrorMsg.c_str(), sourceIndex)
+		: AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(%d)\nScript Call Stack:",
+			GetVM()->_pErrorMsg.c_str(), sourceIndex, line);
 	int visibleFrame = 0;
 
 	// 프레임 한 줄이 들어가지 않아 스택을 끝낼 때 남기는 줄이다. 이 줄이 없으면 끝이 잘린 스택이 완전한 스택처럼 읽힌다.
@@ -1634,7 +1638,8 @@ void CNeoVMWorker::DebugSetBreakpoints(const std::vector<NeoDebugBreakpoint>& br
 	ClearDebugBreakpoints();
 	for (const NeoDebugBreakpoint& bp : breakpoints)
 	{
-		if (bp.line <= 0)
+		// 줄을 적지 못한 구간은 한 값(DebugLineUnknown)을 나눠 쓴다. 그 값에는 중단점을 걸지 않는다.
+		if (bp.line <= 0 || bp.line >= NeoCore::DebugLineUnknown)
 			continue;
 		if (bp.file < 0)
 		{
@@ -1657,7 +1662,7 @@ void CNeoVMWorker::DebugGetExecutableLocations(std::vector<NeoDebugLocation>& lo
 	for (int i = 0; i < (int)dbg.size(); ++i)
 	{
 		const debug_info& info = dbg[i];
-		if (info._lineseq <= 0)
+		if (info._lineseq <= 0 || info._lineseq == NeoCore::DebugLineUnknown)
 			continue;
 		u32 key = (((u32)info._fileseq) << 16) | (u32)info._lineseq;
 		if (uniqueLocations.insert(key).second)
@@ -2138,11 +2143,10 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 	if (_pProgram->debugModuleGlobals)
 	{
 		const DebugModuleGlobals& globals = *_pProgram->debugModuleGlobals;
-		auto range = globals.firstLines.upper_bound(frame.line);
-		if (range != globals.firstLines.begin())
+		// 줄 0 은 원본 소스에 없는 생성 코드다. 어느 파일의 전역도 보이지 않는다.
+		if (frame.line > 0 && frame.file >= 0 && (size_t)frame.file < globals.slots.size())
 		{
-			--range;
-			for (int slot : globals.slots[range->second])
+			for (int slot : globals.slots[frame.file])
 			{
 				if (budget.nodes <= 0) break;
 				append(slot, _pProgram->debugGlobalNames.at(slot));

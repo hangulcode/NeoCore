@@ -7,11 +7,13 @@
 #include "NeoScript.h"
 #include "NeoVMProgram.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <limits>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace NeoScript;
@@ -109,6 +111,21 @@ bool CompileImage(IRuntime& runtime, const char* source, bool debug,
     return error.ok();
 }
 
+// 프런트엔드가 소스 뒤에 붙인 생성 코드의 줄을 원본 줄로 돌리는 줄 표. 파일이 하나이므로 나머지 줄은 그대로다.
+std::vector<DebugSourceLine> DebugLines(const NeoCore::StaticCompileResult& checked)
+{
+    std::vector<DebugSourceLine> lines(1 + static_cast<std::size_t>(
+        std::count(checked.loweredSource.begin(), checked.loweredSource.end(), '\n')));
+    for (std::size_t i = 0; i < lines.size(); ++i) lines[i].line = static_cast<uint16_t>(i + 1);
+    for (const std::pair<int, int>& mapping : checked.hostWriteSourceLines)
+    {
+        if (mapping.first <= 0) continue;
+        if (static_cast<std::size_t>(mapping.first) > lines.size()) lines.resize(static_cast<std::size_t>(mapping.first));
+        lines[static_cast<std::size_t>(mapping.first) - 1].line = static_cast<uint16_t>(mapping.second);
+    }
+    return lines;
+}
+
 Outcome Run(IRuntime& runtime, const std::string& source, bool debug, bool image,
     const std::string& label)
 {
@@ -121,6 +138,8 @@ Outcome Run(IRuntime& runtime, const std::string& source, bool debug, bool image
     desc.coreTypedIR = &checked.typedIR;
     desc.sourceName = "aggregate-ops.nc";
     desc.includeDebugInfo = debug;
+    const std::vector<DebugSourceLine> debugLines = DebugLines(checked);
+    if (debug) desc.debugSourceLines = debugLines;
     ProgramHandle program;
     Error error;
     if (image)
@@ -136,7 +155,6 @@ Outcome Run(IRuntime& runtime, const std::string& source, bool debug, bool image
     }
     Check(bool(program) && error.ok(), label + " backend compile/load: " + error.message);
     if (!program) return Outcome();
-    if (debug) Check(NeoCoreBackend::RemapSourceLines(runtime, program, checked.hostWriteSourceLines), label + " source mapping");
     const InstanceHandle instance = runtime.CreateInstance(program);
     Check(bool(instance), label + " instance");
     Outcome result;

@@ -8,7 +8,9 @@ int checks=0;
 void Require(bool value,const std::string& label){++checks;if(!value)throw std::runtime_error(label);}
 const NeoCore::ProfileEntry& Entry(const NeoCore::ProfileSnapshot& p,const std::string& name) {
     for(const auto& e:p.entries)if(e.name==name)return e;
-    throw std::runtime_error("missing profile entry: "+name);
+    std::string listed;
+    for(const auto& e:p.entries)listed+=" "+e.name;
+    throw std::runtime_error("missing profile entry: "+name+" in"+listed);
 }
 void Accounting(const NeoCore::ProfileSnapshot& p) {
     Require(p.enabled && p.complete,"profile remains complete");
@@ -196,6 +198,65 @@ void DebugProfile() {
         debugger->Detach(*instance);
     }
 }
+// 프로파일 항목은 함수가 있는 파일의 이름과 그 파일 안에서 첫 명령이 나온 줄을 싣는다. 디버그 정보가 없으면 줄은 0 이다.
+void ModuleProfile(bool debug,bool image) {
+    NeoCore::CompileOptions options;
+    options.moduleLoader=[](const std::string& name,const std::string&,NeoCore::ModuleSource& out,NeoCore::Error&) {
+        if(name!="near" && name!="far")return false;
+        out.sourceName="lib/"+name+".nc";
+        out.source=name=="near" ? "\n\npublic int Near(int x){\nreturn x+1;\n}\n" : "\n\n\n\n\npublic int Far(int x){\nreturn x+2;\n}\n";
+        return true;
+    };
+    NeoCore::Error error;
+    auto program=NeoCore::Program::Compile("import near;\nimport far;\n\nexport int Root(){\nreturn near.Near(1)+far.Far(1);\n}\n",
+        error,"profile_modules.nc",debug,options);
+    Require(program!=nullptr,"compile module profile: "+error.message);
+    if(image) {
+        std::vector<std::uint8_t> bytes;
+        Require(program->SaveImage(bytes,error),"save module profile");
+        program=NeoCore::Program::LoadImage(bytes,error);
+        Require(program!=nullptr,"load module profile: "+error.message);
+    }
+    auto instance=program->CreateInstance(error);
+    Require(instance && instance->SetProfiling(true,error),"enable module profile");
+    const auto result=instance->Call("Root");
+    Require(result.ok() && result.value.asInt()==5,"module profile result");
+    const auto p=instance->ReadProfile();
+    // 디버그 정보가 없으면 내보내지 않은 모듈 함수는 이름이 없으므로 위치로 찾는다.
+    const auto& root=Entry(p,"Root");
+    Require(root.calls==1,"entry function is counted once");
+    int nearCount=0,farCount=0,called=0;
+    std::string listed;
+    for(const auto& entry:p.entries) {
+        if(entry.kind!=NeoCore::ProfileKind::Script || !entry.calls)continue;
+        ++called;
+        listed+=" "+entry.name+"@"+entry.sourceName+":"+std::to_string(entry.line);
+        if(entry.sourceName=="lib/near.nc" && entry.line==4 && entry.calls==1)++nearCount;
+        if(entry.sourceName=="lib/far.nc" && entry.line==7 && entry.calls==1)++farCount;
+        if(!debug)Require(entry.line==0 && entry.sourceName=="profile_modules.nc","non-debug profile has no file-specific location:"+listed);
+    }
+    Require(called>=3,"entry and module functions are profiled:"+listed);
+    if(debug) {
+        Require(root.sourceName=="profile_modules.nc" && root.line==5,"entry function location:"+listed);
+        Require(nearCount==1 && farCount==1,"module functions report their own file and line:"+listed);
+    }
+}
+// 65,535 번째 줄 이후에서 시작하는 함수는 파일 이름과 DebugLineUnknown 을 싣는다.
+void UnknownLineProfile() {
+    NeoCore::Error error;
+    auto program=NeoCore::Program::Compile("export int Near(){\nreturn Far()+1;\n}\n"+std::string(65997,'\n')+"export int Far(){\nreturn 2;\n}\n",
+        error,"profile_tall.nc",true);
+    Require(program!=nullptr,"compile tall profile: "+error.message);
+    auto instance=program->CreateInstance(error);
+    Require(instance && instance->SetProfiling(true,error),"enable tall profile");
+    const auto result=instance->Call("Near");
+    Require(result.ok() && result.value.asInt()==3,"tall profile result");
+    const auto p=instance->ReadProfile();
+    const auto& nearEntry=Entry(p,"Near");const auto& farEntry=Entry(p,"Far");
+    Require(nearEntry.sourceName=="profile_tall.nc" && nearEntry.line==2,"numbered function keeps its line");
+    Require(farEntry.sourceName=="profile_tall.nc" && farEntry.line==NeoCore::DebugLineUnknown,"function past the limit reports an unknown line");
+}
 }
 int main(){try{for(bool debug:{false,true})for(bool image:{false,true})Test(debug,image);ControlledProfile();DebugProfile();
+for(bool debug:{false,true})for(bool image:{false,true})ModuleProfile(debug,image);UnknownLineProfile();
 std::printf("profile regression: %d checks passed\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}}

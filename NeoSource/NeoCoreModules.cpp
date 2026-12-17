@@ -981,6 +981,8 @@ std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used
 {
     if (used >= capacity || error.stackTrace.empty()) return used;
     static const char frameFormat[] = "\n  %s at %s:%u [IP(%d)]";
+    // 줄을 적지 못한 구간의 프레임은 파일 이름 뒤에 '?' 를 적는다.
+    static const char unknownLineFormat[] = "\n  %s at %s:? [IP(%d)]";
     static const char omittedFormat[] = "\n  ... %u frames omitted";
     static const char middleOmitted[] = "\n  ... middle frames omitted";
     static const char remainingOmitted[] = "\n  ... remaining frames omitted";
@@ -988,14 +990,19 @@ std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used
     // 한 줄이 차지할 바이트. 줄마다 더 드는 바이트를 포함한다.
     const auto frameCost = [&](const RuntimeStackFrame& frame) -> std::size_t
     {
-        const int length = std::snprintf(nullptr, 0, frameFormat, frame.functionName.c_str(),
-            frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str(), static_cast<unsigned>(frame.line), frame.instruction);
+        const char* const source = frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str();
+        const int length = frame.line == DebugLineUnknown
+            ? std::snprintf(nullptr, 0, unknownLineFormat, frame.functionName.c_str(), source, frame.instruction)
+            : std::snprintf(nullptr, 0, frameFormat, frame.functionName.c_str(), source, static_cast<unsigned>(frame.line), frame.instruction);
         return length < 0 ? capacity : static_cast<std::size_t>(length) + lineCost;
     };
     const auto appendFrame = [&](std::size_t at, const RuntimeStackFrame& frame) -> std::size_t
     {
+        const char* const source = frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str();
+        if (frame.line == DebugLineUnknown)
+            return NeoScript::AppendDiagnostic(buffer, capacity, at, unknownLineFormat, frame.functionName.c_str(), source, frame.instruction);
         return NeoScript::AppendDiagnostic(buffer, capacity, at, frameFormat, frame.functionName.c_str(),
-            frame.sourceName.empty() ? "<unknown>" : frame.sourceName.c_str(), static_cast<unsigned>(frame.line), frame.instruction);
+            source, static_cast<unsigned>(frame.line), frame.instruction);
     };
 
     std::size_t available = capacity - 1 - used;
@@ -1063,18 +1070,21 @@ std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used
     return used;
 }
 
-void ModuleBundle::Translate(Error& error) const
+void ModuleBundle::Translate(Error& error) const { Translate(error, true); }
+void ModuleBundle::TranslateRuntime(Error& error) const { Translate(error, false); }
+
+void ModuleBundle::Translate(Error& error, bool mergedLines) const
 {
     for (auto& frame : error.stackTrace) {
         const auto name = symbolNames.find(frame.functionName);
         if (name != symbolNames.end()) frame.functionName = name->second;
-        if (frame.line > 0 && static_cast<std::size_t>(frame.line) <= lines.size()) {
+        if (mergedLines && frame.line > 0 && static_cast<std::size_t>(frame.line) <= lines.size()) {
             const ModuleSourceLine& origin = lines[frame.line - 1];
             frame.sourceName = origin.sourceName;
             frame.line = origin.line;
         }
     }
-    const bool hasLocation = error.line > 0 && static_cast<std::size_t>(error.line) <= lines.size();
+    const bool hasLocation = mergedLines && error.line > 0 && static_cast<std::size_t>(error.line) <= lines.size();
     const auto rawStack = error.message.rfind("\nScript Call Stack:");
     const auto header = rawStack == std::string::npos ? std::string::npos : error.message.rfind(" : IP(", rawStack);
     // 사용자 오류 본문에도 같은 문구가 있을 수 있다. VM이 마지막 스택 표제 바로 앞에 쓴 위치부터 변환한다.

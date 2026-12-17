@@ -1,4 +1,4 @@
-#include "NeoCoreDebugger.h"
+﻿#include "NeoCoreDebugger.h"
 #include "NeoCoreCompiler.h"
 #include <cstdio>
 #include <limits>
@@ -316,6 +316,156 @@ void ModuleErrors()
     }
 }
 
+// 디버그 정보의 줄은 파일마다 따로 센다. 묶음 전체가 65,535줄을 넘어도 각 파일이 그 안이면 디버그로 컴파일되고,
+// 오류와 호출 스택은 모듈 파일의 줄을 가리킨다. 한 파일의 65,534 번째 줄 뒤에 있는 코드는 줄 없이 파일 이름만 남는다.
+const int padding = 39996;
+void LargeModuleErrors()
+{
+    using namespace NeoCore;
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+        if (name != "upper" && name != "lower") return false;
+        out.sourceName = name + ".nc";
+        // 첫 줄 뒤로 빈 줄을 채워 함수 본문이 39,998 번째 줄에 오게 한다.
+        out.source = name == "upper" ? "import lower;\n" : "\n";
+        out.source.append(static_cast<std::size_t>(padding - 1), '\n');
+        out.source += name == "upper" ? "public int Run(int z){\nreturn lower.Div(z);\n}\n"
+            : "public int Div(int z){\nreturn 100/z;\n}\n";
+        return true;
+    };
+    for (int debug = 0; debug != 2; ++debug)
+    {
+        Error error;
+        auto program = Program::Compile("import upper;\nexport int Probe(int z){\nreturn upper.Run(z);\n}\n",
+            error, "main.nc", debug != 0, options);
+        Check(bool(program), "compile modules whose bundle exceeds 65535 lines: " + error.message);
+        if (!program) continue;
+        for (int image = 0; image != 2; ++image)
+        {
+            const Result good = program->Call("Probe", {Scalar::Int(4)});
+            Check(good.ok() && good.value.asInt() == 25, "large bundle runs");
+            const Result result = program->Call("Probe", {Scalar::Int(0)});
+            Check(!result.ok() && result.error.stackTrace.size() == 3, "large bundle reports three frames: " + result.error.message);
+            if (debug && result.error.stackTrace.size() == 3)
+            {
+                const auto& stack = result.error.stackTrace;
+                Check(result.error.sourceName == "lower.nc" && result.error.line == padding + 2,
+                    "error past merged line 65535 keeps the module line: " + result.error.message);
+                Check(stack[0].sourceName == "lower.nc" && stack[0].line == padding + 2 &&
+                    stack[1].sourceName == "upper.nc" && stack[1].line == padding + 2 &&
+                    stack[2].sourceName == "main.nc" && stack[2].line == 3,
+                    "call stack names each module file and line: " + result.error.message);
+                const std::size_t text = result.error.message.find("\nScript Call Stack:");
+                Check(result.error.message.substr(0, text).find("Line(" + std::to_string(padding + 2) + ")") != std::string::npos,
+                    "error text agrees with the module line: " + result.error.message);
+            }
+            if (image == 0)
+            {
+                std::vector<std::uint8_t> bytes;
+                Check(program->SaveImage(bytes, error), "save large bundle: " + error.message);
+                program = Program::LoadImage(bytes, error);
+                Check(bool(program), "load large bundle: " + error.message);
+                if (!program) break;
+            }
+        }
+    }
+
+    // 한 파일의 65,534 번째 줄까지는 줄이 남는다. 그 뒤의 코드는 컴파일을 막지 않고 파일 이름과 '줄 알 수 없음'으로
+    // 남으며, 그런 파일마다 경고를 한 번 낸다.
+    const std::string body = "export int Probe(int z){return 100/z;}\n";
+    {
+        Error error;
+        auto last = Program::Compile(std::string(65533, '\n') + body, error, "tall.nc", true);
+        Check(bool(last) && last->CompileWarnings().empty(), "code on line 65534 keeps its line without a warning: " + error.message);
+        if (last)
+        {
+            const Result result = last->Call("Probe", {Scalar::Int(0)});
+            Check(!result.ok() && result.error.sourceName == "tall.nc" && result.error.line == 65534,
+                "line 65534 is reported: " + result.error.message);
+        }
+        auto blank = Program::Compile(std::string(65533, '\n') + body + "\n  \n\n", error, "tall.nc", true);
+        Check(bool(blank) && blank->CompileWarnings().empty(), "blank lines past 65534 give no warning: " + error.message);
+    }
+    for (int debug = 0; debug != 2; ++debug)
+    {
+        Error error;
+        auto program = Program::Compile(std::string(65534, '\n') + body, error, "tall.nc", debug != 0);
+        Check(bool(program), "code on line 65535 compiles: " + error.message);
+        if (!program) continue;
+        const std::vector<CompileDiagnostic>& warnings = program->CompileWarnings();
+        if (debug)
+            Check(warnings.size() == 1 && warnings[0].sourceName == "tall.nc" && warnings[0].line == 65535 && warnings[0].column == 1 &&
+                warnings[0].message.find("debug information has no line numbers from line 65535") != std::string::npos,
+                "a file with code past line 65534 is reported once");
+        else Check(warnings.empty(), "non-debug compile has no debug line warning");
+        for (int image = 0; image != 2; ++image)
+        {
+            const Result good = program->Call("Probe", {Scalar::Int(5)});
+            Check(good.ok() && good.value.asInt() == 20, "tall file runs");
+            const Result result = program->Call("Probe", {Scalar::Int(0)});
+            Check(!result.ok(), "tall file division fails");
+            if (debug)
+            {
+                Check(result.error.sourceName == "tall.nc" && result.error.line == DebugLineUnknown,
+                    "an error past line 65534 keeps the file and reports an unknown line: " + result.error.message);
+                Check(result.error.stackTrace.size() == 1 && result.error.stackTrace[0].sourceName == "tall.nc" &&
+                    result.error.stackTrace[0].line == DebugLineUnknown, "the frame keeps the file with an unknown line");
+                Check(result.error.message.find("Line(?)") != std::string::npos &&
+                    result.error.message.find("Probe at tall.nc:? [IP(") != std::string::npos,
+                    "error text prints '?' for the unknown line: " + result.error.message);
+            }
+            if (image == 0)
+            {
+                std::vector<std::uint8_t> bytes;
+                Check(program->SaveImage(bytes, error), "save tall file: " + error.message);
+                program = Program::LoadImage(bytes, error);
+                Check(bool(program), "load tall file: " + error.message);
+                if (!program) break;
+                Check(program->CompileWarnings().empty(), "a loaded image carries no compile warnings");
+            }
+        }
+    }
+
+    // 한 호출 스택에 줄이 있는 프레임과 줄을 적지 못한 프레임이 섞인다. 모듈과 진입 파일이 각각 경고를 받는다.
+    CompileOptions mixed;
+    mixed.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+        if (name != "deep") return false;
+        out.sourceName = "deep.nc";
+        out.source = "\npublic int Near(int z){\nreturn Far(z);\n}\n" + std::string(65995, '\n') +
+            "int Far(int z){\nreturn 100/z;\n}\n";
+        return true;
+    };
+    Error error;
+    auto program = Program::Compile("import deep;\nexport int Probe(int z){\nreturn deep.Near(z);\n}\n" +
+        std::string(65996, '\n') + "export int Late(int z){\nreturn deep.Near(z);\n}\n", error, "main.nc", true, mixed);
+    Check(bool(program), "compile a module and an entry file that both pass line 65534: " + error.message);
+    if (program)
+    {
+        const std::vector<CompileDiagnostic>& warnings = program->CompileWarnings();
+        Check(warnings.size() == 2 && warnings[0].sourceName != warnings[1].sourceName, "each tall file is reported once");
+        for (const CompileDiagnostic& warning : warnings)
+            Check((warning.sourceName == "deep.nc" && warning.line == 66000) || (warning.sourceName == "main.nc" && warning.line == 66001),
+                "the warning points at the first line with code past the limit: " + warning.sourceName + ":" + std::to_string(warning.line));
+        const Result result = program->Call("Late", {Scalar::Int(0)});
+        const auto& stack = result.error.stackTrace;
+        Check(!result.ok() && stack.size() == 3, "mixed stack has three frames: " + result.error.message);
+        if (stack.size() == 3)
+        {
+            Check(result.error.sourceName == "deep.nc" && result.error.line == DebugLineUnknown, "innermost location is in the module");
+            Check(stack[0].sourceName == "deep.nc" && stack[0].line == DebugLineUnknown &&
+                stack[1].sourceName == "deep.nc" && stack[1].line == 3 &&
+                stack[2].sourceName == "main.nc" && stack[2].line == DebugLineUnknown,
+                "frames keep their own files; only frames past the limit lose the line: " + result.error.message);
+            Check(result.error.message.find("Far at deep.nc:? [IP(") != std::string::npos &&
+                result.error.message.find("Near at deep.nc:3 [IP(") != std::string::npos &&
+                result.error.message.find("Late at main.nc:? [IP(") != std::string::npos, "mixed stack text: " + result.error.message);
+        }
+        const Result near = program->Call("Probe", {Scalar::Int(0)});
+        Check(!near.ok() && near.error.stackTrace.size() == 3 && near.error.stackTrace[2].sourceName == "main.nc" &&
+            near.error.stackTrace[2].line == 3, "a caller before the limit keeps its line");
+    }
+}
+
 void ConstantDiagnostics()
 {
     using namespace NeoCore;
@@ -337,7 +487,7 @@ void ConstantDiagnostics()
 
 int main()
 {
-    RuntimeErrors(false); RuntimeErrors(true); SetNulls(false); SetNulls(true); ModuleErrors(); ConstantDiagnostics();
+    RuntimeErrors(false); RuntimeErrors(true); SetNulls(false); SetNulls(true); ModuleErrors(); LargeModuleErrors(); ConstantDiagnostics();
     std::printf("NeoCore error locations: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

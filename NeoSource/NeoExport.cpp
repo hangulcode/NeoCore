@@ -837,7 +837,10 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 		if (arText._debug)
 		{
 			int off = fi._iCode_Begin - sizeof(SNeoVMHeader) + arRead.GetBufferOffset();
-			OutAsm("%4d %6d : ", off/8, td.debugInfo[off/8]._lineseq);
+			// 줄은 그 파일 안의 줄이다. 첫 파일이 아니면 파일 번호를 함께 찍는다.
+			const debug_info at = td.debugInfo[off/8];
+			if (at._fileseq != 0) OutAsm("%4d %3d:%d : ", off/8, at._fileseq, at._lineseq);
+			else OutAsm("%4d %6d : ", off/8, at._lineseq);
 		}
 
 		arRead >> v;

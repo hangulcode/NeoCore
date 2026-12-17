@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include "NeoCoreDiagnostics.h"
 
 // 이전 .ns 회귀 전용 빌드만 범용 3항 산술을 포함한다. NeoCore 기본 빌드에는 넣지 않는다.
 
@@ -30,6 +31,8 @@ static constexpr NS_INT NS_INT_MAX = (std::numeric_limits<NS_INT>::max)();
 static_assert(sizeof(float) == 4 && sizeof(int) == 4 && std::numeric_limits<float>::is_iec559,
     "MOVF requires 32-bit IEEE float and 32-bit int");
 
+// 명령 하나의 소스 위치. _lineseq 0 은 원본 소스에 없는 생성 코드, 1 ~ 65534 는 _fileseq 파일 안의 줄,
+// 65535(NeoCore::DebugLineUnknown)는 그 파일의 65,535 번째 줄 이후라서 줄을 적지 못한 코드다.
 #pragma pack(1)
 struct debug_info
 {

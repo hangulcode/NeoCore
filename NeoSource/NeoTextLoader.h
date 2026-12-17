@@ -168,6 +168,9 @@ public:
 	std::string	m_sModuleName;
 	u16 m_iFileSeq = 0;
 	std::vector<std::string>* m_pDebugSourceFiles = nullptr;
+	// 이 소스의 줄(1부터)마다 디버그 정보에 적을 (파일, 줄). import 한 다른 파일에는 전달하지 않는다.
+	const debug_info* m_pDebugLines = nullptr;
+	int m_iDebugLineCount = 0;
 	const NeoCompileDefines* m_pDefines = nullptr;
 	NeoCompileDefines m_sScriptDefines;      // 스크립트 내부 const 선언 (모듈-로컬, import 시 전파 안 함)
 	// 동기적으로 파싱하는 표현식 조각만 부모를 빌린다. import에는 전달하지 않는다.

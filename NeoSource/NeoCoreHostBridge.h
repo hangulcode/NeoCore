@@ -86,9 +86,10 @@ std::string ReadString(const NeoScript::CallContext& context, std::size_t index)
 // 벡터 인자는 재진입과 COW 수정에 영향받지 않는 성분 스냅샷으로 복사한다.
 void ReadVector(const NeoScript::CallContext& context, std::size_t index, float out[4]);
 bool IsNull(const NeoScript::CallContext& context, std::size_t index);
-// 인스턴스 생성 전에 헬퍼 행을 원본 행으로 돌리고 모듈별 디버그 전역을 연결한다.
-bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-    const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle = nullptr);
+// 인스턴스 생성 전에 디버그 정보의 파일 번호가 가리키는 소스 이름과 파일별 디버그 전역을 프로그램에 연결한다.
+// sourceNames 의 순서는 컴파일할 때 넘긴 줄 표(CompileDesc::debugSourceLines)의 파일 번호와 같아야 한다.
+bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
+    const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle);
 // 공개 함수 서명과 구조체 목록의 필드 배치를 이미지의 언어 타입표와 대조한다.
 bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
     const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);

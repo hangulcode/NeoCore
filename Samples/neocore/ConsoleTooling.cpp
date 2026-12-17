@@ -762,6 +762,11 @@ public:
 				}
 			}
 			SendResponse(requestSeq, command, "{}", ok, ok ? "" : "NeoCore compile failed. See Debug Console.");
+			// 디버그 정보에 줄을 적지 못한 파일은 디버그 콘솔에 알린다.
+			if (ok && owner)
+				for (const auto& warning : owner->CompileWarnings())
+					SendErrorOutput(warning.sourceName + ":" + std::to_string(warning.line) + ":" + std::to_string(warning.column)
+						+ ": warning: " + warning.message + "\n");
 			if (ok && noDebug)
 			{
 				initialRunStarted = true;

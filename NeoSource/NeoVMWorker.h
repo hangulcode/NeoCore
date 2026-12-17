@@ -728,6 +728,8 @@ public:
 	bool IsLastErrorStackTruncated() const { return m_lastErrorStackTruncated; }
 	bool ConfigureProfile(bool enabled, bool reset);
 	NeoCore::ProfileSnapshot ReadProfile() const;
+	// 함수 첫 명령의 디버그 파일 번호. 디버그 정보가 없으면 -1 이다.
+	int GetFunctionDebugFile(int functionIndex) const;
 	bool ProfileHostBegin(const std::string& name);
 	void ProfileHostEnd();
 	void SetErrorUnsupport(const char* pErrMsg, ValueRef p);

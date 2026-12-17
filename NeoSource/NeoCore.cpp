@@ -137,6 +137,9 @@ struct Program::Impl
     ModuleBundle bundle;
     std::string sourceName;
     bool includeDebugInfo = false;
+    // 디버그 정보의 파일 번호 → 소스 이름. 0 은 진입 파일이다. 디버그 정보가 없으면 비어 있다.
+    std::vector<std::string> debugSourceNames;
+    std::vector<CompileDiagnostic> warnings;
     std::vector<std::uint8_t> imageBytecode;
     NeoScript::IRuntime* runtime = nullptr;
     NeoScript::ProgramHandle program;
@@ -146,6 +149,8 @@ struct Program::Impl
         if (!runtime) return;
         if (program) runtime->DestroyProgram(program);
     }
+    bool BuildDebugSources(std::vector<NeoScript::DebugSourceLine>* sourceLines,
+        std::vector<CompileDiagnostic>* lineWarnings, Error& error);
     Error BackendError(const std::string& fallback)
     {
         Error error;
@@ -213,7 +218,7 @@ struct Instance::Impl
         if (instance && NeoCoreBackend::ReadLastCallError(*runtime, instance, backend))
         {
             Error error = TranslateError(backend, sourceName);
-            module->bundle.Translate(error);
+            module->bundle.TranslateRuntime(error);
             return error;
         }
         return module->BackendError(fallback);
@@ -233,6 +238,7 @@ Runtime::Runtime(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Runtime::~Runtime() = default;
 Program::Program(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Program::~Program() = default;
+const std::vector<CompileDiagnostic>& Program::CompileWarnings() const { return impl_->warnings; }
 Instance::Instance(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Instance::~Instance()
 {
@@ -329,12 +335,8 @@ ProfileSnapshot Instance::ReadProfile() const
         if (entry.kind != ProfileKind::Script) continue;
         const auto name = impl_->module->bundle.symbolNames.find(entry.name);
         if (name != impl_->module->bundle.symbolNames.end()) entry.name = name->second;
-        Error location;
-        location.sourceName = impl_->sourceName;
-        location.line = entry.line;
-        impl_->module->bundle.Translate(location);
-        entry.sourceName = location.sourceName;
-        entry.line = location.line;
+        // 줄은 함수의 첫 명령이 있는 파일 안의 줄이고, 파일 이름은 백엔드가 디버그 정보에서 채운다.
+        if (entry.sourceName.empty()) entry.sourceName = impl_->sourceName;
     }
     std::stable_sort(snapshot.entries.begin(), snapshot.entries.end(), [](const ProfileEntry& a, const ProfileEntry& b) {
         if (a.selfNanoseconds != b.selfNanoseconds) return a.selfNanoseconds > b.selfNanoseconds;
@@ -360,6 +362,84 @@ bool DebugAccess::Get(Program& owner, NeoScript::IRuntime*& runtime,
     checked = &owner.impl_->checked;
     bundle = &owner.impl_->bundle;
     return runtime && program && instance;
+}
+
+// 디버그 정보는 명령마다 (파일 번호, 그 파일 안의 줄)을 16비트씩 적는다. 파일 번호는 진입 파일이 0 이고 나머지는
+// 묶음에 처음 나온 순서다. 묶음의 줄 표에서만 정하므로 이미지를 읽을 때도 같은 번호가 나온다.
+// sourceLines 를 주면 백엔드가 컴파일하는 소스의 줄마다 적을 위치도 만든다. 묶음 뒤에 붙는 생성 코드는 원본 줄로
+// 돌리거나(람다 본문, 호스트 쓰기) 줄 0 으로 둔다. 한 파일의 65,535 번째 줄부터는 줄을 적을 수 없으므로 파일 번호와
+// DebugLineUnknown 을 적는다. 컴파일을 막지 않고, lineWarnings 를 주면 그런 파일마다 한 번 알린다.
+bool Program::Impl::BuildDebugSources(std::vector<NeoScript::DebugSourceLine>* sourceLines,
+    std::vector<CompileDiagnostic>* lineWarnings, Error& error)
+{
+    const std::size_t limit = std::numeric_limits<std::uint16_t>::max();
+    std::vector<bool> warned;
+    debugSourceNames.assign(1, sourceName);
+    std::unordered_map<std::string, std::uint16_t> files;
+    files.emplace(sourceName, static_cast<std::uint16_t>(0));
+    if (sourceLines) { sourceLines->clear(); sourceLines->reserve(bundle.lines.size() + checked.hostWriteSourceLines.size()); }
+    std::uint16_t file = 0;
+    // 줄을 적지 못하는 줄이 비었는지 볼 때만 묶음 글을 줄 단위로 따라간다.
+    std::size_t textLine = 0, textBegin = 0;
+    for (std::size_t i = 0; i < bundle.lines.size(); ++i)
+    {
+        const ModuleSourceLine& source = bundle.lines[i];
+        if (!i || source.sourceName.str() != bundle.lines[i - 1].sourceName.str())
+        {
+            const auto added = files.emplace(source.sourceName.str(), static_cast<std::uint16_t>(debugSourceNames.size()));
+            if (added.second)
+            {
+                if (debugSourceNames.size() > limit)
+                {
+                    error.sourceName = source.sourceName; error.line = source.line; error.column = 1;
+                    error.message = "debug information supports at most 65536 source files";
+                    return false;
+                }
+                debugSourceNames.push_back(source.sourceName);
+            }
+            file = added.first->second;
+        }
+        if (!sourceLines) continue;
+        NeoScript::DebugSourceLine entry;
+        entry.file = file;
+        if (source.line >= DebugLineUnknown)
+        {
+            entry.line = static_cast<std::uint16_t>(DebugLineUnknown);
+            if (lineWarnings && !(file < warned.size() && warned[file]))
+            {
+                // 빈 줄에는 명령이 생기지 않는다. 마지막 개행 뒤의 줄처럼 빈 줄뿐이면 알리지 않고, 글이 있는 첫 줄에서 알린다.
+                for (; textLine < i && textBegin < bundle.source.size(); ++textLine)
+                {
+                    const std::size_t end = bundle.source.find('\n', textBegin);
+                    textBegin = end == std::string::npos ? bundle.source.size() : end + 1;
+                }
+                std::size_t textEnd = bundle.source.find('\n', textBegin);
+                if (textEnd == std::string::npos) textEnd = bundle.source.size();
+                if (bundle.source.find_first_not_of(" \t\r", textBegin) < textEnd)
+                {
+                    if (warned.size() <= file) warned.resize(static_cast<std::size_t>(file) + 1);
+                    warned[file] = true;
+                    CompileDiagnostic warning;
+                    warning.message = "debug information has no line numbers from line 65535 of a source file";
+                    warning.sourceName = source.sourceName; warning.line = source.line; warning.column = 1;
+                    lineWarnings->push_back(warning);
+                }
+            }
+        }
+        else if (source.line > 0) entry.line = static_cast<std::uint16_t>(source.line);
+        sourceLines->push_back(entry);
+    }
+    if (!sourceLines) return true;
+    const std::size_t sourceCount = sourceLines->size();
+    for (const std::pair<int, int>& mapping : checked.hostWriteSourceLines)
+    {
+        if (mapping.first <= 0) continue;
+        const std::size_t generated = static_cast<std::size_t>(mapping.first);
+        if (generated > sourceLines->size()) sourceLines->resize(generated);
+        (*sourceLines)[generated - 1] = mapping.second > 0 && static_cast<std::size_t>(mapping.second) <= sourceCount
+            ? (*sourceLines)[static_cast<std::size_t>(mapping.second) - 1] : NeoScript::DebugSourceLine();
+    }
+    return true;
 }
 
 static Error TranslateError(const NeoScript::Error& backend, const std::string& name)
@@ -501,6 +581,12 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
     desc.sourceName = sourceName;
     desc.includeDebugInfo = debug;
     desc.emitAsm = options.emitAsm;
+    std::vector<NeoScript::DebugSourceLine> debugLines;
+    if (debug)
+    {
+        if (!impl->BuildDebugSources(&debugLines, &impl->warnings, error)) return std::unique_ptr<Program>();
+        desc.debugSourceLines = debugLines;
+    }
     NeoScript::CompileResult compiled = impl->runtime->Compile(desc);
     impl->program = compiled.program;
     if (!impl->program || !compiled.error.ok())
@@ -510,7 +596,7 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
         if (error.ok()) error = impl->BackendError("backend compilation failed");
         return std::unique_ptr<Program>();
     }
-    if (debug && !NeoCoreBackend::RemapSourceLines(*impl->runtime, impl->program, impl->checked.hostWriteSourceLines, &impl->bundle))
+    if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->debugSourceNames, impl->bundle))
     {
         error.sourceName = sourceName;
         error.message = "could not configure NeoCore debug source information";
@@ -550,6 +636,12 @@ bool Program::SaveImage(std::vector<std::uint8_t>& image, Error& error) const
         desc.coreTypedIR = &impl_->checked.typedIR;
         desc.sourceName = impl_->sourceName;
         desc.includeDebugInfo = impl_->includeDebugInfo;
+        std::vector<NeoScript::DebugSourceLine> debugLines;
+        if (impl_->includeDebugInfo)
+        {
+            if (!impl_->BuildDebugSources(&debugLines, nullptr, error)) return false;
+            desc.debugSourceLines = debugLines;
+        }
         const NeoScript::Error compiled = impl_->runtime->CompileToBytecode(desc, impl_->imageBytecode);
         if (!compiled.ok())
         {
@@ -620,7 +712,8 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>&
         if (function.exported) signatures.push_back(std::make_pair(function.name, function.parameterTypes.size()));
     if (!NeoCoreBackend::ValidateImageContracts(*impl->runtime, impl->program, impl->checked.types, signatures, error.message))
         return std::unique_ptr<Program>();
-    if (impl->includeDebugInfo && !NeoCoreBackend::RemapSourceLines(*impl->runtime, impl->program, impl->checked.hostWriteSourceLines, &impl->bundle))
+    if (impl->includeDebugInfo && (!impl->BuildDebugSources(nullptr, nullptr, error) ||
+        !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->debugSourceNames, impl->bundle)))
     { error.message = "could not restore NeoCore image source locations"; return std::unique_ptr<Program>(); }
     std::unique_ptr<Program> result(new Program(std::move(impl)));
     result->defaultInstance_ = result->CreateInstance(error);
@@ -1212,7 +1305,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     if (status != NeoScript::RunStatus::Completed)
     {
         result.error = TranslateError(call.error(), impl_->sourceName);
-        impl_->module->bundle.Translate(result.error);
+        impl_->module->bundle.TranslateRuntime(result.error);
         if (result.error.ok()) result.error = impl_->BackendError("function did not complete");
         return result;
     }

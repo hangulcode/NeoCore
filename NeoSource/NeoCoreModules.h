@@ -55,8 +55,11 @@ struct ModuleBundle
     std::map<std::string, std::string> symbolNames;
     // 소스에서 직접 만난 열거형만 정적 검사 단계로 넘긴다.
     std::vector<std::shared_ptr<const PreparedEnum>> usedEnums;
-    // 이름 치환으로 길이가 달라진 토큰도 원래 파일·줄·열로 되돌린다.
+    // 이름 치환으로 길이가 달라진 토큰도 원래 파일·줄·열로 되돌린다. 위치가 합친 소스의 줄·열인 컴파일 오류에 쓴다.
     void Translate(Error& error) const;
+    // 실행 중 오류는 디버그 정보가 이미 원래 파일과 그 안의 줄을 준다. 함수 이름과 호출 스택 글만 되돌린다.
+    void TranslateRuntime(Error& error) const;
+    void Translate(Error& error, bool mergedLines) const;
 };
 
 // 변환된 오류 글에서 호출 스택 구간이 시작하는 표제. 그 뒤에 AppendCallStack 의 줄이 온다.

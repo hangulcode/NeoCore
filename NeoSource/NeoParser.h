@@ -609,15 +609,25 @@ struct SFunctionInfo
 		_code->Write(&n1, sizeof(n1));
 		_code->Write(&a23, sizeof(a23));
 	}
+	// 명령 하나의 디버그 위치. 줄 표가 있으면 합친 소스의 줄을 원래 파일과 그 안의 줄로 바꿔 적는다. 표 밖의 줄은
+	// 원본에 없는 생성 코드이며 줄 0 으로 적는다. 표가 없으면 이 소스의 줄을 그대로 적는다. 어느 쪽이든 16비트에
+	// 담지 못하는 65,535 번째 줄부터는 '줄 알 수 없음'(DebugLineUnknown)으로 적고 컴파일은 계속한다.
+	static debug_info DebugRecord(CArchiveRdWC& ar, int line)
+	{
+		if (ar.m_pDebugLines != nullptr)
+			return line > 0 && line <= ar.m_iDebugLineCount ? ar.m_pDebugLines[line - 1] : debug_info();
+		if (line <= 0) return debug_info(ar.CurFile(), 0);
+		return debug_info(ar.CurFile(), (u16)(line < NeoCore::DebugLineUnknown ? line : NeoCore::DebugLineUnknown));
+	}
 	void	AddDebugData(CArchiveRdWC& ar, int iDebugLoopLine = -1)
 	{
 		if (ar._debug == false) return;
-		CheckCompileRange("debug line", iDebugLoopLine != -1 ? iDebugLoopLine : ar.CurLine(), 0, USHRT_MAX);
+		const debug_info record = DebugRecord(ar, iDebugLoopLine != -1 ? iDebugLoopLine : ar.CurLine());
 		int iOff = _code->GetBufferOffset() / 8;
 		if ((int)_pDebugData->size() < iOff + 1)
 			_pDebugData->resize(iOff + 1);
 
-		(*_pDebugData)[iOff] = debug_info(ar.CurFile(), iDebugLoopLine != -1 ? iDebugLoopLine : ar.CurLine());
+		(*_pDebugData)[iOff] = record;
 	}
 	void	Push_OP(CArchiveRdWC& ar, OperationCode op, int r, int a1, int a2, int debugLine = -1)
 	{
@@ -838,10 +848,7 @@ struct SFunctionInfo
 					*preSrc = 0;
 					*preArgFlag = 0;
                     if (ar._debug && debugLine != -1)
-                    {
-                        CheckCompileRange("debug line", debugLine, 0, USHRT_MAX);
-                        (*_pDebugData)[_iLastOPOffset / 8] = debug_info(ar.CurFile(), debugLine);
-                    }
+                        (*_pDebugData)[_iLastOPOffset / 8] = DebugRecord(ar, debugLine);
 					return;
 				}
 				break;

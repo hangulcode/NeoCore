@@ -231,8 +231,11 @@ and the host schema. `LoadImage` validates and loads that data without recompili
 source. Reattach callbacks, resolvers, transports and current object IDs through
 options/bindings. The current image format requires the same host schema and
 registration order. Live pointers are never serialized. Images have corruption
-checks, not cryptographic authentication. The version 4 container must hold
-backend bytecode version `0177`. When a program declares enums, its type table
+checks, not cryptographic authentication. The version 5 container must hold
+backend bytecode version `0177`. Version 5 stores each debug position as a
+source file and a line within that file instead of a line of the merged module
+bundle, so `LoadImage` rejects version 4 images. A stored line of 65,535 means
+that the line is unknown. When a program declares enums, its type table
 also stores their member names and signed 64-bit codes. Recompile the scripts
 and replace any cached images or bundled assets containing `0176` or earlier
 bytecode before loading them.
@@ -250,7 +253,19 @@ Include [NeoCoreDebugger.h](../NeoSource/NeoCoreDebugger.h) and use the debugger
 owned by `Runtime::GetDebugger()`. Compile programs with debug information, attach
 the instance with `Attach`, and install breakpoints using `DebugLocation` source
 names and one-based lines. `GetSourceFiles` and `GetExecutableLocations` discover
-the valid locations for a program, including imported modules.
+the valid locations for a program, including imported modules. A line number
+always counts from the start of its own source file, and the total number of
+lines in a program is not limited. Debug information keeps line numbers for
+lines 1 to 65,534 of each source file and supports 65,536 source files. A
+location in later code has the correct `sourceName` and the line
+`NeoCore::DebugLineUnknown` (65,535), which means "line 65,535 of this file or
+later". This applies to `Error::line`, `RuntimeStackFrame::line`,
+`DebugLocation::line` and `ProfileEntry::line`; error text prints such a line
+as `?`. Those lines are not listed by `GetExecutableLocations`, a breakpoint
+requested there is accepted but never stops, and stepping treats the whole
+range as one line. `Program::CompileWarnings()` lists each source file that has
+code past the limit, at the first such line; it is empty for a program loaded
+from an image.
 
 `IDebugListener::OnStopped` identifies the actual instance and its stop reason.
 `GetLocation`, `GetStackTrace` and `GetFrameVariables` return owning source/type/value

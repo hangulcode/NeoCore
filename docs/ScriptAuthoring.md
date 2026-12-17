@@ -207,6 +207,16 @@ The compiler rejects import cycles and untyped source. A host module loader supp
 canonical source names and contents. Diagnostics and debugger locations retain
 the original module.
 
+Debug information records a source file and a line within that file for each
+instruction, so a program compiled with debug information can be of any total
+size. Line numbers are kept for lines 1 to 65,534 of each source file. Code
+after that still compiles and runs with debug information; its errors, call
+stack frames and profile entries name the file and show `?` in place of the
+line (`data.nc:?`), breakpoints cannot be set there, and a step treats that
+part of the file as one line. The compiler reports each such file once, at the
+first line after the limit that is not blank, with the warning
+`debug information has no line numbers from line 65535 of a source file`.
+
 Host object types, properties and methods come from a `HostSchema`. The compiler
 resolves their names and signatures. Runtime object IDs still pass through the
 host resolver on use; compilation cannot guarantee that a game object remains
@@ -243,7 +253,9 @@ neocore --compiler-error-regression
 ```
 
 The console without arguments presents the sample menu. `--asm` prints bytecode;
-`--debug` includes runtime source information. The
+`--debug` includes runtime source information. With `--debug`, `--asm` prints a
+line of an imported module as `file:line`, where `file` numbers the modules in
+the order the bundle first reaches them and the entry file is 0. The
 [VS Code extension](../Tools/vscode-neocore/README.md) uses the typed `--lsp` and
 `--dap` modes for diagnostics, completion, signatures, hover and debugging.
 [SampleMigration.md](SampleMigration.md) records the sample and command coverage.

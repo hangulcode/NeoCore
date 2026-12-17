@@ -4038,6 +4038,9 @@ static bool EmitCoreLegacySource(const NeoCore::IRNode& node, SOperand& result,
     fragment.m_sModuleName = ar.m_sModuleName;
     fragment.m_iFileSeq = ar.m_iFileSeq;
     fragment.m_pDebugSourceFiles = ar.m_pDebugSourceFiles;
+    // 조각의 줄은 부모 소스의 줄이다(아래에서 커서를 옮긴다). 같은 줄 표를 쓴다.
+    fragment.m_pDebugLines = ar.m_pDebugLines;
+    fragment.m_iDebugLineCount = ar.m_iDebugLineCount;
     fragment.m_pDefines = ar.m_pDefines;
     // 부모는 이 조각의 파싱이 끝날 때까지 살아 있고 상수 표도 변경되지 않는다.
     fragment.m_pScriptDefineParent = &ar;
@@ -8396,6 +8399,8 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 		param.debugSourceFiles->push_back(param.debugSourcePath != nullptr ? param.debugSourcePath : "");
 		ar2.m_pDebugSourceFiles = param.debugSourceFiles;
 	}
+	ar2.m_pDebugLines = param.debugLines;
+	ar2.m_iDebugLineCount = param.debugLineCount;
 
 	bool b = false;
 	try

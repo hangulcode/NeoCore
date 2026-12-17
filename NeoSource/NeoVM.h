@@ -996,6 +996,9 @@ struct NeoCompilerParam
 	const NeoGlobalSymbolTable* globalSymbols = nullptr;
 	const char* debugSourcePath = nullptr;
 	std::vector<std::string>* debugSourceFiles = nullptr;
+	// 합친 소스의 줄(1부터)마다 디버그 정보에 적을 (파일, 줄). 없으면 소스의 줄을 그대로 적는다.
+	const debug_info* debugLines = nullptr;
+	int debugLineCount = 0;
 	const NeoCompileDefines* defines = nullptr;
 	INeoLoader* loader = nullptr;              // import 모듈 해석용 loader(이 Runtime 것). 전역 대신 컴파일마다 주입.
 

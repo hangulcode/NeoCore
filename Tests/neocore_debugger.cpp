@@ -198,6 +198,214 @@ void CheckSavedModuleGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debug
     result = instance->Resume();
     Check(result.ok() && !result.suspended() && result.value.asInt() == 307, "closure uses the displayed values");
 }
+
+// 디버그 위치는 (파일, 그 파일 안의 줄)이다. 줄 번호가 같은 두 모듈의 중단점은 서로 섞이지 않아야 하고,
+// 원본 소스 없이 읽은 이미지에서도 같은 파일 이름과 줄이 나와야 한다.
+void CheckModuleLocations(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& source, Error&) {
+        if (name != "left" && name != "right") return false;
+        source.sourceName = "modules/" + name + ".nc";
+        source.source = std::string("int base=") + (name == "left" ? "100" : "200") + ";\n"
+            "public int Read(int v){\n"
+            "int sum=base+v;\n"
+            "return sum;\n"
+            "}\n";
+        return true;
+    };
+    const char* source =
+        "import left;\n"
+        "import right;\n"
+        "int base=1;\n"
+        "export int Probe(){\n"
+        "int a=right.Read(1);\n"
+        "int b=left.Read(2);\n"
+        "return a+b+base;\n"
+        "}\n";
+    const char* left = "modules/left.nc";
+    const char* right = "modules/right.nc";
+    Error error;
+    auto program = runtime.Compile(source, error, "entry.nc", true, options);
+    Check(program != nullptr, "compile two modules with the same line numbers: " + error.message);
+    if (!program) return;
+    for (int image = 0; image != 2; ++image)
+    {
+        const std::string label = image ? " (loaded image)" : " (compiled)";
+        std::vector<DebugLocation> locations;
+        Check(debugger.GetExecutableLocations(*program, locations), "list executable locations" + label);
+        int leftLines = 0, rightLines = 0, entryLines = 0, foreign = 0;
+        std::string listed;
+        for (const DebugLocation& location : locations)
+        {
+            listed += " " + location.sourceName + ":" + std::to_string(location.line);
+            const bool body = location.line == 3 || location.line == 4;
+            if (location.sourceName == left) leftLines += body ? 1 : 0;
+            else if (location.sourceName == right) rightLines += body ? 1 : 0;
+            else if (location.sourceName == "entry.nc") entryLines += location.line >= 5 && location.line <= 7 ? 1 : 0;
+            else ++foreign;
+            // 묶음의 줄 번호였다면 진입 파일의 마지막 줄(파일 끝의 9)보다 큰 값이 나온다.
+            if (location.line < 1 || location.line > 9) ++foreign;
+        }
+        Check(leftLines == 2 && rightLines == 2 && entryLines == 3 && foreign == 0,
+            "executable locations use each file's own lines" + label + ":" + listed);
+        std::vector<std::string> files;
+        Check(debugger.GetSourceFiles(*program, files) && files.size() == 3, "three source files are listed" + label);
+
+        auto instance = program->CreateInstance(error);
+        Check(instance && instance->Run().ok() && debugger.Attach(*instance, error), "attach to the module program" + label);
+        if (!instance) return;
+
+        // 왼쪽 모듈에만 건 중단점은 먼저 실행되는 오른쪽 모듈의 같은 줄에서 서지 않는다.
+        Check(debugger.SetBreakpoints(*instance, {Point(left, 4)}, error), "break in the left module only" + label);
+        Result result = instance->Call("Probe");
+        std::vector<DebugStackFrame> frames;
+        Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 2 &&
+            frames[0].location.sourceName == left && frames[0].location.line == 4 &&
+            frames[1].location.sourceName == "entry.nc" && frames[1].location.line == 6,
+            "the left breakpoint skips the same line of the right module" + label);
+        if (frames.size() == 2)
+        {
+            std::vector<DebugVariable> vars;
+            Check(debugger.GetFrameVariables(*instance, frames[0].frameId, vars), "read the left module frame" + label);
+            int bases = 0;
+            for (const DebugVariable& var : vars)
+                if (var.name == "base") { ++bases; Check(var.value == "100", "the frame shows its own module global" + label); }
+            Check(bases == 1, "one module global named base is visible" + label);
+        }
+        Check(debugger.Continue(*instance), "continue from the left module" + label);
+        result = instance->Resume();
+        Check(result.ok() && !result.suspended() && result.value.asInt() == 304, "probe result after one stop" + label);
+
+        // 세 파일에 건 중단점은 실행 순서대로 각자의 파일에서 선다.
+        Check(debugger.SetBreakpoints(*instance, {Point(left, 4), Point(right, 4), Point("entry.nc", 7)}, error),
+            "break in every file" + label);
+        result = instance->Call("Probe");
+        const struct Stop { const char* file; int line; const char* base; } stops[] = {
+            {right, 4, "200"}, {left, 4, "100"}, {"entry.nc", 7, "1"}};
+        for (const Stop& stop : stops)
+        {
+            frames.clear();
+            Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && !frames.empty() &&
+                frames[0].location.sourceName == stop.file && frames[0].location.line == stop.line,
+                std::string("stop at ") + stop.file + label);
+            if (frames.empty()) return;
+            std::vector<DebugVariable> vars;
+            Check(debugger.GetFrameVariables(*instance, frames[0].frameId, vars), std::string("read frame in ") + stop.file + label);
+            int bases = 0;
+            for (const DebugVariable& var : vars)
+                if (var.name == "base") { ++bases; Check(var.value == stop.base, std::string("module global in ") + stop.file + label); }
+            Check(bases == 1, std::string("one base in ") + stop.file + label);
+            Check(debugger.Continue(*instance), "continue to the next file" + label);
+            result = instance->Resume();
+        }
+        Check(result.ok() && !result.suspended() && result.value.asInt() == 304, "probe result after three stops" + label);
+
+        // 한 단계 실행은 호출을 따라 모듈 파일로 들어가고 호출한 파일로 돌아온다.
+        Check(debugger.SetBreakpoints(*instance, {Point("entry.nc", 5)}, error), "break before the first module call" + label);
+        result = instance->Call("Probe");
+        bool entered = false, returned = false;
+        for (int step = 0; step != 12 && result.suspended(); ++step)
+        {
+            frames.clear();
+            if (!debugger.GetStackTrace(*instance, frames) || frames.empty()) break;
+            if (frames[0].location.sourceName == right && frames[0].location.line == 3) entered = true;
+            if (entered && frames[0].location.sourceName == "entry.nc" && frames[0].location.line == 6) { returned = true; break; }
+            if (!debugger.StepInto(*instance)) break;
+            result = instance->Resume();
+        }
+        Check(entered && returned, "stepping enters the module file and returns to the entry file" + label);
+        Check(debugger.SetBreakpoints(*instance, {}, error) && debugger.Continue(*instance), "clear module breakpoints" + label);
+        result = instance->Resume();
+        Check(result.ok() && !result.suspended() && result.value.asInt() == 304, "probe result after stepping" + label);
+        debugger.Detach(*instance);
+
+        if (image == 0)
+        {
+            std::vector<std::uint8_t> bytes;
+            Check(program->SaveImage(bytes, error), "save module locations: " + error.message);
+            program = runtime.LoadImage(bytes, error);
+            Check(program != nullptr, "load module locations without source: " + error.message);
+            if (!program) return;
+        }
+    }
+}
+
+// 한 파일의 65,535 번째 줄 이후는 줄을 적지 못한다. 그 구간은 실행 가능 위치에 나오지 않고 중단점도 걸리지 않으며,
+// 그 안에서 멈춘 프레임은 파일 이름과 DebugLineUnknown 을 준다.
+void CheckUnknownLines(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& source, Error&) {
+        if (name != "tall") return false;
+        source.sourceName = "modules/tall.nc";
+        source.source = "\npublic int Near(int z){\nreturn Far(z);\n}\n" + std::string(65995, '\n') +
+            "int Far(int z){\nint a=7;\nreturn 100/z+a;\n}\n";
+        return true;
+    };
+    const char* tall = "modules/tall.nc";
+    Error error;
+    auto program = runtime.Compile("import tall;\nexport int Probe(){\nreturn tall.Near(4);\n}\n", error, "entry.nc", true, options);
+    Check(program != nullptr && program->CompileWarnings().size() == 1, "compile a module with code past line 65534: " + error.message);
+    if (!program) return;
+    std::vector<DebugLocation> locations;
+    Check(debugger.GetExecutableLocations(*program, locations), "list locations of the tall module");
+    bool near = false, unknown = false;
+    for (const DebugLocation& location : locations)
+    {
+        if (location.sourceName == tall && location.line == 3) near = true;
+        if (location.line >= DebugLineUnknown) unknown = true;
+    }
+    Check(near && !unknown, "lines without numbers are not executable locations");
+    auto instance = program->CreateInstance(error);
+    Check(instance && instance->Run().ok() && debugger.Attach(*instance, error), "attach to the tall module program");
+    if (!instance) return;
+
+    // 구간 안의 줄에 건 중단점은 받아들이되 걸리지 않는다.
+    Check(debugger.SetBreakpoints(*instance, {Point(tall, 66001), Point(tall, 66002), Point(tall, DebugLineUnknown)}, error),
+        "breakpoints past the limit are accepted");
+    Result result = instance->Call("Probe");
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 32, "breakpoints past the limit never stop");
+
+    Check(debugger.SetBreakpoints(*instance, {Point(tall, 3), Point(tall, 66001)}, error), "break before entering the region");
+    result = instance->Call("Probe");
+    std::vector<DebugStackFrame> frames;
+    Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 2 &&
+        frames[0].location.sourceName == tall && frames[0].location.line == 3, "stop on the numbered line of the tall module");
+    // 한 단계 들어가면 구간 안에서 멈춘다. 구간 전체가 한 줄로 보인다.
+    Check(debugger.StepInto(*instance), "step into the region");
+    result = instance->Resume();
+    frames.clear();
+    Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 3 &&
+        frames[0].functionName == "Far" && frames[0].location.sourceName == tall && frames[0].location.line == DebugLineUnknown &&
+        frames[1].location.sourceName == tall && frames[1].location.line == 3 &&
+        frames[2].location.sourceName == "entry.nc" && frames[2].location.line == 3,
+        "a frame inside the region reports its file and an unknown line");
+    if (frames.size() == 3)
+    {
+        std::vector<DebugVariable> vars;
+        Check(debugger.GetFrameVariables(*instance, frames[0].frameId, vars), "read locals inside the region");
+        bool parameter = false;
+        for (const DebugVariable& var : vars) if (var.name == "z" && var.value == "4") parameter = true;
+        Check(parameter, "locals are readable inside the region");
+    }
+    Check(debugger.StepOver(*instance), "step within the region");
+    result = instance->Resume();
+    frames.clear();
+    std::string after = result.suspended() ? "suspended" : "finished";
+    if (debugger.GetStackTrace(*instance, frames))
+        for (const DebugStackFrame& frame : frames) after += " " + frame.functionName + "@" + frame.location.sourceName + ":" + std::to_string(frame.location.line);
+    // 두 줄짜리 본문이 한 줄로 보이므로, 한 줄 함수에서 한 단계 넘어갈 때와 같은 곳(호출을 마친 진입 파일의 줄)에서 멈춘다.
+    Check(result.suspended() && frames.size() == 1 && frames[0].functionName == "Probe" &&
+        frames[0].location.sourceName == "entry.nc" && frames[0].location.line == 3,
+        "a step runs the whole region as one line: " + after);
+    Check(debugger.SetBreakpoints(*instance, {}, error) && debugger.Continue(*instance), "leave the tall module");
+    result = instance->Resume();
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 32, "tall module result after stepping");
+    debugger.Detach(*instance);
+}
 }
 
 int main()
@@ -338,6 +546,8 @@ int main()
     }
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);
+    CheckModuleLocations(*runtime, *debugger);
+    CheckUnknownLines(*runtime, *debugger);
     CheckSavedEnums(*runtime, *debugger);
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(

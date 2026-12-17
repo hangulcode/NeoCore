@@ -278,10 +278,9 @@ struct ProgramSwitchTable
 	int  Find(ValueRef pKey) const;           // 매칭 실패/지원 외 타입이면 defaultOffset
 };
 
-// 묶음 소스의 구간 시작 행을 모듈별 전역 슬롯 목록에 연결한다. 슬롯 목록 0은 비어 있다.
+// 디버그 정보의 파일 번호마다 그 파일에 선언된 전역 슬롯 목록을 둔다.
 struct DebugModuleGlobals
 {
-    std::map<int, std::size_t> firstLines;
     std::vector<std::vector<int>> slots;
 };
 

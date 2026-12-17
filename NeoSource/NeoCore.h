@@ -180,6 +180,9 @@ public:
     Program& operator=(const Program&) = delete;
 
     std::unique_ptr<Instance> CreateInstance(Error& error);
+    // 컴파일은 됐지만 알려야 할 일의 목록. 지금은 디버그 정보에 줄을 적지 못한 파일(65,535 번째 줄 이후에 코드가 있는
+    // 파일)을 알린다. 이미지에서 읽은 프로그램은 비어 있다.
+    const std::vector<CompileDiagnostic>& CompileWarnings() const;
 
     // 편의 함수는 프로그램의 기본 인스턴스에 위임한다.
     // 최상위 코드는 한 번만 실행한다. 실패 후 재실행도 하지 않는다.

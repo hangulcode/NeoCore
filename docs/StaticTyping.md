@@ -315,8 +315,11 @@ not a complete typed-AST-to-bytecode backend replacement.
 The compiler and loader use backend image version `0177` only. Restoring two
 dedicated runtime opcodes for array pairs changed the encoded values of
 `NOP_NONE` and `NOP_ERROR`. Recompile modules built with `0176` or earlier
-from source. The outer image container with the static type table remains
-at version 4. Enum type entries store member
+from source. The outer image container with the static type table is
+at version 5, which stores each debug position as a source file and a line
+within that file. Debug information keeps line numbers for lines 1 to 65,534 of
+each source file, whatever the size of the whole program; later code compiles
+with a warning and reports its file with an unknown line. Enum type entries store member
 names and signed 64-bit codes. Source mappings mark shared helpers so
 their failures report the user callsite. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and

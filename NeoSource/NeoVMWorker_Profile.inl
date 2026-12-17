@@ -86,6 +86,11 @@ bool CNeoVMWorker::ConfigureProfile(bool enabled, bool reset) {
     m_profile->hosts.clear();
     return true;
 }
+int CNeoVMWorker::GetFunctionDebugFile(int functionIndex) const {
+    if (_pProgram == nullptr || functionIndex < 0 || functionIndex >= static_cast<int>(_pProgram->functions.size())) return -1;
+    const int op = _pProgram->functions[functionIndex]._codePtr / static_cast<int>(sizeof(SVMOperation));
+    return op >= 0 && op < static_cast<int>(_pProgram->debugData.size()) ? _pProgram->debugData[op]._fileseq : -1;
+}
 NeoCore::ProfileSnapshot CNeoVMWorker::ReadProfile() const {
     if (!m_profile) return NeoCore::ProfileSnapshot();
     NeoCore::ProfileSnapshot result = m_profile->snapshot;

@@ -16,7 +16,8 @@ namespace
 // 2: nullable 타입 종류를 제거했다. null 가능성은 타입 종류가 정한다.
 // 3: 구조체 필드의 선언 기본값을 타입 표에 담는다.
 // 4: 생성 코드의 행 매핑에서 0은 사용자 호출 위치를 따라가는 도우미를 뜻한다.
-const std::uint32_t Version = 4;
+// 5: 디버그 정보의 줄이 합친 소스의 줄에서 (파일 번호, 그 파일 안의 줄)로 바뀌었다. 줄 65535 는 '줄 알 수 없음'이다.
+const std::uint32_t Version = 5;
 const char Magic[] = {'N', 'E', 'O', 'C', 'O', 'R', 'E', '\0'};
 
 struct Writer

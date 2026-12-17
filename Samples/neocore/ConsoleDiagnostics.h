@@ -12,10 +12,14 @@ inline void PrintExecutionProfile(const NeoCore::ProfileSnapshot& snapshot)
     std::puts("[PROFILE] kind\tcalls\tself_ms\tinclusive_ms\tself_%\tname\tsource:line");
     for (const auto& entry : snapshot.entries) {
         const double percent = snapshot.activeNanoseconds ? 100.0 * entry.selfNanoseconds / snapshot.activeNanoseconds : 0.0;
-        std::printf("[PROFILE] %s\t%llu\t%.6f\t%.6f\t%.2f\t%s\t%s:%d\n",
+        // 줄을 적지 못한 구간의 함수는 파일 이름 뒤에 '?' 를 적는다.
+        char line[16];
+        if (entry.line == NeoCore::DebugLineUnknown) std::snprintf(line, sizeof(line), "?");
+        else std::snprintf(line, sizeof(line), "%d", entry.line);
+        std::printf("[PROFILE] %s\t%llu\t%.6f\t%.6f\t%.2f\t%s\t%s:%s\n",
             entry.kind == NeoCore::ProfileKind::Host ? "host" : "script",
             static_cast<unsigned long long>(entry.calls), entry.selfNanoseconds / 1000000.0,
-            entry.inclusiveNanoseconds / 1000000.0, percent, entry.name.c_str(), entry.sourceName.c_str(), entry.line);
+            entry.inclusiveNanoseconds / 1000000.0, percent, entry.name.c_str(), entry.sourceName.c_str(), line);
     }
 }
 

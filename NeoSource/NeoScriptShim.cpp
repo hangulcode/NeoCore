@@ -93,7 +93,8 @@ private:
 struct ProgramRec
 {
     CNeoVMProgram* program = nullptr; // refcount 공유 불변 이미지
-    std::vector<std::string> sourceNames;
+    // 디버그 정보의 파일 번호 → 소스 이름. 프로그램 레코드가 먼저 사라져도 인스턴스가 쓰므로 함께 소유한다.
+    std::shared_ptr<const std::vector<std::string>> sourceNames;
 };
 
 // NeoVMSystem::Initialize 는 프로세스-1회 불변 테이블(토큰 문자열/빌트인 lib) 구축이다.
@@ -220,7 +221,7 @@ struct InstanceRec
     RuntimeImpl*  runtime = nullptr;   // 글로벌 훅에서 복원(스택 지역변수 dangling 방지)
     InstanceHandle handle;             // 자기 핸들(CreateInstance 에서 채움; 중첩 바인딩이 사용)
     ProgramHandle program;
-    std::vector<std::string> sourceNames;
+    std::shared_ptr<const std::vector<std::string>> sourceNames;
     void* instanceUserData = nullptr;
     bool lifecycleBusy = false;
     unsigned nativeCallbackDepth = 0;
@@ -584,8 +585,8 @@ class RuntimeImpl final : public IRuntime
 {
     friend class DebuggerImpl;
     friend struct NeoCoreBackend::ValueAccess;
-    friend bool NeoCoreBackend::RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-        const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle);
+    friend bool NeoCoreBackend::BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
+        const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle);
     friend bool NeoCoreBackend::ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
         const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);
 public:
@@ -778,6 +779,16 @@ std::shared_ptr<ObjectBinding> RuntimeImpl::AcquireNestedBinding(InstanceHandle 
 //------------------------------------------------------------------------------
 // Program
 //------------------------------------------------------------------------------
+// 공개 형식의 줄 표를 컴파일러가 적는 디버그 레코드로 옮긴다. storage 는 컴파일이 끝날 때까지 살아 있어야 한다.
+static void SetDebugLines(const CompileDesc& desc, NeoCompilerParam& param, std::vector<debug_info>& storage)
+{
+    if (!desc.includeDebugInfo || desc.debugSourceLines.empty()) return;
+    storage.reserve(desc.debugSourceLines.size());
+    for (const DebugSourceLine& line : desc.debugSourceLines) storage.push_back(debug_info(line.file, line.line));
+    param.debugLines = storage.data();
+    param.debugLineCount = static_cast<int>(std::min<std::size_t>(storage.size(), INT_MAX));
+}
+
 void RuntimeImpl::SetupCompilerParam(const CompileDesc& desc, NeoCompilerParam& param, std::string& err,
                                     NeoGlobalSymbolTable& gtab, std::vector<NeoGlobalSymbol>& nativeGlobals,
                                     NeoCompileDefines& inlineDefines, std::string& dbgPath)
@@ -838,6 +849,8 @@ CompileResult RuntimeImpl::Compile(const CompileDesc& desc)
     SetupCompilerParam(desc, param, err, gtab, nativeGlobals, inlineDefines, dbgPath);
     NeoCompileDiagnostic diagnostic;
     param.diagnostic = &diagnostic;
+    std::vector<debug_info> debugLines;
+    SetDebugLines(desc, param, debugLines);
     std::vector<std::string> localSourceNames;
     if (param.debugSourceFiles == nullptr) param.debugSourceFiles = &localSourceNames;
 
@@ -853,7 +866,7 @@ CompileResult RuntimeImpl::Compile(const CompileDesc& desc)
     }
     ProgramRec* rec = new ProgramRec();
     rec->program = prog; // refCount==1, 소유
-    rec->sourceNames = *param.debugSourceFiles;
+    rec->sourceNames = std::make_shared<const std::vector<std::string>>(*param.debugSourceFiles);
     uint32_t id = m_programs.add(rec);
     r.program = ProgramHandle{ id, m_programs.generationOf(id) };
     return r;
@@ -876,6 +889,8 @@ Error RuntimeImpl::CompileToBytecode(const CompileDesc& desc, std::vector<uint8_
     SetupCompilerParam(desc, param, err, gtab, nativeGlobals, inlineDefines, dbgPath);
     NeoCompileDiagnostic diagnostic;
     param.diagnostic = &diagnostic;
+    std::vector<debug_info> debugLines;
+    SetDebugLines(desc, param, debugLines);
 
     CNArchive arw;   // 자체 버퍼(성장). NeoVMSystem::Compile 이 여기 바이트코드를 쓴다.
     if (!NeoVMSystem::Compile(arw, param))
@@ -1326,8 +1341,9 @@ void RuntimeImpl::CaptureCallError(InstanceRec* inst, RunStatus status)
     {
         const NeoDebugLocation location = static_cast<CNeoVMWorker*>(inst->worker)->GetLastErrorLocation();
         if (location.line > 0) inst->callError.line = static_cast<uint32_t>(location.line);
-        if (location.file >= 0 && static_cast<std::size_t>(location.file) < inst->sourceNames.size())
-            inst->callError.sourceName = inst->sourceNames[location.file];
+        const std::vector<std::string>* names = inst->sourceNames.get();
+        if (names && location.file >= 0 && static_cast<std::size_t>(location.file) < names->size())
+            inst->callError.sourceName = (*names)[location.file];
         const CNeoVMWorker& worker = *static_cast<CNeoVMWorker*>(inst->worker);
         inst->callError.stackTrace.clear();
         inst->callError.stackTruncated = worker.IsLastErrorStackTruncated();
@@ -1337,8 +1353,8 @@ void RuntimeImpl::CaptureCallError(InstanceRec* inst, RunStatus status)
             frame.functionId = raw.functionId;
             frame.instruction = raw.opIndex;
             frame.line = raw.line > 0 ? raw.line : 0;
-            if (raw.file >= 0 && static_cast<std::size_t>(raw.file) < inst->sourceNames.size())
-                frame.sourceName = inst->sourceNames[raw.file];
+            if (names && raw.file >= 0 && static_cast<std::size_t>(raw.file) < names->size())
+                frame.sourceName = (*names)[raw.file];
             inst->callError.stackTrace.push_back(std::move(frame));
         }
     }
@@ -2355,35 +2371,30 @@ void ReadVector(const NeoScript::CallContext& context, std::size_t index, float 
     Argument(context, index).CopyVectorComponents(out);
 }
 
-// 같은 파일이 import 앞뒤에 다시 나타나도 그 파일의 전역 슬롯 목록은 한 번만 만든다.
-static bool BindDebugGlobals(NeoScript::CNeoVMProgram& program, const NeoCore::ModuleBundle& bundle)
+// 디버거의 전역 보기는 정지한 프레임의 파일에 선언된 전역만 보여 준다. 파일 번호마다 그 파일의 전역 슬롯 목록을 만든다.
+// 선언 줄은 합친 소스의 줄이므로 묶음의 줄 표로 파일을 찾는다.
+static bool BindDebugGlobals(NeoScript::CNeoVMProgram& program, const std::vector<std::string>& sourceNames,
+    const NeoCore::ModuleBundle& bundle)
 {
     if (program.debugGlobalDeclarationLines.empty()) return true;
     std::unique_ptr<NeoScript::DebugModuleGlobals> globals(new NeoScript::DebugModuleGlobals);
-    globals->slots.emplace_back();
-    std::map<std::string, std::size_t> modules;
+    globals->slots.resize(sourceNames.size());
+    std::unordered_map<std::string, std::size_t> files;
+    for (std::size_t i = 0; i < sourceNames.size(); ++i) files.emplace(sourceNames[i], i);
     for (const auto& declaration : program.debugGlobalDeclarationLines)
     {
         const int line = declaration.second;
         if (line <= 0 || static_cast<std::size_t>(line) > bundle.lines.size()) return false;
-        const auto added = modules.emplace(bundle.lines[line - 1].sourceName.str(), globals->slots.size());
-        if (added.second) globals->slots.emplace_back();
-        globals->slots[added.first->second].push_back(declaration.first);
+        const auto file = files.find(bundle.lines[line - 1].sourceName.str());
+        if (file == files.end()) return false;
+        globals->slots[file->second].push_back(declaration.first);
     }
-    for (std::size_t i = 0; i < bundle.lines.size(); ++i)
-    {
-        const std::string& source = bundle.lines[i].sourceName.str();
-        if (i && bundle.lines[i - 1].sourceName == source) continue;
-        const auto module = modules.find(source);
-        globals->firstLines.emplace(static_cast<int>(i + 1), module == modules.end() ? 0 : module->second);
-    }
-    globals->firstLines.emplace(static_cast<int>(bundle.lines.size() + 1), 0);
     program.debugModuleGlobals = std::move(globals);
     return true;
 }
 
-bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-    const std::vector<std::pair<int, int>>& mappings, const NeoCore::ModuleBundle* bundle)
+bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
+    const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle)
 {
     // NeoCore가 CreateRuntime으로 만든 구현에만 연결하는 내부 브리지다.
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
@@ -2395,25 +2406,8 @@ bool RemapSourceLines(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle pro
             inUse = true;
     });
     if (inUse) return false;
-
-    // 모두 검사한 뒤 변경하여 잘못된 매핑 때문에 디버그 정보 일부만 바뀌지 않도록 한다.
-    std::unordered_map<int, int> lines;
-    const int maximum = (std::numeric_limits<NeoScript::u16>::max)();
-    for (const std::pair<int, int>& mapping : mappings)
-    {
-        if (mapping.first <= 0 || mapping.first > maximum || mapping.second < 0 || mapping.second > maximum)
-            return false;
-        const auto inserted = lines.emplace(mapping.first, mapping.second);
-        if (!inserted.second && inserted.first->second != mapping.second) return false;
-    }
-    if (bundle && !BindDebugGlobals(*record->program, *bundle)) return false;
-    // 루트 파일 번호는 0이다. 가져온 다른 파일에 우연히 같은 행 번호가 있어도 바꾸지 않는다.
-    for (NeoScript::debug_info& info : record->program->debugData)
-    {
-        if (info._fileseq != 0) continue;
-        const auto found = lines.find(info._lineseq);
-        if (found != lines.end()) info._lineseq = static_cast<NeoScript::u16>(found->second);
-    }
+    if (!BindDebugGlobals(*record->program, sourceNames, bundle)) return false;
+    record->sourceNames = std::make_shared<const std::vector<std::string>>(sourceNames);
     return true;
 }
 
@@ -2487,8 +2481,18 @@ NeoCore::ProfileSnapshot ReadProfile(NeoScript::IRuntime& runtime, NeoScript::In
 {
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
     NeoScript::InstanceRec* record = impl.resolveInstance(instance);
-    return record && record->worker ? static_cast<NeoScript::CNeoVMWorker*>(record->worker)->ReadProfile()
-        : NeoCore::ProfileSnapshot();
+    if (!record || !record->worker) return NeoCore::ProfileSnapshot();
+    const NeoScript::CNeoVMWorker& worker = *static_cast<NeoScript::CNeoVMWorker*>(record->worker);
+    NeoCore::ProfileSnapshot snapshot = worker.ReadProfile();
+    // 줄은 함수의 첫 명령이 있는 파일 안의 줄이다. 그 파일의 이름을 함께 준다.
+    if (const std::vector<std::string>* names = record->sourceNames.get())
+        for (NeoCore::ProfileEntry& entry : snapshot.entries)
+        {
+            if (entry.kind != NeoCore::ProfileKind::Script) continue;
+            const int file = worker.GetFunctionDebugFile(entry.functionId);
+            if (file >= 0 && static_cast<std::size_t>(file) < names->size()) entry.sourceName = (*names)[file];
+        }
+    return snapshot;
 }
 ProfileHostScope::ProfileHostScope(const NeoScript::CallContext& context, const std::string& name) : worker_(nullptr)
 {

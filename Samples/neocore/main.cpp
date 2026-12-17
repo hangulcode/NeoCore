@@ -89,7 +89,10 @@ static void PrintRuntimeError(const NeoCore::Error& error)
 {
     char buffer[NeoScript::DiagnosticCapacity];
     char location[40];
-    const int locationBytes = std::snprintf(location, sizeof(location), ":%d:%d: ", error.line, error.column);
+    // 줄을 적지 못한 구간의 오류는 파일 이름 뒤에 '?' 를 적는다.
+    const int locationBytes = error.line == NeoCore::DebugLineUnknown
+        ? std::snprintf(location, sizeof(location), ":?:%d: ", error.column)
+        : std::snprintf(location, sizeof(location), ":%d:%d: ", error.line, error.column);
     // 라이브러리가 마지막에 붙인 표제를 찾는다. 사용자 오류 글에 같은 문구가 있어도 원인으로 남는다.
     const size_t header = error.message.rfind(NeoCore::CallStackHeading);
     const size_t reasonBytes = (std::min)(header, error.message.size());
@@ -471,6 +474,8 @@ static int Execute(const std::string& mode, const std::string& argument,
         program = NeoCore::Program::Compile(source, *bindings, error, path, settings.debug, options);
     else program = NeoCore::Program::Compile(source, error, path, settings.debug, options);
     if (!program) { PrintError(error); return 1; }
+    for (const auto& warning : program->CompileWarnings())
+        std::fprintf(stderr, "%s:%d:%d: warning: %s\n", warning.sourceName.c_str(), warning.line, warning.column, warning.message.c_str());
     if (mode == "--check") { std::puts("Type check and backend compilation passed."); return 0; }
     if (settings.flush) std::cout.setf(std::ios::unitbuf);
     if (settings.profile && !program->SetProfiling(true, error)) { PrintError(error); return 1; }
