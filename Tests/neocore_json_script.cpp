@@ -402,6 +402,30 @@ void DecodeVariants(bool debug)
     Check(!strict.ok() && strict.error.message.find("$.target: missing field") != std::string::npos,
         "strict decode fails with the missing field path: " + strict.error.message);
     text("ListError", "[1,\"x\"]", "$[1]: expected int", "list element paths use indices");
+    // null 문자열은 해독할 문서가 없는 실패다. 대체값 형태는 멈추지 않고 이유를 남기며, 오류 형태는 같은 이유로 멈춘다.
+    const auto nullText = [&](const char* function, const char* label)
+    {
+        const Result result = program->Call(function, {Scalar::Null()});
+        Completed(result, label);
+        if (result.ok()) Check(result.value.asString() == "$: text is null", std::string(label) + ": " + result.value.asString());
+    };
+    text("OrError", ok, "", "a successful decode precedes the null text");
+    nullText("OrError", "null text returns the fallback and records the reason");
+    Integer(program->Call("OrGold", {Scalar::Null()}), 0, "null text returns the fallback value");
+    nullText("LenientOrError", "null text in the lenient fallback form");
+    nullText("ListError", "null text for a collection target");
+    nullText("MapError", "null text for a map target");
+    text("OrError", ok, "", "a successful decode after null text clears jsonError");
+    for (const char* function : {"Strict", "LenientTarget"})
+    {
+        const Result failed = program->Call(function, {Scalar::Null()});
+        Check(!failed.ok() && failed.error.message.find("$: text is null") != std::string::npos &&
+            failed.error.message.find("internal") == std::string::npos,
+            std::string(function) + " stops on null text with its reason: " + failed.error.message);
+        if (debug) Check(failed.error.sourceName == "json-variants.nc" && failed.error.line > 0,
+            std::string(function) + " null text retains the source line");
+    }
+    text("OrError", missing, "$.target: missing field", "calls after a null text failure work");
     const Result truncated = program->Call("OrError", {Scalar::String("{\"version\":3,\"go")});
     Completed(truncated, "truncated input");
     if (truncated.ok()) Check(truncated.value.asString().find("unexpected end of data") != std::string::npos,

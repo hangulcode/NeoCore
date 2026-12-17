@@ -92,6 +92,12 @@ everything that was built and returns the `fallback` argument unchanged. The
 fallback is evaluated before the call like any other argument, even when decoding
 succeeds; keep it cheap (`Slot()` or a shared empty collection) or compute it once.
 
+A null `text` argument is a decode failure like malformed text, with the reason
+`$: text is null`. The `Or` forms return the fallback, so the result of a read
+that can fail may be passed without a null check. `jsonDecode` and
+`jsonDecodeLenient` stop with that reason. The JSON text `"null"` is a document
+and still decodes to a null reference.
+
 `system.jsonError()` returns the reason recorded by the most recent `jsonDecodeOr`
 or `jsonDecodeLenientOr` call in the same instance; a successful call clears it to
 an empty string. The value is per instance, so two instances sharing a program do

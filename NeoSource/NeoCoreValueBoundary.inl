@@ -650,13 +650,15 @@ bool BoundaryAccess::EncodeJson(Instance& owner, const NeoScript::CallContext& c
 }
 
 bool BoundaryAccess::DecodeJson(Instance& owner, NeoScript::CallContext& context, TypeId type,
-    const std::string& text, bool lenient, int fallbackIndex, std::string& error)
+    const std::string* text, bool lenient, int fallbackIndex, std::string& error)
 {
     error.clear();
-    try
+    // null 문자열에는 해독할 문서가 없다. 잘못된 텍스트와 같은 실패로 다루어 이유를 남기고 대체값을 돌려준다.
+    if (!text) error = "$: text is null";
+    else try
     {
         const auto normalized = DecodeTypedJson(*owner.impl_->runtime, owner.impl_->instance,
-            owner.impl_->checked.types, type, owner.impl_->module, text, true, lenient, error);
+            owner.impl_->checked.types, type, owner.impl_->module, *text, true, lenient, error);
         if (normalized)
         {
             owner.impl_->jsonError.clear();

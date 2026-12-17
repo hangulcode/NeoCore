@@ -839,10 +839,12 @@ static bool DispatchJsonDecode(NeoScript::CallContext& context, NeoScript::Strin
     try
     {
         // 인자: (타입 ID, 텍스트, [대체값], 모드). 모드 비트 0 은 너그러운 해독, 비트 1 은 대체값 존재.
+        // 텍스트는 string 변수이므로 null 일 수 있다. 그 경우는 잘못된 호출이 아니라 해독 실패다.
         BackendInstanceContext* instance = static_cast<BackendInstanceContext*>(context.instanceUserData());
         const std::size_t count = context.argCount();
+        const bool nullText = count > 1 && context.argType(1) == NeoScript::ValueType::None;
         if (!instance || !instance->owner || (count != 3 && count != 4) ||
-            context.argType(0) != NeoScript::ValueType::Int || context.argType(1) != NeoScript::ValueType::String ||
+            context.argType(0) != NeoScript::ValueType::Int || (!nullText && context.argType(1) != NeoScript::ValueType::String) ||
             context.argType(count - 1) != NeoScript::ValueType::Int)
         {
             context.fail(0, "invalid internal JSON decode arguments");
@@ -862,9 +864,10 @@ static bool DispatchJsonDecode(NeoScript::CallContext& context, NeoScript::Strin
             context.fail(0, "invalid internal JSON decode mode");
             return false;
         }
-        const std::string text = NeoCoreBackend::ReadString(context, 1);
+        const std::string text = nullText ? std::string() : NeoCoreBackend::ReadString(context, 1);
         std::string error;
-        if (BoundaryAccess::DecodeJson(*instance->owner, context, static_cast<TypeId>(type), text, lenient, hasFallback ? 2 : -1, error)) return true;
+        if (BoundaryAccess::DecodeJson(*instance->owner, context, static_cast<TypeId>(type), nullText ? nullptr : &text, lenient,
+            hasFallback ? 2 : -1, error)) return true;
         context.fail(0, error);
     }
     catch (const std::exception& failure) { context.fail(0, failure.what()); }
