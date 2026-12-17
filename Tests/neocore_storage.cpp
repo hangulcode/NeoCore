@@ -1,4 +1,4 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreHost.h"
 #include <cstdio>
 #include <cstring>
@@ -273,12 +273,166 @@ void Exercise(bool debug, int iterations) {
     instance.reset(); peer.reset(); loaded.reset(); program.reset();
     runtime->CollectCycles(true);
 }
+
+// 닫힌 블록의 지역과 끝난 문장의 임시는 같은 저장형의 다음 선언·문장이 슬롯을 다시 쓴다.
+// 다시 쓴 슬롯에 앞 변수의 값이 남아 있어도 선언은 기본값이나 초기값으로 시작해야 한다.
+const char* reuseSource = R"nc(
+struct P { int x; string n; };
+int G(int a) { return a + 1; }
+export int Blocks() {
+    int c = 0;
+    { int v = 1; c += v; }
+    { int v; c += v; }
+    { int w = 40; c += w; }
+    { int z; c += z; }
+    { string s = "abc"; c += s.len(); }
+    { string t = ""; c += t.len(); }
+    { float f = 2.5; c += int(f * 2.0); }
+    { float g; c += int(g); }
+    { bool b = true; if (b) c += 1; }
+    { bool d; if (d) c += 100; }
+    { P p = P(7, "q"); p.x += 1; c += p.x; }
+    { P q = P(1, "r"); c += q.x + q.n.len(); }
+    { list<int> l = [1, 2]; l.append(3); c += l.len(); }
+    { list<int> m = [9]; c += m.len(); }
+    if (c > 0) { int a = G(c); c = a; } else { int b = 5; c -= b; }
+    { int outer = 3; { int inner = 4; c += inner; } { int other = 5; c += other; } c += outer; }
+    return c;
+}
+export int Loops() {
+    int c = 0;
+    list<int> src = [1, 2, 3];
+    map<string, int> m = {"k": 4, "kk": 5};
+    for (int i in 0, 3) { int q = i * 2; c += q; }
+    for (int j in 0, 2) { c += j; }
+    foreach (int e in src) { if (e == 2) break; c += e; }
+    foreach (int e in src) { c += e; }
+    foreach (string k, int v in m) { c += v + k.len(); }
+    foreach (string k, int v in m) { c += v; }
+    for (int i in 0, 3) { for (int j in 0, 2) { c += 1; } foreach (int e in src) { c += 1; } }
+    foreach (int e in m.values()) { c += e; }
+    return c;
+}
+export int Closures() {
+    int c = 5;
+    fn()->int keep = fn()->int { return 0; };
+    { int a = 11; keep = fn()->int { return a; }; }
+    { int b = 22; c += b; }
+    { fn()->int h = fn()->int { return c; }; c += h() - 27; }
+    return c + keep();
+}
+)nc";
+
+std::string Repeat(const std::string& text, int count) {
+    std::string result;
+    result.reserve(text.size() * static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) result += text;
+    return result;
+}
+
+void SlotReuse(bool debug) {
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(runtime && error.ok(), "create slot reuse runtime");
+    const std::string mode = debug ? " (debug)" : "";
+    auto Load = [&](const std::string& text, const std::string& label) {
+        auto program = runtime->Compile(text, error, "reuse.nc", debug);
+        Check(program && error.ok(), label + mode + " compiles: " + error.message);
+        // 디버그 이미지는 슬롯을 나눠 쓴 선언마다 범위와 이름을 따로 싣는다.
+        std::vector<std::uint8_t> image;
+        Check(program->SaveImage(image, error), label + mode + " saves: " + error.message);
+        auto loaded = runtime->LoadImage(image, error);
+        Check(loaded && error.ok(), label + mode + " loads: " + error.message);
+        auto instance = loaded->CreateInstance(error);
+        Check(instance && error.ok() && instance->Run().ok(), label + mode + " runs");
+        return instance;
+    };
+    auto Total = [&](const std::string& label, const std::string& text, std::int64_t expected) {
+        auto instance = Load(text, label);
+        Integer(instance->Call("Total"), expected, (label + mode).c_str());
+    };
+
+    auto shared = Load(reuseSource, "shared slots");
+    for (int round = 0; round < 3; ++round) {
+        Integer(shared->Call("Blocks"), 77, "sibling blocks start from their own initial values");
+        Integer(shared->Call("Loops"), 59, "sibling loops restart their hidden slots");
+        Integer(shared->Call("Closures"), 38, "a capture keeps its value after the slot is reused");
+    }
+
+    // 슬롯 번호가 문장 수만큼 늘던 형태들. 문장 수는 이전에 컴파일이 멈추던 개수보다 많다.
+    Total("built-in void calls in a function",
+        "export int Total() {\n\tlist<int> l = [];\n" + Repeat("\tl.append(1);\n", 6000) + "\treturn l.len();\n}\n", 6000);
+    Total("built-in void calls at file scope",
+        "list<int> l = [];\n" + Repeat("l.append(1);\n", 6000) + "export int Total() { return l.len(); }\n", 6000);
+    Total("vector statements",
+        "export int Total() {\n\tVector3 v = Vector3(0, 0, 0);\n" + Repeat("\tv = v + Vector3(1, 2, 3);\n", 1200) +
+        "\treturn int(v.x + v.y + v.z);\n}\n", 7200);
+    Total("range loops",
+        "export int Total() {\n\tint c = 0;\n" + Repeat("\tfor (int i in 0, 2) { c += i; }\n", 3000) + "\treturn c;\n}\n", 3000);
+    Total("blocks with a local",
+        "export int Total() {\n\tint c = 0;\n" + Repeat("\t{ int v = 1; c += v; }\n", 11000) + "\treturn c;\n}\n", 11000);
+    Total("list loops",
+        "export int Total() {\n\tint c = 0;\n\tlist<int> l = [1, 2, 3];\n" +
+        Repeat("\tforeach (int v in l) { c += v; }\n", 3000) + "\treturn c;\n}\n", 18000);
+    Total("map loops",
+        "export int Total() {\n\tint c = 0;\n\tmap<string, int> m = {\"a\": 1, \"bb\": 2};\n" +
+        Repeat("\tforeach (string k, int v in m) { c += v + k.len(); }\n", 3000) + "\treturn c;\n}\n", 18000);
+    // 저장형이 다른 선언은 슬롯을 나누지 않는다. 섞여 있어도 각자 같은 저장형끼리만 다시 쓴다.
+    Total("blocks of different types",
+        "struct P { int x; string n; };\nexport int Total() {\n\tint c = 0;\n" +
+        Repeat("\t{ int v = 1; c += v; }\n\t{ string s = \"ab\"; c += s.len(); }\n\t{ float f = 1.5; c += int(f); }\n"
+            "\t{ P p = P(2, \"z\"); c += p.x; }\n\t{ list<int> l = [1, 2]; c += l.len(); }\n", 2500) + "\treturn c;\n}\n", 20000);
+    // 문장마다 임시를 하나씩 새로 잡던 형태들을 한 함수에 모았다. 임시 슬롯 수(5,000)보다 많이 되풀이하므로
+    // 어느 한 형태라도 임시를 다시 쓰지 못하면 컴파일이 멈춘다: 맵 읽기의 소유자, 중첩 구조체 필드의 소유자,
+    // null 비교·인자·필드·원소·선언, 벡터 성분 쓰기, 벡터 배열 원소, 배열 생성.
+    // 최적화하지 않은 빌드에서 컴파일이 오래 걸리므로 긴 쪽은 한 번만 돌리고, 디버그 정보 쪽은 값만 확인한다.
+    const int rounds = debug ? 300 : 5100;
+    Total("temporaries of statements",
+        "struct P { int x; string n; list<int> items; };\nstruct Q { P p; int y; };\n"
+        "int G(string a) { return a == null ? 1 : 2; }\n"
+        "export int Total() {\n\tint c = 0;\n\tfloat f = 0.0;\n\tstring ns = null;\n"
+        "\tmap<string, list<int>> ml = {\"a\": [1]};\n\tmap<string, map<string, int>> mm = {\"a\": {\"b\": 2}};\n"
+        "\tQ q = Q(P(1, \"a\", [2]), 3);\n\tlist<Q> lq = [q];\n\tP p = P(1, \"a\", [1]);\n"
+        "\tVector3 v = Vector3(0, 0, 0);\n\tlist<Vector3> lv = [Vector3(0, 0, 0)];\n"
+        "\tarray<Vector3> av = array<Vector3>(2, Vector3(0, 0, 0));\n\tarray<int> ai = array<int>(1, 0);\n"
+        "\tfn(int)->int h = fn(int k)->int { return k; };\n\tlist<string> names = [\"x\"];\n" +
+        Repeat("\tc += ml[\"a\"][0] + mm[\"a\"][\"b\"];\n"
+            "\tq.p.x += 1; c += q.p.items[0] + lq[0].p.x;\n"
+            "\tif (ns == null && h != null) c += G(null);\n"
+            "\tp.n = null; p = P(c, null, []); names[0] = null;\n"
+            "\tv.x += 1.0; lv[0].y = v.x;\n"
+            "\tav[0] = av[1] + Vector3(1, 0, 0); av[1].y = av[0].x; f += av[1].y;\n"
+            "\t{ string s = null; list<int> r = null; if (s == null && r == null) c += 1; }\n"
+            "\tai = array<int>(2, 3); c += ai[1];\n", rounds) +
+        "\treturn c + q.p.x + int(f) + int(v.x + lv[0].y) + (p.n == null ? 1 : 0) + (names[0] == null ? 1 : 0);\n}\n",
+        15 * rounds + 3);
+    // null 은 받는 슬롯을 직접 비운다: 지역·전역 변수 대입, 호출 인자(창에 바로 놓는 인자와 뒤 인자의 호출 때문에
+    // 미뤄 둔 인자), 생성자 인자, 함수 값 호출 인자. 이전 값은 해제되고 받는 쪽은 null 을 본다.
+    Total("null written into its receiving slot",
+        "struct Q { int a; string n; list<int> r; };\nstring gs = \"g\";\nlist<int> gr = [1];\n"
+        "int G(string s) { return s == null ? 1 : 2; }\n"
+        "int G3(string s, int k, list<int> r) { return (s == null ? 1 : 0) + (r == null ? 2 : 0) + k; }\n"
+        "int K(int k) { return k + 1; }\nstring Echo(string s) { return s; }\n"
+        "export int Total() {\n\tint c = 0;\n\tstring a = \"a\"; string b = \"b\";\n\ta = b = null;\n"
+        "\tif (a == null && b == null) c += 1;\n"
+        "\tlist<int> r = [1, 2]; r = null; if (r == null) c += 2;\n"
+        "\tgs = null; gr = null; if (gs == null && gr == null) c += 4;\n"
+        "\tc += G3(null, 8, null);\n\tc += G3(null, K(15), null);\n\tc += G(Echo(null)) * 32;\n"
+        "\tQ q = Q(K(0), null, null); if (q.a == 1 && q.n == null && q.r == null) c += 64;\n"
+        "\tfn(string, int)->int f = fn(string s, int k)->int { return s == null ? k : 0; };\n"
+        "\tc += f(null, K(127));\n"
+        "\tlist<string> names = [\"x\", \"y\"]; names[1] = null; names.append(null);\n"
+        "\tif (names.len() == 3 && names[0] == \"x\" && names[1] == null && names[2] == null) c += 256;\n"
+        "\tfor (int i in 0, 3) { string t = \"t\"; if (i > 0) t = null; if (t == null) c += 512; }\n"
+        "\treturn c;\n}\n", 1541);
+}
 }
 int main(int argc, char** argv) {
     try {
         const bool stress = argc > 1 && std::strcmp(argv[1], "--stress") == 0;
         Exercise(false, stress ? 10000000 : 2000);
         if (!stress) Exercise(true, 2000);
+        if (!stress) { SlotReuse(false); SlotReuse(true); }
         std::printf("storage: %d checks passed%s\n", checks, stress ? "; 10M allocating calls and 10M numeric calls" : "");
         return 0;
     } catch (const std::exception& ex) {

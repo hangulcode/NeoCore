@@ -2118,7 +2118,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 		{
 			if (budget.nodes <= 0) break;
 			if (scope.beginOp <= op && op < scope.endOp)
-				append(scope.slot, names->second.at(scope.slot));
+				append(scope.slot, scope.name);
 		}
 	}
 	else if (names != _pProgram->debugVarNames.end())

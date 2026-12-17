@@ -632,20 +632,32 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 	// 디버그 변수 이름도 실행 번호를 따른다.
 	{
 		std::map<int, std::string> names;
-        std::map<int, DebugLocalScope> scopes;
+        std::vector<DebugLocalScope> scopes;
+        auto RuntimeSlot = [&](int compileSlot)
+        {
+            return compileSlot > 0 && compileSlot < COMPILE_STATIC_VAR_BEGIN
+                ? static_cast<int>(PermuteFrameSlot(&layout, CompileFrameSlot(compileSlot, localCount))) : compileSlot;
+        };
+        std::set<int> declared;
+        for (const DebugLocalScope& scope : fi._debugLocalScopes) declared.insert(scope.slot);
 		for (const auto& item : fi._debugVarNames)
         {
-            const int slot = item.first > 0 && item.first < COMPILE_STATIC_VAR_BEGIN
-                ? PermuteFrameSlot(&layout, CompileFrameSlot(item.first, localCount)) : item.first;
+            const int slot = RuntimeSlot(item.first);
             names[slot] = item.second;
-            if (fi._debugLocalScopes.empty()) continue;
+            if (fi._debugLocalScopes.empty() || declared.count(item.first)) continue;
             // 인자와 캡처는 함수 전체에서 보인다. 본문의 안쪽 지역 선언이 같은 이름을 가릴 수 있다.
-            const auto local = fi._debugLocalScopes.find(item.first);
-            DebugLocalScope scope = local != fi._debugLocalScopes.end() ? local->second : DebugLocalScope{
-                slot, 0, fi._iCode_Size / static_cast<int>(sizeof(SVMOperation)), item.first <= fun._argsCount ? 1 : 0};
-            scope.slot = slot;
-            scopes[slot] = scope;
+            const DebugLocalScope scope = {
+                slot, 0, fi._iCode_Size / static_cast<int>(sizeof(SVMOperation)), item.first <= fun._argsCount ? 1 : 0, item.second};
+            scopes.push_back(scope);
         }
+        for (DebugLocalScope scope : fi._debugLocalScopes)
+        {
+            scope.slot = RuntimeSlot(scope.slot);
+            scopes.push_back(scope);
+        }
+        // 슬롯 순서로 적는다. 한 슬롯을 나눠 쓴 선언은 범위가 시작하는 순서다.
+        std::stable_sort(scopes.begin(), scopes.end(), [](const DebugLocalScope& a, const DebugLocalScope& b)
+            { return a.slot != b.slot ? a.slot < b.slot : a.beginOp < b.beginOp; });
 		fi._debugVarNames.swap(names);
         fi._debugLocalScopes.swap(scopes);
 	}
@@ -1239,10 +1251,10 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
                 if (function->_debugLocalScopes.empty()) continue;
                 ar << function->_funID;
                 ar.WriteCount(static_cast<u32>(function->_debugLocalScopes.size()));
-                for (const auto& item : function->_debugLocalScopes)
+                for (const DebugLocalScope& scope : function->_debugLocalScopes)
                 {
-                    const DebugLocalScope& scope = item.second;
                     ar << scope.slot << scope.beginOp << scope.endOp << scope.depth;
+                    WriteString(ar, scope.name);
                 }
             }
         }

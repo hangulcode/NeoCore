@@ -231,11 +231,12 @@ and the host schema. `LoadImage` validates and loads that data without recompili
 source. Reattach callbacks, resolvers, transports and current object IDs through
 options/bindings. The current image format requires the same host schema and
 registration order. Live pointers are never serialized. Images have corruption
-checks, not cryptographic authentication. The version 5 container must hold
-backend bytecode version `0177`. Version 5 stores each debug position as a
-source file and a line within that file instead of a line of the merged module
-bundle, so `LoadImage` rejects version 4 images. A stored line of 65,535 means
-that the line is unknown. When a program declares enums, its type table
+checks, not cryptographic authentication. The version 6 container must hold
+backend bytecode version `0177`. Each debug position is a source file and a
+line within that file, not a line of the merged module bundle; a stored line of
+65,535 means that the line is unknown. Version 6 stores the variable name with
+each debug scope, because declarations that are never alive together can share
+a slot, so `LoadImage` rejects version 5 and earlier images. When a program declares enums, its type table
 also stores their member names and signed 64-bit codes. Recompile the scripts
 and replace any cached images or bundled assets containing `0176` or earlier
 bytecode before loading them.
@@ -278,8 +279,10 @@ declared in a function body stay visible while execution is stopped on the
 closing brace of a function that ends without an explicit `return`. If no
 local, parameter or capture has that name, Watch and Locals look for a global in
 the selected frame's source module. Selecting a caller switches to that caller's
-module globals. Saved debug images retain lexical scopes and global declaration
-locations. Recompile older images to get module-specific global lookup.
+module globals. Blocks that are not alive together can keep their locals in the
+same slot; Watch and Locals show the variable whose scope contains the selected
+instruction. Saved debug images retain lexical scopes with their variable names
+and global declaration locations. Recompile older images to get module-specific global lookup.
 String values are shown as quoted script literals, including escapes. A null reference displays as the unquoted word `null`.
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.

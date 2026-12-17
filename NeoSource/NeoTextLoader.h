@@ -162,6 +162,10 @@ public:
 	std::string m_coreIntrinsicPrefix; // 현재 소스에만 허용하며 import로 전파하지 않는다.
 	const NeoCore::TypedIR* m_coreTypedIR = nullptr;
     u32 m_coreExpectedType = 0;
+    // 조각 전체가 호출식 하나다. 그 호출의 결과 타입이 m_coreExpectedType이다.
+    bool m_coreFragmentCall = false;
+    // 조각 전체가 맵 리터럴 하나다. 조각의 첫 리터럴이 그것이므로 그 리터럴이 읽고 지운다.
+    bool m_coreFragmentMap = false;
 	const std::vector<unsigned char>* m_coreIREffects = nullptr;
 	NeoCompileDiagnostic m_errorLocation;
 //	std::set<std::string> m_sImports; // Document Load State

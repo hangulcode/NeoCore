@@ -126,6 +126,22 @@ inline SlotType CoreStorageType(const NeoCore::TypeRegistry& types, NeoCore::Typ
     return storage;
 }
 
+// 반환값이 없는 호출의 결과 슬롯은 아무도 읽지 않는다. 내장 API의 결과 슬롯처럼 정수 payload로 두어
+// 호출마다 새 번호를 쓰지 않고 다른 정수 임시와 번호를 나눠 쓴다.
+inline SlotType CoreUnusedResultStorage()
+{
+    SlotType storage;
+    storage.kind = SlotKind::Int;
+    storage.typeId = static_cast<u32>(NeoCore::TypeKind::Int);
+    return storage;
+}
+// 호출 결과 임시의 저장형. 반환값이 없으면 쓰이지 않는 결과 슬롯의 저장형이다.
+inline SlotType CoreCallResultStorage(const NeoCore::TypeRegistry& types, NeoCore::TypeId id)
+{
+    if (types.Get(id).kind == NeoCore::TypeKind::Void) return CoreUnusedResultStorage();
+    return CoreStorageType(types, id);
+}
+
 struct SLayerVar
 {
 	// 이 lexical scope를 소유한 함수. 다단계 캡처에서 각 중간 익명 함수에
@@ -323,7 +339,8 @@ struct SFunctionInfo
     std::size_t ArgumentCount() const { return !_bodyParsed && _args.empty() ? _parameterStorage.size() : _args.size(); }
 	std::string					_moduleName;
 	std::map<int, std::string>	_debugVarNames;
-    std::map<int, DebugLocalScope> _debugLocalScopes;
+    // 선언마다 한 항목. 닫힌 블록의 번호를 다음 선언이 다시 쓰므로 같은 슬롯이 여러 번 나올 수 있다.
+    std::vector<DebugLocalScope> _debugLocalScopes;
     DebugLexicalBlock* _debugBlock = nullptr;
 	std::vector<SClosureCapture>	_captures;
     std::map<int, SlotType> _storage;
@@ -360,6 +377,31 @@ struct SFunctionInfo
 	std::vector<SlotType> _tempStorage;
 	std::vector<unsigned char> _tempBusy;
 	std::vector<int> _tempOrder;
+	// 저장형을 알고 잡은 연속 구간. 통째로 비어 있으면 같은 저장형의 다음 요청이 다시 쓴다.
+	struct TempWindow { std::size_t begin; int count; };
+	std::vector<TempWindow> _tempWindows;
+	// 블록 지역이 잡은 연속 구간. 선언 하나는 1칸, for 와 foreach 는 4칸이다.
+	struct LocalRun
+	{
+		enum Form { Single, For, ForEach, ForEachPair };
+		int first = 0;
+		int count = 1;
+		int form = Single;
+		SlotType types[4];
+		SlotType source;	// foreach 가 도는 컨테이너의 저장형. 숨은 값 칸의 종류가 여기서 정해진다.
+		static bool SameType(const SlotType& a, const SlotType& b) { return a.kind == b.kind && a.typeId == b.typeId; }
+		bool Same(const LocalRun& other) const
+		{
+			if (count != other.count || form != other.form || !SameType(source, other.source)) return false;
+			for (int i = 0; i < count; ++i) if (!SameType(types[i], other.types[i])) return false;
+			return true;
+		}
+	};
+	std::vector<LocalRun> _localLive;		// 열린 블록이 잡은 구간. 블록 순서대로 쌓인다.
+	std::vector<std::size_t> _localMarks;	// 열린 블록마다 _localLive 의 시작 위치
+	std::vector<LocalRun> _localFree;		// 닫힌 블록이 돌려준 구간
+	int _localRunNext = 0;
+	int _localRunLeft = 0;
 
 	CNArchive*					_code = NULL;
 	int							_iCode_Begin = 0;
@@ -379,7 +421,9 @@ struct SFunctionInfo
         _globalGetterSlot = 0;
 		_localVarCount = 0;
 		_localTempMax = _localTempCount = 0;
-		_tempStorage.clear(); _tempBusy.clear(); _tempOrder.clear();
+		_tempStorage.clear(); _tempBusy.clear(); _tempOrder.clear(); _tempWindows.clear();
+		_localLive.clear(); _localMarks.clear(); _localFree.clear();
+		_localRunNext = _localRunLeft = 0;
 
 		_iCode_Begin = 0;
 		_iCode_Size = 0;
@@ -406,12 +450,57 @@ struct SFunctionInfo
 	std::string	GetFullName() { if(_moduleName.empty() == true) return _name; return _moduleName + "." + _name; }
 
 
+	// 함수 전체에서 사는 숨은 지역(캡처, 루프 상수). 번호를 돌려주지 않는다.
 	int AllocLocalVar()
 	{
 		const int slot = 1 + (int)_args.size() + _localVarCount;
 		CheckCompileRange("local variable slot", slot, 1, COMPILE_LOCALTMP_VAR_BEGIN - 1);
 		++_localVarCount;
 		return slot;
+	}
+
+	// 블록 안에서 선언한 지역의 번호. 블록이 닫히면 그 블록이 잡은 구간을 돌려주고, 종류와 저장형이 모두 같은
+	// 다음 선언이 다시 쓴다. 한 번호는 함수 안에서 한 저장형만 가지므로 저장형이 같을 때만 나눠 쓸 수 있다.
+	// 반복문의 연속 4칸은 잡았던 범위 그대로만 다시 쓰므로 프레임 배치의 묶음이 어긋나게 겹치지 않는다.
+	void OpenLocalScope() { _localMarks.push_back(_localLive.size()); }
+	void CloseLocalScope()
+	{
+		if (_localMarks.empty()) return;
+		for (std::size_t i = _localMarks.back(); i < _localLive.size(); ++i) _localFree.push_back(_localLive[i]);
+		_localLive.resize(_localMarks.back());
+		_localMarks.pop_back();
+	}
+	// 구간을 잡아 첫 번호를 돌려준다. reusable 이 아니면(저장형을 모르는 칸이 있으면) 새 번호만 쓰고 돌려주지도 않는다.
+	int AllocLocalRun(LocalRun run, bool reusable)
+	{
+		if (reusable)
+			for (std::size_t i = _localFree.size(); i-- > 0;)
+			{
+				if (!_localFree[i].Same(run)) continue;
+				run.first = _localFree[i].first;
+				_localFree.erase(_localFree.begin() + static_cast<std::ptrdiff_t>(i));
+				if (!_localMarks.empty()) _localLive.push_back(run);
+				return run.first;
+			}
+		run.first = 1 + (int)_args.size() + _localVarCount;
+		for (int i = 0; i < run.count; ++i)
+			CheckCompileRange("local variable slot", run.first + i, 1, COMPILE_LOCALTMP_VAR_BEGIN - 1);
+		_localVarCount += run.count;
+		if (reusable && !_localMarks.empty()) _localLive.push_back(run);
+		return run.first;
+	}
+	// 반복문이 쓸 연속 구간을 먼저 잡아 둔다. 이어지는 AllocScopedLocal 이 앞에서부터 하나씩 가져간다.
+	void ReserveLocalRun(const LocalRun& run, bool reusable)
+	{
+		_localRunNext = AllocLocalRun(run, reusable);
+		_localRunLeft = run.count;
+	}
+	int AllocScopedLocal(const SlotType& type = SlotType())
+	{
+		if (_localRunLeft > 0) { --_localRunLeft; return _localRunNext++; }
+		LocalRun run;
+		run.types[0] = type;
+		return AllocLocalRun(run, type.kind != SlotKind::Boxed);
 	}
 
     void SetStorage(int slot, const SlotType& type)
@@ -440,10 +529,27 @@ struct SFunctionInfo
 		return UseTempSlot(index);
 	}
 	// 벡터 생성·저장 인자는 연속 구간을 요구한다. 개별 타입별 재사용과 섞어도 순서를 보존한다.
-	int AllocTempWindow(int count)
+	// 원소의 저장형을 모두 알면(types) 같은 저장형으로 잡았던 구간이 통째로 비어 있을 때 그 구간을 다시 쓴다.
+	// 처음 잡은 범위 그대로만 다시 쓰므로 프레임 배치의 묶음이 어긋나게 겹치지 않는다.
+	int AllocTempWindow(int count, const SlotType* types = nullptr)
 	{
-		const std::size_t begin = _tempStorage.size();
-		while (_tempStorage.size() < begin + count) { _tempStorage.push_back(SlotType()); _tempBusy.push_back(0); }
+		bool typed = types != nullptr;
+		for (int i = 0; i < count && typed; ++i) typed = types[i].kind != SlotKind::Boxed;
+		std::size_t begin = _tempStorage.size();
+		if (typed)
+			for (const TempWindow& window : _tempWindows)
+			{
+				bool match = window.count == count;
+				for (int i = 0; i < count && match; ++i)
+					match = !_tempBusy[window.begin + i] && _tempStorage[window.begin + i].kind == types[i].kind &&
+						_tempStorage[window.begin + i].typeId == types[i].typeId;
+				if (match) { begin = window.begin; break; }
+			}
+		if (begin == _tempStorage.size())
+		{
+			for (int i = 0; i < count; ++i) { _tempStorage.push_back(typed ? types[i] : SlotType()); _tempBusy.push_back(0); }
+			if (typed) { TempWindow window; window.begin = begin; window.count = count; _tempWindows.push_back(window); }
+		}
 		const int first = COMPILE_LOCALTMP_VAR_BEGIN + 1 + static_cast<int>(_args.size()) + static_cast<int>(begin);
 		for (int i = 0; i < count; ++i) UseTempSlot(begin + i);
 		return first;
@@ -802,9 +908,9 @@ struct SFunctionInfo
 		Push_Immediate(MOV_SUB_IMMEDIATE_FLOAT, r, bits);
 		return true;
 	}
-	void	Push_OP1(CArchiveRdWC& ar, OperationCode op, int r)
+	void	Push_OP1(CArchiveRdWC& ar, OperationCode op, int r, int iDebugLine = -1)
 	{
-		AddDebugData(ar);
+		AddDebugData(ar, iDebugLine);
 		_iLastOPOffset = _code->GetBufferOffset();
 
 		OpType optype = PrimaryOperation(op);
@@ -1111,6 +1217,18 @@ struct SFunctions
 {
 	std::set<std::string> _exportNames;
     const NeoCore::TypedIR* _typedIR = nullptr;
+    // 전역 변수의 선언 저장형(SVars 소유). 값을 임시로 옮길 때 임시의 저장형을 여기서 얻는다.
+    const std::map<int, SlotType>* _globalStorage = nullptr;
+    // null 리터럴 노드(_nullNode)의 임시가 쓸 저장형. null 자체에는 타입이 없으므로 그 값을 받는 쪽(비교 상대,
+    // 대입 대상, 호출 매개변수)이 리터럴을 내기 직전에 정하고, 리터럴이 읽고 지운다.
+    std::size_t _nullNode = static_cast<std::size_t>(-1);
+    SlotType _nullStorage;
+    // 토큰 파서가 다음에 읽을 식이 `null` 하나뿐일 때만 켠다(원문이 null 인 조각). 토큰 파서의 null 임시가
+    // _nullStorage 를 읽고 끈다.
+    bool _nullExpected = false;
+    // 값을 받는 쪽이 null 을 직접 처리할 때 켠다(호출 인자, 변수 대입·선언, 원소 저장). 다음에 읽을 식이 `null`
+    // 하나뿐일 때만 켠다. 토큰 파서는 임시도 명령도 만들지 않고 null 피연산자를 돌려주며, 받는 쪽이 자기 슬롯을 비운다.
+    bool _nullDeferred = false;
     std::vector<RowListAccess> _rowListAccesses;
     std::set<NeoCore::TypeId> _rowTypes; // 직접 필드 명령이 참조한 목록 타입만 내보낸다.
     std::unordered_map<std::string, DeclaredStorage> _declaredStorage;

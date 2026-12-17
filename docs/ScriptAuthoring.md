@@ -217,6 +217,11 @@ part of the file as one line. The compiler reports each such file once, at the
 first line after the limit that is not blank, with the warning
 `debug information has no line numbers from line 65535 of a source file`.
 
+A function can hold any number of sequential statements, blocks and loops, but
+at most 32,768 calls; file-scope statements count as one function. Split
+generated code or data tables with more calls into several functions. See
+[slot and call limits](StaticTyping.md#slot-and-call-limits).
+
 Host object types, properties and methods come from a `HostSchema`. The compiler
 resolves their names and signatures. Runtime object IDs still pass through the
 host resolver on use; compilation cannot guarantee that a game object remains

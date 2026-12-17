@@ -252,18 +252,23 @@ zero them again. Owning reference slots start empty so that a skipped declaratio
 or a failing initializer can be cleaned safely. Assignment retains the new value
 before releasing the previous value, including self-assignment and aliases.
 
-Named declarations have distinct slots throughout a function, including sibling
-blocks and shadowed names. Leaving a lexical block does not reuse its slot for a
-different declaration. A fixed slot has one storage and cleanup policy throughout
-that frame. Repeated execution of the same declaration in a loop still replaces
-and releases its previous value; a function-entry initialization cannot substitute
-for that release. A declaration without an initializer resets its default value
-on each execution. Captured and otherwise escaped values keep their own ownership.
+Named declarations that are alive at the same time have distinct slots, including
+shadowed names. When a lexical block closes, the slots of its declarations return
+to a free list of the function, and a later declaration of the same exact type and
+storage kind takes one. The hidden state of a `for` or `foreach` loop is returned
+and taken as one group with the loop variables. A declaration of another type never
+takes such a slot, so a fixed slot has one storage and cleanup policy throughout
+that frame. A declaration in a shared slot behaves as a declaration executed again
+in a loop: it replaces and releases the previous value, and a function-entry
+initialization cannot substitute for that release. A declaration without an
+initializer resets its default value on each execution. Hidden slots for closure
+captures and hoisted loop constants are not shared. Captured and otherwise escaped
+values keep their own ownership.
 
 The temporary allocator reuses a fixed slot only for the same exact type and
 storage kind. Boundary scratch values retain explicit ownership metadata. Reusing a
 physical stack region for a different function is handled at the call boundary,
-not by changing that function's immutable slot policy. Future cross-type local
+not by changing that function's immutable slot policy. Cross-type local
 slot reuse would require compiler-proven lifetime transitions and cleanup on every
 control-flow edge; it must not be introduced merely because lexical blocks differ.
 

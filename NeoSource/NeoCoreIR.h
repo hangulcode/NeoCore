@@ -74,6 +74,10 @@ struct IRNode
     std::string backendName;
     // 아직 이전 컴파일 경로를 쓰는 잎은 평가 순서에 도달했을 때만 해석한다.
     std::string legacySource;
+    // legacySource 전체가 호출식 하나다. 그 호출의 결과가 이 노드의 값이므로 결과 타입은 typeId다.
+    bool legacyCall = false;
+    // legacySource 전체가 맵 리터럴 하나이고 그 값이 이 노드의 값이다.
+    bool legacyMap = false;
     IRStorageTarget storage;
     std::vector<IROutput> outputs;
     // 호출 종류에 따라 스크립트 서명, 내장 API 등록부, 호스트 바인딩 서명의 색인이다.

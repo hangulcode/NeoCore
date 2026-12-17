@@ -4268,6 +4268,7 @@ private:
             // 호출 자체는 검사한 API 표기 그대로 컴파일한다. Out 인자 자리에는 변수의 현재 값이 들어가고(본체가 쓰지 않으면
             // 그 값이 그대로 돌아온다), 호출이 끝난 뒤 창 슬롯의 값을 변수에 대입한다.
             node.op = IROp::ApiCall;
+            node.legacyCall = true;
             node.legacySource = RenderExpr(expression, false, false);
             for (std::size_t i = 1; i < expression.children.size(); ++i)
             {
@@ -4491,6 +4492,8 @@ private:
             node.source.line = BeginLine(expression);
             const std::size_t newline = expression.begin ? source_.rfind('\n', expression.begin - 1) : std::string::npos;
             node.source.column = static_cast<int>(expression.begin - (newline == std::string::npos ? 0 : newline + 1) + 1);
+            node.legacyCall = expression.kind == ExprKind::Call;
+            node.legacyMap = expression.kind == ExprKind::Map;
             node.legacySource = RenderExpr(expression, false, false);
         }
         if (indexedElement)

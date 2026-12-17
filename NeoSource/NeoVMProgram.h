@@ -286,6 +286,7 @@ struct DebugModuleGlobals
 
 // 함수 첫 명령을 기준으로 한 [beginOp, endOp) 구간에서만 이 선언을 볼 수 있다.
 const u32 DebugGlobalDeclarationsMagic = 0x444c4744; // DGLD
+// 한 슬롯을 범위가 겹치지 않는 여러 선언이 나눠 쓸 수 있으므로 이름은 슬롯이 아니라 범위마다 둔다.
 const u32 DebugLocalScopesMagic = 0x5043534c; // LSCP
 struct DebugLocalScope
 {
@@ -293,6 +294,7 @@ struct DebugLocalScope
     int beginOp;
     int endOp;
     int depth;
+    std::string name;
 };
 
 // NOP_JMP_RANGE의 lower/upper operand. Program은 여러 VM이 공유되므로

@@ -203,23 +203,24 @@ void CNeoVMProgram::ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& 
         int id;
         ReadRequired(ar, id);
         u32 count = 0;
-        const auto names = debugVarNames.find(id);
-        if (id < 0 || id >= static_cast<int>(functions.size()) || names == debugVarNames.end() ||
-            debugLocalScopes.count(id) || !ReadCount(ar, count) || count != names->second.size())
+        if (id < 0 || id >= static_cast<int>(functions.size()) || !debugVarNames.count(id) ||
+            debugLocalScopes.count(id) || !ReadCount(ar, count) || !count)
             throw ImageLoadError{"Invalid debug scope table"};
-        RequireImageCount(ar, count, 4 * sizeof(int), "Truncated debug scope table");
+        RequireImageCount(ar, count, 4 * sizeof(int) + sizeof(short), "Truncated debug scope table");
         const SFunctionTable& function = functions[id];
         const int firstOp = function._codePtr / static_cast<int>(sizeof(SVMOperation));
         auto& scopes = debugLocalScopes[id];
         scopes.reserve(count);
-        for (const auto& name : names->second)
+        // 범위마다 이름을 가진다. 닫힌 블록의 슬롯을 다음 선언이 다시 쓰므로 같은 슬롯이 여러 번 나올 수 있다.
+        for (u32 n = 0; n < count; ++n)
         {
             DebugLocalScope scope;
             ReadRequired(ar, scope.slot); ReadRequired(ar, scope.beginOp);
             ReadRequired(ar, scope.endOp); ReadRequired(ar, scope.depth);
+            if (!ReadString(ar, scope.name)) throw ImageLoadError{"Truncated debug scope table"};
             const bool validSlot = (scope.slot > 0 && scope.slot < function._localAddCount) ||
                 (id == 0 && IsGlobalVariable(scope.slot));
-            if (scope.slot != name.first || !validSlot || scope.depth < 0 || scope.beginOp < 0 ||
+            if (scope.name.empty() || !validSlot || scope.depth < 0 || scope.beginOp < 0 ||
                 scope.beginOp > scope.endOp || scope.endOp > static_cast<int>(code.size()) - firstOp ||
                 (scope.endOp > 0 && codeOwners[firstOp + scope.endOp - 1] != id))
                 throw ImageLoadError{"Invalid local variable scope"};

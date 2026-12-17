@@ -304,11 +304,11 @@ void MalformedImages()
         corrupted[offset] ^= 0x40;
         Require(!NeoCore::Program::LoadImage(corrupted, error) && !error.ok(), "corrupted image rejected");
     }
-    // 이전 컨테이너 버전(디버그 줄이 합친 소스의 줄이던 4)은 본문을 읽기 전에 거부한다.
+    // 이전 컨테이너 버전(디버그 지역 범위에 이름이 없던 5)은 본문을 읽기 전에 거부한다.
     std::vector<std::uint8_t> previous = image;
-    previous[8] = 4;
+    previous[8] = 5;
     Require(!NeoCore::Program::LoadImage(previous, error) && error.message.find("NeoCore image version mismatch") != std::string::npos,
-        "version 4 container rejected: " + error.message);
+        "version 5 container rejected: " + error.message);
     std::vector<std::uint8_t> appended = image;
     appended.push_back(0);
     Require(!NeoCore::Program::LoadImage(appended, error), "trailing bytes rejected");

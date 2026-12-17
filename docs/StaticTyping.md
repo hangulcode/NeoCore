@@ -316,8 +316,8 @@ The compiler and loader use backend image version `0177` only. Restoring two
 dedicated runtime opcodes for array pairs changed the encoded values of
 `NOP_NONE` and `NOP_ERROR`. Recompile modules built with `0176` or earlier
 from source. The outer image container with the static type table is
-at version 5, which stores each debug position as a source file and a line
-within that file. Debug information keeps line numbers for lines 1 to 65,534 of
+at version 6, which stores each debug position as a source file and a line
+within that file and the variable name with each debug scope. Debug information keeps line numbers for lines 1 to 65,534 of
 each source file, whatever the size of the whole program; later code compiles
 with a warning and reports its file with an unknown line. Enum type entries store member
 names and signed 64-bit codes. Source mappings mark shared helpers so
@@ -792,6 +792,59 @@ The limits are sized for unoptimized builds on a 1 MiB thread stack, the
 Windows default. The [nesting regression](../Tests/neocore_nesting_limits.cpp)
 compiles the boundary cases on an 896 KiB thread on Windows. A host that
 compiles scripts on its own thread should give that thread at least 1 MiB.
+
+## Slot and call limits
+
+Instruction operands are 16-bit slot numbers. While it compiles one function,
+the backend has 9,999 local slots, 5,000 temporary slots and 32,768 call
+plans. File-scope statements form one function.
+
+| Limit | Value | Diagnostic |
+| --- | --- | --- |
+| Local slots of one function | 9,999 | `local variable slot limit exceeded` |
+| Temporary slots of one function | 5,000 | `temporary variable slot limit exceeded` |
+| Calls in one function | 32,768 | `call storage plan limit exceeded` |
+
+Slots are reused, so the first two limits do not bound the number of
+statements:
+
+- A temporary is free when its statement ends. A later temporary of the same
+  storage type takes it, and so does a window of call or constructor operands
+  with the same types.
+- A local is free when its block closes. A later declaration of the same type
+  takes it. `int` and an enum are different types here, and a struct, list, map
+  or function local shares a slot only with the same declared type. A `for` or
+  `foreach` loop takes the slot group of an earlier loop whose variables and
+  source have the same types.
+- Hidden slots for closure captures and hoisted loop constants belong to the
+  whole function.
+
+A slot keeps one type for the whole function, so a function needs one slot for
+each type that is alive at the same point, however many statements it has.
+Declarations at the top level of a function body are alive to its end and each
+keep a slot.
+
+A few temporaries are created where the compiler cannot state their type, and
+each takes a new slot:
+
+- a lambda value (`h = fn(int a)->int { ... };`);
+- the cell of a vector local that has a component assigned
+  (`{ Vector3 q = v; q.x = 1.0; }`), one for each such declaration;
+- the unused result of a call through a function value that returns nothing
+  (`g();`).
+
+One function can hold fewer than 5,000 of these.
+
+`null` takes no slot of its own where a variable or a call argument receives
+it: the compiler clears the receiving slot directly. Where an instruction needs
+a value operand (a comparison, an element or field store, a `return`), the
+`null` temporary has the type of the value it is compared with or stored into
+and is reused like any other temporary.
+
+Each call of a script function, a built-in method or a host function takes a
+call plan, and plans are not reused. Generated code that holds more than
+32,768 calls should be split into several functions; data tables with tens of
+thousands of `append` lines need the same split.
 
 ## Current host-call boundary
 
