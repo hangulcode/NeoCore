@@ -64,7 +64,7 @@ struct JsonPath {
     JsonPath(const JsonPath& p, const std::string& k) : parent(&p), key(&k), index(0) {}
     JsonPath(const JsonPath& p, size_t i) : parent(&p), key(nullptr), index(i) {}
 
-    // int64 범위를 넘은 정수에만 사용한다. 진단용 문자열은 잘릴 수 있으므로 원래 키와 인덱스를 따라간다.
+    // 진단용 문자열은 잘릴 수 있으므로 원래 키와 인덱스를 따라 목표 타입을 찾는다.
     NeoCore::TypeId TargetType(const JsonDecodeTarget& target) const {
         using NeoCore::TypeKind;
         if (!parent) return target.root;
@@ -305,12 +305,17 @@ struct Decoder {
                 if (list->GetValue(static_cast<int>(i)).IsContainerType()) list->MarkContainerChild();
             }
         } else {
-            auto* map = worker.GetVM()->TableAlloc(static_cast<int>(size)); worker.Var_SetTable(&out, map);
+            // 미선언 필드는 VM 값으로 변환하지 않는다. JSON 구문 검사는 이미 문서 전체에 적용됐다.
+            const auto owner = target && target->lenient ? path.TargetType(*target) : NeoCore::InvalidType;
+            const bool filter = target && target->types.Get(owner).kind == NeoCore::TypeKind::Struct;
+            const size_t capacity = filter ? (std::min)(size, target->types.Get(owner).fields.size()) : size;
+            auto* map = worker.GetVM()->TableAlloc(static_cast<int>(capacity)); worker.Var_SetTable(&out, map);
             size_t i, max; yyjson_val *key, *item;
             yyjson_obj_foreach(value, i, max, key, item) {
                 const std::string name(yyjson_get_str(key), yyjson_get_len(key));
                 const JsonPath child(path, name);
                 if (name.find('\0') != std::string::npos) return result.Fail(child.Text(), "NUL in key");
+                if (filter && !target->types.FindStructField(owner, name)) continue;
                 HeldValue converted(worker), keyValue(worker);
                 if (!Value(item, &converted.value, child, depth)) return false;
                 worker.Var_SetStringA(&keyValue.value, name);

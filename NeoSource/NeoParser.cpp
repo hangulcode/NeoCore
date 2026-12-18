@@ -7252,7 +7252,8 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 
 	// else if 연쇄는 재귀 없이 처리한다. 가지 수가 파서 깊이를 쓰지 않으며 생성되는 코드는 재귀할 때와 같다.
 	// then 끝의 점프는 연쇄가 끝난 위치로 한꺼번에 맞추고, 모든 가지가 반환할 때만 반환을 증명한다.
-	std::vector<SJumpValue> endJumps;
+	const int firstStatement = ar.m_statementEnd;
+	std::vector<std::pair<SJumpValue, int>> endJumps;
 	bool allReturn = true, chained = false;
 	for (;;)
 	{
@@ -7381,7 +7382,7 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 			{
 				funs._cur->Push_JMP(ar, 0);
 				jmp2.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
-				endJumps.push_back(jmp2);
+				endJumps.emplace_back(jmp2, ar.m_statementEnd);
 			}
 
 			SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
@@ -7389,6 +7390,7 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 			// 뒤쪽 체인만 반환한다고 함수의 기본 반환까지 생략해서는 안 된다.
 			allReturn = allReturn && thenAlwaysReturns;
 			chained = true;
+			ar.m_statementEnd = ar.GetBufferOffset();
 			continue;
 		}
 		else if (tkType1 == TK_ELSE)
@@ -7433,8 +7435,12 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 	if (chained)
 	{
 		ClearTempVars(funs);
-		for (const SJumpValue& jump : endJumps)
-			funs._cur->Set_JumpOffet(jump, funs._cur->_code->GetBufferOffset());
+		for (const auto& jump : endJumps)
+		{
+			ar.m_statementEnd = jump.second;
+			funs._cur->Set_JumpOffet(jump.first, funs._cur->_code->GetBufferOffset());
+		}
+		ar.m_statementEnd = firstStatement;
 	}
 	if (alwaysReturns) *alwaysReturns = allReturn;
 	return true;
@@ -7859,6 +7865,7 @@ bool ParseSleep(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysReturns, std::vector<SJumpValue>* pContinueJumps)
 {
 	const int switchLine = ar.CurLine();
+	const int selectorStart = funs._cur->_code->GetBufferOffset();
 	std::string tk1;
 	TK_TYPE tkType1;
 
@@ -7901,7 +7908,11 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 	const int iTableIndex = (int)funs._switchTables.size();
 	funs._switchTables.push_back(SSwitchTableCompile());
 
-	funs._cur->Push_Switch(ar, (u16)iTableIndex, iKeyVar, switchLine);
+	// 선택식의 부수 효과가 일어나기 전에 멈춘다. 평가 뒤 분기에서 키워드 줄로 되돌아가지 않는다.
+	const bool evaluated = funs._cur->_code->GetBufferOffset() > selectorStart;
+	if (ar._debug && evaluated)
+		(*funs._cur->_pDebugData)[selectorStart / sizeof(SVMOperation)] = SFunctionInfo::DebugRecord(ar, switchLine);
+	funs._cur->Push_Switch(ar, (u16)iTableIndex, iKeyVar, evaluated ? 0 : switchLine);
 	const int iBaseOffset = funs._cur->_code->GetBufferOffset(); // NOP_SWITCH 다음 op 기준
 
 	std::vector<SJumpValue> sBreakJumps;   // break + 각 case 본문 끝 → switch 끝

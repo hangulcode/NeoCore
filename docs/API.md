@@ -237,6 +237,8 @@ examples in [math.nc](../Samples/neocore/scripts/math.nc).
 ## Collections
 
 `list<T>`, `array<T>`, `array32<T>`, `map<K,V>` and `set<T>` have fixed element types.
+Scripts may compare a collection with `null` on either side. The compiler
+rejects `==` and `!=` between two collections.
 Their supported operations include size/membership queries, typed mutation,
 removal, copies and iteration. Lists provide append/insert/pop/remove/remove_swap,
 resize/reserve and sorting where supported by their comparator contract.
@@ -247,7 +249,20 @@ the first twelve elements of an already sized packet.
 Maps provide `contains(key)`, `try_get(key, out value)`, `remove`, `clear` and typed keys/
 values. Reading `map[key]` always fails if the key is absent; a present null value
 remains valid for reference-valued maps. `map.get` and its fallback were removed.
-Sets provide membership changes and union/intersection/difference.
+The following methods create a new collection of the same type. Both inputs
+must be non-null, even for an empty collection. A null receiver or argument
+raises a runtime error.
+
+| Method | Result |
+| --- | --- |
+| `list<T>.concat(list<T> other)` | Elements in input order, retaining duplicates |
+| `set<T>.union(set<T> other)` | Elements in either set |
+| `set<T>.intersection(set<T> other)` | Elements in both sets |
+| `set<T>.difference(set<T> other)` | Elements only in the receiver |
+
+List `+` and set union, intersection and difference operators are compile errors,
+including their compound assignments. See [collection examples](ScriptAuthoring.md#values-and-collections).
+
 Set `contains`, `add` and `remove` return bool: membership,
 new insertion and successful removal respectively. Duplicate insertion and removal
 of an absent element return false. String null insertion fails; null membership

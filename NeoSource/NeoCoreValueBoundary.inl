@@ -612,7 +612,7 @@ static NeoCoreBackend::ValuePtr DecodeTypedJson(NeoScript::IRuntime& runtime, Ne
     if (!types.IsJsonType(type))
         throw std::invalid_argument("JSON does not support this declared type: " + types.DiagnosticName(type));
     std::vector<std::string> warnings;
-    const NeoScript::JsonDecodeTarget target = {types, type};
+    const NeoScript::JsonDecodeTarget target = {types, type, lenient};
     const auto raw = NeoCoreBackend::DecodeJson(runtime, instance, text, strictIntegers, target, lifetime, error, warnings);
     if (!raw) return NeoCoreBackend::ValuePtr();
     return ConvertJsonValue(runtime, types, type, lifetime, raw, true, lenient);

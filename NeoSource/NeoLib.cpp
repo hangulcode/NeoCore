@@ -518,6 +518,45 @@ struct neo_libs
 		pN->ReturnValue(pVar->_set->Find(pN->GetStack(1)));
 		return true;
 	}
+	enum class SetOperation { Intersection, Union, Difference };
+	static bool CombineSets(CNeoVMWorker* pN, ValueRef receiver, short args, SetOperation op, const char* method)
+	{
+		assert(receiver.GetType() == VAR_SET && args == 1);
+		ValueRef other = pN->GetStack(1);
+		if (other.GetType() == VAR_NONE) return pN->NullArgumentError(method, "other");
+		assert(other.GetType() == VAR_SET);
+
+		// 결과 슬롯이 입력과 겹쳐도 두 집합이 순회 중에 해제되지 않도록 보관한다.
+		HeldValue left(pN, receiver), right(pN, other);
+		SetInfo* a = left.value._set;
+		SetInfo* b = right.value._set;
+		SetInfo* result = pN->GetVM()->SetAlloc();
+		pN->Var_SetSet(pN->GetStack(0), result);
+		if (op == SetOperation::Intersection && a->GetCount() > b->GetCount()) std::swap(a, b);
+		result->Reserve(a->GetCount());
+		for (CollectionIterator it = a->FirstNode(); it._pSetNode; a->NextNode(it))
+		{
+			ValueRef key = &it._pSetNode->data->key;
+			if (op != SetOperation::Union && b->Find(key) != (op == SetOperation::Intersection)) continue;
+			if (!result->Insert(key)) return false;
+		}
+		if (op == SetOperation::Union && a != b)
+			for (CollectionIterator it = b->FirstNode(); it._pSetNode; b->NextNode(it))
+				if (!result->Insert(&it._pSetNode->data->key)) return false;
+		return true;
+	}
+	static bool Set_intersection(CNeoVMWorker* pN, ValueRef receiver, short args)
+	{
+		return CombineSets(pN, receiver, args, SetOperation::Intersection, "set.intersection");
+	}
+	static bool Set_union(CNeoVMWorker* pN, ValueRef receiver, short args)
+	{
+		return CombineSets(pN, receiver, args, SetOperation::Union, "set.union");
+	}
+	static bool Set_difference(CNeoVMWorker* pN, ValueRef receiver, short args)
+	{
+		return CombineSets(pN, receiver, args, SetOperation::Difference, "set.difference");
+	}
 	static bool Set_values(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(pVar.GetType() == VAR_SET && args == 0);
@@ -628,6 +667,28 @@ struct neo_libs
 		}
 		default: return false;
 		}
+		return true;
+	}
+	static bool List_concat(CNeoVMWorker* pN, ValueRef receiver, short args)
+	{
+		assert(receiver.GetType() == VAR_LIST && args == 1);
+		ValueRef other = pN->GetStack(1);
+		if (other.GetType() == VAR_NONE) return pN->NullArgumentError("list.concat", "other");
+		assert(other.GetType() == VAR_LIST);
+		HeldValue left(pN, receiver), right(pN, other);
+		ListInfo* a = left.value._lst;
+		ListInfo* b = right.value._lst;
+		const int first = a->GetCount(), second = b->GetCount();
+		if (second > (std::numeric_limits<int>::max)() - first)
+		{
+			pN->SetError("list.concat exceeds the list length limit");
+			return false;
+		}
+		ListInfo* result = pN->GetVM()->ListAlloc();
+		pN->Var_SetList(pN->GetStack(0), result);
+		result->Resize(first + second);
+		for (int i = 0; i < first; ++i) result->SetValue(i, a->GetValue(i));
+		for (int i = 0; i < second; ++i) result->SetValue(first + i, b->GetValue(i));
 		return true;
 	}
 	static bool List_resize(CNeoVMWorker* pN, ValueRef pVar, short args)

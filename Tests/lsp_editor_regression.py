@@ -269,6 +269,33 @@ void C(){map<string,int> v={}; v.remove("""
             assert "map.remove(K key)" in result["signatures"][0]["label"], result
 
 
+def check_partial_bodies(client, uri):
+    sources = (
+        'fn(list<int>)->int f=fn(list<int> v)->int { return v.',
+        'string v="outer"; fn(list<int>)->int f=fn(list<int> v)->int { return v.',
+        'void F(int n){switch(n){case 1: list<int> v=[1]; v.',
+        'void F(int n){switch(n){case 1: list<int> v=[1]; v.}}',
+        'void F(list<list<int>> mat){foreach(list<int> v in mat)v.',
+    )
+    open_source(client, uri, sources[0])
+    for source in sources:
+        change_source(client, uri, source)
+        items = after(client, uri, "completion", source, "v.")["items"]
+        labels = {item["label"] for item in items}
+        assert "append" in labels and "concat" in labels and "sub" not in labels, (source, labels)
+        hover = at(client, uri, "hover", source, "v.", "v")
+        assert hover and "list<int> v" in hover["contents"]["value"], (source, hover)
+    source = "enum Kind{A,B}; Kind k=Kind.A; print(k.A);"
+    change_source(client, uri, source)
+    assert not after(client, uri, "completion", source, "k.")["items"]
+    items = after(client, uri, "completion", source, "Kind.")["items"]
+    assert {item["label"] for item in items} == {"A", "B"}, items
+    source = "import system; set<int> a=set<int>(); a."
+    change_source(client, uri, source)
+    labels = {item["label"] for item in after(client, uri, "completion", source, "a.")["items"]}
+    assert {"intersection", "union", "difference"} <= labels, labels
+
+
 def check_completion_tokens(client, uri):
     source = """enum Color{Red,Green};
 // Color.
@@ -355,6 +382,7 @@ def main(exe):
             check_enum_hints(client, root)
             check_partial_enums(client, root)
             check_method_scopes(client, (root / "methods.nc").as_uri())
+            check_partial_bodies(client, (root / "partial-bodies.nc").as_uri())
             check_completion_tokens(client, (root / "completion.nc").as_uri())
             check_invalid_positions(client, (root / "positions.nc").as_uri())
             check_shared_module_read(client, root)

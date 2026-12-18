@@ -289,7 +289,9 @@ function value describe its captures with the same names and types as locals.
 Set children follow iteration order within the snapshot and array summaries
 show the declared element type.
 
-The `switch` dispatch maps to the keyword's line. Generated case exits and
+A breakpoint on `switch` stops before evaluating the selector, even when the
+selector starts on another line. Dispatch does not step back to the keyword
+after the selector runs. Generated case exits and
 the final implicit global return have no user stop. Recompile older debug
 images to update those instruction locations.
 

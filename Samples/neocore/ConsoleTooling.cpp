@@ -1518,7 +1518,8 @@ public:
         const auto available = DocumentBuiltins(context);
         std::string module, prefix;
         GetLspCompletionContext(source, module, prefix, cursor);
-        module = LspReceiver(context, module);
+        // 열거형 상수는 타입 이름으로만 찾는다. 인스턴스의 타입 치환은 메서드 조회에만 쓴다.
+        const std::string receiver = LspReceiver(context, module);
 
 		std::ostringstream os;
 		os << "{\"isIncomplete\":false,\"items\":[";
@@ -1550,7 +1551,7 @@ public:
 		{
 			for (const BuiltinInfo& info : available)
 			{
-				if (info.module == module && LspStartsWith(info.name, prefix))
+				if (info.module == receiver && LspStartsWith(info.name, prefix))
 					AppendLspCompletionItem(os, first, emitted, info.name, 3, BuildLspFunctionDetail(info));
 			}
 

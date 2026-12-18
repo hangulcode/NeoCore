@@ -35,6 +35,8 @@ schema. This does not configure DAP execution. See
   The grammar treats `set` and `fn` as identifiers in `Kind.set` and `s.fn`
   and as types in `set<int>` and `fn(int)->void`. An unfinished import leaves
   the next statement highlighted. Its `as` clause can begin on the next line.
+  Type names such as `set`, `fn` and `Vector3` keep their highlighting when
+  the declaration continues on the next line.
 - Compiler diagnostics update for open and changed documents, including unsaved
   text. Imported open documents overlay their saved files. Diagnostic locations
   are translated to original module paths and UTF-16 editor columns.
@@ -42,6 +44,9 @@ schema. This does not configure DAP execution. See
   cursor. For example, if two functions each declare `v`, typing `v.` shows
   methods for the type declared in the current function. Function signatures
   include parameter and return types, including enums from the host schema.
+  Method completion keeps the local scope while editing lambda bodies,
+  switch cases and single-statement `foreach` loops. Enum constants appear
+  on the type (`Kind.A`). A variable of type `Kind` does not expose them.
 - While a delimiter is open or an import is unresolved, the editor still offers
   local enum members and public enums from other resolved direct imports.
   Compiler diagnostics remain visible. Completion skips comments and strings.
@@ -81,7 +86,8 @@ The adapter supports unconditional line breakpoints, continue, pause, step into,
 step over, step out, call stacks, locals and globals, collection expansion,
 variable-name evaluation, and runtime exception details. Imported `.nc` files
 keep their original file/line locations. Set a breakpoint on the `switch`
-keyword to inspect the selector. Stepping skips automatic case exits and the
+keyword to stop before evaluating the selector, including in multiline
+headers. Stepping skips automatic case exits and the
 implicit end of global code.
 
 Expand a function in Locals to see its captured variables with their source

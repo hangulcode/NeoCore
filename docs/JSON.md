@@ -52,7 +52,10 @@ map<string, list<int>> groups =
   [struct field defaults](StaticTyping.md#struct-values)) or the type default, and
   ignore unknown fields. Type mismatches still fail. Reading only a version header
   from an old document is `system.jsonDecodeLenient<Header>(text)` with a struct that
-  declares just that field.
+  declares just that field. The parser checks the syntax of the entire document.
+  Lenient decoding skips undeclared fields before converting numbers to VM values.
+  For example, `{"version":1,"extra":10000000000000000000}` yields version `1`.
+  Declaring `extra` as `int` still produces an int64 range error.
 
 ```nc
 Slot slot = system.jsonDecodeOr<Slot>(text, Slot());

@@ -150,6 +150,9 @@ void CheckLimitLocations()
     }
     RejectAt(fields + "int extra;\n};", 2768, 5, "struct exceeds 2766 fields");
     RejectAt(arguments + "int extra){}", 2768, 5, "function exceeds 2766 parameters");
+    const std::string signature = "fn(\n" + Repeat("int,\n", 2765) + "int";
+    Accept("maximum function type", signature + ")->void callback=null;");
+    RejectAt(signature + ",\nint)->void callback=null;", 2768, 1, "function type exceeds 2766 parameters");
     std::string path = "struct S0{int x;};\n";
     for (int i = 1; i <= 128; ++i)
         path += "struct S" + std::to_string(i) + "{S" + std::to_string(i - 1) + " x;};\n";

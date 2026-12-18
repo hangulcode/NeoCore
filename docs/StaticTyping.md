@@ -68,7 +68,7 @@ They are the same with and without debug information.
 | One identifier | 32,767 UTF-8 bytes | Identifier token |
 | Function slots | 32,767 in addition to the global initializer | Function declaration or source of generated code |
 | Global variable slots | 32,767, including native globals | First declaration over the limit |
-| Function parameters, lambda captures or struct fields | 2,766 per list | First excess name or captured variable |
+| Function parameters (including `fn` types), lambda captures or struct fields | 2,766 per list | First excess parameter, type, capture or field |
 | Relative branch | −32,768 to +32,767 VM instructions from the next instruction | Enclosing control statement |
 
 A literal containing only three-byte Hangul syllables fits up to 10,922 of
@@ -80,7 +80,8 @@ Generated functions occupy the same slots as named functions. A struct
 needs construction and copy helpers and can also have a default initializer.
 A lambda needs a factory and a body. A long branch can exceed its range even
 when each statement is simple. Moving part of the body into a function can
-shorten that branch. See also [nesting and chain limits](#nesting-and-chain-limits)
+shorten that branch. For an `else if` chain the diagnostic points to the `if`
+whose branch exceeded the limit. See also [nesting and chain limits](#nesting-and-chain-limits)
 and [slot and call limits](#slot-and-call-limits).
 
 Encoding, validation, disassembly and debugger stepping must interpret the
@@ -1185,6 +1186,13 @@ Value-typed elements cannot. Map keys and set elements must never be null. Inser
 construction reject null at runtime before storing it, including nullable strings.
 Language element references remain unsupported. Mutable collection types are invariant.
 
+The compiler rejects `==` and `!=` between two collections, including variables
+that refer to the same storage. This applies to `list`, `map`, `set`, `array`
+and `array32`. Comparisons with `null` work on either side. For example,
+`items != null` is valid, but `items != otherItems` is a compile error even
+when `otherItems` currently holds null. Compare elements explicitly when
+the application needs a content comparison.
+
 ```cpp
 list<float> values = [1, 2.5];
 values.resize(4);
@@ -1265,33 +1273,41 @@ The comparator runs synchronously; suspension and time-limited native sort calls
 retain their runtime rejection rules. Struct comparators remain rejected until
 the native callback adapter can provide independent by-value arguments.
 
-List concatenation `a + b` and collection `clone` allocate a new outer container.
+`a.concat(b)` appends the elements of list `b` after those of list `a` in a
+new list. Both lists must have the same element type. Like `clone()`, this
+allocates a new outer container and leaves both inputs unchanged.
 Nested collections retain shared identities. Struct elements are independently
 copied by clone, concatenation, map values, and each added resize fill. Searching
 for a struct with `find`/`contains` is rejected because struct equality is undefined.
 
 After `import system;`, `set<T>()`, `set<T>(typedList)`, or `system.set(typedList)`
 construct a typed set. Sets support `len`, `add`, `remove`, `contains`, `values`,
-`clear`, and `clone`. Union `|`, intersection `&`, and difference `-` return new
-sets of the same type and leave the operands unchanged.
+`clear`, and `clone`. The following methods accept another set of the same
+type and return a new set. Neither input changes.
+
+| Method | Members of the result |
+| --- | --- |
+| `a.union(b)` | Members of either set, with duplicates removed |
+| `a.intersection(b)` | Members common to both sets |
+| `a.difference(b)` | Members of `a` absent from `b` |
+
 `contains`, `add` and `remove` are built-in API calls like every other collection
 method. `contains` returns membership; `add` returns true only for a
 new element, and `remove` returns true only when an element was removed. Receiver
 and element expressions evaluate once, left to right. Rebinding the receiver in
 the element expression does not redirect the operation to the replacement set.
 The existing storage, string normalization, mutation tracking and shared identity
-rules are preserved. Set construction and algebra still use the existing runtime
-and generated helper paths.
+rules are preserved.
 All sets reject null elements, including `set<string>`. This applies to construction,
 `add`, C++/Unity APIs and JSON decoding. A set variable itself may still be null;
 `contains(null)` and `remove(null)` on a non-null string set return false.
 
-List `+=` and set `|=`, `&=` and `-=` are compile errors. Use an explicit
-assignment such as `items = items + more` or `seen = seen | batch` to store
-the new collection. If an operation fails on a null operand, the error names
-the operator and identifies the left or right operand. Non-debug images retain
-the generated function names needed for this diagnostic. Recompile older
-non-debug images to get the same detail.
+The compiler rejects list `+` and `+=` and set `|`, `&`, `-` and their compound
+assignments. It suggests the corresponding method at the operator token.
+To replace a variable, write `items = items.concat(more);` or
+`seen = seen.union(batch);`. A null receiver or `other` argument raises a
+runtime error, including when the receiver is empty. Integer arithmetic and
+bitwise operators are unchanged.
 
 `foreach (T value in collection)` iterates lists, arrays, or sets. Map iteration
 uses `foreach (K key, V value in map)`; use `map.values()` to iterate values alone.

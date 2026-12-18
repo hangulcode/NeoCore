@@ -501,6 +501,8 @@ void CheckSizeLimits()
     reject(globals, 32768, 5, "program exceeds 32767 global variable slots", true);
     const std::string jump = "branch exceeds the jump distance limit (-32768 to 32767 instructions)";
     reject("int c=0;\n  if(c<1){\n" + body + "}", 2, 3, jump, false);
+    reject("int c=0;\nif(c<0){}\nelse if(c<1){\n" + body + "}", 3, 6, jump, true);
+    reject("int c=0;\nif(c<0){\n" + body + "}\nelse if(c<1){}", 2, 1, jump, false);
     reject("int c=0;\nfn()->void f=fn()->void{\n  while(c<1){\n" + body + "}};", 3, 3, jump, true);
 
     // 저장 이미지도 일반 컴파일과 같은 모듈 원본 위치를 사용한다.

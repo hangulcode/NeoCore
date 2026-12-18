@@ -95,6 +95,29 @@ for (int i in 0, values.len()) values[i] += 1;
 foreach (int value in values) print(value);
 ```
 
+Combine collections with methods. Each call creates a new collection, so
+assign the result if you want to replace the original. The corresponding
+binary and compound assignment operators are compile errors.
+
+```nc
+import system;
+list<int> first = [1, 2];
+list<int> second = [2, 3];
+list<int> joined = first.concat(second);
+set<int> a = set<int>(first);
+set<int> b = set<int>(second);
+set<int> both = a.intersection(b);
+set<int> either = a.union(b);
+set<int> onlyFirst = a.difference(b);
+```
+
+`joined` contains `[1, 2, 2, 3]`. The sets contain `{2}`, `{1, 2, 3}` and `{1}`
+respectively. Both arguments must be non-null and have the same type.
+
+Use `items == null` or `null != items` to check for a missing collection.
+Comparing two lists, maps, sets or arrays (including `array32`) with `==` or
+`!=` is a compile error. Compare their elements explicitly when needed.
+
 Structs and vectors copy by value. Collections share storage: assigning a list
 or map does not deep-copy it. Element/key/value types are fixed; heterogeneous
 collections do not gain an implicit dynamic fallback. A map read of a missing key

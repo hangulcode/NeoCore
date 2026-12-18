@@ -383,6 +383,27 @@ def check_switch_lines(dap, root, library):
                        [2, 5, 9], (3, 6))
 
 
+def check_switch_effect(dap, root, library):
+    script = root / "switch-effect.nc"
+    script.write_text("int a=1;\nswitch (\n ++a\n)\n{\ncase 2:\n a+=10;\n}\nprint(a);\n", encoding="utf-8")
+    initialize(dap)
+    reply = launch(dap, script, library, [{"line": 2}])
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    dap.response(dap.request("configurationDone"))
+    stops = []
+    while True:
+        event = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
+        if event["event"] == "terminated":
+            break
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        stops.append((frame["line"], children(dap, 1000)["a"]["value"]))
+        assert len(stops) <= 4, stops
+        assert dap.response(dap.request("next"))["success"]
+    assert stops[0] == (2, "1") and stops[-2:] == [(7, "2"), (9, "12")], stops
+    assert [line for line, _ in stops] == sorted({line for line, _ in stops}), stops
+    dap.exit_cleanly()
+
+
 def stopped_variables(dap, root, library, name, source):
     script = root / (name + ".nc")
     script.write_text(source, encoding="utf-8")
@@ -1028,7 +1049,7 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
-            for check in (check_lambda_end, check_switch_lines, check_captured_values, check_collection_values,
+            for check in (check_lambda_end, check_switch_lines, check_switch_effect, check_captured_values, check_collection_values,
                           check_nan_display, check_stack_pages):
                 check(start(), root, library)
                 checks += 1

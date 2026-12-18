@@ -94,9 +94,9 @@ export bool StringSets() {
     set<string> c = set<string>(["x","y","x"]);
     set<string> d = b.clone();
     d.remove("y");
-    set<string> joined = b | d;
-    set<string> common = b & d;
-    set<string> remaining = b - d;
+    set<string> joined = b.union(d);
+    set<string> common = b.intersection(d);
+    set<string> remaining = b.difference(d);
     return a.len() == 2 && b.len() == 2 && !b.contains(null) && !b.remove(null)
         && c.len() == 2 && joined.len() == 2 && common.len() == 1 && remaining.len() == 1;
 }
@@ -472,6 +472,15 @@ void DecodeVariants(bool debug)
     if (spawn.ok()) Check(spawn.value.asFloat() == 1.0, "lenient decode fills a vector default");
     text("LenientOrError", badType, "$.gold: expected int", "lenient decode still rejects a type mismatch");
     text("LenientOrError", old, "", "lenient decode ignores unknown fields");
+    for (const char* input : {R"({"target":8,"extra":10000000000000000000})",
+                              R"({"extra":1e19,"target":8})",
+                              R"({"target":8,"inventory":{"old":[{"value":-9223372036854775809}]}})"})
+    {
+        text("LenientOrError", input, "", "unknown members do not require VM numeric conversion");
+        Integer(program->Call("LenientTarget", {Scalar::String(input)}), 8, "lenient read keeps the declared field");
+    }
+    text("LenientOrError", R"({"target":10000000000000000000})", "$.target: integer outside int64 range",
+        "a declared integer still has a range check");
     const Result strict = program->Call("Strict", {Scalar::String(missing)});
     Check(!strict.ok() && strict.error.message.find("$.target: missing field") != std::string::npos,
         "strict decode fails with the missing field path: " + strict.error.message);

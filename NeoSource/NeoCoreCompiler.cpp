@@ -820,6 +820,8 @@ private:
     NodeArena* arena_;
     Mode mode_;
 
+    bool EditorEnd() const { return mode_ == Mode::Editor && Peek().kind == TokenKind::End; }
+
     void ReportParseError(const Diagnostic& error) const
     {
         // 편집기 조회는 오류가 많은 문서에서도 커서 위치까지 읽는다. 진단 보고와 개수 제한은 컴파일할 때 적용한다.
@@ -876,7 +878,10 @@ private:
         position_ = next;
         if (topLevel && position_ == first && Peek().kind != TokenKind::End) ++position_;
         std::unique_ptr<Statement> empty(new (arena_) Statement(StatementKind::Empty, tokens_[first]));
-        empty->invalid = true; empty->end = Peek().begin; return empty;
+        empty->invalid = true;
+        // 본문이 미완성인 단일 문장도 마지막 삽입 위치를 감싸야 반복 변수가 보인다.
+        empty->end = Peek().begin + (EditorEnd() || (mode_ == Mode::Editor && At("}")) ? 1 : 0);
+        return empty;
     }
 
     // 자식이 정해진 뒤에 부른다. 연쇄의 안쪽 문장부터 불러야 한다.
@@ -990,7 +995,11 @@ private:
         {
             Expect("(");
             std::vector<TypeId> parameters;
-            if (!At(")")) do { parameters.push_back(ParseType().type); } while (Accept(","));
+            if (!At(")")) do
+            {
+                if (parameters.size() >= MaxCallArguments) Fail(Peek(), "function type exceeds 2766 parameters");
+                parameters.push_back(ParseType().type);
+            } while (Accept(","));
             Expect(")"); Expect("->");
             const TypeSyntax returnType = ParseType();
             result.type = types_.FunctionOf(returnType.type, parameters);
@@ -1156,7 +1165,7 @@ private:
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Switch, at));
             Expect("("); s->expressions.push_back(ParseExpression()); Expect(")");
             Expect("{");
-            while (!At("}"))
+            while (!At("}") && !EditorEnd())
             {
                 const Token label = Peek();
                 if (label.kind == TokenKind::End) Fail(label, "expected '}'");
@@ -1168,16 +1177,17 @@ private:
                 else if (Accept("default")) clause->isDefault = true;
                 else Fail(label, "expected 'case' or 'default' in switch");
                 clause->end = Expect(":").end;
-                while (!At("case") && !At("default") && !At("}"))
+                while (!At("case") && !At("default") && !At("}") && !EditorEnd())
                 {
                     if (Peek().kind == TokenKind::End) Fail(Peek(), "expected '}'");
                     clause->children.push_back(ReadStatement(false));
                     clause->end = clause->children.back()->end;
                 }
+                if (EditorEnd()) clause->end = Peek().begin + 1;
                 MeasureStatement(*clause);
                 s->children.push_back(std::move(clause));
             }
-            s->end = Take().end;
+            s->end = EditorEnd() ? Peek().begin + 1 : Take().end;
             return s;
         }
         if (Accept("import"))
@@ -1333,7 +1343,8 @@ private:
             else
             {
                 if (Accept("=")) s->expressions.push_back(ParseExpression());
-                s->end = Expect(";").end;
+                // 람다 본문을 입력 중이면 외부 선언의 세미콜론도 아직 없다.
+                s->end = EditorEnd() ? Peek().begin + 1 : Expect(";").end;
             }
             return s;
         }
@@ -1456,7 +1467,7 @@ private:
             Expect(")"); Expect("->"); function.declared = ParseType();
             if (!At("{")) Fail(Peek(), "an anonymous function requires a body");
             function.children.push_back(ReadStatement(false));
-            result->end = tokens_[position_ - 1].end;
+            result->end = function.children.back()->end;
             function.end = result->end;
             // 본문 안의 식도 이 람다를 지나 재귀하므로 높이를 이어서 센다.
             MeasureStatement(function);
@@ -1939,7 +1950,7 @@ private:
     bool checkingDefaultArgument_ = false;
     const char* ConstantContext() const { return checkingDefaultArgument_ ? "default arguments" : "const initializers"; }
     const std::string internalPrefix_ = InternalSymbolPrefix();
-    std::set<TypeId> resizeHelpers_, concatHelpers_, unionHelpers_, intersectionHelpers_, differenceHelpers_;
+    std::set<TypeId> resizeHelpers_;
     std::set<TypeId> structListClones_, structMapClones_, structMapValues_, structListResizes_, structListConcats_;
     int functionDepth_ = 0;
     std::vector<Expr*> activeLambdas_;
@@ -2433,10 +2444,27 @@ private:
         return symbol;
     }
 
+    void RejectCollectionOperator(const Token& token, const std::string& op, TypeId left, TypeId right)
+    {
+        std::string message = "operator '" + op + "' is not supported for '"
+            + types_.DiagnosticName(left) + "' and '" + types_.DiagnosticName(right) + "'";
+        if (types_.Get(left).kind == TypeKind::List && (op == "+" || op == "+="))
+            message += "; use list.concat(other)";
+        if (types_.Get(left).kind == TypeKind::Set)
+        {
+            const char* method = op == "&" || op == "&=" ? "intersection" :
+                op == "|" || op == "|=" ? "union" : op == "-" || op == "-=" ? "difference" : nullptr;
+            if (method) message += std::string("; use set.") + method + "(other)";
+        }
+        Fail(token, message);
+    }
+
     TypeId BinaryType(const Token& token, const std::string& op, TypeId left, TypeId right)
     {
-        if (left == right && types_.Get(left).kind == TypeKind::List && op == "+") return left;
-        if (left == right && types_.Get(left).kind == TypeKind::Set && (op == "|" || op == "&" || op == "-")) return left;
+        if (types_.Get(left).kind == TypeKind::List && op == "+")
+            RejectCollectionOperator(token, op, left, right);
+        if (types_.Get(left).kind == TypeKind::Set && (op == "|" || op == "&" || op == "-"))
+            RejectCollectionOperator(token, op, left, right);
         if (op == "..")
         {
             const TypeId other = left == types_.String() ? right : left;
@@ -2483,6 +2511,8 @@ private:
         }
         if (op == "==" || op == "!=")
         {
+            if (IsCollection(left) && IsCollection(right))
+                RejectCollectionOperator(token, op, left, right);
             if (left != types_.Void() && right != types_.Void() && (left == right || numeric != InvalidType))
                 return types_.Bool();
             Fail(token, "equality operands have incompatible types");
@@ -2715,7 +2745,7 @@ private:
             Fail(member.token, member.op == "sort" ? "native sort of struct values requires a value-copy callback adapter"
                 : "struct equality is not supported by collection search");
         expression.type = SignatureResult(signature);
-        // 구조체 원소는 값으로 복사해야 한다. 아래 세 경우는 원소마다 복제하는 스크립트 헬퍼로 내린다.
+        // 구조체 원소는 값으로 복사해야 하므로 원소마다 복제하는 스크립트 헬퍼로 내린다.
         if (list && member.op == "resize")
         {
             if (count == 1)
@@ -2734,6 +2764,12 @@ private:
                 resizeHelpers_.insert(receiver.type);
                 expression.callName += "_typed_" + std::to_string(receiver.type);
             }
+            return;
+        }
+        if (list && member.op == "concat" && IsStruct(element))
+        {
+            structListConcats_.insert(element);
+            expression.callName = internalPrefix_ + "concat_" + std::to_string(element);
             return;
         }
         if ((list || map) && member.op == "clone" && IsStruct(element))
@@ -3204,30 +3240,7 @@ private:
             FormatEnum(expression.children[0]);
             FormatEnum(expression.children[1]);
         }
-        if (types_.Get(expression.type).kind == TypeKind::List && expression.op == "+")
-        {
-            expression.callName = internalPrefix_ + "concat";
-            const TypeId element = types_.Get(expression.type).element;
-            if (IsStruct(element))
-            {
-                structListConcats_.insert(element);
-                structListClones_.insert(element);
-                expression.callName += "_" + std::to_string(element);
-            }
-            else
-            {
-                concatHelpers_.insert(expression.type);
-                expression.callName += "_typed_" + std::to_string(expression.type);
-            }
-        }
-        else if (types_.Get(expression.type).kind == TypeKind::Set)
-        {
-            if (expression.op == "|") { unionHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "union"; }
-            else if (expression.op == "&") { intersectionHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "intersection"; }
-            else { differenceHelpers_.insert(expression.type); expression.callName = internalPrefix_ + "difference"; }
-            expression.callName += "_typed_" + std::to_string(expression.type);
-        }
-        else if (expression.op == "*" && types_.IsNumeric(expression.children[0]->type) && IsArithmeticVector(expression.children[1]->type))
+        if (expression.op == "*" && types_.IsNumeric(expression.children[0]->type) && IsArithmeticVector(expression.children[1]->type))
         {
             Convert(*expression.children[0], types_.Float());
             expression.callName = Intrinsic("v" + std::to_string(VectorSize(expression.type)) + "rmul", expression.token.line);
@@ -3266,8 +3279,7 @@ private:
         {
             const TypeKind kind = types_.Get(target.type).kind;
             if (kind == TypeKind::List || kind == TypeKind::Set)
-                Fail(expression.token, "operator '" + expression.op + "' is not supported for '"
-                    + types_.DiagnosticName(target.type) + "' and '" + types_.DiagnosticName(source.type) + "'");
+                RejectCollectionOperator(expression.token, expression.op, target.type, source.type);
             const TypeId computed = BinaryType(expression.token, expression.op.substr(0, expression.op.size() - 1), target.type, source.type);
             if (!types_.CanAssign(target.type, computed)) Fail(expression.token, "compound assignment would narrow its result");
         }
@@ -5068,22 +5080,6 @@ private:
             result += "if(n<0)n=0;var old=a" + ApiMethodText("list", "len") + "();a" + ApiMethodText("list", "reserve") + "(n);if(n<old){a"
                 + ApiMethodText("list", "resize") + "(n);}else{for(var i in old,n){a" + ApiMethodText("list", "append") + "(fill);}}}";
         }
-        const std::set<TypeId>* collections[] = { &concatHelpers_, &unionHelpers_, &intersectionHelpers_, &differenceHelpers_ };
-        const char* names[] = { "concat", "union", "intersection", "difference" };
-        const std::string listClone = ApiMethodText("list", "clone"), setClone = ApiMethodText("set", "clone");
-        const std::string bodies[] = {
-            "var r=a" + listClone + "();foreach(var v in b)r" + ApiMethodText("list", "append") + "(v);return r;}",
-            "var r=a" + setClone + "();foreach(var v in b)r" + ApiMethodText("set", "add") + "(v);return r;}",
-            "var r=a" + setClone + "();foreach(var v in a)if(!b" + ApiMethodText("set", "contains") + "(v))r" + ApiMethodText("set", "remove") + "(v);return r;}",
-            "var r=a" + setClone + "();foreach(var v in b)r" + ApiMethodText("set", "remove") + "(v);return r;}" };
-        for (std::size_t operation = 0; operation < 4; ++operation)
-            for (TypeId type : *collections[operation])
-            {
-                const std::string name = internalPrefix_ + names[operation] + "_typed_" + std::to_string(type);
-                result += HelperDefinition(name, type, {{"a", type}, {"b", type}});
-                HelperStorage(name, "r", type); HelperStorage(name, "v", types_.Get(type).element);
-                result += bodies[operation];
-            }
         for (TypeId type : structListClones_)
         {
             const std::string name = internalPrefix_ + "clonelist_" + std::to_string(type);
@@ -5122,8 +5118,10 @@ private:
             const std::string name = internalPrefix_ + "concat_" + std::to_string(type);
             const TypeId list = types_.ListOf(type);
             result += HelperDefinition(name, list, {{"a", list}, {"b", list}});
-            HelperStorage(name, "r", list); HelperStorage(name, "v", type);
-            result += "var r=" + internalPrefix_ + "clonelist_" + std::to_string(type) + "(a);foreach(var v in b)r" + ApiMethodText("list", "append") + "(" + Helper("clone", type) + "(v));return r;}";
+            HelperStorage(name, "r", list); HelperStorage(name, "i", types_.Int());
+            // 새 리스트에만 구조체 복사본을 넣는다. 중첩된 참조 필드는 공유한다.
+            result += "var r=a" + ApiMethodText("list", "concat") + "(b);for(var i in 0,r"
+                + ApiMethodText("list", "len") + "())r[i]=" + Helper("clone", type) + "(r[i]);return r;}";
         }
         for (const Expr* lambda : lambdas_)
         {

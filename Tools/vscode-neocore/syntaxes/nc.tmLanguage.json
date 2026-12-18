@@ -44,6 +44,10 @@
       "match": "(?<!\\.)\\b(?:Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?!in\\b)[A-Za-z_({])"
     },
     {
+      "match": "(?:^|(?<=[;{(<,:]|->|public|export|const))\\s*(set|fn|coroutine|Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*)?$)",
+      "captures": { "1": { "name": "storage.type.neocore" } }
+    },
+    {
       "begin": "\\bimport\\b",
       "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
       "end": ";|(?=[{}])|^",

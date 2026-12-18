@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 #include "NeoStringLimits.h"
 #include "NeoCoreTypes.h"
 #include <string>
@@ -11,6 +11,7 @@ struct JsonDecodeTarget
 {
     const NeoCore::TypeRegistry& types;
     NeoCore::TypeId root;
+    bool lenient;
 };
 
 struct JsonResult

@@ -49,6 +49,21 @@ async function main() {
     ["for (int JobPool in 0, 3) print(JobPool);", ["int"]],
     ["map<string, list<Vector3>> points; set /* gap */ <int> ids;", ["map", "string", "list", "Vector3", "set", "int"]]
   ]) assert.deepStrictEqual(scopedWords(line, typeScope), types, line);
+  for (const [head, tail, name] of [
+    ["set", "<int> ids;", "set"],
+    ["  fn /* type */", "(int)->int f;", "fn"],
+    ["Vector3 // unit", "position;", "Vector3"],
+    ["export JobPool", "pool;", "JobPool"],
+    ["void F(coroutine", "<fn()->void> task) {}", "coroutine"]
+  ]) {
+    const first = grammar.tokenizeLine(head, tm.INITIAL);
+    assert(first.tokens.some(t => t.scopes.includes(typeScope) && head.slice(t.startIndex, t.endIndex) === name), head);
+    const next = grammar.tokenizeLine(tail, first.ruleStack);
+    assert.deepStrictEqual(next.tokens, grammar.tokenizeLine(tail, tm.INITIAL).tokens, tail);
+  }
+  for (const identifier of ["Kind.set", "s.fn", "s.Vector3", "int JobPool"]) {
+    assert(!scopedWords(identifier, typeScope).includes(identifier.split(/[ .]/).pop()), identifier);
+  }
   const typeHead = grammar.tokenizeLine("map<string,", tm.INITIAL);
   const typeTail = grammar.tokenizeLine("  Vector3> values; int JobPool = 1;", typeHead.ruleStack);
   assert.deepStrictEqual(typeTail.tokens.filter(t => t.scopes.includes(typeScope)).map(t => t.startIndex), [2, 19]);

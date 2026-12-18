@@ -3301,8 +3301,9 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	if (receiver && receiver->GetType() == VAR_NONE)
 	{
 		const std::string name = CNeoVM::ApiName(index);
-		// 복제는 왼쪽 피연산자에, 교집합의 contains는 오른쪽 피연산자에 적용한다.
-		if (TryReportNullCollectionOperand(name == "set.contains")) return false;
+		// 이전 이미지의 연산자 도우미가 호출하는 메서드에만 피연산자 진단을 적용한다.
+		if ((name == "list.clone" || name == "set.clone" || name == "set.contains") &&
+			TryReportNullCollectionOperand(name == "set.contains")) return false;
 		SetErrorFormat("cannot call '%s' on a null %s", name.c_str(), name.substr(0, name.find('.')).c_str());
 		return false;
 	}

@@ -1040,7 +1040,7 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
     const char* genericSources[] = {
         "export bool Probe(bool a,bool b){return a==b;}",
         "export bool Probe(string a,string b){return a<b;}",
-        "export bool Probe(list<int> a,list<int> b){return a==b||a==null;}"
+        "export bool Probe(list<int> a,list<int> b){return a==null||null!=b;}"
     };
     for (const char* source : genericSources)
     {
@@ -1056,7 +1056,7 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
         std::vector<uint8_t> image;
         const Error error = runtime->CompileToBytecode(desc, image);
         Check(error.ok() && CountTyped(Operations(image)) == 0,
-            "bool string and reference equality retain generic operations");
+            "bool, string and collection null comparisons retain generic operations");
     }
 
     struct RangeShape { const char* condition; bool fused; };

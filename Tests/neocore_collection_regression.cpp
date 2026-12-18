@@ -295,57 +295,109 @@ static void CheckRejections(bool debug)
 static void CheckOperatorDiagnostics(bool debug)
 {
     using namespace NeoCore;
-    const struct { const char* type; const char* op; } rejected[] = {
-        {"list<int>", "+="}, {"set<int>", "|="}, {"set<int>", "&="}, {"set<int>", "-="}
-    };
-    for (const auto& test : rejected)
+    for (const std::string type : {"list<int>", "map<string, int>", "set<int>", "array<int>", "array32<float>"})
     {
-        const std::string type = test.type;
-        const std::string source = "import system;\nvoid Bad(" + type + " a," + type + " b){\na " + test.op + " b;\n}";
-        Error error;
-        auto program = Program::Compile(source, error, "compound.nc", debug);
-        const std::string expected = std::string("operator '") + test.op + "' is not supported for '" + type + "' and '" + type + "'";
-        Check(!program && error.message.find(expected) != std::string::npos &&
-            error.sourceName == "compound.nc" && error.line == 3 && error.column == 3,
-            "reject " + expected + " at the operator: " + error.message);
+        for (const std::string op : {"==", "!="})
+        {
+            Error error;
+            const std::string source = "bool Same(" + type + " a," + type + " b){\nreturn a " + op + " b;\n}";
+            const std::string expected = "operator '" + op + "' is not supported for '" + type + "' and '" + type + "'";
+            Check(!Program::Compile(source, error, "compare.nc", debug) && error.message.find(expected) != std::string::npos &&
+                error.line == 2 && error.column == 10, "reject " + type + " comparison at " + op + ": " + error.message);
+        }
+        const std::string source = "export int Probe(){" + type + " a=null;"
+            "return a==null && null==a && !(a!=null) && !(null!=a) ? 1 : 0;}";
+        ExpectInt(source.c_str(), 1, "keep null comparisons on both sides", debug);
     }
-
-    const struct { const char* type; const char* op; const char* value; const char* kind; } operators[] = {
-        {"list<int>", "+", "[1]", "list"}, {"list<Item>", "+", "[Item(1)]", "list"},
-        {"set<int>", "|", "set<int>([1])", "set"}, {"set<int>", "&", "set<int>([1])", "set"},
-        {"set<int>", "-", "set<int>([1])", "set"}
+    ExpectInt("export int Probe(){list<int> a=[1];return a!=null && null!=a && !(a==null) && !(null==a) ? 1 : 0;}",
+        1, "non-null collection comparisons", debug);
+    ExpectInt("export int Probe(){return (6&3)*100+(6|3)*10+(6-3);}", 273, "integer operators unchanged", debug);
+    const struct { const char* type; const char* op; const char* method; const char* value; } methods[] = {
+        {"list<int>", "+", "concat", "[1]"}, {"list<Item>", "+", "concat", "[Item(1)]"},
+        {"set<int>", "|", "union", "set<int>([1])"}, {"set<int>", "&", "intersection", "set<int>([1])"},
+        {"set<int>", "-", "difference", "set<int>([1])"}
     };
-    for (const auto& test : operators)
+    for (const auto& test : methods)
     {
-        const std::string type = test.type;
-        const std::string source = "import system;\nstruct Item{int n;};\nvoid Combine(" + type + " a," + type +
-            " b){\n" + type + " c=a " + test.op + " b;\n}\nexport void Left(){Combine(null," + test.value +
-            ");}\nexport void Right(){Combine(" + test.value + ",null);}";
+        const std::string type = test.type, kind = type.substr(0, type.find('<'));
+        const std::string method = kind + "." + test.method;
+        const std::string prefix = "import system;\nstruct Item{int n;};\n";
         Error error;
-        auto program = Program::Compile(source, error, "operators.nc", debug);
-        Check(bool(program), "compile collection operator: " + error.message);
+        for (const char* suffix : {"", "="})
+        {
+            const std::string op = std::string(test.op) + suffix;
+            const std::string bad = prefix + "void Bad(" + type + " a," + type + " b){\na " + op + " b;\n}";
+            auto program = Program::Compile(bad, error, "operator.nc", debug);
+            const std::string expected = "operator '" + op + "' is not supported for '" + type + "' and '" + type + "'";
+            Check(!program && error.message.find(expected) != std::string::npos &&
+                error.message.find(method + "(other)") != std::string::npos &&
+                error.sourceName == "operator.nc" && error.line == 4 && error.column == 3,
+                "reject " + expected + " at the operator: " + error.message);
+        }
+        const std::string mismatch = prefix + "void Bad(" + type + " a," + kind + "<string> b){a." + test.method + "(b);}";
+        Check(!Program::Compile(mismatch, error, "mismatch.nc", debug) && error.message.find(method) != std::string::npos,
+            "reject incompatible " + method + " argument");
+        const std::string empty = kind == "list" ? "[]" : "set<int>()";
+        const std::string source = prefix + "int Combine(" + type + " a," + type + " b){\n" + type + " c=a." +
+            test.method + "(b);\nreturn c.len();}\nexport int Left(){return Combine(null," + test.value +
+            ");}\nexport int Right(){return Combine(" + test.value + ",null);}\nexport int Empty(){return Combine(" +
+            empty + ",null);}\nexport int Both(){return Combine(" + test.value + "," + test.value + ");}";
+        auto program = Program::Compile(source, error, "methods.nc", debug);
+        Check(bool(program), "compile " + method + ": " + error.message);
         if (!program) continue;
         std::vector<std::uint8_t> bytes;
-        Check(program->SaveImage(bytes, error), "save collection operator: " + error.message);
+        Check(program->SaveImage(bytes, error), "save " + method + ": " + error.message);
         for (int image = 0; image != 2; ++image)
         {
             if (image) program = Program::LoadImage(bytes, error);
-            Check(bool(program), "load collection operator: " + error.message);
+            Check(bool(program), "load " + method + ": " + error.message);
             if (!program) break;
-            for (int right = 0; right != 2; ++right)
+            const auto both = program->Call("Both");
+            Check(both.ok() && both.value.asInt() == (kind == "list" ? 2 : method == "set.difference" ? 0 : 1),
+                "same members in " + method + ": " + both.error.message);
+            for (const char* name : {"Left", "Right", "Empty"})
             {
-                const Result result = program->Call(right ? "Right" : "Left");
-                const std::string expected = std::string(right ? "right" : "left") + " operand of " + test.kind +
-                    " operator '" + test.op + "' is null";
+                const Result result = program->Call(name);
+                const std::string expected = std::string(name) == "Left" ? "cannot call '" + method + "' on a null " + kind
+                    : method + ": argument 'other' cannot be null";
                 const Error& failure = result.error;
                 Check(!result.ok() && failure.message.find(expected) != std::string::npos &&
                     failure.message.find("$neocore_") == std::string::npos && failure.stackTrace.size() == 2 &&
-                    (!debug || (failure.sourceName == "operators.nc" && failure.line == 4 &&
-                        failure.stackTrace[0].line == 4 && failure.stackTrace[1].line == (right ? 7 : 6))),
+                    (!debug || (failure.sourceName == "methods.nc" && failure.line == 4 && failure.stackTrace[0].line == 4)),
                     type + " " + expected + ": " + failure.message);
             }
         }
     }
+
+    ExpectInt(R"(
+import system;
+enum E{A,B,C};
+export int Probe(){
+    set<E> a=set<E>([E.A,E.B]);
+    set<E> b=set<E>([E.B,E.C]);
+    set<E> u=a.union(b);
+    set<E> i=a.intersection(b);
+    set<E> d=a.difference(b);
+    if(!u.contains(E.C) || !i.contains(E.B) || !d.contains(E.A))return -1;
+    if(a.difference(a).len()!=0 || a.intersection(set<E>()).len()!=0)return -2;
+    u.clear();i.clear();d.clear();
+    return a.len()*10+b.len();
+}
+)", 22, "set methods preserve enum types and input sets", debug);
+    ExpectInt(R"(
+struct Inner{int n;};
+struct Row{Inner field; list<int> shared;};
+export int Probe(){
+    list<Row> a=[Row(Inner(1),[2])];
+    list<Row> b=[Row(Inner(3),[4])];
+    list<Row> c=a.concat(b);
+    if(c[0].field.n!=1 || c[1].field.n!=3)return -1;
+    c[0].field.n=9;c[1].field.n=8;c[1].shared[0]=5;
+    return a[0].field.n*100+b[0].field.n*10+b[0].shared[0];
+}
+)", 135, "concat copies struct fields and shares nested lists", debug);
+    ExpectInt("export int Probe(){list<int> a=[1,2];a=a.concat(a);return a.len()*10+a[3];}",
+        42, "concat handles self assignment", debug);
 
     const struct { const char* statement; const char* message; } direct[] = {
         {"list<int> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
