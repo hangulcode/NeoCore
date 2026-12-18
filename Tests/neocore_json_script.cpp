@@ -299,6 +299,12 @@ export string Sorted(){map<string,int> value={"z":2,"a":1};return system.jsonEnc
     Check(bool(program),"compile encode variants: "+error.message);
     std::vector<std::uint8_t> image;
     Check(program->SaveImage(image,error),"save encode variant image");
+    const double infinity = std::numeric_limits<double>::infinity();
+    const struct Nonfinite { double number; const char* reason; } rejected[] = {
+        {std::numeric_limits<double>::quiet_NaN(), "non-finite float (NaN)"},
+        {infinity, "non-finite float (+Infinity)"},
+        {-infinity, "non-finite float (-Infinity)"}
+    };
     for(int pass=0;pass<2;++pass)
     {
         if(pass) program=Program::LoadImage(image,error);
@@ -310,14 +316,23 @@ export string Sorted(){map<string,int> value={"z":2,"a":1};return system.jsonEnc
         Check(shared.ok() && shared.value.asString() == R"({"left":[],"right":[]})",
             "sharing a collection between sibling fields is valid");
         auto other=program->CreateInstance(error);
-        for(double number:{std::numeric_limits<double>::quiet_NaN(),std::numeric_limits<double>::infinity(),-std::numeric_limits<double>::infinity()})
+        for(const Nonfinite& item:rejected)
         {
-            const auto value=program->Call("Try",{Scalar::Float(number)});
+            const auto input=Scalar::Float(item.number);
+            const auto value=program->Call("Try",{input});
             Completed(value,"nonfinite encode failure is a value");
             Check(value.value.kind()==Scalar::Kind::Null,"failed encode returns actual null");
             const auto reason=program->Call("Error");
             Completed(reason,"encode error text");
-            Check(reason.value.asString().find("$.values[1]:")==0,"encode failure retains its JSON path");
+            Check(reason.value.asString()==std::string("$.values[1]: ")+item.reason,
+                "encode failure reports path and value: "+reason.value.asString());
+            const std::string expected=std::string("$: ")+item.reason;
+            const auto strict=program->Call("Strict",{input});
+            Check(!strict.ok() && strict.error.message.find(expected)!=std::string::npos,
+                "strict encode reports the offending number: "+strict.error.message);
+            Check(program->Call("Error").value.asString()==expected,"strict encode records the same reason");
+            const auto text=program->ToJson(input,error);
+            Check(text.empty() && error.message==expected,"host encoder reports the same reason: "+error.message);
             const auto isolated=other->Call("Error");
             Check(isolated.ok() && isolated.value.asString().empty(),"JSON error state belongs to the caller instance");
         }
@@ -329,8 +344,10 @@ export string Sorted(){map<string,int> value={"z":2,"a":1};return system.jsonEnc
         Check(null.ok() && null.value.kind()==Scalar::Kind::String && null.value.asString()=="null","encoded JSON null differs from failed encode");
         const auto sorted=program->Call("Sorted");
         Check(sorted.ok() && sorted.value.asString()=="{\"a\":1,\"z\":2}","OrNull accepts sortKeys");
-        const auto strict=program->Call("Strict",{Scalar::Float(std::numeric_limits<double>::infinity())});
-        Check(!strict.ok(),"strict jsonEncode remains a runtime error");
+        const float components[]={1.0f,-std::numeric_limits<float>::infinity(),0.0f};
+        const auto vectorText=program->ToJson(Scalar::Vector(Scalar::Kind::Vector3,components),error);
+        Check(vectorText.empty() && error.message=="$[1]: non-finite float (-Infinity)",
+            "host encoder reports the vector component index: "+error.message);
     }
     for(const char* source:{"system.jsonEncodeOrNull(1);","import system;system.jsonEncodeOrNull();",
         "import system;system.jsonEncodeOrNull(1,1);","import system;system.jsonEncodeOrNull(fn()->int{return 1;});"})

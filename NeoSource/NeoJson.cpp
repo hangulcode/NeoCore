@@ -10,6 +10,11 @@
 #include <stdexcept>
 
 namespace NeoScript { namespace JsonInternal {
+const char* NonFiniteFloatReason(double number) {
+    if (std::isnan(number)) return "non-finite float (NaN)";
+    return std::signbit(number) ? "non-finite float (-Infinity)" : "non-finite float (+Infinity)";
+}
+
 size_t AppendPathKey(char* buffer, size_t capacity, size_t used, const std::string& key) {
     if (used >= capacity) return used;
     auto first = [](unsigned char c) { return c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c >= 128; };
@@ -177,7 +182,7 @@ struct Encoder {
         switch (v.GetType()) {
         case VAR_INT: return yyjson_mut_sint(doc, v._int);
         case VAR_FLOAT: {
-            if (!std::isfinite(v._float)) return Fail(path, "non-finite float");
+            if (!std::isfinite(v._float)) return Fail(path, NonFiniteFloatReason(v._float));
             auto* number = yyjson_mut_real(doc, v._float);
             return number;
         }

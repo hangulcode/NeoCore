@@ -256,8 +256,13 @@ and no extra field. The error names the first missing or unknown field.
 Functions, native object IDs, coroutine handles and builtin service handles are
 not JSON data. Script calls reject unsupported types recursively during compilation,
 including an empty collection of functions or a struct containing a map with
-`int` keys. Nonfinite scalar/vector output is rejected. Nesting is bounded and
-cyclic collections cannot be serialized. Set decoding applies set uniqueness.
+`int` keys. Encoding rejects non-finite numbers and reports the JSON path,
+including the component index for vectors. The reason identifies the value as
+`NaN`, `+Infinity` or `-Infinity`. For example, a failed save can report
+`$.player.health: non-finite float (NaN)` through `system.jsonError()`.
+
+Nesting is bounded and cyclic collections cannot be serialized. Set decoding
+applies set uniqueness.
 All sets reject null elements, including `set<string>`. `[null]` fails at `$[0]`;
 a null set value itself is still allowed. Lists and map values with reference types
 continue to preserve null elements.

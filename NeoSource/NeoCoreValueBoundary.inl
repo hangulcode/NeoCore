@@ -445,8 +445,9 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
     case TypeKind::Int: if(data.kind==ValueKind::Int) return value; break;
     case TypeKind::Float:
         if(data.kind==ValueKind::Int) { data.kind=ValueKind::Float; data.number=static_cast<double>(data.integer); }
-        if(data.kind==ValueKind::Float && std::isfinite(data.number)) return MakeValue(runtime,data,lifetime);
-        break;
+        if(data.kind!=ValueKind::Float) break;
+        if(!std::isfinite(data.number)) throw fail(NeoScript::JsonInternal::NonFiniteFloatReason(data.number));
+        return MakeValue(runtime,data,lifetime);
     case TypeKind::Bool: if(data.kind==ValueKind::Bool) return value; break;
     case TypeKind::String: if(data.kind==ValueKind::String) return value; break;
     case TypeKind::Vector2:
@@ -475,7 +476,8 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
         const auto result=MakeCollection(runtime,ValueKind::List,ArrayStorage::Int64,lifetime);
         for(std::size_t i=0;i<count;++i)
         {
-            if(!std::isfinite(data.vector[i])) throw fail("cannot encode nonfinite vector components");
+            if(!std::isfinite(data.vector[i]))
+                throw JsonErrorAt(path,AppendJsonIndex(path,pathLength,i),NeoScript::JsonInternal::NonFiniteFloatReason(data.vector[i]));
             ValueData component; component.kind=ValueKind::Float; component.number=data.vector[i];
             if(!ValueAppend(result,MakeValue(runtime,component,lifetime))) throw fail("could not encode JSON vector");
         }
