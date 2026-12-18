@@ -331,6 +331,10 @@ void NumericTextConversions(bool debug)
     NeoCore::Error error;
     auto program=NeoCore::Program::Compile(
         "import system;"
+        "int savedInt=0;float savedFloat=0.0;"
+        "export void SaveInt(string s){savedInt=int(s);}"
+        "export void SaveFloat(string s){savedFloat=float(s);}"
+        "export bool Saved(){return savedInt==42 && savedFloat==1.25;}"
         "export int ToInt(string s){return int(s);}"
         "export float ToFloat(string s){return float(s);}"
         "export int IntOr(string s,int d){return system.intOr(s,d);}"
@@ -342,6 +346,18 @@ void NumericTextConversions(bool debug)
         error,"numeric-text.nc",debug);
     Check(bool(program),"compile numeric text conversions: "+error.message);
     if (!program) return;
+
+    // 변환과 대입을 한 명령으로 합쳐도 오류가 나면 이전 전역값을 유지한다.
+    Check(program->Call("SaveInt",{Scalar::String("42")}).ok() &&
+        program->Call("SaveFloat",{Scalar::String("1.25")}).ok(),"initialize conversion destinations");
+    const Scalar invalidInputs[]={Scalar::String("bad"),Scalar::String("1e400"),Scalar::Null()};
+    for (const Scalar& input:invalidInputs)
+    {
+        Check(!program->Call("SaveInt",{input}).ok(),"reject failed int assignment");
+        Check(!program->Call("SaveFloat",{input}).ok(),"reject failed float assignment");
+        const auto saved=program->Call("Saved");
+        Check(saved.ok() && saved.value.asBool(),"conversion failures preserve both destinations");
+    }
 
     struct IntCase { const char* text; long long value; };
     const IntCase ints[]={

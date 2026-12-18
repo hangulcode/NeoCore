@@ -326,70 +326,54 @@ std::string CNeoVMWorker::ToString(ValueRef v1)
 	}
 	return "null";
 }
-NS_INT CNeoVMWorker::ToInt(ValueRef v1)
+// 변환 명령의 목적지가 대입 대상 자체일 수 있다. 문자열 변환에 성공한 뒤에만 값을 쓴다.
+void CNeoVMWorker::ConvertToIntSlow(VarInfo* dst, ValueRef src)
 {
-	switch (v1.GetType())
+	switch (src.GetType())
 	{
-	case VAR_INT:
-		return v1->_int;
-	case VAR_FLOAT:
-		return NeoFloatToInt(v1->_float);
 	case VAR_BOOL:
-		return v1->_bl ? 1 : 0;
+		dst->_int = src->_bl ? 1 : 0;
+		return;
 	case VAR_NONE:
-		// int(value)가 받는 타입 중 null이 될 수 있는 것은 string뿐이다.
 		SetErrorFormat(RTE_CONVERT_NULL_TEXT, "int");
-		return 0;
+		return;
 	case VAR_STRING:
 	{
-		const std::string& text = v1->_str->_str;
-		std::int64_t value = 0;
+		const std::string& text = src->_str->_str;
+		NS_INT value = 0;
 		const NumberTextStatus status = ParseIntTextStrict(text.data(), text.size(), value);
-		if (status != NumberTextStatus::Ok) SetNumberTextError(status == NumberTextStatus::OutOfRange, text, "int");
-		return value;
+		if (status == NumberTextStatus::Ok) dst->_int = value;
+		else SetNumberTextError(status == NumberTextStatus::OutOfRange, text, "int");
+		return;
 	}
-	case VAR_FP_NATIVE:
-		return -1;
-	case VAR_ARRAY:
-		return -1;
-	case VAR_MAP:
-		return -1;
 	default:
-		break;
+		dst->_int = -1;
+		return;
 	}
-	return -1;
 }
-NS_FLOAT CNeoVMWorker::ToFloat(ValueRef v1)
+void CNeoVMWorker::ConvertToFloatSlow(VarInfo* dst, ValueRef src)
 {
-	switch (v1.GetType())
+	switch (src.GetType())
 	{
-	case VAR_INT:
-		return (NS_FLOAT)v1->_int;
-	case VAR_FLOAT:
-		return v1->_float;
 	case VAR_BOOL:
-		return v1->_bl ? (NS_FLOAT)1 : (NS_FLOAT)0;
+		dst->_float = src->_bl ? 1 : 0;
+		return;
 	case VAR_NONE:
 		SetErrorFormat(RTE_CONVERT_NULL_TEXT, "float");
-		return 0;
+		return;
 	case VAR_STRING:
 	{
-		const std::string& text = v1->_str->_str;
-		double value = 0;
+		const std::string& text = src->_str->_str;
+		NS_FLOAT value = 0;
 		const NumberTextStatus status = ParseFloatTextStrict(text.c_str(), text.size(), value);
-		if (status != NumberTextStatus::Ok) SetNumberTextError(status == NumberTextStatus::OutOfRange, text, "float");
-		return value;
+		if (status == NumberTextStatus::Ok) dst->_float = value;
+		else SetNumberTextError(status == NumberTextStatus::OutOfRange, text, "float");
+		return;
 	}
-	case VAR_FP_NATIVE:
-		return -1;
-	case VAR_ARRAY:
-		return -1;
-	case VAR_MAP:
-		return -1;
 	default:
-		break;
+		dst->_float = -1;
+		return;
 	}
-	return -1;
 }
 // 진단에는 문자열 앞부분만 싣는다. UTF-8 글자 중간에서 자르지 않는다.
 void CNeoVMWorker::SetNumberTextError(bool outOfRange, const std::string& text, const char* target)

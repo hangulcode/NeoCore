@@ -113,13 +113,15 @@ NEOS_NOINLINE bool handle_TOSTRING(const SVMOperation& OP) {
 // 숫자는 공통 변환의 타입 분기를 피한다. 목적지는 숫자 슬롯이라 payload만 쓴다.
 NEOS_FORCEINLINE void ConvertToInt(VarInfo* dst, ValueRef src) {
     const VAR_TYPE type = src.GetType();
-    dst->_int = type == VAR_INT ? src->_int :
-        type == VAR_FLOAT ? NeoFloatToInt(src->_float) : ToInt(src);
+    if (type == VAR_INT) dst->_int = src->_int;
+    else if (type == VAR_FLOAT) dst->_int = NeoFloatToInt(src->_float);
+    else ConvertToIntSlow(dst, src);
 }
 NEOS_FORCEINLINE void ConvertToFloat(VarInfo* dst, ValueRef src) {
     const VAR_TYPE type = src.GetType();
-    dst->_float = type == VAR_INT ? static_cast<NS_FLOAT>(src->_int) :
-        type == VAR_FLOAT ? src->_float : ToFloat(src);
+    if (type == VAR_INT) dst->_float = static_cast<NS_FLOAT>(src->_int);
+    else if (type == VAR_FLOAT) dst->_float = src->_float;
+    else ConvertToFloatSlow(dst, src);
 }
 
 NEOS_FORCEINLINE bool handle_TOINT(const SVMOperation& OP) {

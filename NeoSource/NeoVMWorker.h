@@ -641,8 +641,8 @@ private:
     bool FinishPropertyTransfer(int argSP_Vars);
 
 	static std::string ToString(ValueRef v1);
-	NS_INT ToInt(ValueRef v1);
-	NS_FLOAT ToFloat(ValueRef v1);
+	void ConvertToIntSlow(VarInfo* dst, ValueRef src);
+	void ConvertToFloatSlow(VarInfo* dst, ValueRef src);
 
 	void CltInsert(ValueRef pClt, ValueRef pArray, ValueRef pValue, const SVMOperation* write = nullptr);
 	void CommitRefVector(ValueRef value);
