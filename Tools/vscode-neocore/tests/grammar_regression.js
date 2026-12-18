@@ -29,7 +29,31 @@ async function main() {
   const importHead = grammar.tokenizeLine("import readings /* split */", tm.INITIAL);
   const importTail = grammar.tokenizeLine(" as library; p.as;", importHead.ruleStack);
   assert.deepStrictEqual(importTail.tokens.filter(token => token.scopes.includes(controlScope)).map(token => token.startIndex), [1]);
+  for (const unfinished of ["import", "import math", "import math // unfinished", "import readings as", "import readings as local"]) {
+    const broken = grammar.tokenizeLine(unfinished, tm.INITIAL);
+    const line = "  int afterBrokenImport = 1;";
+    const next = grammar.tokenizeLine(line, broken.ruleStack);
+    assert.deepStrictEqual(next.tokens, grammar.tokenizeLine(line, tm.INITIAL).tokens, unfinished);
+  }
+  const typeScope = "storage.type.neocore";
+  for (const [line, types] of [
+    ["enum Kind { Zero, set, fn, Vector3, JobPool = 4 };", []],
+    ["struct S { int set; int fn; int Vector3; };", ["int", "int", "int"]],
+    ["Kind.set; s.fn; Kind.Vector3; s.JobPool; s.fn(1);", []],
+    ["int coroutine = 1; int JobPool = 2; print(JobPool);", ["int", "int"]],
+    ["set<int> ids; coroutine<fn(int)->void> task;", ["set", "int", "coroutine", "fn", "int", "void"]],
+    ["JobPool pool; list<JobResult> results; Vector3 v = Vector3(1, 2, 3);", ["JobPool", "list", "JobResult", "Vector3", "Vector3"]],
+    ["fn(Vector3, Quaternion)->Vector3 transform;", ["fn", "Vector3", "Quaternion", "Vector3"]],
+    ["fn(int JobPool)->Vector3 { return Vector3(0,0,0); }", ["fn", "int", "Vector3", "Vector3"]],
+    ["system.jsonDecode /* target */ <Vector3>(data); list< /* type */ JobResult> rows;", ["Vector3", "list", "JobResult"]],
+    ["for (int JobPool in 0, 3) print(JobPool);", ["int"]],
+    ["map<string, list<Vector3>> points; set /* gap */ <int> ids;", ["map", "string", "list", "Vector3", "set", "int"]]
+  ]) assert.deepStrictEqual(scopedWords(line, typeScope), types, line);
+  const typeHead = grammar.tokenizeLine("map<string,", tm.INITIAL);
+  const typeTail = grammar.tokenizeLine("  Vector3> values; int JobPool = 1;", typeHead.ruleStack);
+  assert.deepStrictEqual(typeTail.tokens.filter(t => t.scopes.includes(typeScope)).map(t => t.startIndex), [2, 19]);
   const functionScope = "entity.name.function.neocore";
+  assert.deepStrictEqual(scopedWords("system.set(values); coroutine.resume(task);", functionScope), ["set", "resume"]);
   for (const method of ["jsonDecode", "jsonDecodeOr", "jsonDecodeLenient", "jsonDecodeLenientOr"]) {
     assert.deepStrictEqual(scopedWords("system." + method + " /* type */ <map<string,list<int>>>(data)", functionScope), [method]);
   }

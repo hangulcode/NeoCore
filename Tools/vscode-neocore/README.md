@@ -32,6 +32,9 @@ schema. This does not configure DAP execution. See
 - `.nc` syntax highlighting and snippets use explicit types, typed collections,
   structs, and `fn(...) -> T` function values. Removed `var`, `fun`, and public
   `int32`/`float32` scalar declarations are highlighted as invalid.
+  The grammar treats `set` and `fn` as identifiers in `Kind.set` and `s.fn`
+  and as types in `set<int>` and `fn(int)->void`. An unfinished import leaves
+  the next statement highlighted. Its `as` clause can begin on the next line.
 - Compiler diagnostics update for open and changed documents, including unsaved
   text. Imported open documents overlay their saved files. Diagnostic locations
   are translated to original module paths and UTF-16 editor columns.
@@ -51,6 +54,12 @@ schema. This does not configure DAP execution. See
 
 Run **NeoCore: Create Launch Config**, open a `.nc` file, then press F5. Ctrl+F5
 uses the same typed compilation path without stopping at breakpoints.
+On Windows the launch provider also accepts `.NC`, `.Nc` and `.nC`. Other
+platforms require `.nc`.
+
+Starting a NeoCore session clears previous **NeoCore Debug** compile errors
+and preserves language server diagnostics in the Problems panel. Editing or
+closing a file clears its debug errors.
 
 ```json
 {
@@ -102,6 +111,8 @@ host schema; engine-specific bindings require that engine's typed host integrati
 ## Regression checks
 
 ```sh
+npm ci --prefix Tools/vscode-neocore
+npm run test:grammar --prefix Tools/vscode-neocore
 node --check Tools/vscode-neocore/src/extension.js
 node Tools/vscode-neocore/tests/extension_regression.js Build/neocore/bin/Release/neocore.exe
 python Tests/debug_adapter_regression.py Build/neocore/bin/Release/neocore.exe

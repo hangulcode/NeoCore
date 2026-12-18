@@ -19,7 +19,13 @@ async function run(executable) {
   fs.writeFileSync(sourcePath, source);
   const uri = (text) => ({ fsPath: fileURLToPath(text), toString: () => text });
   const document = { languageId: "neocore", uri: uri(pathToFileURL(sourcePath).toString()), version: 1, getText: () => source };
-  const diagnostics = new Map();
+  const otherPath = path.join(directory, "other.nc");
+  const otherSource = "int a=missingA;\nint b=missingB;\n";
+  fs.writeFileSync(otherPath, otherSource);
+  const other = { ...document, uri: uri(pathToFileURL(otherPath).toString()), getText: () => otherSource };
+  const collections = [];
+  const messages = (doc) => collections.flatMap(collection =>
+    Array.from(collection.get(doc.uri.toString()) || [], diagnostic => diagnostic.message));
   const providers = {};
   const commands = {};
   const noop = () => ({ dispose() {} });
@@ -27,15 +33,26 @@ async function run(executable) {
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ uri: uri(pathToFileURL(directory).toString()) }],
-      textDocuments: [document],
+      textDocuments: [document, other],
       getConfiguration: () => ({ get: (key, fallback) => key.endsWith("Path") ? executable : key === "maxDiagnostics" ? 7 : fallback }),
       onDidChangeConfiguration: noop,
-      onDidOpenTextDocument: noop, onDidChangeTextDocument: noop, onDidCloseTextDocument: noop
+      onDidOpenTextDocument: noop,
+      onDidChangeTextDocument: handler => { providers.change = handler; return noop(); },
+      onDidCloseTextDocument: handler => { providers.close = handler; return noop(); }
     },
     window: { activeTextEditor: { document }, showErrorMessage: (message) => { throw new Error(message); } },
     commands: { registerCommand: (name, handler) => { commands[name] = handler; return noop(); }, executeCommand: noop },
     languages: {
-      createDiagnosticCollection: () => ({ set: (key, values) => diagnostics.set(key.toString(), values), clear: () => diagnostics.clear(), dispose() {} }),
+      createDiagnosticCollection: () => {
+        const diagnostics = new Map();
+        collections.push(diagnostics);
+        return {
+          set: (key, values) => diagnostics.set(key.toString(), values),
+          delete: key => diagnostics.delete(key.toString()),
+          clear: () => diagnostics.clear(),
+          dispose() {}
+        };
+      },
       registerCompletionItemProvider: (_, provider) => { providers.completion = provider; return noop(); },
       registerSignatureHelpProvider: (_, provider) => { providers.signature = provider; return noop(); },
       registerHoverProvider: (_, provider) => { providers.hover = provider; return noop(); }
@@ -43,7 +60,8 @@ async function run(executable) {
     debug: {
       registerDebugConfigurationProvider: (_, provider) => { providers.debug = provider; return noop(); },
       registerDebugAdapterDescriptorFactory: (_, provider) => { providers.adapter = provider; return noop(); },
-      onDidStartDebugSession: noop, onDidReceiveDebugSessionCustomEvent: noop
+      onDidStartDebugSession: handler => { providers.start = handler; return noop(); },
+      onDidReceiveDebugSessionCustomEvent: handler => { providers.debugEvent = handler; return noop(); }
     },
     Uri: { parse: uri, file: (file) => uri(pathToFileURL(file).toString()) },
     CompletionItemKind: { Text: 0 }, DiagnosticSeverity: { Error: 0 },
@@ -89,7 +107,43 @@ async function run(executable) {
     assert.strictEqual(adapter.command, executable);
     assert.strictEqual(adapter.args[0], "--dap");
     assert(commands["neoCore.createLaunchConfig"] && commands["neoCore.openSettings"]);
-    assert.strictEqual(diagnostics.get(document.uri.toString()).length, 0);
+    assert(collections.some(collection => collection.has(document.uri.toString())));
+    assert.deepStrictEqual(messages(document), []);
+    const errors = messages(other);
+    assert.strictEqual(errors.length, 2, JSON.stringify(errors));
+    assert(errors.every(message => message.includes("unknown variable")), JSON.stringify(errors));
+    const session = { type: "neocore" };
+    providers.start(session);
+    assert.deepStrictEqual(messages(other), errors);
+    providers.debugEvent({ session, event: "neoCoreCompileError", body: {
+      source: { path: otherPath }, line: 1, column: 1, message: "debug compile error"
+    } });
+    providers.start({ type: "other" });
+    assert.deepStrictEqual(messages(other).sort(), [...errors, "debug compile error"].sort());
+    providers.start(session);
+    await providers.hover.provideHover(document, { line: 2, character: 13 });
+    assert.deepStrictEqual(messages(other), errors);
+
+    const compileError = { session, event: "neoCoreCompileError", body: { source: { path: sourcePath }, message: "outdated" } };
+    providers.debugEvent(compileError);
+    providers.change({ document });
+    assert.deepStrictEqual(messages(document), []);
+    providers.debugEvent(compileError);
+    providers.close(document);
+    assert.deepStrictEqual(messages(document), []);
+    assert.deepStrictEqual(messages(other), errors);
+
+    assert.throws(() => providers.debug.resolveDebugConfiguration(undefined, { type: "neocore" }), /needs a program path/);
+    for (const suffix of [".NC", ".Nc", ".nC", ".txt", ".nc.bak"]) {
+      const program = path.join(directory, "ProgramCase" + suffix);
+      fs.writeFileSync(program, source);
+      const resolve = () => providers.debug.resolveDebugConfiguration(vscode.workspace.workspaceFolders[0], { ...config, program });
+      if (process.platform === "win32" && suffix.toLowerCase() === ".nc") {
+        assert.strictEqual(resolve().program, program);
+      } else {
+        assert.throws(resolve, /requires a \.nc file/);
+      }
+    }
     assert.deepStrictEqual(Array.from(spawned[0][1]), ["--lsp", "--max-errors", "7"]);
   } finally {
     moduleObject.exports.deactivate();

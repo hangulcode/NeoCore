@@ -4,7 +4,8 @@ const path = require("path");
 const { spawn } = require("child_process");
 const vscode = require("vscode");
 
-let diagnosticCollection;
+let lspDiagnostics;
+let debugDiagnostics;
 let languageClient;
 
 function resolveVariables(value, folder) {
@@ -114,17 +115,14 @@ class NeoCoreDebugConfigurationProvider {
     }
 
     config.program = resolveVariables(config.program, folder);
-    config.cwd = resolveVariables(config.cwd || "${workspaceFolder}", folder);
-    config.libPath = resolveVariables(config.libPath, folder) || path.join(config.cwd || path.dirname(config.program), "Lib");
-    config.adapterPath = findAdapterPath(this.context, folder, config.adapterPath);
-
-    if (config.program && path.extname(config.program) !== ".nc") {
-      vscode.window.showErrorMessage("NeoCore debugging requires a .nc file.");
+    if (!config.program) {
+      vscode.window.showErrorMessage("NeoCore debug launch needs a program path.");
       return undefined;
     }
 
-    if (!config.program) {
-      vscode.window.showErrorMessage("NeoCore debug launch needs a program path.");
+    const extension = path.extname(config.program);
+    if ((process.platform === "win32" ? extension.toLowerCase() : extension) !== ".nc") {
+      vscode.window.showErrorMessage("NeoCore debugging requires a .nc file.");
       return undefined;
     }
 
@@ -133,6 +131,9 @@ class NeoCoreDebugConfigurationProvider {
       return undefined;
     }
 
+    config.cwd = resolveVariables(config.cwd || "${workspaceFolder}", folder);
+    config.libPath = resolveVariables(config.libPath, folder) || path.join(config.cwd || path.dirname(config.program), "Lib");
+    config.adapterPath = findAdapterPath(this.context, folder, config.adapterPath);
     if (!config.adapterPath || !fs.existsSync(config.adapterPath)) {
       vscode.window.showErrorMessage(
         "NeoCore debug adapter was not found. Build the NeoCore console (root NeoCore.sln) or set neoCore.debugAdapterPath."
@@ -403,7 +404,7 @@ function toSignatureHelp(result) {
 }
 
 function setLspDiagnostics(params) {
-  if (!diagnosticCollection || !params?.uri) return;
+  if (!lspDiagnostics || !params?.uri) return;
   const diagnostics = (params.diagnostics || []).map((item) => {
     const start = item.range.start;
     const end = item.range.end;
@@ -411,11 +412,11 @@ function setLspDiagnostics(params) {
     value.source = "NeoCore";
     return value;
   });
-  diagnosticCollection.set(vscode.Uri.parse(params.uri), diagnostics);
+  lspDiagnostics.set(vscode.Uri.parse(params.uri), diagnostics);
 }
 
 function setCompileDiagnostic(body) {
-  if (!diagnosticCollection || !body || !body.source || !body.source.path) {
+  if (!debugDiagnostics || !body || !body.source || !body.source.path) {
     return;
   }
 
@@ -425,15 +426,16 @@ function setCompileDiagnostic(body) {
   const uri = vscode.Uri.file(body.source.path);
   const range = new vscode.Range(line, column, line, column + 1);
   const diagnostic = new vscode.Diagnostic(range, message, vscode.DiagnosticSeverity.Error);
-  diagnostic.source = "NeoCore";
+  diagnostic.source = "NeoCore Debug";
 
-  diagnosticCollection.set(uri, [diagnostic]);
+  debugDiagnostics.set(uri, [diagnostic]);
 }
 
 function activate(context) {
   if (!vscode.workspace.isTrusted) return;
-  diagnosticCollection = vscode.languages.createDiagnosticCollection("neocore");
-  context.subscriptions.push(diagnosticCollection);
+  lspDiagnostics = vscode.languages.createDiagnosticCollection("neocore");
+  debugDiagnostics = vscode.languages.createDiagnosticCollection("neocore-debug");
+  context.subscriptions.push(lspDiagnostics, debugDiagnostics);
 
   context.subscriptions.push(
     vscode.debug.registerDebugConfigurationProvider(
@@ -499,15 +501,17 @@ function activate(context) {
   );
   context.subscriptions.push(
     vscode.workspace.onDidChangeTextDocument((event) => {
-      if (isNeoCoreDocument(event.document) && languageClient) {
-        languageClient.changeDocument(event.document);
+      if (isNeoCoreDocument(event.document)) {
+        debugDiagnostics.delete(event.document.uri);
+        languageClient?.changeDocument(event.document);
       }
     })
   );
   context.subscriptions.push(
     vscode.workspace.onDidCloseTextDocument((document) => {
-      if (isNeoCoreDocument(document) && languageClient) {
-        languageClient.closeDocument(document);
+      if (isNeoCoreDocument(document)) {
+        debugDiagnostics.delete(document.uri);
+        languageClient?.closeDocument(document);
       }
     })
   );
@@ -522,7 +526,7 @@ function activate(context) {
   context.subscriptions.push(
     vscode.debug.onDidStartDebugSession((session) => {
       if (session.type === "neocore") {
-        diagnosticCollection.clear();
+        debugDiagnostics.clear();
       }
     })
   );
@@ -541,7 +545,8 @@ function activate(context) {
       if (!event.affectsConfiguration("neoCore")) return;
       if (languageClient) languageClient.dispose();
       languageClient = undefined;
-      diagnosticCollection.clear();
+      lspDiagnostics.clear();
+      debugDiagnostics.clear();
       startLanguageClient(context);
     })
   );
@@ -553,9 +558,8 @@ function deactivate() {
     languageClient.dispose();
     languageClient = undefined;
   }
-  if (diagnosticCollection) {
-    diagnosticCollection.dispose();
-  }
+  lspDiagnostics?.dispose();
+  debugDiagnostics?.dispose();
 }
 
 module.exports = {

@@ -20,24 +20,44 @@
       "match": "\\b(public|export|const)\\b"
     },
     {
+      "begin": "(?:(?<!\\.)\\b(list|map|array|array32|set|coroutine)|\\b(jsonDecode(?:Lenient)?(?:Or)?))\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*<)",
+      "beginCaptures": {
+        "1": { "name": "storage.type.neocore" },
+        "2": { "name": "entity.name.function.neocore" }
+      },
+      "end": "(>)|(?=[;{}])",
+      "endCaptures": { "1": { "name": "keyword.operator.neocore" } },
+      "patterns": [{ "include": "#typeArguments" }]
+    },
+    {
+      "begin": "(?<!\\.)\\bfn\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*\\()",
+      "beginCaptures": { "0": { "name": "storage.type.neocore" } },
+      "end": "\\)|(?=[;{}])",
+      "patterns": [{ "include": "#typeArguments" }]
+    },
+    {
       "name": "storage.type.neocore",
-      "match": "\\b(void|int|float|bool|string|list|map|set|array|array32|fn|coroutine|Vector2|Vector3|Vector4|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b"
+      "match": "\\b(?:void|int|float|bool|string|list|map|array|array32)\\b"
+    },
+    {
+      "name": "storage.type.neocore",
+      "match": "(?<!\\.)\\b(?:Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?!in\\b)[A-Za-z_({])"
     },
     {
       "begin": "\\bimport\\b",
       "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
-      "end": ";|(?=[{}])",
+      "end": ";|(?=[{}])|^",
       "patterns": [
         { "include": "#comments" },
         {
           "begin": "[A-Za-z_][A-Za-z0-9_]*",
-          "end": "(?=[;{}])",
+          "end": "(?=[;{}])|^(?!\\s*as\\b)",
           "patterns": [
             { "include": "#comments" },
             {
               "begin": "\\bas\\b",
               "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
-              "end": "(?=[;{}])",
+              "end": "(?=[;{}])|^",
               "patterns": [{ "include": "#comments" }]
             }
           ]
@@ -58,7 +78,7 @@
     },
     {
       "name": "entity.name.function.neocore",
-      "match": "\\b(?:jsonDecode(?:Lenient)?(?:Or)?(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*<)|[A-Za-z_][A-Za-z0-9_]*(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*\\())"
+      "match": "\\b[A-Za-z_][A-Za-z0-9_]*(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*\\()"
     },
     {
       "name": "keyword.operator.neocore",
@@ -66,6 +86,15 @@
     }
   ],
   "repository": {
+    "typeArguments": {
+      "patterns": [
+        {
+          "match": "(?:^|(?<=<|\\(|,|->|\\*/))\\s*(Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b",
+          "captures": { "1": { "name": "storage.type.neocore" } }
+        },
+        { "include": "$self" }
+      ]
+    },
     "stringEscape": {
       "name": "constant.character.escape.neocore",
       "match": "\\\\(?:u[0-9A-Fa-f]{4}|.)"
