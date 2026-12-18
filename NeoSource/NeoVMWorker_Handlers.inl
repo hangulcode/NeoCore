@@ -42,14 +42,6 @@ NEOS_FORCEINLINE void MakeConcatPiece(ConcatPiece& piece, ValueRef value)
     piece.size = piece.storage.size();
     piece.chars = utf_string::UTF8_LENGTH(piece.storage);
 }
-// 두 조각을 이은 글자 수는 조각 글자 수의 합이다. 단, 오른쪽이 이어지는 바이트(10xxxxxx)로 시작하면 왼쪽 끝의
-// 불완전한 글자와 합쳐질 수 있으므로 그때만 다시 센다(-1).
-NEOS_FORCEINLINE int ConcatChars(int leftChars, const ConcatPiece& right)
-{
-    if (right.size != 0 && (static_cast<u8>(right.data[0]) & 0xC0) == 0x80) return -1;
-    return leftChars + right.chars;
-}
-
 // 목적지가 참조 하나뿐인 일반 문자열이면 그 버퍼를 다시 쓴다. `s = s .. x` 는 뒤에 붙이기만 하므로 반복 누적이
 // 길이에 비례하는 복사·할당 없이 끝난다. 오른쪽 피연산자가 목적지 자신이면(`s = x .. s`) 일반 경로로 간다.
 // 참조가 둘 이상이거나 정규(인터닝) 문자열이면 다른 소유자가 보고 있으므로 새 문자열을 만든다.
@@ -69,9 +61,8 @@ NEOS_FORCEINLINE void ConcatenateStrings(ValueRef result, ValueRef first, ValueR
         MakeConcatPiece(right, second);
         if (first.GetType() == VAR_STRING && first->_str == own)
         {
-            CheckRuntimeStringGrowth(own->_str.size(), right.size);
+            const int chars = CheckedConcatChars(own->_str.size(), own->_StringLen, right.data, right.size, right.chars);
             ReserveConcat(own->_str, own->_str.size() + right.size);
-            const int chars = ConcatChars(own->_StringLen, right);
             own->_str.append(right.data, right.size);
             own->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(own->_str);
         }
@@ -79,11 +70,10 @@ NEOS_FORCEINLINE void ConcatenateStrings(ValueRef result, ValueRef first, ValueR
         {
             ConcatPiece left;
             MakeConcatPiece(left, first);
-            CheckRuntimeStringGrowth(left.size, right.size);
+            const int chars = CheckedConcatChars(left.size, left.chars, right.data, right.size, right.chars);
             ReserveConcat(own->_str, left.size + right.size);
             own->_str.assign(left.data, left.size);
             own->_str.append(right.data, right.size);
-            const int chars = ConcatChars(left.chars, right);
             own->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(own->_str);
         }
         own->_hash = 0;
@@ -92,7 +82,7 @@ NEOS_FORCEINLINE void ConcatenateStrings(ValueRef result, ValueRef first, ValueR
     ConcatPiece left, right;
     MakeConcatPiece(left, first);
     MakeConcatPiece(right, second);
-    _pVM->Var_SetStringConcat(result, left.data, left.size, right.data, right.size, ConcatChars(left.chars, right));
+    _pVM->Var_SetStringConcat(result, left.data, left.size, left.chars, right.data, right.size, right.chars);
 }
 
 NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& OP) {

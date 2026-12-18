@@ -1,6 +1,7 @@
 ﻿#include "NeoCore.h"
 #include "NeoCoreApi.h"
 #include "NeoCoreCompiler.h"
+#include "NeoStringLimits.h"
 
 #include <clocale>
 #include <cmath>
@@ -143,6 +144,19 @@ void Runtime(const std::string& source, bool success, bool debug)
     const auto result=program->Call("Probe");
     Check(result.ok()==success && !result.suspended(),"runtime result: "+result.error.message+" source: "+source);
     if (!success && debug) Check(result.error.line>0,"runtime failure keeps its source location");
+}
+
+// 버퍼를 실제로 할당하지 않고 연결 직전의 바이트 수와 글자 수로 한도를 확인한다.
+void ConcatLimits()
+{
+    using NeoScript::CheckedConcatChars;
+    Check(CheckedConcatChars(INT_MAX-1,INT_MAX-1,"x",1,1)==INT_MAX,"concat at the byte limit");
+    Check(CheckedConcatChars(3,1,"x",1,1)==2,"concat counts characters separately from bytes");
+    Check(CheckedConcatChars(1,1,"\x80",1,1)==-1,"concat recounts a split UTF-8 sequence");
+    bool rejected=false;
+    try { CheckedConcatChars(INT_MAX,INT_MAX,"x",1,1); }
+    catch (const std::length_error& e) { rejected=std::string(e.what())=="string byte length exceeds limit"; }
+    Check(rejected,"reject a byte beyond the limit before adding character counts");
 }
 
 // 호스트에서 길이를 지정해 넘긴 문자열의 NUL과 그 뒤의 글자가 반환값에도 남는지 확인한다.
@@ -544,6 +558,7 @@ int main()
     NeoCore::StaticCompileResult result;
     Check(!NeoCore::CompileStaticSource("Vector3 v;int i=0;print(v[i]);",result),
         "unsupported dynamic vector indexing remains a compile error");
+    ConcatLimits();
     EmbeddedNulStrings(false);
     EmbeddedNulStrings(true);
     RegexReplacementBoundaries();

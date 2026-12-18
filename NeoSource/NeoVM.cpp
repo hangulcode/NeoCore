@@ -606,9 +606,10 @@ void CNeoVM::Var_SetStringA(ValueRef d, const std::string& str)
 	d.SetType(VAR_STRING);
 	d->_str = value;
 }
-void CNeoVM::Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, const char* right, size_t rightSize, int chars)
+void CNeoVM::Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, int leftChars,
+	const char* right, size_t rightSize, int rightChars)
 {
-	CheckRuntimeStringGrowth(leftSize, rightSize);
+	const int chars = CheckedConcatChars(leftSize, leftChars, right, rightSize, rightChars);
 	// 입력을 복사한 임시 문자열 없이 최종 저장소를 채운다. 목적지는 완성 뒤에 해제하여
 	// 자기 자신과의 연결 및 할당 실패에서도 원래 값과 입력의 수명을 보존한다.
 	StringInfo* value = m_sPool_String.Receive();
@@ -628,7 +629,6 @@ void CNeoVM::Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, 
 		m_sPool_String.Confer(value);
 		throw;
 	}
-	// 호출자가 경계가 안전함을 확인했으면 조각 글자 수의 합을 쓰고, 아니면 다시 센다.
 	value->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(value->_str);
 	++m_sAllocStats.strings;
 	if (d.IsAllocType()) Var_Release(d);

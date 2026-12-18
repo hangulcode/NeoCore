@@ -73,4 +73,13 @@ inline void CheckRuntimeStringGrowth(size_t current, size_t additional)
 	if (additional > static_cast<size_t>(INT_MAX) - current)
 		throw std::length_error("string byte length exceeds limit");
 }
+
+// 글자 수는 바이트 수를 넘지 않는다. 바이트 한도를 먼저 확인해야 int 덧셈도 안전하다.
+inline int CheckedConcatChars(size_t leftSize, int leftChars, const char* right, size_t rightSize, int rightChars)
+{
+	CheckRuntimeStringGrowth(leftSize, rightSize);
+	// 이어지는 바이트가 왼쪽의 불완전한 글자와 합쳐질 수 있으면 연결 후 다시 센다.
+	if (rightSize && (static_cast<unsigned char>(right[0]) & 0xC0) == 0x80) return -1;
+	return leftChars + rightChars;
+}
 }
