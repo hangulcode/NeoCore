@@ -784,8 +784,9 @@ public:
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
     // arena 가 있으면 노드를 거기서 받는다. 노드는 arena 보다 먼저 소멸해야 한다.
     Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr,
-        Mode mode = Mode::Compile)
-        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode) {}
+        Mode mode = Mode::Compile, std::map<std::size_t, TypeId>* editorConstructors = nullptr)
+        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode),
+          editorConstructors_(editorConstructors) {}
 
     TypeId ReadEditorType()
     {
@@ -843,6 +844,7 @@ private:
     Recovery* recovery_;
     NodeArena* arena_;
     Mode mode_;
+    std::map<std::size_t, TypeId>* editorConstructors_;
 
     bool EditorEnd() const { return mode_ == Mode::Editor && Peek().kind == TokenKind::End; }
 
@@ -1338,7 +1340,10 @@ private:
             s->end = Expect(";").end;
             return s;
         }
-        const bool arrayConstructor = (At("array") || At("array32") || At("set")) && Peek(1).text == "<" && Peek(3).text == ">" && Peek(4).text == "(";
+        // 편집 중에는 모듈 별칭이 붙은 열거형도 원래 이름으로 남아 있다.
+        const std::size_t close = mode_ == Mode::Editor && Peek(3).text == "." ? 5 : 3;
+        const bool arrayConstructor = (At("array") || At("array32") || At("set")) && Peek(1).text == "<" &&
+            Peek(close).text == ">" && Peek(close + 1).text == "(";
         if (At("public") || At("export") || At("const") || At("fn") || At("list") || At("map") || (At("coroutine") && Peek(1).text == "<") || ((At("array") || At("array32") || At("set")) && !arrayConstructor) || (FindType(Peek().text) != InvalidType && (Peek(1).kind == TokenKind::Identifier || Peek(1).text == "?" || Peek(1).text == "&"))
             || UnknownTypeDeclarationAhead())
         {
@@ -1531,8 +1536,11 @@ private:
         }
         else if (At("array") || At("array32") || At("set"))
         {
+            const std::size_t constructor = position_;
             const TypeSyntax type = ParseType();
             if (!At("(")) Fail(token, "a collection constructor requires arguments in parentheses");
+            // 인자나 뒷문장이 아직 미완성이어도 검사된 생성자 타입은 문서에서 재사용한다.
+            if (editorConstructors_) (*editorConstructors_)[constructor] = type.type;
             result.reset(new (arena_) Expr(ExprKind::Name, token));
             result->constructorType = type.type;
             result->end = type.end;
@@ -6018,6 +6026,7 @@ struct EditorSnapshot
     Lexer::CommentRanges comments;
     std::vector<StaticDeclaration> declarations;
     ModuleEnumHints localSymbols;
+    std::map<std::size_t, TypeId> constructors;
     std::map<std::string, TypeId> imported, functions;
     std::vector<std::unique_ptr<Statement>> statements;
     std::vector<const Statement*> globals;
@@ -6048,7 +6057,7 @@ struct EditorSnapshot
         std::set<std::string> known = predefinedTypes;
         for (const auto& type : types.NamedTypes()) known.insert(type.first);
         ScanStaticDeclarations(source, tokens, known, declarations);
-        try { statements = Parser(tokens, types, nullptr, &arena, Parser::Mode::Editor).Read(); }
+        try { statements = Parser(tokens, types, nullptr, &arena, Parser::Mode::Editor, &constructors).Read(); }
         catch (const Diagnostic&) { return; }
         for (const auto& s : statements)
         {
@@ -6119,7 +6128,7 @@ struct EditorSnapshot
         if (memberBegin && *memberBegin != std::string::npos) prefix.swap(context.prefix);
         auto visible = inputs;
         if (!visible.modules && !localSymbols.members.empty()) visible.modules = &localSymbols;
-        BuildEditorResults(types, lookup.receiverTypes, lookup.Variables(), visible, signatureHelp, context);
+        BuildEditorResults(types, lookup.receiverTypes, lookup.Variables(), constructors, first, visible, signatureHelp, context);
         if (memberBegin && *memberBegin != std::string::npos) prefix.swap(context.prefix);
         return true;
     }

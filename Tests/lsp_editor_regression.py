@@ -489,6 +489,15 @@ def check_editor_api(client, root):
         return {i["label"]: i["detail"] for i in result["items"]} if method == "completion" else result
 
     assert "string value" in query("map<string,int> m; m.keys().")["append"]
+    for source, index, label in (
+        ("array<float>(", 0, "int size = 0"),
+        ("array32<int> a = array32<int>(64, ", 1, "int fill = 0"),
+        ("import system; set<string>(", 0, "list<string> values (optional)"),
+        ("void Use(array<float> a){} Use(array<float>(3, ", 1, "float fill = 0.0"),
+    ):
+        info = query(source, "signatureHelp")
+        assert info and info["activeParameter"] == index, (source, info)
+        assert info["signatures"][0]["parameters"][index]["label"] == label, (source, info)
     for close in ("", ")"):
         source = "void F(map<string,int> m){\n m.keys().append(" + close + "\n int x = 0;\n}"
         change_source(client, uri, source)

@@ -51,6 +51,43 @@ static void Receivers()
     Check(!AnalyzeStaticEditor("\"x.\"", 3, {}, false, c), "string");
 }
 
+static void CollectionConstructors()
+{
+    Check(Query("array<float>(", true).signature.detail == "array<float>(int size = 0, float fill = 0.0)", "array signature");
+    const auto a = Query("void Run(){array32<int> pixels = array32<int>(128, ", true);
+    Check(a.signature.name == "array32" && a.activeParameter == 1 &&
+        a.signature.parameters == std::vector<std::string>{"int size = 0", "int fill = 0"}, "compact array fill");
+    Check(Query("import system; set<string>(", true).signature.detail ==
+        "set<string>(list<string> values (optional))", "set initializer");
+    Check(Query("enum Tone { Dark, Light }; array<Tone>(", true).signature.detail ==
+        "array<Tone>(int size = 0, Tone fill = Tone(0))", "enum default");
+    for (const auto& item : std::vector<std::pair<std::string, std::string>>{
+        {"array<bool>", "bool fill = false"}, {"array<Vector2>", "Vector2 fill = Vector2()"},
+        {"array<Vector3>", "Vector3 fill = Vector3()"}, {"array<Vector4>", "Vector4 fill = Vector4()"},
+        {"array<Quaternion>", "Quaternion fill = Quaternion()"}, {"array32<float>", "float fill = 0.0"}})
+    {
+        const auto c = Query(item.first + "(max(1, 2), ", true);
+        Check(c.activeParameter == 1 && c.signature.parameters.size() == 2 && c.signature.parameters[1] == item.second,
+            item.first);
+    }
+    const std::string outer = "void Use(array<float> a, int n){} Use(";
+    Check(Query(outer + "array<float>(", true).signature.name == "array", "inner constructor");
+    const auto resumed = Query(outer + "array<float>(2, 0.5), ", true);
+    Check(resumed.signature.name == "Use" && resumed.activeParameter == 1, "resume outer call");
+    for (const auto& invalid : {"array<string>(", "array32<bool>(", "set<float>("})
+        Check(Query(outer + invalid, true).signature.name.empty(), invalid);
+    Check(Query("array<float>()", true).signature.name.empty(), "closed constructor");
+    Check(Query("import system; system.jsonDecode<array<int>>(", true).signature.name == "jsonDecode", "nested generic type");
+    StaticEditorDocument doc;
+    const std::string text = "int n = 1;\narray<float> x = array<float>(n, );";
+    doc.Open(text, 1);
+    StaticEditorContext c;
+    Check(doc.Analyze(text.find('(') + 1, true, c) && c.signature.name == "array" && c.activeParameter == 0,
+        "cached constructor");
+    Check(doc.Analyze(text.find(')'), true, c) && c.signature.name == "array" && c.activeParameter == 1 &&
+        doc.Stats().fullParses == 1, "cached fill");
+}
+
 static void IncompleteStatement()
 {
     const std::string start = "void F(map<string,int> m){\n m.keys().append(";
@@ -131,6 +168,10 @@ static void Modules()
     Check(Detail(Query(prefix + "p.IDs().", false, inputs), "pop") == "int list.pop()", "import result");
     Check(Detail(Query(prefix + "p.Label x;x.", false, inputs), "text") == "string text", "field");
     Check(Query(prefix + "p.Ink.", false, inputs).candidates.size() == 2, "enum");
+    Check(Query(prefix + "array<p.Ink>(", true, inputs).signature.detail ==
+        "array<p.Ink>(int size = 0, p.Ink fill = p.Ink(0))", "imported enum array");
+    Check(Query(prefix + "set<p.Ink>(", true, inputs).signature.detail ==
+        "set<p.Ink>(list<p.Ink> values (optional))", "imported enum set");
     StaticEditorDocument doc;
     doc.Open(prefix + "p.IDs().", 1);
     StaticEditorContext c;
@@ -239,7 +280,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Receivers(); IncompleteStatement(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
+        else { Receivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

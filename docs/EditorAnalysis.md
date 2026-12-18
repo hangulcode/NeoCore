@@ -42,6 +42,10 @@ optional imported function results still work.
   `signature.parameters` and the zero-based `activeParameter`. An empty
   signature name means there is no known call. In `m.try_get("id", ` the
   active parameter is 1 and its label is `out int value`.
+- Signature help also covers `array<T>`, `array32<T>` and `set<T>` constructors.
+  For example, at `array<float>(16, ` the active label is `float fill = 0.0`.
+  A set accepts an optional `list<T>` initializer. Closing a nested constructor
+  restores the enclosing call's signature.
 - Incomplete calls, indexing and field chains use the types that can be
   established at the cursor. An unknown inner call hides the outer signature.
   Comments suppress results. Strings suppress completion while preserving

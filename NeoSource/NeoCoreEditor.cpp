@@ -46,7 +46,10 @@ static std::size_t ActiveCall(const std::vector<std::string>& words, int& parame
         else if (word == "<")
         {
             const auto* api = i && Identifier(words[i - 1]) ? FindCoreApi(OwnerBefore(words, i - 1), words[i - 1]) : nullptr;
-            if (api && !api->typeParameters.empty()) stack.push_back({'<', i, 0});
+            // 컬렉션 생성자는 API 테이블에 없다. 잘못된 원소 타입도 바깥 함수의 인자 안내를 가린다.
+            const bool constructor = i && (i < 2 || words[i - 2] != ".") &&
+                (words[i - 1] == "array" || words[i - 1] == "array32" || words[i - 1] == "set");
+            if (constructor || (api && !api->typeParameters.empty())) stack.push_back({'<', i, 0});
             else if (!stack.empty() && stack.back().kind == '<') stack.push_back({'<', 0, 0});
         }
         else if (word == ">" || word == ">>")
@@ -114,10 +117,36 @@ struct Results
         const std::vector<std::string>& parameters, const std::string& generic = "")
     {
         if (!Wants(name)) return;
-        std::string detail = result + " " + Qualified(owner, name) + generic + "(";
+        std::string detail = (result.empty() ? "" : result + " ") + Qualified(owner, name) + generic + "(";
         for (std::size_t i = 0; i < parameters.size(); ++i)
             detail += (i ? ", " : "") + parameters[i];
         Add(Item::Function, name, detail + ")", parameters);
+    }
+    void CollectionConstructor(const TypeRegistry& types, TypeId id)
+    {
+        const auto& type = types.Get(id);
+        const auto element = TypeName(types, type.element);
+        const auto generic = "<" + element + ">";
+        if (type.kind == TypeKind::Set)
+        {
+            Function("", filter, "", {"list<" + element + "> values (optional)"}, generic);
+            return;
+        }
+        // 기본 생성자로 영벡터와 단위 쿼터니언을 표시하고 열거형은 이름과 관계없이 값 0을 쓴다.
+        std::string fill;
+        switch (types.Get(type.element).kind)
+        {
+        case TypeKind::Int: fill = "0"; break;
+        case TypeKind::Float: fill = "0.0"; break;
+        case TypeKind::Bool: fill = "false"; break;
+        case TypeKind::Vector2:
+        case TypeKind::Vector3:
+        case TypeKind::Vector4:
+        case TypeKind::Quaternion: fill = element + "()"; break;
+        case TypeKind::Enum: fill = element + "(0)"; break;
+        default: return;
+        }
+        Function("", filter, "", {"int size = 0", element + " fill = " + fill}, generic);
     }
     void Enums(const std::map<std::string, std::vector<std::string>>& enums, const std::string& owner)
     {
@@ -220,8 +249,8 @@ struct Results
 }
 
 void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, TypeId>& receivers,
-    const std::map<std::string, TypeId>& variables, const StaticEditorInputs& inputs,
-    bool signatureHelp, StaticEditorContext& context)
+    const std::map<std::string, TypeId>& variables, const std::map<std::size_t, TypeId>& constructors,
+    std::size_t firstWord, const StaticEditorInputs& inputs, bool signatureHelp, StaticEditorContext& context)
 {
     const auto& words = context.words;
     const auto call = signatureHelp ? ActiveCall(words, context.activeParameter) : 0;
@@ -230,6 +259,15 @@ void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, TypeId>
     const auto owner = OwnerBefore(words, end);
     const bool member = end && words[end - 1] == ".";
     Results results(context, call ? words[end] : context.prefix, signatureHelp);
+    if (call)
+    {
+        const auto constructor = constructors.find(firstWord + end);
+        if (constructor != constructors.end())
+        {
+            results.CollectionConstructor(types, constructor->second);
+            return;
+        }
+    }
     const auto receiver = receivers.find(end);
     const auto variable = context.variables.find(owner);
     if (receiver != receivers.end() || (member && variable != context.variables.end()))
