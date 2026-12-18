@@ -1367,7 +1367,10 @@ number of fractional digits.
 Strings expose `len`, `sub(start,count)`, `codepoint(index)`, `find`, `upper`,
 `lower`, `trim`, `ltrim`, `rtrim`, `replace`, `replaceAll`, and `split`.
 `split` produces `list<string>`. String lengths and substring positions count
-Unicode code points; inherited case-conversion and trimming behavior is unchanged.
+Unicode code points. Case conversion affects ASCII letters only. `trim`,
+`ltrim` and `rtrim` remove ASCII whitespace (U+0009 through U+000D and U+0020)
+from both ends, the start and the end, respectively. See the
+[string methods and migration note](API.md#strings).
 `regex_match(pattern[, ignoreCase])` returns bool,
 `regex_search(pattern[, ignoreCase])` returns `list<string>`, and
 `regex_replace(pattern,replacement[, ignoreCase])` returns string. A successful
@@ -1384,7 +1387,8 @@ UTF-8 is a runtime error, so results on valid text are valid UTF-8.
 binary value to nearest, with ties to even, independently of the locale and thread
 rounding mode. Argument types and count are checked at compilation; precision is
 checked at runtime before narrowing, including constants. Negative results rounded to zero lose
-their minus sign. NaN and infinity use the same spelling as `string(value)`.
+their minus sign. Display and round-trip formatting use `nan`, `inf` and `-inf`
+for NaN, positive infinity and negative infinity, respectively.
 The C++11-compatible formatter uses bounded integer arithmetic and stack buffers.
 
 `system.time`, `time_ms`, `utc_date`, `utc_time_ms`, `utc_parts`, `utc_format_ms`,

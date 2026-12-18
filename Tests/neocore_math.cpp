@@ -197,7 +197,14 @@ export bool NaNValue()
 {
     float zero = 0.0;
     float value = zero / zero;
-    return math.IsNaN(value) && !math.IsFinite(value) && !math.IsInfinity(value);
+    return math.IsNaN(value) && !math.IsFinite(value) && !math.IsInfinity(value)
+        && string(value) == "nan" && string(-value) == "nan" && ("v=" .. value) == "v=nan"
+        && math.tostr(value) == "nan" && math.fixed(math.sqrt(-1.0), 2) == "nan";
+}
+export string Render(float value)
+{
+    print(value);
+    return string(value) .. "|" .. value .. "|" .. math.tostr(value) .. "|" .. math.fixed(value, 2);
 }
 export bool InfiniteValues()
 {
@@ -246,8 +253,38 @@ export bool EvaluationOrder()
 }
 )nc";
 
+std::string printed;
+void CapturePrint(const char* text) { printed += text; }
+
+void CheckNonFiniteText(NeoCore::Program& program)
+{
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    // C 런타임이 nan("42")의 인자를 무시해도 다른 페이로드를 검사한다.
+    const std::uint64_t bits = 0x7ff800000000002aULL;
+    double payload;
+    std::memcpy(&payload, &bits, sizeof(payload));
+    const struct Case { double value; const char* expected; } cases[] = {
+        {nan, "nan"}, {-nan, "nan"}, {payload, "nan"}, {-payload, "nan"},
+        {infinity, "inf"}, {-infinity, "-inf"}
+    };
+    NeoCore::SetLogHandler(CapturePrint, nullptr);
+    for (const auto& test : cases)
+    {
+        printed.clear();
+        const auto result = program.Call("Render", {NeoCore::Scalar::Float(test.value)});
+        const std::string text = test.expected;
+        Check(printed == text, "print non-finite value: " + printed);
+        Check(result.ok() && result.value.kind() == NeoCore::Scalar::Kind::String &&
+            result.value.asString() == text + "|" + text + "|" + text + "|" + text,
+            "string, concatenation, math.tostr and math.fixed agree on " + text);
+    }
+    NeoCore::SetLogHandler(nullptr, nullptr);
+}
+
 void Verify(NeoCore::Program& program, bool debug)
 {
+    CheckNonFiniteText(program);
     for (std::size_t i = 0; i < sizeof(floatCases) / sizeof(floatCases[0]); ++i)
     {
         const FloatCase& test = floatCases[i];

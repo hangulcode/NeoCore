@@ -243,18 +243,20 @@ int CNeoVMWorker::Sleep(int iTimeout, ValueRef v1)
 	return 1;
 }
 
-//#ifdef NS_SINGLE_PRECISION
-//	#define FLOAT_FORMAT	"%f"
-//#else
-//	#define FLOAT_FORMAT	"%lf"
-//#endif
-
-#ifdef NS_SINGLE_PRECISION
-	#define FLOAT_FORMAT	"%g"
-#else
-	#define FLOAT_FORMAT	"%g"
-#endif
-
+static std::string VectorText(ValueRef value)
+{
+	std::string text = "(";
+	const int count = value.VectorComponentCount();
+	for (int i = 0; i < count; ++i)
+	{
+		if (i) text += ", ";
+		char component[64];
+		FormatDisplayNumber(value.VectorComponent(i), component);
+		text += component;
+	}
+	text += ')';
+	return text;
+}
 
 std::string CNeoVMWorker::ToString(ValueRef v1)
 {
@@ -271,12 +273,7 @@ std::string CNeoVMWorker::ToString(ValueRef v1)
 		return std::string(begin, end);
 	}
 	case VAR_FLOAT:
-		
-#ifdef _WIN32
-		snprintf(ch, _countof(ch), FLOAT_FORMAT, v1->_float);
-#else
-		sprintf(ch, FLOAT_FORMAT, v1->_float);
-#endif
+		FormatDisplayNumber(v1->_float, ch);
 		return ch;
 	case VAR_BOOL:
 		return v1->_bl ? "true" : "false";
@@ -285,25 +282,12 @@ std::string CNeoVMWorker::ToString(ValueRef v1)
 	case VAR_FUN:
 	case VAR_FUN_NATIVE:
 		return "function";
-	case VAR_VEC:
-	{
-		const int n = v1.VectorComponentCount();
-		if (n <= 2)      snprintf(ch, sizeof(ch), "(%g, %g)", v1.VectorComponent(0), v1.VectorComponent(1));
-		else if (n == 3) snprintf(ch, sizeof(ch), "(%g, %g, %g)", v1.VectorComponent(0), v1.VectorComponent(1), v1.VectorComponent(2));
-		else             snprintf(ch, sizeof(ch), "(%g, %g, %g, %g)", v1.VectorComponent(0), v1.VectorComponent(1), v1.VectorComponent(2), v1.VectorComponent(3));
-		return ch;
-	}
 	case VAR_STRING:
 		return v1->_str->_str;
+	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
-	{
-		const int n = v1.VectorComponentCount();
-		if (n <= 2)      snprintf(ch, sizeof(ch), "(%g, %g)", v1.VectorComponent(0), v1.VectorComponent(1));
-		else if (n == 3) snprintf(ch, sizeof(ch), "(%g, %g, %g)", v1.VectorComponent(0), v1.VectorComponent(1), v1.VectorComponent(2));
-		else             snprintf(ch, sizeof(ch), "(%g, %g, %g, %g)", v1.VectorComponent(0), v1.VectorComponent(1), v1.VectorComponent(2), v1.VectorComponent(3));
-		return ch;
-	}
+		return VectorText(v1);
 	case VAR_FP_NATIVE:
 		return "native_object";
 	case VAR_ARRAY:
@@ -1785,7 +1769,7 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 		break;
 	case VAR_FLOAT:
 		out.type = "float";
-		snprintf(buf, sizeof(buf), "%g", (double)pVar->_float);
+		FormatDisplayNumber(pVar->_float, buf);
 		out.value = buf;
 		break;
 	case VAR_BOOL:
@@ -1809,31 +1793,16 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 		out.type = "native_function";
 		out.value = "native_function";
 		break;
-	case VAR_VEC:
-	{
-		const int n = pVar.VectorComponentCount();
-		out.type = (n <= 2) ? "Vector2" : (n == 3 ? "Vector3" : "Vector4");
-		if (n <= 2)      snprintf(buf, sizeof(buf), "(%g, %g)", pVar.VectorComponent(0), pVar.VectorComponent(1));
-		else if (n == 3) snprintf(buf, sizeof(buf), "(%g, %g, %g)", pVar.VectorComponent(0), pVar.VectorComponent(1), pVar.VectorComponent(2));
-		else             snprintf(buf, sizeof(buf), "(%g, %g, %g, %g)", pVar.VectorComponent(0), pVar.VectorComponent(1), pVar.VectorComponent(2), pVar.VectorComponent(3));
-		out.value = buf;
-		break;
-	}
 	case VAR_STRING:
 		out.type = "string";
 		out.value = pVar->_str ? budget.Text(pVar->_str->_str) : "";
 		break;
+	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
-	{
-		const int n = pVar.VectorComponentCount();
-		out.type = (n <= 2) ? "Vector2" : (n == 3 ? "Vector3" : "Vector4");
-		if (n <= 2)      snprintf(buf, sizeof(buf), "(%g, %g)", pVar.VectorComponent(0), pVar.VectorComponent(1));
-		else if (n == 3) snprintf(buf, sizeof(buf), "(%g, %g, %g)", pVar.VectorComponent(0), pVar.VectorComponent(1), pVar.VectorComponent(2));
-		else             snprintf(buf, sizeof(buf), "(%g, %g, %g, %g)", pVar.VectorComponent(0), pVar.VectorComponent(1), pVar.VectorComponent(2), pVar.VectorComponent(3));
-		out.value = buf;
+		out.type = "Vector" + std::to_string(pVar.VectorComponentCount());
+		out.value = VectorText(pVar);
 		break;
-	}
 	case VAR_FP_NATIVE:
 		out.type = "native_object";
 		out.value = "native_object";
@@ -1866,30 +1835,22 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 					break;
 				case NeoArrayElementType::Float:
 					child.type = "float";
-					snprintf(buf, sizeof(buf), "%g", (double)array->FloatData()[i]);
+					FormatDisplayNumber(array->FloatData()[i], buf);
 					child.value = buf;
 					break;
 				case NeoArrayElementType::Vector2:
 				case NeoArrayElementType::Vector3:
 				case NeoArrayElementType::Vector4:
-				{
-					float v[4];
-					array->VectorAt(i).CopyVectorComponents(v);
 					child.type = GetArrayElementTypeName(array->_elementType);
-					const int n = array->VectorDimension();
-					if (n == 2) snprintf(buf, sizeof(buf), "(%g, %g)", v[0], v[1]);
-					else if (n == 3) snprintf(buf, sizeof(buf), "(%g, %g, %g)", v[0], v[1], v[2]);
-					else snprintf(buf, sizeof(buf), "(%g, %g, %g, %g)", v[0], v[1], v[2], v[3]);
-					child.value = buf;
+					child.value = VectorText(array->VectorAt(i));
 					break;
-				}
 				case NeoArrayElementType::Int32:
 					child.type = "int";
 					child.value = std::to_string(array->Int32Data()[i]);
 					break;
 				case NeoArrayElementType::Float32:
 					child.type = "float";
-					snprintf(buf, sizeof(buf), "%g", (double)array->Float32Data()[i]);
+					FormatDisplayNumber(array->Float32Data()[i], buf);
 					child.value = buf;
 					break;
 				}

@@ -457,6 +457,27 @@ print(numbers.len());
     dap.exit_cleanly()
 
 
+def check_nan_display(dap, root, library):
+    variables = stopped_variables(dap, root, library, "nan-display", """float z=0.0;
+float n=z/z;
+Vector3 v=Vector3(n,1.0,-n);
+array<float> numbers=array<float>(1);
+numbers[0]=n;
+array32<float> small=array32<float>(1);
+small[0]=-n;
+array<Vector3> vectors=array<Vector3>(1);
+vectors[0]=v;
+print(n);
+""")
+    assert variables["n"]["value"] == "nan", variables["n"]
+    assert variables["v"]["value"] == "(nan, 1, nan)", variables["v"]
+    for name, expected in (("numbers", "nan"), ("small", "nan"), ("vectors", "(nan, 1, nan)")):
+        values = children(dap, variables[name]["variablesReference"])
+        assert values["[0]"]["value"] == expected, values
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_stack_pages(dap, root, library):
     script = root / "stack-pages.nc"
     script.write_text("int F(int n){\n if(n==0){\n  return 1;\n }\n return n+F(n-1);\n}\nprint(F(4));\n", encoding="utf-8")
@@ -1007,7 +1028,8 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
-            for check in (check_lambda_end, check_switch_lines, check_captured_values, check_collection_values, check_stack_pages):
+            for check in (check_lambda_end, check_switch_lines, check_captured_values, check_collection_values,
+                          check_nan_display, check_stack_pages):
                 check(start(), root, library)
                 checks += 1
             check_unknown_dap_line(start(), root, library)

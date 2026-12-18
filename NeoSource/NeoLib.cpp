@@ -137,39 +137,38 @@ struct neo_libs
 		pN->Var_SetStringA(pN->GetReturnVar(), str);
 		return true;
 	}
+	// ASCII 공백 여섯 종류만 제거한다. UTF-8 다중 바이트와 문자열 안의 NUL은 그대로 둔다.
+	static bool IsTrimSpace(char c)
+	{
+		return c == ' ' || (c >= '\t' && c <= '\r');
+	}
+
+	enum class TrimSide { Both, Left, Right };
+
+	static bool TrimString(CNeoVMWorker* pN, ValueRef pVar, short args, TrimSide side)
+	{
+		assert(pVar.GetType() == VAR_STRING && args == 0);
+		const std::string& text = pVar->_str->_str;
+		size_t first = 0, end = text.size();
+		if (side != TrimSide::Right)
+			while (first < end && IsTrimSpace(text[first])) ++first;
+		if (side != TrimSide::Left)
+			while (first < end && IsTrimSpace(text[end - 1])) --end;
+		pN->Var_SetStringA(pN->GetReturnVar(), text.substr(first, end - first));
+		return true;
+	}
+
 	static bool Str_trim(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
-		assert(pVar.GetType() == VAR_STRING);
-		assert(args == 0);
-
-		std::string drop = " ";
-		std::string str = pVar->_str->_str;
-		str = str.erase(str.find_last_not_of(drop) + 1);
-		str = str.erase(0, str.find_first_not_of(drop));
-		pN->Var_SetStringA(pN->GetReturnVar(), str);
-		return true;
+		return TrimString(pN, pVar, args, TrimSide::Both);
 	}
 	static bool Str_ltrim(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
-		assert(pVar.GetType() == VAR_STRING);
-		assert(args == 0);
-
-		std::string drop = " ";
-		std::string str = pVar->_str->_str;
-		str = str.erase(0, str.find_first_not_of(drop));
-		pN->Var_SetStringA(pN->GetReturnVar(), str);
-		return true;
+		return TrimString(pN, pVar, args, TrimSide::Left);
 	}
 	static bool Str_rtrim(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
-		assert(pVar.GetType() == VAR_STRING);
-		assert(args == 0);
-
-		std::string drop = " ";
-		std::string str = pVar->_str->_str;
-		str = str.erase(str.find_last_not_of(drop) + 1);
-		pN->Var_SetStringA(pN->GetReturnVar(), str);
-		return true;
+		return TrimString(pN, pVar, args, TrimSide::Right);
 	}
 	static bool Str_replace(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
@@ -1646,8 +1645,7 @@ struct neo_libs
 	// 그게 읽기 좋지만, 데이터 파일로 내보내면 원래 값을 되찾을 수 없다. double 은 17자리를
 	// 적어야 정확히 왕복하므로 여기서는 "%.17g" 를 쓴다.
 	//
-	// 필요할 때만 지수 표기로 넘어가고(1.5e-07), 그 형태도 JSON 숫자 문법에 맞으므로
-	// 그대로 파일에 넣어도 된다.
+	// 유한한 값은 필요할 때만 지수 표기로 넘어간다. NaN과 무한대는 JSON 숫자가 아니다.
 	static bool	Math_ToStr(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 1);
@@ -1668,9 +1666,8 @@ struct neo_libs
 		}
 		char text[FixedNumberBufferSize];
 		const NS_FLOAT value = FloatArgument(pN, 1);
-		// 특수값은 string()과 같은 %g 표기를 쓰되 std::string 임시는 만들지 않는다.
 		if (!FormatFixedNumber(value, static_cast<unsigned>(decimals), text))
-			snprintf(text, sizeof(text), "%g", static_cast<double>(value));
+			FormatNonFiniteNumber(value, text);
 		pN->ReturnValue(text);
 		return true;
 	}

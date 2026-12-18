@@ -88,6 +88,18 @@ Strings support `len`, `sub(start, count = 2147483647)`, `codepoint(index = 0)`,
 `upper`, `lower`, `trim`, `ltrim`, `rtrim`, `replace`, `replaceAll` and `split`.
 `split(separator)` requires a nonempty separator and returns `list<string>`.
 
+`trim()` removes ASCII whitespace from both ends. `ltrim()` removes it only
+from the start and `rtrim()` only from the end. The six characters are space
+(`U+0020`), tab, line feed, vertical tab, form feed and carriage return
+(`U+0009` through `U+000D`). Each method preserves interior whitespace,
+embedded NULs and non-ASCII characters, including non-breaking spaces.
+All three methods return `""` for empty strings and strings containing only
+ASCII whitespace.
+
+**Migration.** Earlier versions removed only spaces. For example,
+`"\tHello\r\n".trim()` now returns `"Hello"` and `"\tHello\r\n".rtrim()`
+returns `"\tHello"`. Check calls that rely on retaining tabs or line endings.
+
 `sub(start)` returns the substring from `start` to the end. The compiler supplies
 `2147483647`, the current maximum supported string length, as `count`; the existing
 slice stops at the actual end of the string. Positions and counts use Unicode code
@@ -190,6 +202,12 @@ a value saved as `"1.25"` reads back as `1.25` even when the reader uses a
 comma-decimal locale. Older files written with a decimal comma need conversion
 to the dot spelling before loading. The round trip covers finite values only:
 `float(text)` rejects the text that `math.tostr` writes for infinity and NaN.
+
+`print`, `string(value)`, `..`, `math.tostr` and `math.fixed` use `nan` for
+every NaN, regardless of sign or payload. Positive and negative infinity
+display as `inf` and `-inf`. The debugger uses the same spellings for scalar
+values, vector components and array elements. Use `math.IsNaN(value)` to
+test a number directly.
 
 `math.fixed(value, decimals)` formats the actual binary64 value with exactly
 `decimals` fractional digits, including trailing zeros, and never uses exponent

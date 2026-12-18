@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <cassert>
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <cstdio>
@@ -48,8 +49,27 @@ struct ScopedClassicLocale
 #endif
 }
 
+// NaN의 부호와 페이로드에 따라 C 런타임마다 다른 문자열을 내므로 출력 경로에서 표기를 통일한다.
+template<std::size_t N>
+inline bool FormatNonFiniteNumber(double value, char (&text)[N])
+{
+    static_assert(N >= sizeof("-inf"), "non-finite number buffer too small");
+    if (std::isfinite(value)) return false;
+    const char* spelling = std::isnan(value) ? "nan" : value < 0 ? "-inf" : "inf";
+    std::memcpy(text, spelling, std::strlen(spelling) + 1);
+    return true;
+}
+
+template<std::size_t N>
+inline void FormatDisplayNumber(double value, char (&text)[N])
+{
+    if (!FormatNonFiniteNumber(value, text))
+        std::snprintf(text, N, "%g", value);
+}
+
 inline void FormatRoundTripNumber(double value, char (&text)[64])
 {
+    if (FormatNonFiniteNumber(value, text)) return;
 #ifdef _WIN32
     _sprintf_s_l(text, sizeof(text), "%.17g", round_trip_detail::ClassicLocale().handle, value);
 #else

@@ -465,6 +465,39 @@ void NumericTextConversions(bool debug)
     }
 }
 
+void TrimWhitespace(bool debug)
+{
+    using namespace NeoCore;
+    Error error;
+    auto program = Program::Compile(
+        "export string Both(string s){return s.trim();}\n"
+        "export string Left(string s){return s.ltrim();}\n"
+        "export string Right(string s){return s.rtrim();}\n", error, "trim.nc", debug);
+    Check(bool(program), "compile whitespace methods: " + error.message);
+    if (!program) return;
+
+    const std::string whitespace = " \t\r\n\v\f";
+    const std::string content = u8"\u00a0\uD55C" + whitespace + u8"\uAE00\u3000";
+    const auto verify = [&](const std::string& input, const std::string& both,
+        const std::string& left, const std::string& right) {
+        const auto value = Scalar::String(input);
+        const auto check = [&](const char* name, const std::string& expected) {
+            const auto result = program->Call(name, {value});
+            Check(result.ok() && result.value.kind() == Scalar::Kind::String && result.value.asString() == expected,
+                std::string(name) + " trims only the requested ASCII whitespace");
+        };
+        check("Both", both);
+        check("Left", left);
+        check("Right", right);
+    };
+    verify("", "", "", "");
+    verify(whitespace, "", "", "");
+    verify(content, content, content, content);
+    verify("\r\nline\r\n", "line", "line\r\n", "\r\nline");
+    verify(whitespace + content + whitespace, content, content + whitespace, whitespace + content);
+    for (char c : whitespace) verify(c + content + c, content, content + c, c + content);
+}
+
 void StringCaseLocales()
 {
     NeoCore::Error error;
@@ -582,6 +615,8 @@ int main()
     YieldOutsideCoroutine(true);
     NumericTextConversions(false);
     NumericTextConversions(true);
+    TrimWhitespace(false);
+    TrimWhitespace(true);
     StringCaseLocales();
     NumericAndNullable(false);
     NumericAndNullable(true);
