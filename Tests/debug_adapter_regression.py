@@ -349,6 +349,137 @@ def check_zero_based_dap(dap, root, library):
     dap.exit_cleanly()
 
 
+def check_source_steps(dap, root, library, name, source, expected, non_executable=()):
+    script = root / (name + ".nc")
+    script.write_text(source, encoding="utf-8")
+    initialize(dap)
+    lines = [expected[0]] + list(non_executable)
+    reply = launch(dap, script, library, [{"line": n} for n in lines])
+    states = reply["body"]["breakpoints"]
+    assert [bp["verified"] for bp in states] == [True] + [False] * len(non_executable), states
+    dap.response(dap.request("configurationDone"))
+    actual = []
+    while True:
+        event = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
+        if event["event"] == "terminated":
+            break
+        frames = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+        actual.append(frames[0]["line"])
+        assert len(actual) <= len(expected), (name, actual)
+        assert dap.response(dap.request("next"))["success"]
+    assert actual == expected, (name, actual)
+    dap.exit_cleanly()
+
+
+def check_lambda_end(dap, root, library):
+    check_source_steps(dap, root, library, "lambda-end",
+                       "int n=1;\nfn(int)->int f=fn(int v)->int {\n return v+1;\n};\n"
+                       "n=f(n);\nn+=1;\nprint(n);\n", [1, 2, 4, 5, 6, 7])
+
+
+def check_switch_lines(dap, root, library):
+    check_source_steps(dap, root, library, "switch-lines",
+                       "int a=1;\nswitch (a)\n{\ncase 1:\n a+=1;\ndefault:\n a+=10;\n}\nprint(a);\n",
+                       [2, 5, 9], (3, 6))
+
+
+def stopped_variables(dap, root, library, name, source):
+    script = root / (name + ".nc")
+    script.write_text(source, encoding="utf-8")
+    initialize(dap)
+    reply = launch(dap, script, library, [{"line": len(source.splitlines())}])
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    return children(dap, 1000)
+
+
+def children(dap, reference):
+    assert reference > 0, reference
+    reply = dap.response(dap.request("variables", {"variablesReference": reference}))
+    return {item["name"]: item for item in reply["body"]["variables"]}
+
+
+def check_captured_values(dap, root, library):
+    variables = stopped_variables(dap, root, library, "captures", """enum Mode{Idle,Busy=3};
+struct Box{int left;int right;};
+fn()->int Make(int count){
+ Mode mode=Mode.Busy;
+ string label="set";
+ string missing=null;
+ Box box=Box(5,9);
+ list<int> values=[7,8];
+ return fn()->int {
+  if(missing==null) return count+int(mode)+label.len()+box.left+values.len();
+  return 0;
+ };
+}
+fn()->int f=Make(10);
+print(f());
+""")
+    captures = children(dap, variables["f"]["variablesReference"])
+    assert set(captures) == {"count", "mode", "label", "missing", "box", "values"}, captures
+    for name, kind, value in (("count", "int", "10"), ("mode", "Mode", "Mode.Busy (3)"),
+                              ("label", "string", '"set"'), ("missing", "string", "null"),
+                              ("box", "Box", "Box"), ("values", "list<int>", "list(2)")):
+        assert (captures[name]["type"], captures[name]["value"]) == (kind, value), captures[name]
+    box = children(dap, captures["box"]["variablesReference"])
+    assert {k: v["value"] for k, v in box.items()} == {"left": "5", "right": "9"}, box
+    assert children(dap, captures["values"]["variablesReference"])["[0]"]["value"] == "7"
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_collection_values(dap, root, library):
+    variables = stopped_variables(dap, root, library, "collections", r'''import system;
+enum Mode{Idle,Busy=3};
+set<int> numbers=set<int>([1,2,3]);
+set<Mode> modes=set<Mode>([Mode.Idle,Mode.Busy]);
+set<string> strings=set<string>(["set","null"]);
+set<int> many=set<int>();
+for(int i in 0,67) many.add(i);
+array<Mode> states=array<Mode>(2);
+states[1]=Mode.Busy;
+map<string,int> names={"a\"b":1,"c\\d\n":2};
+print(numbers.len());
+''')
+    for name, expected in (("numbers", {"1", "2", "3"}), ("modes", {"Mode.Idle (0)", "Mode.Busy (3)"}),
+                           ("strings", {'"set"', '"null"'})):
+        elements = children(dap, variables[name]["variablesReference"])
+        assert {item["value"] for item in elements.values()} == expected, elements
+    many = children(dap, variables["many"]["variablesReference"])
+    assert len(many) == 65 and many["..."]["value"] == "3 more items", many
+    assert variables["states"]["value"] == "array<Mode>(2)", variables["states"]
+    assert children(dap, variables["states"]["variablesReference"])["[1]"]["value"] == "Mode.Busy (3)"
+    keys = children(dap, variables["names"]["variablesReference"])
+    assert set(keys) == {r'["a\"b"]', r'["c\\d\n"]'}, keys
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_stack_pages(dap, root, library):
+    script = root / "stack-pages.nc"
+    script.write_text("int F(int n){\n if(n==0){\n  return 1;\n }\n return n+F(n-1);\n}\nprint(F(4));\n", encoding="utf-8")
+    initialize(dap)
+    launch(dap, script, library, [{"line": 3}])
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    frames = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+    assert len(frames) == 6, frames
+    for args, expected in (({"startFrame": 2, "levels": 2}, frames[2:4]),
+                           ({"startFrame": 4, "levels": 0}, frames[4:]),
+                           ({"startFrame": 5, "levels": 2**31-1}, frames[5:]),
+                           ({"levels": 1}, frames[:1]), ({"startFrame": 6}, []), ({"startFrame": 2**31-1}, [])):
+        page = dap.response(dap.request("stackTrace", args))["body"]
+        assert page["totalFrames"] == len(frames) and page["stackFrames"] == expected, (args, page)
+    for args in ({"startFrame": -1}, {"levels": -1}, {"levels": "2"}):
+        assert not dap.response(dap.request("stackTrace", args))["success"], args
+    scopes = dap.response(dap.request("scopes", {"frameId": frames[2]["id"]}))["body"]["scopes"]
+    assert children(dap, scopes[0]["variablesReference"])["n"]["value"] == "2"
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_unknown_dap_line(dap, root, library):
     script = root / "tall.nc"
     script.write_text("print(Far(0));\n" + "\n" * 65535 + "int Far(int z){return 100/z;}\n", encoding="utf-8")
@@ -876,6 +1007,9 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
+            for check in (check_lambda_end, check_switch_lines, check_captured_values, check_collection_values, check_stack_pages):
+                check(start(), root, library)
+                checks += 1
             check_unknown_dap_line(start(), root, library)
             check_null_display(start(), root, library)
             check_omitted_children(start(), root, library)

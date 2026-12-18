@@ -71,11 +71,22 @@ uses the same typed compilation path without stopping at breakpoints.
 The adapter supports unconditional line breakpoints, continue, pause, step into,
 step over, step out, call stacks, locals and globals, collection expansion,
 variable-name evaluation, and runtime exception details. Imported `.nc` files
-keep their original file/line locations. Locals use source names rather than
-generated backend names, and struct children use declared field names and types.
+keep their original file/line locations. Set a breakpoint on the `switch`
+keyword to inspect the selector. Stepping skips automatic case exits and the
+implicit end of global code.
+
+Expand a function in Locals to see its captured variables with their source
+names and declared types. Structs show named fields. Sets show up to 64
+elements in iteration order, subject to the snapshot limits. Their displayed
+indices describe that snapshot only. Array summaries preserve enum types and
+string map keys use script escapes.
+
 For DAP clients, `setBreakpoints` accepts both `breakpoints` and the legacy
 `lines` array. If both are present, `breakpoints` takes precedence. An empty
 `breakpoints` array clears only the specified source's breakpoints.
+`stackTrace` accepts a zero-based `startFrame` and a page size in `levels`.
+Omitting `levels` or passing zero returns the rest of the snapshot.
+Frame IDs stay stable across pages and `totalFrames` counts the full snapshot.
 
 The debugger runs bounded VM slices on its request thread. Pause, disconnect,
 and input EOF are processed between slices. Native callbacks must return before

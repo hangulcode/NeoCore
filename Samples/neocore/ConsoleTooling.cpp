@@ -723,7 +723,7 @@ public:
             uriPaths = JsonString(arguments, "pathFormat") == "uri";
             lineOffset = JsonBool(arguments, "linesStartAt1", true) ? 0 : 1;
             columnOffset = JsonBool(arguments, "columnsStartAt1", true) ? 0 : 1;
-			SendResponse(requestSeq, command, "{\"supportsConfigurationDoneRequest\":true,\"supportsStepInTargetsRequest\":false,\"supportsExceptionInfoRequest\":true,\"supportsEvaluateForHovers\":true}");
+			SendResponse(requestSeq, command, "{\"supportsConfigurationDoneRequest\":true,\"supportsStepInTargetsRequest\":false,\"supportsExceptionInfoRequest\":true,\"supportsEvaluateForHovers\":true,\"supportsDelayedStackTraceLoading\":true}");
 		}
 		else if (command == "launch")
 		{
@@ -849,11 +849,21 @@ public:
 		else if (command == "stackTrace")
 		{
             const auto& frames = stoppedFrames;
+            const auto rangeArgument = [arguments](const char* key) {
+                yyjson_val* value = JsonMember(arguments, key);
+                return value ? JsonInteger(value, -1) : 0;
+            };
+            const int start = rangeArgument("startFrame"), levels = rangeArgument("levels");
+            if (start < 0 || levels < 0)
+            { SendResponse(requestSeq, command, "{}", false, "Invalid stack frame range"); return; }
+            // 전체 스냅샷의 프레임 ID를 유지한다. levels가 0이면 남은 프레임을 모두 보낸다.
+            const size_t first = std::min(frames.size(), static_cast<size_t>(start));
+            const size_t end = levels == 0 ? frames.size() : first + std::min(frames.size() - first, static_cast<size_t>(levels));
 			std::ostringstream os;
 			os << "{\"stackFrames\":[";
-			for (size_t i = 0; i < frames.size(); ++i)
+			for (size_t i = first; i < end; ++i)
 			{
-				if (i) os << ",";
+				if (i != first) os << ",";
 				std::string name = frames[i].functionName.empty() ? "<function>" : frames[i].functionName;
 				const DebugLocation& location = frames[i].location;
 				const std::string& frameSourcePath = location.sourceName;
@@ -875,7 +885,8 @@ public:
 		else if (command == "scopes")
 		{
 			int frameId = JsonInt(arguments, "frameId", 0);
-            if (frameId < 0 || frameId >= static_cast<int>(stoppedFrames.size()))
+            if (std::none_of(stoppedFrames.begin(), stoppedFrames.end(),
+                [frameId](const DebugStackFrame& frame) { return frame.frameId == frameId; }))
             { SendResponse(requestSeq, command, "{}", false, "Invalid stack frame"); return; }
 			std::ostringstream os;
 			os << "{\"scopes\":[{\"name\":\"Locals\",\"variablesReference\":" << (1000 + frameId) << ",\"expensive\":false}]}";

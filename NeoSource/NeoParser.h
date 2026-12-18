@@ -989,9 +989,9 @@ struct SFunctionInfo
 		const int opSize = static_cast<int>(sizeof(SVMOperation));
 		return CompileShort("jump distance", (destOffset - opOffset) / opSize - 1);
 	}
-	void	Push_JMP(CArchiveRdWC& ar, int destOffset)
+	void	Push_JMP(CArchiveRdWC& ar, int destOffset, int debugLine = -1)
 	{
-		AddDebugData(ar);
+		AddDebugData(ar, debugLine);
 		_iLastOPOffset = _code->GetBufferOffset();
 
 		OperationCode op = NOP_JMP;
@@ -1081,11 +1081,11 @@ struct SFunctionInfo
 	}
 	// n1 = switch table index (부호 없이 해석, 0~65535), n2 = 조건식 결과 위치.
 	// 점프는 런타임이 table 에서 찾는다.
-	void	Push_Switch(CArchiveRdWC& ar, u16 tableIndex, int keyVar)
+	void	Push_Switch(CArchiveRdWC& ar, u16 tableIndex, int keyVar, int debugLine)
 	{
 		OperandTemps temps(*this);
 		keyVar = ReadOperand(ar, keyVar);
-		AddDebugData(ar);
+		AddDebugData(ar, debugLine);
 		_iLastOPOffset = _code->GetBufferOffset();
 
 		OpType optype = PrimaryOperation(NOP_SWITCH);

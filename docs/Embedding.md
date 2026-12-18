@@ -283,7 +283,16 @@ module globals. Blocks that are not alive together can keep their locals in the
 same slot; Watch and Locals show the variable whose scope contains the selected
 instruction. Saved debug images retain lexical scopes with their variable names
 and global declaration locations. Recompile older images to get module-specific global lookup.
-String values are shown as quoted script literals, including escapes. A null reference displays as the unquoted word `null`.
+String values and string map keys use quoted script literals with escapes.
+A null reference displays as the unquoted word `null`. The `children` of a
+function value describe its captures with the same names and types as locals.
+Set children follow iteration order within the snapshot and array summaries
+show the declared element type.
+
+The `switch` dispatch maps to the keyword's line. Generated case exits and
+the final implicit global return have no user stop. Recompile older debug
+images to update those instruction locations.
+
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.
 During the stop notification, inspect snapshots and return to the host loop;

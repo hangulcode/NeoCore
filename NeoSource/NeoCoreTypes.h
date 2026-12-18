@@ -12,6 +12,9 @@
 namespace NeoCore
 {
 
+// 컴파일러와 디버거가 같은 이스케이프 규칙으로 문자열 리터럴을 만든다.
+std::string QuotedLiteral(const std::string& text);
+
 typedef std::uint32_t TypeId;
 static const TypeId InvalidType = 0;
 static const std::size_t InvalidFieldIndex = static_cast<std::size_t>(-1);

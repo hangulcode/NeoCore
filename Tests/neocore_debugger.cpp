@@ -142,6 +142,55 @@ void CheckSavedEnums(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     Check(result.ok() && !result.suspended() && result.value.asInt() == 999, "enum inspection preserves unknown values");
 }
 
+// 원본 소스 없이 복원해도 슬롯 순서와 무관하게 캡처의 선언과 현재 값을 보여 준다.
+void CheckSavedCaptures(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "saved-captures.nc";
+    const char* source =
+        "import system;\n"
+        "enum Mode{Idle,Busy=3};\n"
+        "fn()->int Make(int count,Mode mode){\n"
+        " set<Mode> active=set<Mode>([mode]);\n"
+        " return fn()->int{if(active.contains(mode))count+=1;return count;};\n"
+        "}\n"
+        "export int Probe(){\n"
+        " fn()->int next=Make(7,Mode.Busy);\n"
+        " int first=next();\n"
+        " return first*10+next();\n"
+        "}\n";
+    Error error;
+    std::vector<std::uint8_t> image;
+    auto program = runtime.Compile(source, error, file, true);
+    Check(program && program->SaveImage(image, error), "save captured values: " + error.message);
+    if (image.empty()) return;
+    program.reset();
+    program = runtime.LoadImage(image, error);
+    Check(bool(program), "reload captured values: " + error.message);
+    if (!program) return;
+    auto instance = program->CreateInstance(error);
+    Check(instance && debugger.Attach(*instance, error) && debugger.SetBreakpoints(*instance, {Point(file, 10)}, error),
+        "break after updating a capture");
+    if (!instance) return;
+    Result result = instance->Call("Probe");
+    std::vector<DebugVariable> locals;
+    Check(result.suspended() && debugger.GetFrameVariables(*instance, 0, locals), "inspect saved closure");
+    bool counter = false, mode = false, active = false;
+    for (const auto& local : locals)
+        if (local.name == "next")
+            for (const auto& capture : local.children)
+            {
+                if (capture.name == "count") counter = capture.type == "int" && capture.value == "8";
+                if (capture.name == "mode") mode = capture.type == "Mode" && capture.value == "Mode.Busy (3)";
+                if (capture.name == "active" && capture.children.size() == 1)
+                    active = capture.type == "set<Mode>" && capture.children.front().value == "Mode.Busy (3)";
+            }
+    Check(counter && mode && active, "saved closure exposes updated scalar, enum and set of enums");
+    Check(debugger.Continue(*instance), "resume after capture inspection");
+    result = instance->Resume();
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 89, "inspection preserves captured state");
+}
+
 void CheckSavedModuleGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -549,6 +598,7 @@ int main()
     CheckModuleLocations(*runtime, *debugger);
     CheckUnknownLines(*runtime, *debugger);
     CheckSavedEnums(*runtime, *debugger);
+    CheckSavedCaptures(*runtime, *debugger);
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(
         "export int Sum(){int sum=0;for(int i in 0,1000){sum+=i;}return sum;}"

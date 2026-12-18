@@ -77,6 +77,22 @@ struct Debugger::Impl : NeoScript::IDebugListener
         if (member) return name + "." + member->name + " (" + text + ")";
         return name + "(" + text + ")";
     }
+    // 지역 변수와 클로저 캡처 모두 원본 선언의 이름, 박싱 여부, 타입을 적용한다.
+    static bool DescribeSymbol(const Program::Impl& program, DebugVariable& value, unsigned depth)
+    {
+        const auto& symbols = program.checked.debugSymbols;
+        const auto found = std::find_if(symbols.begin(), symbols.end(),
+            [&](const StaticDebugSymbol& symbol) { return symbol.backendName == value.name; });
+        if (found == symbols.end()) return false;
+        if (found->boxed && !value.children.empty())
+        {
+            DebugVariable inner = std::move(value.children.front());
+            value = std::move(inner);
+        }
+        value.name = Name(program, found->name);
+        Value(program, value, found->type, depth);
+        return true;
+    }
     static void Value(const Program::Impl& program, DebugVariable& value, TypeId id, unsigned depth = 0)
     {
         if (depth > 16 || value.type == "omitted") return;
@@ -98,8 +114,21 @@ struct Debugger::Impl : NeoScript::IDebugListener
                 Value(program, value.children[i], type.fields[i].type, depth + 1);
             }
         }
+        else if (type.kind == TypeKind::Function)
+        {
+            for (auto& child : value.children)
+                if (child.type != "omitted") DescribeSymbol(program, child, depth + 1);
+        }
         else if (type.kind == TypeKind::List || type.kind == TypeKind::Array || type.kind == TypeKind::Array32 || type.kind == TypeKind::Set)
+        {
+            // 배열의 원소 저장 타입 대신 선언 타입을 표시하고 개수는 스냅샷에서 유지한다.
+            if (type.kind == TypeKind::Array || type.kind == TypeKind::Array32)
+            {
+                const auto count = value.value.find('(');
+                if (count != std::string::npos) value.value.replace(0, count, value.type);
+            }
             for (auto& child : value.children) Value(program, child, type.element, depth + 1);
+        }
         else if (type.kind == TypeKind::Map)
         {
             const bool enumKey = types.Get(type.key).kind == TypeKind::Enum;
@@ -116,13 +145,8 @@ struct Debugger::Impl : NeoScript::IDebugListener
         output.clear(); std::set<std::string> names;
         for (const auto& source : raw)
         {
-            const auto found = std::find_if(program.checked.debugSymbols.begin(), program.checked.debugSymbols.end(),
-                [&](const StaticDebugSymbol& symbol) { return symbol.backendName == source.name; });
-            if (found == program.checked.debugSymbols.end()) continue;
-            DebugVariable value = Variable(found->boxed && !source.children.empty() ? source.children.front() : source);
-            value.name = Name(program, found->name);
-            if (!names.insert(value.name).second) continue;
-            Value(program, value, found->type);
+            DebugVariable value = Variable(source);
+            if (!DescribeSymbol(program, value, 0) || !names.insert(value.name).second) continue;
             output.push_back(std::move(value));
         }
     }

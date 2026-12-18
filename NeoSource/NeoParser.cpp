@@ -7810,6 +7810,7 @@ bool ParseSleep(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 // - break 는 switch 만 탈출, continue 는 바깥 loop 로 그대로 전달
 bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysReturns, std::vector<SJumpValue>* pContinueJumps)
 {
+	const int switchLine = ar.CurLine();
 	std::string tk1;
 	TK_TYPE tkType1;
 
@@ -7852,7 +7853,7 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 	const int iTableIndex = (int)funs._switchTables.size();
 	funs._switchTables.push_back(SSwitchTableCompile());
 
-	funs._cur->Push_Switch(ar, (u16)iTableIndex, iKeyVar);
+	funs._cur->Push_Switch(ar, (u16)iTableIndex, iKeyVar, switchLine);
 	const int iBaseOffset = funs._cur->_code->GetBufferOffset(); // NOP_SWITCH 다음 op 기준
 
 	std::vector<SJumpValue> sBreakJumps;   // break + 각 case 본문 끝 → switch 끝
@@ -7953,8 +7954,8 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 		DelLocalVar(vars.GetCurrentLayer());
 		ClearTempVars(funs);
 
-		// fallthrough 없음: 본문 끝에서 switch 끝으로
-		funs._cur->Push_JMP(ar, 0);
+		// 절을 끝내는 자동 점프에는 미리 읽은 다음 case/default 또는 닫는 괄호의 줄을 붙이지 않는다.
+		funs._cur->Push_JMP(ar, 0, 0);
 		sBreakJumps.push_back(SJumpValue(funs._cur->_code->GetBufferOffset() - (int)(sizeof(short) * 3), funs._cur->_code->GetBufferOffset()));
 		funs._cur->ClearLastOP();
 	}
@@ -8540,10 +8541,11 @@ void FinalizeFuction(SFunctions& funs)
 
 bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool addOPFunEnd)
 {
+	const bool global = funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME;
 	bool bodyAlwaysReturns = false;
 	try
 	{
-		if (false == ParseMiddleArea(NULL, ar, funs, vars, &bodyAlwaysReturns, NULL, false, funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME))
+		if (false == ParseMiddleArea(NULL, ar, funs, vars, &bodyAlwaysReturns, NULL, false, global))
 			return false;
 	}
 	catch (const CompileLimitError& e)
@@ -8564,7 +8566,8 @@ bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool add
 		PrimaryOperation(funs._cur->GetOP(bodyEnd - (int)sizeof(SVMOperation))) == NOP_RETURN;
 	if (addOPFunEnd && (!bodyAlwaysReturns || !endsWithReturn || funs._cur->_jumpTargetOffsets.count(bodyEnd) != 0))
 	{
-		funs._cur->Push_RETURN(ar, 0, true);
+		// 전역 코드 뒤에는 람다 도우미가 올 수 있어 파일 끝의 줄은 전역 반환 위치가 아니다.
+		funs._cur->Push_RETURN(ar, 0, true, global ? 0 : -1);
 		// 닫는 중괄호의 암묵적 반환은 본문 블록이 끝난 뒤에 생성된다. 디버거가 그 명령에 멈췄을 때도
 		// 본문에서 선언한 지역 변수가 보이도록, 본문 블록 끝에서 닫힌 범위를 반환 명령 뒤까지 늘린다.
 		// 안쪽 블록의 변수는 깊이가 달라 늘어나지 않는다.

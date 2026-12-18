@@ -1731,9 +1731,26 @@ static const int NEO_DEBUG_MAX_COLLECTION_ITEMS = 64;
 
 struct NeoDebugSnapshotBudget
 {
+    explicit NeoDebugSnapshotBudget(const CNeoVMProgram& owner) : program(owner) {}
+    const CNeoVMProgram& program;
     int nodes = 1024;
     size_t bytes = 64 * 1024;
     std::unordered_set<const void*> visited;
+    // 캡처 순번은 슬롯 번호와 다르다. 이미지 로더가 복원한 함수별 지역 슬롯에서 이름을 찾는다.
+    std::string CaptureName(int function, std::size_t index)
+    {
+        const auto names = program.debugVarNames.find(function);
+        if (names != program.debugVarNames.end() && function >= 0 && static_cast<std::size_t>(function) < program.functions.size())
+        {
+            const auto& captures = program.functions[function]._captures;
+            if (index < captures.size())
+            {
+                const auto name = names->second.find(captures[index].second);
+                if (name != names->second.end()) return Text(name->second);
+            }
+        }
+        return "capture[" + std::to_string(index) + "]";
+    }
     std::string Text(const std::string& value)
     {
         const size_t count = utf_string::UTF8PrefixBytes(value, std::min<size_t>(bytes, 4096));
@@ -1748,11 +1765,12 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
     if (!pVar || budget.nodes <= 0) { out.type = "unavailable"; out.value = "snapshot limit"; return; }
     --budget.nodes;
     bool shared = false;
-    if (pVar.GetType() == VAR_LIST || pVar.GetType() == VAR_MAP ||
+    if (pVar.GetType() == VAR_LIST || pVar.GetType() == VAR_MAP || pVar.GetType() == VAR_SET ||
         pVar.GetType() == VAR_ARRAY || pVar.GetType() == VAR_CLOSURE)
-        {
+    {
         const void* identity = pVar.GetType() == VAR_LIST ? static_cast<void*>(pVar->_lst) :
             pVar.GetType() == VAR_MAP ? static_cast<void*>(pVar->_tbl) :
+            pVar.GetType() == VAR_SET ? static_cast<void*>(pVar->_set) :
             pVar.GetType() == VAR_ARRAY ? static_cast<void*>(pVar->_array) : static_cast<void*>(pVar->_closure);
         shared = !budget.visited.insert(identity).second;
     }
@@ -1904,7 +1922,7 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 					MapNode* node = iterator._pTableNode;
 					NeoDebugVariable child;
 					if (node->data->key.GetType() == VAR_STRING && node->data->key._str != nullptr)
-						child.name = "[\"" + budget.Text(node->data->key._str->_str) + "\"]";
+						child.name = "[" + NeoCore::QuotedLiteral(budget.Text(node->data->key._str->_str)) + "]";
 					else
 					{
 						NeoDebugVariable key;
@@ -1928,17 +1946,25 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 		out.value = buf;
 		break;
 	case VAR_LIST:
-		out.type = "list";
+	case VAR_SET:
 		{
-			const int count = pVar->_lst ? pVar->_lst->GetCount() : 0;
-			snprintf(buf, sizeof(buf), "list(%d)", count);
-			if (pVar->_lst != nullptr && expand)
+			const bool isSet = pVar.GetType() == VAR_SET;
+			SetInfo* set = isSet ? pVar->_set : nullptr;
+			ListInfo* list = isSet ? nullptr : pVar->_lst;
+			const int count = set ? set->GetCount() : list ? list->GetCount() : 0;
+			out.type = isSet ? "set" : "list";
+			snprintf(buf, sizeof(buf), "%s(%d)", out.type.c_str(), count);
+			if (count && expand)
 			{
 				const int childCount = count < NEO_DEBUG_MAX_COLLECTION_ITEMS ? count : NEO_DEBUG_MAX_COLLECTION_ITEMS;
 				out.children.reserve(childCount + (count > childCount ? 1 : 0));
+				CollectionIterator iterator{};
+				if (set) iterator = set->FirstNode();
 				for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 				{
-					ValueRef pChildValue = pVar->_lst->GetValue(i);
+					if (set && !iterator._pSetNode) break;
+					ValueRef pChildValue = set ? ValueRef(&iterator._pSetNode->data->key) : list->GetValue(i);
+					if (set) set->NextNode(iterator);
 					if (pChildValue == nullptr)
 						continue;
 
@@ -1957,11 +1983,6 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 				}
 			}
 		}
-		out.value = buf;
-		break;
-	case VAR_SET:
-		out.type = "set";
-		snprintf(buf, sizeof(buf), "set(%d)", pVar->_set ? pVar->_set->GetCount() : 0);
 		out.value = buf;
 		break;
 	case VAR_COROUTINE:
@@ -1993,7 +2014,7 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 			for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 			{
 				NeoDebugVariable child;
-				child.name = "capture[" + std::to_string(i) + "]";
+				child.name = budget.CaptureName(pVar->_closure->_funIndex, i);
 				NeoDebugFormatValue(pVar->_closure->Capture(i), child, budget, collectionDepth + 1);
 				out.children.push_back(std::move(child));
 			}
@@ -2001,8 +2022,8 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 			{
 				NeoDebugVariable more;
 				more.name = "...";
-				more.type = "function";
-				more.value = std::to_string(captures.size() - childCount) + " more captures";
+				more.type = "omitted";
+				more.value = std::to_string(captures.size() - out.children.size()) + " more captures";
 				out.children.push_back(std::move(more));
 			}
 		}
@@ -2097,7 +2118,7 @@ void CNeoVMWorker::DebugGetFrameVariables(int frameId, std::vector<NeoDebugVaria
 void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars)
 {
 	if (m_pVarStack_Base == nullptr) return;
-	NeoDebugSnapshotBudget budget;
+	NeoDebugSnapshotBudget budget(*_pProgram);
 	const int total = 1 + frame.argsCount + frame.localCount + frame.tempCount;
 	const SFunctionTable* layout = frame.functionId >= 0 && frame.functionId < (int)Functions().size()
 		? &Functions()[frame.functionId] : nullptr;
