@@ -281,19 +281,31 @@ static bool At(const std::vector<Token>& tokens, std::size_t index, const char* 
     return index < tokens.size() && tokens[index].Is(value);
 }
 
+// 같은 파일에 값 이름 coroutine이 있어도 타입 표기는 바꾸지 않는다. 값 비교 coroutine < n 과 구분한다.
+static bool IsCoroutineType(const std::vector<Token>& tokens, std::size_t i)
+{
+    return At(tokens, i, "coroutine") && At(tokens, i + 1, "<") && At(tokens, i + 2, "fn") && At(tokens, i + 3, "(");
+}
+
 // 내장 모듈의 이름은 그 모듈을 가져온 파일에서만 내장 이름이다. 가져오지 않은 파일에서는 사용자 이름으로 본다.
 // 모듈 이름(math, jobs 등)은 뒤에 '.' 없이 나오는 자리(선언·인자·대입)가 하나라도 있어야 한다. 가져오기를 빠뜨린
 // jobs.open(...) 은 모든 자리에 '.'이 따르므로 오류로 남는다. coroutine<...> 은 가져오지 않아도 쓰는 타입 표기라서
 // 세지 않는다. 모듈이 선언하는 타입 이름(JobPool 등)은 가져오지 않으면 타입이 아니므로 어느 자리든 사용자 이름이다.
 static void FindOwnNames(Unit& unit)
 {
+    std::size_t nextImport = 0;
     for (std::size_t i = 0; i < unit.tokens.size(); ++i)
     {
+        if (nextImport < unit.imports.size() && unit.imports[nextImport].first == i)
+        {
+            i = unit.imports[nextImport++].last;
+            continue;
+        }
         const Token& token = unit.tokens[i];
         if (!token.identifier) continue;
         const char* const module = CoreApiNameModule(token.text, token.size);
         if (!module || unit.fieldNames.count(i) || (i && At(unit.tokens, i - 1, ".")) || unit.Owns(token)) continue;
-        if (token.Is(module) && (At(unit.tokens, i + 1, ".") || (At(unit.tokens, i + 1, "<") && token.Is("coroutine")))) continue;
+        if (token.Is(module) && (At(unit.tokens, i + 1, ".") || IsCoroutineType(unit.tokens, i))) continue;
         bool imported = false;
         for (const Import& import : unit.imports)
             if (import.builtin && import.name == module) { imported = true; break; }
@@ -671,8 +683,7 @@ public:
                 if (import.builtin) imported.push_back(&import.name);
         }
         // 진입 파일의 이름은 접두사를 받지 않아 합친 소스에서 다른 모듈이 가져온 내장 모듈의 이름과 같은 글자가 된다.
-        // 타입 검사가 내는 "모듈을 가릴 수 없다"보다 원인을 알 수 있는 오류를 여기서 낸다. 타입 이름은 진입 파일이
-        // 구조체·열거형으로 선언한 경우만 여기서 막는다. 변수·함수로 선언하면 타입 검사가 선언 자리에서 알린다.
+        // 합친 뒤에는 다른 파일이 등록한 타입도 보이므로 진입 파일에서 직접 가져오지 않은 타입 이름을 여기서 막는다.
         const Unit& entry = *units_[0];
         for (std::size_t index : entry.ownNames)
         {
@@ -687,6 +698,7 @@ public:
                 if (entry.tokens[declared].size == token.size && std::memcmp(entry.tokens[declared].text, token.text, token.size) == 0)
                     Fail(sourceName, entry.tokens[declared], token.Text() + " names a type of the built-in module " + module +
                         " imported by another module; rename it in the entry file");
+            Fail(sourceName, token, std::string(module) + " must be imported before use of " + token.Text() + " in the entry file");
         }
         for (std::size_t i = 0; i < units_.size(); ++i)
         {
@@ -883,14 +895,14 @@ private:
         for (std::size_t i = 0; i < unit.tokens.size(); ++i)
         {
             const Token& token = unit.tokens[i];
-            if (importTokens[i] || !token.identifier || unit.fieldNames.count(i) || (i && At(unit.tokens, i - 1, "."))) { ResetAction(unit, i); continue; }
+            if (importTokens[i] || !token.identifier || unit.fieldNames.count(i) || (i && At(unit.tokens, i - 1, ".")) ||
+                IsCoroutineType(unit.tokens, i)) { ResetAction(unit, i); continue; }
             const Import* imported = nullptr;
             for (const Import* candidate : aliases) if (token.Is(candidate->alias)) { imported = candidate; break; }
             if (imported)
             {
                 const Import& import = *imported;
                 if (i < import.last) Fail(unit.input.sourceName, token, "module must be imported before use: " + token.Text());
-                if (import.builtin && token.Is("coroutine") && At(unit.tokens, i + 1, "<")) { ResetAction(unit, i); continue; }
                 if (!At(unit.tokens, i + 1, ".") || i + 2 >= unit.tokens.size() || !unit.tokens[i + 2].identifier)
                     Fail(unit.input.sourceName, token, "a module alias cannot be hidden or used as a value: " + token.Text());
                 if (import.builtin) { ResetAction(unit, i); continue; }

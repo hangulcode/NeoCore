@@ -181,6 +181,9 @@ void CheckBuiltinNames(bool debug)
     modules["handle"] = "public bool Empty(coroutine<fn(int)->void> c){return c==null;}";
     ExpectInt(modules, "import handle;export int Probe(){return handle.Empty(null)?1:0;}",
         1, "coroutine type notation in a module that does not import coroutine", debug);
+    modules["handle"] += "public int Read(){int coroutine=5;if(coroutine<9 && Empty(null))return coroutine;return 0;}";
+    ExpectInt(modules, "import uses;import handle;export int Probe(){return handle.Read();}",
+        5, "coroutine type and a local named coroutine in the same module", debug);
     // 필드 이름과 멤버 이름은 바꾸지 않는다.
     modules["fields"] = "import math;import jobs;public struct S{int math;int JobPool;};"
         "public int Read(){S s=S(3,4);return s.math+s.JobPool+int(math.sqrt(4.0));}";
@@ -207,6 +210,14 @@ void CheckBuiltinNames(bool debug)
     modules["b"] = "public int Text(){return system.intOr(\"1\",0);}";
     Reject(modules, "import a;import b;", "system must be imported before use", "a missing system import is not covered by another module");
     // 모듈이 선언하는 타입은 가져온 파일에서만 타입이다.
+    Reject(modules, "import a;bool Empty(JobPool pool){return pool==null;}",
+        "jobs must be imported before use of JobPool", "entry parameter needs its own jobs import");
+    Reject(modules, "import a;list<JobResult> results=[];",
+        "jobs must be imported before use of JobResult", "entry element type needs its own jobs import");
+    ExpectInt(modules, "import a;import jobs;export int Probe(){JobPool pool=null;return pool==null?a.Read():0;}",
+        1, "explicit jobs import in the entry file", debug);
+    ExpectInt(modules, "import a;import cfg;export int Probe(){cfg.JobResult r=cfg.JobResult(2);return r.v+cfg.JobPool();}",
+        10, "qualified module members do not require a jobs import", debug);
     modules["b"] = "public bool Empty(JobPool pool){return pool==null;}";
     {
         NeoCore::CompileOptions options;
