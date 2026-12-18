@@ -170,6 +170,78 @@ static void CheckClosureAfterUnwind(bool debug)
         "unwinding preserves the innermost capture write: " + read.error.message);
 }
 
+// 이름 있는 함수가 같은 클로저에 재진입해도 이미 평가한 값은 유지하고 다음 읽기에는 변경을 반영한다.
+static void CheckReentrantOperands(bool debug)
+{
+    const std::string scalar = R"(
+        fn(int)->int callback;
+        int Reenter() { return callback(1); }
+        int Pair(int a, int b) { return a * 10 + b; }
+        fn(int)->int Make(int x) {
+            return fn(int mode)->int {
+                if (mode == 0) return x + Reenter();
+                if (mode == 1) { x = 9; return 2; }
+                if (mode == 2) return x;
+                return Pair(x, Reenter());
+            };
+        }
+        int Run(int mode) {
+            callback = Make(3);
+            int result = callback(mode);
+            return result * 10 + callback(2);
+        }
+    )";
+    Expect((scalar + "export int Probe(){return Run(0);}").c_str(), 59,
+        "capture as left operand before reentry", debug, true);
+    Expect((scalar + "export int Probe(){return Run(3);}").c_str(), 329,
+        "capture as earlier argument before reentry", debug, true);
+
+    // 첨자를 계산하는 동안 캡처가 다른 컬렉션을 가리켜도 원래 컬렉션을 읽고 쓴다.
+    struct Collection { const char* type; const char* initial; const char* replacement; };
+    const Collection collections[] = {
+        { "list<int>", "[30]", "[90]" },
+        { "array<int>", "array<int>(1,30)", "array<int>(1,90)" },
+        { "array32<int>", "array32<int>(1,30)", "array32<int>(1,90)" },
+        { "map<int,int>", "{0:30}", "{0:90}" }
+    };
+    for (const auto& item : collections)
+    {
+        const std::string type = item.type;
+        const std::string source =
+            "fn(int)->int callback; int Reenter(){return callback(1);}"
+            "fn(int)->int Make(" + type + " a){return fn(int mode)->int{"
+            "if(mode==1){a=" + item.replacement + ";return 0;}"
+            "if(mode==2)return a[Reenter()];" + type + " original=a;"
+            "a[Reenter()]=7;return original[0]*100+a[0];};}"
+            "int Run(int mode){callback=Make(" + item.initial + ");return callback(mode);}";
+        Expect((source + "export int Probe(){return Run(0);}").c_str(), 790,
+            (type + " store keeps receiver across reentry in index").c_str(), debug, true);
+        Expect((source + "export int Probe(){return Run(2);}").c_str(), 30,
+            (type + " load keeps receiver across reentry in index").c_str(), debug, true);
+    }
+
+    // 우변과 수신자를 모두 보존한다. 우변의 캡처는 out 인자로만 변경한다.
+    Expect(R"(
+        fn(int)->int callback;
+        int Reenter() { return callback(1); }
+        fn(int)->int Make(int x, list<int> a) {
+            return fn(int mode)->int {
+                if (mode == 1) {
+                    a = [90];
+                    map<int,int> m = {1:9};
+                    m.try_get(1, out x);
+                    return 0;
+                }
+                list<int> original = a;
+                a[Reenter()] = x;
+                if (original[0] != 7 || a[0] != 90) return 0;
+                return x;
+            };
+        }
+        export int Probe() { callback = Make(7, [30]); return callback(0); }
+    )", 9, "reentry rebinds the receiver and changes the captured RHS through out", debug, true);
+}
+
 int main()
 {
     for (int mode = 0; mode != 2; ++mode)
@@ -321,6 +393,7 @@ int main()
             }
         )", 133255, "calls without reentry keep the caller's captures", debug, true);
         CheckClosureAfterUnwind(debug);
+        CheckReentrantOperands(debug);
         Expect("export int Probe(){int x=3;fn()->int f=fn()->int{return x;};x=9;return f()*10+x;}", 39, "capture snapshot", debug);
         Expect("fn()->fn()->int Make(int value){return fn()->fn()->int{return fn()->int{value+=1;return value;};};}export int Probe(){fn()->int f=Make(5)();return f()*10+f();}", 67, "nested capture lifetime", debug);
         Expect("struct Inner{int x;};struct Outer{Inner value;};export int Probe(){Outer original=Outer(Inner(3));fn()->int f=fn()->int{original.value.x+=1;return original.value.x;};original.value.x=9;return f()*100+f()*10+original.value.x;}", 459, "nested struct capture copies", debug);

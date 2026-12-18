@@ -265,6 +265,13 @@ initializer resets its default value on each execution. Hidden slots for closure
 captures and hoisted loop constants are not shared. Captured and otherwise escaped
 values keep their own ownership.
 
+When allocating a capture slot, the compiler reads the type checker's write
+information for the corresponding factory parameter. Missing information
+means the capture may change. If a later call or getter can reenter the same
+closure, the compiler preserves an already evaluated writable capture in a
+typed temporary. For a collection the temporary holds the original reference.
+Frame layout remaps the slots and retains the same write information for the VM.
+
 The temporary allocator reuses a fixed slot only for the same exact type and
 storage kind. Boundary scratch values retain explicit ownership metadata. Reusing a
 physical stack region for a different function is handled at the call boundary,

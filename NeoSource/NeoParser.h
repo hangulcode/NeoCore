@@ -434,7 +434,8 @@ struct SFunctionInfo
 		_jumpTargetOffsets.clear();
 	}
 
-	int AddCapture(const std::string& name, int sourceSlot, SLayerVar* layer)
+	int AddCapture(const std::string& name, int sourceSlot, SLayerVar* layer,
+		const SFunctionInfo& parent, const NeoCore::TypedIR* ir)
 	{
 		int existing = layer->FindCapture(name);
 		if (existing != -1)
@@ -447,8 +448,26 @@ struct SFunctionInfo
 		SClosureCapture capture;
 		capture._sourceSlot = (short)sourceSlot;
 		capture._localSlot = (short)slot;
+		// 팩토리 인자는 슬롯 1부터다. 검사기 정보가 없으면 재진입 시 변경될 수 있다고 본다.
+		if (ir)
+		{
+			const auto writes = ir->lambdaCaptureWrites.find(parent._name);
+			if (writes != ir->lambdaCaptureWrites.end() && static_cast<std::size_t>(sourceSlot) <= writes->second.size())
+				capture._readOnly = !writes->second[sourceSlot - 1];
+		}
 		_captures.push_back(capture);
+		const auto source = parent._storage.find(sourceSlot);
+		if (source != parent._storage.end() && source->second.kind != SlotKind::Boxed)
+			_storage[slot] = source->second;
 		return slot;
+	}
+
+	bool IsWritableCapture(int slot) const
+	{
+		// 프레임 재배치 전에는 캡처 슬롯이 AllocLocalVar의 할당 순서대로 증가한다.
+		const auto capture = std::lower_bound(_captures.begin(), _captures.end(), slot,
+			[](const SClosureCapture& entry, int index) { return entry._localSlot < index; });
+		return capture != _captures.end() && capture->_localSlot == slot && !capture->_readOnly;
 	}
 
 	std::string	GetFullName() { if(_moduleName.empty() == true) return _name; return _moduleName + "." + _name; }

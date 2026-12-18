@@ -1377,9 +1377,19 @@ assignments made before the call, and its own assignments are visible on return.
 The compiler records which captured bindings the closure can write, including
 through an `out` argument. Only those bindings need synchronization around
 nested calls, and a frame waiting on a call rereads them only when the same
-closure ran again in the meantime. Updating an element of a captured collection preserves its shared
-identity. Nested returned closures retain their captures after enclosing calls finish. Capture creation and named function references are
-conservatively included in global-initialization dependency checks.
+closure ran again in the meantime.
+
+Reentry preserves values that the caller has already evaluated. Suppose `x` is
+3 and `Reenter()` invokes the same closure, sets `x` to 9 and returns 2.
+Both `x + Reenter()` and `Pair(x, Reenter())` use 3 as their first operand
+or argument. A subsequent read of `x` sees 9. Likewise, if evaluating
+`index()` rebinds a captured collection `a`, the read `a[index()]` and the
+store `a[index()] = 7` still use the collection selected before the index
+calculation. Mutations to that collection remain visible through its aliases.
+
+Nested returned closures retain their captures after enclosing calls finish.
+Capture creation and named function references are conservatively included in
+global-initialization dependency checks.
 
 Lowering uses private factory helpers and the existing backend closure storage.
 Lambda numeric expressions still use checked typed IR; lambda returns currently

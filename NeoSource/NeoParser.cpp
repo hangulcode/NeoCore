@@ -1700,10 +1700,7 @@ static int FindReadableVar(SFunctions& funs, SVars& vars, const std::string& nam
 		SFunctionInfo* function = layer->_function;
 		if (function == nullptr || function->_funType != FUNT_ANONYMOUS)
 			return -1; // 일반 함수 프레임은 바깥 지역을 보관하지 않는다.
-		const auto source = vars._varsFunction[i - 1]->_function->_storage.find(slot);
-		const SlotType storage = source == vars._varsFunction[i - 1]->_function->_storage.end() ? SlotType() : source->second;
-		slot = function->AddCapture(name, slot, layer);
-		if (storage.kind != SlotKind::Boxed) function->_storage[slot] = storage;
+		slot = function->AddCapture(name, slot, layer, *vars._varsFunction[i - 1]->_function, funs._typedIR);
 	}
 	return slot;
 }
@@ -2230,11 +2227,10 @@ static bool CoreNullInput(CArchiveRdWC& ar, std::size_t input, SlotType& storage
 //  - 임시/상수: 아무도 바꾸지 못한다.
 //  - 컨테이너 원소 읽기(a[i], m.k, 체인): 뒤에 호출·선택자·대입이 하나라도 오면 지금 읽는다.
 //    원소는 별칭으로 공유되므로 변수가 지역이든 재대입이 없든 상관없다.
-//  - 지역·인자 변수 자체: 호출된 함수와 getter 는 호출자의 지역을 바꿀 수 없다(캡처는 값 복사).
-//    같은 식 안의 대입(=, op=, ++, --)만 위험하다.
-//  - 전역: 호출이 바꿀 수 있고, 선택자도 바꿀 수 있다(호스트 객체가 어떤 변수·괄호 뒤에 있을지 모르므로
-//    모든 선택자를 getter 가능으로 본다).
-static bool NeedsSnapshot(const SOperand& operand, int effects)
+//  - 일반 지역·인자 변수 자체: 같은 식 안의 대입(=, op=, ++, --)만 바꿀 수 있다.
+//  - 전역·쓰기 가능한 캡처: 호출이나 호스트 getter가 같은 클로저에 재진입해 값을 바꿀 수 있다.
+//    선택자만 보고는 getter 여부를 알 수 없으므로 모두 호출 가능성이 있다고 본다.
+static bool NeedsSnapshot(const SFunctions& funs, const SOperand& operand, int effects)
 {
     if (effects == 0)
         return false;
@@ -2244,9 +2240,9 @@ static bool NeedsSnapshot(const SOperand& operand, int effects)
     const int slot = operand._iVar;
     if (slot == INVALID_ERROR_PARSEJOB || IsTempVar(slot) || IsCompileConstant(slot))
         return false;
-    if (slot <= COMPILE_GLOBAL_VAR_BEGIN)
+    if (slot <= COMPILE_GLOBAL_VAR_BEGIN || (effects & EXPR_EFFECT_ASSIGN) != 0)
         return true;
-    return (effects & EXPR_EFFECT_ASSIGN) != 0;
+    return funs._cur->IsWritableCapture(slot);
 }
 
 // 호출 앞에 PREPARE_CALL이 필요한가.
@@ -2337,7 +2333,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
         for (size_t i = 0; i < argEffects.size(); ++i) allArgEffects |= argEffects[i];
         // 수신자(lst.len() 의 lst)는 인자 평가가 그것을 다시 묶을 수 있을 때만 복사한다.
         // 인자가 없거나 단순 값뿐이면 복사할 이유가 없다(이전에는 호출마다 MOV 하나를 냈다).
-        if (!pFun && iResultStack._iVar != INVALID_ERROR_PARSEJOB && NeedsSnapshot(SOperand(iResultStack._iVar), allArgEffects))
+        if (!pFun && iResultStack._iVar != INVALID_ERROR_PARSEJOB && NeedsSnapshot(funs, SOperand(iResultStack._iVar), allArgEffects))
         {
             SOperand receiver(iResultStack._iVar);
             SnapshotValue(receiver, ar, funs);
@@ -2446,7 +2442,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 				{
 					// 컨테이너 읽기는 여기서 실체화하고, 변수는 뒤 인자가 그 값을 바꿀 수 있을 때만 복사한다.
 					MaterializeValue(iTempVar, ar, funs);
-					if (NeedsSnapshot(iTempVar, laterArgEffects))
+					if (NeedsSnapshot(funs, iTempVar, laterArgEffects))
 						SnapshotValue(iTempVar, ar, funs);
 					argOperands.push_back(iTempVar);
 				}
@@ -3383,7 +3379,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
             laterEffects |= effects[later];
         const bool identityInput = aggregate && IsIdentityAggregateOperation(aggregate->op);
         if ((aggregate && !identityInput) || !writeFamily.empty() ||
-            NeedsSnapshot(arguments[i], laterEffects)) SnapshotValue(arguments[i], ar, funs);
+            NeedsSnapshot(funs, arguments[i], laterEffects)) SnapshotValue(arguments[i], ar, funs);
     }
     if (collectionSet)
     {
@@ -3955,7 +3951,7 @@ static bool EmitCoreIRIndexedInputs(const NeoCore::IRNode& node, std::size_t fir
     if (!EmitCoreIRNode(node.inputs[first], receiver, ar, funs, vars)) return false;
     MaterializeValue(receiver, ar, funs);
     // 키 계산이 수신 변수를 바꾸더라도 처음 읽은 컬렉션에 접근한다.
-    if (NeedsSnapshot(receiver, (*ar.m_coreIREffects)[node.inputs[first + 1]]))
+    if (NeedsSnapshot(funs, receiver, (*ar.m_coreIREffects)[node.inputs[first + 1]]))
         SnapshotValue(receiver, ar, funs);
     if (!EmitCoreIRNode(node.inputs[first + 1], key, ar, funs, vars)) return false;
     MaterializeValue(key, ar, funs);
@@ -4097,7 +4093,7 @@ static bool EmitCoreCallArguments(const NeoCore::IRNode& node, std::size_t first
         if (CoreNullInput(ar, node.inputs[first + i], nullStorage)) { value.SetNullLiteral(nullStorage); arguments.push_back(value); continue; }
         if (!EmitCoreIRNode(node.inputs[first + i], value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
-        if (NeedsSnapshot(value, laterEffects[i])) value = SnapshotCoreIRValue(value, ar, funs, node.source.line);
+        if (NeedsSnapshot(funs, value, laterEffects[i])) value = SnapshotCoreIRValue(value, ar, funs, node.source.line);
         arguments.push_back(value);
     }
     // 창에 바로 만드는 인자의 원본은 없다(-1). 저장소 추론은 피호출자 서명으로 그 창 슬롯의 종류를 정한다.
@@ -4205,7 +4201,7 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
         if (!EmitCoreIRNode(node.inputs[0], value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
         const int effects = (*ar.m_coreIREffects)[node.inputs[1]] | (*ar.m_coreIREffects)[node.inputs[2]];
-        if (NeedsSnapshot(value, effects)) SnapshotValue(value, ar, funs);
+        if (NeedsSnapshot(funs, value, effects)) SnapshotValue(value, ar, funs);
     }
     const auto& ir = *ar.m_coreTypedIR;
     const auto& field = ir.nodes[node.inputs[receiverIndex]];
@@ -4346,7 +4342,7 @@ static bool EmitCoreIRStorage(const NeoCore::IRNode& node, SOperand& result,
         if (!EmitCoreIRNode(node.inputs[0], value, ar, funs, vars,
             node.op == IROp::Assign ? destination : INVALID_ERROR_PARSEJOB)) return false;
         if (plainVariable || (indexed && node.discardResult &&
-            !NeedsSnapshot(value, (*ar.m_coreIREffects)[node.inputs[1]] | (*ar.m_coreIREffects)[node.inputs[2]])))
+            !NeedsSnapshot(funs, value, (*ar.m_coreIREffects)[node.inputs[1]] | (*ar.m_coreIREffects)[node.inputs[2]])))
             MaterializeValue(value, ar, funs);
         else value = SnapshotCoreIRValue(value, ar, funs, node.source.line);
     }
@@ -4574,7 +4570,7 @@ static bool EmitCoreIRBuiltinCall(const NeoCore::IRNode& node, SOperand& result,
         MaterializeValue(receiver, ar, funs);
         int effects = 0;
         for (std::size_t i = 1; i < node.inputs.size(); ++i) effects |= (*ar.m_coreIREffects)[node.inputs[i]];
-        if (NeedsSnapshot(receiver, effects)) SnapshotValue(receiver, ar, funs);
+        if (NeedsSnapshot(funs, receiver, effects)) SnapshotValue(receiver, ar, funs);
     }
     if (!EmitCoreCallArguments(node, method ? 1 : 0, nullptr, ar, funs, vars)) return false;
     const int key = funs.AddStaticString(api.key);
@@ -4597,7 +4593,7 @@ static bool EmitCoreIRConcat(const NeoCore::IRNode& node, SOperand& result,
     for (std::size_t i = 0; i < node.inputs.size(); ++i)
     {
         const std::size_t child = node.inputs[i];
-        if (i && NeedsSnapshot(result, (*ar.m_coreIREffects)[child])) SnapshotValue(result, ar, funs);
+        if (i && NeedsSnapshot(funs, result, (*ar.m_coreIREffects)[child])) SnapshotValue(result, ar, funs);
         SOperand value;
         if (!EmitCoreIRNode(child, value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
@@ -4798,7 +4794,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     if (node.inputs.size() == 2)
     {
         const int effects = (*ar.m_coreIREffects)[node.inputs[1]];
-        if (NeedsSnapshot(operands[0], effects)) SnapshotValue(operands[0], ar, funs);
+        if (NeedsSnapshot(funs, operands[0], effects)) SnapshotValue(operands[0], ar, funs);
         if (!emitOperand(1)) return false;
         MaterializeValue(operands[1], ar, funs);
     }
@@ -5727,7 +5723,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
                 blApperOperator = true;
                 break;
             }
-            if (NeedsSnapshot(operands.back(), exprEffects)) SnapshotValue(operands.back(), ar, funs);
+            if (NeedsSnapshot(funs, operands.back(), exprEffects)) SnapshotValue(operands.back(), ar, funs);
             else ResolveContainer(operands.back(), ar, funs);
             {
                 int priority = 0;
@@ -5771,7 +5767,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 				SetParserCompileError(ar, PCE_INVALID_OPERATOR, tk1.c_str());
 				return TK_NONE;
 			}
-            if (NeedsSnapshot(operands.back(), exprEffects)) SnapshotValue(operands.back(), ar, funs);
+            if (NeedsSnapshot(funs, operands.back(), exprEffects)) SnapshotValue(operands.back(), ar, funs);
             else ResolveContainer(operands.back(), ar, funs);
             {
                 int priority = 0;
