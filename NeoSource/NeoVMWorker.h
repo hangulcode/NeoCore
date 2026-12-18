@@ -175,11 +175,12 @@ private:
 	}
 	int GetDebugLine(int iOPIndex);
     bool CheckDebugStop(int iOPIndex);
+    bool CheckDebugLocation(int iOPIndex, const debug_info& info);
     bool DebugStopsOnError() const
     {
         return m_pDebugListener || m_iDebugBreakCount > 0 || m_eDebugRunMode != DBG_CONTINUE || m_bDebugPauseRequested;
     }
-    void StopDebug(int iOPIndex, NeoDebugStopReason reason);
+    void StopDebug(int iOPIndex, NeoDebugStopReason reason, const debug_info& info);
 	void ResetFaultStateForNewExecution();
     int GetFunctionIndexFromCodeOffset(int codeOffset);
 	void FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity]);

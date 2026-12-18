@@ -117,6 +117,9 @@ respectively. Both arguments must be non-null and have the same type.
 Use `items == null` or `null != items` to check for a missing collection.
 Comparing two lists, maps, sets or arrays (including `array32`) with `==` or
 `!=` is a compile error. Compare their elements explicitly when needed.
+For a `list<list<int>> rows`, both `rows.contains(row)` and `rows.find(row)`
+are compile errors. To find a row containing the number 7, iterate over the
+rows and call `row.contains(7)` on each non-null row.
 
 Structs and vectors copy by value. Collections share storage: assigning a list
 or map does not deep-copy it. Element/key/value types are fixed; heterogeneous

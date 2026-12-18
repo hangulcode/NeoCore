@@ -305,12 +305,29 @@ static void CheckOperatorDiagnostics(bool debug)
             Check(!Program::Compile(source, error, "compare.nc", debug) && error.message.find(expected) != std::string::npos &&
                 error.line == 2 && error.column == 10, "reject " + type + " comparison at " + op + ": " + error.message);
         }
+        for (const std::string method : {"contains", "find"})
+        {
+            Error error;
+            const std::string search = "void Probe(list<" + type + "> items," + type + " value){\nitems." + method + "(value);\n}";
+            Check(!Program::Compile(search, error, "search.nc", debug) &&
+                error.message.find("collection equality is not supported by list search") != std::string::npos &&
+                error.line == 2 && error.column == 7, "reject list<" + type + ">." + method + ": " + error.message);
+        }
         const std::string source = "export int Probe(){" + type + " a=null;"
             "return a==null && null==a && !(a!=null) && !(null!=a) ? 1 : 0;}";
         ExpectInt(source.c_str(), 1, "keep null comparisons on both sides", debug);
     }
     ExpectInt("export int Probe(){list<int> a=[1];return a!=null && null!=a && !(a==null) && !(null==a) ? 1 : 0;}",
         1, "non-null collection comparisons", debug);
+    ExpectInt("export int Probe(){list<int> items=[4,9];return items.contains(9) ? items.find(9) : -1;}",
+        1, "scalar search remains available", debug);
+    for (const std::string method : {"contains", "find"})
+    {
+        Error error;
+        const std::string source = "list<list<int>> items=[];items." + method + "(null);";
+        Check(!Program::Compile(source, error, "null-search.nc", debug) &&
+            error.message.find("collection equality") != std::string::npos, "reject null search with " + method);
+    }
     ExpectInt("export int Probe(){return (6&3)*100+(6|3)*10+(6-3);}", 273, "integer operators unchanged", debug);
     const struct { const char* type; const char* op; const char* method; const char* value; } methods[] = {
         {"list<int>", "+", "concat", "[1]"}, {"list<Item>", "+", "concat", "[Item(1)]"},

@@ -286,6 +286,8 @@ struct Decoder {
         worker.Var_SetFloat(&out, static_cast<NS_FLOAT>(number)); return true;
     }
     bool Value(yyjson_val* value, ValueRef out, const JsonPath& path, int depth) {
+        // 미선언 필드는 슬롯 없이 순회한다. 스칼라 변환은 생략해도 깊이와 모든 키는 검사한다.
+        if (!out && !yyjson_is_arr(value) && !yyjson_is_obj(value)) return true;
         if (yyjson_is_null(value)) return true;
         if (yyjson_is_bool(value)) { worker.Var_SetBool(&out, yyjson_get_bool(value)); return true; }
         if (yyjson_is_num(value) || yyjson_is_raw(value)) return Number(value, out, path);
@@ -296,26 +298,31 @@ struct Decoder {
         }
         if (++depth > 64) return result.Fail(path.Text(), "container depth exceeds 64");
         const size_t size = yyjson_get_len(value);
-        if (size > static_cast<size_t>(INT32_MAX)) return result.Fail(path.Text(), "container exceeds VM index range");
+        if (out && size > static_cast<size_t>(INT32_MAX)) return result.Fail(path.Text(), "container exceeds VM index range");
         if (yyjson_is_arr(value)) {
-            auto* list = worker.GetVM()->ListAlloc(); worker.Var_SetList(&out, list); list->Resize(static_cast<int>(size));
+            auto* list = out ? worker.GetVM()->ListAlloc() : nullptr;
+            if (list) { worker.Var_SetList(&out, list); list->Resize(static_cast<int>(size)); }
             size_t i, max; yyjson_val* item;
             yyjson_arr_foreach(value, i, max, item) {
-                if (!Value(item, *list->GetValue(static_cast<int>(i)), JsonPath(path, i), depth)) return false;
-                if (list->GetValue(static_cast<int>(i)).IsContainerType()) list->MarkContainerChild();
+                const ValueRef slot = list ? *list->GetValue(static_cast<int>(i)) : ValueRef();
+                if (!Value(item, slot, JsonPath(path, i), depth)) return false;
+                if (slot && slot.IsContainerType()) list->MarkContainerChild();
             }
         } else {
-            // 미선언 필드는 VM 값으로 변환하지 않는다. JSON 구문 검사는 이미 문서 전체에 적용됐다.
-            const auto owner = target && target->lenient ? path.TargetType(*target) : NeoCore::InvalidType;
+            const auto owner = out && target && target->lenient ? path.TargetType(*target) : NeoCore::InvalidType;
             const bool filter = target && target->types.Get(owner).kind == NeoCore::TypeKind::Struct;
             const size_t capacity = filter ? (std::min)(size, target->types.Get(owner).fields.size()) : size;
-            auto* map = worker.GetVM()->TableAlloc(static_cast<int>(capacity)); worker.Var_SetTable(&out, map);
+            auto* map = out ? worker.GetVM()->TableAlloc(static_cast<int>(capacity)) : nullptr;
+            if (map) worker.Var_SetTable(&out, map);
             size_t i, max; yyjson_val *key, *item;
             yyjson_obj_foreach(value, i, max, key, item) {
                 const std::string name(yyjson_get_str(key), yyjson_get_len(key));
                 const JsonPath child(path, name);
                 if (name.find('\0') != std::string::npos) return result.Fail(child.Text(), "NUL in key");
-                if (filter && !target->types.FindStructField(owner, name)) continue;
+                if (!map || (filter && !target->types.FindStructField(owner, name))) {
+                    if (!Value(item, nullptr, child, depth)) return false;
+                    continue;
+                }
                 HeldValue converted(worker), keyValue(worker);
                 if (!Value(item, &converted.value, child, depth)) return false;
                 worker.Var_SetStringA(&keyValue.value, name);

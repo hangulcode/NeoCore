@@ -399,8 +399,24 @@ def check_switch_effect(dap, root, library):
         stops.append((frame["line"], children(dap, 1000)["a"]["value"]))
         assert len(stops) <= 4, stops
         assert dap.response(dap.request("next"))["success"]
-    assert stops[0] == (2, "1") and stops[-2:] == [(7, "2"), (9, "12")], stops
-    assert [line for line, _ in stops] == sorted({line for line, _ in stops}), stops
+    assert stops == [(2, "1"), (3, "1"), (7, "2"), (9, "12")], stops
+    dap.exit_cleanly()
+
+
+def check_switch_fault(dap, root, library):
+    script = root / "switch-fault.nc"
+    script.write_text("int n=0;\nswitch (\n 1/n\n){case 1:print(n);}\n", encoding="utf-8")
+    initialize(dap)
+    points = launch(dap, script, library, [{"line": 2}, {"line": 3}])["body"]["breakpoints"]
+    assert [(p["line"], p["verified"]) for p in points] == [(2, True), (3, True)], points
+    dap.response(dap.request("configurationDone"))
+    for reason, line in (("breakpoint", 2), ("breakpoint", 3), ("exception", 3)):
+        dap.stop(reason)
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        assert frame["line"] == line, frame
+        if reason == "breakpoint":
+            assert dap.response(dap.request("continue"))["success"]
+    dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
 
 
@@ -419,6 +435,27 @@ def children(dap, reference):
     assert reference > 0, reference
     reply = dap.response(dap.request("variables", {"variablesReference": reference}))
     return {item["name"]: item for item in reply["body"]["variables"]}
+
+
+def check_shallow_aliases(dap, root, library):
+    variables = stopped_variables(dap, root, library, "depth-aliases", """import system;
+fn()->int Make(int x){return fn()->int{return x;};}
+fn()->int f=Make(3);
+set<int> a=set<int>([1,2]);
+list<list<list<list<fn()->int>>>> callbacks=[[[[f]]]];
+list<list<list<list<set<int>>>>> sets=[[[[a]]]];
+print(f()+a.len());
+""")
+    for name in ("callbacks", "sets"):
+        node = variables[name]
+        for _ in range(4):
+            node = children(dap, node["variablesReference"])["[0]"]
+        assert not node["variablesReference"], node
+    assert children(dap, variables["f"]["variablesReference"])["x"]["value"] == "3"
+    values = children(dap, variables["a"]["variablesReference"])
+    assert {v["value"] for v in values.values()} == {"1", "2"}, values
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
 
 
 def check_captured_values(dap, root, library):
@@ -1049,7 +1086,8 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
-            for check in (check_lambda_end, check_switch_lines, check_switch_effect, check_captured_values, check_collection_values,
+            for check in (check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
+                          check_captured_values, check_collection_values, check_shallow_aliases,
                           check_nan_display, check_stack_pages):
                 check(start(), root, library)
                 checks += 1

@@ -269,10 +269,45 @@ void C(){map<string,int> v={}; v.remove("""
             assert "map.remove(K key)" in result["signatures"][0]["label"], result
 
 
+def check_member_tokens(client, uri):
+    open_source(client, uri, "")
+    for prefix in ('list<int> v=[1];print("x"..v.', 'list/*note*/<int> v=[1];print(v.',
+                   'list<int> v=[1];print(v /*dot*/ . /*name*/ ', 'list<int> v=[1];print(v .\n '):
+        source = prefix + "remove(0));"
+        change_source(client, uri, source)
+        labels = {item["label"] for item in at_offset(client, uri, "completion", source, len(prefix))["items"]}
+        assert "append" in labels and "print" not in labels, (source, labels)
+        hover = at_offset(client, uri, "hover", source, len(prefix) + 1)
+        signature = after(client, uri, "signatureHelp", source, "remove(")
+        assert "list.remove(int index)" in hover["contents"]["value"], hover
+        assert "list.remove(int index)" in signature["signatures"][0]["label"], signature
+    for prefix, method, forbidden in (
+        ("import coroutine;coroutine<fn()->void> task=null;task.", "resume", {"create", "resume", "close", "status"}),
+        ("list<list<int>> v=[];v.", "find", {"find", "contains"}),
+        ("list<map<string,int>> v=[];v.", "contains", {"find", "contains"}),
+    ):
+        source = prefix + method + "();"
+        change_source(client, uri, source)
+        labels = {item["label"] for item in at_offset(client, uri, "completion", source, len(prefix))["items"]}
+        assert labels.isdisjoint(forbidden), labels
+        if method != "resume":
+            assert "append" in labels, labels
+        assert at_offset(client, uri, "hover", source, len(prefix) + 1) is None, source
+        assert after(client, uri, "signatureHelp", source, method + "(") is None, source
+    source = "import coroutine;coroutine<fn()->void> task=null;coroutine.resume(task);"
+    change_source(client, uri, source)
+    assert "coroutine.resume" in after(client, uri, "signatureHelp", source, "resume(")["signatures"][0]["label"]
+
+
 def check_partial_bodies(client, uri):
     sources = (
         'fn(list<int>)->int f=fn(list<int> v)->int { return v.',
         'string v="outer"; fn(list<int>)->int f=fn(list<int> v)->int { return v.',
+        'fn(list<int>)->int f; f=fn(list<int> v)->int {return v.',
+        'string v="outer"; fn(list<int>)->int Make(){return fn(list<int> v)->int {return v.',
+        'void Run(fn(list<int>)->int f){} Run(fn(list<int> v)->int {return v.',
+        'list<list<int>> xs=[[1],[2]];xs.sort(fn(list<int> v,list<int> w)->bool {return v.',
+        'list<fn(list<int>)->int> callbacks=[];callbacks.append(fn(list<int> v)->int {return v.',
         'void F(int n){switch(n){case 1: list<int> v=[1]; v.',
         'void F(int n){switch(n){case 1: list<int> v=[1]; v.}}',
         'void F(list<list<int>> mat){foreach(list<int> v in mat)v.',
@@ -383,6 +418,7 @@ def main(exe):
             check_partial_enums(client, root)
             check_method_scopes(client, (root / "methods.nc").as_uri())
             check_partial_bodies(client, (root / "partial-bodies.nc").as_uri())
+            check_member_tokens(client, (root / "member-tokens.nc").as_uri())
             check_completion_tokens(client, (root / "completion.nc").as_uri())
             check_invalid_positions(client, (root / "positions.nc").as_uri())
             check_shared_module_read(client, root)

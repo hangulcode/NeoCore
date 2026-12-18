@@ -715,6 +715,12 @@ private:
     static const ExprExtra& EmptyRare() { static const ExprExtra empty; return empty; }
 };
 
+bool IsCollectionKind(TypeKind kind)
+{
+    return kind == TypeKind::Array || kind == TypeKind::Array32 || kind == TypeKind::List ||
+        kind == TypeKind::Map || kind == TypeKind::Set;
+}
+
 struct TypeSyntax
 {
     Token first;
@@ -915,6 +921,9 @@ private:
         if (!At(text)) Fail(Peek(), std::string("expected '") + text + "'");
         return Take();
     }
+
+    // 편집 중인 람다를 감싼 식과 문장이 아직 닫히지 않아도 본문의 범위를 보존한다.
+    std::size_t ClosingEnd(const char* text) { return EditorEnd() ? Peek().begin + 1 : Expect(text).end; }
 
     Token TypeClose()
     {
@@ -1258,7 +1267,7 @@ private:
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Return, at));
             if (!At(";")) s->expressions.push_back(ParseExpression());
-            s->end = Expect(";").end;
+            s->end = ClosingEnd(";");
             return s;
         }
         if (Accept("foreach"))
@@ -1343,14 +1352,13 @@ private:
             else
             {
                 if (Accept("=")) s->expressions.push_back(ParseExpression());
-                // 람다 본문을 입력 중이면 외부 선언의 세미콜론도 아직 없다.
-                s->end = EditorEnd() ? Peek().begin + 1 : Expect(";").end;
+                s->end = ClosingEnd(";");
             }
             return s;
         }
         std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Expression, at));
         s->expressions.push_back(ParseExpression());
-        s->end = Expect(";").end;
+        s->end = ClosingEnd(";");
         return s;
     }
 
@@ -1433,13 +1441,13 @@ private:
         {
             result = ParseExpression();
             result->begin = token.begin;
-            result->end = Expect(")").end;
+            result->end = ClosingEnd(")");
         }
         else if (Accept("["))
         {
             result.reset(new (arena_) Expr(ExprKind::List, token));
             if (!At("]")) do { result->children.push_back(ParseExpression()); } while (Accept(","));
-            result->end = Expect("]").end;
+            result->end = ClosingEnd("]");
             CheckTreeDepth(*result);
         }
         else if (Accept("{"))
@@ -1449,7 +1457,7 @@ private:
                 result->children.push_back(ParseExpression()); Expect(":");
                 result->children.push_back(ParseExpression());
             } while (Accept(","));
-            result->end = Expect("}").end;
+            result->end = ClosingEnd("}");
             CheckTreeDepth(*result);
         }
         else if (Accept("fn"))
@@ -1510,7 +1518,7 @@ private:
                 access->children.reserve(2);
                 access->children.push_back(std::move(result));
                 access->children.push_back(ParseExpression());
-                access->end = Expect("]").end;
+                access->end = ClosingEnd("]");
                 CheckTreeDepth(*access);
                 result = std::move(access);
             }
@@ -1541,7 +1549,7 @@ private:
                         call->children.back()->outArgument = output;
                     } while (Accept(","));
                 }
-                call->end = Expect(")").end;
+                call->end = ClosingEnd(")");
                 CheckTreeDepth(*call);
                 result = std::move(call);
             }
@@ -2103,7 +2111,7 @@ private:
     bool IsNative(TypeId type) const { return types_.Get(type).kind == TypeKind::Native; }
     bool IsNativeValue(TypeId type) const { return IsNative(type); }
     bool IsArray(TypeId type) const { return types_.Get(type).kind == TypeKind::Array || types_.Get(type).kind == TypeKind::Array32; }
-    bool IsCollection(TypeId type) const { return types_.Get(type).kind == TypeKind::List || types_.Get(type).kind == TypeKind::Map || types_.Get(type).kind == TypeKind::Set || IsArray(type); }
+    bool IsCollection(TypeId type) const { return IsCollectionKind(types_.Get(type).kind); }
     std::string Helper(const char* operation, TypeId type) const { return internalPrefix_ + operation + "_" + std::to_string(type); }
     std::string NativeHostCall(HostBindingId binding) const { return result_.hostPrefix + "b" + std::to_string(binding) + ".call"; }
     std::string HostCall(HostBindingId binding) const
@@ -2741,6 +2749,8 @@ private:
         const bool list = type.kind == TypeKind::List;
         const bool map = type.kind == TypeKind::Map;
         const TypeId element = map ? type.value : type.element;
+        if (declaration->Is(ApiNoCollectionElement) && IsCollection(element))
+            Fail(member.token, "collection equality is not supported by list search");
         if (declaration->Is(ApiNoStructElement) && IsStruct(element))
             Fail(member.token, member.op == "sort" ? "native sort of struct values requires a value-copy callback adapter"
                 : "struct equality is not supported by collection search");
@@ -5560,8 +5570,9 @@ bool IsStaticIdentifierAt(const std::string& input, std::size_t offset)
 class EditorVariableLookup
 {
 public:
-    EditorVariableLookup(const std::string& text, std::size_t offset, std::map<std::string, std::string>& variables)
-        : source(text), cursor(offset), visible(variables) {}
+    EditorVariableLookup(const std::string& text, std::size_t offset, const TypeRegistry& registry,
+        std::map<std::string, StaticEditorVariable>& variables)
+        : source(text), cursor(offset), types(registry), visible(variables) {}
     void Visit(const Statement& statement)
     {
         if (statement.token.begin > cursor) return;
@@ -5586,11 +5597,16 @@ public:
 private:
     const std::string& source;
     std::size_t cursor;
-    std::map<std::string, std::string>& visible;
+    const TypeRegistry& types;
+    std::map<std::string, StaticEditorVariable>& visible;
     bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
     void Select(const Token& token, const TypeSyntax& type)
     {
-        visible[token.text] = source.substr(type.first.begin, type.end - type.first.begin);
+        StaticEditorVariable& variable = visible[token.text];
+        variable.type = source.substr(type.first.begin, type.end - type.first.begin);
+        const TypeDesc& desc = types.Get(type.type);
+        variable.methodOwner = desc.kind == TypeKind::Array32 ? "array32" : CoreApiOwner(types, type.type);
+        variable.collectionElement = desc.kind == TypeKind::List && IsCollectionKind(types.Get(desc.element).kind);
     }
     void Visit(const Expr& expression)
     {
@@ -5717,6 +5733,7 @@ bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std
     Lexer lexer(source, texts, cursor);
     std::vector<Token> tokens;
     tokens.reserve(source.size() / 7 + 16);
+    std::size_t firstWord = 0, wordEnd = 0;
     Token token;
     try
     {
@@ -5725,13 +5742,17 @@ bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std
             // 문자열 인자를 입력하는 동안에는 여는 괄호까지의 호출 문맥을 유지한다.
             if (lexer.InComment() || (!signatureHelp && token.kind == TokenKind::String && token.begin < cursor && cursor < token.end))
                 return false;
-            if (token.kind == TokenKind::Identifier && token.begin <= cursor && cursor <= token.end)
-                context.identifierEnd = token.end;
-            if (signatureHelp && token.end <= cursor)
+            // 현재 이름과 그 앞의 토큰을 구분한다. 공백·주석과 연결 연산자 .. 는 멤버 접근이 아니다.
+            if (!signatureHelp && token.kind == TokenKind::Identifier && token.begin <= cursor && cursor <= token.end)
             {
-                if (token.kind == TokenKind::Identifier || token.kind == TokenKind::Symbol)
-                    context.callTokens.push_back(token.text);
-                else context.callTokens.emplace_back();
+                context.identifier = token.text;
+                context.prefix = source.substr(token.begin, cursor - token.begin);
+            }
+            else if (token.end <= cursor)
+            {
+                wordEnd = tokens.size() + 1;
+                // 괄호를 추적하는 인자 안내 이외에는 커서 앞의 이름 경로만 복사한다.
+                if (!signatureHelp && token.kind != TokenKind::Identifier && token.text != ".") firstWord = wordEnd;
             }
             tokens.push_back(token);
         }
@@ -5745,6 +5766,13 @@ bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std
         token = Token();
         token.begin = token.end = (std::max)(cursor, error.token.begin);
     }
+    context.words.reserve(wordEnd - firstWord);
+    for (std::size_t i = firstWord; i < wordEnd; ++i)
+    {
+        if (tokens[i].kind == TokenKind::Identifier || tokens[i].kind == TokenKind::Symbol)
+            context.words.push_back(tokens[i].text);
+        else context.words.emplace_back();
+    }
     tokens.push_back(token);
     ScanStaticDeclarations(source, tokens, predefinedTypes, context.declarations);
     NodeArena arena;
@@ -5752,7 +5780,7 @@ bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std
     try
     {
         auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::Editor).Read();
-        EditorVariableLookup lookup(source, cursor, context.variables);
+        EditorVariableLookup lookup(source, cursor, types, context.variables);
         for (const auto& statement : statements) lookup.Visit(*statement);
     }
     catch (const Diagnostic&) {} // 선언 스캔으로 얻은 함수 서명은 유지한다.
@@ -5764,7 +5792,7 @@ std::string FindStaticVariableType(const std::string& input, std::size_t cursor,
     StaticEditorContext context;
     if (!AnalyzeStaticEditor(input, cursor, {}, false, context)) return "";
     const auto found = context.variables.find(name);
-    return found == context.variables.end() ? "" : found->second;
+    return found == context.variables.end() ? "" : found->second.type;
 }
 
 }

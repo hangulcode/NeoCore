@@ -41,8 +41,8 @@ NEOCORE_API("list", "void insert(int index, T value)", ApiNone, &neo_libs::List_
 NEOCORE_API("list", "T remove(int index)", ApiNone, &neo_libs::List_remove)
 NEOCORE_API("list", "T remove_swap(int index)", ApiNone, &neo_libs::List_remove_swap)
 NEOCORE_API("list", "T pop()", ApiNone, &neo_libs::List_pop)
-NEOCORE_API("list", "int find(T value)", ApiNoStructElement, &neo_libs::Sequence_find)
-NEOCORE_API("list", "bool contains(T value)", ApiNoStructElement, &neo_libs::Sequence_contains)
+NEOCORE_API("list", "int find(T value)", ApiNoStructElement | ApiNoCollectionElement, &neo_libs::Sequence_find)
+NEOCORE_API("list", "bool contains(T value)", ApiNoStructElement | ApiNoCollectionElement, &neo_libs::Sequence_contains)
 NEOCORE_API("list", "void sort(fn(T,T)->bool comparator)", ApiNoStructElement, &neo_libs::List_sort)
 
 // ---- array / array32 ----

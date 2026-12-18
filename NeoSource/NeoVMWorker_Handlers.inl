@@ -586,7 +586,7 @@ NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     if (DebugStopsOnError())
     {
         if (actualIndex >= 0 && actualIndex < (int)DebugData().size())
-            StopDebug(actualIndex, NEO_DEBUG_STOP_EXCEPTION);
+            StopDebug(actualIndex, NEO_DEBUG_STOP_EXCEPTION, DebugData()[actualIndex]);
         return true;
     }
 

@@ -35,8 +35,8 @@ schema. This does not configure DAP execution. See
   The grammar treats `set` and `fn` as identifiers in `Kind.set` and `s.fn`
   and as types in `set<int>` and `fn(int)->void`. An unfinished import leaves
   the next statement highlighted. Its `as` clause can begin on the next line.
-  Type names such as `set`, `fn` and `Vector3` keep their highlighting when
-  the declaration continues on the next line.
+  Splitting `list` from `<Vector3>` or `fn` from `(Vector3, Quaternion)->int`
+  across lines preserves the highlighting of the argument types.
 - Compiler diagnostics update for open and changed documents, including unsaved
   text. Imported open documents overlay their saved files. Diagnostic locations
   are translated to original module paths and UTF-16 editor columns.
@@ -44,8 +44,12 @@ schema. This does not configure DAP execution. See
   cursor. For example, if two functions each declare `v`, typing `v.` shows
   methods for the type declared in the current function. Function signatures
   include parameter and return types, including enums from the host schema.
-  Method completion keeps the local scope while editing lambda bodies,
-  switch cases and single-statement `foreach` loops. Enum constants appear
+  Lambda parameters remain visible while entering an assignment, a return
+  value or a callback argument. Method lookup uses the same tokens for all
+  three features, including `"x"..v.len()` and `v. /* note */ len()`.
+  Coroutine operations appear on the `coroutine` module. Lists of collections
+  omit `find` and `contains`. Local scopes include switch cases and
+  single-statement `foreach` loops. Enum constants appear
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.
 - While a delimiter is open or an import is unresolved, the editor still offers
   local enum members and public enums from other resolved direct imports.
@@ -87,13 +91,15 @@ step over, step out, call stacks, locals and globals, collection expansion,
 variable-name evaluation, and runtime exception details. Imported `.nc` files
 keep their original file/line locations. Set a breakpoint on the `switch`
 keyword to stop before evaluating the selector, including in multiline
-headers. Stepping skips automatic case exits and the
-implicit end of global code.
+headers. If the first selector instruction is on a separate line, you can
+also break there. Selector errors point to the failing expression. Stepping
+skips automatic case exits and the implicit end of global code.
 
 Expand a function in Locals to see its captured variables with their source
 names and declared types. Structs show named fields. Sets show up to 64
 elements in iteration order, subject to the snapshot limits. Their displayed
-indices describe that snapshot only. Array summaries preserve enum types and
+indices describe that snapshot only. A value hidden by the depth limit can
+still be expanded through a shallower reference. Array summaries preserve enum types and
 string map keys use script escapes.
 
 For DAP clients, `setBreakpoints` accepts both `breakpoints` and the legacy

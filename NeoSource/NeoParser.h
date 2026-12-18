@@ -343,6 +343,7 @@ struct SFunctionInfo
 	std::map<int, std::string>	_debugVarNames;
     // 선언마다 한 항목. 닫힌 블록의 번호를 다음 선언이 다시 쓰므로 같은 슬롯이 여러 번 나올 수 있다.
     std::vector<DebugLocalScope> _debugLocalScopes;
+    std::vector<std::pair<int, debug_info>> _debugSwitchHeaders; // 함수 안의 선택식 첫 명령과 switch 위치
     DebugLexicalBlock* _debugBlock = nullptr;
 	std::vector<SClosureCapture>	_captures;
     std::map<int, SlotType> _storage;
@@ -418,6 +419,7 @@ struct SFunctionInfo
 		_args.clear();
 		_debugVarNames.clear();
         _debugLocalScopes.clear();
+        _debugSwitchHeaders.clear();
 		_captures.clear();
         _storage.clear(); _calls.clear();
         _globalGetterSlot = 0;

@@ -802,6 +802,23 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                     throw ImageLoadError{"Invalid debug global declaration"};
             }
         }
+        else if (magic == DebugSwitchHeadersMagic)
+        {
+            u32 count = 0;
+            if (!IsDebugInfo() || !debugSwitchHeaders.empty() || !ReadCount(ar, count) || !count || count > code.size())
+                throw ImageLoadError{"Invalid debug switch header count"};
+            RequireImageCount(ar, count, sizeof(int) + sizeof(u32), "Truncated debug switch headers");
+            for (u32 i = 0; i < count; ++i)
+            {
+                int op;
+                debug_info location;
+                ReadRequired(ar, op);
+                ReadRequired(ar, location);
+                if (op < 0 || static_cast<size_t>(op) >= debugData.size() || static_cast<size_t>(op) >= codeOwners.size() ||
+                    codeOwners[op] < 0 || !location._lineseq || !debugSwitchHeaders.emplace(op, location).second)
+                    throw ImageLoadError{"Invalid debug switch header"};
+            }
+        }
         else if (magic == DebugLocalScopesMagic)
         {
             if (hasDebugLocalScopes) throw ImageLoadError{"Duplicate debug scope chunk"};

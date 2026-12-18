@@ -1268,6 +1268,20 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
             }
         }
         if (arText.m_coreTypedIR) WriteDebugGlobalDeclarations(ar, *arText.m_coreTypedIR, vars);
+        u32 headers = 0;
+        for (const SFunctionInfo* function : funs._funSequence)
+            headers += static_cast<u32>(function->_debugSwitchHeaders.size());
+        if (headers)
+        {
+            ar << DebugSwitchHeadersMagic;
+            ar.WriteCount(headers);
+            for (const SFunctionInfo* function : funs._funSequence)
+            {
+                const int base = funPos.at(function->_funID)._codePtr / static_cast<int>(sizeof(SVMOperation));
+                for (const auto& entry : function->_debugSwitchHeaders)
+                    ar << (base + entry.first) << entry.second._data;
+            }
+        }
     }
 
 	int iSaveOffset2 = ar.GetBufferOffset();

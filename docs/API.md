@@ -242,6 +242,9 @@ rejects `==` and `!=` between two collections.
 Their supported operations include size/membership queries, typed mutation,
 removal, copies and iteration. Lists provide append/insert/pop/remove/remove_swap,
 resize/reserve and sorting where supported by their comparator contract.
+List `find(value)` and `contains(value)` are compile errors for struct and
+collection elements. For example, `list<list<int>>` has no implicit rule
+for matching one row against another.
 Arrays provide `dst.copy_from(src, srcStart, dstStart, count)` to overwrite existing
 elements from the same array type. Both ranges are checked before writing and may
 overlap. For example, `packet.copy_from(samples, 0, 12, samples.len())` keeps

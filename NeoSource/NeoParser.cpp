@@ -7908,10 +7908,16 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 	const int iTableIndex = (int)funs._switchTables.size();
 	funs._switchTables.push_back(SSwitchTableCompile());
 
-	// 선택식의 부수 효과가 일어나기 전에 멈춘다. 평가 뒤 분기에서 키워드 줄로 되돌아가지 않는다.
+	// 선택식의 원본 위치는 오류와 중단점에 모두 필요하다. 키워드가 다른 줄이면 평가 전 정지 위치를 따로 둔다.
 	const bool evaluated = funs._cur->_code->GetBufferOffset() > selectorStart;
 	if (ar._debug && evaluated)
-		(*funs._cur->_pDebugData)[selectorStart / sizeof(SVMOperation)] = SFunctionInfo::DebugRecord(ar, switchLine);
+	{
+		const debug_info header = SFunctionInfo::DebugRecord(ar, switchLine);
+		const debug_info first = (*funs._cur->_pDebugData)[selectorStart / sizeof(SVMOperation)];
+		if (header._lineseq && header._data != first._data)
+			funs._cur->_debugSwitchHeaders.emplace_back(
+				(selectorStart - funs._cur->_iCode_Begin) / static_cast<int>(sizeof(SVMOperation)), header);
+	}
 	funs._cur->Push_Switch(ar, (u16)iTableIndex, iKeyVar, evaluated ? 0 : switchLine);
 	const int iBaseOffset = funs._cur->_code->GetBufferOffset(); // NOP_SWITCH 다음 op 기준
 
@@ -8565,6 +8571,7 @@ void FinalizeFuction(SFunctions& funs)
 		int iSrcBeginDebugOff = iCode_Begin / 8;
 		int base = (int)funs.m_sDebugFinal.size();
 		int iPrologue = (int)prologue.size();
+        for (auto& header : funs._cur->_debugSwitchHeaders) header.first += iPrologue;
         for (auto& scope : funs._cur->_debugLocalScopes)
         {
             scope.beginOp += iPrologue;

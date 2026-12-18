@@ -49,17 +49,23 @@ async function main() {
     ["for (int JobPool in 0, 3) print(JobPool);", ["int"]],
     ["map<string, list<Vector3>> points; set /* gap */ <int> ids;", ["map", "string", "list", "Vector3", "set", "int"]]
   ]) assert.deepStrictEqual(scopedWords(line, typeScope), types, line);
-  for (const [head, tail, name] of [
-    ["set", "<int> ids;", "set"],
-    ["  fn /* type */", "(int)->int f;", "fn"],
-    ["Vector3 // unit", "position;", "Vector3"],
-    ["export JobPool", "pool;", "JobPool"],
-    ["void F(coroutine", "<fn()->void> task) {}", "coroutine"]
+  for (const [head, tail, name, types] of [
+    ["set", "<int> ids;", "set", ["int"]],
+    ["  fn /* type */", "(Vector3, Quaternion)->int f;", "fn", ["Vector3", "Quaternion", "int"]],
+    ["Vector3 // unit", "position;", "Vector3", []],
+    ["export JobPool", "pool;", "JobPool", []],
+    ["void F(coroutine", "<fn(Vector3)->void> task) {}", "coroutine", ["fn", "Vector3", "void"]],
+    ["list // points", "  /* unit */ <Vector3> positions;", "list", ["Vector3"]],
+    ["map", "<string, list<Quaternion>> rotations;", "map", ["string", "list", "Quaternion"]],
+    ["array", "<Vector4> colors;", "array", ["Vector4"]],
+    ["fn", "int JobPool = 0;", "fn", ["int"]]
   ]) {
     const first = grammar.tokenizeLine(head, tm.INITIAL);
     assert(first.tokens.some(t => t.scopes.includes(typeScope) && head.slice(t.startIndex, t.endIndex) === name), head);
     const next = grammar.tokenizeLine(tail, first.ruleStack);
-    assert.deepStrictEqual(next.tokens, grammar.tokenizeLine(tail, tm.INITIAL).tokens, tail);
+    assert.deepStrictEqual(next.tokens.filter(t => t.scopes.includes(typeScope)).map(t => tail.slice(t.startIndex, t.endIndex)), types, tail);
+    const after = "int JobPool = 1;";
+    assert.deepStrictEqual(grammar.tokenizeLine(after, next.ruleStack).tokens, grammar.tokenizeLine(after, tm.INITIAL).tokens, tail);
   }
   for (const identifier of ["Kind.set", "s.fn", "s.Vector3", "int JobPool"]) {
     assert(!scopedWords(identifier, typeScope).includes(identifier.split(/[ .]/).pop()), identifier);

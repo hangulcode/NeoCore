@@ -60,7 +60,9 @@ enum ApiFlags : std::uint32_t
     // 원소가 구조체인 컬렉션에는 쓸 수 없다(동등 비교·네이티브 정렬).
     ApiNoStructElement = 1u << 2,
     // 본체가 내장 라이브러리 표에 없다. 런타임이 다른 경로로 제공한다(JSON 변환).
-    ApiExternal = 1u << 3
+    ApiExternal = 1u << 3,
+    // 컬렉션 원소끼리 동등 비교할 수 없으므로 목록에서 검색할 수 없다.
+    ApiNoCollectionElement = 1u << 4
 };
 
 struct ApiParameter

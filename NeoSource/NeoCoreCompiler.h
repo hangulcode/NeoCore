@@ -61,12 +61,19 @@ std::string FindStaticVariableType(const std::string& source, std::size_t cursor
 void CollectStaticDeclarations(const std::string& source, std::vector<StaticDeclaration>& declarations);
 
 // 한 요청의 자동 완성, 호버, 인자 안내가 같은 어휘 문맥과 변수 범위를 사용한다.
+struct StaticEditorVariable
+{
+    std::string type;
+    std::string methodOwner;
+    bool collectionElement = false;
+};
+
 struct StaticEditorContext
 {
     std::vector<StaticDeclaration> declarations;
-    std::map<std::string, std::string> variables;
-    std::size_t identifierEnd = std::string::npos;
-    std::vector<std::string> callTokens;
+    std::map<std::string, StaticEditorVariable> variables;
+    std::string identifier, prefix;
+    std::vector<std::string> words;
 };
 bool AnalyzeStaticEditor(const std::string& source, std::size_t cursor, const std::set<std::string>& predefinedTypes,
     bool signatureHelp, StaticEditorContext& context);

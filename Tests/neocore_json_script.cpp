@@ -472,11 +472,24 @@ void DecodeVariants(bool debug)
     if (spawn.ok()) Check(spawn.value.asFloat() == 1.0, "lenient decode fills a vector default");
     text("LenientOrError", badType, "$.gold: expected int", "lenient decode still rejects a type mismatch");
     text("LenientOrError", old, "", "lenient decode ignores unknown fields");
+    text("LenientOrError", R"({"extra":[{"key\u0000":1}]})", R"($.extra[0]["key\u0000"]: NUL in key)",
+        "ignored objects still validate member names");
+    const Result malformed = program->Call("LenientOrError", {Scalar::String(R"({"extra":[1,]})")});
+    Check(malformed.ok() && !malformed.value.asString().empty(), "ignored fields still require valid JSON");
+    const auto nestedExtra = [](int levels) {
+        return std::string("{\"extra\":") + std::string(levels, '[') + "0" + std::string(levels, ']') + "}";
+    };
+    text("LenientOrError", nestedExtra(63).c_str(), "", "root plus 63 ignored containers reaches the depth limit");
+    std::string path = "$.extra";
+    for (int i = 0; i < 63; ++i) path += "[0]";
+    text("LenientOrError", nestedExtra(64).c_str(), (path + ": container depth exceeds 64").c_str(),
+        "ignored fields report the first excessive container");
     for (const char* input : {R"({"target":8,"extra":10000000000000000000})",
                               R"({"extra":1e19,"target":8})",
+                              R"({"extra":{"old":[1e999,"a\u0000"]},"target":8})",
                               R"({"target":8,"inventory":{"old":[{"value":-9223372036854775809}]}})"})
     {
-        text("LenientOrError", input, "", "unknown members do not require VM numeric conversion");
+        text("LenientOrError", input, "", "unknown members do not require VM scalar conversion");
         Integer(program->Call("LenientTarget", {Scalar::String(input)}), 8, "lenient read keeps the declared field");
     }
     text("LenientOrError", R"({"target":10000000000000000000})", "$.target: integer outside int64 range",

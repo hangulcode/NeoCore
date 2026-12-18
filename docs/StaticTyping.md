@@ -1277,8 +1277,13 @@ the native callback adapter can provide independent by-value arguments.
 new list. Both lists must have the same element type. Like `clone()`, this
 allocates a new outer container and leaves both inputs unchanged.
 Nested collections retain shared identities. Struct elements are independently
-copied by clone, concatenation, map values, and each added resize fill. Searching
-for a struct with `find`/`contains` is rejected because struct equality is undefined.
+copied by clone, concatenation, map values, and each added resize fill.
+
+`list<T>.find` and `list<T>.contains` require equality on `T`. The compiler rejects
+both calls when `T` is a struct or a collection (`list`, `map`, `set`, `array` or
+`array32`), even when the search argument is `null`. Indexing, iteration and
+`concat` remain available for these lists. Map key lookup and set membership
+use the equality rules for their key types.
 
 After `import system;`, `set<T>()`, `set<T>(typedList)`, or `system.set(typedList)`
 construct a typed set. Sets support `len`, `add`, `remove`, `contains`, `values`,

@@ -58,6 +58,7 @@ struct BuiltinInfo
     std::string ret;
     std::vector<std::string> params;
     std::string typeParameters;
+    bool noCollectionElement = false;
 };
 static std::string FullPathOrSelf(const std::string& path)
 {
@@ -1045,52 +1046,53 @@ static std::size_t LspCursor(const std::string& source, int line, int character)
     return cursor;
 }
 
-static void GetLspCompletionContext(const std::string& linePrefix, std::string& module, std::string& prefix,
-    std::size_t cursor = std::string::npos)
+static void SplitLspName(const std::string& path, std::string& owner, std::string& name)
 {
-	module.clear();
-	prefix.clear();
-
-	cursor = std::min(cursor, linePrefix.size());
-	size_t end = cursor;
-	while (end > 0 && IsNeoIdentifierChar(linePrefix[end - 1]))
-		--end;
-	prefix = linePrefix.substr(end, cursor - end);
-	if (end == 0 || linePrefix[end - 1] != '.')
-		return;
-
-	size_t moduleEnd = end - 1;
-	size_t moduleBegin = moduleEnd;
-	while (moduleBegin > 0 && (IsNeoIdentifierChar(linePrefix[moduleBegin - 1]) || linePrefix[moduleBegin - 1] == '.'))
-		--moduleBegin;
-	module = linePrefix.substr(moduleBegin, moduleEnd - moduleBegin);
+    const std::size_t dot = path.rfind('.');
+    owner = dot == std::string::npos ? "" : path.substr(0, dot);
+    name = dot == std::string::npos ? path : path.substr(dot + 1);
 }
 
-// 선언된 변수는 현재 범위의 타입으로 메서드를 찾고, 모듈과 호스트 경로는 그대로 쓴다.
-static std::string LspReceiver(const NeoCore::StaticEditorContext& context, const std::string& owner)
+static std::string LspOwnerBefore(const std::vector<std::string>& words, std::size_t end)
 {
-    const auto found = context.variables.find(owner);
-    if (found == context.variables.end()) return owner;
-    return found->second.substr(0, found->second.find_first_of("<? \t\r\n"));
+    std::size_t begin = end;
+    while (begin >= 2 && words[begin - 1] == "." && !words[begin - 2].empty() && IsNeoIdentifierChar(words[begin - 2].front()))
+        begin -= 2;
+    std::string owner;
+    for (std::size_t i = begin; i + 1 < end; ++i) owner += words[i];
+    return owner;
 }
+
+// 변수는 컴파일러가 정한 메서드만 받는다. 예를 들어 코루틴 핸들은 coroutine 모듈이 아니다.
+struct LspReceiver
+{
+    const std::string& owner;
+    const NeoCore::StaticEditorVariable* variable;
+    LspReceiver(const NeoCore::StaticEditorContext& context, const std::string& path) : owner(path)
+    {
+        const auto found = context.variables.find(path);
+        variable = found == context.variables.end() ? nullptr : &found->second;
+    }
+    bool Matches(const BuiltinInfo& info) const
+    {
+        if (!variable) return info.module == owner;
+        return !variable->methodOwner.empty() && info.module == variable->methodOwner &&
+            !(variable->collectionElement && info.noCollectionElement);
+    }
+};
 
 static const BuiltinInfo* FindLspSignature(const std::vector<BuiltinInfo>& builtins,
     const NeoCore::StaticEditorContext& context, int& activeParameter)
 {
-    const auto& words = context.callTokens;
+    const auto& words = context.words;
     auto signatureAt = [&](std::size_t end, bool generic) -> const BuiltinInfo* {
         if (!end || words[end - 1].empty()) return nullptr;
         const std::string& name = words[--end];
         if (!IsNeoIdentifierChar(name.front())) return nullptr;
-        std::string owner;
-        while (end >= 2 && words[end - 1] == "." && !words[end - 2].empty() && IsNeoIdentifierChar(words[end - 2].front()))
-        {
-            end -= 2;
-            owner = words[end] + (owner.empty() ? "" : "." + owner);
-        }
-        const std::string module = LspReceiver(context, owner);
+        const std::string owner = LspOwnerBefore(words, end);
+        const LspReceiver receiver(context, owner);
         for (const BuiltinInfo& info : builtins)
-            if (info.name == name && info.module == module && (!generic || !info.typeParameters.empty())) return &info;
+            if (info.name == name && receiver.Matches(info) && (!generic || !info.typeParameters.empty())) return &info;
         return nullptr;
     };
 
@@ -1199,6 +1201,7 @@ static void TypedBuiltins(std::vector<BuiltinInfo>& builtins)
             info.module = owner; info.name = declaration.name;
             info.ret = NeoCore::FormatApiType(declaration.result);
             info.typeParameters = declaration.typeParameters;
+            info.noCollectionElement = declaration.Is(NeoCore::ApiNoCollectionElement);
             for (const NeoCore::ApiParameter& parameter : declaration.parameters)
                 info.params.push_back(NeoCore::FormatApiParameter(parameter));
             if (declaration.Is(NeoCore::ApiVariadic)) info.params.push_back("...");
@@ -1512,14 +1515,13 @@ public:
 		DapSendMessage(os.str());
 	}
 
-    std::string BuildCompletionResult(const std::string& uri, const std::string& source, std::size_t cursor,
-        const NeoCore::StaticEditorContext& context)
+    std::string BuildCompletionResult(const std::string& uri, const NeoCore::StaticEditorContext& context)
     {
         const auto available = DocumentBuiltins(context);
-        std::string module, prefix;
-        GetLspCompletionContext(source, module, prefix, cursor);
+        const std::string module = LspOwnerBefore(context.words, context.words.size());
+        const std::string& prefix = context.prefix;
         // 열거형 상수는 타입 이름으로만 찾는다. 인스턴스의 타입 치환은 메서드 조회에만 쓴다.
-        const std::string receiver = LspReceiver(context, module);
+        const LspReceiver receiver(context, module);
 
 		std::ostringstream os;
 		os << "{\"isIncomplete\":false,\"items\":[";
@@ -1538,7 +1540,7 @@ public:
         for (const auto& type : enums)
         {
             std::string owner, name;
-            GetLspCompletionContext(type.first, owner, name);
+            SplitLspName(type.first, owner, name);
             if (owner == module && LspStartsWith(name, prefix))
                 AppendLspCompletionItem(os, first, emitted, name, 13, "enum " + type.first);
         }
@@ -1551,7 +1553,7 @@ public:
 		{
 			for (const BuiltinInfo& info : available)
 			{
-				if (info.module == receiver && LspStartsWith(info.name, prefix))
+				if (receiver.Matches(info) && LspStartsWith(info.name, prefix))
 					AppendLspCompletionItem(os, first, emitted, info.name, 3, BuildLspFunctionDetail(info));
 			}
 
@@ -1588,7 +1590,7 @@ public:
 
             for (const auto& variable : context.variables)
                 if (LspStartsWith(variable.first, prefix))
-                    AppendLspCompletionItem(os, first, emitted, variable.first, 6, variable.second + " " + variable.first);
+                    AppendLspCompletionItem(os, first, emitted, variable.first, 6, variable.second.type + " " + variable.first);
 		}
 		os << "]}";
 		return os.str();
@@ -1603,7 +1605,7 @@ public:
         for (const auto& type : EnumHints(uri).members)
         {
             std::string owner, name;
-            GetLspCompletionContext(type.first, owner, name);
+            SplitLspName(type.first, owner, name);
             AddBuiltin(available, owner, name, type.first, {"int value"});
         }
         const BuiltinInfo* info = FindLspSignature(available, context, activeParameter);
@@ -1622,19 +1624,19 @@ public:
 		return os.str();
 	}
 
-    std::string BuildHoverResult(const std::string& uri, const std::string& source, const NeoCore::StaticEditorContext& context)
+    std::string BuildHoverResult(const std::string& uri, const NeoCore::StaticEditorContext& context)
     {
-        if (context.identifierEnd == std::string::npos) return "null";
-        std::string owner, name;
-        GetLspCompletionContext(source, owner, name, context.identifierEnd);
+        const std::string& name = context.identifier;
+        if (name.empty()) return "null";
+        const std::string owner = LspOwnerBefore(context.words, context.words.size());
         std::string detail;
         const auto variable = context.variables.find(name);
-        if (owner.empty() && variable != context.variables.end()) detail = variable->second + " " + name;
+        if (owner.empty() && variable != context.variables.end()) detail = variable->second.type + " " + name;
         else
         {
-            const std::string module = LspReceiver(context, owner);
+            const LspReceiver receiver(context, owner);
             for (const BuiltinInfo& info : DocumentBuiltins(context))
-                if (info.module == module && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
+                if (receiver.Matches(info) && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
         }
         if (detail.empty())
         {
@@ -1748,9 +1750,9 @@ public:
             NeoCore::StaticEditorContext context;
             if (cursor == std::string::npos || !NeoCore::AnalyzeStaticEditor(current->second, cursor, hostEnumNames, signature, context))
                 SendResponse(id, completion ? "{\"isIncomplete\":false,\"items\":[]}" : "null");
-            else if (completion) SendResponse(id, BuildCompletionResult(uri, current->second, cursor, context));
+            else if (completion) SendResponse(id, BuildCompletionResult(uri, context));
             else if (signature) SendResponse(id, BuildSignatureHelpResult(uri, context));
-            else SendResponse(id, BuildHoverResult(uri, current->second, context));
+            else SendResponse(id, BuildHoverResult(uri, context));
         }
         else if (method == "shutdown" && request)
         {

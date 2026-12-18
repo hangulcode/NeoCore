@@ -383,6 +383,45 @@ void CheckModuleLocations(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger
 
 // 한 파일의 65,535 번째 줄 이후는 줄을 적지 못한다. 그 구간은 실행 가능 위치에 나오지 않고 중단점도 걸리지 않으며,
 // 그 안에서 멈춘 프레임은 파일 이름과 DebugLineUnknown 을 준다.
+void CheckSavedSwitch(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "selector.nc";
+    const char* source =
+        "int base=2;\n"
+        "export int Probe(int n){\n"
+        "switch (\n"
+        " 10/n\n"
+        "){case 5:return base;}\n"
+        "return 0;}\n";
+    Error error;
+    std::vector<std::uint8_t> image;
+    auto program = runtime.Compile(source, error, file, true);
+    Check(program && program->SaveImage(image, error), "save switch locations: " + error.message);
+    if (image.empty()) return;
+    program = runtime.LoadImage(image, error);
+    Check(program != nullptr, "reload switch locations: " + error.message);
+    if (!program) return;
+    auto instance = program->CreateInstance(error);
+    Check(instance && debugger.Attach(*instance, error) &&
+        debugger.SetBreakpoints(*instance, {Point(file, 3), Point(file, 4)}, error), "break on both switch lines");
+    if (!instance) return;
+    Result result = instance->Call("Probe", {Scalar::Int(2)});
+    for (int line : {3, 4})
+    {
+        std::vector<DebugStackFrame> frames;
+        Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && !frames.empty() &&
+            frames[0].location.sourceName == file && frames[0].location.line == line, "stop once at each switch location");
+        if (!result.suspended()) return;
+        Check(debugger.Continue(*instance), "continue past switch location");
+        result = instance->Resume();
+    }
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 2, "resume past both stops");
+    debugger.Detach(*instance);
+    result = instance->Call("Probe", {Scalar::Int(0)});
+    Check(!result.ok() && result.error.line == 4, "selector errors keep their original line after loading");
+}
+
 void CheckUnknownLines(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -596,6 +635,7 @@ int main()
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);
     CheckModuleLocations(*runtime, *debugger);
+    CheckSavedSwitch(*runtime, *debugger);
     CheckUnknownLines(*runtime, *debugger);
     CheckSavedEnums(*runtime, *debugger);
     CheckSavedCaptures(*runtime, *debugger);

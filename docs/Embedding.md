@@ -287,13 +287,17 @@ String values and string map keys use quoted script literals with escapes.
 A null reference displays as the unquoted word `null`. The `children` of a
 function value describe its captures with the same names and types as locals.
 Set children follow iteration order within the snapshot and array summaries
-show the declared element type.
+show the declared element type. When a collection or closure first appears at
+the snapshot depth limit, a shallower reference can still expand it. A later
+reference to an already expanded value displays `[shared]`.
 
-A breakpoint on `switch` stops before evaluating the selector, even when the
-selector starts on another line. Dispatch does not step back to the keyword
-after the selector runs. Generated case exits and
-the final implicit global return have no user stop. Recompile older debug
-images to update those instruction locations.
+A breakpoint on `switch` stops before evaluating the selector. When the first
+selector instruction belongs to a different line, both lines accept breakpoints.
+Execution stops at the keyword first, then at the instruction. Runtime errors
+report the selector's own location. Saved debug images retain both positions.
+Recompile older images to obtain the extra stop. Dispatch does not return to
+the keyword after evaluating the selector. Generated case exits and the final
+implicit global return introduce no extra stops.
 
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.

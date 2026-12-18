@@ -635,11 +635,28 @@ bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
     if (m_eDebugRunMode == DBG_PAUSED) return true;
     if (!IsDebugInfo() || iOPIndex < 0 || iOPIndex >= static_cast<int>(DebugData().size())) return false;
     const debug_info& info = DebugData()[iOPIndex];
+    const auto& headers = _pProgram->debugSwitchHeaders;
+    const auto header = headers.find(iOPIndex);
+    if (header != headers.end())
+    {
+        // 같은 명령에서 키워드, 선택식 순으로 멈춘다. 선택식에서 재개할 때는 키워드로 되돌아가지 않는다.
+        const int depth = m_pCallStack ? static_cast<int>(m_pCallStack->size()) : 0;
+        bool resumedSelector = false;
+        for (const auto& skip : m_sDebugLineSkips)
+            if (skip.context == m_pCur && skip.depth == depth && skip.stoppedOp == iOPIndex &&
+                skip.file == info._fileseq && skip.line == info._lineseq) resumedSelector = true;
+        if (!resumedSelector && CheckDebugLocation(iOPIndex, header->second)) return true;
+    }
+    return CheckDebugLocation(iOPIndex, info);
+}
+
+bool CNeoVMWorker::CheckDebugLocation(int iOPIndex, const debug_info& info)
+{
     const int file = info._fileseq, line = info._lineseq;
     if (line <= 0) return false;
     const int depth = m_pCallStack ? static_cast<int>(m_pCallStack->size()) : 0;
     const bool sameContext = m_pCur == m_pDebugStepContext;
-    if (m_bDebugPauseRequested) { StopDebug(iOPIndex, NEO_DEBUG_STOP_PAUSE); return true; }
+    if (m_bDebugPauseRequested) { StopDebug(iOPIndex, NEO_DEBUG_STOP_PAUSE, info); return true; }
 
     // 자식 중단점이 부모 호출 줄의 기록을 덮지 않는다. 복귀한 프레임 기록만 버린다.
     PruneDebugLineSkips(m_pCur, depth);
@@ -660,7 +677,7 @@ bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
     }
     // 한 단계 건너뛰기 중에도 자식 함수·코루틴의 명시적 중단점은 유효하다.
     if (m_iDebugBreakCount > 0 && IsDebugBreakpoint(file, line))
-    { StopDebug(iOPIndex, NEO_DEBUG_STOP_BREAKPOINT); return true; }
+    { StopDebug(iOPIndex, NEO_DEBUG_STOP_BREAKPOINT, info); return true; }
 
     bool step = m_eDebugRunMode == DBG_STEP_INTO;
     if (m_eDebugRunMode == DBG_STEP_OVER) step = sameContext && depth <= m_iDebugStepDepth;
@@ -668,15 +685,14 @@ bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
         // 중첩 함수의 yield는 반환이 아니다. 코루틴 진입 함수에서만 재개자 복귀를 인정한다.
         step = (sameContext && depth < m_iDebugStepDepth) ||
             (m_iDebugStepDepth == 0 && !sameContext && m_pDebugStepReturnContext && m_pCur == m_pDebugStepReturnContext);
-    if (step) { StopDebug(iOPIndex, NEO_DEBUG_STOP_STEP); return true; }
+    if (step) { StopDebug(iOPIndex, NEO_DEBUG_STOP_STEP, info); return true; }
     return false;
 }
 
-void CNeoVMWorker::StopDebug(int iOPIndex, NeoDebugStopReason reason)
+void CNeoVMWorker::StopDebug(int iOPIndex, NeoDebugStopReason reason, const debug_info& info)
 {
 	// 네이티브가 자식 스크립트의 실패를 다시 전파해도 같은 예외를 두 번 알리지 않는다.
 	if (reason == NEO_DEBUG_STOP_EXCEPTION && m_bDebugFaulted) return;
-	const debug_info& info = DebugData()[iOPIndex];
 	m_sDebugLocation.opIndex = iOPIndex;
 	m_sDebugLocation.file = info._fileseq;
 	m_sDebugLocation.line = info._lineseq;
@@ -1660,11 +1676,9 @@ void CNeoVMWorker::DebugGetExecutableLocations(std::vector<NeoDebugLocation>& lo
 
 	std::set<u32> uniqueLocations;
 	const std::vector<debug_info>& dbg = DebugData();
-	for (int i = 0; i < (int)dbg.size(); ++i)
-	{
-		const debug_info& info = dbg[i];
+	auto append = [&](int i, const debug_info& info) {
 		if (info._lineseq <= 0 || info._lineseq == NeoCore::DebugLineUnknown)
-			continue;
+			return;
 		u32 key = (((u32)info._fileseq) << 16) | (u32)info._lineseq;
 		if (uniqueLocations.insert(key).second)
 		{
@@ -1674,6 +1688,17 @@ void CNeoVMWorker::DebugGetExecutableLocations(std::vector<NeoDebugLocation>& lo
 			location.line = info._lineseq;
 			locations.push_back(location);
 		}
+	};
+	const auto& headers = _pProgram->debugSwitchHeaders;
+	auto header = headers.begin();
+	for (int i = 0; i < (int)dbg.size(); ++i)
+	{
+		if (header != headers.end() && header->first == i)
+		{
+			append(i, header->second);
+			++header;
+		}
+		append(i, dbg[i]);
 	}
 }
 void CNeoVMWorker::PruneDebugLineSkips(CoroutineInfo* context, int maxDepth)
@@ -1748,6 +1773,7 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 {
     if (!pVar || budget.nodes <= 0) { out.type = "unavailable"; out.value = "snapshot limit"; return; }
     --budget.nodes;
+    const bool canExpand = budget.nodes > 0 && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH;
     bool shared = false;
     if (pVar.GetType() == VAR_LIST || pVar.GetType() == VAR_MAP || pVar.GetType() == VAR_SET ||
         pVar.GetType() == VAR_ARRAY || pVar.GetType() == VAR_CLOSURE)
@@ -1756,9 +1782,10 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
             pVar.GetType() == VAR_MAP ? static_cast<void*>(pVar->_tbl) :
             pVar.GetType() == VAR_SET ? static_cast<void*>(pVar->_set) :
             pVar.GetType() == VAR_ARRAY ? static_cast<void*>(pVar->_array) : static_cast<void*>(pVar->_closure);
-        shared = !budget.visited.insert(identity).second;
+        // 깊이나 노드 한도로 생략된 경로가 뒤의 얕은 경로까지 막지 않도록 한다.
+        shared = canExpand ? !budget.visited.insert(identity).second : budget.visited.count(identity) != 0;
     }
-    const bool expand = !shared && budget.nodes > 0 && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH;
+    const bool expand = canExpand && !shared;
 	char buf[128];
 	switch (pVar.GetType())
 	{
@@ -2019,8 +2046,16 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 			cur.functionName = itName->second.substr(0, 4096);
 	}
 	cur.opIndex = codeOffset / (int)sizeof(SVMOperation);
-	cur.file = (cur.opIndex >= 0 && cur.opIndex < (int)DebugData().size()) ? DebugData()[cur.opIndex]._fileseq : -1;
-	cur.line = GetDebugLine(cur.opIndex);
+	if (DebugIsPaused())
+	{
+		cur.file = m_sDebugLocation.file;
+		cur.line = m_sDebugLocation.line;
+	}
+	else
+	{
+		cur.file = (cur.opIndex >= 0 && cur.opIndex < (int)DebugData().size()) ? DebugData()[cur.opIndex]._fileseq : -1;
+		cur.line = GetDebugLine(cur.opIndex);
+	}
 	cur.stackBase = _iSP_Vars;
 	SetDebugFrameLayout(cur);
 	frames.push_back(cur);
@@ -2173,7 +2208,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 		if (DebugStopsOnError())
 		{
 			if (_isErrorOPIndex >= 0 && _isErrorOPIndex < (int)DebugData().size())
-				StopDebug(_isErrorOPIndex, NEO_DEBUG_STOP_EXCEPTION);
+				StopDebug(_isErrorOPIndex, NEO_DEBUG_STOP_EXCEPTION, DebugData()[_isErrorOPIndex]);
 		}
 		return false;
 	}

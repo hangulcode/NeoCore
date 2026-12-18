@@ -284,6 +284,7 @@ struct DebugModuleGlobals
     std::vector<std::vector<int>> slots;
 };
 
+const u32 DebugSwitchHeadersMagic = 0x48575344; // DSWH
 // 함수 첫 명령을 기준으로 한 [beginOp, endOp) 구간에서만 이 선언을 볼 수 있다.
 const u32 DebugGlobalDeclarationsMagic = 0x444c4744; // DGLD
 // 한 슬롯을 범위가 겹치지 않는 여러 선언이 나눠 쓸 수 있으므로 이름은 슬롯이 아니라 범위마다 둔다.
@@ -355,6 +356,7 @@ public:
 	std::vector<debug_info>		debugData;
 	std::map<int, std::vector<DebugLocalScope>> debugLocalScopes;
     std::unique_ptr<DebugModuleGlobals> debugModuleGlobals;
+    std::map<int, debug_info> debugSwitchHeaders; // 선택식 명령의 원본 위치를 유지하는 추가 중단점
     std::map<int, int> debugGlobalDeclarationLines; // 전역 슬롯 → 모듈을 합친 소스의 선언 줄
 	std::map<int, std::map<int, std::string>>	debugVarNames;   // 함수 ID → (스택 슬롯 → 이름)
 	std::map<int, std::string>	debugGlobalNames;                // 전역 슬롯 → 이름

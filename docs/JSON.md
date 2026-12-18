@@ -53,7 +53,8 @@ map<string, list<int>> groups =
   ignore unknown fields. Type mismatches still fail. Reading only a version header
   from an old document is `system.jsonDecodeLenient<Header>(text)` with a struct that
   declares just that field. The parser checks the syntax of the entire document.
-  Lenient decoding skips undeclared fields before converting numbers to VM values.
+  Ignored fields still count toward the depth limit and their keys must be valid.
+  Their values do not require VM conversion.
   For example, `{"version":1,"extra":10000000000000000000}` yields version `1`.
   Declaring `extra` as `int` still produces an int64 range error.
 
@@ -151,10 +152,16 @@ For a struct target the decoder walks the declared fields in order:
    old document carry fields that the struct no longer declares, and lets a small
    struct such as `struct Header { int version = 0; }` read only the version.
 
-Lenient mode changes only these two rules. A present field with the wrong type, a
-non-string object key, a vector with the wrong component count, an out-of-range
-compact value or a `null` for a value type fails in both modes, because silently
-substituting a default for a value that is present but wrong would hide corruption.
+The entire document must have valid JSON syntax. Both modes count the root
+container as level 1 and reject the first object or array beyond level 64.
+Keys containing `\u0000` fail at their own path, including keys nested inside
+an ignored field. Lenient decoding skips VM allocation and scalar conversion
+for ignored values. For example, `{"version":2,"old":[1e999,"a\u0000"]}`
+decodes into `Header` with version 2. The discarded values need no float or
+string representation in the VM.
+
+Both modes reject a declared field with the wrong type, a vector with the
+wrong component count, an out-of-range compact value or `null` for a value type.
 Lists, arrays, sets and maps decode identically in both modes; leniency applies
 inside their struct elements and values.
 
