@@ -26,6 +26,9 @@ namespace NeoScript
 	X(RTE_ARRAY_INDEX_READ,        "array index out of range on read") \
 	X(RTE_ARRAY_INDEX_WRITE,       "array index out of range on assign") \
 	X(RTE_ARRAY_VALUE_TYPE,        "cannot assign %s to %s array") \
+	X(RTE_ARRAY_NEGATIVE_LENGTH,   "array length cannot be negative") \
+	X(RTE_ARRAY_LENGTH_LIMIT,      "array length exceeds 2147483647") \
+	X(RTE_ARRAY_ALLOCATION,        "cannot allocate array storage") \
 	/* foreach */ \
 	X(RTE_FOREACH_UNSUPPORTED,     "foreach does not support %s") \
 	X(RTE_FOREACH_MODIFIED,        "collection was modified during foreach") \
@@ -40,6 +43,7 @@ namespace NeoScript
 	X(RTE_CALL_VALUE,              "cannot call a value of type '%s'") \
 	X(RTE_CALL_NULL,               "cannot call a null function") \
 	X(RTE_CALL_NULL_RECEIVER,      "cannot call '%s' on a null value") \
+	X(RTE_CALL_NULL_ARGUMENT,      "%s: argument '%s' cannot be null") \
 	X(RTE_LENGTH_NULL,             "cannot read the length of null") \
 	X(RTE_CALL_ARG_COUNT,          "function call argument count mismatch") \
 	X(RTE_CALL_ARG_TYPE,           "function call argument type mismatch") \
@@ -48,6 +52,8 @@ namespace NeoScript
 	/* 코루틴 / async */ \
 	X(RTE_COROUTINE_INVALID,       "invalid coroutine operation") \
 	X(RTE_COROUTINE_STATE,         "invalid coroutine state") \
+	X(RTE_COROUTINE_RESUME_DEAD,   "coroutine.resume: cannot resume a dead coroutine") \
+	X(RTE_COROUTINE_NOT_SUSPENDED, "coroutine.resume: task is not suspended") \
 	X(RTE_YIELD_OUTSIDE_COROUTINE, "yield is not allowed outside a coroutine") \
 	X(RTE_ASYNC_NO_CONTEXT,        "async dispatch without an execution context") \
 	X(RTE_ASYNC_RESUME_STATE,      "async resume state is missing") \

@@ -135,7 +135,7 @@ void Signatures()
         Check(NeoCore::FindCoreApiIndex(declaration.key) == static_cast<int>(declaration.index), declaration.key + " resolves to its own index");
 }
 
-void Runtime(const std::string& source, bool success, bool debug)
+void Runtime(const std::string& source, bool success, bool debug, const char* reason = nullptr)
 {
     NeoCore::Error error;
     auto program=NeoCore::Program::Compile(source,error,"contracts.nc",debug);
@@ -143,6 +143,8 @@ void Runtime(const std::string& source, bool success, bool debug)
     if (!program) return;
     const auto result=program->Call("Probe");
     Check(result.ok()==success && !result.suspended(),"runtime result: "+result.error.message+" source: "+source);
+    if (reason) Check(result.error.message.find(reason)!=std::string::npos,
+        std::string("expected '")+reason+"', got: "+result.error.message+" source: "+source);
     if (!success && debug) Check(result.error.line>0,"runtime failure keeps its source location");
 }
 
@@ -517,34 +519,47 @@ void NumericAndNullable(bool debug)
     body+="return 1;}";
     Runtime(body,true,debug);
     Runtime("export int Probe(){string s=\"abc\";return s.sub(9223372036854775807,2).len()+s.sub(-3,2).len();}",true,debug);
-    const char* failures[]={
-        "string s=null;s.sub(0,1);",
-        "string s=null;\"abc\".find(s);",
-        "string s=null;\"abc\".split(s);",
-        "string s=null;\"abc\".replace(s,\"x\");",
-        "string s=null;\"abc\".replaceAll(\"a\",s);",
-        "string s=null;\"abc\".regex_match(s);",
-        "string s=null;\"abc\".regex_replace(\"a\",s,true);",
-        "system.utc_date(null,0);",
-        "system.date(null,0);",
-        "system.utc_parse_ms(null);",
-        "TimeSpan s=null;system.time_span_ms(1).add(s);",
-        "list<int> xs=[2,1];fn(int,int)->bool cmp=null;xs.sort(cmp);",
-        "map<string,int> m={\"a\":1};fn(int,int)->bool cmp=null;m.sort(cmp);",
-        "AsyncRequest request=system.async_create();request.get(1,null,fn(bool ok,string body)->void{});",
-        "AsyncRequest request=system.async_create();fn(bool,string)->void cb=null;request.get(1,\"https://example.invalid\",cb);",
-        "AsyncRequest request=system.async_create();request.add_header(null,\"x\");",
-        "coroutine<fn()->void> co=null;coroutine.resume(co);",
-        "list<int> xs=[1];xs.reserve(-1);",
-        "array<int> a=array<int>(2147483648,0);",
-        "array32<int> a=array32<int>(1,2147483648);",
-        "system.time_span(9223372036854775807,0,0,0,0);",
-        "system.utc_time_ms(1800,1,1,0,0,0,0);",
-        "array<int> a=array<int>(1);int i=2;print(a[i]);",
-        "set<string> s=set<string>();s.add(null);"
+    const struct Failure { const char* statement; const char* reason; } cases[]={
+        {"string s=null;s.sub(0,1);", "cannot call 'string.sub' on a null string"},
+        {"string s=null;\"abc\".find(s);", "string.find: argument 'text' cannot be null"},
+        {"string s=null;\"abc\".split(s);", "string.split: argument 'separator' cannot be null"},
+        {"string s=null;\"abc\".replace(s,\"x\");", "string.replace: argument 'from' cannot be null"},
+        {"string s=null;\"abc\".replace(\"a\",s);", "string.replace: argument 'to' cannot be null"},
+        {"string s=null;\"abc\".replaceAll(s,\"x\");", "string.replaceAll: argument 'from' cannot be null"},
+        {"string s=null;\"abc\".replaceAll(\"a\",s);", "string.replaceAll: argument 'to' cannot be null"},
+        {"string s=null;\"abc\".regex_match(s);", "string.regex_match: argument 'pattern' cannot be null"},
+        {"string s=null;\"abc\".regex_search(s);", "string.regex_search: argument 'pattern' cannot be null"},
+        {"string s=null;\"abc\".regex_replace(s,\"a\");", "string.regex_replace: argument 'pattern' cannot be null"},
+        {"string s=null;\"abc\".regex_replace(\"a\",s,true);", "string.regex_replace: argument 'replacement' cannot be null"},
+        {"system.utc_date(null,0);", "system.utc_date: argument 'format' cannot be null"},
+        {"system.date(null,0);", "system.date: argument 'format' cannot be null"},
+        {"system.utc_parse_ms(null);", "system.utc_parse_ms: argument 'text' cannot be null"},
+        {"TimeSpan s=null;system.time_span_ms(1).add(s);", "time_span operation expects a time_span"},
+        {"list<int> xs=[2,1];fn(int,int)->bool cmp=null;xs.sort(cmp);", "list.sort: argument 'comparator' cannot be null"},
+        {"map<string,int> m={\"a\":1};fn(int,int)->bool cmp=null;m.sort(cmp);", "map.sort: argument 'comparator' cannot be null"},
+        {"AsyncRequest request=system.async_create();request.get(1,null,fn(bool ok,string body)->void{});", "AsyncRequest.get: argument 'url' cannot be null"},
+        {"AsyncRequest request=system.async_create();fn(bool,string)->void cb=null;request.get(1,\"https://example.invalid\",cb);", "AsyncRequest.get: argument 'callback' cannot be null"},
+        {"AsyncRequest request=system.async_create();request.add_header(null,\"x\");", "AsyncRequest.add_header: argument 'name' cannot be null"},
+        {"AsyncRequest r=system.async_create();r.add_header(\"key\",null);", "AsyncRequest.add_header: argument 'value' cannot be null"},
+        {"AsyncRequest r=system.async_create();r.post(1,null,\"x\",fn(bool ok,string body)->void{});", "AsyncRequest.post: argument 'url' cannot be null"},
+        {"AsyncRequest r=system.async_create();r.post(1,\"url\",null,fn(bool ok,string body)->void{});", "AsyncRequest.post: argument 'body' cannot be null"},
+        {"AsyncRequest r=system.async_create();r.post(1,\"url\",\"x\",null);", "AsyncRequest.post: argument 'callback' cannot be null"},
+        {"coroutine<fn()->void> co=null;coroutine.resume(co);", "coroutine.resume: argument 'task' cannot be null"},
+        {"fn()->void f=null;coroutine.create(f);", "coroutine.create: argument 'entry' cannot be null"},
+        {"coroutine<fn()->void> co=null;coroutine.status(co);", "coroutine.status: argument 'task' cannot be null"},
+        {"coroutine<fn()->void> co=null;coroutine.close(co);", "coroutine.close: argument 'task' cannot be null"},
+        {"coroutine<fn()->void> co=coroutine.create(fn()->void{});coroutine.resume(co);coroutine.resume(co);", "cannot resume a dead coroutine"},
+        {"array<int> a=array<int>(-1);", "array length cannot be negative"},
+        {"list<int> xs=[1];xs.reserve(-1);", "reserve capacity must not be negative"},
+        {"array<int> a=array<int>(2147483648,0);", "array length exceeds 2147483647"},
+        {"array32<int> a=array32<int>(1,2147483648);", "int32 array value out of range"},
+        {"system.time_span(9223372036854775807,0,0,0,0);", "time_span milliseconds overflow int64"},
+        {"system.utc_time_ms(1800,1,1,0,0,0,0);", "invalid UTC calendar components"},
+        {"array<int> a=array<int>(1);int i=2;print(a[i]);", "array index out of range on read"},
+        {"set<string> s=set<string>();s.add(null);", "set element cannot be null"}
     };
-    for (const char* statement:failures)
-        Runtime(std::string("import system;import coroutine;export void Probe(){\n")+statement+"\n}",false,debug);
+    for (const Failure& item:cases)
+        Runtime(std::string("import system;import coroutine;export void Probe(){\n")+item.statement+"\n}",false,debug,item.reason);
 }
 }
 

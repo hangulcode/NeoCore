@@ -362,7 +362,7 @@ bool UtcParseMilliseconds(CNeoVMWorker* worker, ValueRef, short args)
 {
     assert(args == 1);
     assert(worker->GetStack(1).GetType() == VAR_STRING || worker->GetStack(1).GetType() == VAR_NONE);
-    if (worker->GetStack(1).GetType() == VAR_NONE) return false;
+    if (worker->GetStack(1).GetType() == VAR_NONE) return worker->NullArgumentError("system.utc_parse_ms", "text");
     const std::string& text = worker->GetStack(1)->_str->_str;
     // 고정 UTC 형식만 받으며 공백, 오프셋, 윤초, 밀리초보다 긴 소수부는 거부한다.
     const size_t size = text.size();

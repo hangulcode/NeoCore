@@ -217,7 +217,7 @@ NEOS_NOINLINE void TypedArrayNew(const SVMOperation& op)
     const NS_INT size = GetVarRaw2(op)->_int;
     if (size < 0 || size > INT32_MAX)
     {
-        SetError(RTE_CALL_INVALID);
+        SetError(size < 0 ? RTE_ARRAY_NEGATIVE_LENGTH : RTE_ARRAY_LENGTH_LIMIT);
         return;
     }
     ValueRef initial = GetVarPtr3(op);
@@ -225,7 +225,7 @@ NEOS_NOINLINE void TypedArrayNew(const SVMOperation& op)
     ArrayInfo* array = GetVM()->ArrayAlloc(Element, static_cast<int>(size), BoundaryValue(initial));
     if (!array)
     {
-        SetError(RTE_CALL_INVALID);
+        SetError(RTE_ARRAY_ALLOCATION);
         return;
     }
     Var_SetArray(GetVarPtr1(op), array);

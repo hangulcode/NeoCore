@@ -109,7 +109,7 @@ struct neo_libs
 		std::string* p = &pVar->_str->_str;
 		ValueRef needle = pN->GetStack(1);
 		assert(needle.GetType() == VAR_STRING || needle.GetType() == VAR_NONE);
-		if (needle.GetType() == VAR_NONE) return false;
+		if (needle.GetType() == VAR_NONE) return pN->NullArgumentError("string.find", "text");
 		const size_t found = p->find(needle->_str->_str);
 		int iFind = found == std::string::npos ? -1 : utf_string::UTF8_INDEX2OFFSET(*p, (int)found);
 		pN->ReturnValue((int)iFind);
@@ -179,9 +179,9 @@ struct neo_libs
 		ValueRef pFind = pN->GetStack(1);
 		ValueRef pReplace = pN->GetStack(2);
 		assert(pFind.GetType() == VAR_STRING || pFind.GetType() == VAR_NONE);
-		if (pFind.GetType() == VAR_NONE) return false;
+		if (pFind.GetType() == VAR_NONE) return pN->NullArgumentError("string.replace", "from");
 		assert(pReplace.GetType() == VAR_STRING || pReplace.GetType() == VAR_NONE);
-		if (pReplace.GetType() == VAR_NONE) return false;
+		if (pReplace.GetType() == VAR_NONE) return pN->NullArgumentError("string.replace", "to");
 
 		std::string str = pVar->_str->_str;
 		const size_t found = str.find(pFind->_str->_str);
@@ -200,7 +200,8 @@ struct neo_libs
 		ValueRef pReplace = pN->GetStack(2);
 		assert((pFind.GetType() == VAR_STRING || pFind.GetType() == VAR_NONE) &&
 			(pReplace.GetType() == VAR_STRING || pReplace.GetType() == VAR_NONE));
-		if (pFind.GetType() == VAR_NONE || pReplace.GetType() == VAR_NONE) return false;
+		if (pFind.GetType() == VAR_NONE) return pN->NullArgumentError("string.replaceAll", "from");
+		if (pReplace.GetType() == VAR_NONE) return pN->NullArgumentError("string.replaceAll", "to");
 		const std::string& source = pVar->_str->_str;
 		const std::string& needle = pFind->_str->_str;
 		const std::string& replacement = pReplace->_str->_str;
@@ -233,7 +234,11 @@ struct neo_libs
 		for (int i = 1; i <= required; ++i)
 		{
 			assert(pN->GetStack(i).GetType() == VAR_STRING || pN->GetStack(i).GetType() == VAR_NONE);
-			if (pN->GetStack(i).GetType() == VAR_NONE) return false;
+			if (pN->GetStack(i).GetType() == VAR_NONE)
+			{
+				static const char* const methods[] = { "string.regex_match", "string.regex_search", "string.regex_replace" };
+				return pN->NullArgumentError(methods[operation], i == 1 ? "pattern" : "replacement");
+			}
 		}
 		assert(args <= required || pN->GetStack(args).GetType() == VAR_BOOL);
 		if (pN->GetStack(1)->_str->_str.size() > pN->GetVM()->_maxRegexPatternBytes)
@@ -281,7 +286,7 @@ struct neo_libs
 
 		ValueRef pFind = pN->GetStack(1);
 		assert(pFind.GetType() == VAR_STRING || pFind.GetType() == VAR_NONE);
-		if (pFind.GetType() == VAR_NONE) return false;
+		if (pFind.GetType() == VAR_NONE) return pN->NullArgumentError("string.split", "separator");
 		const std::string& findstr = pFind->_str->_str;
 		// 빈 구분자는 검색 위치가 전진하지 않으므로 결과 리스트를 만들기 전에 거절한다.
 		if (findstr.empty())
@@ -769,7 +774,7 @@ struct neo_libs
 		assert(pVar.GetType() == VAR_LIST && args == 1);
 		ValueRef compare = pN->GetStack(1);
 		assert(compare.GetType() == VAR_NONE || compare.GetType() == VAR_FUN || compare.GetType() == VAR_CLOSURE);
-		if (compare.GetType() == VAR_NONE) return false;
+		if (compare.GetType() == VAR_NONE) return pN->NullArgumentError("list.sort", "comparator");
 		// The native sort cannot suspend and resume its C++ frame. Never disable
 		// a host's time limit to run a comparator: it may loop forever.
 		if (pN->IsSynchronousExecutionLimited())
@@ -1751,7 +1756,7 @@ struct neo_libs
 		assert(pVar.GetType() == VAR_MAP && args == 1);
 		ValueRef compare = pN->GetStack(1);
 		assert(compare.GetType() == VAR_NONE || compare.GetType() == VAR_FUN || compare.GetType() == VAR_CLOSURE);
-		if (compare.GetType() == VAR_NONE) return false;
+		if (compare.GetType() == VAR_NONE) return pN->NullArgumentError("map.sort", "comparator");
 		// The native sort cannot suspend and resume its C++ frame. Never disable
 		// a host's time limit to run a comparator: it may loop forever.
 		if (pN->IsSynchronousExecutionLimited())
@@ -1897,11 +1902,11 @@ struct neo_libs
 
 		ValueRef v2 = pN->GetStack(2);
 		assert(v2.GetType() == VAR_STRING || v2.GetType() == VAR_NONE);
-		if (v2.GetType() == VAR_NONE) return false;
+		if (v2.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.get", "url");
 
 		ValueRef v3 = pN->GetStack(3);
 		assert(v3.GetType() == VAR_NONE || v3.GetType() == VAR_FUN || v3.GetType() == VAR_CLOSURE);
-		if (v3.GetType() == VAR_NONE) return false;
+		if (v3.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.get", "callback");
 
 		pAsync->_type = ASYNC_GET;
 		pAsync->_timeout = NeoNarrowInt(v1->_int);
@@ -1936,15 +1941,15 @@ struct neo_libs
 
 		ValueRef v2 = pN->GetStack(2);
 		assert(v2.GetType() == VAR_STRING || v2.GetType() == VAR_NONE);
-		if (v2.GetType() == VAR_NONE) return false;
+		if (v2.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.post", "url");
 
 		ValueRef v3 = pN->GetStack(3);
 		assert(v3.GetType() == VAR_STRING || v3.GetType() == VAR_NONE);
-		if (v3.GetType() == VAR_NONE) return false;
+		if (v3.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.post", "body");
 
 		ValueRef v4 = pN->GetStack(4);
 		assert(v4.GetType() == VAR_NONE || v4.GetType() == VAR_FUN || v4.GetType() == VAR_CLOSURE);
-		if (v4.GetType() == VAR_NONE) return false;
+		if (v4.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.post", "callback");
 
 		pAsync->_type = ASYNC_POST;
 		pAsync->_timeout = NeoNarrowInt(v1->_int);
@@ -1973,11 +1978,11 @@ struct neo_libs
 
 		ValueRef v1 = pN->GetStack(1);
 		assert(v1.GetType() == VAR_STRING || v1.GetType() == VAR_NONE);
-		if (v1.GetType() == VAR_NONE) return false;
+		if (v1.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.add_header", "name");
 
 		ValueRef v2 = pN->GetStack(2);
 		assert(v2.GetType() == VAR_STRING || v2.GetType() == VAR_NONE);
-		if (v2.GetType() == VAR_NONE) return false;
+		if (v2.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.add_header", "value");
 
 		std::pair<std::string, std::string> header = { v1->_str->_str, v2->_str->_str };
 		pAsync->_headers.push_back(header);
@@ -2155,7 +2160,7 @@ struct neo_libs
 	{
 		assert(args == 2 && worker->GetStack(2).GetType() == VAR_INT);
 		assert(worker->GetStack(1).GetType() == VAR_STRING || worker->GetStack(1).GetType() == VAR_NONE);
-		if (worker->GetStack(1).GetType() == VAR_NONE) return false;
+		if (worker->GetStack(1).GetType() == VAR_NONE) return worker->NullArgumentError("system.utc_date", "format");
 		std::tm calendar;
 		if (!TimeLibrary::UtcCalendar(worker->GetStack(2)->_int, calendar))
 		{
@@ -2175,7 +2180,7 @@ struct neo_libs
 	{
 		assert(args == 2 && worker->GetStack(2).GetType() == VAR_INT);
 		assert(worker->GetStack(1).GetType() == VAR_STRING || worker->GetStack(1).GetType() == VAR_NONE);
-		if (worker->GetStack(1).GetType() == VAR_NONE) return false;
+		if (worker->GetStack(1).GetType() == VAR_NONE) return worker->NullArgumentError("system.date", "format");
 		const NS_INT seconds = worker->GetStack(2)->_int;
 		std::tm calendar = std::tm();
 		bool valid = false;
@@ -2223,7 +2228,7 @@ struct neo_libs
 
 		ValueRef v = pN->GetStack(1);
 		assert(v.GetType() == VAR_NONE || v.GetType() == VAR_FUN || v.GetType() == VAR_CLOSURE);
-		if (v.GetType() == VAR_NONE) return false;
+		if (v.GetType() == VAR_NONE) return pN->NullArgumentError("coroutine.create", "entry");
 
 		CNeoVM* pVM = pN->GetVM();
 		CoroutineInfo* pCI = pVM->CoroutineAlloc();
@@ -2246,10 +2251,14 @@ struct neo_libs
 
 		ValueRef v = pN->GetStack(1);
 		assert(v.GetType() == VAR_COROUTINE || v.GetType() == VAR_NONE);
-		if (v.GetType() == VAR_NONE) return false;
+		if (v.GetType() == VAR_NONE) return pN->NullArgumentError("coroutine.resume", "task");
 
 		CoroutineInfo* pCI = v->_cor;
-		if (pCI->_state != COROUTINE_STATE_SUSPENDED) return false;
+		if (pCI->_state != COROUTINE_STATE_SUSPENDED)
+		{
+			pN->SetError(pCI->_state == COROUTINE_STATE_DEAD ? RTE_COROUTINE_RESUME_DEAD : RTE_COROUTINE_NOT_SUSPENDED);
+			return false;
+		}
 
 		pN->m_pRegisterActive = pCI;
 		pCI->_sub_state = COROUTINE_SUB_START;
@@ -2262,7 +2271,7 @@ struct neo_libs
 
 		ValueRef v = pN->GetStack(1);
 		assert(v.GetType() == VAR_COROUTINE || v.GetType() == VAR_NONE);
-		if (v.GetType() == VAR_NONE) return false;
+		if (v.GetType() == VAR_NONE) return pN->NullArgumentError("coroutine.status", "task");
 
 		CNeoVM* pVM = pN->GetVM();
 		switch (v->_cor->_state)
@@ -2300,7 +2309,7 @@ struct neo_libs
 		{
 			ValueRef v = pN->GetStack(1);
 			assert(v.GetType() == VAR_COROUTINE || v.GetType() == VAR_NONE);
-			if (v.GetType() == VAR_NONE) return false;
+			if (v.GetType() == VAR_NONE) return pN->NullArgumentError("coroutine.close", "task");
 			pCI = v->_cor;
 			if(pCI->_state == COROUTINE_STATE_DEAD)
 			{
