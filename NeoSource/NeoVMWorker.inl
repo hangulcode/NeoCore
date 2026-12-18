@@ -792,6 +792,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 	default:
 		break;
 	}
+	if (pClt.GetType() == VAR_NONE && TryReportNullCollectionOperand(true)) return false;
 	SetErrorFormat(RTE_FOREACH_UNSUPPORTED, GetDataType(pClt.GetType()).c_str());
 	return false;
 }

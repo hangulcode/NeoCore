@@ -721,7 +721,8 @@ public:
 
 	void SetError(const char* pErrMsg);
 	void RememberErrorLocation();
-	bool IsGeneratedHelperOp(int opIndex) const;
+	bool TryReportNullCollectionOperand(bool right);
+	bool IsGeneratedHelperOp(int opIndex, int functionId) const;
 	int UserErrorOpIndex(int opIndex) const;
 	NeoDebugLocation GetLastErrorLocation() const;
 	const std::vector<NeoDebugStackFrame>& GetLastErrorStack() const { return m_lastErrorFrames; }

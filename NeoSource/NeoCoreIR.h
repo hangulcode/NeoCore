@@ -14,6 +14,24 @@ namespace NeoCore
 // 사용자 식별자에 없는 '$'로 백엔드 내부 이름을 분리한다.
 inline const char* InternalSymbolPrefix() { return "$neocore_"; }
 
+// 연산 도우미의 이름은 디버그 정보가 없어도 null 피연산자 오류를 원래 연산에 연결한다.
+enum class CollectionHelper { None, ListConcat, ListClone, SetUnion, SetIntersection, SetDifference };
+
+inline CollectionHelper IdentifyCollectionHelper(const std::string& name)
+{
+    static const std::string prefix = InternalSymbolPrefix();
+    if (name.compare(0, prefix.size(), prefix) != 0) return CollectionHelper::None;
+    const auto matches = [&](const char* stem) {
+        return name.compare(prefix.size(), std::char_traits<char>::length(stem), stem) == 0;
+    };
+    if (matches("concat_")) return CollectionHelper::ListConcat;
+    if (matches("clonelist_")) return CollectionHelper::ListClone;
+    if (matches("union_")) return CollectionHelper::SetUnion;
+    if (matches("intersection_")) return CollectionHelper::SetIntersection;
+    if (matches("difference_")) return CollectionHelper::SetDifference;
+    return CollectionHelper::None;
+}
+
 enum class IRValueType { Invalid, Int, Float, Bool, String, Void, Value };
 enum class IROp
 {

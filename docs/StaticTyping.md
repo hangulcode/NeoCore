@@ -1259,6 +1259,13 @@ All sets reject null elements, including `set<string>`. This applies to construc
 `add`, C++/Unity APIs and JSON decoding. A set variable itself may still be null;
 `contains(null)` and `remove(null)` on a non-null string set return false.
 
+List `+=` and set `|=`, `&=` and `-=` are compile errors. Use an explicit
+assignment such as `items = items + more` or `seen = seen | batch` to store
+the new collection. If an operation fails on a null operand, the error names
+the operator and identifies the left or right operand. Non-debug images retain
+the generated function names needed for this diagnostic. Recompile older
+non-debug images to get the same detail.
+
 `foreach (T value in collection)` iterates lists, arrays, or sets. Map iteration
 uses `foreach (K key, V value in map)`; use `map.values()` to iterate values alone.
 Iteration variable types must match exactly. Struct, vector and quaternion

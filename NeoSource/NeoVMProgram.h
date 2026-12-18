@@ -351,7 +351,7 @@ public:
 	std::vector<ProgramSwitchTable>	switchTables;      // NOP_SWITCH.n1 이 이 배열의 인덱스
 	std::vector<ProgramRangeJump>	rangeJumps;          // NOP_JMP_RANGE.n3이 이 배열의 인덱스
 
-	// 디버그 정보 (IsDebugInfo() 일 때만 채워진다)
+	// 디버그 정보. 디버그를 꺼도 컬렉션 연산 진단에 필요한 도우미 이름은 남긴다.
 	std::vector<debug_info>		debugData;
 	std::map<int, std::vector<DebugLocalScope>> debugLocalScopes;
     std::unique_ptr<DebugModuleGlobals> debugModuleGlobals;

@@ -10,6 +10,7 @@
 #include "NeoVMWorker.h"
 #include "NeoArchive.h"
 #include "NeoNumberFormat.h"
+#include "NeoCoreIR.h"
 #include "UTFString.h"
 
 namespace NeoScript
@@ -548,13 +549,13 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	auto appendFrame = [&](int opIndex, int stackBase) -> bool
 	{
 		// 보이지 않는 도우미 프레임은 자리가 없어도 생략으로 치지 않는다.
-		if (IsGeneratedHelperOp(opIndex)) return true;
+		const int functionId = GetFunctionIndexFromCodeOffset(opIndex * (int)sizeof(SVMOperation));
+		if (IsGeneratedHelperOp(opIndex, functionId)) return true;
 		if (used >= sizeof(trace) - sizeof("\n  #")) { appendCut(); return false; }
 		// 남은 공간 안에서만 한 줄을 조립한다. 끝까지 못 쓰면 앞서 완성된 줄을 그대로 남긴다.
 		char* frame = trace + used;
 		const size_t capacity = sizeof(trace) - used;
 		size_t length = 0;
-		const int functionId = GetFunctionIndexFromCodeOffset(opIndex * (int)sizeof(SVMOperation));
 		auto name = _pProgram->debugFunctionNames.find(functionId);
 		if (name != _pProgram->debugFunctionNames.end() && !name->second.empty())
 			length = AppendDiagnostic(frame, capacity, length, "\n  #%d %s", visibleFrame++, name->second.c_str());
@@ -759,7 +760,7 @@ void CNeoVMWorker::CaptureErrorStack()
         m_iLastErrorOPIndex < static_cast<int>(DebugData().size());
     const int callers = m_pCallStack ? static_cast<int>(m_pCallStack->size()) : 0;
     auto append = [&](int opIndex, int functionId, int stackBase) {
-        if (IsGeneratedHelperOp(opIndex)) return;
+        if (IsGeneratedHelperOp(opIndex, functionId)) return;
         NeoDebugStackFrame frame;
         frame.frameId = static_cast<int>(m_lastErrorFrames.size());
         frame.functionId = functionId;
@@ -804,19 +805,51 @@ void CNeoVMWorker::CaptureErrorStack()
         append(it->second.first, it->second.second, it->first);
     }
 }
-bool CNeoVMWorker::IsGeneratedHelperOp(int opIndex) const
+static NeoCore::CollectionHelper CollectionHelperAt(const CNeoVMProgram& program, int functionId)
 {
-	return _pProgram != nullptr && opIndex >= 0 && opIndex < (int)DebugData().size()
-		&& DebugData()[opIndex]._lineseq == 0;
+	const auto it = program.debugFunctionNames.find(functionId);
+	return it == program.debugFunctionNames.end() ? NeoCore::CollectionHelper::None
+		: NeoCore::IdentifyCollectionHelper(it->second);
+}
+
+bool CNeoVMWorker::TryReportNullCollectionOperand(bool right)
+{
+	using NeoCore::CollectionHelper;
+	const char* operation = nullptr;
+	switch (CollectionHelperAt(*_pProgram, _functionIndex))
+	{
+	case CollectionHelper::ListConcat: operation = "list operator '+'"; break;
+	case CollectionHelper::ListClone:
+		// 구조체 리스트는 왼쪽을 별도의 복제 도우미에서 순회한다. 직접 호출한 clone()은 제외한다.
+		if (!m_pCallStack || m_pCallStack->size() == 0) return false;
+		if (CollectionHelperAt(*_pProgram, (*m_pCallStack)[m_pCallStack->size() - 1]._functionIndex) != CollectionHelper::ListConcat)
+			return false;
+		right = false;
+		operation = "list operator '+'";
+		break;
+	case CollectionHelper::SetUnion: operation = "set operator '|'"; break;
+	case CollectionHelper::SetIntersection: operation = "set operator '&'"; break;
+	case CollectionHelper::SetDifference: operation = "set operator '-'"; break;
+	default: return false;
+	}
+	SetErrorFormat("%s operand of %s is null", right ? "right" : "left", operation);
+	return true;
+}
+
+bool CNeoVMWorker::IsGeneratedHelperOp(int opIndex, int functionId) const
+{
+	if (!_pProgram || opIndex < 0) return false;
+	if (opIndex < (int)DebugData().size()) return DebugData()[opIndex]._lineseq == 0;
+	return CollectionHelperAt(*_pProgram, functionId) != NeoCore::CollectionHelper::None;
 }
 int CNeoVMWorker::UserErrorOpIndex(int opIndex) const
 {
-	if (!IsGeneratedHelperOp(opIndex) || m_pCallStack == nullptr) return opIndex;
+	if (!IsGeneratedHelperOp(opIndex, _functionIndex) || m_pCallStack == nullptr) return opIndex;
 	for (int i = (int)m_pCallStack->size() - 1; i >= 0; --i)
 	{
-		const int returnIP = (int)((*m_pCallStack)[i]._ReturnIP & IP_MASK);
-		const int caller = returnIP / (int)sizeof(SVMOperation) - 1;
-		if (caller >= 0 && !IsGeneratedHelperOp(caller)) return caller;
+		const SCallStack& frame = (*m_pCallStack)[i];
+		const int caller = (int)(frame._ReturnIP & IP_MASK) / (int)sizeof(SVMOperation) - 1;
+		if (caller >= 0 && !IsGeneratedHelperOp(caller, frame._functionIndex)) return caller;
 	}
 	return opIndex;
 }
@@ -3286,6 +3319,8 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	if (receiver && receiver->GetType() == VAR_NONE)
 	{
 		const std::string name = CNeoVM::ApiName(index);
+		// 복제는 왼쪽 피연산자에, 교집합의 contains는 오른쪽 피연산자에 적용한다.
+		if (TryReportNullCollectionOperand(name == "set.contains")) return false;
 		SetErrorFormat("cannot call '%s' on a null %s", name.c_str(), name.substr(0, name.find('.')).c_str());
 		return false;
 	}

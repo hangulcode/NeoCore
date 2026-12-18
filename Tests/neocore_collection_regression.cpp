@@ -292,6 +292,81 @@ static void CheckRejections(bool debug)
     }
 }
 
+static void CheckOperatorDiagnostics(bool debug)
+{
+    using namespace NeoCore;
+    const struct { const char* type; const char* op; } rejected[] = {
+        {"list<int>", "+="}, {"set<int>", "|="}, {"set<int>", "&="}, {"set<int>", "-="}
+    };
+    for (const auto& test : rejected)
+    {
+        const std::string type = test.type;
+        const std::string source = "import system;\nvoid Bad(" + type + " a," + type + " b){\na " + test.op + " b;\n}";
+        Error error;
+        auto program = Program::Compile(source, error, "compound.nc", debug);
+        const std::string expected = std::string("operator '") + test.op + "' is not supported for '" + type + "' and '" + type + "'";
+        Check(!program && error.message.find(expected) != std::string::npos &&
+            error.sourceName == "compound.nc" && error.line == 3 && error.column == 3,
+            "reject " + expected + " at the operator: " + error.message);
+    }
+
+    const struct { const char* type; const char* op; const char* value; const char* kind; } operators[] = {
+        {"list<int>", "+", "[1]", "list"}, {"list<Item>", "+", "[Item(1)]", "list"},
+        {"set<int>", "|", "set<int>([1])", "set"}, {"set<int>", "&", "set<int>([1])", "set"},
+        {"set<int>", "-", "set<int>([1])", "set"}
+    };
+    for (const auto& test : operators)
+    {
+        const std::string type = test.type;
+        const std::string source = "import system;\nstruct Item{int n;};\nvoid Combine(" + type + " a," + type +
+            " b){\n" + type + " c=a " + test.op + " b;\n}\nexport void Left(){Combine(null," + test.value +
+            ");}\nexport void Right(){Combine(" + test.value + ",null);}";
+        Error error;
+        auto program = Program::Compile(source, error, "operators.nc", debug);
+        Check(bool(program), "compile collection operator: " + error.message);
+        if (!program) continue;
+        std::vector<std::uint8_t> bytes;
+        Check(program->SaveImage(bytes, error), "save collection operator: " + error.message);
+        for (int image = 0; image != 2; ++image)
+        {
+            if (image) program = Program::LoadImage(bytes, error);
+            Check(bool(program), "load collection operator: " + error.message);
+            if (!program) break;
+            for (int right = 0; right != 2; ++right)
+            {
+                const Result result = program->Call(right ? "Right" : "Left");
+                const std::string expected = std::string(right ? "right" : "left") + " operand of " + test.kind +
+                    " operator '" + test.op + "' is null";
+                const Error& failure = result.error;
+                Check(!result.ok() && failure.message.find(expected) != std::string::npos &&
+                    failure.message.find("$neocore_") == std::string::npos && failure.stackTrace.size() == 2 &&
+                    (!debug || (failure.sourceName == "operators.nc" && failure.line == 4 &&
+                        failure.stackTrace[0].line == 4 && failure.stackTrace[1].line == (right ? 7 : 6))),
+                    type + " " + expected + ": " + failure.message);
+            }
+        }
+    }
+
+    const struct { const char* statement; const char* message; } direct[] = {
+        {"list<int> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
+        {"set<int> a=null; a.contains(1);", "cannot call 'set.contains' on a null set"},
+        {"list<int> a=null; foreach(int n in a){}", "foreach does not support null"},
+        {"list<Item> a=null; a.clone();", "foreach does not support null"}
+    };
+    for (const auto& test : direct)
+    {
+        const std::string source = std::string("import system; struct Item{int n;}; export void Probe(){\n") +
+            test.statement + "\n}";
+        Error error;
+        auto program = Program::Compile(source, error, "direct.nc", debug);
+        Check(bool(program), "compile direct collection operation: " + error.message);
+        if (!program) continue;
+        const Result result = program->Call("Probe");
+        Check(!result.ok() && result.error.message.find(test.message) != std::string::npos,
+            std::string(test.statement) + " retains its own error: " + result.error.message);
+    }
+}
+
 static void CheckAssignmentOrder(bool debug)
 {
     const char* source = R"NC(
@@ -472,6 +547,7 @@ int main()
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
         CheckListIndexDiagnostics(debug);
+        CheckOperatorDiagnostics(debug);
         CheckAssignmentOrder(debug);
         CheckMaps(debug);
         CheckTryGet(debug);

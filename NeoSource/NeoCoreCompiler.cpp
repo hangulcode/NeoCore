@@ -3248,6 +3248,10 @@ private:
         }
         else
         {
+            const TypeKind kind = types_.Get(target.type).kind;
+            if (kind == TypeKind::List || kind == TypeKind::Set)
+                Fail(expression.token, "operator '" + expression.op + "' is not supported for '"
+                    + types_.DiagnosticName(target.type) + "' and '" + types_.DiagnosticName(source.type) + "'");
             const TypeId computed = BinaryType(expression.token, expression.op.substr(0, expression.op.size() - 1), target.type, source.type);
             if (!types_.CanAssign(target.type, computed)) Fail(expression.token, "compound assignment would narrow its result");
         }

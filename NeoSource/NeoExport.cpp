@@ -982,16 +982,25 @@ static void WriteDebugGlobalDeclarations(CNArchive& ar, const NeoCore::TypedIR& 
     }
 }
 
-static void WriteDebugFunctionNames(CNArchive& ar, SFunctions& funs)
+static void WriteFunctionNames(CNArchive& ar, SFunctions& funs, bool debug)
 {
+	// 디버그를 끄면 오류 진단에 필요한 도우미 이름만 기존 함수명 청크에 남긴다.
+	std::list<SFunctionInfo*> helpers;
+	if (!debug)
+	{
+		for (SFunctionInfo* fun : funs._funSequence)
+			if (NeoCore::IdentifyCollectionHelper(fun->_name) != NeoCore::CollectionHelper::None)
+				helpers.push_back(fun);
+		if (helpers.empty()) return;
+	}
+	const auto& names = debug ? funs._funSequence : helpers;
 	const u32 magic = 0x4E44464E; // NDFN
 	ar << magic;
-	ar.WriteCount((u32)funs._funSequence.size());
-	for (auto it = funs._funSequence.begin(); it != funs._funSequence.end(); it++)
+	ar.WriteCount((u32)names.size());
+	for (SFunctionInfo* fun : names)
 	{
-		SFunctionInfo& fi = *(*it);
-		ar << fi._funID;
-		WriteString(ar, fi.GetFullName());
+		ar << fun->_funID;
+		WriteString(ar, fun->GetFullName());
 	}
 }
 
@@ -1167,8 +1176,8 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 		ar.Write(&debugInfo[0], sizeof(debug_info) * header.m_iDebugCount);
 		header.m_iDebugCount += 2;
 		WriteDebugVarNames(ar, funs, vars, header._iStaticVarCount);
-		WriteDebugFunctionNames(ar, funs);
 	}
+	WriteFunctionNames(ar, funs, header.m_iDebugCount != 0);
 
 	WriteSwitchTables(ar, funs);
 	WriteRangeJumps(ar, funs);
