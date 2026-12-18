@@ -71,6 +71,13 @@ uses the same typed compilation path without stopping at breakpoints.
 On Windows the launch provider also accepts `.NC`, `.Nc` and `.nC`. Other
 platforms require `.nc`.
 
+A relative `program` starts at `cwd`. For example, `"cwd": "src"` and
+`"program": "main.nc"` launch `src/main.nc` in the workspace. An omitted or
+relative `cwd` uses the workspace folder as its base. Without a workspace,
+use an absolute `cwd` or an absolute `program` (including `${file}`). In the
+latter case the program directory is the base for `cwd`. Paths inserted
+by `${file}` and `${workspaceFolder}` preserve literal `$&` and `$$`.
+
 Starting a NeoCore session clears previous **NeoCore Debug** compile errors
 and preserves language server diagnostics in the Problems panel. Editing or
 closing a file clears its debug errors.

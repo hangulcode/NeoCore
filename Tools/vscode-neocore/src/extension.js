@@ -16,9 +16,7 @@ function resolveVariables(value, folder) {
   const workspaceFolder = folder ? folder.uri.fsPath : "";
   const editor = vscode.window.activeTextEditor;
   const file = editor ? editor.document.uri.fsPath : "";
-  return value
-    .replace(/\$\{workspaceFolder\}/g, workspaceFolder)
-    .replace(/\$\{file\}/g, file);
+  return value.replace(/\$\{(workspaceFolder|file)\}/g, (_, key) => key === "file" ? file : workspaceFolder);
 }
 
 function findAdapterPath(context, folder, explicitPath) {
@@ -104,13 +102,10 @@ class NeoCoreDebugConfigurationProvider {
 
   resolveDebugConfiguration(folder, config) {
     if (!config.type && !config.request && !config.name) {
-      const editor = vscode.window.activeTextEditor;
       config.type = "neocore";
       config.request = "launch";
       config.name = "Debug NeoCore";
-      config.program = editor && editor.document.languageId === "neocore"
-        ? editor.document.uri.fsPath
-        : "${file}";
+      config.program = "${file}";
       config.cwd = "${workspaceFolder}";
     }
 
@@ -118,6 +113,17 @@ class NeoCoreDebugConfigurationProvider {
     if (!config.program) {
       vscode.window.showErrorMessage("NeoCore debug launch needs a program path.");
       return undefined;
+    }
+
+    const cwd = resolveVariables(config.cwd, folder) || "";
+    const base = folder?.uri.fsPath || (path.isAbsolute(config.program) ? path.dirname(config.program) : "");
+    if (!base && !path.isAbsolute(cwd)) {
+      vscode.window.showErrorMessage("A relative NeoCore program path needs a workspace folder or an absolute cwd.");
+      return undefined;
+    }
+    config.cwd = path.resolve(base, cwd);
+    if (!path.isAbsolute(config.program)) {
+      config.program = path.resolve(config.cwd, config.program);
     }
 
     const extension = path.extname(config.program);
@@ -131,8 +137,7 @@ class NeoCoreDebugConfigurationProvider {
       return undefined;
     }
 
-    config.cwd = resolveVariables(config.cwd || "${workspaceFolder}", folder);
-    config.libPath = resolveVariables(config.libPath, folder) || path.join(config.cwd || path.dirname(config.program), "Lib");
+    config.libPath = resolveVariables(config.libPath, folder) || path.join(config.cwd, "Lib");
     config.adapterPath = findAdapterPath(this.context, folder, config.adapterPath);
     if (!config.adapterPath || !fs.existsSync(config.adapterPath)) {
       vscode.window.showErrorMessage(
@@ -152,8 +157,8 @@ class NeoCoreDebugAdapterDescriptorFactory {
 
   createDebugAdapterDescriptor(session) {
     const folder = session.workspaceFolder;
-    const adapterPath = findAdapterPath(this.context, folder, session.configuration.adapterPath);
-    const cwd = resolveVariables(session.configuration.cwd || "${workspaceFolder}", folder) || path.dirname(adapterPath);
+    const adapterPath = session.configuration.adapterPath || findAdapterPath(this.context, folder);
+    const cwd = session.configuration.cwd || folder?.uri.fsPath || path.dirname(adapterPath);
     return new vscode.DebugAdapterExecutable(adapterPath, ["--dap"], {
       cwd
     });

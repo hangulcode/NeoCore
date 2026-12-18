@@ -106,6 +106,47 @@ async function run(executable) {
     const adapter = providers.adapter.createDebugAdapterDescriptor({ workspaceFolder: vscode.workspace.workspaceFolders[0], configuration: config });
     assert.strictEqual(adapter.command, executable);
     assert.strictEqual(adapter.args[0], "--dap");
+
+    const folder = vscode.workspace.workspaceFolders[0];
+    const resolveLaunch = (workspace, program, cwd) => providers.debug.resolveDebugConfiguration(workspace, {
+      type: "neocore", request: "launch", adapterPath: executable, program, cwd
+    });
+    const src = path.join(directory, "src");
+    fs.mkdirSync(src);
+    const entry = path.join(src, "sample.nc");
+    fs.writeFileSync(entry, source);
+    assert.strictEqual(resolveLaunch(folder, "src/sample.nc", "${workspaceFolder}").program, entry);
+    assert.strictEqual(resolveLaunch(folder, "sample.nc").program, sourcePath);
+    const nested = resolveLaunch(folder, "sample.nc", "src");
+    assert.strictEqual(nested.program, entry);
+    assert.strictEqual(nested.cwd, src);
+    assert.strictEqual(nested.libPath, path.join(src, "Lib"));
+    assert.strictEqual(resolveLaunch(folder, sourcePath, "src").program, sourcePath);
+    assert.strictEqual(resolveLaunch(undefined, "sample.nc", src).program, entry);
+    assert.strictEqual(resolveLaunch(undefined, sourcePath).cwd, directory);
+    assert.throws(() => resolveLaunch(undefined, "sample.nc"), /workspace folder or an absolute cwd/);
+    assert.throws(() => resolveLaunch(folder, "missing.nc", "src"),
+      error => error.message === "NeoCore file not found: " + path.join(src, "missing.nc"));
+
+    const special = path.join(directory, "project$&-${file}");
+    const specialFile = path.join(special, "cost$&-$$.nc");
+    fs.mkdirSync(special);
+    fs.writeFileSync(specialFile, source);
+    const specialFolder = { uri: vscode.Uri.file(special) };
+    vscode.window.activeTextEditor = { document: { ...document, uri: vscode.Uri.file(specialFile) } };
+    try {
+      const active = resolveLaunch(specialFolder, "${file}", "${workspaceFolder}");
+      assert.strictEqual(active.program, specialFile);
+      assert.strictEqual(active.cwd, special);
+      const descriptor = providers.adapter.createDebugAdapterDescriptor({ workspaceFolder: specialFolder, configuration: active });
+      assert.strictEqual(descriptor.options.cwd, special);
+      const explicit = resolveLaunch(specialFolder, "${workspaceFolder}/cost$&-$$.nc");
+      assert.strictEqual(path.normalize(explicit.program), specialFile);
+      assert.strictEqual(providers.debug.resolveDebugConfiguration(specialFolder, {}).program, specialFile);
+    } finally {
+      vscode.window.activeTextEditor = { document };
+    }
+
     assert(commands["neoCore.createLaunchConfig"] && commands["neoCore.openSettings"]);
     assert(collections.some(collection => collection.has(document.uri.toString())));
     assert.deepStrictEqual(messages(document), []);
