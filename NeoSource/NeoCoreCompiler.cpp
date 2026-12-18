@@ -1089,6 +1089,7 @@ private:
             Parameter field;
             field.type = ParseType();
             field.name = Name();
+            if (fields.size() >= MaxCallArguments) Fail(field.name, "struct exceeds 2766 fields");
             // 기본값은 상수식이어야 한다. 검사 단계에서 const 이름을 풀어 평가하고 타입 표에 값으로 보관한다.
             if (Accept("=")) field.initializer = std::shared_ptr<Expr>(ParseExpression().release());
             Expect(";");
@@ -1318,6 +1319,7 @@ private:
                         Parameter parameter;
                         parameter.type = ParseType();
                         parameter.name = DeclarationName();
+                        if (s->parameters.size() >= MaxCallArguments) Fail(parameter.name, "function exceeds 2766 parameters");
                         if (Accept("=")) parameter.initializer = std::shared_ptr<Expr>(ParseExpression().release());
                         else if (!s->parameters.empty() && s->parameters.back().initializer)
                             Fail(parameter.name, "required parameters cannot follow default parameters");
@@ -1445,7 +1447,12 @@ private:
             result->MutableRare().lambda.reset(new (arena_) Statement(StatementKind::Function, token));
             Statement& function = *result->Rare().lambda;
             Expect("(");
-            if (!At(")")) do { Parameter p; p.type = ParseType(); p.name = DeclarationName(); function.parameters.push_back(p); } while (Accept(","));
+            if (!At(")")) do
+            {
+                Parameter p; p.type = ParseType(); p.name = DeclarationName();
+                if (function.parameters.size() >= MaxCallArguments) Fail(p.name, "function exceeds 2766 parameters");
+                function.parameters.push_back(p);
+            } while (Accept(","));
             Expect(")"); Expect("->"); function.declared = ParseType();
             if (!At("{")) Fail(Peek(), "an anonymous function requires a body");
             function.children.push_back(ReadStatement(false));
@@ -1548,6 +1555,9 @@ struct Edit
 {
     std::size_t begin, end;
     std::string text;
+    // 폭이 없는 위치 표시는 실제 치환과 같은 순서로 정렬한다.
+    int line = 0, column = 0;
+    explicit Edit(const Token& token) : begin(token.begin), end(token.begin), line(token.line), column(token.column) {}
     Edit(std::size_t first, std::size_t last, const std::string& value) : begin(first), end(last), text(value) {}
 };
 
@@ -1693,9 +1703,11 @@ public:
             structures_.push_back(types_.LookupNamed("JobResult"));
         for (const auto& node : program)
         {
+            if (node->invalid) continue;
+            if (node->kind == StatementKind::Function && result_.typedIR.functions.size() >= MaxScriptFunctions)
+                Fail(node->name, "program exceeds 32767 functions");
             try
             {
-                if (node->invalid) continue;
                 if (node->kind == StatementKind::Enum)
                 {
                     if (hostSchema_ && hostSchema_->FindGlobal(node->name.text)) Fail(node->name, "an enum cannot hide a host global");
@@ -1710,7 +1722,7 @@ public:
                     structures_.push_back(node->declared.type);
                 }
                 if (node->kind != StatementKind::Function) continue;
-                if (functions_.count(node->name.text)) Fail(node->name, "duplicate function '" + node->name.text + "'");
+                if (functions_.count(node->name.text)) Fail(node->name, "duplicate function '" + types_.DiagnosticIdentifier(node->name.text) + "'");
                 if (hostSchema_ && hostSchema_->FindGlobal(node->name.text)) Fail(node->name, "a function cannot hide a host global");
                 if (types_.LookupNamed(node->name.text) != InvalidType) Fail(node->name, "a function cannot have the same name as a declared type");
                 StaticFunctionSignature signature;
@@ -1794,6 +1806,19 @@ public:
         }
         result_.loweredSource = Lower();
         const std::string helpers = Helpers();
+        // 생성 도우미도 함수 번호를 쓰고, 람다는 팩토리 외에 본문 번호가 하나 더 필요하다.
+        const std::size_t total = result_.typedIR.functions.size() + lambdas_.size();
+        if (total > MaxScriptFunctions)
+        {
+            const std::size_t generated = total - result_.functions.size();
+            const char* message = "program exceeds 32767 functions including generated helpers";
+            if (generated < MaxScriptFunctions)
+                Fail(functionDeclarations_.at(result_.functions[MaxScriptFunctions - generated].name)->name, message);
+            if (!lambdas_.empty()) Fail(lambdas_.back()->token, message);
+            for (auto it = program.rbegin(); it != program.rend(); ++it)
+                if ((*it)->kind == StatementKind::Struct) Fail((*it)->name, message);
+            Fail(program.empty() ? Token() : program.back()->token, message);
+        }
         int generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'));
         generatedLine += static_cast<int>(scriptImplementations_.size());
         for (const HostWrite& write : hostWrites_)
@@ -1961,7 +1986,7 @@ private:
         }
         for (const auto& call : globalCalls_)
             if (call.first.begin < requiredGlobalEnd_[call.second])
-                Fail(call.first, "function '" + call.second + "' can access a global before its initializer completes");
+                Fail(call.first, "function '" + types_.DiagnosticIdentifier(call.second) + "' can access a global before its initializer completes");
     }
 
     void CheckScriptImplementations(const std::vector<std::unique_ptr<Statement>>& program)
@@ -2259,7 +2284,7 @@ private:
         if (functions_.count(name.text)) Fail(name, "a variable cannot hide a function");
         if (imports_.count(name.text)) Fail(name, "a variable cannot hide an imported module");
         if (types_.LookupNamed(name.text) != InvalidType) Fail(name, "a variable cannot have the same name as a declared type");
-        if (scopes_.DeclaredInCurrent(name.text)) Fail(name, "duplicate variable '" + name.text + "'");
+        if (scopes_.DeclaredInCurrent(name.text)) Fail(name, "duplicate variable '" + types_.DiagnosticIdentifier(name.text) + "'");
         symbols_.push_back(Symbol(type, constant, name));
         Symbol& symbol = symbols_.back();
         symbol.fileGlobal = scopes_.size() == 1 && !parameter;
@@ -2301,6 +2326,8 @@ private:
             result_.debugSymbols.push_back(debug);
             if (symbol.fileGlobal && symbol.declaration && !symbol.constant)
             {
+                if (result_.globals.size() + result_.typedIR.nativeGlobals.size() >= MaxGlobalSlots)
+                    Fail(symbol.name, "program exceeds 32767 global variable slots");
                 result_.typedIR.globalDeclarationLines.emplace_back(symbol.storageId, symbol.name.line);
                 StaticGlobalSignature global;
                 global.name = symbol.backendName;
@@ -3128,7 +3155,11 @@ private:
                 Expr* lambda = activeLambdas_[i];
                 if (symbol->functionDepth < static_cast<int>(lambda->fieldIndex) &&
                     !lambda->MutableRare().FindCapture(symbol))
+                {
+                    if (lambda->Rare().captures.size() >= MaxCallArguments)
+                        Fail(expression.token, "lambda exceeds 2766 captures");
                     lambda->MutableRare().captures.push_back(ExprExtra::Capture{symbol, false});
+                }
             }
         if (symbol->fileGlobal && !currentFunction_->empty())
         {
@@ -3759,6 +3790,8 @@ private:
 
     int CheckStatement(Statement& statement)
     {
+        // 분기 거리와 파서 깊이는 명령을 생성할 때 확정된다. 변환으로 열이 바뀌기 전의 문장을 남긴다.
+        edits_.emplace_back(statement.token);
         if (statement.isPublic && !privateEnums_.empty() && statement.kind != StatementKind::Enum)
         {
             if (statement.kind != StatementKind::Struct) CheckPublicType(statement.declared);
@@ -3871,6 +3904,7 @@ private:
                 Statement& other = *node->children[1];
                 if (other.kind != StatementKind::If) { flow |= ScopedStatement(other); break; }
                 scopes_.Push(); ++opened;
+                edits_.emplace_back(other.token);
                 roots_.push_back(other.expressions[0].get());
                 node = &other;
             }
@@ -4051,6 +4085,7 @@ private:
         while (root->kind == ExprKind::Member)
         {
             if (root->hostProperty || root->vectorComponent || !IsStruct(root->children[0]->type)) return false;
+            if (fields.size() >= MaxBackendDepth) Fail(expression.token, "field access exceeds 128 levels");
             fields.push_back(root->fieldIndex);
             root = root->children[0].get();
         }
@@ -5112,7 +5147,8 @@ private:
                     + (lambda->Rare().lambdaParameters[i]->boxed ? "$input" : "");
             }
             const Statement& body = *lambda->Rare().lambda->children[0];
-            const std::string loweredBody = ApplyEdits(body.token.begin, body.end);
+            const std::string loweredBody = ApplyEdits(body.token.begin, body.end,
+                result_.loweredSource.size() + result.size() + 1);
             const int generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'))
                 + static_cast<int>(std::count(result.begin(), result.end(), '\n'));
             const int bodyLines = static_cast<int>(std::count(loweredBody.begin(), loweredBody.end(), '\n'));
@@ -5123,7 +5159,7 @@ private:
         return result;
     }
 
-    std::string ApplyEdits(std::size_t begin, std::size_t end) const
+    std::string ApplyEdits(std::size_t begin, std::size_t end, std::size_t base = 0) const
     {
         std::vector<const Edit*> selected;
         for (const Edit& edit : edits_)
@@ -5140,7 +5176,12 @@ private:
         {
             while (edit < selected.size() && selected[edit]->begin < position) ++edit;
             while (edit < selected.size() && selected[edit]->begin == position && selected[edit]->end == position)
-                output += selected[edit++]->text;
+            {
+                const Edit& change = *selected[edit++];
+                if (change.line)
+                    result_.typedIR.statements.push_back({ base + output.size(), change.line, change.column });
+                else output += change.text;
+            }
             if (edit < selected.size() && selected[edit]->begin == position)
             {
                 output += selected[edit]->text;
@@ -5442,6 +5483,15 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
             return false;
         std::vector<Token> tokens = Lexer(source, texts).Read();
         ApplyDefineTokens(tokens, replacements, texts);
+        // 이스케이프는 디코딩한 뒤의 UTF-8 바이트로 센다. 짧은 리터럴은 다시 읽지 않는다.
+        for (const Token& token : tokens)
+        {
+            if (token.kind == TokenKind::String && token.text.size() > MaxEncodedBytes + 2 &&
+                DecodeStringLiteral(token).size() > MaxEncodedBytes)
+                Fail(token, "string literal exceeds 32767 UTF-8 bytes");
+            if (token.kind == TokenKind::Identifier && token.text.size() > MaxEncodedBytes)
+                Fail(token, "identifier exceeds 32767 UTF-8 bytes");
+        }
         std::vector<std::unique_ptr<Statement>> program = Parser(std::move(tokens), result.types, &recovery, &nodes).Read();
         Checker checker(source, result, hostSchema, &recovery, scriptHost, implementationSource);
         checker.Check(program, replacements);

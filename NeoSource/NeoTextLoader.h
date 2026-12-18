@@ -155,6 +155,21 @@ public:
 
 	int		_iTableDeep = 0;
 	int _parserDepth = 0;
+	// 한도 예외가 발생한 식 또는 문장의 시작 위치를 보존한다.
+	std::size_t m_expressionIndex = static_cast<std::size_t>(-1);
+	int m_statementEnd = 0;
+
+	// 백엔드의 UTF-16 커서를 원본 매핑의 UTF-8 오프셋으로 바꾸는 작업은 오류 시에만 한다.
+	std::size_t StatementByteOffset() const
+	{
+		std::size_t bytes = 0;
+		for (int i = 0; i < m_statementEnd; ++i)
+		{
+			const char16_t c = m_source[i];
+			bytes += c < 0x80 ? 1 : c < 0x800 || (c >= 0xd800 && c <= 0xdfff) ? 2 : 3;
+		}
+		return bytes;
+	}
 
 	STokenQueue m_sTokenQueue;
 	std::string m_sErrorString;

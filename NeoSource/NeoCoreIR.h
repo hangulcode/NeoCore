@@ -71,6 +71,16 @@ struct IROutput
     std::string cloneHelper;
 };
 
+// 프런트엔드와 바이트코드 작성기가 같은 인코딩 한도를 적용한다.
+enum
+{
+    MaxEncodedBytes = 32767,
+    MaxScriptFunctions = 32767, // 0번은 전역 초기화 함수
+    MaxGlobalSlots = 32767,
+    MaxCallArguments = 2766,
+    MaxBackendDepth = 128
+};
+
 struct IRSourceSpan
 {
     std::size_t begin = 0, end = 0;
@@ -128,8 +138,16 @@ struct IRReturn
     IRSourceSpan source;
 };
 
+// 대상 문장의 변환 후 UTF-8 오프셋과 원본 위치. 디버그 정보 없이도 컴파일 오류에 사용한다.
+struct IRStatementLocation
+{
+    std::size_t offset;
+    int line, column;
+};
+
 struct TypedIR
 {
+    std::vector<IRStatementLocation> statements;
     // 본문에는 루트 번호만 남기고 타입·연산·피연산자는 이 구조에 보관한다.
     std::string prefix;
     std::string returnPrefix;

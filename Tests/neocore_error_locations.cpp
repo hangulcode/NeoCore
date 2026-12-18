@@ -466,6 +466,56 @@ void LargeModuleErrors()
     }
 }
 
+void CheckSizeLimits()
+{
+    using namespace NeoCore;
+    Error error;
+    const auto reject = [&](const std::string& source, int line, int column, const std::string& expected, bool debug) {
+        const auto program = Program::Compile(source, error, "limits.nc", debug);
+        Check(!program && error.sourceName == "limits.nc" && error.line == line && error.column == column &&
+            error.message == expected, expected + " at " + std::to_string(line) + ":" + std::to_string(column) +
+            ", got " + std::to_string(error.line) + ":" + std::to_string(error.column) + " " + error.message);
+    };
+    const std::string maximum(32767, 'a');
+    std::string escaped, hangul;
+    for (int i = 0; i < 10923; ++i) { escaped += "\\u0041"; hangul += "\xEA\xB0\x80"; }
+    for (bool debug : {false, true})
+    {
+        const std::string valid = "string " + maximum + "=\"" + maximum + "\"..\"" + escaped + "\";";
+        Check(bool(Program::Compile(valid, error, "limits.nc", debug)), "maximum identifier and decoded literals");
+        reject("\nstring x=\"" + maximum + "b\";", 2, 10, "string literal exceeds 32767 UTF-8 bytes", debug);
+        reject("\nstring x=\"" + hangul + "\";", 2, 10, "string literal exceeds 32767 UTF-8 bytes", debug);
+        reject("\nint " + maximum + "b=1;", 2, 5, "identifier exceeds 32767 UTF-8 bytes", debug);
+    }
+
+    std::string functions, globals, body;
+    for (int i = 0; i < 32768; ++i)
+    {
+        functions += "void f" + std::to_string(i) + "(){}\n";
+        globals += "int g" + std::to_string(i) + ";\n";
+        body += "c+=1;\n";
+    }
+    reject(functions, 32768, 6, "program exceeds 32767 functions", false);
+    functions.resize(functions.find("void f32765()"));
+    reject("struct S{int v;};\n" + functions, 32766, 6, "program exceeds 32767 functions including generated helpers", true);
+    reject(globals, 32768, 5, "program exceeds 32767 global variable slots", true);
+    const std::string jump = "branch exceeds the jump distance limit (-32768 to 32767 instructions)";
+    reject("int c=0;\n  if(c<1){\n" + body + "}", 2, 3, jump, false);
+    reject("int c=0;\nfn()->void f=fn()->void{\n  while(c<1){\n" + body + "}};", 3, 3, jump, true);
+
+    // 저장 이미지도 일반 컴파일과 같은 모듈 원본 위치를 사용한다.
+    CompileOptions options;
+    options.moduleLoader = [&](const std::string&, const std::string&, ModuleSource& module, Error&) {
+        module.sourceName = "big.nc";
+        module.source = "int c=0;\n  for(int i in 0,2){\n" + body + "}";
+        return true;
+    };
+    std::vector<std::uint8_t> image;
+    Check(!Program::CompileImage("import big;", image, error, "main.nc", false, options) && image.empty() &&
+        error.sourceName == "big.nc" && error.line == 2 && error.column == 3 && error.message == jump,
+        "jump in imported module: " + error.message);
+}
+
 void ConstantDiagnostics()
 {
     using namespace NeoCore;
@@ -487,6 +537,7 @@ void ConstantDiagnostics()
 
 int main()
 {
+    CheckSizeLimits();
     RuntimeErrors(false); RuntimeErrors(true); SetNulls(false); SetNulls(true); ModuleErrors(); LargeModuleErrors(); ConstantDiagnostics();
     std::printf("NeoCore error locations: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

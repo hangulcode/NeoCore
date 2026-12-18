@@ -34,6 +34,8 @@ inline bool IsCompileConstant(int index)
 }
 //#define COMPILE_VAR_NULL				(32766)
 #define STACK_POS_RETURN				(32767)
+static_assert(NeoCore::MaxCallArguments == COMPILE_MAX_ARGUMENTS, "call argument window");
+static_assert(NeoCore::MaxScriptFunctions == SHRT_MAX && NeoCore::MaxEncodedBytes == SHRT_MAX, "signed word limits");
 #define COMPILE_VAR_MAX					(32768)
 
 #define COMPILE_GLOBAL_VAR_BEGIN		(-2)	// -2 ~ -32768 (32767 globals)
@@ -982,12 +984,19 @@ struct SFunctionInfo
 	//}
 
 
+	static short JumpDistance(int distance)
+	{
+		if (distance < SHRT_MIN || distance > SHRT_MAX)
+			throw CompileLimitError("branch exceeds the jump distance limit (-32768 to 32767 instructions)");
+		return static_cast<short>(distance);
+	}
+
 	static short JumpOperand(int destOffset, int opOffset)
 	{
 		if (destOffset == 0) return 0;
 		// 두 바이트 위치의 차이를 부호 있는 명령 수로 환산하고, 다음 명령을 기준으로 삼는다.
 		const int opSize = static_cast<int>(sizeof(SVMOperation));
-		return CompileShort("jump distance", (destOffset - opOffset) / opSize - 1);
+		return JumpDistance((destOffset - opOffset) / opSize - 1);
 	}
 	void	Push_JMP(CArchiveRdWC& ar, int destOffset, int debugLine = -1)
 	{
@@ -1095,7 +1104,7 @@ struct SFunctionInfo
 	void	Set_JumpOffet(SJumpValue sJmp, int destOffset)
 	{
 		// offset 은 op(SVMOperation) 단위. dest/base 는 바이트 버퍼 위치라 차이를 op 크기로 나눈다.
-		*((short*)((u8*)_code->GetData() + sJmp._iCodePosOffset)) = CompileShort("jump distance", (destOffset - sJmp._iBaseJmpOffset) / (int)sizeof(SVMOperation));
+		*((short*)((u8*)_code->GetData() + sJmp._iCodePosOffset)) = JumpDistance((destOffset - sJmp._iBaseJmpOffset) / (int)sizeof(SVMOperation));
 		_jumpTargetOffsets.insert(destOffset);
 	}
 	// 크기는 슬롯 번호가 아니므로 두 피연산자로 쪼개지 않고 32비트 그대로 쓴다.

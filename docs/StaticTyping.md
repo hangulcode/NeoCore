@@ -58,6 +58,31 @@ A compiled program holds at most 15,000 constant-pool entries (numeric and strin
 literals that do not fit an immediate, member and API names) so that every
 constant fits a direct operand. A larger program fails to compile with
 `constant count limit exceeded`.
+
+The following limits apply to a whole compiled program, including its imports.
+They are the same with and without debug information.
+
+| Item | Limit | Where the error points |
+| --- | --- | --- |
+| One string literal | 32,767 UTF-8 bytes after decoding escapes | Opening quote |
+| One identifier | 32,767 UTF-8 bytes | Identifier token |
+| Function slots | 32,767 in addition to the global initializer | Function declaration or source of generated code |
+| Global variable slots | 32,767, including native globals | First declaration over the limit |
+| Function parameters, lambda captures or struct fields | 2,766 per list | First excess name or captured variable |
+| Relative branch | −32,768 to +32,767 VM instructions from the next instruction | Enclosing control statement |
+
+A literal containing only three-byte Hangul syllables fits up to 10,922 of
+them. Split longer text into literals joined with `..` or load the text at
+runtime. Each literal has its own budget. The byte limit also applies to
+names after module rewriting, including any generated prefix.
+
+Generated functions occupy the same slots as named functions. A struct
+needs construction and copy helpers and can also have a default initializer.
+A lambda needs a factory and a body. A long branch can exceed its range even
+when each statement is simple. Moving part of the body into a function can
+shorten that branch. See also [nesting and chain limits](#nesting-and-chain-limits)
+and [slot and call limits](#slot-and-call-limits).
+
 Encoding, validation, disassembly and debugger stepping must interpret the
 same opcode/sub-operation pair. When an image is loaded, the numeric families
 (integer and floating-point arithmetic, in-place arithmetic, conversions,
@@ -409,9 +434,9 @@ frontend and source maps. Dynamic NeoScript integrations remain in the original 
 
 Frontend diagnostics identify the original source line and column in every mode.
 The CLI omits debug metadata by default; use `neocore --debug --file source.nc` for
-runtime source-line information. Transitional lowering preserves source line counts;
-IR nodes retain original operator locations; rewritten declarations and compatibility
-expressions can still change columns in diagnostics produced by the backend.
+runtime source-line information. The compiler tracks the original positions of
+operators and statements through lowering. Nesting and jump limit diagnostics
+use those positions even when the generated code has different columns.
 Timed benchmarks run without `--debug`.
 The inherited raw bytecode `LoadProgram` API does not restore the source filename
 registry; saved debug images retain instruction lines and function frames, while
@@ -755,7 +780,9 @@ build configuration, and a source over a limit ends with a diagnostic.
 | `else if` branches after one `if` | 256 | `else-if chain exceeds compiler limit` |
 | Statement tree height | 384 | `source nesting exceeds compiler limit` |
 | Lowering recursion | 256 units | `expression chain exceeds compiler limit` |
-| Backend parser and typed IR | 128 levels | `parser nesting depth limit exceeded` or `expression nesting exceeds limit` |
+| Combined statement and expression depth | 128 levels | `combined statement and expression nesting exceeds the compiler limit of 128 levels` |
+| Typed expression height | 128 levels | `expression nesting exceeds the compiler limit of 128 levels` |
+| Struct field path | 128 fields | `field access exceeds 128 levels` |
 
 A parser unit is one active statement, type, expression or unary parse. One
 level of parentheses, call arguments, an index or a list literal costs two
@@ -1435,6 +1462,8 @@ Imported `export` declarations do not expose new entry points to the outer host.
 Private module declarations are isolated by name rewriting. The compiler rejects
 self-imports, cycles, inconsistent loader results and untyped module contents.
 Diagnostics translate rewritten locations back to the source module.
+Duplicate declarations and global initialization errors use the variable
+or function name written in that module.
 The runtime `system.load`/`pcall` functions have been
 removed from the backend: module contents must pass the same static frontend as
 the root script.

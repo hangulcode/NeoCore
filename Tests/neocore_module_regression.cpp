@@ -274,6 +274,29 @@ void CheckEnumModules(bool debug)
         "private enum in a public parameter is rejected in its declaring module: " + error.message);
 }
 
+void CheckImportedDiagnostics()
+{
+    const struct Case { const char* source; int line, column; const char* message; } cases[] = {
+        {"int count=1;\nint count=2;", 2, 5, "duplicate variable 'count'"},
+        {"int F(){int total=1;\nint total=2;return 0;}", 2, 5, "duplicate variable 'total'"},
+        {"int Step(){return 1;}\nint Step(){return 2;}", 2, 5, "duplicate function 'Step'"},
+        {"int start = ReadLater();\nint later=1;\nint ReadLater(){return later;}", 1, 13,
+            "function 'ReadLater' can access a global before its initializer completes"}
+    };
+    Sources modules;
+    NeoCore::CompileOptions options;
+    options.moduleLoader = Loader(modules);
+    for (const auto& test : cases)
+    {
+        modules["bad"] = test.source;
+        NeoCore::Error error;
+        const auto program = NeoCore::Program::Compile("import bad as lib;", error, "root.nc", false, options);
+        Check(!program && error.sourceName == "bad.nc" && error.line == test.line && error.column == test.column &&
+            error.message == test.message && !error.diagnostics.empty() && error.diagnostics.front().message == test.message,
+            "imported declaration diagnostic: " + error.message);
+    }
+}
+
 void CheckRejections()
 {
     Sources modules;
@@ -613,6 +636,7 @@ int main()
     CheckEnumModules(true);
     CheckBuiltinNames(false);
     CheckBuiltinNames(true);
+    CheckImportedDiagnostics();
     CheckRejections();
     CheckModuleTypeDiagnostics();
     CheckImportCache();

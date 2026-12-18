@@ -1457,12 +1457,51 @@ TK_TYPE GetToken(CArchiveRdWC& ar, std::string& tk)
 	return (tk.size() != 0) ? TK_STRING : TK_NONE;
 }
 
+// 진단의 위치는 호출자가 파일/줄/열로 출력하므로 메시지에는 이유만 담는다.
+static bool SetLimitError(CArchiveRdWC& ar, const char* message, int line, int column)
+{
+    if (ar.m_sErrorString.empty())
+    {
+        ar.m_sErrorString = message;
+        ar.m_errorLocation.sourceName = ar.m_sSourceName;
+        ar.m_errorLocation.line = line;
+        ar.m_errorLocation.column = column;
+    }
+    return false;
+}
+
+static void ReportLimit(CArchiveRdWC& ar, const CompileLimitError& error)
+{
+    if (ar.m_coreTypedIR)
+    {
+        const auto& ir = *ar.m_coreTypedIR;
+        if (ar.m_expressionIndex < ir.nodes.size())
+        {
+            const auto& source = ir.nodes[ar.m_expressionIndex].source;
+            SetLimitError(ar, error.what(), source.line, source.column);
+            return;
+        }
+        // 제어문 끝에서 패치하는 점프도 문장을 시작한 키워드에 연결한다.
+        const auto end = ar.StatementByteOffset();
+        auto it = std::lower_bound(ir.statements.begin(), ir.statements.end(), end,
+            [](const NeoCore::IRStatementLocation& statement, std::size_t offset) { return statement.offset < offset; });
+        if (it != ir.statements.begin())
+        {
+            --it;
+            SetLimitError(ar, error.what(), it->line, it->column);
+            return;
+        }
+    }
+    SetLimitError(ar, error.what(), ar.CurLine(), ar.CurCol());
+}
+
 struct ParserDepthGuard
 {
     CArchiveRdWC& archive;
     explicit ParserDepthGuard(CArchiveRdWC& value) : archive(value)
     {
-        CheckCompileRange("parser nesting depth", archive._parserDepth + 1, 0, 128);
+        if (archive._parserDepth >= NeoCore::MaxBackendDepth)
+            throw CompileLimitError("combined statement and expression nesting exceeds the compiler limit of 128 levels");
         ++archive._parserDepth;
     }
     ~ParserDepthGuard() { --archive._parserDepth; }
@@ -1549,7 +1588,7 @@ int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExp
 	int iLocalVar;
 	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME)
 	{
-		CheckCompileRange("global variable count", (int64_t)vars._globalVarCount + 1, 1, 32767);
+		CheckCompileRange("global variable count", (int64_t)vars._globalVarCount + 1, 1, NeoCore::MaxGlobalSlots);
 		iLocalVar = COMPILE_GLOBAL_VAR_BEGIN - vars._globalVarCount++;
 	}
 	else
@@ -1694,7 +1733,7 @@ int  AddLocalVar(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const SlotType
 	int iLocalVar;
 	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME)
 	{
-		CheckCompileRange("global variable count", (int64_t)vars._globalVarCount + 1, 1, 32767);
+		CheckCompileRange("global variable count", (int64_t)vars._globalVarCount + 1, 1, NeoCore::MaxGlobalSlots);
 		iLocalVar = COMPILE_GLOBAL_VAR_BEGIN - vars._globalVarCount++;
 	}
 	else
@@ -3450,15 +3489,19 @@ class CoreIRValidator
         default: return node.type == IRValueType::Value;
         }
     }
+    bool NestingLimit(std::size_t index)
+    {
+        const auto& source = ir_.nodes[index].source;
+        return SetLimitError(ar_, "expression nesting exceeds the compiler limit of 128 levels", source.line, source.column);
+    }
     bool Visit(std::size_t index, int depth)
     {
         using NeoCore::IROp;
         using NeoCore::IRValueType;
         if (index >= ir_.nodes.size()) return Fail(index, "operand index is out of range");
-        if (depth > 128) return Fail(index, "expression nesting exceeds limit");
+        if (depth > NeoCore::MaxBackendDepth) return NestingLimit(index);
         if (states_[index] == 1) return Fail(index, "cyclic expression graph");
-        if (states_[index] == 2)
-            return depth + heights_[index] - 1 <= 128 || Fail(index, "expression nesting exceeds limit");
+        if (states_[index] == 2) return true;
         states_[index] = 1;
         const NeoCore::IRNode& node = ir_.nodes[index];
         if (!ValidType(node)) return Fail(index, "unknown or inconsistent value type");
@@ -3526,7 +3569,7 @@ class CoreIRValidator
             else if ((target.kind != NeoCore::IRStorageKind::Variable && target.kind != NeoCore::IRStorageKind::Cell) ||
                 !ValidSymbol(target.symbolId, target.backendName))
                 return Fail(index, "invalid storage target");
-            if ((target.kind == NeoCore::IRStorageKind::Cell && !target.fields.empty()) || target.fields.size() > 128)
+            if ((target.kind == NeoCore::IRStorageKind::Cell && !target.fields.empty()) || target.fields.size() > NeoCore::MaxBackendDepth)
                 return Fail(index, "invalid storage field path");
             for (std::size_t field : target.fields)
                 if (field > static_cast<std::size_t>(INT_MAX)) return Fail(index, "storage field index is out of range");
@@ -3555,6 +3598,8 @@ class CoreIRValidator
         {
             if (!Visit(input, depth + 1)) return false;
             height = (std::max)(height, heights_[input] + 1);
+            // 이미 검사한 피연산자 대신 한도를 넘기는 연산자를 가리킨다.
+            if (height > NeoCore::MaxBackendDepth) return NestingLimit(index);
             effects |= effects_[input];
         }
         if (indexedField)
@@ -4822,7 +4867,10 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
 static bool EmitCoreIRNode(std::size_t index, SOperand& result,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int destination)
 {
+    const std::size_t parent = ar.m_expressionIndex;
+    ar.m_expressionIndex = index;
     if (!EmitCoreIRNodeImpl(index, result, ar, funs, vars, destination)) return false;
+    ar.m_expressionIndex = parent;
     result._storage = CoreStorageType(ar.m_coreTypedIR->types,
         ar.m_coreTypedIR->nodes[index].typeId);
     if (IsTempVar(result._iVar)) funs._cur->SetStorage(result._iVar, result._storage);
@@ -7979,6 +8027,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
     DebugLexicalBlock block(*funs._cur);
 	// 마지막 OP 대신 문과 분기의 구조로 블록 전체의 반환을 추적한다.
 	bool blockAlwaysReturns = false;
+	const int parentStatement = ar.m_statementEnd;
 	const std::size_t initialBreakJumps = pJumps ? pJumps->size() : 0;
 	const std::size_t initialContinueJumps = pContinueJumps ? pContinueJumps->size() : 0;
 	if (alwaysReturns) *alwaysReturns = false;
@@ -8000,6 +8049,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 
 		bGlobalLocal = false;
 		tkType1 = GetToken(ar, tk1);
+		ar.m_statementEnd = ar.GetBufferOffset();
 		if ((funType == FUNT_EXPORT || blPublic) && tkType1 != TK_VAR && tkType1 != TK_CONST && tkType1 != TK_FUN &&
 			tkType1 != TK_EXPORT && tkType1 != TK_PUBLIC)
 		{
@@ -8244,6 +8294,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 		*alwaysReturns = blockAlwaysReturns &&
 			(!pJumps || pJumps->size() == initialBreakJumps) &&
 			(!pContinueJumps || pContinueJumps->size() == initialContinueJumps);
+	ar.m_statementEnd = parentStatement;
 	return true;
 }
 
@@ -8551,7 +8602,7 @@ bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool add
 	catch (const CompileLimitError& e)
 	{
 		// 임포트 안의 한도 초과도 해당 소스의 위치에서 컴파일 오류로 남긴다.
-		SetCompileError(ar, "Error (%d, %d): %s", ar.CurLine(), ar.CurCol(), e.what());
+		ReportLimit(ar, e);
 		return false;
 	}
 
@@ -8873,7 +8924,7 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 			b = Parse(ar2, arw, param.putASM);
 	}
 	catch (const CompileLimitError& e)
-	{ SetCompileError(ar2, "Error (%d, %d): %s", ar2.CurLine(), ar2.CurCol(), e.what()); }
+	{ ReportLimit(ar2, e); }
 	catch (const std::bad_alloc&)
 	{ SetCompileError(ar2, "Error (%d, %d): compiler memory allocation failed", ar2.CurLine(), ar2.CurCol()); }
 	// A failed parse must always carry a diagnostic; lexer errors must not be

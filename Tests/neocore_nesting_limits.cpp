@@ -120,8 +120,45 @@ std::string ElseIf(int branches, int selected, const std::string& value = "")
     return source + "    else r = -2;\n    return r;\n}\n";
 }
 
+void RejectAt(const std::string& source, int line, int column, const std::string& expected)
+{
+    NeoCore::Error error;
+    const auto program = NeoCore::Program::Compile(source, error, "nesting.nc", false);
+    Check(!program && error.sourceName == "nesting.nc" && error.line == line && error.column == column &&
+        error.message == expected, expected + " at " + std::to_string(line) + ":" + std::to_string(column) +
+        ", got " + std::to_string(error.line) + ":" + std::to_string(error.column) + " " + error.message);
+}
+
+void CheckLimitLocations()
+{
+    // 같은 줄의 식이 내부 표식으로 바뀌어도 오류 열은 스크립트의 연산자나 문장을 가리킨다.
+    const std::string sum = Sum(129);
+    RejectAt(sum, 2, static_cast<int>(sum.rfind('+') - sum.find('\n')), "expression nesting exceeds the compiler limit of 128 levels");
+    for (const std::string keyword : {"if", "while"})
+    {
+        const std::string head = keyword + "(a==1){";
+        RejectAt("int a=1;\n" + Repeat(head, 63) + "a+=1;" + Repeat("}", 63), 2,
+            1 + 62 * static_cast<int>(head.size()) + static_cast<int>(head.find("a==1")),
+            "combined statement and expression nesting exceeds the compiler limit of 128 levels");
+    }
+    std::string fields = "struct S{\n", arguments = "void F(\n";
+    for (int i = 0; i < 2766; ++i)
+    {
+        const std::string name = "int x" + std::to_string(i);
+        fields += name + ";\n";
+        arguments += name + ",\n";
+    }
+    RejectAt(fields + "int extra;\n};", 2768, 5, "struct exceeds 2766 fields");
+    RejectAt(arguments + "int extra){}", 2768, 5, "function exceeds 2766 parameters");
+    std::string path = "struct S0{int x;};\n";
+    for (int i = 1; i <= 128; ++i)
+        path += "struct S" + std::to_string(i) + "{S" + std::to_string(i - 1) + " x;};\n";
+    RejectAt(path + "S128 root;\nint r=root" + Repeat(".x", 129) + ";", 131, 268, "field access exceeds 128 levels");
+}
+
 void Cases()
 {
+    CheckLimitLocations();
     // 중첩: 64단계까지는 컴파일된다. 단계마다 연산자나 문장이 더 끼면 재귀를 더 쓰므로 그만큼 일찍 한계에 닿는다.
     Accept("64 nested calls", Calls(64));
     Accept("64 nested parentheses", Parentheses(64));

@@ -12,6 +12,7 @@ namespace NeoScript
 class CompileLimitError : public std::runtime_error
 {
 public:
+    explicit CompileLimitError(const char* message) : std::runtime_error(message) {}
     CompileLimitError(const char* item, int64_t value, int64_t minimum, int64_t maximum)
         : std::runtime_error(std::string(item) + " limit exceeded (" + std::to_string(value)
             + "; range " + std::to_string(minimum) + ".." + std::to_string(maximum) + ")") {}
