@@ -8,6 +8,7 @@
 #include <cstring>
 #include <unordered_map>
 #include <map>
+#include <set>
 #include <utility>
 #include <vector>
 
@@ -60,6 +61,17 @@ bool IsStaticIdentifierAt(const std::string& source, std::size_t offset);
 // 커서가 속한 구문 범위에서 사용할 수 있는 변수의 선언 타입을 찾는다.
 std::string FindStaticVariableType(const std::string& source, std::size_t cursor, const std::string& name);
 void CollectStaticDeclarations(const std::string& source, std::vector<StaticDeclaration>& declarations);
+
+// 한 요청의 자동 완성, 호버, 인자 안내가 같은 어휘 문맥과 변수 범위를 사용한다.
+struct StaticEditorContext
+{
+    std::vector<StaticDeclaration> declarations;
+    std::map<std::string, std::string> variables;
+    std::size_t identifierEnd = std::string::npos;
+    std::vector<std::string> callTokens;
+};
+bool AnalyzeStaticEditor(const std::string& source, std::size_t cursor, const std::set<std::string>& predefinedTypes,
+    bool signatureHelp, StaticEditorContext& context);
 
 struct StaticCompileResult
 {

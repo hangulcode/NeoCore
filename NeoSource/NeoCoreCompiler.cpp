@@ -246,7 +246,9 @@ static std::string DecodeStringLiteral(const Token& token)
 class Lexer
 {
 public:
-    Lexer(const std::string& source, TokenTexts& texts) : source_(source), texts_(texts) {}
+    Lexer(const std::string& source, TokenTexts& texts, std::size_t cursor = std::string::npos)
+        : source_(source), texts_(texts), cursor_(cursor) {}
+    bool InComment() const { return inComment_; }
 
     std::vector<Token> Read()
     {
@@ -378,6 +380,8 @@ private:
     std::size_t offset_ = 0;
     int line_ = 1, column_ = 1;
     bool started_ = false;
+    std::size_t cursor_;
+    bool inComment_ = false;
 
     void Advance()
     {
@@ -403,17 +407,19 @@ private:
                 const char* const begin = source_.data() + offset_;
                 const char* const newline = static_cast<const char*>(std::memchr(begin, '\n', source_.size() - offset_));
                 const std::size_t count = newline ? static_cast<std::size_t>(newline - begin) : source_.size() - offset_;
+                if (offset_ + 2 <= cursor_ && cursor_ <= offset_ + count) inComment_ = true;
                 offset_ += count;
                 column_ += static_cast<int>(count);
             }
             else if (source_[offset_ + 1] == '*')
             {
                 Token start;
-                start.line = line_; start.column = column_;
+                start.begin = offset_; start.line = line_; start.column = column_;
                 Advance(); Advance();
                 while (offset_ < source_.size() && !(source_[offset_] == '*' && offset_ + 1 < source_.size() && source_[offset_ + 1] == '/')) Advance();
                 if (offset_ == source_.size()) Fail(start, "unterminated block comment");
                 Advance(); Advance();
+                if (start.begin + 2 <= cursor_ && cursor_ < offset_) inComment_ = true;
             }
             else return;
         }
@@ -776,7 +782,7 @@ inline ExprExtra::~ExprExtra() {}
 class Parser
 {
 public:
-    enum class Mode { Compile, EditorHover };
+    enum class Mode { Compile, Editor };
 
     // 토큰 배열을 넘겨받는다. 파서가 `>>`를 둘로 나누며 배열을 고치므로 자기 것이어야 하고, 호출한 쪽은 파싱 뒤에
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
@@ -837,8 +843,8 @@ private:
 
     void ReportParseError(const Diagnostic& error) const
     {
-        // 호버는 오류가 많은 문서에서도 커서 위치까지 읽는다. 진단 보고와 개수 제한은 컴파일할 때 적용한다.
-        if (mode_ == Mode::EditorHover) return;
+        // 편집기 조회는 오류가 많은 문서에서도 커서 위치까지 읽는다. 진단 보고와 개수 제한은 컴파일할 때 적용한다.
+        if (mode_ == Mode::Editor) return;
         if (!recovery_) throw;
         recovery_->Add(error);
     }
@@ -986,7 +992,7 @@ private:
     // 식에서는 식별자 둘이 잇달아 나오지 않으므로 식 문장을 선언으로 잘못 읽지 않는다.
     bool UnknownTypeDeclarationAhead() const
     {
-        if (mode_ != Mode::EditorHover || Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) return false;
+        if (mode_ != Mode::Editor || Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) return false;
         const std::size_t name = Peek(1).text == "." && Peek(2).kind == TokenKind::Identifier ? 3 : 1;
         return Peek(name).kind == TokenKind::Identifier && !IsReserved(Peek(name).text);
     }
@@ -1058,7 +1064,7 @@ private:
             }
             result.end = TypeClose().end;
         }
-        if (result.type == InvalidType && mode_ == Mode::EditorHover && result.first.kind == TokenKind::Identifier && !IsReserved(result.first.text))
+        if (result.type == InvalidType && mode_ == Mode::Editor && result.first.kind == TokenKind::Identifier && !IsReserved(result.first.text))
         {
             // 편집기 조회에는 호스트 타입과 다른 모듈의 구조체가 등록돼 있지 않다. 모르는 이름을 자리 표시 타입으로 받아
             // 그 타입을 쓰는 선언과 함수 본문을 계속 읽는다. alias.Type 은 한 이름으로 합친다.
@@ -1149,8 +1155,8 @@ private:
             {
                 if (Peek().kind == TokenKind::End)
                 {
-                    // 편집기의 선언 조회는 닫는 괄호를 입력하기 전에도 완성된 문장을 볼 수 있다.
-                    if (mode_ == Mode::EditorHover) { s->end = Peek().begin; return s; }
+                    // 편집 중인 열린 블록은 파일 끝의 삽입 위치까지 범위에 포함한다.
+                    if (mode_ == Mode::Editor) { s->end = Peek().begin + 1; return s; }
                     Fail(Peek(), "expected '}'");
                 }
                 s->children.push_back(ReadStatement(false));
@@ -5524,10 +5530,11 @@ bool IsStaticIdentifierAt(const std::string& input, std::size_t offset)
 
 // 형제 블록, 완료된 함수 및 다른 case의 변수는 현재 위치로 들이지 않는다.
 // 초기화 중인 선언은 이름 토큰에서만 자기 자신을 가리키며, 초기값 식에서는 바깥 변수가 보인다.
-class HoverVariableLookup
+class EditorVariableLookup
 {
 public:
-    HoverVariableLookup(std::size_t offset, const std::string& variable) : cursor(offset), name(variable) {}
+    EditorVariableLookup(const std::string& text, std::size_t offset, std::map<std::string, std::string>& variables)
+        : source(text), cursor(offset), visible(variables) {}
     void Visit(const Statement& statement)
     {
         if (statement.token.begin > cursor) return;
@@ -5549,14 +5556,14 @@ public:
             if (statement.kind == StatementKind::Block || statement.kind == StatementKind::Case || (cursor >= child->token.begin && cursor < child->end))
                 Visit(*child);
     }
-    const TypeSyntax* found = nullptr;
 private:
+    const std::string& source;
     std::size_t cursor;
-    const std::string& name;
+    std::map<std::string, std::string>& visible;
     bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
     void Select(const Token& token, const TypeSyntax& type)
     {
-        if (token.text == name) found = &type;
+        visible[token.text] = source.substr(type.first.begin, type.end - type.first.begin);
     }
     void Visit(const Expr& expression)
     {
@@ -5566,45 +5573,10 @@ private:
     }
 };
 
-std::string FindStaticVariableType(const std::string& input, std::size_t cursor, const std::string& name)
+// 편집 중인 문서의 토큰을 재사용한다. 실제 타입 오류 판정은 CompileStaticSource가 담당한다.
+static void ScanStaticDeclarations(const std::string& source, const std::vector<Token>& tokens,
+    const std::set<std::string>& predefinedTypes, std::vector<StaticDeclaration>& declarations)
 {
-    std::string normalized;
-    const std::string& source = NormalizeScriptNewlines(input, normalized);
-    TokenTexts texts;
-    NodeArena arena;
-    TypeRegistry types;
-    try
-    {
-        std::vector<Token> tokens;
-        try { tokens = Lexer(source, texts).Read(); }
-        catch (const Diagnostic& error)
-        {
-            // 커서 뒤의 미완성 문자열 등은 그 앞에서 이미 읽을 수 있는 선언을 숨기지 않는다.
-            if (error.token.begin <= cursor) return "";
-            tokens = Lexer(source.substr(0, error.token.begin), texts).Read();
-        }
-        // 호스트 타입이나 alias.Type 매개변수가 있는 함수도 본문의 변수를 찾을 수 있게 모르는 타입 이름을 받는다.
-        auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::EditorHover).Read();
-        HoverVariableLookup lookup(cursor, name);
-        for (const auto& statement : statements) lookup.Visit(*statement);
-        if (lookup.found)
-            return source.substr(lookup.found->first.begin, lookup.found->end - lookup.found->first.begin);
-    }
-    catch (const Diagnostic&) {}
-    return "";
-}
-
-// 편집 중인 문서는 문장이 미완성이어도 정적 타입 선언의 이름과 서명을 제공한다.
-// 타입 오류 판정은 CompileStaticSource가 담당하며 이 목록은 진단을 대체하지 않는다.
-void CollectStaticDeclarations(const std::string& input, std::vector<StaticDeclaration>& declarations)
-{
-    declarations.clear();
-    std::string normalized;
-    const std::string& source = NormalizeScriptNewlines(input, normalized);
-    TokenTexts texts;
-    std::vector<Token> tokens;
-    try { tokens = Lexer(source, texts).Read(); }
-    catch (const Diagnostic&) { return; }
     std::set<std::string> types = {"void", "int", "float", "bool", "string", "Vector2", "Vector3", "Vector4",
         "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "list", "map", "set", "array", "array32", "fn", "coroutine"};
     std::set<std::string> aliases;
@@ -5630,7 +5602,7 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
                 last += 3;
                 break;
             }
-            if (last >= tokens.size() || !types.count(tokens[last].text)) return "";
+            if (last >= tokens.size() || (!types.count(tokens[last].text) && !predefinedTypes.count(tokens[last].text))) return "";
             const bool function = tokens[last++].text == "fn";
             if (last >= tokens.size() || (tokens[last].text != "<" && !(function && tokens[last].text == "("))) break;
             int angles = 0, parentheses = 0;
@@ -5695,6 +5667,77 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
         }
         declarations.push_back(std::move(declaration));
     }
+}
+
+void CollectStaticDeclarations(const std::string& input, std::vector<StaticDeclaration>& declarations)
+{
+    declarations.clear();
+    std::string normalized;
+    const std::string& source = NormalizeScriptNewlines(input, normalized);
+    TokenTexts texts;
+    try { ScanStaticDeclarations(source, Lexer(source, texts).Read(), {}, declarations); }
+    catch (const Diagnostic&) {}
+}
+
+bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std::set<std::string>& predefinedTypes,
+    bool signatureHelp, StaticEditorContext& context)
+{
+    context = StaticEditorContext();
+    if (cursor > input.size()) return false;
+    std::string normalized;
+    const std::string& source = NormalizeScriptNewlines(input, normalized);
+    TokenTexts texts;
+    Lexer lexer(source, texts, cursor);
+    std::vector<Token> tokens;
+    tokens.reserve(source.size() / 7 + 16);
+    Token token;
+    try
+    {
+        while (lexer.Next(token, true))
+        {
+            // 문자열 인자를 입력하는 동안에는 여는 괄호까지의 호출 문맥을 유지한다.
+            if (lexer.InComment() || (!signatureHelp && token.kind == TokenKind::String && token.begin < cursor && cursor < token.end))
+                return false;
+            if (token.kind == TokenKind::Identifier && token.begin <= cursor && cursor <= token.end)
+                context.identifierEnd = token.end;
+            if (signatureHelp && token.end <= cursor)
+            {
+                if (token.kind == TokenKind::Identifier || token.kind == TokenKind::Symbol)
+                    context.callTokens.push_back(token.text);
+                else context.callTokens.emplace_back();
+            }
+            tokens.push_back(token);
+        }
+        if (lexer.InComment()) return false;
+    }
+    catch (const Diagnostic& error)
+    {
+        // 미완성 리터럴이나 주석 앞의 선언은 남기고 오류 위치부터는 코드를 추측하지 않는다.
+        if (lexer.InComment() || (error.token.begin < cursor && !(signatureHelp && error.token.kind == TokenKind::String)))
+            return false;
+        token = Token();
+        token.begin = token.end = (std::max)(cursor, error.token.begin);
+    }
+    tokens.push_back(token);
+    ScanStaticDeclarations(source, tokens, predefinedTypes, context.declarations);
+    NodeArena arena;
+    TypeRegistry types;
+    try
+    {
+        auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::Editor).Read();
+        EditorVariableLookup lookup(source, cursor, context.variables);
+        for (const auto& statement : statements) lookup.Visit(*statement);
+    }
+    catch (const Diagnostic&) {} // 선언 스캔으로 얻은 함수 서명은 유지한다.
+    return true;
+}
+
+std::string FindStaticVariableType(const std::string& input, std::size_t cursor, const std::string& name)
+{
+    StaticEditorContext context;
+    if (!AnalyzeStaticEditor(input, cursor, {}, false, context)) return "";
+    const auto found = context.variables.find(name);
+    return found == context.variables.end() ? "" : found->second;
 }
 
 }

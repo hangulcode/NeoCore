@@ -35,10 +35,14 @@ schema. This does not configure DAP execution. See
 - Compiler diagnostics update for open and changed documents, including unsaved
   text. Imported open documents overlay their saved files. Diagnostic locations
   are translated to original module paths and UTF-16 editor columns.
-- Completion, hover, and signature help use the typed builtin signature table
-  and declarations in the current document. String, collection, TimeSpan,
-  Stopwatch, and asynchronous-request methods are suggested for declared
-  receiver types. Function signatures include parameter and return types.
+- Completion, hover, and signature help resolve variables in the scope at the
+  cursor. For example, if two functions each declare `v`, typing `v.` shows
+  methods for the type declared in the current function. Function signatures
+  include parameter and return types, including enums from the host schema.
+- While a delimiter is open or an import is unresolved, the editor still offers
+  local enum members and public enums from other resolved direct imports.
+  Compiler diagnostics remain visible. Completion skips comments and strings.
+  Signature help stays available while you type a string argument.
 - Completion is a declaration-based aid, not a second type checker. Arbitrary
   expression receiver inference, cross-module navigation, definition, and rename
   are not implemented. The compiler remains authoritative for validity.

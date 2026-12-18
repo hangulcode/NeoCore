@@ -235,7 +235,7 @@ struct Import
 {
     std::string name, alias;
     std::size_t first = 0, last = 0;
-    std::size_t target = 0;
+    std::size_t target = std::string::npos;
     bool builtin = false;
 };
 
@@ -252,6 +252,7 @@ struct Unit
     std::vector<Token> tokens;
     std::vector<std::size_t> lineStarts;
     std::vector<Import> imports;
+    const Token* unclosed = nullptr;
     std::map<std::string, bool> symbols;
     std::set<std::size_t> fieldNames, strippedExports;
     // 공개·비공개 타입 이름의 토큰 번호를 진단과 편집기에서 재사용한다.
@@ -357,7 +358,7 @@ static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
         symbols.table ? &symbols : nullptr);
 }
 
-static void Analyze(Unit& unit)
+static void Analyze(Unit& unit, const ModuleEnumHints* hints)
 {
     if (unit.tokens.capacity() > unit.tokens.size() + unit.tokens.size() / 4 + 16)
         std::vector<Token>(unit.tokens).swap(unit.tokens);
@@ -496,7 +497,12 @@ static void Analyze(Unit& unit)
         else if (delimiter == ']') --brackets;
     }
     if (!delimiters.empty())
-        Fail(unit.input.sourceName, tokens[delimiters.back().second], "unclosed delimiter in module source");
+    {
+        // 편집 중인 파일은 이미 선언한 타입과 직접 가져온 모듈의 항목을 모은 뒤 같은 오류를 보고한다.
+        unit.unclosed = &tokens[delimiters.back().second];
+        if (!hints || hints->sourceName != unit.input.sourceName)
+            Fail(unit.input.sourceName, *unit.unclosed, "unclosed delimiter in module source");
+    }
 }
 
 class Writer
@@ -636,20 +642,13 @@ public:
         symbols_.used = &output.usedEnums;
         symbols_.preserved = &preserved_;
         TokenizeUnit(*root, symbols_);
-        Analyze(*root);
+        Analyze(*root, enumHints);
         identities_[sourceName] = 0;
         units_.push_back(std::move(root));
-        Visit(0, 0);
+        Visit(0, 0, enumHints);
         if (diagnostics_.empty() && !privateEntrySource_.empty() && !identities_.count(privateEntrySource_))
             Fail(sourceName, Token(), "entry private access source is not in the module bundle");
-        if (!diagnostics_.empty())
-        {
-            Diagnostic failure;
-            failure.error.message=diagnostics_.front().message; failure.error.sourceName=diagnostics_.front().sourceName;
-            failure.error.line=diagnostics_.front().line; failure.error.column=diagnostics_.front().column;
-            failure.error.diagnostics=diagnostics_; throw failure;
-        }
-        // 편집하다 "별칭."에서 멈추면 Rewrite가 실패한다. 이미 읽은 선언은 그 전에 전달한다.
+        // 일부 import가 실패해도 현재 파일과 해결된 별칭의 선언은 편집기에 전달한다.
         if (enumHints)
         {
             const auto owner = identities_.find(enumHints->sourceName);
@@ -658,8 +657,17 @@ public:
                 const Unit& current = *units_[owner->second];
                 CollectEnumHints(current, "", *enumHints);
                 for (const Import& import : current.imports)
-                    if (!import.builtin) CollectEnumHints(*units_[import.target], import.alias + ".", *enumHints);
+                    if (!import.builtin && import.target < units_.size())
+                        CollectEnumHints(*units_[import.target], import.alias + ".", *enumHints);
+                if (current.unclosed) Fail(current.input.sourceName, *current.unclosed, "unclosed delimiter in module source");
             }
+        }
+        if (!diagnostics_.empty())
+        {
+            Diagnostic failure;
+            failure.error.message=diagnostics_.front().message; failure.error.sourceName=diagnostics_.front().sourceName;
+            failure.error.line=diagnostics_.front().line; failure.error.column=diagnostics_.front().column;
+            failure.error.diagnostics=diagnostics_; throw failure;
         }
         std::string prefix = "__ncmodule_";
         for (;;)
@@ -802,7 +810,7 @@ private:
         return preserved_.count(key) != 0 || (symbols_.table && symbols_.table->Find(key.data, key.size));
     }
 
-    void Visit(std::size_t index, unsigned depth)
+    void Visit(std::size_t index, unsigned depth, const ModuleEnumHints* enumHints)
     {
         Unit& unit = *units_[index];
         if (depth > 128) Fail(unit.input.sourceName, Token(), "module import nesting exceeds compiler limit");
@@ -852,17 +860,18 @@ private:
                 loaded->diagnosticName = import.name;
                 loaded->input = std::move(input);
                 TokenizeUnit(*loaded, symbols_);
-                Analyze(*loaded);
-                if (!loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
+                Analyze(*loaded, enumHints);
+                if (!loaded->unclosed && !loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
                     Fail(loaded->input.sourceName, loaded->tokens.back(), "incomplete statement at end of module source");
                 import.target = units_.size();
                 identities_[loaded->input.sourceName] = import.target;
                 if (!key.empty()) resolvedImports_.emplace(key, import.target);
                 units_.push_back(std::move(loaded));
-                Visit(import.target, depth + 1);
+                Visit(import.target, depth + 1, enumHints);
             }
             catch (const Diagnostic& failure)
             {
+                import.target = std::string::npos;
                 CompileDiagnostic item; item.message=failure.error.message; item.sourceName=failure.error.sourceName;
                 item.line=failure.error.line; item.column=failure.error.column; diagnostics_.push_back(item);
             }

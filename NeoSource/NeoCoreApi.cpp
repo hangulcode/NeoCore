@@ -133,7 +133,9 @@ struct Registry
             if (kind == ApiTypeKind::Open)
             {
                 // 표시용으로 원문을 그대로 남긴다(coroutine<F>, scalar 등).
-                node.name.assign(text + begin, at - begin);
+                std::size_t end = at;
+                while (end > begin && text[end - 1] == ' ') --end;
+                node.name.assign(text + begin, end - begin);
                 return node;
             }
             node.first = static_cast<std::uint32_t>(registry.nodes.size());

@@ -16,8 +16,21 @@ def open_source(client, uri, source):
         "textDocument": {"uri": uri, "languageId": "neocore", "version": 1, "text": source}}})
 
 
+def change_source(client, uri, source):
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+        "textDocument": {"uri": uri}, "contentChanges": [{"text": source}]}})
+
+
+def after(client, uri, method, source, marker):
+    offset = source.index(marker) + len(marker)
+    return at_offset(client, uri, method, source, offset)
+
+
 def at(client, uri, method, source, marker, within):
-    offset = source.index(marker) + marker.index(within)
+    return at_offset(client, uri, method, source, source.index(marker) + marker.index(within))
+
+
+def at_offset(client, uri, method, source, offset):
     prefix = source[:offset].split("\n")
     position = {"line": len(prefix) - 1, "character": len(prefix[-1].encode("utf-16-le")) // 2}
     return request(client, "textDocument/" + method, {"textDocument": {"uri": uri}, "position": position})
@@ -52,14 +65,12 @@ def check_unfinished_scope(client, uri):
     prefix = 'void F(){int tally=1; {string tally="inner"; print(tally);} print(tally);'
     for suffix in ("", " print(tally", ' print("unfinished'):
         source = prefix + suffix
-        client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-            "textDocument": {"uri": uri}, "contentChanges": [{"text": source}]}})
+        change_source(client, uri, source)
         for marker, expected in (('"inner"; print(tally)', "string tally"), ("} print(tally)", "int tally")):
             result = at(client, uri, "hover", source, marker, "tally")
             assert result and expected in result["contents"]["value"], (source, marker, result)
     # 편집용 복원은 실제 컴파일 진단을 바꾸지 않는다.
-    client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
-        "textDocument": {"uri": uri}, "contentChanges": [{"text": prefix}]}})
+    change_source(client, uri, prefix)
     message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
                           m["params"]["uri"] == uri and m["params"]["diagnostics"])
     assert any("unclosed delimiter" in d["message"] for d in message["params"]["diagnostics"]), message
@@ -191,6 +202,107 @@ Local result=Route(mode);
         assert {item["label"]: item["kind"] for item in result["items"]} == expected, (marker, result)
 
 
+def check_partial_enums(client, root):
+    (root / "palette.nc").write_text("public enum Ink{Black,White};enum Private{Hidden};", encoding="utf-8")
+    uri = (root / "partial.nc").as_uri()
+    open_source(client, uri, "enum Color{Old};")
+    prefix = "import palette as p;\nenum Color{Red,Green=5,Blue};\nColor c0=Color.Red;\nColor Pick(int n){return Color(n);}\n"
+    for suffix in ("print(Color.", "Color c=Color(", "void Later(){", "import missing;"):
+        source = prefix + suffix
+        change_source(client, uri, source)
+        message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                              m["params"]["uri"] == uri and m["params"]["diagnostics"])
+        errors = message["params"]["diagnostics"]
+        if suffix != "import missing;":
+            assert any("unclosed delimiter" in d["message"] for d in errors), errors
+        marker = "print(Color." if suffix.endswith(".") else "c0=Color."
+        items = after(client, uri, "completion", source, marker)["items"]
+        assert {item["label"] for item in items} == {"Red", "Green", "Blue"}, (suffix, items)
+        result = at(client, uri, "hover", source, "Color Pick", "Color")
+        assert result and "enum Color" in result["contents"]["value"], (suffix, result)
+        result = after(client, uri, "signatureHelp", source, "c=Color(" if suffix.endswith("(") else "return Color(")
+        assert result and result["signatures"][0]["label"] == "Color Color(int value)", (suffix, result)
+    for suffix in ("print(p.Ink.", "p.Ink i=p.Ink.White;\nimport missing;"):
+        source = prefix + suffix
+        change_source(client, uri, source)
+        items = after(client, uri, "completion", source, "p.Ink.")["items"]
+        assert {item["label"] for item in items} == {"Black", "White"}, items
+
+
+def check_method_scopes(client, uri):
+    source = """void A(list<int> v){v.remove(0);}
+void B(map<string,int> v){
+ v.remove("before");
+ {list<int> v=[1]; v.remove(1);}
+ v.remove("after");
+}
+void C(){map<string,int> v={}; v.remove("""
+    open_source(client, uri, source)
+    for arg, owner, param, present, absent in (
+        ("0", "list", "int index", "append", "keys"),
+        ('"before"', "map", "K key", "keys", "append"),
+        ("1", "list", "int index", "append", "keys"),
+        ('"after"', "map", "K key", "keys", "append"),
+        ("", "map", "K key", "keys", "append"),
+    ):
+        marker = "v.remove(" + arg if arg else "v={}; v.remove("
+        offset = source.index(marker) + marker.index("remove")
+        items = at_offset(client, uri, "completion", source, offset)["items"]
+        labels = {item["label"] for item in items}
+        assert present in labels and absent not in labels, (marker, labels)
+        result = at_offset(client, uri, "signatureHelp", source, offset + len("remove("))
+        hover = at_offset(client, uri, "hover", source, offset)
+        expected = f"{owner}.remove({param})"
+        assert result and expected in result["signatures"][0]["label"], (marker, result)
+        assert hover and expected in hover["contents"]["value"], (marker, hover)
+
+    start = "void Last(map<string,int> v){v."
+    for suffix in ("", 'remove("part,', 'remove("part,more");}'):
+        text = start + suffix
+        change_source(client, uri, text)
+        if not suffix:
+            labels = {item["label"] for item in after(client, uri, "completion", text, start)["items"]}
+            assert "keys" in labels and "append" not in labels, labels
+        else:
+            result = after(client, uri, "signatureHelp", text, 'remove("part,')
+            assert result and result["activeParameter"] == 0, result
+            assert "map.remove(K key)" in result["signatures"][0]["label"], result
+
+
+def check_completion_tokens(client, uri):
+    source = """enum Color{Red,Green};
+// Color.
+string one = 'Color.Red';
+string two = "escaped \\" Color.Red";
+/* across
+ Color. */ Color c=Color.Red;
+string s="😀"; Color d=Color.Green;
+"""
+    open_source(client, uri, source)
+    for marker in ("// Color.", "'Color.", '\\" Color.', "\n Color."):
+        result = after(client, uri, "completion", source, marker)
+        assert not result["items"], (marker, result)
+    for marker in ("c=Color.", "d=Color."):
+        items = after(client, uri, "completion", source, marker)["items"]
+        assert {item["label"] for item in items} == {"Red", "Green"}, items
+    for suffix in ('string unfinished="math.', '/* math.', '// math.'):
+        text = source + suffix
+        change_source(client, uri, text)
+        assert not after(client, uri, "completion", text, suffix)["items"], suffix
+
+
+def check_invalid_positions(client, uri):
+    source = "print(1);\nprint(2);"
+    open_source(client, uri, source)
+    for line, character in ((999, 0), (-1, 0), (2**31-1, 0), (1e30, 0), ("0", 0), (0, -1), (0, "0")):
+        params = {"textDocument": {"uri": uri}, "position": {"line": line, "character": character}}
+        for method in ("hover", "signatureHelp", "completion"):
+            result = request(client, "textDocument/" + method, params)
+            assert (not result["items"] if method == "completion" else result is None), (params, method, result)
+    hover = at(client, uri, "hover", source, "print(1)", "print")
+    assert "print(scalar value, scalar second (optional))" in hover["contents"]["value"], hover
+
+
 def check_shared_module_read(client, root):
     if sys.platform != "win32":
         return
@@ -241,6 +353,10 @@ def main(exe):
             check_signature_context(client, (root / "calls.nc").as_uri())
             check_scalar_conversions(client, (root / "conversions.nc").as_uri())
             check_enum_hints(client, root)
+            check_partial_enums(client, root)
+            check_method_scopes(client, (root / "methods.nc").as_uri())
+            check_completion_tokens(client, (root / "completion.nc").as_uri())
+            check_invalid_positions(client, (root / "positions.nc").as_uri())
             check_shared_module_read(client, root)
             request(client, "shutdown", {})
             client.raw({"jsonrpc": "2.0", "method": "exit"})

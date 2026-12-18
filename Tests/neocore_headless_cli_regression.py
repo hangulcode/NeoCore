@@ -24,16 +24,17 @@ def run(*arguments):
     return subprocess.run([str(console), *map(str, arguments)], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
 
 
-def lsp(schema, path, text, implementation=None, signature=None):
+def lsp(schema, path, text, implementation=None, query=None):
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": path.as_uri(), "languageId": "neocore", "version": 1, "text": text}}},
         {"jsonrpc": "2.0", "id": 2, "method": "shutdown", "params": {}},
         {"jsonrpc": "2.0", "method": "exit", "params": {}},
     ]
-    if signature is not None:
-        messages.insert(2, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/signatureHelp", "params": {
-            "textDocument": {"uri": path.as_uri()}, "position": {"line": 0, "character": signature}}})
+    if query is not None:
+        method, character = query
+        messages.insert(2, {"jsonrpc": "2.0", "id": 3, "method": "textDocument/" + method, "params": {
+            "textDocument": {"uri": path.as_uri()}, "position": {"line": 0, "character": character}}})
     payload = b""
     for message in messages:
         body = json.dumps(message).encode("utf-8")
@@ -45,7 +46,7 @@ def lsp(schema, path, text, implementation=None, signature=None):
     require(result.returncode == 0, "host-aware LSP starts: " + result.stderr.decode("utf-8", errors="replace"))
     output = result.stdout
     diagnostics = []
-    signatures = None
+    response = None
     while output:
         header, output = output.split(b"\r\n\r\n", 1)
         length = int(header.split(b":", 1)[1])
@@ -54,8 +55,8 @@ def lsp(schema, path, text, implementation=None, signature=None):
         if message.get("method") == "textDocument/publishDiagnostics":
             diagnostics.extend(message["params"]["diagnostics"])
         if message.get("id") == 3:
-            signatures = message.get("result")
-    return diagnostics if signature is None else (diagnostics, signatures)
+            response = message.get("result")
+    return diagnostics if query is None else (diagnostics, response)
 
 
 implementation = '''import system;
@@ -318,8 +319,26 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     require(result.returncode == 1 and result.stderr.count("check.nc:") == 2, "CLI diagnostic limit: " + result.stderr)
     diagnostics = lsp(schema, plain, 'Services.Log("ok");Services.UserData.SetInt("x",KEY_TEST);')
     require(not diagnostics, "LSP accepts actual host schema and defines: " + repr(diagnostics))
+    enum_schema = root / "enum.json"
+    document = json.loads(schema.read_text(encoding="utf-8-sig"))
+    document["version"] = max(3, document["version"])
+    document.setdefault("enums", []).append({"name": "Mode", "members": [
+        {"name": "Off", "value": 0}, {"name": "On", "value": 1}, {"name": "Turbo", "value": 10}]})
+    enum_schema.write_text(json.dumps(document), encoding="utf-8")
+    enum_text = ("int Use(Mode m,int k){return int(m)+k;} Mode Pick(int k){return Mode(k);} "
+                 "Mode cur=Mode.On; int n=Use(cur,1); Mode v=Pick(1); Mode w=Mode(10); ")
+    for name, label in (("Use", "int Use(Mode m, int k)"), ("Pick", "Mode Pick(int k)"), ("Mode", "Mode Mode(int value)")):
+        start = enum_text.rindex(name + "(")
+        diagnostics, help_info = lsp(enum_schema, plain, enum_text, query=("signatureHelp", start + len(name) + 1))
+        require(not diagnostics and help_info and help_info["signatures"][0]["label"] == label,
+                f"host enum signature {name}: {diagnostics} {help_info}")
+        if name != "Mode":
+            _, hover = lsp(enum_schema, plain, enum_text, query=("hover", start))
+            require(hover and label in hover["contents"]["value"], f"host enum hover {name}: {hover}")
+    _, completion = lsp(enum_schema, plain, enum_text, query=("completion", len(enum_text)))
+    require({"Use", "Pick", "cur"} <= {item["label"] for item in completion["items"]}, "host enum declarations")
     default_text = 'Services.UserData.GetInt("absent");'
-    default_diagnostics, signature = lsp(schema, plain, default_text, signature=default_text.index('"absent"'))
+    default_diagnostics, signature = lsp(schema, plain, default_text, query=("signatureHelp", default_text.index('"absent"')))
     require(not default_diagnostics, "LSP accepts omitted host default")
     require(signature and "= 7" in signature["signatures"][0]["label"], "LSP shows nested host default: " + repr(signature))
     diagnostics = lsp(schema, plain, 'Services.Log(3);\nServices.UserData.SetInt("x",false);')
