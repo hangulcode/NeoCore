@@ -349,6 +349,22 @@ def check_zero_based_dap(dap, root, library):
     dap.exit_cleanly()
 
 
+def check_unknown_dap_line(dap, root, library):
+    script = root / "tall.nc"
+    script.write_text("print(Far(0));\n" + "\n" * 65535 + "int Far(int z){return 100/z;}\n", encoding="utf-8")
+    initialize(dap)
+    launch(dap, script, library)
+    dap.response(dap.request("configurationDone"))
+    dap.stop("exception")
+    frames = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+    unknown = frames[0]
+    assert "Far" in unknown["name"] and "tall.nc:?" in unknown["name"], frames
+    assert "source" not in unknown and (unknown["line"], unknown["column"]) == (0, 0), frames
+    assert frames[1]["line"] == 1 and Path(frames[1]["source"]["path"]).resolve() == script.resolve(), frames
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_null_display(dap, root, library):
     script = root / "null-display.nc"
     script.write_text('string missing=null;\nstring noneText="none";\nstring nullText="null";\n'
@@ -860,10 +876,11 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
+            check_unknown_dap_line(start(), root, library)
             check_null_display(start(), root, library)
             check_omitted_children(start(), root, library)
             check_module_frame_globals(start(), root, library)
-            checks += 4
+            checks += 5
             check_local_block_scopes(start(), root / "block-scopes.nc", library)
             checks += 3
 

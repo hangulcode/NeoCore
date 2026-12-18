@@ -848,11 +848,19 @@ public:
 			{
 				if (i) os << ",";
 				std::string name = frames[i].functionName.empty() ? "<function>" : frames[i].functionName;
-				std::string frameSourcePath = frames[i].location.sourceName;
-				std::string frameSourceName = SourceNameFromPath(frameSourcePath);
+				const DebugLocation& location = frames[i].location;
+				const std::string& frameSourcePath = location.sourceName;
+				// 줄을 모르면 파일을 프레임 이름에 남기고 편집기가 잘못된 줄로 이동하지 않도록 위치를 생략한다.
+				if (location.line == NeoCore::DebugLineUnknown || location.line <= 0)
+				{
+					if (!frameSourcePath.empty()) name += " (" + frameSourcePath + ":?)";
+					os << "{\"id\":" << frames[i].frameId << ",\"name\":\"" << JsonEscape(name)
+						<< "\",\"line\":0,\"column\":0}";
+					continue;
+				}
 				os << "{\"id\":" << frames[i].frameId << ",\"name\":\"" << JsonEscape(name)
-					<< "\",\"line\":" << frames[i].location.line - lineOffset << ",\"column\":" << 1 - columnOffset << ",\"source\":{\"path\":\""
-					<< JsonEscape(uriPaths ? PathUri(frameSourcePath) : frameSourcePath) << "\",\"name\":\"" << JsonEscape(frameSourceName) << "\"}}";
+					<< "\",\"line\":" << location.line - lineOffset << ",\"column\":" << 1 - columnOffset << ",\"source\":{\"path\":\""
+					<< JsonEscape(uriPaths ? PathUri(frameSourcePath) : frameSourcePath) << "\",\"name\":\"" << JsonEscape(SourceNameFromPath(frameSourcePath)) << "\"}}";
 			}
 			os << "],\"totalFrames\":" << frames.size() << "}";
 			SendResponse(requestSeq, command, os.str());
