@@ -689,6 +689,7 @@ struct Expr
     bool branchCondition = false;
     bool cellStorage = false, widen = false, constantWiden = false, clone = false, box = false;
     bool receiverArgument = false;
+    bool collectionCopyCall = false;
     bool indirectCall = false;
     bool vectorComponent = false;
     bool writeTarget = false;
@@ -781,8 +782,9 @@ public:
     // 토큰 배열을 넘겨받는다. 파서가 `>>`를 둘로 나누며 배열을 고치므로 자기 것이어야 하고, 호출한 쪽은 파싱 뒤에
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
     // arena 가 있으면 노드를 거기서 받는다. 노드는 arena 보다 먼저 소멸해야 한다.
-    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr, Mode mode = Mode::Compile)
-        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode) {}
+    Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr,
+        Mode mode = Mode::Compile, std::size_t cursor = std::string::npos)
+        : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode), cursor_(cursor) {}
 
     std::unique_ptr<Expr> ReadDefault()
     {
@@ -834,6 +836,7 @@ private:
     Recovery* recovery_;
     NodeArena* arena_;
     Mode mode_;
+    std::size_t cursor_;
 
     bool EditorEnd() const { return mode_ == Mode::Editor && Peek().kind == TokenKind::End; }
 
@@ -931,8 +934,23 @@ private:
         return Take();
     }
 
-    // 편집 중인 람다를 감싼 식과 문장이 아직 닫히지 않아도 본문의 범위를 보존한다.
-    std::size_t ClosingEnd(const char* text) { return EditorEnd() ? Peek().begin + 1 : Expect(text).end; }
+    // 편집 중인 식과 문장이 닫히지 않아도 바깥 블록과 람다의 범위를 보존한다.
+    bool EditorBoundary() const
+    {
+        if (mode_ != Mode::Editor) return false;
+        if (EditorEnd() || At("}")) return true;
+        // 점이나 입력 중인 이름 뒤에 다음 줄의 선언이 있으면 그 이름을 멤버로 읽지 않는다.
+        if (!position_ || Peek().kind != TokenKind::Identifier || Peek().begin <= cursor_) return false;
+        const Token& last = tokens_[position_ - 1];
+        return last.end <= cursor_ && last.line < Peek().line &&
+            (last.text == "." || (position_ >= 2 && tokens_[position_ - 2].text == "."));
+    }
+    std::size_t ClosingEnd(const char* text)
+    {
+        // 편집 중 세미콜론이나 닫는 괄호가 없어도 바깥 블록의 닫는 중괄호를 소비하지 않는다.
+        if (EditorBoundary() && !At(text)) return Peek().begin + 1;
+        return Expect(text).end;
+    }
 
     Token TypeClose()
     {
@@ -1534,7 +1552,7 @@ private:
             else if (Accept("."))
             {
                 const std::size_t dot = position_ - 1;
-                const bool incomplete = mode_ == Mode::Editor && Peek().kind != TokenKind::Identifier;
+                const bool incomplete = mode_ == Mode::Editor && (Peek().kind != TokenKind::Identifier || EditorBoundary());
                 const Token member = incomplete ? tokens_[dot] : Name();
                 std::unique_ptr<Expr> access(new (arena_) Expr(ExprKind::Member, member));
                 if (mode_ == Mode::Editor) access->MutableRare().editorDot = dot;
@@ -1551,7 +1569,7 @@ private:
                 // 호출 대상과 인자 세 개까지는 한 번에 담는다.
                 call->children.reserve(4);
                 call->children.push_back(std::move(result));
-                if (!At(")") && !EditorEnd())
+                if (!At(")") && !EditorBoundary())
                 {
                     do
                     {
@@ -1560,7 +1578,7 @@ private:
                         if (output) Take();
                         call->children.push_back(ParseExpression());
                         call->children.back()->outArgument = output;
-                    } while (Accept(",") && !EditorEnd());
+                    } while (Accept(",") && !EditorBoundary());
                 }
                 call->end = ClosingEnd(")");
                 CheckTreeDepth(*call);
@@ -1838,6 +1856,7 @@ public:
         }
         result_.loweredSource = Lower();
         const std::string helpers = Helpers();
+        assert(pendingCollectionCalls_.empty());
         // 생성 도우미도 함수 번호를 쓰고, 람다는 팩토리 외에 본문 번호가 하나 더 필요하다.
         const std::size_t total = result_.typedIR.functions.size() + lambdas_.size();
         if (total > MaxScriptFunctions)
@@ -1971,6 +1990,8 @@ private:
     bool checkingDefaultArgument_ = false;
     const char* ConstantContext() const { return checkingDefaultArgument_ ? "default arguments" : "const initializers"; }
     const std::string internalPrefix_ = InternalSymbolPrefix();
+    // 구조체 컬렉션 복사 호출은 원래 메서드 위치의 IR로 만들고 도우미 정의 시 함수 번호를 채운다.
+    mutable std::unordered_map<std::string, std::vector<std::size_t>> pendingCollectionCalls_;
     std::set<TypeId> resizeHelpers_;
     std::set<TypeId> structListClones_, structMapClones_, structMapValues_, structListResizes_, structListConcats_;
     int functionDepth_ = 0;
@@ -2473,9 +2494,9 @@ private:
 
     TypeId BinaryType(const Token& token, const std::string& op, TypeId left, TypeId right)
     {
-        if (types_.Get(left).kind == TypeKind::List && op == "+")
-            RejectCollectionOperator(token, op, left, right);
-        if (types_.Get(left).kind == TypeKind::Set && (op == "|" || op == "&" || op == "-"))
+        // 컬렉션은 null과의 비교만 허용하며 나머지 연산은 양쪽 타입을 원래 순서로 표시한다.
+        const bool nullComparison = (op == "==" || op == "!=") && (left == types_.Null() || right == types_.Null());
+        if (!nullComparison && (IsCollection(left) || IsCollection(right)))
             RejectCollectionOperator(token, op, left, right);
         if (op == "..")
         {
@@ -2486,7 +2507,7 @@ private:
             Fail(token, "string concatenation requires at least one string operand and only string, int, float, bool or enum operands");
         }
         if (IsStruct(left) || IsStruct(right)) Fail(token, "structure operators and equality are not supported by this compiler stage");
-        if ((op == "==" || op == "!=") && (left == types_.Null() || right == types_.Null()))
+        if (nullComparison)
         {
             // null 비교는 null 을 담을 수 있는 타입에만 의미가 있다. 값 타입과의 비교는 항상 거짓이라 거부한다.
             const TypeId other = left == types_.Null() ? right : left;
@@ -2523,8 +2544,6 @@ private:
         }
         if (op == "==" || op == "!=")
         {
-            if (IsCollection(left) && IsCollection(right))
-                RejectCollectionOperator(token, op, left, right);
             if (left != types_.Void() && right != types_.Void() && (left == right || numeric != InvalidType))
                 return types_.Bool();
             Fail(token, "equality operands have incompatible types");
@@ -2783,18 +2802,21 @@ private:
         }
         if (list && member.op == "concat" && IsStruct(element))
         {
+            expression.collectionCopyCall = true;
             structListConcats_.insert(element);
             expression.callName = internalPrefix_ + "concat_" + std::to_string(element);
             return;
         }
         if ((list || map) && member.op == "clone" && IsStruct(element))
         {
+            expression.collectionCopyCall = true;
             if (list) structListClones_.insert(element); else structMapClones_.insert(receiver.type);
             expression.callName = internalPrefix_ + (list ? "clonelist_" : "clonemap_") + std::to_string(list ? element : receiver.type);
             return;
         }
         if (map && member.op == "values" && IsStruct(type.value))
         {
+            expression.collectionCopyCall = true;
             structMapValues_.insert(receiver.type);
             expression.callName = internalPrefix_ + "mapvalues_" + std::to_string(receiver.type);
             return;
@@ -3248,8 +3270,27 @@ private:
 
     void CheckBinary(Expr& expression)
     {
-        CheckExpr(*expression.children[0]); CheckExpr(*expression.children[1]);
-        expression.type = BinaryType(expression.token, expression.op, expression.children[0]->type, expression.children[1]->type);
+        Expr& left = *expression.children[0];
+        Expr& right = *expression.children[1];
+        // 금지된 연산의 진단에 한해 반대편의 타입으로 리스트와 맵 리터럴을 검사한다.
+        const bool comparison = expression.op == "==" || expression.op == "!=";
+        const auto needsContext = [&](const Expr& operand) {
+            return (operand.kind == ExprKind::List && (comparison || expression.op == "+"))
+                || (operand.kind == ExprKind::Map && comparison);
+        };
+        if (needsContext(left) && !needsContext(right))
+        {
+            CheckExpr(right);
+            Contextualize(left, right.type);
+            CheckExpr(left);
+        }
+        else
+        {
+            CheckExpr(left);
+            if (needsContext(right)) Contextualize(right, left.type);
+            CheckExpr(right);
+        }
+        expression.type = BinaryType(expression.token, expression.op, left.type, right.type);
         if (expression.op == "..")
         {
             FormatEnum(expression.children[0]);
@@ -3292,8 +3333,7 @@ private:
         }
         else
         {
-            const TypeKind kind = types_.Get(target.type).kind;
-            if (kind == TypeKind::List || kind == TypeKind::Set)
+            if (IsCollection(target.type) || IsCollection(source.type))
                 RejectCollectionOperator(expression.token, expression.op, target.type, source.type);
             const TypeId computed = BinaryType(expression.token, expression.op.substr(0, expression.op.size() - 1), target.type, source.type);
             if (!types_.CanAssign(target.type, computed)) Fail(expression.token, "compound assignment would narrow its result");
@@ -4419,6 +4459,19 @@ private:
                 node.inputs.push_back(ConvertIR(input, expression.type, origin));
             }
         }
+        else if (expression.collectionCopyCall)
+        {
+            // 수신자와 인자도 각각 자기 줄에서 평가한다. concat의 other는 수신자와 같은 타입이다.
+            const Expr& receiver = *expression.children.front()->children.front();
+            node.op = IROp::ScriptCall;
+            node.inputs.push_back(BuildValueIR(receiver));
+            if (expression.children.size() == 2)
+            {
+                const auto input = BuildValueIR(*expression.children[1]);
+                const IRSourceSpan source = result_.typedIR.nodes[input].source;
+                node.inputs.push_back(ConvertIR(input, receiver.type, source));
+            }
+        }
         else if (expression.functionIndex != static_cast<std::size_t>(-1))
         {
             node.op = IROp::ScriptCall;
@@ -4554,6 +4607,7 @@ private:
         }
         const IRSourceSpan origin = node.source;
         std::size_t result = AppendIR(std::move(node));
+        if (expression.collectionCopyCall) pendingCollectionCalls_[expression.callName].push_back(result);
         if (expression.widen) result = WidenIR(result, origin);
         if (expression.clone)
         {
@@ -4960,6 +5014,13 @@ private:
             source += "var " + parameters[i].first;
             signature.parameterTypes.push_back(parameters[i].second);
             HelperStorage(name, parameters[i].first, parameters[i].second, true);
+        }
+        const auto pending = pendingCollectionCalls_.find(name);
+        if (pending != pendingCollectionCalls_.end())
+        {
+            for (auto index : pending->second)
+                result_.typedIR.nodes[index].functionIndex = result_.typedIR.functions.size();
+            pendingCollectionCalls_.erase(pending);
         }
         result_.typedIR.functions.push_back(std::move(signature));
         return source + "){";
@@ -5592,6 +5653,7 @@ public:
         if (statement.kind == StatementKind::Declaration &&
             (!inside || OnName(statement.name)))
             Select(statement.name, statement.declared);
+        if (statement.kind == StatementKind::Import) imports.insert(statement.name.text);
         // 열거형 항목은 매개변수와 저장 구조만 공유하며 이름만으로 변수를 조회할 수 없다.
         if (!inside || statement.kind == StatementKind::Enum) return;
         const bool inBody = !statement.children.empty() && cursor >= statement.children.front()->token.begin;
@@ -5612,6 +5674,7 @@ private:
     StaticEditorContext& editor;
     std::size_t firstWord;
     std::map<std::string, TypeId> variables, functions;
+    std::set<std::string> imports;
     bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
     void Describe(StaticEditorVariable& variable, TypeId type) const
     {
@@ -5653,7 +5716,23 @@ private:
             }
             if (callee.kind == ExprKind::Member)
             {
-                const auto owner = ReceiverType(*callee.children[0]);
+                const Expr& object = *callee.children[0];
+                if (object.kind == ExprKind::Name && imports.count(object.op) && !variables.count(object.op))
+                {
+                    const auto* api = FindCoreApi(object.op, callee.op);
+                    if (!api) return InvalidType;
+                    // system.set의 T는 수신자 대신 첫 번째 인자의 리스트에서 얻는다.
+                    TypeId binding = InvalidType;
+                    if (api->key == "system.set" && expr.children.size() == 2)
+                    {
+                        binding = ReceiverType(*expr.children[1]);
+                        const auto& list = types.Get(binding);
+                        if (list.kind != TypeKind::List ||
+                            (!types.IsIntegerStorage(list.element) && list.element != types.String())) return InvalidType;
+                    }
+                    return ResolveApiType(types, api->result, binding);
+                }
+                const auto owner = ReceiverType(object);
                 const auto module = CoreApiOwner(types, owner);
                 const auto* api = module.empty() ? nullptr : FindCoreApi(module, callee.op);
                 if (api && !(api->flags & ExcludedApiFlags(types, types.Get(owner))))
@@ -5678,7 +5757,8 @@ private:
     }
     void Visit(const Expr& expression)
     {
-        if (cursor < expression.begin || cursor >= expression.end) return;
+        // 입력 중인 이름의 마지막 글자 바로 뒤도 해당 멤버의 완성 위치다.
+        if (cursor < expression.begin || cursor > expression.end) return;
         const Expr& member = expression.kind == ExprKind::Call ? *expression.children[0] : expression;
         if (member.kind == ExprKind::Member)
         {
@@ -5863,7 +5943,7 @@ bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std
     {
         // 외부 열거형을 미등록 구조체로 간주하면 목록의 검색과 정렬까지 사라진다.
         for (const auto& name : predefinedTypes) types.DeclareEnum(name);
-        auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::Editor).Read();
+        auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::Editor, cursor).Read();
         EditorVariableLookup lookup(source, cursor, types, context, firstWord);
         lookup.Read(statements);
     }

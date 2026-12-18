@@ -99,7 +99,21 @@ async function run(executable) {
     assert(help && help.signatures[0].label.includes("float math.sqrt"));
     const hover = await providers.hover.provideHover(document, { line: 2, character: 13 });
     assert(hover && hover.contents.value.includes("float math.sqrt"));
-    const config = providers.debug.resolveDebugConfiguration(vscode.workspace.workspaceFolders[0], {
+    function resolveConfig(workspace, input) {
+      const config = providers.debug.resolveDebugConfiguration(workspace, input);
+      const values = {
+        file: vscode.window.activeTextEditor.document.uri.fsPath,
+        workspaceFolder: workspace?.uri.fsPath || "",
+        workspaceFolderBasename: workspace ? path.basename(workspace.uri.fsPath) : ""
+      };
+      for (const [key, text] of Object.entries(config)) {
+        if (typeof text === "string") {
+          config[key] = text.replace(/\$\{(file|workspaceFolder|workspaceFolderBasename)\}/g, (_, name) => values[name]);
+        }
+      }
+      return providers.debug.resolveDebugConfigurationWithSubstitutedVariables(workspace, config);
+    }
+    const config = resolveConfig(vscode.workspace.workspaceFolders[0], {
       type: "neocore", request: "launch", program: sourcePath, adapterPath: executable, cwd: directory
     });
     assert.strictEqual(config.program, sourcePath);
@@ -108,7 +122,7 @@ async function run(executable) {
     assert.strictEqual(adapter.args[0], "--dap");
 
     const folder = vscode.workspace.workspaceFolders[0];
-    const resolveLaunch = (workspace, program, cwd) => providers.debug.resolveDebugConfiguration(workspace, {
+    const resolveLaunch = (workspace, program, cwd) => resolveConfig(workspace, {
       type: "neocore", request: "launch", adapterPath: executable, program, cwd
     });
     const src = path.join(directory, "src");
@@ -128,6 +142,17 @@ async function run(executable) {
     assert.throws(() => resolveLaunch(folder, "missing.nc", "src"),
       error => error.message === "NeoCore file not found: " + path.join(src, "missing.nc"));
 
+    const literal = path.join(src, "cost${workspaceFolderBasename}.nc");
+    fs.writeFileSync(literal, source);
+    fs.writeFileSync(path.join(src, "cost" + path.basename(directory) + ".nc"), "print(999);");
+    vscode.window.activeTextEditor = { document: { ...document, uri: vscode.Uri.file(literal) } };
+    try {
+      assert.strictEqual(resolveLaunch(folder, "${file}", "${workspaceFolder}").program, literal);
+      assert.strictEqual(resolveConfig(folder, {}).program, literal);
+    } finally {
+      vscode.window.activeTextEditor = { document };
+    }
+
     const special = path.join(directory, "project$&-${file}");
     const specialFile = path.join(special, "cost$&-$$.nc");
     fs.mkdirSync(special);
@@ -142,7 +167,7 @@ async function run(executable) {
       assert.strictEqual(descriptor.options.cwd, special);
       const explicit = resolveLaunch(specialFolder, "${workspaceFolder}/cost$&-$$.nc");
       assert.strictEqual(path.normalize(explicit.program), specialFile);
-      assert.strictEqual(providers.debug.resolveDebugConfiguration(specialFolder, {}).program, specialFile);
+      assert.strictEqual(resolveConfig(specialFolder, {}).program, specialFile);
     } finally {
       vscode.window.activeTextEditor = { document };
     }
@@ -174,11 +199,11 @@ async function run(executable) {
     assert.deepStrictEqual(messages(document), []);
     assert.deepStrictEqual(messages(other), errors);
 
-    assert.throws(() => providers.debug.resolveDebugConfiguration(undefined, { type: "neocore" }), /needs a program path/);
+    assert.throws(() => resolveConfig(undefined, { type: "neocore" }), /needs a program path/);
     for (const suffix of [".NC", ".Nc", ".nC", ".txt", ".nc.bak"]) {
       const program = path.join(directory, "ProgramCase" + suffix);
       fs.writeFileSync(program, source);
-      const resolve = () => providers.debug.resolveDebugConfiguration(vscode.workspace.workspaceFolders[0], { ...config, program });
+      const resolve = () => resolveConfig(vscode.workspace.workspaceFolders[0], { ...config, program });
       if (process.platform === "win32" && suffix.toLowerCase() === ".nc") {
         assert.strictEqual(resolve().program, program);
       } else {

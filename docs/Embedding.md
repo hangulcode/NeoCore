@@ -283,9 +283,18 @@ module globals. Blocks that are not alive together can keep their locals in the
 same slot; Watch and Locals show the variable whose scope contains the selected
 instruction. Saved debug images retain lexical scopes with their variable names
 and global declaration locations. Recompile older images to get module-specific global lookup.
+
+When a chain of struct collection calls spans several lines, the debugger
+uses the source location of each `concat`, `clone` or `values` call. A
+breakpoint can stop at each call, and a null argument to the second
+`concat` is reported on that call's line.
+
 String values and string map keys use quoted script literals with escapes.
 A null reference displays as the unquoted word `null`. The `children` of a
 function value describe its captures with the same names and types as locals.
+Internal storage cells use no additional snapshot depth or nodes. A captured
+vector displays its components even at the depth limit. A script list with
+one element still displays as a list.
 Set children follow iteration order within the snapshot and array summaries
 show the declared element type. A shallower reference can expand a collection
 or closure again, even when only its children reached the depth limit. References

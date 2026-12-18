@@ -107,6 +107,20 @@ After the fixes for NC-028, NC-045, NC-048 and NC-049, the full Release suites p
 
 For NC-003, NC-024 and NC-035 the full Release suites passed on Windows x64 (91/91), Win32 (91/91) and Ubuntu x64 (89/89). The six affected Windows x64 Debug tests and all five Windows x64 Release console checks passed.
 
+### Follow-up regression coverage
+
+- The [collection tests](../Tests/neocore_collection_regression.cpp) check
+  NC-091 diagnostics in both operand orders, including typed literals. They
+  also cover exact vector and quaternion search and reject direct comparisons.
+- The [debug adapter tests](../Tests/debug_adapter_regression.py) stop at
+  separate struct list calls and inspect a captured vector through nested lists.
+- The [JSON tests](../Tests/neocore_json_script.cpp) check the index and
+  signed 32-bit range error for both strict and fallback decoding.
+- The [editor tests](../Tests/lsp_editor_regression.py) cover incomplete members
+  and chained calls on built-in results. The [extension tests](../Tools/vscode-neocore/tests/extension_regression.js)
+  protect literal file names during launch, and the [grammar tests](../Tools/vscode-neocore/tests/grammar_regression.js)
+  cover line breaks in imports and constructor calls.
+
 ## Findings
 
 | ID | Area | Reproduction and observed result | Expected behavior or contract |

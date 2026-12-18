@@ -34,8 +34,9 @@ schema. This does not configure DAP execution. See
   `int32`/`float32` scalar declarations are highlighted as invalid.
   The grammar treats `set` and `fn` as identifiers in `Kind.set` and `s.fn`
   and as types in `set<int>` and `fn(int)->void`. An unfinished import leaves
-  the next statement highlighted. Its `as` clause can follow blank lines or
-  comments. A constructor after `..` keeps its type highlight.
+  the next statement highlighted. The module name can start on the line
+  after `import`, and `as` can follow blank lines or comments. A constructor
+  after `..` keeps its type highlight when `(` starts the next line.
   Splitting `list` from `<Vector3>` or `fn` from `(Vector3, Quaternion)->int`
   across lines or a block comment preserves the argument type highlights.
 - Compiler diagnostics update for open and changed documents, including unsaved
@@ -52,7 +53,12 @@ schema. This does not configure DAP execution. See
   omit `find` and `contains`. Lists of structs also omit `sort`, as do maps
   with struct values. Completion, hover and signature help follow methods,
   function results, fields and indexing in expressions such as
-  `a.concat(b).len()` and `rows[0].contains(1)`. Local scopes include switch cases and
+  `a.concat(b).len()` and `rows[0].contains(1)`. This includes results of
+  imported functions such as `math.fixed(2.0, 2).find("1")`,
+  `system.utc_parts(0).len()` and `system.set(xs).contains(1)`.
+  Completion works while typing `a.concat(b).le` or `words[0].` before
+  a closing brace, the next declaration or the end of the file.
+  Local scopes include switch cases and
   single-statement `foreach` loops. Enum constants appear
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.
 - While a delimiter is open or an import is unresolved, the editor still offers
@@ -76,7 +82,10 @@ A relative `program` starts at `cwd`. For example, `"cwd": "src"` and
 relative `cwd` uses the workspace folder as its base. Without a workspace,
 use an absolute `cwd` or an absolute `program` (including `${file}`). In the
 latter case the program directory is the base for `cwd`. Paths inserted
-by `${file}` and `${workspaceFolder}` preserve literal `$&` and `$$`.
+by `${file}` and `${workspaceFolder}` preserve literal `$&`, `$$` and variable
+names. For example, launching `${file}` with `cost${workspaceFolderBasename}.nc`
+open runs that exact file even if `costDemo.nc` exists in a workspace
+named `Demo`.
 
 Starting a NeoCore session clears previous **NeoCore Debug** compile errors
 and preserves language server diagnostics in the Problems panel. Editing or

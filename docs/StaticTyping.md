@@ -1279,8 +1279,15 @@ allocates a new outer container and leaves both inputs unchanged.
 Nested collections retain shared identities. Struct elements are independently
 copied by clone, concatenation, map values, and each added resize fill.
 
-`list<T>.find` and `list<T>.contains` require equality on `T`. The compiler rejects
-both calls when `T` is a struct or a collection (`list`, `map`, `set`, `array` or
+For `list<T>` and `array<T>`, `find` and `contains` compare `Vector2`, `Vector3`,
+`Vector4` and `Quaternion` by the numerical value of each stored component.
+There is no tolerance. Positive and negative zero match, a NaN component
+prevents a match, and a quaternion and its negation do not match merely
+because they represent the same rotation. Direct `==` and `!=` on these
+types remain compile errors.
+
+The compiler rejects `list<T>.find` and `list<T>.contains` when `T` is a
+struct or a collection (`list`, `map`, `set`, `array` or
 `array32`), even when the search argument is `null`. Indexing, iteration and
 `concat` remain available for these lists. Map key lookup and set membership
 use the equality rules for their key types.
@@ -1309,7 +1316,13 @@ All sets reject null elements, including `set<string>`. This applies to construc
 
 The compiler rejects list `+` and `+=` and set `|`, `&`, `-` and their compound
 assignments. The diagnostic identifies the operator and both operand types at
-the operator token. It gives no replacement suggestion.
+the operator token. It gives no replacement suggestion. For binary operators
+the order of the reported types follows the source, including `1 + items`
+and `items + 1`. Compound assignments retain the full operator, even
+when only the right operand is a collection, as in `n += items`.
+When one operand supplies the collection type, the checker
+can also identify a matching literal in `items + [2]`, `[] == items` or
+`lookup != {}` and report the operator error.
 To replace a variable, write `items = items.concat(more);` or
 `seen = seen.union(batch);`. A null receiver or `other` argument raises a
 runtime error, including when the receiver is empty. Integer arithmetic and

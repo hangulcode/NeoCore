@@ -8,7 +8,9 @@ let lspDiagnostics;
 let debugDiagnostics;
 let languageClient;
 
-function resolveVariables(value, folder) {
+const launchPaths = ["program", "cwd", "libPath", "adapterPath"];
+
+function resolveVariables(value, folder, protect = false) {
   if (!value || typeof value !== "string") {
     return value;
   }
@@ -16,11 +18,15 @@ function resolveVariables(value, folder) {
   const workspaceFolder = folder ? folder.uri.fsPath : "";
   const editor = vscode.window.activeTextEditor;
   const file = editor ? editor.document.uri.fsPath : "";
-  return value.replace(/\$\{(workspaceFolder|file)\}/g, (_, key) => key === "file" ? file : workspaceFolder);
+  return value.replace(/\$\{(workspaceFolder|file)\}/g, (_, key) => {
+    const literal = key === "file" ? file : workspaceFolder;
+    // 파일 경로에 올 수 없는 NUL로 실제 이름의 $만 가려 VS Code가 다시 치환하지 않게 한다.
+    return protect ? literal.replaceAll("$", "\0") : literal;
+  });
 }
 
-function findAdapterPath(context, folder, explicitPath) {
-  const configured = explicitPath || vscode.workspace.getConfiguration("neoCore", folder?.uri).get("debugAdapterPath");
+function findAdapterPath(context, folder) {
+  const configured = vscode.workspace.getConfiguration("neoCore", folder?.uri).get("debugAdapterPath");
   if (configured) return resolveVariables(configured, folder);
   const roots = [folder?.uri.fsPath, path.resolve(context.extensionPath, "..", "..")].filter(Boolean);
   const name = process.platform === "win32" ? "neocore.exe" : "neocore";
@@ -106,16 +112,24 @@ class NeoCoreDebugConfigurationProvider {
       config.request = "launch";
       config.name = "Debug NeoCore";
       config.program = "${file}";
-      config.cwd = "${workspaceFolder}";
+      if (folder) config.cwd = "${workspaceFolder}";
     }
+    for (const key of launchPaths) {
+      if (config[key]) config[key] = resolveVariables(config[key], folder, true);
+    }
+    return config;
+  }
 
-    config.program = resolveVariables(config.program, folder);
+  resolveDebugConfigurationWithSubstitutedVariables(folder, config) {
+    for (const key of launchPaths) {
+      if (typeof config[key] === "string") config[key] = config[key].replaceAll("\0", "$");
+    }
     if (!config.program) {
       vscode.window.showErrorMessage("NeoCore debug launch needs a program path.");
       return undefined;
     }
 
-    const cwd = resolveVariables(config.cwd, folder) || "";
+    const cwd = config.cwd || "";
     const base = folder?.uri.fsPath || (path.isAbsolute(config.program) ? path.dirname(config.program) : "");
     if (!base && !path.isAbsolute(cwd)) {
       vscode.window.showErrorMessage("A relative NeoCore program path needs a workspace folder or an absolute cwd.");
@@ -137,8 +151,8 @@ class NeoCoreDebugConfigurationProvider {
       return undefined;
     }
 
-    config.libPath = resolveVariables(config.libPath, folder) || path.join(config.cwd, "Lib");
-    config.adapterPath = findAdapterPath(this.context, folder, config.adapterPath);
+    config.libPath = config.libPath || path.join(config.cwd, "Lib");
+    config.adapterPath = config.adapterPath || findAdapterPath(this.context, folder);
     if (!config.adapterPath || !fs.existsSync(config.adapterPath)) {
       vscode.window.showErrorMessage(
         "NeoCore debug adapter was not found. Build the NeoCore console (root NeoCore.sln) or set neoCore.debugAdapterPath."

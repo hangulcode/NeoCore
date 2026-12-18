@@ -319,6 +319,17 @@ def check_member_tokens(client, uri):
 
 def check_chained_receivers(client, uri):
     open_source(client, uri, "")
+    for prefix in ('list<int> a=[]; a.concat(a).', 'list<string> words=["a"]; words[0].'):
+        for partial in ("", "l", "le"):
+            for tail in ("", ";", "\n}", "\n int next=1;\n}"):
+                before = ("void F(){ " if tail.endswith("}") else "") + prefix + partial
+                source = before + tail
+                change_source(client, uri, source)
+                items = at_offset(client, uri, "completion", source, len(before))["items"]
+                labels = {item["label"] for item in items}
+                assert "len" in labels and "int" not in labels, (source, labels)
+                assert all(label.startswith(partial) for label in labels), (source, labels)
+
     for prefix, call, expected, present in (
         ("list<int> a=[1];print(a.concat(a).", "len()", "list.len()", "append"),
         ("list<int> a=[1];print((a).", "len()", "list.len()", "append"),
@@ -327,6 +338,9 @@ def check_chained_receivers(client, uri):
         ("struct Box{list<int> data;};Box b=Box([1]);print(b.data.", "len()", "list.len()", "append"),
         ("list<int> Make(){return [1];}print(Make().", "len()", "list.len()", "append"),
         ("import system;set<int> a=set<int>();print(a.union(a).", "contains(1)", "set.contains(T value)", "add"),
+        ("import math;print(math.fixed(2.0,2).", 'find("1")', "string.find(string text)", "trim"),
+        ("import system;print(system.utc_parts(0).", "len()", "map.len()", "keys"),
+        ("import system;list<int> xs=[1];print(system.set(xs).", "contains(1)", "set.contains(T value)", "union"),
     ):
         for tail in ("", call.split("(")[0] + "(", call + ");"):
             source = prefix + tail

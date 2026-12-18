@@ -77,18 +77,13 @@ struct Debugger::Impl : NeoScript::IDebugListener
         if (member) return name + "." + member->name + " (" + text + ")";
         return name + "(" + text + ")";
     }
-    // 지역 변수와 클로저 캡처 모두 원본 선언의 이름, 박싱 여부, 타입을 적용한다.
+    // 저장 셀을 벗긴 지역 변수와 클로저 캡처에 원본 선언의 이름과 타입을 적용한다.
     static bool DescribeSymbol(const Program::Impl& program, DebugVariable& value, unsigned depth)
     {
         const auto& symbols = program.checked.debugSymbols;
         const auto found = std::find_if(symbols.begin(), symbols.end(),
             [&](const StaticDebugSymbol& symbol) { return symbol.backendName == value.name; });
         if (found == symbols.end()) return false;
-        if (found->boxed && !value.children.empty())
-        {
-            DebugVariable inner = std::move(value.children.front());
-            value = std::move(inner);
-        }
         value.name = Name(program, found->name);
         Value(program, value, found->type, depth);
         return true;

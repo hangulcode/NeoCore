@@ -1138,6 +1138,7 @@ ListInfo* CNeoVM::ListAlloc(int cnt)
 	pList->_refCount = 0;
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
+	pList->_isCell = false;
 	pList->_pUserData = nullptr;
 	pList->_pIndexer = nullptr;
 	pList->InitInlineBucket();   // _Bucket=인라인, capa=4, itemCount=0 (작은 리스트는 힙 할당 없음)

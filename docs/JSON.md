@@ -261,7 +261,12 @@ that rounds to a finite binary64 value. For example, `10000000000000000000`,
 collections and struct fields. Large integers can lose precision when rounded.
 Vector components and `array32<float>` elements must also fit finite float32.
 Integer and enum targets require signed 64-bit integer values. Fractional JSON
-numbers cannot silently become integers. JSON maps accept non-null string keys
+numbers cannot silently become integers. Each `array32<int>` element must also
+fit a signed 32-bit integer. Decoding `[0,2147483648]` into that type reports
+`$[1]: integer outside int32 range`. The same detail is available through
+`system.jsonError()` after `system.jsonDecodeOr` returns its fallback.
+
+JSON maps accept non-null string keys
 or enum keys. Encoding and decoding errors include the affected path, such as
 `$.values.bad` or `$[1]`. Strict struct input must contain every declared field
 and no extra field. The error names the first missing or unknown field.

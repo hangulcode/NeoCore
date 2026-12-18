@@ -372,6 +372,7 @@ void Failures(bool debug)
         "export string Encode(float value){return system.jsonEncode(value);}\n"
         "struct Exact{int n;};\n"
         "export int Shape(string text){Exact value=system.jsonDecode<Exact>(text);return value.n;}\n"
+        "export string CompactError(string text){array32<int> a=system.jsonDecodeOr<array32<int>>(text,null);return system.jsonError();}\n"
         "export int Compact(string text){array32<int> value=system.jsonDecode<array32<int>>(text);return value[0];}\n"
         "export float Vector(string text){Vector3 value=system.jsonDecode<Vector3>(text);return value.x;}\n"
         "struct Optional{string n;};\n"
@@ -407,7 +408,15 @@ void Failures(bool debug)
     Integer(instance->Call("Outer", {Scalar::String("[9]")}), 9, "JSON failure leaves fresh calls usable");
     for (const char* invalid : {"{}", "{\"n\":1,\"extra\":2}", "{\"n\":false}", "[7]"})
         Check(!instance->Call("Shape", {Scalar::String(invalid)}).ok(), "struct shape is checked");
-    Check(!instance->Call("Compact", {Scalar::String("[2147483648]")}).ok(), "compact integer range is checked");
+    for (const char* input : {"[0,2147483648]", "[0,-2147483649]"})
+    {
+        const Result strict = instance->Call("Compact", {Scalar::String(input)});
+        const Result fallback = instance->Call("CompactError", {Scalar::String(input)});
+        const std::string expected = "$[1]: integer outside int32 range";
+        Check(!strict.ok() && strict.error.message.find(expected) != std::string::npos, "compact int32 strict error");
+        Check(fallback.ok() && fallback.value.asString() == expected, "compact int32 fallback error");
+    }
+    Integer(instance->Call("Compact", {Scalar::String("[-2147483648,2147483647]")}), INT32_MIN, "compact int32 bounds");
     Check(!instance->Call("Vector", {Scalar::String("[1e100,0,0]")}).ok(), "vector float32 range is checked");
     Check(!instance->Call("Encode", {Scalar::Float(std::numeric_limits<double>::infinity())}).ok(), "nonfinite JSON output is rejected");
     for (const char* text : {"{\"child\":{\"n\":null},\"version\":1}", "{\"child\":{\"n\":\"x\",\"n\":null},\"version\":1}"})

@@ -506,10 +506,13 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
             if(desc.kind==TypeKind::Set && ReadValue(raw,item) && item.kind==ValueKind::Null)
                 throw JsonErrorAt(path,child,"set element cannot be null");
             const auto element=ConvertJsonValue(runtime,types,desc.element,lifetime,raw,decoding,lenient,path,child,depth+1,ancestors,error);
-            if(decoding && desc.kind==TypeKind::Array32 && desc.element==types.Float())
+            if(decoding && desc.kind==TypeKind::Array32)
             {
                 ValueData number;
-                if(!ReadValue(element,number) || !std::isfinite(NeoCoreBackend::NarrowFloat32(number.number)))
+                if(!ReadValue(element,number)) throw JsonErrorAt(path,child,"invalid compact array element");
+                if(desc.element==types.Int() && (number.integer<INT32_MIN || number.integer>INT32_MAX))
+                    throw JsonErrorAt(path,child,"integer outside int32 range");
+                if(desc.element==types.Float() && !std::isfinite(NeoCoreBackend::NarrowFloat32(number.number)))
                     throw JsonErrorAt(path,child,"compact array element exceeds finite float32 range");
             }
             if(!ValueAppend(result,element))

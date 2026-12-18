@@ -19,6 +19,7 @@ struct ListInfo : AllocBase
 	int	_ListID;
 	int _itemCount;
 	u32 _mutationVersion;
+	bool _isCell; // 컴파일러가 만든 저장 셀은 디버거에서 컨테이너 깊이에 포함하지 않는다.
 	void* _pUserData;
 
 	int _BucketCapa;

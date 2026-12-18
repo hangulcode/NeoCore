@@ -1783,9 +1783,12 @@ struct NeoDebugSnapshotBudget
         return text;
     }
 };
-static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, int collectionDepth = 0)
+static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, int collectionDepth = 0)
 {
-    if (!pVar || budget.nodes <= 0) { out.type = "unavailable"; out.value = "snapshot limit"; return; }
+    if (!raw || budget.nodes <= 0) { out.type = "unavailable"; out.value = "snapshot limit"; return; }
+    // 별칭과 깊이를 검사하기 전에 저장 셀을 벗긴다. 원소 하나인 사용자 리스트는 그대로 둔다.
+    ValueRef pVar = raw.GetType() == VAR_LIST && raw->_lst && raw->_lst->_isCell
+        ? raw->_lst->GetValue(0) : raw;
     --budget.nodes;
     const bool canExpand = budget.nodes > 0 && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH;
     bool shared = false;

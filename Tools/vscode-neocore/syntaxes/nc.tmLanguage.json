@@ -81,13 +81,13 @@
       "match": "(?:(?<!\\.)|(?<=\\.\\.))\\b(?:Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?!in\\b)[A-Za-z_({])"
     },
     {
-      "match": "(?:^|(?<=[;{(<,:]|->|public|export|const))\\s*(Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*|/\\*(?:[^*]|\\*(?!/))*)?$)",
+      "match": "(?:^|(?<=[;{(<,:]|->|\\.\\.|public|export|const))\\s*(Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*|/\\*(?:[^*]|\\*(?!/))*)?$)",
       "captures": { "1": { "name": "storage.type.neocore" } }
     },
     {
       "begin": "\\bimport\\b",
       "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
-      "end": ";|(?=[{}])|^",
+      "end": ";|(?=\\S)(?!//|/\\*|[A-Za-z_][A-Za-z0-9_]*\\s*(?:as\\b|;|$|//|/\\*))",
       "patterns": [
         { "include": "#comments" },
         {

@@ -50,18 +50,26 @@ async function main() {
   for (const gap of ["", "// notes", "/* notes */"]) {
     assert.deepStrictEqual(multilineWords(["import readings", gap, "as lib; int as;"], controlScope), ["import", "as"]);
   }
+  for (const gap of [[], [""], ["// split"], ["/* notes", " */"]]) {
+    assert.deepStrictEqual(multilineWords(["import", ...gap, " readings as lib; int as;"], controlScope), ["import", "as"]);
+  }
   const typeScope = "storage.type.neocore";
   for (const gap of [["/* gap */"], ["/* gap", "*/"]]) {
-    const start = ["import readings", ...gap.slice(0, -1)];
-    const last = gap[gap.length - 1];
-    assert.deepStrictEqual(multilineWords([...start, last + " as lib;"], controlScope), ["import", "as"]);
-    assert.deepStrictEqual(multilineWords([...start, last + " int next=1;"], typeScope), ["int"]);
+    for (const [head, rest] of [["import readings", " as lib;"], ["import", " readings as lib;"]]) {
+      const start = [head, ...gap.slice(0, -1)];
+      const last = gap[gap.length - 1];
+      assert.deepStrictEqual(multilineWords([...start, last + rest], controlScope), ["import", "as"]);
+      assert.deepStrictEqual(multilineWords([...start, last + " int next=1;"], typeScope), ["int"]);
+    }
   }
   assert.deepStrictEqual(multilineWords(["list /*", " type */", "<Vector3> rows;"], typeScope), ["list", "Vector3"]);
   assert.deepStrictEqual(multilineWords(["fn /*", " type */", "(Quaternion)->int f;"], typeScope), ["fn", "Quaternion", "int"]);
   assert.deepStrictEqual(multilineWords(["enum Kind {", "  set", "}; Kind k=Kind.", "set", ";"], typeScope), []);
   assert.deepStrictEqual(multilineWords(["print(a.", "  Vector3", "); int x;"], typeScope), ["int"]);
   assert.deepStrictEqual(scopedWords('string s="x"..Vector3(1,2,3).x;', typeScope), ["string", "Vector3"]);
+  for (const gap of ["", " // next", " /* units */"]) {
+    assert.deepStrictEqual(multilineWords(['string s="v"..Vector3' + gap, "(1,2,3).x;"], typeScope), ["string", "Vector3"]);
+  }
   for (const [line, types] of [
     ["enum Kind { Zero, set, fn, Vector3, JobPool = 4 };", []],
     ["struct S { int set; int fn; int Vector3; };", ["int", "int", "int"]],

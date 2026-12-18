@@ -403,6 +403,30 @@ def check_switch_effect(dap, root, library):
     dap.exit_cleanly()
 
 
+def check_concat_lines(dap, root, library):
+    script = root / "concat-lines.nc"
+    script.write_text("""struct S{int n;};
+list<S> a=[S(1)];
+list<S> bad=null;
+list<S> result=a
+    .concat(a)
+    .concat(bad);
+print(result.len());
+""", encoding="utf-8")
+    initialize(dap)
+    points = launch(dap, script, library, [{"line": 5}, {"line": 6}])["body"]["breakpoints"]
+    assert [(p["line"], p["verified"]) for p in points] == [(5, True), (6, True)], points
+    dap.response(dap.request("configurationDone"))
+    for reason, line in (("breakpoint", 5), ("breakpoint", 6), ("exception", 6)):
+        dap.stop(reason)
+        stack = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+        assert len(stack) == 1 and stack[0]["line"] == line, stack
+        if reason == "breakpoint":
+            assert dap.response(dap.request("continue"))["success"]
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_switch_fault(dap, root, library):
     script = root / "switch-fault.nc"
     script.write_text("int n=0;\nswitch (\n 1/n\n){case 1:print(n);}\n", encoding="utf-8")
@@ -496,6 +520,28 @@ def check_capture_budget(dap, root, library):
     variables = stopped_variables(dap, root, library, "capture-budget", source)
     names = children(dap, variables["f"]["variablesReference"])
     assert names["..."]["value"] == "2 more captures" and len(names) == 3, names
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_boxed_capture_depth(dap, root, library):
+    variables = stopped_variables(dap, root, library, "boxed-capture", """fn()->float Make(){
+ Vector2 pos=Vector2(1,2);
+ pos.x=3;
+ return fn()->float {pos.x+=1;return pos.x;};
+}
+fn()->float f=Make();
+list<list<list<fn()->float>>> rows=[[[f]]];
+list<Vector2> one=[Vector2(4,5)];
+print(f());
+""")
+    nested = variables["rows"]
+    for _ in range(3):
+        nested = children(dap, nested["variablesReference"])["[0]"]
+    for function in (nested, variables["f"]):
+        pos = children(dap, function["variablesReference"])["pos"]
+        assert (pos["type"], pos["value"], pos["variablesReference"]) == ("Vector2", "(3, 2)", 0), pos
+    assert children(dap, variables["one"]["variablesReference"])["[0]"]["value"] == "(4, 5)"
     dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
 
@@ -1128,7 +1174,8 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
-            for check in (check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
+            for check in (check_concat_lines, check_boxed_capture_depth,
+                          check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
                           check_nan_display, check_stack_pages):

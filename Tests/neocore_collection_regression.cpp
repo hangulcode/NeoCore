@@ -1,5 +1,6 @@
 ﻿#include "NeoCore.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <string>
 
@@ -424,10 +425,59 @@ export int Probe(){
         Check(!Program::Compile(source, error, "scalar.nc", debug) && error.message == expected,
             "operator diagnostic names both operands without a recommendation: " + error.message);
     }
+    const struct { const char* left; const char* op; const char* right; const char* lhs; const char* rhs; } operands[] = {
+        {"a", "+", "1", "list<int>", "int"}, {"1", "+", "a", "int", "list<int>"},
+        {"a", "+", "[2]", "list<int>", "list<int>"}, {"[2]", "+", "a", "list<int>", "list<int>"},
+        {"a", "==", "[]", "list<int>", "list<int>"}, {"[]", "!=", "a", "list<int>", "list<int>"},
+        {"m", "!=", "{}", "map<int, int>", "map<int, int>"}, {"{}", "==", "m", "map<int, int>", "map<int, int>"},
+        {"1", "|", "s", "int", "set<int>"}, {"1", "&", "s", "int", "set<int>"}, {"1", "-", "s", "int", "set<int>"},
+        {"a", "==", "1", "list<int>", "int"}, {"1", "!=", "a", "int", "list<int>"},
+        {"i", "+=", "a", "int", "list<int>"}, {"i", "|=", "s", "int", "set<int>"},
+        {"i", "&=", "s", "int", "set<int>"}, {"i", "-=", "s", "int", "set<int>"}
+    };
+    for (const auto& test : operands)
+    {
+        const std::string prefix = std::string("print(") + test.left + " ";
+        const std::string source = "void F(list<int> a, map<int,int> m, set<int> s, int i){\n" + prefix + test.op + " " + test.right + ");}";
+        const std::string expected = std::string("operator '") + test.op + "' is not supported for '" + test.lhs + "' and '" + test.rhs + "'";
+        Error error;
+        Check(!Program::Compile(source, error, "operands.nc", debug) && error.message == expected &&
+            error.line == 2 && error.column == static_cast<int>(prefix.size() + 1), expected + " at operator: " + error.message);
+    }
+    ExpectInt(R"(
+import math;
+export int Probe(){
+    list<Vector2> points=[Vector2(0,1),Vector2(2,3)];
+    if(!points.contains(Vector2(-0.0,1)) || points.find(Vector2(2,3))!=1)return -1;
+    if(points.contains(Vector2(0,1.000001)) || !points.contains(Vector2(0,1.000000001)))return -2;
+    array<Vector3> rows=array<Vector3>(1,Vector3(1,2,3));
+    if(!rows.contains(Vector3(1,2,3)) || rows.find(Vector3(1,2,4))!=-1)return -3;
+    list<Vector4> values=[Vector4(1,2,3,4)];
+    if(values.find(Vector4(1,2,3,4))!=0 || values.contains(Vector4(1,2,3,5)))return -4;
+    array<Quaternion> q=array<Quaternion>(1,Quaternion(1,0,0,0));
+    if(q.find(Quaternion(1,0,0,0))!=0 || q.contains(Quaternion(-1,0,0,0)))return -5;
+    Vector2 nan=Vector2(math.sqrt(-1),0);
+    points.append(nan);
+    return points.contains(nan)?-6:1;
+}
+)", 1, "vector search compares stored components exactly", debug);
+    for (const char* type : {"Vector2", "Vector3", "Vector4", "Quaternion"})
+    {
+        for (const char* op : {"==", "!="})
+        {
+            const std::string source = std::string("bool Equal(") + type + " a," + type + " b){return a" + op + "b;}";
+            Error error;
+            Check(!Program::Compile(source, error, "vector-compare.nc", debug), "reject vector comparison " + source);
+        }
+    }
     const struct { const char* statement; const char* message; } direct[] = {
         {"list<int> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
         {"set<int> a=null; a.contains(1);", "cannot call 'set.contains' on a null set"},
         {"list<int> a=null; foreach(int n in a){}", "foreach does not support null"},
+        {"list<Item> a=[Item(1)];a\n.concat(a)\n.concat(null);", "list.concat: argument 'other' cannot be null"},
+        {"list<Item> a=null;\na\n.clone();", "cannot call 'list.clone' on a null list"},
+        {"map<int,Item> a=null;\na\n.values();", "cannot call 'map.values' on a null map"},
+        {"map<int,Item> a=null;\na\n.clone();", "cannot call 'map.clone' on a null map"},
         {"list<Item> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
         {"list<int> a=null; a.resize(2);", "cannot call 'list.resize' on a null list"},
         {"list<Item> a=null; a.resize(2,Item(1));", "cannot call 'list.resize' on a null list"},
@@ -450,8 +500,10 @@ export int Probe(){
             Check(bool(program), "reload collection helper names");
             if (!program) break;
             const Result result = program->Call("Probe");
+            const std::string statement(test.statement);
+            const int line = 2 + static_cast<int>(std::count(statement.begin(), statement.end(), '\n'));
             Check(!result.ok() && result.error.message.find(test.message) != std::string::npos &&
-                (!debug || result.error.line == 2), std::string(test.statement) + " retains its own error: " + result.error.message);
+                (!debug || result.error.line == line), std::string(test.statement) + " retains its own error: " + result.error.message);
         }
     }
 }

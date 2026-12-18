@@ -115,6 +115,7 @@ NEOS_NOINLINE void TypedVectorSet(const SVMOperation& op)
 NEOS_NOINLINE void TypedCellNew(const SVMOperation& op)
 {
     ListInfo* cell = GetVM()->ListAlloc(1);
+    cell->_isCell = true;
     ValueRef value = GetVarPtr2(op);
     // 셀 안 값의 참조·순환 추적은 유지한다. 이 검사는 연산자 타입 선택이 아니다.
     if (value.IsContainerType()) cell->MarkContainerChild();
