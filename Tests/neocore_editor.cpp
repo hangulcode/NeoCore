@@ -1,0 +1,219 @@
+#include "NeoCoreCompiler.h"
+#include "NeoCoreHostSchema.h"
+#include "NeoCoreModules.h"
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <stdexcept>
+
+using namespace NeoCore;
+
+static void Check(bool value, const std::string& label)
+{
+    if (!value) throw std::runtime_error(label);
+}
+
+static StaticEditorContext Query(const std::string& source, bool signature = false,
+    const StaticEditorInputs& inputs = {})
+{
+    StaticEditorContext result;
+    Check(AnalyzeStaticEditor(source, source.size(), {}, signature, result, {}, inputs), source);
+    return result;
+}
+
+static std::string Detail(const StaticEditorContext& result, const std::string& name)
+{
+    for (const auto& item : result.candidates)
+        if (item.name == name) return item.detail;
+    return "";
+}
+
+static void Receivers()
+{
+    for (const auto& example : std::vector<std::pair<std::string, std::string>>{
+        {"map<string,int> m; m.keys().", "list<string>"},
+        {"list<list<int>> groups; groups[0].", "list<int>"},
+        {"array32<int> a; a.clone().", "array32<int>"},
+        {"struct Row{map<string,int> data;}; Row r; r.data.", "map<string, int>"}})
+    {
+        auto c = Query(example.first);
+        Check(c.receivers.at(c.words.size()).type == example.second, example.first);
+    }
+    Check(Detail(Query("map<string,int> m;m.keys()."), "append").find("string value") != std::string::npos, "map keys");
+    Check(Detail(Query("list<list<int>> a;a[0]."), "pop") == "int list.pop()", "pop");
+    Check(Detail(Query("array32<int> a;a.clone()."), "copy_from").find("array32<int> src") != std::string::npos, "Self");
+    Check(Detail(Query("list<int> a;a."), "sort").find("fn(int, int) -> bool") != std::string::npos, "comparator");
+    auto c = Query("map<string,int> m;m.try_get(\"id\", ", true);
+    Check(c.activeParameter == 1 && c.signature.parameters.at(1) == "out int value", "out");
+    Check(Detail(Query("struct S{int x;};list<S> a;a."), "sort").empty(), "excluded API");
+    Check(Detail(Query("enum Mode{A,B};Mode."), "A") == "Mode.A", "local enum");
+    Check(!AnalyzeStaticEditor("// x.", 5, {}, false, c) && c.candidates.empty(), "comment");
+    Check(!AnalyzeStaticEditor("\"x.\"", 3, {}, false, c), "string");
+}
+
+static void Host()
+{
+    HostSchema schema;
+    auto& types = schema.Types();
+    const auto service = schema.AddObject("Services"), scene = schema.AddObject("Scene"), node = schema.AddObject("GameObject");
+    Check(schema.AddGlobal("Services", service) && schema.AddProperty(service, "Scene", scene, true, false), "globals");
+    Check(schema.AddMethod(scene, "Find", node, {types.String()}, {"name"}) &&
+        schema.AddProperty(node, "Name", types.String()), "members");
+    Check(schema.AddMethod(node, "Get", types.Bool(), {types.Int()}, {"v"}, {ApiParameterMode::Out}) != 0, "host out");
+    StaticEditorInputs inputs;
+    inputs.host = &schema;
+    Check(Detail(Query("Services.Scene.", false, inputs), "Find") == "GameObject Services.Scene.Find(string name)", "Find");
+    Check(Query("Services.Scene.Find(", true, inputs).signature.parameters.at(0) == "string name", "Find argument");
+    const std::string path = "Services.Scene.Find(\"Tree\").";
+    Check(!Detail(Query(path, false, inputs), "Name").empty(), "returned property");
+    Check(!Detail(Query(path + "Name.", false, inputs), "trim").empty(), "string method");
+    Check(Query(path + "Get(", true, inputs).signature.parameters.at(0) == "out int v", "host out label");
+    Check(!Detail(Query("void F(){list<int> Services=[];Services.", false, inputs), "append").empty(), "local priority");
+    StaticCompileResult result;
+    Check(!CompileStaticSource("void F(){list<int> Services=[];}", result, &schema) &&
+        result.errorMessage.find("cannot hide a host global") != std::string::npos, "language unchanged");
+    StaticEditorDocument doc;
+    doc.Open(path, 1);
+    StaticEditorContext c;
+    doc.Analyze(path.size(), false, c, inputs);
+    Check(Detail(c, "Reset").empty(), "absent");
+    Check(schema.AddMethod(node, "Reset", types.Void(), {}) != 0, "new method");
+    doc.Analyze(path.size(), false, c, inputs);
+    Check(!Detail(c, "Reset").empty(), "schema invalidation");
+}
+
+static void Modules()
+{
+    ModuleEnumHints hints;
+    hints.sourceName = "main.nc";
+    StaticEditorInputs inputs;
+    inputs.modules = &hints;
+    ModuleBundle bundle;
+    Error error;
+    const std::string prefix = "import labels as p; ";
+    const auto loader = [](const std::string&, const std::string&, ModuleSource& file, Error&) {
+        file.sourceName = "labels.nc";
+        file.source = "public enum Ink{Black,White};public struct Label{string text;};"
+            "public list<int> IDs(int limit = 10){return [limit];} int Private(){return 0;}";
+        return true;
+    };
+    Check(BundleModules(prefix, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints), error.message);
+    const auto items = Query(prefix + "p.", false, inputs);
+    Check(items.candidates.size() == 3 && Detail(items, "Private").empty() && !Detail(items, "Label").empty(), "public only");
+    Check(Query(prefix + "p.IDs(", true, inputs).signature.detail == "list<int> p.IDs(int limit = 10)", "default");
+    Check(Detail(Query(prefix + "p.IDs().", false, inputs), "pop") == "int list.pop()", "import result");
+    Check(Detail(Query(prefix + "p.Label x;x.", false, inputs), "text") == "string text", "field");
+    Check(Query(prefix + "p.Ink.", false, inputs).candidates.size() == 2, "enum");
+    StaticEditorDocument doc;
+    doc.Open(prefix + "p.IDs().", 1);
+    StaticEditorContext c;
+    doc.Analyze(doc.Text().size(), false, c, inputs);
+    hints.functionResults["p.IDs"] = "string";
+    ++inputs.revision;
+    doc.Analyze(doc.Text().size(), false, c, inputs);
+    Check(Detail(c, "pop").empty() && !Detail(c, "trim").empty(), "new module signature");
+}
+
+static void Compare(StaticEditorDocument& doc, std::size_t pos, bool signature = false)
+{
+    StaticEditorContext full, cached;
+    const auto& source = doc.Text();
+    const bool ok = AnalyzeStaticEditor(source, pos, {}, signature, full);
+    Check(doc.Analyze(pos, signature, cached) == ok, "query " + source);
+    Check(full.identifier == cached.identifier && full.prefix == cached.prefix && full.hover == cached.hover &&
+        full.words == cached.words && full.receivers.size() == cached.receivers.size() &&
+        full.signature.detail == cached.signature.detail && full.signature.parameters == cached.signature.parameters &&
+        full.activeParameter == cached.activeParameter && full.candidates.size() == cached.candidates.size(), "context " + source);
+    for (const auto& r : full.receivers)
+    {
+        const auto& v = cached.receivers.at(r.first);
+        Check(v.type == r.second.type && v.methodOwner == r.second.methodOwner &&
+            v.excludedApiFlags == r.second.excludedApiFlags, "receiver " + source);
+    }
+    for (std::size_t i = 0; i < full.candidates.size(); ++i)
+    {
+        const auto& a = full.candidates[i];
+        const auto& b = cached.candidates[i];
+        Check(a.kind == b.kind && a.name == b.name && a.detail == b.detail && a.parameters == b.parameters, "item " + source);
+    }
+}
+
+static void Incremental()
+{
+    StaticEditorDocument doc;
+    doc.Open("import math; math.", 1);
+    Compare(doc, doc.Text().size());
+    for (const auto* edit : {"s", "i", "n"})
+    {
+        const auto pos = doc.Text().size();
+        Check(doc.Change(pos, pos, edit, doc.Version() + 1), "range");
+        Compare(doc, pos + 1);
+    }
+    Check(doc.Stats().fullParses == 1 && doc.Stats().prefixReuses == 3, "prefix path");
+    Check(!doc.Change(0, 1, "x", 2) && !doc.Change(2, 1, "x", 5), "invalid version and range");
+    Check(doc.Change(doc.Text().size(), doc.Text().size(), "(", 5), "open call");
+    Compare(doc, doc.Text().size(), true);
+    Check(doc.Stats().fullParses == 2, "fallback");
+    std::string source = "void F(){list<int> m;m.append(1,0); /*m.*/ string s=\"m.\";}\n"
+                         "void G(){map<string,int> m;m.try_get(\"id\", ";
+    doc.Open(source, 1);
+    for (std::size_t i = 0; i <= source.size(); ++i)
+    {
+        Compare(doc, i);
+        Compare(doc, i, true);
+    }
+    Check(doc.Stats().fullParses == 1 && doc.Stats().treeReuses > 100, "cursor-only reuse");
+    const auto pos = source.find("list<int>");
+    Check(doc.Change(pos, pos + 9, "string", 2), "declaration");
+    Compare(doc, doc.Text().find("append"));
+    Check(doc.Stats().fullParses == 2, "declaration invalidation");
+    StaticEditorDocument other;
+    other.Open("string m;m.", 2);
+    Compare(other, other.Text().size());
+    Check(other.Stats().fullParses == 1 && doc.Version() == 2, "project isolation");
+}
+
+static void Measure(bool reuse)
+{
+    std::string source = "import math;\n";
+    for (int i = 0; i < 1000; ++i)
+        source += "int F" + std::to_string(i) + "(int x){list<int> a=[x];return a.pop();}\n";
+    const auto offset = source.size();
+    source += "map<string,int> m;m.try_get(\"id\", out n); math.";
+    StaticEditorDocument doc;
+    doc.Open(source, 1);
+    std::vector<double> times;
+    for (int i = 0; i < 100; ++i)
+    {
+        const int step = i % 5;
+        const auto pos = step == 0 ? offset + 20 : step == 1 ? source.find("out n", offset) : source.size();
+        const auto start = std::chrono::steady_clock::now();
+        StaticEditorContext result;
+        const bool ok = reuse ? doc.Analyze(pos, step == 1, result) : AnalyzeStaticEditor(source, pos, {}, step == 1, result);
+        const auto stop = std::chrono::steady_clock::now();
+        Check(ok && (step == 1 ? result.activeParameter == 1 : !result.candidates.empty()), "measurement result");
+        times.push_back(std::chrono::duration<double, std::milli>(stop - start).count());
+        if (step >= 2)
+        {
+            const std::string name = step == 2 ? "s" : step == 3 ? "si" : "";
+            source.replace(source.rfind('.') + 1, std::string::npos, name);
+            if (reuse) doc.Change(doc.Text().rfind('.') + 1, doc.Text().size(), name, doc.Version() + 1);
+        }
+    }
+    const auto stats = doc.Stats();
+    std::sort(times.begin(), times.end());
+    std::printf("bytes=%zu requests=100 parses=%zu tree=%zu prefix=%zu p50_ms=%.4f p95_ms=%.4f\n",
+        source.size(), reuse ? stats.fullParses : times.size(), stats.treeReuses, stats.prefixReuses, times[49], times[94]);
+}
+
+int main(int argc, char** argv)
+{
+    try
+    {
+        if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
+        else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
+        else { Receivers(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
+        return 0;
+    }
+    catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
+}

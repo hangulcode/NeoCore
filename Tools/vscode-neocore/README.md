@@ -57,9 +57,13 @@ schema. This does not configure DAP execution. See
   `a.concat(b).len()` and `rows[0].contains(1)`. This includes results of
   imported functions such as `math.fixed(2.0, 2).find("1")`,
   `system.utc_parts(0).len()` and `system.set(xs).contains(1)`.
-  For directly imported modules the editor follows public function results
-  such as `p.Text().find("a")` when `Text` returns `string`. A return type that
-  depends on another module's alias is outside this lookup.
+  Collection methods use concrete argument and return types. For example,
+  `m.keys().append(` takes a string when `m` is a `map<string, int>`.
+  Host chains follow schema properties and method results without execution.
+  Direct imports offer public symbols after the alias, including structure
+  fields on typed values and parameter defaults on functions. A signature
+  that depends on another module's alias requires a direct import of that
+  module in the caller.
   Signature help uses the declared parameter types of a function variable.
   If the inner call is unknown, the outer call's signature stays hidden.
   Completion works while typing `a.concat(b).le` or `words[0].` before
@@ -68,6 +72,10 @@ schema. This does not configure DAP execution. See
   Local scopes include switch cases and
   single-statement `foreach` loops. Enum constants appear
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.
+- The [shared analyzer](../../docs/EditorAnalysis.md) reuses syntax trees and
+  filters existing member candidates during prefix edits. The client sends
+  UTF-16 changes to compatible servers and ignores stale responses. Member
+  edits defer compiler diagnostics for 120 ms after the last edit.
 - While a delimiter is open or an import is unresolved, the editor still offers
   local enum members and public enums from other resolved direct imports.
   Earlier declarations also survive a later unterminated string or block

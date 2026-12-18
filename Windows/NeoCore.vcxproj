@@ -88,6 +88,7 @@
     <ClCompile Include="..\NeoSource\NeoCoreModules.cpp" />
     <ClCompile Include="..\NeoSource\NeoCoreImage.cpp" />
     <ClCompile Include="..\NeoSource\NeoCoreCompiler.cpp" />
+    <ClCompile Include="..\NeoSource\NeoCoreEditor.cpp" />
     <ClCompile Include="..\NeoSource\NeoCoreTypes.cpp" />
     <ClCompile Include="..\NeoSource\NeoCoreApi.cpp" />
     <ClCompile Include="..\NeoSource\NeoCoreHost.cpp" />
@@ -122,6 +123,7 @@
     <ClInclude Include="..\NeoSource\NeoCoreApi.h" />
     <None Include="..\NeoSource\NeoCoreApiTable.inc" />
     <ClInclude Include="..\NeoSource\NeoCoreCompiler.h" />
+    <ClInclude Include="..\NeoSource\NeoCoreEditor.h" />
     <ClInclude Include="..\NeoSource\NeoCoreImage.h" />
     <ClInclude Include="..\NeoSource\NeoCoreDebugger.h" />
     <ClInclude Include="..\NeoSource\NeoCoreDebugAccess.h" />

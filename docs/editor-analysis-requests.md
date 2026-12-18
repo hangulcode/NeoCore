@@ -1,5 +1,7 @@
 # NeoCore 편집기 분석 기능 요청
 
+[Implementation, verification and measurements](EditorAnalysis.md)
+
 기준 커밋은 `2c9d56c`이다. 아래 네 항목을 모두 요청한다. 번호는 권장 구현 순서다.
 내장 편집기와 VS Code가 같은 소스에서 같은 후보와 함수 서명을 표시하도록
 [편집기 분석 API](../NeoSource/NeoCoreCompiler.h)를 확장한다.

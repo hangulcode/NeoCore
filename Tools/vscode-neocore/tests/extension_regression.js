@@ -99,6 +99,18 @@ async function run(executable) {
     assert(help && help.signatures[0].label.includes("float math.sqrt"));
     const hover = await providers.hover.provideHover(document, { line: 2, character: 13 });
     assert(hover && hover.contents.value.includes("float math.sqrt"));
+    const obsolete = providers.hover.provideHover(document, { line: 2, character: 13 });
+    function replaceMethod(text, oldLength) {
+      ++document.version;
+      providers.change({ document, contentChanges: [{ rangeOffset: source.indexOf("sqrt"), text, range: {
+        start: { line: 2, character: 11 }, end: { line: 2, character: 11 + oldLength }
+      } }] });
+    }
+    replaceMethod("sin", 4);
+    assert.strictEqual(await obsolete, undefined);
+    const updated = await providers.hover.provideHover(document, { line: 2, character: 12 });
+    assert(updated && updated.contents.value.includes("math.sin("));
+    replaceMethod("sqrt", 3);
     function resolveConfig(workspace, input) {
       const config = providers.debug.resolveDebugConfiguration(workspace, input);
       const values = {

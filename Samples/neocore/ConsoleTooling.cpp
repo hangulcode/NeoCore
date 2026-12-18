@@ -50,16 +50,6 @@ using NeoCore::DebugStackFrame;
 using NeoCore::DebugVariable;
 namespace
 {
-struct BuiltinInfo
-{
-    std::string module;
-    std::string name;
-    int argCount = -1;
-    std::string ret;
-    std::vector<std::string> params;
-    std::string typeParameters;
-    std::uint32_t apiFlags = 0;
-};
 static std::string FullPathOrSelf(const std::string& path)
 {
 #ifdef _WIN32
@@ -124,7 +114,7 @@ static std::string Directory(const std::string& path)
 
 static bool LoadModule(const std::string& name, const std::string& importer, const std::string& library,
     NeoCore::ModuleSource& result, NeoCore::Error& error,
-    const std::map<std::string, std::string>* overlays = nullptr)
+    const std::map<std::string, const std::string*>* overlays = nullptr, std::set<std::string>* dependencies = nullptr)
 {
     std::vector<std::string> candidates;
     std::string directory = Directory(importer);
@@ -141,10 +131,11 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
     {
         const std::string full = FullPathOrSelf(path);
         const std::string identity = ConsoleModuleSourceName(full);
+        if (dependencies) dependencies->insert(identity);
         if (overlays)
         {
             const auto found = overlays->find(identity);
-            if (found != overlays->end()) { result.source = found->second; result.sourceName = identity; return true; }
+            if (found != overlays->end()) { result.source = *found->second; result.sourceName = identity; return true; }
         }
         if (ReadSource(full, result.source)) { result.sourceName = identity; return true; }
     }
@@ -213,31 +204,13 @@ static bool ProtocolContentLength(const std::string& header, size_t& length)
     return found;
 }
 
-static bool DapReadMessage(std::string& body)
-{
-    std::string header;
-    char c;
-    while (std::cin.get(c))
-    {
-        header += c;
-        if (header.size() > ProtocolMaxHeader) return false;
-        if (header.size() >= 4 && header.compare(header.size() - 4, 4, "\r\n\r\n") == 0) break;
-    }
-    if (header.size() < 4 || header.compare(header.size() - 4, 4, "\r\n\r\n") != 0) return false;
-    size_t length = 0;
-    if (!ProtocolContentLength(header.substr(0, header.size() - 4), length)) return false;
-    body.resize(length);
-    std::cin.read(&body[0], static_cast<std::streamsize>(length));
-    return static_cast<size_t>(std::cin.gcount()) == length;
-}
-
 // VM과 디버거는 같은 스레드에서 처리하고 짧은 실행 구간 사이에 요청을 읽는다.
 class DapInput
 {
     std::string buffered;
     size_t expected = 0;
 public:
-    int Poll(std::string& body)
+    int Poll(std::string& body, bool block = false)
     {
         if (!expected)
         {
@@ -259,7 +232,7 @@ public:
 #ifdef _WIN32
         HANDLE input = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stdin)));
         DWORD available = 8192;
-        if (GetFileType(input) == FILE_TYPE_PIPE)
+        if (!block && GetFileType(input) == FILE_TYPE_PIPE)
         {
             if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) return -1;
             if (!available) return 0;
@@ -268,7 +241,7 @@ public:
         const int count = _read(_fileno(stdin), bytes, static_cast<unsigned>(std::min<DWORD>(available, sizeof(bytes))));
 #else
         struct pollfd input = {fileno(stdin), POLLIN, 0};
-        const int state = poll(&input, 1, 0);
+        const int state = poll(&input, 1, block ? -1 : 0);
         if (state < 0) return -1;
         if (!state) return 0;
         char bytes[8192];
@@ -1008,12 +981,6 @@ int RunDebugAdapterImpl()
 	return 0;
 }
 
-static bool IsNeoIdentifierChar(char c)
-{
-	return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-		(c >= '0' && c <= '9') || c == '_';
-}
-
 static std::size_t LspLineStart(const std::string& source, int line)
 {
     std::size_t begin = 0;
@@ -1044,193 +1011,6 @@ static std::size_t LspCursor(const std::string& source, int line, int character)
         units += cost;
     }
     return cursor;
-}
-
-static void SplitLspName(const std::string& path, std::string& owner, std::string& name)
-{
-    const std::size_t dot = path.rfind('.');
-    owner = dot == std::string::npos ? "" : path.substr(0, dot);
-    name = dot == std::string::npos ? path : path.substr(dot + 1);
-}
-
-static std::string LspOwnerBefore(const std::vector<std::string>& words, std::size_t end)
-{
-    std::size_t begin = end;
-    while (begin >= 2 && words[begin - 1] == "." && !words[begin - 2].empty() && IsNeoIdentifierChar(words[begin - 2].front()))
-        begin -= 2;
-    std::string owner;
-    for (std::size_t i = begin; i + 1 < end; ++i) owner += words[i];
-    return owner;
-}
-
-// 변수는 컴파일러가 정한 메서드만 받는다. 예를 들어 코루틴 핸들은 coroutine 모듈이 아니다.
-struct LspReceiver
-{
-    const std::string& owner;
-    const NeoCore::StaticEditorVariable* variable;
-    const bool member;
-    LspReceiver(const NeoCore::StaticEditorContext& context, const std::string& path, std::size_t end)
-        : owner(path), member(end > 0 && context.words[end - 1] == ".")
-    {
-        const auto expression = context.receivers.find(end);
-        const auto found = context.variables.find(path);
-        variable = expression != context.receivers.end() ? &expression->second :
-            found == context.variables.end() ? nullptr : &found->second;
-    }
-    bool Matches(const BuiltinInfo& info) const
-    {
-        if (!variable) return (!member || !owner.empty()) && info.module == owner;
-        return !variable->methodOwner.empty() && info.module == variable->methodOwner &&
-            !(variable->excludedApiFlags & info.apiFlags);
-    }
-};
-
-static const BuiltinInfo* FindLspSignature(const std::vector<BuiltinInfo>& builtins,
-    const NeoCore::StaticEditorContext& context, int& activeParameter)
-{
-    const auto& words = context.words;
-    auto signatureAt = [&](std::size_t end, bool generic) -> const BuiltinInfo* {
-        if (!end || words[end - 1].empty()) return nullptr;
-        const std::string& name = words[--end];
-        if (!IsNeoIdentifierChar(name.front())) return nullptr;
-        const std::string owner = LspOwnerBefore(words, end);
-        const LspReceiver receiver(context, owner, end);
-        for (const BuiltinInfo& info : builtins)
-            if (info.name == name && receiver.Matches(info) && (!generic || !info.typeParameters.empty())) return &info;
-        return nullptr;
-    };
-
-    struct Delimiter { char kind; const BuiltinInfo* signature; int commas; };
-    std::vector<Delimiter> stack;
-    const BuiltinInfo* genericCall = nullptr;
-    for (std::size_t i = 0; i < words.size(); ++i)
-    {
-        const std::string& word = words[i];
-        const BuiltinInfo* priorGeneric = genericCall;
-        genericCall = nullptr;
-        if (word == "(")
-        {
-            const auto* signature = priorGeneric ? priorGeneric : signatureAt(i, false);
-            // 서명을 모르는 내부 호출은 바깥 호출의 인자 안내를 가린다. 단순 괄호는 건너뛴다.
-            const bool unknownCall = !signature && i && !words[i - 1].empty() &&
-                (IsNeoIdentifierChar(words[i - 1].front()) || words[i - 1] == "]" || words[i - 1] == ")");
-            stack.push_back({unknownCall ? '?' : '(', signature, 0});
-        }
-        else if (word == "[" || word == "{") stack.push_back({word.front(), nullptr, 0});
-        else if (word == "<")
-        {
-            const BuiltinInfo* generic = signatureAt(i, true);
-            if (generic || (!stack.empty() && stack.back().kind == '<')) stack.push_back({'<', generic, 0});
-        }
-        else if (word == ">" || word == ">>")
-        {
-            for (std::size_t n = 0; n < word.size() && !stack.empty() && stack.back().kind == '<'; ++n)
-            {
-                genericCall = stack.back().signature;
-                stack.pop_back();
-            }
-        }
-        else if (word == ")" || word == "]" || word == "}")
-        {
-            if (!stack.empty()) stack.pop_back();
-        }
-        else if (word == "," && !stack.empty()) ++stack.back().commas;
-    }
-    // 괄호로 묶은 식, 인덱스, 리터럴을 건너뛰어 실제로 인자를 입력 중인 호출을 찾는다.
-    for (auto it = stack.rbegin(); it != stack.rend(); ++it)
-    {
-        if (it->kind == '?') return nullptr;
-        if (it->signature && it->kind == '(')
-        {
-            activeParameter = it->commas;
-            return it->signature;
-        }
-    }
-    return nullptr;
-}
-
-static bool LspStartsWith(const std::string& value, const std::string& prefix)
-{
-	return value.size() >= prefix.size() && value.compare(0, prefix.size(), prefix) == 0;
-}
-
-static std::string BuildLspFunctionDetail(const BuiltinInfo& info)
-{
-	std::ostringstream detail;
-	if (!info.ret.empty())
-		detail << info.ret << " ";
-	if (!info.module.empty())
-		detail << info.module << ".";
-	detail << info.name << info.typeParameters << "(";
-	for (size_t i = 0; i < info.params.size(); ++i)
-	{
-		if (i > 0)
-			detail << ", ";
-		detail << info.params[i];
-	}
-	detail << ")";
-	return detail.str();
-}
-
-static void AppendLspCompletionItem(std::ostringstream& os, bool& first, std::set<std::string>& emitted,
-	const std::string& label, int kind, const std::string& detail, const std::string& documentation = "")
-{
-	if (!emitted.insert(label).second)
-		return;
-	if (!first)
-		os << ",";
-	first = false;
-	os << "{\"label\":\"" << JsonEscape(label) << "\",\"kind\":" << kind
-		<< ",\"detail\":\"" << JsonEscape(detail) << "\",\"insertText\":\"" << JsonEscape(label) << "\"";
-	if (!documentation.empty())
-		os << ",\"documentation\":\"" << JsonEscape(documentation) << "\"";
-	os << "}";
-}
-
-
-static void AddBuiltin(std::vector<BuiltinInfo>& builtins, const std::string& owner, const std::string& name,
-    const std::string& result, std::initializer_list<const char*> parameters, const std::string& typeParameters = "")
-{
-    BuiltinInfo info;
-    info.module = owner; info.name = name; info.ret = result;
-    info.typeParameters = typeParameters;
-    for (const char* parameter : parameters) info.params.push_back(parameter);
-    info.argCount = static_cast<int>(info.params.size());
-    builtins.push_back(std::move(info));
-}
-
-static void TypedBuiltins(std::vector<BuiltinInfo>& builtins)
-{
-    // 내장 API 는 등록부의 선언을 그대로 보여 준다. 컴파일러가 검사에 쓰는 것과 같은 표다.
-    for (const NeoCore::ApiDeclaration& declaration : NeoCore::CoreApi())
-    {
-        if (!declaration.name.empty() && declaration.name[0] == '$') continue;
-        // 소유자 "array" 는 array 와 array32 가 함께 쓴다.
-        const char* owners[] = { declaration.owner.c_str(), declaration.owner == "array" ? "array32" : nullptr };
-        for (const char* owner : owners)
-        {
-            if (!owner) continue;
-            BuiltinInfo info;
-            info.module = owner; info.name = declaration.name;
-            info.ret = NeoCore::FormatApiType(declaration.result);
-            info.typeParameters = declaration.typeParameters;
-            info.apiFlags = declaration.flags;
-            for (const NeoCore::ApiParameter& parameter : declaration.parameters)
-                info.params.push_back(NeoCore::FormatApiParameter(parameter));
-            if (declaration.Is(NeoCore::ApiVariadic)) info.params.push_back("...");
-            info.argCount = declaration.Is(NeoCore::ApiVariadic) ? -1 : static_cast<int>(declaration.parameters.size());
-            builtins.push_back(std::move(info));
-        }
-    }
-    // 아래는 API 가 아니라 언어 구문이다(변환·일시 정지·생성자).
-    AddBuiltin(builtins, "", "string", "string", {"number/bool/string/enum/null value"});
-    AddBuiltin(builtins, "", "int", "int", {"number/bool/string/enum value"});
-    AddBuiltin(builtins, "", "float", "float", {"number/bool/string value"});
-    AddBuiltin(builtins, "", "sleep", "void", {"int milliseconds"});
-    AddBuiltin(builtins, "", "Vector2", "Vector2", {"float x", "float y"});
-    AddBuiltin(builtins, "", "Vector3", "Vector3", {"float x", "float y", "float z"});
-    AddBuiltin(builtins, "", "Vector4", "Vector4", {"float x", "float y", "float z", "float w"});
-    AddBuiltin(builtins, "", "Quaternion", "Quaternion", {"float w", "float x", "float y", "float z"});
 }
 
 static int HexDigit(char value)
@@ -1321,8 +1101,9 @@ static int Utf16Column(const std::string& source, int line, int column)
 class NeoLspSession
 {
 public:
-	std::unordered_map<std::string, std::string> documents;
-	std::vector<BuiltinInfo> builtins;
+    std::map<std::string, NeoCore::StaticEditorDocument> documents;
+    std::map<std::string, std::set<std::string>> dependencies;
+    std::map<std::string, std::chrono::steady_clock::time_point> deferred;
 	bool terminated = false;
     bool markdownHover = true;
     enum class Phase { BeforeInitialize, Running, Shutdown };
@@ -1333,14 +1114,12 @@ public:
     std::unique_ptr<ConsoleHost> host;
     NeoCore::PredefinedSymbols symbols;
     NeoCore::ModuleEnumHints hostEnums;
-    std::set<std::string> hostEnumNames;
     std::size_t diagnosticLimit;
     std::string implementationPath;
 
     NeoLspSession(const std::string& schemaPath, const std::string& implementation, const std::string& resourceRoot, std::size_t limit)
         : diagnosticLimit(limit), implementationPath(implementation.empty()?"":ConsoleModuleSourceName(FullPathOrSelf(implementation)))
     {
-        TypedBuiltins(builtins);
         if (!schemaPath.empty())
         {
             NeoCore::HostSchemaDocument document; std::string error;
@@ -1348,37 +1127,9 @@ public:
             // 문서마다 사전 열거형을 복사하지 않고 세션에서 한 번만 자동 완성 후보를 준비한다.
             for (auto& type : document.enums)
             {
-                hostEnumNames.insert(type.name);
                 auto& names = hostEnums.members[type.name];
                 for (auto& member : type.members) names.push_back(std::move(member.name));
             }
-            // 전역 수신자와 읽기 전용 서비스 경로의 서명도 같은 스키마 기본값을 표시한다.
-            std::function<void(const std::string&, NeoCore::TypeId, std::set<NeoCore::TypeId>)> addHost;
-            addHost = [&](const std::string& path, NeoCore::TypeId owner, std::set<NeoCore::TypeId> seen) {
-                if (!seen.insert(owner).second) return;
-                const auto& types = document.schema.Types();
-                for (const NeoCore::HostBinding& method : document.schema.Bindings())
-                {
-                    if (method.ownerType != owner) continue;
-                    if (method.kind == NeoCore::HostBindingKind::Getter && types.Get(method.returnType).kind == NeoCore::TypeKind::Native)
-                        addHost(path + "." + method.name, method.returnType, seen);
-                    if (method.kind != NeoCore::HostBindingKind::Method) continue;
-                    BuiltinInfo info; info.module = path; info.name = method.name;
-                    info.ret = types.DiagnosticName(method.returnType); info.argCount = static_cast<int>(method.parameters.size());
-                    for (std::size_t i = 0; i < method.parameters.size(); ++i)
-                    {
-                        std::string parameter = i < method.parameterModes.size() && method.parameterModes[i] == NeoCore::ApiParameterMode::Out ? "out " : "";
-                        parameter += (!method.parameterEnums.empty() && !method.parameterEnums[i].empty()
-                            ? method.parameterEnums[i] : types.DiagnosticName(method.parameters[i])) + " "
-                            + (i < method.parameterNames.size() && !method.parameterNames[i].empty() ? method.parameterNames[i] : "arg" + std::to_string(i + 1));
-                        const std::size_t first = method.parameters.size() - method.parameterDefaults.size();
-                        if (i >= first) parameter += " = " + method.parameterDefaults[i - first];
-                        info.params.push_back(parameter);
-                    }
-                    builtins.push_back(info);
-                }
-            };
-            for (const NeoCore::HostGlobal& global : document.schema.Globals()) addHost(global.name, global.type, {});
             host.reset(new ConsoleHost(document,implementationPath,resourceRoot));
         }
     }
@@ -1389,20 +1140,6 @@ public:
         static const NeoCore::ModuleEnumHints empty;
         const auto found = enumHintsByRoot.find(uri);
         return found == enumHintsByRoot.end() ? empty : found->second;
-    }
-
-    std::vector<BuiltinInfo> DocumentBuiltins(const NeoCore::StaticEditorContext& context) const
-    {
-        std::vector<BuiltinInfo> result = builtins;
-        for (const auto& declaration : context.declarations)
-        {
-            if (!declaration.function) continue;
-            BuiltinInfo info;
-            info.name = declaration.name; info.ret = declaration.type; info.params = declaration.parameters;
-            info.argCount = static_cast<int>(info.params.size());
-            result.push_back(std::move(info));
-        }
-        return result;
     }
 
     void PublishDiagnosticTarget(const std::string& target)
@@ -1420,22 +1157,88 @@ public:
             if (!values.empty()) values += ",";
             values += diagnostic;
         }
+        const auto current = documents.find(target);
+        const auto version = current == documents.end() ? "" : ",\"version\":" + std::to_string(current->second.Version());
         DapSendMessage("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"" +
-            JsonEscape(target) + "\",\"diagnostics\":[" + values + "]}}");
+            JsonEscape(target) + "\"" + version + ",\"diagnostics\":[" + values + "]}}");
+    }
+
+    // 후보 경로도 저장해 디스크보다 우선하는 새 문서와 이전에 실패한 가져오기를 모두 갱신한다.
+    void Refresh(const std::string& uri)
+    {
+        deferred.erase(uri);
+        const auto path = ConsoleModuleSourceName(UriPath(uri));
+        for (auto& open : documents)
+        {
+            if (open.first != uri)
+            {
+                if (!dependencies[open.first].count(path)) continue;
+                open.second.Invalidate();
+            }
+            PublishDiagnostics(open.first);
+        }
+    }
+
+    // 멤버 이름을 연속 입력하면 마지막 편집 뒤에 한 번만 컴파일 진단을 계산한다.
+    void FlushDiagnostics()
+    {
+        const auto now = std::chrono::steady_clock::now();
+        for (auto it = deferred.begin(); it != deferred.end(); )
+        {
+            if (it->second > now) { ++it; continue; }
+            const auto uri = it++->first;
+            Refresh(uri);
+        }
+    }
+
+    bool ChangeDocument(const std::string& uri, yyjson_val* document, yyjson_val* changes, bool& memberEdit)
+    {
+        const auto found = documents.find(uri);
+        if (found == documents.end() || !yyjson_arr_size(changes)) return false;
+        auto& doc = found->second;
+        const std::int64_t version = JsonMember(document, "version") ? JsonInt(document, "version") : doc.Version() + 1;
+        if (version <= doc.Version()) return false;
+        const auto count = yyjson_arr_size(changes);
+        std::string edited;
+        if (count > 1) edited = doc.Text();
+        // 변경 여러 개는 앞선 변경을 반영한 좌표다. 하나라도 잘못되면 부분 적용하지 않는다.
+        for (std::size_t i = 0; i < count; ++i)
+        {
+            const auto& source = count == 1 ? doc.Text() : edited;
+            auto* change = yyjson_arr_get(changes, i);
+            if (!yyjson_is_str(JsonMember(change, "text"))) return false;
+            const auto text = JsonString(change, "text");
+            std::size_t begin = 0, end = source.size();
+            if (auto* range = JsonMember(change, "range"))
+            {
+                const auto pos = [&](const char* key) {
+                    auto* p = JsonMember(range, key);
+                    return LspCursor(source, JsonInt(p, "line", -1), JsonInt(p, "character", -1));
+                };
+                begin = pos("start"); end = pos("end");
+                if (begin > end || end > source.size()) return false;
+            }
+            if (count == 1) return doc.Change(begin, end, text, version, &memberEdit);
+            edited.replace(begin, end - begin, text);
+        }
+        return doc.Change(0, doc.Text().size(), edited, version);
     }
 
     void PublishDiagnostics(const std::string& uri)
     {
         const auto current = documents.find(uri);
         if (current == documents.end()) return;
-        std::map<std::string, std::string> overlays;
-        for (const auto& document : documents) overlays[ConsoleModuleSourceName(UriPath(document.first))] = document.second;
+        std::map<std::string, const std::string*> overlays;
+        for (const auto& document : documents) overlays[ConsoleModuleSourceName(UriPath(document.first))] = &document.second.Text();
         const std::string path = ConsoleModuleSourceName(UriPath(uri));
         if (path.empty()) return;
+        auto& imports = dependencies[uri];
+        imports.clear();
+        if (!implementationPath.empty()) imports.insert(implementationPath);
         NeoCore::ModuleBundle bundle;
         NeoCore::Error error;
         NeoCore::ModuleLoader loader = [&](const std::string& name, const std::string& importer, NeoCore::ModuleSource& result, NeoCore::Error& failure)
-        { return LoadModule(name, importer, "", result, failure, &overlays); };
+        { return LoadModule(name, importer, "", result, failure, &overlays, &imports); };
         std::vector<std::string> external;
         if (host)
         {
@@ -1443,12 +1246,12 @@ public:
             for (const auto& type:host->Schema().Types().NamedTypes())
                 if (host->Schema().Types().Get(type.second).kind != NeoCore::TypeKind::Enum) external.push_back(type.first);
         }
-        std::string bundleSource=current->second, bundlePath=path;
+        std::string bundleSource=current->second.Text(), bundlePath=path;
         if (!implementationPath.empty())
         {
             const auto overlay=overlays.find(implementationPath);
             std::string implementationSource;
-            if (overlay!=overlays.end()) implementationSource=overlay->second;
+            if (overlay!=overlays.end()) implementationSource=*overlay->second;
             else if (!ReadSource(implementationPath,implementationSource))
             {
                 error.message="cannot read host implementation: "+implementationPath;
@@ -1467,9 +1270,9 @@ public:
             bundleSource="import __console_host_impl;\nimport __console_host_app;\n";
         }
         // 호스트 구현을 합친 임시 진입점 대신 실제로 편집 중인 파일의 공개 범위와 별칭을 사용한다.
-        NeoCore::ModuleEnumHints& enums = enumHintsByRoot[uri];
+        NeoCore::ModuleEnumHints enums;
         enums.sourceName = path;
-        if (!error.ok()) { enums.members.clear(); enums.functionResults.clear(); }
+        if (!error.ok()) enums.Clear();
         if (error.ok() && NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
             external, nullptr, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums, symbols.get()))
         {
@@ -1489,6 +1292,12 @@ public:
                 }
             }
         }
+        auto& previousHints = enumHintsByRoot[uri];
+        if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
+            previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||
+            previousHints.globals != enums.globals)
+            current->second.Invalidate();
+        previousHints = std::move(enums);
         std::set<std::string> affected;
         for (const auto& previous : diagnosticsByRoot[uri]) affected.insert(previous.first);
         diagnosticsByRoot[uri].clear();
@@ -1504,7 +1313,7 @@ public:
             std::string target = PathUri(diagnostic.sourceName.empty() ? path : diagnostic.sourceName);
             std::string source;
             for (const auto& document : documents)
-                if (ConsoleModuleSourceName(UriPath(document.first)) == diagnostic.sourceName) { target = document.first; source = document.second; break; }
+                if (ConsoleModuleSourceName(UriPath(document.first)) == diagnostic.sourceName) { target = document.first; source = document.second.Text(); break; }
             if (source.empty()) ReadSource(diagnostic.sourceName, source);
             if (diagnostic.sourceName == path) target = uri;
             affected.insert(target);
@@ -1528,144 +1337,43 @@ public:
 		DapSendMessage(os.str());
 	}
 
-    std::string BuildCompletionResult(const std::string& uri, const NeoCore::StaticEditorContext& context)
+    std::string BuildCompletionResult(const NeoCore::StaticEditorContext& context)
     {
-        const auto available = DocumentBuiltins(context);
-        const std::string module = LspOwnerBefore(context.words, context.words.size());
-        const std::string& prefix = context.prefix;
-        // 열거형 상수는 타입 이름으로만 찾는다. 인스턴스의 타입 치환은 메서드 조회에만 쓴다.
-        const LspReceiver receiver(context, module, context.words.size());
-
-		std::ostringstream os;
-		os << "{\"isIncomplete\":false,\"items\":[";
-		bool first = true;
-		std::set<std::string> emitted;
-        if (!receiver.member)
-            for (const auto& type : hostEnums.members)
-                if (LspStartsWith(type.first, prefix))
-                    AppendLspCompletionItem(os, first, emitted, type.first, 13, "enum " + type.first);
-        const auto predefined = hostEnums.members.find(module);
-        if (predefined != hostEnums.members.end())
-            for (const auto& member : predefined->second)
-                if (LspStartsWith(member, prefix))
-                    AppendLspCompletionItem(os, first, emitted, member, 20, module + "." + member);
-        const auto& enums = EnumHints(uri).members;
-        for (const auto& type : enums)
+        std::ostringstream os;
+        os << "{\"isIncomplete\":false,\"items\":[";
+        for (std::size_t i = 0; i < context.candidates.size(); ++i)
         {
-            std::string owner, name;
-            SplitLspName(type.first, owner, name);
-            if ((!receiver.member || !module.empty()) && owner == module && LspStartsWith(name, prefix))
-                AppendLspCompletionItem(os, first, emitted, name, 13, "enum " + type.first);
+            const auto& item = context.candidates[i];
+            if (i) os << ",";
+            const auto label = JsonEscape(item.name);
+            os << "{\"label\":\"" << label << "\",\"kind\":" << item.kind
+               << ",\"detail\":\"" << JsonEscape(item.detail) << "\",\"insertText\":\"" << label << "\"}";
         }
-        const auto enumeration = enums.find(module);
-        if (enumeration != enums.end())
-            for (const auto& member : enumeration->second)
-                if (LspStartsWith(member, prefix))
-                    AppendLspCompletionItem(os, first, emitted, member, 20, module + "." + member);
-		if (receiver.member)
-		{
-			for (const BuiltinInfo& info : available)
-			{
-				if (receiver.Matches(info) && LspStartsWith(info.name, prefix))
-					AppendLspCompletionItem(os, first, emitted, info.name, 3, BuildLspFunctionDetail(info));
-			}
+        os << "]}";
+        return os.str();
+    }
 
-		}
-		else
-		{
-			static const char* keywords[] = {
-				"int", "float", "bool", "string", "void", "struct", "enum", "fn", "list", "map", "array", "array32", "set", "Vector2", "Vector3", "Vector4", "Quaternion",
-                "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "export", "if", "else", "switch", "case", "default", "while", "for", "foreach", "in", "continue", "break", "return",
-				"true", "false", "null", "import", "public", "const", "yield", "sleep"
-			};
-			for (const char* keyword : keywords)
-			{
-				if (LspStartsWith(keyword, prefix))
-					AppendLspCompletionItem(os, first, emitted, keyword, 14, "NeoCore keyword");
-			}
-
-			std::set<std::string> modules;
-			for (const BuiltinInfo& info : available)
-			{
-				if (info.module.empty())
-				{
-					if (LspStartsWith(info.name, prefix))
-						AppendLspCompletionItem(os, first, emitted, info.name, 3, BuildLspFunctionDetail(info));
-				}
-				else if (NeoCore::IsCoreApiModule(info.module))
-					modules.insert(info.module);
-			}
-			for (const std::string& builtinModule : modules)
-			{
-				if (LspStartsWith(builtinModule, prefix))
-					AppendLspCompletionItem(os, first, emitted, builtinModule, 9, "NeoCore module");
-			}
-
-            for (const auto& variable : context.variables)
-                if (LspStartsWith(variable.first, prefix))
-                    AppendLspCompletionItem(os, first, emitted, variable.first, 6, variable.second.type + " " + variable.first);
-		}
-		os << "]}";
-		return os.str();
-	}
-
-    std::string BuildSignatureHelpResult(const std::string& uri, const NeoCore::StaticEditorContext& context)
+    std::string BuildSignatureHelpResult(const NeoCore::StaticEditorContext& context)
     {
-        int activeParameter = 0;
-        auto available = DocumentBuiltins(context);
-        for (const auto& type : hostEnumNames)
-            AddBuiltin(available, "", type, type, {"int value"});
-        for (const auto& type : EnumHints(uri).members)
+        const auto& info = context.signature;
+        if (info.name.empty()) return "null";
+        std::ostringstream os;
+        os << "{\"signatures\":[{\"label\":\"" << JsonEscape(info.detail) << "\",\"parameters\":[";
+        for (size_t i = 0; i < info.parameters.size(); ++i)
         {
-            std::string owner, name;
-            SplitLspName(type.first, owner, name);
-            AddBuiltin(available, owner, name, type.first, {"int value"});
+            if (i > 0) os << ",";
+            os << "{\"label\":\"" << JsonEscape(info.parameters[i]) << "\"}";
         }
-        const BuiltinInfo* info = FindLspSignature(available, context, activeParameter);
-		if (info == nullptr)
-			return "null";
+        os << "]}],\"activeSignature\":0,\"activeParameter\":" << context.activeParameter << "}";
+        return os.str();
+    }
 
-		std::ostringstream os;
-		os << "{\"signatures\":[{\"label\":\"" << JsonEscape(BuildLspFunctionDetail(*info)) << "\",\"parameters\":[";
-		for (size_t i = 0; i < info->params.size(); ++i)
-		{
-			if (i > 0)
-				os << ",";
-			os << "{\"label\":\"" << JsonEscape(info->params[i]) << "\"}";
-		}
-		os << "]}],\"activeSignature\":0,\"activeParameter\":" << activeParameter << "}";
-		return os.str();
-	}
-
-    std::string BuildHoverResult(const std::string& uri, const NeoCore::StaticEditorContext& context)
+    std::string BuildHoverResult(const NeoCore::StaticEditorContext& context)
     {
-        const std::string& name = context.identifier;
-        if (name.empty()) return "null";
-        const std::string owner = LspOwnerBefore(context.words, context.words.size());
-        std::string detail;
-        const auto variable = context.variables.find(name);
-        const LspReceiver receiver(context, owner, context.words.size());
-        if (!receiver.member && variable != context.variables.end()) detail = variable->second.type + " " + name;
-        else
-        {
-            for (const BuiltinInfo& info : DocumentBuiltins(context))
-                if (receiver.Matches(info) && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
-        }
-        if (detail.empty() && !receiver.variable && (!receiver.member || !owner.empty()))
-        {
-            const auto& enums = hostEnums.members.count(owner.empty() ? name : owner)
-                ? hostEnums.members : EnumHints(uri).members;
-            const std::string fullName = owner.empty() ? name : owner + "." + name;
-            if (enums.count(fullName)) detail = "enum " + fullName;
-            const auto enumeration = enums.find(owner);
-            if (enumeration != enums.end() &&
-                std::find(enumeration->second.begin(), enumeration->second.end(), name) != enumeration->second.end())
-                detail = fullName;
-        }
-        if (detail.empty()) return "null";
+        if (context.hover.empty()) return "null";
         if (!markdownHover)
-            return "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"" + JsonEscape(detail) + "\"}}";
-        return "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```neocore\\n" + JsonEscape(detail) + "\\n```\"}}";
+            return "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"" + JsonEscape(context.hover) + "\"}}";
+        return "{\"contents\":{\"kind\":\"markdown\",\"value\":\"```neocore\\n" + JsonEscape(context.hover) + "\\n```\"}}";
     }
 
     void SendError(const std::string& id, int code, const std::string& message)
@@ -1723,34 +1431,32 @@ public:
                     if (std::string(format) == "plaintext") break;
                 }
             }
-            SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":1,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
+            SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
         }
         else if (method == "textDocument/didOpen")
         {
             if (HasScriptExtension(UriPath(uri)))
             {
-                documents[uri] = JsonString(document, "text");
-                for (const auto& open : documents) PublishDiagnostics(open.first);
+                documents[uri].Open(JsonString(document, "text"), JsonInt(document, "version"));
+                Refresh(uri);
             }
         }
         else if (method == "textDocument/didChange")
         {
-            yyjson_val* changes = JsonMember(params, "contentChanges");
-            for (size_t i = 0; i < yyjson_arr_size(changes); ++i)
-            {
-                yyjson_val* change = yyjson_arr_get(changes, i);
-                if (documents.count(uri) && !JsonMember(change, "range")) documents[uri] = JsonString(change, "text");
-            }
-            for (const auto& open : documents) PublishDiagnostics(open.first);
+            bool memberEdit = false;
+            if (!ChangeDocument(uri, document, JsonMember(params, "contentChanges"), memberEdit)) return;
+            if (memberEdit) deferred[uri] = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+            else Refresh(uri);
         }
         else if (method == "textDocument/didClose")
         {
             documents.erase(uri);
+            dependencies.erase(uri);
             enumHintsByRoot.erase(uri);
             const auto previous = diagnosticsByRoot[uri];
             diagnosticsByRoot.erase(uri);
             for (const auto& target : previous) PublishDiagnosticTarget(target.first);
-            for (const auto& open : documents) PublishDiagnostics(open.first);
+            Refresh(uri);
         }
         else if (method == "textDocument/completion" || method == "textDocument/signatureHelp" || method == "textDocument/hover")
         {
@@ -1759,20 +1465,23 @@ public:
             const bool signature = method == "textDocument/signatureHelp";
             const auto current = documents.find(uri);
             const std::size_t cursor = current == documents.end() ? std::string::npos :
-                LspCursor(current->second, JsonInt(position, "line", -1), JsonInt(position, "character", -1));
+                LspCursor(current->second.Text(), JsonInt(position, "line", -1), JsonInt(position, "character", -1));
             NeoCore::StaticEditorContext context;
-            std::set<std::string> externalEnums = hostEnumNames;
-            for (const auto& type : EnumHints(uri).members)
-                if (type.first.find('.') != std::string::npos) externalEnums.insert(type.first);
-            if (cursor == std::string::npos || !NeoCore::AnalyzeStaticEditor(current->second, cursor,
-                externalEnums, signature, context, EnumHints(uri).functionResults))
+            NeoCore::StaticEditorInputs inputs;
+            inputs.modules = &EnumHints(uri);
+            inputs.predefinedEnums = &hostEnums.members;
+            inputs.host = host ? &host->Schema() : nullptr;
+            if (cursor == std::string::npos ||
+                (JsonMember(document, "version") && JsonInt(document, "version") != current->second.Version()) ||
+                !current->second.Analyze(cursor, signature, context, inputs))
                 SendResponse(id, completion ? "{\"isIncomplete\":false,\"items\":[]}" : "null");
-            else if (completion) SendResponse(id, BuildCompletionResult(uri, context));
-            else if (signature) SendResponse(id, BuildSignatureHelpResult(uri, context));
-            else SendResponse(id, BuildHoverResult(uri, context));
+            else if (completion) SendResponse(id, BuildCompletionResult(context));
+            else if (signature) SendResponse(id, BuildSignatureHelpResult(context));
+            else SendResponse(id, BuildHoverResult(context));
         }
         else if (method == "shutdown" && request)
         {
+            deferred.clear();
             phase = Phase::Shutdown;
             SendResponse(id, "null");
         }
@@ -1788,9 +1497,16 @@ int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostI
 	_setmode(_fileno(stdout), _O_BINARY);
 #endif
 	NeoLspSession session(hostSchema,hostImplementation,resourceRoot,diagnosticLimit);
-	std::string body;
-	while (!session.terminated && DapReadMessage(body))
-		session.Handle(body);
+    DapInput input;
+    std::string body;
+    while (!session.terminated)
+    {
+        session.FlushDiagnostics();
+        const int state = input.Poll(body, session.deferred.empty());
+        if (state < 0) break;
+        if (state > 0) session.Handle(body);
+        else if (!session.deferred.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
 	return session.exitCode;
 }
 

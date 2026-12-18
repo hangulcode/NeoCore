@@ -204,6 +204,8 @@ class NeoCoreLanguageClient {
     this.buffer = Buffer.alloc(0);
     this.nextRequestId = 1;
     this.pendingRequests = new Map();
+    this.incremental = false;
+    this.documentEpoch = 0;
   }
 
   start() {
@@ -226,7 +228,10 @@ class NeoCoreLanguageClient {
     this.process.on("exit", () => this.onExit());
     this.process.on("error", () => this.onExit());
     this.request("initialize", { processId: process.pid, rootUri: null, capabilities: { textDocument: { hover: { contentFormat: ["markdown", "plaintext"] } } } })
-      .then(() => this.notify("initialized", {}));
+      .then((result) => {
+        this.incremental = result?.capabilities?.textDocumentSync === 2;
+        this.notify("initialized", {});
+      });
     return true;
   }
 
@@ -264,7 +269,7 @@ class NeoCoreLanguageClient {
       try {
         const message = JSON.parse(text);
         if (message.method === "textDocument/publishDiagnostics") {
-          setLspDiagnostics(message.params);
+          if (this === languageClient) setLspDiagnostics(message.params);
           continue;
         }
         if (message && Object.prototype.hasOwnProperty.call(message, "id")) {
@@ -320,6 +325,7 @@ class NeoCoreLanguageClient {
   }
 
   openDocument(document) {
+    ++this.documentEpoch;
     this.notify("textDocument/didOpen", {
       textDocument: {
         uri: document.uri.toString(),
@@ -330,35 +336,51 @@ class NeoCoreLanguageClient {
     });
   }
 
-  changeDocument(document) {
+  changeDocument(document, changes) {
+    ++this.documentEpoch;
+    const incremental = this.incremental && changes?.length && changes.every(change => change.range);
+    const contentChanges = incremental
+      ? [...changes].sort((a, b) => b.rangeOffset - a.rangeOffset).map(({ range, text }) => ({
+          range: {
+            start: { line: range.start.line, character: range.start.character },
+            end: { line: range.end.line, character: range.end.character }
+          }, text
+        }))
+      : [{ text: document.getText() }];
     this.notify("textDocument/didChange", {
       textDocument: { uri: document.uri.toString(), version: document.version },
-      contentChanges: [{ text: document.getText() }]
+      contentChanges
     });
   }
 
   closeDocument(document) {
+    ++this.documentEpoch;
     this.notify("textDocument/didClose", {
       textDocument: { uri: document.uri.toString() }
     });
   }
 
-  async completion(document, position) {
-    const result = await this.request("textDocument/completion", {
-      textDocument: { uri: document.uri.toString() },
+  async query(method, document, position) {
+    const version = document.version;
+    const epoch = this.documentEpoch;
+    const result = await this.request("textDocument/" + method, {
+      textDocument: { uri: document.uri.toString(), version },
       position: { line: position.line, character: position.character }
     });
+    return epoch === this.documentEpoch && document.version === version && !document.isClosed ? result : undefined;
+  }
+
+  async completion(document, position) {
+    const result = await this.query("completion", document, position);
     return result && Array.isArray(result.items) ? result.items : [];
   }
 
   signatureHelp(document, position) {
-    return this.request("textDocument/signatureHelp", {
-      textDocument: { uri: document.uri.toString() },
-      position: { line: position.line, character: position.character }
-    });
+    return this.query("signatureHelp", document, position);
   }
 
   dispose() {
+    ++this.documentEpoch;
     if (!this.process) {
       return;
     }
@@ -440,6 +462,10 @@ function toSignatureHelp(result) {
 
 function setLspDiagnostics(params) {
   if (!lspDiagnostics || !params?.uri) return;
+  if (params.version !== undefined) {
+    const open = vscode.workspace.textDocuments.find(doc => doc.uri.toString() === params.uri);
+    if (open && open.version !== params.version) return;
+  }
   const diagnostics = (params.diagnostics || []).map((item) => {
     const start = item.range.start;
     const end = item.range.end;
@@ -520,9 +546,7 @@ function activate(context) {
       async provideHover(document, position) {
         const client = startLanguageClient(context);
         if (!client) return undefined;
-        const result = await client.request("textDocument/hover", {
-          textDocument: { uri: document.uri.toString() }, position: { line: position.line, character: position.character }
-        });
+        const result = await client.query("hover", document, position);
         return result?.contents?.value ? new vscode.Hover(new vscode.MarkdownString(result.contents.value)) : undefined;
       }
     })
@@ -538,7 +562,7 @@ function activate(context) {
     vscode.workspace.onDidChangeTextDocument((event) => {
       if (isNeoCoreDocument(event.document)) {
         debugDiagnostics.delete(event.document.uri);
-        languageClient?.changeDocument(event.document);
+        languageClient?.changeDocument(event.document, event.contentChanges);
       }
     })
   );
@@ -575,16 +599,21 @@ function activate(context) {
       }
     })
   );
+  function restartLanguageClient() {
+    languageClient?.dispose();
+    languageClient = undefined;
+    lspDiagnostics.clear();
+    debugDiagnostics.clear();
+    startLanguageClient(context);
+  }
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (!event.affectsConfiguration("neoCore")) return;
-      if (languageClient) languageClient.dispose();
-      languageClient = undefined;
-      lspDiagnostics.clear();
-      debugDiagnostics.clear();
-      startLanguageClient(context);
+      if (event.affectsConfiguration("neoCore")) restartLanguageClient();
     })
   );
+  if (vscode.workspace.onDidChangeWorkspaceFolders) {
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(restartLanguageClient));
+  }
   startLanguageClient(context);
 }
 

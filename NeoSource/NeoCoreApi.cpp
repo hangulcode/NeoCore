@@ -397,10 +397,10 @@ std::string FormatApiType(std::uint32_t index)
     return text;
 }
 
-std::string FormatApiParameter(const ApiParameter& parameter)
+std::string FormatApiParameter(const ApiParameter& parameter, const std::string& resolvedType)
 {
     std::string text = parameter.mode == ApiParameterMode::Out ? "out " : "";
-    text += FormatApiType(parameter.type) + " " + parameter.name;
+    text += (resolvedType.empty() ? FormatApiType(parameter.type) : resolvedType) + " " + parameter.name;
     if (!parameter.defaultExpression.empty()) text += " = " + parameter.defaultExpression;
     else if (parameter.optional) text += " (optional)";
     return text;

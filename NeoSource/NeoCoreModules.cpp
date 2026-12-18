@@ -257,8 +257,9 @@ struct Unit
     std::set<std::size_t> fieldNames, strippedExports;
     // 공개·비공개 타입 이름의 토큰 번호를 진단과 편집기에서 재사용한다.
     std::vector<std::size_t> typeNames;
-    // 편집기에서만 공개 함수의 반환 타입 시작과 이름 위치를 보관한다.
-    std::vector<std::pair<std::size_t, std::size_t>> publicFunctions;
+    // 공개 선언과 필드의 타입 시작과 이름 위치를 편집기에서만 보관한다.
+    std::vector<std::pair<std::size_t, std::size_t>> publicDeclarations;
+    std::map<std::size_t, std::vector<std::pair<std::size_t, std::size_t>>> publicFields;
     std::vector<unsigned char> actions;
     std::map<std::size_t, std::string> memberNames;
     std::string prefix, diagnosticName;
@@ -360,7 +361,7 @@ static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
         symbols.table ? &symbols : nullptr);
 }
 
-static void Analyze(Unit& unit, bool collectFunctions)
+static void Analyze(Unit& unit, bool collectPublic)
 {
     if (unit.tokens.capacity() > unit.tokens.size() + unit.tokens.size() / 4 + 16)
         std::vector<Token>(unit.tokens).swap(unit.tokens);
@@ -446,7 +447,9 @@ static void Analyze(Unit& unit, bool collectFunctions)
                 std::size_t field = name + 3;
                 while (field < tokens.size() && !At(tokens, field, "}"))
                 {
+                    const auto start = field;
                     if (!SkipType(tokens, field) || field >= tokens.size() || !tokens[field].identifier) break;
+                    if (collectPublic && publicSymbol) unit.publicFields[name + 1].emplace_back(start, field);
                     unit.fieldNames.insert(field++);
                     // 필드 기본값 식은 그대로 두고 건너뛴다. 식 안의 const 이름은 일반 식별자처럼 모듈 접두사를 받는다.
                     if (At(tokens, field, "="))
@@ -469,8 +472,8 @@ static void Analyze(Unit& unit, bool collectFunctions)
             else if (SkipType(tokens, name) && name < tokens.size() && tokens[name].identifier &&
                 (At(tokens, name + 1, "(") || At(tokens, name + 1, "=") || At(tokens, name + 1, ";")))
             {
-                if (collectFunctions && publicSymbol && At(tokens, name + 1, "("))
-                    unit.publicFunctions.emplace_back(typeBegin, name);
+                if (collectPublic && publicSymbol)
+                    unit.publicDeclarations.emplace_back(typeBegin, name);
                 unit.symbols[tokens[name].Text()] = publicSymbol;
                 unit.strippedExports.insert(exports.begin(), exports.end());
                 i = name;
@@ -676,7 +679,7 @@ public:
                 CollectEditorHints(current, "", *enumHints);
                 for (const Import& import : current.imports)
                     if (!import.builtin && import.target < units_.size())
-                        CollectEditorHints(*units_[import.target], import.alias + ".", *enumHints);
+                        CollectEditorHints(*units_[import.target], import.alias + ".", *enumHints, &current);
                 if (current.editorError) throw *current.editorError;
             }
         }
@@ -809,29 +812,108 @@ private:
     std::size_t diagnosticLimit_;
     std::string privateEntrySource_;
 
-    static void CollectEditorHints(const Unit& unit, const std::string& prefix, ModuleEnumHints& hints)
+    // 다른 파일의 별칭을 현재 범위의 별칭으로 잘못 해석하지 않는다.
+    typedef std::map<std::string, std::string> EditorAliases;
+    static std::string EditorType(const Unit& unit, const std::string& prefix, const EditorAliases& aliases,
+        std::size_t begin, std::size_t end)
     {
-        for (const auto& function : unit.publicFunctions)
+        std::string type;
+        for (std::size_t i = begin; i < end; ++i)
         {
-            std::string result;
-            for (std::size_t i = function.first; i < function.second; ++i)
+            const Token& part = unit.tokens[i];
+            if (i + 2 < end && unit.tokens[i + 1].Is("."))
             {
-                const Token& part = unit.tokens[i];
-                // 다른 모듈의 별칭은 이 문서에서 같은 뜻이 아닐 수 있다.
-                if (part.Is(".")) { result.clear(); break; }
-                if (part.identifier && unit.symbols.count(part.Text())) result += prefix;
-                result.append(part.text, part.size);
+                const auto alias = aliases.find(part.Text());
+                if (alias == aliases.end()) return "";
+                type += alias->second + "." + unit.tokens[i + 2].Text();
+                i += 2;
+                continue;
             }
-            if (!result.empty()) hints.functionResults[prefix + unit.tokens[function.second].Text()] = std::move(result);
+            if (part.identifier && unit.symbols.count(part.Text())) type += prefix;
+            type.append(part.text, part.size);
+            if (part.Is(",")) type += " ";
+        }
+        return type;
+    }
+
+    static bool EditorParameters(const Unit& unit, const std::string& prefix, const EditorAliases& aliases, std::size_t i,
+        std::vector<std::string>& parameters)
+    {
+        const auto& tokens = unit.tokens;
+        while (!At(tokens, i, ")"))
+        {
+            const auto first = i;
+            if (!SkipType(tokens, i) || i >= tokens.size() || !tokens[i].identifier) return false;
+            const auto type = EditorType(unit, prefix, aliases, first, i);
+            if (type.empty()) return false;
+            parameters.push_back(type + " " + tokens[i++].Text());
+            if (At(tokens, i, "="))
+            {
+                const auto start = ++i;
+                int depth = 0;
+                for (; i < tokens.size(); ++i)
+                {
+                    if (!depth && (tokens[i].Is(",") || tokens[i].Is(")"))) break;
+                    if (tokens[i].Is("(") || tokens[i].Is("[") || tokens[i].Is("{")) ++depth;
+                    if (tokens[i].Is(")") || tokens[i].Is("]") || tokens[i].Is("}")) --depth;
+                }
+                if (i == start || depth) return false;
+                parameters.back() += " = " + unit.Source().substr(tokens[start].begin, tokens[i - 1].end - tokens[start].begin);
+            }
+            if (At(tokens, i, ",")) ++i;
+            else if (!At(tokens, i, ")")) return false;
+        }
+        return true;
+    }
+
+    static void CollectEditorHints(const Unit& unit, const std::string& prefix, ModuleEnumHints& hints,
+        const Unit* current = nullptr)
+    {
+        EditorAliases aliases;
+        if (current)
+            for (const auto& local : unit.imports)
+                if (!local.builtin && local.target != std::string::npos)
+                    for (const auto& visible : current->imports)
+                        if (!visible.builtin && visible.target == local.target)
+                        {
+                            aliases.emplace(local.alias, visible.alias);
+                            break;
+                        }
+        for (const auto& d : unit.publicDeclarations)
+        {
+            const auto type = EditorType(unit, prefix, aliases, d.first, d.second);
+            if (type.empty()) continue;
+            const auto name = prefix + unit.tokens[d.second].Text();
+            if (!At(unit.tokens, d.second + 1, "(")) hints.globals[name] = type;
+            else
+            {
+                hints.functionResults[name] = type;
+                std::vector<std::string> parameters;
+                if (EditorParameters(unit, prefix, aliases, d.second + 2, parameters))
+                    hints.functionParameters[name] = std::move(parameters);
+            }
         }
         for (std::size_t index : unit.typeNames)
         {
-            if (!unit.tokens[index - 1].Is("enum")) continue;
             const std::string name = unit.tokens[index].Text();
             if (!prefix.empty() && !unit.symbols.at(name)) continue;
-            auto& members = hints.members[prefix + name];
-            for (std::size_t i = index + 2; i < unit.tokens.size() && !unit.tokens[i].Is("}"); ++i)
-                if (unit.fieldNames.count(i)) members.push_back(unit.tokens[i].Text());
+            if (unit.tokens[index - 1].Is("enum"))
+            {
+                auto& members = hints.members[prefix + name];
+                for (std::size_t i = index + 2; i < unit.tokens.size() && !unit.tokens[i].Is("}"); ++i)
+                    if (unit.fieldNames.count(i)) members.push_back(unit.tokens[i].Text());
+            }
+            else if (!prefix.empty())
+            {
+                auto& fields = hints.structures[prefix + name];
+                const auto found = unit.publicFields.find(index);
+                if (found == unit.publicFields.end()) continue;
+                for (const auto& field : found->second)
+                {
+                    const auto type = EditorType(unit, prefix, aliases, field.first, field.second);
+                    if (!type.empty()) fields[unit.tokens[field.second].Text()] = type;
+                }
+            }
         }
     }
 
@@ -1215,7 +1297,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     const std::string* privateEntrySource, const ModuleCacheKey& cacheKey, ModuleEnumHints* enumHints,
     const StaticDefineTable* symbols)
 {
-    if (enumHints) { enumHints->members.clear(); enumHints->functionResults.clear(); }
+    if (enumHints) enumHints->Clear();
     result = ModuleBundle();
     error = Error();
     try

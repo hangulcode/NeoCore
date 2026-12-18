@@ -113,6 +113,6 @@ ApiCallSignature ResolveApiSignature(TypeRegistry& types, const ApiDeclaration& 
 // 표시용 문자열(예: "bool map.try_get(K key, out V value)").
 std::string FormatApiDeclaration(const ApiDeclaration& declaration);
 std::string FormatApiType(std::uint32_t node);
-std::string FormatApiParameter(const ApiParameter& parameter);
+std::string FormatApiParameter(const ApiParameter& parameter, const std::string& resolvedType = "");
 
 }

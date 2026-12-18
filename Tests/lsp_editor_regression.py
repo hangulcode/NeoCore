@@ -255,10 +255,10 @@ void C(){map<string,int> v={}; v.remove("""
     open_source(client, uri, source)
     for arg, owner, param, present, absent in (
         ("0", "list", "int index", "append", "keys"),
-        ('"before"', "map", "K key", "keys", "append"),
+        ('"before"', "map", "string key", "keys", "append"),
         ("1", "list", "int index", "append", "keys"),
-        ('"after"', "map", "K key", "keys", "append"),
-        ("", "map", "K key", "keys", "append"),
+        ('"after"', "map", "string key", "keys", "append"),
+        ("", "map", "string key", "keys", "append"),
     ):
         marker = "v.remove(" + arg if arg else "v={}; v.remove("
         offset = source.index(marker) + marker.index("remove")
@@ -281,7 +281,7 @@ void C(){map<string,int> v={}; v.remove("""
         else:
             result = after(client, uri, "signatureHelp", text, 'remove("part,')
             assert result and result["activeParameter"] == 0, result
-            assert "map.remove(K key)" in result["signatures"][0]["label"], result
+            assert "map.remove(string key)" in result["signatures"][0]["label"], result
 
 
 def check_member_tokens(client, uri):
@@ -342,14 +342,14 @@ def check_chained_receivers(client, uri):
         ('string s="x";print((true?s:"y").', 'find("1")', "string.find(string text)", "trim"),
         ("list<int> a=[1];print(a.concat(a).", "len()", "list.len()", "append"),
         ("list<int> a=[1];print((a).", "len()", "list.len()", "append"),
-        ("list<list<int>> rows=[[1]];print(rows[0].", "contains(1)", "list.contains(T value)", "append"),
+        ("list<list<int>> rows=[[1]];print(rows[0].", "contains(1)", "list.contains(int value)", "append"),
         ('map<string,list<int>> m={"k":[1]};print(m["k"].', "len()", "list.len()", "append"),
         ("struct Box{list<int> data;};Box b=Box([1]);print(b.data.", "len()", "list.len()", "append"),
         ("list<int> Make(){return [1];}print(Make().", "len()", "list.len()", "append"),
-        ("import system;set<int> a=set<int>();print(a.union(a).", "contains(1)", "set.contains(T value)", "add"),
+        ("import system;set<int> a=set<int>();print(a.union(a).", "contains(1)", "set.contains(int value)", "add"),
         ("import math;print(math.fixed(2.0,2).", 'find("1")', "string.find(string text)", "trim"),
         ("import system;print(system.utc_parts(0).", "len()", "map.len()", "keys"),
-        ("import system;list<int> xs=[1];print(system.set(xs).", "contains(1)", "set.contains(T value)", "union"),
+        ("import system;list<int> xs=[1];print(system.set(xs).", "contains(1)", "set.contains(int value)", "union"),
     ):
         for tail in ("", call.split("(")[0] + "(", call + ");"):
             source = prefix + tail
@@ -373,7 +373,7 @@ def check_indirect_signatures(client, root):
         ("fn(int)->int f=fn(int x)->int{return x;};print(f(", "1));", "int f(int)"),
         ("void F(fn(string,int)->int f){print(f(", '"a",1));}', "int f(string, int)"),
         ("import labels as p;print(p.Text().find(", '"a"));', "int string.find(string text)"),
-        ("import labels as p;print(p.IDs().contains(", "1));", "bool list.contains(T value)"),
+        ("import labels as p;print(p.IDs().contains(", "1));", "bool list.contains(int value)"),
         ("import labels as p;print(p.Private().find(", '"a"));', None),
         ("print(Unknown(", "1));", None),
     ):
@@ -476,6 +476,83 @@ def check_shared_module_read(client, root):
         client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}})
 
 
+def check_editor_api(client, root):
+    library = root / "annotations.nc"
+    library.write_text("public enum Ink{Black,White};public struct Label{string text;};"
+                       "public list<int> IDs(int limit = 10){return [limit];}int Private(){return 0;}", encoding="utf-8")
+    uri = (root / "details.nc").as_uri()
+    open_source(client, uri, "")
+
+    def query(source, method="completion"):
+        change_source(client, uri, source)
+        result = at_offset(client, uri, method, source, len(source))
+        return {i["label"]: i["detail"] for i in result["items"]} if method == "completion" else result
+
+    assert "string value" in query("map<string,int> m; m.keys().")["append"]
+    assert query("list<list<int>> groups; groups[0].")["pop"] == "int list.pop()"
+    assert "array32<int> src" in query("array32<int> a; a.clone().")["copy_from"]
+    help_info = query('map<string,int> m; m.try_get("id", ', "signatureHelp")
+    assert help_info["activeParameter"] == 1 and help_info["signatures"][0]["parameters"][1]["label"] == "out int value"
+    prefix = "import annotations as p; "
+    assert set(query(prefix + "p.")) == {"Ink", "Label", "IDs"}
+    assert query(prefix + "p.IDs(", "signatureHelp")["signatures"][0]["label"] == "list<int> p.IDs(int limit = 10)"
+    assert query(prefix + "p.IDs().")["pop"] == "int list.pop()"
+    assert set(query(prefix + "p.Ink.")) == {"Black", "White"}
+    assert query(prefix + "p.Label x;x.") == {"text": "string text"}
+    assert "trim" in query(prefix + "p.Label x;x.text.")
+    source = prefix + "p.IDs()."
+    assert "pop" in query(source)
+    open_source(client, library.as_uri(), 'public string IDs(){return "";}')
+    def labels():
+        return {i["label"] for i in at_offset(client, uri, "completion", source, len(source))["items"]}
+    assert "trim" in labels() and "pop" not in labels()
+    change_source(client, library.as_uri(), "public list<string> IDs(){return [];}")
+    assert "pop" in labels()
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": library.as_uri()}}})
+    assert query(source)["pop"] == "int list.pop()"
+    assert not query("import annotations as q; p.")
+    assert not query("p.")
+    (root / "renderer.nc").write_text("import annotations as a; public a.Label Make(a.Label x){return x;}", encoding="utf-8")
+    prefix = "import annotations as q; import renderer as r; "
+    assert query(prefix + "r.Make(", "signatureHelp")["signatures"][0]["label"] == "q.Label r.Make(q.Label x)"
+    assert query(prefix + "r.Make(q.Label()).") == {"text": "string text"}
+
+
+def check_incremental(client, root):
+    uri = (root / "incremental.nc").as_uri()
+    source = 'string s="😀"; import math; math.'
+    open_source(client, uri, source)
+    def pos(text):
+        return {"line": 0, "character": len(text.encode("utf-16-le")) // 2}
+    def change(version, edits):
+        client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": version},
+            "contentChanges": [{"range": {"start": pos(a), "end": pos(b)}, "text": t} for a, b, t in edits]}})
+    def labels():
+        return {i["label"] for i in at_offset(client, uri, "completion", source, len(source))["items"]}
+    assert "sin" in labels()
+    for version, char in enumerate("si", 2):
+        change(version, [(source, source, char)])
+        source += char
+        assert "sin" in labels() and all(name.startswith(source.split(".")[-1]) for name in labels())
+    client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                and m["params"]["uri"] == uri and m["params"].get("version") == 3)
+    change(2, [("", source, "unknown.")])
+    assert "sin" in labels()
+    stale = request(client, "textDocument/completion", {"textDocument": {"uri": uri, "version": 1}, "position": pos(source)})
+    assert stale["items"] == []
+    change(4, [("", source, "list<int> a;a."), ("list<int> a;a.", "list<int> a;a.", "ap")])
+    source = "list<int> a;a.ap"
+    assert labels() == {"append"}
+    change(5, [("", "list<int>", "string"), ("string a;a.", "string a;a.ap", "")])
+    source = "string a;a."
+    assert "trim" in labels() and "append" not in labels()
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}})
+    open_source(client, uri, "list<int> a;a.")
+    source = "list<int> a;a."
+    assert "append" in labels() and "trim" not in labels()
+
+
 def check_hover_formats(exe, root):
     uri = (root / "format.nc").as_uri()
     source = "import math; float speed = math.sqrt(4.0); print(speed);"
@@ -502,6 +579,8 @@ def main(exe):
         client = Session(exe, "--lsp", root)
         try:
             request(client, "initialize", {"capabilities": {}})
+            check_editor_api(client, root)
+            check_incremental(client, root)
             check_scopes(client, (root / "scopes.nc").as_uri())
             check_unfinished_scope(client, (root / "scopes.nc").as_uri())
             check_discarded_branches(client, (root / "branches.nc").as_uri())

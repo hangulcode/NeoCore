@@ -319,6 +319,25 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     require(result.returncode == 1 and result.stderr.count("check.nc:") == 2, "CLI diagnostic limit: " + result.stderr)
     diagnostics = lsp(schema, plain, 'Services.Log("ok");Services.UserData.SetInt("x",KEY_TEST);')
     require(not diagnostics, "LSP accepts actual host schema and defines: " + repr(diagnostics))
+    scene_schema = root / "scene.json"
+    scene = json.loads(schema.read_text(encoding="utf-8-sig"))
+    ids = {t["name"]: i for i, t in enumerate(scene["types"])}
+    resource = scene["types"][ids["Resource"]]
+    resource["name"] = "Scene"
+    next(m for m in scene["members"] if m["name"] == "Resource")["name"] = "Scene"
+    scene["members"].append({"owner": ids["Resource"], "name": "Find", "kind": "method", "event": "",
+                             "returnType": ids["GameObject"],
+                             "parameters": [ids["string"]],
+                             "parameterNames": ["name"]})
+    scene_schema.write_text(json.dumps(scene), encoding="utf-8")
+    for text, name in (("Services.", "Scene"), ("Services.Scene.", "Find"),
+                       ('Services.Scene.Find("Tree").', "Name"), ('Services.Scene.Find("Tree").Name.', "trim"),
+                       ("void F(){list<int> Services=[];Services.", "append")):
+        _, items = lsp(scene_schema, plain, text, query=("completion", len(text)))
+        require(name in {i["label"] for i in items["items"]}, text + name)
+    text = "Services.Scene.Find("
+    _, info = lsp(scene_schema, plain, text, query=("signatureHelp", len(text)))
+    require(info and info["signatures"][0]["label"] == "GameObject Services.Scene.Find(string name)", "host signature")
     enum_schema = root / "enum.json"
     document = json.loads(schema.read_text(encoding="utf-8-sig"))
     document["version"] = max(3, document["version"])

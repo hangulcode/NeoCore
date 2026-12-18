@@ -237,6 +237,7 @@ variable snapshots. Details: [Embedding](docs/Embedding.md),
 | Document or tool | Status |
 | --- | --- |
 | [Architecture](docs/Architecture.md) | Pipeline from source to execution, VM and API class relationship diagrams, source map; [Architecture.html](docs/Architecture.html) is the same content with page styling for local viewing |
+| [Editor analysis](docs/EditorAnalysis.md) | Completion, hover, signatures, document reuse and invalidation |
 | [Static language](docs/StaticTyping.md) | NeoCore rules, current scope, and remaining work |
 | [Typed host bindings](docs/HostBindings.md) | C++ schema, object IDs, property calls, and lifetime/reentry contract |
 | `NeoSource/NeoCore.h`, `neocore` | Static frontend entry points |

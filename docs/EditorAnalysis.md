@@ -1,0 +1,137 @@
+﻿# Editor analysis
+
+The [frontend API](../NeoSource/NeoCoreCompiler.h) supplies completion items,
+hover text and call signatures for embedded editors and the console language
+server. [NeoCoreEditor.cpp](../NeoSource/NeoCoreEditor.cpp) resolves candidates
+from the same declarations used for type checking. The server handles transport,
+file overlays, position conversion and presentation. The four
+[feature requests](editor-analysis-requests.md) share this implementation.
+
+## Query a document
+
+```cpp
+#include "NeoCoreCompiler.h"
+
+NeoCore::StaticEditorDocument doc;
+doc.Open("map<string,int> m; m.keys().", 1);
+NeoCore::StaticEditorInputs inputs;
+NeoCore::StaticEditorContext result;
+doc.Analyze(doc.Text().size(), false, result, inputs);
+const auto& receiver = result.receivers.at(result.words.size());
+std::string type = receiver.type;
+const auto end = doc.Text().size();
+doc.Change(end, end, "append(", 2);
+doc.Analyze(doc.Text().size(), true, result, inputs);
+std::string signature = result.signature.detail;
+```
+
+The first query returns `list<string>`. The second returns
+`void list.append(string value, int index (optional))`. Use
+`AnalyzeStaticEditor(source, cursor, {}, signatureHelp, result, {}, inputs)`
+for a fresh analysis. Existing calls with just the predefined type names and
+optional imported function results still work.
+
+- Pass UTF-8 byte offsets in the original source. Each result owns its strings.
+  A receiver key counts tokens up to and including the dot in `words`.
+  `type` preserves generic arguments and the distinction between `array`
+  and `array32`. `methodOwner` and `excludedApiFlags` retain the API filter.
+- For completion and hover, pass `false`. Read `candidates` and `hover`.
+  Each candidate has a name, kind, display detail and any parameter labels.
+  Kinds use the numeric values of LSP CompletionItemKind.
+- For signature help, pass `true`. Read `signature.detail`,
+  `signature.parameters` and the zero-based `activeParameter`. An empty
+  signature name means there is no known call. In `m.try_get("id", ` the
+  active parameter is 1 and its label is `out int value`.
+- Incomplete calls, indexing and field chains use the types that can be
+  established at the cursor. An unknown inner call hides the outer signature.
+  Comments suppress results. Strings suppress completion while preserving
+  the enclosing call for signature help.
+
+## Host and module inputs
+
+Set `inputs.host` to a read-only [HostSchema](HostBindings.md). The analyzer
+copies its type registry and follows registered globals, readable properties
+and method results. For example, if `Find` returns `GameObject` and `Name` is
+a string property, `Services.Scene.Find("Tree").Name.` offers string methods.
+No host object, VM, getter or binding callback is needed. While recovering
+from a conflicting declaration, the editor prefers the local type. The
+compiler still rejects declarations that hide host globals.
+
+For an import-aware query, set `ModuleEnumHints::sourceName` to the edited
+file's canonical name. Pass the hints to [BundleModules](../NeoSource/NeoCoreModules.h)
+and set `inputs.modules` to the resulting object. Resolve imports from open
+buffers before reading disk. Rebuild the hints after changes to imports or
+dependencies. A partially edited source may have usable hints even when
+bundling reports a diagnostic. Supply external enum member lists separately
+through `inputs.predefinedEnums`.
+
+For `import labels as p`, completion on `p.` exposes public functions,
+variables, constants, structures and enums. The editor preserves parameter
+names and defaults, follows `p.IDs().` through the public return type, and
+offers fields on a variable of type `p.Label`. A type from another dependency
+uses the caller's direct alias for that same resolved module. If no such
+alias exists, the dependent signature or field is omitted. Registered APIs
+preserve `out` labels. [User-defined functions](StaticTyping.md) still reject
+`out` declarations.
+
+## Reuse and invalidation
+
+Use one document per project and URI, with serialized access. Keep the input
+objects alive for their use by that document. Increment `inputs.revision` or
+call `Invalidate()` after in-place schema, module or predefined enum changes.
+The document also detects replaced input pointers and changes to host binding
+and global counts. Destroy the document on close. `Open` resets its contents,
+analysis state and counters.
+
+1. The first query builds a token table, comment ranges, declarations, type
+   registry and syntax tree. Further queries at that version share the tree
+   and look up the enclosing top-level statement and visible declarations.
+2. `Change(begin, end, replacement, version)` replaces the half-open byte
+   range. It rejects stale versions, reversed or out-of-bounds ranges and
+   offsets inside UTF-8 sequences. Supply complete text on resynchronization.
+3. A change confined to a known member name can keep the unfiltered candidate
+   list. For `math.` → `math.s` → `math.si`, the next completion filters
+   this list without parsing. The optional `memberEdit` output reports this
+   path. Moving outside the edited name or asking for a signature after the
+   edit rebuilds the tree on demand. Uncertain edits, changed declarations
+   and dependency invalidation discard cached results.
+4. `Stats()` reports full parses, tree reuses and candidate list reuses.
+   Asynchronous callers should discard results when the source version or
+   dependency revision has changed.
+
+The server accepts full text and ordered UTF-16 range edits. It tracks import
+search paths, including unresolved paths, so opening, editing or closing a
+dependency refreshes affected documents. Consecutive member edits defer
+compiler diagnostics until 120 ms after the last edit. Each diagnostic pass
+still checks the affected bundle. The VS Code client discards stale responses
+and restarts the session on workspace folder or NeoCore configuration changes.
+
+## Verification
+
+The `neocore_editor` CTest compares full and cached analysis, including cursor
+moves, prefix edits, types, signatures and active parameters. The LSP,
+headless host and VS Code regressions cover protocol behavior, overlays,
+schema traversal, UTF-16 ranges and late responses.
+
+### Long-document measurement
+
+The optional `neocore_editor --measure-full` and
+`neocore_editor --measure-cached` modes run the same sequence on a document
+with 1,000 functions and an initial length of 48,950 UTF-8 bytes. Each cycle
+queries a map, its second call argument, and the prefixes `math.`, `math.s`
+and `math.si`. Twenty cycles produce 100 requests. Returning to the map
+after the prefix edits triggers a fresh parse.
+
+| Analysis mode | Full parses | Tree reuses | Prefix reuses | p50 | p95 | Peak working set |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Fresh per request | 100 | 0 | 0 | 3.915 ms | 4.141 ms | 11.01 MiB |
+| Document reuse | 20 | 40 | 40 | 0.082 ms | 3.515 ms | 11.08 MiB |
+
+Measured locally on Windows x64 using Clang 23.1.8, Release, IPO off.
+The same executable ran in fresh processes in full, cached, cached, full
+order three times. The table reports the median of six runs per mode.
+Each run times just the analysis call with a steady clock. Source edits,
+transport, compiler diagnostics and UI work are outside the interval.
+Process peak working set was sampled with Windows GetProcessMemoryInfo
+every 4 ms. Both modes peaked near 11 MiB. These single-document results
+do not estimate the memory cost of keeping many documents open.

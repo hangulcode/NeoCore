@@ -5,6 +5,7 @@
 #include "NeoCoreDiagnostics.h"
 #include <string>
 #include <functional>
+#include <memory>
 #include <cstring>
 #include <unordered_map>
 #include <map>
@@ -68,6 +69,26 @@ struct StaticEditorVariable
     std::uint32_t excludedApiFlags = 0;
 };
 
+struct ModuleEnumHints;
+struct StaticEditorInputs
+{
+    // 같은 포인터가 가리키는 스키마나 모듈 정보를 갱신할 때 증가시킨다.
+    std::uint64_t revision = 0;
+    const HostSchema* host = nullptr;
+    const ModuleEnumHints* modules = nullptr;
+    const std::map<std::string, std::vector<std::string>>* predefinedEnums = nullptr;
+};
+
+// 후보 종류의 값은 LSP CompletionItemKind와 같다. 모든 글자는 결과가 직접 소유한다.
+struct StaticEditorItem
+{
+    enum Kind { Function = 3, Field = 5, Variable = 6, Module = 9, Property = 10,
+        Enum = 13, Keyword = 14, EnumMember = 20, Struct = 22 };
+    Kind kind = Function;
+    std::string name, detail;
+    std::vector<std::string> parameters;
+};
+
 struct StaticEditorContext
 {
     std::vector<StaticDeclaration> declarations;
@@ -76,10 +97,39 @@ struct StaticEditorContext
     std::map<std::size_t, StaticEditorVariable> receivers;
     std::string identifier, prefix;
     std::vector<std::string> words;
+    std::vector<StaticEditorItem> candidates;
+    std::string hover;
+    StaticEditorItem signature;
+    int activeParameter = 0;
 };
 bool AnalyzeStaticEditor(const std::string& source, std::size_t cursor, const std::set<std::string>& predefinedTypes,
     bool signatureHelp, StaticEditorContext& context,
-    const std::map<std::string, std::string>& importedResults = {});
+    const std::map<std::string, std::string>& importedResults = {}, const StaticEditorInputs& inputs = {});
+
+struct StaticEditorStats
+{
+    std::size_t fullParses = 0, treeReuses = 0, prefixReuses = 0;
+};
+
+// 문서 하나를 한 프로젝트에서만 사용한다. 위치는 원본 UTF-8 바이트, 변경 구간은 [begin, end)다.
+class StaticEditorDocument
+{
+public:
+    StaticEditorDocument();
+    ~StaticEditorDocument();
+    void Open(std::string source, std::int64_t version);
+    bool Change(std::size_t begin, std::size_t end, const std::string& replacement, std::int64_t version,
+        bool* memberEdit = nullptr);
+    bool Analyze(std::size_t cursor, bool signatureHelp, StaticEditorContext& context,
+        const StaticEditorInputs& inputs = {});
+    void Invalidate();
+    const std::string& Text() const;
+    std::int64_t Version() const;
+    StaticEditorStats Stats() const;
+private:
+    struct State;
+    std::unique_ptr<State> state_;
+};
 
 struct StaticCompileResult
 {

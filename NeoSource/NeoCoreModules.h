@@ -77,12 +77,20 @@ const char CallStackHeading[] = "\nCall stack (innermost first):";
 // lineCost 는 줄마다 더 드는 바이트다. 텍스트 모드 출력이 LF 마다 CR 을 붙일 때 1을 준다.
 std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used, const Error& error, std::size_t lineCost = 0);
 
-// 문서에서 보이는 열거형과 직접 가져온 공개 함수의 반환 타입에 실제 별칭을 붙인다.
+// 편집 중인 문서의 열거형과 직접 가져온 공개 선언을 해당 문서의 별칭으로 기록한다.
 struct ModuleEnumHints
 {
     std::string sourceName;
     std::map<std::string, std::vector<std::string>> members;
     std::map<std::string, std::string> functionResults;
+    std::map<std::string, std::vector<std::string>> functionParameters;
+    std::map<std::string, std::map<std::string, std::string>> structures;
+    std::map<std::string, std::string> globals;
+    void Clear()
+    {
+        members.clear(); functionResults.clear(); functionParameters.clear();
+        structures.clear(); globals.clear();
+    }
 };
 
 // 합친 결과도 반드시 정적 프런트엔드를 통과해야 한다. 동적 백엔드 소스는 생성하지 않는다.
