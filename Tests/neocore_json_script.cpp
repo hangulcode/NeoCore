@@ -220,6 +220,63 @@ void ImportedTypes(bool debug)
     }
 }
 
+void LargeIntegerTokens(bool debug)
+{
+    Error error;
+    auto program = Program::Compile(R"NC(import system;
+enum Code { None };
+struct Packet { int id; list<map<string,float>> rows; };
+export float Number(string s){return system.jsonDecodeOr<float>(s,-1.0);}
+export float Nested(string s){Packet p=system.jsonDecode<Packet>(s);return p.rows[0]["a.b"];}
+export string IdError(string s){Packet p=system.jsonDecodeLenientOr<Packet>(s,Packet());return system.jsonError();}
+export string CodeError(string s){Code c=system.jsonDecodeOr<Code>(s,Code.None);return system.jsonError();}
+export float First(string s){return system.jsonDecode<Vector2>(s).x;}
+export float Compact(string s){return system.jsonDecode<array32<float>>(s)[0];}
+export string LastError(){return system.jsonError();}
+)NC", error, "json-numbers.nc", debug);
+    Check(bool(program), "compile JSON number targets: " + error.message);
+    std::vector<std::uint8_t> image;
+    Check(program->SaveImage(image, error), "save JSON number targets");
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        if (pass) program = Program::LoadImage(image, error);
+        Check(bool(program), "load JSON number targets: " + error.message);
+        const struct Number { const char* text; double expected; } numbers[] = {
+            {"9223372036854775808", 9223372036854775808.0}, {"-9223372036854775809", -9223372036854775808.0},
+            {"18446744073709551615", 18446744073709551616.0}, {"100000000000000000000", 1e20},
+            {"10000000000000000000", 1e19}, {"10000000000000000000.0", 1e19}, {"1e19", 1e19}
+        };
+        for (const Number& item : numbers)
+        {
+            const auto value = program->Call("Number", {Scalar::String(item.text)});
+            Check(value.ok() && value.value.asFloat() == item.expected, std::string("decode float from ") + item.text);
+            Check(program->Call("LastError").value.asString().empty(), "successful widening clears jsonError");
+        }
+        const auto nested = program->Call("Nested", {Scalar::String(R"({"id":1,"rows":[{"a.b":10000000000000000000}]})")});
+        Check(nested.ok() && nested.value.asFloat() == 1e19, "widen a map value in a list in a struct");
+        const auto id = program->Call("IdError", {Scalar::String(R"({"rows":[{"a.b":10000000000000000000}],"id":9223372036854775808})")});
+        Check(id.ok() && id.value.asString() == "$.id: integer outside int64 range", "check sibling int even in lenient mode");
+        const auto code = program->Call("CodeError", {Scalar::String("-9223372036854775809")});
+        Check(code.ok() && code.value.asString() == "$: integer outside int64 range", "enum rejects out-of-range integer");
+        const std::vector<Scalar> pair = {Scalar::String("[9223372036854775808,0]")};
+        for (const char* name : {"First", "Compact"})
+        {
+            const auto value = program->Call(name, pair);
+            Check(value.ok() && value.value.asFloat() == 9223372036854775808.0, "widen before float32 narrowing");
+        }
+        const auto tooWide = program->Call("Compact", {Scalar::String("[1" + std::string(40,'0') + "]")});
+        Check(!tooWide.ok() && tooWide.error.message.find("$[0]: compact array element exceeds finite float32 range") != std::string::npos,
+            "widened integer must still fit the compact element");
+        const auto large = program->ParseJson("float", "10000000000000000000", error);
+        Check(error.ok() && large.asFloat() == 1e19, "typed host float accepts a wide integer");
+        program->ParseJson("int", "10000000000000000000", error);
+        Check(error.message == "$: integer outside int64 range", "typed host int stays strict");
+        const auto overflow = program->Call("Number", {Scalar::String(std::string(400,'9'))});
+        Check(overflow.ok() && overflow.value.asFloat() == -1.0 &&
+            program->Call("LastError").value.asString() == "$: number outside float64 range", "reject a nonfinite conversion");
+    }
+}
+
 void EncodeVariants(bool debug)
 {
     Error error;
@@ -542,6 +599,8 @@ void HostDecode(bool debug)
     value = instance->Call("Load", args);
     Completed(value, "separate-instance host JSON");
     Check(value.value.asFloat() == 9.5, "host JSON return belongs to the actual caller");
+    value = instance->Call("Load", {Scalar::String(R"({"id":0,"values":[0,10000000000000000000]})")});
+    Check(value.ok() && value.value.asFloat() == 1e19, "host JSON return uses the list element type");
     Check(!instance->Call("Load", {Scalar::String("{\"id\":7}")}).ok(), "host JSON rejects missing fields");
     value = instance->Call("Load", args);
     Completed(value, "host JSON recovery");
@@ -563,6 +622,7 @@ int main()
     const struct Test { const char* name; void (*run)(bool); } tests[] = {
         {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
         {"module types", &ImportedTypes}, {"runtime errors", &Failures}, {"host decode", &HostDecode},
+        {"large integers", &LargeIntegerTokens},
         {"decode variants", &DecodeVariants}, {"encode variants", &EncodeVariants}, {"reset error", &ResetJsonError}
     };
     for (bool debug : {false, true})

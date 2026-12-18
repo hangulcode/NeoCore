@@ -242,10 +242,13 @@ fixed return contract.
 | struct | Object with the declared fields; strict decoding requires exactly those fields, lenient decoding fills missing fields and ignores extras |
 | Vector2 / Vector3 / Vector4 / Quaternion | Array with exactly 2 / 3 / 4 / 4 numeric components |
 
-Quaternion component order is `w,x,y,z`. Vector decoding checks float32 narrowing
-and rejects nonfinite components. Integer values can widen to float; a fractional
-JSON number does not silently become an int. Strict integer decoding rejects
-values outside the script integer range. JSON maps accept non-null string keys
+Quaternion component order is `w,x,y,z`. A `float` target accepts a JSON number
+that rounds to a finite binary64 value. For example, `10000000000000000000`,
+`10000000000000000000.0` and `1e19` decode to the same value, including inside
+collections and struct fields. Large integers can lose precision when rounded.
+Vector components and `array32<float>` elements must also fit finite float32.
+Integer and enum targets require signed 64-bit integer values. Fractional JSON
+numbers cannot silently become integers. JSON maps accept non-null string keys
 or enum keys. Encoding and decoding errors include the affected path, such as
 `$.values.bad` or `$[1]`. Strict struct input must contain every declared field
 and no extra field. The error names the first missing or unknown field.

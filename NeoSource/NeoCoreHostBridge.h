@@ -18,6 +18,7 @@ class IRuntime;
 class Invocation;
 struct ProgramHandle;
 struct InstanceHandle;
+struct JsonDecodeTarget;
 struct Error;
 }
 
@@ -76,7 +77,7 @@ ValuePtr ReadGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle inst
 bool WriteGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const std::string& name, const ValuePtr& value);
 bool EncodeJson(const ValuePtr& value, bool sortKeys, std::string& text, std::string& error, std::vector<std::string>& warnings);
 ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
-    const std::string& text, bool strictIntegers, bool requireMap, const std::shared_ptr<void>& lifetime,
+    const std::string& text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
     std::string& error, std::vector<std::string>& warnings);
 std::int64_t ReadInt(const NeoScript::CallContext& context, std::size_t index);
 double ReadFloat(const NeoScript::CallContext& context, std::size_t index);

@@ -563,7 +563,7 @@ bool EncodeJson(const ValuePtr& value, bool sortKeys, std::string& text,
 }
 
 ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
-    const std::string& text, bool strictIntegers, bool requireMap, const std::shared_ptr<void>& lifetime,
+    const std::string& text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
     std::string& error, std::vector<std::string>& warnings)
 {
     error.clear(); warnings.clear();
@@ -572,7 +572,7 @@ ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle inst
     ValuePtr value(new OwnedValue(runtime, lifetime));
     NeoScript::JsonResult result;
     const bool success = NeoScript::JsonInternal::Decode(*static_cast<NeoScript::CNeoVMWorker*>(record->worker),
-        text.data(), text.size(), &value->value, result, strictIntegers, requireMap, true);
+        text.data(), text.size(), &value->value, result, strictIntegers, false, true, &target);
     error = result.error;
     warnings = std::move(result.warnings);
     return success ? value : ValuePtr();

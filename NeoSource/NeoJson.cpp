@@ -59,6 +59,26 @@ struct JsonPath {
     JsonPath(const JsonPath& p, const std::string& k) : parent(&p), key(&k), index(0) {}
     JsonPath(const JsonPath& p, size_t i) : parent(&p), key(nullptr), index(i) {}
 
+    // int64 범위를 넘은 정수에만 사용한다. 진단용 문자열은 잘릴 수 있으므로 원래 키와 인덱스를 따라간다.
+    NeoCore::TypeId TargetType(const JsonDecodeTarget& target) const {
+        using NeoCore::TypeKind;
+        if (!parent) return target.root;
+        const auto owner = parent->TargetType(target);
+        const auto& type = target.types.Get(owner);
+        if (key) {
+            if (type.kind == TypeKind::Map) return type.value;
+            const auto* field = target.types.FindStructField(owner, *key);
+            return field ? field->type : NeoCore::InvalidType;
+        }
+        switch (type.kind) {
+        case TypeKind::Vector2: case TypeKind::Vector3: case TypeKind::Vector4: case TypeKind::Quaternion:
+            return target.types.Float();
+        case TypeKind::Array: case TypeKind::Array32: case TypeKind::List: case TypeKind::Set:
+            return type.element;
+        default: return NeoCore::InvalidType;
+        }
+    }
+
     size_t Render(char (&buffer)[DiagnosticCapacity]) const {
         if (!parent) { buffer[0] = '$'; buffer[1] = 0; return 1; }
         const size_t used = parent->Render(buffer);
@@ -225,28 +245,33 @@ struct Encoder {
 
 struct Decoder {
     CNeoVMWorker& worker; JsonResult& result; bool strict; bool preserveNullMembers;
+    const JsonDecodeTarget* target;
     bool Number(yyjson_val* value, ValueRef out, const JsonPath& path) {
-        bool integer = yyjson_is_int(value);
-        double number = yyjson_get_num(value);
         if (yyjson_is_sint(value)) {
-            int64_t n = yyjson_get_sint(value);
-            worker.Var_SetInt(&out, n); return true;
-        } else if (yyjson_is_uint(value)) {
-            uint64_t n = yyjson_get_uint(value);
-            if (n <= uint64_t(INT64_MAX)) { worker.Var_SetInt(&out, static_cast<int64_t>(n)); return true; }
-        } else if (yyjson_is_raw(value)) {
-            const std::string token(yyjson_get_raw(value), yyjson_get_len(value));
-            integer = token.find_first_of(".eE") == std::string::npos;
-            if (integer && strict) return result.Fail(path.Text(), "integer outside int64 range");
+            worker.Var_SetInt(&out, yyjson_get_sint(value)); return true;
+        }
+        if (yyjson_is_uint(value) && yyjson_get_uint(value) <= uint64_t(INT64_MAX)) {
+            worker.Var_SetInt(&out, static_cast<int64_t>(yyjson_get_uint(value))); return true;
+        }
+
+        // yyjson은 큰 양의 정수는 uint64로, 그 범위도 벗어나는 수는 원문으로 돌려준다.
+        std::string token;
+        if (yyjson_is_raw(value)) token.assign(yyjson_get_raw(value), yyjson_get_len(value));
+        const bool wideInteger = yyjson_is_uint(value) ||
+            (!token.empty() && token.find_first_of(".eE") == std::string::npos);
+        const bool floatTarget = wideInteger && target && path.TargetType(*target) == target->types.Float();
+        if (wideInteger && !floatTarget && strict) return result.Fail(path.Text(), "integer outside int64 range");
+
+        double number;
+        if (!token.empty()) {
             yyjson_val numeric; yyjson_read_err error;
             if (!yyjson_read_number(token.c_str(), &numeric, 0, nullptr, &error))
                 return result.Fail(path.Text(), "number outside float64 range");
             number = yyjson_get_num(&numeric);
-        }
-        if (integer && strict) return result.Fail(path.Text(), "integer outside int64 range");
+        } else number = yyjson_get_num(value);
         if (!std::isfinite(number) || std::fabs(number) > (std::numeric_limits<NS_FLOAT>::max)())
             return result.Fail(path.Text(), "number outside float64 range");
-        if (integer) {
+        if (wideInteger && !floatTarget) {
             const std::string where = path.Text();
             static const char reason[] = "integer outside int64 range converted to float64";
             char message[DiagnosticCapacity];
@@ -310,7 +335,7 @@ bool Encode(const BoundaryValue& value, std::string& text, JsonResult& result, b
     } catch (const std::exception& error) { return result.Fail("$", error.what()); }
 }
 bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
-    JsonResult& result, bool strictIntegers, bool requireMap, bool preserveNullMembers) {
+    JsonResult& result, bool strictIntegers, bool requireMap, bool preserveNullMembers, const JsonDecodeTarget* target) {
     result = JsonResult();
     try {
         yyjson_read_err error;
@@ -320,7 +345,7 @@ bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
             std::string(error.msg ? error.msg : "JSON read failed") + " at byte " + std::to_string(error.pos));
         auto* root = yyjson_doc_get_root(doc.get());
         if (requireMap && !yyjson_is_obj(root)) return result.Fail("$", "expected map");
-        HeldValue decoded(worker); Decoder decoder{worker, result, strictIntegers, preserveNullMembers};
+        HeldValue decoded(worker); Decoder decoder{worker, result, strictIntegers, preserveNullMembers, target};
         if (!decoder.Value(root, &decoded.value, JsonPath(), 0)) return false;
         // Commit only a complete value. The return slot can alias an input.
         worker.Move(&value, &decoded.value); return true;
