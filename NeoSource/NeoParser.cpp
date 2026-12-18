@@ -2186,7 +2186,6 @@ static bool ParseCoreIRIndex(const std::string& name, const std::string& prefix,
 // 직전 비교 명령을 조건 점프로 바꿔 쓴다(정의는 뒤에). 삼항식 조건이 쓴다.
 static bool TryFuseCompareJump(bool bJumpWhenTrue, const SOperand& operand, SFunctions& funs, SJumpValue& outJump);
 static bool EmitCoreIRNode(std::size_t index, SOperand& result, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int destination);
-static void ExpectCoreNull(CArchiveRdWC& ar, SFunctions& funs, std::size_t input, const SlotType& storage);
 static bool CoreNullInput(CArchiveRdWC& ar, std::size_t input, SlotType& storage);
 // 뒤따르는 코드가 실행되기 전에 이 피연산자의 값을 지금 확정해 둬야 하는가.
 //  - 임시/상수: 아무도 바꾸지 못한다.
@@ -3992,15 +3991,11 @@ static void ResolveIndexedOwner(const NeoCore::IRNode& node, const SOperand& rec
     ResolveCoreFieldOwner(node.storage, node.source.line, target, ar, funs);
 }
 
-// 입력이 null 리터럴이면 그 임시가 쓸 저장형을 정해 둔다. 저장소 추론이 값을 받는 쪽에서 얻는 종류와 같아야 한다.
-// 저장형을 정하지 못했으면(Boxed) 리터럴은 이전처럼 새 임시를 잡는다.
-static void ExpectCoreNull(CArchiveRdWC& ar, SFunctions& funs, std::size_t input, const SlotType& storage)
+// 문맥에 따라 null 은 리터럴 노드이거나 원문 `null` 하나짜리 조각이다.
+static bool IsCoreNullLiteral(const NeoCore::IRNode& node)
 {
-    const NeoCore::IRNode& node = ar.m_coreTypedIR->nodes[input];
-    // 문맥에 따라 null 은 리터럴 노드이거나 원문 `null` 하나짜리 조각이다.
-    if (node.op != NeoCore::IROp::NullLiteral && !(node.op == NeoCore::IROp::LegacyExpression && node.legacySource == "null")) return;
-    funs._nullNode = input;
-    funs._nullStorage = storage;
+    return node.op == NeoCore::IROp::NullLiteral ||
+        (node.op == NeoCore::IROp::LegacyExpression && node.legacySource == "null");
 }
 
 // 입력이 null 하나인가. 맞으면 그 값을 받는 쪽의 저장형(null 변환 노드의 타입)을 돌려준다. 변환 없이 온 null 은
@@ -4014,18 +4009,18 @@ static bool CoreNullInput(CArchiveRdWC& ar, std::size_t input, SlotType& storage
         storage = CoreStorageType(ar.m_coreTypedIR->types, node->typeId);
         node = &ar.m_coreTypedIR->nodes[node->inputs[0]];
     }
-    return node->op == NeoCore::IROp::NullLiteral ||
-        (node->op == NeoCore::IROp::LegacyExpression && node->legacySource == "null");
+    return IsCoreNullLiteral(*node);
 }
 
-// null 을 받는 슬롯이 일반 변수이면 임시를 거치지 않고 그 변수를 직접 비운다. 호출 창 슬롯은 계획에 종류를 적어야
-// 하므로 StageCallArgument 가 맡는다.
-static bool EmitCoreNullInto(int destination, int line, SOperand& result, CArchiveRdWC& ar, SFunctions& funs)
+// 대입 대상이 일반 변수이면 직접 비운다. 그 외에는 문맥이 정한 저장형의 임시를 쓴다.
+// 호출 창은 인자 타입을 기록하는 StageCallArgument 가 맡는다.
+static bool EmitCoreNull(int destination, int line, const SlotType& storage, SOperand& result, CArchiveRdWC& ar, SFunctions& funs)
 {
     if (destination == INVALID_ERROR_PARSEJOB ||
-        !((destination > 0 && destination < COMPILE_LOCALTMP_VAR_BEGIN) || destination <= COMPILE_GLOBAL_VAR_BEGIN)) return false;
+        !((destination > 0 && destination < COMPILE_LOCALTMP_VAR_BEGIN) || destination <= COMPILE_GLOBAL_VAR_BEGIN))
+        destination = funs._cur->AllocLocalTempVar(storage);
     funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, destination, line);
-    result = SOperand(destination);
+    result = SOperand(destination, storage);
     return true;
 }
 
@@ -4417,13 +4412,8 @@ static bool EmitCoreLegacySource(const NeoCore::IRNode& node, SOperand& result,
         { functions._presetExprEffects = -1; functions._presetExprOffset = -1; }
         ~PresetScope() { functions._presetExprEffects = effects; functions._presetExprOffset = offset; }
     } preset(funs);
-    // 조각 전체가 null 이고 값을 받는 쪽이 저장형을 정해 두었으면 토큰 파서의 null 임시에 넘긴다.
-    const auto& nodes = ar.m_coreTypedIR->nodes;
-    funs._nullExpected = funs._nullNode < nodes.size() && &nodes[funs._nullNode] == &node;
-    funs._nullNode = static_cast<std::size_t>(-1);
     const TK_TYPE end = ParseShortCircuitLogic(true, result, fragment, funs, vars,
         TK_SEMICOLON, TK_NONE, TK_NONE, TK_NONE);
-    funs._nullExpected = false;
     std::string trailing;
     // 이름 있는 함수 참조는 컴파일 타임 함수 ID 로 나온다. MaterializeValue 가 FMOV1 로 값 슬롯에 옮기므로
     // 대입 경로와 같은 의미로 호출 인자·반환값에도 쓸 수 있다.
@@ -4691,7 +4681,8 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         if (!result.IsInvalidValue() && !result.IsNone()) return true;
         SetCompileError(ar, "unresolved typed IR symbol '%s'", node.backendName.c_str()); return false;
     case IROp::LegacyExpression:
-        if (node.legacySource == "null" && EmitCoreNullInto(destination, node.source.line, result, ar, funs)) return true;
+        if (IsCoreNullLiteral(node))
+            return EmitCoreNull(destination, node.source.line, CoreStorageType(ar.m_coreTypedIR->types, node.typeId), result, ar, funs);
         return EmitCoreLegacySource(node, result, ar, funs, vars);
     case IROp::ApiCall:
         return EmitCoreIRApiCall(node, result, ar, funs, vars);
@@ -4699,12 +4690,10 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         return EmitCoreIRCall(node, ar.m_coreTypedIR->functions[node.functionIndex].backendName, result, ar, funs, vars, destination,
             node.functionIndex < funs._irFunctions.size() ? funs._irFunctions[node.functionIndex] : nullptr);
     case IROp::NullableConvert:
-        // null 을 참조 타입 자리(대입 대상·매개변수·반환값)에 넣는 변환이다. null 임시는 이 노드의 타입, 곧 받는 쪽의 타입이다.
     {
-        // 받는 변수가 정해져 있으면 그 변수를 직접 비운다. 없으면 이 노드의 타입으로 null 임시를 만든다.
-        SlotType nullStorage;
-        if (CoreNullInput(ar, index, nullStorage) && EmitCoreNullInto(destination, node.source.line, result, ar, funs)) return true;
-        ExpectCoreNull(ar, funs, node.inputs[0], CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
+        SlotType storage;
+        if (CoreNullInput(ar, index, storage))
+            return EmitCoreNull(destination, node.source.line, storage, result, ar, funs);
         return EmitCoreIRNode(node.inputs[0], result, ar, funs, vars);
     }
     case IROp::EnumCast:
@@ -4730,18 +4719,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     case IROp::ListLiteral:
         return EmitCoreIRListLiteral(node, result, ar, funs, vars);
     case IROp::NullLiteral:
-    {
-        // 선언이나 대입이 목적지 변수를 넘겼으면 임시 없이 그 변수를 직접 비운다.
-        if (EmitCoreNullInto(destination, node.source.line, result, ar, funs))
-        { funs._nullNode = static_cast<std::size_t>(-1); return true; }
-        // null 자체의 타입으로는 저장형이 정해지지 않는다. 이 값을 받는 쪽이 정해 둔 저장형을 쓴다.
-        SlotType storage = CoreStorageType(ar.m_coreTypedIR->types, node.typeId);
-        if (storage.kind == SlotKind::Boxed && funs._nullNode == index) storage = funs._nullStorage;
-        funs._nullNode = static_cast<std::size_t>(-1);
-        result = SOperand(funs._cur->AllocLocalTempVar(storage));
-        funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, result._iVar);
-        return true;
-    }
+        return EmitCoreNull(destination, node.source.line, CoreStorageType(ar.m_coreTypedIR->types, node.typeId), result, ar, funs);
     case IROp::StringLiteral:
         result = SOperand(funs.AddStaticString(node.text)); return true;
     case IROp::Conditional:
@@ -4752,16 +4730,31 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     }
 
     SOperand operands[2];
-    if (!EmitCoreIRNode(node.inputs[0], operands[0], ar, funs, vars)) return false;
+    const auto& ir = *ar.m_coreTypedIR;
+    const bool equality = node.op == IROp::Equal || node.op == IROp::NotEqual;
+    if (equality && IsCoreNullLiteral(ir.nodes[node.inputs[0]]) && IsCoreNullLiteral(ir.nodes[node.inputs[1]]))
+    {
+        result = SOperand(funs.AddStaticBool(node.op == IROp::Equal));
+        return true;
+    }
+    // null 이 어느 쪽에 있어도 반대편의 정적 타입으로 임시를 잡는다. 피연산자 평가 순서는 그대로다.
+    const auto emitOperand = [&](std::size_t i) -> bool
+    {
+        const auto& input = ir.nodes[node.inputs[i]];
+        if (equality && IsCoreNullLiteral(input))
+        {
+            const SlotType storage = CoreStorageType(ir.types, ir.nodes[node.inputs[1 - i]].typeId);
+            return EmitCoreNull(INVALID_ERROR_PARSEJOB, input.source.line, storage, operands[i], ar, funs);
+        }
+        return EmitCoreIRNode(node.inputs[i], operands[i], ar, funs, vars);
+    };
+    if (!emitOperand(0)) return false;
     MaterializeValue(operands[0], ar, funs);
     if (node.inputs.size() == 2)
     {
         const int effects = (*ar.m_coreIREffects)[node.inputs[1]];
         if (NeedsSnapshot(operands[0], effects)) SnapshotValue(operands[0], ar, funs);
-        // `x == null`: 저장소 추론이 비교의 두 피연산자를 같은 종류로 두므로 null 임시도 x 의 저장형을 쓴다.
-        if ((node.op == IROp::Equal || node.op == IROp::NotEqual) && !operands[0].IsArray() && !operands[0].IsFun())
-            ExpectCoreNull(ar, funs, node.inputs[1], CopyTempStorage(funs, operands[0]));
-        if (!EmitCoreIRNode(node.inputs[1], operands[1], ar, funs, vars)) return false;
+        if (!emitOperand(1)) return false;
         MaterializeValue(operands[1], ar, funs);
     }
     if (node.op == IROp::Negate)
@@ -5852,9 +5845,6 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 				if (ar.m_coreTypedIR && !operators.empty() && !operands.empty() &&
 					(operators.back() == TK_EQUAL_EQ || operators.back() == TK_EQUAL_NOT) && !operands.back().IsFun())
 					nullStorage = operands.back().IsArray() ? operands.back()._storage : CopyTempStorage(funs, operands.back());
-				// 식 전체가 null 이면 그 값을 받는 대입 대상·매개변수의 저장형이다.
-				if (nullStorage.kind == SlotKind::Boxed && funs._nullExpected) nullStorage = funs._nullStorage;
-				funs._nullExpected = false;
 				iTempOffset._iVar = funs._cur->AllocLocalTempVar(nullStorage);
 			}
 			funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, iTempOffset._iVar);

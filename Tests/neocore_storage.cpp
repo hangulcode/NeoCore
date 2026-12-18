@@ -364,6 +364,11 @@ void SlotReuse(bool debug) {
         "export int Total() {\n\tlist<int> l = [];\n" + Repeat("\tl.append(1);\n", 6000) + "\treturn l.len();\n}\n", 6000);
     Total("built-in void calls at file scope",
         "list<int> l = [];\n" + Repeat("l.append(1);\n", 6000) + "export int Total() { return l.len(); }\n", 6000);
+    Total("left null operands reuse the other operand's storage",
+        "int calls=0;\nstring Get(){calls+=1;return null;}\n"
+        "export int Total(){\n\tstring missing=null;list<int> live=[1];bool a=false;bool b=false;\n" +
+        Repeat("\ta = null == missing;\n\tb = null != live;\n", 3000) +
+        "\tif (a && b && null == null && null == Get() && Get() == null) return calls;\n\treturn -1;\n}\n", 2);
     Total("vector statements",
         "export int Total() {\n\tVector3 v = Vector3(0, 0, 0);\n" + Repeat("\tv = v + Vector3(1, 2, 3);\n", 1200) +
         "\treturn int(v.x + v.y + v.z);\n}\n", 7200);

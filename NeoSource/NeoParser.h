@@ -1219,13 +1219,7 @@ struct SFunctions
     const NeoCore::TypedIR* _typedIR = nullptr;
     // 전역 변수의 선언 저장형(SVars 소유). 값을 임시로 옮길 때 임시의 저장형을 여기서 얻는다.
     const std::map<int, SlotType>* _globalStorage = nullptr;
-    // null 리터럴 노드(_nullNode)의 임시가 쓸 저장형. null 자체에는 타입이 없으므로 그 값을 받는 쪽(비교 상대,
-    // 대입 대상, 호출 매개변수)이 리터럴을 내기 직전에 정하고, 리터럴이 읽고 지운다.
-    std::size_t _nullNode = static_cast<std::size_t>(-1);
     SlotType _nullStorage;
-    // 토큰 파서가 다음에 읽을 식이 `null` 하나뿐일 때만 켠다(원문이 null 인 조각). 토큰 파서의 null 임시가
-    // _nullStorage 를 읽고 끈다.
-    bool _nullExpected = false;
     // 값을 받는 쪽이 null 을 직접 처리할 때 켠다(호출 인자, 변수 대입·선언, 원소 저장). 다음에 읽을 식이 `null`
     // 하나뿐일 때만 켠다. 토큰 파서는 임시도 명령도 만들지 않고 null 피연산자를 돌려주며, 받는 쪽이 자기 슬롯을 비운다.
     bool _nullDeferred = false;
