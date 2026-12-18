@@ -11,6 +11,7 @@
 #include <cctype>
 #include <chrono>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -91,18 +92,24 @@ static bool ReadSource(const std::string& path, std::string& source)
     if (!count) return false;
     std::vector<wchar_t> wide(static_cast<std::size_t>(count));
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, wide.data(), count);
-    _wfopen_s(&file, wide.data(), L"rb");
+    // 편집기가 같은 모듈을 저장하거나 임시 파일로 교체하는 동안에도 읽을 수 있게 한다.
+    HANDLE handle = CreateFileW(wide.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (handle == INVALID_HANDLE_VALUE) return false;
+    const int fd = _open_osfhandle(reinterpret_cast<std::intptr_t>(handle), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
+    if (fd == -1) { CloseHandle(handle); return false; }
+    file = _fdopen(fd, "rb");
+    if (!file) _close(fd);
 #else
     file = std::fopen(path.c_str(), "rb");
 #endif
-    if (!file) return false;
+    const std::unique_ptr<FILE, decltype(&std::fclose)> reader(file, &std::fclose);
+    if (!reader) return false;
     source.clear();
     char buffer[4096];
     std::size_t countRead;
-    while ((countRead = std::fread(buffer, 1, sizeof(buffer), file)) != 0) source.append(buffer, countRead);
-    const bool ok = std::ferror(file) == 0;
-    std::fclose(file);
-    return ok;
+    while ((countRead = std::fread(buffer, 1, sizeof(buffer), reader.get())) != 0) source.append(buffer, countRead);
+    return std::ferror(reader.get()) == 0;
 }
 
 static std::string Directory(const std::string& path)

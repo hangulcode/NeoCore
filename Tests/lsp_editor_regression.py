@@ -191,6 +191,22 @@ Local result=Route(mode);
         assert {item["label"]: item["kind"] for item in result["items"]} == expected, (marker, result)
 
 
+def check_shared_module_read(client, root):
+    if sys.platform != "win32":
+        return
+    # 삭제 예약된 파일을 쓰기용으로 연 채로 가져온다. 읽는 쪽이 쓰기와 삭제를 모두 공유해야 한다.
+    uri = (root / "editing.nc").as_uri()
+    with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=root, prefix="saving_", suffix=".nc") as module:
+        module.write("public int Read(){return 7;}")
+        module.flush()
+        name = Path(module.name).stem
+        open_source(client, uri, f"import {name}; int value={name}.Read(); print(value);")
+        message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                              m["params"]["uri"] == uri)
+        assert not message["params"]["diagnostics"], message
+        client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}})
+
+
 def check_hover_formats(exe, root):
     uri = (root / "format.nc").as_uri()
     source = "import math; float speed = math.sqrt(4.0); print(speed);"
@@ -225,6 +241,7 @@ def main(exe):
             check_signature_context(client, (root / "calls.nc").as_uri())
             check_scalar_conversions(client, (root / "conversions.nc").as_uri())
             check_enum_hints(client, root)
+            check_shared_module_read(client, root)
             request(client, "shutdown", {})
             client.raw({"jsonrpc": "2.0", "method": "exit"})
             client.exit_cleanly()
