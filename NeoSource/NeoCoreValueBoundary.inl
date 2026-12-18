@@ -419,10 +419,12 @@ struct JsonAncestor
 // lenient 는 구조체 해독에서 빠진 필드를 기본값으로 채우고 남는 필드를 무시한다. 타입 불일치는 그대로 실패다.
 static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, const TypeRegistry& types,
     TypeId type, const std::shared_ptr<void>& lifetime, const NeoCoreBackend::ValuePtr& value, bool decoding, bool lenient,
-    char* path, size_t pathLength, unsigned depth, const JsonAncestor* ancestors)
+    char* path, size_t pathLength, unsigned depth, const JsonAncestor* ancestors,
+    const NeoScript::JsonDecodeIssue* issue)
 {
     using namespace NeoCoreBackend;
     const auto fail=[&](NeoScript::StringView reason) { return JsonErrorAt(path,pathLength,reason); };
+    if(issue && issue->reason) throw fail(issue->reason);
     if(depth>128) throw fail("value nesting exceeds 128 levels");
     ValueData data;
     if(!ReadValue(value,data)) throw fail("invalid JSON boundary value");
@@ -464,6 +466,8 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
             vector.kind=count==2?ValueKind::Vector2:count==3?ValueKind::Vector3:ValueKind::Vector4;
             for(std::size_t i=0;i<count;++i)
             {
+                const auto* error = issue ? issue->Child(std::to_string(i)) : nullptr;
+                if(error && error->reason) throw JsonErrorAt(path,AppendJsonIndex(path,pathLength,i),error->reason);
                 ValueData component;
                 if(!ReadValue(ValueAt(value,i),component) || (component.kind!=ValueKind::Int && component.kind!=ValueKind::Float))
                     throw JsonErrorAt(path,AppendJsonIndex(path,pathLength,i),"vector components must be numbers");
@@ -496,10 +500,12 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
         {
             const size_t child=AppendJsonIndex(path,pathLength,i);
             const auto raw=ValueAt(value,i);
+            const auto* error = issue ? issue->Child(std::to_string(i)) : nullptr;
+            if(error && error->reason) throw JsonErrorAt(path,child,error->reason);
             ValueData item;
             if(desc.kind==TypeKind::Set && ReadValue(raw,item) && item.kind==ValueKind::Null)
                 throw JsonErrorAt(path,child,"set element cannot be null");
-            const auto element=ConvertJsonValue(runtime,types,desc.element,lifetime,raw,decoding,lenient,path,child,depth+1,ancestors);
+            const auto element=ConvertJsonValue(runtime,types,desc.element,lifetime,raw,decoding,lenient,path,child,depth+1,ancestors,error);
             if(decoding && desc.kind==TypeKind::Array32 && desc.element==types.Float())
             {
                 ValueData number;
@@ -523,6 +529,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
         {
             // JSON 객체의 이름만 10진 문자열이어야 한다. VM의 열거형 키는 정수로 유지한다.
             ValuePtr convertedKey;
+            const NeoScript::JsonDecodeIssue* error = nullptr;
             size_t child;
             if (enumKey && !decoding)
             {
@@ -539,6 +546,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
                 const auto* text = BorrowString(entry.first);
                 if (!text) throw fail("JSON object keys must be non-null strings");
                 child = AppendJsonField(path, pathLength, *text);
+                if (issue) error = issue->Child(*text);
                 if (enumKey)
                 {
                     ValueData key;
@@ -548,7 +556,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
                     convertedKey = MakeValue(runtime, key, lifetime);
                 }
             }
-            if(!ValuePut(result,enumKey ? convertedKey : entry.first,ConvertJsonValue(runtime,types,desc.value,lifetime,entry.second,decoding,lenient,path,child,depth+1,ancestors)))
+            if(!ValuePut(result,enumKey ? convertedKey : entry.first,ConvertJsonValue(runtime,types,desc.value,lifetime,entry.second,decoding,lenient,path,child,depth+1,ancestors,error)))
                 throw JsonErrorAt<std::runtime_error>(path,child,"could not store JSON object field");
         }
         return result;
@@ -572,23 +580,12 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
                 converted=BoundaryAccess::Copy(runtime,types,declared.type,lifetime,
                     declared.hasDefault?FieldDefaultScalar(types,declared):DefaultBoundaryValue(runtime,types,declared.type,lifetime));
             }
-            else converted=ConvertJsonValue(runtime,types,declared.type,lifetime,field,decoding,lenient,path,child,depth+1,ancestors);
+            else converted=ConvertJsonValue(runtime,types,declared.type,lifetime,field,decoding,lenient,path,child,depth+1,ancestors,
+                issue ? issue->Child(declared.name) : nullptr);
             if(!(decoding?ValueAppend(result,converted):ValuePut(result,key,converted))) throw JsonErrorAt<std::runtime_error>(path,child,"could not store JSON struct field");
         }
-        if(decoding && !lenient && ValueSize(value)!=desc.fields.size())
-        {
-            // 남는 필드는 어떤 키인지 알려 준다. 너그러운 모드는 무시한다.
-            std::vector<std::pair<ValuePtr,ValuePtr>> entries;
-            if(!SnapshotMap(value,entries)) throw fail("could not enumerate JSON object");
-            for(const auto& entry:entries)
-            {
-                const auto* key=BorrowString(entry.first);
-                if(!key) throw fail("struct keys must be strings");
-                bool known=false;
-                for(std::size_t i=0;i<desc.fields.size() && !known;++i) known=desc.fields[i].name==*key;
-                if(!known) throw JsonErrorAt(path,AppendJsonField(path,pathLength,*key),"unknown field");
-            }
-        }
+        if(issue && issue->unknownField)
+            throw JsonErrorAt(path,AppendJsonField(path,pathLength,*issue->unknownField),"unknown field");
         return result;
     }
     case TypeKind::Enum: if (data.kind == ValueKind::Int) return value; break;
@@ -598,10 +595,11 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
 }
 
 static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, const TypeRegistry& types,
-    TypeId type, const std::shared_ptr<void>& lifetime, const NeoCoreBackend::ValuePtr& value, bool decoding, bool lenient)
+    TypeId type, const std::shared_ptr<void>& lifetime, const NeoCoreBackend::ValuePtr& value, bool decoding, bool lenient,
+    const NeoScript::JsonDecodeIssue* issue = nullptr)
 {
     char path[NeoScript::DiagnosticCapacity] = "$";
-    return ConvertJsonValue(runtime, types, type, lifetime, value, decoding, lenient, path, 1, 0, nullptr);
+    return ConvertJsonValue(runtime, types, type, lifetime, value, decoding, lenient, path, 1, 0, nullptr, issue);
 }
 
 // JSON은 호출자의 타입 표와 할당 영역에서 변환한다. 기본 인스턴스로 우회하지 않는다.
@@ -612,10 +610,11 @@ static NeoCoreBackend::ValuePtr DecodeTypedJson(NeoScript::IRuntime& runtime, Ne
     if (!types.IsJsonType(type))
         throw std::invalid_argument("JSON does not support this declared type: " + types.DiagnosticName(type));
     std::vector<std::string> warnings;
-    const NeoScript::JsonDecodeTarget target = {types, type, lenient};
+    NeoScript::JsonIssuePtr issue;
+    const NeoScript::JsonDecodeTarget target = {types, type, lenient, issue};
     const auto raw = NeoCoreBackend::DecodeJson(runtime, instance, text, strictIntegers, target, lifetime, error, warnings);
     if (!raw) return NeoCoreBackend::ValuePtr();
-    return ConvertJsonValue(runtime, types, type, lifetime, raw, true, lenient);
+    return ConvertJsonValue(runtime, types, type, lifetime, raw, true, lenient, issue.get());
 }
 
 Scalar BoundaryAccess::ParseJson(Instance& owner, TypeId type, const std::string& text,

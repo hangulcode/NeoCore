@@ -15,7 +15,7 @@ namespace NeoCore
 inline const char* InternalSymbolPrefix() { return "$neocore_"; }
 
 // 연산 도우미의 이름은 디버그 정보가 없어도 null 피연산자 오류를 원래 연산에 연결한다.
-enum class CollectionHelper { None, ListConcat, ListClone, SetUnion, SetIntersection, SetDifference };
+enum class CollectionHelper { None, ListConcat, ListClone, ListResize, MapClone, MapValues, SetUnion, SetIntersection, SetDifference };
 
 inline CollectionHelper IdentifyCollectionHelper(const std::string& name)
 {
@@ -26,6 +26,9 @@ inline CollectionHelper IdentifyCollectionHelper(const std::string& name)
     };
     if (matches("concat_")) return CollectionHelper::ListConcat;
     if (matches("clonelist_")) return CollectionHelper::ListClone;
+    if (matches("resize_")) return CollectionHelper::ListResize;
+    if (matches("clonemap_")) return CollectionHelper::MapClone;
+    if (matches("mapvalues_")) return CollectionHelper::MapValues;
     if (matches("union_")) return CollectionHelper::SetUnion;
     if (matches("intersection_")) return CollectionHelper::SetIntersection;
     if (matches("difference_")) return CollectionHelper::SetDifference;

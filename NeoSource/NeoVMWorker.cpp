@@ -5,7 +5,7 @@
 #include <new>
 #include <thread>
 #include <chrono>
-#include <unordered_set>
+#include <unordered_map>
 #include "NeoVMInternal.h"
 #include "NeoVMWorker.h"
 #include "NeoArchive.h"
@@ -820,13 +820,25 @@ bool CNeoVMWorker::TryReportNullCollectionOperand(bool right)
 	{
 	case CollectionHelper::ListConcat: operation = "list operator '+'"; break;
 	case CollectionHelper::ListClone:
-		// 구조체 리스트는 왼쪽을 별도의 복제 도우미에서 순회한다. 직접 호출한 clone()은 제외한다.
-		if (!m_pCallStack || m_pCallStack->size() == 0) return false;
-		if (CollectionHelperAt(*_pProgram, (*m_pCallStack)[m_pCallStack->size() - 1]._functionIndex) != CollectionHelper::ListConcat)
-			return false;
-		right = false;
-		operation = "list operator '+'";
-		break;
+		// 이전 이미지에서는 구조체 목록을 더할 때 왼쪽 피연산자를 복제했다.
+		if (m_pCallStack && m_pCallStack->size() &&
+			CollectionHelperAt(*_pProgram, (*m_pCallStack)[m_pCallStack->size() - 1]._functionIndex) == CollectionHelper::ListConcat)
+		{
+			right = false;
+			operation = "list operator '+'";
+			break;
+		}
+		SetError("cannot call 'list.clone' on a null list");
+		return true;
+	case CollectionHelper::ListResize:
+		SetError("cannot call 'list.resize' on a null list");
+		return true;
+	case CollectionHelper::MapClone:
+		SetError("cannot call 'map.clone' on a null map");
+		return true;
+	case CollectionHelper::MapValues:
+		SetError("cannot call 'map.values' on a null map");
+		return true;
 	case CollectionHelper::SetUnion: operation = "set operator '|'"; break;
 	case CollectionHelper::SetIntersection: operation = "set operator '&'"; break;
 	case CollectionHelper::SetDifference: operation = "set operator '-'"; break;
@@ -1743,8 +1755,10 @@ struct NeoDebugSnapshotBudget
     explicit NeoDebugSnapshotBudget(const CNeoVMProgram& owner) : program(owner) {}
     const CNeoVMProgram& program;
     int nodes = 1024;
+    // 이름은 선언을 찾는 키다. 값과 맵 키를 잘라도 변수와 캡처 이름은 보존한다.
     size_t bytes = 64 * 1024;
-    std::unordered_set<const void*> visited;
+    // 더 얕은 경로에서는 이전에 깊이 제한으로 보이지 않던 자식을 펼칠 수 있다.
+    std::unordered_map<const void*, int> expandedDepth;
     // 캡처 순번은 슬롯 번호와 다르다. 이미지 로더가 복원한 함수별 지역 슬롯에서 이름을 찾는다.
     std::string CaptureName(int function, std::size_t index)
     {
@@ -1755,7 +1769,7 @@ struct NeoDebugSnapshotBudget
             if (index < captures.size())
             {
                 const auto name = names->second.find(captures[index].second);
-                if (name != names->second.end()) return Text(name->second);
+                if (name != names->second.end()) return name->second;
             }
         }
         return "capture[" + std::to_string(index) + "]";
@@ -1782,8 +1796,9 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
             pVar.GetType() == VAR_MAP ? static_cast<void*>(pVar->_tbl) :
             pVar.GetType() == VAR_SET ? static_cast<void*>(pVar->_set) :
             pVar.GetType() == VAR_ARRAY ? static_cast<void*>(pVar->_array) : static_cast<void*>(pVar->_closure);
-        // 깊이나 노드 한도로 생략된 경로가 뒤의 얕은 경로까지 막지 않도록 한다.
-        shared = canExpand ? !budget.visited.insert(identity).second : budget.visited.count(identity) != 0;
+        const auto previous = budget.expandedDepth.find(identity);
+        shared = previous != budget.expandedDepth.end() && previous->second <= collectionDepth;
+        if (canExpand && !shared) budget.expandedDepth[identity] = collectionDepth;
     }
     const bool expand = canExpand && !shared;
 	char buf[128];
@@ -1994,7 +2009,7 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 		}
 		snprintf(buf, sizeof(buf), "#%d", pVar->_closure->_funIndex);
 		out.value = buf;
-		if (expand)
+		if (!shared && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH)
 		{
 			std::vector<VarInfo>& captures = pVar->_closure->_captures;
 			const int childCount = (int)std::min<size_t>(captures.size(), NEO_DEBUG_MAX_COLLECTION_ITEMS);
@@ -2006,7 +2021,7 @@ static void NeoDebugFormatValue(ValueRef pVar, NeoDebugVariable& out, NeoDebugSn
 				NeoDebugFormatValue(pVar->_closure->Capture(i), child, budget, collectionDepth + 1);
 				out.children.push_back(std::move(child));
 			}
-			if (captures.size() > (size_t)childCount)
+			if (out.children.size() < captures.size())
 			{
 				NeoDebugVariable more;
 				more.name = "...";
@@ -2124,7 +2139,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 		{
 			if (!_pProgram->IsGlobalVariable(slot)) return;
 			var.stackIndex = slot;
-			var.name = budget.Text(name);
+			var.name = name;
 			NeoDebugFormatValue(GetVarPtr_G(static_cast<short>(slot)), var, budget);
 		}
 		else
@@ -2133,7 +2148,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 			const int index = frame.stackBase + slot;
 			if (index < 0 || index >= (int)m_pVarStack_Base->size()) return;
 			var.stackIndex = index;
-			var.name = budget.Text(name);
+			var.name = name;
 			const VAR_TYPE type = layout && slot < (int)layout->_slotTypes.size() ? layout->_slotTypes[slot] : VAR_NONE;
 			NeoDebugFormatValue(ValueRef(m_pVarStackData + index, type), var, budget);
 			if (slot == 0 && var.type == "none") return;
@@ -3336,8 +3351,8 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	if (receiver && receiver->GetType() == VAR_NONE)
 	{
 		const std::string name = CNeoVM::ApiName(index);
-		// 이전 이미지의 연산자 도우미가 호출하는 메서드에만 피연산자 진단을 적용한다.
-		if ((name == "list.clone" || name == "set.clone" || name == "set.contains") &&
+		// 생성 도우미의 내부 호출보다 스크립트에서 사용한 메서드와 연산자를 우선한다.
+		if ((name == "list.len" || name == "list.clone" || name == "set.clone" || name == "set.contains") &&
 			TryReportNullCollectionOperand(name == "set.contains")) return false;
 		SetErrorFormat("cannot call '%s' on a null %s", name.c_str(), name.substr(0, name.find('.')).c_str());
 		return false;

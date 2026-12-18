@@ -222,6 +222,21 @@ def check_partial_enums(client, root):
         assert result and "enum Color" in result["contents"]["value"], (suffix, result)
         result = after(client, uri, "signatureHelp", source, "c=Color(" if suffix.endswith("(") else "return Color(")
         assert result and result["signatures"][0]["label"] == "Color Color(int value)", (suffix, result)
+    for suffix, reason in (('string s="', "unterminated string"), ("/*", "unterminated block comment"),
+                           ("int x=];", "unmatched delimiter")):
+        source = prefix + "p.Ink ink=p.Ink.White;\n" + suffix
+        change_source(client, uri, source)
+        message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                              m["params"]["uri"] == uri and m["params"]["diagnostics"])
+        assert any(reason in item["message"] for item in message["params"]["diagnostics"]), message
+        for marker, expected in (("c0=Color.", {"Red", "Green", "Blue"}), ("p.Ink.", {"Black", "White"})):
+            items = after(client, uri, "completion", source, marker)["items"]
+            assert {item["label"] for item in items} == expected, (suffix, marker, items)
+        assert "enum Color" in at(client, uri, "hover", source, "Color Pick", "Color")["contents"]["value"]
+        assert after(client, uri, "signatureHelp", source, "return Color(")["signatures"][0]["label"] == "Color Color(int value)"
+    source = prefix + "list<p.Ink> colors=[];colors."
+    change_source(client, uri, source)
+    assert "contains" in {item["label"] for item in after(client, uri, "completion", source, "colors.")["items"]}
     for suffix in ("print(p.Ink.", "p.Ink i=p.Ink.White;\nimport missing;"):
         source = prefix + suffix
         change_source(client, uri, source)
@@ -285,18 +300,44 @@ def check_member_tokens(client, uri):
         ("import coroutine;coroutine<fn()->void> task=null;task.", "resume", {"create", "resume", "close", "status"}),
         ("list<list<int>> v=[];v.", "find", {"find", "contains"}),
         ("list<map<string,int>> v=[];v.", "contains", {"find", "contains"}),
+        ("struct Row{int id;};list<Row> rows=[];rows.", "contains", {"find", "contains", "sort"}),
+        ("struct Row{int id;};list<Row> rows=[];rows.clone().", "find", {"find", "contains", "sort"}),
+        ("struct Row{int id;};map<string,Row> rows={};rows.", "sort", {"sort"}),
     ):
         source = prefix + method + "();"
         change_source(client, uri, source)
         labels = {item["label"] for item in at_offset(client, uri, "completion", source, len(prefix))["items"]}
         assert labels.isdisjoint(forbidden), labels
         if method != "resume":
-            assert "append" in labels, labels
+            assert ("keys" if method == "sort" else "append") in labels, labels
         assert at_offset(client, uri, "hover", source, len(prefix) + 1) is None, source
         assert after(client, uri, "signatureHelp", source, method + "(") is None, source
     source = "import coroutine;coroutine<fn()->void> task=null;coroutine.resume(task);"
     change_source(client, uri, source)
     assert "coroutine.resume" in after(client, uri, "signatureHelp", source, "resume(")["signatures"][0]["label"]
+
+
+def check_chained_receivers(client, uri):
+    open_source(client, uri, "")
+    for prefix, call, expected, present in (
+        ("list<int> a=[1];print(a.concat(a).", "len()", "list.len()", "append"),
+        ("list<int> a=[1];print((a).", "len()", "list.len()", "append"),
+        ("list<list<int>> rows=[[1]];print(rows[0].", "contains(1)", "list.contains(T value)", "append"),
+        ('map<string,list<int>> m={"k":[1]};print(m["k"].', "len()", "list.len()", "append"),
+        ("struct Box{list<int> data;};Box b=Box([1]);print(b.data.", "len()", "list.len()", "append"),
+        ("list<int> Make(){return [1];}print(Make().", "len()", "list.len()", "append"),
+        ("import system;set<int> a=set<int>();print(a.union(a).", "contains(1)", "set.contains(T value)", "add"),
+    ):
+        for tail in ("", call.split("(")[0] + "(", call + ");"):
+            source = prefix + tail
+            change_source(client, uri, source)
+            labels = {i["label"] for i in at_offset(client, uri, "completion", source, len(prefix))["items"]}
+            assert present in labels and "int" not in labels, (source, labels)
+            if tail:
+                hover = at_offset(client, uri, "hover", source, len(prefix) + 1)
+                signature = at_offset(client, uri, "signatureHelp", source, len(prefix) + call.index("(") + 1)
+                assert expected in hover["contents"]["value"], (source, hover)
+                assert expected in signature["signatures"][0]["label"], (source, signature)
 
 
 def check_partial_bodies(client, uri):
@@ -419,6 +460,7 @@ def main(exe):
             check_method_scopes(client, (root / "methods.nc").as_uri())
             check_partial_bodies(client, (root / "partial-bodies.nc").as_uri())
             check_member_tokens(client, (root / "member-tokens.nc").as_uri())
+            check_chained_receivers(client, (root / "chains.nc").as_uri())
             check_completion_tokens(client, (root / "completion.nc").as_uri())
             check_invalid_positions(client, (root / "positions.nc").as_uri())
             check_shared_module_read(client, root)

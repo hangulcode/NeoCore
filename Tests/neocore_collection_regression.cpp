@@ -346,8 +346,7 @@ static void CheckOperatorDiagnostics(bool debug)
             const std::string bad = prefix + "void Bad(" + type + " a," + type + " b){\na " + op + " b;\n}";
             auto program = Program::Compile(bad, error, "operator.nc", debug);
             const std::string expected = "operator '" + op + "' is not supported for '" + type + "' and '" + type + "'";
-            Check(!program && error.message.find(expected) != std::string::npos &&
-                error.message.find(method + "(other)") != std::string::npos &&
+            Check(!program && error.message == expected &&
                 error.sourceName == "operator.nc" && error.line == 4 && error.column == 3,
                 "reject " + expected + " at the operator: " + error.message);
         }
@@ -416,11 +415,24 @@ export int Probe(){
     ExpectInt("export int Probe(){list<int> a=[1,2];a=a.concat(a);return a.len()*10+a[3];}",
         42, "concat handles self assignment", debug);
 
+    for (const std::string source : {"list<int> a=[1];a+=3;", "import system;set<int> a=set<int>();a-=3;"})
+    {
+        Error error;
+        const bool list = source[0] == 'l';
+        const std::string expected = list ? "operator '+=' is not supported for 'list<int>' and 'int'"
+            : "operator '-=' is not supported for 'set<int>' and 'int'";
+        Check(!Program::Compile(source, error, "scalar.nc", debug) && error.message == expected,
+            "operator diagnostic names both operands without a recommendation: " + error.message);
+    }
     const struct { const char* statement; const char* message; } direct[] = {
         {"list<int> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
         {"set<int> a=null; a.contains(1);", "cannot call 'set.contains' on a null set"},
         {"list<int> a=null; foreach(int n in a){}", "foreach does not support null"},
-        {"list<Item> a=null; a.clone();", "foreach does not support null"}
+        {"list<Item> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
+        {"list<int> a=null; a.resize(2);", "cannot call 'list.resize' on a null list"},
+        {"list<Item> a=null; a.resize(2,Item(1));", "cannot call 'list.resize' on a null list"},
+        {"map<int,Item> a=null; a.clone();", "cannot call 'map.clone' on a null map"},
+        {"map<int,Item> a=null; a.values();", "cannot call 'map.values' on a null map"}
     };
     for (const auto& test : direct)
     {
@@ -430,9 +442,17 @@ export int Probe(){
         auto program = Program::Compile(source, error, "direct.nc", debug);
         Check(bool(program), "compile direct collection operation: " + error.message);
         if (!program) continue;
-        const Result result = program->Call("Probe");
-        Check(!result.ok() && result.error.message.find(test.message) != std::string::npos,
-            std::string(test.statement) + " retains its own error: " + result.error.message);
+        std::vector<std::uint8_t> bytes;
+        Check(program->SaveImage(bytes, error), "save collection helper names");
+        for (int image = 0; image < 2; ++image)
+        {
+            if (image) program = Program::LoadImage(bytes, error);
+            Check(bool(program), "reload collection helper names");
+            if (!program) break;
+            const Result result = program->Call("Probe");
+            Check(!result.ok() && result.error.message.find(test.message) != std::string::npos &&
+                (!debug || result.error.line == 2), std::string(test.statement) + " retains its own error: " + result.error.message);
+        }
     }
 }
 

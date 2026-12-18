@@ -65,13 +65,15 @@ struct StaticEditorVariable
 {
     std::string type;
     std::string methodOwner;
-    bool collectionElement = false;
+    std::uint32_t excludedApiFlags = 0;
 };
 
 struct StaticEditorContext
 {
     std::vector<StaticDeclaration> declarations;
     std::map<std::string, StaticEditorVariable> variables;
+    // 멤버 이름 직전까지의 토큰 수로 호출, 색인, 필드 접근의 수신자를 구분한다.
+    std::map<std::size_t, StaticEditorVariable> receivers;
     std::string identifier, prefix;
     std::vector<std::string> words;
 };

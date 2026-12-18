@@ -456,6 +456,22 @@ void DecodeVariants(bool debug)
     const char* badType = "{\"version\":2,\"gold\":\"many\"}";
     const char* nestedBad = "{\"version\":3,\"gold\":1,\"target\":7,\"best\":1.0,\"name\":\"a\",\"inventory\":{\"slots\":5,\"items\":[1,\"x\"]},\"spawn\":[1,2,3]}";
     text("OrError", missing, "$.target: missing field", "missing field reports its path");
+    text("OrError", R"({"gold":9223372036854775808})", "$.version: missing field",
+        "later integer conversion cannot hide a missing declaration");
+    text("OrError", R"({"gold":9223372036854775808,"version":true})", "$.version: expected int",
+        "earlier declared field wins regardless of object order");
+    text("LenientOrError", R"({"name":"a\u0000","gold":true})", "$.gold: expected int",
+        "lenient mode checks present fields in declaration order");
+    text("LenientOrError", R"({"inventory":{"items":[1e999],"slots":false}})", "$.inventory.slots: expected int",
+        "nested field precedes a later element conversion failure");
+    text("LenientOrError", R"({"inventory":{"items":[1e999]}})", "$.inventory.items[0]: number outside float64 range",
+        "nested scalar conversion errors retain the full path");
+    text("ListError", "[false,1e999]", "$[0]: expected int", "an earlier list element wins");
+    text("MapError", R"({"a.b":9223372036854775808})", R"($["a.b"]: integer outside int64 range)",
+        "deferred conversion uses the original map key");
+    text("MapError", R"({"v":9223372036854775808,"v":1})", "", "the last duplicate member replaces its earlier error");
+    text("OrError", R"({"version":1,"gold":2,"target":3,"best":0,"name":"","inventory":{"slots":1,"items":[]},"spawn":[0,0,0],"z":1e999,"a":true})",
+        "$.z: unknown field", "the first unknown key follows declared fields in strict mode");
     Integer(program->Call("OrGold", {Scalar::String(missing)}), 0, "failed decode returns the fallback, not a partial value");
     text("OrError", extra, "$.legacyScore: unknown field", "strict decode reports unknown fields");
     text("OrError", badType, "$.gold: expected int", "type mismatch reports its path");

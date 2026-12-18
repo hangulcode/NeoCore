@@ -1308,7 +1308,8 @@ All sets reject null elements, including `set<string>`. This applies to construc
 `contains(null)` and `remove(null)` on a non-null string set return false.
 
 The compiler rejects list `+` and `+=` and set `|`, `&`, `-` and their compound
-assignments. It suggests the corresponding method at the operator token.
+assignments. The diagnostic identifies the operator and both operand types at
+the operator token. It gives no replacement suggestion.
 To replace a variable, write `items = items.concat(more);` or
 `seen = seen.union(batch);`. A null receiver or `other` argument raises a
 runtime error, including when the receiver is empty. Integer arithmetic and

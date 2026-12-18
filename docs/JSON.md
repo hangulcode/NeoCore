@@ -125,9 +125,12 @@ The part after the colon names the problem: `missing field`, `unknown field`,
 `expected int`, `expected an array of 3 numbers for Vector3`, `null is not allowed
 for int`, `vector component exceeds finite float32 range`, and so on. Malformed
 text is reported by the parser before conversion starts, with the byte position of
-the failure (`$.version: unexpected end of data at byte 16`). A struct with several
-problems reports the first one in declaration order: missing fields first, then the
-first unknown key.
+the failure (`$.version: unexpected end of data at byte 16`). After syntax,
+depth and key checks, a struct reports the first missing or invalid field in
+declaration order. For `struct Pair { int first; int second; };`, the input
+`{"second":9223372036854775808}` reports `$.first: missing field`. After all
+declared fields pass, strict mode reports the first unknown key in input order.
+For repeated keys, the last value supplies the field and its conversion result.
 
 When a path is too long to display, the diagnostic shortens the path at a UTF-8
 character boundary and adds `...` before the reason. For example, the suffix

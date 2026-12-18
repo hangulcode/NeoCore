@@ -252,7 +252,7 @@ struct Unit
     std::vector<Token> tokens;
     std::vector<std::size_t> lineStarts;
     std::vector<Import> imports;
-    const Token* unclosed = nullptr;
+    std::unique_ptr<Diagnostic> editorError;
     std::map<std::string, bool> symbols;
     std::set<std::size_t> fieldNames, strippedExports;
     // 공개·비공개 타입 이름의 토큰 번호를 진단과 편집기에서 재사용한다.
@@ -358,7 +358,7 @@ static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
         symbols.table ? &symbols : nullptr);
 }
 
-static void Analyze(Unit& unit, const ModuleEnumHints* hints)
+static void Analyze(Unit& unit)
 {
     if (unit.tokens.capacity() > unit.tokens.size() + unit.tokens.size() / 4 + 16)
         std::vector<Token>(unit.tokens).swap(unit.tokens);
@@ -497,11 +497,25 @@ static void Analyze(Unit& unit, const ModuleEnumHints* hints)
         else if (delimiter == ']') --brackets;
     }
     if (!delimiters.empty())
+        Fail(unit.input.sourceName, tokens[delimiters.back().second], "unclosed delimiter in module source");
+}
+
+static void ReadUnit(Unit& unit, ModuleSymbols& symbols, const ModuleEnumHints* hints)
+{
+    // 현재 편집 중인 파일만 오류 앞까지의 토큰과 선언을 보존한다.
+    // 별칭을 포함한 힌트를 수집한 뒤 원래 진단을 그대로 돌려준다.
+    const bool editing = hints && hints->sourceName == unit.input.sourceName;
+    try { TokenizeUnit(unit, symbols); }
+    catch (const Diagnostic& failure)
     {
-        // 편집 중인 파일은 이미 선언한 타입과 직접 가져온 모듈의 항목을 모은 뒤 같은 오류를 보고한다.
-        unit.unclosed = &tokens[delimiters.back().second];
-        if (!hints || hints->sourceName != unit.input.sourceName)
-            Fail(unit.input.sourceName, *unit.unclosed, "unclosed delimiter in module source");
+        if (!editing) throw;
+        unit.editorError.reset(new Diagnostic(failure));
+    }
+    try { Analyze(unit); }
+    catch (const Diagnostic& failure)
+    {
+        if (!editing) throw;
+        if (!unit.editorError) unit.editorError.reset(new Diagnostic(failure));
     }
 }
 
@@ -641,8 +655,7 @@ public:
         symbols_.table = prepared && !prepared->Empty() ? prepared : nullptr;
         symbols_.used = &output.usedEnums;
         symbols_.preserved = &preserved_;
-        TokenizeUnit(*root, symbols_);
-        Analyze(*root, enumHints);
+        ReadUnit(*root, symbols_, enumHints);
         identities_[sourceName] = 0;
         units_.push_back(std::move(root));
         Visit(0, 0, enumHints);
@@ -659,7 +672,7 @@ public:
                 for (const Import& import : current.imports)
                     if (!import.builtin && import.target < units_.size())
                         CollectEnumHints(*units_[import.target], import.alias + ".", *enumHints);
-                if (current.unclosed) Fail(current.input.sourceName, *current.unclosed, "unclosed delimiter in module source");
+                if (current.editorError) throw *current.editorError;
             }
         }
         if (!diagnostics_.empty())
@@ -859,9 +872,8 @@ private:
                 std::unique_ptr<Unit> loaded(new Unit);
                 loaded->diagnosticName = import.name;
                 loaded->input = std::move(input);
-                TokenizeUnit(*loaded, symbols_);
-                Analyze(*loaded, enumHints);
-                if (!loaded->unclosed && !loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
+                ReadUnit(*loaded, symbols_, enumHints);
+                if (!loaded->editorError && !loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
                     Fail(loaded->input.sourceName, loaded->tokens.back(), "incomplete statement at end of module source");
                 import.target = units_.size();
                 identities_[loaded->input.sourceName] = import.target;

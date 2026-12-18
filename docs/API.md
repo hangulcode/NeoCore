@@ -264,7 +264,9 @@ raises a runtime error.
 | `set<T>.difference(set<T> other)` | Elements only in the receiver |
 
 List `+` and set union, intersection and difference operators are compile errors,
-including their compound assignments. See [collection examples](ScriptAuthoring.md#values-and-collections).
+including their compound assignments. Diagnostics name both operand types.
+A null receiver for `resize`, `clone` or `values` reports the method used in the
+script, including when the elements are structs. See [collection examples](ScriptAuthoring.md#values-and-collections).
 
 Set `contains`, `add` and `remove` return bool: membership,
 new insertion and successful removal respectively. Duplicate insertion and removal

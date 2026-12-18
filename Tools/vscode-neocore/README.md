@@ -34,9 +34,10 @@ schema. This does not configure DAP execution. See
   `int32`/`float32` scalar declarations are highlighted as invalid.
   The grammar treats `set` and `fn` as identifiers in `Kind.set` and `s.fn`
   and as types in `set<int>` and `fn(int)->void`. An unfinished import leaves
-  the next statement highlighted. Its `as` clause can begin on the next line.
+  the next statement highlighted. Its `as` clause can follow blank lines or
+  comments. A constructor after `..` keeps its type highlight.
   Splitting `list` from `<Vector3>` or `fn` from `(Vector3, Quaternion)->int`
-  across lines preserves the highlighting of the argument types.
+  across lines or a block comment preserves the argument type highlights.
 - Compiler diagnostics update for open and changed documents, including unsaved
   text. Imported open documents overlay their saved files. Diagnostic locations
   are translated to original module paths and UTF-16 editor columns.
@@ -48,16 +49,20 @@ schema. This does not configure DAP execution. See
   value or a callback argument. Method lookup uses the same tokens for all
   three features, including `"x"..v.len()` and `v. /* note */ len()`.
   Coroutine operations appear on the `coroutine` module. Lists of collections
-  omit `find` and `contains`. Local scopes include switch cases and
+  omit `find` and `contains`. Lists of structs also omit `sort`, as do maps
+  with struct values. Completion, hover and signature help follow methods,
+  function results, fields and indexing in expressions such as
+  `a.concat(b).len()` and `rows[0].contains(1)`. Local scopes include switch cases and
   single-statement `foreach` loops. Enum constants appear
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.
 - While a delimiter is open or an import is unresolved, the editor still offers
   local enum members and public enums from other resolved direct imports.
-  Compiler diagnostics remain visible. Completion skips comments and strings.
+  Earlier declarations also survive a later unterminated string or block
+  comment and an unmatched closing delimiter. Compiler diagnostics remain visible. Completion skips comments and strings.
   Signature help stays available while you type a string argument.
-- Completion is a declaration-based aid, not a second type checker. Arbitrary
-  expression receiver inference, cross-module navigation, definition, and rename
-  are not implemented. The compiler remains authoritative for validity.
+- Completion uses declarations and known return types. Arbitrary expression
+  inference, cross-module navigation, definition, and rename remain unsupported.
+  The compiler determines whether a call is valid.
 
 ## Debugging
 

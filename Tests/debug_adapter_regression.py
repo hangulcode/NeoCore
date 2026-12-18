@@ -458,6 +458,48 @@ print(f()+a.len());
     dap.exit_cleanly()
 
 
+def check_partially_expanded_aliases(dap, root, library):
+    variables = stopped_variables(dap, root, library, "partial-aliases", """import system;
+fn()->int Make(list<int> x){return fn()->int{return x[0];};}
+fn()->int f=Make([42]);
+list<set<int>> a=[set<int>([11,22])];
+list<list<list<fn()->int>>> callbacks=[[[f]]];
+list<list<list<list<set<int>>>>> sets=[[[a]]];
+print(f()+a[0].len());
+""")
+    for name, child in (("callbacks", "x"), ("sets", "[0]")):
+        node = variables[name]
+        for _ in range(3):
+            node = children(dap, node["variablesReference"])["[0]"]
+        assert not children(dap, node["variablesReference"])[child]["variablesReference"], node
+    capture = children(dap, variables["f"]["variablesReference"])["x"]
+    assert children(dap, capture["variablesReference"])["[0]"]["value"] == "42"
+    row = children(dap, variables["a"]["variablesReference"])["[0]"]
+    assert {item["value"] for item in children(dap, row["variablesReference"]).values()} == {"11", "22"}
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_snapshot_names(dap, root, library):
+    source = ('int answer=42;\nlist<string> big=[];\nbig.resize(16,"' + 'a' * 4096 + '");\nprint(answer);\n')
+    variables = stopped_variables(dap, root, library, "snapshot-names", source)
+    assert variables["answer"]["value"] == "42", variables.keys()
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_capture_budget(dap, root, library):
+    source = ("fn()->int Make(int a,int b,int c,int d){return fn()->int{return a+b+c+d;};}\n"
+              "fn()->int f=Make(1,2,3,4);\n")
+    source += "".join(f"list<int> v{i}=[];v{i}.resize(64,0);\n" for i in range(15))
+    source += "list<int> r=[];r.resize(44,0);\nprint(f());\n"
+    variables = stopped_variables(dap, root, library, "capture-budget", source)
+    names = children(dap, variables["f"]["variablesReference"])
+    assert names["..."]["value"] == "2 more captures" and len(names) == 3, names
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_captured_values(dap, root, library):
     variables = stopped_variables(dap, root, library, "captures", """enum Mode{Idle,Busy=3};
 struct Box{int left;int right;};
@@ -1088,6 +1130,7 @@ def run_tests(exe):
             check_zero_based_dap(start(), root, library)
             for check in (check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
+                          check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
                           check_nan_display, check_stack_pages):
                 check(start(), root, library)
                 checks += 1

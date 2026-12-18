@@ -64,26 +64,6 @@ struct JsonPath {
     JsonPath(const JsonPath& p, const std::string& k) : parent(&p), key(&k), index(0) {}
     JsonPath(const JsonPath& p, size_t i) : parent(&p), key(nullptr), index(i) {}
 
-    // 진단용 문자열은 잘릴 수 있으므로 원래 키와 인덱스를 따라 목표 타입을 찾는다.
-    NeoCore::TypeId TargetType(const JsonDecodeTarget& target) const {
-        using NeoCore::TypeKind;
-        if (!parent) return target.root;
-        const auto owner = parent->TargetType(target);
-        const auto& type = target.types.Get(owner);
-        if (key) {
-            if (type.kind == TypeKind::Map) return type.value;
-            const auto* field = target.types.FindStructField(owner, *key);
-            return field ? field->type : NeoCore::InvalidType;
-        }
-        switch (type.kind) {
-        case TypeKind::Vector2: case TypeKind::Vector3: case TypeKind::Vector4: case TypeKind::Quaternion:
-            return target.types.Float();
-        case TypeKind::Array: case TypeKind::Array32: case TypeKind::List: case TypeKind::Set:
-            return type.element;
-        default: return NeoCore::InvalidType;
-        }
-    }
-
     size_t Render(char (&buffer)[DiagnosticCapacity]) const {
         if (!parent) { buffer[0] = '$'; buffer[1] = 0; return 1; }
         const size_t used = parent->Render(buffer);
@@ -251,7 +231,13 @@ struct Encoder {
 struct Decoder {
     CNeoVMWorker& worker; JsonResult& result; bool strict; bool preserveNullMembers;
     const JsonDecodeTarget* target;
-    bool Number(yyjson_val* value, ValueRef out, const JsonPath& path) {
+    bool ScalarError(const JsonPath& path, JsonIssuePtr& issue, const char* reason) {
+        if (!target) return result.Fail(path.Text(), reason);
+        issue.reset(new JsonDecodeIssue);
+        issue->reason = reason;
+        return true;
+    }
+    bool Number(yyjson_val* value, ValueRef out, const JsonPath& path, NeoCore::TypeId type, JsonIssuePtr& issue) {
         if (yyjson_is_sint(value)) {
             worker.Var_SetInt(&out, yyjson_get_sint(value)); return true;
         }
@@ -264,18 +250,18 @@ struct Decoder {
         if (yyjson_is_raw(value)) token.assign(yyjson_get_raw(value), yyjson_get_len(value));
         const bool wideInteger = yyjson_is_uint(value) ||
             (!token.empty() && token.find_first_of(".eE") == std::string::npos);
-        const bool floatTarget = wideInteger && target && path.TargetType(*target) == target->types.Float();
-        if (wideInteger && !floatTarget && strict) return result.Fail(path.Text(), "integer outside int64 range");
+        const bool floatTarget = wideInteger && target && type == target->types.Float();
+        if (wideInteger && !floatTarget && strict) return ScalarError(path, issue, "integer outside int64 range");
 
         double number;
         if (!token.empty()) {
             yyjson_val numeric; yyjson_read_err error;
             if (!yyjson_read_number(token.c_str(), &numeric, 0, nullptr, &error))
-                return result.Fail(path.Text(), "number outside float64 range");
+                return ScalarError(path, issue, "number outside float64 range");
             number = yyjson_get_num(&numeric);
         } else number = yyjson_get_num(value);
         if (!std::isfinite(number) || std::fabs(number) > (std::numeric_limits<NS_FLOAT>::max)())
-            return result.Fail(path.Text(), "number outside float64 range");
+            return ScalarError(path, issue, "number outside float64 range");
         if (wideInteger && !floatTarget) {
             const std::string where = path.Text();
             static const char reason[] = "integer outside int64 range converted to float64";
@@ -285,33 +271,49 @@ struct Decoder {
         }
         worker.Var_SetFloat(&out, static_cast<NS_FLOAT>(number)); return true;
     }
-    bool Value(yyjson_val* value, ValueRef out, const JsonPath& path, int depth) {
+    bool Value(yyjson_val* value, ValueRef out, const JsonPath& path, int depth, NeoCore::TypeId type, JsonIssuePtr& issue) {
+        using NeoCore::TypeKind;
         // 미선언 필드는 슬롯 없이 순회한다. 스칼라 변환은 생략해도 깊이와 모든 키는 검사한다.
         if (!out && !yyjson_is_arr(value) && !yyjson_is_obj(value)) return true;
         if (yyjson_is_null(value)) return true;
         if (yyjson_is_bool(value)) { worker.Var_SetBool(&out, yyjson_get_bool(value)); return true; }
-        if (yyjson_is_num(value) || yyjson_is_raw(value)) return Number(value, out, path);
+        if (yyjson_is_num(value) || yyjson_is_raw(value)) return Number(value, out, path, type, issue);
         if (yyjson_is_str(value)) {
             const char* str = yyjson_get_str(value); size_t len = yyjson_get_len(value);
-            if (std::memchr(str, 0, len)) return result.Fail(path.Text(), "NUL in string");
+            if (std::memchr(str, 0, len)) return ScalarError(path, issue, "NUL in string");
             worker.Var_SetStringA(&out, std::string(str, len)); return true;
         }
         if (++depth > 64) return result.Fail(path.Text(), "container depth exceeds 64");
         const size_t size = yyjson_get_len(value);
         if (out && size > static_cast<size_t>(INT32_MAX)) return result.Fail(path.Text(), "container exceeds VM index range");
+        const auto* desc = out && target ? &target->types.Get(type) : nullptr;
         if (yyjson_is_arr(value)) {
+            NeoCore::TypeId element = NeoCore::InvalidType;
+            if (desc) {
+                switch (desc->kind) {
+                case TypeKind::Vector2: case TypeKind::Vector3: case TypeKind::Vector4: case TypeKind::Quaternion:
+                    element = target->types.Float(); break;
+                case TypeKind::Array: case TypeKind::Array32: case TypeKind::List: case TypeKind::Set:
+                    element = desc->element; break;
+                default: break;
+                }
+            }
             auto* list = out ? worker.GetVM()->ListAlloc() : nullptr;
             if (list) { worker.Var_SetList(&out, list); list->Resize(static_cast<int>(size)); }
             size_t i, max; yyjson_val* item;
             yyjson_arr_foreach(value, i, max, item) {
                 const ValueRef slot = list ? *list->GetValue(static_cast<int>(i)) : ValueRef();
-                if (!Value(item, slot, JsonPath(path, i), depth)) return false;
+                JsonIssuePtr child;
+                if (!Value(item, slot, JsonPath(path, i), depth, element, child)) return false;
+                if (child) {
+                    if (!issue) issue.reset(new JsonDecodeIssue);
+                    issue->children.emplace(std::to_string(i), std::move(child));
+                }
                 if (slot && slot.IsContainerType()) list->MarkContainerChild();
             }
         } else {
-            const auto owner = out && target && target->lenient ? path.TargetType(*target) : NeoCore::InvalidType;
-            const bool filter = target && target->types.Get(owner).kind == NeoCore::TypeKind::Struct;
-            const size_t capacity = filter ? (std::min)(size, target->types.Get(owner).fields.size()) : size;
+            const bool filter = desc && desc->kind == TypeKind::Struct;
+            const size_t capacity = filter ? (std::min)(size, desc->fields.size()) : size;
             auto* map = out ? worker.GetVM()->TableAlloc(static_cast<int>(capacity)) : nullptr;
             if (map) worker.Var_SetTable(&out, map);
             size_t i, max; yyjson_val *key, *item;
@@ -319,12 +321,25 @@ struct Decoder {
                 const std::string name(yyjson_get_str(key), yyjson_get_len(key));
                 const JsonPath child(path, name);
                 if (name.find('\0') != std::string::npos) return result.Fail(child.Text(), "NUL in key");
-                if (!map || (filter && !target->types.FindStructField(owner, name))) {
-                    if (!Value(item, nullptr, child, depth)) return false;
+                JsonIssuePtr nested;
+                const auto* field = filter ? target->types.FindStructField(type, name) : nullptr;
+                if (!map || (filter && !field)) {
+                    if (filter && !target->lenient) {
+                        if (!issue) issue.reset(new JsonDecodeIssue);
+                        if (!issue->unknownField) issue->unknownField.reset(new std::string(name));
+                    }
+                    if (!Value(item, nullptr, child, depth, NeoCore::InvalidType, nested)) return false;
                     continue;
                 }
+                const auto itemType = field ? field->type :
+                    desc && desc->kind == TypeKind::Map ? desc->value : NeoCore::InvalidType;
                 HeldValue converted(worker), keyValue(worker);
-                if (!Value(item, &converted.value, child, depth)) return false;
+                if (!Value(item, &converted.value, child, depth, itemType, nested)) return false;
+                // 같은 키가 여러 번 나올 때 값과 오류 모두 마지막 항목을 따른다.
+                if (nested) {
+                    if (!issue) issue.reset(new JsonDecodeIssue);
+                    issue->children[name] = std::move(nested);
+                } else if (issue) issue->children.erase(name);
                 worker.Var_SetStringA(&keyValue.value, name);
                 if (!preserveNullMembers && converted.value.GetType() == VAR_NONE) map->Remove(&keyValue.value);
                 else map->Insert(&keyValue.value, &converted.value);
@@ -363,7 +378,9 @@ bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
         auto* root = yyjson_doc_get_root(doc.get());
         if (requireMap && !yyjson_is_obj(root)) return result.Fail("$", "expected map");
         HeldValue decoded(worker); Decoder decoder{worker, result, strictIntegers, preserveNullMembers, target};
-        if (!decoder.Value(root, &decoded.value, JsonPath(), 0)) return false;
+        JsonIssuePtr issue;
+        if (!decoder.Value(root, &decoded.value, JsonPath(), 0, target ? target->root : NeoCore::InvalidType, issue)) return false;
+        if (target) target->issue = std::move(issue);
         // Commit only a complete value. The return slot can alias an input.
         worker.Move(&value, &decoded.value); return true;
     } catch (const std::exception& error) { return result.Fail("$", error.what()); }

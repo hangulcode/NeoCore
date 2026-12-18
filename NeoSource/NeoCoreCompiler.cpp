@@ -639,6 +639,7 @@ enum class ExprKind { Literal, Name, Unary, Binary, Assignment, Call, Member, In
 // 필요한 노드만 따로 가진다. 생성자·소멸자는 Statement 정의 뒤에 둔다(본문 소유).
 struct ExprExtra
 {
+    std::size_t editorDot = std::string::npos;
     std::unique_ptr<Statement> lambda;
     struct Capture { Symbol* symbol; bool writable; };
     std::vector<Capture> captures;
@@ -719,6 +720,14 @@ bool IsCollectionKind(TypeKind kind)
 {
     return kind == TypeKind::Array || kind == TypeKind::Array32 || kind == TypeKind::List ||
         kind == TypeKind::Map || kind == TypeKind::Set;
+}
+
+// 컴파일과 편집기 모두 원소 타입으로 지원하지 않는 API를 거른다.
+std::uint32_t ExcludedApiFlags(const TypeRegistry& types, const TypeDesc& receiver)
+{
+    const TypeKind element = types.Get(receiver.kind == TypeKind::Map ? receiver.value : receiver.element).kind;
+    if (element == TypeKind::Struct) return ApiNoStructElement;
+    return IsCollectionKind(element) ? ApiNoCollectionElement : ApiNone;
 }
 
 struct TypeSyntax
@@ -1524,8 +1533,12 @@ private:
             }
             else if (Accept("."))
             {
-                const Token member = Name();
+                const std::size_t dot = position_ - 1;
+                const bool incomplete = mode_ == Mode::Editor && Peek().kind != TokenKind::Identifier;
+                const Token member = incomplete ? tokens_[dot] : Name();
                 std::unique_ptr<Expr> access(new (arena_) Expr(ExprKind::Member, member));
+                if (mode_ == Mode::Editor) access->MutableRare().editorDot = dot;
+                if (incomplete) access->end = Peek().begin + 1;
                 access->begin = result->begin;
                 access->children.push_back(std::move(result));
                 CheckTreeDepth(*access);
@@ -1538,7 +1551,7 @@ private:
                 // 호출 대상과 인자 세 개까지는 한 번에 담는다.
                 call->children.reserve(4);
                 call->children.push_back(std::move(result));
-                if (!At(")"))
+                if (!At(")") && !EditorEnd())
                 {
                     do
                     {
@@ -1547,7 +1560,7 @@ private:
                         if (output) Take();
                         call->children.push_back(ParseExpression());
                         call->children.back()->outArgument = output;
-                    } while (Accept(","));
+                    } while (Accept(",") && !EditorEnd());
                 }
                 call->end = ClosingEnd(")");
                 CheckTreeDepth(*call);
@@ -2454,17 +2467,8 @@ private:
 
     void RejectCollectionOperator(const Token& token, const std::string& op, TypeId left, TypeId right)
     {
-        std::string message = "operator '" + op + "' is not supported for '"
-            + types_.DiagnosticName(left) + "' and '" + types_.DiagnosticName(right) + "'";
-        if (types_.Get(left).kind == TypeKind::List && (op == "+" || op == "+="))
-            message += "; use list.concat(other)";
-        if (types_.Get(left).kind == TypeKind::Set)
-        {
-            const char* method = op == "&" || op == "&=" ? "intersection" :
-                op == "|" || op == "|=" ? "union" : op == "-" || op == "-=" ? "difference" : nullptr;
-            if (method) message += std::string("; use set.") + method + "(other)";
-        }
-        Fail(token, message);
+        Fail(token, "operator '" + op + "' is not supported for '"
+            + types_.DiagnosticName(left) + "' and '" + types_.DiagnosticName(right) + "'");
     }
 
     TypeId BinaryType(const Token& token, const std::string& op, TypeId left, TypeId right)
@@ -2749,9 +2753,10 @@ private:
         const bool list = type.kind == TypeKind::List;
         const bool map = type.kind == TypeKind::Map;
         const TypeId element = map ? type.value : type.element;
-        if (declaration->Is(ApiNoCollectionElement) && IsCollection(element))
+        const auto excluded = declaration->flags & ExcludedApiFlags(types_, type);
+        if (excluded & ApiNoCollectionElement)
             Fail(member.token, "collection equality is not supported by list search");
-        if (declaration->Is(ApiNoStructElement) && IsStruct(element))
+        if (excluded & ApiNoStructElement)
             Fail(member.token, member.op == "sort" ? "native sort of struct values requires a value-copy callback adapter"
                 : "struct equality is not supported by collection search");
         expression.type = SignatureResult(signature);
@@ -5570,9 +5575,15 @@ bool IsStaticIdentifierAt(const std::string& input, std::size_t offset)
 class EditorVariableLookup
 {
 public:
-    EditorVariableLookup(const std::string& text, std::size_t offset, const TypeRegistry& registry,
-        std::map<std::string, StaticEditorVariable>& variables)
-        : source(text), cursor(offset), types(registry), visible(variables) {}
+    EditorVariableLookup(const std::string& text, std::size_t offset, TypeRegistry& registry,
+        StaticEditorContext& context, std::size_t first)
+        : source(text), cursor(offset), types(registry), editor(context), firstWord(first) {}
+    void Read(const std::vector<std::unique_ptr<Statement>>& statements)
+    {
+        for (const auto& statement : statements)
+            if (statement->kind == StatementKind::Function) functions[statement->name.text] = statement->declared.type;
+        for (const auto& statement : statements) Visit(*statement);
+    }
     void Visit(const Statement& statement)
     {
         if (statement.token.begin > cursor) return;
@@ -5597,20 +5608,91 @@ public:
 private:
     const std::string& source;
     std::size_t cursor;
-    const TypeRegistry& types;
-    std::map<std::string, StaticEditorVariable>& visible;
+    TypeRegistry& types;
+    StaticEditorContext& editor;
+    std::size_t firstWord;
+    std::map<std::string, TypeId> variables, functions;
     bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
+    void Describe(StaticEditorVariable& variable, TypeId type) const
+    {
+        const TypeDesc& desc = types.Get(type);
+        variable.methodOwner = desc.kind == TypeKind::Array32 ? "array32" : CoreApiOwner(types, type);
+        variable.excludedApiFlags = ExcludedApiFlags(types, desc);
+    }
     void Select(const Token& token, const TypeSyntax& type)
     {
-        StaticEditorVariable& variable = visible[token.text];
+        variables[token.text] = type.type;
+        StaticEditorVariable& variable = editor.variables[token.text];
         variable.type = source.substr(type.first.begin, type.end - type.first.begin);
-        const TypeDesc& desc = types.Get(type.type);
-        variable.methodOwner = desc.kind == TypeKind::Array32 ? "array32" : CoreApiOwner(types, type.type);
-        variable.collectionElement = desc.kind == TypeKind::List && IsCollectionKind(types.Get(desc.element).kind);
+        Describe(variable, type.type);
+    }
+
+    // 작성 중인 인자가 불완전해도 수신자의 선언과 API 반환 타입만으로 다음 메서드를 찾는다.
+    TypeId ReceiverType(const Expr& expr) const
+    {
+        switch (expr.kind)
+        {
+        case ExprKind::Literal:
+            return expr.token.kind == TokenKind::String ? types.String() : InvalidType;
+        case ExprKind::Name:
+        {
+            const auto variable = variables.find(expr.op);
+            return variable == variables.end() ? InvalidType : variable->second;
+        }
+        case ExprKind::Call:
+        {
+            const Expr& callee = *expr.children[0];
+            if (callee.constructorType != InvalidType) return callee.constructorType;
+            if (callee.jsonType != InvalidType) return callee.jsonType;
+            if (callee.kind == ExprKind::Name)
+            {
+                const auto function = functions.find(callee.op);
+                if (function != functions.end()) return function->second;
+                const auto type = types.LookupNamed(callee.op);
+                if (type != InvalidType) return type;
+            }
+            if (callee.kind == ExprKind::Member)
+            {
+                const auto owner = ReceiverType(*callee.children[0]);
+                const auto module = CoreApiOwner(types, owner);
+                const auto* api = module.empty() ? nullptr : FindCoreApi(module, callee.op);
+                if (api && !(api->flags & ExcludedApiFlags(types, types.Get(owner))))
+                    return ResolveApiType(types, api->result, owner);
+                const auto* field = types.FindStructField(owner, callee.op);
+                return field ? types.Get(field->type).returnType : InvalidType;
+            }
+            return types.Get(ReceiverType(callee)).returnType;
+        }
+        case ExprKind::Member:
+        {
+            const auto* field = types.FindStructField(ReceiverType(*expr.children[0]), expr.op);
+            return field ? field->type : InvalidType;
+        }
+        case ExprKind::Index:
+        {
+            const TypeDesc& owner = types.Get(ReceiverType(*expr.children[0]));
+            return owner.kind == TypeKind::Map ? owner.value : owner.element;
+        }
+        default: return InvalidType;
+        }
     }
     void Visit(const Expr& expression)
     {
         if (cursor < expression.begin || cursor >= expression.end) return;
+        const Expr& member = expression.kind == ExprKind::Call ? *expression.children[0] : expression;
+        if (member.kind == ExprKind::Member)
+        {
+            const auto dot = member.Rare().editorDot;
+            if (dot >= firstWord && dot - firstWord < editor.words.size())
+            {
+                const auto end = dot - firstWord + 1;
+                if (end == editor.words.size() || (expression.kind == ExprKind::Call && cursor >= member.end))
+                {
+                    const TypeId type = ReceiverType(*member.children[0]);
+                    if (type != InvalidType) Describe(editor.receivers[end], type);
+                }
+            }
+        }
         if (expression.Rare().lambda) Visit(*expression.Rare().lambda);
         for (const auto& child : expression.children) Visit(*child);
     }
@@ -5779,9 +5861,11 @@ bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std
     TypeRegistry types;
     try
     {
+        // 외부 열거형을 미등록 구조체로 간주하면 목록의 검색과 정렬까지 사라진다.
+        for (const auto& name : predefinedTypes) types.DeclareEnum(name);
         auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::Editor).Read();
-        EditorVariableLookup lookup(source, cursor, types, context.variables);
-        for (const auto& statement : statements) lookup.Visit(*statement);
+        EditorVariableLookup lookup(source, cursor, types, context, firstWord);
+        lookup.Read(statements);
     }
     catch (const Diagnostic&) {} // 선언 스캔으로 얻은 함수 서명은 유지한다.
     return true;

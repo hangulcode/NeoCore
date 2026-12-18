@@ -287,9 +287,14 @@ String values and string map keys use quoted script literals with escapes.
 A null reference displays as the unquoted word `null`. The `children` of a
 function value describe its captures with the same names and types as locals.
 Set children follow iteration order within the snapshot and array summaries
-show the declared element type. When a collection or closure first appears at
-the snapshot depth limit, a shallower reference can still expand it. A later
-reference to an already expanded value displays `[shared]`.
+show the declared element type. A shallower reference can expand a collection
+or closure again, even when only its children reached the depth limit. References
+at the same or greater depth display `[shared]` after expansion.
+
+Each frame has a 1,024-node budget and a 64 KiB text budget for string values
+and string map keys. Variable and capture names retain their symbol identities
+when the text budget runs out. If the node or item limit cuts a capture list
+short, its final entry reports the number of omitted captures.
 
 A breakpoint on `switch` stops before evaluating the selector. When the first
 selector instruction belongs to a different line, both lines accept breakpoints.

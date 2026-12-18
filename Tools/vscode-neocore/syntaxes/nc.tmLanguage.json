@@ -12,6 +12,23 @@
       "include": "#strings"
     },
     {
+      "begin": "\\benum\\b",
+      "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
+      "end": "[};]",
+      "patterns": [
+        { "include": "#comments" },
+        { "match": "\\s*\\b[A-Za-z_][A-Za-z0-9_]*\\b" },
+        { "include": "$self" }
+      ]
+    },
+    {
+      "begin": "(?<!\\.)\\.(?=\\s*(?://.*)?$)",
+      "beginCaptures": { "0": { "name": "keyword.operator.neocore" } },
+      "end": "([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()|[A-Za-z_][A-Za-z0-9_]*|(?=\\S)(?!//|/\\*)",
+      "endCaptures": { "1": { "name": "entity.name.function.neocore" } },
+      "patterns": [{ "include": "#comments" }]
+    },
+    {
       "name": "invalid.illegal.legacy.neocore",
       "match": "\\b(var|fun|int32|float32|any)\\b"
     },
@@ -36,7 +53,7 @@
       "patterns": [{ "include": "#typeArguments" }]
     },
     {
-      "begin": "(?:^|(?<=[;{(<,:]|->|public|export|const))\\s*(list|map|array|array32|set|coroutine|fn)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*)?$)",
+      "begin": "(?:^|(?<=[;{(<,:=]|->|public|export|const|return))\\s*(list|map|array|array32|set|coroutine|fn)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*|/\\*(?:[^*]|\\*(?!/))*)?$)",
       "beginCaptures": { "1": { "name": "storage.type.neocore" } },
       "end": "(?<=[>)])|(?=\\S)(?![<(]|//|/\\*)",
       "patterns": [
@@ -61,10 +78,10 @@
     },
     {
       "name": "storage.type.neocore",
-      "match": "(?<!\\.)\\b(?:Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?!in\\b)[A-Za-z_({])"
+      "match": "(?:(?<!\\.)|(?<=\\.\\.))\\b(?:Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?!in\\b)[A-Za-z_({])"
     },
     {
-      "match": "(?:^|(?<=[;{(<,:]|->|public|export|const))\\s*(Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*)?$)",
+      "match": "(?:^|(?<=[;{(<,:]|->|public|export|const))\\s*(Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*|/\\*(?:[^*]|\\*(?!/))*)?$)",
       "captures": { "1": { "name": "storage.type.neocore" } }
     },
     {
@@ -75,7 +92,7 @@
         { "include": "#comments" },
         {
           "begin": "[A-Za-z_][A-Za-z0-9_]*",
-          "end": "(?=[;{}])|^(?!\\s*as\\b)",
+          "end": "(?=[;{}])|^(?!\\s*(?:as\\b|//|/\\*|$))",
           "patterns": [
             { "include": "#comments" },
             {
@@ -83,14 +100,15 @@
               "beginCaptures": { "0": { "name": "keyword.control.neocore" } },
               "end": "(?=[;{}])|^",
               "patterns": [{ "include": "#comments" }]
-            }
+            },
+            { "include": "$self" }
           ]
         }
       ]
     },
     {
       "name": "keyword.control.neocore",
-      "match": "\\b(struct|enum|if|else|switch|case|default|while|for|foreach|in|break|continue|return|yield)\\b"
+      "match": "\\b(struct|if|else|switch|case|default|while|for|foreach|in|break|continue|return|yield)\\b"
     },
     {
       "name": "constant.language.neocore",

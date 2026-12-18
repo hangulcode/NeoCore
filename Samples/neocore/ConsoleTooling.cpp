@@ -58,7 +58,7 @@ struct BuiltinInfo
     std::string ret;
     std::vector<std::string> params;
     std::string typeParameters;
-    bool noCollectionElement = false;
+    std::uint32_t apiFlags = 0;
 };
 static std::string FullPathOrSelf(const std::string& path)
 {
@@ -1068,16 +1068,20 @@ struct LspReceiver
 {
     const std::string& owner;
     const NeoCore::StaticEditorVariable* variable;
-    LspReceiver(const NeoCore::StaticEditorContext& context, const std::string& path) : owner(path)
+    const bool member;
+    LspReceiver(const NeoCore::StaticEditorContext& context, const std::string& path, std::size_t end)
+        : owner(path), member(end > 0 && context.words[end - 1] == ".")
     {
+        const auto expression = context.receivers.find(end);
         const auto found = context.variables.find(path);
-        variable = found == context.variables.end() ? nullptr : &found->second;
+        variable = expression != context.receivers.end() ? &expression->second :
+            found == context.variables.end() ? nullptr : &found->second;
     }
     bool Matches(const BuiltinInfo& info) const
     {
-        if (!variable) return info.module == owner;
+        if (!variable) return (!member || !owner.empty()) && info.module == owner;
         return !variable->methodOwner.empty() && info.module == variable->methodOwner &&
-            !(variable->collectionElement && info.noCollectionElement);
+            !(variable->excludedApiFlags & info.apiFlags);
     }
 };
 
@@ -1090,7 +1094,7 @@ static const BuiltinInfo* FindLspSignature(const std::vector<BuiltinInfo>& built
         const std::string& name = words[--end];
         if (!IsNeoIdentifierChar(name.front())) return nullptr;
         const std::string owner = LspOwnerBefore(words, end);
-        const LspReceiver receiver(context, owner);
+        const LspReceiver receiver(context, owner, end);
         for (const BuiltinInfo& info : builtins)
             if (info.name == name && receiver.Matches(info) && (!generic || !info.typeParameters.empty())) return &info;
         return nullptr;
@@ -1201,7 +1205,7 @@ static void TypedBuiltins(std::vector<BuiltinInfo>& builtins)
             info.module = owner; info.name = declaration.name;
             info.ret = NeoCore::FormatApiType(declaration.result);
             info.typeParameters = declaration.typeParameters;
-            info.noCollectionElement = declaration.Is(NeoCore::ApiNoCollectionElement);
+            info.apiFlags = declaration.flags;
             for (const NeoCore::ApiParameter& parameter : declaration.parameters)
                 info.params.push_back(NeoCore::FormatApiParameter(parameter));
             if (declaration.Is(NeoCore::ApiVariadic)) info.params.push_back("...");
@@ -1521,13 +1525,13 @@ public:
         const std::string module = LspOwnerBefore(context.words, context.words.size());
         const std::string& prefix = context.prefix;
         // 열거형 상수는 타입 이름으로만 찾는다. 인스턴스의 타입 치환은 메서드 조회에만 쓴다.
-        const LspReceiver receiver(context, module);
+        const LspReceiver receiver(context, module, context.words.size());
 
 		std::ostringstream os;
 		os << "{\"isIncomplete\":false,\"items\":[";
 		bool first = true;
 		std::set<std::string> emitted;
-        if (module.empty())
+        if (!receiver.member)
             for (const auto& type : hostEnums.members)
                 if (LspStartsWith(type.first, prefix))
                     AppendLspCompletionItem(os, first, emitted, type.first, 13, "enum " + type.first);
@@ -1541,7 +1545,7 @@ public:
         {
             std::string owner, name;
             SplitLspName(type.first, owner, name);
-            if (owner == module && LspStartsWith(name, prefix))
+            if ((!receiver.member || !module.empty()) && owner == module && LspStartsWith(name, prefix))
                 AppendLspCompletionItem(os, first, emitted, name, 13, "enum " + type.first);
         }
         const auto enumeration = enums.find(module);
@@ -1549,7 +1553,7 @@ public:
             for (const auto& member : enumeration->second)
                 if (LspStartsWith(member, prefix))
                     AppendLspCompletionItem(os, first, emitted, member, 20, module + "." + member);
-		if (!module.empty())
+		if (receiver.member)
 		{
 			for (const BuiltinInfo& info : available)
 			{
@@ -1631,14 +1635,14 @@ public:
         const std::string owner = LspOwnerBefore(context.words, context.words.size());
         std::string detail;
         const auto variable = context.variables.find(name);
-        if (owner.empty() && variable != context.variables.end()) detail = variable->second.type + " " + name;
+        const LspReceiver receiver(context, owner, context.words.size());
+        if (!receiver.member && variable != context.variables.end()) detail = variable->second.type + " " + name;
         else
         {
-            const LspReceiver receiver(context, owner);
             for (const BuiltinInfo& info : DocumentBuiltins(context))
                 if (receiver.Matches(info) && info.name == name) { detail = BuildLspFunctionDetail(info); break; }
         }
-        if (detail.empty())
+        if (detail.empty() && !receiver.variable && (!receiver.member || !owner.empty()))
         {
             const auto& enums = hostEnums.members.count(owner.empty() ? name : owner)
                 ? hostEnums.members : EnumHints(uri).members;
@@ -1748,7 +1752,10 @@ public:
             const std::size_t cursor = current == documents.end() ? std::string::npos :
                 LspCursor(current->second, JsonInt(position, "line", -1), JsonInt(position, "character", -1));
             NeoCore::StaticEditorContext context;
-            if (cursor == std::string::npos || !NeoCore::AnalyzeStaticEditor(current->second, cursor, hostEnumNames, signature, context))
+            std::set<std::string> externalEnums = hostEnumNames;
+            for (const auto& type : EnumHints(uri).members)
+                if (type.first.find('.') != std::string::npos) externalEnums.insert(type.first);
+            if (cursor == std::string::npos || !NeoCore::AnalyzeStaticEditor(current->second, cursor, externalEnums, signature, context))
                 SendResponse(id, completion ? "{\"isIncomplete\":false,\"items\":[]}" : "null");
             else if (completion) SendResponse(id, BuildCompletionResult(uri, context));
             else if (signature) SendResponse(id, BuildSignatureHelpResult(uri, context));
