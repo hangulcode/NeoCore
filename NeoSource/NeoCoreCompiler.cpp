@@ -945,6 +945,8 @@ private:
     {
         if (mode_ != Mode::Editor) return false;
         if (EditorEnd() || At("}") || At(";")) return true;
+        // 자동으로 닫힌 호출에서 쉼표 뒤의 인자를 입력하는 동안에도 호출 대상을 유지한다.
+        if (At(")") && position_ && tokens_[position_ - 1].text == ",") return true;
         // 멤버를 입력하는 줄과 다음 문장의 시작을 구분한다.
         if (!position_) return false;
         if (Peek().kind != TokenKind::Identifier && !At("{") && !At("++") && !At("--")) return false;
@@ -952,6 +954,11 @@ private:
         if (last.line >= Peek().line) return false;
         // 점 다음 줄의 메서드 호출은 계속 읽되 새 선언이나 블록 앞에서는 멈춘다.
         if (last.text == ".") return Peek().kind != TokenKind::Identifier || Peek(1).kind == TokenKind::Identifier;
+        // 인자 목록은 다음 줄로 이어질 수 있다. 새 선언이 시작될 때만 끊고 out 인자는 보존한다.
+        if (last.text == "(" || last.text == ",")
+            return !At("out") && Peek().kind == TokenKind::Identifier && Peek(1).kind == TokenKind::Identifier;
+        // 세미콜론을 입력하기 전에도 완성된 호출·색인과 다음 문장을 함께 버리지 않는다.
+        if ((last.text == ")" || last.text == "]") && Peek().kind == TokenKind::Identifier) return true;
         return position_ >= 2 && tokens_[position_ - 2].text == ".";
     }
     std::size_t ClosingEnd(const char* text)

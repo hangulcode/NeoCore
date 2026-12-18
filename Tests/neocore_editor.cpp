@@ -51,6 +51,33 @@ static void Receivers()
     Check(!AnalyzeStaticEditor("\"x.\"", 3, {}, false, c), "string");
 }
 
+static void IncompleteStatement()
+{
+    const std::string start = "void F(map<string,int> m){\n m.keys().append(";
+    const std::string next = "\n int n = 0;\n}";
+    const std::string closed = start + ")" + next;
+    StaticEditorDocument doc;
+    doc.Open(closed, 1);
+    StaticEditorContext c;
+    Check(doc.Analyze(start.size(), true, c) && c.signature.parameters.at(0) == "string value",
+        "chain before declaration without semicolon");
+    Check(doc.Change(start.size(), start.size() + 1, "", 2), "delete closing parenthesis");
+    Check(doc.Analyze(start.size(), true, c) && c.signature.parameters.at(0) == "string value",
+        "open chain before declaration");
+    Check(doc.Analyze(doc.Text().find("0;") + 2, false, c) && c.variables.count("n"), "next declaration");
+    const std::string comma = start + "\"id\", ";
+    Check(AnalyzeStaticEditor(comma + ")" + next, comma.size(), {}, true, c) && c.activeParameter == 1 &&
+        c.signature.parameters.size() == 2 && c.signature.parameters[1] == "int index (optional)", "second argument before automatic closing parenthesis");
+    const std::string multi = "void F(map<string,int> m, int n){m.try_get(\n  \"id\",\n  out n);\n}";
+    Check(AnalyzeStaticEditor(multi, multi.find("out n") + 4, {}, true, c) && c.activeParameter == 1 &&
+        c.signature.parameters.at(1) == "out int value", "multiline out argument");
+    const std::string valid = start + "\"id\");" + next;
+    StaticCompileResult result;
+    Check(CompileStaticSource(valid, result), "valid semicolon");
+    Check(!CompileStaticSource(comma + ");" + next, result), "compiler rejects incomplete argument");
+    Check(!CompileStaticSource(start + "\"id\")" + next, result), "compiler still requires semicolon");
+}
+
 static void Host()
 {
     HostSchema schema;
@@ -212,7 +239,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Receivers(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
+        else { Receivers(); IncompleteStatement(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
