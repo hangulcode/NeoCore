@@ -18,8 +18,24 @@ function resolveVariables(value, folder, protect = false) {
   const workspaceFolder = folder ? folder.uri.fsPath : "";
   const editor = vscode.window.activeTextEditor;
   const file = editor ? editor.document.uri.fsPath : "";
-  return value.replace(/\$\{(workspaceFolder|file)\}/g, (_, key) => {
-    const literal = key === "file" ? file : workspaceFolder;
+  const paths = { workspaceFolder, file };
+  if (protect && file) {
+    const parsed = path.parse(file);
+    const relative = workspaceFolder ? path.relative(workspaceFolder, file) : file;
+    Object.assign(paths, {
+      fileBasename: parsed.base,
+      fileBasenameNoExtension: parsed.name,
+      fileExtname: parsed.ext,
+      fileDirname: parsed.dir,
+      fileDirnameBasename: path.basename(parsed.dir),
+      relativeFile: relative,
+      relativeFileDirname: path.dirname(relative)
+    });
+  }
+  if (protect && workspaceFolder) paths.workspaceFolderBasename = path.basename(workspaceFolder);
+  return value.replace(/\$\{(\w+)\}/g, (match, key) => {
+    if (!Object.prototype.hasOwnProperty.call(paths, key)) return match;
+    const literal = paths[key];
     // 파일 경로에 올 수 없는 NUL로 실제 이름의 $만 가려 VS Code가 다시 치환하지 않게 한다.
     return protect ? literal.replaceAll("$", "\0") : literal;
   });

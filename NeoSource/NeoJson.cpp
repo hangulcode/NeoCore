@@ -96,7 +96,7 @@ bool ValidString(const char* data, size_t size) {
 
 // This scanner runs only after a syntax error. yyjson owns JSON validation;
 // the scanner recovers the enclosing key/index from its byte offset.
-void ReadDiagnosticKey(const char* token, size_t bytes, std::string& key) {
+bool ReadDiagnosticKey(const char* token, size_t bytes, std::string& key) {
     // JSON 이스케이프 한 글자는 최대 6바이트다. 진단에 보일 접두사만 yyjson에 전달한다.
     const size_t encodedLimit = 6 * DiagnosticCapacity + 2;
     if (bytes <= encodedLimit) {
@@ -104,8 +104,9 @@ void ReadDiagnosticKey(const char* token, size_t bytes, std::string& key) {
         if (doc && yyjson_is_str(yyjson_doc_get_root(doc.get()))) {
             auto* value = yyjson_doc_get_root(doc.get());
             key.assign(yyjson_get_str(value), yyjson_get_len(value));
+            return true;
         }
-        return;
+        return false;
     }
     std::string prefix(token, encodedLimit);
     // 자른 자리가 UTF-8 문자, 이스케이프, 서로게이트 쌍 중간이면 그 시작까지 물러난다.
@@ -115,10 +116,11 @@ void ReadDiagnosticKey(const char* token, size_t bytes, std::string& key) {
         if (doc) {
             auto* value = yyjson_doc_get_root(doc.get());
             key.assign(yyjson_get_str(value), yyjson_get_len(value));
-            return;
+            return true;
         }
         prefix.resize(prefix.size() - 2);
     }
+    return false;
 }
 std::string ErrorPath(const char* text, size_t size, size_t stop) {
     struct Frame {
@@ -127,6 +129,8 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
     };
     std::vector<Frame> stack;
     auto path = [&]() { if (stack.empty()) return std::string("$"); const auto& f = stack.back();
+        // 키를 기다리는 동안에는 마지막으로 성공한 필드가 아니라 객체 자체를 가리킨다.
+        if (f.object && f.expectKey) return f.path;
         char buffer[DiagnosticCapacity];
         const size_t used = AppendDiagnostic(buffer, sizeof(buffer), 0, "%s", f.path.c_str());
         if (f.object) AppendPathKey(buffer, sizeof(buffer), used, f.key);
@@ -137,12 +141,14 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
         char c = text[i];
         if (c == '"') {
             size_t begin = i++;
-            while (i < size) { if (text[i++] == '"') break; if (text[i-1] == '\\' && i < size) ++i; }
-            if (!stack.empty() && stack.back().object && stack.back().expectKey) {
-                ReadDiagnosticKey(text + begin, i - begin, stack.back().key);
-                stack.back().expectKey = false;
+            bool closed = false;
+            while (i < size) {
+                if (text[i++] == '"') { closed = true; break; }
+                if (text[i-1] == '\\' && i < size) ++i;
             }
-            if (i > stop) break;
+            if (!closed || i > stop) break;
+            if (!stack.empty() && stack.back().object && stack.back().expectKey)
+                stack.back().expectKey = !ReadDiagnosticKey(text + begin, i - begin, stack.back().key);
         } else if (c == '{' || c == '[') {
             std::string child = path(); stack.emplace_back(c == '{', child); ++i;
             // A depth failure is reported at the first disallowed container.
@@ -150,6 +156,13 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
         } else if (c == '}' || c == ']') { if (!stack.empty()) stack.pop_back(); ++i; }
         else if (c == ',') { if (!stack.empty()) { ++stack.back().index; stack.back().expectKey = true; } ++i; }
         else ++i;
+    }
+    // 마지막 쉼표 오류에서는 파서가 쉼표 자체를 오류 위치로 반환한다.
+    if (!stack.empty() && stack.back().object && stop < size && text[stop] == ',') {
+        size_t before = stop;
+        while (before && std::strchr(" \t\r\n", text[before - 1])) --before;
+        // 콜론 다음에 바로 쉼표가 오면 그 키의 값이 빠진 것이다.
+        if (before && text[before - 1] != ':') stack.back().expectKey = true;
     }
     return path();
 }

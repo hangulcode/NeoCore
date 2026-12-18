@@ -36,7 +36,8 @@ schema. This does not configure DAP execution. See
   and as types in `set<int>` and `fn(int)->void`. An unfinished import leaves
   the next statement highlighted. The module name can start on the line
   after `import`, and `as` can follow blank lines or comments. A constructor
-  after `..` keeps its type highlight when `(` starts the next line.
+  keeps its type highlight when `(` starts the next line, including after
+  an assignment, `return`, `..` or a conditional operator.
   Splitting `list` from `<Vector3>` or `fn` from `(Vector3, Quaternion)->int`
   across lines or a block comment preserves the argument type highlights.
 - Compiler diagnostics update for open and changed documents, including unsaved
@@ -56,8 +57,14 @@ schema. This does not configure DAP execution. See
   `a.concat(b).len()` and `rows[0].contains(1)`. This includes results of
   imported functions such as `math.fixed(2.0, 2).find("1")`,
   `system.utc_parts(0).len()` and `system.set(xs).contains(1)`.
+  For directly imported modules the editor follows public function results
+  such as `p.Text().find("a")` when `Text` returns `string`. A return type that
+  depends on another module's alias is outside this lookup.
+  Signature help uses the declared parameter types of a function variable.
+  If the inner call is unknown, the outer call's signature stays hidden.
   Completion works while typing `a.concat(b).le` or `words[0].` before
-  a closing brace, the next declaration or the end of the file.
+  a closing brace, the next statement or the end of the file. An unfinished
+  call such as `print(words[0].le;` also retains completion.
   Local scopes include switch cases and
   single-statement `foreach` loops. Enum constants appear
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.
@@ -82,8 +89,8 @@ A relative `program` starts at `cwd`. For example, `"cwd": "src"` and
 relative `cwd` uses the workspace folder as its base. Without a workspace,
 use an absolute `cwd` or an absolute `program` (including `${file}`). In the
 latter case the program directory is the base for `cwd`. Paths inserted
-by `${file}` and `${workspaceFolder}` preserve literal `$&`, `$$` and variable
-names. For example, launching `${file}` with `cost${workspaceFolderBasename}.nc`
+by `${file}`, `${fileBasename}`, `${fileDirname}`, `${relativeFile}` and
+`${workspaceFolder}` preserve literal `$&`, `$$` and variable names. For example, launching `${file}` with `cost${workspaceFolderBasename}.nc`
 open runs that exact file even if `costDemo.nc` exists in a workspace
 named `Demo`.
 

@@ -90,7 +90,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
     }
     static void Value(const Program::Impl& program, DebugVariable& value, TypeId id, unsigned depth = 0)
     {
-        if (depth > 16 || value.type == "omitted") return;
+        if (depth > 16 || value.type == "omitted" || value.type == "unavailable") return;
         const TypeRegistry& types = program.checked.types;
         const TypeDesc& type = types.Get(id);
         const bool isNull = value.type == "none";
@@ -159,7 +159,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
             // 0행은 명시적으로 표시한 공통 도우미다. 사용자 모듈 함수와 람다 프레임은 그대로 남긴다.
             if (frame.line == 0) continue;
             DebugStackFrame translated;
-            translated.frameId = frame.frameId; translated.functionName = Name(program, frame.functionName);
+            translated.frameId = frame.frameId; translated.functionName = program.bundle.FrameName(frame.functionName);
             translated.location = Location(program, frame.file, frame.line); target.frames.push_back(translated);
             std::vector<NeoScript::DebugVariable> variables;
             backend->GetFrameVariables(target.handle, frame.frameId, variables);

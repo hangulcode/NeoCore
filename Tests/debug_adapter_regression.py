@@ -512,6 +512,51 @@ def check_snapshot_names(dap, root, library):
     dap.exit_cleanly()
 
 
+def check_map_snapshot_limit(dap, root, library):
+    source = 'map<int,string> m={1:"hello"};\n'
+    source += "".join(f"list<int> v{i}=[];v{i}.resize(64,0);\n" for i in range(15))
+    source += "list<int> r=[];r.resize(45,0);\nprint(m.len());\n"
+    variables = stopped_variables(dap, root, library, "map-budget", source)
+    value = children(dap, variables["m"]["variablesReference"])["[1]"]
+    assert (value["type"], value["value"]) == ("unavailable", "<snapshot limit>"), value
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_map_key_budget(dap, root, library):
+    source = ('map<string,int> m={"left":1,"right":2};\nlist<string> big=[];\nbig.resize(16,"'
+              + 'a' * 4096 + '");\nprint(m.len());\n')
+    variables = stopped_variables(dap, root, library, "map-keys", source)
+    entries = children(dap, variables["m"]["variablesReference"])
+    assert set(entries) == {'["..."] #1', '["..."] #2'}, entries
+    assert {entry["value"] for entry in entries.values()} == {"1", "2"}
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_long_function_name(dap, root, library):
+    caller = "A" * 4087
+    inner = "B" * 4200
+    module = root / "longnames.nc"
+    module.write_text("int " + inner + "(){\n int x=0;\n return 1/x;\n}\npublic int " + caller +
+                      "(){\n return " + inner + "();\n}", encoding="utf-8")
+    entry = root / "long-entry.nc"
+    entry.write_text("import longnames as data;\nprint(data." + caller + "());", encoding="utf-8")
+    initialize(dap)
+    launch(dap, entry, library)
+    reply = dap.response(dap.request("setBreakpoints", {"source": {"path": str(module)}, "breakpoints": [{"line": 3}]}))
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    dap.response(dap.request("configurationDone"))
+    for reason in ("breakpoint", "exception"):
+        dap.stop(reason)
+        frames = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+        assert frames[0]["name"] == inner[:4093] + "..." and frames[1]["name"] == caller, frames
+        if reason == "breakpoint":
+            assert dap.response(dap.request("continue"))["success"]
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_capture_budget(dap, root, library):
     source = ("fn()->int Make(int a,int b,int c,int d){return fn()->int{return a+b+c+d;};}\n"
               "fn()->int f=Make(1,2,3,4);\n")
@@ -1178,6 +1223,7 @@ def run_tests(exe):
                           check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
+                          check_map_snapshot_limit, check_map_key_budget, check_long_function_name,
                           check_nan_display, check_stack_pages):
                 check(start(), root, library)
                 checks += 1

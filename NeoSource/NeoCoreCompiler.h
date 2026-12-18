@@ -78,7 +78,8 @@ struct StaticEditorContext
     std::vector<std::string> words;
 };
 bool AnalyzeStaticEditor(const std::string& source, std::size_t cursor, const std::set<std::string>& predefinedTypes,
-    bool signatureHelp, StaticEditorContext& context);
+    bool signatureHelp, StaticEditorContext& context,
+    const std::map<std::string, std::string>& importedResults = {});
 
 struct StaticCompileResult
 {

@@ -59,6 +59,7 @@ struct ModuleBundle
     void Translate(Error& error) const;
     // 실행 중 오류는 디버그 정보가 이미 원래 파일과 그 안의 줄을 준다. 함수 이름과 호출 스택 글만 되돌린다.
     void TranslateRuntime(Error& error) const;
+    std::string FrameName(const std::string& backendName) const;
     void Translate(Error& error, bool mergedLines) const;
 };
 
@@ -76,11 +77,12 @@ const char CallStackHeading[] = "\nCall stack (innermost first):";
 // lineCost 는 줄마다 더 드는 바이트다. 텍스트 모드 출력이 LF 마다 CR 을 붙일 때 1을 준다.
 std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used, const Error& error, std::size_t lineCost = 0);
 
-// 언어 서버가 지정한 문서에서 보이는 열거형만 담는다. 가져온 타입은 실제로 쓴 별칭을 붙인다.
+// 문서에서 보이는 열거형과 직접 가져온 공개 함수의 반환 타입에 실제 별칭을 붙인다.
 struct ModuleEnumHints
 {
     std::string sourceName;
     std::map<std::string, std::vector<std::string>> members;
+    std::map<std::string, std::string> functionResults;
 };
 
 // 합친 결과도 반드시 정적 프런트엔드를 통과해야 한다. 동적 백엔드 소스는 생성하지 않는다.

@@ -149,6 +149,9 @@ async function run(executable) {
     try {
       assert.strictEqual(resolveLaunch(folder, "${file}", "${workspaceFolder}").program, literal);
       assert.strictEqual(resolveConfig(folder, {}).program, literal);
+      assert.strictEqual(resolveLaunch(folder, "${fileBasename}", "src").program, literal);
+      assert.strictEqual(resolveLaunch(folder, "${relativeFile}").program, literal);
+      assert.strictEqual(resolveLaunch(folder, "${fileBasenameNoExtension}${fileExtname}", "${relativeFileDirname}").program, literal);
     } finally {
       vscode.window.activeTextEditor = { document };
     }
@@ -163,6 +166,8 @@ async function run(executable) {
       const active = resolveLaunch(specialFolder, "${file}", "${workspaceFolder}");
       assert.strictEqual(active.program, specialFile);
       assert.strictEqual(active.cwd, special);
+      assert.strictEqual(resolveLaunch(specialFolder, "${fileBasename}", "${fileDirname}").program, specialFile);
+      assert.strictEqual(resolveLaunch(specialFolder, "${relativeFile}").program, specialFile);
       const descriptor = providers.adapter.createDebugAdapterDescriptor({ workspaceFolder: specialFolder, configuration: active });
       assert.strictEqual(descriptor.options.cwd, special);
       const explicit = resolveLaunch(specialFolder, "${workspaceFolder}/cost$&-$$.nc");

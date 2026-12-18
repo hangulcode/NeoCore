@@ -547,6 +547,17 @@ void DecodeVariants(bool debug)
             std::string(function) + " null text retains the source line");
     }
     text("OrError", missing, "$.target: missing field", "calls after a null text failure work");
+    const struct { const char* input; const char* prefix; } malformedPaths[] = {
+        {"{", "$: "}, {R"({"a":1,)", "$: "}, {R"({"a":1,})", "$: "}, {R"({"a":1,"b)", "$: "},
+        {R"({"x":{"a":1,?}})", "$.x: "}, {R"({"x":[{"a":1,)", "$.x[0]: "},
+        {R"({"a":  ,})", "$.a: "}, {R"({"a":1,"b":})", "$.b: "}, {R"({"":})", "$[\"\"]: "}, {R"({"a":[0,?]})", "$.a[1]: "}
+    };
+    for (const auto& test : malformedPaths)
+    {
+        const Result failure = program->Call("OrError", {Scalar::String(test.input)});
+        Check(failure.ok() && failure.value.asString().find(test.prefix) == 0 &&
+            failure.value.asString().find(" at byte ") != std::string::npos, std::string("syntax error path for ") + test.input);
+    }
     const Result truncated = program->Call("OrError", {Scalar::String("{\"version\":3,\"go")});
     Completed(truncated, "truncated input");
     if (truncated.ok()) Check(truncated.value.asString().find("unexpected end of data") != std::string::npos,

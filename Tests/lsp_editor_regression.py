@@ -321,7 +321,7 @@ def check_chained_receivers(client, uri):
     open_source(client, uri, "")
     for prefix in ('list<int> a=[]; a.concat(a).', 'list<string> words=["a"]; words[0].'):
         for partial in ("", "l", "le"):
-            for tail in ("", ";", "\n}", "\n int next=1;\n}"):
+            for tail in ("", ";", "\n}", "\n int next=1;\n}", "\n ++n;\n}", "\n --n;\n}", "\n {print(1);}\n}"):
                 before = ("void F(){ " if tail.endswith("}") else "") + prefix + partial
                 source = before + tail
                 change_source(client, uri, source)
@@ -330,7 +330,16 @@ def check_chained_receivers(client, uri):
                 assert "len" in labels and "int" not in labels, (source, labels)
                 assert all(label.startswith(partial) for label in labels), (source, labels)
 
+    for partial in ("", "l", "le"):
+        before = 'list<string> a=[""];print(a[0].' + partial
+        source = before + ";print(1);"
+        change_source(client, uri, source)
+        items = at_offset(client, uri, "completion", source, len(before))["items"]
+        assert "len" in {item["label"] for item in items}, (source, items)
+
     for prefix, call, expected, present in (
+        ('string s="x";print((s.."1").', 'find("1")', "string.find(string text)", "trim"),
+        ('string s="x";print((true?s:"y").', 'find("1")', "string.find(string text)", "trim"),
         ("list<int> a=[1];print(a.concat(a).", "len()", "list.len()", "append"),
         ("list<int> a=[1];print((a).", "len()", "list.len()", "append"),
         ("list<list<int>> rows=[[1]];print(rows[0].", "contains(1)", "list.contains(T value)", "append"),
@@ -352,6 +361,37 @@ def check_chained_receivers(client, uri):
                 signature = at_offset(client, uri, "signatureHelp", source, len(prefix) + call.index("(") + 1)
                 assert expected in hover["contents"]["value"], (source, hover)
                 assert expected in signature["signatures"][0]["label"], (source, signature)
+
+
+def check_indirect_signatures(client, root):
+    library = root / "labels.nc"
+    library.write_text('public string Text(){return "abc";} public list<int> IDs(){return [1];} '
+                       'string Private(){return "abc";}', encoding="utf-8")
+    uri = (root / "signatures.nc").as_uri()
+    open_source(client, uri, "")
+    for before, tail, expected in (
+        ("fn(int)->int f=fn(int x)->int{return x;};print(f(", "1));", "int f(int)"),
+        ("void F(fn(string,int)->int f){print(f(", '"a",1));}', "int f(string, int)"),
+        ("import labels as p;print(p.Text().find(", '"a"));', "int string.find(string text)"),
+        ("import labels as p;print(p.IDs().contains(", "1));", "bool list.contains(T value)"),
+        ("import labels as p;print(p.Private().find(", '"a"));', None),
+        ("print(Unknown(", "1));", None),
+    ):
+        source = before + tail
+        change_source(client, uri, source)
+        result = at_offset(client, uri, "signatureHelp", source, len(before))
+        actual = result["signatures"][0]["label"] if result else None
+        assert actual == expected, (source, actual)
+    source = 'import labels as p;print(p.Text().find("a"));'
+    change_source(client, uri, source)
+    hover = at_offset(client, uri, "hover", source, source.index("find"))
+    assert "string.find" in hover["contents"]["value"], hover
+    open_source(client, library.as_uri(), 'public list<int> Text(){return [1];}')
+    prefix = "import labels as p;print(p.Text()."
+    change_source(client, uri, prefix)
+    items = at_offset(client, uri, "completion", prefix, len(prefix))["items"]
+    labels = {item["label"] for item in items}
+    assert "append" in labels and "trim" not in labels, labels
 
 
 def check_partial_bodies(client, uri):
@@ -468,6 +508,7 @@ def main(exe):
             check_unknown_types(client, (root / "unknown.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
             check_signature_context(client, (root / "calls.nc").as_uri())
+            check_indirect_signatures(client, root)
             check_scalar_conversions(client, (root / "conversions.nc").as_uri())
             check_enum_hints(client, root)
             check_partial_enums(client, root)

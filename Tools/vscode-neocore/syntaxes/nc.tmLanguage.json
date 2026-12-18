@@ -22,9 +22,9 @@
       ]
     },
     {
-      "begin": "(?<!\\.)\\.(?=\\s*(?://.*)?$)",
+      "begin": "(?<!\\.)\\.(?=\\s*(?:$|//|/\\*))",
       "beginCaptures": { "0": { "name": "keyword.operator.neocore" } },
-      "end": "([A-Za-z_][A-Za-z0-9_]*)(?=\\s*\\()|[A-Za-z_][A-Za-z0-9_]*|(?=\\S)(?!//|/\\*)",
+      "end": "([A-Za-z_][A-Za-z0-9_]*)(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*\\()|[A-Za-z_][A-Za-z0-9_]*|(?=\\S)(?!//|/\\*)",
       "endCaptures": { "1": { "name": "entity.name.function.neocore" } },
       "patterns": [{ "include": "#comments" }]
     },
@@ -81,7 +81,7 @@
       "match": "(?:(?<!\\.)|(?<=\\.\\.))\\b(?:Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?!in\\b)[A-Za-z_({])"
     },
     {
-      "match": "(?:^|(?<=[;{(<,:]|->|\\.\\.|public|export|const))\\s*(Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*|/\\*(?:[^*]|\\*(?!/))*)?$)",
+      "match": "(?:^|(?<=[;{(<,:=?]|->|\\.\\.|public|export|const|return|\\*/))\\s*(Vector[234]|Quaternion|TimeSpan|Stopwatch|AsyncRequest|JobPool|JobResult)\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*(?://.*|/\\*(?:[^*]|\\*(?!/))*)?$)",
       "captures": { "1": { "name": "storage.type.neocore" } }
     },
     {

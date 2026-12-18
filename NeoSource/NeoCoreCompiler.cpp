@@ -786,6 +786,12 @@ public:
         Mode mode = Mode::Compile, std::size_t cursor = std::string::npos)
         : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode), cursor_(cursor) {}
 
+    TypeId ReadEditorType()
+    {
+        const TypeId type = ParseType().type;
+        return Peek().kind == TokenKind::End ? type : InvalidType;
+    }
+
     std::unique_ptr<Expr> ReadDefault()
     {
         std::unique_ptr<Expr> value = ParseExpression();
@@ -938,9 +944,10 @@ private:
     bool EditorBoundary() const
     {
         if (mode_ != Mode::Editor) return false;
-        if (EditorEnd() || At("}")) return true;
-        // 점이나 입력 중인 이름 뒤에 다음 줄의 선언이 있으면 그 이름을 멤버로 읽지 않는다.
-        if (!position_ || Peek().kind != TokenKind::Identifier || Peek().begin <= cursor_) return false;
+        if (EditorEnd() || At("}") || At(";")) return true;
+        // 멤버를 입력하는 줄과 다음 문장의 시작을 구분한다.
+        if (!position_ || Peek().begin <= cursor_) return false;
+        if (Peek().kind != TokenKind::Identifier && !At("{") && !At("++") && !At("--")) return false;
         const Token& last = tokens_[position_ - 1];
         return last.end <= cursor_ && last.line < Peek().line &&
             (last.text == "." || (position_ >= 2 && tokens_[position_ - 2].text == "."));
@@ -1586,6 +1593,7 @@ private:
             }
             else if (At("++") || At("--"))
             {
+                if (EditorBoundary()) return result;
                 const Token op = Take();
                 std::unique_ptr<Expr> unary(new (arena_) Expr(ExprKind::Unary, op));
                 static const std::string postIncrement("post++"), postDecrement("post--");
@@ -3268,17 +3276,23 @@ private:
         expression.constant = value.constant && expression.op != "++" && expression.op != "--" && expression.op != "post++" && expression.op != "post--";
     }
 
+    static bool NeedsCollectionContext(const Expr& operand, bool comparison)
+    {
+        if (operand.kind == ExprKind::Conditional)
+            return NeedsCollectionContext(*operand.children[1], comparison)
+                || NeedsCollectionContext(*operand.children[2], comparison);
+        return operand.kind == ExprKind::List || (comparison && operand.kind == ExprKind::Map);
+    }
+
     void CheckBinary(Expr& expression)
     {
         Expr& left = *expression.children[0];
         Expr& right = *expression.children[1];
         // 금지된 연산의 진단에 한해 반대편의 타입으로 리스트와 맵 리터럴을 검사한다.
         const bool comparison = expression.op == "==" || expression.op == "!=";
-        const auto needsContext = [&](const Expr& operand) {
-            return (operand.kind == ExprKind::List && (comparison || expression.op == "+"))
-                || (operand.kind == ExprKind::Map && comparison);
-        };
-        if (needsContext(left) && !needsContext(right))
+        const bool useContext = comparison || expression.op == "+";
+        const bool rightNeedsContext = useContext && NeedsCollectionContext(right, comparison);
+        if (useContext && !rightNeedsContext && NeedsCollectionContext(left, comparison))
         {
             CheckExpr(right);
             Contextualize(left, right.type);
@@ -3287,7 +3301,7 @@ private:
         else
         {
             CheckExpr(left);
-            if (needsContext(right)) Contextualize(right, left.type);
+            if (rightNeedsContext) Contextualize(right, left.type);
             CheckExpr(right);
         }
         expression.type = BinaryType(expression.token, expression.op, left.type, right.type);
@@ -5637,13 +5651,28 @@ class EditorVariableLookup
 {
 public:
     EditorVariableLookup(const std::string& text, std::size_t offset, TypeRegistry& registry,
-        StaticEditorContext& context, std::size_t first)
-        : source(text), cursor(offset), types(registry), editor(context), firstWord(first) {}
+        StaticEditorContext& context, std::size_t first, const std::map<std::string, std::string>& results)
+        : source(text), cursor(offset), types(registry), editor(context), firstWord(first), importedResults(results) {}
     void Read(const std::vector<std::unique_ptr<Statement>>& statements)
     {
         for (const auto& statement : statements)
             if (statement->kind == StatementKind::Function) functions[statement->name.text] = statement->declared.type;
         for (const auto& statement : statements) Visit(*statement);
+    }
+    void AddCallableSignatures() const
+    {
+        // 현재 범위에서 보이는 함수형 변수는 선언된 인자 타입을 사용한다.
+        for (const auto& entry : variables)
+        {
+            const auto& type = types.Get(entry.second);
+            if (type.kind != TypeKind::Function) continue;
+            StaticDeclaration signature;
+            signature.function = true;
+            signature.name = entry.first;
+            signature.type = types.DiagnosticName(type.returnType);
+            for (auto parameter : type.parameters) signature.parameters.push_back(types.DiagnosticName(parameter));
+            editor.declarations.push_back(std::move(signature));
+        }
     }
     void Visit(const Statement& statement)
     {
@@ -5673,6 +5702,7 @@ private:
     TypeRegistry& types;
     StaticEditorContext& editor;
     std::size_t firstWord;
+    const std::map<std::string, std::string>& importedResults;
     std::map<std::string, TypeId> variables, functions;
     std::set<std::string> imports;
     bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
@@ -5702,6 +5732,8 @@ private:
             const auto variable = variables.find(expr.op);
             return variable == variables.end() ? InvalidType : variable->second;
         }
+        case ExprKind::Binary:
+            return expr.op == ".." ? types.String() : InvalidType;
         case ExprKind::Call:
         {
             const Expr& callee = *expr.children[0];
@@ -5732,6 +5764,21 @@ private:
                     }
                     return ResolveApiType(types, api->result, binding);
                 }
+                if (object.kind == ExprKind::Name && !importedResults.empty() && !variables.count(object.op))
+                {
+                    const auto result = importedResults.find(object.op + "." + callee.op);
+                    if (result != importedResults.end())
+                    {
+                        // 연쇄 호출의 수신자에 쓰인 공개 함수만 현재 문서의 타입 표로 읽는다.
+                        TokenTexts texts;
+                        try
+                        {
+                            return Parser(Lexer(result->second, texts).Read(), types, nullptr, nullptr,
+                                Parser::Mode::Editor).ReadEditorType();
+                        }
+                        catch (const Diagnostic&) { return InvalidType; }
+                    }
+                }
                 const auto owner = ReceiverType(object);
                 const auto module = CoreApiOwner(types, owner);
                 const auto* api = module.empty() ? nullptr : FindCoreApi(module, callee.op);
@@ -5751,6 +5798,11 @@ private:
         {
             const TypeDesc& owner = types.Get(ReceiverType(*expr.children[0]));
             return owner.kind == TypeKind::Map ? owner.value : owner.element;
+        }
+        case ExprKind::Conditional:
+        {
+            const auto yes = ReceiverType(*expr.children[1]);
+            return yes != InvalidType && yes == ReceiverType(*expr.children[2]) ? yes : InvalidType;
         }
         default: return InvalidType;
         }
@@ -5885,7 +5937,7 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
 }
 
 bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std::set<std::string>& predefinedTypes,
-    bool signatureHelp, StaticEditorContext& context)
+    bool signatureHelp, StaticEditorContext& context, const std::map<std::string, std::string>& importedResults)
 {
     context = StaticEditorContext();
     if (cursor > input.size()) return false;
@@ -5944,8 +5996,9 @@ bool AnalyzeStaticEditor(const std::string& input, std::size_t cursor, const std
         // 외부 열거형을 미등록 구조체로 간주하면 목록의 검색과 정렬까지 사라진다.
         for (const auto& name : predefinedTypes) types.DeclareEnum(name);
         auto statements = Parser(std::move(tokens), types, nullptr, &arena, Parser::Mode::Editor, cursor).Read();
-        EditorVariableLookup lookup(source, cursor, types, context, firstWord);
+        EditorVariableLookup lookup(source, cursor, types, context, firstWord, importedResults);
         lookup.Read(statements);
+        if (signatureHelp) lookup.AddCallableSignatures();
     }
     catch (const Diagnostic&) {} // 선언 스캔으로 얻은 함수 서명은 유지한다.
     return true;

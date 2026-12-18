@@ -257,6 +257,8 @@ struct Unit
     std::set<std::size_t> fieldNames, strippedExports;
     // 공개·비공개 타입 이름의 토큰 번호를 진단과 편집기에서 재사용한다.
     std::vector<std::size_t> typeNames;
+    // 편집기에서만 공개 함수의 반환 타입 시작과 이름 위치를 보관한다.
+    std::vector<std::pair<std::size_t, std::size_t>> publicFunctions;
     std::vector<unsigned char> actions;
     std::map<std::size_t, std::string> memberNames;
     std::string prefix, diagnosticName;
@@ -358,7 +360,7 @@ static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
         symbols.table ? &symbols : nullptr);
 }
 
-static void Analyze(Unit& unit)
+static void Analyze(Unit& unit, bool collectFunctions)
 {
     if (unit.tokens.capacity() > unit.tokens.size() + unit.tokens.size() / 4 + 16)
         std::vector<Token>(unit.tokens).swap(unit.tokens);
@@ -424,6 +426,7 @@ static void Analyze(Unit& unit)
             }
             if ((publicSymbol || exported || constant) && i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
                 Fail(unit.input.sourceName, tokens[i], "public, export and const are only allowed at file scope");
+            const std::size_t typeBegin = name;
             if (exported && constant) Fail(unit.input.sourceName, tokens[i], "export const is not supported");
             if (At(tokens, name, "enum") && name + 2 < tokens.size() && tokens[name + 1].identifier && At(tokens, name + 2, "{"))
             {
@@ -466,6 +469,8 @@ static void Analyze(Unit& unit)
             else if (SkipType(tokens, name) && name < tokens.size() && tokens[name].identifier &&
                 (At(tokens, name + 1, "(") || At(tokens, name + 1, "=") || At(tokens, name + 1, ";")))
             {
+                if (collectFunctions && publicSymbol && At(tokens, name + 1, "("))
+                    unit.publicFunctions.emplace_back(typeBegin, name);
                 unit.symbols[tokens[name].Text()] = publicSymbol;
                 unit.strippedExports.insert(exports.begin(), exports.end());
                 i = name;
@@ -511,7 +516,7 @@ static void ReadUnit(Unit& unit, ModuleSymbols& symbols, const ModuleEnumHints* 
         if (!editing) throw;
         unit.editorError.reset(new Diagnostic(failure));
     }
-    try { Analyze(unit); }
+    try { Analyze(unit, hints && !editing); }
     catch (const Diagnostic& failure)
     {
         if (!editing) throw;
@@ -668,10 +673,10 @@ public:
             if (owner != identities_.end())
             {
                 const Unit& current = *units_[owner->second];
-                CollectEnumHints(current, "", *enumHints);
+                CollectEditorHints(current, "", *enumHints);
                 for (const Import& import : current.imports)
                     if (!import.builtin && import.target < units_.size())
-                        CollectEnumHints(*units_[import.target], import.alias + ".", *enumHints);
+                        CollectEditorHints(*units_[import.target], import.alias + ".", *enumHints);
                 if (current.editorError) throw *current.editorError;
             }
         }
@@ -804,8 +809,21 @@ private:
     std::size_t diagnosticLimit_;
     std::string privateEntrySource_;
 
-    static void CollectEnumHints(const Unit& unit, const std::string& prefix, ModuleEnumHints& hints)
+    static void CollectEditorHints(const Unit& unit, const std::string& prefix, ModuleEnumHints& hints)
     {
+        for (const auto& function : unit.publicFunctions)
+        {
+            std::string result;
+            for (std::size_t i = function.first; i < function.second; ++i)
+            {
+                const Token& part = unit.tokens[i];
+                // 다른 모듈의 별칭은 이 문서에서 같은 뜻이 아닐 수 있다.
+                if (part.Is(".")) { result.clear(); break; }
+                if (part.identifier && unit.symbols.count(part.Text())) result += prefix;
+                result.append(part.text, part.size);
+            }
+            if (!result.empty()) hints.functionResults[prefix + unit.tokens[function.second].Text()] = std::move(result);
+        }
         for (std::size_t index : unit.typeNames)
         {
             if (!unit.tokens[index - 1].Is("enum")) continue;
@@ -1106,11 +1124,20 @@ std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used
 void ModuleBundle::Translate(Error& error) const { Translate(error, true); }
 void ModuleBundle::TranslateRuntime(Error& error) const { Translate(error, false); }
 
+// 내부 이름을 먼저 자르면 모듈의 이름 대응표에서 원래 함수를 찾을 수 없다.
+std::string ModuleBundle::FrameName(const std::string& backendName) const
+{
+    const auto found = symbolNames.find(backendName);
+    const auto& name = found == symbolNames.end() ? backendName : found->second;
+    const std::size_t limit = 4096;
+    if (name.size() <= limit) return name;
+    return name.substr(0, NeoScript::DiagnosticPrefix(name.data(), limit - 3)) + "...";
+}
+
 void ModuleBundle::Translate(Error& error, bool mergedLines) const
 {
     for (auto& frame : error.stackTrace) {
-        const auto name = symbolNames.find(frame.functionName);
-        if (name != symbolNames.end()) frame.functionName = name->second;
+        frame.functionName = FrameName(frame.functionName);
         if (mergedLines && frame.line > 0 && static_cast<std::size_t>(frame.line) <= lines.size()) {
             const ModuleSourceLine& origin = lines[frame.line - 1];
             frame.sourceName = origin.sourceName;
@@ -1188,7 +1215,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     const std::string* privateEntrySource, const ModuleCacheKey& cacheKey, ModuleEnumHints* enumHints,
     const StaticDefineTable* symbols)
 {
-    if (enumHints) enumHints->members.clear();
+    if (enumHints) { enumHints->members.clear(); enumHints->functionResults.clear(); }
     result = ModuleBundle();
     error = Error();
     try

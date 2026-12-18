@@ -431,6 +431,10 @@ export int Probe(){
         {"a", "==", "[]", "list<int>", "list<int>"}, {"[]", "!=", "a", "list<int>", "list<int>"},
         {"m", "!=", "{}", "map<int, int>", "map<int, int>"}, {"{}", "==", "m", "map<int, int>", "map<int, int>"},
         {"1", "|", "s", "int", "set<int>"}, {"1", "&", "s", "int", "set<int>"}, {"1", "-", "s", "int", "set<int>"},
+        {"a", "+", "(true?[1]:[2])", "list<int>", "list<int>"},
+        {"(false?[]:a)", "==", "a", "list<int>", "list<int>"},
+        {"m", "!=", "(true?{}:m)", "map<int, int>", "map<int, int>"},
+        {"(true?(false?{}:m):m)", "==", "m", "map<int, int>", "map<int, int>"},
         {"a", "==", "1", "list<int>", "int"}, {"1", "!=", "a", "int", "list<int>"},
         {"i", "+=", "a", "int", "list<int>"}, {"i", "|=", "s", "int", "set<int>"},
         {"i", "&=", "s", "int", "set<int>"}, {"i", "-=", "s", "int", "set<int>"}

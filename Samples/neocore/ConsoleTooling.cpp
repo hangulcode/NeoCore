@@ -1109,7 +1109,13 @@ static const BuiltinInfo* FindLspSignature(const std::vector<BuiltinInfo>& built
         const BuiltinInfo* priorGeneric = genericCall;
         genericCall = nullptr;
         if (word == "(")
-            stack.push_back({'(', priorGeneric ? priorGeneric : signatureAt(i, false), 0});
+        {
+            const auto* signature = priorGeneric ? priorGeneric : signatureAt(i, false);
+            // 서명을 모르는 내부 호출은 바깥 호출의 인자 안내를 가린다. 단순 괄호는 건너뛴다.
+            const bool unknownCall = !signature && i && !words[i - 1].empty() &&
+                (IsNeoIdentifierChar(words[i - 1].front()) || words[i - 1] == "]" || words[i - 1] == ")");
+            stack.push_back({unknownCall ? '?' : '(', signature, 0});
+        }
         else if (word == "[" || word == "{") stack.push_back({word.front(), nullptr, 0});
         else if (word == "<")
         {
@@ -1132,11 +1138,14 @@ static const BuiltinInfo* FindLspSignature(const std::vector<BuiltinInfo>& built
     }
     // 괄호로 묶은 식, 인덱스, 리터럴을 건너뛰어 실제로 인자를 입력 중인 호출을 찾는다.
     for (auto it = stack.rbegin(); it != stack.rend(); ++it)
+    {
+        if (it->kind == '?') return nullptr;
         if (it->signature && it->kind == '(')
         {
             activeParameter = it->commas;
             return it->signature;
         }
+    }
     return nullptr;
 }
 
@@ -1460,7 +1469,7 @@ public:
         // 호스트 구현을 합친 임시 진입점 대신 실제로 편집 중인 파일의 공개 범위와 별칭을 사용한다.
         NeoCore::ModuleEnumHints& enums = enumHintsByRoot[uri];
         enums.sourceName = path;
-        if (!error.ok()) enums.members.clear();
+        if (!error.ok()) { enums.members.clear(); enums.functionResults.clear(); }
         if (error.ok() && NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
             external, nullptr, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums, symbols.get()))
         {
@@ -1755,7 +1764,8 @@ public:
             std::set<std::string> externalEnums = hostEnumNames;
             for (const auto& type : EnumHints(uri).members)
                 if (type.first.find('.') != std::string::npos) externalEnums.insert(type.first);
-            if (cursor == std::string::npos || !NeoCore::AnalyzeStaticEditor(current->second, cursor, externalEnums, signature, context))
+            if (cursor == std::string::npos || !NeoCore::AnalyzeStaticEditor(current->second, cursor,
+                externalEnums, signature, context, EnumHints(uri).functionResults))
                 SendResponse(id, completion ? "{\"isIncomplete\":false,\"items\":[]}" : "null");
             else if (completion) SendResponse(id, BuildCompletionResult(uri, context));
             else if (signature) SendResponse(id, BuildSignatureHelpResult(uri, context));

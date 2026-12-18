@@ -303,7 +303,12 @@ at the same or greater depth display `[shared]` after expansion.
 Each frame has a 1,024-node budget and a 64 KiB text budget for string values
 and string map keys. Variable and capture names retain their symbol identities
 when the text budget runs out. If the node or item limit cuts a capture list
-short, its final entry reports the number of omitted captures.
+short, its final entry reports the number of omitted captures. When a map key
+uses the last available node, its value displays as `<snapshot limit>` with
+type `unavailable`. Truncated string keys carry an ordinal outside the quotes,
+such as `["..."] #2`, so two shortened labels remain distinct within the map.
+The debugger restores original module function names before applying the
+4,096-byte display limit. A shortened name ends in `...`.
 
 A breakpoint on `switch` stops before evaluating the selector. When the first
 selector instruction belongs to a different line, both lines accept breakpoints.

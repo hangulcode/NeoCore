@@ -1322,7 +1322,8 @@ and `items + 1`. Compound assignments retain the full operator, even
 when only the right operand is a collection, as in `n += items`.
 When one operand supplies the collection type, the checker
 can also identify a matching literal in `items + [2]`, `[] == items` or
-`lookup != {}` and report the operator error.
+`lookup != {}` and report the operator error. The same rule applies inside
+conditional branches, as in `items + (flag ? [1] : [2])`.
 To replace a variable, write `items = items.concat(more);` or
 `seen = seen.union(batch);`. A null receiver or `other` argument raises a
 runtime error, including when the receiver is empty. Integer arithmetic and

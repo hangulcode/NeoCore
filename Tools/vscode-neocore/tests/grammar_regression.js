@@ -70,6 +70,14 @@ async function main() {
   for (const gap of ["", " // next", " /* units */"]) {
     assert.deepStrictEqual(multilineWords(['string s="v"..Vector3' + gap, "(1,2,3).x;"], typeScope), ["string", "Vector3"]);
   }
+  for (const type of ["Vector2", "Vector3", "Vector4", "Quaternion"]) {
+    for (const prefix of [type + " v=", type + " Get(){return ", type + " v=true?"]) {
+      assert.deepStrictEqual(multilineWords([prefix + type, "(1,2,3);"], typeScope), [type, type]);
+    }
+    assert.deepStrictEqual(multilineWords(['string s="v".. /* gap */ ' + type, "(1,2,3).x;"], typeScope), ["string", type]);
+    assert.deepStrictEqual(multilineWords(["print(s. /* gap */", type, ");"], typeScope), []);
+    assert.deepStrictEqual(multilineWords(["print(s. /* gap */ " + type, ");"], typeScope), []);
+  }
   for (const [line, types] of [
     ["enum Kind { Zero, set, fn, Vector3, JobPool = 4 };", []],
     ["struct S { int set; int fn; int Vector3; };", ["int", "int", "int"]],

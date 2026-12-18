@@ -767,7 +767,7 @@ void CNeoVMWorker::CaptureErrorStack()
         frame.opIndex = opIndex;
         const auto name = _pProgram->debugFunctionNames.find(functionId);
         frame.functionName = name != _pProgram->debugFunctionNames.end()
-            ? name->second.substr(0, utf_string::UTF8PrefixBytes(name->second, 4096)) : "function#" + std::to_string(functionId);
+            ? name->second : "function#" + std::to_string(functionId);
         if (opIndex >= 0 && opIndex < static_cast<int>(DebugData().size())) {
             frame.file = DebugData()[opIndex]._fileseq;
             frame.line = DebugData()[opIndex]._lineseq;
@@ -1774,18 +1774,19 @@ struct NeoDebugSnapshotBudget
         }
         return "capture[" + std::to_string(index) + "]";
     }
-    std::string Text(const std::string& value)
+    std::string Text(const std::string& value, bool* truncated = nullptr)
     {
         const size_t count = utf_string::UTF8PrefixBytes(value, std::min<size_t>(bytes, 4096));
         bytes -= count;
         std::string text(value.data(), count);
+        if (truncated) *truncated = count < value.size();
         if (count < value.size()) text += "...";
         return text;
     }
 };
 static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, int collectionDepth = 0)
 {
-    if (!raw || budget.nodes <= 0) { out.type = "unavailable"; out.value = "snapshot limit"; return; }
+    if (!raw || budget.nodes <= 0) { out.type = "unavailable"; out.value = "<snapshot limit>"; return; }
     // 별칭과 깊이를 검사하기 전에 저장 셀을 벗긴다. 원소 하나인 사용자 리스트는 그대로 둔다.
     ValueRef pVar = raw.GetType() == VAR_LIST && raw->_lst && raw->_lst->_isCell
         ? raw->_lst->GetValue(0) : raw;
@@ -1928,7 +1929,12 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 					MapNode* node = iterator._pTableNode;
 					NeoDebugVariable child;
 					if (node->data->key.GetType() == VAR_STRING && node->data->key._str != nullptr)
-						child.name = "[" + NeoCore::QuotedLiteral(budget.Text(node->data->key._str->_str)) + "]";
+					{
+						bool truncated = false;
+						child.name = "[" + NeoCore::QuotedLiteral(budget.Text(node->data->key._str->_str, &truncated)) + "]";
+						// 잘린 키끼리 또는 실제 "..." 키와 겹치지 않도록 순번은 따옴표 밖에 붙인다.
+						if (truncated) child.name += " #" + std::to_string(i + 1);
+					}
 					else
 					{
 						NeoDebugVariable key;
@@ -2061,7 +2067,7 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 	{
 		auto itName = _pProgram->debugFunctionNames.find(cur.functionId);
 		if (itName != _pProgram->debugFunctionNames.end())
-			cur.functionName = itName->second.substr(0, 4096);
+			cur.functionName = itName->second;
 	}
 	cur.opIndex = codeOffset / (int)sizeof(SVMOperation);
 	if (DebugIsPaused())
@@ -2095,7 +2101,7 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 		{
 			auto itName = _pProgram->debugFunctionNames.find(frame.functionId);
 			if (itName != _pProgram->debugFunctionNames.end())
-				frame.functionName = itName->second.substr(0, 4096);
+				frame.functionName = itName->second;
 		}
 		frame.file = (frame.opIndex >= 0 && frame.opIndex < (int)DebugData().size()) ? DebugData()[frame.opIndex]._fileseq : -1;
 		frame.line = GetDebugLine(frame.opIndex);

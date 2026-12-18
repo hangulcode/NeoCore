@@ -125,7 +125,10 @@ The part after the colon names the problem: `missing field`, `unknown field`,
 `expected int`, `expected an array of 3 numbers for Vector3`, `null is not allowed
 for int`, `vector component exceeds finite float32 range`, and so on. Malformed
 text is reported by the parser before conversion starts, with the byte position of
-the failure (`$.version: unexpected end of data at byte 16`). After syntax,
+the failure (`$.version: unexpected end of data at byte 16`). When an object
+is waiting for a key, the path points to the object. For example,
+`{"x":{"a":1,?` fails at `$.x`. A complete key with a missing value, as in
+`{"x":{"a":}}`, fails at `$.x.a`. After syntax,
 depth and key checks, a struct reports the first missing or invalid field in
 declaration order. For `struct Pair { int first; int second; };`, the input
 `{"second":9223372036854775808}` reports `$.first: missing field`. After all
