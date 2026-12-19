@@ -356,6 +356,85 @@ void CheckOrphanedHttp(bool debug, bool captureRequest, bool late)
     Require(after.asyncs == base.asyncs && after.closures == base.closures, "release mock HTTP state");
 }
 
+void CheckHttpDispatch(bool debug)
+{
+    NeoCore::CompileOptions options;
+    options.httpTransport = std::make_shared<RecordingTransport>();
+    // 모든 지역값을 콜백 끝까지 사용해 호출 프레임 누적 여부를 검사한다.
+    std::string locals, sum;
+    for (int i = 0; i < 48; ++i) {
+        const std::string name = "item" + std::to_string(i);
+        locals += "int " + name + " = count;\n";
+        sum += "total += " + name + ";\n";
+    }
+    auto program = Compile(R"NC(
+        import system;
+        int count = 0;
+        int total = 0;
+        bool ordered = true;
+        void Got(bool ok, string body) {
+    )NC" + locals + sum + R"NC(
+            if (!ok || int(body) != count) ordered = false;
+            count += 1;
+            if (count == 600) sleep(0);
+        }
+        export int Batch() {
+            AsyncRequest last = null;
+            for (int i in 0,1200) {
+                last = system.async_create();
+                last.post(5000, "local", string(i), Got);
+            }
+            if (!last.wait() || !last.wait() || !ordered || total != 34531200) return -1;
+            return count;
+        }
+        int trace = 0;
+        void Outer(bool ok, string body) {
+            trace = 1;
+            AsyncRequest inner = system.async_create();
+            inner.post(5000, "local", "2", fn(bool success, string text)->void {
+                if (success) trace = trace * 10 + int(text);
+                sleep(0);
+            });
+            if (inner.wait()) trace = trace * 10 + 3;
+        }
+        AsyncRequest later = null;
+        void First(bool ok, string body) {
+            trace = 4;
+            later = system.async_create();
+            later.get(5000, "later", fn(bool success, string text)->void { trace = 5; });
+            sleep(0);
+        }
+        export int NextBatch() {
+            AsyncRequest first = system.async_create();
+            first.get(5000, "first", First);
+            if (!first.wait() || trace != 4 || !later.wait()) return -1;
+            return trace;
+        }
+        export int Flush() {
+            AsyncRequest fence = system.async_create();
+            fence.get(5000, "fence", fn(bool success, string text)->void {});
+            if (fence.wait()) return 1;
+            return 0;
+        }
+        export int Nested() {
+            AsyncRequest outer = system.async_create();
+            outer.get(5000, "local", Outer);
+            if (!outer.wait()) return -1;
+            return trace;
+        }
+    )NC", debug, options);
+    Suspended(program->Call("Batch"), "pause within callback batch");
+    CompleteInt(program->Resume(), 1200, "FIFO dispatch with bounded stack and repeated wait");
+    Suspended(program->Call("Nested"), "pause during nested wait");
+    CompleteInt(program->Resume(), 123, "restore nested callback and wait result");
+    NeoCore::Error error;
+    auto peer = program->CreateInstance(error);
+    Require(peer && error.ok(), error.message);
+    Suspended(program->Call("NextBatch"), "submit from a callback");
+    CompleteInt(peer->Call("Flush"), 1, "later request is ready while outer wait is paused");
+    CompleteInt(program->Resume(), 5, "a later arrival belongs to the next wait");
+}
+
 void CheckHttp(bool debug)
 {
     std::shared_ptr<RecordingTransport> transport(new RecordingTransport());
@@ -409,6 +488,7 @@ int main()
             CheckDeferredLimits(debug);
             CheckTimeouts(debug);
             CheckHttp(debug);
+            CheckHttpDispatch(debug);
             CheckOrphanedHttp(debug, false, true);
             CheckOrphanedHttp(debug, true, true);
             CheckOrphanedHttp(debug, true, false);

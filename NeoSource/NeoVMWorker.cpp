@@ -1171,7 +1171,7 @@ void CNeoVMWorker::UnwindActiveClosures()
 	if (m_pCallStack != nullptr)
 		m_pCallStack->clear();
 	if (m_pCur != nullptr)
-		m_pCur->m_sAsyncWaitReturnStack.clear();
+		m_pCur->m_sAsyncResumeCodePtrs.clear();
 }
 
 // 최상위 실행 종료: 메인 컨텍스트를 풀로 반납한다.
@@ -2816,7 +2816,7 @@ void	CNeoVMWorker::DeadCoroutine(CoroutineInfo* pCI)
 	pCI->_frameProgram.reset();
 
 	pCI->_info.ClearSP();
-	pCI->m_sAsyncWaitReturnStack.clear();
+	pCI->m_sAsyncResumeCodePtrs.clear();
 }
 
 void CNeoVMWorker::ReleaseCoroutineExecutionRef(CoroutineInfo* context)

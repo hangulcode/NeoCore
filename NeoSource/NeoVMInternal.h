@@ -854,7 +854,7 @@ static const int RETURN_DISCARD = (std::numeric_limits<int>::min)();
 static const u16 RETURN_PAYLOAD_FRAME = 1u << 4;
 
 static constexpr u32 FLAG_CLOSURE = 1u << 31;  // 호출자가 closure였음 → 보조스택에서 복원
-static constexpr u32 FLAG_ASYNCWAIT = 1u << 30; // async 콜백 프레임 → wait() 반환슬롯 복원
+static constexpr u32 FLAG_ASYNCWAIT = 1u << 30; // 콜백 반환 시 wait()의 다음 완료 건을 처리한다.
 static constexpr u32 IP_MASK = 0x3fffffffu;
 
 // 일반 호출 프레임에는 closure 포인터를 넣지 않는다. 캡처 함수가 다른 함수를
@@ -865,14 +865,6 @@ struct SClosureCallState
 	int		_iSP_Vars = 0;
 	// 호출 전에 캡처를 게시한 직후의 보관함 판 번호. 복귀할 때 같으면 다시 읽지 않는다.
 	unsigned long long _boxVersion = 0;
-};
-
-// async.wait가 시작한 callback 프레임만 원래 native 반환 슬롯을 되돌린다.
-// 일반 호출 프레임의 공통 필드가 아니라 실행 컨텍스트별 LIFO 보관함에 둔다.
-struct SAsyncWaitReturnState
-{
-	ValueRef _pReturnValue = nullptr;
-	bool	 _returnValue = false;
 };
 
 enum COROUTINE_STATE
@@ -940,6 +932,8 @@ struct CoroutineBase
 
 struct AsyncResumeInfo
 {
+	// 첫 디스패치에서 확정한 완료 순번. 중첩 wait가 가져간 항목은 다시 호출하지 않는다.
+	std::uint64_t through = 0;
 	int		codePtr = 0;
 	ValueRef	pReturnValue = nullptr;
 	bool		returnValue = false;
@@ -986,7 +980,6 @@ struct CoroutineInfo : AllocBase
 	ValueStack	m_sVarStack;
 	SimpleVector<SCallStack>	m_sCallStack;
 	SimpleVector<SClosureCallState>	m_sClosureCallStack;
-	SimpleVector<SAsyncWaitReturnState>	m_sAsyncWaitReturnStack;
 	// 실행 중인 네이티브 호출마다 하나. 네이티브가 끝나면 걷어낸다.
 	SimpleVector<SNativeFrame>	m_sNativeFrames;
 
@@ -1070,8 +1063,6 @@ struct NeoExecContextPool
 		p->m_sCallStack.clear();
 		p->m_sClosureCallStack.reserve(8);
 		p->m_sClosureCallStack.clear();
-		p->m_sAsyncWaitReturnStack.reserve(8);
-		p->m_sAsyncWaitReturnStack.clear();
 		p->m_sNativeFrames.reserve(8);
 		p->m_sNativeFrames.clear();
 		assert(!p->_frameProgram);
@@ -1100,7 +1091,6 @@ struct NeoExecContextPool
 			n += (long long)p->m_sVarStack.capacity() * sizeof(VarInfo);
 			n += (long long)p->m_sCallStack.capacity() * sizeof(SCallStack);
 			n += (long long)p->m_sClosureCallStack.capacity() * sizeof(SClosureCallState);
-			n += (long long)p->m_sAsyncWaitReturnStack.capacity() * sizeof(SAsyncWaitReturnState);
 			n += (long long)p->m_sNativeFrames.capacity() * sizeof(SNativeFrame);
 			n += (long long)p->m_sAsyncResumeCodePtrs.capacity() * sizeof(AsyncResumeInfo);
 		}
@@ -1138,6 +1128,8 @@ struct AsyncCompletionQueue
 {
 	AsyncInfo* head = nullptr;
 	AsyncInfo* tail = nullptr;
+	std::uint64_t published = 0;
+	std::uint64_t consumed = 0;
 	bool detached = false;
 	void Push(AsyncInfo* request);
 	AsyncInfo* Pop();
@@ -1567,7 +1559,7 @@ public:
 	void ThreadFunction();
 	void AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p);
 	void FinishAsync(AsyncInfo* p);
-	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* owner);
+	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* owner, std::uint64_t& through);
 	size_t DiscardOrphanedAsync(size_t limit);
 	void DiscardAsyncByWorker(AsyncCompletionQueue& queue);
 

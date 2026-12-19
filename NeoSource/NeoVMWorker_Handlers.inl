@@ -349,18 +349,8 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, int fu
 
     if (!PayloadFrame) LeaveFrame(fun, _iSP_Vars);
 
-    if (returnIP & FLAG_ASYNCWAIT)
-    {
-        if (m_pCur == nullptr || m_pCur->m_sAsyncWaitReturnStack.size() == 0)
-        {
-            SetError(RTE_ASYNC_RESUME_STATE);
-            return false;
-        }
-        SAsyncWaitReturnState& state = m_pCur->m_sAsyncWaitReturnStack.pop_back();
-        Var_SetBool(state._pReturnValue, state._returnValue);
-    }
-
-	SetCodePtr((int)(returnIP & IP_MASK));
+	// 디버거용 원래 복귀 주소는 프레임에 유지하고 콜백 반환만 완료 처리기로 돌린다.
+	SetCodePtr((returnIP & FLAG_ASYNCWAIT) ? (int)sizeof(SVMOperation) : (int)(returnIP & IP_MASK));
 	// 끝나는 프레임의 기준이 호출자의 프레임 끝이다(호출 기록에 따로 두지 않는다).
 	_iSP_VarsMax = _iSP_Vars;
 	_iSP_Vars = callStack._iSP_Vars;
@@ -509,43 +499,39 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
         return false;
     }
 
-    AsyncResumeInfo resumeInfo = m_pCur->m_sAsyncResumeCodePtrs.back();
-    m_pCur->m_sAsyncResumeCodePtrs.pop_back();
-    if (resumeInfo.pReturnValue != nullptr)
+    AsyncResumeInfo& resume = m_pCur->m_sAsyncResumeCodePtrs.back();
+    if (!resume.through && resume.pReturnValue != nullptr)
     {
-        assert(resumeInfo.pReturnValue.GetType() == VAR_BOOL);
-        resumeInfo.returnValue = resumeInfo.pReturnValue->_bl;
+        assert(resume.pReturnValue.GetType() == VAR_BOOL);
+        resume.returnValue = resume.pReturnValue->_bl;
     }
-    SetCodePtr(resumeInfo.codePtr);
-    while (true)
+    SetCodePtr(resume.codePtr);
+    AsyncInfo* p = GetVM()->Pop_AsyncInfo(this, resume.through);
+    if (p == nullptr)
     {
-        AsyncInfo* p = GetVM()->Pop_AsyncInfo(this);
-        if (p == nullptr) break;
-        // 프레임 준비에 실패하거나 예외가 발생해도 완료 큐의 참조는 반납한다.
-        auto finish = [this](AsyncInfo* request) { GetVM()->FinishAsync(request); };
-        std::unique_ptr<AsyncInfo, decltype(finish)> completion(p, finish);
-        if (!EnsureStackRange(_iSP_VarsMax, 2)) return false;
-        // 비동기 완료 콜백의 void(bool, string) 계약은 고정이다. 호출 창은 비어 있으므로 바로 쓴다.
-        VarInfo* window = GetStackFromBase(_iSP_VarsMax);
-        for (int i = 0; i < 3; ++i) window[i]._int = 0;
-        _iSP_Vars_Max2 = (std::max)(_iSP_Vars_Max2, _iSP_VarsMax + 3);
-        window[1]._bl = p->_success;
-        Var_SetStringA(ValueRef(window + 2, VAR_STRING), p->_resultValue);
-		// Call이 실행 참조를 얻을 때까지 요청이 클로저를 보유한다.
-		const BoundaryValue& callback = p->_callback;
-		const int callStackSize = m_pCallStack->size();
-		if (callback.GetType() == VAR_CLOSURE)
-			Call(callback._closure, 2, RETURN_DISCARD);
-		else
-			Call(callback._fun_index, 2, RETURN_DISCARD);
-        if (resumeInfo.pReturnValue != nullptr && m_pCallStack->size() == callStackSize + 1)
-        {
-            SAsyncWaitReturnState& state = m_pCur->m_sAsyncWaitReturnStack.push_back();
-            state._pReturnValue = resumeInfo.pReturnValue;
-            state._returnValue = resumeInfo.returnValue;
-            (*m_pCallStack)[callStackSize]._ReturnIP |= FLAG_ASYNCWAIT;
-        }
+        // 콜백 창이 덮은 wait() 결과는 전체 묶음이 끝날 때 한 번만 복원한다.
+        if (resume.pReturnValue != nullptr) Var_SetBool(resume.pReturnValue, resume.returnValue);
+        m_pCur->m_sAsyncResumeCodePtrs.pop_back();
+        return false;
     }
+
+    // 한 번에 한 프레임만 준비한다. 반환 후 같은 대기 기록으로 다음 건을 처리한다.
+    auto finish = [this](AsyncInfo* request) { GetVM()->FinishAsync(request); };
+    std::unique_ptr<AsyncInfo, decltype(finish)> completion(p, finish);
+    if (!EnsureStackRange(_iSP_VarsMax, 2)) return false;
+    VarInfo* window = GetStackFromBase(_iSP_VarsMax);
+    for (int i = 0; i < 3; ++i) window[i]._int = 0;
+    const BoundaryValue& callback = p->_callback;
+    const int callStackSize = m_pCallStack->size();
+    if (callback.GetType() == VAR_CLOSURE)
+        Call(callback._closure, 2, RETURN_DISCARD);
+    else
+        Call(callback._fun_index, 2, RETURN_DISCARD);
+    if (m_pCallStack->size() != callStackSize + 1) return false;
+    (*m_pCallStack)[callStackSize]._ReturnIP |= FLAG_ASYNCWAIT;
+    // 프레임 진입 성공 후에만 문자열을 만들면 오류 정리 시에도 소유자가 항상 존재한다.
+    window[1]._bl = p->_success;
+    Var_SetStringA(ValueRef(window + 2, VAR_STRING), p->_resultValue);
     return false;
 }
 

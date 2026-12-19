@@ -391,6 +391,14 @@ the core contains no HTTP implementation. The native console optionally links
 libcurl for HTTPS, and the managed host can install its HTTP transport.
 See [HTTP sample coverage](SampleMigration.md#http-and-https).
 
+`wait()` reports whether the target request completed before the timeout.
+The callback's boolean reports HTTP success. Each wait dispatches the owning
+instance's ready callbacks in completion order, one at a time. The batch ends
+at the last completion available when dispatch starts. Later arrivals can be
+handled by a subsequent wait, including an explicit wait inside a callback.
+Nested waits and host suspension preserve the outer wait's result. Repeating
+a wait on a completed request does not invoke its callback again.
+
 ## Host APIs, JSON, images and tools
 
 - [Embedding.md](Embedding.md): C++ program/instance ownership, calls and images.

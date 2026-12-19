@@ -214,9 +214,12 @@ chain. The child retains its frame and returns to the nearest surviving caller.
 Yield and return release the execution reference after switching stacks.
 Cancellation and error unwinding release all such references after clearing
 the frames. A host suspension keeps those references across garbage collection.
-Async dispatch similarly selects its fixed `void(bool,string)` callback window
-before writing the completion values. Named and captured callbacks use the same
-argument contract. A call without arguments to a function defined earlier whose
+Async dispatch enters one `void(bool,string)` callback frame before assigning
+the response string to its owned argument slot. Returning from the callback
+resumes dispatch at the same stack depth. Each explicit wait retains its
+original instruction pointer, boolean result and batch boundary in the
+execution context until dispatch finishes. Named and captured callbacks use
+the same argument contract. A call without arguments to a function defined earlier whose
 whole body returns one global is folded by the parser into a policy copy of that
 global, so no call plan or instruction exists for it; a top-level return clears
 the selected plan before the host reads the result slot.

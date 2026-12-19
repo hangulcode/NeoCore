@@ -756,7 +756,6 @@ void CNeoVM::FreeCoroutine(ValueRef d)
 	}
 	pCI->_info.ClearSP();
 	pCI->m_sAsyncResumeCodePtrs.clear();
-	pCI->m_sAsyncWaitReturnStack.clear();
 	_pExecPool->Release(pCI);
 }
 
@@ -2385,6 +2384,7 @@ void CNeoVM::ThreadFunction()
 void AsyncCompletionQueue::Push(AsyncInfo* request)
 {
 	assert(!request->_nextCompleted);
+	++published;
 	if (tail) tail->_nextCompleted = request;
 	else head = request;
 	tail = request;
@@ -2394,6 +2394,7 @@ AsyncInfo* AsyncCompletionQueue::Pop()
 {
 	AsyncInfo* request = head;
 	if (!request) return nullptr;
+	++consumed;
 	head = request->_nextCompleted;
 	if (!head) tail = nullptr;
 	request->_nextCompleted = nullptr;
@@ -2458,11 +2459,15 @@ void CNeoVM::DiscardAsyncByWorker(AsyncCompletionQueue& queue)
 		FinishAsync(p);
 }
 
-AsyncInfo* CNeoVM::Pop_AsyncInfo(CNeoVMWorker* owner)
+AsyncInfo* CNeoVM::Pop_AsyncInfo(CNeoVMWorker* owner, std::uint64_t& through)
 {
-	if (_readyOrphans.load()) DiscardOrphanedAsync(SIZE_MAX);
+	if (!owner->_asyncCompletions) return nullptr;
+	if (!through && _readyOrphans.load()) DiscardOrphanedAsync(SIZE_MAX);
 	std::lock_guard<std::mutex> lock(_completionMutex);
-	return owner->_asyncCompletions ? owner->_asyncCompletions->Pop() : nullptr;
+	AsyncCompletionQueue& queue = *owner->_asyncCompletions;
+	// 이번 묶음의 경계를 고정한다. 콜백에서 새 요청을 보내도 이 wait가 끝날 수 있다.
+	if (!through) through = queue.published;
+	return queue.consumed < through ? queue.Pop() : nullptr;
 }
 
 CNeoVM::CNeoVM()
