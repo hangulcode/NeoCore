@@ -28,10 +28,10 @@ NEOS_FORCEINLINE void TypedMapRead(const SVMOperation& op)
     VarInfo* receiver = GetVarRaw2(op);
     VarInfo* key = GetVarRaw3(op);
     // 스칼라 읽기와 키 검색·오류 처리를 공유한다. 찾은 원소만 소유권 처리용 뷰로 만든다.
-    BoundaryValue* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
+    VarInfo* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
     if (item)
     {
-        ValueRef found(item);
+        ValueRef found(static_cast<BoundaryValue*>(item));
         ValueRef result = GetVarPtr1(op);
         // 두 값 모두 비참조형이면 소유권 분기·해제 없이 슬롯만 복사한다.
         if (!found.IsAllocType() && !result.IsAllocType()) *result = *found;
@@ -313,10 +313,9 @@ NEOS_NOINLINE BoundaryValue* ScalarMapStringRare(MapInfo* table, VarInfo* key)
 }
 
 // Owner: 0은 목록, 1은 정수 키 맵, 2는 문자열 키 맵이다. 값의 타입은 템플릿으로 고정한다.
-// 원소는 태그를 가진 경계 값이므로 뷰를 만들지 않고 포인터를 돌려준다. 뷰를 거치면 24바이트 임시가
-// 스택에 내려가고 태그 판정이 함수 호출로 남았다.
+// 스칼라 경로는 값 주소만 얻고 태그가 필요한 경계 연산에서만 뷰를 만든다.
 template<int Owner>
-NEOS_FORCEINLINE BoundaryValue* ScalarContainerElement(VarInfo* receiver, VarInfo* key, bool write)
+NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key, bool write)
 {
     if (Owner == 0 ? !receiver->_lst : !receiver->_tbl)
     {
@@ -349,14 +348,20 @@ NEOS_FORCEINLINE BoundaryValue* ScalarContainerElement(VarInfo* receiver, VarInf
     return static_cast<BoundaryValue*>(found.Data());
 }
 
+template<int Owner>
+NEOS_FORCEINLINE ValueRef ScalarSlot(VarInfo* owner, VarInfo* key, VarInfo* item)
+{
+    return Owner == 0 ? owner->_lst->At(static_cast<int>(key->_int)) : ValueRef(static_cast<BoundaryValue*>(item));
+}
+
 // `x += c[k];` 문장의 결합 명령. 읽기와 제자리 덧셈 사이의 디스패치와 임시 슬롯이 사라진다.
 // 정수 덧셈은 제자리 I64_ADD2 와 같이 감싼다(NeoIntAdd).
 template<int Owner, VAR_TYPE Value>
 NEOS_FORCEINLINE void ScalarContainerLoadAdd(VarInfo* accumulator, VarInfo* receiver, VarInfo* key)
 {
-    const BoundaryValue* found = ScalarContainerElement<Owner>(receiver, key, false);
+    VarInfo* found = ScalarContainerElement<Owner>(receiver, key, false);
     if (found == nullptr) return;
-    assert(found->GetType() == Value);
+    assert(ScalarSlot<Owner>(receiver, key, found).GetType() == Value);
     if (Value == VAR_INT) accumulator->_int = NeoIntAdd(accumulator->_int, found->_int);
     else accumulator->_float += found->_float;
 }
@@ -374,7 +379,7 @@ NEOS_FORCEINLINE ListInfo* ResolveScalarRow(const SVMOperation& op)
     ListInfo* list = GetVarRaw2(op)->_lst;
     const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
     if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return nullptr; }
-    assert(list->_Bucket[index].GetType() == VAR_LIST);
+    assert(list->At(static_cast<int>(index)).GetType() == VAR_LIST);
     ListInfo* row = list->_Bucket[index]._lst;
     if (!row) ScalarRowAccessError(false);
     return row;
@@ -387,8 +392,8 @@ NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
     if (field >= static_cast<unsigned>(row->_itemCount)) { ScalarRowAccessError(false); return false; }
     // 로더가 숫자 읽기의 결과를 지역 슬롯 또는 호출 인자 창으로 제한한다.
     VarInfo* payload = Op == NOP_ROW_LOAD ? GetVarRaw_L(op.n1) : GetVarRawF1(op);
-    assert(row->_Bucket[field].GetType() == VAR_INT || row->_Bucket[field].GetType() == VAR_FLOAT ||
-        row->_Bucket[field].GetType() == VAR_BOOL);
+    assert(row->At(field).GetType() == VAR_INT || row->At(field).GetType() == VAR_FLOAT ||
+        row->At(field).GetType() == VAR_BOOL);
     VarInfo* member = row->_Bucket + field;
     if (Op == NOP_ROW_LOAD) *payload = *member;
     else if (Op == NOP_ROW_STORE) *member = *payload;
@@ -420,17 +425,17 @@ NEOS_NOINLINE void NumericRowListAccess(const SVMOperation& op)
     const NS_UINT index = static_cast<NS_UINT>(rowIndex->_int);
     if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return; }
     // 독립 바이트코드에는 구조체의 전체 타입 표가 없으므로 다른 종류의 값을 포인터로 해석하지 않는다.
-    const BoundaryValue& entry = list->_Bucket[index];
-    ListInfo* row = entry.GetType() == VAR_LIST ? entry._lst : nullptr;
+    const ValueRef entry = list->At(static_cast<int>(index));
+    ListInfo* row = entry.GetType() == VAR_LIST ? entry->_lst : nullptr;
     if (!row || access.field >= row->_itemCount) { SetError(RTE_LIST_INDEX_READ); return; }
-    BoundaryValue* field = row->_Bucket + access.field;
-    if (field->GetType() != VAR_LIST) { SetError("cannot access a null list"); return; }
+    ValueRef field = row->At(access.field);
+    if (field.GetType() != VAR_LIST) { SetError("cannot access a null list"); return; }
 
     const RowListOp mode = static_cast<RowListOp>(op.argFlag & NEOS_OP_SUB_MASK);
     VarInfo* item = (access.flags & ROW_LIST_ITEM_LOCAL) ? GetVarRaw_L(access.item) : GetVarRaw_G(access.item);
-    BoundaryValue* element = ScalarContainerElement<0>(field, item, mode == RowListOp::Store);
+    VarInfo* element = ScalarContainerElement<0>(field.Data(), item, mode == RowListOp::Store);
     if (!element) return;
-    if (element->GetType() != ((access.flags & ROW_LIST_FLOAT) ? VAR_FLOAT : VAR_INT))
+    if (field->_lst->At(static_cast<int>(item->_int)).GetType() != ((access.flags & ROW_LIST_FLOAT) ? VAR_FLOAT : VAR_INT))
     { SetError("invalid row list element type"); return; }
     VarInfo* payload = GetVarRawF1(op);
     VarInfo* target = element;
@@ -445,10 +450,10 @@ NEOS_NOINLINE void NumericRowListAccess(const SVMOperation& op)
 template<int Owner, bool Boolean>
 NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, VarInfo* key, const SVMOperation& op)
 {
-    const BoundaryValue* found = ScalarContainerElement<Owner>(receiver, key, false);
+    VarInfo* found = ScalarContainerElement<Owner>(receiver, key, false);
     if (found == nullptr) return;
     // 숫자는 int와 float 모두 8바이트다. 원소형은 디버그 검사에서만 구분한다.
-    assert(found->GetType() == (Boolean ? VAR_BOOL : ((op.argFlag & NEOS_OP_SUB_MASK) ? VAR_FLOAT : VAR_INT)));
+    assert(ScalarSlot<Owner>(receiver, key, found).GetType() == (Boolean ? VAR_BOOL : ((op.argFlag & NEOS_OP_SUB_MASK) ? VAR_FLOAT : VAR_INT)));
     (void)op;
     if (Boolean) { result->_int = 0; result->_bl = found->_bl; }
     else *result = static_cast<const VarInfo&>(*found);
@@ -457,7 +462,7 @@ NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, Va
 template<int Owner, VAR_TYPE Value>
 NEOS_FORCEINLINE void ScalarContainerStore(VarInfo* receiver, VarInfo* key, VarInfo* value)
 {
-    BoundaryValue* target = ScalarContainerElement<Owner>(receiver, key, true);
+    VarInfo* target = ScalarContainerElement<Owner>(receiver, key, true);
     if (target == nullptr)
     {
         // 목록은 nullptr가 곧 오류다. 맵은 오류가 아니면 키가 없는 것이라 새 항목을 넣는다.
@@ -465,9 +470,13 @@ NEOS_FORCEINLINE void ScalarContainerStore(VarInfo* receiver, VarInfo* key, VarI
             receiver->_tbl->Insert(ValueRef(key, Owner == 1 ? VAR_INT : VAR_STRING), ValueRef(value, Value));
         return;
     }
-    // 원소 타입이 고정된 컨테이너라 참조 값이 있을 일은 없지만, 태그 한 번으로 드문 경로를 가른다.
-    if (target->IsAllocType()) ReleaseBeforeNumber(target);
-    target->SetType(Value);
+    // 고정 원소는 이미 숫자 슬롯이다. 경계 값만 태그를 갱신한다.
+    if (Owner != 0 || receiver->_lst->_tags)
+    {
+        ValueRef slot = ScalarSlot<Owner>(receiver, key, target);
+        if (slot.IsAllocType()) ReleaseBeforeNumber(slot);
+        slot.SetType(Value);
+    }
     if (Value == VAR_INT) target->_int = value->_int;
     else if (Value == VAR_FLOAT) target->_float = value->_float;
     else { target->_int = 0; target->_bl = value->_bl; }

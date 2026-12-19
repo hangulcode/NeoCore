@@ -693,6 +693,16 @@ int main()
         CheckLists(debug);
         ExpectInt(R"(
 export int Probe(){
+    list<string> a=["a",null,"b","c"];a.append(a[0]);a.insert(1,"new");
+    if(a.remove(2)!=null || a.pop()!="a")return -1;
+    list<string> copy=a.clone();a.clear();
+    if(copy[1]!="new" || copy[3]!="c")return -2;
+    list<int> n=[1,2,3,4];n.append(5);n.insert(2,10);n.remove(0);
+    n[0]=7;n.resize(9);return n.find(10)==1 && n[8]==0 && n[0]==7?1:0;
+}
+)", 1, "dense list growth, nulls and ownership after removal", debug);
+        ExpectInt(R"(
+export int Probe(){
     list<int> a=[1,2];array<int> b=array<int>(2,3);array32<int> c=array32<int>(2,-2);
     array32<float> d=array32<float>(1,0.5);array<bool> flags=array<bool>(2,true);
     map<int,int> m={3:5};list<string> names=["a","b"];int sum=0;

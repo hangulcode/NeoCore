@@ -474,6 +474,15 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     Check(image && image->listLayouts.empty(), "standalone storage fallback");
     if (!image) return;
     image->BindListLayouts(checked.types);
+    ListInfo list;
+    list._mutationVersion = 0;
+    list._layout = ListLayout(ListRole::Sequence, VAR_INT);
+    list.InitInlineBucket();
+    Check(!list._tags && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
+    for (int i = 0; i < 4; ++i) { BoundaryValue v(static_cast<NS_INT>(i)); list.InsertLast(&v); }
+    list.InsertLast(list.At(2));
+    Check(!list._tags && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
+    list.Free();
     bool sequence = false, record = false;
     for (const auto& layout : image->listLayouts)
     {

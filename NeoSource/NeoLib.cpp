@@ -268,7 +268,7 @@ struct neo_libs
 		else if (!result.matched) pN->ReturnValue();
 		else
 		{
-			ListInfo* list = pN->GetVM()->ListAlloc();
+			ListInfo* list = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, VAR_STRING));
 			pN->Var_SetList(pN->GetStack(0), list);
 			for (const auto& capture : result.captures) list->InsertLast(capture);
 		}
@@ -296,7 +296,7 @@ struct neo_libs
 		std::string str = pVar->_str->_str;
 
 		ValueRef pRet = pN->GetStack(0);
-		ListInfo* pListR = pN->GetVM()->ListAlloc();
+		ListInfo* pListR = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, VAR_STRING));
 		pN->Var_SetList(pRet, pListR); // Set Return Value
 
 		size_t previous = 0, current;
@@ -395,6 +395,22 @@ struct neo_libs
 		if (pVar.GetType() == VAR_LIST)
 		{
 			ListInfo* list = pVar->_lst;
+			if (!list->_tags && list->_layout.element == value.GetType())
+			{
+				switch (list->_layout.element)
+				{
+				case VAR_INT:
+					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._int == value->_int) return i;
+					return -1;
+				case VAR_FLOAT:
+					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._float == value->_float) return i;
+					return -1;
+				case VAR_BOOL:
+					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._bl == value->_bl) return i;
+					return -1;
+				default: break;
+				}
+			}
 			for (int i = 0; i < list->GetCount(); ++i)
 				if (CollectionValueEquals(pN, list->At(i), value)) return i;
 			return -1;

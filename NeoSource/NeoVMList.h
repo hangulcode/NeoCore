@@ -21,7 +21,8 @@ struct ListLayout
 
 struct ListInfo : AllocBase
 {
-	BoundaryValue*	_Bucket;
+	VarInfo* _Bucket;
+	VAR_TYPE* _tags; // 타입 표가 없는 경계 값과 가변 필드용. 동종 목록은 nullptr다.
 
 	CNeoVM*	_pVM;
 
@@ -32,7 +33,11 @@ struct ListInfo : AllocBase
 	ListLayout _layout;
 	bool IsCell() const { return _layout.role == ListRole::Cell; }
 	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
-	ValueRef At(int i) { return _Bucket + i; }
+	ValueRef At(int i) const
+	{
+		return _tags ? ValueRef::Tagged(_Bucket + i, _tags + i) : ValueRef(_Bucket + i, _layout.element);
+	}
+	bool PlainElements() const { return !_tags && _layout.element < VAR_FUN; }
 	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 	void* _pUserData;
 
@@ -45,7 +50,8 @@ struct ListInfo : AllocBase
 	ListInfo* _livePrev;
 
 	// SBO 인라인 버킷. 작은 리스트는 _Bucket 이 여기를 가리킨다(_Bucket == _inlineBucket).
-	BoundaryValue _inlineBucket[NEOS_LIST_INLINE_CAP];
+	VarInfo _inlineBucket[NEOS_LIST_INLINE_CAP];
+	VAR_TYPE _inlineTags[NEOS_LIST_INLINE_CAP];
 
 	NEOS_FORCEINLINE bool IsInlineBucket() { return _Bucket == _inlineBucket; }
 	NEOS_FORCEINLINE void InitInlineBucket()
@@ -53,8 +59,12 @@ struct ListInfo : AllocBase
 		_Bucket = _inlineBucket;
 		_BucketCapa = NEOS_LIST_INLINE_CAP;
 		_itemCount = 0;
+		_tags = _layout.element == VAR_NONE ? _inlineTags : nullptr;
 		for (int i = 0; i < NEOS_LIST_INLINE_CAP; i++)
-			_inlineBucket[i].ClearType();
+		{
+			_inlineBucket[i]._int = 0;
+			_inlineTags[i] = VAR_NONE;
+		}
 	}
 
 	void Free();

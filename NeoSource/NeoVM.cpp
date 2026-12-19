@@ -1479,7 +1479,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 		ListInfo* list = source._lst;
 		for (int i = 0; i < list->_itemCount; ++i)
 		{
-			BoundaryValue value = list->_Bucket[i];
+			BoundaryValue value(list->At(i));
 			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		}
 		break;
@@ -1855,7 +1855,12 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 		{
 			ListInfo* list = owner._lst;
 			for (int i = 0; i < list->_itemCount; ++i)
-				releaseVar(list->_Bucket[i]);
+			{
+				ValueRef slot = list->At(i);
+				BoundaryValue value(slot);
+				releaseVar(value);
+				slot.ClearType();
+			}
 			break;
 		}
 		case VAR_SET:

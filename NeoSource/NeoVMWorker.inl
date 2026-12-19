@@ -90,7 +90,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, ValueRef pKey, Valu
 			{
 				if (pValue.IsContainerType())
 					lst->MarkContainerChild();
-				Move(&lst->_Bucket[idx], pValue);
+				Move(lst->At(static_cast<int>(idx)), pValue);
 				return;
 			}
 		}
@@ -224,7 +224,7 @@ NEOS_NOINLINE void CNeoVMWorker::CltInsertRare(ValueRef pClt, ValueRef pKey, Val
 			{
 				if (pValue.IsContainerType())
 					lst->MarkContainerChild();
-				Move(&lst->_Bucket[idx], pValue);
+				Move(lst->At(static_cast<int>(idx)), pValue);
 				return;
 			}
 			SetError(RTE_LIST_INDEX_WRITE);
@@ -333,7 +333,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::CltRead(ValueRef pClt, ValueRef pKey, ValueR
 			NS_UINT idx = (NS_UINT)pKey->_int;
 			if (idx < (unsigned)lst->_itemCount)
 			{
-				Move(pValue, &lst->_Bucket[idx]);
+				Move(pValue, lst->At(static_cast<int>(idx)));
 				return;
 			}
 		}
@@ -453,7 +453,7 @@ NEOS_NOINLINE void CNeoVMWorker::CltReadRare(ValueRef pClt, ValueRef pKey, Value
 			NS_UINT idx = (NS_UINT)pKey->_int;
 			if (idx < (unsigned)lst->_itemCount)
 			{
-				Move(pValue, &lst->_Bucket[idx]);
+				Move(pValue, lst->At(static_cast<int>(idx)));
 				return;
 			}
 			SetError(RTE_LIST_INDEX_READ);
@@ -865,9 +865,8 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	{ iterator._int = 0; return false; }
 	if (list)
 	{
-		const auto& item = collection->_lst->_Bucket[index];
-		if (path == ForEachPath::ListScalar) *key = static_cast<const VarInfo&>(item);
-		else Move(GetVarPtr3(op), &item);
+		if (path == ForEachPath::ListScalar) *key = collection->_lst->_Bucket[index];
+		else Move(GetVarPtr3(op), collection->_lst->At(index));
 		return true;
 	}
 	ArrayInfo* array = collection->_array;

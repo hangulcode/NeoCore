@@ -2949,7 +2949,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 
 // 네이티브 안에서 스크립트 함수를 동기 호출한다. 자식 프레임은 네이티브 창 위(_iSP_Vars_Max2)에 두어
 // 네이티브가 아직 읽는 창 인자를 덮지 않는다. 결과는 워커 보관함으로 옮겨 돌려준다.
-ValueRef CNeoVMWorker::testCall(int iFID, ValueRef args, int argc)
+ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 {
 	if (_isInitialized == false || !CheckNestedCallDepth())
 		return nullptr;
@@ -2974,7 +2974,7 @@ ValueRef CNeoVMWorker::testCall(int iFID, ValueRef args, int argc)
 	return result;
 }
 
-ValueRef CNeoVMWorker::testCall(ValueRef function, ValueRef args, int argc)
+ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, int argc)
 {
 	if (function == nullptr || !CheckNestedCallDepth())
 		return nullptr;
@@ -3015,7 +3015,7 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, ValueRef args, int argc)
 }
 
 // 부모 레지스터는 호출별 보관함에 둔다. 자식의 중첩 testCall이 바깥 호출의 복원 상태를 덮지 않는다.
-bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, int base, ValueRef args, int argc, STestCallParent& parent)
+bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, int base, const BoundaryValue* args, int argc, STestCallParent& parent)
 {
 	parent._code = GetCodeptr();
 	parent._iSP_Vars = _iSP_Vars;
@@ -3034,7 +3034,7 @@ bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, i
 	if (_iSP_Vars_Max2 < base + fun._stackSlotCount)
 		_iSP_Vars_Max2 = base + fun._stackSlotCount;
 	for (int i = 0; i < argc; ++i)
-		if (!StoreArgument(fun, base, i, args[i]))
+		if (!StoreArgument(fun, base, i, &args[i]))
 		{
 			SetError(RTE_CALL_ARG_TYPE);
 			return false;

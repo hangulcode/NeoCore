@@ -702,8 +702,8 @@ public:
 		return GetVarPtr_G(static_cast<short>(idx));
 	}
 
-	ValueRef testCall(int iFID, ValueRef args, int argc);
-	ValueRef testCall(ValueRef function, ValueRef args, int argc);
+	ValueRef testCall(int iFID, const BoundaryValue* args, int argc);
+	ValueRef testCall(ValueRef function, const BoundaryValue* args, int argc);
 	// testCall이 보관하는 부모(네이티브) 레지스터. 자식 Run이 끝나면 되돌린다.
 	struct STestCallParent
 	{
@@ -714,7 +714,7 @@ public:
 		int _functionIndex = -1;
 		const CallStoragePlan* _plan = nullptr;
 	};
-	bool BeginTestCall(const SFunctionTable& fun, int functionIndex, int base, ValueRef args, int argc, STestCallParent& parent);
+	bool BeginTestCall(const SFunctionTable& fun, int functionIndex, int base, const BoundaryValue* args, int argc, STestCallParent& parent);
 	ValueRef FinishTestCall(const SFunctionTable& fun, int base, bool ok, const STestCallParent& parent);
 	bool StartCoroutione(int argSP_Vars, int n3);
 	// 호스트가 준 태그 있는 인자를 피호출자 인자 슬롯에 정책대로 넣는다. 타입이 맞지 않으면 false.

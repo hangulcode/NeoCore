@@ -13,14 +13,14 @@ namespace NeoScript
 
 void ListInfo::Free()
 {
-	for (int i = 0; i < _itemCount; i++)
+	if (!PlainElements())
+		for (int i = 0; i < _itemCount; ++i) _pVM->Var_Release(At(i));
+	if (!IsInlineBucket())
 	{
-		_pVM->Var_Release(&_Bucket[i]);
-	}
-
-	if (_Bucket != _inlineBucket)   // 힙 버킷만 해제 (인라인 버킷은 struct 일부)
 		delete[] _Bucket;
-
+		delete[] _tags;
+	}
+	_tags = nullptr;
 	_Bucket = _inlineBucket;
 	_BucketCapa = 0;
 	_itemCount = 0;
@@ -33,8 +33,12 @@ void ListInfo::Resize(int size)
 		throw std::logic_error("cannot resize fixed storage");
 	if (size != _itemCount)
 		++_mutationVersion;
-	for (int i = size; i < _itemCount; i++)
-		_pVM->Var_Release(&_Bucket[i]);
+	if (PlainElements())
+	{
+		if (size < _itemCount) std::fill(_Bucket + size, _Bucket + _itemCount, VarInfo());
+	}
+	else
+		for (int i = size; i < _itemCount; ++i) _pVM->Var_Release(At(i));
 	Reserve(size);
 	_itemCount = size;
 }
@@ -42,25 +46,31 @@ void ListInfo::Reserve(int capa)
 {
 	if (capa < 0) capa = 0;
 
-	if (_BucketCapa < capa)
+	if (_BucketCapa >= capa) return;
+	// 두 할당이 모두 성공한 뒤에만 소유권을 넘긴다. 새 칸은 0 또는 null이다.
+	std::unique_ptr<VarInfo[]> values(new VarInfo[capa]);
+	std::unique_ptr<VAR_TYPE[]> tags;
+	if (_tags)
 	{
-		BoundaryValue* pNew = new BoundaryValue[capa];
-		if (_itemCount > 0)
-			memcpy(pNew, _Bucket, sizeof(BoundaryValue) * _itemCount);
-		if (_BucketCapa > 0 && _Bucket != _inlineBucket)   // 인라인→힙 전환 시 인라인 버킷은 delete 하지 않음
-			delete[] _Bucket;
-
-		_Bucket = pNew;
-		for (int i = _itemCount; i < capa; i++)
-			_Bucket[i].ClearType();
-		_BucketCapa = capa;
+		tags.reset(new VAR_TYPE[capa]);
+		std::copy_n(_tags, _itemCount, tags.get());
+		std::fill(tags.get() + _itemCount, tags.get() + capa, VAR_NONE);
 	}
+	std::copy_n(_Bucket, _itemCount, values.get());
+	if (!IsInlineBucket())
+	{
+		delete[] _Bucket;
+		delete[] _tags;
+	}
+	_Bucket = values.release();
+	_tags = tags.release();
+	_BucketCapa = capa;
 }
 bool ListInfo::GetValue(int idx, ValueRef pValue)
 {
 	if (idx < 0 || idx >= _itemCount)
 		return false;
-	_pVM->Move(pValue, &_Bucket[idx]);
+	_pVM->Move(pValue, At(idx));
 	return true;
 }
 
@@ -68,7 +78,7 @@ ValueRef ListInfo::GetValue(int idx)
 {
 	if (idx < 0 || idx >= _itemCount)
 		return nullptr;
-	return &_Bucket[idx];
+	return At(idx);
 }
 
 
@@ -76,18 +86,23 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 {
 	if (idx < 0 || idx >= _itemCount)
 		return false;
-	if (pValue.IsContainerType())
-		MarkContainerChild();
-	_pVM->Move(&_Bucket[idx], pValue);
+	if (PlainElements())
+	{
+		assert(pValue.GetType() == _layout.element);
+		_Bucket[idx] = *pValue.Data();
+		return true;
+	}
+	if (pValue.IsContainerType()) MarkContainerChild();
+	_pVM->Move(At(idx), pValue);
 	return true;
 }
 bool ListInfo::SetValue(int idx, NS_INT v)
 {
 	if (idx < 0 || idx >= _itemCount)
 		return false;
-	if (_Bucket[idx].IsAllocType())
-		_pVM->Var_Release(&_Bucket[idx]);
-	_Bucket[idx].SetType(VAR_INT);
+	if (At(idx).IsAllocType())
+		_pVM->Var_Release(At(idx));
+	At(idx).SetType(VAR_INT);
 	_Bucket[idx]._int = v;
 	return true;
 }
@@ -95,9 +110,9 @@ bool ListInfo::SetValue(int idx, NS_FLOAT v)
 {
 	if (idx < 0 || idx >= _itemCount)
 		return false;
-	if (_Bucket[idx].IsAllocType())
-		_pVM->Var_Release(&_Bucket[idx]);
-	_Bucket[idx].SetType(VAR_FLOAT);
+	if (At(idx).IsAllocType())
+		_pVM->Var_Release(At(idx));
+	At(idx).SetType(VAR_FLOAT);
 	_Bucket[idx]._float = v;
 	return true;
 }
@@ -109,21 +124,30 @@ bool ListInfo::Insert(int idx, ValueRef pValue)
 	if (idx == _itemCount)
 		return InsertLast(pValue);
 
-	InsertLast(pValue);
-	BoundaryValue tmp = _Bucket[_itemCount - 1];
-	memmove(_Bucket + idx + 1, _Bucket + idx, sizeof(BoundaryValue) * (_itemCount - idx - 1)); // overlap memory
+	if (!InsertLast(pValue)) return false;
+	const int count = _itemCount - idx - 1;
+	const VarInfo tmp = _Bucket[_itemCount - 1];
+	memmove(_Bucket + idx + 1, _Bucket + idx, sizeof(VarInfo) * count);
 	_Bucket[idx] = tmp;
+	if (_tags)
+	{
+		const VAR_TYPE tag = _tags[_itemCount - 1];
+		memmove(_tags + idx + 1, _tags + idx, sizeof(VAR_TYPE) * count);
+		_tags[idx] = tag;
+	}
 	return true;
 }
 bool ListInfo::Remove(int idx)
 {
 	if (FixedSize()) return false;
 	if (idx < 0 || idx >= _itemCount) return false;
-	_pVM->Var_Release(&_Bucket[idx]);
+	_pVM->Var_Release(At(idx));
 	// Transfer ownership while closing the gap. The duplicate tail does not
 	// own an extra reference and must be cleared without releasing it again.
-	memmove(_Bucket + idx, _Bucket + idx + 1, sizeof(BoundaryValue) * (_itemCount - idx - 1));
-	_Bucket[--_itemCount].ClearType();
+	const int count = _itemCount - idx - 1;
+	memmove(_Bucket + idx, _Bucket + idx + 1, sizeof(VarInfo) * count);
+	if (_tags) memmove(_tags + idx, _tags + idx + 1, sizeof(VAR_TYPE) * count);
+	At(--_itemCount).ClearType();
 	++_mutationVersion;
 	return true;
 }
@@ -133,15 +157,26 @@ bool ListInfo::InsertLast(ValueRef pValue)
 	if (FixedSize()) return false;
 	if (_itemCount == INT32_MAX)
 		throw std::length_error("collection capacity exceeds limit");
+	BoundaryValue saved;
 	if (_itemCount >= _BucketCapa)
 	{
 		const int capacity = _BucketCapa == 0 ? 2 :
 			_BucketCapa > INT32_MAX / 2 ? INT32_MAX : _BucketCapa * 2;
+		// 원본이 이 목록의 원소이면 재할당 전에 값과 태그를 빌려 둔다.
+		saved = BoundaryValue(pValue);
+		pValue = &saved;
 		Reserve(capacity);
 	}
-	if (pValue.IsContainerType())
-		MarkContainerChild();
-	_pVM->Move(&_Bucket[_itemCount++], pValue);
+	if (PlainElements())
+	{
+		assert(pValue.GetType() == _layout.element);
+		_Bucket[_itemCount++] = *pValue.Data();
+	}
+	else
+	{
+		if (pValue.IsContainerType()) MarkContainerChild();
+		_pVM->Move(At(_itemCount++), pValue);
+	}
 	++_mutationVersion;
 	return true;
 }
@@ -156,7 +191,7 @@ bool ListInfo::InsertLast(const std::string& str)
 			_BucketCapa > INT32_MAX / 2 ? INT32_MAX : _BucketCapa * 2;
 		Reserve(capacity);
 	}
-	_pVM->Var_SetStringA(&_Bucket[_itemCount++], str);
+	_pVM->Var_SetStringA(At(_itemCount++), str);
 	++_mutationVersion;
 	return true;
 }
