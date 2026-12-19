@@ -1533,6 +1533,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	case VAR_MAP:
 	{
 		MapInfo* map = source._tbl;
+		if (!map->_itemCount) break;
 		for (int i = 0; i < map->_BucketCapa; ++i)
 		{
 			MapNode& node = map->_Bucket[i];
@@ -1559,6 +1560,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	case VAR_SET:
 	{
 		SetInfo* set = source._set;
+		if (!set->_itemCount) break;
 		for (int i = 0; i < set->_BucketCapa; ++i)
 		{
 			SetNode& node = set->_Bucket[i];

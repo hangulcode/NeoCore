@@ -57,6 +57,7 @@ void MapInfo::Clear()
 	_itemCount = 0;
 	_lastFree = _BucketCapa - 1;
 	ReleaseEntries(true);
+	_pVM->ForgetEmptyContainer(VAR_MAP, this);
 }
 
 template<bool Tagged>
@@ -454,6 +455,7 @@ void MapInfo::Remove(ValueRef pKey)
 	FreeNodeData(removedData);
 
 	--_itemCount;
+	_pVM->ForgetEmptyContainer(VAR_MAP, this);
 	++_mutationVersion;
 }
 

@@ -134,6 +134,7 @@ void SetInfo::Clear()
 	_itemCount = 0;
 	_lastFree = _BucketCapa - 1;
 	ReleaseEntries(true);
+	_pVM->ForgetEmptyContainer(VAR_SET, this);
 }
 
 template<bool Tagged>
@@ -497,6 +498,7 @@ void SetInfo::Remove(ValueRef pKey)
 	FreeNodeData(removedData);
 
 	--_itemCount;
+	_pVM->ForgetEmptyContainer(VAR_SET, this);
 	++_mutationVersion;
 }
 

@@ -1495,6 +1495,13 @@ public:
 	void QueueContainerForDestroy(const BoundaryValue& value);
 	void QueueContainerForCycleCheck(const BoundaryValue& value);
 	void CancelCycleCandidate(VAR_TYPE type, void* object);
+	template<typename T>
+	void ForgetEmptyContainer(VAR_TYPE type, T* p)
+	{
+		if (p->_itemCount != 0 || !p->_cycleState._mayContainContainerChild) return;
+		p->_cycleState._mayContainContainerChild = false;
+		CancelCycleCandidate(type, p);
+	}
 	bool PopCycleCandidate(VAR_TYPE& type, void*& object);
 	void ClearCycleCandidates();
 	template<typename Visitor>

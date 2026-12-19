@@ -54,6 +54,7 @@ void ListInfo::Resize(int size)
 		for (int i = size; i < _itemCount; ++i) _pVM->Var_Release(At(i));
 	Reserve(size);
 	_itemCount = size;
+	_pVM->ForgetEmptyContainer(VAR_LIST, this);
 }
 bool ListInfo::ResizeFilled(int size, ValueRef fill)
 {
@@ -182,6 +183,7 @@ bool ListInfo::Remove(int idx)
 	memmove(_Bucket + idx, _Bucket + idx + 1, sizeof(VarInfo) * count);
 	if (_tags) memmove(_tags + idx, _tags + idx + 1, sizeof(VAR_TYPE) * count);
 	At(--_itemCount).ClearType();
+	_pVM->ForgetEmptyContainer(VAR_LIST, this);
 	++_mutationVersion;
 	return true;
 }

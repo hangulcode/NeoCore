@@ -41,6 +41,29 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void Cleared()
+{
+    CNeoVM vm;
+    auto v = List(vm);
+    Check(v._lst->InsertLast(&v), "list self");
+    v._lst->Resize(0);
+    Check(!v._lst->_cycleState._mayContainContainerChild && !vm.CollectCycles(false), "resized list");
+    Check(v._lst->InsertLast(&v) && v._lst->Remove(0), "remove last");
+    Check(!v._lst->_cycleState._mayContainContainerChild && !vm.CollectCycles(false), "empty list");
+
+    BoundaryValue m(VAR_MAP), key(NS_INT(1));
+    m._tbl = vm.TableAlloc(100000, MapLayout(VAR_INT, VAR_MAP));
+    ++m._tbl->_refCount;
+    Check(m._tbl->Insert(&key, &m), "map self");
+    vm.QueueContainerForCycleCheck(m);
+    m._tbl->Clear();
+    Check(!m._tbl->_cycleState._mayContainContainerChild && !vm.CollectCycles(false), "cleared map");
+    Check(m._tbl->Insert(&key, &m) && v._lst->InsertLast(&v), "reuse cleared containers");
+    vm.Var_Release(&m);
+    vm.Var_Release(&v);
+    Check(vm.CollectCycles(true) == 2 && Lists(vm) == 0 && !NeoCore::GetAllocationStats().maps, "rearmed");
+}
+
 void RetainedRing()
 {
     CNeoVM vm;
@@ -108,6 +131,7 @@ void Destroy()
 }
 int main()
 {
+    Cleared();
     RetainedRing();
     Failure();
     Destroy();

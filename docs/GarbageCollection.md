@@ -54,3 +54,17 @@ and a dead object pointing at a survivor. Release CTest passed 96/96.
 | live | 4147.30 (4142.00–4202.30) | 85.10 (84.70–90.50) | lower |
 | record | 12822.30 (12724.20–13049.90) | 221.20 (215.80–224.20) | lower |
 | dead | 339.00 (334.60–345.30) | 347.00 (343.00–356.10) | overlap |
+
+## 3. Empty collections
+
+Clearing a list, map or set or removing its last item clears the child flag
+and unlinks old tickets. Subsequent insertions arm the flag again. Empty hash
+tables also skip the bucket walk. The cleared-map sample fell below the
+resolution of the individual calls in some rounds. Zero is a timer reading,
+not a claim of zero cost. Release CTest passed 96/96 including self-links,
+removal, clearing and reuse.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| empty | 2502.30 (2446.70–2582.50) | 0.00 (0.00–0.30) | lower |
+| live | 84.90 (84.00–85.70) | 86.00 (84.00–86.30) | overlap |
