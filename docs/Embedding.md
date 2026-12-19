@@ -315,9 +315,12 @@ breakpoint can stop at each call, and a null argument to the second
 String values and string map keys use quoted script literals with escapes.
 A null reference displays as the unquoted word `null`. The `children` of a
 function value describe its captures with the same names and types as locals.
-Internal storage cells use no additional snapshot depth or nodes. A captured
-vector displays its components even at the depth limit. A script list with
-one element still displays as a list.
+Internal storage cells use no additional snapshot depth or nodes. A vector
+captured by a function exposes its named float components even at the
+collection depth limit. Each component costs one node. If the remaining
+budget cannot fit all components, the vector keeps its text and has no
+children. Captured collections still obey the depth limit, and a script
+list with one element still displays as a list.
 Set children follow iteration order within the snapshot and array summaries
 show the declared element type. A shallower reference can expand a collection
 or closure again, even when only its children reached the depth limit. References

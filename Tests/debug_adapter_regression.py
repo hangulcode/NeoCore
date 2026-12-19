@@ -569,11 +569,26 @@ def check_capture_budget(dap, root, library):
     dap.exit_cleanly()
 
 
+def check_vector_capture_budget(dap, root, library):
+    source = ("fn()->float Make(Vector2 pos){return fn()->float{return pos.x;};}\n"
+              "fn()->float f=Make(Vector2(3,2));\n")
+    source += "".join(f"list<int> v{i}=[];v{i}.resize(64,0);\n" for i in range(15))
+    source += "list<int> r=[];r.resize(45,0);\nprint(f());\n"
+    variables = stopped_variables(dap, root, library, "vector-capture-budget", source)
+    pos = children(dap, variables["f"]["variablesReference"])["pos"]
+    assert (pos["type"], pos["value"], pos["variablesReference"]) == ("Vector2", "(3, 2)", 0), pos
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_boxed_capture_depth(dap, root, library):
     variables = stopped_variables(dap, root, library, "boxed-capture", """fn()->float Make(){
  Vector2 pos=Vector2(1,2);
  pos.x=3;
- return fn()->float {pos.x+=1;return pos.x;};
+ Vector3 dir=Vector3(6,7,8);
+ Vector4 color=Vector4(1,2,3,4);
+ list<int> tags=[9];
+ return fn()->float {pos.x+=1;return pos.x+dir.y+color.w+float(tags[0]);};
 }
 fn()->float f=Make();
 list<list<list<fn()->float>>> rows=[[[f]]];
@@ -584,8 +599,17 @@ print(f());
     for _ in range(3):
         nested = children(dap, nested["variablesReference"])["[0]"]
     for function in (nested, variables["f"]):
-        pos = children(dap, function["variablesReference"])["pos"]
-        assert (pos["type"], pos["value"], pos["variablesReference"]) == ("Vector2", "(3, 2)", 0), pos
+        captures = children(dap, function["variablesReference"])
+        for name, values in (("pos", "32"), ("dir", "678"), ("color", "1234")):
+            vector = captures[name]
+            assert vector["type"] == f"Vector{len(values)}", vector
+            assert vector["value"] == "(" + ", ".join(values) + ")", vector
+            components = children(dap, vector["variablesReference"])
+            assert list(components) == list("xyzw"[:len(values)]), components
+            for component, value in zip(components.values(), values):
+                assert (component["type"], component["value"], component["variablesReference"]) == (
+                    "float", value, 0), component
+        assert (captures["tags"]["variablesReference"] == 0) == (function is nested), captures
     assert children(dap, variables["one"]["variablesReference"])["[0]"]["value"] == "(4, 5)"
     dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
@@ -1219,7 +1243,7 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
-            for check in (check_concat_lines, check_boxed_capture_depth,
+            for check in (check_concat_lines, check_boxed_capture_depth, check_vector_capture_budget,
                           check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,

@@ -1790,7 +1790,8 @@ static void NeoDebugVector(ValueRef value, NeoDebugVariable& out, NeoDebugSnapsh
     });
 }
 
-static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, int collectionDepth = 0)
+static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget,
+    int collectionDepth = 0, bool capture = false)
 {
     if (!raw || budget.nodes <= 0) { out.type = "unavailable"; out.value = "<snapshot limit>"; return; }
     // 별칭과 깊이를 검사하기 전에 저장 셀을 벗긴다. 원소 하나인 사용자 리스트는 그대로 둔다.
@@ -1852,7 +1853,8 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
-		NeoDebugVector(pVar, out, budget, expand);
+		// 캡처 벡터의 성분은 재귀 탐색이 없는 숫자다. 깊이 한도에서도 노드 예산 안에서 표시한다.
+		NeoDebugVector(pVar, out, budget, expand || capture);
 		break;
 	case VAR_FP_NATIVE:
 		out.type = "native_object";
@@ -2031,7 +2033,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 			{
 				NeoDebugVariable child;
 				child.name = budget.CaptureName(pVar->_closure->_funIndex, i);
-				NeoDebugFormatValue(pVar->_closure->Capture(i), child, budget, collectionDepth + 1);
+				NeoDebugFormatValue(pVar->_closure->Capture(i), child, budget, collectionDepth + 1, true);
 				out.children.push_back(std::move(child));
 			}
 			if (out.children.size() < captures.size())
