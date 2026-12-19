@@ -23,6 +23,7 @@ struct CollectionStats
     std::uint64_t destroyed = 0;
     // 현재 처리 중인 부모를 포함한 지연 파괴 잔량이다. 순환 그룹의 작업은 inProgress로 본다.
     std::uint64_t pendingDestruction = 0;
+    // 진행 중인 그래프 탐색과 소유자 없이 완료되어 회수를 기다리는 HTTP 요청을 포함한다.
     bool inProgress = false;
     bool HasPendingWork() const { return inProgress || pendingCandidates != 0 || pendingDestruction != 0; }
 };

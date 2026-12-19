@@ -2016,13 +2016,11 @@ struct neo_libs
 		pAsync->_fun_index = (v3.GetType() == VAR_FUN) ? v3.FunctionIndex() : v3->_closure->_funIndex;
 		pN->Move(&pAsync->_callback, v3);
 
-		pAsync->_ownerWorkerId = pN->GetWorkerID();
-		++pN->_asyncPendingCount;
 		pAsync->_event.reset();
 		pAsync->_state = ASYNC_PENDING;
 		if (pVar.IsContainerType() || v3.IsContainerType()) pAsync->_cycleState._mayContainContainerChild = true;
 		pN->Move(&pAsync->_LockReferance, pVar);
-		pN->GetVM()->AddHttp_Request(pAsync);
+		pN->GetVM()->AddHttp_Request(pN, pAsync);
 		pN->ReturnValue();
 		return true;
 	}
@@ -2060,13 +2058,11 @@ struct neo_libs
 		pAsync->_fun_index = (v4.GetType() == VAR_FUN) ? v4.FunctionIndex() : v4->_closure->_funIndex;
 		pN->Move(&pAsync->_callback, v4);
 
-		pAsync->_ownerWorkerId = pN->GetWorkerID();
-		++pN->_asyncPendingCount;
 		pAsync->_event.reset();
 		pAsync->_state = ASYNC_PENDING;
 		if (pVar.IsContainerType() || v4.IsContainerType()) pAsync->_cycleState._mayContainContainerChild = true;
 		pN->Move(&pAsync->_LockReferance, pVar);
-		pN->GetVM()->AddHttp_Request(pAsync);
+		pN->GetVM()->AddHttp_Request(pN, pAsync);
 		pN->ReturnValue();
 		return true;
 	}

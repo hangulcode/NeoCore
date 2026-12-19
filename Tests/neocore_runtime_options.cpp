@@ -1,6 +1,7 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreHost.h"
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <map>
 #include <memory>
@@ -263,6 +264,90 @@ private:
     std::vector<NeoCore::HttpRequest> requests_;
 };
 
+class GatedTransport : public NeoCore::IHttpTransport
+{
+    std::mutex mutex;
+    std::condition_variable cv;
+    bool open = false;
+    int started = 0;
+public:
+    NeoCore::HttpResponse Send(const NeoCore::HttpRequest&) override
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        ++started;
+        cv.notify_all();
+        NeoCore::HttpResponse response;
+        response.success = cv.wait_for(lock, std::chrono::seconds(5), [&] { return open; });
+        response.body = "done";
+        return response;
+    }
+    void WaitForStart(int n)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        Require(cv.wait_for(lock, std::chrono::seconds(5), [&] { return started >= n; }),
+            "mock transport started");
+    }
+    void Open()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        open = true;
+        cv.notify_all();
+    }
+};
+
+void CheckOrphanedHttp(bool debug)
+{
+    auto transport = std::make_shared<GatedTransport>();
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error, options);
+    Require(runtime && error.ok(), error.message);
+    auto program = runtime->Compile(R"NC(
+        import system;
+        AsyncRequest barrier = null;
+        int calls = 0;
+        export void Start() {
+            AsyncRequest r = system.async_create();
+            list<int> data = [42];
+            r.get(5000, "local", fn(bool ok, string text)->void { data[0] += 1; });
+        }
+        export void Barrier() {
+            barrier = system.async_create();
+            barrier.post(5000, "last", "", fn(bool ok, string body)->void { if (ok) calls += 1; });
+        }
+        export int Count() { return calls; }
+        export int Pump() { if (!barrier.wait()) return -1; return calls; }
+    )NC", error, "orphan.nc", debug);
+    Require(program && error.ok(), error.message);
+    auto instance = program->CreateInstance(error);
+    Require(instance && error.ok(), error.message);
+    const auto base = NeoCore::GetAllocationStats();
+    for (int i = 0; i < 5; ++i) Require(instance->Call("Start").ok(), "submit local request");
+    transport->WaitForStart(1);
+    Require(program->Call("Barrier").ok(), "submit live request");
+    instance.reset();
+    runtime->CollectGarbage(true);
+    Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 6, "keep unfinished requests");
+    transport->Open();
+    // 단일 전송 스레드가 마지막 요청에 진입하면 앞선 다섯 건은 모두 완료 큐에 있다.
+    transport->WaitForStart(6);
+    Require(runtime->GetCollectionStats().HasPendingWork(), "report ready orphan work");
+    runtime->SetCollectionBudget(1);
+    runtime->CollectGarbage();
+    Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 5, "discard one request per work unit");
+    runtime->CollectGarbage(true);
+    auto after = NeoCore::GetAllocationStats();
+    Require(after.asyncs == base.asyncs + 1 && after.lists == base.lists &&
+        !runtime->GetCollectionStats().HasPendingWork(), "collect orphans without another wait");
+    CompleteInt(program->Call("Count"), 0, "GC does not dispatch live callbacks");
+    CompleteInt(program->Call("Pump"), 1, "owner retains its completion");
+    program.reset();
+    runtime->CollectGarbage(true);
+    after = NeoCore::GetAllocationStats();
+    Require(after.asyncs == base.asyncs && after.closures == base.closures, "release mock HTTP state");
+}
+
 void CheckHttp(bool debug)
 {
     std::shared_ptr<RecordingTransport> transport(new RecordingTransport());
@@ -316,6 +401,7 @@ int main()
             CheckDeferredLimits(debug);
             CheckTimeouts(debug);
             CheckHttp(debug);
+            CheckOrphanedHttp(debug);
             CheckIndirectHostEffects(debug);
         }
         CheckModuleDiagnostics();

@@ -1133,12 +1133,20 @@ inline bool VectorValuesEqual(ValueRef a, ValueRef b)
 }
 
 
+// HTTP 스레드와 VM은 워커 주소 대신 이 큐만 공유한다. 연결은 VM의 완료 잠금으로 보호한다.
+struct AsyncCompletionQueue
+{
+	AsyncInfo* head = nullptr;
+	AsyncInfo* tail = nullptr;
+	bool detached = false;
+	void Push(AsyncInfo* request);
+	AsyncInfo* Pop();
+};
+
 struct AsyncInfo : AllocBase
 {
-	// 요청을 낸 워커의 ID. 포인터를 들면 워커가 먼저 소멸했을 때 dangling 이 되고,
-	// 같은 주소에 새 워커가 생기면 남의 완료 async 를 자기 것으로 오식별한다.
-	// ID 는 살아있는 워커와 절대 충돌하지 않고, FindWorker 로 생존 여부도 확인할 수 있다.
-	u32				_ownerWorkerId = 0;
+	std::shared_ptr<AsyncCompletionQueue> _destination;
+	AsyncInfo* _nextCompleted = nullptr;
 	std::string _request;
 	std::string _body;
 	std::vector< std::pair<std::string, std::string> > _headers;
@@ -1431,7 +1439,10 @@ private:
 	std::shared_ptr<std::atomic<bool> > _httpCancellation;
 	size_t _maxRegexPatternBytes = 16 * 1024;
 	RegexEngine _regex;
-	NeoThreadSafeQueue<AsyncInfo*> _job_completed;
+	std::mutex _completionMutex;
+	AsyncCompletionQueue _orphanCompletions;
+	std::atomic<size_t> _readyOrphans{0};
+	bool _preferOrphans = true;
 	SNeoVMAllocStats m_sAllocStats;
 	SNeoVMAllocStats m_sPublishedAllocStats;
 	// VM-local weak string interner. Open-addressed slots own pointers only:
@@ -1554,15 +1565,10 @@ public:
 	FunctionPtr* FunctionPtrAlloc(FunctionPtr* pOld);
 
 	void ThreadFunction();
-	void AddHttp_Request(AsyncInfo* p);
-	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* pOwnerWorker);
-	void DiscardOrphanedAsync();              // 주인이 사라진 완료 async 폐기
-	// 워커 소멸 시 호출. 완료 큐의 것은 즉시 폐기하고, 아직 처리 중인 수를 고아 카운터에 넘긴다.
-	void DiscardAsyncByWorker(u32 workerId, int pendingCount);
-	// 주인이 사라진 채 아직 완료되지 않은 async 의 수.
-	// 0 이면 고아가 존재할 수 없으므로 Pop_AsyncInfo 가 검사를 건너뛴다.
-	// (워커를 자주 만들고 지워도, async 를 쓴 워커가 없으면 계속 0 이다)
-	int _orphanAsyncCount = 0;
+	void AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p);
+	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* owner);
+	size_t DiscardOrphanedAsync(size_t limit);
+	void DiscardAsyncByWorker(AsyncCompletionQueue& queue);
 
 	NEOS_FORCEINLINE bool Var_ReleaseVecFast(ValueRef d)
 	{

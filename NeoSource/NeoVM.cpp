@@ -391,7 +391,7 @@ NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
 {
 	auto result = _collectionStats;
 	result.pendingCandidates = _cycleCandidateCount;
-	result.inProgress = _pass.phase != CyclePass::Idle;
+	result.inProgress = _pass.phase != CyclePass::Idle || _readyOrphans.load() != 0;
 	result.scratchBytes = _cycleWorkList.capacity() * sizeof(BoundaryValue);
 	return result;
 }
@@ -1230,7 +1230,7 @@ AsyncInfo* CNeoVM::AsyncAlloc()
 	AsyncInfo* p = m_sPool_Async.Receive();
 	p->_refCount = 0;
 	p->_cycleState.Init(p);
-	p->_ownerWorkerId = 0;
+	p->_nextCompleted = nullptr;
 	p->_state = ASYNC_READY;
 	// 풀에서 재사용된 노드는 이전 요청의 값을 그대로 들고 있다. 특히 _headers 는
 	// async_add_header 가 push_back 만 하므로, 안 비우면 이전 요청 헤더가 그대로 따라간다.
@@ -2252,11 +2252,27 @@ void CNeoVM::DrainDeferred(size_t& work)
 
 int CNeoVM::CollectCycles(bool force)
 {
-	if (_isTearingDown || _isCollectingCycles || _bDrainingDestroyQueue ||
-		(!_cycleCandidateCount && _pass.phase == CyclePass::Idle && !_collectionStats.pendingDestruction))
-		return 0;
-	VMFlagScope collectingScope(_isCollectingCycles);
+	if (_isTearingDown || _isCollectingCycles || _bDrainingDestroyQueue) return 0;
 	size_t work = force || !_collectionBudget ? SIZE_MAX : _collectionBudget;
+	const bool graphWork = _cycleCandidateCount || _pass.phase != CyclePass::Idle ||
+		_collectionStats.pendingDestruction;
+	// 완료 요청을 놓으면 중단된 탐색의 약한 참조가 무효화될 수 있다.
+	// 일반 해제와 같은 방식으로 탐색을 취소할 수 있도록 수집 플래그를 켜기 전에 처리한다.
+	size_t discarded = 0;
+	if (_readyOrphans.load())
+	{
+		// 예산이 1인 경우에도 완성된 요청과 기존 수집 작업이 번갈아 진행한다.
+		if (force || !graphWork || work > 1 || _preferOrphans)
+			discarded = DiscardOrphanedAsync(work == SIZE_MAX || !graphWork ? work : (work + 1) / 2);
+		_preferOrphans = !discarded;
+		work -= discarded;
+	}
+	if (!work || (!_cycleCandidateCount && _pass.phase == CyclePass::Idle && !_collectionStats.pendingDestruction))
+	{
+		if (discarded) PublishAllocStats();
+		return discarded ? 1 : 0;
+	}
+	VMFlagScope collectingScope(_isCollectingCycles);
 	int processedTotal = 0;
 	do
 	{
@@ -2349,71 +2365,81 @@ void CNeoVM::ThreadFunction()
 			std::lock_guard<std::mutex> lock(_httpCancellationMutex);
 			_httpCancellation.reset();
 		}
-		// 소비자가 객체를 반납하기 전에 상태와 이벤트를 큐 잠금 안에서 기록한다.
-		_job_completed.PushAndPublish(p, [p] {
-			p->_state = ASYNC_COMPLETED;
-			p->_event.set();
-		});
+		// 전송 중에는 잠그지 않는다. 워커 분리와 완료 공개만 같은 잠금으로 직렬화한다.
+		std::lock_guard<std::mutex> lock(_completionMutex);
+		const auto destination = std::move(p->_destination);
+		if (destination->detached)
+		{
+			_orphanCompletions.Push(p);
+			++_readyOrphans;
+		}
+		else destination->Push(p);
+		p->_state = ASYNC_COMPLETED;
+		p->_event.set();
 	}
 }
 
-void CNeoVM::AddHttp_Request(AsyncInfo* p)
+void AsyncCompletionQueue::Push(AsyncInfo* request)
 {
+	assert(!request->_nextCompleted);
+	if (tail) tail->_nextCompleted = request;
+	else head = request;
+	tail = request;
+}
+
+AsyncInfo* AsyncCompletionQueue::Pop()
+{
+	AsyncInfo* request = head;
+	if (!request) return nullptr;
+	head = request->_nextCompleted;
+	if (!head) tail = nullptr;
+	request->_nextCompleted = nullptr;
+	return request;
+}
+
+void CNeoVM::AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p)
+{
+	if (!owner->_asyncCompletions)
+		owner->_asyncCompletions = std::make_shared<AsyncCompletionQueue>();
+	p->_destination = owner->_asyncCompletions;
 	if (nullptr == _job)
 		_job = new std::thread(threadFunction, this);
 	_job_queue.Push(p);
 }
 
-// 주인 워커가 이미 소멸한 완료 async 를 폐기한다.
-// (워커가 요청을 남긴 채 사라지면 아무도 pop 하지 않아 큐와 _LockReferance 가 그대로 남는다)
-void CNeoVM::DiscardOrphanedAsync()
+size_t CNeoVM::DiscardOrphanedAsync(size_t limit)
 {
-	AsyncInfo* p = nullptr;
-	while (_orphanAsyncCount > 0 && _job_completed.TryPopMatching(p,
-		[this](AsyncInfo* candidate) { return FindWorker(candidate->_ownerWorkerId) == nullptr; }))
+	const size_t count = (std::min)(limit, _readyOrphans.load());
+	for (size_t i = 0; i < count; ++i)
 	{
-		--_orphanAsyncCount;
-		Var_Release(&p->_LockReferance);   // 참조가 풀리면 AsyncInfo 도 풀로 반납된다
-	}
-}
-
-// 워커 소멸 직전 호출. 이 워커가 주인인 완료 async 를 폐기한다.
-// 아직 처리 중인 요청은 나중에 완료 큐에 들어오며, DiscardOrphanedAsync 가 정리한다.
-void CNeoVM::DiscardAsyncByWorker(u32 workerId, int pendingCount)
-{
-	int discarded = 0;
-	AsyncInfo* p = nullptr;
-	while (_job_completed.TryPopMatching(p,
-		[workerId](AsyncInfo* candidate) { return candidate->_ownerWorkerId == workerId; }))
-	{
-		++discarded;
+		AsyncInfo* p;
+		{
+			std::lock_guard<std::mutex> lock(_completionMutex);
+			p = _orphanCompletions.Pop();
+			--_readyOrphans;
+		}
 		Var_Release(&p->_LockReferance);
 	}
-
-	// 완료 큐에 없던 나머지는 아직 처리 중이다. 나중에 완료 큐로 들어오면
-	// DiscardOrphanedAsync 가 회수하도록 수를 넘겨둔다.
-	int stillRunning = pendingCount - discarded;
-	if (stillRunning > 0)
-		_orphanAsyncCount += stillRunning;
+	return count;
 }
 
-AsyncInfo* CNeoVM::Pop_AsyncInfo(CNeoVMWorker* pOwnerWorker)
+void CNeoVM::DiscardAsyncByWorker(AsyncCompletionQueue& queue)
 {
-	// 고아가 하나도 없으면(대부분의 경우) 검사 자체를 건너뛴다.
-	if (_orphanAsyncCount > 0)
-		DiscardOrphanedAsync();
-
-	const u32 ownerId = pOwnerWorker->GetWorkerID();
-	AsyncInfo* p = nullptr;
-	if(_job_completed.TryPopMatching(p, [ownerId](AsyncInfo* candidate) { return candidate->_ownerWorkerId == ownerId; }))
 	{
-		if (pOwnerWorker->_asyncPendingCount > 0)
-			--pOwnerWorker->_asyncPendingCount;
-		return p;
+		std::lock_guard<std::mutex> lock(_completionMutex);
+		queue.detached = true;
 	}
-	return nullptr;
+	// 분리 후 도착하는 완료 건은 고아 큐로 간다. 참조 해제는 잠금 밖에서 한다.
+	while (AsyncInfo* p = queue.Pop())
+		Var_Release(&p->_LockReferance);
 }
 
+AsyncInfo* CNeoVM::Pop_AsyncInfo(CNeoVMWorker* owner)
+{
+	if (_readyOrphans.load()) DiscardOrphanedAsync(SIZE_MAX);
+	std::lock_guard<std::mutex> lock(_completionMutex);
+	return owner->_asyncCompletions ? owner->_asyncCompletions->Pop() : nullptr;
+}
 
 CNeoVM::CNeoVM()
 {

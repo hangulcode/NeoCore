@@ -73,6 +73,14 @@ Rebuild C++ hosts with the updated headers and library.
 | Count roots across several calls | Subtract two C++ snapshots of `candidates` |
 | Drive collection from C | `NcProgramCollectGarbage(program, force)` in [ABI 4](../Unity/NeoCore/README.md#scheduling-vm-collection-with-abi-4) |
 
+HTTP completions belong to the instance that submitted them. Dropping an
+instance discards its completed requests. Later responses go to a separate
+queue for the VM thread. Each discarded response costs one collection unit.
+`CollectGarbage(true)` drains the ready responses without waiting for network
+I/O or invoking script callbacks. Live instances keep their own callbacks
+until they call `wait()`. The host should continue regular collection after
+a scene change because responses may arrive later.
+
 `HasPendingWork()` only covers object work. A previously emptied page can
 become eligible later when its hold time expires. Keep calling the collector
 every frame even when that predicate is false. Avoid draining the backlog in
@@ -154,7 +162,7 @@ across a frame. The process-wide allocation totals have a different scope.
 | `unreachable` | Objects committed for cycle reclamation. Some can still be pinned while a sweep is in progress. |
 | `destroyed` | Cumulative container destruction operations through the collector and destruction queues. Scalar releases and pool page returns have separate lifetimes. |
 | `pendingCandidates` | Roots currently waiting in the intrusive queues. |
-| `inProgress` | An unfinished graph pass, including a pinned group or pending hold releases. |
+| `inProgress` | An unfinished graph pass or completed requests awaiting disposal after their owner was dropped. |
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
 | `lastTrimmedBytes` | Bytes of empty pool pages returned by the latest call, zero on an idle call. Excludes object payloads and traversal storage. |
 | `scratchBytes` | Current traversal vector capacity in bytes, separate from the pool counters. |
