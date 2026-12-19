@@ -28,7 +28,7 @@
   <text class="m" x="22" y="82">shared_ptr&lt;HostRuntime&gt; host</text>
   <text class="m" x="22" y="98">unique_ptr&lt;Debugger&gt; debugger</text>
   <text class="m" x="22" y="114">map&lt;id, Instance*&gt; instances</text>
-  <text class="m" x="22" y="130">Compile() LoadImage() TrimMemory()</text>
+  <text class="m" x="22" y="130">Compile() LoadImage() CollectGarbage()</text>
   <!-- Program -->
   <rect class="cls" x="330" y="20" width="270" height="128" rx="8"/>
   <rect class="head" x="331" y="21" width="268" height="26" rx="7"/>

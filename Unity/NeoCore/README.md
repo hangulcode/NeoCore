@@ -89,7 +89,7 @@ teardown. Do not abandon an owning worker thread with queued releases.
 | Sleep, time slicing, timeout | CallLimited, Resume, IsSuspended, Cancel, Reset |
 | HTTP/HTTPS | Explicit host transport; HttpClientTransport helper |
 | JSON | Declared-type ParseJson and ToJson with named struct fields |
-| GC, pools, diagnostics | CollectCycles, SetCollectionBudget, SetDeferredDestruction, HasPendingCollection, TrimMemory, pool settings, AllocationStat |
+| GC, pools, diagnostics | CollectGarbage, SetCollectionBudget, SetDeferredDestruction, HasPendingCollection, pool settings, AllocationStat |
 | Logging | Process-wide Diagnostics.SetLogSink/ClearLogSink |
 | Importer/AOT/reload | .nc TextAsset importer, link.xml, AOT callbacks, reload/subsystem guards |
 
@@ -126,15 +126,20 @@ objects or the VM. The VM cannot forcibly terminate arbitrary host code.
 The original NeoScript repository retains its dynamic bridge and Unity package.
 This checkout contains the typed NeoCore integration only.
 
-## Scheduling VM collection with ABI 3
+## Scheduling VM collection with ABI 4
 
-Configure `NcProgramSetCollectionBudget(program, 1024)` once and optionally
-`NcProgramSetDeferredDestruction(program, 1)` for ordinary collection values.
-Call `NcProgramCollectCycles(program, 0)` and then `NcProgramTrimMemory(program, 0)`
-once after all instance updates in a frame. `NcProgramHasPendingCollection`
-includes a suspended traversal, a committed sweep and pending destruction.
-It does not count empty pool pages. At a loading boundary, release host handles
-and use force 1 on both calls in the same order. With deferred destruction
-enabled, continue pumping even on frames without script calls. The C bridge
-returns zero for a failed collection call, so check pending state before
-assuming a drain is complete. See [VM collection](../../docs/GarbageCollection.md).
+Rebuild the native plugin and managed package together. ABI 4 replaces the
+two separate object and page collection exports with
+`int32_t NcProgramCollectGarbage(NcProgram* program, int32_t force)`.
+It returns 1 on success, including an idle call, and 0 for a null program
+or a native exception. An interrupted collection can be retried.
+
+Configure `NcProgramSetCollectionBudget(program, 1024)` once. Optionally call
+`NcProgramSetDeferredDestruction(program, 1)` to spread ordinary container
+destruction across frames. Call `NcProgramCollectGarbage(program, 0)` once
+after all instance updates. Object collection runs before pool page return.
+`NcProgramHasPendingCollection` reports object work only. Continue calling the
+collector on idle frames for pages whose hold time expires. At a loading
+boundary, release host handles and use `NcProgramCollectGarbage(program, 1)`
+to drain pending objects and return empty pages without limits.
+See [VM collection](../../docs/GarbageCollection.md).

@@ -205,8 +205,7 @@ void Frame(World& world, const std::vector<std::uint64_t>& ids,
     }
     // 공유 VM은 모든 인스턴스의 업데이트를 끝낸 뒤 한 번만 진행한다.
     // 강제 정리와 달리 미완료 작업은 다음 프레임에 같은 호출로 이어간다.
-    world.runtime->CollectCycles(false);
-    world.runtime->TrimMemory(false);
+    world.runtime->CollectGarbage();
 }
 
 void Verify(const std::string& filename)
@@ -309,8 +308,7 @@ void Verify(const std::string& filename)
         if (instance) world.CancelEvents(instance->Id());
     instances.clear();
     // 남은 콜백과 인스턴스 소유권을 놓은 후 순환/지연 해제, 빈 페이지 반환 순으로 끝낸다.
-    world.runtime->CollectCycles(true);
-    world.runtime->TrimMemory(true);
+    world.runtime->CollectGarbage(true);
     Require(!world.runtime->GetCollectionStats().HasPendingWork(), "scene cleanup");
     std::printf("NeoCore minigame: all checks passed (1 program, %zu instances, frame/event/sleep/ID lifetime)\n", count);
 }

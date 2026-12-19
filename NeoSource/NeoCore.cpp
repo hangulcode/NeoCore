@@ -300,6 +300,11 @@ Debugger* Runtime::GetDebugger()
     if (!impl_->debugger) impl_->debugger.reset(new Debugger(*this));
     return impl_->debugger.get();
 }
+void Runtime::CollectGarbage(bool force)
+{
+    CollectCycles(force);
+    TrimMemory(force);
+}
 std::int64_t Runtime::TrimMemory(bool force) { return impl_->runtime->TrimMemory(force); }
 std::int64_t Runtime::CollectCycles(bool force) { return impl_->runtime->CollectCycles(force); }
 CollectionStats Runtime::GetCollectionStats() const { return NeoCoreBackend::ReadCollectionStats(*impl_->runtime); }
@@ -777,6 +782,11 @@ bool Program::Reset(Error& error) { return defaultInstance_->Reset(error); }
 bool Program::SetProfiling(bool enabled, Error& error) { return defaultInstance_->SetProfiling(enabled, error); }
 bool Program::ResetProfile(Error& error) { return defaultInstance_->ResetProfile(error); }
 ProfileSnapshot Program::ReadProfile() const { return defaultInstance_->ReadProfile(); }
+void Program::CollectGarbage(bool force)
+{
+    CollectCycles(force);
+    TrimMemory(force);
+}
 std::int64_t Program::TrimMemory(bool force) { return impl_->runtime->TrimMemory(force); }
 std::int64_t Program::CollectCycles(bool force) { return impl_->runtime->CollectCycles(force); }
 CollectionStats Program::GetCollectionStats() const { return NeoCoreBackend::ReadCollectionStats(*impl_->runtime); }

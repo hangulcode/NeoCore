@@ -15,6 +15,9 @@ struct CollectionStats
     // 아래 값은 조회 시점의 크기다. 대기 중인 후보 수가 0이어도 탐색이 남을 수 있다.
     std::uint64_t pendingCandidates = 0;
     std::uint64_t scratchBytes = 0;
+    // 가장 최근 CollectGarbage 호출이 반환한 빈 풀 페이지의 바이트 수다.
+    // 반환할 페이지가 없으면 0이다. 순환 탐색 버퍼나 객체 자체의 크기는 제외한다.
+    std::int64_t lastTrimmedBytes = 0;
     // 취소한 탐색 횟수와 파괴 경로를 지난 객체 수는 VM 생성 이후 누적값이다.
     std::uint64_t restarts = 0;
     std::uint64_t destroyed = 0;

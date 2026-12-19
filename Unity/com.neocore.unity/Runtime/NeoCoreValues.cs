@@ -206,15 +206,20 @@ namespace NeoCore.Unity
             byte[] name = Encoding.UTF8.GetBytes(typeName ?? throw new ArgumentNullException(nameof(typeName)));
             return Result.Take(Native.NcValueCreate(handle, name, checked((uint)name.Length))).RequireCompleted();
         }
-        public long TrimMemory(bool force = false) { RequireAlive(); return Native.NcProgramTrimMemory(handle, force ? 1 : 0); }
-        // 한 VM에 대해 프레임마다 CollectCycles(false) 후 TrimMemory(false)를 호출한다.
-        // 지연 해제는 기본적으로 꺼져 있다. 켜면 일반 컬렉션과 클로저도 큐에서 나눠 해제한다.
-        // 정책을 끄더라도 기존 대기열은 유지되므로 종료할 때는 CollectCycles(true)를 쓴다.
+        // 기본값은 즉시 해제다. 지연 모드에서는 마지막 참조를 놓은 컬렉션과 클로저도
+        // 다음 수집에서 나눠 해제한다. 설정을 꺼도 이미 등록한 대기열은 유지한다.
         public void SetDeferredDestruction(bool enabled) { RequireAlive(); Native.NcProgramSetDeferredDestruction(handle, enabled ? 1 : 0); }
         // 기본값은 8192 작업 단위다. 0 이하는 작업량 상한만 풀고 페이지 예산은 바꾸지 않는다.
         public void SetCollectionBudget(int units) { RequireAlive(); Native.NcProgramSetCollectionBudget(handle, units); }
         public bool HasPendingCollection { get { RequireAlive(); return Native.NcProgramHasPendingCollection(handle) != 0; } }
-        public long CollectCycles(bool force = false) { RequireAlive(); return Native.NcProgramCollectCycles(handle, force ? 1 : 0); }
+        // 모든 인스턴스를 갱신한 후 공유 VM당 한 번 호출한다. 순환 참조와 지연 파괴를
+        // 처리한 뒤 빈 풀 페이지를 검사한다. true는 두 단계의 예산과 보유 시간을 무시한다.
+        public void CollectGarbage(bool force = false)
+        {
+            RequireAlive();
+            if (Native.NcProgramCollectGarbage(handle, force ? 1 : 0) == 0)
+                throw new InvalidOperationException("NeoCore garbage collection failed");
+        }
         public Scalar FindFunction(string name)
         {
             RequireAlive();

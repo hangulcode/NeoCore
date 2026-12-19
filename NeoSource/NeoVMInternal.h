@@ -1443,7 +1443,7 @@ public:
 	// 빈 페이지를 Collect 가 처음 본 뒤 m_iEmptyPageHoldMs 가 지나야 대상이 된다
 	// (경계에서 free/malloc 반복 방지). 빈 시각 기록이 지연되는 이유는 .cpp 참고.
 	// force=false 는 한 번에 m_iTrimPagesPerCall 장까지만 해제하고, 빈 페이지가 없으면
-	// 시계도 안 읽고 빠진다. 순환 참조 수집은 호스트가 CollectCycles()로 별도 호출한다.
+	// 시계도 안 읽고 빠진다. 호스트의 CollectGarbage가 객체를 정리한 뒤 이 단계를 호출한다.
 	long long CollectEmptyPages(bool force = false);
 	// 일반 호출은 후보 수와 탐색 작업량을 나누며 진행한 호출은 최소 1을 반환한다.
 	// 강제 호출은 중단된 탐색과 남은 후보를 모두 처리한다.

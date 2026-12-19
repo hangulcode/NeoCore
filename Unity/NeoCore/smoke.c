@@ -70,7 +70,9 @@ static void demo(const char* path)
     require(NcGetAbiVersion() == NEOCORE_C_ABI_VERSION, "matching collection API");
     NcProgramSetDeferredDestruction(program, 1);
     NcProgramSetCollectionBudget(program, 16);
-    NcProgramCollectCycles(program, 1);
+    require(!NcProgramCollectGarbage(NULL, 0), "null collection handle");
+    require(NcProgramCollectGarbage(program, 0), "ordinary collection");
+    require(NcProgramCollectGarbage(program, 1), "forced collection");
     require(!NcProgramHasPendingCollection(program), "forced collection");
     NcProgramSetDeferredDestruction(program, 0);
     NcProgramSetCollectionBudget(program, 0);

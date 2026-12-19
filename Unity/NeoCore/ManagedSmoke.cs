@@ -127,11 +127,11 @@ internal static class ManagedSmoke
                 GC.Collect(); GC.WaitForPendingFinalizers(); NeoCore.Unity.Resources.Drain();
                 program.SetCollectionBudget(16);
                 program.SetDeferredDestruction(true);
-                program.CollectCycles(true);
+                program.CollectGarbage();
+                program.CollectGarbage(true);
                 Require(!program.HasPendingCollection,"forced collection");
                 program.SetDeferredDestruction(false);
                 program.SetCollectionBudget(0);
-                program.TrimMemory(true);
                 long after=NeoCore.Unity.Resources.AllocationStat(2);
                 Require(after<=before+1,"discarded managed values release on owning thread: "+before+" -> "+after);
                 alive=false;

@@ -3,6 +3,8 @@
 #include <new>
 #include <cstdlib>
 #include <cstdio>
+#include <type_traits>
+#include <utility>
 #include "NeoVMProgram.h"
 #include "NeoVMWorker.h"
 #include "NeoCore.h"
@@ -250,6 +252,60 @@ void Scratch()
     Check(!vm.GetCollectionStats().scratchBytes && Lists(vm) == 0, "return scratch");
 }
 
+// 호스트가 한 단계만 직접 실행해 수집 순서를 바꾸는 API가 다시 노출되지 않게 한다.
+template<class T>
+auto PublicCycles(int) -> decltype(std::declval<T&>().CollectCycles(false), std::true_type());
+template<class> std::false_type PublicCycles(...);
+template<class T>
+auto PublicTrim(int) -> decltype(std::declval<T&>().TrimMemory(false), std::true_type());
+template<class> std::false_type PublicTrim(...);
+static_assert(!decltype(PublicCycles<NeoCore::Runtime>(0))::value &&
+              !decltype(PublicTrim<NeoCore::Runtime>(0))::value &&
+              !decltype(PublicCycles<NeoCore::Program>(0))::value &&
+              !decltype(PublicTrim<NeoCore::Program>(0))::value, "GC phases must stay private");
+
+void UnifiedCollection()
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(!!runtime, "runtime creation");
+    auto program = runtime->Compile(R"nc(
+struct Node { list<Node> children; };
+export int Make() {
+    list<Node> children = [];
+    Node parent = Node(children);
+    for (int i in 0, 2048) children.append(parent);
+    return children.len();
+}
+)nc", error, "garbage.nc");
+    Check(!!program, error.message.c_str());
+    auto instance = program->CreateInstance(error);
+    Check(instance && instance->Run().ok(), "initialize");
+    runtime->SetCollectionBudget(16);
+    program->SetEmptyPageHoldSeconds(3600);
+    program->SetTrimPagesPerCall(1);
+    runtime->CollectGarbage(true);
+    const auto baseline = NeoCore::GetAllocationStats().lists;
+    for (int i = 0; i < 2; ++i) {
+        auto result = instance->Call("Make");
+        Check(result.ok() && result.value.asInt() == 2048, "make detached graph");
+        if (i == 0) program->CollectGarbage();
+        else runtime->CollectGarbage(false);
+        auto partial = runtime->GetCollectionStats();
+        Check(partial.inProgress && partial.lastTrimmedBytes == 0, "default respects both budgets");
+        // 이 호출이 내부 간선을 지우고 곧바로 같은 페이지를 반환해야 한다.
+        if (i == 0) runtime->CollectGarbage(true);
+        else program->CollectGarbage(true);
+        auto done = program->GetCollectionStats();
+        Check(!done.HasPendingWork() && NeoCore::GetAllocationStats().lists == baseline,
+            "force drains shared graph");
+        Check(done.lastTrimmedBytes > 0 && done.lastTrimmedBytes == runtime->GetCollectionStats().lastTrimmedBytes,
+            "force returns newly emptied pages");
+        program->CollectGarbage();
+        Check(runtime->GetCollectionStats().lastTrimmedBytes == 0, "idle resets the last trim");
+    }
+}
+
 void TypedRecords()
 {
     Check(ValueRef::MayStoreContainer(ValueRef::CallableStorageType()) &&
@@ -274,12 +330,11 @@ export int Make() {
         Check(!!program, "image");
         auto instance = program->CreateInstance(error);
         Check(instance && instance->Run().ok(), "init");
-        runtime->TrimMemory(true);
+        runtime->CollectGarbage(true);
         const auto before = NeoCore::GetAllocationStats();
         auto result = instance->Call("Make");
         Check(result.ok() && result.value.asInt() == 1, "captured list");
-        runtime->CollectCycles(true);
-        runtime->TrimMemory(true);
+        runtime->CollectGarbage(true);
         const auto after = NeoCore::GetAllocationStats();
         Check(program->GetCollectionStats().unreachable == runtime->GetCollectionStats().unreachable &&
             runtime->GetCollectionStats().unreachable > 0, "shared stats");
@@ -384,6 +439,7 @@ int main()
     DefaultSlices();
     Slices();
     Scratch();
+    UnifiedCollection();
     TypedRecords();
     Cleared();
     RetainedRing();

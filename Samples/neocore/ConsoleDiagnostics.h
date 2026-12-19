@@ -93,13 +93,13 @@ inline int RunPoolTrim(bool debug, bool measure)
     int steps = 0;
     while (program->GetCollectionStats().HasPendingWork() && steps < 1000)
     {
-        program->CollectCycles(false);
+        program->CollectGarbage();
         ++steps;
     }
     const auto gc = program->GetCollectionStats();
     std::printf("[cycles] steps=%d unreachable=%llu\n", steps, static_cast<unsigned long long>(gc.unreachable));
     if (steps < 2 || gc.HasPendingWork() || gc.unreachable < 513) return 1;
-    program->TrimMemory(true);
+    program->CollectGarbage(true);
     PrintPool("start");
     if (!Call(*program, "Build", count, buildArguments)) return 1;
     const std::int64_t peak = PrintPool("after build");
@@ -108,7 +108,7 @@ inline int RunPoolTrim(bool debug, bool measure)
     int releases = 0;
     while (program->GetCollectionStats().HasPendingWork() && releases < 10000)
     {
-        program->CollectCycles(false);
+        program->CollectGarbage();
         ++releases;
     }
     if (releases < 2 || program->GetCollectionStats().HasPendingWork()) return 1;
@@ -117,16 +117,20 @@ inline int RunPoolTrim(bool debug, bool measure)
     const std::int64_t dropped = PrintPool("after drop");
 
     program->SetEmptyPageHoldSeconds(5.0f);
-    const std::int64_t freed = program->TrimMemory(true);
+    program->CollectGarbage(true);
+    // 객체 회수와 페이지 반환을 함께 실행한 직후, 이 VM이 반환한 풀 페이지만 센다.
+    const std::int64_t freed = program->GetCollectionStats().lastTrimmedBytes;
     const std::int64_t trimmed = PrintPool("after force trim");
     std::printf("[pooltrim] forced reclaim=%lld bytes\n", static_cast<long long>(freed));
 
     if (!Call(*program, "Build", count, buildArguments) || !Call(*program, "Drop", 0)) return 1;
     program->SetEmptyPageHoldSeconds(measure ? 1.0f : 0.01f);
     // 보유 시간은 첫 회수 요청이 빈 페이지를 발견한 시각부터 시작한다.
-    const std::int64_t tooEarly = program->TrimMemory(false);
+    program->CollectGarbage();
+    const std::int64_t tooEarly = program->GetCollectionStats().lastTrimmedBytes;
     std::this_thread::sleep_for(std::chrono::milliseconds(measure ? 1100 : 20));
-    const std::int64_t afterHold = program->TrimMemory(false);
+    program->CollectGarbage();
+    const std::int64_t afterHold = program->GetCollectionStats().lastTrimmedBytes;
     std::printf("[pooltrim] before hold=%lld bytes after hold=%lld bytes\n",
         static_cast<long long>(tooEarly), static_cast<long long>(afterHold));
 
@@ -142,7 +146,7 @@ inline int RunPoolTrim(bool debug, bool measure)
     {
         std::chrono::steady_clock::time_point started;
         if (measure) started = std::chrono::steady_clock::now();
-        const std::int64_t released = program->TrimMemory(false);
+        program->CollectGarbage();
         ++calls;
         if (measure)
         {
@@ -151,6 +155,7 @@ inline int RunPoolTrim(bool debug, bool measure)
             totalUs += elapsed;
             if (elapsed > worstUs) worstUs = elapsed;
         }
+        const std::int64_t released = program->GetCollectionStats().lastTrimmedBytes;
         if (released > worstBytes) worstBytes = released;
         if (released == 0) break;
     }
@@ -168,7 +173,7 @@ inline int RunPoolTrim(bool debug, bool measure)
         for (int i = 0; i < 1000; ++i)
         {
             const auto started = std::chrono::steady_clock::now();
-            program->TrimMemory(false);
+            program->CollectGarbage();
             idleUs += std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - started).count();
         }
         std::printf("[pooltrim] idle average=%.4f us\n", idleUs / 1000.0);

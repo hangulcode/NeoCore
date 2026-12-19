@@ -1,16 +1,17 @@
 # VM garbage collection
 
-Reference counts release ordinary values. The host calls `CollectCycles` to find
-unreachable groups and `TrimMemory` to return empty pool pages. Neither call starts
-a background thread. Use one VM owner thread. Programs sharing a runtime share
-these queues.
+Call `CollectGarbage()` **once per shared runtime per frame** after all script
+updates. At a loading boundary, release scene handles and call
+`CollectGarbage(true)`. The same public method works on a C++ `Runtime`,
+a C++ `Program` and a Unity `Program`.
 
 ## How to run one frame
 
-Existing code can continue to call `CollectCycles(false)`. It now resumes
-large graphs across calls. The VM stores the traversal state. The caller
-supplies the scheduling points. A collection call is synchronous on the VM
-owner thread. A suspended pass does no work between calls.
+A call runs synchronously on the VM owner thread. First it advances cyclic
+reference collection and deferred destruction. Then it returns eligible empty
+pool pages, including pages emptied by the first phase. It checks the pools
+even when there are no candidate objects. Large graphs resume on subsequent
+calls. A suspended pass does no work between calls.
 
 The C++ example uses a [shared runtime](../Samples/neocore/minigame/main.cpp).
 A standalone `Program` exposes the same methods. Choose a single place after
@@ -28,46 +29,57 @@ void ConfigureScene(NeoCore::Runtime& runtime)
 
 void EndFrame(NeoCore::Runtime& runtime)
 {
-    runtime.CollectCycles(false);
-    runtime.TrimMemory(false);
+    runtime.CollectGarbage();
 }
 
 void FinishScene(NeoCore::Runtime& runtime)
 {
-    runtime.CollectCycles(true);
-    runtime.TrimMemory(true);
+    runtime.CollectGarbage(true);
 }
 ```
 
 Call `ConfigureScene` once. Call `EndFrame` once per frame. Run `FinishScene`
 after dropping host subscriptions, retained values and instances that the scene
 no longer needs. Live handles in other programs on the same VM remain owners.
-The forced calls can take appreciable time. Reserve them for a loading screen,
+A forced call can take appreciable time. Reserve it for a loading screen,
 shutdown or an explicit memory pressure response.
 
 | Call or setting | Default | Meaning |
 | --- | --- | --- |
-| `CollectCycles(force)` | `false` | Advance the current pass or select work. Passing `true` drains the scan, sweep, destruction queue and newly enqueued candidates. |
+| `CollectGarbage(force)` | `false` | Advance the graph and destruction queues, then check empty pages. Passing `true` drains pending object work, returns all empty pages and drops oversized idle traversal storage. |
 | `SetCollectionBudget(units)` | 8,192 | Work units per ordinary call. A nonpositive value disables this cap while keeping the normal root selection policy. |
-| `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectCycles(true)` to finish the current backlog. |
-| `TrimMemory(force)` | `false` | Return eligible empty pool pages. The result measures pool bytes returned. A forced call also discards oversized idle graph scratch. |
+| `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectGarbage(true)` to finish the current backlog. |
 | `SetEmptyPageHoldSeconds(seconds)` | 5 | Start counting at the first trim that observes the empty page. Zero makes a page immediately eligible. |
 | `SetTrimPagesPerCall(pages)` | 4 | Share this many page returns among the pools in one ordinary trim. Nonpositive values remove the page count cap. |
 
-The boolean argument to `CollectCycles` continues to mean force. A call such as
-`CollectCycles(1024)` in C++ converts the integer to true and forces a full
-drain. Use `SetCollectionBudget(1024)` to set units. Each subsequent call
-uses the current allowance. Programs on a shared runtime see the same change.
+The boolean argument selects forced cleanup. In C++, passing an integer such
+as `CollectGarbage(1024)` converts it to true. Configure work units separately
+with `SetCollectionBudget(1024)`. The current settings apply to all programs on
+the same runtime.
 
-A positive return means progress. The count is the number of roots selected
-in this call with a minimum of one for a continuation or destruction work.
-An idle or nested call returns zero. To check a backlog, use
-`GetCollectionStats().HasPendingWork()`. A loop that drains this backlog in
-one frame defeats the purpose of scheduling. A host that never calls the
-collector can retain unreachable cycles. If deferred destruction is enabled,
-it can also retain ordinary objects and any resources reachable through them.
-Values whose last release must immediately run a native cleanup should keep
-the default policy. Keep calling the collector even when the script is idle.
+## Migrating existing hosts
+
+Replace the former pair `CollectCycles(force)` and `TrimMemory(force)` with
+one `CollectGarbage(force)`. Both phases are private. Calling the new method
+twice can spend two frame allowances. The C++ and C# method returns `void`.
+Rebuild C++ hosts with the updated headers and library.
+
+| Previous use | Current API |
+| --- | --- |
+| Process one frame | `runtime.CollectGarbage()` |
+| Finish outstanding work during scene unload | `runtime.CollectGarbage(true)` |
+| Check remaining object work | C++ `runtime.GetCollectionStats().HasPendingWork()` or Unity `program.HasPendingCollection` |
+| Inspect the last page return | C++ `runtime.GetCollectionStats().lastTrimmedBytes` |
+| Count roots across several calls | Subtract two C++ snapshots of `candidates` |
+| Drive collection from C | `NcProgramCollectGarbage(program, force)` in [ABI 4](../Unity/NeoCore/README.md#scheduling-vm-collection-with-abi-4) |
+
+`HasPendingWork()` only covers object work. A previously emptied page can
+become eligible later when its hold time expires. Keep calling the collector
+every frame even when that predicate is false. Avoid draining the backlog in
+a frame loop. If deferred destruction is enabled, a host that stops calling
+the collector can retain ordinary objects and resources reachable through
+them. Keep the default release policy for resources that need immediate
+cleanup at the last reference.
 
 ## What a slice does
 
@@ -126,7 +138,7 @@ across a frame. The process-wide allocation totals have a different scope.
 
 | Field | Interpretation |
 | --- | --- |
-| `candidates` | Newly popped roots reported by completed slices. Continuation return markers do not increase it. |
+| `candidates` | Newly popped roots reported by completed slices. Resuming a pass does not count its roots again. |
 | `objects` and `slots` | Gray visits and traversal positions. Retries can visit the same object again. Slot counts cover graph inspection, excluding sweep and destruction. |
 | `restarts` | Invalidated scans, including allocation rollback. |
 | `unreachable` | Objects committed for cycle reclamation. Some can still be pinned while a sweep is in progress. |
@@ -134,6 +146,7 @@ across a frame. The process-wide allocation totals have a different scope.
 | `pendingCandidates` | Roots currently waiting in the intrusive queues. |
 | `inProgress` | An unfinished graph pass, including a pinned group or pending hold releases. |
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
+| `lastTrimmedBytes` | Bytes of empty pool pages returned by the latest call, zero on an idle call. Excludes object payloads and traversal storage. |
 | `scratchBytes` | Current traversal vector capacity in bytes, separate from the pool counters. |
 
 ## Examples and checks
@@ -148,13 +161,17 @@ across a frame. The process-wide allocation totals have a different scope.
   [motion replay](../Samples/neocore/minigame/replay.cpp) use one runtime
   per scene and update several instances before collecting.
 - [Unity demo](../Unity/com.neocore.unity/Samples~/Basic/NeoCoreDemo.cs)
-  configures its program in `Boot`, advances both operations in `Step` and
+  configures its program in `Boot`, calls `CollectGarbage()` in `Step` and
   forces cleanup after disposing its instance in `Teardown`.
 - [GC regressions](../Tests/neocore_gc.cpp) exercise allocation failure,
   nested ownership, candidate deduplication, mutation while paused, forced
   resumption, wide collections, image layouts and shutdown during a sweep.
 
 ## Measurement method
+
+The measurements below cover the seven implementation stages before
+the public API consolidation. The focused driver exercises individual VM
+phases to isolate their cost. Host examples use the combined call.
 
 The [GC driver](../Tests/neocore_gc_bench.cpp) is an opt-in target
 (`cmake --build <build> --target neocore_gc_bench`). These Windows x64 runs used
@@ -241,8 +258,8 @@ objects, `slots` counts examined traversal positions (one per hash bucket)
 and `unreachable` counts white objects. These are cumulative, so subtract two
 snapshots to study a frame. `pendingCandidates` and `scratchBytes` are current
 values. Scratch space is separate from pool bytes. Forced trimming releases
-idle traversal buffers larger than 64 KiB. Its return value still counts pool
-pages in bytes. The destruction stack already uses object links.
+idle traversal buffers larger than 64 KiB. The current API reports pool
+bytes separately through `lastTrimmedBytes`. The destruction stack already uses object links.
 
 A 5,001-object cyclic graph verifies counters and buffer reuse followed by
 release on forced trim. Runtime and program statistics agree. Release CTest
@@ -256,7 +273,7 @@ passed 96/96.
 
 ## 6. Resumable graph traversal
 
-The existing `CollectCycles(false)` selects up to the larger of 16 roots or
+The graph phase of `CollectGarbage()` selects up to the larger of 16 roots or
 2% rounded up. It also spends at most 8,192 traversal units by default, saving
 the graph phase, object and slot between calls. A root selection, object visit,
 seed check, list element, potential record edge, capture or hash bucket costs
@@ -269,11 +286,9 @@ or detaching the object cancels the pass before reuse. A changed structural
 version invalidates a partially scanned container. The collector counts incoming
 edges and rechecks real counts before committing the white group. A new external
 owner can therefore keep it alive. Frequent mutation can cause restarts.
-`CollectCycles(true)` completes all pending work without a budget.
+`CollectGarbage(true)` completes all pending work without a budget.
 
-The return value counts newly selected roots, with a minimum of one for a
-continuation so existing drain loops continue to work. Zero means idle or
-reentrant. For precise queue state use `GetCollectionStats().HasPendingWork()`.
+For precise queue state use `GetCollectionStats().HasPendingWork()`.
 A unit budget cannot guarantee a frame duration. Final validation and pinning
 are atomic. A walk reaching coroutine or async state finishes in the same
 call to keep native root classification consistent.
@@ -282,8 +297,8 @@ The driver now requests 1,024 units. This reduces the longest calls at the cost
 of some total time. Release CTest passed 96/96. The 28 functional samples,
 debug checks, 24 compiler errors, nine untimed benchmarks, pool diagnostics,
 C bridge and managed smoke passed. The C# demo ran against test stubs using
-PowerShell Roslyn. The Unity Editor and .NET SDK were unavailable. The new
-Unity bindings require a matching ABI 3 plugin.
+PowerShell Roslyn. The Unity Editor and .NET SDK were unavailable. The current
+Unity bindings require a matching ABI 4 plugin.
 
 | Case | Previous µs | Current µs | Ranges |
 | --- | --- | --- | --- |

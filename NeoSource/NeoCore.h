@@ -141,23 +141,23 @@ public:
     // 반환 포인터는 인스턴스를 소유하지 않는다. 파괴될 수 있는 호출을 거치면 ID로 다시 찾는다.
     Instance* FindInstance(std::uint64_t id) const;
     Debugger* GetDebugger();
-    // 같은 런타임의 모든 프로그램이 대기열과 설정을 공유한다. 매 프레임 인스턴스 수와
-    // 무관하게 한 번 CollectCycles(false), 그 뒤 TrimMemory(false)를 호출한다.
-    // 강제 정리 때도 같은 순서다. TrimMemory는 반환한 풀 페이지만 바이트로 센다.
-    std::int64_t TrimMemory(bool force = false);
-    // 진행했으면 양수, 할 일이 없거나 재진입이면 0. 반환값은 해제된 객체 수가 아니다.
-    // true는 중단된 검사, 지연 파괴, 새로 등록된 후보까지 한 호출에서 처리한다.
-    std::int64_t CollectCycles(bool force = false);
+    // 모든 인스턴스의 갱신이 끝나면 공유 런타임에서 프레임당 한 번 호출한다.
+    // 먼저 순환 참조와 지연 파괴를 처리하고, 이번에 비게 된 풀 페이지까지 검사한다.
+    // 기본 호출은 작업량과 페이지 예산을 각각 적용한다. true는 남은 작업을 끝내고
+    // 보유 시간과 예산에 관계없이 빈 페이지를 모두 반환한다. 살아 있는 값은 유지한다.
+    void CollectGarbage(bool force = false);
     CollectionStats GetCollectionStats() const;
     // 기본 8192. 객체, 슬롯, 버킷 등 작업 단위이며 시간 상한은 아니다.
     // 0 이하는 작업량 상한만 해제한다. 기존 후보 수 제한과 페이지 예산은 유지한다.
     void SetCollectionBudget(int units);
     // 기본 false. true면 마지막 참조를 놓은 컬렉션과 클로저도 다음 수집 때 나눠 해제한다.
-    // 이후 false로 바꿔도 이미 쌓인 대기열은 남는다. 즉시 끝내려면 CollectCycles(true).
+    // 이후 false로 바꿔도 이미 쌓인 대기열은 남는다. 즉시 끝내려면 CollectGarbage(true).
     void SetDeferredDestruction(bool enabled);
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:
+    std::int64_t CollectCycles(bool force);
+    std::int64_t TrimMemory(bool force);
     friend class Program;
     friend class Instance;
     friend class Debugger;
@@ -218,10 +218,9 @@ public:
     std::string ToJson(const Scalar& value, Error& error, bool sortKeys = false);
     // 전역 객체의 ID만 바꾼다. 다음 멤버 호출에서 호스트가 실제 생존 여부를 검사한다.
     bool SetHostObject(const std::string& name, ObjectHandle object, Error& error);
-    // 다른 프로그램도 포함해 공유 런타임 전체의 빈 풀 페이지만 반환한다.
-    // force는 보유 시간과 호출당 페이지 예산을 무시하며 살아 있는 값을 해제하지 않는다.
-    std::int64_t TrimMemory(bool force = false);
-    std::int64_t CollectCycles(bool force = false);
+    // 프로그램이 공유하는 런타임 전체에 적용된다. 프레임마다 Program 또는 Runtime 중
+    // 한 곳에서만 호출한다. 씬의 인스턴스와 보관한 값을 놓은 뒤 true로 남은 작업을 끝낸다.
+    void CollectGarbage(bool force = false);
     // Runtime의 동일 API에 위임한다. 한 프로그램에서 바꾼 예산은 공유 VM 전체에 적용된다.
     CollectionStats GetCollectionStats() const;
     void SetCollectionBudget(int units);
@@ -229,6 +228,8 @@ public:
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:
+    std::int64_t CollectCycles(bool force);
+    std::int64_t TrimMemory(bool force);
     friend class Runtime;
     friend class Instance;
     friend class Debugger;

@@ -164,8 +164,8 @@ table and no high-water sweep.
 `NeoJson.cpp`, `NeoTime.cpp`, `NeoRegex.cpp` (vendored PCRE2) and `NeoHttp.h`
 (through a host-supplied `IHttpTransport`) back the library modules. Heap objects
 are reference counted. Containers that can form cycles are tracked.
-`CollectCycles` resumes graph inspection and destruction across host calls.
-`TrimMemory` returns empty pool pages. See [VM collection](GarbageCollection.md)
+`CollectGarbage` advances graph inspection and destruction, then returns
+eligible empty pool pages in the same call. See [VM collection](GarbageCollection.md)
 for ownership during suspension, work budgets and forced cleanup.
 
 ## 6. Values and storage

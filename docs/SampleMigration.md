@@ -78,8 +78,9 @@ The typed compiler-error cases likewise do not replace or claim equivalence with
 the inherited dynamic-language compiler-error corpus.
 
 `--bench` and `--pooltrim` are manual modes, excluded from smoke runs. Pool trimming
-uses the existing runtime pool API; it includes allocation loads, a hold-time wait,
-and trimming timing. `--bench-check` exercises the same nine workload sources with
+uses `CollectGarbage()` and reads `GetCollectionStats().lastTrimmedBytes` after
+each call. The manual mode times the combined call and includes allocation
+loads and a hold-time wait. `--bench-check` exercises the same nine workload sources with
 small inputs and checks their results without measuring performance. The typed map
 workloads use `get(key, 0)` for reads that may miss. This preserves their
 calculations and expected checksums, but their typed instructions differ from the

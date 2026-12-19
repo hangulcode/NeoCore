@@ -134,18 +134,25 @@ executing instance or access shared runtime state concurrently. Positive `sleep`
 uses real elapsed milliseconds; the reserved Resume delta does not fast-forward
 that timer. The mini-game sample demonstrates frame/event dispatch and suspension.
 
-`TrimMemory`, `CollectCycles` and pool settings preserve VM memory-management
-services. Program memory-management methods act on the shared runtime and can
-reclaim idle storage released by its other programs; they do not invalidate live
-values. Allocation statistics are process-wide rather than per-instance.
+### Collecting after a frame
 
-`CollectCycles(false)` can resume inside a graph. `SetCollectionBudget` adjusts
-the work per call. `GetCollectionStats().HasPendingWork()` includes an unfinished
-pass even when there are no queued roots. Enable `SetDeferredDestruction(true)`
-only if the host regularly advances collection and can delay final resource
-release. Trimming returns empty pages independently. A scene change normally
-calls `CollectCycles(true)` before `TrimMemory(true)` after releasing host
-handles. See the [scheduling example and counter definitions](GarbageCollection.md).
+Call `runtime->CollectGarbage()` once after all instances on that runtime
+have finished updating. A program exposes the same operation on its shared
+runtime. Choose one caller. Each call first advances graph and destruction
+work, then returns eligible empty pool pages. Pages can become eligible on
+idle frames, so schedule the call even when no script ran.
+
+`SetCollectionBudget` controls object work. `SetEmptyPageHoldSeconds` and
+`SetTrimPagesPerCall` control page return. Enable `SetDeferredDestruction(true)`
+only if the host calls the collector regularly and can delay resource release.
+At scene unload, release host subscriptions, retained values and instances
+before calling `runtime->CollectGarbage(true)`. Forced cleanup preserves live
+owners in other programs.
+
+The method returns `void`. Read `GetCollectionStats().HasPendingWork()` for
+unfinished object work and `GetCollectionStats().lastTrimmedBytes` for bytes
+of pool pages returned by the latest call. Allocation statistics are process-wide.
+See the [migration and scheduling guide](GarbageCollection.md).
 
 ## Compile-time definitions
 

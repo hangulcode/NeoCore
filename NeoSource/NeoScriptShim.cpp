@@ -626,8 +626,6 @@ public:
 
     //--- 리플렉션/디버거 ---
     IDebugger* GetDebugger() override;
-    int64_t TrimMemory(bool force) override;
-    int CollectCycles(bool force) override;
     void SetDeferredDestruction(bool enabled) { if (m_vm) m_vm->SetDeferredDestruction(enabled); }
     void SetCollectionBudget(int units) { if (m_vm) m_vm->SetCollectionBudget(units); }
     NeoCore::CollectionStats CollectionStats() const
@@ -657,6 +655,8 @@ public:
     void BindObjectToVar(void* worker, ValueRef varInfo, ObjectType type, void* userData);
 
 private:
+    int64_t TrimMemory(bool force) override;
+    int CollectCycles(bool force) override;
     ProgramRec*  resolveProgram(ProgramHandle h) const { return m_programs.get(h.id, h.generation); }
     // CompileDesc → NeoCompilerParam. 백킹 스토리지(err/gtab/inlineDefines/dbgPath)는 호출자가 소유하고
     // 컴파일 호출까지 살아있어야 한다(param 이 그 주소를 가리킴). Compile / CompileToBytecode 공용.

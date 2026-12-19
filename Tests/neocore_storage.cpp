@@ -33,8 +33,7 @@ struct Probe {
         Check(schema.AddGlobal("Probe", type), "probe global");
         bindings.reset(new NeoCore::HostBindings(schema, Resolve, this));
         Check(bindings->Bind(live, [this](NeoCore::HostCall& call) {
-            runtime->CollectCycles(true);
-            runtime->TrimMemory(true);
+            runtime->CollectGarbage(true);
             call.ReturnInt(Owned());
             return true;
         }), "probe binding");
@@ -247,20 +246,20 @@ void Exercise(bool debug, int iterations) {
     Integer(instance->Call("Skip", {NeoCore::Scalar::Bool(true)}), 42, "initialized declarations");
     Check(held.value.asString() == "value42", "later calls preserve retained result");
     held = NeoCore::Result();
-    runtime->CollectCycles(true); runtime->TrimMemory(true);
+    runtime->CollectGarbage(true);
     const std::int64_t settled = Owned();
     for (int i=0;i<20;++i) {
         Check(!instance->Call("Fail").ok(), "failed initializer frame unwinds");
         Check(!instance->Call("BlockFail", {NeoCore::Scalar::Bool((i & 1) != 0)}).ok(),
             "failure unwinds only initialized branches");
     }
-    runtime->CollectCycles(true); runtime->TrimMemory(true);
+    runtime->CollectGarbage(true);
     Check(Owned() == settled, "failure does not retain owning locals");
     Check(instance->Call("Wait").suspended(), "sleep retains locals");
     Integer(instance->Resume(), 4, "resume reads retained values");
     Check(instance->Call("Wait").suspended(), "sleep before cancel");
     Check(instance->Cancel(error), "cancel");
-    runtime->CollectCycles(true); runtime->TrimMemory(true);
+    runtime->CollectGarbage(true);
     Check(Owned() == settled, "cancel releases locals once: " +
         std::to_string(Owned()) + " vs " + std::to_string(settled));
     Check(instance->Call("Fill", {NeoCore::Scalar::Int(7)}).ok(), "global assignment");
@@ -271,7 +270,7 @@ void Exercise(bool debug, int iterations) {
     Check(instance->ReadGlobal("saved").value.kind() == NeoCore::Scalar::Kind::Null, "reset reinitializes globals");
     Integer(instance->Call("Skip", {NeoCore::Scalar::Bool(false)}), 42, "reset remains callable");
     instance.reset(); peer.reset(); loaded.reset(); program.reset();
-    runtime->CollectCycles(true);
+    runtime->CollectGarbage(true);
 }
 
 // 닫힌 블록의 지역과 끝난 문장의 임시는 같은 저장형의 다음 선언·문장이 슬롯을 다시 쓴다.

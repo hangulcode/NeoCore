@@ -74,7 +74,7 @@ export void CycleRun()
     Check(root.links[0].tag == 1);
     cursor.links.append(root);
     Check(cursor.links[0].tag == 0);
-    // 외부 참조가 사라진 큰 고리는 호스트의 CollectCycles 호출들이 나눠서 회수한다.
+    // 외부 참조가 사라진 큰 고리는 호스트의 CollectGarbage 호출들이 나눠서 회수한다.
     print("cycle: typed graph and closure checks passed");
 }
 CycleRun();

@@ -206,8 +206,7 @@ export string CheckFallback(string text) {
             groups.Get(Scalar::String("c")).At(0).asInt() == 9, "last duplicate wins including explicit null");
         Check(row.At(5).Count() == 2 && row.At(8).At(0).asInt() == -3, "set uniqueness and repeated field");
         const auto snapshot = [&]() {
-            runtime->CollectCycles(true);
-            runtime->TrimMemory(true);
+            runtime->CollectGarbage(true);
             return GetAllocationStats();
         };
         const auto before = snapshot();

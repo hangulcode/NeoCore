@@ -255,8 +255,7 @@ public:
             }
         }
         // 두 인스턴스가 쓰는 VM 하나에 프레임당 한 번의 예산만 준다.
-        runtime->CollectCycles(false);
-        runtime->TrimMemory(false);
+        runtime->CollectGarbage();
     }
 
     void Verify()

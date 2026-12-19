@@ -506,7 +506,7 @@ static int Execute(const std::string& mode, const std::string& argument,
             int steps = 0;
             while (program->GetCollectionStats().HasPendingWork() && steps < 1000)
             {
-                program->CollectCycles(false);
+                program->CollectGarbage();
                 ++steps;
             }
             const auto gc = program->GetCollectionStats();

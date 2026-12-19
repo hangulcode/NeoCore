@@ -264,8 +264,16 @@ void NcProgramSetCollectionBudget(NcProgram* program, int32_t units)
 { try { if (program) program->value->SetCollectionBudget(units); } catch (...) {} }
 int32_t NcProgramHasPendingCollection(NcProgram* program)
 { try { return program && program->value->GetCollectionStats().HasPendingWork() ? 1 : 0; } catch (...) { return 0; } }
-int64_t NcProgramCollectCycles(NcProgram* program, int32_t force)
-{ try { return program?program->value->CollectCycles(force!=0):0; } catch(...) { return 0; } }
+int32_t NcProgramCollectGarbage(NcProgram* program, int32_t force)
+{
+    if (!program) return 0;
+    try
+    {
+        program->value->CollectGarbage(force != 0);
+        return 1;
+    }
+    catch (...) { return 0; }
+}
 int64_t NcAllocationStat(int32_t index)
 {
     try
@@ -291,8 +299,6 @@ int64_t NcAllocationStat(int32_t index)
     }
     catch(...) { return 0; }
 }
-int64_t NcProgramTrimMemory(NcProgram* program, int32_t force)
-{ try { return program ? program->value->TrimMemory(force != 0) : 0; } catch (...) { return 0; } }
 void NcProgramSetEmptyPageHoldSeconds(NcProgram* program, float seconds)
 { try { if (program) program->value->SetEmptyPageHoldSeconds(seconds); } catch (...) {} }
 void NcProgramSetTrimPagesPerCall(NcProgram* program, int32_t pages)

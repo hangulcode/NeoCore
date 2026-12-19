@@ -232,7 +232,7 @@
 <p>Script calls push an <code>SCallStack</code> record with the return address, frame base and the caller's function index; natives run through <code>CallNative</code> with the plan that describes their window. Errors and cancellation enumerate the saved frames (<code>ForEachContextFrameSlot</code>) through the program's layouts to release owned values exactly once and then zero the used stack range. There is no per-frame runtime table and no high-water sweep.</p>
 
 <h3>Builtins, libraries and memory</h3>
-<p><code>NeoLib.cpp</code> implements the builtin natives behind the <code>neo_libs</code> tables. <code>NeoJson.cpp</code>, <code>NeoTime.cpp</code>, <code>NeoRegex.cpp</code> (vendored PCRE2) and <code>NeoHttp.h</code> (through a host-supplied <code>IHttpTransport</code>) back the library modules. Heap objects are reference counted; containers that can form cycles are tracked, <code>CollectCycles</code> frees unreachable groups, and <code>TrimMemory</code> returns empty pool pages to the system.</p>
+<p><code>NeoLib.cpp</code> implements the builtin natives behind the <code>neo_libs</code> tables. <code>NeoJson.cpp</code>, <code>NeoTime.cpp</code>, <code>NeoRegex.cpp</code> (vendored PCRE2) and <code>NeoHttp.h</code> (through a host-supplied <code>IHttpTransport</code>) back the library modules. Heap objects are reference counted. <code>CollectGarbage</code> advances cycle collection and deferred destruction, then returns eligible empty pool pages.</p>
 </section>
 
 <section id="values">

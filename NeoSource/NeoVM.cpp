@@ -387,20 +387,6 @@ bool GetNeoVMAllocStats(CNeoVM* pVM, SNeoVMAllocStats& outStats)
 	return true;
 }
 
-// 빈 페이지 회수.
-//  force=false : 보유 시간이 지난 페이지를 "한 번에 m_iTrimPagesPerCall 장까지"만
-//                돌려준다. 호스트가 필요할 때 조금씩 반납하는 용도다.
-//  force=true  : 보유 시간도 예산도 무시하고 지금 비어 있는 페이지를 전부 회수한다.
-//                맵 전환처럼 "지금 확실히 정리" 가 필요한 시점용.
-//
-// 호출 빈도는 호스트의 메모리 반환 정책이다. 풀은 빈 페이지를 FIFO로 들고 있어
-// (1) 만료 판정은 head 하나를 보는 O(1), (2) 해제는 페이지 예산만큼이므로
-// 호출 한 번의 비용에는 상한이 있다.
-//
-// [보유 시계 기준점]
-// "페이지가 실제로 빈 순간" 이 아니라 "Collect 가 빈 걸 처음 본 순간" 부터 잰다.
-// Confer 에서 시계를 읽지 않으려고 기록을 여기까지 미룬다. 호출이 늦을수록
-// 실제 유지 시간은 더 길어지는 방향이라 안전하다.
 NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
 {
 	auto result = _collectionStats;
@@ -412,8 +398,11 @@ NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
 
 long long CNeoVM::CollectEmptyPages(bool force)
 {
-	// 순환 참조 회수는 호스트가 CollectCycles로 요청한다.
-	// 이 함수는 pool 페이지 반환만 담당한다.
+	// CollectGarbage의 두 번째 단계다. 첫 단계가 중단된 동안 중첩 호출이 들어오면
+	// 아직 처리 중인 객체의 풀과 통계를 건드리지 않는다.
+	if (_isCollectingCycles || _bDrainingDestroyQueue || _isTearingDown) return 0;
+	_collectionStats.lastTrimmedBytes = 0;
+	// 보유 시간은 페이지가 빈 뒤 첫 검사에서 시각을 기록한 순간부터 센다.
 	//
 	// 페이지 반환 비용은 "장수 예산"으로 호출당 상한이 있다.
 	// force=false는 보유 시간이 지난 페이지만 예산만큼 반환한다. force=true는
@@ -446,6 +435,7 @@ long long CNeoVM::CollectEmptyPages(bool force)
 	}
 	if (freed != 0 || force)
 		PublishAllocStats();
+	_collectionStats.lastTrimmedBytes = freed;
 	return freed;
 }
 
@@ -2237,7 +2227,7 @@ int CNeoVM::CollectCycles(bool force)
 		_collectionStats.pendingDestruction));
 
 	if (_pass.phase == CyclePass::Idle || Sweeping()) PublishAllocStats();
-	// 이어서 처리한 호출도 기존 while (CollectCycles(false)) 루프를 전진시킨다.
+	// 내부 검사에서는 새 후보를 꺼내지 않고 중단된 작업만 이어간 경우도 진행으로 센다.
 	return processedTotal ? processedTotal : 1;
 }
 

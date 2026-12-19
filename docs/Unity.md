@@ -51,14 +51,17 @@ with `call.OutInt(index, value)`, `OutFloat`, `OutBool`, `OutString`, `OutObject
 `OutNull` or `call.Out(index, scalar)`; scripts call the member with
 `out variable`. An unwritten `out` parameter leaves the script variable unchanged.
 C hosts use `NcSchemaMethodOut` (a `uint8_t` mode per parameter, or `NULL` for
-inputs only) and `NcHostOut*`. Version 3 of the C ABI adds collection scheduling.
+inputs only) and `NcHostOut*`. Version 4 of the C ABI combines collection and page return.
 The managed package checks `NcGetAbiVersion` and must be paired with a plugin
 built from the same revision.
 
 The [basic demo](../Unity/com.neocore.unity/Samples~/Basic/NeoCoreDemo.cs)
-sets a work budget, calls `CollectCycles(false)` and `TrimMemory(false)` once
-per frame and finishes both on shutdown. `Program.HasPendingCollection` includes
-suspended work. The sample also opts into deferred destruction. The default
+sets a work budget and calls `CollectGarbage()` once per frame. On shutdown
+it calls `CollectGarbage(true)` after releasing the instance. The method
+returns `void` and throws `InvalidOperationException` on a native failure.
+`Program.HasPendingCollection` includes suspended work. Continue calling the
+collector on idle frames so the pool can return pages after the hold period.
+The sample also opts into deferred destruction. The default
 keeps the previous synchronous release of ordinary collections. Deferred mode
 can keep referenced native resources alive longer. Set it only when the host
 continues to call the collector between script updates. For an existing build,
@@ -71,12 +74,10 @@ program.SetDeferredDestruction(true);
 program.SetTrimPagesPerCall(4);
 
 // 모든 인스턴스를 갱신한 뒤 프레임당 한 번 호출한다.
-program.CollectCycles(false);
-program.TrimMemory(false);
+program.CollectGarbage();
 
 // 인스턴스와 보관한 값을 놓은 뒤 남은 작업을 정리한다.
-program.CollectCycles(true);
-program.TrimMemory(true);
+program.CollectGarbage(true);
 ```
 
 A work unit represents an operation such as reading a list slot or hash

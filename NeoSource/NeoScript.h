@@ -2,7 +2,7 @@
 #include "NeoJson.h"
 #include "NeoHttp.h"
 #include "NeoCoreDiagnostics.h"
-namespace NeoCore { struct TypedIR; }
+namespace NeoCore { struct TypedIR; class Runtime; class Program; }
 //==============================================================================
 // NeoScript 공개 API v2 — Runtime / Program / Instance 3-개념 파사드
 //------------------------------------------------------------------------------
@@ -818,24 +818,24 @@ public:
     virtual IDebugger* GetDebugger() = 0;   // 디버그 빌드가 아니면 nullptr
 
     //--- 메모리 ---
-    // 이미 객체가 풀에 반납된 뒤 비어 있는 페이지를 OS로 돌려준다.
-    // 호스트가 씬 전환·로딩 화면·메모리 압박처럼 실제 예약 메모리를 줄이고 싶은
-    // 시점에 호출한다. 반환값은 OS로 돌려준 페이지 바이트이며, 아직 사용 중인 객체나
-    // 풀의 일부만 비어 있는 페이지는 대상이 아니다.
-    //
-    //  force=false : 보유 시간(기본 5초)이 지난 빈 페이지를 한 번에
-    //                SetTrimPagesPerCall() 장까지만 반환한다.
-    //  force=true  : 보유 시간과 페이지 예산을 무시하고 현재 비어 있는 페이지를
-    //                모두 반환한다. 맵 전환 같은 명시적 강제 정리 시점용이다.
-    virtual int64_t TrimMemory(bool force = false) = 0;
-    // 순환 참조 후보를 회수한다. 호출 시점과 빈도는 호스트가 결정한다.
-    // force=false : 후보 max(16, 전체의 2%) 안에서 탐색 예산까지 처리하고 다음 호출에서 이어간다.
-    // force=true  : 후보 큐가 빌 때까지 모두 처리한다(로딩 화면 등 비프레임 시점용).
-    // 새로 꺼낸 후보 수를 반환한다. 이어서 진행한 호출은 최소 1, 할 일이 없으면 0이다.
-    virtual int CollectCycles(bool force = false) = 0;
+    // 현재 호출에서 객체가 반납된 페이지까지 같은 정책으로 정리한다.
+    void CollectGarbage(bool force = false)
+    {
+        CollectCycles(force);
+        TrimMemory(force);
+    }
+
+private:
+    friend class ::NeoCore::Runtime;
+    friend class ::NeoCore::Program;
+    // 내부 단계의 결과 단위는 각각 풀 페이지 바이트와 처리한 후보 수다.
+    virtual int64_t TrimMemory(bool force) = 0;
+    virtual int CollectCycles(bool force) = 0;
+
+public:
     // 빈 페이지 보유 시간(초). 0 이면 스윕이 빈 걸 본 즉시 회수 대상이 된다.
     virtual void SetEmptyPageHoldSeconds(float sec) = 0;
-    // TrimMemory(false) 한 번이 해제할 페이지 수 상한(기본 4). 회수 속도와 프레임당
+    // CollectGarbage(false) 한 번이 해제할 페이지 수 상한(기본 4). 회수 속도와 프레임당
     // 비용의 트레이드오프 손잡이다 — 크게 하면 빨리 돌려주고, 작게 하면 더 잘게 나눈다.
     // 0 이하면 상한 없음(예전처럼 한 번에 전부).
     virtual void SetTrimPagesPerCall(int pages) = 0;

@@ -43,7 +43,7 @@ typedef void (*NcHttpTransport)(void* userData, const NcHttpRequest* request, Nc
 
 enum NcStatus { NC_COMPLETED = 0, NC_SUSPENDED = 1, NC_FAILED = 2 };
 enum NcDefineKind { NC_DEFINE_IDENTIFIER=0, NC_DEFINE_INT=1, NC_DEFINE_FLOAT=2, NC_DEFINE_STRING=3, NC_DEFINE_BOOL=4, NC_DEFINE_NULL=5 };
-#define NEOCORE_C_ABI_VERSION 3
+#define NEOCORE_C_ABI_VERSION 4
 NC_API uint32_t NcGetAbiVersion(void);
 enum NcKind { NC_VOID = 0, NC_INT = 1, NC_FLOAT = 2, NC_BOOL = 3, NC_STRING = 4, NC_NULL = 5,
     NC_VECTOR2 = 6, NC_VECTOR3 = 7, NC_VECTOR4 = 8, NC_QUATERNION = 9, NC_OBJECT = 10,
@@ -54,14 +54,14 @@ NC_API NcProgram* NcCompile(const char* source, uint32_t sourceLength,
 NC_API NcProgram* NcCompileWithOptions(const char* source, uint32_t sourceLength,
     const char* sourceName, uint32_t nameLength, int32_t debug, const NcOptions* options, NcResult** result);
 NC_API void NcProgramDestroy(NcProgram* program);
-NC_API int64_t NcProgramTrimMemory(NcProgram* program, int32_t force);
-// VM 단위 설정이다. 지연 파괴는 기본 해제 상태이며, 작업량 기본값은 8192다.
-// 매 프레임 NcProgramCollectCycles(program, 0) 다음 NcProgramTrimMemory(program, 0)을 호출한다.
-// 종료 시에는 두 함수의 force에 1을 전달한다. 잔여 작업은 중단된 순회와 지연 파괴도 포함한다.
+// VM 단위 설정이다. 지연 파괴는 기본적으로 꺼져 있으며 작업량 기본값은 8192다.
 NC_API void NcProgramSetDeferredDestruction(NcProgram* program, int32_t enabled);
 NC_API void NcProgramSetCollectionBudget(NcProgram* program, int32_t units);
 NC_API int32_t NcProgramHasPendingCollection(NcProgram* program);
-NC_API int64_t NcProgramCollectCycles(NcProgram* program, int32_t force);
+// 프레임마다 force=0으로 한 번 호출한다. 객체를 정리한 뒤 빈 풀 페이지를 반환한다.
+// force=1은 두 단계의 예산과 보유 시간을 무시한다. 유휴 상태도 성공(1)이며
+// 잘못된 핸들(null)이나 예외는 0이다. 잔여 객체 작업은 NcProgramHasPendingCollection으로 확인한다.
+NC_API int32_t NcProgramCollectGarbage(NcProgram* program, int32_t force);
 NC_API int64_t NcAllocationStat(int32_t index);
 NC_API void NcProgramSetEmptyPageHoldSeconds(NcProgram* program, float seconds);
 NC_API void NcProgramSetTrimPagesPerCall(NcProgram* program, int32_t pages);

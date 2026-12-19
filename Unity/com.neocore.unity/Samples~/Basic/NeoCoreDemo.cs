@@ -50,8 +50,7 @@ public sealed class NeoCoreDemo : MonoBehaviour
             (float)instance.Call("PositionY").RequireCompleted().AsFloat(),
             (float)instance.Call("PositionZ").RequireCompleted().AsFloat());
         // while로 끝까지 비우면 한 프레임에 비용이 몰린다. 남은 작업은 다음 Step으로 넘긴다.
-        program.CollectCycles(false);
-        program.TrimMemory(false);
+        program.CollectGarbage();
         if (firstTick) Debug.Log("[neocore] typed NeoCore script is driving this transform");
     }
 
@@ -73,8 +72,7 @@ public sealed class NeoCoreDemo : MonoBehaviour
         if (program != null && program.IsAlive)
         {
             // 실행 인스턴스를 놓은 뒤 남은 객체를 회수하고 비게 된 풀 페이지를 반환한다.
-            program.CollectCycles(true);
-            program.TrimMemory(true);
+            program.CollectGarbage(true);
             program.Dispose();
         }
         instance = null;
