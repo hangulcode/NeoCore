@@ -1,5 +1,6 @@
 ﻿#include "NeoJson.h"
 #include "NeoVMWorker.h"
+#include "NeoCoreHostBridge.h"
 #include "../ThirdParty/yyjson/yyjson.h"
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,25 @@ namespace NeoScript { namespace JsonInternal {
 const char* NonFiniteFloatReason(double number) {
     if (std::isnan(number)) return "non-finite float (NaN)";
     return std::signbit(number) ? "non-finite float (-Infinity)" : "non-finite float (+Infinity)";
+}
+
+// 한 값에 한 표기만 허용해 "01"과 "1", "-0"과 "0"이 같은 키로 합쳐지지 않게 한다.
+// 음수로 누적하면 INT64_MIN도 양수로 바꾸지 않고 검사할 수 있다.
+bool ParseCanonicalInt64(const std::string& text, std::int64_t& value)
+{
+    const bool negative = !text.empty() && text[0] == '-';
+    std::size_t i = negative ? 1 : 0;
+    if (i == text.size() || (text[i] == '0' && text.size() != 1)) return false;
+    const std::int64_t limit = negative ? INT64_MIN : -INT64_MAX;
+    std::int64_t result = 0;
+    for (; i < text.size(); ++i)
+    {
+        const int digit = text[i] - '0';
+        if (digit < 0 || digit > 9 || result < (limit + digit) / 10) return false;
+        result = result * 10 - digit;
+    }
+    value = negative ? result : -result;
+    return true;
 }
 
 size_t AppendPathKey(char* buffer, size_t capacity, size_t used, const std::string& key) {
@@ -245,13 +265,8 @@ struct Encoder {
 struct Decoder {
     CNeoVMWorker& worker; JsonResult& result; bool strict; bool preserveNullMembers;
     const JsonDecodeTarget* target;
-    bool ScalarError(const JsonPath& path, JsonIssuePtr& issue, const char* reason) {
-        if (!target) return result.Fail(path.Text(), reason);
-        issue.reset(new JsonDecodeIssue);
-        issue->reason = reason;
-        return true;
-    }
-    bool Number(yyjson_val* value, ValueRef out, const JsonPath& path, NeoCore::TypeId type, JsonIssuePtr& issue) {
+
+    bool Number(yyjson_val* value, ValueRef out, const JsonPath& path, bool floatTarget) {
         if (yyjson_is_sint(value)) {
             worker.Var_SetInt(&out, yyjson_get_sint(value)); return true;
         }
@@ -264,18 +279,17 @@ struct Decoder {
         if (yyjson_is_raw(value)) token.assign(yyjson_get_raw(value), yyjson_get_len(value));
         const bool wideInteger = yyjson_is_uint(value) ||
             (!token.empty() && token.find_first_of(".eE") == std::string::npos);
-        const bool floatTarget = wideInteger && target && type == target->types.Float();
-        if (wideInteger && !floatTarget && strict) return ScalarError(path, issue, "integer outside int64 range");
+        if (wideInteger && !floatTarget && strict) return result.Fail(path.Text(), "integer outside int64 range");
 
         double number;
         if (!token.empty()) {
             yyjson_val numeric; yyjson_read_err error;
             if (!yyjson_read_number(token.c_str(), &numeric, 0, nullptr, &error))
-                return ScalarError(path, issue, "number outside float64 range");
+                return result.Fail(path.Text(), "number outside float64 range");
             number = yyjson_get_num(&numeric);
         } else number = yyjson_get_num(value);
         if (!std::isfinite(number) || std::fabs(number) > (std::numeric_limits<NS_FLOAT>::max)())
-            return ScalarError(path, issue, "number outside float64 range");
+            return result.Fail(path.Text(), "number outside float64 range");
         if (wideInteger && !floatTarget) {
             const std::string where = path.Text();
             static const char reason[] = "integer outside int64 range converted to float64";
@@ -285,81 +299,311 @@ struct Decoder {
         }
         worker.Var_SetFloat(&out, static_cast<NS_FLOAT>(number)); return true;
     }
-    bool Value(yyjson_val* value, ValueRef out, const JsonPath& path, int depth, NeoCore::TypeId type, JsonIssuePtr& issue) {
-        using NeoCore::TypeKind;
-        // 미선언 필드는 슬롯 없이 순회한다. 스칼라 변환은 생략해도 깊이와 모든 키는 검사한다.
-        if (!out && !yyjson_is_arr(value) && !yyjson_is_obj(value)) return true;
-        if (yyjson_is_null(value)) return true;
-        if (yyjson_is_bool(value)) { worker.Var_SetBool(&out, yyjson_get_bool(value)); return true; }
-        if (yyjson_is_num(value) || yyjson_is_raw(value)) return Number(value, out, path, type, issue);
-        if (yyjson_is_str(value)) {
-            const char* str = yyjson_get_str(value); size_t len = yyjson_get_len(value);
-            if (std::memchr(str, 0, len)) return ScalarError(path, issue, "NUL in string");
-            worker.Var_SetStringA(&out, std::string(str, len)); return true;
-        }
+
+    using TypeId = NeoCore::TypeId;
+    using Kind = NeoCore::TypeKind;
+    using Desc = NeoCore::TypeDesc;
+
+    // 키와 깊이는 스키마와 무관하다. 버리는 필드와 앞에서 덮어쓴 값도 먼저 검사한다.
+    bool CheckTree(yyjson_val* value, const JsonPath& path, int depth) {
+        if (!yyjson_is_ctn(value)) return true;
         if (++depth > 64) return result.Fail(path.Text(), "container depth exceeds 64");
-        const size_t size = yyjson_get_len(value);
-        if (out && size > static_cast<size_t>(INT32_MAX)) return result.Fail(path.Text(), "container exceeds VM index range");
-        const auto* desc = out && target ? &target->types.Get(type) : nullptr;
+        if (yyjson_get_len(value) > static_cast<size_t>(INT32_MAX))
+            return result.Fail(path.Text(), "container exceeds VM index range");
+        size_t i, max;
+        yyjson_val *key, *item;
         if (yyjson_is_arr(value)) {
-            NeoCore::TypeId element = NeoCore::InvalidType;
-            if (desc) {
-                switch (desc->kind) {
-                case TypeKind::Vector2: case TypeKind::Vector3: case TypeKind::Vector4: case TypeKind::Quaternion:
-                    element = target->types.Float(); break;
-                case TypeKind::Array: case TypeKind::Array32: case TypeKind::List: case TypeKind::Set:
-                    element = desc->element; break;
-                default: break;
-                }
+            yyjson_arr_foreach(value, i, max, item)
+                if (yyjson_is_ctn(item) && !CheckTree(item, JsonPath(path, i), depth)) return false;
+        } else {
+            yyjson_obj_foreach(value, i, max, key, item) {
+                const char* text = yyjson_get_str(key);
+                const size_t length = yyjson_get_len(key);
+                const bool nul = std::memchr(text, 0, length) != nullptr;
+                if (!nul && !yyjson_is_ctn(item)) continue;
+                const std::string name(text, length);
+                const JsonPath child(path, name);
+                if (nul) return result.Fail(child.Text(), "NUL in key");
+                if (!CheckTree(item, child, depth)) return false;
             }
-            auto* list = out ? worker.GetVM()->ListAlloc() : nullptr;
-            if (list) { worker.Var_SetList(&out, list); list->Resize(static_cast<int>(size)); }
-            size_t i, max; yyjson_val* item;
+        }
+        return true;
+    }
+
+    bool String(yyjson_val* value, ValueRef out, const JsonPath& path) {
+        const char* text = yyjson_get_str(value);
+        const size_t length = yyjson_get_len(value);
+        if (std::memchr(text, 0, length)) return result.Fail(path.Text(), "NUL in string");
+        if (out) worker.Var_SetStringA(out, std::string(text, length));
+        return true;
+    }
+
+    // 타입 표가 없는 내부 호스트 호출만 태그가 있는 VM 객체를 만든다.
+    bool Untyped(yyjson_val* value, ValueRef out, const JsonPath& path, int depth) {
+        if (yyjson_is_null(value)) return true;
+        if (yyjson_is_bool(value)) { worker.Var_SetBool(out, yyjson_get_bool(value)); return true; }
+        if (yyjson_is_num(value) || yyjson_is_raw(value)) return Number(value, out, path, false);
+        if (yyjson_is_str(value)) return String(value, out, path);
+        if (++depth > 64) return result.Fail(path.Text(), "container depth exceeds 64");
+        if (yyjson_get_len(value) > static_cast<size_t>(INT32_MAX))
+            return result.Fail(path.Text(), "container exceeds VM index range");
+        const int size = static_cast<int>(yyjson_get_len(value));
+        size_t i, max;
+        yyjson_val *key, *item;
+        if (yyjson_is_arr(value)) {
+            auto* list = worker.GetVM()->ListAlloc(size);
+            worker.Var_SetList(out, list);
             yyjson_arr_foreach(value, i, max, item) {
-                const ValueRef slot = list ? *list->GetValue(static_cast<int>(i)) : ValueRef();
-                JsonIssuePtr child;
-                if (!Value(item, slot, JsonPath(path, i), depth, element, child)) return false;
-                if (child) {
-                    if (!issue) issue.reset(new JsonDecodeIssue);
-                    issue->children.emplace(std::to_string(i), std::move(child));
-                }
-                if (slot && slot.IsContainerType()) list->MarkContainerChild();
+                const ValueRef slot = list->At(static_cast<int>(i));
+                if (!Untyped(item, slot, JsonPath(path, i), depth)) return false;
+                if (slot.IsContainerType()) list->MarkContainerChild();
             }
         } else {
-            const bool filter = desc && desc->kind == TypeKind::Struct;
-            const size_t capacity = filter ? (std::min)(size, desc->fields.size()) : size;
-            auto* map = out ? worker.GetVM()->TableAlloc(static_cast<int>(capacity)) : nullptr;
-            if (map) worker.Var_SetTable(&out, map);
-            size_t i, max; yyjson_val *key, *item;
+            auto* map = worker.GetVM()->TableAlloc(size);
+            worker.Var_SetTable(out, map);
             yyjson_obj_foreach(value, i, max, key, item) {
                 const std::string name(yyjson_get_str(key), yyjson_get_len(key));
                 const JsonPath child(path, name);
                 if (name.find('\0') != std::string::npos) return result.Fail(child.Text(), "NUL in key");
-                JsonIssuePtr nested;
-                const auto* field = filter ? target->types.FindStructField(type, name) : nullptr;
-                if (!map || (filter && !field)) {
-                    if (filter && !target->lenient) {
-                        if (!issue) issue.reset(new JsonDecodeIssue);
-                        if (!issue->unknownField) issue->unknownField.reset(new std::string(name));
-                    }
-                    if (!Value(item, nullptr, child, depth, NeoCore::InvalidType, nested)) return false;
-                    continue;
-                }
-                const auto itemType = field ? field->type :
-                    desc && desc->kind == TypeKind::Map ? desc->value : NeoCore::InvalidType;
                 HeldValue converted(worker), keyValue(worker);
-                if (!Value(item, &converted.value, child, depth, itemType, nested)) return false;
-                // 같은 키가 여러 번 나올 때 값과 오류 모두 마지막 항목을 따른다.
-                if (nested) {
-                    if (!issue) issue.reset(new JsonDecodeIssue);
-                    issue->children[name] = std::move(nested);
-                } else if (issue) issue->children.erase(name);
+                if (!Untyped(item, &converted.value, child, depth)) return false;
                 worker.Var_SetStringA(&keyValue.value, name);
                 if (!preserveNullMembers && converted.value.GetType() == VAR_NONE) map->Remove(&keyValue.value);
-                else map->Insert(&keyValue.value, &converted.value);
+                else if (!map->Insert(&keyValue.value, &converted.value))
+                    return result.Fail(child.Text(), "could not store JSON object field");
             }
         }
         return true;
+    }
+
+    bool Vector(yyjson_val* value, ValueRef out, const JsonPath& path, TypeId type, Kind kind) {
+        const size_t count = kind == Kind::Vector2 ? 2 : kind == Kind::Vector3 ? 3 : 4;
+        if (!yyjson_is_arr(value) || yyjson_get_len(value) != count)
+            return result.Fail(path.Text(), "expected an array of " + std::to_string(count) +
+                " numbers for " + target->types.DiagnosticName(type));
+        float parts[4] = {};
+        size_t i, max;
+        yyjson_val* item;
+        yyjson_arr_foreach(value, i, max, item) {
+            const JsonPath child(path, i);
+            if (!yyjson_is_num(item) && !yyjson_is_raw(item)) {
+                if (yyjson_is_str(item) && !String(item, nullptr, child)) return false;
+                return result.Fail(child.Text(), "vector components must be numbers");
+            }
+            BoundaryValue number;
+            if (!Number(item, &number, child, true)) return false;
+            parts[i] = NeoNarrowFloat32(number.GetFloatNumber());
+            if (!std::isfinite(parts[i]))
+                return result.Fail(child.Text(), "vector component exceeds finite float32 range");
+        }
+        worker.StoreVector(out, static_cast<int>(count), parts[0], parts[1], parts[2], parts[3]);
+        return true;
+    }
+
+    bool Array(yyjson_val* value, ValueRef out, const JsonPath& path, const Desc& type) {
+        const bool compact = type.kind == Kind::Array32;
+        NeoArrayElementType storage;
+        HeldValue seed(worker);
+        switch (target->types.Get(type.element).kind) {
+        case Kind::Int: case Kind::Enum:
+            storage = compact ? NeoArrayElementType::Int32 : NeoArrayElementType::Int;
+            worker.Var_SetInt(&seed.value, 0); break;
+        case Kind::Float:
+            storage = compact ? NeoArrayElementType::Float32 : NeoArrayElementType::Float;
+            worker.Var_SetFloat(&seed.value, 0); break;
+        case Kind::Bool: storage = NeoArrayElementType::Bool; worker.Var_SetBool(&seed.value, false); break;
+        case Kind::Vector2: storage = NeoArrayElementType::Vector2; worker.Var_SetVec2(&seed.value, 0, 0); break;
+        case Kind::Vector3: storage = NeoArrayElementType::Vector3; worker.Var_SetVec3(&seed.value, 0, 0, 0); break;
+        case Kind::Vector4: case Kind::Quaternion:
+            storage = NeoArrayElementType::Vector4; worker.Var_SetVec4(&seed.value, 0, 0, 0, 0); break;
+        default: return result.Fail(path.Text(), "unsupported typed array element");
+        }
+        auto* array = worker.GetVM()->ArrayAlloc(storage, static_cast<int>(yyjson_get_len(value)), seed.value);
+        if (!array) return result.Fail(path.Text(), "could not allocate typed value");
+        worker.Var_SetArray(out, array);
+        size_t i, max;
+        yyjson_val* item;
+        yyjson_arr_foreach(value, i, max, item) {
+            const JsonPath child(path, i);
+            HeldValue element(worker);
+            if (!Typed(item, &element.value, child, type.element)) return false;
+            if (storage == NeoArrayElementType::Int32 &&
+                (element.value._int < INT32_MIN || element.value._int > INT32_MAX))
+                return result.Fail(child.Text(), "integer outside int32 range");
+            if (storage == NeoArrayElementType::Float32 && !std::isfinite(NeoNarrowFloat32(element.value._float)))
+                return result.Fail(child.Text(), "compact array element exceeds finite float32 range");
+            if (!array->AssignValue(static_cast<int>(i), &element.value))
+                return result.Fail(child.Text(), "could not store JSON collection element");
+        }
+        return true;
+    }
+
+    bool Sequence(yyjson_val* value, ValueRef out, const JsonPath& path, TypeId type, const Desc& desc) {
+        if (!yyjson_is_arr(value))
+            return result.Fail(path.Text(), "expected an array for " + target->types.DiagnosticName(type));
+        if (desc.kind == Kind::Array || desc.kind == Kind::Array32) return Array(value, out, path, desc);
+        const auto& layout = target->domain.Layout(target->types, type);
+        const int size = static_cast<int>(yyjson_get_len(value));
+        size_t i, max;
+        yyjson_val* item;
+        if (desc.kind == Kind::Set) {
+            auto* set = worker.GetVM()->SetAlloc(layout.setElement);
+            worker.Var_SetSet(out, set);
+            set->Reserve(size);
+            yyjson_arr_foreach(value, i, max, item) {
+                const JsonPath child(path, i);
+                if (yyjson_is_null(item)) return result.Fail(child.Text(), "set element cannot be null");
+                HeldValue element(worker);
+                if (!Typed(item, &element.value, child, desc.element)) return false;
+                if (!set->Insert(&element.value)) return result.Fail(child.Text(), "could not store JSON collection element");
+            }
+        } else {
+            auto* list = worker.GetVM()->ListAlloc(size, layout.list);
+            worker.Var_SetList(out, list);
+            yyjson_arr_foreach(value, i, max, item) {
+                const ValueRef slot = list->At(static_cast<int>(i));
+                if (!Typed(item, slot, JsonPath(path, i), desc.element)) return false;
+                if (slot.IsContainerType()) list->MarkContainerChild();
+            }
+        }
+        return true;
+    }
+
+    bool Map(yyjson_val* value, ValueRef out, const JsonPath& path, TypeId type, const Desc& desc) {
+        if (!yyjson_is_obj(value))
+            return result.Fail(path.Text(), "expected an object for " + target->types.DiagnosticName(type));
+        const auto& layout = target->domain.Layout(target->types, type);
+        auto* map = worker.GetVM()->TableAlloc(static_cast<int>(yyjson_get_len(value)), layout.map);
+        worker.Var_SetTable(out, map);
+        const bool enumKey = target->types.Get(desc.key).kind == Kind::Enum;
+        // 키 포인터를 역순으로 읽어 마지막 값만 변환한다. 앞에서 덮어쓴 값의 오류가 남지 않는다.
+        std::vector<yyjson_val*> keys;
+        keys.reserve(yyjson_get_len(value));
+        yyjson_obj_iter iter = yyjson_obj_iter_with(value);
+        while (auto* key = yyjson_obj_iter_next(&iter)) keys.push_back(key);
+        for (auto it = keys.rbegin(); it != keys.rend(); ++it) {
+            const std::string name(yyjson_get_str(*it), yyjson_get_len(*it));
+            const JsonPath child(path, name);
+            BoundaryValue key;
+            if (enumKey) {
+                std::int64_t code;
+                if (!ParseCanonicalInt64(name, code))
+                    return result.Fail(child.Text(), "expected a canonical int64 key for " + target->types.DiagnosticName(desc.key));
+                worker.Var_SetInt(&key, code);
+            } else {
+                key = BoundaryValue(VAR_STRING);
+                key._str = worker.GetVM()->StringIntern(name);
+            }
+            PendingInternedKey pending(worker.GetVM(), key);
+            const int count = map->GetCount();
+            const ValueRef slot = map->Insert(&key);
+            if (!slot) return result.Fail(child.Text(), "could not store JSON object field");
+            if (map->GetCount() == count) continue;
+            if (!Typed(yyjson_obj_iter_get_val(*it), slot, child, desc.value)) return false;
+            if (slot.IsContainerType()) map->MarkContainerChild();
+        }
+        return true;
+    }
+
+    // 필드 슬롯은 처음에 0이다. 참조의 기본값은 null이고 누락된 구조체는 독립적으로 만든다.
+    bool DefaultField(ValueRef out, const JsonPath& path, const NeoCore::StructField& field) {
+        const auto& desc = target->types.Get(field.type);
+        static const float zero[4] = {};
+        const auto* v = field.hasDefault ? field.defaultVector : zero;
+        switch (desc.kind) {
+        case Kind::Int: case Kind::Enum: worker.Var_SetInt(out, field.hasDefault ? field.defaultInteger : 0); break;
+        case Kind::Float: worker.Var_SetFloat(out, field.hasDefault ? field.defaultNumber : 0); break;
+        case Kind::Bool: worker.Var_SetBool(out, field.hasDefault && field.defaultInteger != 0); break;
+        case Kind::String: if (field.hasDefault) worker.Var_SetStringA(out, field.defaultText); break;
+        case Kind::Vector2: worker.Var_SetVec2(out, v[0], v[1]); break;
+        case Kind::Vector3: worker.Var_SetVec3(out, v[0], v[1], v[2]); break;
+        case Kind::Vector4: worker.Var_SetVec4(out, v[0], v[1], v[2], v[3]); break;
+        case Kind::Quaternion: worker.Var_SetVec4(out, field.hasDefault ? v[0] : 1.0f, v[1], v[2], v[3]); break;
+        case Kind::Struct: return Record(nullptr, out, path, field.type, desc);
+        default: break;
+        }
+        return true;
+    }
+
+    bool Record(yyjson_val* value, ValueRef out, const JsonPath& path, TypeId type, const Desc& desc) {
+        if (value && !yyjson_is_obj(value))
+            return result.Fail(path.Text(), "expected an object for struct " + target->types.DiagnosticName(type));
+        const size_t count = desc.fields.size();
+        // 문서의 포인터만 선언 순서로 모은다. 작은 구조체는 별도 배열 할당도 필요 없다.
+        yyjson_val* local[8] = {};
+        std::vector<yyjson_val*> extra;
+        if (count > 8) extra.resize(count);
+        auto** fields = count > 8 ? extra.data() : local;
+        yyjson_val* unknown = nullptr;
+        if (value) {
+            size_t i, max;
+            yyjson_val *key, *item;
+            yyjson_obj_foreach(value, i, max, key, item) {
+                const char* text = yyjson_get_str(key);
+                const size_t length = yyjson_get_len(key);
+                size_t index = i;
+                if (i >= count || desc.fields[i].name.size() != length ||
+                    std::memcmp(desc.fields[i].name.data(), text, length) != 0) {
+                    if (!target->types.FindStructField(type, std::string(text, length), &index)) {
+                        if (!unknown) unknown = key;
+                        continue;
+                    }
+                }
+                fields[index] = item;
+            }
+        }
+        const auto& layout = target->domain.Layout(target->types, type);
+        auto* record = worker.GetVM()->ListAlloc(static_cast<int>(count), layout.list);
+        worker.Var_SetList(out, record);
+        for (size_t i = 0; i < count; ++i) {
+            const auto& field = desc.fields[i];
+            const JsonPath child(path, field.name);
+            const ValueRef slot = record->At(static_cast<int>(i));
+            if (fields[i]) {
+                if (!Typed(fields[i], slot, child, field.type)) return false;
+            } else {
+                if (!target->lenient) return result.Fail(child.Text(), "missing field");
+                if (!DefaultField(slot, child, field)) return false;
+            }
+            if (slot.IsContainerType()) record->MarkContainerChild();
+        }
+        if (unknown && !target->lenient) {
+            const std::string name(yyjson_get_str(unknown), yyjson_get_len(unknown));
+            return result.Fail(JsonPath(path, name).Text(), "unknown field");
+        }
+        return true;
+    }
+
+    bool Typed(yyjson_val* value, ValueRef out, const JsonPath& path, TypeId type) {
+        const auto& types = target->types;
+        const auto& desc = types.Get(type);
+        if (yyjson_is_null(value))
+            return types.AllowsNull(type) || result.Fail(path.Text(), "null is not allowed for " + types.DiagnosticName(type));
+        // 잘못된 스칼라가 선언 슬롯에 기록되지 않도록 숫자는 검사 후 대입한다.
+        if (yyjson_is_num(value) || yyjson_is_raw(value)) {
+            BoundaryValue number;
+            if (!Number(value, &number, path, desc.kind == Kind::Float)) return false;
+            if (desc.kind == Kind::Float) { worker.Var_SetFloat(out, number.GetFloatNumber()); return true; }
+            if ((desc.kind == Kind::Int || desc.kind == Kind::Enum) && number.GetType() == VAR_INT) {
+                worker.Var_SetInt(out, number._int);
+                return true;
+            }
+        } else if (yyjson_is_str(value)) {
+            if (desc.kind == Kind::String) return String(value, out, path);
+            if (!String(value, nullptr, path)) return false;
+        } else if (yyjson_is_bool(value) && desc.kind == Kind::Bool) {
+            worker.Var_SetBool(out, yyjson_get_bool(value));
+            return true;
+        }
+        switch (desc.kind) {
+        case Kind::Vector2: case Kind::Vector3: case Kind::Vector4: case Kind::Quaternion:
+            return Vector(value, out, path, type, desc.kind);
+        case Kind::Array: case Kind::Array32: case Kind::List: case Kind::Set:
+            return Sequence(value, out, path, type, desc);
+        case Kind::Map: return Map(value, out, path, type, desc);
+        case Kind::Struct: return Record(value, out, path, type, desc);
+        default: return result.Fail(path.Text(), "expected " + types.DiagnosticName(type));
+        }
     }
 };
 }
@@ -392,9 +636,10 @@ bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
         auto* root = yyjson_doc_get_root(doc.get());
         if (requireMap && !yyjson_is_obj(root)) return result.Fail("$", "expected map");
         HeldValue decoded(worker); Decoder decoder{worker, result, strictIntegers, preserveNullMembers, target};
-        JsonIssuePtr issue;
-        if (!decoder.Value(root, &decoded.value, JsonPath(), 0, target ? target->root : NeoCore::InvalidType, issue)) return false;
-        if (target) target->issue = std::move(issue);
+        const JsonPath path;
+        if (target) {
+            if (!decoder.CheckTree(root, path, 0) || !decoder.Typed(root, &decoded.value, path, target->root)) return false;
+        } else if (!decoder.Untyped(root, &decoded.value, path, 0)) return false;
         // Commit only a complete value. The return slot can alias an input.
         worker.Move(&value, &decoded.value); return true;
     } catch (const std::exception& error) { return result.Fail("$", error.what()); }

@@ -157,6 +157,75 @@ void RoundTrips(bool debug)
     Integer(loaded->Call("Nested"), 5, "image restores nested generic decode contract");
 }
 
+void DirectStorage(bool debug)
+{
+    Error error;
+    auto runtime = Runtime::Create(error);
+    Check(runtime && error.ok(), "create JSON storage runtime");
+    auto program = runtime->Compile(R"NC(import system;
+struct Child { string name = "default"; Vector3 offset = Vector3(1,2,3); };
+struct Row {
+    string title; array<Vector3> points; array<bool> bits; list<string> labels;
+    map<string,list<int>> groups; set<string> names; Child child; Quaternion q; array32<int> ids;
+};
+export bool ReuseText(string text) {
+    string saved = text;
+    text = system.jsonDecode<string>(text);
+    return text == "line\nbreak" && system.jsonDecode<string>(saved) == text;
+}
+export int CheckDefaults(string text) {
+    list<Row> rows = system.jsonDecodeLenient<list<Row>>(text);
+    return int(rows[0].child.offset.z) + int(rows[1].q.w);
+}
+export string CheckFallback(string text) {
+    list<Row> rows = system.jsonDecodeLenientOr<list<Row>>(text, []);
+    return system.jsonError();
+}
+)NC", error, "json-direct.nc", debug);
+    Check(program && error.ok(), "compile direct storage fixture: " + error.message);
+    std::vector<std::uint8_t> image;
+    program->SaveImage(image, error);
+    Check(error.ok() && !image.empty(), "save direct storage fixture");
+    auto loaded = runtime->LoadImage(image, error);
+    Check(loaded && error.ok(), "load direct storage fixture: " + error.message);
+    const std::string good = R"({"ids":[4,5],"q":[1,0,0,0],"title":null,"names":["x","x","z"],"child":{"name":"n","offset":[1,2,3]},"points":[[4,5,6],[7,8,9]],"groups":{"a":[false],"b":[2],"a":null,"c":null,"c":[9]},"bits":[true,false,true],"labels":[null,"v"],"ids":[-3,8]})";
+    const std::string bad = R"({"title":"x","points":[[1,2,3]],"bits":[true],"labels":["s"],"groups":{"a":[1,2]},"names":["a"],"child":{"name":"n","offset":[1,2,3]},"q":[1,0,0,0],"ids":[1,2147483648]})";
+    for (auto* owner : {program.get(), loaded.get()}) {
+        Boolean(owner->Call("ReuseText", {Scalar::String(R"("line\nbreak")")}), "decoding leaves aliased input untouched");
+        Integer(owner->Call("CheckDefaults", {Scalar::String("[{},{}]")}), 4, "nested record and quaternion defaults");
+        const auto rejected = owner->Call("CheckFallback", {Scalar::String("[" + good + "," + bad + "]")});
+        Check(rejected.ok() && rejected.value.asString() == "$[1].ids[1]: integer outside int32 range",
+            "failure discards earlier rows and preserves the nested path");
+        auto row = owner->ParseJson("Row", good, error);
+        Check(error.ok() && row.Count() == 9, "out-of-order record with heap fields: " + error.message);
+        Check(row.At(1).At(1).asVector()[2] == 9 && !row.At(2).At(1).asBool() && row.At(2).At(2).asBool(),
+            "vector and boolean array contents");
+        auto groups = row.At(4);
+        Check(groups.Count() == 3 && groups.Contains(Scalar::String("a")) &&
+            groups.Get(Scalar::String("a")).kind() == Scalar::Kind::Null &&
+            groups.Get(Scalar::String("c")).At(0).asInt() == 9, "last duplicate wins including explicit null");
+        Check(row.At(5).Count() == 2 && row.At(8).At(0).asInt() == -3, "set uniqueness and repeated field");
+        const auto snapshot = [&]() {
+            runtime->CollectCycles(true);
+            runtime->TrimMemory(true);
+            return GetAllocationStats();
+        };
+        const auto before = snapshot();
+        for (int i = 0; i < 100; ++i) {
+            owner->ParseJson("Row", bad, error);
+            Check(error.message == "$.ids[1]: integer outside int32 range", "late record failure");
+        }
+        const auto after = snapshot();
+        Check(before.strings == after.strings && before.maps == after.maps && before.lists == after.lists &&
+            before.sets == after.sets && before.vectors == after.vectors && before.arrays == after.arrays &&
+            before.bufferBytes == after.bufferBytes, "partial records release every owned slot while the runtime lives");
+        owner->ParseJson("Row", R"({"title":42,"child":{"bad\u0000":0},"child":null})", error);
+        Check(error.message == R"($.child["bad\u0000"]: NUL in key)", "key validation precedes conversion even in overwritten values");
+        owner->ParseJson("Row", R"({"names":false,"title":42})", error);
+        Check(error.message == "$.title: expected string", "first declared invalid field wins");
+    }
+}
+
 void ProgramIsolation(bool debug)
 {
     Error error;
@@ -695,7 +764,7 @@ int main()
         std::fprintf(stderr, "NeoCore script JSON rejection: %s\n", error.what());
     }
     const struct Test { const char* name; void (*run)(bool); } tests[] = {
-        {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
+        {"direct storage", &DirectStorage}, {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
         {"module types", &ImportedTypes}, {"runtime errors", &Failures}, {"host decode", &HostDecode},
         {"large integers", &LargeIntegerTokens},
         {"decode variants", &DecodeVariants}, {"encode variants", &EncodeVariants}, {"reset error", &ResetJsonError}

@@ -71,7 +71,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
     static std::string EnumValue(const TypeRegistry& types, TypeId id, const std::string& text)
     {
         std::int64_t number;
-        if (!ParseCanonicalInt64(text, number)) return text;
+        if (!NeoScript::JsonInternal::ParseCanonicalInt64(text, number)) return text;
         const EnumMember* member = types.FindEnumMember(id, number);
         const std::string name = types.DiagnosticName(id);
         if (member) return name + "." + member->name + " (" + text + ")";

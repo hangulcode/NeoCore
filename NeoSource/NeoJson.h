@@ -1,37 +1,20 @@
 ﻿#pragma once
 #include "NeoStringLimits.h"
 #include "NeoCoreTypes.h"
-#include <map>
-#include <memory>
 #include <string>
 #include <vector>
 
+namespace NeoCoreBackend { struct ValueDomain; }
+
 namespace NeoScript
 {
-// 원시 JSON의 열거 순서와 선언 순서는 다르다. 변환 오류가 있는 경로만 보관하고
-// 타입 검사에서 해당 필드에 도달할 때 보고한다. 경로를 표시용 문자열로 잘라서 비교하지 않는다.
-struct JsonDecodeIssue;
-using JsonIssuePtr = std::unique_ptr<JsonDecodeIssue>;
-struct JsonDecodeIssue
-{
-    const char* reason = nullptr;
-    std::unique_ptr<std::string> unknownField;
-    std::map<std::string, JsonIssuePtr> children;
-
-    const JsonDecodeIssue* Child(const std::string& key) const
-    {
-        const auto found = children.find(key);
-        return found == children.end() ? nullptr : found->second.get();
-    }
-};
-
-// 정적 타입이 있는 호출에서만 해독하는 동안 빌려 쓴다.
+// 호출자의 타입 표와 저장 배치를 해독이 끝날 때까지만 빌린다.
 struct JsonDecodeTarget
 {
     const NeoCore::TypeRegistry& types;
     NeoCore::TypeId root;
     bool lenient;
-    JsonIssuePtr& issue;
+    NeoCoreBackend::ValueDomain& domain;
 };
 
 struct JsonResult
@@ -54,6 +37,7 @@ struct BoundaryValue;
 class ValueRef;
 namespace JsonInternal
 {
+bool ParseCanonicalInt64(const std::string& text, std::int64_t& value);
 size_t AppendPathKey(char* buffer, size_t capacity, size_t used, const std::string& key);
 const char* NonFiniteFloatReason(double number);
 bool Encode(const BoundaryValue& value, std::string& text, JsonResult& result, bool sortKeys,

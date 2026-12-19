@@ -514,9 +514,9 @@ Host builders and JSON decoding use the declared list element, map key and
 value, set element or record fields. Each program caches layouts by type ID
 on first use. Records allocate all fields together and initialize them by
 index, including nested defaults and copies. Copies retain independent record
-values and preserve references to nested collections. Raw JSON trees, encoding
-buffers and untyped bridge calls still accept mixed values. Arrays keep their
-dedicated element storage.
+values and preserve references to nested collections. Typed JSON decoding writes into these slots directly from the parser document.
+Encoding buffers and untyped bridge calls still accept mixed values. Arrays
+keep their dedicated element storage.
 
 ### Hash table lookup and cleanup
 
@@ -530,7 +530,7 @@ releasing references and preserves bucket capacity for reuse.
 
 ### Operation counts for the collection changes
 
-The following Windows x64 checks used identical small scripts with counters in
+These historical Windows x64 checks through 477e847 used identical small scripts with counters in
 separate Release builds. The baseline was 86f07be. Both builds produced the
 same script outputs. Counts describe the operations in these examples only.
 
@@ -546,6 +546,9 @@ The updated list growth used one bulk fill. Clearing still returned all nodes to
 the pools. Decoding and cloning a two-entry string-to-integer map used two
 tagged nodes for the raw JSON object and four fixed nodes for the result and
 clone. The baseline used six tagged nodes. These checks did not measure time.
+The subsequent [direct JSON decoder](JSON.md#direct-typed-decoding) removes
+the raw VM map from this example. The two result nodes and two clone nodes
+remain fixed.
 
 ## Validation
 

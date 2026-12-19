@@ -14,6 +14,7 @@ namespace NeoCore { struct ModuleBundle; class TypeRegistry; }
 namespace NeoScript
 {
 class CallContext;
+class StringView;
 class IRuntime;
 class Invocation;
 struct ProgramHandle;
@@ -29,10 +30,11 @@ namespace NeoCoreBackend
 {
 // 호스트가 보관하는 값은 프로그램 수명을 붙들며 VM 참조를 독립적으로 소유한다.
 // 공개 정적 서명 검사는 이 내부 브리지에 들어오기 전에 끝나야 한다.
-// 호스트에서 처음 만든 타입만 저장한다. 타입 번호와 배치의 수명은 프로그램에 묶인다.
+// 호스트와 JSON이 쓰는 타입만 저장한다. 타입 번호와 배치의 수명은 프로그램에 묶인다.
 struct ValueDomain
 {
     std::vector<std::shared_ptr<const NeoScript::CollectionLayout>> layouts;
+    const NeoScript::CollectionLayout& Layout(const NeoCore::TypeRegistry& types, std::uint32_t type);
 };
 struct OwnedValue;
 struct ValueAccess;
@@ -80,12 +82,11 @@ bool ValueSameStorage(const ValuePtr& left, const ValuePtr& right);
 NeoScript::Invocation CallFunction(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const ValuePtr& value);
 ValuePtr FindFunction(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
     const std::string& name, const std::shared_ptr<void>& lifetime);
-float NarrowFloat32(double value);
 ValuePtr ReadGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const std::string& name, const std::shared_ptr<void>& lifetime);
 bool WriteGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const std::string& name, const ValuePtr& value);
 bool EncodeJson(const ValuePtr& value, bool sortKeys, std::string& text, std::string& error, std::vector<std::string>& warnings);
 ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
-    const std::string& text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
+    NeoScript::StringView text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
     std::string& error, std::vector<std::string>& warnings);
 std::int64_t ReadInt(const NeoScript::CallContext& context, std::size_t index);
 double ReadFloat(const NeoScript::CallContext& context, std::size_t index);

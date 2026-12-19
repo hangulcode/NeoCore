@@ -957,9 +957,10 @@ static bool DispatchJsonDecode(NeoScript::CallContext& context, NeoScript::Strin
             context.fail(0, "invalid internal JSON decode mode");
             return false;
         }
-        const std::string text = nullText ? std::string() : NeoCoreBackend::ReadString(context, 1);
+        // 반환 슬롯을 쓰기 전에 동기 해독이 끝난다. 원문은 호출 인자에서 빌리고 보관하지 않는다.
+        const auto text = nullText ? NeoScript::StringView() : context.argString(1);
         std::string error;
-        if (BoundaryAccess::DecodeJson(*instance->owner, context, static_cast<TypeId>(type), nullText ? nullptr : &text, lenient,
+        if (BoundaryAccess::DecodeJson(*instance->owner, context, static_cast<TypeId>(type), text, lenient,
             hasFallback ? 2 : -1, error)) return true;
         context.fail(0, error);
     }
@@ -1097,7 +1098,7 @@ std::string Program::ToJson(const Scalar& value, Error& error, bool sortKeys)
             throw std::invalid_argument("value cannot be encoded as JSON");
         if(value.kind()==Scalar::Kind::Null) return "null";
         const auto raw=BoundaryAccess::Copy(*impl_->runtime,types,type,impl_,value);
-        const auto normalized=ConvertJsonValue(*impl_->runtime,types,type,impl_,raw,false,false);
+        const auto normalized=PrepareJsonEncoding(*impl_->runtime,types,type,impl_,raw);
         std::string result;
         std::vector<std::string> warnings;
         if(!NeoCoreBackend::EncodeJson(normalized,sortKeys,result,error.message,warnings)) return std::string();

@@ -152,8 +152,8 @@ For a struct target the decoder walks the declared fields in order:
    `false`, a zero vector, the identity quaternion, or `null` for strings,
    collections, function values and host objects. Nested structs recurse, so a
    missing inner object becomes a struct built entirely from its own defaults.
-3. After the fields, strict mode compares the object size with the field count and,
-   when they differ, reports the first key that is not a declared field as
+3. After the declared fields pass, strict mode reports the first undeclared
+   key in document order as
    `path.key: unknown field`. Lenient mode skips this step, which is what lets an
    old document carry fields that the struct no longer declares, and lets a small
    struct such as `struct Header { int version = 0; }` read only the version.
@@ -244,6 +244,78 @@ struct. `ReadDocument` is supplied by the host. A conversion failure reports a h
 call error. This helper does not turn one `LoadJson` method into a function that
 returns arbitrary types based on the resource path; each binding still has a
 fixed return contract.
+
+## Direct typed decoding
+
+Script decode calls, host JSON returns and Program::ParseJson share the same
+typed reader. It borrows script text for the synchronous call. The input stays
+unchanged, including when a script reuses its argument as the destination.
+The reader still uses the yyjson document. It checks container depth and keys
+throughout that document before filling the final VM storage. This includes
+ignored fields and values hidden by a later duplicate key.
+
+Lists and records receive values directly in their final slots. Records keep
+one parser pointer per declared field to resolve duplicates and report errors
+in declaration order. Maps visit key pointers in reverse and fill each key
+only once. Arrays use their declared element width. Sets insert checked values
+into their final table. This avoids a second VM tree, map snapshots and a host
+value handle per converted element. The low-level untyped host API still builds
+tagged values. Encoding still normalizes the source before writing JSON.
+
+The root owns partially initialized children until the entire conversion
+succeeds. Failure releases that root and leaves the caller's fallback intact.
+The parser document stays live during construction, so peak memory depends on
+the shape of the input. This is a whole-document reader.
+
+### Direct decoder measurements
+
+Windows x64, Intel Core Ultra 7 255HX, Clang 23.1.8, Release with IPO off.
+The baseline was 477e847. The fast dispatch offsets were +16 bytes in both
+executables. Each session used one warmup and five alternating rounds with
+matching checksums. Tables give the median of five rounds. Each timing sample
+is the best of five runs after one warmup. Negative changes mean less time or
+memory. Overlapping ranges leave the direction unresolved.
+
+| Case | Calls per sample | Before (ms) | After (ms) | Change | Ranges |
+| --- | ---: | ---: | ---: | ---: | --- |
+| List, map and set | 600 | 37.796 | 5.846 | -84.5% | lower |
+| 64 records | 600 | 56.155 | 6.008 | -89.3% | lower |
+| Integer list | 1,800 | 26.513 | 2.627 | -90.1% | lower |
+| String-to-integer map | 1,200 | 37.654 | 6.222 | -83.5% | lower |
+| Integer set | 1,800 | 29.289 | 5.265 | -82.0% | lower |
+| Compact float array | 1,800 | 41.929 | 2.919 | -93.0% | lower |
+| 64 Vector3 values | 800 | 21.810 | 2.163 | -90.1% | lower |
+| 64 partial records | 750 | 62.840 | 7.880 | -87.5% | lower |
+| Bad last field with fallback | 900 | 93.617 | 8.544 | -90.9% | lower |
+| List encoding control | 750 | 10.499 | 10.482 | -0.2% | overlap |
+
+The JSON suite timed repeated calls with Stopwatch.elapsed_us() and prebuilt
+input strings. The integer input contains 0 through 127. The map uses keys k0
+through k127. Records have five integer fields. Partial records supply two
+fields and an ignored array. The failure case places a string in the final
+integer field. The sum of the nine decode medians went from 407.603 to
+47.474 ms. A separate standard eight-case session measured 533.997 and
+538.994 ms for the sum of medians. These totals describe only their own
+workload mixes.
+
+The following independent runs sampled peak process working set in fresh
+processes, including the VM, input construction, parsing and the final value.
+Each process decoded one document. The figures include parser storage and do
+not measure retained VM bytes.
+
+| Document | Before (MiB) | After (MiB) | Change | Ranges |
+| --- | ---: | ---: | ---: | --- |
+| 1,048,576 integers in a list | 48.01 | 45.12 | -6.0% | lower |
+| 1,048,576 compact integers | 47.97 | 45.13 | -5.9% | lower |
+| 65,536 five-field records | 58.79 | 40.90 | -30.4% | lower |
+| 2,048 maps of 128 entries | 47.43 | 38.62 | -18.6% | lower |
+| 2,048 sets of 128 entries | 25.27 | 26.25 | +3.9% | higher |
+
+The set-heavy document increased peak working set. In this path the parser
+document and the final set tables coexist. The earlier implementation freed
+the parser document before converting a VM list to a set. Removing intermediate
+VM values does not guarantee a lower peak for every input. The encoding
+control and each case in the standard session had overlapping timing ranges.
 
 ## Representation and validation
 

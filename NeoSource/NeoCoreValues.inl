@@ -228,11 +228,16 @@ ValuePtr MakeTypedCollection(NeoScript::IRuntime& runtime, ValueKind kind, const
     using NeoCore::TypeKind;
     const auto& desc = types.Get(type);
     if (!domain || desc.kind == TypeKind::Invalid) return ValuePtr();
-    if (domain->layouts.size() <= type) domain->layouts.resize(static_cast<size_t>(type) + 1);
-    auto& layout = domain->layouts[type];
-    if (!layout) layout = std::make_shared<NeoScript::CollectionLayout>(NeoScript::DescribeCollection(types, type));
     const int fields = desc.kind == TypeKind::Struct ? static_cast<int>(desc.fields.size()) : 0;
-    return AllocateCollection(runtime, kind, ArrayStorage::Int64, domain, *layout, fields);
+    return AllocateCollection(runtime, kind, ArrayStorage::Int64, domain, domain->Layout(types, type), fields);
+}
+
+const NeoScript::CollectionLayout& ValueDomain::Layout(const NeoCore::TypeRegistry& types, std::uint32_t type)
+{
+    if (layouts.size() <= type) layouts.resize(static_cast<size_t>(type) + 1);
+    auto& layout = layouts[type];
+    if (!layout) layout = std::make_shared<NeoScript::CollectionLayout>(NeoScript::DescribeCollection(types, type));
+    return *layout;
 }
 
 const std::string* BorrowString(const ValuePtr& owner)
@@ -546,7 +551,6 @@ ValuePtr FindFunction(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle pro
     return result;
 }
 
-float NarrowFloat32(double value) { return NeoScript::NeoNarrowFloat32(value); }
 
 ValuePtr ReadGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
     const std::string& name, const std::shared_ptr<void>& lifetime)
@@ -582,7 +586,7 @@ bool EncodeJson(const ValuePtr& value, bool sortKeys, std::string& text,
 }
 
 ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
-    const std::string& text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
+    NeoScript::StringView text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
     std::string& error, std::vector<std::string>& warnings)
 {
     error.clear(); warnings.clear();
