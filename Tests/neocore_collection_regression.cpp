@@ -692,6 +692,16 @@ int main()
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
         ExpectInt(R"(
+struct Inner {int n;};
+struct Pair {Inner v; list<int> data;};
+export int Probe(){
+    Inner v=Inner(3); list<int> data=[1];
+    Pair p=Pair(v,data); v.n=9; data[0]=4;
+    list<Pair> rows=[Pair(p.v,data)]; p.v.n=6;
+    return rows[0].v.n*10+rows[0].data[0];
+}
+)", 34, "fresh constructors retain nested value and shared reference semantics", debug);
+        ExpectInt(R"(
 import system;
 export int Probe(){
     map<int,string> names={};

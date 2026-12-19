@@ -689,6 +689,7 @@ struct Expr
     bool scriptHostRegistration = false;
     bool branchCondition = false;
     bool cellStorage = false, widen = false, constantWiden = false, clone = false, box = false;
+    bool freshRecord = false; // 직접 생성한 결과만 독립 저장소를 보장한다.
     bool receiverArgument = false;
     bool collectionCopyCall = false;
     bool indirectCall = false;
@@ -2469,7 +2470,8 @@ private:
             source.widen = true;
             source.constantWiden = checkingConstant_;
         }
-        if (IsStruct(target)) source.clone = true;
+        // 생성자의 구조체 인자는 각각 Convert를 거친다. 결과를 다시 복제할 필요가 없다.
+        if (IsStruct(target) && !source.freshRecord) source.clone = true;
     }
 
     void Contextualize(Expr& expression, TypeId expected)
@@ -3037,6 +3039,7 @@ private:
                 for (std::size_t i = 0; i < count; ++i) Convert(*expression.children[i + 1], description.fields[i].type);
                 expression.callName = Helper("make", structure);
             }
+            expression.freshRecord = true;
             expression.type = structure;
             return;
         }

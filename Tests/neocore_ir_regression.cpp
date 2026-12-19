@@ -1317,6 +1317,19 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     }
 }
 
+void FreshRecordCopies()
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "struct Box{int x;}; int Read(Box b){return b.x;}export int Probe(){Box a=Box(3);return Read(Box())+Read(a);}", checked),
+        "fresh record frontend");
+    if (!checked.success) return;
+    int copies = 0;
+    for (const auto& node : checked.typedIR.nodes)
+        if (node.op == NeoCore::IROp::CopyStruct) ++copies;
+    Check(copies == 1, "only the named record needs copying");
+}
+
 void CallStructure()
 {
     const char* source = "struct Box{int x;};\nBox Copy(Box value){return value;}\n"
@@ -1615,6 +1628,7 @@ int main()
     runtime->FreezeBindings();
     Structure();
     StorageStructure();
+    FreshRecordCopies();
     CallStructure();
     RejectReferences();
     DiscardStructure();
