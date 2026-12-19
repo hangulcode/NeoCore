@@ -628,6 +628,7 @@ public:
     IDebugger* GetDebugger() override;
     int64_t TrimMemory(bool force) override;
     int CollectCycles(bool force) override;
+    void SetDeferredDestruction(bool enabled) { if (m_vm) m_vm->SetDeferredDestruction(enabled); }
     void SetCollectionBudget(int units) { if (m_vm) m_vm->SetCollectionBudget(units); }
     NeoCore::CollectionStats CollectionStats() const
     { return m_vm ? m_vm->GetCollectionStats() : NeoCore::CollectionStats(); }
@@ -2328,6 +2329,10 @@ static void DestroyDebugger(DebuggerImpl* d) { delete d; }
 
 namespace NeoCoreBackend
 {
+void SetDeferredDestruction(NeoScript::IRuntime& runtime, bool enabled)
+{
+    static_cast<NeoScript::RuntimeImpl&>(runtime).SetDeferredDestruction(enabled);
+}
 void SetCollectionBudget(NeoScript::IRuntime& runtime, int units)
 {
     static_cast<NeoScript::RuntimeImpl&>(runtime).SetCollectionBudget(units);

@@ -116,8 +116,7 @@ struct MapInfo : AllocBase
 	bool ToListKeys(std::vector<ValueRef>& lst);
 	bool ToListValues(std::vector<ValueRef>& lst);
 	inline int		GetCount() { return _itemCount; }
-	// 한 번이라도 컨테이너 자식을 저장했으면 pool 재대여 전까지 유지한다. 제거 시
-	// 다시 끄지 않아 mutation hot path에는 부담을 주지 않으며, false이면 순환 불가다.
+	// 비워지기 전까지 컨테이너 자식이 있을 수 있다.
 	NEOS_FORCEINLINE void MarkContainerChild() { _cycleState._mayContainContainerChild = true; }
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크. 구조체 끝에 둬 hot field
@@ -125,6 +124,7 @@ struct MapInfo : AllocBase
 	CycleState<MapInfo> _cycleState;
 
 private:
+	friend class CNeoVM;
 	void ClearNode(MapNode& node);
 	MapData* AllocNodeData();
 	void FreeNodeData(MapData* data);

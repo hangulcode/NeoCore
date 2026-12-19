@@ -5,6 +5,155 @@ unreachable groups and `TrimMemory` to return empty pool pages. Neither call sta
 a background thread. Use one VM owner thread. Programs sharing a runtime share
 these queues.
 
+## How to run one frame
+
+Existing code can continue to call `CollectCycles(false)`. It now resumes
+large graphs across calls. The VM stores the traversal state. The caller
+supplies the scheduling points. A collection call is synchronous on the VM
+owner thread. A suspended pass does no work between calls.
+
+The C++ example uses a [shared runtime](../Samples/neocore/minigame/main.cpp).
+A standalone `Program` exposes the same methods. Choose a single place after
+all instance updates so adding another instance leaves the frame budget
+unchanged.
+
+```cpp
+void ConfigureScene(NeoCore::Runtime& runtime)
+{
+    runtime.SetCollectionBudget(1024);
+    runtime.SetDeferredDestruction(true);
+    runtime.SetEmptyPageHoldSeconds(5.0f);
+    runtime.SetTrimPagesPerCall(4);
+}
+
+void EndFrame(NeoCore::Runtime& runtime)
+{
+    runtime.CollectCycles(false);
+    runtime.TrimMemory(false);
+}
+
+void FinishScene(NeoCore::Runtime& runtime)
+{
+    runtime.CollectCycles(true);
+    runtime.TrimMemory(true);
+}
+```
+
+Call `ConfigureScene` once. Call `EndFrame` once per frame. Run `FinishScene`
+after dropping host subscriptions, retained values and instances that the scene
+no longer needs. Live handles in other programs on the same VM remain owners.
+The forced calls can take appreciable time. Reserve them for a loading screen,
+shutdown or an explicit memory pressure response.
+
+| Call or setting | Default | Meaning |
+| --- | --- | --- |
+| `CollectCycles(force)` | `false` | Advance the current pass or select work. Passing `true` drains the scan, sweep, destruction queue and newly enqueued candidates. |
+| `SetCollectionBudget(units)` | 8,192 | Work units per ordinary call. A nonpositive value disables this cap while keeping the normal root selection policy. |
+| `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectCycles(true)` to finish the current backlog. |
+| `TrimMemory(force)` | `false` | Return eligible empty pool pages. The result measures pool bytes returned. A forced call also discards oversized idle graph scratch. |
+| `SetEmptyPageHoldSeconds(seconds)` | 5 | Start counting at the first trim that observes the empty page. Zero makes a page immediately eligible. |
+| `SetTrimPagesPerCall(pages)` | 4 | Share this many page returns among the pools in one ordinary trim. Nonpositive values remove the page count cap. |
+
+The boolean argument to `CollectCycles` continues to mean force. A call such as
+`CollectCycles(1024)` in C++ converts the integer to true and forces a full
+drain. Use `SetCollectionBudget(1024)` to set units. Each subsequent call
+uses the current allowance. Programs on a shared runtime see the same change.
+
+A positive return means progress. The count is the number of roots selected
+in this call with a minimum of one for a continuation or destruction work.
+An idle or nested call returns zero. To check a backlog, use
+`GetCollectionStats().HasPendingWork()`. A loop that drains this backlog in
+one frame defeats the purpose of scheduling. A host that never calls the
+collector can retain unreachable cycles. If deferred destruction is enabled,
+it can also retain ordinary objects and any resources reachable through them.
+Values whose last release must immediately run a native cleanup should keep
+the default policy. Keep calling the collector even when the script is idle.
+
+## What a slice does
+
+1. Each candidate is a link in its own type's queue. A decrease that leaves a
+   positive reference count registers a possible cycle. Empty containers and
+   objects that have never stored a container child skip registration.
+   The normal root limit is `max(16, ceil(pending / 50))`, capped by work left.
+2. Gray traversal counts incoming edges from the visited graph. It scans an
+   object once and counts repeated references individually. For instance,
+   two slots pointing at the same child count as two incoming edges.
+3. A native root or an object whose reference count differs from its internal
+   incoming count seeds black traversal. This traversal keeps all descendants
+   of those objects alive. Fully examined live collection tickets can retire.
+4. Between calls, graph entries are borrowed. Before a visited object loses a
+   reference or its storage can return to a pool, the collector cancels the
+   scan, clears marks and restores selected candidates. A changed version on
+   a partially scanned container invalidates the slot index after a rehash
+   or reorder. Reference counts are read again before committing the white
+   group. The same recovery path handles failed work-list growth.
+5. The final check and acquisition of one temporary reference per unreachable
+   object happen together. From this point the group is committed. The
+   collector clears outgoing edges in slices while every member is pinned.
+   Releasing an edge to a surviving object can create a fresh candidate.
+   After **all** internal edges are gone, a second series of slices drops the
+   temporary references and returns the objects. Reversing this order could
+   leave an unprocessed member pointing at recycled storage.
+6. Ordinary zero-count values normally drain an allocation-free destruction
+   stack immediately. Opting in places eligible containers on a separate
+   stack. The collector stores the current parent and slot separately so
+   that newly detached children cannot overwrite the parent's progress.
+   Completed graph work and pending destruction take turns when both are
+   available. Children detached by a cycle sweep can also enter this queue.
+   VM shutdown finishes committed groups and drains this queue before freeing
+   pool storage. A suspended scan can instead discard its temporary marks.
+
+The allowance is a **work estimate**. Each selected root, object visit, seed
+check, potential record edge, list slot, hash bucket, closure capture and
+release position consumes work. The final slot can finish its object in the
+same unit. A bucket can own both a key and a value. Slot types, destructors
+and allocator behavior change the duration of each unit.
+
+There is no strict millisecond ceiling. Final group validation, pinning and
+mark cleanup, invalidation and native cleanup can scale with the graph.
+A pass encountering coroutine or asynchronous state finishes synchronously
+to avoid carrying raw native root state between frames. Allocation and
+reallocation of traversal storage can also cost more than ordinary visits.
+Busy graphs can repeatedly restart. If `restarts` climbs while a backlog
+persists, use a quiet scheduling point or a forced pass outside gameplay.
+One ordinary trim can timestamp multiple newly empty pages before releasing
+up to the page allowance.
+
+## Reading the counters
+
+`GetCollectionStats()` snapshots one VM. Use differences of cumulative fields
+across a frame. The process-wide allocation totals have a different scope.
+
+| Field | Interpretation |
+| --- | --- |
+| `candidates` | Newly popped roots reported by completed slices. Continuation return markers do not increase it. |
+| `objects` and `slots` | Gray visits and traversal positions. Retries can visit the same object again. Slot counts cover graph inspection, excluding sweep and destruction. |
+| `restarts` | Invalidated scans, including allocation rollback. |
+| `unreachable` | Objects committed for cycle reclamation. Some can still be pinned while a sweep is in progress. |
+| `destroyed` | Cumulative container destruction operations through the collector and destruction stacks. Scalar releases and pool page returns have separate lifetimes. |
+| `pendingCandidates` | Roots currently waiting in the intrusive queues. |
+| `inProgress` | An unfinished graph pass, including a pinned group or pending hold releases. |
+| `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
+| `scratchBytes` | Current traversal vector capacity in bytes, separate from the pool counters. |
+
+## Examples and checks
+
+- [Console cycle graph](../Samples/neocore/scripts/cycle.nc) leaves its last
+  ring detached. [The console host](../Samples/neocore/main.cpp) simulates
+  frames and checks for completion.
+- [Pool diagnostics](../Samples/neocore/ConsoleDiagnostics.h) build a cyclic
+  graph and then a separate acyclic record list. `neocore --pooltrim-check`
+  verifies that both take multiple steps and covers page return independently.
+- The [mini game](../Samples/neocore/minigame/main.cpp) and
+  [motion replay](../Samples/neocore/minigame/replay.cpp) use one runtime
+  per scene and update several instances before collecting.
+- [Unity demo](../Unity/com.neocore.unity/Samples~/Basic/NeoCoreDemo.cs)
+  configures its program in `Boot`, advances both operations in `Step` and
+  forces cleanup after disposing its instance in `Teardown`.
+- [GC regressions](../Tests/neocore_gc.cpp) exercise allocation failure,
+  nested ownership, candidate deduplication, mutation while paused, forced
+  resumption, wide collections, image layouts and shutdown during a sweep.
+
 ## Measurement method
 
 The [GC driver](../Tests/neocore_gc_bench.cpp) is an opt-in target
@@ -144,3 +293,74 @@ Unity bindings require a matching ABI 3 plugin.
 | dead_peak | 323.70 (313.00–329.30) | 218.40 (209.10–230.20) | lower |
 | record | 61.50 (57.90–62.10) | 63.50 (56.20–64.80) | overlap |
 | record_peak | 36.40 (32.90–36.90) | 12.30 (10.50–12.50) | lower |
+
+## 7. Releasing edges and deferred destruction
+
+With 1,024 work units, the benchmark now spreads removal of internal references
+and final destruction across calls. The wide case opts into deferred ordinary
+destruction. The other cases use the default synchronous last release.
+The changing total time shows the cost of saving progress and processing
+separate queues. The peak rows measure the longest call of each selected
+sample, excluding any unrelated host work.
+
+Release and Debug CTest each passed 96/96. Focused checks include an interrupted
+retry, a new external owner, rehash during a scan, suspended sweeps, forced
+cleanup, VM destruction while paused, partially drained list and hash storage,
+and live values shared with unreachable cycles. The console cycle sample
+completed in 33 calls. The untimed pool diagnostic used 17 calls for 513
+unreachable objects and 24 calls to release a 2,048-record list at 256 units.
+These are sample-specific observations. The 28 offline samples, debug checks,
+24 compiler errors, nine benchmark checks, C host, managed wrapper and sample
+step and teardown passed on Windows. A Linux x64 cross-compile covered the
+changed translation units, samples, tests and C99 smoke. Linux execution and
+Unity Editor or Play Mode verification remain untested.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| dead | 347.10 (344.60–369.90) | 392.60 (390.60–394.90) | higher |
+| dead_peak | 218.20 (216.10–231.20) | 116.70 (115.70–119.60) | lower |
+| wide | 550.00 (466.20–596.40) | 783.00 (733.20–846.90) | higher |
+| wide_peak | 549.90 (466.10–596.40) | 17.00 (15.40–27.40) | lower |
+| live | 87.60 (86.60–89.00) | 85.80 (84.40–86.40) | lower |
+| live_peak | 11.60 (11.00–12.20) | 11.40 (10.50–11.50) | overlap |
+
+## Full series comparison
+
+This is a separate alternating run of the original `b45cb16` libraries
+and the final driver settings described above. Live-graph deduplication
+dominates the repeated ring cases. The total cost of the detached ring rose
+by 12.9% and wide destruction rose by 7.9%. Their longest calls decreased by
+64.8% and 97.7%, respectively. These are focused workloads on one Windows
+machine. They do not predict a game's frame rate.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| live | 4338.00 (4259.00–4390.30) | 85.60 (84.90–86.90) | lower |
+| live_peak | 32.90 (32.00–36.80) | 11.50 (11.00–11.80) | lower |
+| record | 13436.60 (13240.20–13446.40) | 64.20 (62.90–67.30) | lower |
+| record_peak | 130.70 (120.10–136.60) | 12.50 (11.50–13.00) | lower |
+| dead | 365.50 (356.50–388.60) | 412.80 (395.00–424.60) | higher |
+| dead_peak | 365.40 (356.50–388.50) | 128.60 (116.30–132.90) | lower |
+| empty | 2766.30 (2503.50–2950.90) | 0.10 (0.00–0.20) | lower |
+| wide | 784.50 (753.70–804.10) | 846.10 (818.80–882.80) | higher |
+| wide_peak | 784.50 (753.70–804.10) | 18.20 (17.10–21.50) | lower |
+
+The [standard eight cases](../Samples/bench/bench.nc) ran separately with
+`Tools/bench/measure.py` on the Intel Core Ultra 7 255HX. Each run used one
+warmup round and five alternating rounds, Release, HTTP off, IPO off, and no
+debug metadata. All checksums matched. The sum of medians was 538 ms before
+and 537 ms after. All eight ranges overlap. The natural Clang Fast dispatch
+offsets were +16 and +32 bytes within a cache line, verified from the loop
+load and back edge in the disassembly. The standard suite provides no clear
+evidence of an overall speed change.
+
+| Case | Before ms (range) | After ms (range) | Checksum |
+| --- | --- | --- | --- |
+| loop_sum | 119 (118–120) | 120 (120–121) | 12497500 |
+| float_math | 159 (159–159) | 159 (159–160) | 21666 |
+| func_call | 91 (90–94) | 91 (91–92) | 12502500 |
+| fib_recursive | 60 (58–62) | 59 (58–62) | 2178309 |
+| array_rw | 24 (24–24) | 24 (24–24) | 25493856 |
+| map_str | 25 (25–26) | 25 (25–25) | 90000 |
+| string_ops | 30 (29–30) | 30 (29–30) | 438890 |
+| particles | 30 (29–30) | 29 (29–30) | 10461222 |

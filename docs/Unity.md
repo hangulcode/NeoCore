@@ -58,7 +58,31 @@ built from the same revision.
 The [basic demo](../Unity/com.neocore.unity/Samples~/Basic/NeoCoreDemo.cs)
 sets a work budget, calls `CollectCycles(false)` and `TrimMemory(false)` once
 per frame and finishes both on shutdown. `Program.HasPendingCollection` includes
-suspended work. See [VM collection](GarbageCollection.md) for the budget units.
+suspended work. The sample also opts into deferred destruction. The default
+keeps the previous synchronous release of ordinary collections. Deferred mode
+can keep referenced native resources alive longer. Set it only when the host
+continues to call the collector between script updates. For an existing build,
+rebuild the native plugin and update the managed package together.
+
+```csharp
+// 시작할 때 한 번 설정한다.
+program.SetCollectionBudget(1024);
+program.SetDeferredDestruction(true);
+program.SetTrimPagesPerCall(4);
+
+// 모든 인스턴스를 갱신한 뒤 프레임당 한 번 호출한다.
+program.CollectCycles(false);
+program.TrimMemory(false);
+
+// 인스턴스와 보관한 값을 놓은 뒤 남은 작업을 정리한다.
+program.CollectCycles(true);
+program.TrimMemory(true);
+```
+
+A work unit represents an operation such as reading a list slot or hash
+bucket. Larger values reduce the number of calls and can increase the
+longest call. See [VM collection](GarbageCollection.md) for restart conditions,
+work that remains synchronous and the measured tradeoffs.
 
 Inside the adapter, `call.Argument(1)` returns the owning function value,
 `call.CallerInstanceId` identifies the script caller and `call.ReceiverId`

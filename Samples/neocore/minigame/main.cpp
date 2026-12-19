@@ -203,12 +203,20 @@ void Frame(World& world, const std::vector<std::uint64_t>& ids,
         if (instance->IsSuspended()) Complete(instance->Resume(0.25), "resume frame");
         else Complete(world.Dispatch(ids[i], "OnUpdate", {NeoCore::Scalar::Float(0.25)}), "update frame");
     }
+    // 공유 VM은 모든 인스턴스의 업데이트를 끝낸 뒤 한 번만 진행한다.
+    // 강제 정리와 달리 미완료 작업은 다음 프레임에 같은 호출로 이어간다.
+    world.runtime->CollectCycles(false);
+    world.runtime->TrimMemory(false);
 }
 
 void Verify(const std::string& filename)
 {
     const std::string source = ReadSampleScript(filename);
     World world;
+    // 새 프로그램을 만들어도 같은 런타임의 예산은 유지된다.
+    world.runtime->SetCollectionBudget(1024);
+    world.runtime->SetDeferredDestruction(true);
+    world.runtime->SetTrimPagesPerCall(4);
     const std::size_t count = 3;
     std::vector<std::uint64_t> ids;
     for (std::size_t i = 0; i < count; ++i) ids.push_back(world.Create(static_cast<float>(i * 10)));
@@ -300,6 +308,10 @@ void Verify(const std::string& filename)
     for (const auto& instance : instances)
         if (instance) world.CancelEvents(instance->Id());
     instances.clear();
+    // 남은 콜백과 인스턴스 소유권을 놓은 후 순환/지연 해제, 빈 페이지 반환 순으로 끝낸다.
+    world.runtime->CollectCycles(true);
+    world.runtime->TrimMemory(true);
+    Require(!world.runtime->GetCollectionStats().HasPendingWork(), "scene cleanup");
     std::printf("NeoCore minigame: all checks passed (1 program, %zu instances, frame/event/sleep/ID lifetime)\n", count);
 }
 }

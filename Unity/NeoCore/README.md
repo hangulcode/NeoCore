@@ -89,7 +89,7 @@ teardown. Do not abandon an owning worker thread with queued releases.
 | Sleep, time slicing, timeout | CallLimited, Resume, IsSuspended, Cancel, Reset |
 | HTTP/HTTPS | Explicit host transport; HttpClientTransport helper |
 | JSON | Declared-type ParseJson and ToJson with named struct fields |
-| GC, pools, diagnostics | CollectCycles, SetCollectionBudget, HasPendingCollection, TrimMemory, pool settings, AllocationStat |
+| GC, pools, diagnostics | CollectCycles, SetCollectionBudget, SetDeferredDestruction, HasPendingCollection, TrimMemory, pool settings, AllocationStat |
 | Logging | Process-wide Diagnostics.SetLogSink/ClearLogSink |
 | Importer/AOT/reload | .nc TextAsset importer, link.xml, AOT callbacks, reload/subsystem guards |
 
@@ -125,3 +125,16 @@ objects or the VM. The VM cannot forcibly terminate arbitrary host code.
 
 The original NeoScript repository retains its dynamic bridge and Unity package.
 This checkout contains the typed NeoCore integration only.
+
+## Scheduling VM collection with ABI 3
+
+Configure `NcProgramSetCollectionBudget(program, 1024)` once and optionally
+`NcProgramSetDeferredDestruction(program, 1)` for ordinary collection values.
+Call `NcProgramCollectCycles(program, 0)` and then `NcProgramTrimMemory(program, 0)`
+once after all instance updates in a frame. `NcProgramHasPendingCollection`
+includes a suspended traversal, a committed sweep and pending destruction.
+It does not count empty pool pages. At a loading boundary, release host handles
+and use force 1 on both calls in the same order. With deferred destruction
+enabled, continue pumping even on frames without script calls. The C bridge
+returns zero for a failed collection call, so check pending state before
+assuming a drain is complete. See [VM collection](../../docs/GarbageCollection.md).

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -207,6 +207,11 @@ namespace NeoCore.Unity
             return Result.Take(Native.NcValueCreate(handle, name, checked((uint)name.Length))).RequireCompleted();
         }
         public long TrimMemory(bool force = false) { RequireAlive(); return Native.NcProgramTrimMemory(handle, force ? 1 : 0); }
+        // 한 VM에 대해 프레임마다 CollectCycles(false) 후 TrimMemory(false)를 호출한다.
+        // 지연 해제는 기본적으로 꺼져 있다. 켜면 일반 컬렉션과 클로저도 큐에서 나눠 해제한다.
+        // 정책을 끄더라도 기존 대기열은 유지되므로 종료할 때는 CollectCycles(true)를 쓴다.
+        public void SetDeferredDestruction(bool enabled) { RequireAlive(); Native.NcProgramSetDeferredDestruction(handle, enabled ? 1 : 0); }
+        // 기본값은 8192 작업 단위다. 0 이하는 작업량 상한만 풀고 페이지 예산은 바꾸지 않는다.
         public void SetCollectionBudget(int units) { RequireAlive(); Native.NcProgramSetCollectionBudget(handle, units); }
         public bool HasPendingCollection { get { RequireAlive(); return Native.NcProgramHasPendingCollection(handle) != 0; } }
         public long CollectCycles(bool force = false) { RequireAlive(); return Native.NcProgramCollectCycles(handle, force ? 1 : 0); }

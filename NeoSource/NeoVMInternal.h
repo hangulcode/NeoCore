@@ -1349,6 +1349,15 @@ private:
 	// 컨테이너 파괴는 자식 Var_Release 로 다시 컨테이너 파괴를 유발한다. 호출 스택 대신
 	// 이 대기열을 깊이 우선으로 비워서, 깊은 트리와 순환 모두 안전하게 처리한다.
 	BoundaryValue _destroyHead;
+	// 즉시 파괴 스택과 분리한다. 새 객체를 해제해도 중단된 부모의 위치가 바뀌지 않는다.
+	BoundaryValue _deferredHead, _deferredOwner;
+	size_t _deferredSlot = 0;
+	bool _deferDestruction = false;
+	bool _preferGraph = false;
+	void DestroyOne(BoundaryValue value);
+	bool ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work);
+	void DrainDeferred(size_t& work);
+	void FinishSweep(size_t& work);
 	bool _bDrainingDestroyQueue = false;
 	// CollectCycles는 객체 내부의 임시 color/scratch를 쓴다. 재진입하면 상태가
 	// 겹치므로 수집 중에는 같은 VM의 중첩 호출을 무시한다.
@@ -1385,15 +1394,22 @@ private:
 	// 워밍업 뒤에는 CollectCycles가 그래프용 힙을 새로 할당하지 않는다.
 	std::vector<BoundaryValue> _cycleWorkList;
 	NeoCore::CollectionStats _collectionStats;
+	// 호스트 호출 한 번의 예산이다. 후보 수 제한과 빈 풀 페이지 수 제한은 별도다.
+	// 0이면 탐색/파괴 작업량 제한만 해제한다. force는 모든 제한을 무시한다.
 	size_t _collectionBudget = 8192;
 	struct CyclePass
 	{
-		enum Phase { Idle, Gray, Seeds, Black } phase = Idle;
-		size_t roots = 0, cursor = 0, touched = 0, slot = 0;
+		enum Phase { Idle, Gray, Seeds, Black, Edges, Holds } phase = Idle;
+		// Gray/Seeds/Black은 취소 가능한 약한 참조다. roots개를 다시 큐에 넣으면 된다.
+		// Edges/Holds는 보유 참조가 있는 확정된 회수 대상이므로 끝까지 진행해야 한다.
+		// 작업 배열의 순서는 방문한 객체, 살아 있는 객체, 회수할 객체 순이다.
+		size_t roots = 0, cursor = 0, touched = 0, whiteBegin = 0, slot = 0;
+		// 부분 순회 중에는 인덱스만 보존하고 재할당될 수 있는 버킷 주소는 보존하지 않는다.
 		u32 version = 0;
 		bool entered = false;
 	};
 	CyclePass _pass;
+	bool Sweeping() const { return _pass.phase == CyclePass::Edges || _pass.phase == CyclePass::Holds; }
 	void AbortCyclePass();
 	u32 _dwLastIDVMWorker = 0;
 
@@ -1433,6 +1449,7 @@ public:
 	// 강제 호출은 중단된 탐색과 남은 후보를 모두 처리한다.
 	int CollectCycles(bool force = false);
 	NeoCore::CollectionStats GetCollectionStats() const;
+	void SetDeferredDestruction(bool enabled) { _deferDestruction = enabled; }
 	void SetCollectionBudget(int units) { _collectionBudget = units > 0 ? size_t(units) : 0; }
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
 	bool AnyEmptyPages() const

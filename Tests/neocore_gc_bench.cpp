@@ -114,6 +114,7 @@ Times Wide()
 {
     CNeoVM vm;
     vm.SetCollectionBudget(1024);
+    vm.SetDeferredDestruction(true);
     BoundaryValue parent = List(vm);
     for (int i = 0; i < 32768; ++i) {
         auto child = List(vm);

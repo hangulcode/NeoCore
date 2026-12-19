@@ -141,10 +141,20 @@ public:
     // 반환 포인터는 인스턴스를 소유하지 않는다. 파괴될 수 있는 호출을 거치면 ID로 다시 찾는다.
     Instance* FindInstance(std::uint64_t id) const;
     Debugger* GetDebugger();
+    // 같은 런타임의 모든 프로그램이 대기열과 설정을 공유한다. 매 프레임 인스턴스 수와
+    // 무관하게 한 번 CollectCycles(false), 그 뒤 TrimMemory(false)를 호출한다.
+    // 강제 정리 때도 같은 순서다. TrimMemory는 반환한 풀 페이지만 바이트로 센다.
     std::int64_t TrimMemory(bool force = false);
+    // 진행했으면 양수, 할 일이 없거나 재진입이면 0. 반환값은 해제된 객체 수가 아니다.
+    // true는 중단된 검사, 지연 파괴, 새로 등록된 후보까지 한 호출에서 처리한다.
     std::int64_t CollectCycles(bool force = false);
     CollectionStats GetCollectionStats() const;
+    // 기본 8192. 객체, 슬롯, 버킷 등 작업 단위이며 시간 상한은 아니다.
+    // 0 이하는 작업량 상한만 해제한다. 기존 후보 수 제한과 페이지 예산은 유지한다.
     void SetCollectionBudget(int units);
+    // 기본 false. true면 마지막 참조를 놓은 컬렉션과 클로저도 다음 수집 때 나눠 해제한다.
+    // 이후 false로 바꿔도 이미 쌓인 대기열은 남는다. 즉시 끝내려면 CollectCycles(true).
+    void SetDeferredDestruction(bool enabled);
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:
@@ -212,8 +222,10 @@ public:
     // force는 보유 시간과 호출당 페이지 예산을 무시하며 살아 있는 값을 해제하지 않는다.
     std::int64_t TrimMemory(bool force = false);
     std::int64_t CollectCycles(bool force = false);
+    // Runtime의 동일 API에 위임한다. 한 프로그램에서 바꾼 예산은 공유 VM 전체에 적용된다.
     CollectionStats GetCollectionStats() const;
     void SetCollectionBudget(int units);
+    void SetDeferredDestruction(bool enabled);
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:

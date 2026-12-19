@@ -196,6 +196,8 @@ public:
         NeoCore::Error error;
         runtime = NeoCore::Runtime::Create(*bindings, error);
         Require(bool(runtime), "cannot create runtime: " + error.message);
+        runtime->SetCollectionBudget(1024);
+        runtime->SetDeferredDestruction(true);
     }
 
     ~Scene()
@@ -252,6 +254,9 @@ public:
                     body.name + " trajectory differs at frame " + std::to_string(frame));
             }
         }
+        // 두 인스턴스가 쓰는 VM 하나에 프레임당 한 번의 예산만 준다.
+        runtime->CollectCycles(false);
+        runtime->TrimMemory(false);
     }
 
     void Verify()

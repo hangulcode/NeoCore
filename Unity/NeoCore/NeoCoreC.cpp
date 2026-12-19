@@ -258,6 +258,8 @@ int32_t NcSetLogHandler(NcLogCallback callback, void* userData, NcRelease releas
     }
     catch(...) { return 0; }
 }
+void NcProgramSetDeferredDestruction(NcProgram* program, int32_t enabled)
+{ try { if (program) program->value->SetDeferredDestruction(enabled != 0); } catch (...) {} }
 void NcProgramSetCollectionBudget(NcProgram* program, int32_t units)
 { try { if (program) program->value->SetCollectionBudget(units); } catch (...) {} }
 int32_t NcProgramHasPendingCollection(NcProgram* program)

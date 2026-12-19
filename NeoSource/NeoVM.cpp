@@ -1483,56 +1483,76 @@ struct VMFlagScope
 	~VMFlagScope() { flag = false; }
 };
 
+static BoundaryValue TakeDestroyHead(BoundaryValue& head)
+{
+	BoundaryValue next = head;
+	switch (next.GetType())
+	{
+	case VAR_MAP:       head = PopDestroy(next._tbl); break;
+	case VAR_LIST:      head = PopDestroy(next._lst); break;
+	case VAR_SET:       head = PopDestroy(next._set); break;
+	case VAR_COROUTINE: head = PopDestroy(next._cor); break;
+	case VAR_MODULE:    head = PopDestroy((CNeoVMWorker*)next._module); break;
+	case VAR_ASYNC:     head = PopDestroy(next._async); break;
+	case VAR_CLOSURE:   head = PopDestroy(next._closure); break;
+	default: assert(false); break;
+	}
+	return next;
+}
+
+void CNeoVM::DestroyOne(BoundaryValue next)
+{
+	++_collectionStats.destroyed;
+	switch (next.GetType())
+	{
+	case VAR_MAP:       FreeTable(next._tbl); break;
+	case VAR_LIST:      FreeList(next._lst); break;
+	case VAR_SET:       FreeSet(next._set); break;
+	case VAR_COROUTINE: FreeCoroutine(&next); break;
+	case VAR_MODULE:    FreeWorker((CNeoVMWorker*)next._module); break;
+	case VAR_ASYNC:     FreeAsync(&next); break;
+	case VAR_CLOSURE:   FreeClosure(next._closure); break;
+	default: assert(false); return;
+	}
+}
+
 void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
 {
-	// Free*의 순환 후보 분리 전에 객체 헤더를 재사용할 수 없다.
-	if (_bDrainingDestroyQueue)
+	// 참조 수가 0이 된 일반 객체는 기본적으로 동기 해제한다. 호스트가 지연을
+	// 선택했거나 순환 그룹에서 떨어진 자식만 별도 스택으로 넘긴다. 워커, 코루틴,
+	// 비동기 객체는 외부 수명 전환과 맞물리므로 지연 대상으로 등록하지 않는다.
+	const VAR_TYPE type = value.GetType();
+	const bool defer = !_isTearingDown && (_deferDestruction || Sweeping()) &&
+		(type == VAR_MAP || type == VAR_LIST || type == VAR_SET || type == VAR_CLOSURE);
+	if (_bDrainingDestroyQueue || defer)
 	{
+		BoundaryValue& head = defer ? _deferredHead : _destroyHead;
 		CancelCycleCandidate(value.GetType(), GetContainerObject(value));
 		bool pushed = false;
 		switch (value.GetType())
 		{
-		case VAR_MAP:       pushed = PushDestroy(value._tbl, _destroyHead); break;
-		case VAR_LIST:      pushed = PushDestroy(value._lst, _destroyHead); break;
-		case VAR_SET:       pushed = PushDestroy(value._set, _destroyHead); break;
-		case VAR_COROUTINE: pushed = PushDestroy(value._cor, _destroyHead); break;
-		case VAR_MODULE:    pushed = PushDestroy((CNeoVMWorker*)value._module, _destroyHead); break;
-		case VAR_ASYNC:     pushed = PushDestroy(value._async, _destroyHead); break;
-		case VAR_CLOSURE:   pushed = PushDestroy(value._closure, _destroyHead); break;
+		case VAR_MAP:       pushed = PushDestroy(value._tbl, head); break;
+		case VAR_LIST:      pushed = PushDestroy(value._lst, head); break;
+		case VAR_SET:       pushed = PushDestroy(value._set, head); break;
+		case VAR_COROUTINE: pushed = PushDestroy(value._cor, head); break;
+		case VAR_MODULE:    pushed = PushDestroy((CNeoVMWorker*)value._module, head); break;
+		case VAR_ASYNC:     pushed = PushDestroy(value._async, head); break;
+		case VAR_CLOSURE:   pushed = PushDestroy(value._closure, head); break;
 		default: return;
 		}
+		// 후보를 먼저 분리해야 같은 링크를 다음 파괴 대상에 안전하게 쓸 수 있다.
 		if (!pushed) return;
-		_destroyHead = value;
+		head = value;
+		if (defer) ++_collectionStats.pendingDestruction;
 		return;
 	}
 	VMFlagScope draining(_bDrainingDestroyQueue);
 	BoundaryValue next = value;
 	for (;;)
 	{
-		switch (next.GetType())
-		{
-		case VAR_MAP:       FreeTable(next._tbl); break;
-		case VAR_LIST:      FreeList(next._lst); break;
-		case VAR_SET:       FreeSet(next._set); break;
-		case VAR_COROUTINE: FreeCoroutine(&next); break;
-		case VAR_MODULE:    FreeWorker((CNeoVMWorker*)next._module); break;
-		case VAR_ASYNC:     FreeAsync(&next); break;
-		case VAR_CLOSURE:   FreeClosure(next._closure); break;
-		default: assert(false); return;
-		}
+		DestroyOne(next);
 		if (_destroyHead.GetType() == VAR_NONE) break;
-		next = _destroyHead;
-		switch (next.GetType())
-		{
-		case VAR_MAP:       _destroyHead = PopDestroy(next._tbl); break;
-		case VAR_LIST:      _destroyHead = PopDestroy(next._lst); break;
-		case VAR_SET:       _destroyHead = PopDestroy(next._set); break;
-		case VAR_COROUTINE: _destroyHead = PopDestroy(next._cor); break;
-		case VAR_MODULE:    _destroyHead = PopDestroy((CNeoVMWorker*)next._module); break;
-		case VAR_ASYNC:     _destroyHead = PopDestroy(next._async); break;
-		case VAR_CLOSURE:   _destroyHead = PopDestroy(next._closure); break;
-		default: assert(false); return;
-		}
+		next = TakeDestroyHead(_destroyHead);
 	}
 }
 
@@ -1683,7 +1703,10 @@ void CNeoVM::QueueContainerForCycleCheck(const BoundaryValue& source)
 		return;
 
 	const VAR_TYPE type = value.GetType();
-	if (!_isCollectingCycles && _pass.phase != CyclePass::Idle && GetCycleColorState(type, object))
+	// 이번에 이미 죽은 것으로 판정한 그룹 안의 간선은 끊는 동안 보유 참조가
+	// 남아 있다. 이 감소로 다시 후보를 만들면 다음 프레임에 죽은 객체를 방문한다.
+	if (Sweeping() && GetCycleCollectingFlag(type, object)) return;
+	if (!_isCollectingCycles && _pass.phase != CyclePass::Idle && !Sweeping() && GetCycleColorState(type, object))
 		AbortCyclePass();
 	// Module은 VM worker registry가 raw 포인터로 수명 전체를 소유한다. 순환
 	// 수집기가 회수할 대상이 아니며, FreeWorker가 유일한 정리 경로다.
@@ -1711,7 +1734,7 @@ void CNeoVM::CancelCycleCandidate(VAR_TYPE type, void* object)
 	if (object == nullptr)
 		return;
 
-	if (!_isCollectingCycles && _pass.phase != CyclePass::Idle && GetCycleColorState(type, object))
+	if (!_isCollectingCycles && _pass.phase != CyclePass::Idle && !Sweeping() && GetCycleColorState(type, object))
 		AbortCyclePass();
 	bool removed = false;
 	switch (type)
@@ -1876,6 +1899,9 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 			}
 		}
 
+		// 첫 탐색은 내부 참조 수를 세고 두 번째는 외부에서 닿는 객체를 표시한다.
+		// 두 탐색이 같은 필드 선택 규칙과 슬롯 커서를 써야 선별된 간선을 잃지 않는다.
+		// entered는 객체 방문만으로 예산을 다 쓴 경우에도 다음에 첫 슬롯부터 읽게 한다.
 		auto walk = [&](bool gray) -> bool
 		{
 			while (_pass.cursor < _cycleWorkList.size())
@@ -2010,175 +2036,210 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 		GetCycleScratchRefCount(value.GetType(), object) = 0;
 	}
 
-	if (whiteBegin == whiteEnd)
-		return processed;
-
-	auto releaseVar = [this](BoundaryValue& value)
+	if (whiteBegin != whiteEnd)
 	{
-		if (value.IsContainerType())
-		{
-			const VAR_TYPE type = value.GetType();
-			void* object = GetContainerObject(value);
-			if (object != nullptr && GetCycleCollectingFlag(type, object))
-			{
-				--GetContainerRefCountRef(type, object);
-				value.ClearType();
-				return;
-			}
-		}
-		Var_Release(&value);
-	};
-
-	auto releaseSlot = [&](ValueRef slot)
-	{
-		BoundaryValue value(slot);
-		releaseVar(value);
-		slot.ClearType();
-	};
-
-	// 모든 white 객체가 살아 있는 상태에서만 소유 간선을 제거한다. 이 단계가 끝나면
-	// 컨테이너 사이에 dangling pointer가 남지 않으므로 이후에는 기존 Free*를 써도 된다.
-	//
-	// 이 루프만 _cycleWorkList 원소를 참조로 잡는다(다른 루프는 전부 복사한다). 아래
-	// releaseVar 가 도는 Var_Release -> QueueContainerForDestroy/QueueContainerForCycleCheck
-	// 경로는 _destroyHead 와 후보 intrusive 링크만 건드리고 _cycleWorkList 에는
-	// push 하지 않으며, 재진입은 _isCollectingCycles 가 막는다. 그래서 여기서는
-	// 재할당이 일어나지 않는다 — 이 루프 안에서 워크리스트에 뭔가 넣게 되면
-	// owner 가 즉시 dangling 이 되므로, 그때는 복사로 바꿔야 한다.
-	for (size_t i = whiteBegin; i < whiteEnd; ++i)
-	{
-		BoundaryValue& owner = _cycleWorkList[i];
-		switch (owner.GetType())
-		{
-		case VAR_MAP:
-		{
-			MapInfo* map = owner._tbl;
-			for (int i = 0; i < map->_BucketCapa; ++i)
-			{
-				MapNode& node = map->_Bucket[i];
-				if (IsMapNodeUsed(node) && node.data)
-				{
-					releaseSlot(map->Key(node.data));
-					releaseSlot(map->Value(node.data));
-				}
-			}
-			break;
-		}
-		case VAR_LIST:
-		{
-			ListInfo* list = owner._lst;
-			for (int i = 0; i < list->_itemCount; ++i)
-				releaseSlot(list->At(i));
-			break;
-		}
-		case VAR_SET:
-		{
-			SetInfo* set = owner._set;
-			for (int i = 0; i < set->_BucketCapa; ++i)
-			{
-				SetNode& node = set->_Bucket[i];
-				if (IsSetNodeUsed(node) && node.data)
-					releaseSlot(set->Key(node.data));
-			}
-			break;
-		}
-		case VAR_COROUTINE:
-		{
-			CoroutineInfo* coroutine = owner._cor;
-			ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, VAR_TYPE type)
-			{
-				BoundaryValue value(ValueRef(slot, type));
-				releaseVar(value);
-				slot->_int = 0;
-			});
-			releaseVar(coroutine->_function);
-			if (coroutine->_activeClosure)
-			{
-				BoundaryValue active(VAR_CLOSURE);
-				active._closure = coroutine->_activeClosure;
-				releaseVar(active);
-				coroutine->_activeClosure = nullptr;
-			}
-			for (int i = 0; i < (int)coroutine->m_sClosureCallStack.size(); ++i)
-			{
-				SClosureCallState& state = coroutine->m_sClosureCallStack[i];
-				if (state._closure == nullptr)
-					continue;
-				BoundaryValue active(VAR_CLOSURE);
-				active._closure = state._closure;
-				releaseVar(active);
-				state._closure = nullptr;
-			}
-			coroutine->m_sClosureCallStack.clear();
-			break;
-		}
-		case VAR_MODULE:
-		{
-			CNeoVMWorker* worker = (CNeoVMWorker*)owner._module;
-			for (std::size_t i = 0; i < worker->m_sVarGlobal.size(); ++i)
-            {
-                ValueRef slot(worker->m_sVarGlobal.data() + i, worker->_pProgram->globalTypes[i]);
-                BoundaryValue value(slot);
-                releaseVar(value);
-                slot.ClearType();
-            }
-			break;
-		}
-		case VAR_ASYNC:
-			releaseVar(owner._async->_LockReferance);
-			releaseVar(owner._async->_callback);
-			break;
-		case VAR_CLOSURE:
-			for (size_t i = 0; i < owner._closure->_captures.size(); ++i)
-            {
-                ValueRef slot = owner._closure->Capture(i);
-                BoundaryValue value(slot);
-                releaseVar(value);
-                slot.ClearType();
-            }
-			break;
-		default:
-			break;
-		}
-	}
-
-	// 내부 간선이 모두 사라진 뒤 hold를 반납한다. 이제 각 객체는 안전하게 기존
-	// 파괴 큐를 통해 Free*/Confer 경로로 들어간다.
-	for (size_t i = whiteBegin; i < whiteEnd; ++i)
-	{
-		BoundaryValue value = _cycleWorkList[i];
-		void* object = GetContainerObject(value);
-		GetCycleCollectingFlag(value.GetType(), object) = false;
-		if (--GetContainerRefCountRef(value.GetType(), object) <= 0)
-			QueueContainerForDestroy(value);
-		else
-			QueueContainerForCycleCheck(value);
+		_pass.phase = CyclePass::Edges;
+		_pass.cursor = whiteBegin;
+		_pass.whiteBegin = whiteBegin;
+		FinishSweep(work);
 	}
 	return processed;
 }
 
+// 순환 그룹과 지연 파괴가 같은 슬롯 해제 경로를 쓴다. 버킷을 반납하거나
+// 슬롯을 비운 뒤에만 커서를 옮긴다. 마지막 Free*는 빈 저장소만 반납한다.
+bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
+{
+	auto endOfSlice = [&](size_t count)
+	{
+		const size_t n = std::min(work, count - cursor);
+		work -= n;
+		return cursor + n;
+	};
+	switch (owner.GetType())
+	{
+	case VAR_MAP:
+	{
+		MapInfo* map = owner._tbl;
+		const size_t count = map->_itemCount ? map->_BucketCapa : 0;
+		const size_t end = endOfSlice(count);
+		for (; cursor < end; ++cursor)
+		{
+			MapNode& node = map->_Bucket[cursor];
+			if (!node.data) continue;
+			map->FreeNodeData(node.data);
+			map->ClearNode(node);
+		}
+		if (cursor < count) return false;
+		map->_itemCount = 0;
+		break;
+	}
+	case VAR_LIST:
+	{
+		ListInfo* list = owner._lst;
+		const RecordLayout* record = list->_layout.record.get();
+		const size_t count = record ? record->owned.size() : list->PlainElements() ? 0 : list->_itemCount;
+		const size_t end = endOfSlice(count);
+		for (; cursor < end; ++cursor)
+			Var_Release(list->At(record ? record->owned[cursor] : static_cast<int>(cursor)));
+		if (cursor < count) return false;
+		list->_itemCount = 0;
+		list->_layout.record.reset();
+		break;
+	}
+	case VAR_SET:
+	{
+		SetInfo* set = owner._set;
+		const size_t count = set->_itemCount ? set->_BucketCapa : 0;
+		const size_t end = endOfSlice(count);
+		for (; cursor < end; ++cursor)
+		{
+			SetNode& node = set->_Bucket[cursor];
+			if (!node.data) continue;
+			set->FreeNodeData(node.data);
+			set->ClearNode(node);
+		}
+		if (cursor < count) return false;
+		set->_itemCount = 0;
+		break;
+	}
+	case VAR_COROUTINE:
+	{
+		// 저장된 실행 창과 클로저 스택은 한 단위로 정리한다. 네이티브 루트를
+		// 만난 탐색은 예산을 풀어 이 경로가 프레임 경계에서 중단되지 않게 한다.
+		CoroutineInfo* coroutine = owner._cor;
+		ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, VAR_TYPE type)
+		{
+			BoundaryValue value(ValueRef(slot, type));
+			Var_Release(&value);
+			slot->_int = 0;
+		});
+		Var_Release(&coroutine->_function);
+		if (coroutine->_activeClosure)
+		{
+			BoundaryValue active(VAR_CLOSURE);
+			active._closure = coroutine->_activeClosure;
+			Var_Release(&active);
+			coroutine->_activeClosure = nullptr;
+		}
+		for (int i = 0; i < (int)coroutine->m_sClosureCallStack.size(); ++i)
+		{
+			SClosureCallState& state = coroutine->m_sClosureCallStack[i];
+			if (state._closure == nullptr)
+				continue;
+			BoundaryValue active(VAR_CLOSURE);
+			active._closure = state._closure;
+			Var_Release(&active);
+			state._closure = nullptr;
+		}
+		coroutine->m_sClosureCallStack.clear();
+		break;
+	}
+	case VAR_ASYNC:
+		Var_Release(&owner._async->_LockReferance);
+		Var_Release(&owner._async->_callback);
+		break;
+	case VAR_CLOSURE:
+	{
+		ClosureInfo* closure = owner._closure;
+		const size_t end = endOfSlice(closure->_captures.size());
+		for (; cursor < end; ++cursor) Var_Release(closure->Capture(cursor));
+		if (cursor < closure->_captures.size()) return false;
+		closure->_captures.clear();
+		break;
+	}
+	default: assert(false); break;
+	}
+	cursor = 0;
+	return true;
+}
+
+// 모든 내부 간선을 끊을 때까지 임시 참조를 유지한다. 다음 프레임에 다시
+// 들어와도 이미 처리한 객체는 처음부터 방문하지 않는다.
+void CNeoVM::FinishSweep(size_t& work)
+{
+	if (_pass.phase == CyclePass::Edges)
+	{
+		while (_pass.cursor < _cycleWorkList.size())
+		{
+			if (!work || !ReleaseSlice(_cycleWorkList[_pass.cursor], _pass.slot, work)) return;
+			if (work) --work;
+			++_pass.cursor;
+		}
+		_pass.cursor = _pass.whiteBegin;
+		_pass.phase = CyclePass::Holds;
+	}
+	while (_pass.cursor < _cycleWorkList.size())
+	{
+		if (!work) return;
+		--work;
+		BoundaryValue value = _cycleWorkList[_pass.cursor++];
+		void* object = GetContainerObject(value);
+		GetCycleCollectingFlag(value.GetType(), object) = false;
+		if (--GetContainerRefCountRef(value.GetType(), object) <= 0)
+			DestroyOne(value);
+		else
+			QueueContainerForCycleCheck(value);
+	}
+	_pass = CyclePass();
+	_cycleWorkList.clear();
+}
+
+// 부모를 처리하는 도중에 자식이나 다른 호스트 값이 스택에 추가될 수 있다.
+// 중단한 부모는 스택 밖에 따로 두므로 새 항목이 그 부모의 커서를 물려받지 않는다.
+// pendingDestruction은 현재 처리 중인 부모까지 포함하며 실제 반환 직전에만 줄인다.
+void CNeoVM::DrainDeferred(size_t& work)
+{
+	while (work && _collectionStats.pendingDestruction)
+	{
+		if (_deferredOwner.GetType() == VAR_NONE)
+			_deferredOwner = TakeDestroyHead(_deferredHead);
+		if (!ReleaseSlice(_deferredOwner, _deferredSlot, work)) return;
+		if (work) --work;
+		BoundaryValue value = _deferredOwner;
+		_deferredOwner.ClearType();
+		--_collectionStats.pendingDestruction;
+		DestroyOne(value);
+	}
+}
+
 int CNeoVM::CollectCycles(bool force)
 {
-	if (_isTearingDown || _isCollectingCycles || (_cycleCandidateCount == 0 && _pass.phase == CyclePass::Idle))
+	if (_isTearingDown || _isCollectingCycles || _bDrainingDestroyQueue ||
+		(!_cycleCandidateCount && _pass.phase == CyclePass::Idle && !_collectionStats.pendingDestruction))
 		return 0;
 	VMFlagScope collectingScope(_isCollectingCycles);
-
 	size_t work = force || !_collectionBudget ? SIZE_MAX : _collectionBudget;
 	int processedTotal = 0;
 	do
 	{
-		const size_t total = _cycleCandidateCount;
-		const size_t budget = force ? total : std::max<size_t>(16, (total + 49) / 50);
-		const int processed = CollectUnreachableCycleCandidates(budget, work);
-		_collectionStats.candidates += processed;
-		processedTotal += processed;
-	} while (force && _cycleCandidateCount != 0);
+		// 중단된 탐색이 들고 있는 약한 포인터는 파괴 대기열의 자식일 수 있다.
+		// 탐색을 마칠 때까지 그 대기열을 건드리지 않는다. 새 작업끼리는 차례를
+		// 교대하고, force만 다른 작업이나 새로 생긴 후보까지 같은 호출에서 비운다.
+		if (Sweeping())
+			FinishSweep(work);
+		else if (_pass.phase == CyclePass::Idle && _collectionStats.pendingDestruction &&
+			(!_cycleCandidateCount || !_preferGraph))
+		{
+			_preferGraph = true;
+			DrainDeferred(work);
+		}
+		else
+		{
+			_preferGraph = false;
+			const size_t total = _cycleCandidateCount;
+			const size_t budget = force ? total : std::max<size_t>(16, (total + 49) / 50);
+			const int processed = CollectUnreachableCycleCandidates(budget, work);
+			_collectionStats.candidates += processed;
+			processedTotal += processed;
+		}
+	} while (force && (_cycleCandidateCount || _pass.phase != CyclePass::Idle ||
+		_collectionStats.pendingDestruction));
 
-	if (_pass.phase == CyclePass::Idle) PublishAllocStats();
+	if (_pass.phase == CyclePass::Idle || Sweeping()) PublishAllocStats();
 	// 이어서 처리한 호출도 기존 while (CollectCycles(false)) 루프를 전진시킨다.
 	return processedTotal ? processedTotal : 1;
 }
-
 
 FunctionPtr* CNeoVM::FunctionPtrAlloc(FunctionPtr* pOld)
 {
@@ -2362,7 +2423,6 @@ CNeoVM::~CNeoVM()
 	// 남았다는 이유로 순환 후보를 만들지 말고, 아래 live registry sweep으로
 	// 모든 컨테이너를 강제 제거한다.
 	_isTearingDown = true;
-	if (_pass.phase != CyclePass::Idle) AbortCyclePass();
 	_job_end = true;
 	{
 		std::lock_guard<std::mutex> lock(_httpCancellationMutex);
@@ -2375,6 +2435,13 @@ CNeoVM::~CNeoVM()
 		delete _job;
 		_job = nullptr;
 	}
+	// 비동기 작업이 멈춘 후, 소유 워커와 풀은 아직 살아 있을 때 정리한다.
+	// 탐색 중이면 약한 목록을 버릴 수 있지만, 내부 간선을 일부 지운 그룹은
+	// 원상 복구할 수 없다. 남은 간선과 보유 참조를 반드시 순서대로 정리한다.
+	size_t unlimited = SIZE_MAX;
+	if (Sweeping()) FinishSweep(unlimited);
+	else if (_pass.phase != CyclePass::Idle) AbortCyclePass();
+	DrainDeferred(unlimited);
 	// 후보는 객체 자신이 들고 있는 intrusive 링크다. 실제 객체를 정리하기 전에
 	// 모두 unlink해 뒤따르는 Free*가 이미 비워진 큐를 다시 건드리지 않게 한다.
 	ClearCycleCandidates();

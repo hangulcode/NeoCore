@@ -68,9 +68,11 @@ static void demo(const char* path)
     status(result, NC_COMPLETED);
     require(program != NULL, "typed demo compiles");
     require(NcGetAbiVersion() == NEOCORE_C_ABI_VERSION, "matching collection API");
+    NcProgramSetDeferredDestruction(program, 1);
     NcProgramSetCollectionBudget(program, 16);
     NcProgramCollectCycles(program, 1);
     require(!NcProgramHasPendingCollection(program), "forced collection");
+    NcProgramSetDeferredDestruction(program, 0);
     NcProgramSetCollectionBudget(program, 0);
     NcResultDestroy(result);
     first = NcInstanceCreate(program, &result);

@@ -55,6 +55,10 @@ NC_API NcProgram* NcCompileWithOptions(const char* source, uint32_t sourceLength
     const char* sourceName, uint32_t nameLength, int32_t debug, const NcOptions* options, NcResult** result);
 NC_API void NcProgramDestroy(NcProgram* program);
 NC_API int64_t NcProgramTrimMemory(NcProgram* program, int32_t force);
+// VM 단위 설정이다. 지연 파괴는 기본 해제 상태이며, 작업량 기본값은 8192다.
+// 매 프레임 NcProgramCollectCycles(program, 0) 다음 NcProgramTrimMemory(program, 0)을 호출한다.
+// 종료 시에는 두 함수의 force에 1을 전달한다. 잔여 작업은 중단된 순회와 지연 파괴도 포함한다.
+NC_API void NcProgramSetDeferredDestruction(NcProgram* program, int32_t enabled);
 NC_API void NcProgramSetCollectionBudget(NcProgram* program, int32_t units);
 NC_API int32_t NcProgramHasPendingCollection(NcProgram* program);
 NC_API int64_t NcProgramCollectCycles(NcProgram* program, int32_t force);

@@ -4,6 +4,18 @@ This console sample connects a checked `.nc` script to a small C++ world. It run
 without graphics or timers and verifies shared compilation, independent script
 instances, frame/event dispatch, suspension, and object-ID validation.
 
+## Frame cleanup
+
+The host in [main.cpp](main.cpp) sets a 1,024-unit allowance once on the
+shared runtime and opts into deferred destruction. After updating every
+instance, the frame loop advances collection once and then trims empty pages.
+[replay.cpp](replay.cpp) uses the same order for all 120 recorded frames.
+Calling the collector inside the instance loop would multiply the allowance
+by the number of objects. On scene unload the host releases its subscriptions
+and instances before forcing collection and trimming. See the
+[VM collection guide](../../../docs/GarbageCollection.md) for budget units,
+lifetime changes and cases that can exceed an allowance.
+
 ## Build and run
 
 From the repository root:

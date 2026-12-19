@@ -87,7 +87,8 @@ inherited dynamic bytecode.
 
 `--pooltrim-check` uses smaller allocations and a short hold-time wait to check
 forced, delayed, and incremental reclamation. It also drains a detached
-cycle in several calls. The `cycle` sample reports how many collection steps
+cycle in several calls and checks that deferred destruction releases a wide
+record list over multiple steps. The `cycle` sample reports how many collection steps
 its graph needed. It does not measure trimming time or
 run the manual mode's idle-call timing loop. Both untimed check modes also accept
 `--debug`.

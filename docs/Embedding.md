@@ -141,7 +141,11 @@ values. Allocation statistics are process-wide rather than per-instance.
 
 `CollectCycles(false)` can resume inside a graph. `SetCollectionBudget` adjusts
 the work per call. `GetCollectionStats().HasPendingWork()` includes an unfinished
-pass even when there are no queued roots. See [VM collection](GarbageCollection.md).
+pass even when there are no queued roots. Enable `SetDeferredDestruction(true)`
+only if the host regularly advances collection and can delay final resource
+release. Trimming returns empty pages independently. A scene change normally
+calls `CollectCycles(true)` before `TrimMemory(true)` after releasing host
+handles. See the [scheduling example and counter definitions](GarbageCollection.md).
 
 ## Compile-time definitions
 

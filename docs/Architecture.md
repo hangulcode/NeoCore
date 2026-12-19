@@ -163,8 +163,10 @@ table and no high-water sweep.
 `NeoLib.cpp` implements the built-in API bodies; its body table is generated from `NeoCoreApiTable.inc` and indexed by the loader-bound API number.
 `NeoJson.cpp`, `NeoTime.cpp`, `NeoRegex.cpp` (vendored PCRE2) and `NeoHttp.h`
 (through a host-supplied `IHttpTransport`) back the library modules. Heap objects
-are reference counted; containers that can form cycles are tracked, `CollectCycles`
-frees unreachable groups, and `TrimMemory` returns empty pool pages to the system.
+are reference counted. Containers that can form cycles are tracked.
+`CollectCycles` resumes graph inspection and destruction across host calls.
+`TrimMemory` returns empty pool pages. See [VM collection](GarbageCollection.md)
+for ownership during suspension, work budgets and forced cleanup.
 
 ## 6. Values and storage
 

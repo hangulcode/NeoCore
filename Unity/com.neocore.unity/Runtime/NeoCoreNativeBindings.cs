@@ -11,6 +11,7 @@ namespace NeoCore.Unity
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint NcGetAbiVersion();
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcFindFunction(IntPtr program, byte[] name, uint length);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int NcOptionsDefine(IntPtr options, byte[] name, uint nameLength, int kind, byte[] text, uint textLength);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern void NcProgramSetDeferredDestruction(IntPtr program, int enabled);
         [DllImport(Library, CallingConvention = Convention)] internal static extern void NcProgramSetCollectionBudget(IntPtr program, int units);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int NcProgramHasPendingCollection(IntPtr program);
         [DllImport(Library, CallingConvention = Convention)] internal static extern long NcProgramCollectCycles(IntPtr program, int force);

@@ -103,7 +103,17 @@ inline int RunPoolTrim(bool debug, bool measure)
     PrintPool("start");
     if (!Call(*program, "Build", count, buildArguments)) return 1;
     const std::int64_t peak = PrintPool("after build");
+    program->SetDeferredDestruction(true);
     if (!Call(*program, "Drop", 0)) return 1;
+    int releases = 0;
+    while (program->GetCollectionStats().HasPendingWork() && releases < 10000)
+    {
+        program->CollectCycles(false);
+        ++releases;
+    }
+    if (releases < 2 || program->GetCollectionStats().HasPendingWork()) return 1;
+    std::printf("[destroy] steps=%d\n", releases);
+    program->SetDeferredDestruction(false);
     const std::int64_t dropped = PrintPool("after drop");
 
     program->SetEmptyPageHoldSeconds(5.0f);

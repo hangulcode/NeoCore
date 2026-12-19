@@ -81,13 +81,14 @@ struct SetInfo : AllocBase
 
 	bool ToList(std::vector<ValueRef>& lst);
 	inline int		GetCount() { return _itemCount; }
-	// 한 번이라도 컨테이너 자식을 저장했으면 pool 재대여 전까지 유지한다.
+	// 비워지기 전까지 컨테이너 자식이 있을 수 있다.
 	NEOS_FORCEINLINE void MarkContainerChild() { _cycleState._mayContainContainerChild = true; }
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크.
 	CycleState<SetInfo> _cycleState;
 
 private:
+	friend class CNeoVM;
 	void ClearNode(SetNode& node);
 	SetData* AllocNodeData();
 	void FreeNodeData(SetData* data);

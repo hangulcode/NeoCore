@@ -29,6 +29,7 @@ struct Error;
 // 기존 공개 인자 접근자의 동적 변환은 수행하지 않으므로 호출자가 정확한 타입을 보장한다.
 namespace NeoCoreBackend
 {
+void SetDeferredDestruction(NeoScript::IRuntime& runtime, bool enabled);
 void SetCollectionBudget(NeoScript::IRuntime& runtime, int units);
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime);
 // 호스트가 보관하는 값은 프로그램 수명을 붙들며 VM 참조를 독립적으로 소유한다.

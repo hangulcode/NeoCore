@@ -126,8 +126,10 @@ internal static class ManagedSmoke
                 for(int i=0;i<80;++i) DropTemporary(instance);
                 GC.Collect(); GC.WaitForPendingFinalizers(); NeoCore.Unity.Resources.Drain();
                 program.SetCollectionBudget(16);
+                program.SetDeferredDestruction(true);
                 program.CollectCycles(true);
                 Require(!program.HasPendingCollection,"forced collection");
+                program.SetDeferredDestruction(false);
                 program.SetCollectionBudget(0);
                 program.TrimMemory(true);
                 long after=NeoCore.Unity.Resources.AllocationStat(2);

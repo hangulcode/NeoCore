@@ -89,7 +89,7 @@ struct ListInfo : AllocBase
 //	bool NextNode(CollectionIterator&);
 
 	inline int		GetCount() { return _itemCount; }
-	// 한 번이라도 컨테이너 자식을 저장했으면 pool 재대여 전까지 유지한다.
+	// 비워지기 전까지 컨테이너 자식이 있을 수 있다.
 	NEOS_FORCEINLINE void MarkContainerChild() { _cycleState._mayContainContainerChild = true; }
 	bool GetValue(int idx, ValueRef pValue);
 	ValueRef GetValue(int idx);

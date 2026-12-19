@@ -242,6 +242,7 @@ variable snapshots. Details: [Embedding](docs/Embedding.md),
 | [Typed host bindings](docs/HostBindings.md) | C++ schema, object IDs, property calls, and lifetime/reentry contract |
 | `NeoSource/NeoCore.h`, `neocore` | Static frontend entry points |
 | [Script authoring](docs/ScriptAuthoring.md), [API](docs/API.md) | `.nc` syntax, checked library surface, and examples |
+| [VM collection](docs/GarbageCollection.md) | Scheduling, ownership, deferred destruction, per-VM counters and measurements |
 | [Embedding](docs/Embedding.md), [Unity](docs/Unity.md) | C++ hosting, typed C ABI, and Unity integration |
 | [Unity package](Unity/NeoCore/README.md) | Managed values, schemas/callbacks, images, module and HTTP adapters |
 | [Visual Studio grammar installer](Tools/visual-studio/install-grammar.ps1) | Run `pwsh -File Tools/visual-studio/install-grammar.ps1` from the repository root, then reopen any `.nc` tabs for syntax highlighting. |

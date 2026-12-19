@@ -41,6 +41,125 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void ChangedGraph()
+{
+    // 작은 예산으로 시작해 참조 감소와 새 외부 소유권이 서로 다른 호출에 생기게 한다.
+    CNeoVM vm;
+    vm.SetCollectionBudget(3);
+    auto a = List(vm), b = List(vm);
+    Check(a._lst->InsertLast(&b) && b._lst->InsertLast(&a), "cross links");
+    vm.QueueContainerForCycleCheck(a);
+    vm.CollectCycles(false);
+    vm.Var_Release(&b);
+    Check(!vm.GetCollectionStats().inProgress, "cancel touched child before reuse");
+    vm.CollectCycles(false);
+    BoundaryValue held;
+    vm.Move(&held, a._lst->At(0));
+    vm.CollectCycles(true);
+    Check(Lists(vm) == 2 && held._lst->At(0)->_lst == a._lst, "new external owner");
+    vm.Var_Release(&a);
+    vm.Var_Release(&held);
+    vm.CollectCycles(true);
+    Check(!Lists(vm), "late owner dropped");
+
+}
+
+void FailedContinuation()
+{
+    CNeoVM vm;
+    auto root = List(vm);
+    Check(root._lst->InsertLast(&root), "retry self");
+    for (int i = 0; i < 128; ++i) {
+        auto child = List(vm);
+        Check(root._lst->InsertLast(&child) && child._lst->InsertLast(&root), "retry children");
+        vm.Var_Release(&child);
+    }
+    vm.Var_Release(&root);
+    vm.SetCollectionBudget(1);
+    vm.CollectCycles(false);
+    Check(vm.GetCollectionStats().inProgress, "retry resumed");
+    bool interrupted = false;
+    failAfter = 0;
+    try { vm.CollectCycles(true); } catch (const std::bad_alloc&) { interrupted = true; }
+    failAfter = -1;
+    Check(interrupted && vm.GetCollectionStats().pendingCandidates, "retry fault injected");
+    vm.CollectCycles(true);
+    Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "retry after continuation");
+}
+
+void Deferred()
+{
+    CNeoVM vm;
+    vm.SetCollectionBudget(32);
+    vm.SetDeferredDestruction(true);
+    auto parent = List(vm);
+    for (int i = 0; i < 2048; ++i) {
+        auto child = List(vm);
+        Check(parent._lst->InsertLast(&child), "deferred append");
+        vm.Var_Release(&child);
+    }
+    failAfter = 0;
+    vm.Var_Release(&parent);
+    Check(failAfter == 0, "no deferred enqueue allocation");
+    failAfter = -1;
+    Check(vm.GetCollectionStats().pendingDestruction == 1 && Lists(vm) == 2049, "only parent queued");
+    vm.CollectCycles(false);
+    Check(vm.GetCollectionStats().pendingDestruction == 33 && Lists(vm) == 2049, "parent suspended");
+    int calls = 1;
+    while (vm.GetCollectionStats().HasPendingWork()) {
+        const auto before = vm.GetCollectionStats().destroyed;
+        Check(vm.CollectCycles(false) && ++calls < 512, "progress");
+        Check(vm.GetCollectionStats().destroyed - before <= 32, "bounded destruction");
+        if (calls % 17 == 0) vm.CollectEmptyPages(true);
+    }
+    Check(calls > 64 && Lists(vm) == 0, "deferred drain");
+
+    BoundaryValue m(VAR_MAP), set(VAR_SET);
+    m._tbl = vm.TableAlloc(100, MapLayout(VAR_INT, VAR_LIST)); ++m._tbl->_refCount;
+    set._set = vm.SetAlloc(VAR_INT); ++set._set->_refCount;
+    for (int i = 0; i < 300; ++i) {
+        auto child = List(vm);
+        BoundaryValue key(static_cast<NS_INT>(i));
+        Check(m._tbl->Insert(&key, &child) && set._set->Insert(&key), "hash values");
+        vm.Var_Release(&child);
+    }
+    vm.Var_Release(&m);
+    vm.CollectCycles(false);
+    vm.Var_Release(&set);
+    vm.CollectEmptyPages(true);
+    vm.CollectCycles(true);
+    Check(!vm.GetCollectionStats().HasPendingWork() && !Lists(vm) &&
+        !NeoCore::GetAllocationStats().maps && !NeoCore::GetAllocationStats().sets, "hash drain");
+}
+
+void SweepLifetime()
+{
+    for (int mode = 0; mode < 3; ++mode) {
+        CNeoVM vm;
+        vm.SetCollectionBudget(7);
+        auto v = List(vm);
+        for (int i = 0; i < 5000; ++i) Check(v._lst->InsertLast(&v), "sweep ring");
+        vm.Var_Release(&v);
+        for (int i = 0; i < 1000 && !vm.GetCollectionStats().unreachable; ++i)
+            vm.CollectCycles(false);
+        Check(vm.GetCollectionStats().unreachable == 1 && vm.GetCollectionStats().inProgress,
+            "suspend white edge release");
+        vm.CollectEmptyPages(true);
+        vm.SetDeferredDestruction(true);
+        auto root = List(vm);
+        vm.Var_Release(&root);
+        if (mode == 1) {
+            vm.CollectCycles(true);
+            Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "forced sweep");
+        } else if (mode == 2) {
+            int steps = 0;
+            while (vm.CollectCycles(false)) Check(++steps < 1000, "sweep finishes");
+            Check(steps > 500 && !Lists(vm), "sweep spread across calls");
+        }
+    }
+    Check(!NeoCore::GetAllocationStats().lists, "shutdown while paused");
+}
+
 void DefaultSlices()
 {
     CNeoVM vm;
@@ -258,6 +377,10 @@ void Destroy()
 }
 int main()
 {
+    FailedContinuation();
+    ChangedGraph();
+    Deferred();
+    SweepLifetime();
     DefaultSlices();
     Slices();
     Scratch();
