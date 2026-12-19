@@ -1129,7 +1129,7 @@ Supported methods are:
 | `reserve(capacity)` | `void` | Reserves storage without changing length. |
 | `clear()` | `void` | Removes all elements, leaving an empty array. |
 | `clone()` | Same array type | Creates an independent container with the same elements and saved fill value. |
-| `copy_from(src, srcStart, dstStart, count)` | `void` | Copies a range from an array of the same declared type into existing elements. Overlapping ranges use the original source values. |
+| `copy_from(source, sourceStart, destinationStart, count)` | `void` | Copies a range from an array of the same declared type into existing elements. Overlapping ranges use the original source values. |
 | `fill(value)` | `void` | Replaces existing elements without changing length or the saved fill value. |
 | `find(value)` | `int` | Returns the first matching zero-based index, or `-1` if absent, including in an empty array. |
 | `contains(value)` | `bool` | Returns whether a matching element exists. |

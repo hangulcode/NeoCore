@@ -302,6 +302,7 @@ HostBindingId HostSchema::AddEvent(TypeId owner, const std::string& eventName, T
     binding.returnType = types_.Void();
     binding.parameters.push_back(types_.String());
     binding.parameters.push_back(callbackType);
+    binding.parameterNames = {"eventName", "callback"};
     binding.eventName = eventName;
     bindings_.push_back(binding);
     return binding.id;

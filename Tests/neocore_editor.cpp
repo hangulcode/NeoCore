@@ -41,7 +41,7 @@ static void Receivers()
     }
     Check(Detail(Query("map<string,int> m;m.keys()."), "append").find("string value") != std::string::npos, "map keys");
     Check(Detail(Query("list<list<int>> a;a[0]."), "pop") == "int list.pop()", "pop");
-    Check(Detail(Query("array32<int> a;a.clone()."), "copy_from").find("array32<int> src") != std::string::npos, "Self");
+    Check(Detail(Query("array32<int> a;a.clone()."), "copy_from").find("array32<int> source") != std::string::npos, "Self");
     Check(Detail(Query("list<int> a;a."), "sort").find("fn(int, int) -> bool") != std::string::npos, "comparator");
     auto c = Query("map<string,int> m;m.try_get(\"id\", ", true);
     Check(c.activeParameter == 1 && c.signature.parameters.at(1) == "out int value", "out");
@@ -53,6 +53,9 @@ static void Receivers()
 
 static void CollectionConstructors()
 {
+    Check(Query("array32<float> a; a.copy_from(", true).signature.parameters ==
+        std::vector<std::string>{"array32<float> source", "int sourceStart", "int destinationStart", "int count"},
+        "array copy argument names");
     Check(Query("array<float>(", true).signature.detail == "array<float>(int size = 0, float fill = 0.0)", "array signature");
     const auto a = Query("void Run(){array32<int> pixels = array32<int>(128, ", true);
     Check(a.signature.name == "array32" && a.activeParameter == 1 &&
@@ -124,8 +127,12 @@ static void Host()
     Check(schema.AddMethod(scene, "Find", node, {types.String()}, {"name"}) &&
         schema.AddProperty(node, "Name", types.String()), "members");
     Check(schema.AddMethod(node, "Get", types.Bool(), {types.Int()}, {"v"}, {ApiParameterMode::Out}) != 0, "host out");
+    Check(schema.AddEvent(node, "OnReady", types.FunctionOf(types.Void(), {})) != 0, "host event");
     StaticEditorInputs inputs;
     inputs.host = &schema;
+    const auto event = Query("Services.Scene.Find(\"Tree\").AddEvent(", true, inputs);
+    Check(event.signature.parameters == std::vector<std::string>{"string eventName", "fn() -> void callback"},
+        "event argument names");
     Check(Detail(Query("Services.Scene.", false, inputs), "Find") == "GameObject Services.Scene.Find(string name)", "Find");
     Check(Query("Services.Scene.Find(", true, inputs).signature.parameters.at(0) == "string name", "Find argument");
     const std::string path = "Services.Scene.Find(\"Tree\").";

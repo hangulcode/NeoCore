@@ -457,7 +457,7 @@ def check_invalid_positions(client, uri):
             result = request(client, "textDocument/" + method, params)
             assert (not result["items"] if method == "completion" else result is None), (params, method, result)
     hover = at(client, uri, "hover", source, "print(1)", "print")
-    assert "print(scalar value, scalar second (optional))" in hover["contents"]["value"], hover
+    assert "print(scalar value, scalar secondValue (optional))" in hover["contents"]["value"], hover
 
 
 def check_shared_module_read(client, root):
@@ -508,7 +508,7 @@ def check_editor_api(client, root):
     info = after(client, uri, "signatureHelp", source, 'append("id",')
     assert info and info["activeParameter"] == 1 and "int index" in info["signatures"][0]["label"], info
     assert query("list<list<int>> groups; groups[0].")["pop"] == "int list.pop()"
-    assert "array32<int> src" in query("array32<int> a; a.clone().")["copy_from"]
+    assert "array32<int> source" in query("array32<int> a; a.clone().")["copy_from"]
     help_info = query('map<string,int> m; m.try_get("id", ', "signatureHelp")
     assert help_info["activeParameter"] == 1 and help_info["signatures"][0]["parameters"][1]["label"] == "out int value"
     prefix = "import annotations as p; "

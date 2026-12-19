@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <string>
+#include <set>
 #include <vector>
 #if defined(_WIN32) && defined(_DEBUG)
 #include <crtdbg.h>
@@ -94,6 +95,14 @@ void Signatures()
     std::size_t covered = 0;
     for (const NeoCore::ApiDeclaration& declaration : NeoCore::CoreApi())
     {
+        std::set<std::string> names;
+        for (const auto& parameter : declaration.parameters)
+        {
+            const auto& name = parameter.name;
+            const bool numbered = name.compare(0, 3, "arg") == 0 && name.size() > 3 &&
+                name.find_first_not_of("0123456789", 3) == std::string::npos;
+            Check(!name.empty() && !numbered && names.insert(name).second, declaration.key + " parameter name: " + name);
+        }
         // 서명만으로 정해지지 않는 선언은 전용 규칙의 회귀 시험이 따로 있다.
         if (declaration.Is(NeoCore::ApiCustom)) continue;
         bool found = false;

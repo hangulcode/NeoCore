@@ -251,7 +251,7 @@ each stored component to match exactly. For instance, searching for
 `Quaternion(-1,0,0,0)` will skip `Quaternion(1,0,0,0)`. Scripts cannot
 compare two vectors or two quaternions directly with `==` or `!=`.
 
-Arrays provide `dst.copy_from(src, srcStart, dstStart, count)` to overwrite existing
+Arrays provide `dst.copy_from(source, sourceStart, destinationStart, count)` to overwrite existing
 elements from the same array type. Both ranges are checked before writing and may
 overlap. For example, `packet.copy_from(samples, 0, 12, samples.len())` keeps
 the first twelve elements of an already sized packet.
