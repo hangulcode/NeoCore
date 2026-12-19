@@ -1349,7 +1349,8 @@ enum CycleColor : u8
 	CYCLE_COLOR_GRAY = 1,
 	CYCLE_COLOR_WHITE = 2,
 	CYCLE_COLOR_BLACK = 3,
-	CYCLE_COLOR_STATE_MASK = 0x7f,
+	CYCLE_COLOR_STATE_MASK = 0x3f,
+	CYCLE_COLOR_RECHECK = 0x40,
 	CYCLE_COLOR_NATIVE_ROOT = 0x80,
 };
 
@@ -1681,7 +1682,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 	}
 }
 
-void CNeoVM::QueueContainerForCycleCheck(const BoundaryValue& source)
+void CNeoVM::QueueContainerForCycleCheck(const BoundaryValue& source, ReleaseSource from)
 {
 	// VM 소멸은 참조 그래프의 생존성을 판단하는 단계가 아니다. 아래의 live
 	// registry 강제 해제가 최종 소유자이므로, 정리 중 새 약한 티켓을 만들면
@@ -1702,7 +1703,17 @@ void CNeoVM::QueueContainerForCycleCheck(const BoundaryValue& source)
 	// 남아 있다. 이 감소로 다시 후보를 만들면 다음 프레임에 죽은 객체를 방문한다.
 	if (Sweeping() && GetCycleCollectingFlag(type, object)) return;
 	if (!_isCollectingCycles && _pass.phase != CyclePass::Idle && !Sweeping() && GetCycleColorState(type, object))
-		AbortCyclePass();
+	{
+		// 실행 슬롯은 분할 탐색이 센 내부 간선이 아니다. 출처를 모르는 감소도
+		// 아직 센 간선이 없다면 이전 집계는 유효하다. 마지막 해제는 별도로 취소한다.
+		const int incoming = GetCycleScratchRefCount(type, object);
+		if (incoming && from != ReleaseSource::WorkerSlot)
+			AbortCyclePass();
+		else if (GetCycleColorState(type, object) == CYCLE_COLOR_BLACK &&
+			GetContainerRefCount(type, object) <= incoming)
+			// 이미 생존 판정을 내린 뒤 외부 소유자가 사라졌다면 다음 탐색 후보로 남긴다.
+			GetCycleColor(type, object) |= CYCLE_COLOR_RECHECK;
+	}
 	// Module은 VM worker registry가 raw 포인터로 수명 전체를 소유한다. 순환
 	// 수집기가 회수할 대상이 아니며, FreeWorker가 유일한 정리 경로다.
 	if (type == VAR_MODULE)
@@ -1793,7 +1804,7 @@ void CNeoVM::ClearCycleCandidates()
 	}
 }
 
-// 멈춘 탐색은 약한 포인터만 가진다. 방문한 객체의 참조가 줄거나 해제되기
+// 멈춘 탐색은 약한 포인터만 가진다. 집계한 간선이 사라지거나 객체가 해제되기
 // 전에 취소하여 풀 재사용과 이전 내부 간선 수가 다음 호출에 섞이지 않게 한다.
 void CNeoVM::AbortCyclePass()
 {
@@ -2025,7 +2036,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 		// 소유권 전환이 별도이므로 기존 큐를 유지한다. white 간선 해제보다 먼저 처리한다.
 		const VAR_TYPE type = value.GetType();
 		if (type != VAR_COROUTINE && type != VAR_ASYNC &&
-			GetCycleColorState(type, object) == CYCLE_COLOR_BLACK)
+			!(GetCycleColor(type, object) & CYCLE_COLOR_RECHECK) && GetCycleColorState(type, object) == CYCLE_COLOR_BLACK)
 			CancelCycleCandidate(type, object);
 		GetCycleColor(value.GetType(), object) = CYCLE_COLOR_NONE;
 		GetCycleScratchRefCount(value.GetType(), object) = 0;

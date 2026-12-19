@@ -1530,7 +1530,8 @@ public:
 	SetInfo* SetAlloc(VAR_TYPE element = VAR_NONE, bool inferElement = false);
 	void FreeSet(SetInfo* tbl);
 	void QueueContainerForDestroy(const BoundaryValue& value);
-	void QueueContainerForCycleCheck(const BoundaryValue& value);
+	enum class ReleaseSource { Unknown, WorkerSlot };
+	void QueueContainerForCycleCheck(const BoundaryValue& value, ReleaseSource from = ReleaseSource::Unknown);
 	void CancelCycleCandidate(VAR_TYPE type, void* object);
 	template<typename T>
 	void ForgetEmptyContainer(VAR_TYPE type, T* p)

@@ -94,8 +94,13 @@ cleanup at the last reference.
    incoming count seeds black traversal. This traversal keeps all descendants
    of those objects alive. Fully examined live collection tickets can retire.
 4. Between calls, graph entries are borrowed. Before a visited object loses a
-   reference or its storage can return to a pool, the collector cancels the
-   scan, clears marks and restores selected candidates. A changed version on
+   potentially counted internal edge or its storage can return to a pool, the
+   collector cancels the scan, clears marks and restores selected candidates.
+   A worker slot is external to a paused scan. Releasing an alias from that
+   slot leaves the counted edges intact. Other positive decrements are also
+   safe when no incoming edge has been counted for that object. A black object
+   losing its last external owner retains a ticket for another pass.
+   A changed version on
    a partially scanned container invalidates the slot index after a rehash
    or reorder. Reference counts are read again before committing the white
    group. The same recovery path handles failed work-list growth.
@@ -281,8 +286,8 @@ one unit. `SetCollectionBudget(n)` changes the per-VM allowance. A nonpositive
 value removes the traversal cap while retaining root selection. The pool page
 budget remains independent.
 
-A suspended pass owns no raw object lifetimes. Decreasing a visited reference
-or detaching the object cancels the pass before reuse. A changed structural
+A suspended pass owns no raw object lifetimes. Removing a potentially counted
+edge or detaching the object cancels the pass before reuse. A changed structural
 version invalidates a partially scanned container. The collector counts incoming
 edges and rechecks real counts before committing the white group. A new external
 owner can therefore keep it alive. Frequent mutation can cause restarts.
@@ -403,3 +408,13 @@ Creating and running 500 instances with two yields, dropping each and forcing
 collection took 850.0 (819.2–877.3) before and 846.1 (824.9–851.8) after.
 Both destroyed 1,500 containers with zero lists left. Offsets +16 and +32.
 The ranges overlap.
+
+### Reads during a pass
+
+With the default budget, 120 calls reading a 10,000-row global by argument,
+each followed by one ordinary collection, restarted the scan 119 times before
+and zero times after. Including a final forced drain took 618.3 (613.2–619.4)
+and 507.4 (492.8–513.9). Both returned 1,200,000 rows in aggregate and
+reclaimed the two disconnected cycle members. Offsets +16 and +32.
+A separate 64-unit regression requires reclamation during ongoing reads and
+checks a last external release after black seeding.

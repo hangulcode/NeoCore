@@ -1037,7 +1037,7 @@ static NEOS_FORCEINLINE void ReleaseStorageContainer(CNeoVM* vm, Container* poin
 {
     if (pointer == nullptr) return;
     if (--pointer->_refCount <= 0) vm->QueueContainerForDestroy(BoundaryFromSlot(value, Type));
-    else if (pointer->_cycleState._mayContainContainerChild) vm->QueueContainerForCycleCheck(BoundaryFromSlot(value, Type));
+    else if (pointer->_cycleState._mayContainContainerChild) vm->QueueContainerForCycleCheck(BoundaryFromSlot(value, Type), CNeoVM::ReleaseSource::WorkerSlot);
 }
 
 template <VAR_TYPE Type>

@@ -70,6 +70,49 @@ void DeferredCoroutineFrames()
     }
 }
 
+void ReadDuringPass()
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(runtime && error.ok(), "read runtime");
+    auto program = runtime->Compile(R"NC(
+        struct Row { int id; };
+        struct Node { int id; list<Node> links; };
+        list<Row> live = [];
+        export int Setup() {
+            for (int i in 0,2048) live.append(Row(i));
+            list<Node> dead = [];
+            dead.append(Node(0,dead));
+            return live.len();
+        }
+        int Count(list<Row> rows) { return rows.len(); }
+        export int Read() { return Count(live); }
+    )NC", error);
+    Check(program && program->Run().ok() && program->Call("Setup").ok(), "setup read graph");
+    runtime->SetCollectionBudget(64);
+    for (int i = 0; i < 100; ++i) {
+        const auto result = program->Call("Read");
+        Check(result.ok() && result.value.asInt() == 2048, "read during pass");
+        runtime->CollectGarbage();
+    }
+    const auto stats = runtime->GetCollectionStats();
+    Check(!stats.restarts && stats.unreachable == 2, "read aliases allow unrelated cycle to finish");
+
+    CNeoVM vm;
+    vm.SetCollectionBudget(5);
+    const auto before = Lists(vm);
+    auto root = List(vm);
+    Check(root._lst->InsertLast(&root), "late release cycle");
+    vm.QueueContainerForCycleCheck(root);
+    vm.CollectCycles(false);
+    Check(vm.GetCollectionStats().inProgress, "paused after live seed");
+    --root._lst->_refCount;
+    vm.QueueContainerForCycleCheck(root, CNeoVM::ReleaseSource::WorkerSlot);
+    root = BoundaryValue();
+    vm.CollectCycles(true);
+    Check(Lists(vm) == before, "late external drop keeps a ticket");
+}
+
 void ChangedGraph()
 {
     // 작은 예산으로 시작해 참조 감소와 새 외부 소유권이 서로 다른 호출에 생기게 한다.
@@ -461,6 +504,7 @@ int main()
 {
     DeferredCoroutineFrames();
     FailedContinuation();
+    ReadDuringPass();
     ChangedGraph();
     Deferred();
     SweepLifetime();
