@@ -1385,6 +1385,16 @@ private:
 	// 워밍업 뒤에는 CollectCycles가 그래프용 힙을 새로 할당하지 않는다.
 	std::vector<BoundaryValue> _cycleWorkList;
 	NeoCore::CollectionStats _collectionStats;
+	size_t _collectionBudget = 8192;
+	struct CyclePass
+	{
+		enum Phase { Idle, Gray, Seeds, Black } phase = Idle;
+		size_t roots = 0, cursor = 0, touched = 0, slot = 0;
+		u32 version = 0;
+		bool entered = false;
+	};
+	CyclePass _pass;
+	void AbortCyclePass();
 	u32 _dwLastIDVMWorker = 0;
 
 
@@ -1419,10 +1429,11 @@ public:
 	// force=false 는 한 번에 m_iTrimPagesPerCall 장까지만 해제하고, 빈 페이지가 없으면
 	// 시계도 안 읽고 빠진다. 순환 참조 수집은 호스트가 CollectCycles()로 별도 호출한다.
 	long long CollectEmptyPages(bool force = false);
-	// 순환 참조 수집. force=false면 max(16, 후보 전체의 2%)개만 처리하고,
-	// force=true면 후보가 빌 때까지 모두 처리한다. 반환값은 처리한 후보 수.
+	// 일반 호출은 후보 수와 탐색 작업량을 나누며 진행한 호출은 최소 1을 반환한다.
+	// 강제 호출은 중단된 탐색과 남은 후보를 모두 처리한다.
 	int CollectCycles(bool force = false);
 	NeoCore::CollectionStats GetCollectionStats() const;
+	void SetCollectionBudget(int units) { _collectionBudget = units > 0 ? size_t(units) : 0; }
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
 	bool AnyEmptyPages() const
 	{
@@ -1508,8 +1519,8 @@ public:
 	bool PopCycleCandidate(VAR_TYPE& type, void*& object);
 	void ClearCycleCandidates();
 	template<typename Visitor>
-	void VisitCycleContainerChildren(BoundaryValue source, Visitor visitor);
-	int CollectUnreachableCycleCandidates(size_t rootBudget);
+	void VisitCycleContainerChildren(BoundaryValue source, size_t& work, Visitor visitor);
+	int CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work);
 
 	AsyncInfo* AsyncAlloc();
 	void FreeAsync(ValueRef d);

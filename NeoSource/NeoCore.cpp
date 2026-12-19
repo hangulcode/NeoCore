@@ -303,6 +303,7 @@ Debugger* Runtime::GetDebugger()
 std::int64_t Runtime::TrimMemory(bool force) { return impl_->runtime->TrimMemory(force); }
 std::int64_t Runtime::CollectCycles(bool force) { return impl_->runtime->CollectCycles(force); }
 CollectionStats Runtime::GetCollectionStats() const { return NeoCoreBackend::ReadCollectionStats(*impl_->runtime); }
+void Runtime::SetCollectionBudget(int units) { NeoCoreBackend::SetCollectionBudget(*impl_->runtime, units); }
 void Runtime::SetEmptyPageHoldSeconds(float seconds) { impl_->runtime->SetEmptyPageHoldSeconds(seconds); }
 void Runtime::SetTrimPagesPerCall(int pages) { impl_->runtime->SetTrimPagesPerCall(pages); }
 std::uint64_t Instance::Id() const { return impl_->id; }
@@ -778,6 +779,7 @@ ProfileSnapshot Program::ReadProfile() const { return defaultInstance_->ReadProf
 std::int64_t Program::TrimMemory(bool force) { return impl_->runtime->TrimMemory(force); }
 std::int64_t Program::CollectCycles(bool force) { return impl_->runtime->CollectCycles(force); }
 CollectionStats Program::GetCollectionStats() const { return NeoCoreBackend::ReadCollectionStats(*impl_->runtime); }
+void Program::SetCollectionBudget(int units) { NeoCoreBackend::SetCollectionBudget(*impl_->runtime, units); }
 void Program::SetEmptyPageHoldSeconds(float seconds) { impl_->runtime->SetEmptyPageHoldSeconds(seconds); }
 void Program::SetTrimPagesPerCall(int pages) { impl_->runtime->SetTrimPagesPerCall(pages); }
 bool Program::SetHostObject(const std::string& name, ObjectHandle object, Error& error)

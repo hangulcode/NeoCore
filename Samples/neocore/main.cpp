@@ -500,6 +500,19 @@ static int Execute(const std::string& mode, const std::string& argument,
     if (sample)
     {
         if (!host.Verify(argument, *program, error)) { PrintError(error); return 1; }
+        if (argument == "cycle")
+        {
+            program->SetCollectionBudget(256);
+            int steps = 0;
+            while (program->GetCollectionStats().HasPendingWork() && steps < 1000)
+            {
+                program->CollectCycles(false);
+                ++steps;
+            }
+            const auto gc = program->GetCollectionStats();
+            std::printf("[cycle] steps=%d unreachable=%llu\n", steps, static_cast<unsigned long long>(gc.unreachable));
+            if (steps < 2 || gc.HasPendingWork() || !gc.unreachable) return 1;
+        }
         if (argument == "https") std::puts("\nsample https completed; see the request status above.");
         else std::printf("\nsample %s passed\n", argument.c_str());
     }

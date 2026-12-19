@@ -144,6 +144,7 @@ public:
     std::int64_t TrimMemory(bool force = false);
     std::int64_t CollectCycles(bool force = false);
     CollectionStats GetCollectionStats() const;
+    void SetCollectionBudget(int units);
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:
@@ -212,6 +213,7 @@ public:
     std::int64_t TrimMemory(bool force = false);
     std::int64_t CollectCycles(bool force = false);
     CollectionStats GetCollectionStats() const;
+    void SetCollectionBudget(int units);
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:

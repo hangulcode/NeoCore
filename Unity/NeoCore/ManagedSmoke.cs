@@ -125,6 +125,10 @@ internal static class ManagedSmoke
                 long before=NeoCore.Unity.Resources.AllocationStat(2);
                 for(int i=0;i<80;++i) DropTemporary(instance);
                 GC.Collect(); GC.WaitForPendingFinalizers(); NeoCore.Unity.Resources.Drain();
+                program.SetCollectionBudget(16);
+                program.CollectCycles(true);
+                Require(!program.HasPendingCollection,"forced collection");
+                program.SetCollectionBudget(0);
                 program.TrimMemory(true);
                 long after=NeoCore.Unity.Resources.AllocationStat(2);
                 Require(after<=before+1,"discarded managed values release on owning thread: "+before+" -> "+after);

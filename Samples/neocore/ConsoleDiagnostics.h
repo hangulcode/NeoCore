@@ -75,12 +75,31 @@ inline int RunPoolTrim(bool debug, bool measure)
         "    keep.append(Record(\"map/area/segment/\" .. string(i) .. \"/mesh.bin\", i));\n"
         "  return keep.len();\n"
         "}\n"
-        "export int Drop() { keep = []; return keep.len(); }\n";
+        "export int Drop() { keep = []; return keep.len(); }\n"
+        "struct Node { list<Node> edges; };\n"
+        "export int Cycle(int count) {\n"
+        "  list<Node> edges = []; Node node = Node(edges);\n"
+        "  for (int i in 0, count) edges.append(node);\n"
+        "  return edges.len();\n"
+        "}\n";
     const std::int64_t count = measure ? 30000 : 2048;
     const std::vector<NeoCore::Scalar> buildArguments{NeoCore::Scalar::Int(count)};
     NeoCore::Error error;
     std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(source, error, "pooltrim.nc", debug);
     if (!program) { Error(error); return 1; }
+    // 실제 호스트에서는 프레임마다 한 번만 호출한다. 여기서는 프레임을 모의 실행한다.
+    program->SetCollectionBudget(256);
+    if (!Call(*program, "Cycle", 512, {NeoCore::Scalar::Int(512)})) return 1;
+    int steps = 0;
+    while (program->GetCollectionStats().HasPendingWork() && steps < 1000)
+    {
+        program->CollectCycles(false);
+        ++steps;
+    }
+    const auto gc = program->GetCollectionStats();
+    std::printf("[cycles] steps=%d unreachable=%llu\n", steps, static_cast<unsigned long long>(gc.unreachable));
+    if (steps < 2 || gc.HasPendingWork() || gc.unreachable < 513) return 1;
+    program->TrimMemory(true);
     PrintPool("start");
     if (!Call(*program, "Build", count, buildArguments)) return 1;
     const std::int64_t peak = PrintPool("after build");

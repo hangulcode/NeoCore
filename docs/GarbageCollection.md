@@ -104,3 +104,43 @@ passed 96/96.
 | live | 75.80 (74.80–76.70) | 76.60 (75.90–77.30) | overlap |
 | dead | 324.80 (321.00–331.50) | 328.20 (321.10–332.00) | overlap |
 | record | 62.20 (60.80–62.70) | 60.70 (57.50–62.90) | overlap |
+
+## 6. Resumable graph traversal
+
+The existing `CollectCycles(false)` selects up to the larger of 16 roots or
+2% rounded up. It also spends at most 8,192 traversal units by default, saving
+the graph phase, object and slot between calls. A root selection, object visit,
+seed check, list element, potential record edge, capture or hash bucket costs
+one unit. `SetCollectionBudget(n)` changes the per-VM allowance. A nonpositive
+value removes the traversal cap while retaining root selection. The pool page
+budget remains independent.
+
+A suspended pass owns no raw object lifetimes. Decreasing a visited reference
+or detaching the object cancels the pass before reuse. A changed structural
+version invalidates a partially scanned container. The collector counts incoming
+edges and rechecks real counts before committing the white group. A new external
+owner can therefore keep it alive. Frequent mutation can cause restarts.
+`CollectCycles(true)` completes all pending work without a budget.
+
+The return value counts newly selected roots, with a minimum of one for a
+continuation so existing drain loops continue to work. Zero means idle or
+reentrant. For precise queue state use `GetCollectionStats().HasPendingWork()`.
+A unit budget cannot guarantee a frame duration. Final validation and pinning
+are atomic. A walk reaching coroutine or async state finishes in the same
+call to keep native root classification consistent.
+
+The driver now requests 1,024 units. This reduces the longest calls at the cost
+of some total time. Release CTest passed 96/96. The 28 functional samples,
+debug checks, 24 compiler errors, nine untimed benchmarks, pool diagnostics,
+C bridge and managed smoke passed. The C# demo ran against test stubs using
+PowerShell Roslyn. The Unity Editor and .NET SDK were unavailable. The new
+Unity bindings require a matching ABI 3 plugin.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| live | 77.00 (76.10–78.70) | 86.20 (84.70–86.80) | higher |
+| live_peak | 29.00 (28.10–30.90) | 10.60 (10.30–11.00) | lower |
+| dead | 323.70 (313.00–329.30) | 347.90 (338.60–360.80) | higher |
+| dead_peak | 323.70 (313.00–329.30) | 218.40 (209.10–230.20) | lower |
+| record | 61.50 (57.90–62.10) | 63.50 (56.20–64.80) | overlap |
+| record_peak | 36.40 (32.90–36.90) | 12.30 (10.50–12.50) | lower |

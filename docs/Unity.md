@@ -51,9 +51,14 @@ with `call.OutInt(index, value)`, `OutFloat`, `OutBool`, `OutString`, `OutObject
 `OutNull` or `call.Out(index, scalar)`; scripts call the member with
 `out variable`. An unwritten `out` parameter leaves the script variable unchanged.
 C hosts use `NcSchemaMethodOut` (a `uint8_t` mode per parameter, or `NULL` for
-inputs only) and `NcHostOut*`. These entry points raise the C ABI version to 2;
-the managed package checks `NcGetAbiVersion` and must be paired with a plugin
+inputs only) and `NcHostOut*`. Version 3 of the C ABI adds collection scheduling.
+The managed package checks `NcGetAbiVersion` and must be paired with a plugin
 built from the same revision.
+
+The [basic demo](../Unity/com.neocore.unity/Samples~/Basic/NeoCoreDemo.cs)
+sets a work budget, calls `CollectCycles(false)` and `TrimMemory(false)` once
+per frame and finishes both on shutdown. `Program.HasPendingCollection` includes
+suspended work. See [VM collection](GarbageCollection.md) for the budget units.
 
 Inside the adapter, `call.Argument(1)` returns the owning function value,
 `call.CallerInstanceId` identifies the script caller and `call.ReceiverId`

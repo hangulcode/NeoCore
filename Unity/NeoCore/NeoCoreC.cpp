@@ -258,6 +258,10 @@ int32_t NcSetLogHandler(NcLogCallback callback, void* userData, NcRelease releas
     }
     catch(...) { return 0; }
 }
+void NcProgramSetCollectionBudget(NcProgram* program, int32_t units)
+{ try { if (program) program->value->SetCollectionBudget(units); } catch (...) {} }
+int32_t NcProgramHasPendingCollection(NcProgram* program)
+{ try { return program && program->value->GetCollectionStats().HasPendingWork() ? 1 : 0; } catch (...) { return 0; } }
 int64_t NcProgramCollectCycles(NcProgram* program, int32_t force)
 { try { return program?program->value->CollectCycles(force!=0):0; } catch(...) { return 0; } }
 int64_t NcAllocationStat(int32_t index)

@@ -41,6 +41,75 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void DefaultSlices()
+{
+    CNeoVM vm;
+    auto a = List(vm);
+    for (int i = 0; i < 30000; ++i) Check(a._lst->InsertLast(&a), "default graph");
+    vm.Var_Release(&a);
+    Check(vm.CollectCycles(false) == 1 && vm.GetCollectionStats().inProgress, "default sliced");
+    int calls = 1;
+    while (vm.CollectCycles(false)) Check(++calls < 100, "legacy drain must terminate");
+    Check(calls >= 4 && Lists(vm) == 0, "legacy drain must finish");
+
+    vm.SetCollectionBudget(4);
+    BoundaryValue m(VAR_MAP), key(NS_INT(1));
+    m._tbl = vm.TableAlloc(4096, MapLayout(VAR_INT, VAR_MAP));
+    ++m._tbl->_refCount;
+    Check(m._tbl->Insert(&key, &m), "map cycle");
+    vm.QueueContainerForCycleCheck(m);
+    vm.CollectCycles(false);
+    m._tbl->Reserve(65536);
+    vm.CollectCycles(false);
+    Check(vm.GetCollectionStats().restarts > 0, "rehash invalidates bucket cursor");
+    m._tbl->Clear();
+    vm.Var_Release(&m);
+    vm.CollectCycles(true);
+    Check(!vm.GetCollectionStats().HasPendingWork(), "map release");
+}
+
+void Slices()
+{
+    CNeoVM vm;
+    vm.SetCollectionBudget(16);
+    auto v = List(vm);
+    for (int i = 0; i < 4096; ++i) Check(v._lst->InsertLast(&v), "wide repeated edge");
+    vm.QueueContainerForCycleCheck(v);
+    vm.CollectCycles(false);
+    Check(vm.GetCollectionStats().inProgress && vm.GetCollectionStats().slots <= 16, "suspended");
+    vm.CollectEmptyPages(true);
+    Check(v._lst->InsertLast(&v), "mutation during pause");
+    vm.CollectCycles(false);
+    Check(vm.GetCollectionStats().restarts == 1, "resume from changed list");
+    vm.Var_Release(&v);
+    Check(!vm.GetCollectionStats().inProgress && vm.GetCollectionStats().pendingCandidates == 1,
+        "cancel on decrement");
+    int calls = 0;
+    while (vm.GetCollectionStats().HasPendingWork()) {
+        const auto before = vm.GetCollectionStats().slots;
+        vm.CollectCycles(false);
+        Check(vm.GetCollectionStats().slots - before <= 16 && ++calls < 1000, "bounded traversal");
+    }
+    Check(calls > 250 && !Lists(vm), "sliced repeated edges");
+    vm.SetCollectionBudget(1);
+    auto a = List(vm), b = List(vm);
+    Check(a._lst->InsertLast(&b) && b._lst->InsertLast(&a), "pair");
+    vm.QueueContainerForCycleCheck(a);
+    vm.CollectCycles(false);
+    vm.Var_Release(&a);
+    vm.Var_Release(&b);
+    vm.CollectCycles(false);
+    vm.CollectCycles(true);
+    Check(!vm.GetCollectionStats().HasPendingWork() && !Lists(vm), "forced resume");
+    auto p = List(vm), child = List(vm);
+    Check(p._lst->InsertLast(&child), "child");
+    vm.Var_Release(&child);
+    vm.QueueContainerForCycleCheck(p);
+    vm.CollectCycles(false);
+    vm.Var_Release(&p);
+    Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "release before resume");
+}
+
 void Scratch()
 {
     CNeoVM vm;
@@ -189,6 +258,8 @@ void Destroy()
 }
 int main()
 {
+    DefaultSlices();
+    Slices();
     Scratch();
     TypedRecords();
     Cleared();

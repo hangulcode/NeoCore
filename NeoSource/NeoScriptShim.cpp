@@ -628,6 +628,7 @@ public:
     IDebugger* GetDebugger() override;
     int64_t TrimMemory(bool force) override;
     int CollectCycles(bool force) override;
+    void SetCollectionBudget(int units) { if (m_vm) m_vm->SetCollectionBudget(units); }
     NeoCore::CollectionStats CollectionStats() const
     { return m_vm ? m_vm->GetCollectionStats() : NeoCore::CollectionStats(); }
     void SetEmptyPageHoldSeconds(float sec) override;
@@ -2327,6 +2328,10 @@ static void DestroyDebugger(DebuggerImpl* d) { delete d; }
 
 namespace NeoCoreBackend
 {
+void SetCollectionBudget(NeoScript::IRuntime& runtime, int units)
+{
+    static_cast<NeoScript::RuntimeImpl&>(runtime).SetCollectionBudget(units);
+}
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime)
 {
     return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectionStats();

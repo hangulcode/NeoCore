@@ -139,6 +139,10 @@ services. Program memory-management methods act on the shared runtime and can
 reclaim idle storage released by its other programs; they do not invalidate live
 values. Allocation statistics are process-wide rather than per-instance.
 
+`CollectCycles(false)` can resume inside a graph. `SetCollectionBudget` adjusts
+the work per call. `GetCollectionStats().HasPendingWork()` includes an unfinished
+pass even when there are no queued roots. See [VM collection](GarbageCollection.md).
+
 ## Compile-time definitions
 
 `CompileOptions.defines` accepts named `CompileDefine` records with Identifier,

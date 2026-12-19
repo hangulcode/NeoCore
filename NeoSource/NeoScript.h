@@ -829,9 +829,9 @@ public:
     //                모두 반환한다. 맵 전환 같은 명시적 강제 정리 시점용이다.
     virtual int64_t TrimMemory(bool force = false) = 0;
     // 순환 참조 후보를 회수한다. 호출 시점과 빈도는 호스트가 결정한다.
-    // force=false : max(16, 후보 전체의 2%)개만 증분 처리한다.
+    // force=false : 후보 max(16, 전체의 2%) 안에서 탐색 예산까지 처리하고 다음 호출에서 이어간다.
     // force=true  : 후보 큐가 빌 때까지 모두 처리한다(로딩 화면 등 비프레임 시점용).
-    // 반환값은 처리한 후보 수다.
+    // 새로 꺼낸 후보 수를 반환한다. 이어서 진행한 호출은 최소 1, 할 일이 없으면 0이다.
     virtual int CollectCycles(bool force = false) = 0;
     // 빈 페이지 보유 시간(초). 0 이면 스윕이 빈 걸 본 즉시 회수 대상이 된다.
     virtual void SetEmptyPageHoldSeconds(float sec) = 0;

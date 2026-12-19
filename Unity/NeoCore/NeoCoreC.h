@@ -43,7 +43,7 @@ typedef void (*NcHttpTransport)(void* userData, const NcHttpRequest* request, Nc
 
 enum NcStatus { NC_COMPLETED = 0, NC_SUSPENDED = 1, NC_FAILED = 2 };
 enum NcDefineKind { NC_DEFINE_IDENTIFIER=0, NC_DEFINE_INT=1, NC_DEFINE_FLOAT=2, NC_DEFINE_STRING=3, NC_DEFINE_BOOL=4, NC_DEFINE_NULL=5 };
-#define NEOCORE_C_ABI_VERSION 2
+#define NEOCORE_C_ABI_VERSION 3
 NC_API uint32_t NcGetAbiVersion(void);
 enum NcKind { NC_VOID = 0, NC_INT = 1, NC_FLOAT = 2, NC_BOOL = 3, NC_STRING = 4, NC_NULL = 5,
     NC_VECTOR2 = 6, NC_VECTOR3 = 7, NC_VECTOR4 = 8, NC_QUATERNION = 9, NC_OBJECT = 10,
@@ -55,6 +55,8 @@ NC_API NcProgram* NcCompileWithOptions(const char* source, uint32_t sourceLength
     const char* sourceName, uint32_t nameLength, int32_t debug, const NcOptions* options, NcResult** result);
 NC_API void NcProgramDestroy(NcProgram* program);
 NC_API int64_t NcProgramTrimMemory(NcProgram* program, int32_t force);
+NC_API void NcProgramSetCollectionBudget(NcProgram* program, int32_t units);
+NC_API int32_t NcProgramHasPendingCollection(NcProgram* program);
 NC_API int64_t NcProgramCollectCycles(NcProgram* program, int32_t force);
 NC_API int64_t NcAllocationStat(int32_t index);
 NC_API void NcProgramSetEmptyPageHoldSeconds(NcProgram* program, float seconds);

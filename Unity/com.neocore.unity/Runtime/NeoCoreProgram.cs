@@ -178,6 +178,7 @@ namespace NeoCore.Unity
     public sealed partial class Program : IDisposable
     {
         private IntPtr handle;
+        public bool IsAlive { get { return handle != IntPtr.Zero; } }
         private Program(IntPtr value) { handle = value; Resources.Add(this); }
 
         public static Program Compile(string source, string sourceName = "source.nc", bool debug = true, CompileOptions options = null)

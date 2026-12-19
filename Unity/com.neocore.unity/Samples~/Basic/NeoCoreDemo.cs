@@ -20,6 +20,8 @@ public sealed class NeoCoreDemo : MonoBehaviour
         {
             if (Script == null) throw new InvalidOperationException("Assign the imported demo.nc asset to Script");
             program = NeoCore.Unity.Program.Compile(Script.text, Script.name + ".nc");
+            program.SetCollectionBudget(1024);
+            program.SetTrimPagesPerCall(4);
             instance = program.CreateInstance();
             instance.Run().RequireCompleted();
             Debug.Log("[neocore] " + name + " is now driven by demo.nc");
@@ -44,6 +46,8 @@ public sealed class NeoCoreDemo : MonoBehaviour
             (float)instance.Call("PositionX").RequireCompleted().AsFloat(),
             (float)instance.Call("PositionY").RequireCompleted().AsFloat(),
             (float)instance.Call("PositionZ").RequireCompleted().AsFloat());
+        program.CollectCycles(false);
+        program.TrimMemory(false);
         if (firstTick) Debug.Log("[neocore] typed NeoCore script is driving this transform");
     }
 
@@ -62,7 +66,12 @@ public sealed class NeoCoreDemo : MonoBehaviour
     private void Teardown()
     {
         if (instance != null) instance.Dispose();
-        if (program != null) program.Dispose();
+        if (program != null && program.IsAlive)
+        {
+            program.CollectCycles(true);
+            program.TrimMemory(true);
+            program.Dispose();
+        }
         instance = null;
         program = null;
     }

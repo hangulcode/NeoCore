@@ -89,7 +89,7 @@ teardown. Do not abandon an owning worker thread with queued releases.
 | Sleep, time slicing, timeout | CallLimited, Resume, IsSuspended, Cancel, Reset |
 | HTTP/HTTPS | Explicit host transport; HttpClientTransport helper |
 | JSON | Declared-type ParseJson and ToJson with named struct fields |
-| GC, pools, diagnostics | CollectCycles, TrimMemory, pool settings, AllocationStat |
+| GC, pools, diagnostics | CollectCycles, SetCollectionBudget, HasPendingCollection, TrimMemory, pool settings, AllocationStat |
 | Logging | Process-wide Diagnostics.SetLogSink/ClearLogSink |
 | Importer/AOT/reload | .nc TextAsset importer, link.xml, AOT callbacks, reload/subsystem guards |
 

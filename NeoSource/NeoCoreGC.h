@@ -12,5 +12,8 @@ struct CollectionStats
     std::uint64_t unreachable = 0;
     std::uint64_t pendingCandidates = 0;
     std::uint64_t scratchBytes = 0;
+    std::uint64_t restarts = 0;
+    bool inProgress = false;
+    bool HasPendingWork() const { return inProgress || pendingCandidates != 0; }
 };
 }

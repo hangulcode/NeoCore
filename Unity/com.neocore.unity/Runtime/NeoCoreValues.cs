@@ -207,6 +207,8 @@ namespace NeoCore.Unity
             return Result.Take(Native.NcValueCreate(handle, name, checked((uint)name.Length))).RequireCompleted();
         }
         public long TrimMemory(bool force = false) { RequireAlive(); return Native.NcProgramTrimMemory(handle, force ? 1 : 0); }
+        public void SetCollectionBudget(int units) { RequireAlive(); Native.NcProgramSetCollectionBudget(handle, units); }
+        public bool HasPendingCollection { get { RequireAlive(); return Native.NcProgramHasPendingCollection(handle) != 0; } }
         public long CollectCycles(bool force = false) { RequireAlive(); return Native.NcProgramCollectCycles(handle, force ? 1 : 0); }
         public Scalar FindFunction(string name)
         {

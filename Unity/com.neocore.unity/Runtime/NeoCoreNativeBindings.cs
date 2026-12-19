@@ -6,11 +6,13 @@ namespace NeoCore.Unity
     internal static partial class Native
     {
         internal static void CheckVersion()
-        { if(NcGetAbiVersion()!=2) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
+        { if(NcGetAbiVersion()!=3) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
         [StructLayout(LayoutKind.Sequential)] internal struct Field { internal IntPtr Name; internal uint Length; internal uint Type; }
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint NcGetAbiVersion();
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcFindFunction(IntPtr program, byte[] name, uint length);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int NcOptionsDefine(IntPtr options, byte[] name, uint nameLength, int kind, byte[] text, uint textLength);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern void NcProgramSetCollectionBudget(IntPtr program, int units);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int NcProgramHasPendingCollection(IntPtr program);
         [DllImport(Library, CallingConvention = Convention)] internal static extern long NcProgramCollectCycles(IntPtr program, int force);
         [DllImport(Library, CallingConvention = Convention)] internal static extern long NcAllocationStat(int index);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcValueCreateFields(IntPtr program, byte[] typeName, uint length, IntPtr fields);
