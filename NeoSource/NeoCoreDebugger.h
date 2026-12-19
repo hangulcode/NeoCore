@@ -28,6 +28,9 @@ struct DebugVariable
     std::string type;
     std::string value;
     std::vector<DebugVariable> children;
+    DebugVariableScope scope = DebugVariableScope::Child;
+    // 같은 프로그램에서 이름이 겹치는 선언을 구분한다. 0은 선언 정보가 없는 자식이다.
+    std::size_t symbolId = 0;
 };
 struct IDebugListener
 {

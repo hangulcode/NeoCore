@@ -287,6 +287,14 @@ from an image.
 `GetLocation`, `GetStackTrace` and `GetFrameVariables` return owning source/type/value
 snapshots rather than exposing backend pointers or handles. Inspect these while
 the instance is paused, or inspect the saved exception snapshot after failure.
+Each root in the snapshot exposes a `DebugVariableScope` of `Argument`, `Local`
+or `Global`. Nested fields, components and elements use `Child`. For a variable
+with declaration metadata, `symbolId` identifies its declaration within the
+program. Combine it with the instance and frame when comparing stops. Zero
+means no declaration ID. Vector values retain their text and expose named
+float children (`x`, `y`, `z`, `w` as applicable) within the snapshot limits.
+Rebuild C++ consumers with the updated headers and library together.
+
 Local variables follow the lexical scope of the selected frame's instruction.
 When a block shadows a name, Watch and Locals show the inner variable after its
 initializer finishes and the outer variable again after the block ends. Locals

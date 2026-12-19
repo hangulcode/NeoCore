@@ -143,6 +143,49 @@ void CheckSavedEnums(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 }
 
 // 원본 소스 없이 복원해도 슬롯 순서와 무관하게 캡처의 선언과 현재 값을 보여 준다.
+void CheckVariableScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "scopes.nc";
+    const char* script =
+        "Vector3 player=Vector3(1,2,3);\n"
+        "export int Inspect(int amount){\n"
+        " int hp=42;\n"
+        " fn()->int read=fn()->int{amount+=1;return amount;};\n"
+        " array<Vector2> points=array<Vector2>(1,Vector2(4,5));\n"
+        " return hp+read();\n}\n";
+    Error error;
+    auto program = runtime.Compile(script, error, file, true);
+    std::vector<std::uint8_t> image;
+    Check(program && program->SaveImage(image, error), "compile scopes: " + error.message);
+    if (image.empty()) return;
+    program = runtime.LoadImage(image, error);
+    if (!program) { Check(false, "load scopes: " + error.message); return; }
+    auto instance = program->CreateInstance(error);
+    if (!instance || !debugger.Attach(*instance, error) ||
+        !debugger.SetBreakpoints(*instance, {Point(file, 6)}, error))
+    { Check(false, "attach scopes: " + error.message); return; }
+    Result result = instance->Call("Inspect", {Scalar::Int(3)});
+    std::vector<DebugVariable> vars;
+    Check(result.suspended() && debugger.GetFrameVariables(*instance, 0, vars), "read scoped values");
+    bool argument = false, local = false, global = false, element = false;
+    for (const auto& v : vars)
+    {
+        if (v.name == "amount") argument = v.scope == DebugVariableScope::Argument && v.value == "3";
+        if (v.name == "hp") local = v.scope == DebugVariableScope::Local && v.symbolId != 0;
+        if (v.name == "player") global = v.scope == DebugVariableScope::Global && v.children.size() == 3 &&
+            v.children[0].name == "x" && v.children[0].scope == DebugVariableScope::Child &&
+            v.children[2].name == "z" && v.children[2].value == "3";
+        if (v.name == "points") element = v.children.size() == 1 && v.children[0].children.size() == 2 &&
+            v.children[0].children[1].value == "5";
+    }
+    Check(argument, "captured parameter appears as an argument");
+    Check(local, "local declaration identity");
+    Check(global, "global vector with named components");
+    Check(element, "array vector children");
+    debugger.Detach(*instance);
+}
+
 void CheckSavedCaptures(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -524,6 +567,9 @@ int main()
     Check(debugger->GetFrameVariables(*one, 0, values), "typed variables available");
     bool found = false; for (const auto& value : values) if (value.name == "value" && value.type == "int" && value.value == "43") found = true;
     Check(found, "source variable and static type");
+    bool arg = false;
+    for (const auto& value : values) if (value.name == "v" && value.scope == DebugVariableScope::Argument) arg = true;
+    Check(arg, "argument scope");
     const int stops = listener.count;
     result = peer->Call("Step", {Scalar::Int(1)});
     Check(result.ok() && !result.suspended() && result.value.asInt() == 5 && listener.count == stops, "peer instance has no inherited breakpoint");
@@ -638,6 +684,7 @@ int main()
     CheckSavedSwitch(*runtime, *debugger);
     CheckUnknownLines(*runtime, *debugger);
     CheckSavedEnums(*runtime, *debugger);
+    CheckVariableScopes(*runtime, *debugger);
     CheckSavedCaptures(*runtime, *debugger);
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(

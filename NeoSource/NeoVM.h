@@ -3,6 +3,7 @@
 #include <cassert>
 
 #include "NeoConfig.h"
+#include "NeoCoreDiagnostics.h"
 #include "NeoHttp.h"
 #include "NeoNumeric.h"
 #include "NeoVMHash.h"
@@ -661,6 +662,7 @@ struct NeoDebugVariable
 	std::string value;
 	int stackIndex = -1;
 	std::vector<NeoDebugVariable> children;
+	NeoCore::DebugVariableScope scope = NeoCore::DebugVariableScope::Child;
 };
 
 struct INeoVMDebugListener
