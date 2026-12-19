@@ -96,9 +96,9 @@ struct MapInfo : AllocBase
 
 	void Reserve(int sz);
 	ValueRef Insert(ValueRef pKey);
-	void Insert(const std::string& pKey, ValueRef pValue);
+	bool Insert(const std::string& pKey, ValueRef pValue);
 	bool Insert(const std::string& pKey, NS_FLOAT value);
-	void Insert(ValueRef pKey, ValueRef pValue);
+	bool Insert(ValueRef pKey, ValueRef pValue);
 	void Insert(ValueRef pKey, NS_INT v);
 	void Insert(NS_INT Key, ValueRef pValue);
 	void Insert(NS_INT Key, NS_INT v);

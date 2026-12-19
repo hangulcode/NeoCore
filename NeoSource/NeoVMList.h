@@ -44,6 +44,10 @@ struct ListInfo : AllocBase
 		if (_layout.record) return ValueRef(_Bucket + i, _layout.record->fields[i]);
 		return _tags ? ValueRef::Tagged(_Bucket + i, _tags + i) : ValueRef(_Bucket + i, _layout.element);
 	}
+	bool Accepts(int i, VAR_TYPE type) const
+	{
+		return ValueRef::AcceptsStorage(_layout.record ? _layout.record->fields[i] : _layout.element, type);
+	}
 	bool PlainElements() const { return !_tags && _layout.element <= VAR_BOOL; }
 	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 

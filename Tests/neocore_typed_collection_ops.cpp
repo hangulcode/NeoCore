@@ -475,6 +475,27 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     program->Release();
 }
 
+static void CheckFixedWrites()
+{
+    CNeoVM vm;
+    BoundaryValue a(VAR_LIST), m(VAR_MAP), n(VAR_MAP), f(VAR_FLOAT);
+    f._float = 1.5;
+    a._lst = vm.ListAlloc(1, ListLayout(ListRole::Sequence, VAR_INT));
+    m._tbl = vm.TableAlloc(0, MapLayout(VAR_STRING, VAR_INT));
+    n._tbl = vm.TableAlloc(0, MapLayout(VAR_INT, VAR_FLOAT));
+    a._lst->SetValue(0, 7);
+    Check(!a.ListInsertFloat(0, 1.5) && !a._lst->InsertLast(&f) && a._lst->At(0)->_int == 7
+        && a._lst->GetCount() == 1, "fixed list rejects incompatible writes");
+    BoundaryValue v(static_cast<NS_INT>(8));
+    Check(m._tbl->Insert("k", &v) && !m.MapInsertFloat("k", 1.5) && m._tbl->Find("k")->_int == 8,
+        "wrong map value preserves the old entry");
+    Check(!n.MapInsertFloat("bad", 1.5) && n._tbl->GetCount() == 0 && vm.StringFind("bad") == nullptr,
+        "wrong key never reaches interning");
+    vm.FreeList(a._lst);
+    vm.FreeTable(m._tbl);
+    vm.FreeTable(n._tbl);
+}
+
 static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
 {
     const char* source = "string label=\"global\";export int Probe(fn(int)->int f,string s){return f(3);}";
@@ -1051,6 +1072,7 @@ int main()
     runtime->FreezeBindings();
     for (bool debug : {false, true})
     {
+        CheckFixedWrites();
         CheckSlotTypeTables(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);

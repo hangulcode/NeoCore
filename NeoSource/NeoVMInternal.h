@@ -1638,4 +1638,16 @@ public:
 	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool blMainWorker = true, bool init = false, int iStackSize = 50 * 1024);
 };
 
+// 삽입 도중 예외가 발생해도 이번에 새로 인턴한 키가 풀에 남지 않는다.
+struct PendingInternedKey
+{
+    CNeoVM* vm;
+    BoundaryValue& key;
+    PendingInternedKey(CNeoVM* owner, BoundaryValue& value) : vm(owner), key(value) {}
+    ~PendingInternedKey()
+    {
+        if (key.GetType() == VAR_STRING && key._str->_refCount == 0) vm->FreeString(&key);
+    }
+};
+
 };

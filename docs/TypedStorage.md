@@ -463,6 +463,14 @@ The VM counts and trims the pools for both representations. Iteration,
 reference cleanup and cycle traversal read entries through the owning
 collection. Assigning null to a map value still removes the entry.
 
+### Generic writes and allocation failure
+
+Internal collection writers validate fixed keys and values before interning,
+releasing an old value or linking a new entry. The typed scalar instructions
+retain their direct stores. Maps and sets acquire node storage before changing
+a collision chain. A pending node and a newly interned key are reclaimed on
+failure. A successful reserve may still change the bucket capacity.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

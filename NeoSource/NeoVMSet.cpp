@@ -371,6 +371,7 @@ bool SetInfo::Insert(ValueRef pKey)
 		MarkContainerChild();
 
 	BoundaryValue normalizedKey;
+	PendingInternedKey pendingKey(_pVM, normalizedKey);
 	pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, true);
 	if (pKey == nullptr)
 		return false;
@@ -386,6 +387,9 @@ bool SetInfo::Insert(ValueRef pKey)
 			return false;
 	}
 
+	// 실패할 수 있는 할당을 마친 뒤에만 충돌 체인을 수정한다.
+	auto discard = [this](SetData* p) { FreeNodeData(p); };
+	std::unique_ptr<SetData, decltype(discard)> pending(AllocNodeData(), discard);
 	int index = InsertNewNode(hash);
 	if (index == SET_NODE_END)
 	{
@@ -402,7 +406,7 @@ bool SetInfo::Insert(ValueRef pKey)
 		return false;
 
 	SetNode& node = _Bucket[index];
-	node.data = AllocNodeData();
+	node.data = pending.release();
 	Move_DestNoRelease(Key(node.data), pKey);
 	node.hash = hash;
 	++_itemCount;
@@ -415,9 +419,8 @@ void SetInfo::Insert(std::string& key)
 	BoundaryValue var;
 	var.SetType(VAR_STRING);
 	var._str = _pVM->StringIntern(key);
+	PendingInternedKey pending(_pVM, var);
 	Insert(&var);
-	if (var._str->_refCount <= 0)
-		_pVM->FreeString(&var);
 }
 
 void SetInfo::Insert(NS_INT key)

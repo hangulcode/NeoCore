@@ -98,7 +98,7 @@ ValueRef ListInfo::GetValue(int idx)
 
 bool ListInfo::SetValue(int idx, ValueRef pValue)
 {
-	if (idx < 0 || idx >= _itemCount)
+	if (idx < 0 || idx >= _itemCount || !Accepts(idx, pValue.GetType()))
 		return false;
 	if (PlainElements())
 	{
@@ -112,7 +112,7 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 }
 bool ListInfo::SetValue(int idx, NS_INT v)
 {
-	if (idx < 0 || idx >= _itemCount)
+	if (idx < 0 || idx >= _itemCount || !Accepts(idx, VAR_INT))
 		return false;
 	if (At(idx).IsAllocType())
 		_pVM->Var_Release(At(idx));
@@ -122,7 +122,7 @@ bool ListInfo::SetValue(int idx, NS_INT v)
 }
 bool ListInfo::SetValue(int idx, NS_FLOAT v)
 {
-	if (idx < 0 || idx >= _itemCount)
+	if (idx < 0 || idx >= _itemCount || !Accepts(idx, VAR_FLOAT))
 		return false;
 	if (At(idx).IsAllocType())
 		_pVM->Var_Release(At(idx));
@@ -168,7 +168,7 @@ bool ListInfo::Remove(int idx)
 
 bool ListInfo::InsertLast(ValueRef pValue)
 {
-	if (FixedSize()) return false;
+	if (FixedSize() || !Accepts(_itemCount, pValue.GetType())) return false;
 	if (_itemCount == INT32_MAX)
 		throw std::length_error("collection capacity exceeds limit");
 	BoundaryValue saved;
@@ -196,7 +196,7 @@ bool ListInfo::InsertLast(ValueRef pValue)
 }
 bool ListInfo::InsertLast(const std::string& str)
 {
-	if (FixedSize()) return false;
+	if (FixedSize() || !Accepts(_itemCount, VAR_STRING)) return false;
 	if (_itemCount == INT32_MAX)
 		throw std::length_error("collection capacity exceeds limit");
 	if (_itemCount >= _BucketCapa)

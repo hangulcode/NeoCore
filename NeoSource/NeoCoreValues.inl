@@ -354,8 +354,7 @@ bool ValuePut(const ValuePtr& owner, const ValuePtr& key, const ValuePtr& elemen
 {
     if (!SameDomain(owner, key) || !SameDomain(owner, element) || !UsableFunction(element) ||
         owner->value.GetType() != NeoScript::VAR_MAP || key->value.GetType() == NeoScript::VAR_NONE) return false;
-    owner->value._tbl->Insert(&key->value, &element->value);
-    return true;
+    return owner->value._tbl->Insert(&key->value, &element->value);
 }
 
 bool ValueAppend(const ValuePtr& owner, const ValuePtr& element)

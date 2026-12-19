@@ -284,11 +284,12 @@ void MapInfo::Reserve(int sz)
 
 ValueRef MapInfo::Insert(ValueRef pKey)
 {
-	if (pKey.GetType() == VAR_NONE) return nullptr;
+	if (pKey.GetType() == VAR_NONE || (_layout.Fixed() && _layout.key != pKey.GetType())) return nullptr;
 	if (pKey.IsContainerType())
 		MarkContainerChild();
 
 	BoundaryValue normalizedKey;
+	PendingInternedKey pendingKey(_pVM, normalizedKey);
 	pKey = NormalizeMapStringKey(_pVM, pKey, normalizedKey, true);
 	if (pKey == nullptr)
 		return nullptr;
@@ -305,6 +306,9 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 			return nullptr;
 	}
 
+	// 실패할 수 있는 할당을 마친 뒤에만 충돌 체인을 수정한다.
+	auto discard = [this](MapData* p) { FreeNodeData(p); };
+	std::unique_ptr<MapData, decltype(discard)> pending(AllocNodeData(), discard);
 	int index = InsertNewNode(hash);
 	if (index == MAP_NODE_END)
 	{
@@ -321,7 +325,7 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 		return nullptr;
 
 	MapNode& node = _Bucket[index];
-	node.data = AllocNodeData();
+	node.data = pending.release();
 	Move_DestNoRelease(Key(node.data), pKey);
 	node.hash = hash;
 	++_itemCount;
@@ -329,53 +333,37 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 	return Value(node.data);
 }
 
-void MapInfo::Insert(const std::string& Key, ValueRef pValue)
+bool MapInfo::Insert(const std::string& key, ValueRef value)
 {
-	BoundaryValue var;
-	var.SetType(VAR_STRING);
-	var._str = _pVM->StringIntern(Key);
-	Insert(&var, pValue);
-	if (var._str->_refCount <= 0)
-		_pVM->FreeString(&var);
+	if ((_layout.Fixed() && _layout.key != VAR_STRING) || !ValueRef::AcceptsStorage(_layout.value, value.GetType()))
+		return false;
+	BoundaryValue var(VAR_STRING);
+	var._str = _pVM->StringIntern(key);
+	PendingInternedKey pending(_pVM, var);
+	return Insert(&var, value);
 }
 
 bool MapInfo::Insert(const std::string& key, NS_FLOAT value)
 {
-	BoundaryValue var;
-	var.SetType(VAR_STRING);
-	var._str = _pVM->StringIntern(key);
-	ValueRef pDest = Insert(&var);
-	if (pDest == nullptr)
-	{
-		_pVM->FreeString(&var);
-		return false;
-	}
-	_pVM->Var_Release(pDest);
-	pDest.SetType(VAR_FLOAT);
-	pDest->_float = value;
-	if (var._str->_refCount <= 0)
-		_pVM->FreeString(&var);
-	return true;
+	BoundaryValue item(VAR_FLOAT);
+	item._float = value;
+	return Insert(key, &item);
 }
 
-void MapInfo::Insert(ValueRef pKey, ValueRef pValue)
+bool MapInfo::Insert(ValueRef pKey, ValueRef pValue)
 {
-	ValueRef pDest = Insert(pKey);
-	if (pDest != nullptr)
-	{
-		if (pValue.IsContainerType())
-			MarkContainerChild();
-		_pVM->Move(pDest, pValue);
-	}
+	if (!ValueRef::AcceptsStorage(_layout.value, pValue.GetType())) return false;
+	ValueRef dest = Insert(pKey);
+	if (!dest) return false;
+	if (pValue.IsContainerType()) MarkContainerChild();
+	_pVM->Move(dest, pValue);
+	return true;
 }
 
 void MapInfo::Insert(ValueRef pKey, NS_INT v)
 {
-	ValueRef pDest = Insert(pKey);
-	if (pDest == nullptr) return;
-	if (pDest.IsAllocType()) _pVM->Var_Release(pDest);
-	pDest.SetType(VAR_INT);
-	pDest->_int = v;
+	BoundaryValue item(v);
+	Insert(pKey, &item);
 }
 
 void MapInfo::Insert(NS_INT Key, ValueRef pValue)
