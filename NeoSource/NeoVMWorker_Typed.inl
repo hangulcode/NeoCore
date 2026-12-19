@@ -31,7 +31,7 @@ NEOS_FORCEINLINE void TypedMapRead(const SVMOperation& op)
     VarInfo* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
     if (item)
     {
-        ValueRef found(static_cast<BoundaryValue*>(item));
+        ValueRef found = receiver->_tbl->ValueSlot(item);
         ValueRef result = GetVarPtr1(op);
         // 두 값 모두 비참조형이면 소유권 분기·해제 없이 슬롯만 복사한다.
         if (!found.IsAllocType() && !result.IsAllocType()) *result = *found;
@@ -297,7 +297,7 @@ NEOS_NOINLINE void TypedIntegerShift(const SVMOperation& op)
 // 문자열 키 맵의 드문 경로: null 키, 아직 정규화되지 않은 키, 없는 키. 핫 핸들러 안에 호출이 남으면
 // 컴파일러가 디스패치 루프의 레지스터 상수를 핸들러 끝에서 다시 적재하므로 본문을 루프 밖에 둔다.
 template<bool Write>
-NEOS_NOINLINE BoundaryValue* ScalarMapStringRare(MapInfo* table, VarInfo* key)
+NEOS_NOINLINE VarInfo* ScalarMapStringRare(MapInfo* table, VarInfo* key)
 {
     StringInfo* name = key->_str;
     if (name == nullptr)
@@ -307,7 +307,7 @@ NEOS_NOINLINE BoundaryValue* ScalarMapStringRare(MapInfo* table, VarInfo* key)
         return nullptr;
     }
     if (!name->_interned) name = FindCanonicalString(GetVM(), name);
-    BoundaryValue* found = name != nullptr ? table->FindInternedString(name) : nullptr;
+    VarInfo* found = name != nullptr ? table->FindInternedString(name) : nullptr;
     if (found == nullptr && !Write) MapKeyNotFound(key, VAR_STRING);
     return found;
 }
@@ -338,20 +338,19 @@ NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key
         // 정규화된 키의 적중이 핫 경로다. 리터럴 키는 상수 풀에서 인터닝되어 있다.
         StringInfo* name = key->_str;
         if (name != nullptr && name->_interned)
-            if (BoundaryValue* found = receiver->_tbl->FindInternedString(name)) return found;
+            if (VarInfo* found = receiver->_tbl->FindInternedString(name)) return found;
         return write ? ScalarMapStringRare<true>(receiver->_tbl, key) : ScalarMapStringRare<false>(receiver->_tbl, key);
     }
     ValueRef found = receiver->_tbl->FindInt(key->_int);
     if (!found && !write)
         MapKeyNotFound(key, VAR_INT);
-    // 맵 값은 경계 값 노드다. 없으면 nullptr다.
-    return static_cast<BoundaryValue*>(found.Data());
+    return found.Data();
 }
 
 template<int Owner>
 NEOS_FORCEINLINE ValueRef ScalarSlot(VarInfo* owner, VarInfo* key, VarInfo* item)
 {
-    return Owner == 0 ? owner->_lst->At(static_cast<int>(key->_int)) : ValueRef(static_cast<BoundaryValue*>(item));
+    return Owner == 0 ? owner->_lst->At(static_cast<int>(key->_int)) : owner->_tbl->ValueSlot(item);
 }
 
 // `x += c[k];` 문장의 결합 명령. 읽기와 제자리 덧셈 사이의 디스패치와 임시 슬롯이 사라진다.
@@ -471,7 +470,7 @@ NEOS_FORCEINLINE void ScalarContainerStore(VarInfo* receiver, VarInfo* key, VarI
         return;
     }
     // 고정 원소는 이미 숫자 슬롯이다. 경계 값만 태그를 갱신한다.
-    if (Owner != 0 || receiver->_lst->_tags)
+    if (Owner == 0 ? receiver->_lst->_tags != nullptr : !receiver->_tbl->_layout.Fixed())
     {
         ValueRef slot = ScalarSlot<Owner>(receiver, key, target);
         if (slot.IsAllocType()) ReleaseBeforeNumber(slot);

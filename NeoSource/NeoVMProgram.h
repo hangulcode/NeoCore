@@ -344,7 +344,9 @@ public:
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
     std::map<u32, ListLayout> listLayouts;
-    void BindListLayouts(const NeoCore::TypeRegistry& types);
+    std::map<u32, MapLayout> mapLayouts;
+    MapLayout MapAllocation(const SFunctionTable& function, const SVMOperation& op) const;
+    void BindCollectionLayouts(const NeoCore::TypeRegistry& types);
     const ListLayout& ListAllocation(const SFunctionTable& function, const SVMOperation& op) const;
     std::vector<RowListAccess> rowListAccesses;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.

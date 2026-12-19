@@ -425,6 +425,9 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     Check(program != nullptr, "allocation and range image loads: " + error);
     if (!program) return;
 
+    const int probe = program->FindFunction("Probe");
+    Check(probe >= 0, "exported allocation owner");
+    program->BindCollectionLayouts(checked.types);
     const OperationCode expected[] = {OP_TABLE_ALLOC, OP_LIST_ALLOC, OP_JMP_RANGE_INSIDE, OP_JMP_RANGE_OUTSIDE,
         NOP_RT_JMP_I64_RANGE_INSIDE, NOP_RT_JMP_I64_RANGE_OUTSIDE,
         NOP_RT_JMP_F64_RANGE_INSIDE, NOP_RT_JMP_F64_RANGE_OUTSIDE};
@@ -440,6 +443,14 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
             found = true;
             if (op.op == NOP_CLT_ALLOC)
             {
+                if (probe >= 0 && live.Code() == OP_TABLE_ALLOC)
+                {
+                    const auto layout = program->MapAllocation(program->functions[probe], live);
+                    Check(layout.key == VAR_INT && layout.value == VAR_INT, "map allocation resolves both types");
+                }
+                if (probe >= 0 && live.Code() == OP_LIST_ALLOC)
+                    Check(program->ListAllocation(program->functions[probe], live).element == VAR_INT,
+                        "list allocation resolves the element type");
                 SVMOperation bad = op;
                 bad.SetCode(op.Code() == OP_TABLE_ALLOC ? OP_LIST_ALLOC : OP_TABLE_ALLOC);
                 RejectInstruction(runtime, bytes, i, bad, "allocation must match destination type");
@@ -473,7 +484,7 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
     Check(image && image->listLayouts.empty(), "standalone storage fallback");
     if (!image) return;
-    image->BindListLayouts(checked.types);
+    image->BindCollectionLayouts(checked.types);
     ListInfo list;
     list._mutationVersion = 0;
     list._layout = ListLayout(ListRole::Sequence, VAR_INT);

@@ -234,15 +234,10 @@ instructions preserve results and captures before releasing local ownership.
 ## Remaining tagged boundaries
 
 `BoundaryValue` is a separate sixteen-byte value used by host transfers, native
-scratch values, GC work queues and map/set entries. Typed lists keep only
-eight-byte payloads. An untyped list keeps mutable tags in a side array. It is
-not a wrapper around every VM stack slot.
-
-Generic bridge operations read a `ValueRef`'s immutable descriptor or a boundary
-value's explicit tag. Completing tag removal from collection storage requires
-container element/field layouts and their host/GC paths to move together. The
-current change removes tags from `VarInfo`; it does not claim that every backend
-operation or heap container is tag-free.
+scratch values and GC work queues. Lists without a declaration use a side
+array of mutable tags. Maps and sets without a declaration allocate entries
+with explicit tags from separate VM pools. Generic operations borrow a
+`ValueRef` with the appropriate immutable descriptor or mutable tag.
 
 ## Local lifetime
 
@@ -408,8 +403,7 @@ Scalar array bodies inlined in the dispatch loop report failures through one
 out-of-line function, and the inlined float-to-int conversion and `int32` range
 check no longer use 64-bit immediates: the compiler kept those constants in
 registers across the whole loop and reloaded them after unrelated handlers.
-Map/set entry storage and some generic bridge operations remain transitional,
-as described above. Property hosts no longer sweep their scratch window; a host
+Property hosts no longer sweep their scratch window; a host
 getter or setter must not leave owned values in VM stack slots. No performance
 claim is made for this storage migration without a fresh paired benchmark.
 
@@ -451,6 +445,21 @@ mutable tags. The descriptor survives the originating program through shared
 ownership. Records share the VM lifetime header and cycle traversal with
 lists, while record construction and destruction use their fixed layout.
 Copying a struct still copies nested values and shares collection references.
+
+### Maps and sets
+
+A map allocation resolves its key and value declarations from the destination
+slot. A set built from a list takes its element declaration from the list.
+When the script constructor receives an untyped empty list, the first valid
+insertion fixes the representation. Clones and set operations preserve that
+choice. Enum keys use integer storage.
+
+A typed map entry holds two eight-byte payloads. A typed set entry holds one.
+Bucket arrays, collision links and pool bookkeeping have separate costs.
+Both compact and tagged entries retain stable addresses across rehashes.
+The VM counts and trims the pools for both representations. Iteration,
+reference cleanup and cycle traversal read entries through the owning
+collection. Assigning null to a map key still removes the entry.
 
 ## Validation
 

@@ -692,6 +692,23 @@ int main()
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
         ExpectInt(R"(
+import system;
+export int Probe(){
+    map<int,string> names={};
+    set<int> keys=set<int>();
+    for(int i in 0,128,1){names[i]=string(i);keys.add(i);}
+    map<int,string> copy=names.clone();
+    set<int> saved=keys.clone();
+    for(int i in 0,128,2){names.remove(i);keys.remove(i);}
+    for(int i in 0,128,1){
+        if(copy[i]!=string(i)||!saved.contains(i))return -1;
+        if(names.contains(i)!=keys.contains(i))return -2;
+    }
+    names[43]=null;
+    return names.len()==63&&!names.contains(43)&&keys.len()==64?1:0;
+}
+)", 1, "map and set compact storage survives growth, clone, erase and null", debug);
+        ExpectInt(R"(
 struct Entry {int n;string name;bool ready;float x;list<int> data;fn(int)->int f;};
 int Inc(int x){return x+1;}
 export int Probe(){

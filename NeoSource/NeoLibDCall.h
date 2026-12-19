@@ -52,8 +52,8 @@ struct neo_DCalllibs
 		CollectionIterator it = pV1->FirstNode();
 		while (it._pSetNode)
 		{
-			if (true == pV2->Find(&it._pSetNode->data->key))
-				pR->Insert(&it._pSetNode->data->key);
+			if (true == pV2->Find(pV1->Key(it._pSetNode->data)))
+				pR->Insert(pV1->Key(it._pSetNode->data));
 			pV1->NextNode(it);
 		}
 		return true;
@@ -74,15 +74,15 @@ struct neo_DCalllibs
 		CollectionIterator it = pV1->FirstNode();
 		while (it._pSetNode)
 		{
-			pR->Insert(&it._pSetNode->data->key);
+			pR->Insert(pV1->Key(it._pSetNode->data));
 			pV1->NextNode(it);
 		}
 
 		it = pV2->FirstNode();
 		while (it._pSetNode)
 		{
-			if (false == pV1->Find(&it._pSetNode->data->key))
-				pR->Insert(&it._pSetNode->data->key);
+			if (false == pV1->Find(pV2->Key(it._pSetNode->data)))
+				pR->Insert(pV2->Key(it._pSetNode->data));
 			pV2->NextNode(it);
 		}
 		return true;
@@ -103,8 +103,8 @@ struct neo_DCalllibs
 		CollectionIterator it = pV1->FirstNode();
 		while (it._pSetNode)
 		{
-			if(false == pV2->Find(&it._pSetNode->data->key))
-				pR->Insert(&it._pSetNode->data->key);
+			if(false == pV2->Find(pV1->Key(it._pSetNode->data)))
+				pR->Insert(pV1->Key(it._pSetNode->data));
 			pV1->NextNode(it);
 		}
 		return true;

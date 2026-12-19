@@ -1928,7 +1928,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				{
 					MapNode* node = iterator._pTableNode;
 					NeoDebugVariable child;
-					if (node->data->key.GetType() == VAR_STRING && node->data->key._str != nullptr)
+					if (map->Key(node->data).GetType() == VAR_STRING && node->data->key._str != nullptr)
 					{
 						bool truncated = false;
 						child.name = "[" + NeoCore::QuotedLiteral(budget.Text(node->data->key._str->_str, &truncated)) + "]";
@@ -1938,10 +1938,10 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 					else
 					{
 						NeoDebugVariable key;
-						NeoDebugFormatValue(&node->data->key, key, budget, collectionDepth + 1);
+						NeoDebugFormatValue(map->Key(node->data), key, budget, collectionDepth + 1);
 						child.name = "[" + key.value + "]";
 					}
-					NeoDebugFormatValue(&node->data->value, child, budget, collectionDepth + 1);
+					NeoDebugFormatValue(map->Value(node->data), child, budget, collectionDepth + 1);
 					out.children.push_back(std::move(child));
 					map->NextNode(iterator);
 				}
@@ -1975,7 +1975,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 				{
 					if (set && !iterator._pSetNode) break;
-					ValueRef pChildValue = set ? ValueRef(&iterator._pSetNode->data->key) : list->GetValue(i);
+					ValueRef pChildValue = set ? set->Key(iterator._pSetNode->data) : list->GetValue(i);
 					if (set) set->NextNode(iterator);
 					if (pChildValue == nullptr)
 						continue;

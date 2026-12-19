@@ -71,8 +71,8 @@ bool UsableFunction(const ValuePtr& value, NeoScript::INeoVMWorker* target = nul
                 for (int i = 0; i < current->_tbl->_BucketCapa; ++i)
                     if (IsMapNodeUsed(current->_tbl->_Bucket[i]))
                     {
-                        pending.push_back(&current->_tbl->_Bucket[i].data->key);
-                        pending.push_back(&current->_tbl->_Bucket[i].data->value);
+                        pending.push_back(current->_tbl->Key(current->_tbl->_Bucket[i].data));
+                        pending.push_back(current->_tbl->Value(current->_tbl->_Bucket[i].data));
                     }
             break;
         case VAR_LIST:
@@ -82,7 +82,7 @@ bool UsableFunction(const ValuePtr& value, NeoScript::INeoVMWorker* target = nul
         case VAR_SET:
             if (current->_set->_cycleState._mayContainContainerChild && visited.insert(current->_set).second)
                 for (int i = 0; i < current->_set->_BucketCapa; ++i)
-                    if (IsSetNodeUsed(current->_set->_Bucket[i])) pending.push_back(&current->_set->_Bucket[i].data->key);
+                    if (IsSetNodeUsed(current->_set->_Bucket[i])) pending.push_back(current->_set->Key(current->_set->_Bucket[i].data));
             break;
         case VAR_CLOSURE:
             if ((target && target->GetWorkerID() != current->_closure->_ownerWorkerId) ||
@@ -277,7 +277,7 @@ ValuePtr ValueAt(const ValuePtr& owner, std::size_t index)
     {
         MapInfo* map = owner->value._tbl;
         for (int slot = 0; slot < map->_BucketCapa; ++slot)
-            if (IsMapNodeUsed(map->_Bucket[slot]) && index-- == 0) return CopyOwned(owner, &map->_Bucket[slot].data->value);
+            if (IsMapNodeUsed(map->_Bucket[slot]) && index-- == 0) return CopyOwned(owner, map->Value(map->_Bucket[slot].data));
         return ValuePtr();
     }
     if (owner->value.GetType() == VAR_SET) return ValueKeyAt(owner, index);
@@ -308,13 +308,13 @@ ValuePtr ValueKeyAt(const ValuePtr& owner, std::size_t index)
     {
         MapInfo* map = owner->value._tbl;
         for (int slot = 0; slot < map->_BucketCapa; ++slot)
-            if (IsMapNodeUsed(map->_Bucket[slot]) && index-- == 0) return CopyOwned(owner, &map->_Bucket[slot].data->key);
+            if (IsMapNodeUsed(map->_Bucket[slot]) && index-- == 0) return CopyOwned(owner, map->Key(map->_Bucket[slot].data));
     }
     if (owner->value.GetType() == VAR_SET)
     {
         SetInfo* set = owner->value._set;
         for (int slot = 0; slot < set->_BucketCapa; ++slot)
-            if (IsSetNodeUsed(set->_Bucket[slot]) && index-- == 0) return CopyOwned(owner, &set->_Bucket[slot].data->key);
+            if (IsSetNodeUsed(set->_Bucket[slot]) && index-- == 0) return CopyOwned(owner, set->Key(set->_Bucket[slot].data));
     }
     return ValuePtr();
 }
@@ -345,8 +345,8 @@ bool SnapshotMap(const ValuePtr& owner, std::vector<std::pair<ValuePtr, ValuePtr
     // 순번마다 버킷 처음부터 다시 찾지 않고 전체 맵을 한 번만 순회한다.
     for (int i = 0; i < map->_BucketCapa; ++i)
         if (IsMapNodeUsed(map->_Bucket[i]))
-            entries.push_back(std::make_pair(CopyOwned(owner, &map->_Bucket[i].data->key),
-                CopyOwned(owner, &map->_Bucket[i].data->value)));
+            entries.push_back(std::make_pair(CopyOwned(owner, map->Key(map->_Bucket[i].data)),
+                CopyOwned(owner, map->Value(map->_Bucket[i].data))));
     return true;
 }
 

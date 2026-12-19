@@ -7,10 +7,22 @@ class CNeoVM;
 
 // 키와 값은 메타데이터 배열 밖의 VM 풀 객체다. 충돌 체인을 훑을 때는
 // hash/next/data 포인터만 읽고, 실제 키 비교가 필요한 경우에만 MapData로 간다.
+struct MapLayout
+{
+	VAR_TYPE key, value;
+	MapLayout(VAR_TYPE k = VAR_NONE, VAR_TYPE v = VAR_NONE) : key(k), value(v) {}
+	bool Fixed() const { return key != VAR_NONE && value != VAR_NONE; }
+};
 struct MapData
 {
-	BoundaryValue	key;
-	BoundaryValue	value;
+	VarInfo value; // 숫자 명령이 받은 값 주소로 원래 노드를 찾을 수 있도록 첫 멤버로 둔다.
+	VarInfo key;
+};
+static_assert(sizeof(MapData) == 16 && offsetof(MapData, value) == 0, "Map payload layout");
+struct TaggedMapData : MapData
+{
+	VAR_TYPE keyTag = VAR_NONE;
+	VAR_TYPE valueTag = VAR_NONE;
 };
 
 struct MapNode
@@ -54,6 +66,26 @@ struct MapInfo : AllocBase
 	int	_lastFree;
 	int _itemCount;
 	u32 _mutationVersion;
+	MapLayout _layout;
+
+	VAR_TYPE KeyType(const MapData* data) const
+	{
+		return _layout.Fixed() ? _layout.key : static_cast<const TaggedMapData*>(data)->keyTag;
+	}
+	ValueRef Key(MapData* data) const
+	{
+		if (_layout.Fixed()) return ValueRef(&data->key, _layout.key);
+		return ValueRef::Tagged(&data->key, &static_cast<TaggedMapData*>(data)->keyTag);
+	}
+	ValueRef Value(MapData* data) const
+	{
+		if (_layout.Fixed()) return ValueRef(&data->value, _layout.value);
+		return ValueRef::Tagged(&data->value, &static_cast<TaggedMapData*>(data)->valueTag);
+	}
+	ValueRef ValueSlot(VarInfo* payload) const
+	{
+		return Value(reinterpret_cast<MapData*>(payload));
+	}
 
 	// 살아있는 객체 추적용 intrusive 이중연결 리스트 (std::map 레지스트리 대체)
 	MapInfo* _liveNext;
@@ -75,7 +107,7 @@ struct MapInfo : AllocBase
 	ValueRef Find(const std::string& key);
 	ValueRef FindString(StringInfo* pKeyStr); // 문자열 키 전용 fast path (NeoVMInternal.h 에 인라인 정의)
 	// 정규화된(인터닝된) 키 전용. 뷰 없이 값 노드 포인터를 돌려주고 없으면 nullptr다(NeoVMInternal.h 에 인라인 정의).
-	BoundaryValue* FindInternedString(StringInfo* pKeyStr);
+	VarInfo* FindInternedString(StringInfo* pKeyStr);
 	ValueRef FindInt(NS_INT key);                // 정수 키 전용 fast path (NeoVMInternal.h 에 인라인 정의)
 
 	CollectionIterator FirstNode();

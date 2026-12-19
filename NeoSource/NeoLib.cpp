@@ -575,19 +575,19 @@ struct neo_libs
 		HeldValue left(pN, receiver), right(pN, other);
 		SetInfo* a = left.value._set;
 		SetInfo* b = right.value._set;
-		SetInfo* result = pN->GetVM()->SetAlloc();
+		SetInfo* result = pN->GetVM()->SetAlloc(a->_element, a->_inferElement);
 		pN->Var_SetSet(pN->GetStack(0), result);
 		if (op == SetOperation::Intersection && a->GetCount() > b->GetCount()) std::swap(a, b);
 		result->Reserve(a->GetCount());
 		for (CollectionIterator it = a->FirstNode(); it._pSetNode; a->NextNode(it))
 		{
-			ValueRef key = &it._pSetNode->data->key;
+			ValueRef key = a->Key(it._pSetNode->data);
 			if (op != SetOperation::Union && b->Find(key) != (op == SetOperation::Intersection)) continue;
 			if (!result->Insert(key)) return false;
 		}
 		if (op == SetOperation::Union && a != b)
 			for (CollectionIterator it = b->FirstNode(); it._pSetNode; b->NextNode(it))
-				if (!result->Insert(&it._pSetNode->data->key)) return false;
+				if (!result->Insert(b->Key(it._pSetNode->data))) return false;
 		return true;
 	}
 	static bool Set_intersection(CNeoVMWorker* pN, ValueRef receiver, short args)
@@ -607,12 +607,12 @@ struct neo_libs
 		assert(pVar.GetType() == VAR_SET && args == 0);
 		HeldValue receiver(pN, pVar);
 		SetInfo* source = receiver.value._set;
-		ListInfo* dest = pN->GetVM()->ListAlloc();
+		ListInfo* dest = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, source->_element));
 		pN->Var_SetList(pN->GetStack(0), dest);
 		dest->Resize(source->GetCount());
 		int index = 0;
 		for (CollectionIterator it = source->FirstNode(); it._pSetNode; source->NextNode(it))
-			dest->SetValue(index++, &it._pSetNode->data->key);
+			dest->SetValue(index++, source->Key(it._pSetNode->data));
 		return true;
 	}
 	static bool Map_contains(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -678,16 +678,16 @@ struct neo_libs
 		case VAR_MAP:
 		{
 			MapInfo* source = receiver.value._tbl;
-			MapInfo* dest = vm->TableAlloc();
+			MapInfo* dest = vm->TableAlloc(0, source->_layout);
 			pN->Var_SetTable(pN->GetStack(0), dest);
 			dest->Reserve(source->GetCount());
 			for (CollectionIterator it = source->FirstNode(); it._pTableNode; source->NextNode(it))
 			{
 				MapData* data = it._pTableNode->data;
-				ValueRef slot = dest->Insert(&data->key);
+				ValueRef slot = dest->Insert(source->Key(data));
 				if (slot == nullptr) return false;
-				if (data->value.IsContainerType()) dest->MarkContainerChild();
-				vm->Move(slot, &data->value);
+				if (source->Value(data).IsContainerType()) dest->MarkContainerChild();
+				vm->Move(slot, source->Value(data));
 			}
 			break;
 		}
@@ -702,11 +702,11 @@ struct neo_libs
 		case VAR_SET:
 		{
 			SetInfo* source = receiver.value._set;
-			SetInfo* dest = vm->SetAlloc();
+			SetInfo* dest = vm->SetAlloc(source->_element, source->_inferElement);
 			pN->Var_SetSet(pN->GetStack(0), dest);
 			dest->Reserve(source->GetCount());
 			for (CollectionIterator it = source->FirstNode(); it._pSetNode; source->NextNode(it))
-				if (!dest->Insert(&it._pSetNode->data->key)) return false;
+				if (!dest->Insert(source->Key(it._pSetNode->data))) return false;
 			break;
 		}
 		default: return false;
@@ -1947,7 +1947,7 @@ struct neo_libs
 		if (false == pVar->_tbl->ToListKeys(lst)) return false;
 		
 		ValueRef pRet = pN->GetStack(0);
-		ListInfo* pR = pN->GetVM()->ListAlloc();
+		ListInfo* pR = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, pVar->_tbl->_layout.key));
 		pN->Var_SetList(pRet, pR); // return value
 		pR->Resize((int)lst.size());
 
@@ -1970,7 +1970,7 @@ struct neo_libs
 		if (false == pVar->_tbl->ToListValues(lst)) return false;
 
 		ValueRef pRet = pN->GetStack(0);
-		ListInfo* pR = pN->GetVM()->ListAlloc();
+		ListInfo* pR = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, pVar->_tbl->_layout.value));
 		pN->Var_SetList(pRet, pR); // return value
 		pR->Resize((int)lst.size());
 
@@ -2452,10 +2452,9 @@ struct neo_libs
 		{
 		case VAR_LIST:
 			{
-				SetInfo* pSetR = pN->GetVM()->SetAlloc();
-				pN->Var_SetSet(pRet, pSetR);
-
 				ListInfo* pListV1 = pArg1->_lst;
+				SetInfo* pSetR = pN->GetVM()->SetAlloc(pListV1->_layout.element, true);
+				pN->Var_SetSet(pRet, pSetR);
 				int sz = pListV1->GetCount();
 				for (int i = 0; i < sz; i++)
 				{

@@ -202,13 +202,13 @@ struct Encoder {
             yyjson_mut_val* container = v.GetType() == VAR_MAP ? yyjson_mut_obj(doc) : yyjson_mut_arr(doc);
             if (!container) throw std::bad_alloc();
             if (v.GetType() == VAR_MAP) {
-                std::vector<const MapData*> members;
+                std::vector<MapData*> members;
                 members.reserve(v._tbl->GetCount());
                 for (int i = 0; i < v._tbl->_BucketCapa; ++i) {
                     const auto& node = v._tbl->_Bucket[i];
                     if (!IsMapNodeUsed(node)) continue;
-                    if (node.data->key.GetType() != VAR_STRING) {
-                        result.Fail(path.Text() + "[<key>]", std::string("non-string key: ") + (node.data->key.GetType() == VAR_INT ? "int" : node.data->key.GetType() == VAR_FLOAT ? "float" : node.data->key.GetType() == VAR_BOOL ? "bool" : "unsupported value"));
+                    if (v._tbl->Key(node.data).GetType() != VAR_STRING) {
+                        result.Fail(path.Text() + "[<key>]", std::string("non-string key: ") + (v._tbl->Key(node.data).GetType() == VAR_INT ? "int" : v._tbl->Key(node.data).GetType() == VAR_FLOAT ? "float" : v._tbl->Key(node.data).GetType() == VAR_BOOL ? "bool" : "unsupported value"));
                         return nullptr;
                     }
                     members.push_back(node.data);
@@ -216,12 +216,13 @@ struct Encoder {
                 if (sorted) std::sort(members.begin(), members.end(), [](const MapData* a, const MapData* b) {
                     return a->key._str->_str < b->key._str->_str;
                 });
-                for (const MapData* member : members) {
+                for (MapData* member : members) {
                     const auto& key = member->key._str->_str;
                     const JsonPath child(path, key);
                     if (!ValidString(key.data(), key.size())) return Fail(child, "invalid UTF-8 or NUL in key");
-                    if (!preserveNullMembers && member->value.GetType() == VAR_NONE) continue;
-                    auto* value = Value(member->value, child, depth); if (!value) return nullptr;
+                    const BoundaryValue field(v._tbl->Value(member));
+                    if (!preserveNullMembers && field.GetType() == VAR_NONE) continue;
+                    auto* value = Value(field, child, depth); if (!value) return nullptr;
                     auto* name = yyjson_mut_strn(doc, key.data(), key.size());
                     if (!name || !yyjson_mut_obj_add(container, name, value)) throw std::bad_alloc();
                 }

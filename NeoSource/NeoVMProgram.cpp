@@ -48,12 +48,19 @@ SlotType CoreStorageType(const NeoCore::TypeRegistry& types, NeoCore::TypeId id)
 }
 
 // 소스와 전체 이미지에 있는 타입 표로 저장 방식을 한 번 결정한다.
-void CNeoVMProgram::BindListLayouts(const NeoCore::TypeRegistry& types)
+void CNeoVMProgram::BindCollectionLayouts(const NeoCore::TypeRegistry& types)
 {
     const auto bind = [&](const std::vector<SlotLayout>& slots)
     {
         for (const auto& slot : slots)
         {
+            if (slot.kind == SlotKind::Map && slot.typeId && !mapLayouts.count(slot.typeId))
+            {
+                const auto& map = types.Get(slot.typeId);
+                if (map.kind == NeoCore::TypeKind::Map)
+                    mapLayouts.emplace(slot.typeId, MapLayout(StorageValueType(CoreStorageType(types, map.key).kind),
+                        StorageValueType(CoreStorageType(types, map.value).kind)));
+            }
             if (slot.kind != SlotKind::List || !slot.typeId || listLayouts.count(slot.typeId)) continue;
             const auto& type = types.Get(slot.typeId);
             if (type.kind == NeoCore::TypeKind::Struct)
@@ -81,6 +88,15 @@ void CNeoVMProgram::BindListLayouts(const NeoCore::TypeRegistry& types)
     };
     bind(globalStorage);
     for (const auto& function : functions) bind(function._storage);
+}
+
+MapLayout CNeoVMProgram::MapAllocation(const SFunctionTable& function, const SVMOperation& op) const
+{
+    const auto& storage = (op.argFlag & NEOS_ARG_N1_LOCAL) ? function._storage : globalStorage;
+    const SlotLayout* target = FindSlotLayout(storage, op.n1);
+    if (!target) return MapLayout();
+    const auto layout = mapLayouts.find(target->typeId);
+    return layout == mapLayouts.end() ? MapLayout() : layout->second;
 }
 
 const ListLayout& CNeoVMProgram::ListAllocation(const SFunctionTable& function, const SVMOperation& op) const
@@ -2314,7 +2330,7 @@ CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param)
 	CNeoVMProgram* program = CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err);
 	if (program && param.coreTypedIR)
 	{
-		try { program->BindListLayouts(param.coreTypedIR->types); }
+		try { program->BindCollectionLayouts(param.coreTypedIR->types); }
 		catch (...) { program->Release(); throw; }
 	}
 	return program;

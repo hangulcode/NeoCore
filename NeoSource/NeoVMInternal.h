@@ -1230,7 +1230,7 @@ NEOS_FORCEINLINE void Move_DestNoRelease(ValueRef v1, ValueRef v2)
 // MapInfo::Find의 문자열 의미론을 인라인해 타입 switch / GetHashCode 디스패치를 생략한다.
 // 정규 문자열 키의 적중 경로. _hash 는 인터닝 시점에 이미 채워졌으므로 GetHash() 의 "아직 계산 안 됨(0)"
 // 분기는 여기서 죽은 분기다. 뷰를 만들지 않아 타입 있는 맵 읽기의 핫 경로가 포인터 하나로 끝난다.
-NEOS_FORCEINLINE BoundaryValue* MapInfo::FindInternedString(StringInfo* pKeyStr)
+NEOS_FORCEINLINE VarInfo* MapInfo::FindInternedString(StringInfo* pKeyStr)
 {
 	if (_BucketCapa <= 0)
 		return nullptr;
@@ -1238,8 +1238,7 @@ NEOS_FORCEINLINE BoundaryValue* MapInfo::FindInternedString(StringInfo* pKeyStr)
 	MapNode* node = _Bucket + (hash & _HashBase);
 	while (node->next != MAP_NODE_EMPTY)
 	{
-		// 경계 값의 operator&는 뷰를 만들므로 주소는 addressof로 얻는다.
-		if (node->hash == hash && node->data->key.GetType() == VAR_STRING && node->data->key._str == pKeyStr)
+		if (node->hash == hash && KeyType(node->data) == VAR_STRING && node->data->key._str == pKeyStr)
 			return std::addressof(node->data->value);
 		if (node->next == MAP_NODE_END)
 			break;
@@ -1258,7 +1257,8 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindString(StringInfo* pKeyStr)
 		if (pKeyStr == nullptr)
 			return nullptr;
 	}
-	return ValueRef(FindInternedString(pKeyStr));
+	VarInfo* found = FindInternedString(pKeyStr);
+	return found ? ValueSlot(found) : ValueRef();
 }
 
 // 정수 키 전용 fast path. 문자열 키와 대칭 — 없으면 CltReadRare -> GetTableItem ->
@@ -1272,8 +1272,8 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindInt(NS_INT key)
 	MapNode* node = _Bucket + (HashIntegerKey(key) & _HashBase);
 	while (node->next != MAP_NODE_EMPTY)
 	{
-		if (node->data->key.GetType() == VAR_INT && node->data->key._int == key)
-			return &node->data->value;
+		if (KeyType(node->data) == VAR_INT && node->data->key._int == key)
+			return Value(node->data);
 		if (node->next == MAP_NODE_END)
 			break;
 		node = _Bucket + node->next;
@@ -1385,9 +1385,9 @@ public:
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
 	bool AnyEmptyPages() const
 	{
-		return m_sPool_TableData.HasEmptyPages() || m_sPool_TableInfo.HasEmptyPages()
+		return m_sPool_TableData.HasEmptyPages() || m_sPool_TaggedMapData.HasEmptyPages() || m_sPool_TableInfo.HasEmptyPages()
 			|| m_sPool_FunctionProperty.HasEmptyPages()
-			|| m_sPool_SetData.HasEmptyPages()
+			|| m_sPool_SetData.HasEmptyPages() || m_sPool_TaggedSetData.HasEmptyPages()
 			|| m_sPool_SetInfo.HasEmptyPages()
 			|| m_sPool_ListInfo.HasEmptyPages()  || m_sPool_Vec.HasEmptyPages()
 			|| m_sPool_Array.HasEmptyPages()
@@ -1440,7 +1440,7 @@ public:
 	// 공유 중이면 복제해서 단독 소유로 만든다(성분 쓰기 직전에 호출). 값 의미론 보존용.
 	VecInfo* VecCopyOnWrite(ValueRef d);
 
-	MapInfo* TableAlloc(int cnt = 0);
+	MapInfo* TableAlloc(int cnt = 0, MapLayout layout = MapLayout());
 	void FreeTable(MapInfo* tbl);
 	FunctionPropertyInfo* FunctionPropertyAlloc();
 	void FreeFunctionProperty(FunctionPropertyInfo* fp);
@@ -1452,7 +1452,7 @@ public:
 	void ArrayReserve(ArrayInfo* array, int capacity);
 	void FreeArray(ArrayInfo* array);
 
-	SetInfo* SetAlloc();
+	SetInfo* SetAlloc(VAR_TYPE element = VAR_NONE, bool inferElement = false);
 	void FreeSet(SetInfo* tbl);
 	void QueueContainerForDestroy(const BoundaryValue& value);
 	void QueueContainerForCycleCheck(const BoundaryValue& value);
@@ -1576,9 +1576,11 @@ public:
 	// (구조체 크기는 필드가 늘 때마다 바뀌므로 여기 적지 않는다. 필요하면 sizeof 로 확인할 것)
 	// MapNode/SetNode 자체는 컬렉션별 연속 배열에 있고, key/value는 안정 주소의 별도 풀에 둔다.
 	CNVMAllocPool < MapData, 256> m_sPool_TableData;
+	CNVMAllocPool< TaggedMapData, 256> m_sPool_TaggedMapData;
 	CNVMAllocPool< MapInfo, 64> m_sPool_TableInfo;
 	CNVMInstPool< FunctionPropertyInfo, 64> m_sPool_FunctionProperty;
 	CNVMAllocPool < SetData, 256> m_sPool_SetData;
+	CNVMAllocPool< TaggedSetData, 256> m_sPool_TaggedSetData;
 	CNVMAllocPool< SetInfo, 32> m_sPool_SetInfo;
 	CNVMAllocPool< ListInfo, 64> m_sPool_ListInfo;
 
@@ -1596,7 +1598,7 @@ public:
 	int m_iTrimPagesPerCall = 4;
 	// 라운드로빈 시작 풀. 앞쪽 풀이 예산을 독식해 뒤쪽이 굶는 것을 막는다.
 	int m_iTrimPoolCursor = 0;
-	static const int kTrimPoolCount = 11;
+	static const int kTrimPoolCount = 13;
 	size_t CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, int& pageBudget);
 	// 코루틴 컨텍스트는 공유 실행 컨텍스트 풀(_pExecPool)로 통합됨 → per-VM 풀 제거.
 

@@ -779,7 +779,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 		SetNode* n = pIterator->_it._pSetNode;
 		if (n)
 		{
-			Move(pKey, &n->data->key);
+			Move(pKey, set->Key(n->data));
 			return true;
 		}
 		else
@@ -837,8 +837,8 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		}
 		else
 		{
-			Move(GetVarPtr3(op), &node->data->key);
-			Move((op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarPtr_L(op.n3 + 1) : GetVarPtr_G(op.n3 + 1), &node->data->value);
+			Move(GetVarPtr3(op), map->Key(node->data));
+			Move((op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarPtr_L(op.n3 + 1) : GetVarPtr_G(op.n3 + 1), map->Value(node->data));
 		}
 		return true;
 	}

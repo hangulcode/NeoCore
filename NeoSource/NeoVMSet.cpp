@@ -122,9 +122,9 @@ void SetInfo::ClearNode(SetNode& node)
 
 SetData* SetInfo::AllocNodeData()
 {
-	SetData* data = _pVM->m_sPool_SetData.Receive();
-	data->key.ClearType();
-	return data;
+	// 선언이 없는 호스트 값과 독립 이미지에만 원소별 태그가 필요하다.
+	if (_element == VAR_NONE) return new (_pVM->m_sPool_TaggedSetData.Receive()) TaggedSetData;
+	return new (_pVM->m_sPool_SetData.Receive()) SetData;
 }
 
 void SetInfo::Clear()
@@ -146,14 +146,15 @@ void SetInfo::FreeNodeData(SetData* data)
 {
 	if (data == nullptr)
 		return;
-	_pVM->Var_Release(&data->key);
-	_pVM->m_sPool_SetData.Confer(data);
+	_pVM->Var_Release(Key(data));
+	if (_element != VAR_NONE) _pVM->m_sPool_SetData.Confer(data);
+	else _pVM->m_sPool_TaggedSetData.Confer(static_cast<TaggedSetData*>(data));
 }
 
-static bool SetKeyEquals(SetNode& node, ValueRef pKey, u32 hash)
+static bool SetKeyEquals(const SetInfo& owner, SetNode& node, ValueRef pKey, u32 hash)
 {
 	SetData* data = node.data;
-	if (node.hash != hash || data == nullptr || data->key.GetType() != pKey.GetType())
+	if (node.hash != hash || data == nullptr || owner.Key(data).GetType() != pKey.GetType())
 		return false;
 
 	switch (pKey.GetType())
@@ -162,12 +163,12 @@ static bool SetKeyEquals(SetNode& node, ValueRef pKey, u32 hash)
 	case VAR_FLOAT:      return data->key._float == pKey->_float;
 	case VAR_BOOL:       return data->key._bl == pKey->_bl;
 	case VAR_NONE:       return true;
-	case VAR_VEC:       return VectorValuesEqual(&data->key, pKey);
+	case VAR_VEC:       return VectorValuesEqual(owner.Key(data), pKey);
 	case VAR_STRING:
 		return data->key._str == pKey->_str;
 	case VAR_VEC3:
-	case VAR_VEC4:       return VectorValuesEqual(&data->key, pKey);
-	default:           return ReferenceEquals(&data->key, pKey);
+	case VAR_VEC4:       return VectorValuesEqual(owner.Key(data), pKey);
+	default:           return ReferenceEquals(owner.Key(data), pKey);
 	}
 }
 
@@ -200,7 +201,7 @@ int SetInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 	int previous = SET_NODE_END;
 	for (int index = main; index != SET_NODE_END; index = _Bucket[index].next)
 	{
-		if (SetKeyEquals(_Bucket[index], pKey, hash))
+		if (SetKeyEquals(*this, _Bucket[index], pKey, hash))
 		{
 			if (pPrevious) *pPrevious = previous;
 			return index;
@@ -363,6 +364,9 @@ void SetInfo::Reserve(int sz)
 bool SetInfo::Insert(ValueRef pKey)
 {
 	if (pKey.GetType() == VAR_NONE) return false;
+	// 빈 생성 목록에 타입 정보가 없으면 최초 삽입 시 딱 한 번 확정한다.
+	if (_inferElement && _element == VAR_NONE) _element = pKey.GetType();
+	if (_element != VAR_NONE && _element != pKey.GetType()) return false;
 	if (pKey.IsContainerType())
 		MarkContainerChild();
 
@@ -399,7 +403,7 @@ bool SetInfo::Insert(ValueRef pKey)
 
 	SetNode& node = _Bucket[index];
 	node.data = AllocNodeData();
-	Move_DestNoRelease(&node.data->key, pKey);
+	Move_DestNoRelease(Key(node.data), pKey);
 	node.hash = hash;
 	++_itemCount;
 	++_mutationVersion;
@@ -490,7 +494,7 @@ bool SetInfo::Find(std::string& key)
 	for (int index = main; index != SET_NODE_END; index = _Bucket[index].next)
 	{
 		SetNode& node = _Bucket[index];
-		if (node.hash == hash && node.data->key.GetType() == VAR_STRING && node.data->key._str == pKey)
+		if (node.hash == hash && Key(node.data).GetType() == VAR_STRING && node.data->key._str == pKey)
 			return true;
 	}
 	return false;
@@ -503,7 +507,7 @@ bool SetInfo::ToList(std::vector<ValueRef>& lst)
 	for (int i = 0; i < _BucketCapa; ++i)
 	{
 		if (IsSetNodeUsed(_Bucket[i]))
-			lst[count++] = &_Bucket[i].data->key;
+			lst[count++] = Key(_Bucket[i].data);
 	}
 	return count == _itemCount;
 }
