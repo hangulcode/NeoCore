@@ -692,6 +692,22 @@ int main()
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
         ExpectInt(R"(
+import system;
+struct Item { int id; string title; list<int> ids; map<string,string> names; set<int> seen; };
+export int Probe() {
+    list<Item> items = system.jsonDecode<list<Item>>("[{\"id\":1,\"title\":null,\"ids\":[3],\"names\":{\"x\":null},\"seen\":[4,5]}]");
+    Item item = items[0];
+    item.id = 10;
+    item.ids.append(9);
+    map<string,string> labels = item.names.clone();
+    set<int> keys = item.seen.clone();
+    keys.add(7);
+    if (item.title != null || labels.len() != 1 || labels["x"] != null) return 0;
+    if (keys.len() != 3 || item.seen.len() != 2 || items[0].ids[1] != 9) return 0;
+    return items[0].id;
+}
+)", 1, "typed JSON record storage and nested clones", debug);
+        ExpectInt(R"(
 int Inc(int n){return n+1;}
 export int Probe(){
     list<int> a=[9];a.resize(1000,42);a.resize(2);a.resize(1000);

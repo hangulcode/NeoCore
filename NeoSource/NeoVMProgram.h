@@ -334,6 +334,7 @@ struct CollectionLayout
 {
     ListLayout list;
     MapLayout map;
+    VAR_TYPE setElement = VAR_NONE;
 };
 CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId);
 

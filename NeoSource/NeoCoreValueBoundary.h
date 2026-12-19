@@ -21,8 +21,8 @@ struct BoundaryAccess
     static const std::string& JsonError(Instance& owner);
     static bool Accepts(const TypeRegistry& types, TypeId type, const Scalar& value);
     static Scalar Wrap(NeoScript::IRuntime& runtime, const TypeRegistry& types, TypeId type,
-        const std::shared_ptr<void>& lifetime, const std::shared_ptr<NeoCoreBackend::OwnedValue>& value);
+        const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime, const std::shared_ptr<NeoCoreBackend::OwnedValue>& value);
     static std::shared_ptr<NeoCoreBackend::OwnedValue> Copy(NeoScript::IRuntime& runtime,
-        const TypeRegistry& types, TypeId type, const std::shared_ptr<void>& lifetime, const Scalar& value);
+        const TypeRegistry& types, TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime, const Scalar& value);
 };
 }

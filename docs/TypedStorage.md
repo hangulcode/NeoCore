@@ -507,6 +507,16 @@ their original nonnegative counts and eight-byte instructions. A linked listing
 uses the owning program to recover the count. Standalone images without a type
 registry keep the tagged fallback.
 
+### Typed boundary values
+
+Host builders and JSON decoding use the declared list element, map key and
+value, set element or record fields. Each program caches layouts by type ID
+on first use. Records allocate all fields together and initialize them by
+index, including nested defaults and copies. Copies retain independent record
+values and preserve references to nested collections. Raw JSON trees, encoding
+buffers and untyped bridge calls still accept mixed values. Arrays keep their
+dedicated element storage.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

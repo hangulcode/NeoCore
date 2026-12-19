@@ -1,4 +1,5 @@
 #include "NeoCore.h"
+#include "NeoCoreTypes.h"
 #include "NeoCoreDebugAccess.h"
 #include "NeoCoreHostBridge.h"
 
@@ -51,6 +52,24 @@ void Verify(bool debug)
     Check(ValueSameStorage(saved, alias), "separate captures preserve identity");
     data = ValueData(); data.kind = ValueKind::Int; data.integer = 9;
     ValuePtr nine = MakeValue(*runtime, data, program);
+    {
+        NeoCore::TypeRegistry types;
+        auto domain = std::make_shared<ValueDomain>();
+        const auto listType = types.ListOf(types.Int());
+        auto list = MakeTypedCollection(*runtime, ValueKind::List, domain, types, listType);
+        const auto layout = domain->layouts.at(listType);
+        auto other = MakeTypedCollection(*runtime, ValueKind::List, domain, types, listType);
+        Check(layout && domain->layouts.at(listType) == layout && !ValueSameStorage(list, other),
+            "host layout shared across independent values");
+        auto map = MakeTypedCollection(*runtime, ValueKind::Map, domain, types, types.MapOf(types.Int(), types.Int()));
+        auto set = MakeTypedCollection(*runtime, ValueKind::Set, domain, types, types.SetOf(types.Int()));
+        auto number = MakeValue(*runtime, data, domain);
+        ValueData text; text.kind = ValueKind::String; text.text = "unexpected";
+        auto wrong = MakeValue(*runtime, text, domain);
+        Check(!ValueAppend(list, wrong) && ValueAppend(list, number) && ValueSize(list) == 1, "typed host list");
+        Check(!ValuePut(map, number, wrong) && ValuePut(map, number, number) && ValueSize(map) == 1, "typed host map");
+        Check(!ValueAppend(set, wrong) && ValueAppend(set, number) && ValueSize(set) == 1, "typed host set");
+    }
     Check(ValueSet(saved, 0, nine), "retained collection write");
     {
         NeoScript::Invocation call = runtime->Call(instance, "Read");

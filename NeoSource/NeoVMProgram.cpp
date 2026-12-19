@@ -56,6 +56,8 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
         layout.map = MapLayout(StorageValueType(CoreStorageType(types, type.key).kind),
             StorageValueType(CoreStorageType(types, type.value).kind));
     }
+    else if (type.kind == NeoCore::TypeKind::Set)
+        layout.setElement = StorageValueType(CoreStorageType(types, type.element).kind);
     else if (type.kind == NeoCore::TypeKind::Struct)
     {
         auto fields = std::make_shared<RecordLayout>();
