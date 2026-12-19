@@ -11,9 +11,22 @@
 namespace NeoScript
 {
 
+// 레코드는 길이와 해제할 필드가 고정이다. 네 칸을 넘을 때만 정확한 크기로 할당한다.
+void ListInfo::InitRecord()
+{
+	assert(_layout.record && !_tags && IsInlineBucket());
+	const int count = static_cast<int>(_layout.record->fields.size());
+	if (count > NEOS_LIST_INLINE_CAP) _Bucket = new VarInfo[count];
+	_BucketCapa = _itemCount = count;
+}
+
 void ListInfo::Free()
 {
-	if (!PlainElements())
+	if (_layout.record)
+	{
+		for (int i : _layout.record->owned) _pVM->Var_Release(At(i));
+	}
+	else if (!PlainElements())
 		for (int i = 0; i < _itemCount; ++i) _pVM->Var_Release(At(i));
 	if (!IsInlineBucket())
 	{
@@ -29,7 +42,7 @@ void ListInfo::Free()
 void ListInfo::Resize(int size)
 {
 	if (size < 0) size = 0;
-	if (FixedSize() && _itemCount && size != _itemCount)
+	if (FixedSize() && (_layout.record || _itemCount) && size != _itemCount)
 		throw std::logic_error("cannot resize fixed storage");
 	if (size != _itemCount)
 		++_mutationVersion;
@@ -47,6 +60,7 @@ void ListInfo::Reserve(int capa)
 	if (capa < 0) capa = 0;
 
 	if (_BucketCapa >= capa) return;
+	if (FixedSize()) throw std::logic_error("cannot grow fixed storage");
 	// 두 할당이 모두 성공한 뒤에만 소유권을 넘긴다. 새 칸은 0 또는 null이다.
 	std::unique_ptr<VarInfo[]> values(new VarInfo[capa]);
 	std::unique_ptr<VAR_TYPE[]> tags;

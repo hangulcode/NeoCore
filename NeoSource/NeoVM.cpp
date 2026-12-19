@@ -1131,20 +1131,31 @@ void CNeoVM::FreeFunctionProperty(FunctionPropertyInfo* fp)
 	fp->_payloadOwner.reset();
 	m_sPool_FunctionProperty.Confer(fp);
 }
-ListInfo* CNeoVM::ListAlloc(int cnt, ListLayout layout)
+ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
 {
-	ListInfo* pList = m_sPool_ListInfo.Receive();
+	ListInfo* pList = new (m_sPool_ListInfo.Receive()) ListInfo;
 	pList->_pVM = this;
 	pList->_refCount = 0;
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
-	pList->_layout = layout;
-	pList->_pUserData = nullptr;
+	// 독립 이미지나 필드 수가 다른 저장소에 선언 배치를 강제하지 않는다.
+	if (!layout.record || layout.record->fields.size() == static_cast<size_t>(cnt))
+		pList->_layout = layout;
 	pList->_pIndexer = nullptr;
-	pList->InitInlineBucket();   // _Bucket=인라인, capa=4, itemCount=0 (작은 리스트는 힙 할당 없음)
+	pList->InitInlineBucket();
 
+	try
+	{
+		if (pList->_layout.record) pList->InitRecord();
+		else if (cnt > 0) pList->Resize(cnt);
+	}
+	catch (...)
+	{
+		pList->~ListInfo();
+		m_sPool_ListInfo.Confer(pList);
+		throw;
+	}
 	LiveList_Insert(_sListHead, pList);
-	if (cnt > 0) pList->Resize(cnt);
 	++m_sAllocStats.lists;
 	return pList;
 }
@@ -1157,7 +1168,7 @@ void CNeoVM::FreeList(ListInfo* lst)
 	LiveList_Remove(_sListHead, lst);
 	lst->Free();
 
-	//delete tbl;
+	lst->~ListInfo();
 	m_sPool_ListInfo.Confer(lst);
 	--m_sAllocStats.lists;
 }

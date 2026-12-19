@@ -694,9 +694,8 @@ struct neo_libs
 		case VAR_LIST:
 		{
 			ListInfo* source = receiver.value._lst;
-			ListInfo* dest = vm->ListAlloc(0, source->_layout);
+			ListInfo* dest = vm->ListAlloc(source->GetCount(), source->_layout);
 			pN->Var_SetList(pN->GetStack(0), dest);
-			dest->Resize(source->GetCount());
 			for (int i = 0; i < source->GetCount(); ++i) dest->SetValue(i, source->GetValue(i));
 			break;
 		}

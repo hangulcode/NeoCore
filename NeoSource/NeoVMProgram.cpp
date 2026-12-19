@@ -57,7 +57,20 @@ void CNeoVMProgram::BindListLayouts(const NeoCore::TypeRegistry& types)
             if (slot.kind != SlotKind::List || !slot.typeId || listLayouts.count(slot.typeId)) continue;
             const auto& type = types.Get(slot.typeId);
             if (type.kind == NeoCore::TypeKind::Struct)
-                listLayouts.emplace(slot.typeId, ListLayout(ListRole::Record));
+            {
+                auto fields = std::make_shared<RecordLayout>();
+                for (const auto& field : type.fields)
+                {
+                    const SlotKind kind = CoreStorageType(types, field.type).kind;
+                    if (kind == SlotKind::Boxed) break;
+                    if (PolicyOwns(PolicyOf(kind))) fields->owned.push_back(static_cast<int>(fields->fields.size()));
+                    fields->fields.push_back(StorageValueType(kind));
+                }
+                if (fields->fields.size() != type.fields.size()) continue;
+                ListLayout layout(ListRole::Record);
+                layout.record = std::move(fields);
+                listLayouts.emplace(slot.typeId, std::move(layout));
+            }
             else if (type.kind == NeoCore::TypeKind::List)
             {
                 const auto kind = CoreStorageType(types, type.element).kind;
@@ -70,13 +83,14 @@ void CNeoVMProgram::BindListLayouts(const NeoCore::TypeRegistry& types)
     for (const auto& function : functions) bind(function._storage);
 }
 
-ListLayout CNeoVMProgram::ListAllocation(const SFunctionTable& function, const SVMOperation& op) const
+const ListLayout& CNeoVMProgram::ListAllocation(const SFunctionTable& function, const SVMOperation& op) const
 {
     const auto& storage = (op.argFlag & NEOS_ARG_N1_LOCAL) ? function._storage : globalStorage;
     const SlotLayout* target = FindSlotLayout(storage, op.n1);
-    if (!target) return ListLayout();
+    static const ListLayout fallback;
+    if (!target) return fallback;
     const auto layout = listLayouts.find(target->typeId);
-    return layout == listLayouts.end() ? ListLayout() : layout->second;
+    return layout == listLayouts.end() ? fallback : layout->second;
 }
 
 // ---- switch/case 테이블 ----

@@ -8,10 +8,17 @@ class CNeoVMWorker;
 // 같은 수명 관리 규칙을 쓰지만 일반 목록만 길이를 바꿀 수 있다.
 // 타입 정보가 없는 호스트 값과 독립 바이트코드는 경계 표현을 유지한다.
 enum class ListRole : u8 { Boundary, Sequence, Record, Cell };
+// 구조체마다 한 번 만들고 원본 프로그램을 벗어난 값도 배치표를 보유한다.
+struct RecordLayout
+{
+	std::vector<VAR_TYPE> fields;
+	std::vector<int> owned;
+};
 struct ListLayout
 {
 	ListRole role;
 	VAR_TYPE element;
+	std::shared_ptr<const RecordLayout> record;
 	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE) : role(r), element(t) {}
 };
 
@@ -22,12 +29,11 @@ struct ListLayout
 struct ListInfo : AllocBase
 {
 	VarInfo* _Bucket;
-	VAR_TYPE* _tags; // 타입 표가 없는 경계 값과 가변 필드용. 동종 목록은 nullptr다.
+	VAR_TYPE* _tags; // 타입 표가 없는 경계 값만 별도 태그를 갖는다.
 
 	CNeoVM*	_pVM;
 
 
-	int	_ListID;
 	int _itemCount;
 	u32 _mutationVersion;
 	ListLayout _layout;
@@ -35,11 +41,11 @@ struct ListInfo : AllocBase
 	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
 	ValueRef At(int i) const
 	{
+		if (_layout.record) return ValueRef(_Bucket + i, _layout.record->fields[i]);
 		return _tags ? ValueRef::Tagged(_Bucket + i, _tags + i) : ValueRef(_Bucket + i, _layout.element);
 	}
-	bool PlainElements() const { return !_tags && _layout.element < VAR_FUN; }
+	bool PlainElements() const { return !_tags && _layout.element <= VAR_BOOL; }
 	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
-	void* _pUserData;
 
 	int _BucketCapa;
 
@@ -59,7 +65,7 @@ struct ListInfo : AllocBase
 		_Bucket = _inlineBucket;
 		_BucketCapa = NEOS_LIST_INLINE_CAP;
 		_itemCount = 0;
-		_tags = _layout.element == VAR_NONE ? _inlineTags : nullptr;
+		_tags = !_layout.record && _layout.element == VAR_NONE ? _inlineTags : nullptr;
 		for (int i = 0; i < NEOS_LIST_INLINE_CAP; i++)
 		{
 			_inlineBucket[i]._int = 0;
@@ -67,6 +73,7 @@ struct ListInfo : AllocBase
 		}
 	}
 
+	void InitRecord();
 	void Free();
 	void Resize(int size);
 	void Reserve(int capa);

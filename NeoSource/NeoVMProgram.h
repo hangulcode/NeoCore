@@ -345,7 +345,7 @@ public:
     std::vector<SlotLayout> globalStorage;
     std::map<u32, ListLayout> listLayouts;
     void BindListLayouts(const NeoCore::TypeRegistry& types);
-    ListLayout ListAllocation(const SFunctionTable& function, const SVMOperation& op) const;
+    const ListLayout& ListAllocation(const SFunctionTable& function, const SVMOperation& op) const;
     std::vector<RowListAccess> rowListAccesses;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
     std::vector<VAR_TYPE> globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치

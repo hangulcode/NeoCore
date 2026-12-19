@@ -692,6 +692,17 @@ int main()
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
         ExpectInt(R"(
+struct Entry {int n;string name;bool ready;float x;list<int> data;fn(int)->int f;};
+int Inc(int x){return x+1;}
+export int Probe(){
+    Entry a=Entry(7,"abc",true,0.5,[3],Inc);
+    Entry b=a;a.name=null;a.data[0]=9;a.f=null;
+    list<Entry> rows=[a,b];rows[1].n+=1;
+    if(rows[0].name!=null || rows[1].name!="abc" || rows[1].data[0]!=9)return -1;
+    return b.f(rows[1].n);
+}
+)", 9, "record layout preserves nulls, aliases and function fields", debug);
+        ExpectInt(R"(
 export int Probe(){
     list<string> a=["a",null,"b","c"];a.append(a[0]);a.insert(1,"new");
     if(a.remove(2)!=null || a.pop()!="a")return -1;

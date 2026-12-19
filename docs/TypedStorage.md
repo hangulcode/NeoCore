@@ -442,6 +442,16 @@ Numeric stores, searches and teardown bypass per-entry ownership tests.
 Host and standalone lists use separate type bytes when no declaration exists.
 Individual element views are borrowed only until the next storage change.
 
+### Fixed records
+
+A struct type owns one shared field descriptor and the indices of its
+reference-owning fields. A record allocates exactly its field count, using
+inline storage for up to four fields. Field slots are eight bytes with no
+mutable tags. The descriptor survives the originating program through shared
+ownership. Records share the VM lifetime header and cycle traversal with
+lists, while record construction and destruction use their fixed layout.
+Copying a struct still copies nested values and shares collection references.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

@@ -1445,7 +1445,7 @@ public:
 	FunctionPropertyInfo* FunctionPropertyAlloc();
 	void FreeFunctionProperty(FunctionPropertyInfo* fp);
 
-	ListInfo* ListAlloc(int cnt = 0, ListLayout layout = ListLayout());
+	ListInfo* ListAlloc(int cnt = 0, const ListLayout& layout = ListLayout());
 	void FreeList(ListInfo* tbl);
 	ArrayInfo* ArrayAlloc(NeoArrayElementType elementType, int count, const BoundaryValue& initialValue);
 	bool ArrayResize(ArrayInfo* array, int count);

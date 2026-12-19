@@ -487,7 +487,12 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     for (const auto& layout : image->listLayouts)
     {
         if (layout.second.role == ListRole::Sequence && layout.second.element == VAR_INT) sequence = true;
-        if (layout.second.role == ListRole::Record) record = true;
+        if (layout.second.role == ListRole::Record)
+        {
+            record = true;
+            Check(layout.second.record && layout.second.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
+                && layout.second.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
+        }
     }
     Check(sequence && record, "typed list and struct layouts");
     image->Release();
