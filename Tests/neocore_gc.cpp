@@ -41,6 +41,27 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void Scratch()
+{
+    CNeoVM vm;
+    auto v = List(vm);
+    for (int i = 0; i < 5000; ++i) {
+        auto child = List(vm);
+        Check(child._lst->InsertLast(&v) && v._lst->InsertLast(&child), "wide cycle");
+        vm.Var_Release(&child);
+    }
+    vm.Var_Release(&v);
+    Check(vm.GetCollectionStats().pendingCandidates == 5001, "pending");
+    vm.CollectCycles(true);
+    auto stats = vm.GetCollectionStats();
+    Check(stats.candidates == 5001 && stats.objects == 5001 && stats.slots == 10000 &&
+        stats.unreachable == 5001 && !stats.pendingCandidates && stats.scratchBytes > 65536, "counts");
+    vm.CollectEmptyPages(false);
+    Check(vm.GetCollectionStats().scratchBytes == stats.scratchBytes, "keep for reuse");
+    vm.CollectEmptyPages(true);
+    Check(!vm.GetCollectionStats().scratchBytes && Lists(vm) == 0, "return scratch");
+}
+
 void TypedRecords()
 {
     Check(ValueRef::MayStoreContainer(ValueRef::CallableStorageType()) &&
@@ -72,6 +93,8 @@ export int Make() {
         runtime->CollectCycles(true);
         runtime->TrimMemory(true);
         const auto after = NeoCore::GetAllocationStats();
+        Check(program->GetCollectionStats().unreachable == runtime->GetCollectionStats().unreachable &&
+            runtime->GetCollectionStats().unreachable > 0, "shared stats");
         Check(before.lists == after.lists && before.closures == after.closures, "typed cycle released");
     }
 }
@@ -166,6 +189,7 @@ void Destroy()
 }
 int main()
 {
+    Scratch();
     TypedRecords();
     Cleared();
     RetainedRing();

@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "NeoCoreGC.h"
 
 #include "NeoCoreOptions.h"
 #include "NeoCoreDiagnostics.h"
@@ -142,6 +143,7 @@ public:
     Debugger* GetDebugger();
     std::int64_t TrimMemory(bool force = false);
     std::int64_t CollectCycles(bool force = false);
+    CollectionStats GetCollectionStats() const;
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:
@@ -209,6 +211,7 @@ public:
     // force는 보유 시간과 호출당 페이지 예산을 무시하며 살아 있는 값을 해제하지 않는다.
     std::int64_t TrimMemory(bool force = false);
     std::int64_t CollectCycles(bool force = false);
+    CollectionStats GetCollectionStats() const;
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);
 private:

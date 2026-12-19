@@ -401,6 +401,14 @@ bool GetNeoVMAllocStats(CNeoVM* pVM, SNeoVMAllocStats& outStats)
 // "페이지가 실제로 빈 순간" 이 아니라 "Collect 가 빈 걸 처음 본 순간" 부터 잰다.
 // Confer 에서 시계를 읽지 않으려고 기록을 여기까지 미룬다. 호출이 늦을수록
 // 실제 유지 시간은 더 길어지는 방향이라 안전하다.
+NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
+{
+	auto result = _collectionStats;
+	result.pendingCandidates = _cycleCandidateCount;
+	result.scratchBytes = _cycleWorkList.capacity() * sizeof(BoundaryValue);
+	return result;
+}
+
 long long CNeoVM::CollectEmptyPages(bool force)
 {
 	// 순환 참조 회수는 호스트가 CollectCycles로 요청한다.
@@ -431,6 +439,9 @@ long long CNeoVM::CollectEmptyPages(bool force)
 		// 강제 정리는 맵 전환처럼 드물게 부르는 명시적 시점이다. 여기서만 유휴 문자열
 		// 버퍼를 다시 재서 전역 통계를 맞춰 둔다 — 매 프레임 경로에서는 절대 하지 않는다.
 		m_sAllocStats.stringIdleBytes = StringIdleBytes();
+		// 작은 버퍼는 재사용한다. 수집 도중에는 호스트 재진입으로도 해제하지 않는다.
+		if (!_isCollectingCycles && _cycleWorkList.capacity() > 65536 / sizeof(BoundaryValue))
+			std::vector<BoundaryValue>().swap(_cycleWorkList);
 	}
 	if (freed != 0 || force)
 		PublishAllocStats();
@@ -1545,6 +1556,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 		const bool keys = ValueRef::MayStoreContainer(map->_layout.key);
 		const bool values = ValueRef::MayStoreContainer(map->_layout.value);
 		if (!keys && !values) break;
+		_collectionStats.slots += map->_BucketCapa;
 		for (int i = 0; i < map->_BucketCapa; ++i)
 		{
 			MapNode& node = map->_Bucket[i];
@@ -1559,6 +1571,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	case VAR_LIST:
 	{
 		ListInfo* list = source._lst;
+		_collectionStats.slots += list->_layout.record ? list->_layout.record->cycleFields.size() : list->_itemCount;
 		if (list->_layout.record)
 		{
 			for (int i : list->_layout.record->cycleFields) visitSlot(list->At(i));
@@ -1577,6 +1590,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	{
 		SetInfo* set = source._set;
 		if (!set->_itemCount || !ValueRef::MayStoreContainer(set->_element)) break;
+		_collectionStats.slots += set->_BucketCapa;
 		for (int i = 0; i < set->_BucketCapa; ++i)
 		{
 			SetNode& node = set->_Bucket[i];
@@ -1587,8 +1601,10 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	case VAR_COROUTINE:
 	{
 		CoroutineInfo* coroutine = source._cor;
+		_collectionStats.slots += 2 + coroutine->m_sClosureCallStack.size();
 		ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, VAR_TYPE type)
 		{
+			++_collectionStats.slots;
 			BoundaryValue value(ValueRef(slot, type));
 			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		});
@@ -1614,6 +1630,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	}
 	case VAR_ASYNC:
 	{
+		_collectionStats.slots += 2;
 		BoundaryValue value = source._async->_LockReferance;
 		if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		value = source._async->_callback;
@@ -1622,6 +1639,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	}
 	case VAR_CLOSURE:
 	{
+		_collectionStats.slots += source._closure->_captures.size();
 		for (size_t i = 0; i < source._closure->_captures.size(); ++i)
         {
             BoundaryValue value(source._closure->Capture(i));
@@ -1827,6 +1845,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 		}
 
 		touchedCount = _cycleWorkList.size();
+		_collectionStats.objects += touchedCount;
 
 		// scratchRC = refCount - internalIncoming 이다. 0이 아닌 값은 외부 사용처
 		// (음수는 참조 장부 불일치)를 뜻하므로 모두 black으로 보수적으로 처리한다.
@@ -1889,6 +1908,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 		throw;
 	}
 
+	_collectionStats.unreachable += whiteEnd - whiteBegin;
 	// White 전체를 먼저 hold한다. 이 뒤에 내부 간선을 지우는 동안에는 어느 white도
 	// pool로 반납되지 않는다.
 	for (size_t i = whiteBegin; i < whiteEnd; ++i)
@@ -2077,6 +2097,7 @@ int CNeoVM::CollectCycles(bool force)
 		const size_t total = _cycleCandidateCount;
 		const size_t budget = force ? total : std::max<size_t>(16, (total + 49) / 50);
 		const int processed = CollectUnreachableCycleCandidates(budget);
+		_collectionStats.candidates += processed;
 		processedTotal += processed;
 		if (processed == 0)
 			break;

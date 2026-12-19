@@ -22,6 +22,9 @@
     <ClInclude Include="..\NeoSource\NeoCoreHostSchemaIO.h">
       <Filter>NeoCore</Filter>
     </ClInclude>
+    <ClInclude Include="..\NeoSource\NeoCoreGC.h">
+      <Filter>NeoCore</Filter>
+    </ClInclude>
     <ClInclude Include="..\NeoSource\NeoCoreProfile.h">
       <Filter>NeoCore</Filter>
     </ClInclude>

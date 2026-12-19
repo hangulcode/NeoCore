@@ -83,3 +83,24 @@ capturing that list. Release CTest passed 96/96.
 | record | 219.10 (216.80–226.00) | 60.70 (59.40–63.70) | lower |
 | live | 86.10 (85.30–96.50) | 76.80 (75.20–77.80) | lower |
 | dead | 348.20 (337.00–359.50) | 337.90 (314.90–348.10) | overlap |
+
+## 5. Work storage and telemetry
+
+`Runtime::GetCollectionStats()` and `Program::GetCollectionStats()` return a
+per-VM snapshot. `candidates` counts processed roots, `objects` counts gray
+objects, `slots` counts examined traversal positions (one per hash bucket)
+and `unreachable` counts white objects. These are cumulative, so subtract two
+snapshots to study a frame. `pendingCandidates` and `scratchBytes` are current
+values. Scratch space is separate from pool bytes. Forced trimming releases
+idle traversal buffers larger than 64 KiB. Its return value still counts pool
+pages in bytes. The destruction stack already uses object links.
+
+A 5,001-object cyclic graph verifies counters and buffer reuse followed by
+release on forced trim. Runtime and program statistics agree. Release CTest
+passed 96/96.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| live | 75.80 (74.80–76.70) | 76.60 (75.90–77.30) | overlap |
+| dead | 324.80 (321.00–331.50) | 328.20 (321.10–332.00) | overlap |
+| record | 62.20 (60.80–62.70) | 60.70 (57.50–62.90) | overlap |

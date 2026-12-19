@@ -1,4 +1,5 @@
 ﻿#pragma once
+#include "NeoCoreGC.h"
 
 #include <thread>
 #include <atomic>
@@ -1383,6 +1384,7 @@ private:
 	// 후보 루트, graph node, black work, white set을 구간별로 재사용한다.
 	// 워밍업 뒤에는 CollectCycles가 그래프용 힙을 새로 할당하지 않는다.
 	std::vector<BoundaryValue> _cycleWorkList;
+	NeoCore::CollectionStats _collectionStats;
 	u32 _dwLastIDVMWorker = 0;
 
 
@@ -1420,6 +1422,7 @@ public:
 	// 순환 참조 수집. force=false면 max(16, 후보 전체의 2%)개만 처리하고,
 	// force=true면 후보가 빌 때까지 모두 처리한다. 반환값은 처리한 후보 수.
 	int CollectCycles(bool force = false);
+	NeoCore::CollectionStats GetCollectionStats() const;
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
 	bool AnyEmptyPages() const
 	{

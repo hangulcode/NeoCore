@@ -628,6 +628,8 @@ public:
     IDebugger* GetDebugger() override;
     int64_t TrimMemory(bool force) override;
     int CollectCycles(bool force) override;
+    NeoCore::CollectionStats CollectionStats() const
+    { return m_vm ? m_vm->GetCollectionStats() : NeoCore::CollectionStats(); }
     void SetEmptyPageHoldSeconds(float sec) override;
     void SetTrimPagesPerCall(int pages) override;
 
@@ -2325,6 +2327,11 @@ static void DestroyDebugger(DebuggerImpl* d) { delete d; }
 
 namespace NeoCoreBackend
 {
+NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime)
+{
+    return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectionStats();
+}
+
 namespace
 {
 // 인자 범위만 점검한다. 타입은 정적 검사기가 보장하며 네이티브 호출 프레임은 기존 경로가 관리한다.

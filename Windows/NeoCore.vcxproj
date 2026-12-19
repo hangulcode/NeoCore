@@ -140,6 +140,7 @@
     <ClInclude Include="..\NeoSource\NeoCoreScriptHost.h" />
     <ClInclude Include="..\NeoSource\NeoCoreTextFile.h" />
     <ClInclude Include="..\NeoSource\NeoCoreDiagnostics.h" />
+    <ClInclude Include="..\NeoSource\NeoCoreGC.h" />
     <ClInclude Include="..\NeoSource\NeoCoreProfile.h" />
     <ClInclude Include="..\NeoSource\NeoVMWorker_Profile.inl" />
     <ClInclude Include="..\NeoSource\NeoCoreHostBridge.h" />
