@@ -111,6 +111,8 @@ cmake --build Build/neocore --config Release --parallel
 ctest --test-dir Build/neocore -C Release --output-on-failure
 ```
 
+See [Runtime validation](docs/RuntimeValidation.md) for long runs, scene teardown and generated gameplay checks.
+
 | CMake option | Effect |
 | --- | --- |
 | `NEOCORE_BUILD_TESTS` | Typed regressions |

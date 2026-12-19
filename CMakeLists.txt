@@ -225,6 +225,12 @@ if(NEOCORE_BUILD_TESTS)
     target_link_libraries(neocore_gc PRIVATE neocore_runtime)
     add_test(NAME neocore_gc COMMAND neocore_gc)
     set_tests_properties(neocore_gc PROPERTIES TIMEOUT 60)
+    add_executable(neocore_endurance Tests/neocore_endurance.cpp)
+    target_link_libraries(neocore_endurance PRIVATE NeoCore::Runtime Threads::Threads)
+    add_test(NAME neocore_scene_lifecycle COMMAND neocore_endurance --scenes 16)
+    add_test(NAME neocore_deferred_drain COMMAND neocore_endurance --drain-budget 256)
+    set_tests_properties(neocore_scene_lifecycle neocore_deferred_drain PROPERTIES TIMEOUT 60)
+
     add_executable(neocore_gc_bench EXCLUDE_FROM_ALL Tests/neocore_gc_bench.cpp)
     target_link_libraries(neocore_gc_bench PRIVATE neocore_runtime)
 
@@ -243,6 +249,9 @@ if(NEOCORE_BUILD_TESTS)
     set_tests_properties(neocore_language_extensions PROPERTIES TIMEOUT 60)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        add_test(NAME neocore_random_gameplay COMMAND ${Python3_EXECUTABLE}
+            "${CMAKE_CURRENT_SOURCE_DIR}/Tests/random_gameplay_regression.py" $<TARGET_FILE:neocore> --cases 100)
+        set_tests_properties(neocore_random_gameplay PROPERTIES TIMEOUT 60)
         add_test(NAME neocore_profile_cli_regression COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/Tests/neocore_profile_cli_regression.py $<TARGET_FILE:neocore>)
         set_tests_properties(neocore_profile_cli_regression PROPERTIES TIMEOUT 60)
