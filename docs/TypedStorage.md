@@ -487,6 +487,16 @@ the copy for calls, captures, suspension, non-scalar writes and nested
 loops. A store through another collection alias also retains the snapshot.
 The VM still retains the row during iteration and checks structural changes.
 
+### List growth
+
+Non-struct lists grow in one VM resize operation. An explicit fill goes
+directly to the built-in. The default-fill helper supplies a typed value.
+Numeric, boolean and inline vector ranges use bulk stores. Other elements
+acquire their own references to the fill value. Growth snapshots the fill
+before reserving storage and advances the mutation version once.
+Struct lists still copy each new element independently. Existing images
+can continue to call the original length-only entry point.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

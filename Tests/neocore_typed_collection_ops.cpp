@@ -496,6 +496,18 @@ static void CheckFixedWrites()
     vm.FreeTable(n._tbl);
 }
 
+static void CheckBulkResize()
+{
+    ListInfo a;
+    a._mutationVersion = 0;
+    a._layout = ListLayout(ListRole::Sequence, VAR_INT);
+    a.InitInlineBucket();
+    BoundaryValue seed(static_cast<NS_INT>(17));
+    Check(a.ResizeFilled(4, &seed) && a.ResizeFilled(1000, a.At(0)) && a.At(999)->_int == 17
+        && a._mutationVersion == 2, "one structural change per bulk resize, including aliased growth");
+    a.Free();
+}
+
 static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
 {
     const char* source = "string label=\"global\";export int Probe(fn(int)->int f,string s){return f(3);}";
@@ -1073,6 +1085,7 @@ int main()
     for (bool debug : {false, true})
     {
         CheckFixedWrites();
+        CheckBulkResize();
         CheckSlotTypeTables(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);

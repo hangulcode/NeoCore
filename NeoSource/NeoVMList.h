@@ -80,6 +80,7 @@ struct ListInfo : AllocBase
 	void InitRecord();
 	void Free();
 	void Resize(int size);
+	bool ResizeFilled(int size, ValueRef fill);
 	void Reserve(int capa);
 
 

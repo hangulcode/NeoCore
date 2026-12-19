@@ -2807,7 +2807,7 @@ private:
                 : "struct equality is not supported by collection search");
         expression.type = SignatureResult(signature);
         // 구조체 원소는 값으로 복사해야 하므로 원소마다 복제하는 스크립트 헬퍼로 내린다.
-        if (list && member.op == "resize")
+        if (list && member.op == "resize" && (count == 1 || IsStruct(element)))
         {
             if (count == 1)
             {
@@ -5221,12 +5221,10 @@ private:
         }
         for (TypeId type : resizeHelpers_)
         {
-            // 증가 중 오류가 나도 새 원소가 null인 중간 상태를 남기지 않는다.
+            // 기본값의 저장 타입만 확정한다. 늘어난 구간은 VM이 한 번에 채운다.
             const std::string name = internalPrefix_ + "resize_typed_" + std::to_string(type);
             result += HelperDefinition(name, types_.Void(), {{"a", type}, {"n", types_.Int()}, {"fill", types_.Get(type).element}});
-            HelperStorage(name, "old", types_.Int()); HelperStorage(name, "i", types_.Int());
-            result += "if(n<0)n=0;var old=a" + ApiMethodText("list", "len") + "();a" + ApiMethodText("list", "reserve") + "(n);if(n<old){a"
-                + ApiMethodText("list", "resize") + "(n);}else{for(var i in old,n){a" + ApiMethodText("list", "append") + "(fill);}}}";
+            result += "a" + ApiMethodText("list", "resize") + "(n,fill);}";
         }
         for (TypeId type : structListClones_)
         {

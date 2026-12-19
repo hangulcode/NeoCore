@@ -692,6 +692,16 @@ int main()
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
         ExpectInt(R"(
+int Inc(int n){return n+1;}
+export int Probe(){
+    list<int> a=[9];a.resize(1000,42);a.resize(2);a.resize(1000);
+    list<string> s=["keep"];s.resize(10,s[0]);s[0]=null;
+    list<fn(int)->int> f=[];f.resize(8,Inc);f.resize(4);f.resize(10);
+    list<Vector3> v=[];v.resize(6,Vector3(3,4,5));v[0].x=8;
+    return a[0]==9&&a[1]==42&&a[999]==0&&s[9]=="keep"&&f[3](2)==3&&f[5]==null&&v[5].x==3?1:0;
+}
+)", 1, "batch list growth preserves values, callable storage and vector sharing", debug);
+        ExpectInt(R"(
 struct Row {int n;};
 export int Probe(){
     list<Row> a=[Row(4)];map<int,Row> m={1:Row(7)};int s=0;

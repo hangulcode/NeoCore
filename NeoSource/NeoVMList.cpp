@@ -55,6 +55,26 @@ void ListInfo::Resize(int size)
 	Reserve(size);
 	_itemCount = size;
 }
+bool ListInfo::ResizeFilled(int size, ValueRef fill)
+{
+	if (FixedSize() || !Accepts(_itemCount, fill.GetType())) return false;
+	const int previous = _itemCount;
+	if (size <= previous) { Resize(size); return true; }
+	// 재할당으로 원소의 주소가 바뀔 수 있어 채울 값은 먼저 복사한다.
+	BoundaryValue value(fill);
+	Reserve(size);
+	if (PlainElements() || _layout.element == VAR_VEC)
+		std::fill_n(_Bucket + previous, size - previous, static_cast<const VarInfo&>(value));
+	else
+	{
+		if (value.IsContainerType()) MarkContainerChild();
+		for (int i = previous; i < size; ++i) Move_DestNoRelease(At(i), &value);
+	}
+	_itemCount = size;
+	++_mutationVersion;
+	return true;
+}
+
 void ListInfo::Reserve(int capa)
 {
 	if (capa < 0) capa = 0;
