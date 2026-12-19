@@ -497,6 +497,16 @@ before reserving storage and advances the mutation version once.
 Struct lists still copy each new element independently. Existing images
 can continue to call the original length-only entry point.
 
+### Allocation plans
+
+The loader validates collection sizes and destinations before linking each list
+or map allocation to a count and a shared layout. It reuses the verifier's
+function ownership table. The worker reads the plan by index without searching
+slot or type tables. The negative index only exists in loaded code. Images keep
+their original nonnegative counts and eight-byte instructions. A linked listing
+uses the owning program to recover the count. Standalone images without a type
+registry keep the tagged fallback.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

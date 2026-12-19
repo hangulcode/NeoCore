@@ -661,8 +661,11 @@ inline eNOperation PairFirstRuntimeOpcode(const SVMOperation& op)
     }
 }
 
-inline bool NormalizeRuntimeOp(SVMOperation& op)
+bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program);
+
+inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = nullptr)
 {
+    if (op.op == NOP_CLT_ALLOC && op.n23 < 0) return RestoreAllocation(op, program);
     if (op.op == NOP_JMP_FOREACH && (op.argFlag & NEOS_OP_SUB_MASK))
     {
         op.SetCode(NOP_JMP_FOREACH);

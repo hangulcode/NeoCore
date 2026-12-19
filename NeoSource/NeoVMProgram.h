@@ -330,6 +330,20 @@ struct ProgramRangeJump
 };
 
 // 융합 계획은 명령·슬롯 번호만 보관한다. 워커의 값이나 포인터는 공유하지 않는다.
+struct CollectionLayout
+{
+    ListLayout list;
+    MapLayout map;
+};
+CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId);
+
+struct CollectionAllocation
+{
+    int count;
+    u32 typeId;
+    const CollectionLayout* layout;
+};
+
 // 컴파일된 스크립트 이미지.
 // Create() 에서 1회 파싱 + 1회 코드 패치되고 이후 완전 불변이다.
 // 여러 CNeoVMWorker / 여러 CNeoVM / 여러 스레드가 refcount 로 공유한다.
@@ -354,7 +368,7 @@ class CNeoVMProgram
 	// 오퍼랜드가 전부 로컬인 op 를 _L 변형으로 치환한다(런타임 argFlag 테스트 제거).
 	// 컴파일러/이미지는 건드리지 않고 로드 후 메모리 코드만 바꾸므로 저장 바이트코드는 그대로다.
 	// 이 순회에서 구성 의존 opcode도 검증한다. false면 Program 생성 실패다.
-	bool PatchLocalOps(std::string* err);
+	bool PatchLocalOps(const std::vector<int>& owners, std::string* err);
 
 public:
 	SNeoVMHeader				header;
@@ -362,11 +376,10 @@ public:
 	int							localOpCount = 0;  // PatchLocalOps 가 _L 로 바꾼 op 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
-    std::map<u32, ListLayout> listLayouts;
-    std::map<u32, MapLayout> mapLayouts;
-    MapLayout MapAllocation(const SFunctionTable& function, const SVMOperation& op) const;
+    std::map<u32, CollectionLayout> collectionLayouts;
+    std::vector<CollectionAllocation> allocations;
     void BindCollectionLayouts(const NeoCore::TypeRegistry& types);
-    const ListLayout& ListAllocation(const SFunctionTable& function, const SVMOperation& op) const;
+    const CollectionAllocation& Allocation(const SVMOperation& op) const { return allocations[~op.n23]; }
     std::vector<RowListAccess> rowListAccesses;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
     SlotTypeTable globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치
@@ -473,6 +486,7 @@ inline void ForEachContextFrameSlot(CoroutineInfo* ctx, Visitor visitor)
 // 각각 자기 심볼 표를 operand/function resolver로 공급한다.
 struct DebugInstructionFormatContext
 {
+	const CNeoVMProgram* program = nullptr;
 	const SVMOperation* operation = nullptr;
 	// 점프 대상 계산의 기준점. 컴파일 타임은 함수 블록 기준 상대 인덱스, 런타임은 프로그램
 	// 절대 인덱스다. 포맷터는 opIndex + 1 + n1 만 계산하고 표기는 jumpLabel 에 맡기므로

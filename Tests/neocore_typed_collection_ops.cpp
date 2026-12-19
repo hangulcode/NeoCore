@@ -425,8 +425,9 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     Check(program != nullptr, "allocation and range image loads: " + error);
     if (!program) return;
 
-    const int probe = program->FindFunction("Probe");
-    Check(probe >= 0, "exported allocation owner");
+    for (const auto& plan : program->allocations)
+        Check(plan.layout && !plan.layout->map.Fixed() && plan.layout->list.role == ListRole::Boundary,
+            "standalone allocation uses tagged layout");
     program->BindCollectionLayouts(checked.types);
     const OperationCode expected[] = {OP_TABLE_ALLOC, OP_LIST_ALLOC, OP_JMP_RANGE_INSIDE, OP_JMP_RANGE_OUTSIDE,
         NOP_RT_JMP_I64_RANGE_INSIDE, NOP_RT_JMP_I64_RANGE_OUTSIDE,
@@ -443,14 +444,14 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
             found = true;
             if (op.op == NOP_CLT_ALLOC)
             {
-                if (probe >= 0 && live.Code() == OP_TABLE_ALLOC)
-                {
-                    const auto layout = program->MapAllocation(program->functions[probe], live);
-                    Check(layout.key == VAR_INT && layout.value == VAR_INT, "map allocation resolves both types");
-                }
-                if (probe >= 0 && live.Code() == OP_LIST_ALLOC)
-                    Check(program->ListAllocation(program->functions[probe], live).element == VAR_INT,
-                        "list allocation resolves the element type");
+                Check(live.n23 < 0 && program->Allocation(live).count == op.n23, "allocation count bound at load");
+                const auto& layout = *program->Allocation(live).layout;
+                if (live.Code() == OP_TABLE_ALLOC)
+                    Check(layout.map.key == VAR_INT && layout.map.value == VAR_INT, "map allocation resolves both types");
+                else
+                    Check(layout.list.element == VAR_INT, "list allocation resolves the element type");
+                SVMOperation missing = live;
+                Check(!NormalizeRuntimeOp(missing), "a linked allocation needs its program");
                 SVMOperation bad = op;
                 bad.SetCode(op.Code() == OP_TABLE_ALLOC ? OP_LIST_ALLOC : OP_TABLE_ALLOC);
                 RejectInstruction(runtime, bytes, i, bad, "allocation must match destination type");
@@ -459,9 +460,10 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
                 RejectInstruction(runtime, bytes, i, bad, "negative allocation count rejected");
             }
             SVMOperation normalized = live;
-            NormalizeRuntimeOp(normalized);
+            NormalizeRuntimeOp(normalized, program);
             Check(std::memcmp(&normalized, &op, sizeof(op)) == 0, "allocation or range restores image encoding");
             DebugInstructionFormatContext context;
+            context.program = program;
             context.operation = &live;
             context.operand = [](int) { return std::string("slot"); };
             context.jumpLabel = [](int) { return std::string(); };
@@ -550,7 +552,7 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     std::vector<uint8_t> bytes;
     if (!CompileImage(runtime, source, debug, bytes, checked)) return;
     CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
-    Check(image && image->listLayouts.empty(), "standalone storage fallback");
+    Check(image && image->collectionLayouts.empty(), "standalone storage fallback");
     if (!image) return;
     image->BindCollectionLayouts(checked.types);
     ListInfo list;
@@ -563,14 +565,14 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     Check(!list._tags && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
     list.Free();
     bool sequence = false, record = false;
-    for (const auto& layout : image->listLayouts)
+    for (const auto& layout : image->collectionLayouts)
     {
-        if (layout.second.role == ListRole::Sequence && layout.second.element == VAR_INT) sequence = true;
-        if (layout.second.role == ListRole::Record)
+        if (layout.second.list.role == ListRole::Sequence && layout.second.list.element == VAR_INT) sequence = true;
+        if (layout.second.list.role == ListRole::Record)
         {
             record = true;
-            Check(layout.second.record && layout.second.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
-                && layout.second.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
+            Check(layout.second.list.record && layout.second.list.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
+                && layout.second.list.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
         }
     }
     Check(sequence && record, "typed list and struct layouts");
