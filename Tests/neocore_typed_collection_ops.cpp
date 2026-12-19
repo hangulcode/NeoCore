@@ -425,6 +425,9 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     Check(program != nullptr, "allocation and range image loads: " + error);
     if (!program) return;
 
+    const int probe = program->FindFunction("Probe");
+    Check(probe >= 0, "exported allocation owner");
+    program->BindCollectionLayouts(checked.types);
     const OperationCode expected[] = {OP_TABLE_ALLOC, OP_LIST_ALLOC, OP_JMP_RANGE_INSIDE, OP_JMP_RANGE_OUTSIDE,
         NOP_RT_JMP_I64_RANGE_INSIDE, NOP_RT_JMP_I64_RANGE_OUTSIDE,
         NOP_RT_JMP_F64_RANGE_INSIDE, NOP_RT_JMP_F64_RANGE_OUTSIDE};
@@ -440,6 +443,14 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
             found = true;
             if (op.op == NOP_CLT_ALLOC)
             {
+                if (probe >= 0 && live.Code() == OP_TABLE_ALLOC)
+                {
+                    const auto layout = program->MapAllocation(program->functions[probe], live);
+                    Check(layout.key == VAR_INT && layout.value == VAR_INT, "map allocation resolves both types");
+                }
+                if (probe >= 0 && live.Code() == OP_LIST_ALLOC)
+                    Check(program->ListAllocation(program->functions[probe], live).element == VAR_INT,
+                        "list allocation resolves the element type");
                 SVMOperation bad = op;
                 bad.SetCode(op.Code() == OP_TABLE_ALLOC ? OP_LIST_ALLOC : OP_TABLE_ALLOC);
                 RejectInstruction(runtime, bytes, i, bad, "allocation must match destination type");
@@ -462,6 +473,75 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
         Check(found, "expected allocation or range instruction " + std::to_string(code));
     }
     program->Release();
+}
+
+static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
+{
+    const char* source = "string label=\"global\";export int Probe(fn(int)->int f,string s){return f(3);}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "slot table image loads");
+    if (!image) return;
+    const auto verify = [](const SlotTypeTable& types)
+    {
+        for (std::size_t i = 0; i < types.size(); ++i)
+        {
+            const VAR_TYPE* declared = types.ReadOnlyData() + i;
+            Check((*declared & NEOS_TYPE_READONLY) && !(types[i] & NEOS_TYPE_READONLY), "slot encoding");
+            VarInfo payload;
+            ValueRef ref(std::addressof(payload), declared);
+            const VAR_TYPE before = types[i];
+            ref.ClearType();
+            Check(!ref.IsBoundary() && ref.DeclaredType() == before && types[i] == before, "slot survives clear");
+        }
+    };
+    verify(image->globalTypes);
+    for (const auto& f : image->functions) verify(f._slotTypes);
+    const int index = image->FindFunction("Probe");
+    Check(index >= 0, "export with typed arguments");
+    if (index >= 0)
+    {
+        const auto& types = image->functions[index]._slotTypes;
+        Check(types.size() >= 3 && types[0] == VAR_INT && types[1] == ValueRef::CallableStorageType()
+            && types[2] == VAR_STRING, "result, callable and string declarations");
+    }
+    image->Release();
+}
+
+static void ListLayouts(IRuntime& runtime, bool debug)
+{
+    const char* source = "struct R{int n;string s;};export int Probe(){list<int> a=[3];R r=R(a[0],\"x\");return r.n;}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image && image->listLayouts.empty(), "standalone storage fallback");
+    if (!image) return;
+    image->BindCollectionLayouts(checked.types);
+    ListInfo list;
+    list._mutationVersion = 0;
+    list._layout = ListLayout(ListRole::Sequence, VAR_INT);
+    list.InitInlineBucket();
+    Check(!list._tags && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
+    for (int i = 0; i < 4; ++i) { BoundaryValue v(static_cast<NS_INT>(i)); list.InsertLast(&v); }
+    list.InsertLast(list.At(2));
+    Check(!list._tags && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
+    list.Free();
+    bool sequence = false, record = false;
+    for (const auto& layout : image->listLayouts)
+    {
+        if (layout.second.role == ListRole::Sequence && layout.second.element == VAR_INT) sequence = true;
+        if (layout.second.role == ListRole::Record)
+        {
+            record = true;
+            Check(layout.second.record && layout.second.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
+                && layout.second.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
+        }
+    }
+    Check(sequence && record, "typed list and struct layouts");
+    image->Release();
 }
 
 void Shapes(IRuntime& runtime, bool debug)
@@ -971,6 +1051,8 @@ int main()
     runtime->FreezeBindings();
     for (bool debug : {false, true})
     {
+        CheckSlotTypeTables(*runtime, debug);
+        ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);
         Values(*runtime, debug);
         Order(*runtime, debug);

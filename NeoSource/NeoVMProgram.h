@@ -55,6 +55,7 @@ struct SlotType
     SlotKind kind = SlotKind::Boxed;
     bool IsNumber() const { return kind >= SlotKind::Int && kind <= SlotKind::Bool; }
 };
+SlotType CoreStorageType(const NeoCore::TypeRegistry& types, u32 id);
 struct SlotLayout
 {
     u32 typeId = 0;
@@ -201,6 +202,28 @@ struct CallStoragePlan
     u32 keepMask = 0;
 };
 
+// 슬롯마다 읽기 전용 비트가 붙은 타입 한 바이트만 보관한다.
+// 워커의 뷰는 이 바이트를 빌리고, 일반 조회는 비트를 제거한 선언 타입을 받는다.
+class SlotTypeTable
+{
+    friend class CNeoVMProgram;
+    std::vector<VAR_TYPE> types_;
+
+    static VAR_TYPE Encode(VAR_TYPE type)
+    {
+        assert(static_cast<unsigned>(type) < NEOS_TYPE_READONLY);
+        return static_cast<VAR_TYPE>(type | NEOS_TYPE_READONLY);
+    }
+    void Init(std::size_t count) { types_.assign(count, Encode(VAR_NONE)); }
+    void Set(std::size_t slot, VAR_TYPE type) { types_[slot] = Encode(type); }
+
+public:
+    std::size_t size() const { return types_.size(); }
+    VAR_TYPE operator[](std::size_t slot) const
+    { return static_cast<VAR_TYPE>(types_[slot] & ~NEOS_TYPE_READONLY); }
+    const VAR_TYPE* ReadOnlyData() const { return types_.data(); }
+};
+
 // 호출·반환이 읽는 멤버를 앞에 모은다. 벡터 뒤에 두면 캐시 라인을 하나 더 건드린다.
 struct SFunctionTable
 {
@@ -218,10 +241,7 @@ struct SFunctionTable
     int _releaseCount = 1;
     int _releaseFirst = 1;
     // 프레임 슬롯 [0, _stackSlotCount)의 선언 타입. 창 슬롯은 VAR_NONE이다.
-    std::vector<VAR_TYPE> _slotTypes;
-    // 같은 표에 읽기 전용 비트(NEOS_TYPE_READONLY)를 더한 사본. 워커의 고정 슬롯 뷰(ValueRef)가 이 원소를
-    // 가리켜 SetType이 프로그램 표에 쓰지 못하게 한다. 정리·디버거 등 다른 독자는 위의 깨끗한 표를 읽는다.
-    std::vector<VAR_TYPE> _slotTypesFlagged;
+    SlotTypeTable _slotTypes;
     // 프레임 슬롯 [0, _localAddCount)의 정책·임시 표시. 0번은 반환값 정책이다.
     std::vector<u8> _slotInfo;
 	// 익명 함수 생성 시 부모 프레임에서 복사할 슬롯과, 호출 프레임에서
@@ -342,10 +362,14 @@ public:
 	int							localOpCount = 0;  // PatchLocalOps 가 _L 로 바꾼 op 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
+    std::map<u32, ListLayout> listLayouts;
+    std::map<u32, MapLayout> mapLayouts;
+    MapLayout MapAllocation(const SFunctionTable& function, const SVMOperation& op) const;
+    void BindCollectionLayouts(const NeoCore::TypeRegistry& types);
+    const ListLayout& ListAllocation(const SFunctionTable& function, const SVMOperation& op) const;
     std::vector<RowListAccess> rowListAccesses;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
-    std::vector<VAR_TYPE> globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치
-    std::vector<VAR_TYPE> globalTypesFlagged; // globalTypes에 읽기 전용 비트를 더한 사본. 워커의 전역 뷰 전용.
+    SlotTypeTable globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치
 	std::map<std::string, int>	exportFunctions;   // 함수명 → 함수 ID
 	std::map<std::string, int>	exportVariables;   // 전역 변수명 → 전역 슬롯 인덱스
 	std::vector<SStaticConst>	staticValues;

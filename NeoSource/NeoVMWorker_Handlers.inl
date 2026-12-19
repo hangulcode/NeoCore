@@ -395,8 +395,8 @@ NEOS_FORCEINLINE bool handle_RETURN_L(const SVMOperation& OP, bool profileEnable
 // 할당 대상의 위치는 공통으로 해석한다. 크기는 양쪽 모두 32비트 즉값이다.
 NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
     const ValueRef target = GetVarPtr1(OP);
-    if (OP.Code() == OP_TABLE_ALLOC) Var_SetTable(target, GetVM()->TableAlloc(OP.n23));
-    else Var_SetList(target, GetVM()->ListAlloc(OP.n23));
+    if (OP.Code() == OP_TABLE_ALLOC) Var_SetTable(target, GetVM()->TableAlloc(OP.n23, _pProgram->MapAllocation(CurrentFunction(), OP)));
+    else Var_SetList(target, GetVM()->ListAlloc(OP.n23, _pProgram->ListAllocation(CurrentFunction(), OP)));
 }
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& OP) {

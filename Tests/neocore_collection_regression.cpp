@@ -691,6 +691,74 @@ int main()
         const bool debug = mode != 0;
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
+        ExpectInt(R"(
+import system;
+export int Probe(){
+    map<int,string> names={};
+    set<int> keys=set<int>();
+    for(int i in 0,128,1){names[i]=string(i);keys.add(i);}
+    map<int,string> copy=names.clone();
+    set<int> saved=keys.clone();
+    for(int i in 0,128,2){names.remove(i);keys.remove(i);}
+    for(int i in 0,128,1){
+        if(copy[i]!=string(i)||!saved.contains(i))return -1;
+        if(names.contains(i)!=keys.contains(i))return -2;
+    }
+    names[43]=null;
+    return names.len()==63&&!names.contains(43)&&keys.len()==64?1:0;
+}
+)", 1, "map and set compact storage survives growth, clone, erase and null", debug);
+        ExpectInt(R"(
+struct Entry {int n;string name;bool ready;float x;list<int> data;fn(int)->int f;};
+int Inc(int x){return x+1;}
+export int Probe(){
+    Entry a=Entry(7,"abc",true,0.5,[3],Inc);
+    Entry b=a;a.name=null;a.data[0]=9;a.f=null;
+    list<Entry> rows=[a,b];rows[1].n+=1;
+    if(rows[0].name!=null || rows[1].name!="abc" || rows[1].data[0]!=9)return -1;
+    return b.f(rows[1].n);
+}
+)", 9, "record layout preserves nulls, aliases and function fields", debug);
+        ExpectInt(R"(
+export int Probe(){
+    list<string> a=["a",null,"b","c"];a.append(a[0]);a.insert(1,"new");
+    if(a.remove(2)!=null || a.pop()!="a")return -1;
+    list<string> copy=a.clone();a.clear();
+    if(copy[1]!="new" || copy[3]!="c")return -2;
+    list<int> n=[1,2,3,4];n.append(5);n.insert(2,10);n.remove(0);
+    n[0]=7;n.resize(9);return n.find(10)==1 && n[8]==0 && n[0]==7?1:0;
+}
+)", 1, "dense list growth, nulls and ownership after removal", debug);
+        ExpectInt(R"(
+export int Probe(){
+    list<int> a=[1,2];array<int> b=array<int>(2,3);array32<int> c=array32<int>(2,-2);
+    array32<float> d=array32<float>(1,0.5);array<bool> flags=array<bool>(2,true);
+    map<int,int> m={3:5};list<string> names=["a","b"];int sum=0;
+    foreach(int x in a){sum+=x;a[1]=4;}
+    foreach(int x in b)sum+=x;
+    foreach(int x in c)sum+=x;
+    foreach(float x in d)if(x==0.5)sum++;
+    foreach(bool x in flags)if(x)sum++;
+    foreach(int k,int v in m)sum+=k+v;
+    foreach(string name in names)sum+=name.len();
+    return sum;
+}
+)", 20, "foreach over typed sequences and map pairs", debug);
+        ExpectInt(R"(
+export int Probe(){
+    array<int> a=array<int>(4,3);a.fill(9007199254740993);
+    if(a.find(9007199254740993)!=0 || a.contains(9007199254740992))return -1;
+    array32<float> b=array32<float>(2);b.fill(0.1);
+    if(b.contains(0.1)||b.find(b[1])!=0)return -2;
+    array32<int> c=array32<int>(2);c.fill(-2147483648);
+    if(c.find(-2147483648)!=0 || c.contains(2147483648))return -3;
+    array<bool> d=array<bool>(9);d.fill(true);d.resize(10);
+    if(d.find(false)!=9)return -4;
+    array<Vector3> v=array<Vector3>(2,Vector3(1,2,3));v.fill(v[1]);v[1]=Vector3();
+    if(v.find(Vector3())!=1 || !v.contains(Vector3(1,2,3)))return -5;
+    a.resize(5);return a[4]==3 ? 1 : -6;
+}
+)", 1, "array fill and search preserve widths, saved fills and vector ownership", debug);
         CheckListIndexDiagnostics(debug);
         CheckOperatorDiagnostics(debug);
         CheckAssignmentOrder(debug);

@@ -90,7 +90,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, ValueRef pKey, Valu
 			{
 				if (pValue.IsContainerType())
 					lst->MarkContainerChild();
-				Move(&lst->_Bucket[idx], pValue);
+				Move(lst->At(static_cast<int>(idx)), pValue);
 				return;
 			}
 		}
@@ -224,7 +224,7 @@ NEOS_NOINLINE void CNeoVMWorker::CltInsertRare(ValueRef pClt, ValueRef pKey, Val
 			{
 				if (pValue.IsContainerType())
 					lst->MarkContainerChild();
-				Move(&lst->_Bucket[idx], pValue);
+				Move(lst->At(static_cast<int>(idx)), pValue);
 				return;
 			}
 			SetError(RTE_LIST_INDEX_WRITE);
@@ -333,7 +333,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::CltRead(ValueRef pClt, ValueRef pKey, ValueR
 			NS_UINT idx = (NS_UINT)pKey->_int;
 			if (idx < (unsigned)lst->_itemCount)
 			{
-				Move(pValue, &lst->_Bucket[idx]);
+				Move(pValue, lst->At(static_cast<int>(idx)));
 				return;
 			}
 		}
@@ -453,7 +453,7 @@ NEOS_NOINLINE void CNeoVMWorker::CltReadRare(ValueRef pClt, ValueRef pKey, Value
 			NS_UINT idx = (NS_UINT)pKey->_int;
 			if (idx < (unsigned)lst->_itemCount)
 			{
-				Move(pValue, &lst->_Bucket[idx]);
+				Move(pValue, lst->At(static_cast<int>(idx)));
 				return;
 			}
 			SetError(RTE_LIST_INDEX_READ);
@@ -779,7 +779,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 		SetNode* n = pIterator->_it._pSetNode;
 		if (n)
 		{
-			Move(pKey, &n->data->key);
+			Move(pKey, set->Key(n->data));
 			return true;
 		}
 		else
@@ -797,142 +797,92 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 	return false;
 }
 
-NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(ValueRef pClt, ValueRef pKey, ValueRef pValue, bool bTwoVar)
+NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 {
-	VarInfo* pIterator = pKey.Data() + 2;
-	// 컴파일러가 foreach마다 key/value/iterator/version 슬롯을 연속 배치한다.
-	VarInfo* pMutationVersion = pKey.Data() + 3;
+	const auto path = static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK);
+	const bool pair = (op.argFlag & NEOS_OP_FOREACH_TWOVAR) != 0;
+	VarInfo* collection = GetVarRaw2(op);
+	if (path == ForEachPath::Generic || collection->_int == 0)
+		return ForEachRare(GetVarPtr2(op), GetVarPtr3(op), pair);
 
-	switch (pClt.GetType())
+	// 키·값·반복자·버전은 연속 슬롯이다. 숫자 경로에서는 타입 뷰를 만들지 않는다.
+	VarInfo* key = GetVarRaw3(op);
+	VarInfo& iterator = key[2];
+	NS_INT& version = key[3]._int;
+	if (path == ForEachPath::Map || path == ForEachPath::MapScalar)
 	{
-	case VAR_ARRAY:
-	{
-		// array도 list처럼 값 하나만 순회한다. 원소 대입은 iterator를 무효화하지 않지만,
-		// append/resize처럼 길이나 저장 위치를 바꾸는 연산은 다음 단계에서 거부한다.
-		if (bTwoVar)
+		MapInfo* map = collection->_tbl;
+		if (version == -1)
 		{
-			pIterator->_int = 0;
-			SetError(RTE_FOREACH_ARRAY_TWOVAR);
-			return false;
-		}
-		ArrayInfo* array = pClt->_array;
-		if (pMutationVersion->_int == -1)
-		{
-			if (array->_count > 0)
-			{
-				pIterator->_int = 0;
-				pIterator->_it._iListOffset = 0;
-				pMutationVersion->_int = static_cast<NS_INT>(array->_mutationVersion);
-			}
-			else
-				return false;
+			if (!map->GetCount()) return false;
+			iterator._it = map->FirstNode();
+			version = map->_mutationVersion;
 		}
 		else
 		{
-			if ((u32)pMutationVersion->_int != array->_mutationVersion)
+			if (static_cast<u32>(version) != map->_mutationVersion)
 			{
-				pIterator->_int = 0;
+				iterator._int = 0;
 				SetError(RTE_FOREACH_MODIFIED);
 				return false;
 			}
-			++pIterator->_it._iListOffset;
+			map->NextNode(iterator._it);
 		}
-
-		if (pIterator->_it._iListOffset < array->_count)
+		MapNode* node = iterator._it._pTableNode;
+		if (!node) { iterator._int = 0; return false; }
+		if (path == ForEachPath::MapScalar)
 		{
-			ArrayReadValue(this, array, pIterator->_it._iListOffset, pKey);
-			return true;
+			key[0] = static_cast<const VarInfo&>(node->data->key);
+			key[1] = static_cast<const VarInfo&>(node->data->value);
 		}
-		pIterator->_int = 0;
+		else
+		{
+			Move(GetVarPtr3(op), map->Key(node->data));
+			Move((op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarPtr_L(op.n3 + 1) : GetVarPtr_G(op.n3 + 1), map->Value(node->data));
+		}
+		return true;
+	}
+
+	const bool list = path == ForEachPath::List || path == ForEachPath::ListScalar;
+	if (pair)
+	{
+		iterator._int = 0;
+		SetError(list ? RTE_FOREACH_LIST_TWOVAR : RTE_FOREACH_ARRAY_TWOVAR);
 		return false;
 	}
-	case VAR_MAP:
+	const u32 current = list ? collection->_lst->_mutationVersion : collection->_array->_mutationVersion;
+	if (version == -1) { version = current; iterator._int = 0; }
+	else if (static_cast<u32>(version) != current)
 	{
-		MapInfo* tbl = pClt->_tbl;
-		if (pMutationVersion->_int == -1)
-		{
-			if (0 < tbl->GetCount())
-			{
-				pIterator->_it = tbl->FirstNode();
-				pMutationVersion->_int = static_cast<NS_INT>(tbl->_mutationVersion);
-			}
-			else
-				return false;
-		}
-		else
-		{
-			if ((u32)pMutationVersion->_int != tbl->_mutationVersion)
-			{
-				pIterator->_int = 0;
-				SetError(RTE_FOREACH_MODIFIED);
-				return false;
-			}
-			tbl->NextNode(pIterator->_it);
-		}
-
-		MapNode* n = pIterator->_it._pTableNode;
-		if (n)
-		{
-			Move(pKey, &n->data->key);
-			Move(pValue, &n->data->value);
-			return true;
-		}
-		else
-		{
-			pIterator->_int = 0;
-			return false;
-		}
-		break;
+		iterator._int = 0;
+		SetError(RTE_FOREACH_MODIFIED);
+		return false;
 	}
-	case VAR_LIST:
+	else ++iterator._it._iListOffset;
+
+	const int index = iterator._it._iListOffset;
+	if (index >= (list ? collection->_lst->_itemCount : collection->_array->_count))
+	{ iterator._int = 0; return false; }
+	if (list)
 	{
-		// list 는 값만 순회한다. foreach(var k, v in list) 는 미지원.
-		if (bTwoVar)
-		{
-			pIterator->_int = 0;
-			SetError(RTE_FOREACH_LIST_TWOVAR);
-			return false;
-		}
-		ListInfo* lst = pClt->_lst;
-		if (pMutationVersion->_int == -1)
-		{
-			if (0 < lst->GetCount())
-			{
-				pIterator->_int = 0;
-				pIterator->_it._iListOffset = 0;
-				pMutationVersion->_int = static_cast<NS_INT>(lst->_mutationVersion);
-			}
-			else
-				return false;
-		}
-		else
-		{
-			if ((u32)pMutationVersion->_int != lst->_mutationVersion)
-			{
-				pIterator->_int = 0;
-				SetError(RTE_FOREACH_MODIFIED);
-				return false;
-			}
-			++pIterator->_it._iListOffset;
-		}
-
-		if (pIterator->_it._iListOffset < lst->GetCount())
-		{
-			lst->GetValue(pIterator->_it._iListOffset, pKey);
-			//Move(pValue, &n->value);
-			return true;
-		}
-		else
-		{
-			pIterator->_int = 0;
-			return false;
-		}
-		break;
+		if (path == ForEachPath::ListScalar) *key = collection->_lst->_Bucket[index];
+		else Move(GetVarPtr3(op), collection->_lst->At(index));
+		return true;
 	}
-	default:
-		break;
+	ArrayInfo* array = collection->_array;
+	if (path == ForEachPath::ArrayScalar)
+	{
+		// array와 array32의 선언 슬롯은 같다. 실제 버퍼 폭에 맞춰 읽을 때만 확장한다.
+		switch (array->_elementType)
+		{
+		case NeoArrayElementType::Bool: key->_int = 0; key->_bl = array->GetBool(index); return true;
+		case NeoArrayElementType::Int: key->_int = array->IntData()[index]; return true;
+		case NeoArrayElementType::Float: key->_float = array->FloatData()[index]; return true;
+		case NeoArrayElementType::Int32: key->_int = array->Int32Data()[index]; return true;
+		case NeoArrayElementType::Float32: key->_float = array->Float32Data()[index]; return true;
+		default: break;
+		}
 	}
-	// string/set 과 미지원 타입은 콜드 경로로.
-	return ForEachRare(pClt, pKey, bTwoVar);
+	ArrayReadValue(this, array, index, GetVarPtr3(op));
+	return true;
 }
-

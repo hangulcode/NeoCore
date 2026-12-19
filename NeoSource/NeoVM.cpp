@@ -453,6 +453,8 @@ size_t CNeoVM::CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, 
 	case 7:  return m_sPool_Array.Collect(now, holdMs, pageBudget);
 	case 8:  return m_sPool_Async.Collect(now, holdMs, pageBudget);
 	case 9:  return m_sPool_String.Collect(now, holdMs, pageBudget);
+	case 10: return m_sPool_TaggedMapData.Collect(now, holdMs, pageBudget);
+	case 11: return m_sPool_TaggedSetData.Collect(now, holdMs, pageBudget);
 	default: return m_sPool_Closure.Collect(now, holdMs, pageBudget);
 	}
 }
@@ -469,6 +471,8 @@ long long CNeoVM::PoolBytes() const
 	     + (long long)m_sPool_Array.ReservedBytes()
 	     + (long long)m_sPool_Async.ReservedBytes()
 	     + (long long)m_sPool_String.ReservedBytes()
+	     + (long long)m_sPool_TaggedMapData.ReservedBytes()
+	     + (long long)m_sPool_TaggedSetData.ReservedBytes()
 	     + (long long)m_sPool_Closure.ReservedBytes();
 	// _pExecPool 은 스레드별 공유(엔진 소유)라 여기서 세면 VM 수만큼 중복된다 → 자기가 직접 publish.
 }
@@ -1070,9 +1074,10 @@ VecInfo* CNeoVM::VecCopyOnWrite(ValueRef d)
 	d->_vec = dst;
 	return dst;
 }
-MapInfo* CNeoVM::TableAlloc(int cnt)
+MapInfo* CNeoVM::TableAlloc(int cnt, MapLayout layout)
 {
-	MapInfo* pTable = m_sPool_TableInfo.Receive();
+	MapInfo* pTable = new (m_sPool_TableInfo.Receive()) MapInfo;
+	pTable->_layout = layout;
 	pTable->_pVM = this;
 	pTable->_refCount = 0;
 	pTable->_cycleState.Init(pTable);
@@ -1131,20 +1136,31 @@ void CNeoVM::FreeFunctionProperty(FunctionPropertyInfo* fp)
 	fp->_payloadOwner.reset();
 	m_sPool_FunctionProperty.Confer(fp);
 }
-ListInfo* CNeoVM::ListAlloc(int cnt)
+ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
 {
-	ListInfo* pList = m_sPool_ListInfo.Receive();
+	ListInfo* pList = new (m_sPool_ListInfo.Receive()) ListInfo;
 	pList->_pVM = this;
 	pList->_refCount = 0;
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
-	pList->_isCell = false;
-	pList->_pUserData = nullptr;
+	// 독립 이미지나 필드 수가 다른 저장소에 선언 배치를 강제하지 않는다.
+	if (!layout.record || layout.record->fields.size() == static_cast<size_t>(cnt))
+		pList->_layout = layout;
 	pList->_pIndexer = nullptr;
-	pList->InitInlineBucket();   // _Bucket=인라인, capa=4, itemCount=0 (작은 리스트는 힙 할당 없음)
+	pList->InitInlineBucket();
 
+	try
+	{
+		if (pList->_layout.record) pList->InitRecord();
+		else if (cnt > 0) pList->Resize(cnt);
+	}
+	catch (...)
+	{
+		pList->~ListInfo();
+		m_sPool_ListInfo.Confer(pList);
+		throw;
+	}
 	LiveList_Insert(_sListHead, pList);
-	if (cnt > 0) pList->Resize(cnt);
 	++m_sAllocStats.lists;
 	return pList;
 }
@@ -1157,13 +1173,15 @@ void CNeoVM::FreeList(ListInfo* lst)
 	LiveList_Remove(_sListHead, lst);
 	lst->Free();
 
-	//delete tbl;
+	lst->~ListInfo();
 	m_sPool_ListInfo.Confer(lst);
 	--m_sAllocStats.lists;
 }
-SetInfo* CNeoVM::SetAlloc()
+SetInfo* CNeoVM::SetAlloc(VAR_TYPE element, bool inferElement)
 {
-	SetInfo* pSet = m_sPool_SetInfo.Receive();
+	SetInfo* pSet = new (m_sPool_SetInfo.Receive()) SetInfo;
+	pSet->_element = element;
+	pSet->_inferElement = inferElement;
 	pSet->_pVM = this;
 	pSet->_refCount = 0;
 	pSet->_cycleState.Init(pSet);
@@ -1466,8 +1484,8 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 			MapNode& node = map->_Bucket[i];
 			if (IsMapNodeUsed(node) && node.data)
 			{
-				BoundaryValue key = node.data->key;
-				BoundaryValue value = node.data->value;
+				BoundaryValue key(map->Key(node.data));
+				BoundaryValue value(map->Value(node.data));
 				if (key.IsContainerType()) visitor(key.GetType(), GetContainerObject(key));
 				if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 			}
@@ -1479,7 +1497,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 		ListInfo* list = source._lst;
 		for (int i = 0; i < list->_itemCount; ++i)
 		{
-			BoundaryValue value = list->_Bucket[i];
+			BoundaryValue value(list->At(i));
 			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		}
 		break;
@@ -1492,7 +1510,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 			SetNode& node = set->_Bucket[i];
 			if (IsSetNodeUsed(node) && node.data)
 			{
-				BoundaryValue key = node.data->key;
+				BoundaryValue key(set->Key(node.data));
 				if (key.IsContainerType()) visitor(key.GetType(), GetContainerObject(key));
 			}
 		}
@@ -1823,6 +1841,13 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 		Var_Release(&value);
 	};
 
+	auto releaseSlot = [&](ValueRef slot)
+	{
+		BoundaryValue value(slot);
+		releaseVar(value);
+		slot.ClearType();
+	};
+
 	// 모든 white 객체가 살아 있는 상태에서만 소유 간선을 제거한다. 이 단계가 끝나면
 	// 컨테이너 사이에 dangling pointer가 남지 않으므로 이후에는 기존 Free*를 써도 된다.
 	//
@@ -1845,8 +1870,8 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 				MapNode& node = map->_Bucket[i];
 				if (IsMapNodeUsed(node) && node.data)
 				{
-					releaseVar(node.data->key);
-					releaseVar(node.data->value);
+					releaseSlot(map->Key(node.data));
+					releaseSlot(map->Value(node.data));
 				}
 			}
 			break;
@@ -1855,7 +1880,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 		{
 			ListInfo* list = owner._lst;
 			for (int i = 0; i < list->_itemCount; ++i)
-				releaseVar(list->_Bucket[i]);
+				releaseSlot(list->At(i));
 			break;
 		}
 		case VAR_SET:
@@ -1865,7 +1890,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 			{
 				SetNode& node = set->_Bucket[i];
 				if (IsSetNodeUsed(node) && node.data)
-					releaseVar(node.data->key);
+					releaseSlot(set->Key(node.data));
 			}
 			break;
 		}

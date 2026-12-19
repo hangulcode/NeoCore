@@ -29,22 +29,23 @@ former inline representation avoided. Smaller slots alone do not prove a speedup
 
 The program owns immutable frame, global and outgoing-call layouts. Captures
 retain a shared immutable layout, so their ownership information survives the
-creating frame. `ValueRef` is a borrowed boundary view made of two pointers: the
-payload and the byte that holds its type. For a `BoundaryValue` that byte is the
-value's own tag and may be written; for a fixed slot it is an element of a
-read-only copy of the frame or global type table whose top bit
-(`NEOS_TYPE_READONLY`) marks it as the declared type, so `SetType` asserts the
-storage contract and never writes there. Views built from a literal type or from
-null point at a static identity cell with the same bit. The view is not stored in
-each VM slot and the interpreter's hot paths do not construct it.
+creating frame. A borrowed `ValueRef` points to the payload and its type byte.
+A `BoundaryValue` owns a writable tag. For frame slots, globals and constants
+the loader builds a single `SlotTypeTable` with one byte per slot. Its top bit
+(`NEOS_TYPE_READONLY`) protects the declaration from writes through a view.
+Workers borrow the encoded bytes directly. Indexed reads for validation,
+cleanup and debugging mask the bit. Clearing a slot zeros its payload and
+preserves the declaration. The ownership and temporary flags in `_slotInfo`
+remain separate. Saved images retain the same format.
+Views built from a literal type or from null point at a static identity
+cell with the same bit. The interpreter creates views only on demand.
 Typed instructions take `VarInfo*` operands (`GetVarRaw*`); only generic bridge
 operations, collections and natives build the typed view (`GetVarPtr*`). For a
 fixed slot, `SetType` checks the contract in Debug and never writes a type tag.
 The view's type accessors are force-inlined: the dispatch loop is too large for
 the compiler to inline them on its own, and an out-of-line `GetType` call spills
-the whole view to the stack. Typed scalar element loads and stores address the
-container's boundary element directly and write its tag and payload without a
-view; the rare "map key not found" formatting lives in an out-of-line helper so
+the whole view to the stack. Typed scalar element loads and stores address the payload directly.
+Only entries with mutable tags need tag maintenance on a write. The rare "map key not found" formatting lives in an out-of-line helper so
 the hot handlers carry no string temporaries.
 
 Null owning references use a zero pointer, and null host objects use a zero ID.
@@ -235,15 +236,10 @@ instructions preserve results and captures before releasing local ownership.
 ## Remaining tagged boundaries
 
 `BoundaryValue` is a separate sixteen-byte value used by host transfers, native
-scratch values, GC work queues and the existing list/map/set entries. Struct
-fields represented by those containers therefore still use this form. It is
-not a wrapper around every VM stack slot.
-
-Generic bridge operations read a `ValueRef`'s immutable descriptor or a boundary
-value's explicit tag. Completing tag removal from collection storage requires
-container element/field layouts and their host/GC paths to move together. The
-current change removes tags from `VarInfo`; it does not claim that every backend
-operation or heap container is tag-free.
+scratch values and GC work queues. Lists without a declaration use a side
+array of mutable tags. Maps and sets without a declaration allocate entries
+with explicit tags from separate VM pools. Generic operations borrow a
+`ValueRef` with the appropriate immutable descriptor or mutable tag.
 
 ## Local lifetime
 
@@ -409,10 +405,63 @@ Scalar array bodies inlined in the dispatch loop report failures through one
 out-of-line function, and the inlined float-to-int conversion and `int32` range
 check no longer use 64-bit immediates: the compiler kept those constants in
 registers across the whole loop and reloaded them after unrelated handlers.
-List/map/set entry storage and some generic bridge operations remain transitional,
-as described above. Property hosts no longer sweep their scratch window; a host
+Property hosts no longer sweep their scratch window; a host
 getter or setter must not leave owned values in VM stack slots. No performance
 claim is made for this storage migration without a fresh paired benchmark.
+
+## Collection execution
+
+Array search and fill select the storage representation once per call.
+Search compares expanded values, preserving 64-bit integer precision and
+the distinction between a float32 value and its unrounded input. Fill checks
+and converts its argument once and retains shared vectors across replacement.
+It leaves the constructor's fill value intact for subsequent growth.
+
+After image validation the loader selects a foreach path from the collection
+and iteration slots. Numeric and boolean list entries and map pairs use payload
+copies. Scalar arrays read the actual buffer width and widen narrow elements.
+Owned values still use reference-aware assignment. Iteration checks the saved
+mutation version on each advance. Saved instructions retain the original format.
+
+### List storage roles
+
+The compiler and full image loader bind the destination type of each list
+allocation to a sequence or a fixed record. Compiler cells have a distinct
+single-slot role and remain transparent to the debugger. Cloning preserves
+the source layout. Host builders and standalone bytecode without the type
+registry can use boundary storage. The roles share lifetime and cycle tracking.
+
+A typed list has a single declared element kind. Its inline and heap buffers
+both hold eight-byte payloads. Growth transfers ownership without retaining
+moved references, and removal clears the duplicate tail without releasing it.
+Numeric stores, searches and teardown bypass per-entry ownership tests.
+Host and standalone lists use separate type bytes when no declaration exists.
+Individual element views are borrowed only until the next storage change.
+
+### Fixed records
+
+A struct type owns one shared field descriptor and the indices of its
+reference-owning fields. A record allocates exactly its field count, using
+inline storage for up to four fields. Field slots are eight bytes with no
+mutable tags. The descriptor survives the originating program through shared
+ownership. Records share the VM lifetime header and cycle traversal with
+lists, while record construction and destruction use their fixed layout.
+Copying a struct still copies nested values and shares collection references.
+
+### Maps and sets
+
+A map allocation resolves its key and value declarations from the destination
+slot. A set built from a list takes its element declaration from the list.
+When the script constructor receives an untyped empty list, the first valid
+insertion fixes the representation. Clones and set operations preserve that
+choice. Enum keys use integer storage.
+
+A typed map entry holds two eight-byte payloads. A typed set entry holds one.
+Bucket arrays, collision links and pool bookkeeping have separate costs.
+Both compact and tagged entries retain stable addresses across rehashes.
+The VM counts and trims the pools for both representations. Iteration,
+reference cleanup and cycle traversal read entries through the owning
+collection. Assigning null to a map value still removes the entry.
 
 ## Validation
 

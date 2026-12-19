@@ -45,10 +45,9 @@ void MapInfo::ClearNode(MapNode& node)
 
 MapData* MapInfo::AllocNodeData()
 {
-	MapData* data = _pVM->m_sPool_TableData.Receive();
-	data->key.ClearType();
-	data->value.ClearType();
-	return data;
+	// 선언이 없는 호스트 값과 독립 이미지에만 원소별 태그가 필요하다.
+	if (!_layout.Fixed()) return new (_pVM->m_sPool_TaggedMapData.Receive()) TaggedMapData;
+	return new (_pVM->m_sPool_TableData.Receive()) MapData;
 }
 
 void MapInfo::Clear()
@@ -70,15 +69,16 @@ void MapInfo::FreeNodeData(MapData* data)
 {
 	if (data == nullptr)
 		return;
-	_pVM->Var_Release(&data->key);
-	_pVM->Var_Release(&data->value);
-	_pVM->m_sPool_TableData.Confer(data);
+	_pVM->Var_Release(Key(data));
+	_pVM->Var_Release(Value(data));
+	if (_layout.Fixed()) _pVM->m_sPool_TableData.Confer(data);
+	else _pVM->m_sPool_TaggedMapData.Confer(static_cast<TaggedMapData*>(data));
 }
 
-static bool MapKeyEquals(MapNode& node, ValueRef pKey, u32 hash)
+static bool MapKeyEquals(const MapInfo& owner, MapNode& node, ValueRef pKey, u32 hash)
 {
 	MapData* data = node.data;
-	if (node.hash != hash || data == nullptr || data->key.GetType() != pKey.GetType())
+	if (node.hash != hash || data == nullptr || owner.KeyType(data) != pKey.GetType())
 		return false;
 
 	switch (pKey.GetType())
@@ -87,12 +87,12 @@ static bool MapKeyEquals(MapNode& node, ValueRef pKey, u32 hash)
 	case VAR_FLOAT:     return data->key._float == pKey->_float;
 	case VAR_BOOL:      return data->key._bl == pKey->_bl;
 	case VAR_NONE:      return true;
-	case VAR_VEC:       return VectorValuesEqual(&data->key, pKey);
+	case VAR_VEC:       return VectorValuesEqual(owner.Key(data), pKey);
 	case VAR_STRING:
 		return data->key._str == pKey->_str;
 	case VAR_VEC3:
-	case VAR_VEC4:       return VectorValuesEqual(&data->key, pKey);
-	default:           return ReferenceEquals(&data->key, pKey);
+	case VAR_VEC4:       return VectorValuesEqual(owner.Key(data), pKey);
+	default:           return ReferenceEquals(owner.Key(data), pKey);
 	}
 }
 
@@ -109,7 +109,7 @@ int MapInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 	int previous = MAP_NODE_END;
 	for (int index = main; index != MAP_NODE_END; index = _Bucket[index].next)
 	{
-		if (MapKeyEquals(_Bucket[index], pKey, hash))
+		if (MapKeyEquals(*this, _Bucket[index], pKey, hash))
 		{
 			if (pPrevious) *pPrevious = previous;
 			return index;
@@ -296,7 +296,7 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 	u32 hash = GetMapKeyHash(pKey);
 	const int found = FindNodeIndex(pKey, hash);
 	if (found != MAP_NODE_END)
-		return &_Bucket[found].data->value;
+		return Value(_Bucket[found].data);
 
 	if (_BucketCapa == 0
 		|| (long long)(_itemCount + 1) * 4 > (long long)_BucketCapa * 3)
@@ -322,11 +322,11 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 
 	MapNode& node = _Bucket[index];
 	node.data = AllocNodeData();
-	Move_DestNoRelease(&node.data->key, pKey);
+	Move_DestNoRelease(Key(node.data), pKey);
 	node.hash = hash;
 	++_itemCount;
 	++_mutationVersion;
-	return &node.data->value;
+	return Value(node.data);
 }
 
 void MapInfo::Insert(const std::string& Key, ValueRef pValue)
@@ -441,7 +441,7 @@ ValueRef MapInfo::Find(ValueRef pKey)
 		return FindString(pKey->_str);
 
 	const int index = FindNodeIndex(pKey, GetMapKeyHash(pKey));
-	return index == MAP_NODE_END ? nullptr : &_Bucket[index].data->value;
+	return index == MAP_NODE_END ? nullptr : Value(_Bucket[index].data);
 }
 
 ValueRef MapInfo::Find(const std::string& key)
@@ -457,7 +457,7 @@ bool MapInfo::ToListKeys(std::vector<ValueRef>& lst)
 	for (int i = 0; i < _BucketCapa; ++i)
 	{
 		if (IsMapNodeUsed(_Bucket[i]))
-			lst[cnt++] = &_Bucket[i].data->key;
+			lst[cnt++] = Key(_Bucket[i].data);
 	}
 	return cnt == _itemCount;
 }
@@ -469,7 +469,7 @@ bool MapInfo::ToListValues(std::vector<ValueRef>& lst)
 	for (int i = 0; i < _BucketCapa; ++i)
 	{
 		if (IsMapNodeUsed(_Bucket[i]))
-			lst[cnt++] = &_Bucket[i].data->value;
+			lst[cnt++] = Value(_Bucket[i].data);
 	}
 	return cnt == _itemCount;
 }

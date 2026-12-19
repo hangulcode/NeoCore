@@ -170,14 +170,14 @@ frees unreachable groups, and `TrimMemory` returns empty pool pages to the syste
 
 | Representation | Where it lives | Type information |
 | --- | --- | --- |
-| `VarInfo` (8 bytes) | Frame slots, globals, constants, closure captures, typed vector arrays | The instruction, the function's slot table or the call plan. Never a tag in the slot. |
-| `BoundaryValue` (`VarInfo` plus a one-byte tag) | List, map and set entries; host transfers; native scratch values; GC work lists | Its own tag. |
-| `ValueRef` (payload pointer plus type-byte pointer) | A borrowed view created only at boundaries: collections, natives, conversions, the debugger | The pointed-to byte. For a fixed slot it is a read-only copy of the declared type marked with `NEOS_TYPE_READONLY`, so a view can never write a tag into a frame. |
+| `VarInfo` (8 bytes) | Frame slots, globals, constants, closure captures, typed vector arrays, list elements, record fields, map keys and values, set elements | The instruction, slot table, call plan or collection layout. Untyped collections carry separate tags. |
+| `BoundaryValue` (`VarInfo` plus a one-byte tag) | Host transfers, native scratch values and GC work lists | Its own tag. |
+| `ValueRef` (payload pointer plus type-byte pointer) | A borrowed view created only at boundaries: collections, natives, conversions, the debugger | The pointed-to byte. A frame or global view points directly into the shared type table marked with `NEOS_TYPE_READONLY`, so a view can never write a tag into a frame. |
 | Heap objects | `StringInfo`, `VecInfo`, `ListInfo`, `MapInfo`, `SetInfo`, `ArrayInfo`, `ClosureInfo`, `CoroutineInfo`, `AsyncInfo`, pooled by `CNeoVM` | Reference counted; copy and release follow the storage policy carried in the instruction or layout. |
 
 Nullability follows the type: numbers, vectors, quaternions and structs never hold
 null; strings, collections, function values, coroutines and host objects use a zero
-payload for null. Structs are value types stored as lists and copied on assignment.
+payload for null. Structs use fixed records with a shared field layout and are copied on assignment.
 Vectors with three or four components share `VecInfo` storage with copy-on-write;
 two-component vectors are inline.
 

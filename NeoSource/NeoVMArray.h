@@ -119,6 +119,33 @@ struct ArrayInfo : AllocBase
 			byte &= (u8)~bit;
 	}
 
+	// 호출자가 타입과 범위를 검사하고 참조를 보유한 채 전달한다.
+	void FillChecked(BoundaryValue& value)
+	{
+		const int n = _count;
+		if (n) switch (_elementType)
+		{
+		case NeoArrayElementType::Bool:
+			std::memset(BoolBits(), value._bl ? 0xff : 0, (static_cast<size_t>(n) + 7) / 8);
+			break;
+		case NeoArrayElementType::Int:
+			std::fill_n(IntData(), n, value.GetType() == VAR_INT ? value._int : NeoFloatToInt(value._float));
+			break;
+		case NeoArrayElementType::Float: std::fill_n(FloatData(), n, value.GetFloatNumber()); break;
+		case NeoArrayElementType::Vector2:
+			std::fill_n(VectorValues(), n, static_cast<const VarInfo&>(value));
+			break;
+		case NeoArrayElementType::Vector3:
+		case NeoArrayElementType::Vector4:
+			for (int i = 0; i < n; ++i) AssignVectorRare(i, &value);
+			break;
+		case NeoArrayElementType::Int32: std::fill_n(Int32Data(), n, static_cast<int32_t>(value._int)); break;
+		case NeoArrayElementType::Float32:
+			std::fill_n(Float32Data(), n, ArrayInfo::NarrowFloat32(value.GetFloatNumber()));
+			break;
+		}
+	}
+
 	// 같은 타입의 int/float 저장과 성분 수가 맞는 인라인 벡터(2성분) 저장만 인라인한다.
 	// 변환·bool·공유 벡터 저장은 아웃라인으로 보낸다.
 	// (디스패치 루프의 인라인 크기가 곧 성능 — CltRead 의 배열 읽기와 같은 분리).

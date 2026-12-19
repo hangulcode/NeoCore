@@ -5,22 +5,47 @@ namespace NeoScript
 class CNeoVM;
 class CNeoVMWorker;
 
+// 같은 수명 관리 규칙을 쓰지만 일반 목록만 길이를 바꿀 수 있다.
+// 타입 정보가 없는 호스트 값과 독립 바이트코드는 경계 표현을 유지한다.
+enum class ListRole : u8 { Boundary, Sequence, Record, Cell };
+// 구조체마다 한 번 만들고 원본 프로그램을 벗어난 값도 배치표를 보유한다.
+struct RecordLayout
+{
+	std::vector<VAR_TYPE> fields;
+	std::vector<int> owned;
+};
+struct ListLayout
+{
+	ListRole role;
+	VAR_TYPE element;
+	std::shared_ptr<const RecordLayout> record;
+	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE) : role(r), element(t) {}
+};
+
 // 작은 리스트 인라인 버킷(SBO): 원소 수가 이 값 이하면 힙 할당 없이 struct 내부에 담는다.
 // 게임 벡터 리터럴 [x,y,z](3), [u,v](2), 쿼터니언 [qw,qx,qy,qz](4) 를 모두 커버.
 #define NEOS_LIST_INLINE_CAP 4
 
 struct ListInfo : AllocBase
 {
-	BoundaryValue*	_Bucket;
+	VarInfo* _Bucket;
+	VAR_TYPE* _tags; // 타입 표가 없는 경계 값만 별도 태그를 갖는다.
 
 	CNeoVM*	_pVM;
 
 
-	int	_ListID;
 	int _itemCount;
 	u32 _mutationVersion;
-	bool _isCell; // 컴파일러가 만든 저장 셀은 디버거에서 컨테이너 깊이에 포함하지 않는다.
-	void* _pUserData;
+	ListLayout _layout;
+	bool IsCell() const { return _layout.role == ListRole::Cell; }
+	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
+	ValueRef At(int i) const
+	{
+		if (_layout.record) return ValueRef(_Bucket + i, _layout.record->fields[i]);
+		return _tags ? ValueRef::Tagged(_Bucket + i, _tags + i) : ValueRef(_Bucket + i, _layout.element);
+	}
+	bool PlainElements() const { return !_tags && _layout.element <= VAR_BOOL; }
+	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 
 	int _BucketCapa;
 
@@ -31,7 +56,8 @@ struct ListInfo : AllocBase
 	ListInfo* _livePrev;
 
 	// SBO 인라인 버킷. 작은 리스트는 _Bucket 이 여기를 가리킨다(_Bucket == _inlineBucket).
-	BoundaryValue _inlineBucket[NEOS_LIST_INLINE_CAP];
+	VarInfo _inlineBucket[NEOS_LIST_INLINE_CAP];
+	VAR_TYPE _inlineTags[NEOS_LIST_INLINE_CAP];
 
 	NEOS_FORCEINLINE bool IsInlineBucket() { return _Bucket == _inlineBucket; }
 	NEOS_FORCEINLINE void InitInlineBucket()
@@ -39,10 +65,15 @@ struct ListInfo : AllocBase
 		_Bucket = _inlineBucket;
 		_BucketCapa = NEOS_LIST_INLINE_CAP;
 		_itemCount = 0;
+		_tags = !_layout.record && _layout.element == VAR_NONE ? _inlineTags : nullptr;
 		for (int i = 0; i < NEOS_LIST_INLINE_CAP; i++)
-			_inlineBucket[i].ClearType();
+		{
+			_inlineBucket[i]._int = 0;
+			_inlineTags[i] = VAR_NONE;
+		}
 	}
 
+	void InitRecord();
 	void Free();
 	void Resize(int size);
 	void Reserve(int capa);
@@ -66,7 +97,6 @@ struct ListInfo : AllocBase
 	bool InsertLast(ValueRef pValue);
 	bool InsertLast(const std::string& str);
 
-	inline ValueRef GetDataUnsafe() { return _Bucket; }
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크.
 	CycleState<ListInfo> _cycleState;

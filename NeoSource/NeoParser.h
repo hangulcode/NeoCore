@@ -99,35 +99,6 @@ struct SLocalVar
 	}
 };
 
-inline SlotType CoreStorageType(const NeoCore::TypeRegistry& types, NeoCore::TypeId id)
-{
-    using NeoCore::TypeKind;
-    SlotType storage;
-    storage.typeId = id;
-    const NeoCore::TypeDesc& type = types.Get(id);
-    switch (type.kind)
-    {
-    case TypeKind::Int: storage.kind = SlotKind::Int; break;
-    case TypeKind::Float: storage.kind = SlotKind::Float; break;
-    case TypeKind::Bool: storage.kind = SlotKind::Bool; break;
-    case TypeKind::String: storage.kind = SlotKind::String; break;
-    case TypeKind::Vector2: storage.kind = SlotKind::Vector2; break;
-    case TypeKind::Vector3: storage.kind = SlotKind::Vector3; break;
-    case TypeKind::Vector4: case TypeKind::Quaternion: storage.kind = SlotKind::Vector4; break;
-    case TypeKind::Array: case TypeKind::Array32: storage.kind = SlotKind::Array; break;
-    case TypeKind::List: case TypeKind::Struct: storage.kind = SlotKind::List; break;
-    case TypeKind::Map: storage.kind = SlotKind::Map; break;
-    case TypeKind::Set: storage.kind = SlotKind::Set; break;
-    case TypeKind::Function: storage.kind = SlotKind::Function; break;
-    case TypeKind::Native: storage.kind = SlotKind::ObjectId; break;
-    case TypeKind::BuiltinObject: storage.kind = type.name == "AsyncRequest" ? SlotKind::Async : SlotKind::Native; break;
-    case TypeKind::Coroutine: storage.kind = SlotKind::Coroutine; break;
-    case TypeKind::Enum: storage.kind = SlotKind::Int; break;
-    default: break;
-    }
-    return storage;
-}
-
 // 반환값이 없는 호출의 결과 슬롯은 아무도 읽지 않는다. 내장 API의 결과 슬롯처럼 정수 payload로 두어
 // 호출마다 새 번호를 쓰지 않고 다른 정수 임시와 번호를 나눠 쓴다.
 inline SlotType CoreUnusedResultStorage()

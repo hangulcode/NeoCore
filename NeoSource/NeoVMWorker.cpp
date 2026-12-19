@@ -445,7 +445,7 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, i
 	m_sVarGlobal.resize(iMaxVar);
 	m_pVarGlobal_Pointer = m_sVarGlobal.data() + pProgram->ConstantBase();
 	// 전역 뷰가 원소를 바로 가리키는 읽기 전용 사본이다. 값으로 쓸 때는 SlotType_G가 비트를 벗긴다.
-	m_pGlobalTypes = pProgram->globalTypesFlagged.data() + pProgram->ConstantBase();
+	m_pGlobalTypes = pProgram->globalTypes.ReadOnlyData() + pProgram->ConstantBase();
 	// 전역은 모두 0(숫자 0, null 참조)에서 시작한다. 선언 초기화는 전역 초기화 함수가 한다.
 
 	for (int i = 0; i < staticCount; i++)
@@ -1810,7 +1810,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 {
     if (!raw || budget.nodes <= 0) { out.type = "unavailable"; out.value = "<snapshot limit>"; return; }
     // 별칭과 깊이를 검사하기 전에 저장 셀을 벗긴다. 원소 하나인 사용자 리스트는 그대로 둔다.
-    ValueRef pVar = raw.GetType() == VAR_LIST && raw->_lst && raw->_lst->_isCell
+    ValueRef pVar = raw.GetType() == VAR_LIST && raw->_lst && raw->_lst->IsCell()
         ? raw->_lst->GetValue(0) : raw;
     --budget.nodes;
     const bool canExpand = budget.nodes > 0 && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH;
@@ -1948,7 +1948,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				{
 					MapNode* node = iterator._pTableNode;
 					NeoDebugVariable child;
-					if (node->data->key.GetType() == VAR_STRING && node->data->key._str != nullptr)
+					if (map->Key(node->data).GetType() == VAR_STRING && node->data->key._str != nullptr)
 					{
 						bool truncated = false;
 						child.name = "[" + NeoCore::QuotedLiteral(budget.Text(node->data->key._str->_str, &truncated)) + "]";
@@ -1958,10 +1958,10 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 					else
 					{
 						NeoDebugVariable key;
-						NeoDebugFormatValue(&node->data->key, key, budget, collectionDepth + 1);
+						NeoDebugFormatValue(map->Key(node->data), key, budget, collectionDepth + 1);
 						child.name = "[" + key.value + "]";
 					}
-					NeoDebugFormatValue(&node->data->value, child, budget, collectionDepth + 1);
+					NeoDebugFormatValue(map->Value(node->data), child, budget, collectionDepth + 1);
 					out.children.push_back(std::move(child));
 					map->NextNode(iterator);
 				}
@@ -1995,7 +1995,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 				{
 					if (set && !iterator._pSetNode) break;
-					ValueRef pChildValue = set ? ValueRef(&iterator._pSetNode->data->key) : list->GetValue(i);
+					ValueRef pChildValue = set ? set->Key(iterator._pSetNode->data) : list->GetValue(i);
 					if (set) set->NextNode(iterator);
 					if (pChildValue == nullptr)
 						continue;
@@ -2553,10 +2553,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		// 단독 JMP_FOR와 묶음 명령이 같은 반복 검사를 쓴다. 단독 명령은 하위 연산 분기를 거치지 않는다.
 		case NOP_JMP_FOR:       pairedOp = &OP; goto loop_test;
 		case NOP_JMP_FOREACH:
-			// 키·값·반복자·버전 슬롯은 n3부터 연속이다. 값 슬롯은 자기 선언 타입의 뷰로 넘긴다.
-			if (ForEach(GetVarPtr2(OP), GetVarPtr3(OP),
-				(OP.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarPtr_L(OP.n3 + 1) : GetVarPtr_G(OP.n3 + 1),
-				(OP.argFlag & NEOS_OP_FOREACH_TWOVAR) != 0)) SetCodeIncPtr(OP.n1);
+			if (ForEach(OP)) SetCodeIncPtr(OP.n1);
 			break;
 		case NOP_STR_ADD:       handle_STR_ADD(OP); break;
 		case NOP_STR_ADD_L:     handle_STR_ADD_L(OP); break;
@@ -2974,7 +2971,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 
 // 네이티브 안에서 스크립트 함수를 동기 호출한다. 자식 프레임은 네이티브 창 위(_iSP_Vars_Max2)에 두어
 // 네이티브가 아직 읽는 창 인자를 덮지 않는다. 결과는 워커 보관함으로 옮겨 돌려준다.
-ValueRef CNeoVMWorker::testCall(int iFID, ValueRef args, int argc)
+ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 {
 	if (_isInitialized == false || !CheckNestedCallDepth())
 		return nullptr;
@@ -2999,7 +2996,7 @@ ValueRef CNeoVMWorker::testCall(int iFID, ValueRef args, int argc)
 	return result;
 }
 
-ValueRef CNeoVMWorker::testCall(ValueRef function, ValueRef args, int argc)
+ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, int argc)
 {
 	if (function == nullptr || !CheckNestedCallDepth())
 		return nullptr;
@@ -3040,7 +3037,7 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, ValueRef args, int argc)
 }
 
 // 부모 레지스터는 호출별 보관함에 둔다. 자식의 중첩 testCall이 바깥 호출의 복원 상태를 덮지 않는다.
-bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, int base, ValueRef args, int argc, STestCallParent& parent)
+bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, int base, const BoundaryValue* args, int argc, STestCallParent& parent)
 {
 	parent._code = GetCodeptr();
 	parent._iSP_Vars = _iSP_Vars;
@@ -3059,7 +3056,7 @@ bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, i
 	if (_iSP_Vars_Max2 < base + fun._stackSlotCount)
 		_iSP_Vars_Max2 = base + fun._stackSlotCount;
 	for (int i = 0; i < argc; ++i)
-		if (!StoreArgument(fun, base, i, args[i]))
+		if (!StoreArgument(fun, base, i, &args[i]))
 		{
 			SetError(RTE_CALL_ARG_TYPE);
 			return false;

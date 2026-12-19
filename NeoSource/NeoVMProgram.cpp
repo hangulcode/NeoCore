@@ -3,6 +3,7 @@
 
 #include "NeoVMProgram.h"
 #include "NeoCoreTypes.h"
+#include "NeoCoreIR.h"
 #include "NeoVMInternal.h"
 #include "NeoArchive.h"
 #include "NeoTextLoader.h"   // FormatAsm / FormatBytes
@@ -16,6 +17,97 @@ namespace NeoScript
 
 extern u32 GetHashCode(u8* buffer, int len);
 extern std::string GetDataType(VAR_TYPE t);   // NeoVMWorker.cpp
+
+SlotType CoreStorageType(const NeoCore::TypeRegistry& types, NeoCore::TypeId id)
+{
+    using NeoCore::TypeKind;
+    SlotType storage;
+    storage.typeId = id;
+    const NeoCore::TypeDesc& type = types.Get(id);
+    switch (type.kind)
+    {
+    case TypeKind::Int: storage.kind = SlotKind::Int; break;
+    case TypeKind::Float: storage.kind = SlotKind::Float; break;
+    case TypeKind::Bool: storage.kind = SlotKind::Bool; break;
+    case TypeKind::String: storage.kind = SlotKind::String; break;
+    case TypeKind::Vector2: storage.kind = SlotKind::Vector2; break;
+    case TypeKind::Vector3: storage.kind = SlotKind::Vector3; break;
+    case TypeKind::Vector4: case TypeKind::Quaternion: storage.kind = SlotKind::Vector4; break;
+    case TypeKind::Array: case TypeKind::Array32: storage.kind = SlotKind::Array; break;
+    case TypeKind::List: case TypeKind::Struct: storage.kind = SlotKind::List; break;
+    case TypeKind::Map: storage.kind = SlotKind::Map; break;
+    case TypeKind::Set: storage.kind = SlotKind::Set; break;
+    case TypeKind::Function: storage.kind = SlotKind::Function; break;
+    case TypeKind::Native: storage.kind = SlotKind::ObjectId; break;
+    case TypeKind::BuiltinObject: storage.kind = type.name == "AsyncRequest" ? SlotKind::Async : SlotKind::Native; break;
+    case TypeKind::Coroutine: storage.kind = SlotKind::Coroutine; break;
+    case TypeKind::Enum: storage.kind = SlotKind::Int; break;
+    default: break;
+    }
+    return storage;
+}
+
+// 소스와 전체 이미지에 있는 타입 표로 저장 방식을 한 번 결정한다.
+void CNeoVMProgram::BindCollectionLayouts(const NeoCore::TypeRegistry& types)
+{
+    const auto bind = [&](const std::vector<SlotLayout>& slots)
+    {
+        for (const auto& slot : slots)
+        {
+            if (slot.kind == SlotKind::Map && slot.typeId && !mapLayouts.count(slot.typeId))
+            {
+                const auto& map = types.Get(slot.typeId);
+                if (map.kind == NeoCore::TypeKind::Map)
+                    mapLayouts.emplace(slot.typeId, MapLayout(StorageValueType(CoreStorageType(types, map.key).kind),
+                        StorageValueType(CoreStorageType(types, map.value).kind)));
+            }
+            if (slot.kind != SlotKind::List || !slot.typeId || listLayouts.count(slot.typeId)) continue;
+            const auto& type = types.Get(slot.typeId);
+            if (type.kind == NeoCore::TypeKind::Struct)
+            {
+                auto fields = std::make_shared<RecordLayout>();
+                for (const auto& field : type.fields)
+                {
+                    const SlotKind kind = CoreStorageType(types, field.type).kind;
+                    if (kind == SlotKind::Boxed) break;
+                    if (PolicyOwns(PolicyOf(kind))) fields->owned.push_back(static_cast<int>(fields->fields.size()));
+                    fields->fields.push_back(StorageValueType(kind));
+                }
+                if (fields->fields.size() != type.fields.size()) continue;
+                ListLayout layout(ListRole::Record);
+                layout.record = std::move(fields);
+                listLayouts.emplace(slot.typeId, std::move(layout));
+            }
+            else if (type.kind == NeoCore::TypeKind::List)
+            {
+                const auto kind = CoreStorageType(types, type.element).kind;
+                if (kind != SlotKind::Boxed)
+                    listLayouts.emplace(slot.typeId, ListLayout(ListRole::Sequence, StorageValueType(kind)));
+            }
+        }
+    };
+    bind(globalStorage);
+    for (const auto& function : functions) bind(function._storage);
+}
+
+MapLayout CNeoVMProgram::MapAllocation(const SFunctionTable& function, const SVMOperation& op) const
+{
+    const auto& storage = (op.argFlag & NEOS_ARG_N1_LOCAL) ? function._storage : globalStorage;
+    const SlotLayout* target = FindSlotLayout(storage, op.n1);
+    if (!target) return MapLayout();
+    const auto layout = mapLayouts.find(target->typeId);
+    return layout == mapLayouts.end() ? MapLayout() : layout->second;
+}
+
+const ListLayout& CNeoVMProgram::ListAllocation(const SFunctionTable& function, const SVMOperation& op) const
+{
+    const auto& storage = (op.argFlag & NEOS_ARG_N1_LOCAL) ? function._storage : globalStorage;
+    const SlotLayout* target = FindSlotLayout(storage, op.n1);
+    static const ListLayout fallback;
+    if (!target) return fallback;
+    const auto layout = listLayouts.find(target->typeId);
+    return layout == listLayouts.end() ? fallback : layout->second;
+}
 
 // ---- switch/case 테이블 ----
 // 런타임 key(StringInfo)의 해시와 같은 알고리즘이어야 조회가 일치한다.
@@ -833,26 +925,19 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	}
 
     if (!hasStorage) { SetLoadError(err, "Missing compiler storage layouts"); return false; }
-    globalTypes.assign(GetGlobalSlotCount(), VAR_NONE);
+    globalTypes.Init(GetGlobalSlotCount());
     for (const SlotLayout& slot : globalStorage)
     {
         if (slot.kind == SlotKind::Boxed) { SetLoadError(err, "Missing global storage type"); return false; }
-        globalTypes[ConstantBase() + slot.slot] = StorageValueType(slot.kind);
+        globalTypes.Set(ConstantBase() + slot.slot, StorageValueType(slot.kind));
     }
-    for (int i = 0; i < header._iStaticVarCount; ++i) globalTypes[ConstantBase() + i] = staticValues[i]._type;
-    // 워커의 뷰가 가리키는 읽기 전용 사본. 비트만 다르고 순서는 같다.
-    globalTypesFlagged.resize(globalTypes.size());
-    for (std::size_t i = 0; i < globalTypes.size(); ++i)
-        globalTypesFlagged[i] = static_cast<VAR_TYPE>(globalTypes[i] | NEOS_TYPE_READONLY);
+    for (int i = 0; i < header._iStaticVarCount; ++i) globalTypes.Set(ConstantBase() + i, staticValues[i]._type);
     for (SFunctionTable& function : functions)
     {
         // 창 슬롯은 호출 계획이 타입을 주므로 프레임 표에서는 VAR_NONE이다.
-        function._slotTypes.assign(function._stackSlotCount, VAR_NONE);
-        function._slotTypes[0] = function._resultType;
-        for (const SlotLayout& slot : function._storage) function._slotTypes[slot.slot] = StorageValueType(slot.kind);
-        function._slotTypesFlagged.resize(function._slotTypes.size());
-        for (std::size_t i = 0; i < function._slotTypes.size(); ++i)
-            function._slotTypesFlagged[i] = static_cast<VAR_TYPE>(function._slotTypes[i] | NEOS_TYPE_READONLY);
+        function._slotTypes.Init(function._stackSlotCount);
+        function._slotTypes.Set(0, function._resultType);
+        for (const SlotLayout& slot : function._storage) function._slotTypes.Set(slot.slot, StorageValueType(slot.kind));
         if (!function._captures.empty())
         {
             auto layout = std::make_shared<ClosureCaptureLayout>();
@@ -1448,6 +1533,26 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		const u8 f = op.argFlag;
 		const bool noResult = (f & NEOS_OP_CALL_NORESULT) != 0;
 		OperationCode to = NOP_NONE;
+
+		if (op.op == NOP_JMP_FOREACH)
+		{
+			// 컴파일러가 정한 반복 변수의 저장형으로 참조 대입과 단순 복사를 구분한다.
+			const auto scalar = [](VAR_TYPE t) { return t == VAR_INT || t == VAR_FLOAT || t == VAR_BOOL; };
+			const bool plain = scalar(SlotTypeOf(owners[i], op.n3, (f & L3) != 0));
+			ForEachPath path = ForEachPath::Generic;
+			switch (SlotTypeOf(owners[i], op.n2, (f & L2) != 0))
+			{
+			case VAR_ARRAY: path = plain ? ForEachPath::ArrayScalar : ForEachPath::Array; break;
+			case VAR_MAP:
+				path = plain && scalar(SlotTypeOf(owners[i], op.n3 + 1, (f & L3) != 0))
+					? ForEachPath::MapScalar : ForEachPath::Map;
+				break;
+			case VAR_LIST: path = plain ? ForEachPath::ListScalar : ForEachPath::List; break;
+			default: break;
+			}
+			op.argFlag = static_cast<u8>((f & ~NEOS_OP_SUB_MASK) | static_cast<unsigned>(path));
+			continue;
+		}
 
 		// 지역 슬롯끼리의 payload 복사와 지역 슬롯 즉값 저장은 전용 opcode로 바꾼다. 핸들러가 정책·위치 비트를
 		// 보지 않고 프레임 기준만으로 쓴다. 표기와 검증은 NormalizeRuntimeOp이 원래 MOV로 되돌린다.
@@ -2215,7 +2320,13 @@ CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param)
 	if (param.putASM)
 		printf("\x1b[32m" "Compile Success. Code : %d bytes !!" "\x1b[0m" "\n", ar.GetBufferOffset());
 
-	return CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err);
+	CNeoVMProgram* program = CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err);
+	if (program && param.coreTypedIR)
+	{
+		try { program->BindCollectionLayouts(param.coreTypedIR->types); }
+		catch (...) { program->Release(); throw; }
+	}
+	return program;
 }
 
 

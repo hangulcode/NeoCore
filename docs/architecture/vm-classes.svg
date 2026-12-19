@@ -85,7 +85,7 @@
   <rect class="cls" x="520" y="420" width="470" height="104" rx="8"/>
   <rect class="head" x="521" y="421" width="468" height="26" rx="7"/>
   <text class="t" x="532" y="439">Per-function layout from the image</text>
-  <text class="m" x="532" y="466">SFunctionTable: _slotTypes, _slotTypesFlagged, _slotInfo</text>
+  <text class="m" x="532" y="466">SFunctionTable: _slotTypes (1 B/slot), _slotInfo</text>
   <text class="m" x="532" y="482">_argsCount, _ownedCount, _releaseFirst, _releaseCount</text>
   <text class="m" x="532" y="498">CallStoragePlan: types[], policies[], zeroFirst, zeroEnd</text>
   <text class="m" x="532" y="514">SlotLayout, ProgramRangeJump, ProgramSwitchTable</text>

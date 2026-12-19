@@ -268,7 +268,7 @@ struct neo_libs
 		else if (!result.matched) pN->ReturnValue();
 		else
 		{
-			ListInfo* list = pN->GetVM()->ListAlloc();
+			ListInfo* list = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, VAR_STRING));
 			pN->Var_SetList(pN->GetStack(0), list);
 			for (const auto& capture : result.captures) list->InsertLast(capture);
 		}
@@ -296,7 +296,7 @@ struct neo_libs
 		std::string str = pVar->_str->_str;
 
 		ValueRef pRet = pN->GetStack(0);
-		ListInfo* pListR = pN->GetVM()->ListAlloc();
+		ListInfo* pListR = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, VAR_STRING));
 		pN->Var_SetList(pRet, pListR); // Set Return Value
 
 		size_t previous = 0, current;
@@ -366,34 +366,79 @@ struct neo_libs
 		if (a.IsNumber() && b.IsNumber()) return a.GetFloatNumber() == b.GetFloatNumber();
 		return pN->CompareEQRare(a, b);
 	}
+	// 검색값은 배열의 저장 폭으로 좁히지 않는다. 특히 float32는 읽을 때와 같이 확장해서 비교한다.
+	template<class T, class U>
+	static int FindNumber(const T* data, int count, U needle)
+	{
+		for (int i = 0; i < count; ++i)
+			if (data[i] == needle) return i;
+		return -1;
+	}
+	template<int N>
+	static int FindVector(const ArrayInfo& array, ValueRef needle)
+	{
+		if (needle.VectorComponentCount() != N) return -1;
+		float components[N];
+		needle.CopyVectorComponents<N>(components);
+		for (int i = 0; i < array._count; ++i)
+		{
+			const VarInfo& item = array.VectorValues()[i];
+			const float* v = N == 2 ? item._vecXY : item._vec->v;
+			int j = 0;
+			while (j < N && v[j] == components[j]) ++j;
+			if (j == N) return i;
+		}
+		return -1;
+	}
 	static int SequenceFind(CNeoVMWorker* pN, ValueRef pVar, ValueRef value)
 	{
 		if (pVar.GetType() == VAR_LIST)
 		{
 			ListInfo* list = pVar->_lst;
-			for (int i = 0; i < list->GetCount(); ++i)
-				if (CollectionValueEquals(pN, list->GetValue(i), value)) return i;
-		}
-		else
-		{
-			ArrayInfo* array = pVar->_array;
-			BoundaryValue item;
-			for (int i = 0; i < array->_count; ++i)
+			if (!list->_tags && list->_layout.element == value.GetType())
 			{
-				ValueRef candidate = &item;
-				switch (array->_elementType)
+				switch (list->_layout.element)
 				{
-				case NeoArrayElementType::Bool: item = BoundaryValue(VAR_BOOL); item._bl = array->GetBool(i); break;
-				case NeoArrayElementType::Int: item = BoundaryValue(VAR_INT); item._int = array->IntData()[i]; break;
-				case NeoArrayElementType::Float: item = BoundaryValue(VAR_FLOAT); item._float = array->FloatData()[i]; break;
-				case NeoArrayElementType::Vector2:
-				case NeoArrayElementType::Vector3:
-				case NeoArrayElementType::Vector4: candidate = array->VectorAt(i); break;
-				case NeoArrayElementType::Int32: item = BoundaryValue(VAR_INT); item._int = array->Int32Data()[i]; break;
-				case NeoArrayElementType::Float32: item = BoundaryValue(VAR_FLOAT); item._float = array->Float32Data()[i]; break;
+				case VAR_INT:
+					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._int == value->_int) return i;
+					return -1;
+				case VAR_FLOAT:
+					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._float == value->_float) return i;
+					return -1;
+				case VAR_BOOL:
+					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._bl == value->_bl) return i;
+					return -1;
+				default: break;
 				}
-				if (CollectionValueEquals(pN, candidate, value)) return i;
 			}
+			for (int i = 0; i < list->GetCount(); ++i)
+				if (CollectionValueEquals(pN, list->At(i), value)) return i;
+			return -1;
+		}
+		const ArrayInfo& a = *pVar->_array;
+		switch (a._elementType)
+		{
+		case NeoArrayElementType::Bool:
+			if (value.GetType() == VAR_BOOL)
+				for (int i = 0; i < a._count; ++i)
+					if (a.GetBool(i) == value->_bl) return i;
+			break;
+		case NeoArrayElementType::Int:
+			if (value.GetType() == VAR_INT) return FindNumber(a.IntData(), a._count, value->_int);
+			if (value.GetType() == VAR_FLOAT) return FindNumber(a.IntData(), a._count, value->_float);
+			break;
+		case NeoArrayElementType::Float:
+			if (value.IsNumber()) return FindNumber(a.FloatData(), a._count, value.GetFloatNumber());
+			break;
+		case NeoArrayElementType::Vector2: return FindVector<2>(a, value);
+		case NeoArrayElementType::Vector3: return FindVector<3>(a, value);
+		case NeoArrayElementType::Vector4: return FindVector<4>(a, value);
+		case NeoArrayElementType::Int32:
+			if (value.IsNumber()) return FindNumber(a.Int32Data(), a._count, value.GetFloatNumber());
+			break;
+		case NeoArrayElementType::Float32:
+			if (value.IsNumber()) return FindNumber(a.Float32Data(), a._count, value.GetFloatNumber());
+			break;
 		}
 		return -1;
 	}
@@ -487,7 +532,7 @@ struct neo_libs
 		}
 		HeldValue held(pN, value);
 		// 기존 원소만 바꾸며, resize가 사용할 생성 시 초기값은 보존한다.
-		for (int i = 0; i < array->_count; ++i) array->AssignValue(i, &held.value);
+		array->FillChecked(held.value);
 		pN->ReturnValue();
 		return true;
 	}
@@ -530,19 +575,19 @@ struct neo_libs
 		HeldValue left(pN, receiver), right(pN, other);
 		SetInfo* a = left.value._set;
 		SetInfo* b = right.value._set;
-		SetInfo* result = pN->GetVM()->SetAlloc();
+		SetInfo* result = pN->GetVM()->SetAlloc(a->_element, a->_inferElement);
 		pN->Var_SetSet(pN->GetStack(0), result);
 		if (op == SetOperation::Intersection && a->GetCount() > b->GetCount()) std::swap(a, b);
 		result->Reserve(a->GetCount());
 		for (CollectionIterator it = a->FirstNode(); it._pSetNode; a->NextNode(it))
 		{
-			ValueRef key = &it._pSetNode->data->key;
+			ValueRef key = a->Key(it._pSetNode->data);
 			if (op != SetOperation::Union && b->Find(key) != (op == SetOperation::Intersection)) continue;
 			if (!result->Insert(key)) return false;
 		}
 		if (op == SetOperation::Union && a != b)
 			for (CollectionIterator it = b->FirstNode(); it._pSetNode; b->NextNode(it))
-				if (!result->Insert(&it._pSetNode->data->key)) return false;
+				if (!result->Insert(b->Key(it._pSetNode->data))) return false;
 		return true;
 	}
 	static bool Set_intersection(CNeoVMWorker* pN, ValueRef receiver, short args)
@@ -562,12 +607,12 @@ struct neo_libs
 		assert(pVar.GetType() == VAR_SET && args == 0);
 		HeldValue receiver(pN, pVar);
 		SetInfo* source = receiver.value._set;
-		ListInfo* dest = pN->GetVM()->ListAlloc();
+		ListInfo* dest = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, source->_element));
 		pN->Var_SetList(pN->GetStack(0), dest);
 		dest->Resize(source->GetCount());
 		int index = 0;
 		for (CollectionIterator it = source->FirstNode(); it._pSetNode; source->NextNode(it))
-			dest->SetValue(index++, &it._pSetNode->data->key);
+			dest->SetValue(index++, source->Key(it._pSetNode->data));
 		return true;
 	}
 	static bool Map_contains(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -633,36 +678,35 @@ struct neo_libs
 		case VAR_MAP:
 		{
 			MapInfo* source = receiver.value._tbl;
-			MapInfo* dest = vm->TableAlloc();
+			MapInfo* dest = vm->TableAlloc(0, source->_layout);
 			pN->Var_SetTable(pN->GetStack(0), dest);
 			dest->Reserve(source->GetCount());
 			for (CollectionIterator it = source->FirstNode(); it._pTableNode; source->NextNode(it))
 			{
 				MapData* data = it._pTableNode->data;
-				ValueRef slot = dest->Insert(&data->key);
+				ValueRef slot = dest->Insert(source->Key(data));
 				if (slot == nullptr) return false;
-				if (data->value.IsContainerType()) dest->MarkContainerChild();
-				vm->Move(slot, &data->value);
+				if (source->Value(data).IsContainerType()) dest->MarkContainerChild();
+				vm->Move(slot, source->Value(data));
 			}
 			break;
 		}
 		case VAR_LIST:
 		{
 			ListInfo* source = receiver.value._lst;
-			ListInfo* dest = vm->ListAlloc();
+			ListInfo* dest = vm->ListAlloc(source->GetCount(), source->_layout);
 			pN->Var_SetList(pN->GetStack(0), dest);
-			dest->Resize(source->GetCount());
 			for (int i = 0; i < source->GetCount(); ++i) dest->SetValue(i, source->GetValue(i));
 			break;
 		}
 		case VAR_SET:
 		{
 			SetInfo* source = receiver.value._set;
-			SetInfo* dest = vm->SetAlloc();
+			SetInfo* dest = vm->SetAlloc(source->_element, source->_inferElement);
 			pN->Var_SetSet(pN->GetStack(0), dest);
 			dest->Reserve(source->GetCount());
 			for (CollectionIterator it = source->FirstNode(); it._pSetNode; source->NextNode(it))
-				if (!dest->Insert(&it._pSetNode->data->key)) return false;
+				if (!dest->Insert(source->Key(it._pSetNode->data))) return false;
 			break;
 		}
 		default: return false;
@@ -684,7 +728,7 @@ struct neo_libs
 			pN->SetError("list.concat exceeds the list length limit");
 			return false;
 		}
-		ListInfo* result = pN->GetVM()->ListAlloc();
+		ListInfo* result = pN->GetVM()->ListAlloc(0, a->_layout);
 		pN->Var_SetList(pN->GetStack(0), result);
 		result->Resize(first + second);
 		for (int i = 0; i < first; ++i) result->SetValue(i, a->GetValue(i));
@@ -1903,16 +1947,15 @@ struct neo_libs
 		if (false == pVar->_tbl->ToListKeys(lst)) return false;
 		
 		ValueRef pRet = pN->GetStack(0);
-		ListInfo* pR = pN->GetVM()->ListAlloc();
+		ListInfo* pR = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, pVar->_tbl->_layout.key));
 		pN->Var_SetList(pRet, pR); // return value
 		pR->Resize((int)lst.size());
 
-		ValueRef dest = pR->GetDataUnsafe();
 		bool mayContainContainerChild = false;
 		for (int i = 0; i < (int)lst.size(); i++)
 		{
 			mayContainContainerChild |= lst[i].IsContainerType();
-			Move_DestNoRelease(&dest[i], lst[i]);
+			Move_DestNoRelease(pR->At(i), lst[i]);
 		}
 		if (mayContainContainerChild)
 			pR->MarkContainerChild();
@@ -1927,16 +1970,15 @@ struct neo_libs
 		if (false == pVar->_tbl->ToListValues(lst)) return false;
 
 		ValueRef pRet = pN->GetStack(0);
-		ListInfo* pR = pN->GetVM()->ListAlloc();
+		ListInfo* pR = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, pVar->_tbl->_layout.value));
 		pN->Var_SetList(pRet, pR); // return value
 		pR->Resize((int)lst.size());
 
-		ValueRef dest = pR->GetDataUnsafe();
 		bool mayContainContainerChild = false;
 		for (int i = 0; i < (int)lst.size(); i++)
 		{
 			mayContainContainerChild |= lst[i].IsContainerType();
-			Move_DestNoRelease(&dest[i], lst[i]);
+			Move_DestNoRelease(pR->At(i), lst[i]);
 		}
 		if (mayContainContainerChild)
 			pR->MarkContainerChild();
@@ -2410,16 +2452,14 @@ struct neo_libs
 		{
 		case VAR_LIST:
 			{
-				SetInfo* pSetR = pN->GetVM()->SetAlloc();
-				pN->Var_SetSet(pRet, pSetR);
-
 				ListInfo* pListV1 = pArg1->_lst;
+				SetInfo* pSetR = pN->GetVM()->SetAlloc(pListV1->_layout.element, true);
+				pN->Var_SetSet(pRet, pSetR);
 				int sz = pListV1->GetCount();
-				ValueRef src = pListV1->GetDataUnsafe();
 				for (int i = 0; i < sz; i++)
 				{
-					if (src[i].GetType() == VAR_NONE) { pN->SetError("set element cannot be null"); return false; }
-					if (!pSetR->Insert(&src[i])) return false;
+					if (pListV1->At(i).GetType() == VAR_NONE) { pN->SetError("set element cannot be null"); return false; }
+					if (!pSetR->Insert(pListV1->At(i))) return false;
 				}
 				return true;
 			}

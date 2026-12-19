@@ -183,7 +183,7 @@ enum VAR_TYPE : u8
 	//
 	// 각 타입이 무엇을 들고 있는지:
 	//   MAP       MapData{key, value}          — 키도 값도 컨테이너가 될 수 있다
-	//   LIST      BoundaryValue 배열
+	//   LIST      VarInfo 배열과 목록 배치표
 	//   SET       SetData{key}
 	//   COROUTINE CoroutineInfo::m_sVarStack   — 실행 컨텍스트의 var 스택
 	//   MODULE    CNeoVMWorker 의 전역 + var 스택
@@ -195,7 +195,7 @@ enum VAR_TYPE : u8
 	VAR_COROUTINE,
 	VAR_MODULE,
 	VAR_ASYNC,
-	// 익명 함수가 생성 시점에 복사한 상위 지역 BoundaryValue 묶음. 함수 인덱스만
+	// 익명 함수가 생성 시점에 복사한 상위 지역 VarInfo 묶음. 함수 인덱스만
 	// 가진 VAR_FUN과 달리 호출 가능한 인스턴스이며, 자식 VarInfo를 소유한다.
 	VAR_CLOSURE,
 };
@@ -494,24 +494,9 @@ public:
     bool operator>(ValueRef other) const { return value_ > other.value_; }
     bool operator<=(ValueRef other) const { return value_ <= other.value_; }
     bool operator>=(ValueRef other) const { return value_ >= other.value_; }
-    // 경계 값 배열은 16바이트 보폭으로 태그와 함께 움직이고, 고정 슬롯 배열은 같은 선언 타입의 8바이트 보폭이다.
-    ValueRef operator+(std::ptrdiff_t n) const
-    {
-        if (!value_) { assert(n == 0); return *this; }
-        if (IsBoundary()) return ValueRef(static_cast<BoundaryValue*>(value_) + n);
-        return ValueRef(value_ + n, type_, 0);
-    }
-    ValueRef operator-(std::ptrdiff_t n) const { return *this + -n; }
-    std::ptrdiff_t operator-(ValueRef other) const
-    {
-        if (IsBoundary()) return static_cast<BoundaryValue*>(value_) - static_cast<BoundaryValue*>(other.value_);
-        return value_ - other.value_;
-    }
-    ValueRef& operator+=(std::ptrdiff_t n) { *this = *this + n; return *this; }
-    ValueRef& operator-=(std::ptrdiff_t n) { return *this += -n; }
-    ValueRef& operator++() { return *this += 1; }
-    ValueRef operator++(int) { ValueRef old = *this; ++*this; return old; }
-    ValueRef& operator--() { return *this -= 1; }
+    // 동적 컨테이너가 소유한 별도 태그 한 칸. 원소 이동은 반드시 소유자의 인덱싱을 거친다.
+    static ValueRef Tagged(VarInfo* data, VAR_TYPE* tag)
+    { assert((*tag & NEOS_TYPE_READONLY) == 0); return ValueRef(data, tag, 0); }
     ValueRef operator&() const { return *this; }
     // 이 두 값은 값 태그가 아니라 불변 배치표의 저장 표현 식별자다. 읽기 전용 비트 아래의 맨 위 번호를 쓴다.
     static VAR_TYPE CallableStorageType() { return static_cast<VAR_TYPE>(NEOS_TYPE_READONLY - 1); }
@@ -580,12 +565,12 @@ public:
         // 원본 타입은 한 번만 읽는다. SetType의 태그 쓰기 뒤에 다시 읽으면 로드가 되풀이된다.
         const VAR_TYPE type = source.GetType();
         SetType(type);
-        if (type == VAR_FUN) SetFunctionIndex(source.FunctionIndex());
+        if (type == VAR_NONE) value_->_int = 0;
+        else if (type == VAR_FUN) SetFunctionIndex(source.FunctionIndex());
         else *value_ = *source.value_;
     }
     class Element;
     Element operator*() const;
-    Element operator[](std::ptrdiff_t n) const;
 };
 class ValueRef::Element : public ValueRef
 {
@@ -596,7 +581,6 @@ public:
     Element& operator=(ValueRef other) { CopyPayload(other); return *this; }
 };
 inline ValueRef::Element ValueRef::operator*() const { return Element(*this); }
-inline ValueRef::Element ValueRef::operator[](std::ptrdiff_t n) const { return Element(*this + n); }
 inline BoundaryValue::BoundaryValue(ValueRef value) : VarInfo(*value.Data()), _type(value.GetType())
 { if (_type == VAR_FUN) { _int = 0; _fun_index = value.FunctionIndex(); } }
 // 고정 슬롯(선언 타입 payload)을 함수 슬롯 표현까지 풀어 경계 값으로 복사한다.

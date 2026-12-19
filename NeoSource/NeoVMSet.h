@@ -7,7 +7,12 @@ namespace NeoScript
 // 충돌 체인을 훑고, 실제 키 비교가 필요한 경우에만 SetData로 간다.
 struct SetData
 {
-	BoundaryValue	key;
+	VarInfo key;
+};
+static_assert(sizeof(SetData) == 8, "Set payload layout");
+struct TaggedSetData : SetData
+{
+	VAR_TYPE keyTag = VAR_NONE;
 };
 
 struct SetNode
@@ -47,6 +52,13 @@ struct SetInfo : AllocBase
 	int	_lastFree;
 	int _itemCount;
 	u32 _mutationVersion;
+	VAR_TYPE _element;
+	bool _inferElement;
+	ValueRef Key(SetData* data) const
+	{
+		if (_element != VAR_NONE) return ValueRef(&data->key, _element);
+		return ValueRef::Tagged(&data->key, &static_cast<TaggedSetData*>(data)->keyTag);
+	}
 
 	// 살아있는 객체 추적용 intrusive 이중연결 리스트 (std::map 레지스트리 대체)
 	SetInfo* _liveNext;

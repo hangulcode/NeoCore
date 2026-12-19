@@ -1698,7 +1698,7 @@ bool MapReader::stringKeys(std::vector<StringView>& out, ValueType* unsupportedK
     const MapReaderImpl* r = static_cast<const MapReaderImpl*>(m_impl);
     for (CollectionIterator it = r->map->FirstNode(); it._pTableNode; r->map->NextNode(it))
     {
-        BoundaryValue& key = it._pTableNode->data->key;
+        BoundaryValue key(r->map->Key(it._pTableNode->data));
         if (key.GetType() != VAR_STRING)
         {
             if (unsupportedKeyType) *unsupportedKeyType = VarTypeToValueType(&key);
@@ -2417,6 +2417,7 @@ bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHand
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
     NeoScript::ProgramRec* record = impl.resolveProgram(program);
     if (!record || !record->program) { error = "invalid NeoCore image program"; return false; }
+    record->program->BindCollectionLayouts(types);
     for (const auto& row : record->program->rowLayouts)
     {
         NeoScript::ScalarRowLayout expected;
