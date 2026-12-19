@@ -13,6 +13,7 @@ struct RecordLayout
 {
 	std::vector<VAR_TYPE> fields;
 	std::vector<int> owned;
+	std::vector<int> cycleFields;
 };
 struct ListLayout
 {

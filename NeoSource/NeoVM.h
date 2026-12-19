@@ -509,6 +509,11 @@ public:
         if (DeclaredType() == CallableStorageType()) value_->_int = static_cast<NS_INT>((NS_UINT(index) << 1) | 1);
         else { value_->_int = 0; value_->_fun_index = index; }
     }
+    // 경계 값과 호출 가능한 슬롯은 실제 값을 확인해야 한다.
+    static bool MayStoreContainer(VAR_TYPE type)
+    {
+        return type == VAR_NONE || (type >= VAR_MAP && type <= VAR_CLOSURE) || type == CallableStorageType();
+    }
     // 범용 쓰기는 슬롯을 지우기 전에 실제 값이 고정 저장형과 호환되는지 확인한다.
     static bool AcceptsStorage(VAR_TYPE declared, VAR_TYPE actual)
     {

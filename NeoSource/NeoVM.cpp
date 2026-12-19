@@ -1528,21 +1528,30 @@ void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
 template<typename Visitor>
 void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 {
+	auto visitSlot = [&](ValueRef slot)
+	{
+		if (slot.IsContainerType())
+		{
+			BoundaryValue value(slot);
+			visitor(value.GetType(), GetContainerObject(value));
+		}
+	};
 	switch (source.GetType())
 	{
 	case VAR_MAP:
 	{
 		MapInfo* map = source._tbl;
 		if (!map->_itemCount) break;
+		const bool keys = ValueRef::MayStoreContainer(map->_layout.key);
+		const bool values = ValueRef::MayStoreContainer(map->_layout.value);
+		if (!keys && !values) break;
 		for (int i = 0; i < map->_BucketCapa; ++i)
 		{
 			MapNode& node = map->_Bucket[i];
 			if (IsMapNodeUsed(node) && node.data)
 			{
-				BoundaryValue key(map->Key(node.data));
-				BoundaryValue value(map->Value(node.data));
-				if (key.IsContainerType()) visitor(key.GetType(), GetContainerObject(key));
-				if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
+				if (keys) visitSlot(map->Key(node.data));
+				if (values) visitSlot(map->Value(node.data));
 			}
 		}
 		break;
@@ -1550,25 +1559,28 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, Visitor visitor)
 	case VAR_LIST:
 	{
 		ListInfo* list = source._lst;
-		for (int i = 0; i < list->_itemCount; ++i)
+		if (list->_layout.record)
 		{
-			BoundaryValue value(list->At(i));
-			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
+			for (int i : list->_layout.record->cycleFields) visitSlot(list->At(i));
 		}
+		else if (list->_layout.element == VAR_LIST)
+		{
+			// 구조체 목록과 중첩 목록의 원소는 태그 없는 리스트 포인터다.
+			for (int i = 0; i < list->_itemCount; ++i)
+				if (ListInfo* child = list->_Bucket[i]._lst) visitor(VAR_LIST, child);
+		}
+		else if (ValueRef::MayStoreContainer(list->_layout.element))
+			for (int i = 0; i < list->_itemCount; ++i) visitSlot(list->At(i));
 		break;
 	}
 	case VAR_SET:
 	{
 		SetInfo* set = source._set;
-		if (!set->_itemCount) break;
+		if (!set->_itemCount || !ValueRef::MayStoreContainer(set->_element)) break;
 		for (int i = 0; i < set->_BucketCapa; ++i)
 		{
 			SetNode& node = set->_Bucket[i];
-			if (IsSetNodeUsed(node) && node.data)
-			{
-				BoundaryValue key(set->Key(node.data));
-				if (key.IsContainerType()) visitor(key.GetType(), GetContainerObject(key));
-			}
+			if (IsSetNodeUsed(node) && node.data) visitSlot(set->Key(node.data));
 		}
 		break;
 	}

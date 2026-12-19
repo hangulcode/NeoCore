@@ -56,6 +56,7 @@ Times Ring(bool dead, bool record)
         fields->fields.resize(64, VAR_INT);
         fields->fields[63] = VAR_LIST;
         fields->owned.push_back(63);
+        fields->cycleFields.push_back(63);
         layout.role = ListRole::Record;
         layout.record = fields;
     }

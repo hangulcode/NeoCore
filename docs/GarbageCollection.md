@@ -68,3 +68,18 @@ removal, clearing and reuse.
 | --- | --- | --- | --- |
 | empty | 2502.30 (2446.70–2582.50) | 0.00 (0.00–0.30) | lower |
 | live | 84.90 (84.00–85.70) | 86.00 (84.00–86.30) | overlap |
+
+## 4. Type-directed traversal
+
+Record layouts hold a separate index list for potential cycle edges. Ownership
+cleanup still visits all owned fields. Fixed maps skip scalar columns and
+lists of records or other lists can scan their untagged pointers directly.
+Tagged storage, callable fields and closure captures remain traceable. Source
+and image regressions construct a record holding both a list and a callback
+capturing that list. Release CTest passed 96/96.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| record | 219.10 (216.80–226.00) | 60.70 (59.40–63.70) | lower |
+| live | 86.10 (85.30–96.50) | 76.80 (75.20–77.80) | lower |
+| dead | 348.20 (337.00–359.50) | 337.90 (314.90–348.10) | overlap |

@@ -66,7 +66,10 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
             const SlotKind kind = CoreStorageType(types, field.type).kind;
             if (kind == SlotKind::Boxed) return layout;
             if (PolicyOwns(PolicyOf(kind))) fields->owned.push_back(static_cast<int>(fields->fields.size()));
-            fields->fields.push_back(StorageValueType(kind));
+            const VAR_TYPE storage = StorageValueType(kind);
+            if (ValueRef::MayStoreContainer(storage))
+                fields->cycleFields.push_back(static_cast<int>(fields->fields.size()));
+            fields->fields.push_back(storage);
         }
         layout.list.role = ListRole::Record;
         layout.list.record = std::move(fields);

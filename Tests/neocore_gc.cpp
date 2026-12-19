@@ -41,6 +41,41 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void TypedRecords()
+{
+    Check(ValueRef::MayStoreContainer(ValueRef::CallableStorageType()) &&
+        !ValueRef::MayStoreContainer(ValueRef::ObjectIdStorageType()), "callable and object ID");
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(!!runtime, "runtime");
+    auto program = runtime->Compile(R"nc(
+struct Node { int id; string name; list<Node> links; fn()->int read; };
+export int Make() {
+    list<Node> edges = [];
+    Node n = Node(17, "label", edges, fn()->int { return edges.len(); });
+    edges.append(n);
+    return edges[0].read();
+}
+)nc", error, "cycle.nc");
+    Check(!!program, error.message.c_str());
+    std::vector<std::uint8_t> image;
+    Check(program->SaveImage(image,error), "save");
+    for (int pass = 0; pass < 2; ++pass) {
+        if (pass) program = runtime->LoadImage(image,error);
+        Check(!!program, "image");
+        auto instance = program->CreateInstance(error);
+        Check(instance && instance->Run().ok(), "init");
+        runtime->TrimMemory(true);
+        const auto before = NeoCore::GetAllocationStats();
+        auto result = instance->Call("Make");
+        Check(result.ok() && result.value.asInt() == 1, "captured list");
+        runtime->CollectCycles(true);
+        runtime->TrimMemory(true);
+        const auto after = NeoCore::GetAllocationStats();
+        Check(before.lists == after.lists && before.closures == after.closures, "typed cycle released");
+    }
+}
+
 void Cleared()
 {
     CNeoVM vm;
@@ -131,6 +166,7 @@ void Destroy()
 }
 int main()
 {
+    TypedRecords();
     Cleared();
     RetainedRing();
     Failure();
