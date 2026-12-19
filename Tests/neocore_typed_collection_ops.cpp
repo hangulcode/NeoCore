@@ -475,6 +475,41 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     program->Release();
 }
 
+static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
+{
+    const char* source = "string label=\"global\";export int Probe(fn(int)->int f,string s){return f(3);}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "slot table image loads");
+    if (!image) return;
+    const auto verify = [](const SlotTypeTable& types)
+    {
+        for (std::size_t i = 0; i < types.size(); ++i)
+        {
+            const VAR_TYPE* declared = types.ReadOnlyData() + i;
+            Check((*declared & NEOS_TYPE_READONLY) && !(types[i] & NEOS_TYPE_READONLY), "slot encoding");
+            VarInfo payload;
+            ValueRef ref(std::addressof(payload), declared);
+            const VAR_TYPE before = types[i];
+            ref.ClearType();
+            Check(!ref.IsBoundary() && ref.DeclaredType() == before && types[i] == before, "slot survives clear");
+        }
+    };
+    verify(image->globalTypes);
+    for (const auto& f : image->functions) verify(f._slotTypes);
+    const int index = image->FindFunction("Probe");
+    Check(index >= 0, "export with typed arguments");
+    if (index >= 0)
+    {
+        const auto& types = image->functions[index]._slotTypes;
+        Check(types.size() >= 3 && types[0] == VAR_INT && types[1] == ValueRef::CallableStorageType()
+            && types[2] == VAR_STRING, "result, callable and string declarations");
+    }
+    image->Release();
+}
+
 static void ListLayouts(IRuntime& runtime, bool debug)
 {
     const char* source = "struct R{int n;string s;};export int Probe(){list<int> a=[3];R r=R(a[0],\"x\");return r.n;}";
@@ -1016,6 +1051,7 @@ int main()
     runtime->FreezeBindings();
     for (bool debug : {false, true})
     {
+        CheckSlotTypeTables(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);
         Values(*runtime, debug);

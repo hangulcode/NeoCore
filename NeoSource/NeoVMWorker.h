@@ -315,7 +315,7 @@ private:
 		_functionIndex = index;
 		m_pFunction = &fun;
 		// 뷰가 원소를 바로 가리키므로 읽기 전용 비트가 든 사본을 든다. SlotType_L이 비트를 벗긴다.
-		m_pSlotTypes = fun._slotTypesFlagged.data();
+		m_pSlotTypes = fun._slotTypes.ReadOnlyData();
 		if (CHECK_PROFILE && profileEnabled) ProfileRefresh(frameBase);
 	}
 	template<bool CHECK_PROFILE>

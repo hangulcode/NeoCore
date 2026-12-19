@@ -242,7 +242,7 @@
 <tr><th>Representation</th><th>Where it lives</th><th>Type information</th></tr>
 <tr><td><code>VarInfo</code> (8 bytes)</td><td>Frame slots, globals, constants, closure captures, typed vector arrays, list elements, record fields, map keys and values, set elements</td><td>The instruction, slot table, call plan or collection layout. Untyped collections carry separate tags.</td></tr>
 <tr><td><code>BoundaryValue</code> (<code>VarInfo</code> plus a one-byte tag)</td><td>Host transfers, native scratch values and GC work lists</td><td>Its own tag.</td></tr>
-<tr><td><code>ValueRef</code> (payload pointer plus type-byte pointer)</td><td>A borrowed view created only at boundaries: collections, natives, conversions, the debugger</td><td>The pointed-to byte. For a fixed slot it is a read-only copy of the declared type marked with <code>NEOS_TYPE_READONLY</code>, so a view can never write a tag into a frame.</td></tr>
+<tr><td><code>ValueRef</code> (payload pointer plus type-byte pointer)</td><td>A borrowed view created only at boundaries: collections, natives, conversions, the debugger</td><td>The pointed-to byte. A frame or global view points directly into the shared type table marked with <code>NEOS_TYPE_READONLY</code>, so a view can never write a tag into a frame.</td></tr>
 <tr><td>Heap objects</td><td><code>StringInfo</code>, <code>VecInfo</code>, <code>ListInfo</code>, <code>MapInfo</code>, <code>SetInfo</code>, <code>ArrayInfo</code>, <code>ClosureInfo</code>, <code>CoroutineInfo</code>, <code>AsyncInfo</code>, pooled by <code>CNeoVM</code></td><td>Reference counted; copy and release follow the storage policy carried in the instruction or layout.</td></tr>
 </table>
 </div>

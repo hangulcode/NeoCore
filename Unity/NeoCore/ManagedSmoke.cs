@@ -252,12 +252,15 @@ internal static class ManagedSmoke
             });
             options.Method(resource, "LoadWide", ScriptTypes.Float, new[] { ScriptTypes.Bool }, call =>
                 returnAccepted = call.ReturnJson("9223372036854775808", call.Bool(0)));
+            options.Method(resource, "LoadWideInt", ScriptTypes.Int, new[] { ScriptTypes.Bool }, call =>
+                returnAccepted = call.ReturnJson("9223372036854775808", call.Bool(0)));
             string source = "import system;\n"
                 + "export int loads=0;\n"
                 + "export JsonPayload Load(string path){JsonPayload p=Resource.LoadJson(path);loads+=1;return p;}\n"
                 + "export JsonPayload Decode(string text){return system.jsonDecode<JsonPayload>(text);}\n"
                 + "export string Encode(JsonPayload value){return system.jsonEncode(value,true);}\n"
-                + "export float Wide(bool strict){return Resource.LoadWide(strict);}\n";
+                + "export float Wide(bool strict){return Resource.LoadWide(strict);}\n"
+                + "export int WideInt(bool strict){return Resource.LoadWideInt(strict);}\n";
             using (var program = NeoCore.Unity.Program.Compile(source, "script-json.nc", true, options))
             using (var instance = program.CreateInstance())
             {
@@ -281,11 +284,16 @@ internal static class ManagedSmoke
                         && error.SourceName == "script-json.nc", "ReturnJson failure persists after managed callback returns");
                     Require(instance.ReadGlobal("loads").AsInt() == 1, "invalid JSON skips caller continuation");
                 }
-                Result strict = instance.Call("Wide", Scalar.Bool(true));
-                Require(!returnAccepted && strict.Status == ExecutionStatus.Failed, "ReturnJson strict integer range");
-                using (var relaxed = instance.Call("Wide", Scalar.Bool(false)).RequireCompleted())
-                    Require(returnAccepted && relaxed.AsFloat() == 9223372036854775808.0,
-                        "ReturnJson explicit relaxed policy permits wide integer tokens as float64");
+                foreach (bool strict in new[] { true, false })
+                {
+                    Result rejected = instance.Call("WideInt", Scalar.Bool(strict));
+                    Require(!returnAccepted && rejected.Status == ExecutionStatus.Failed
+                        && (!strict || rejected.Error.Contains("integer outside int64 range")),
+                        "ReturnJson rejects a wide integer for an int result");
+                    using (var wide = instance.Call("Wide", Scalar.Bool(strict)).RequireCompleted())
+                        Require(returnAccepted && wide.AsFloat() == 9223372036854775808.0,
+                            "ReturnJson widens a finite integer for a float result after integer failure");
+                }
                 Require(instance.Call("Decode", Scalar.String("{}")).Status == ExecutionStatus.Failed,
                     "script JSON rejects invalid shape through managed boundary");
             }

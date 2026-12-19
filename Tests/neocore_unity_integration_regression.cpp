@@ -578,14 +578,17 @@ void ScriptJsonAndHostReturn(bool debug)
         "JSON callback has a static result shape");
     const uint32_t strictType = NcTypeBuiltin(NC_BOOL);
     Check(NcSchemaMethod(options.get(), resource, "LoadWide", 8, NcTypeBuiltin(NC_FLOAT), &strictType, 1,
-        LoadWideJson, 0, 0) != 0, "JSON numeric policy callback schema");
+        LoadWideJson, 0, 0) != 0, "JSON float callback schema");
+    Check(NcSchemaMethod(options.get(), resource, "LoadWideInt", 11, NcTypeBuiltin(NC_INT), &strictType, 1,
+        LoadWideJson, 0, 0) != 0, "JSON integer callback schema");
     Program program = Compile(
         "import system;\n"
         "export int loads=0;\n"
         "export JsonPayload Load(string path){JsonPayload p=Resource.LoadJson(path);loads+=1;return p;}\n"
         "export JsonPayload Decode(string text){return system.jsonDecode<JsonPayload>(text);}\n"
         "export string Encode(JsonPayload value){return system.jsonEncode(value,true);}\n"
-        "export float Wide(bool strict){return Resource.LoadWide(strict);}\n", debug, options.get());
+        "export float Wide(bool strict){return Resource.LoadWide(strict);}\n"
+        "export int WideInt(bool strict){return Resource.LoadWideInt(strict);}\n", debug, options.get());
     Instance instance = Create(program.get());
     Arguments path(NcArgumentsCreate(), &NcArgumentsDestroy);
     Check(NcArgumentsString(path.get(), "valid", 5) != 0, "JSON callback path");
@@ -621,15 +624,20 @@ void ScriptJsonAndHostReturn(bool debug)
         if (debug) Check(NcResultLine(failure.get()) == 3, "callback JSON failure source line");
         Int(NcReadGlobal(instance.get(), "loads", 5), 1, "failed callback does not execute following statement");
     }
-    Arguments strict(NcArgumentsCreate(), &NcArgumentsDestroy);
-    Check(NcArgumentsBool(strict.get(), 1) != 0, "strict JSON numeric policy");
-    Rejected(Call(instance.get(), "Wide", strict.get()), "strict JSON rejects integer tokens outside int64");
-    Arguments relaxed(NcArgumentsCreate(), &NcArgumentsDestroy);
-    Check(NcArgumentsBool(relaxed.get(), 0) != 0, "relaxed JSON numeric policy");
-    Result wide(Call(instance.get(), "Wide", relaxed.get()), &NcResultDestroy);
-    Status(wide.get(), NC_COMPLETED, "relaxed JSON permits float64 fallback for wide integer tokens");
-    Check(NcResultKind(wide.get()) == NC_FLOAT && NcResultFloat(wide.get()) == 9223372036854775808.0,
-        "relaxed JSON preserves representable wide float value");
+    for (bool strict : {true, false})
+    {
+        Arguments policy(NcArgumentsCreate(), &NcArgumentsDestroy);
+        Check(NcArgumentsBool(policy.get(), strict) != 0, "JSON numeric policy");
+        Result rejected(Call(instance.get(), "WideInt", policy.get()), &NcResultDestroy);
+        Status(rejected.get(), NC_FAILED, "integer callback rejects an out-of-range token");
+        Check(!Error(rejected.get()).empty(), "integer callback reports a conversion error");
+        if (strict) Check(Error(rejected.get()).find("integer outside int64 range") != std::string::npos,
+            "strict integer callback retains the range diagnostic");
+        Result wide(Call(instance.get(), "Wide", policy.get()), &NcResultDestroy);
+        Status(wide.get(), NC_COMPLETED, "float callback accepts a finite wide integer");
+        Check(NcResultKind(wide.get()) == NC_FLOAT && NcResultFloat(wide.get()) == 9223372036854775808.0,
+            "float callback preserves the representable value after integer failure");
+    }
     Arguments malformed(NcArgumentsCreate(), &NcArgumentsDestroy);
     Check(NcArgumentsString(malformed.get(), "{}", 2) != 0, "invalid script JSON input");
     Rejected(Call(instance.get(), "Decode", malformed.get()), "script JSON rejects missing struct fields");

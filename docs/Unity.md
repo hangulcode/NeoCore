@@ -100,10 +100,13 @@ and call `HostCall.ReturnJson(text, strictIntegers = true)` from its adapter. C
 hosts use `NcHostReturnJson(call, bytes, length, strictIntegers)`. The helper
 decodes into that declared result type in the calling program. It returns false
 and records a script error when parsing or shape validation fails, so the caller
-does not continue with a partial result. Strict integer decoding rejects JSON
-integer tokens outside int64. Passing `false` permits their conversion to float64,
-subject to the declared result type; fractional values never become `int` fields
-implicitly. Script-side decoding always uses strict mode.
+does not continue with a partial result. The declared result type controls numeric conversion.
+A `float` result accepts integer tokens outside int64 when they round to a
+finite binary64 value, even in strict mode. Strict decoding reports an int64
+range error for an oversized `int` or enum. Passing `false` allows a float64
+fallback during parsing, and the declared type still rejects a floating-point
+value for an integer field. Script calls use strict integer parsing.
+See [JSON conversion rules](JSON.md).
 
 Dispose owned programs, instances, retained values and options explicitly.
 A copied managed Scalar containing an owned handle shares that handle; use

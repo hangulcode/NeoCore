@@ -443,7 +443,7 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, i
 	m_sVarGlobal.resize(iMaxVar);
 	m_pVarGlobal_Pointer = m_sVarGlobal.data() + pProgram->ConstantBase();
 	// 전역 뷰가 원소를 바로 가리키는 읽기 전용 사본이다. 값으로 쓸 때는 SlotType_G가 비트를 벗긴다.
-	m_pGlobalTypes = pProgram->globalTypesFlagged.data() + pProgram->ConstantBase();
+	m_pGlobalTypes = pProgram->globalTypes.ReadOnlyData() + pProgram->ConstantBase();
 	// 전역은 모두 0(숫자 0, null 참조)에서 시작한다. 선언 초기화는 전역 초기화 함수가 한다.
 
 	for (int i = 0; i < staticCount; i++)
