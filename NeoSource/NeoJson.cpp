@@ -73,6 +73,14 @@ struct HeldValue {
     BoundaryValue value;
     explicit HeldValue(CNeoVMWorker& w) : worker(w) {}
     ~HeldValue() { worker.Var_Release(&value); }
+
+    // 변환 중에는 입력과 겹칠 수 있는 반환 슬롯을 건드리지 않는다. 성공하면 임시 값의
+    // 유일한 소유권을 넘겨 참조 수 증감으로 새 트리가 순환 후보가 되는 일을 막는다.
+    void TransferTo(ValueRef destination) {
+        worker.Var_Release(destination);
+        destination.CopyPayload(&value);
+        value = BoundaryValue();
+    }
 };
 
 struct JsonPath {
@@ -669,8 +677,8 @@ bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
         if (target) {
             if (!decoder.CheckTree(root, path, 0) || !decoder.Typed(root, &decoded.value, path, target->root)) return false;
         } else if (!decoder.Untyped(root, &decoded.value, path, 0)) return false;
-        // Commit only a complete value. The return slot can alias an input.
-        worker.Move(&value, &decoded.value); return true;
+        decoded.TransferTo(value);
+        return true;
     } catch (const std::exception& error) { return result.Fail("$", error.what()); }
 }
 }}

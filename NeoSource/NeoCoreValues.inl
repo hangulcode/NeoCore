@@ -585,6 +585,26 @@ bool EncodeJson(const ValuePtr& value, bool sortKeys, std::string& text,
     return success;
 }
 
+// 스크립트 호출은 별도 호스트 핸들을 만들지 않고 현재 워커의 반환 슬롯에 직접 넘긴다.
+bool ReturnDecodedJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
+    NeoScript::CallContext& context, NeoScript::StringView text, const NeoScript::JsonDecodeTarget& target, std::string& error)
+{
+    auto* impl = NeoScript::NeoScriptInternal::ctxImpl(context);
+    auto* record = static_cast<NeoScript::RuntimeImpl&>(runtime).resolveInstance(instance);
+    if (!impl || impl->runtime != &runtime || !record || !record->worker || impl->worker != record->worker)
+    {
+        error = "JSON instance is unavailable";
+        return false;
+    }
+    const auto destination = NeoScript::CtxRetVar(impl);
+    if (!destination) { error = "could not return JSON value to the active script instance"; return false; }
+    NeoScript::JsonResult result;
+    const bool success = NeoScript::JsonInternal::Decode(*static_cast<NeoScript::CNeoVMWorker*>(record->worker),
+        text.data(), text.size(), destination, result, true, false, true, &target);
+    error = std::move(result.error);
+    return success;
+}
+
 ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
     NeoScript::StringView text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
     std::string& error, std::vector<std::string>& warnings)

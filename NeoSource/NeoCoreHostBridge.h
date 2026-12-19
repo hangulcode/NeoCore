@@ -89,6 +89,8 @@ ValuePtr FindFunction(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle pro
 ValuePtr ReadGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const std::string& name, const std::shared_ptr<void>& lifetime);
 bool WriteGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const std::string& name, const ValuePtr& value);
 bool EncodeJson(const ValuePtr& value, bool sortKeys, std::string& text, std::string& error, std::vector<std::string>& warnings);
+bool ReturnDecodedJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
+    NeoScript::CallContext& context, NeoScript::StringView text, const NeoScript::JsonDecodeTarget& target, std::string& error);
 ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
     NeoScript::StringView text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
     std::string& error, std::vector<std::string>& warnings);

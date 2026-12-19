@@ -535,15 +535,12 @@ static NeoCoreBackend::ValuePtr PrepareJsonEncoding(NeoScript::IRuntime& runtime
 }
 
 // JSON은 호출자의 타입 표와 할당 영역에서 변환한다. 기본 인스턴스로 우회하지 않는다.
-static NeoCoreBackend::ValuePtr DecodeTypedJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
-    const TypeRegistry& types, TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime,
-    NeoScript::StringView text, bool strictIntegers, bool lenient, std::string& error)
+static NeoScript::JsonDecodeTarget CheckedJsonTarget(const TypeRegistry& types, TypeId type,
+    bool lenient, NeoCoreBackend::ValueDomain& domain)
 {
     if (!types.IsJsonType(type))
         throw std::invalid_argument("JSON does not support this declared type: " + types.DiagnosticName(type));
-    std::vector<std::string> warnings;
-    const NeoScript::JsonDecodeTarget target = {types, type, lenient, *lifetime};
-    return NeoCoreBackend::DecodeJson(runtime, instance, text, strictIntegers, target, lifetime, error, warnings);
+    return {types, type, lenient, domain};
 }
 
 Scalar BoundaryAccess::ParseJson(Instance& owner, TypeId type, const std::string& text,
@@ -552,8 +549,10 @@ Scalar BoundaryAccess::ParseJson(Instance& owner, TypeId type, const std::string
     error.clear();
     try
     {
-        const auto value = DecodeTypedJson(*owner.impl_->runtime, owner.impl_->instance,
-            owner.impl_->checked.types, type, owner.impl_->module, text, strictIntegers, false, error);
+        const auto target = CheckedJsonTarget(owner.impl_->checked.types, type, false, *owner.impl_->module);
+        std::vector<std::string> warnings;
+        const auto value = NeoCoreBackend::DecodeJson(*owner.impl_->runtime, owner.impl_->instance, text,
+            strictIntegers, target, owner.impl_->module, error, warnings);
         if (!value) return Scalar();
         return Wrap(*owner.impl_->runtime, owner.impl_->checked.types, type, owner.impl_->module, value);
     }
@@ -588,13 +587,11 @@ bool BoundaryAccess::DecodeJson(Instance& owner, NeoScript::CallContext& context
     if (!text.data()) error = "$: text is null";
     else try
     {
-        const auto normalized = DecodeTypedJson(*owner.impl_->runtime, owner.impl_->instance,
-            owner.impl_->checked.types, type, owner.impl_->module, text, true, lenient, error);
-        if (normalized)
+        const auto target = CheckedJsonTarget(owner.impl_->checked.types, type, lenient, *owner.impl_->module);
+        if (NeoCoreBackend::ReturnDecodedJson(*owner.impl_->runtime, owner.impl_->instance, context, text, target, error))
         {
             owner.impl_->jsonError.clear();
-            if (NeoCoreBackend::ReturnValue(context, normalized)) return true;
-            error = "could not return JSON value to the active script instance";
+            return true;
         }
     }
     catch (const std::exception& failure) { error = failure.what(); }

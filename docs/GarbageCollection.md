@@ -443,3 +443,38 @@ slots. Timing only the first ordinary call gave 567.9 (531.4–582.0) before and
 32.6 (31.9–38.4) after. Offsets +48 and +32. This measures the distribution of
 work across frames. The tests also cover an asynchronous child reached from a
 list and subsequent forced collection of the child's cycle.
+
+## Combined regression and benchmark results
+
+The eight follow-up changes cover frame lifetime, safe alias release, FIFO
+cleanup, native scheduling, [Unity teardown](Unity.md#basic-demo-teardown-check)
+and [JSON construction and ownership](JSON.md#decoder-cleanup-measurements).
+A separate mixed-cycle check ran 40 iterations with budgets from 1 through 9,
+alternating immediate and deferred release. Each suspended coroutine retained
+a list of records referring back to the coroutine. Ordinary calls drained all
+120 members, and the list and coroutine counts returned to baseline.
+
+The Windows Debug and Release builds each passed 96 CTest cases, including
+the debugger, editor protocols and Unity C bridge. Each console passed the
+28 functional samples with and without debug metadata, the compiler error
+suite, checksum checks and pool trimming checks. The managed checks used
+platform stubs. The changed VM, runtime, JSON and test sources also compiled
+as C++11 objects for x86-64 Linux.
+
+The [standard suite](Benchmarking.md) compared the final code with
+`196bb4f` on Windows x64, Release -O3, IPO and console HTTP off, with no
+debug metadata. Both Fast loops start at +48 in their cache lines, verified
+from the instruction load and loop back edges. One warmup round preceded
+five alternating rounds. All checksums matched. The sum of medians changed
+from 536 to 534 ms. All ranges overlap, so no general speedup is established.
+
+| Case | Original ms (range) | Revised ms (range) | Checksum |
+| --- | --- | --- | --- |
+| loop_sum | 119 (119–120) | 120 (119–120) | 12497500 |
+| float_math | 159 (157–159) | 158 (156–159) | 21666 |
+| func_call | 91 (90–100) | 90 (88–91) | 12502500 |
+| fib_recursive | 60 (58–63) | 59 (57–59) | 2178309 |
+| array_rw | 23 (23–26) | 24 (24–24) | 25493856 |
+| map_str | 25 (25–25) | 25 (25–25) | 90000 |
+| string_ops | 30 (29–30) | 29 (29–30) | 438890 |
+| particles | 29 (29–30) | 29 (29–30) | 10461222 |

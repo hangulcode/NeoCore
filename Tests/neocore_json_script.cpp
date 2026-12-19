@@ -225,6 +225,36 @@ export string CheckFallback(string text) {
     }
 }
 
+void FreshJsonOwnership(bool debug)
+{
+    Error error;
+    auto runtime = Runtime::Create(error);
+    Check(runtime && error.ok(), "fresh JSON runtime");
+    auto program = runtime->Compile(R"NC(
+        import system;
+        struct Row { int x; };
+        list<Row> rows = system.jsonDecode<list<Row>>("[{\"x\":7}]");
+        export int Read() { return rows[0].x; }
+    )NC", error, "fresh-json.nc", debug);
+    Check(program && program->Run().ok(), "script JSON result");
+    Check(!runtime->GetCollectionStats().HasPendingWork(), "fresh script root has no temporary ticket");
+    Integer(program->Call("Read"), 7, "transferred script root");
+    runtime->CollectGarbage(true);
+    const auto before = runtime->GetCollectionStats();
+    std::string json = "[";
+    for (int i = 0; i < 8192; ++i) {
+        if (i) json += ',';
+        json += R"({"x":3})";
+    }
+    auto rows = program->ParseJson("list<Row>", json + "]", error);
+    Check(error.ok() && rows.Count() == 8192, "transferred host root");
+    runtime->CollectGarbage();
+    const auto after = runtime->GetCollectionStats();
+    Check(!after.HasPendingWork() && after.slots == before.slots && after.candidates == before.candidates,
+        "host result needs no graph scan");
+    Check(rows.At(8191).At(0).asInt() == 3, "host owns last row");
+}
+
 void JsonHashGrowth(bool debug)
 {
     Error error;
@@ -829,7 +859,7 @@ int main()
         std::fprintf(stderr, "NeoCore script JSON rejection: %s\n", error.what());
     }
     const struct Test { const char* name; void (*run)(bool); } tests[] = {
-        {"hash growth", &JsonHashGrowth}, {"partial lists", &PartialListCleanup}, {"direct storage", &DirectStorage},
+        {"fresh ownership", &FreshJsonOwnership}, {"hash growth", &JsonHashGrowth}, {"partial lists", &PartialListCleanup}, {"direct storage", &DirectStorage},
         {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
         {"module types", &ImportedTypes}, {"runtime errors", &Failures}, {"host decode", &HostDecode},
         {"large integers", &LargeIntegerTokens},

@@ -264,6 +264,11 @@ tagged values. Encoding still normalizes the source before writing JSON.
 
 The root owns partially initialized children until the entire conversion
 succeeds. Failure releases that root and leaves the caller's fallback intact.
+On success the decoder transfers its one owned reference into the destination.
+The script path writes to the current worker's return slot. The C++ parse
+path writes to the owned host value. This avoids a temporary reference drop
+that would register the freshly built tree for cycle detection. Later
+changes to shared values still use the normal reference and GC rules.
 A list reserves space for the entire input. Its logical length includes only
 the initialized prefix and the element currently being decoded. This keeps a
 partly built child reachable for cleanup and skips the unused tail on failure.
@@ -416,3 +421,15 @@ map value at key `"0"`.
 
 The repeated inputs each leave a single entry in 512 buckets, down from
 131,072 buckets. The all-distinct ranges overlap.
+
+### Transferring the decoded root
+
+Parse a list of 8,192 records, advance pending work with the live result held,
+then drop the handle and force cleanup. A fresh root previously caused 17
+ordinary calls and 16,384 traversal positions. Both are now zero. The script
+regression also checks that a decoded global has no pending ticket.
+
+Eight iterations took 8.521 ms (8.195–8.720) before and 8.639 ms (7.674–8.984)
+after. The ranges overlap. The checksum of 131,080 includes 65,536 returned
+rows and 65,544 destroyed objects. The measured benefit is the removal of
+unnecessary traversal from subsequent frames.
