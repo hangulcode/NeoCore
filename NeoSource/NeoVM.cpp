@@ -1131,14 +1131,14 @@ void CNeoVM::FreeFunctionProperty(FunctionPropertyInfo* fp)
 	fp->_payloadOwner.reset();
 	m_sPool_FunctionProperty.Confer(fp);
 }
-ListInfo* CNeoVM::ListAlloc(int cnt)
+ListInfo* CNeoVM::ListAlloc(int cnt, ListLayout layout)
 {
 	ListInfo* pList = m_sPool_ListInfo.Receive();
 	pList->_pVM = this;
 	pList->_refCount = 0;
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
-	pList->_isCell = false;
+	pList->_layout = layout;
 	pList->_pUserData = nullptr;
 	pList->_pIndexer = nullptr;
 	pList->InitInlineBucket();   // _Bucket=인라인, capa=4, itemCount=0 (작은 리스트는 힙 할당 없음)

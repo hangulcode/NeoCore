@@ -29,6 +29,8 @@ void ListInfo::Free()
 void ListInfo::Resize(int size)
 {
 	if (size < 0) size = 0;
+	if (FixedSize() && _itemCount && size != _itemCount)
+		throw std::logic_error("cannot resize fixed storage");
 	if (size != _itemCount)
 		++_mutationVersion;
 	for (int i = size; i < _itemCount; i++)
@@ -115,6 +117,7 @@ bool ListInfo::Insert(int idx, ValueRef pValue)
 }
 bool ListInfo::Remove(int idx)
 {
+	if (FixedSize()) return false;
 	if (idx < 0 || idx >= _itemCount) return false;
 	_pVM->Var_Release(&_Bucket[idx]);
 	// Transfer ownership while closing the gap. The duplicate tail does not
@@ -127,6 +130,7 @@ bool ListInfo::Remove(int idx)
 
 bool ListInfo::InsertLast(ValueRef pValue)
 {
+	if (FixedSize()) return false;
 	if (_itemCount == INT32_MAX)
 		throw std::length_error("collection capacity exceeds limit");
 	if (_itemCount >= _BucketCapa)
@@ -143,6 +147,7 @@ bool ListInfo::InsertLast(ValueRef pValue)
 }
 bool ListInfo::InsertLast(const std::string& str)
 {
+	if (FixedSize()) return false;
 	if (_itemCount == INT32_MAX)
 		throw std::length_error("collection capacity exceeds limit");
 	if (_itemCount >= _BucketCapa)

@@ -5,6 +5,16 @@ namespace NeoScript
 class CNeoVM;
 class CNeoVMWorker;
 
+// 같은 수명 관리 규칙을 쓰지만 일반 목록만 길이를 바꿀 수 있다.
+// 타입 정보가 없는 호스트 값과 독립 바이트코드는 경계 표현을 유지한다.
+enum class ListRole : u8 { Boundary, Sequence, Record, Cell };
+struct ListLayout
+{
+	ListRole role;
+	VAR_TYPE element;
+	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE) : role(r), element(t) {}
+};
+
 // 작은 리스트 인라인 버킷(SBO): 원소 수가 이 값 이하면 힙 할당 없이 struct 내부에 담는다.
 // 게임 벡터 리터럴 [x,y,z](3), [u,v](2), 쿼터니언 [qw,qx,qy,qz](4) 를 모두 커버.
 #define NEOS_LIST_INLINE_CAP 4
@@ -19,7 +29,11 @@ struct ListInfo : AllocBase
 	int	_ListID;
 	int _itemCount;
 	u32 _mutationVersion;
-	bool _isCell; // 컴파일러가 만든 저장 셀은 디버거에서 컨테이너 깊이에 포함하지 않는다.
+	ListLayout _layout;
+	bool IsCell() const { return _layout.role == ListRole::Cell; }
+	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
+	ValueRef At(int i) { return _Bucket + i; }
+	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 	void* _pUserData;
 
 	int _BucketCapa;
@@ -66,7 +80,6 @@ struct ListInfo : AllocBase
 	bool InsertLast(ValueRef pValue);
 	bool InsertLast(const std::string& str);
 
-	inline ValueRef GetDataUnsafe() { return _Bucket; }
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크.
 	CycleState<ListInfo> _cycleState;

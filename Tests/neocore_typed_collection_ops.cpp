@@ -464,6 +464,26 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     program->Release();
 }
 
+static void ListLayouts(IRuntime& runtime, bool debug)
+{
+    const char* source = "struct R{int n;string s;};export int Probe(){list<int> a=[3];R r=R(a[0],\"x\");return r.n;}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image && image->listLayouts.empty(), "standalone storage fallback");
+    if (!image) return;
+    image->BindListLayouts(checked.types);
+    bool sequence = false, record = false;
+    for (const auto& layout : image->listLayouts)
+    {
+        if (layout.second.role == ListRole::Sequence && layout.second.element == VAR_INT) sequence = true;
+        if (layout.second.role == ListRole::Record) record = true;
+    }
+    Check(sequence && record, "typed list and struct layouts");
+    image->Release();
+}
+
 void Shapes(IRuntime& runtime, bool debug)
 {
     CheckNativeCallShape(runtime, debug);
@@ -971,6 +991,7 @@ int main()
     runtime->FreezeBindings();
     for (bool debug : {false, true})
     {
+        ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);
         Values(*runtime, debug);
         Order(*runtime, debug);

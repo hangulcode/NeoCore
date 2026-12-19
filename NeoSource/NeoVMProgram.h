@@ -55,6 +55,7 @@ struct SlotType
     SlotKind kind = SlotKind::Boxed;
     bool IsNumber() const { return kind >= SlotKind::Int && kind <= SlotKind::Bool; }
 };
+SlotType CoreStorageType(const NeoCore::TypeRegistry& types, u32 id);
 struct SlotLayout
 {
     u32 typeId = 0;
@@ -342,6 +343,9 @@ public:
 	int							localOpCount = 0;  // PatchLocalOps 가 _L 로 바꾼 op 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
+    std::map<u32, ListLayout> listLayouts;
+    void BindListLayouts(const NeoCore::TypeRegistry& types);
+    ListLayout ListAllocation(const SFunctionTable& function, const SVMOperation& op) const;
     std::vector<RowListAccess> rowListAccesses;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
     std::vector<VAR_TYPE> globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치

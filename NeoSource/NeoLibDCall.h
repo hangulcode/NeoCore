@@ -19,20 +19,17 @@ struct neo_DCalllibs
 		int sz = s1 + s2;
 		pR->Resize(sz);
 
-		ValueRef dest = pR->GetDataUnsafe();
-		ValueRef src1 = pV1->GetDataUnsafe();
-		ValueRef src2 = pV2->GetDataUnsafe();
 		bool mayContainContainerChild = false;
 
 		for (int i = 0; i < s1; i++)
 		{
-			mayContainContainerChild |= src1[i].IsContainerType();
-			Move_DestNoRelease(&dest[i], &src1[i]);
+			mayContainContainerChild |= pV1->At(i).IsContainerType();
+			Move_DestNoRelease(pR->At(i), pV1->At(i));
 		}
 		for (int i = 0; i < s2; i++)
 		{
-			mayContainContainerChild |= src2[i].IsContainerType();
-			Move_DestNoRelease(&dest[i + s1], &src2[i]);
+			mayContainContainerChild |= pV2->At(i).IsContainerType();
+			Move_DestNoRelease(pR->At(i + s1), pV2->At(i));
 		}
 		if (mayContainContainerChild)
 			pR->MarkContainerChild();

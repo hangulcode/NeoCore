@@ -114,19 +114,18 @@ NEOS_NOINLINE void TypedVectorSet(const SVMOperation& op)
 
 NEOS_NOINLINE void TypedCellNew(const SVMOperation& op)
 {
-    ListInfo* cell = GetVM()->ListAlloc(1);
-    cell->_isCell = true;
     ValueRef value = GetVarPtr2(op);
+    ListInfo* cell = GetVM()->ListAlloc(1, ListLayout(ListRole::Cell, value.DeclaredType()));
     // 셀 안 값의 참조·순환 추적은 유지한다. 이 검사는 연산자 타입 선택이 아니다.
     if (value.IsContainerType()) cell->MarkContainerChild();
-    Move(&cell->_Bucket[0], value);
+    Move(cell->CellValue(), value);
     Var_SetList(GetVarPtr1(op), cell);
 }
 
 NEOS_NOINLINE void TypedCellGet(const SVMOperation& op)
 {
     // 결과 임시가 셀 자체를 보유할 수 있어 셀 해제 전에 원소의 소유권을 확보한다.
-    BoundaryValue value = GetVarRaw2(op)->_lst->_Bucket[0];
+    BoundaryValue value = GetVarRaw2(op)->_lst->CellValue();
     Var_AddRef(&value);
     ValueRef result = GetVarPtr1(op);
     Var_Release(result);
@@ -139,7 +138,7 @@ NEOS_NOINLINE void TypedCellSet(const SVMOperation& op)
     Var_AddRef(&value);
     ListInfo* cell = GetVarRaw3(op)->_lst;
     if (value.IsContainerType()) cell->MarkContainerChild();
-    Move(&cell->_Bucket[0], &value);
+    Move(cell->CellValue(), &value);
     ValueRef result = GetVarPtr1(op);
     Var_Release(result);
     *result = value;

@@ -428,6 +428,14 @@ copies. Scalar arrays read the actual buffer width and widen narrow elements.
 Owned values still use reference-aware assignment. Iteration checks the saved
 mutation version on each advance. Saved instructions retain the original format.
 
+### List storage roles
+
+The compiler and full image loader bind the destination type of each list
+allocation to a sequence or a fixed record. Compiler cells have a distinct
+single-slot role and remain transparent to the debugger. Cloning preserves
+the source layout. Host builders and standalone bytecode without the type
+registry can use boundary storage. The roles share lifetime and cycle tracking.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

@@ -396,7 +396,7 @@ struct neo_libs
 		{
 			ListInfo* list = pVar->_lst;
 			for (int i = 0; i < list->GetCount(); ++i)
-				if (CollectionValueEquals(pN, list->_Bucket + i, value)) return i;
+				if (CollectionValueEquals(pN, list->At(i), value)) return i;
 			return -1;
 		}
 		const ArrayInfo& a = *pVar->_array;
@@ -678,7 +678,7 @@ struct neo_libs
 		case VAR_LIST:
 		{
 			ListInfo* source = receiver.value._lst;
-			ListInfo* dest = vm->ListAlloc();
+			ListInfo* dest = vm->ListAlloc(0, source->_layout);
 			pN->Var_SetList(pN->GetStack(0), dest);
 			dest->Resize(source->GetCount());
 			for (int i = 0; i < source->GetCount(); ++i) dest->SetValue(i, source->GetValue(i));
@@ -713,7 +713,7 @@ struct neo_libs
 			pN->SetError("list.concat exceeds the list length limit");
 			return false;
 		}
-		ListInfo* result = pN->GetVM()->ListAlloc();
+		ListInfo* result = pN->GetVM()->ListAlloc(0, a->_layout);
 		pN->Var_SetList(pN->GetStack(0), result);
 		result->Resize(first + second);
 		for (int i = 0; i < first; ++i) result->SetValue(i, a->GetValue(i));
@@ -1936,12 +1936,11 @@ struct neo_libs
 		pN->Var_SetList(pRet, pR); // return value
 		pR->Resize((int)lst.size());
 
-		ValueRef dest = pR->GetDataUnsafe();
 		bool mayContainContainerChild = false;
 		for (int i = 0; i < (int)lst.size(); i++)
 		{
 			mayContainContainerChild |= lst[i].IsContainerType();
-			Move_DestNoRelease(&dest[i], lst[i]);
+			Move_DestNoRelease(pR->At(i), lst[i]);
 		}
 		if (mayContainContainerChild)
 			pR->MarkContainerChild();
@@ -1960,12 +1959,11 @@ struct neo_libs
 		pN->Var_SetList(pRet, pR); // return value
 		pR->Resize((int)lst.size());
 
-		ValueRef dest = pR->GetDataUnsafe();
 		bool mayContainContainerChild = false;
 		for (int i = 0; i < (int)lst.size(); i++)
 		{
 			mayContainContainerChild |= lst[i].IsContainerType();
-			Move_DestNoRelease(&dest[i], lst[i]);
+			Move_DestNoRelease(pR->At(i), lst[i]);
 		}
 		if (mayContainContainerChild)
 			pR->MarkContainerChild();
@@ -2444,11 +2442,10 @@ struct neo_libs
 
 				ListInfo* pListV1 = pArg1->_lst;
 				int sz = pListV1->GetCount();
-				ValueRef src = pListV1->GetDataUnsafe();
 				for (int i = 0; i < sz; i++)
 				{
-					if (src[i].GetType() == VAR_NONE) { pN->SetError("set element cannot be null"); return false; }
-					if (!pSetR->Insert(&src[i])) return false;
+					if (pListV1->At(i).GetType() == VAR_NONE) { pN->SetError("set element cannot be null"); return false; }
+					if (!pSetR->Insert(pListV1->At(i))) return false;
 				}
 				return true;
 			}

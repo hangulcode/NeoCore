@@ -396,7 +396,7 @@ NEOS_FORCEINLINE bool handle_RETURN_L(const SVMOperation& OP, bool profileEnable
 NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
     const ValueRef target = GetVarPtr1(OP);
     if (OP.Code() == OP_TABLE_ALLOC) Var_SetTable(target, GetVM()->TableAlloc(OP.n23));
-    else Var_SetList(target, GetVM()->ListAlloc(OP.n23));
+    else Var_SetList(target, GetVM()->ListAlloc(OP.n23, _pProgram->ListAllocation(CurrentFunction(), OP)));
 }
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& OP) {

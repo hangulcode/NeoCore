@@ -2417,6 +2417,7 @@ bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHand
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
     NeoScript::ProgramRec* record = impl.resolveProgram(program);
     if (!record || !record->program) { error = "invalid NeoCore image program"; return false; }
+    record->program->BindListLayouts(types);
     for (const auto& row : record->program->rowLayouts)
     {
         NeoScript::ScalarRowLayout expected;
