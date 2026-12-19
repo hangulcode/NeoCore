@@ -225,6 +225,45 @@ export string CheckFallback(string text) {
     }
 }
 
+void JsonHashGrowth(bool debug)
+{
+    Error error;
+    auto runtime = Runtime::Create(error);
+    Check(runtime && error.ok(), "hash growth runtime");
+    auto program = runtime->Compile(
+        "export int Count(map<string,int> a,set<int> b){return a.len()+b.len();}",
+        error, "hash-growth.nc", debug);
+    Check(program && error.ok(), "hash growth types");
+    runtime->SetDeferredDestruction(true);
+    runtime->SetCollectionBudget(1024);
+    runtime->CollectGarbage(true);
+    for (bool unique : {false, true}) {
+        std::string map = "{", set = "[";
+        const int n = unique ? 4096 : 65536;
+        for (int i = 0; i < n; ++i) {
+            if (i) { map += ','; set += ','; }
+            const std::string key = std::to_string(unique ? i : 0);
+            map += "\"" + key + "\":" + std::to_string(i);
+            set += key;
+        }
+        const std::size_t count = unique ? n : 1;
+        {
+            auto value = program->ParseJson("map<string, int>", map + "}", error);
+            Check(error.ok() && value.Count() == count &&
+                value.Get(Scalar::String("0")).asInt() == (unique ? 0 : n - 1), "last map key wins");
+            if (unique) Check(value.Get(Scalar::String("4095")).asInt() == 4095, "map growth");
+        }
+        runtime->CollectGarbage(unique);
+        Check(!runtime->GetCollectionStats().HasPendingWork(), "duplicate map fits one slice");
+        {
+            auto value = program->ParseJson("set<int>", set + "]", error);
+            Check(error.ok() && value.Count() == count && value.Contains(Scalar::Int(count - 1)), "set growth");
+        }
+        runtime->CollectGarbage(unique);
+        Check(!runtime->GetCollectionStats().HasPendingWork(), "duplicate set fits one slice");
+    }
+}
+
 void PartialListCleanup(bool debug)
 {
     Error error;
@@ -790,7 +829,8 @@ int main()
         std::fprintf(stderr, "NeoCore script JSON rejection: %s\n", error.what());
     }
     const struct Test { const char* name; void (*run)(bool); } tests[] = {
-        {"partial lists", &PartialListCleanup}, {"direct storage", &DirectStorage}, {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
+        {"hash growth", &JsonHashGrowth}, {"partial lists", &PartialListCleanup}, {"direct storage", &DirectStorage},
+        {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
         {"module types", &ImportedTypes}, {"runtime errors", &Failures}, {"host decode", &HostDecode},
         {"large integers", &LargeIntegerTokens},
         {"decode variants", &DecodeVariants}, {"encode variants", &EncodeVariants}, {"reset error", &ResetJsonError}

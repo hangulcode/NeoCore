@@ -338,6 +338,22 @@ struct Decoder {
         return true;
     }
 
+    // 입력 길이는 고유 항목 수의 상한일 뿐이다. 작은 표는 한 번에 예약하고 큰 표는
+    // 실제 항목 수가 예약량을 넘을 때만 다음 구간을 확보해 반복 재해시를 줄인다.
+    struct HashReservation {
+        const int limit;
+        int reserved;
+        explicit HashReservation(yyjson_val* value)
+            : limit(static_cast<int>(std::min<size_t>(yyjson_get_len(value), MAX_HASH_ITEMS))),
+              reserved(std::min(limit, 256)) {}
+        template<class Table>
+        void Grow(Table* table) {
+            if (table->GetCount() <= reserved) return;
+            reserved = reserved > limit / 8 ? limit : reserved * 8;
+            table->Reserve(reserved);
+        }
+    };
+
     // 문서가 알려 준 용량은 한 번에 확보하되, 해제할 길이는 변환이 시작된 슬롯까지만 늘린다.
     // 중첩 변환 도중에도 현재 슬롯이 이미 부분 값을 소유할 수 있으므로 먼저 길이에 포함한다.
     ListInfo* BeginList(ValueRef out, int capacity, const ListLayout& layout) {
@@ -367,7 +383,8 @@ struct Decoder {
                 if (slot.IsContainerType()) list->MarkContainerChild();
             }
         } else {
-            auto* map = worker.GetVM()->TableAlloc(size);
+            HashReservation capacity(value);
+            auto* map = worker.GetVM()->TableAlloc(capacity.reserved);
             worker.Var_SetTable(out, map);
             yyjson_obj_foreach(value, i, max, key, item) {
                 const std::string name(yyjson_get_str(key), yyjson_get_len(key));
@@ -379,6 +396,7 @@ struct Decoder {
                 if (!preserveNullMembers && converted.value.GetType() == VAR_NONE) map->Remove(&keyValue.value);
                 else if (!map->Insert(&keyValue.value, &converted.value))
                     return result.Fail(child.Text(), "could not store JSON object field");
+                capacity.Grow(map);
             }
         }
         return true;
@@ -457,13 +475,15 @@ struct Decoder {
         if (desc.kind == Kind::Set) {
             auto* set = worker.GetVM()->SetAlloc(layout.setElement);
             worker.Var_SetSet(out, set);
-            set->Reserve(size);
+            HashReservation capacity(value);
+            set->Reserve(capacity.reserved);
             yyjson_arr_foreach(value, i, max, item) {
                 const JsonPath child(path, i);
                 if (yyjson_is_null(item)) return result.Fail(child.Text(), "set element cannot be null");
                 HeldValue element(worker);
                 if (!Typed(item, &element.value, child, desc.element)) return false;
                 if (!set->Insert(&element.value)) return result.Fail(child.Text(), "could not store JSON collection element");
+                capacity.Grow(set);
             }
         } else {
             auto* list = BeginList(out, size, layout.list);
@@ -480,7 +500,8 @@ struct Decoder {
         if (!yyjson_is_obj(value))
             return result.Fail(path.Text(), "expected an object for " + target->types.DiagnosticName(type));
         const auto& layout = target->domain.Layout(target->types, type);
-        auto* map = worker.GetVM()->TableAlloc(static_cast<int>(yyjson_get_len(value)), layout.map);
+        HashReservation capacity(value);
+        auto* map = worker.GetVM()->TableAlloc(capacity.reserved, layout.map);
         worker.Var_SetTable(out, map);
         const bool enumKey = target->types.Get(desc.key).kind == Kind::Enum;
         // 키 포인터를 역순으로 읽어 마지막 값만 변환한다. 앞에서 덮어쓴 값의 오류가 남지 않는다.
@@ -508,6 +529,7 @@ struct Decoder {
             if (map->GetCount() == count) continue;
             if (!Typed(yyjson_obj_iter_get_val(*it), slot, child, desc.value)) return false;
             if (slot.IsContainerType()) map->MarkContainerChild();
+            capacity.Grow(map);
         }
         return true;
     }

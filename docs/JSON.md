@@ -395,3 +395,24 @@ and 4.682 ms (4.491–5.308) after. The ranges overlap. Each failure reported
 `$[0]: expected string` and destroyed one list. Required ordinary collection
 calls per failure fell from 64 to one. Parsing and initial reservation still
 depend on input length.
+
+### Map and set reservation
+
+The decoder initially reserves at most 256 entries. When the distinct count
+passes the reserved count, it reserves up to eight times the previous amount,
+bounded by the input length and the VM limit. This keeps large distinct inputs
+from rehashing at every doubling. Capacity can still exceed final cardinality.
+The parser and the map's temporary reverse key index still scale with input
+length. Duplicate map keys retain their last value.
+
+Each trial parses one map and one set with 65,536 inputs each, drops them and
+drains ordinary collection after each. The checksum adds both counts and the
+map value at key `"0"`.
+
+| Input | Before ms (range) | After ms (range) | Calls per table before / after | Checksum |
+| --- | --- | --- | --- | --- |
+| One repeated key and one repeated element | 5.593 (5.550–5.669) | 4.068 (3.869–4.141) | 128 / 1 | 65,537 |
+| All distinct | 16.209 (16.160–17.251) | 16.683 (16.470–16.954) | 128 / 128 | 131,072 |
+
+The repeated inputs each leave a single entry in 512 buckets, down from
+131,072 buckets. The all-distinct ranges overlap.
