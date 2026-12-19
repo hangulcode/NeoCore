@@ -1779,7 +1779,7 @@ void CNeoVM::CancelCycleCandidate(VAR_TYPE type, void* object)
 		--_cycleCandidateCount;
 }
 
-bool CNeoVM::PopCycleCandidate(VAR_TYPE& type, void*& object)
+bool CNeoVM::PopCycleCandidate(VAR_TYPE& type, void*& object, bool stopAtNative)
 {
 	if (_cycleCandidateCount == 0)
 		return false;
@@ -1787,6 +1787,9 @@ bool CNeoVM::PopCycleCandidate(VAR_TYPE& type, void*& object)
 	for (int checked = 0; checked < 7; ++checked)
 	{
 		const int queueIndex = _cycleQueueRoundRobin;
+		// 일반 후보가 이미 있으면 다음 호출이 이 네이티브 후보부터 시작하도록 둔다.
+		if (stopAtNative && ((queueIndex == 3 && _sCycleCoroutineHead) ||
+			(queueIndex == 5 && _sCycleAsyncHead))) return false;
 		_cycleQueueRoundRobin = (_cycleQueueRoundRobin + 1) % 7;
 		switch (queueIndex)
 		{
@@ -1889,8 +1892,6 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 	{
 		if (object == nullptr || GetCycleColorState(type, object) != CYCLE_COLOR_NONE)
 			return;
-		// 외부에서 상태가 바뀌는 네이티브 루트는 같은 호출에서 판정을 마친다.
-		if (type == VAR_COROUTINE || type == VAR_ASYNC) work = SIZE_MAX;
 		// active coroutine은 worker가 raw 포인터로 붙들고 있다. 처음 coroutine을
 		// 만났을 때만 한 번 비트를 준비해 Gray 단계에서도 자식 전개를 생략한다.
 		if (type == VAR_COROUTINE && activeCoroutineRootsMarked == false)
@@ -1903,6 +1904,8 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 		GetCycleScratchRefCount(type, object) = 0;
 	};
 
+	// 분할 탐색은 네이티브 객체에서 멈춘다. 그 객체가 루트인 탐색만 동기 실행한다.
+	bool sliced = work != SIZE_MAX;
 	int processed = 0;
 	size_t touchedCount = 0, whiteBegin = 0, whiteEnd = 0;
 	BoundaryValue popped;
@@ -1916,7 +1919,13 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 			{
 				VAR_TYPE type = VAR_NONE;
 				void* object = nullptr;
-				if (!PopCycleCandidate(type, object)) break;
+				if (!PopCycleCandidate(type, object, sliced && _pass.roots != 0)) break;
+				if (sliced && (type == VAR_COROUTINE || type == VAR_ASYNC))
+				{
+					work = SIZE_MAX;
+					sliced = false;
+					rootBudget = 1;
+				}
 				popped = MakeContainerVar(type, object);
 				markGray(type, object);
 				popped.ClearType();
@@ -1954,6 +1963,13 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 					if (gray)
 					{
 						if (!MayContainContainerChild(type, object)) return;
+						if (sliced && (type == VAR_COROUTINE || type == VAR_ASYNC))
+						{
+							// 이 객체에서 돌아오는 간선은 외부 참조로 남겨 둔다. 양쪽을
+							// 잇는 순환은 이 객체를 루트로 다시 검사할 때 함께 회수한다.
+							QueueContainerForCycleCheck(MakeContainerVar(type, object));
+							return;
+						}
 						if (GetCycleColorState(type, object) == CYCLE_COLOR_NONE) markGray(type, object);
 						// 한 객체를 여러 번 가리키면 간선 수만큼 센다.
 						++GetCycleScratchRefCount(type, object);

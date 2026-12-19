@@ -1540,7 +1540,7 @@ public:
 		p->_cycleState._mayContainContainerChild = false;
 		CancelCycleCandidate(type, p);
 	}
-	bool PopCycleCandidate(VAR_TYPE& type, void*& object);
+	bool PopCycleCandidate(VAR_TYPE& type, void*& object, bool stopAtNative = false);
 	void ClearCycleCandidates();
 	template<typename Visitor>
 	void VisitCycleContainerChildren(BoundaryValue source, size_t& work, Visitor visitor);

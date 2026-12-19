@@ -255,6 +255,54 @@ void SweepLifetime()
     Check(!NeoCore::GetAllocationStats().lists, "shutdown while paused");
 }
 
+void NativeIsolation()
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(runtime && error.ok(), "native runtime");
+    runtime->SetCollectionBudget(32);
+    auto program = runtime->Compile(R"NC(
+        import coroutine;
+        struct Row { int x; };
+        list<Row> live = [];
+        for (int i in 0,2048) live.append(Row(i));
+        int Count(list<Row> xs) { return xs.len(); }
+        int count = Count(live);
+        void Work() { yield; }
+        coroutine<fn()->void> job = coroutine.create(Work);
+        coroutine.resume(job);
+    )NC", error);
+    Check(program && program->Run().ok(), "list with unrelated coroutine");
+    Check(runtime->GetCollectionStats().pendingCandidates >= 2, "mixed roots");
+    int calls = 0;
+    while (runtime->GetCollectionStats().HasPendingWork()) {
+        auto before = runtime->GetCollectionStats().slots;
+        runtime->CollectGarbage();
+        Check(++calls < 200 && runtime->GetCollectionStats().slots - before <= 32, "separate native batch");
+    }
+    Check(calls > 100, "ordinary graph stayed sliced");
+
+    CNeoVM vm;
+    vm.SetCollectionBudget(8);
+    BoundaryValue parent(VAR_LIST), request(VAR_ASYNC);
+    parent._lst = vm.ListAlloc(0, ListLayout(ListRole::Sequence, VAR_ASYNC));
+    ++parent._lst->_refCount;
+    request._async = vm.AsyncAlloc();
+    ++request._async->_refCount;
+    request._async->_cycleState._mayContainContainerChild = true;
+    vm.Move(&request._async->_LockReferance, &request);
+    for (int i = 0; i < 128; ++i) Check(parent._lst->InsertLast(&request), "async child");
+    vm.QueueContainerForCycleCheck(parent);
+    vm.CollectCycles(false);
+    Check(vm.GetCollectionStats().slots <= 8 && vm.GetCollectionStats().inProgress &&
+        vm.GetCollectionStats().pendingCandidates == 1, "nested native ticket");
+    vm.Var_Release(&request);
+    vm.Var_Release(&parent);
+    vm.CollectCycles(true);
+    Check(vm.GetCollectionStats().unreachable == 1 && !vm.GetCollectionStats().HasPendingWork(),
+        "native self cycle");
+}
+
 void DefaultSlices()
 {
     CNeoVM vm;
@@ -532,6 +580,7 @@ int main()
     DeferredOrder();
     Deferred();
     SweepLifetime();
+    NativeIsolation();
     DefaultSlices();
     Slices();
     Scratch();

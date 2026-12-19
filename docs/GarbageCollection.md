@@ -129,8 +129,12 @@ and allocator behavior change the duration of each unit.
 
 There is no strict millisecond ceiling. Final group validation, pinning and
 mark cleanup, invalidation and native cleanup can scale with the graph.
-A pass encountering coroutine or asynchronous state finishes synchronously
-to avoid carrying raw native root state between frames. Allocation and
+With a positive budget a coroutine or asynchronous root starts a separate
+synchronous pass. A sliced walk encountering a native child queues it as a
+root and treats references from that child as external. Its own pass follows
+the complete reachable graph, including any cycle crossing the boundary.
+Unrelated roots keep their ordinary budget. A large graph reachable from the
+native root can still cost a full synchronous walk. Allocation and
 reallocation of traversal storage can also cost more than ordinary visits.
 Busy graphs can repeatedly restart. If `restarts` climbs while a backlog
 persists, use a quiet scheduling point or a forced pass outside gameplay.
@@ -296,8 +300,8 @@ owner can therefore keep it alive. Frequent mutation can cause restarts.
 
 For precise queue state use `GetCollectionStats().HasPendingWork()`.
 A unit budget cannot guarantee a frame duration. Final validation and pinning
-are atomic. A walk reaching coroutine or async state finishes in the same
-call to keep native root classification consistent.
+are atomic. Only a pass rooted at a coroutine or async object needs synchronous
+native classification. A sliced pass queues such children separately.
 
 The driver now requests 1,024 units. This reduces the longest calls at the cost
 of some total time. Release CTest passed 96/96. The 28 functional samples,
@@ -429,3 +433,13 @@ remained until arrivals stopped. The test also checks allocation-free enqueue.
 Across 16,002 destructions including a final drain, the direct VM driver took
 374.9 (371.0–380.6) before and 383.7 (376.1–390.0) after. The ranges overlap.
 No bytecode executed. The synchronous destruction stack still drains depth first.
+
+### Mixed ordinary and native roots
+
+A 65,536-row list and an independent suspended coroutine previously consumed
+131,076 traversal slots in the first call. At the default 8,192-unit budget the
+first call now visits 8,190 slots. Across all calls both versions visit 131,076
+slots. Timing only the first ordinary call gave 567.9 (531.4–582.0) before and
+32.6 (31.9–38.4) after. Offsets +48 and +32. This measures the distribution of
+work across frames. The tests also cover an asynchronous child reached from a
+list and subsequent forced collection of the child's cycle.
