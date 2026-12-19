@@ -425,8 +425,9 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     Check(program != nullptr, "allocation and range image loads: " + error);
     if (!program) return;
 
-    const int probe = program->FindFunction("Probe");
-    Check(probe >= 0, "exported allocation owner");
+    for (const auto& plan : program->allocations)
+        Check(plan.layout && !plan.layout->map.Fixed() && plan.layout->list.role == ListRole::Boundary,
+            "standalone allocation uses tagged layout");
     program->BindCollectionLayouts(checked.types);
     const OperationCode expected[] = {OP_TABLE_ALLOC, OP_LIST_ALLOC, OP_JMP_RANGE_INSIDE, OP_JMP_RANGE_OUTSIDE,
         NOP_RT_JMP_I64_RANGE_INSIDE, NOP_RT_JMP_I64_RANGE_OUTSIDE,
@@ -443,14 +444,14 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
             found = true;
             if (op.op == NOP_CLT_ALLOC)
             {
-                if (probe >= 0 && live.Code() == OP_TABLE_ALLOC)
-                {
-                    const auto layout = program->MapAllocation(program->functions[probe], live);
-                    Check(layout.key == VAR_INT && layout.value == VAR_INT, "map allocation resolves both types");
-                }
-                if (probe >= 0 && live.Code() == OP_LIST_ALLOC)
-                    Check(program->ListAllocation(program->functions[probe], live).element == VAR_INT,
-                        "list allocation resolves the element type");
+                Check(live.n23 < 0 && program->Allocation(live).count == op.n23, "allocation count bound at load");
+                const auto& layout = *program->Allocation(live).layout;
+                if (live.Code() == OP_TABLE_ALLOC)
+                    Check(layout.map.key == VAR_INT && layout.map.value == VAR_INT, "map allocation resolves both types");
+                else
+                    Check(layout.list.element == VAR_INT, "list allocation resolves the element type");
+                SVMOperation missing = live;
+                Check(!NormalizeRuntimeOp(missing), "a linked allocation needs its program");
                 SVMOperation bad = op;
                 bad.SetCode(op.Code() == OP_TABLE_ALLOC ? OP_LIST_ALLOC : OP_TABLE_ALLOC);
                 RejectInstruction(runtime, bytes, i, bad, "allocation must match destination type");
@@ -459,9 +460,10 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
                 RejectInstruction(runtime, bytes, i, bad, "negative allocation count rejected");
             }
             SVMOperation normalized = live;
-            NormalizeRuntimeOp(normalized);
+            NormalizeRuntimeOp(normalized, program);
             Check(std::memcmp(&normalized, &op, sizeof(op)) == 0, "allocation or range restores image encoding");
             DebugInstructionFormatContext context;
+            context.program = program;
             context.operation = &live;
             context.operand = [](int) { return std::string("slot"); };
             context.jumpLabel = [](int) { return std::string(); };
@@ -469,10 +471,114 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
                 op.Code() == OP_JMP_RANGE_INSIDE ? "JRIN " : "JROT ";
             std::string text;
             Check(FormatDebugOperation(context, text) && text.find(name) == 0, std::string("linked listing: ") + name);
+            if (live.op == NOP_CLT_ALLOC)
+                Check(text == std::string(name) + "slot, " + std::to_string(op.n23), "listing restores allocation size");
         }
         Check(found, "expected allocation or range instruction " + std::to_string(code));
     }
     program->Release();
+}
+
+static void CheckFixedWrites()
+{
+    CNeoVM vm;
+    BoundaryValue a(VAR_LIST), m(VAR_MAP), n(VAR_MAP), f(VAR_FLOAT);
+    f._float = 1.5;
+    a._lst = vm.ListAlloc(1, ListLayout(ListRole::Sequence, VAR_INT));
+    m._tbl = vm.TableAlloc(0, MapLayout(VAR_STRING, VAR_INT));
+    n._tbl = vm.TableAlloc(0, MapLayout(VAR_INT, VAR_FLOAT));
+    a._lst->SetValue(0, 7);
+    Check(!a.ListInsertFloat(0, 1.5) && !a._lst->InsertLast(&f) && a._lst->At(0)->_int == 7
+        && a._lst->GetCount() == 1, "fixed list rejects incompatible writes");
+    BoundaryValue v(static_cast<NS_INT>(8));
+    Check(m._tbl->Insert("k", &v) && !m.MapInsertFloat("k", 1.5) && m._tbl->Find("k")->_int == 8,
+        "wrong map value preserves the old entry");
+    Check(!n.MapInsertFloat("bad", 1.5) && n._tbl->GetCount() == 0 && vm.StringFind("bad") == nullptr,
+        "wrong key never reaches interning");
+    vm.FreeList(a._lst);
+    vm.FreeTable(m._tbl);
+    vm.FreeTable(n._tbl);
+}
+
+static void CheckBulkResize()
+{
+    ListInfo a;
+    a._mutationVersion = 0;
+    a._layout = ListLayout(ListRole::Sequence, VAR_INT);
+    a.InitInlineBucket();
+    BoundaryValue seed(static_cast<NS_INT>(17));
+    Check(a.ResizeFilled(4, &seed) && a.ResizeFilled(1000, a.At(0)) && a.At(999)->_int == 17
+        && a._mutationVersion == 2, "one structural change per bulk resize, including aliased growth");
+    a.Free();
+}
+
+static void CheckHashOwnership()
+{
+    CNeoVM vm;
+    BoundaryValue number(static_cast<NS_INT>(13));
+    for (int policy = 0; policy < 5; ++policy)
+    {
+        const bool stringKey = (policy & 1) || policy == 4;
+        const bool stringValue = (policy & 2) || policy == 4;
+        const MapLayout layout = policy == 4 ? MapLayout() :
+            MapLayout(stringKey ? VAR_STRING : VAR_INT, stringValue ? VAR_STRING : VAR_INT);
+        auto* map = vm.TableAlloc(0, layout);
+        for (int action = 0; action < 3; ++action)
+        {
+            BoundaryValue key(VAR_STRING), value(VAR_STRING);
+            if (stringKey) key._str = vm.StringIntern("owned key");
+            if (stringValue) value._str = vm.StringIntern("owned value");
+            ValueRef k = stringKey ? &key : &number;
+            ValueRef v = stringValue ? &value : &number;
+            Check(map->Insert(k, v) && map->Find(k), "lookup before map cleanup");
+            if (stringKey) Check(!map->FindInt(13), "integer lookup misses a string key");
+            else if (stringValue) Check(!map->FindString(value._str), "string lookup misses an integer key");
+            if (action == 0) map->Remove(k);
+            else if (action == 1) map->Clear();
+            else vm.FreeTable(map);
+            Check(!vm.StringFind("owned key") && !vm.StringFind("owned value"), "release owned map slots");
+            if (action < 2) Check(map->GetCount() == 0, "reusable map after cleanup");
+        }
+    }
+    for (const auto type : {VAR_INT, VAR_STRING, VAR_NONE})
+    {
+        auto* set = vm.SetAlloc(type);
+        for (int action = 0; action < 3; ++action)
+        {
+            BoundaryValue key(VAR_STRING);
+            if (type != VAR_INT) key._str = vm.StringIntern("owned element");
+            ValueRef k = type == VAR_INT ? &number : &key;
+            Check(set->Insert(k) && set->Find(k), "lookup before set cleanup");
+            if (action == 0) set->Remove(k);
+            else if (action == 1) set->Clear();
+            else vm.FreeSet(set);
+            Check(!vm.StringFind("owned element"), "release owned set element");
+            if (action < 2) Check(set->GetCount() == 0, "reusable set after cleanup");
+        }
+    }
+    auto* map = vm.TableAlloc(256, MapLayout(VAR_INT, VAR_INT));
+    auto* set = vm.SetAlloc(VAR_INT);
+    set->Reserve(256);
+    std::vector<NS_INT> keys;
+    for (NS_INT i = 1; i <= 65535 && keys.size() < 24; ++i)
+    {
+        if ((HashIntegerKey(i) & (map->_HashBase | set->_HashBase)) != 0) continue;
+        map->Insert(i, i);
+        set->Insert(i);
+        keys.push_back(i);
+    }
+    Check(keys.size() == 24, "form a long chain of fixed keys");
+    for (std::size_t i = 0; i < keys.size(); ++i)
+    {
+        BoundaryValue k(keys[i]);
+        auto value = map->FindInt(keys[i]);
+        Check(value && value->_int == keys[i] && set->Find(&k), "fixed key collision lookup");
+        const bool remove = i % 2 == 0;
+        if (remove) { map->Remove(&k); set->Remove(&k); }
+        Check(bool(map->FindInt(keys[i])) == !remove && set->Find(&k) == !remove, "fixed key collision removal");
+    }
+    vm.FreeTable(map);
+    vm.FreeSet(set);
 }
 
 static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
@@ -517,7 +623,7 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     std::vector<uint8_t> bytes;
     if (!CompileImage(runtime, source, debug, bytes, checked)) return;
     CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
-    Check(image && image->listLayouts.empty(), "standalone storage fallback");
+    Check(image && image->collectionLayouts.empty(), "standalone storage fallback");
     if (!image) return;
     image->BindCollectionLayouts(checked.types);
     ListInfo list;
@@ -530,14 +636,14 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     Check(!list._tags && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
     list.Free();
     bool sequence = false, record = false;
-    for (const auto& layout : image->listLayouts)
+    for (const auto& layout : image->collectionLayouts)
     {
-        if (layout.second.role == ListRole::Sequence && layout.second.element == VAR_INT) sequence = true;
-        if (layout.second.role == ListRole::Record)
+        if (layout.second.list.role == ListRole::Sequence && layout.second.list.element == VAR_INT) sequence = true;
+        if (layout.second.list.role == ListRole::Record)
         {
             record = true;
-            Check(layout.second.record && layout.second.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
-                && layout.second.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
+            Check(layout.second.list.record && layout.second.list.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
+                && layout.second.list.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
         }
     }
     Check(sequence && record, "typed list and struct layouts");
@@ -1051,6 +1157,9 @@ int main()
     runtime->FreezeBindings();
     for (bool debug : {false, true})
     {
+        CheckFixedWrites();
+        CheckBulkResize();
+        CheckHashOwnership();
         CheckSlotTypeTables(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);

@@ -450,8 +450,8 @@ Copying a struct still copies nested values and shares collection references.
 
 ### Maps and sets
 
-A map allocation resolves its key and value declarations from the destination
-slot. A set built from a list takes its element declaration from the list.
+The loader binds map key and value declarations from the destination slot.
+A set built from a list takes its element declaration from the list.
 When the script constructor receives an untyped empty list, the first valid
 insertion fixes the representation. Clones and set operations preserve that
 choice. Enum keys use integer storage.
@@ -461,7 +461,91 @@ Bucket arrays, collision links and pool bookkeeping have separate costs.
 Both compact and tagged entries retain stable addresses across rehashes.
 The VM counts and trims the pools for both representations. Iteration,
 reference cleanup and cycle traversal read entries through the owning
-collection. Assigning null to a map value still removes the entry.
+collection. Script assignment of null removes an entry. JSON decoding can
+retain an explicit null for a nullable map value.
+
+### Generic writes and allocation failure
+
+Internal collection writers validate fixed keys and values before interning,
+releasing an old value or linking a new entry. The typed scalar instructions
+retain their direct stores. Maps and sets acquire node storage before changing
+a collision chain. A pending node and a newly interned key are reclaimed on
+failure. A successful reserve may still change the bucket capacity.
+
+### Fresh record transfers
+
+A positional or default struct constructor produces independent storage.
+The compiler transfers this result directly to its first destination.
+Constructor arguments still follow the field type's copy rules. Named
+records, fields, indexed values and ordinary call results keep the usual
+copy step. Collection fields continue to share their referents.
+
+### Read-only row iteration
+
+The checker omits the per-iteration struct clone for list and map loops
+whose body only uses the row through direct scalar field reads. It keeps
+the copy for calls, captures, suspension, non-scalar writes and nested
+loops. A store through another collection alias also retains the snapshot.
+The VM still retains the row during iteration and checks structural changes.
+
+### List growth
+
+Non-struct lists grow in one VM resize operation. An explicit fill goes
+directly to the built-in. The default-fill helper supplies a typed value.
+Numeric, boolean and inline vector ranges use bulk stores. Other elements
+acquire their own references to the fill value. Growth snapshots the fill
+before reserving storage and advances the mutation version once.
+Struct lists still copy each new element independently. Existing images
+can continue to call the original length-only entry point.
+
+### Allocation plans
+
+The loader validates collection sizes and destinations before linking each list
+or map allocation to a count and a shared layout. It reuses the verifier's
+function ownership table. The worker reads the plan by index without searching
+slot or type tables. The negative index only exists in loaded code. Images keep
+their original nonnegative counts and eight-byte instructions. A linked listing
+uses the owning program to recover the count. Standalone images without a type
+registry keep the tagged fallback.
+
+### Typed boundary values
+
+Host builders and JSON decoding use the declared list element, map key and
+value, set element or record fields. Each program caches layouts by type ID
+on first use. Records allocate all fields together and initialize them by
+index, including nested defaults and copies. Copies retain independent record
+values and preserve references to nested collections. Raw JSON trees, encoding
+buffers and untyped bridge calls still accept mixed values. Arrays keep their
+dedicated element storage.
+
+### Hash table lookup and cleanup
+
+Fixed integer and interned string keys select the comparison before traversing
+a collision chain. The same probe supports lookup, insertion and removal with
+a predecessor. Tagged entries retain per-key checks. Bulk cleanup chooses the
+owning slots once per table. Numeric pairs and numeric sets return their nodes
+directly to their pools. Strings, closures, nested containers and other owning
+slots retain normal release handling. Clearing detaches live nodes before
+releasing references and preserves bucket capacity for reuse.
+
+### Operation counts for the collection changes
+
+The following Windows x64 checks used identical small scripts with counters in
+separate Release builds. The baseline was 86f07be. Both builds produced the
+same script outputs. Counts describe the operations in these examples only.
+
+| Script operation | Counter | Baseline | Updated |
+| --- | --- | ---: | ---: |
+| Construct 100 two-integer records | Record allocations | 200 | 100 |
+| Append 100 new records and sum their first fields | Record allocations | 300 | 100 |
+| Read two records in 100 loops, including setup | Record allocations | 204 | 2 |
+| Grow an integer list from zero to 1,000 with a fill | Append calls | 1,000 | 0 |
+| Clear an integer map and an integer set with 100 entries each | Entry release calls | 300 | 0 |
+
+The updated list growth used one bulk fill. Clearing still returned all nodes to
+the pools. Decoding and cloning a two-entry string-to-integer map used two
+tagged nodes for the raw JSON object and four fixed nodes for the result and
+clone. The baseline used six tagged nodes. These checks did not measure time.
 
 ## Validation
 

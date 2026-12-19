@@ -91,6 +91,9 @@ private:
 	void ClearNode(SetNode& node);
 	SetData* AllocNodeData();
 	void FreeNodeData(SetData* data);
+	template<bool Tagged> void Recycle(SetData* data, bool ownKey);
+	template<bool Tagged, bool OwnKey> void ReleaseEntries(bool clear);
+	void ReleaseEntries(bool clear);
 	int FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious = nullptr) const;
 	int FindFreeNodeIndex();
 	int InsertNewNode(u32 hash);

@@ -3,7 +3,7 @@
     NeoScript::IRuntime* runtime = nullptr;
     const TypeRegistry* types = nullptr;
     TypeId type = InvalidType;
-    std::shared_ptr<void> lifetime;
+    std::shared_ptr<NeoCoreBackend::ValueDomain> lifetime;
     NeoCoreBackend::ValuePtr value;
 };
 
@@ -50,7 +50,7 @@ static NeoCoreBackend::ArrayStorage StorageOf(const TypeRegistry& types, TypeId 
 }
 
 static NeoCoreBackend::ValuePtr NewCollection(NeoScript::IRuntime& runtime,
-    const TypeRegistry& types, TypeId type, const std::shared_ptr<void>& lifetime)
+    const TypeRegistry& types, TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime)
 {
     using NeoCoreBackend::ValueKind;
     using NeoCoreBackend::ArrayStorage;
@@ -67,7 +67,9 @@ static NeoCoreBackend::ValuePtr NewCollection(NeoScript::IRuntime& runtime,
     case TypeKind::Struct: kind = ValueKind::List; break;
     default: throw std::invalid_argument("type is not a collection or struct");
     }
-    NeoCoreBackend::ValuePtr result = NeoCoreBackend::MakeCollection(runtime,kind,storage,lifetime);
+    NeoCoreBackend::ValuePtr result = kind == ValueKind::Array
+        ? NeoCoreBackend::MakeCollection(runtime,kind,storage,lifetime)
+        : NeoCoreBackend::MakeTypedCollection(runtime,kind,lifetime,types,type);
     if (!result) throw std::runtime_error("could not allocate typed value");
     return result;
 }
@@ -90,7 +92,7 @@ static Scalar FieldDefaultScalar(const TypeRegistry& types, const StructField& f
 }
 
 static Scalar DefaultBoundaryValue(NeoScript::IRuntime& runtime, const TypeRegistry& types,
-    TypeId type, const std::shared_ptr<void>& lifetime)
+    TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime)
 {
     const TypeDesc& desc = types.Get(Underlying(types, type));
     float vector[4] = {};
@@ -107,10 +109,11 @@ static Scalar DefaultBoundaryValue(NeoScript::IRuntime& runtime, const TypeRegis
     case TypeKind::Struct:
     {
         const auto result = NewCollection(runtime,types,type,lifetime);
-        for (const StructField& field : desc.fields)
+        for (std::size_t i = 0; i < desc.fields.size(); ++i)
         {
+            const StructField& field = desc.fields[i];
             Scalar value = field.hasDefault ? FieldDefaultScalar(types, field) : DefaultBoundaryValue(runtime,types,field.type,lifetime);
-            if (!NeoCoreBackend::ValueAppend(result,BoundaryAccess::Copy(runtime,types,field.type,lifetime,value)))
+            if (!NeoCoreBackend::ValueSet(result,i,BoundaryAccess::Copy(runtime,types,field.type,lifetime,value)))
                 throw std::runtime_error("could not initialize struct field");
         }
         return BoundaryAccess::Wrap(runtime,types,type,lifetime,result);
@@ -120,7 +123,7 @@ static Scalar DefaultBoundaryValue(NeoScript::IRuntime& runtime, const TypeRegis
 }
 
 NeoCoreBackend::ValuePtr BoundaryAccess::Copy(NeoScript::IRuntime& runtime,
-    const TypeRegistry& types, TypeId type, const std::shared_ptr<void>& lifetime, const Scalar& value)
+    const TypeRegistry& types, TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime, const Scalar& value)
 {
     using NeoCoreBackend::ValueKind;
     if (!Accepts(types,type,value)) throw std::invalid_argument("value requires " + types.DiagnosticName(type));
@@ -134,7 +137,7 @@ NeoCoreBackend::ValuePtr BoundaryAccess::Copy(NeoScript::IRuntime& runtime,
         const auto result = NewCollection(runtime,types,type,lifetime);
         const auto& fields = types.Get(type).fields;
         for (std::size_t i = 0; i < fields.size(); ++i)
-            if (!NeoCoreBackend::ValueAppend(result,Copy(runtime,types,fields[i].type,lifetime,
+            if (!NeoCoreBackend::ValueSet(result,i,Copy(runtime,types,fields[i].type,lifetime,
                 Wrap(runtime,types,fields[i].type,lifetime,NeoCoreBackend::ValueAt(value.bound_->value,i)))))
                 throw std::runtime_error("could not copy struct field");
         return result;
@@ -170,7 +173,7 @@ NeoCoreBackend::ValuePtr BoundaryAccess::Copy(NeoScript::IRuntime& runtime,
 }
 
 Scalar BoundaryAccess::Wrap(NeoScript::IRuntime& runtime, const TypeRegistry& types, TypeId type,
-    const std::shared_ptr<void>& lifetime, const NeoCoreBackend::ValuePtr& value)
+    const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime, const NeoCoreBackend::ValuePtr& value)
 {
     using NeoCoreBackend::ValueKind;
     NeoCoreBackend::ValueData data;
@@ -418,7 +421,7 @@ struct JsonAncestor
 // JSON 값을 선언 타입으로 바꾼다. 실패 메시지는 "$.field[2]: reason" 처럼 위치를 앞에 적는다.
 // lenient 는 구조체 해독에서 빠진 필드를 기본값으로 채우고 남는 필드를 무시한다. 타입 불일치는 그대로 실패다.
 static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, const TypeRegistry& types,
-    TypeId type, const std::shared_ptr<void>& lifetime, const NeoCoreBackend::ValuePtr& value, bool decoding, bool lenient,
+    TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime, const NeoCoreBackend::ValuePtr& value, bool decoding, bool lenient,
     char* path, size_t pathLength, unsigned depth, const JsonAncestor* ancestors,
     const NeoScript::JsonDecodeIssue* issue)
 {
@@ -525,7 +528,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
         const bool enumKey = types.Get(desc.key).kind == TypeKind::Enum;
         if (!enumKey && desc.key != types.String()) throw fail("JSON objects require string or enum keys");
         if(data.kind!=ValueKind::Map) throw fail("expected an object for "+types.DiagnosticName(type));
-        const auto result=MakeCollection(runtime,ValueKind::Map,ArrayStorage::Int64,lifetime);
+        const auto result=decoding?NewCollection(runtime,types,type,lifetime):MakeCollection(runtime,ValueKind::Map,ArrayStorage::Int64,lifetime);
         std::vector<std::pair<ValuePtr,ValuePtr>> entries;
         if(!SnapshotMap(value,entries)) throw fail("could not enumerate JSON object");
         for(const auto& entry:entries)
@@ -585,7 +588,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
             }
             else converted=ConvertJsonValue(runtime,types,declared.type,lifetime,field,decoding,lenient,path,child,depth+1,ancestors,
                 issue ? issue->Child(declared.name) : nullptr);
-            if(!(decoding?ValueAppend(result,converted):ValuePut(result,key,converted))) throw JsonErrorAt<std::runtime_error>(path,child,"could not store JSON struct field");
+            if(!(decoding?ValueSet(result,i,converted):ValuePut(result,key,converted))) throw JsonErrorAt<std::runtime_error>(path,child,"could not store JSON struct field");
         }
         if(issue && issue->unknownField)
             throw JsonErrorAt(path,AppendJsonField(path,pathLength,*issue->unknownField),"unknown field");
@@ -598,7 +601,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
 }
 
 static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, const TypeRegistry& types,
-    TypeId type, const std::shared_ptr<void>& lifetime, const NeoCoreBackend::ValuePtr& value, bool decoding, bool lenient,
+    TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime, const NeoCoreBackend::ValuePtr& value, bool decoding, bool lenient,
     const NeoScript::JsonDecodeIssue* issue = nullptr)
 {
     char path[NeoScript::DiagnosticCapacity] = "$";
@@ -607,7 +610,7 @@ static NeoCoreBackend::ValuePtr ConvertJsonValue(NeoScript::IRuntime& runtime, c
 
 // JSON은 호출자의 타입 표와 할당 영역에서 변환한다. 기본 인스턴스로 우회하지 않는다.
 static NeoCoreBackend::ValuePtr DecodeTypedJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
-    const TypeRegistry& types, TypeId type, const std::shared_ptr<void>& lifetime,
+    const TypeRegistry& types, TypeId type, const std::shared_ptr<NeoCoreBackend::ValueDomain>& lifetime,
     const std::string& text, bool strictIntegers, bool lenient, std::string& error)
 {
     if (!types.IsJsonType(type))

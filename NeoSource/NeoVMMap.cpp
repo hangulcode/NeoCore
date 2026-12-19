@@ -56,23 +56,56 @@ void MapInfo::Clear()
 	++_mutationVersion;
 	_itemCount = 0;
 	_lastFree = _BucketCapa - 1;
-	// 버킷 용량은 유지하고, 해제 전에 노드를 분리해 순환 참조를 안전하게 끊는다.
-	for (int i = 0; i < _BucketCapa; ++i)
+	ReleaseEntries(true);
+}
+
+template<bool Tagged>
+NEOS_FORCEINLINE void MapInfo::Recycle(MapData* data, bool ownKey, bool ownValue)
+{
+	if (Tagged)
 	{
-		MapData* data = _Bucket[i].data;
-		ClearNode(_Bucket[i]);
-		FreeNodeData(data);
+		auto* tagged = static_cast<TaggedMapData*>(data);
+		_pVM->Var_Release(ValueRef::Tagged(&data->key, &tagged->keyTag));
+		_pVM->Var_Release(ValueRef::Tagged(&data->value, &tagged->valueTag));
+		_pVM->m_sPool_TaggedMapData.Confer(tagged);
+		return;
 	}
+	if (ownKey) _pVM->Var_Release(ValueRef(&data->key, _layout.key));
+	if (ownValue) _pVM->Var_Release(ValueRef(&data->value, _layout.value));
+	_pVM->m_sPool_TableData.Confer(data);
 }
 
 void MapInfo::FreeNodeData(MapData* data)
 {
-	if (data == nullptr)
-		return;
-	_pVM->Var_Release(Key(data));
-	_pVM->Var_Release(Value(data));
-	if (_layout.Fixed()) _pVM->m_sPool_TableData.Confer(data);
-	else _pVM->m_sPool_TaggedMapData.Confer(static_cast<TaggedMapData*>(data));
+	if (!data) return;
+	if (_layout.Fixed()) Recycle<false>(data, PolicyOwns(PolicyOfType(_layout.key)), PolicyOwns(PolicyOfType(_layout.value)));
+	else Recycle<true>(data, true, true);
+}
+
+// 일괄 해제는 소유 정책을 버킷 순회 전에 결정한다. 숫자 슬롯은 풀에 바로 돌려준다.
+template<bool Tagged, bool OwnKey, bool OwnValue>
+void MapInfo::ReleaseEntries(bool clear)
+{
+	for (int i = 0; i < _BucketCapa; ++i)
+	{
+		auto* data = _Bucket[i].data;
+		if (!data) continue;
+		// 재사용할 버킷은 순환 참조를 끊기 전에 분리한다.
+		if (clear) ClearNode(_Bucket[i]);
+		Recycle<Tagged>(data, OwnKey, OwnValue);
+	}
+}
+
+void MapInfo::ReleaseEntries(bool clear)
+{
+	if (!_layout.Fixed()) return ReleaseEntries<true, true, true>(clear);
+	if (PolicyOwns(PolicyOfType(_layout.key)))
+	{
+		if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<false, true, true>(clear);
+		else ReleaseEntries<false, true, false>(clear);
+	}
+	else if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<false, false, true>(clear);
+	else ReleaseEntries<false, false, false>(clear);
 }
 
 static bool MapKeyEquals(const MapInfo& owner, MapNode& node, ValueRef pKey, u32 hash)
@@ -103,6 +136,13 @@ int MapInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 		return MAP_NODE_END;
 
 	const int main = (int)(hash & _HashBase);
+	if (_layout.Fixed())
+	{
+		if (_layout.key == VAR_INT)
+			return pKey.GetType() == VAR_INT ? FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious) : MAP_NODE_END;
+		if (_layout.key == VAR_STRING)
+			return pKey.GetType() == VAR_STRING ? FindFixedKeyIndex(_Bucket, main, pKey->_str, pPrevious) : MAP_NODE_END;
+	}
 	if (!IsMapNodeUsed(_Bucket[main]))
 		return MAP_NODE_END;
 
@@ -258,13 +298,7 @@ bool MapInfo::NextNode(CollectionIterator& r)
 
 void MapInfo::Free()
 {
-	for (int i = 0; i < _BucketCapa; ++i)
-	{
-		if (!IsMapNodeUsed(_Bucket[i]))
-			continue;
-		FreeNodeData(_Bucket[i].data);
-	}
-
+	if (_itemCount) ReleaseEntries(false);
 	delete[] _Bucket;
 	_Bucket = nullptr;
 	_BucketCapa = _HashBase = 0;
@@ -284,11 +318,12 @@ void MapInfo::Reserve(int sz)
 
 ValueRef MapInfo::Insert(ValueRef pKey)
 {
-	if (pKey.GetType() == VAR_NONE) return nullptr;
+	if (pKey.GetType() == VAR_NONE || (_layout.Fixed() && _layout.key != pKey.GetType())) return nullptr;
 	if (pKey.IsContainerType())
 		MarkContainerChild();
 
 	BoundaryValue normalizedKey;
+	PendingInternedKey pendingKey(_pVM, normalizedKey);
 	pKey = NormalizeMapStringKey(_pVM, pKey, normalizedKey, true);
 	if (pKey == nullptr)
 		return nullptr;
@@ -305,6 +340,9 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 			return nullptr;
 	}
 
+	// 실패할 수 있는 할당을 마친 뒤에만 충돌 체인을 수정한다.
+	auto discard = [this](MapData* p) { FreeNodeData(p); };
+	std::unique_ptr<MapData, decltype(discard)> pending(AllocNodeData(), discard);
 	int index = InsertNewNode(hash);
 	if (index == MAP_NODE_END)
 	{
@@ -321,7 +359,7 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 		return nullptr;
 
 	MapNode& node = _Bucket[index];
-	node.data = AllocNodeData();
+	node.data = pending.release();
 	Move_DestNoRelease(Key(node.data), pKey);
 	node.hash = hash;
 	++_itemCount;
@@ -329,53 +367,37 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 	return Value(node.data);
 }
 
-void MapInfo::Insert(const std::string& Key, ValueRef pValue)
+bool MapInfo::Insert(const std::string& key, ValueRef value)
 {
-	BoundaryValue var;
-	var.SetType(VAR_STRING);
-	var._str = _pVM->StringIntern(Key);
-	Insert(&var, pValue);
-	if (var._str->_refCount <= 0)
-		_pVM->FreeString(&var);
+	if ((_layout.Fixed() && _layout.key != VAR_STRING) || !ValueRef::AcceptsStorage(_layout.value, value.GetType()))
+		return false;
+	BoundaryValue var(VAR_STRING);
+	var._str = _pVM->StringIntern(key);
+	PendingInternedKey pending(_pVM, var);
+	return Insert(&var, value);
 }
 
 bool MapInfo::Insert(const std::string& key, NS_FLOAT value)
 {
-	BoundaryValue var;
-	var.SetType(VAR_STRING);
-	var._str = _pVM->StringIntern(key);
-	ValueRef pDest = Insert(&var);
-	if (pDest == nullptr)
-	{
-		_pVM->FreeString(&var);
-		return false;
-	}
-	_pVM->Var_Release(pDest);
-	pDest.SetType(VAR_FLOAT);
-	pDest->_float = value;
-	if (var._str->_refCount <= 0)
-		_pVM->FreeString(&var);
-	return true;
+	BoundaryValue item(VAR_FLOAT);
+	item._float = value;
+	return Insert(key, &item);
 }
 
-void MapInfo::Insert(ValueRef pKey, ValueRef pValue)
+bool MapInfo::Insert(ValueRef pKey, ValueRef pValue)
 {
-	ValueRef pDest = Insert(pKey);
-	if (pDest != nullptr)
-	{
-		if (pValue.IsContainerType())
-			MarkContainerChild();
-		_pVM->Move(pDest, pValue);
-	}
+	if (!ValueRef::AcceptsStorage(_layout.value, pValue.GetType())) return false;
+	ValueRef dest = Insert(pKey);
+	if (!dest) return false;
+	if (pValue.IsContainerType()) MarkContainerChild();
+	_pVM->Move(dest, pValue);
+	return true;
 }
 
 void MapInfo::Insert(ValueRef pKey, NS_INT v)
 {
-	ValueRef pDest = Insert(pKey);
-	if (pDest == nullptr) return;
-	if (pDest.IsAllocType()) _pVM->Var_Release(pDest);
-	pDest.SetType(VAR_INT);
-	pDest->_int = v;
+	BoundaryValue item(v);
+	Insert(pKey, &item);
 }
 
 void MapInfo::Insert(NS_INT Key, ValueRef pValue)

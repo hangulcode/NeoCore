@@ -173,8 +173,8 @@ ValuePtr MakeValue(NeoScript::IRuntime& runtime, const ValueData& data, const st
     return result;
 }
 
-ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStorage storage,
-    const std::shared_ptr<void>& lifetime)
+static ValuePtr AllocateCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStorage storage,
+    const std::shared_ptr<void>& lifetime, const NeoScript::CollectionLayout& layout, int fields)
 {
     using namespace NeoScript;
     if (!lifetime) return ValuePtr();
@@ -183,11 +183,11 @@ ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStora
     switch (kind)
     {
     case ValueKind::List:
-        { ListInfo* list = result->vm->ListAlloc(); value = BoundaryValue(VAR_LIST); value._lst = list; ++list->_refCount; break; }
+        { ListInfo* list = result->vm->ListAlloc(fields, layout.list); value = BoundaryValue(VAR_LIST); value._lst = list; ++list->_refCount; break; }
     case ValueKind::Map:
-        { MapInfo* map = result->vm->TableAlloc(); value = BoundaryValue(VAR_MAP); value._tbl = map; ++map->_refCount; break; }
+        { MapInfo* map = result->vm->TableAlloc(0, layout.map); value = BoundaryValue(VAR_MAP); value._tbl = map; ++map->_refCount; break; }
     case ValueKind::Set:
-        { SetInfo* set = result->vm->SetAlloc(); value = BoundaryValue(VAR_SET); value._set = set; ++set->_refCount; break; }
+        { SetInfo* set = result->vm->SetAlloc(layout.setElement); value = BoundaryValue(VAR_SET); value._set = set; ++set->_refCount; break; }
     case ValueKind::Array:
     {
         ValueData initial;
@@ -213,6 +213,26 @@ ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStora
     default: return ValuePtr();
     }
     return result;
+}
+
+ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStorage storage,
+    const std::shared_ptr<void>& lifetime)
+{
+    static const NeoScript::CollectionLayout tagged;
+    return AllocateCollection(runtime, kind, storage, lifetime, tagged, 0);
+}
+
+ValuePtr MakeTypedCollection(NeoScript::IRuntime& runtime, ValueKind kind, const std::shared_ptr<ValueDomain>& domain,
+    const NeoCore::TypeRegistry& types, std::uint32_t type)
+{
+    using NeoCore::TypeKind;
+    const auto& desc = types.Get(type);
+    if (!domain || desc.kind == TypeKind::Invalid) return ValuePtr();
+    if (domain->layouts.size() <= type) domain->layouts.resize(static_cast<size_t>(type) + 1);
+    auto& layout = domain->layouts[type];
+    if (!layout) layout = std::make_shared<NeoScript::CollectionLayout>(NeoScript::DescribeCollection(types, type));
+    const int fields = desc.kind == TypeKind::Struct ? static_cast<int>(desc.fields.size()) : 0;
+    return AllocateCollection(runtime, kind, ArrayStorage::Int64, domain, *layout, fields);
 }
 
 const std::string* BorrowString(const ValuePtr& owner)
@@ -354,8 +374,7 @@ bool ValuePut(const ValuePtr& owner, const ValuePtr& key, const ValuePtr& elemen
 {
     if (!SameDomain(owner, key) || !SameDomain(owner, element) || !UsableFunction(element) ||
         owner->value.GetType() != NeoScript::VAR_MAP || key->value.GetType() == NeoScript::VAR_NONE) return false;
-    owner->value._tbl->Insert(&key->value, &element->value);
-    return true;
+    return owner->value._tbl->Insert(&key->value, &element->value);
 }
 
 bool ValueAppend(const ValuePtr& owner, const ValuePtr& element)

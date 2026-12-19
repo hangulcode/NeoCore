@@ -738,11 +738,13 @@ struct neo_libs
 	static bool List_resize(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(pVar.GetType() == VAR_LIST);
-		assert(args == 1 && pN->GetStack(1).GetType() == VAR_INT);
+		assert((args == 1 || args == 2) && pN->GetStack(1).GetType() == VAR_INT);
 
 		int size;
 		if (!ReadCollectionSize(pN, 1, size)) return false;
-		pVar->_lst->Resize(size);
+		// 기존 이미지와 구조체 복사 헬퍼는 길이만 넘긴다.
+		if (args == 1) pVar->_lst->Resize(size);
+		else if (!pVar->_lst->ResizeFilled(size, pN->GetStack(2))) return false;
 		pN->ReturnValue();
 		return true;
 	}

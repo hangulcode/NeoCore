@@ -693,6 +693,52 @@ int main()
         CheckLists(debug);
         ExpectInt(R"(
 import system;
+struct Item { int id; string title; list<int> ids; map<string,string> names; set<int> seen; };
+export int Probe() {
+    list<Item> items = system.jsonDecode<list<Item>>("[{\"id\":1,\"title\":null,\"ids\":[3],\"names\":{\"x\":null},\"seen\":[4,5]}]");
+    Item item = items[0];
+    item.id = 10;
+    item.ids.append(9);
+    map<string,string> labels = item.names.clone();
+    set<int> keys = item.seen.clone();
+    keys.add(7);
+    if (item.title != null || labels.len() != 1 || labels["x"] != null) return 0;
+    if (keys.len() != 3 || item.seen.len() != 2 || items[0].ids[1] != 9) return 0;
+    return items[0].id;
+}
+)", 1, "typed JSON record storage and nested clones", debug);
+        ExpectInt(R"(
+int Inc(int n){return n+1;}
+export int Probe(){
+    list<int> a=[9];a.resize(1000,42);a.resize(2);a.resize(1000);
+    list<string> s=["keep"];s.resize(10,s[0]);s[0]=null;
+    list<fn(int)->int> f=[];f.resize(8,Inc);f.resize(4);f.resize(10);
+    list<Vector3> v=[];v.resize(6,Vector3(3,4,5));v[0].x=8;
+    return a[0]==9&&a[1]==42&&a[999]==0&&s[9]=="keep"&&f[3](2)==3&&f[5]==null&&v[5].x==3?1:0;
+}
+)", 1, "batch list growth preserves values, callable storage and vector sharing", debug);
+        ExpectInt(R"(
+struct Row {int n;};
+export int Probe(){
+    list<Row> a=[Row(4)];map<int,Row> m={1:Row(7)};int s=0;
+    foreach(Row r in a)s+=r.n;
+    foreach(int k,Row r in m)s+=r.n;
+    foreach(Row r in a){a[0].n=12;s+=r.n;r.n++;}
+    return 100*s+a[0].n;
+}
+)", 1512, "read-only list and map rows and alias writes", debug);
+        ExpectInt(R"(
+struct Inner {int n;};
+struct Pair {Inner v; list<int> data;};
+export int Probe(){
+    Inner v=Inner(3); list<int> data=[1];
+    Pair p=Pair(v,data); v.n=9; data[0]=4;
+    list<Pair> rows=[Pair(p.v,data)]; p.v.n=6;
+    return rows[0].v.n*10+rows[0].data[0];
+}
+)", 34, "fresh constructors retain nested value and shared reference semantics", debug);
+        ExpectInt(R"(
+import system;
 export int Probe(){
     map<int,string> names={};
     set<int> keys=set<int>();

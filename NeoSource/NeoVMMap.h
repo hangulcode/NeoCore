@@ -96,9 +96,9 @@ struct MapInfo : AllocBase
 
 	void Reserve(int sz);
 	ValueRef Insert(ValueRef pKey);
-	void Insert(const std::string& pKey, ValueRef pValue);
+	bool Insert(const std::string& pKey, ValueRef pValue);
 	bool Insert(const std::string& pKey, NS_FLOAT value);
-	void Insert(ValueRef pKey, ValueRef pValue);
+	bool Insert(ValueRef pKey, ValueRef pValue);
 	void Insert(ValueRef pKey, NS_INT v);
 	void Insert(NS_INT Key, ValueRef pValue);
 	void Insert(NS_INT Key, NS_INT v);
@@ -128,6 +128,9 @@ private:
 	void ClearNode(MapNode& node);
 	MapData* AllocNodeData();
 	void FreeNodeData(MapData* data);
+	template<bool Tagged> void Recycle(MapData* data, bool ownKey, bool ownValue);
+	template<bool Tagged, bool OwnKey, bool OwnValue> void ReleaseEntries(bool clear);
+	void ReleaseEntries(bool clear);
 	int FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious = nullptr) const;
 	int FindFreeNodeIndex();
 	int InsertNewNode(u32 hash);

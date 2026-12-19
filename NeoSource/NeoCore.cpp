@@ -129,7 +129,7 @@ struct Runtime::Impl
     }
 };
 
-struct Program::Impl
+struct Program::Impl : NeoCoreBackend::ValueDomain
 {
     std::shared_ptr<Runtime::Impl> runtimeState;
     CompileOptions jobOptions;
@@ -1048,7 +1048,7 @@ Scalar Program::CreateValue(const std::string& typeName, const std::vector<Scala
         if(fields.size()!=desc.fields.size()) throw std::invalid_argument("struct field count does not match its declaration");
         const auto value=NewCollection(*impl_->runtime,types,type,impl_);
         for(std::size_t index=0; index<fields.size(); ++index)
-            if(!NeoCoreBackend::ValueAppend(value,BoundaryAccess::Copy(*impl_->runtime,types,desc.fields[index].type,impl_,fields[index])))
+            if(!NeoCoreBackend::ValueSet(value,index,BoundaryAccess::Copy(*impl_->runtime,types,desc.fields[index].type,impl_,fields[index])))
                 throw std::runtime_error("could not initialize struct field");
         return BoundaryAccess::Wrap(*impl_->runtime,types,type,impl_,value);
     }

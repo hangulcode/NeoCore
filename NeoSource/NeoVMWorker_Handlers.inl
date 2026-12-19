@@ -392,11 +392,12 @@ NEOS_FORCEINLINE bool handle_RETURN_L(const SVMOperation& OP, bool profileEnable
     return handle_RETURN_owned<CHECK_PROFILE>(GetVarRaw_L(OP.n1), true, OP.n2, static_cast<u16>(OP.n3), profileEnabled);
 }
 
-// 할당 대상의 위치는 공통으로 해석한다. 크기는 양쪽 모두 32비트 즉값이다.
+// 할당 크기와 타입은 로드 때 연결한 계획에서 함께 읽는다.
 NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
     const ValueRef target = GetVarPtr1(OP);
-    if (OP.Code() == OP_TABLE_ALLOC) Var_SetTable(target, GetVM()->TableAlloc(OP.n23, _pProgram->MapAllocation(CurrentFunction(), OP)));
-    else Var_SetList(target, GetVM()->ListAlloc(OP.n23, _pProgram->ListAllocation(CurrentFunction(), OP)));
+    const auto& plan = _pProgram->Allocation(OP);
+    if (OP.Code() == OP_TABLE_ALLOC) Var_SetTable(target, GetVM()->TableAlloc(plan.count, plan.layout->map));
+    else Var_SetList(target, GetVM()->ListAlloc(plan.count, plan.layout->list));
 }
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& OP) {

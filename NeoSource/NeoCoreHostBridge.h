@@ -17,6 +17,7 @@ class CallContext;
 class IRuntime;
 class Invocation;
 struct ProgramHandle;
+struct CollectionLayout;
 struct InstanceHandle;
 struct JsonDecodeTarget;
 struct Error;
@@ -28,6 +29,11 @@ namespace NeoCoreBackend
 {
 // 호스트가 보관하는 값은 프로그램 수명을 붙들며 VM 참조를 독립적으로 소유한다.
 // 공개 정적 서명 검사는 이 내부 브리지에 들어오기 전에 끝나야 한다.
+// 호스트에서 처음 만든 타입만 저장한다. 타입 번호와 배치의 수명은 프로그램에 묶인다.
+struct ValueDomain
+{
+    std::vector<std::shared_ptr<const NeoScript::CollectionLayout>> layouts;
+};
 struct OwnedValue;
 struct ValueAccess;
 typedef std::shared_ptr<OwnedValue> ValuePtr;
@@ -49,6 +55,8 @@ ValuePtr CaptureResult(const NeoScript::Invocation& invocation, const std::share
 bool ReturnValue(NeoScript::CallContext& context, const ValuePtr& value);
 ValuePtr MakeValue(NeoScript::IRuntime& runtime, const ValueData& data, const std::shared_ptr<void>& lifetime);
 ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStorage storage, const std::shared_ptr<void>& lifetime);
+ValuePtr MakeTypedCollection(NeoScript::IRuntime& runtime, ValueKind kind, const std::shared_ptr<ValueDomain>& domain,
+    const NeoCore::TypeRegistry& types, std::uint32_t type);
 bool ReadValue(const ValuePtr& value, ValueData& data);
 const std::string* BorrowString(const ValuePtr& value);
 std::size_t ValueSize(const ValuePtr& value);

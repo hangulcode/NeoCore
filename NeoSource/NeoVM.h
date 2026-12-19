@@ -509,6 +509,14 @@ public:
         if (DeclaredType() == CallableStorageType()) value_->_int = static_cast<NS_INT>((NS_UINT(index) << 1) | 1);
         else { value_->_int = 0; value_->_fun_index = index; }
     }
+    // 범용 쓰기는 슬롯을 지우기 전에 실제 값이 고정 저장형과 호환되는지 확인한다.
+    static bool AcceptsStorage(VAR_TYPE declared, VAR_TYPE actual)
+    {
+        if (declared == VAR_NONE || declared == actual) return true;
+        if (declared == CallableStorageType()) return actual == VAR_FUN || actual == VAR_CLOSURE || actual == VAR_NONE;
+        if (declared == ObjectIdStorageType()) return actual == VAR_INT || actual == VAR_NONE;
+        return actual == VAR_NONE && (declared == VAR_STRING || declared >= VAR_FP_NATIVE);
+    }
     // 읽기 전용 비트를 벗긴 선언 타입. 분기 없이 로드 하나와 마스크 하나다.
     NEOS_FORCEINLINE VAR_TYPE DeclaredType() const { return static_cast<VAR_TYPE>(*type_ & ~NEOS_TYPE_READONLY); }
     // 인터프리터의 경계 연산이 명령마다 부르므로 반드시 인라인한다. 숫자·없음·함수·반복자는 저장 표현이

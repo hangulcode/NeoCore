@@ -47,66 +47,57 @@ SlotType CoreStorageType(const NeoCore::TypeRegistry& types, NeoCore::TypeId id)
     return storage;
 }
 
-// 소스와 전체 이미지에 있는 타입 표로 저장 방식을 한 번 결정한다.
+CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId)
+{
+    CollectionLayout layout;
+    const auto& type = types.Get(typeId);
+    if (type.kind == NeoCore::TypeKind::Map)
+    {
+        layout.map = MapLayout(StorageValueType(CoreStorageType(types, type.key).kind),
+            StorageValueType(CoreStorageType(types, type.value).kind));
+    }
+    else if (type.kind == NeoCore::TypeKind::Set)
+        layout.setElement = StorageValueType(CoreStorageType(types, type.element).kind);
+    else if (type.kind == NeoCore::TypeKind::Struct)
+    {
+        auto fields = std::make_shared<RecordLayout>();
+        for (const auto& field : type.fields)
+        {
+            const SlotKind kind = CoreStorageType(types, field.type).kind;
+            if (kind == SlotKind::Boxed) return layout;
+            if (PolicyOwns(PolicyOf(kind))) fields->owned.push_back(static_cast<int>(fields->fields.size()));
+            fields->fields.push_back(StorageValueType(kind));
+        }
+        layout.list.role = ListRole::Record;
+        layout.list.record = std::move(fields);
+    }
+    else if (type.kind == NeoCore::TypeKind::List)
+    {
+        const auto kind = CoreStorageType(types, type.element).kind;
+        if (kind != SlotKind::Boxed)
+            layout.list = ListLayout(ListRole::Sequence, StorageValueType(kind));
+    }
+    return layout;
+}
+
+// 연결이 끝난 프로그램은 불변이다. 같은 타입의 명령은 주소가 고정된 배치표를 공유한다.
 void CNeoVMProgram::BindCollectionLayouts(const NeoCore::TypeRegistry& types)
 {
-    const auto bind = [&](const std::vector<SlotLayout>& slots)
+    for (auto& plan : allocations)
     {
-        for (const auto& slot : slots)
-        {
-            if (slot.kind == SlotKind::Map && slot.typeId && !mapLayouts.count(slot.typeId))
-            {
-                const auto& map = types.Get(slot.typeId);
-                if (map.kind == NeoCore::TypeKind::Map)
-                    mapLayouts.emplace(slot.typeId, MapLayout(StorageValueType(CoreStorageType(types, map.key).kind),
-                        StorageValueType(CoreStorageType(types, map.value).kind)));
-            }
-            if (slot.kind != SlotKind::List || !slot.typeId || listLayouts.count(slot.typeId)) continue;
-            const auto& type = types.Get(slot.typeId);
-            if (type.kind == NeoCore::TypeKind::Struct)
-            {
-                auto fields = std::make_shared<RecordLayout>();
-                for (const auto& field : type.fields)
-                {
-                    const SlotKind kind = CoreStorageType(types, field.type).kind;
-                    if (kind == SlotKind::Boxed) break;
-                    if (PolicyOwns(PolicyOf(kind))) fields->owned.push_back(static_cast<int>(fields->fields.size()));
-                    fields->fields.push_back(StorageValueType(kind));
-                }
-                if (fields->fields.size() != type.fields.size()) continue;
-                ListLayout layout(ListRole::Record);
-                layout.record = std::move(fields);
-                listLayouts.emplace(slot.typeId, std::move(layout));
-            }
-            else if (type.kind == NeoCore::TypeKind::List)
-            {
-                const auto kind = CoreStorageType(types, type.element).kind;
-                if (kind != SlotKind::Boxed)
-                    listLayouts.emplace(slot.typeId, ListLayout(ListRole::Sequence, StorageValueType(kind)));
-            }
-        }
-    };
-    bind(globalStorage);
-    for (const auto& function : functions) bind(function._storage);
+        if (!plan.typeId) continue;
+        auto it = collectionLayouts.find(plan.typeId);
+        if (it == collectionLayouts.end())
+            it = collectionLayouts.emplace(plan.typeId, DescribeCollection(types, plan.typeId)).first;
+        plan.layout = &it->second;
+    }
 }
 
-MapLayout CNeoVMProgram::MapAllocation(const SFunctionTable& function, const SVMOperation& op) const
+bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program)
 {
-    const auto& storage = (op.argFlag & NEOS_ARG_N1_LOCAL) ? function._storage : globalStorage;
-    const SlotLayout* target = FindSlotLayout(storage, op.n1);
-    if (!target) return MapLayout();
-    const auto layout = mapLayouts.find(target->typeId);
-    return layout == mapLayouts.end() ? MapLayout() : layout->second;
-}
-
-const ListLayout& CNeoVMProgram::ListAllocation(const SFunctionTable& function, const SVMOperation& op) const
-{
-    const auto& storage = (op.argFlag & NEOS_ARG_N1_LOCAL) ? function._storage : globalStorage;
-    const SlotLayout* target = FindSlotLayout(storage, op.n1);
-    static const ListLayout fallback;
-    if (!target) return fallback;
-    const auto layout = listLayouts.find(target->typeId);
-    return layout == listLayouts.end() ? fallback : layout->second;
+    if (!program || static_cast<size_t>(~op.n23) >= program->allocations.size()) return false;
+    op.n23 = program->Allocation(op).count;
+    return true;
 }
 
 // ---- switch/case 테이블 ----
@@ -270,9 +261,6 @@ CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, int iSize, std::string
 		std::unique_ptr<CNeoVMProgram, decltype(release)> p(new CNeoVMProgram(), release);
 		p->byteSize = iSize;
 		if (!p->Load(ar, err)) return nullptr;
-		if (!p->PatchNativeCalls(err)) return nullptr;
-		p->PatchStaticStringReads();
-		if (!p->PatchLocalOps(err)) return nullptr;
 		return p.release();
 	}
 	catch (const ImageLoadError& error) { SetLoadError(err, error.message); }
@@ -1046,8 +1034,9 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 			return false;
 		}
 	}
-    if (!VerifyCode(codeOwners, err)) return false;
-    return true;
+    if (!VerifyCode(codeOwners, err) || !PatchNativeCalls(err)) return false;
+    PatchStaticStringReads();
+    return PatchLocalOps(codeOwners, err);
 }
 
 // 한 호출의 직접 인자를 만드는 구간에는 다른 호출이 없다. 구간을 한 번만 훑어 실제 소비하는 호출을 찾는다.
@@ -1497,25 +1486,11 @@ void CNeoVMProgram::PatchStaticStringReads()
 // 판정 기준은 "VM 이 실제로 GetVarRaw* 로 페치하는 슬롯"이며, 점프 offset / 인자 수 /
 // 함수 인덱스 / 즉값처럼 변수 참조가 아닌 필드는 검사 대상이 아니다.
 // NOP_JMP(페치 0개)와 NOP_JMP_FOR(이미 GetVarRaw_L 고정)은 _L 이 원본과 동일해 치환하지 않는다.
-bool CNeoVMProgram::PatchLocalOps(std::string* err)
+bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* err)
 {
 	const u8 L1 = NEOS_ARG_N1_LOCAL, L2 = NEOS_ARG_N2_LOCAL, L3 = NEOS_ARG_N3_LOCAL;
 	const int opCount = (int)code.size();
 	int patched = 0;
-	// 범위 점프의 타입 선택은 명령이 속한 함수의 배치표를 본다. 함수 시작 위치로 소유 함수를 매긴다.
-	std::vector<int> owners(code.size(), -1);
-	{
-		std::vector<std::pair<int, int> > starts;
-		for (size_t i = 0; i < functions.size(); ++i)
-			starts.push_back(std::make_pair(functions[i]._codePtr / (int)sizeof(SVMOperation), (int)i));
-		std::sort(starts.begin(), starts.end());
-		for (size_t i = 0; i < starts.size(); ++i)
-		{
-			const int begin = starts[i].first;
-			const int end = (i + 1 < starts.size()) ? starts[i + 1].first : opCount;
-			for (int opIndex = begin; opIndex < end && opIndex >= 0; ++opIndex) owners[opIndex] = starts[i].second;
-		}
-	}
 	auto SlotTypeOf = [&](int owner, short slot, bool local) -> VAR_TYPE
 	{
 		if (local)
@@ -1534,6 +1509,16 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		const bool noResult = (f & NEOS_OP_CALL_NORESULT) != 0;
 		OperationCode to = NOP_NONE;
 
+        if (op.op == NOP_CLT_ALLOC)
+        {
+            // 검증된 크기는 계획에 보존한다. 음수는 실행 중에만 쓰는 계획 번호다.
+            static const CollectionLayout fallback;
+            const auto& storage = (f & L1) ? functions[owners[i]]._storage : globalStorage;
+            const SlotLayout* slot = FindSlotLayout(storage, op.n1);
+            allocations.push_back({op.n23, slot ? slot->typeId : 0u, &fallback});
+            op.n23 = ~static_cast<int>(allocations.size() - 1);
+            continue;
+        }
 		if (op.op == NOP_JMP_FOREACH)
 		{
 			// 컴파일러가 정한 반복 변수의 저장형으로 참조 대입과 단순 복사를 구분한다.
@@ -1797,7 +1782,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	// 즉값 형식의 n3는 슬롯이 아니라 상수 값이다. 되돌리기 전에 기억해 그대로 찍는다.
 	const bool immediate3 = IsImmediateRuntimeOp(PairFirstRuntimeOpcode(v));
 	// 로드가 펼친 런타임 opcode는 이미지 형식으로 되돌려 같은 표기를 쓴다.
-	NormalizeRuntimeOp(v);
+	if (!NormalizeRuntimeOp(v, context.program) && v.op == NOP_CLT_ALLOC && v.n23 < 0) return false;
 	v.SetCode(NormalizeLocalOp((OperationCode)v.Code(), &isLocalVariant));
 	// MOV·LOADK·CLR은 하위 4비트에 정책이나 즉값 종류를 싣는다. 표기 뒤에 정책 이름을 붙인다.
 	const unsigned storageSub = v.argFlag & NEOS_OP_SUB_MASK;
