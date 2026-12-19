@@ -447,9 +447,9 @@ public:
 // 넘긴다. 태그 없는 스택에서 소유 참조를 찾는 유일한 방법이며, 실행 중인 컨텍스트는 먼저 _info를
 // 저장해야 한다. 프레임은 [base, base + _releaseCount)만 본다. 숫자 슬롯은 소유하지 않는다.
 template<typename Visitor>
-inline void ForEachContextFrameSlot(CoroutineInfo* ctx, Visitor visitor)
+inline void ForEachContextFrameSlot(CoroutineInfo* ctx, Visitor visitor, const CNeoVMProgram* workerProgram = nullptr)
 {
-    const CNeoVMProgram* program = ctx->_program;
+    const CNeoVMProgram* program = ctx->_frameProgram ? ctx->_frameProgram.get() : workerProgram;
     if (program == nullptr) return;
     VarInfo* stack = ctx->m_sVarStack.data();
     const int stackSize = static_cast<int>(ctx->m_sVarStack.size());

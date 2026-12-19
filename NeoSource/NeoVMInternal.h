@@ -960,12 +960,17 @@ public:
 };
 
 class CNeoVMProgram;
+struct FrameProgramRelease
+{
+	void operator()(CNeoVMProgram* program) const;
+};
 struct CoroutineInfo : AllocBase
 {
 	//	int	_CoroutineID;
 	int	_fun_index;
-	// 이 컨텍스트의 프레임 배치를 가진 프로그램. 워커 밖(순환 수집·풀 반납)에서 스택을 정리할 때 쓴다.
-	const CNeoVMProgram* _program = nullptr;
+	// 코루틴은 첫 실행부터 저장 프레임을 비울 때까지 코드와 슬롯 배치를 보유한다.
+	// 메인 컨텍스트는 워커 안에서만 정리되므로 별도의 참조를 잡지 않는다.
+	std::unique_ptr<CNeoVMProgram, FrameProgramRelease> _frameProgram;
 	// coroutine.create가 받은 호출 가능 값. VAR_CLOSURE면 캡처 보관함의 소유권도 가진다.
 	BoundaryValue	_function;
 	// yield로 컨텍스트를 바꿀 때 현재 값-캡처 프레임 보유분을 함께 옮긴다.
@@ -1069,7 +1074,7 @@ struct NeoExecContextPool
 		p->m_sAsyncWaitReturnStack.clear();
 		p->m_sNativeFrames.reserve(8);
 		p->m_sNativeFrames.clear();
-		p->_program = nullptr;
+		assert(!p->_frameProgram);
 		p->m_sVarStack.resize(_varStackSize);
 		if (cold)
 		{
@@ -1082,6 +1087,7 @@ struct NeoExecContextPool
 	// 반납 전 사용 슬롯의 BoundaryValue 참조 정리는 호출측(워커)이 수행한다(Var_Release 가 워커 멤버라서).
 	void Release(NeoExecContext* p)
 	{
+		p->_frameProgram.reset();
 		_pool.Confer(p);
 	}
 

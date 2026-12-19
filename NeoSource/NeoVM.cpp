@@ -697,6 +697,11 @@ CNeoVMWorker* CNeoVM::FindWorker(int iModule)
 	return (*it).second;
 }
 
+void FrameProgramRelease::operator()(CNeoVMProgram* program) const
+{
+	program->Release();
+}
+
 CoroutineInfo* CNeoVM::CoroutineAlloc()
 {
 	// 코루틴 컨텍스트도 default 실행 컨텍스트와 동일한 공유 풀에서 대여한다.

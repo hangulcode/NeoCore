@@ -379,3 +379,27 @@ evidence of an overall speed change.
 | map_str | 25 (25–26) | 25 (25–25) | 90000 |
 | string_ops | 30 (29–30) | 30 (29–30) | 438890 |
 | particles | 30 (29–30) | 29 (29–30) | 10461222 |
+
+## Lifetime and scheduling checks
+
+Each comparison below uses the preceding implementation and one change, Windows
+x64 LLVM-MinGW Clang, C++11, Release -O3, IPO off, no debug metadata. Each process
+warms up once and reports the best of five trials. After a warmup round the two
+executables alternate order for five rounds. Values are medians in microseconds
+with the full range. Overlapping ranges are inconclusive. Natural Fast dispatch
+offsets come from the interpreter loop disassembly. Placement can affect timings.
+
+### Suspended frames after unloading a program
+
+On first resume a coroutine retains its compiled program. This keeps the saved
+slot types and call windows available even when a deferred record outlives its
+worker. Completion or pool return releases that reference after frame cleanup.
+Main contexts borrow their worker's program. The GC regression drops ten programs
+with suspended coroutines, forcing collection after each drop. Both list and
+coroutine counts return to baseline each time.
+
+For timing, keep the program alive in both versions so both have valid metadata.
+Creating and running 500 instances with two yields, dropping each and forcing
+collection took 850.0 (819.2–877.3) before and 846.1 (824.9–851.8) after.
+Both destroyed 1,500 containers with zero lists left. Offsets +16 and +32.
+The ranges overlap.

@@ -915,7 +915,6 @@ void CNeoVMWorker::SetErrorFormat(const char* fmt, ...)
 void CNeoVMWorker::BindContext(CoroutineInfo* ctx)
 {
 	m_pCur = ctx;
-	ctx->_program = _pProgram;
 	SetVarStackBase(&ctx->m_sVarStack);
 	m_pCallStack = &ctx->m_sCallStack;
 	m_pClosureCallStack = &ctx->m_sClosureCallStack;
@@ -927,12 +926,11 @@ void CNeoVMWorker::BindContext(CoroutineInfo* ctx)
 void CNeoVMWorker::ReleaseContextFrames(CoroutineInfo* ctx)
 {
 	if (ctx == nullptr) return;
-	ctx->_program = _pProgram;
 	ForEachContextFrameSlot(ctx, [this](VarInfo* slot, VAR_TYPE type)
 	{
 		const StoragePolicy policy = PolicyOfType(type);
 		if (PolicyOwns(policy)) ReleaseByPolicy(slot, policy);
-	});
+	}, _pProgram);
 	int usedMax = ctx->_info._iSP_Vars_Max2;
 	if (usedMax < ctx->_info._iSP_Vars + 1) usedMax = ctx->_info._iSP_Vars + 1;
 	if (usedMax > (int)ctx->m_sVarStack.size()) usedMax = (int)ctx->m_sVarStack.size();
@@ -2807,6 +2805,7 @@ void	CNeoVMWorker::DeadCoroutine(CoroutineInfo* pCI)
 	pCI->_state = COROUTINE_STATE_DEAD;
 	// 저장된 프레임 배치로 소유 슬롯을 해제하고 사용 구간을 비운다.
 	ReleaseContextFrames(pCI);
+	pCI->_frameProgram.reset();
 
 	pCI->_info.ClearSP();
 	pCI->m_sAsyncWaitReturnStack.clear();
@@ -2886,7 +2885,12 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 		CoroutineInfo* pPre = m_pCur;
 
 		m_pCur = m_pRegisterActive;
-		m_pCur->_program = _pProgram;
+		// 중단된 코루틴이 지연 파괴 대기열에서 워커보다 오래 살아남을 수 있다.
+		if (!m_pCur->_frameProgram)
+		{
+			_pProgram->AddRef();
+			m_pCur->_frameProgram.reset(_pProgram);
+		}
 		m_pCur->_state = COROUTINE_STATE_RUNNING;
 		m_pCur->_sub_state = COROUTINE_SUB_NORMAL;
 		SetVarStackBase(&m_pCur->m_sVarStack);

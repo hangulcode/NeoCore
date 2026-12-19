@@ -43,6 +43,33 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void DeferredCoroutineFrames()
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(runtime && error.ok(), "create coroutine runtime");
+    runtime->SetDeferredDestruction(true);
+    const auto baseline = NeoCore::GetAllocationStats();
+    for (int i = 0; i < 10; ++i) {
+        auto program = runtime->Compile(R"NC(
+            import coroutine;
+            struct Row { coroutine<fn()->void> job; };
+            void Work() { list<int> owned = [23,54]; yield; yield; print(owned.len()); }
+            Row row = Row(coroutine.create(Work));
+            coroutine.resume(row.job);
+            coroutine.resume(row.job);
+        )NC", error);
+        Check(program && program->Run().ok(), "suspend with owned frame slots");
+        runtime->CollectGarbage(true);
+        program.reset();
+        Check(runtime->GetCollectionStats().pendingDestruction != 0, "deferred coroutine owner");
+        runtime->CollectGarbage(true);
+        const auto after = NeoCore::GetAllocationStats();
+        Check(after.lists == baseline.lists && after.coroutines == baseline.coroutines &&
+            !runtime->GetCollectionStats().HasPendingWork(), "release frames after program teardown");
+    }
+}
+
 void ChangedGraph()
 {
     // 작은 예산으로 시작해 참조 감소와 새 외부 소유권이 서로 다른 호출에 생기게 한다.
@@ -432,6 +459,7 @@ void Destroy()
 }
 int main()
 {
+    DeferredCoroutineFrames();
     FailedContinuation();
     ChangedGraph();
     Deferred();
