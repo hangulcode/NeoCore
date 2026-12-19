@@ -40,3 +40,17 @@ while releasing a wide list. Release CTest passed 96/96.
 | dead | 345.00 (338.90–368.00) | 343.10 (337.90–353.60) | overlap |
 | wide | 673.60 (590.50–740.70) | 421.70 (386.60–594.50) | overlap |
 | live | 4258.40 (4129.30–4280.80) | 4150.10 (4000.50–4192.80) | overlap |
+
+## 2. Deduplicating live candidates
+
+After a successful walk, unlink fully visited live collections and closures
+before releasing unreachable edges. A subsequent decrease can immediately
+queue them again. Coroutines and asynchronous roots keep their existing
+transitions. Regression coverage includes a retained ring, its final release
+and a dead object pointing at a survivor. Release CTest passed 96/96.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| live | 4147.30 (4142.00–4202.30) | 85.10 (84.70–90.50) | lower |
+| record | 12822.30 (12724.20–13049.90) | 221.20 (215.80–224.20) | lower |
+| dead | 339.00 (334.60–345.30) | 347.00 (343.00–356.10) | overlap |

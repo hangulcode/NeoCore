@@ -1894,6 +1894,12 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 	{
 		BoundaryValue value = _cycleWorkList[i];
 		void* object = GetContainerObject(value);
+		// 전개를 끝낸 생존 객체는 다음 감소 때 다시 등록한다. 네이티브 루트는
+		// 소유권 전환이 별도이므로 기존 큐를 유지한다. white 간선 해제보다 먼저 처리한다.
+		const VAR_TYPE type = value.GetType();
+		if (type != VAR_COROUTINE && type != VAR_ASYNC &&
+			GetCycleColorState(type, object) == CYCLE_COLOR_BLACK)
+			CancelCycleCandidate(type, object);
 		GetCycleColor(value.GetType(), object) = CYCLE_COLOR_NONE;
 		GetCycleScratchRefCount(value.GetType(), object) = 0;
 	}

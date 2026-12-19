@@ -41,6 +41,33 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void RetainedRing()
+{
+    CNeoVM vm;
+    std::vector<BoundaryValue> a;
+    for (int i = 0; i < 1024; ++i) a.push_back(List(vm));
+    for (size_t i = 0; i < a.size(); ++i) {
+        Check(a[i]._lst->InsertLast(&a[(i+1)%a.size()]), "link ring");
+        auto copy = a[i];
+        ++copy._lst->_refCount;
+        vm.Var_Release(&copy);
+    }
+    Check(vm.CollectCycles(false) == 21, "root budget");
+    Check(vm.CollectCycles(false) == 0 && Lists(vm) == 1024, "one graph walk");
+    for (auto& item : a) vm.Var_Release(&item);
+    Check(vm.CollectCycles(true) != 0 && Lists(vm) == 0, "requeue after last release");
+
+    auto x = List(vm), y = List(vm);
+    Check(x._lst->InsertLast(&x) && x._lst->InsertLast(&y) && y._lst->InsertLast(&y), "mixed");
+    vm.Var_Release(&x);
+    vm.CollectCycles(false);
+    Check(Lists(vm) == 1 && y._lst->_refCount == 2 && y._lst->_cycleState.IsQueued(y._lst),
+        "white-to-black releases create fresh tickets");
+    vm.Var_Release(&y);
+    vm.CollectCycles(true);
+    Check(Lists(vm) == 0, "last survivor");
+}
+
 void Failure()
 {
     int failures = 0;
@@ -81,6 +108,7 @@ void Destroy()
 }
 int main()
 {
+    RetainedRing();
     Failure();
     Destroy();
     std::puts("GC checks passed");
