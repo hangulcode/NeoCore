@@ -1566,6 +1566,7 @@ public:
 
 	void ThreadFunction();
 	void AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p);
+	void FinishAsync(AsyncInfo* p);
 	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* owner);
 	size_t DiscardOrphanedAsync(size_t limit);
 	void DiscardAsyncByWorker(AsyncCompletionQueue& queue);

@@ -295,7 +295,7 @@ public:
     }
 };
 
-void CheckOrphanedHttp(bool debug)
+void CheckOrphanedHttp(bool debug, bool captureRequest, bool late)
 {
     auto transport = std::make_shared<GatedTransport>();
     NeoCore::CompileOptions options;
@@ -307,10 +307,13 @@ void CheckOrphanedHttp(bool debug)
         import system;
         AsyncRequest barrier = null;
         int calls = 0;
-        export void Start() {
+        export void Start(bool capture) {
             AsyncRequest r = system.async_create();
             list<int> data = [42];
-            r.get(5000, "local", fn(bool ok, string text)->void { data[0] += 1; });
+            if (capture)
+                r.get(5000, "local", fn(bool ok, string text)->void { data[0] += 1; r.close(); });
+            else
+                r.get(5000, "local", fn(bool ok, string text)->void { data[0] += 1; });
         }
         export void Barrier() {
             barrier = system.async_create();
@@ -323,19 +326,24 @@ void CheckOrphanedHttp(bool debug)
     auto instance = program->CreateInstance(error);
     Require(instance && error.ok(), error.message);
     const auto base = NeoCore::GetAllocationStats();
-    for (int i = 0; i < 5; ++i) Require(instance->Call("Start").ok(), "submit local request");
+    for (int i = 0; i < 5; ++i)
+        Require(instance->Call("Start", {NeoCore::Scalar::Bool(captureRequest)}).ok(), "submit local request");
     transport->WaitForStart(1);
     Require(program->Call("Barrier").ok(), "submit live request");
-    instance.reset();
-    runtime->CollectGarbage(true);
-    Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 6, "keep unfinished requests");
+    if (late) {
+        instance.reset();
+        runtime->CollectGarbage(true);
+        Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 6, "keep unfinished requests");
+    }
     transport->Open();
     // 단일 전송 스레드가 마지막 요청에 진입하면 앞선 다섯 건은 모두 완료 큐에 있다.
     transport->WaitForStart(6);
-    Require(runtime->GetCollectionStats().HasPendingWork(), "report ready orphan work");
-    runtime->SetCollectionBudget(1);
-    runtime->CollectGarbage();
-    Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 5, "discard one request per work unit");
+    if (late) {
+        Require(runtime->GetCollectionStats().HasPendingWork(), "report ready orphan work");
+        runtime->SetCollectionBudget(1);
+        runtime->CollectGarbage();
+        Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 5, "discard one request per work unit");
+    } else instance.reset();
     runtime->CollectGarbage(true);
     auto after = NeoCore::GetAllocationStats();
     Require(after.asyncs == base.asyncs + 1 && after.lists == base.lists &&
@@ -401,7 +409,9 @@ int main()
             CheckDeferredLimits(debug);
             CheckTimeouts(debug);
             CheckHttp(debug);
-            CheckOrphanedHttp(debug);
+            CheckOrphanedHttp(debug, false, true);
+            CheckOrphanedHttp(debug, true, true);
+            CheckOrphanedHttp(debug, true, false);
             CheckIndirectHostEffects(debug);
         }
         CheckModuleDiagnostics();

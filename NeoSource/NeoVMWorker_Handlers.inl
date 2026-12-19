@@ -521,22 +521,18 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     {
         AsyncInfo* p = GetVM()->Pop_AsyncInfo(this);
         if (p == nullptr) break;
-        if (!EnsureStackRange(_iSP_VarsMax, 2))
-        {
-            GetVM()->Var_Release(&p->_LockReferance);
-			GetVM()->Var_Release(&p->_callback);
-			// EnsureStackRange redirected execution to the error opcode.
-			// Continue the loop so RunInternal reports the VM error.
-            return false;
-        }
+        // 프레임 준비에 실패하거나 예외가 발생해도 완료 큐의 참조는 반납한다.
+        auto finish = [this](AsyncInfo* request) { GetVM()->FinishAsync(request); };
+        std::unique_ptr<AsyncInfo, decltype(finish)> completion(p, finish);
+        if (!EnsureStackRange(_iSP_VarsMax, 2)) return false;
         // 비동기 완료 콜백의 void(bool, string) 계약은 고정이다. 호출 창은 비어 있으므로 바로 쓴다.
         VarInfo* window = GetStackFromBase(_iSP_VarsMax);
         for (int i = 0; i < 3; ++i) window[i]._int = 0;
         _iSP_Vars_Max2 = (std::max)(_iSP_Vars_Max2, _iSP_VarsMax + 3);
         window[1]._bl = p->_success;
         Var_SetStringA(ValueRef(window + 2, VAR_STRING), p->_resultValue);
-		BoundaryValue callback;
-		Move_DestNoRelease(&callback, &p->_callback);
+		// Call이 실행 참조를 얻을 때까지 요청이 클로저를 보유한다.
+		const BoundaryValue& callback = p->_callback;
 		const int callStackSize = m_pCallStack->size();
 		if (callback.GetType() == VAR_CLOSURE)
 			Call(callback._closure, 2, RETURN_DISCARD);
@@ -549,9 +545,6 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
             state._returnValue = resumeInfo.returnValue;
             (*m_pCallStack)[callStackSize]._ReturnIP |= FLAG_ASYNCWAIT;
         }
-		GetVM()->Var_Release(&p->_LockReferance);
-		GetVM()->Var_Release(&p->_callback);
-		GetVM()->Var_Release(&callback);
     }
     return false;
 }

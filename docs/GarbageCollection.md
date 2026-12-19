@@ -81,6 +81,12 @@ I/O or invoking script callbacks. Live instances keep their own callbacks
 until they call `wait()`. The host should continue regular collection after
 a scene change because responses may arrive later.
 
+A request can capture its own handle in its callback. Dispatch and disposal
+both release the stored callback before dropping the queue's reference to
+the request. A running callback owns its closure until it returns. A retained
+completed handle still reports completion on subsequent `wait()` calls, but
+the queue no longer keeps the handle or its captures alive.
+
 `HasPendingWork()` only covers object work. A previously emptied page can
 become eligible later when its hold time expires. Keep calling the collector
 every frame even when that predicate is false. Avoid draining the backlog in

@@ -1405,7 +1405,11 @@ static NEOS_FORCEINLINE bool IsCycleNativeRoot(VAR_TYPE type, void* object)
 	if (type == VAR_MODULE)
 		return true;
 	if (type == VAR_ASYNC)
-		return ((AsyncInfo*)object)->_state != ASYNC_READY;
+	{
+		const AsyncInfo* p = static_cast<AsyncInfo*>(object);
+		// 완료 상태는 wait() 재호출에도 유지한다. 큐 소유권이 끝나면 네이티브 루트도 해제한다.
+		return p->_state != ASYNC_READY && p->_LockReferance.GetType() == VAR_ASYNC;
+	}
 	return type == VAR_COROUTINE
 		&& (GetCycleColor(type, object) & CYCLE_COLOR_NATIVE_ROOT) != 0;
 }
@@ -2179,8 +2183,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 		break;
 	}
 	case VAR_ASYNC:
-		Var_Release(&owner._async->_LockReferance);
-		Var_Release(&owner._async->_callback);
+		FinishAsync(owner._async);
 		break;
 	case VAR_CLOSURE:
 	{
@@ -2399,12 +2402,33 @@ AsyncInfo* AsyncCompletionQueue::Pop()
 
 void CNeoVM::AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p)
 {
-	if (!owner->_asyncCompletions)
-		owner->_asyncCompletions = std::make_shared<AsyncCompletionQueue>();
-	p->_destination = owner->_asyncCompletions;
-	if (nullptr == _job)
-		_job = new std::thread(threadFunction, this);
-	_job_queue.Push(p);
+	try
+	{
+		if (!owner->_asyncCompletions)
+			owner->_asyncCompletions = std::make_shared<AsyncCompletionQueue>();
+		p->_destination = owner->_asyncCompletions;
+		if (nullptr == _job)
+			_job = new std::thread(threadFunction, this);
+		_job_queue.Push(p);
+	}
+	catch (...)
+	{
+		// 제출되지 않은 요청은 전송 스레드가 완료할 수 없으므로 여기서 보유 참조를 되돌린다.
+		p->_destination.reset();
+		p->_state = ASYNC_READY;
+		FinishAsync(p);
+		throw;
+	}
+}
+
+void CNeoVM::FinishAsync(AsyncInfo* p)
+{
+	// 콜백이 자기 요청을 캡처할 수 있다. 큐의 참조를 유지한 채 역참조부터 끊는다.
+	Var_Release(&p->_callback);
+	// 마지막 참조 해제 중 풀로 반납될 수 있으므로 요청 내부 슬롯을 통해 해제하지 않는다.
+	BoundaryValue hold = p->_LockReferance;
+	p->_LockReferance.ClearType();
+	Var_Release(&hold);
 }
 
 size_t CNeoVM::DiscardOrphanedAsync(size_t limit)
@@ -2418,7 +2442,7 @@ size_t CNeoVM::DiscardOrphanedAsync(size_t limit)
 			p = _orphanCompletions.Pop();
 			--_readyOrphans;
 		}
-		Var_Release(&p->_LockReferance);
+		FinishAsync(p);
 	}
 	return count;
 }
@@ -2431,7 +2455,7 @@ void CNeoVM::DiscardAsyncByWorker(AsyncCompletionQueue& queue)
 	}
 	// 분리 후 도착하는 완료 건은 고아 큐로 간다. 참조 해제는 잠금 밖에서 한다.
 	while (AsyncInfo* p = queue.Pop())
-		Var_Release(&p->_LockReferance);
+		FinishAsync(p);
 }
 
 AsyncInfo* CNeoVM::Pop_AsyncInfo(CNeoVMWorker* owner)
