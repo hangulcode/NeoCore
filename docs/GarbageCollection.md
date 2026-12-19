@@ -112,8 +112,9 @@ cleanup at the last reference.
    temporary references and returns the objects. Reversing this order could
    leave an unprocessed member pointing at recycled storage.
 6. Ordinary zero-count values normally drain an allocation-free destruction
-   stack immediately. Opting in places eligible containers on a separate
-   stack. The collector stores the current parent and slot separately so
+   stack immediately. Opting in places eligible containers in an allocation-free
+   FIFO queue so newer arrivals cannot indefinitely postpone older entries.
+   The collector stores the current parent and slot separately so
    that newly detached children cannot overwrite the parent's progress.
    Completed graph work and pending destruction take turns when both are
    available. Children detached by a cycle sweep can also enter this queue.
@@ -147,7 +148,7 @@ across a frame. The process-wide allocation totals have a different scope.
 | `objects` and `slots` | Gray visits and traversal positions. Retries can visit the same object again. Slot counts cover graph inspection, excluding sweep and destruction. |
 | `restarts` | Invalidated scans, including allocation rollback. |
 | `unreachable` | Objects committed for cycle reclamation. Some can still be pinned while a sweep is in progress. |
-| `destroyed` | Cumulative container destruction operations through the collector and destruction stacks. Scalar releases and pool page returns have separate lifetimes. |
+| `destroyed` | Cumulative container destruction operations through the collector and destruction queues. Scalar releases and pool page returns have separate lifetimes. |
 | `pendingCandidates` | Roots currently waiting in the intrusive queues. |
 | `inProgress` | An unfinished graph pass, including a pinned group or pending hold releases. |
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
@@ -418,3 +419,13 @@ and 507.4 (492.8–513.9). Both returned 1,200,000 rows in aggregate and
 reclaimed the two disconnected cycle members. Offsets +16 and +32.
 A separate 64-unit regression requires reclamation during ongoing reads and
 checks a last external release after black seeding.
+
+### Deferred queue fairness
+
+At a budget of 16, enqueue a parent holding a live child, then add 16 empty
+lists before each of 1,000 ordinary calls. The child lost the parent's
+reference in the first call with FIFO. With the former stack the reference
+remained until arrivals stopped. The test also checks allocation-free enqueue.
+Across 16,002 destructions including a final drain, the direct VM driver took
+374.9 (371.0–380.6) before and 383.7 (376.1–390.0) after. The ranges overlap.
+No bytecode executed. The synchronous destruction stack still drains depth first.

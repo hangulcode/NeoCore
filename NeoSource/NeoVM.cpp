@@ -1450,14 +1450,20 @@ static BoundaryValue MakeContainerVar(VAR_TYPE type, void* object)
 
 // 후보 링크를 파괴 스택으로 넘겨 해제 중에는 스택 확장 할당이 필요 없다.
 template<typename T>
+static void LinkDestroy(T* p, const BoundaryValue& next)
+{
+	p->_cycleState._destroyNext = GetContainerObject(next);
+	p->_cycleState._destroyNextType = next.GetType();
+}
+
+template<typename T>
 static bool PushDestroy(T* p, const BoundaryValue& head)
 {
 	auto& state = p->_cycleState;
 	if (state._destroying) return false;
 	assert(!state.IsQueued(p));
 	state._destroying = true;
-	state._destroyNext = GetContainerObject(head);
-	state._destroyNextType = head.GetType();
+	LinkDestroy(p, head);
 	return true;
 }
 
@@ -1515,14 +1521,14 @@ void CNeoVM::DestroyOne(BoundaryValue next)
 void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
 {
 	// 참조 수가 0이 된 일반 객체는 기본적으로 동기 해제한다. 호스트가 지연을
-	// 선택했거나 순환 그룹에서 떨어진 자식만 별도 스택으로 넘긴다. 워커, 코루틴,
+	// 선택했거나 순환 그룹에서 떨어진 자식만 별도 FIFO로 넘긴다. 워커, 코루틴,
 	// 비동기 객체는 외부 수명 전환과 맞물리므로 지연 대상으로 등록하지 않는다.
 	const VAR_TYPE type = value.GetType();
 	const bool defer = !_isTearingDown && (_deferDestruction || Sweeping()) &&
 		(type == VAR_MAP || type == VAR_LIST || type == VAR_SET || type == VAR_CLOSURE);
 	if (_bDrainingDestroyQueue || defer)
 	{
-		BoundaryValue& head = defer ? _deferredHead : _destroyHead;
+		const BoundaryValue head = defer ? BoundaryValue() : _destroyHead;
 		CancelCycleCandidate(value.GetType(), GetContainerObject(value));
 		bool pushed = false;
 		switch (value.GetType())
@@ -1538,8 +1544,23 @@ void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
 		}
 		// 후보를 먼저 분리해야 같은 링크를 다음 파괴 대상에 안전하게 쓸 수 있다.
 		if (!pushed) return;
-		head = value;
-		if (defer) ++_collectionStats.pendingDestruction;
+		if (!defer)
+		{
+			_destroyHead = value;
+			return;
+		}
+		// 새 노드의 다음 링크는 비어 있다. 이전 꼬리가 가리키는 타입만 선택한다.
+		switch (_deferredTail.GetType())
+		{
+		case VAR_NONE:    _deferredHead = value; break;
+		case VAR_MAP:     LinkDestroy(_deferredTail._tbl, value); break;
+		case VAR_LIST:    LinkDestroy(_deferredTail._lst, value); break;
+		case VAR_SET:     LinkDestroy(_deferredTail._set, value); break;
+		case VAR_CLOSURE: LinkDestroy(_deferredTail._closure, value); break;
+		default: assert(false); return;
+		}
+		_deferredTail = value;
+		++_collectionStats.pendingDestruction;
 		return;
 	}
 	VMFlagScope draining(_bDrainingDestroyQueue);
@@ -2191,15 +2212,19 @@ void CNeoVM::FinishSweep(size_t& work)
 	_cycleWorkList.clear();
 }
 
-// 부모를 처리하는 도중에 자식이나 다른 호스트 값이 스택에 추가될 수 있다.
-// 중단한 부모는 스택 밖에 따로 두므로 새 항목이 그 부모의 커서를 물려받지 않는다.
+// 부모를 처리하는 도중에 자식이나 다른 호스트 값이 큐에 추가될 수 있다.
+// 중단한 부모는 큐 밖에 따로 두므로 새 항목이 그 부모의 커서를 물려받지 않는다.
 // pendingDestruction은 현재 처리 중인 부모까지 포함하며 실제 반환 직전에만 줄인다.
 void CNeoVM::DrainDeferred(size_t& work)
 {
 	while (work && _collectionStats.pendingDestruction)
 	{
 		if (_deferredOwner.GetType() == VAR_NONE)
+		{
 			_deferredOwner = TakeDestroyHead(_deferredHead);
+			// 마지막 부모가 자식을 놓기 전에 빈 큐로 바꿔야 자식이 새 머리가 된다.
+			if (_deferredHead.GetType() == VAR_NONE) _deferredTail.ClearType();
+		}
 		if (!ReleaseSlice(_deferredOwner, _deferredSlot, work)) return;
 		if (work) --work;
 		BoundaryValue value = _deferredOwner;

@@ -159,6 +159,29 @@ void FailedContinuation()
     Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "retry after continuation");
 }
 
+void DeferredOrder()
+{
+    CNeoVM vm;
+    vm.SetDeferredDestruction(true);
+    vm.SetCollectionBudget(16);
+    auto parent = List(vm), child = List(vm);
+    Check(parent._lst->InsertLast(&child), "oldest reference");
+    vm.Var_Release(&parent);
+    for (int frame = 0; frame < 1000; ++frame) {
+        for (int i = 0; i < 16; ++i) {
+            auto next = List(vm);
+            failAfter = 0;
+            vm.Var_Release(&next);
+            failAfter = -1;
+        }
+        vm.CollectCycles(false);
+        Check(child._lst->_refCount == 1, "new arrivals cannot starve older releases");
+    }
+    vm.Var_Release(&child);
+    vm.CollectCycles(true);
+    Check(!Lists(vm) && vm.GetCollectionStats().destroyed == 16002, "each owner destroyed once");
+}
+
 void Deferred()
 {
     CNeoVM vm;
@@ -506,6 +529,7 @@ int main()
     FailedContinuation();
     ReadDuringPass();
     ChangedGraph();
+    DeferredOrder();
     Deferred();
     SweepLifetime();
     DefaultSlices();

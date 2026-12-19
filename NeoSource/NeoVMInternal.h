@@ -1355,8 +1355,8 @@ private:
 	// 컨테이너 파괴는 자식 Var_Release 로 다시 컨테이너 파괴를 유발한다. 호출 스택 대신
 	// 이 대기열을 깊이 우선으로 비워서, 깊은 트리와 순환 모두 안전하게 처리한다.
 	BoundaryValue _destroyHead;
-	// 즉시 파괴 스택과 분리한다. 새 객체를 해제해도 중단된 부모의 위치가 바뀌지 않는다.
-	BoundaryValue _deferredHead, _deferredOwner;
+	// 지연 파괴는 먼저 등록된 객체부터 꺼낸다. 중단된 부모는 큐 밖에서 이어 간다.
+	BoundaryValue _deferredHead, _deferredTail, _deferredOwner;
 	size_t _deferredSlot = 0;
 	bool _deferDestruction = false;
 	bool _preferGraph = false;
