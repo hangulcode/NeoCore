@@ -691,6 +691,21 @@ int main()
         const bool debug = mode != 0;
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
+        ExpectInt(R"(
+export int Probe(){
+    array<int> a=array<int>(4,3);a.fill(9007199254740993);
+    if(a.find(9007199254740993)!=0 || a.contains(9007199254740992))return -1;
+    array32<float> b=array32<float>(2);b.fill(0.1);
+    if(b.contains(0.1)||b.find(b[1])!=0)return -2;
+    array32<int> c=array32<int>(2);c.fill(-2147483648);
+    if(c.find(-2147483648)!=0 || c.contains(2147483648))return -3;
+    array<bool> d=array<bool>(9);d.fill(true);d.resize(10);
+    if(d.find(false)!=9)return -4;
+    array<Vector3> v=array<Vector3>(2,Vector3(1,2,3));v.fill(v[1]);v[1]=Vector3();
+    if(v.find(Vector3())!=1 || !v.contains(Vector3(1,2,3)))return -5;
+    a.resize(5);return a[4]==3 ? 1 : -6;
+}
+)", 1, "array fill and search preserve widths, saved fills and vector ownership", debug);
         CheckListIndexDiagnostics(debug);
         CheckOperatorDiagnostics(debug);
         CheckAssignmentOrder(debug);

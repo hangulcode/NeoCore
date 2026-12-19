@@ -414,6 +414,14 @@ as described above. Property hosts no longer sweep their scratch window; a host
 getter or setter must not leave owned values in VM stack slots. No performance
 claim is made for this storage migration without a fresh paired benchmark.
 
+## Collection execution
+
+Array search and fill select the storage representation once per call.
+Search compares expanded values, preserving 64-bit integer precision and
+the distinction between a float32 value and its unrounded input. Fill checks
+and converts its argument once and retains shared vectors across replacement.
+It leaves the constructor's fill value intact for subsequent growth.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

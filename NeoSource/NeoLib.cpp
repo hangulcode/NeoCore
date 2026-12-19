@@ -366,34 +366,63 @@ struct neo_libs
 		if (a.IsNumber() && b.IsNumber()) return a.GetFloatNumber() == b.GetFloatNumber();
 		return pN->CompareEQRare(a, b);
 	}
+	// 검색값은 배열의 저장 폭으로 좁히지 않는다. 특히 float32는 읽을 때와 같이 확장해서 비교한다.
+	template<class T, class U>
+	static int FindNumber(const T* data, int count, U needle)
+	{
+		for (int i = 0; i < count; ++i)
+			if (data[i] == needle) return i;
+		return -1;
+	}
+	template<int N>
+	static int FindVector(const ArrayInfo& array, ValueRef needle)
+	{
+		if (needle.VectorComponentCount() != N) return -1;
+		float components[N];
+		needle.CopyVectorComponents<N>(components);
+		for (int i = 0; i < array._count; ++i)
+		{
+			const VarInfo& item = array.VectorValues()[i];
+			const float* v = N == 2 ? item._vecXY : item._vec->v;
+			int j = 0;
+			while (j < N && v[j] == components[j]) ++j;
+			if (j == N) return i;
+		}
+		return -1;
+	}
 	static int SequenceFind(CNeoVMWorker* pN, ValueRef pVar, ValueRef value)
 	{
 		if (pVar.GetType() == VAR_LIST)
 		{
 			ListInfo* list = pVar->_lst;
 			for (int i = 0; i < list->GetCount(); ++i)
-				if (CollectionValueEquals(pN, list->GetValue(i), value)) return i;
+				if (CollectionValueEquals(pN, list->_Bucket + i, value)) return i;
+			return -1;
 		}
-		else
+		const ArrayInfo& a = *pVar->_array;
+		switch (a._elementType)
 		{
-			ArrayInfo* array = pVar->_array;
-			BoundaryValue item;
-			for (int i = 0; i < array->_count; ++i)
-			{
-				ValueRef candidate = &item;
-				switch (array->_elementType)
-				{
-				case NeoArrayElementType::Bool: item = BoundaryValue(VAR_BOOL); item._bl = array->GetBool(i); break;
-				case NeoArrayElementType::Int: item = BoundaryValue(VAR_INT); item._int = array->IntData()[i]; break;
-				case NeoArrayElementType::Float: item = BoundaryValue(VAR_FLOAT); item._float = array->FloatData()[i]; break;
-				case NeoArrayElementType::Vector2:
-				case NeoArrayElementType::Vector3:
-				case NeoArrayElementType::Vector4: candidate = array->VectorAt(i); break;
-				case NeoArrayElementType::Int32: item = BoundaryValue(VAR_INT); item._int = array->Int32Data()[i]; break;
-				case NeoArrayElementType::Float32: item = BoundaryValue(VAR_FLOAT); item._float = array->Float32Data()[i]; break;
-				}
-				if (CollectionValueEquals(pN, candidate, value)) return i;
-			}
+		case NeoArrayElementType::Bool:
+			if (value.GetType() == VAR_BOOL)
+				for (int i = 0; i < a._count; ++i)
+					if (a.GetBool(i) == value->_bl) return i;
+			break;
+		case NeoArrayElementType::Int:
+			if (value.GetType() == VAR_INT) return FindNumber(a.IntData(), a._count, value->_int);
+			if (value.GetType() == VAR_FLOAT) return FindNumber(a.IntData(), a._count, value->_float);
+			break;
+		case NeoArrayElementType::Float:
+			if (value.IsNumber()) return FindNumber(a.FloatData(), a._count, value.GetFloatNumber());
+			break;
+		case NeoArrayElementType::Vector2: return FindVector<2>(a, value);
+		case NeoArrayElementType::Vector3: return FindVector<3>(a, value);
+		case NeoArrayElementType::Vector4: return FindVector<4>(a, value);
+		case NeoArrayElementType::Int32:
+			if (value.IsNumber()) return FindNumber(a.Int32Data(), a._count, value.GetFloatNumber());
+			break;
+		case NeoArrayElementType::Float32:
+			if (value.IsNumber()) return FindNumber(a.Float32Data(), a._count, value.GetFloatNumber());
+			break;
 		}
 		return -1;
 	}
@@ -487,7 +516,7 @@ struct neo_libs
 		}
 		HeldValue held(pN, value);
 		// 기존 원소만 바꾸며, resize가 사용할 생성 시 초기값은 보존한다.
-		for (int i = 0; i < array->_count; ++i) array->AssignValue(i, &held.value);
+		array->FillChecked(held.value);
 		pN->ReturnValue();
 		return true;
 	}
