@@ -679,7 +679,7 @@ public:
                 CollectEditorHints(current, "", *enumHints);
                 for (const Import& import : current.imports)
                     if (!import.builtin && import.target < units_.size())
-                        CollectEditorHints(*units_[import.target], import.alias + ".", *enumHints, &current);
+                        CollectEditorHints(*units_[import.target], import.alias + ".", *enumHints, &current, import.name);
                 if (current.editorError) throw *current.editorError;
             }
         }
@@ -867,7 +867,7 @@ private:
     }
 
     static void CollectEditorHints(const Unit& unit, const std::string& prefix, ModuleEnumHints& hints,
-        const Unit* current = nullptr)
+        const Unit* current = nullptr, const std::string& moduleName = {})
     {
         EditorAliases aliases;
         if (current)
@@ -888,6 +888,12 @@ private:
             else
             {
                 hints.functionResults[name] = type;
+                if (current && hints.collectFunctionLocations)
+                {
+                    auto first = d.first;
+                    while (first && (At(unit.tokens, first - 1, "public") || At(unit.tokens, first - 1, "export"))) --first;
+                    hints.functionLocations.emplace(name, std::make_pair(moduleName, unit.tokens[first].begin));
+                }
                 std::vector<std::string> parameters;
                 if (EditorParameters(unit, prefix, aliases, d.second + 2, parameters))
                     hints.functionParameters[name] = std::move(parameters);

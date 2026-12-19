@@ -13,6 +13,18 @@ that is not in the table (or in the host schema) is a compile-time error.
 Language operations and constructors are checked by
 [NeoCoreCompiler.cpp](../NeoSource/NeoCoreCompiler.cpp).
 
+The last argument of each `NEOCORE_API` entry is a short English description
+for completion. Use `\n` for extra lines about units, ranges or failure cases.
+Only the editor builds the description lookup table. Script compilation does
+not extract comments or serialize help text into the program image.
+
+For a user function, put one standalone `//` or `///` comment immediately above
+the declaration. Only the nearest line counts. In that comment, `\n` starts a
+new display line and `\\n` displays a literal `\n`. An editor can call
+`EditorFunctionDescription` on the selected item's source and declaration
+offset. For imports, opt in with `ModuleEnumHints::collectFunctionLocations`
+and use the corresponding module's source from the same revision.
+
 Signatures can declare trailing constant defaults, such as `bool ignoreCase = false`.
 The compiler supplies those arguments before emitting the call; native bodies receive
 the full argument list and do not implement default selection. `regex_match`,

@@ -19,7 +19,7 @@ struct ApiTableEntry
 
 // 본체 열은 런타임(NeoLib.cpp)이 같은 표에서 따로 읽는다. 여기서는 서명만 쓴다.
 const ApiTableEntry apiTable[] = {
-#define NEOCORE_API(owner, declaration, flags, body) { owner, declaration, static_cast<std::uint32_t>(flags) },
+#define NEOCORE_API(owner, declaration, flags, body, description) { owner, declaration, static_cast<std::uint32_t>(flags) },
 #include "NeoCoreApiTable.inc"
 #undef NEOCORE_API
 };

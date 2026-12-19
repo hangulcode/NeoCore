@@ -83,12 +83,15 @@ struct ModuleEnumHints
     std::string sourceName;
     std::map<std::string, std::vector<std::string>> members;
     std::map<std::string, std::string> functionResults;
+    // 편집기가 요청한 경우에만 공개 함수의 모듈 이름과 선언 위치를 기록한다.
+    bool collectFunctionLocations = false;
+    std::map<std::string, std::pair<std::string, std::size_t>> functionLocations;
     std::map<std::string, std::vector<std::string>> functionParameters;
     std::map<std::string, std::map<std::string, std::string>> structures;
     std::map<std::string, std::string> globals;
     void Clear()
     {
-        members.clear(); functionResults.clear(); functionParameters.clear();
+        members.clear(); functionResults.clear(); functionParameters.clear(); functionLocations.clear();
         structures.clear(); globals.clear();
     }
 };

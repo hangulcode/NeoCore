@@ -49,6 +49,7 @@ struct StaticDeclaration
     std::vector<std::string> parameters;
     std::size_t offset = 0;
     bool function = false;
+    std::size_t declarationStart = std::string::npos;
 };
 
 // 단독 CR만 LF로 바꿔 토큰과 원본의 바이트 위치를 같게 유지한다. 필요할 때만 storage를 쓴다.
@@ -79,7 +80,10 @@ struct StaticEditorInputs
     const std::map<std::string, std::vector<std::string>>* predefinedEnums = nullptr;
 };
 
-// 후보 종류의 값은 LSP CompletionItemKind와 같다. 모든 글자는 결과가 직접 소유한다.
+// 요청한 선언 바로 위의 한 줄만 읽는다. start는 분석 당시 원본의 바이트 위치다.
+std::string EditorFunctionDescription(const std::string& source, std::size_t start);
+
+// 후보 종류의 값은 LSP CompletionItemKind와 같다. 내장 설명은 정적 문자열이다.
 struct StaticEditorItem
 {
     enum Kind { Function = 3, Field = 5, Variable = 6, Module = 9, Property = 10,
@@ -87,6 +91,10 @@ struct StaticEditorItem
     Kind kind = Function;
     std::string name, detail;
     std::vector<std::string> parameters;
+    const char* description = nullptr;
+    std::uint32_t hostBinding = 0;
+    std::size_t declarationStart = std::string::npos;
+    std::string moduleName; // 빈 값이면 현재 문서, 아니면 별칭을 풀어낸 import 이름
 };
 
 struct StaticEditorContext

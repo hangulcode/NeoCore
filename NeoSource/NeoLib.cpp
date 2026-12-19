@@ -2439,7 +2439,7 @@ typedef bool(*TYPE_NeoLib)(CNeoVMWorker* pN, ValueRef pVar, short args);
 // 내장 API 본체 표. 선언 표(NeoCoreApiTable.inc)와 같은 줄에서 만들어지므로 번호가 NeoCore::CoreApi() 와 같다.
 // 이름으로 찾는 표는 없다. 컴파일러가 서명으로 검사한 호출만 이미지의 연결 이름을 거쳐 이 번호로 들어온다.
 static const TYPE_NeoLib g_sApiBodies[] = {
-#define NEOCORE_API(owner, declaration, flags, body) body,
+#define NEOCORE_API(owner, declaration, flags, body, description) body,
 #include "NeoCoreApiTable.inc"
 #undef NEOCORE_API
 };

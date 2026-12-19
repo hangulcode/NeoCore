@@ -28,6 +28,26 @@ static std::string Detail(const StaticEditorContext& result, const std::string& 
     return "";
 }
 
+static void Descriptions()
+{
+    const auto builtin = Query("import math; math.ColorAR");
+    Check(builtin.candidates.size() == 1 && builtin.candidates.front().description &&
+        std::string(builtin.candidates.front().description).find('\n') != std::string::npos, "builtin line break");
+    const std::string prefix = "// ignored\r\n  /// Line 1\\nLine 2 \\\\n  \r\n\t";
+    const auto source = prefix + "public\nint\nExample(int n) {return n;}\nExamp";
+    const auto local = Query(source);
+    Check(local.candidates.size() == 1 && !local.candidates.front().description &&
+        local.candidates.front().declarationStart == prefix.size(), "defer user text");
+    Check(EditorFunctionDescription(source, local.candidates.front().declarationStart) == "Line 1\nLine 2 \\n",
+        "single comment with escapes");
+    for (std::string before : {"", "//   \n", "// \\n  \n", "// Title\n\n", "/* text */\n", "int x; // note\n", "// Title\nint x; "})
+        Check(EditorFunctionDescription(before + "void F(){}", before.size()).empty(), "no description: " + before);
+    Check(EditorFunctionDescription("\xef\xbb\xbf// note\n", 11) == "note", "first line with BOM");
+    const std::string path = "// \\\\server\\data\r";
+    Check(EditorFunctionDescription(path, path.size()) == "\\\\server\\data", "preserve unrelated escapes");
+    Check(EditorFunctionDescription("", std::string::npos).empty(), "invalid offset");
+}
+
 static void Receivers()
 {
     for (const auto& example : std::vector<std::pair<std::string, std::string>>{
@@ -169,6 +189,11 @@ static void Modules()
         return true;
     };
     Check(BundleModules(prefix, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints), error.message);
+    Check(hints.functionLocations.empty(), "no locations by default");
+    hints.collectFunctionLocations = true;
+    Check(BundleModules(prefix, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints), error.message);
+    Check(hints.functionLocations.size() == 1 && hints.functionLocations.at("p.IDs").first == "labels",
+        "only public functions from the original import");
     const auto items = Query(prefix + "p.", false, inputs);
     Check(items.candidates.size() == 3 && Detail(items, "Private").empty() && !Detail(items, "Label").empty(), "public only");
     Check(Query(prefix + "p.IDs(", true, inputs).signature.detail == "list<int> p.IDs(int limit = 10)", "default");
@@ -287,7 +312,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Receivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

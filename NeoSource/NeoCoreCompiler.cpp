@@ -5968,6 +5968,9 @@ static void ScanStaticDeclarations(const std::string& source, const std::vector<
         declaration.function = tokens[name + 1].text == "(";
         if (declaration.function)
         {
+            auto first = i;
+            while (first && (tokens[first - 1].text == "public" || tokens[first - 1].text == "export")) --first;
+            declaration.declarationStart = tokens[first].begin;
             std::size_t parameter = name + 2;
             bool complete = false;
             while (parameter < tokens.size())
@@ -6195,7 +6198,11 @@ struct StaticEditorDocument::State
         const auto end = begin + member.identifier.size();
         if (end < source.size() && std::string(";,)}\r\n").find(source[end]) == std::string::npos) return false;
         for (auto& d : member.declarations)
+        {
             if (d.offset >= end) d.offset = d.offset - member.identifier.size() + name.size();
+            if (d.declarationStart != std::string::npos && d.declarationStart >= end)
+                d.declarationStart = d.declarationStart - member.identifier.size() + name.size();
+        }
         member.identifier = std::move(name);
         return true;
     }

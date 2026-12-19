@@ -381,7 +381,7 @@ range loops, `foreach`, returns, and checked library calls. String, regex, UTC t
 TimeSpan, Stopwatch, HTTP requests, and script coroutines have explicit signatures.
 
 Built-in APIs use one signature model. `NeoCoreApiTable.inc` declares each API once
-(`NEOCORE_API(owner, "result name(params)", flags, body)`); type variables `Self`,
+(`NEOCORE_API(owner, "result name(params)", flags, body, description)`). Type variables `Self`,
 `T`, `K` and `V` are filled from the receiver type. The checker resolves a method by
 receiver type and name, or a module function by `module.name`, and reports
 argument-count, type and `out` errors from the declaration. Host bindings are

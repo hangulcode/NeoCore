@@ -5,9 +5,57 @@
 
 namespace NeoCore
 {
+std::string EditorFunctionDescription(const std::string& source, std::size_t start)
+{
+    // 선언의 첫 줄에 앞선 코드가 있거나 직전 줄이 독립된 // 주석이 아니면 연결하지 않는다.
+    if (start > source.size()) return {};
+    while (start && (source[start - 1] == ' ' || source[start - 1] == '\t')) --start;
+    if (!start || (source[start - 1] != '\n' && source[start - 1] != '\r')) return {};
+    auto end = start - 1;
+    if (source[end] == '\n' && end && source[end - 1] == '\r') --end;
+    const auto newline = end ? source.find_last_of("\r\n", end - 1) : std::string::npos;
+    auto pos = newline == std::string::npos ? 0 : newline + 1;
+    if (pos == 0 && source.compare(0, 3, "\xef\xbb\xbf") == 0) pos = 3;
+    while (pos < end && (source[pos] == ' ' || source[pos] == '\t')) ++pos;
+    if (source.compare(pos, 2, "//") != 0) return {};
+    pos += 2;
+    if (pos < end && source[pos] == '/') ++pos;
+
+    // \n은 줄바꿈, \\n은 문자 그대로 표시한다. 다른 이스케이프는 해석하지 않는다.
+    std::string text;
+    for (; pos < end; ++pos)
+    {
+        if (source[pos] == '\\' && pos + 1 < end)
+        {
+            if (source[pos + 1] == 'n') { text += '\n'; ++pos; continue; }
+            if (source[pos + 1] == '\\' && pos + 2 < end && source[pos + 2] == 'n')
+            {
+                text += "\\n";
+                pos += 2;
+                continue;
+            }
+        }
+        text += source[pos];
+    }
+    const auto first = text.find_first_not_of(" \t\r\n");
+    if (first == std::string::npos) return {};
+    return text.substr(first, text.find_last_not_of(" \t\r\n") - first + 1);
+}
+
 namespace
 {
 using Item = StaticEditorItem;
+
+// 내장 본체와 같은 색인을 쓴다. 편집기를 사용하지 않는 실행에서는 설명을 만들지 않는다.
+static const char* BuiltinDescription(const ApiDeclaration& api)
+{
+    static const char* const descriptions[] = {
+#define NEOCORE_API(owner, declaration, flags, body, description) description,
+#include "NeoCoreApiTable.inc"
+#undef NEOCORE_API
+    };
+    return descriptions[api.index];
+}
 
 static bool Identifier(const std::string& word)
 {
@@ -101,26 +149,32 @@ struct Results
     {
         return signature ? name == filter : name.compare(0, filter.size(), filter) == 0;
     }
-    void Add(Item::Kind kind, const std::string& name, const std::string& detail,
+    // 실제로 추가한 후보에만 설명 출처를 연결한다. 인자 안내에는 필요 없다.
+    Item* Add(Item::Kind kind, const std::string& name, const std::string& detail,
         const std::vector<std::string>& parameters = {})
     {
-        if (!Wants(name) || (signature && kind != Item::Function)) return;
+        if (!Wants(name) || (signature && kind != Item::Function)) return nullptr;
         if (!signature && context.identifier == name && kind != Item::Keyword && kind != Item::Module &&
             (context.hover.empty() || kind == Item::Variable)) context.hover = detail;
-        if (!seen.insert(name).second) return;
+        if (!seen.insert(name).second) return nullptr;
         Item item;
         item.kind = kind; item.name = name; item.detail = detail; item.parameters = parameters;
-        if (signature) context.signature = std::move(item);
-        else context.candidates.push_back(std::move(item));
+        if (signature)
+        {
+            context.signature = std::move(item);
+            return nullptr;
+        }
+        context.candidates.push_back(std::move(item));
+        return &context.candidates.back();
     }
-    void Function(const std::string& owner, const std::string& name, const std::string& result,
+    Item* Function(const std::string& owner, const std::string& name, const std::string& result,
         const std::vector<std::string>& parameters, const std::string& generic = "")
     {
-        if (!Wants(name)) return;
+        if (!Wants(name)) return nullptr;
         std::string detail = (result.empty() ? "" : result + " ") + Qualified(owner, name) + generic + "(";
         for (std::size_t i = 0; i < parameters.size(); ++i)
             detail += (i ? ", " : "") + parameters[i];
-        Add(Item::Function, name, detail + ")", parameters);
+        return Add(Item::Function, name, detail + ")", parameters);
     }
     void CollectionConstructor(const TypeRegistry& types, TypeId id)
     {
@@ -176,8 +230,9 @@ struct Results
             for (std::size_t i = 0; i < api.parameters.size(); ++i)
                 parameters.push_back(FormatApiParameter(api.parameters[i], TypeName(types, bound.parameters[i])));
             if (api.Is(ApiVariadic)) parameters.push_back("...");
-            Function(owner, api.name, bound.result == InvalidType ? FormatApiType(api.result) : TypeName(types, bound.result),
-                parameters, api.typeParameters);
+            const auto result = bound.result == InvalidType ? FormatApiType(api.result) : TypeName(types, bound.result);
+            if (auto* item = Function(owner, api.name, result, parameters, api.typeParameters))
+                item->description = BuiltinDescription(api);
         }
     }
     void Imported(const ModuleEnumHints& symbols, const std::string& owner)
@@ -193,7 +248,13 @@ struct Results
         {
             if (f.first.compare(0, prefix.size(), prefix) != 0) continue;
             const auto type = symbols.functionResults.find(f.first);
-            if (type != symbols.functionResults.end()) Function(owner, f.first.substr(prefix.size()), type->second, f.second);
+            if (type == symbols.functionResults.end()) continue;
+            auto* item = Function(owner, f.first.substr(prefix.size()), type->second, f.second);
+            if (!item || symbols.functionLocations.empty()) continue;
+            const auto location = symbols.functionLocations.find(f.first);
+            if (location == symbols.functionLocations.end()) continue;
+            item->moduleName = location->second.first;
+            item->declarationStart = location->second.second;
         }
     }
     void HostMembers(const HostSchema& schema, TypeId id, const std::string& path)
@@ -204,7 +265,10 @@ struct Results
         {
             if (method.ownerType != id || !Wants(method.name)) continue;
             if (method.kind == HostBindingKind::Getter)
-                Add(Item::Property, method.name, TypeName(types, method.returnType) + " " + Qualified(owner, method.name));
+            {
+                const auto detail = TypeName(types, method.returnType) + " " + Qualified(owner, method.name);
+                if (auto* item = Add(Item::Property, method.name, detail)) item->hostBinding = method.id;
+            }
             if (method.kind != HostBindingKind::Method) continue;
             std::vector<std::string> parameters;
             const auto first = method.parameters.size() - method.parameterDefaults.size();
@@ -217,18 +281,38 @@ struct Results
                 if (i >= first) p += " = " + method.parameterDefaults[i - first];
                 parameters.push_back(std::move(p));
             }
-            Function(owner, method.name, TypeName(types, method.returnType), parameters);
+            if (auto* item = Function(owner, method.name, TypeName(types, method.returnType), parameters))
+                item->hostBinding = method.id;
         }
     }
     void Globals()
     {
-        static const char* keywords[] = {
-            "int", "float", "bool", "string", "void", "struct", "enum", "fn", "list", "map", "array", "array32", "set",
-            "Vector2", "Vector3", "Vector4", "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult",
-            "export", "if", "else", "switch", "case", "default", "while", "for", "foreach", "in", "continue", "break", "return",
-            "true", "false", "null", "import", "public", "const", "yield", "sleep"
+        struct KeywordHelp { const char* name; const char* description; };
+        static const KeywordHelp keywords[] = {
+            {"int", "Converts a value to a signed 64-bit integer. Fractional digits are truncated."},
+            {"float", "Converts a value to a 64-bit floating-point number."},
+            {"bool", nullptr},
+            {"string", "Converts a scalar value to text."},
+            {"void", nullptr}, {"struct", nullptr}, {"enum", nullptr}, {"fn", nullptr},
+            {"list", "Stores elements in order, indexed from zero."},
+            {"map", "Associates unique keys with values. Reading a missing key raises an error."},
+            {"array", "Creates a typed array with the given size and optional fill value."},
+            {"array32", "Creates a compact array with 32-bit elements and an optional fill value."},
+            {"set", "Creates a set of unique values, optionally from a list."},
+            {"Vector2", "Creates a 2D vector. The empty constructor returns the zero vector."},
+            {"Vector3", "Creates a 3D vector. The empty constructor returns the zero vector."},
+            {"Vector4", "Creates a four-component vector. The empty constructor returns the zero vector."},
+            {"Quaternion", "Creates a rotation in w, x, y, z order. The empty constructor returns the identity."},
+            {"TimeSpan", nullptr}, {"Stopwatch", nullptr}, {"AsyncRequest", nullptr}, {"JobPool", nullptr},
+            {"JobResult", nullptr}, {"export", nullptr}, {"if", nullptr}, {"else", nullptr},
+            {"switch", nullptr}, {"case", nullptr}, {"default", nullptr}, {"while", nullptr},
+            {"for", nullptr}, {"foreach", nullptr}, {"in", nullptr}, {"continue", nullptr},
+            {"break", nullptr}, {"return", nullptr}, {"true", nullptr}, {"false", nullptr}, {"null", nullptr},
+            {"import", nullptr}, {"public", nullptr}, {"const", nullptr}, {"yield", nullptr},
+            {"sleep", "Suspends execution for the specified number of milliseconds."},
         };
-        for (const auto* keyword : keywords) Add(Item::Keyword, keyword, "NeoCore keyword");
+        for (const auto& entry : keywords)
+            if (auto* item = Add(Item::Keyword, entry.name, "NeoCore keyword")) item->description = entry.description;
         Function("", "string", "string", {"number/bool/string/enum/null value"});
         Function("", "int", "int", {"number/bool/string/enum value"});
         Function("", "float", "float", {"number/bool/string value"});
@@ -238,7 +322,10 @@ struct Results
         Function("", "Vector4", "Vector4", {"float x", "float y", "float z", "float w"});
         Function("", "Quaternion", "Quaternion", {"float w", "float x", "float y", "float z"});
         for (const auto& d : context.declarations)
-            if (d.function) Function("", d.name, d.type, d.parameters);
+        {
+            if (!d.function) continue;
+            if (auto* item = Function("", d.name, d.type, d.parameters)) item->declarationStart = d.declarationStart;
+        }
         if (signature) return;
         for (const auto& api : CoreApi())
             if (IsCoreApiModule(api.owner)) Add(Item::Module, api.owner, "NeoCore module");
