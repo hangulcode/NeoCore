@@ -1,4 +1,4 @@
-# NeoCore in Unity
+﻿# NeoCore in Unity
 
 Use the typed [Unity package](../Unity/com.neocore.unity) and
 [bridge build instructions](../Unity/NeoCore/README.md). Scripts use `.nc`.
@@ -59,6 +59,9 @@ The [basic demo](../Unity/com.neocore.unity/Samples~/Basic/NeoCoreDemo.cs)
 sets a work budget and calls `CollectGarbage()` once per frame. On shutdown
 it calls `CollectGarbage(true)` after releasing the instance. The method
 returns `void` and throws `InvalidOperationException` on a native failure.
+Once the instance is released, the demo detaches the program handle and
+disposes it in `finally` even if collection throws. The error still reaches
+the caller. A later `OnDestroy` can safely follow `OnDisable`.
 `Program.HasPendingCollection` includes suspended work. Continue calling the
 collector on idle frames so the pool can return pages after the hold period.
 The sample also opts into deferred destruction. The default
@@ -164,3 +167,19 @@ C ABI smoke and managed P/Invoke tests run without a Unity Editor license.
 reload in an installed, licensed Editor. A successful native/managed check alone
 does not certify PlayMode or every mobile device. See the bridge README for
 available platform scripts and observed validation.
+
+### Basic demo teardown check
+
+The native bridge passed the C, boundary and integration tests in Debug and
+Release. The managed smoke test used platform stubs. A simulated native
+failure from the collector propagated an exception, with both fields cleared
+and the program disposed. Repeating shutdown succeeded. The PlayMode smoke
+now cycles the enabled state as well. An Editor run remains unverified.
+
+For the success path, the two optimized managed demo versions shared the same
+Windows x64 Release plugin (IPO off), actual demo script and Unity API stubs.
+Timing 32 disables per trial, excluding setup, took 259.7 µs (254.2–263.6)
+before and 261.7 µs (252.8–274.2) after. Each handle was checked before and
+after disposal. One warmup round preceded five alternating rounds in one
+process, each using the best of five trials after warmup. The ranges overlap.
+The measured interval runs cleanup without script dispatch.

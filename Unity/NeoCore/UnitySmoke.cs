@@ -92,6 +92,10 @@ public static class NeoCoreUnitySmoke
             Require(Math.Abs(actual.x - (float)(Math.Sin(0.5) * 2)) < 0.000001, "deterministic Unity x");
             Require(actual.y == 1.125f, "deterministic Unity y");
             Require(Math.Abs(actual.z - (float)(Math.Cos(0.5) * 2)) < 0.000001, "deterministic Unity z");
+            demo.enabled = false;
+            demo.enabled = true;
+            demo.Step(0.125, 0);
+            Require(target.transform.localPosition == new Vector3(0, 1.125f, 2), "reboot after disable");
             NeoCore.Unity.Resources.DisposeAll();
             demo.Step(0.125, 0);
             Require(target.transform.localPosition == new Vector3(0, 1.125f, 2), "reboot after resource cleanup");

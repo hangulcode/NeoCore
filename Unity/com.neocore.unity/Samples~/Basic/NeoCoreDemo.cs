@@ -69,13 +69,19 @@ public sealed class NeoCoreDemo : MonoBehaviour
     private void Teardown()
     {
         if (instance != null) instance.Dispose();
-        if (program != null && program.IsAlive)
-        {
-            // 실행 인스턴스를 놓은 뒤 남은 객체를 회수하고 비게 된 풀 페이지를 반환한다.
-            program.CollectGarbage(true);
-            program.Dispose();
-        }
         instance = null;
+        // OnDisable에 이어 OnDestroy가 호출돼도 같은 핸들을 두 번 정리하지 않는다.
+        var owner = program;
         program = null;
+        if (owner == null || !owner.IsAlive) return;
+        try
+        {
+            owner.CollectGarbage(true);
+        }
+        finally
+        {
+            // 네이티브 회수 실패는 호출자에게 전달하되 프로그램은 반드시 반환한다.
+            owner.Dispose();
+        }
     }
 }
