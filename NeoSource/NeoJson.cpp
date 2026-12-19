@@ -338,6 +338,15 @@ struct Decoder {
         return true;
     }
 
+    // 문서가 알려 준 용량은 한 번에 확보하되, 해제할 길이는 변환이 시작된 슬롯까지만 늘린다.
+    // 중첩 변환 도중에도 현재 슬롯이 이미 부분 값을 소유할 수 있으므로 먼저 길이에 포함한다.
+    ListInfo* BeginList(ValueRef out, int capacity, const ListLayout& layout) {
+        auto* list = worker.GetVM()->ListAlloc(0, layout);
+        worker.Var_SetList(out, list);
+        list->Reserve(capacity);
+        return list;
+    }
+
     // 타입 표가 없는 내부 호스트 호출만 태그가 있는 VM 객체를 만든다.
     bool Untyped(yyjson_val* value, ValueRef out, const JsonPath& path, int depth) {
         if (yyjson_is_null(value)) return true;
@@ -351,10 +360,9 @@ struct Decoder {
         size_t i, max;
         yyjson_val *key, *item;
         if (yyjson_is_arr(value)) {
-            auto* list = worker.GetVM()->ListAlloc(size);
-            worker.Var_SetList(out, list);
+            auto* list = BeginList(out, size, ListLayout());
             yyjson_arr_foreach(value, i, max, item) {
-                const ValueRef slot = list->At(static_cast<int>(i));
+                const ValueRef slot = list->At(list->_itemCount++);
                 if (!Untyped(item, slot, JsonPath(path, i), depth)) return false;
                 if (slot.IsContainerType()) list->MarkContainerChild();
             }
@@ -458,10 +466,9 @@ struct Decoder {
                 if (!set->Insert(&element.value)) return result.Fail(child.Text(), "could not store JSON collection element");
             }
         } else {
-            auto* list = worker.GetVM()->ListAlloc(size, layout.list);
-            worker.Var_SetList(out, list);
+            auto* list = BeginList(out, size, layout.list);
             yyjson_arr_foreach(value, i, max, item) {
-                const ValueRef slot = list->At(static_cast<int>(i));
+                const ValueRef slot = list->At(list->_itemCount++);
                 if (!Typed(item, slot, JsonPath(path, i), desc.element)) return false;
                 if (slot.IsContainerType()) list->MarkContainerChild();
             }

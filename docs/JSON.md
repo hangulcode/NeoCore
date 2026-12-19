@@ -264,6 +264,9 @@ tagged values. Encoding still normalizes the source before writing JSON.
 
 The root owns partially initialized children until the entire conversion
 succeeds. Failure releases that root and leaves the caller's fallback intact.
+A list reserves space for the entire input. Its logical length includes only
+the initialized prefix and the element currently being decoded. This keeps a
+partly built child reachable for cleanup and skips the unused tail on failure.
 The parser document stays live during construction, so peak memory depends on
 the shape of the input. This is a whole-document reader.
 
@@ -374,3 +377,21 @@ can contain JSON null; value-typed fields reject JSON null. Lenient decoding tre
 an absent field as its default.
 JSON exchange creates independent data and does not preserve live shared-state
 identity between programs.
+
+## Decoder cleanup measurements
+
+These focused C++ `Program::ParseJson` comparisons use the immediately preceding
+build for each change, Windows x64 LLVM-MinGW Clang C++11 Release -O3, IPO off,
+without script dispatch. Each process reports the best of five trials after
+warmup. One warmup round precedes five alternating rounds. Timings below are
+medians with full ranges. Results and cleanup counts are checked in each run.
+The ordinary work budget is 1,024 units with deferred destruction enabled.
+
+### Failed list construction
+
+Decoding eight 65,536-element lists whose first item fails the string check,
+including the drain after each failure, took 5.378 ms (5.083–5.669) before
+and 4.682 ms (4.491–5.308) after. The ranges overlap. Each failure reported
+`$[0]: expected string` and destroyed one list. Required ordinary collection
+calls per failure fell from 64 to one. Parsing and initial reservation still
+depend on input length.

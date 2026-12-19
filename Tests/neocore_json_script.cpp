@@ -225,6 +225,33 @@ export string CheckFallback(string text) {
     }
 }
 
+void PartialListCleanup(bool debug)
+{
+    Error error;
+    auto runtime = Runtime::Create(error);
+    Check(runtime && error.ok(), "partial list runtime");
+    auto program = runtime->Compile(
+        "export int Count(list<string> a,list<list<string>> b){return a.len()+b.len();}",
+        error, "partial-list.nc", debug);
+    Check(program && error.ok(), "partial list types");
+    runtime->SetDeferredDestruction(true);
+    runtime->SetCollectionBudget(1024);
+    runtime->CollectGarbage(true);
+    const auto before = GetAllocationStats();
+    std::string text = "[1";
+    for (int i = 1; i < 65536; ++i) text += ",1";
+    text += "]";
+    program->ParseJson("list<string>", text, error);
+    Check(error.message == "$[0]: expected string", "first slot failure");
+    runtime->CollectGarbage();
+    Check(!runtime->GetCollectionStats().HasPendingWork(), "unwritten tail consumes no slices");
+    program->ParseJson("list<list<string>>", R"([["ok"],["partial",1]])", error);
+    Check(error.message == "$[1][1]: expected string", "partly built child failure");
+    runtime->CollectGarbage(true);
+    const auto after = GetAllocationStats();
+    Check(before.strings == after.strings && before.lists == after.lists, "release current slot and prefix");
+}
+
 void ProgramIsolation(bool debug)
 {
     Error error;
@@ -763,7 +790,7 @@ int main()
         std::fprintf(stderr, "NeoCore script JSON rejection: %s\n", error.what());
     }
     const struct Test { const char* name; void (*run)(bool); } tests[] = {
-        {"direct storage", &DirectStorage}, {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
+        {"partial lists", &PartialListCleanup}, {"direct storage", &DirectStorage}, {"roundtrip", &RoundTrips}, {"program isolation", &ProgramIsolation},
         {"module types", &ImportedTypes}, {"runtime errors", &Failures}, {"host decode", &HostDecode},
         {"large integers", &LargeIntegerTokens},
         {"decode variants", &DecodeVariants}, {"encode variants", &EncodeVariants}, {"reset error", &ResetJsonError}
