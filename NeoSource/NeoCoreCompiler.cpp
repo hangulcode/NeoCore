@@ -3889,6 +3889,43 @@ private:
         edits_.push_back(Edit(statement.token.begin, statement.end, Lines(statement.token.begin, statement.end)));
     }
 
+    // 반복 변수가 스칼라 필드 읽기에만 쓰이고 원본을 바꿀 수 있는 동작이 없을 때만
+    // 원소를 공유한다. 별칭을 통한 쓰기, 호출, 캡처, 실행 중단은 기존 사본을 유지한다.
+    bool CanBorrowRow(const Statement& body, const Symbol& row) const
+    {
+        std::vector<const Statement*> statements(1, &body);
+        std::vector<const Expr*> expressions;
+        while (!statements.empty())
+        {
+            const Statement& s = *statements.back();
+            statements.pop_back();
+            if (s.kind != StatementKind::Empty && s.kind != StatementKind::Block &&
+                s.kind != StatementKind::Declaration && s.kind != StatementKind::Expression &&
+                s.kind != StatementKind::If && s.kind != StatementKind::Return &&
+                s.kind != StatementKind::Break && s.kind != StatementKind::Continue) return false;
+            for (const auto& child : s.children) if (child) statements.push_back(child.get());
+            for (const auto& e : s.expressions) if (e) expressions.push_back(e.get());
+        }
+        while (!expressions.empty())
+        {
+            const Expr& e = *expressions.back();
+            expressions.pop_back();
+            if (e.hostProperty || e.hostBinding || e.outTarget || e.kind == ExprKind::Call ||
+                e.kind == ExprKind::Lambda || (e.symbol && e.symbol->hostGlobal)) return false;
+            if (e.kind == ExprKind::Member && IsScalarValue(e.type) && e.children[0]->symbol == &row)
+                continue;
+            if (e.symbol == &row) return false;
+            if (e.kind == ExprKind::Assignment || (e.kind == ExprKind::Unary &&
+                (e.op == "++" || e.op == "--" || e.op == "post++" || e.op == "post--")))
+            {
+                const Expr& target = *e.children[0];
+                if (target.kind != ExprKind::Name || !IsScalarValue(target.type)) return false;
+            }
+            for (const auto& child : e.children) if (child) expressions.push_back(child.get());
+        }
+        return true;
+    }
+
     int CheckStatement(Statement& statement)
     {
         // 분기 거리와 파서 깊이는 명령을 생성할 때 확정된다. 변환으로 열이 바뀌기 전의 문장을 남긴다.
@@ -4089,7 +4126,8 @@ private:
             {
                 std::string value;
                 if (source == types_.String()) value = "string(" + symbol->backendName + ")";
-                else if (IsStruct(symbol->type)) value = Helper("clone", symbol->type) + "(" + symbol->backendName + ")";
+                else if (IsStruct(symbol->type) && !CanBorrowRow(*statement.children[0], *symbol))
+                    value = Helper("clone", symbol->type) + "(" + symbol->backendName + ")";
                 if (symbol->boxed)
                 {
                     // 반복 명령은 원소 타입의 입력 슬롯에 쓴다. 성분 쓰기용 셀은 본문의 별도 지역 변수다.

@@ -1330,6 +1330,23 @@ void FreshRecordCopies()
     Check(copies == 1, "only the named record needs copying");
 }
 
+void BorrowedRows()
+{
+    const auto clones = [](const std::string& body) {
+        NeoCore::StaticCompileResult checked;
+        const std::string source = "struct Row{int n;};int Read(Row r){return r.n;}"
+            "export int Probe(list<Row> a){int s=0;foreach(Row r in a){" + body + "}return s;}";
+        Check(NeoCore::CompileStaticSource(source, checked), "row loop frontend " + body);
+        const auto start = checked.loweredSource.find("foreach(");
+        const auto stop = checked.loweredSource.find("return ", start);
+        return checked.loweredSource.find("_clone_", start) < stop;
+    };
+    Check(!clones("s+=r.n;"), "read-only loop borrows its row");
+    Check(clones("r.n++;"), "field increment keeps the copy");
+    Check(clones("a[0].n=9;s+=r.n;"), "alias writes keep the copy");
+    Check(clones("s+=Read(r);"), "passing the row keeps the copy");
+}
+
 void CallStructure()
 {
     const char* source = "struct Box{int x;};\nBox Copy(Box value){return value;}\n"
@@ -1629,6 +1646,7 @@ int main()
     Structure();
     StorageStructure();
     FreshRecordCopies();
+    BorrowedRows();
     CallStructure();
     RejectReferences();
     DiscardStructure();

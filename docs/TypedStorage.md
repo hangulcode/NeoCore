@@ -479,6 +479,14 @@ Constructor arguments still follow the field type's copy rules. Named
 records, fields, indexed values and ordinary call results keep the usual
 copy step. Collection fields continue to share their referents.
 
+### Read-only row iteration
+
+The checker omits the per-iteration struct clone for list and map loops
+whose body only uses the row through direct scalar field reads. It keeps
+the copy for calls, captures, suspension, non-scalar writes and nested
+loops. A store through another collection alias also retains the snapshot.
+The VM still retains the row during iteration and checks structural changes.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

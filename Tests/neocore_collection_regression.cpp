@@ -692,6 +692,16 @@ int main()
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
         ExpectInt(R"(
+struct Row {int n;};
+export int Probe(){
+    list<Row> a=[Row(4)];map<int,Row> m={1:Row(7)};int s=0;
+    foreach(Row r in a)s+=r.n;
+    foreach(int k,Row r in m)s+=r.n;
+    foreach(Row r in a){a[0].n=12;s+=r.n;r.n++;}
+    return 100*s+a[0].n;
+}
+)", 1512, "read-only list and map rows and alias writes", debug);
+        ExpectInt(R"(
 struct Inner {int n;};
 struct Pair {Inner v; list<int> data;};
 export int Probe(){
