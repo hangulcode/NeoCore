@@ -2188,7 +2188,7 @@ static void ToPublicVars(const std::vector<NeoDebugVariable>& src, std::vector<D
     dst.clear(); dst.reserve(src.size());
     for (const NeoDebugVariable& v : src)
     {
-        DebugVariable o; o.name = v.name; o.type = v.type; o.value = v.value;
+        DebugVariable o; o.name = v.name; o.type = v.type; o.value = v.value; o.scope = v.scope;
         ToPublicVars(v.children, o.children);
         dst.push_back(std::move(o));
     }

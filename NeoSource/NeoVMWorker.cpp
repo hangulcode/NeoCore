@@ -243,7 +243,8 @@ int CNeoVMWorker::Sleep(int iTimeout, ValueRef v1)
 	return 1;
 }
 
-static std::string VectorText(ValueRef value)
+template<class Component>
+static std::string VectorText(ValueRef value, Component emit)
 {
 	std::string text = "(";
 	const int count = value.VectorComponentCount();
@@ -253,6 +254,7 @@ static std::string VectorText(ValueRef value)
 		char component[64];
 		FormatDisplayNumber(value.VectorComponent(i), component);
 		text += component;
+		emit(i, component);
 	}
 	text += ')';
 	return text;
@@ -287,7 +289,7 @@ std::string CNeoVMWorker::ToString(ValueRef v1)
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
-		return VectorText(v1);
+		return VectorText(v1, [](int, const char*) {});
 	case VAR_FP_NATIVE:
 		return "native_object";
 	case VAR_ARRAY:
@@ -1784,6 +1786,26 @@ struct NeoDebugSnapshotBudget
         return text;
     }
 };
+// 일반 문자열 변환 경로에서는 디버거용 자식을 만들지 않는다.
+static void NeoDebugVector(ValueRef value, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, bool expand)
+{
+    const int count = value.VectorComponentCount();
+    out.type = "Vector" + std::to_string(count);
+    const bool components = expand && budget.nodes >= count;
+    if (components)
+    {
+        out.children.resize(count);
+        budget.nodes -= count;
+    }
+    out.value = VectorText(value, [&](int i, const char* text) {
+        if (!components) return;
+        NeoDebugVariable& component = out.children[i];
+        component.name = "xyzw"[i];
+        component.type = "float";
+        component.value = text;
+    });
+}
+
 static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, int collectionDepth = 0)
 {
     if (!raw || budget.nodes <= 0) { out.type = "unavailable"; out.value = "<snapshot limit>"; return; }
@@ -1846,8 +1868,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
-		out.type = "Vector" + std::to_string(pVar.VectorComponentCount());
-		out.value = VectorText(pVar);
+		NeoDebugVector(pVar, out, budget, expand);
 		break;
 	case VAR_FP_NATIVE:
 		out.type = "native_object";
@@ -1887,8 +1908,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				case NeoArrayElementType::Vector2:
 				case NeoArrayElementType::Vector3:
 				case NeoArrayElementType::Vector4:
-					child.type = GetArrayElementTypeName(array->_elementType);
-					child.value = VectorText(array->VectorAt(i));
+					NeoDebugVector(array->VectorAt(i), child, budget, collectionDepth + 1 < NEO_DEBUG_MAX_COLLECTION_DEPTH);
 					break;
 				case NeoArrayElementType::Int32:
 					child.type = "int";
@@ -2148,6 +2168,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 		{
 			if (!_pProgram->IsGlobalVariable(slot)) return;
 			var.stackIndex = slot;
+			var.scope = NeoCore::DebugVariableScope::Global;
 			var.name = name;
 			NeoDebugFormatValue(GetVarPtr_G(static_cast<short>(slot)), var, budget);
 		}
@@ -2157,6 +2178,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 			const int index = frame.stackBase + slot;
 			if (index < 0 || index >= (int)m_pVarStack_Base->size()) return;
 			var.stackIndex = index;
+			var.scope = slot > 0 && slot <= frame.argsCount ? NeoCore::DebugVariableScope::Argument : NeoCore::DebugVariableScope::Local;
 			var.name = name;
 			const VAR_TYPE type = layout && slot < (int)layout->_slotTypes.size() ? layout->_slotTypes[slot] : VAR_NONE;
 			NeoDebugFormatValue(ValueRef(m_pVarStackData + index, type), var, budget);

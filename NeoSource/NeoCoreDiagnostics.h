@@ -8,6 +8,9 @@ namespace NeoCore
 // 오류·호출 스택·디버거·프로파일의 줄이 이 값이면 "이 파일의 65,535 번째 줄 또는 그 뒤, 정확한 줄은 모름"이다.
 const int DebugLineUnknown = 65535;
 
+// 중단 시점의 변수 분류다. 구조체 필드와 컬렉션 원소는 Child로 전달한다.
+enum class DebugVariableScope { Child, Argument, Local, Global };
+
 struct RuntimeStackFrame
 {
     std::string functionName;

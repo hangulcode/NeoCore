@@ -64,6 +64,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
     {
         DebugVariable result;
         result.name = source.name; result.type = source.type; result.value = source.value;
+        result.scope = source.scope;
         for (const auto& child : source.children) result.children.push_back(Variable(child));
         return result;
     }
@@ -85,6 +86,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
             [&](const StaticDebugSymbol& symbol) { return symbol.backendName == value.name; });
         if (found == symbols.end()) return false;
         value.name = Name(program, found->name);
+        value.symbolId = static_cast<std::size_t>(found - symbols.begin()) + 1;
         Value(program, value, found->type, depth);
         return true;
     }
@@ -142,6 +144,14 @@ struct Debugger::Impl : NeoScript::IDebugListener
         {
             DebugVariable value = Variable(source);
             if (!DescribeSymbol(program, value, 0) || !names.insert(value.name).second) continue;
+            // 캡처된 인자는 입력 슬롯과 별개인 지역 셀에 저장되므로 원래 인자 분류를 복원한다.
+            if (value.scope == DebugVariableScope::Local && program.checked.debugSymbols[value.symbolId - 1].boxed)
+            {
+                const std::string input = source.name + "$input";
+                for (const auto& other : raw)
+                    if (other.scope == DebugVariableScope::Argument && other.name == input)
+                    { value.scope = DebugVariableScope::Argument; break; }
+            }
             output.push_back(std::move(value));
         }
     }

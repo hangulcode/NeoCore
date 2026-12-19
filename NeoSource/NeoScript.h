@@ -684,6 +684,7 @@ struct DebugVariable
     std::string type;
     std::string value;
     std::vector<DebugVariable> children;
+    NeoCore::DebugVariableScope scope = NeoCore::DebugVariableScope::Child;
 };
 
 struct IDebugListener
