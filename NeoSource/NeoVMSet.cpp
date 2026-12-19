@@ -133,22 +133,49 @@ void SetInfo::Clear()
 	++_mutationVersion;
 	_itemCount = 0;
 	_lastFree = _BucketCapa - 1;
-	// 버킷 용량은 유지하고, 해제 전에 노드를 분리해 순환 참조를 안전하게 끊는다.
-	for (int i = 0; i < _BucketCapa; ++i)
+	ReleaseEntries(true);
+}
+
+template<bool Tagged>
+NEOS_FORCEINLINE void SetInfo::Recycle(SetData* data, bool ownKey)
+{
+	if (Tagged)
 	{
-		SetData* data = _Bucket[i].data;
-		ClearNode(_Bucket[i]);
-		FreeNodeData(data);
+		auto* tagged = static_cast<TaggedSetData*>(data);
+		_pVM->Var_Release(ValueRef::Tagged(&data->key, &tagged->keyTag));
+		_pVM->m_sPool_TaggedSetData.Confer(tagged);
+		return;
 	}
+	if (ownKey) _pVM->Var_Release(ValueRef(&data->key, _element));
+	_pVM->m_sPool_SetData.Confer(data);
 }
 
 void SetInfo::FreeNodeData(SetData* data)
 {
-	if (data == nullptr)
-		return;
-	_pVM->Var_Release(Key(data));
-	if (_element != VAR_NONE) _pVM->m_sPool_SetData.Confer(data);
-	else _pVM->m_sPool_TaggedSetData.Confer(static_cast<TaggedSetData*>(data));
+	if (!data) return;
+	if (_element != VAR_NONE) Recycle<false>(data, PolicyOwns(PolicyOfType(_element)));
+	else Recycle<true>(data, true);
+}
+
+// 일괄 해제는 소유 정책을 버킷 순회 전에 결정한다. 숫자 슬롯은 풀에 바로 돌려준다.
+template<bool Tagged, bool OwnKey>
+void SetInfo::ReleaseEntries(bool clear)
+{
+	for (int i = 0; i < _BucketCapa; ++i)
+	{
+		auto* data = _Bucket[i].data;
+		if (!data) continue;
+		// 재사용할 버킷은 순환 참조를 끊기 전에 분리한다.
+		if (clear) ClearNode(_Bucket[i]);
+		Recycle<Tagged>(data, OwnKey);
+	}
+}
+
+void SetInfo::ReleaseEntries(bool clear)
+{
+	if (_element == VAR_NONE) return ReleaseEntries<true, true>(clear);
+	if (PolicyOwns(PolicyOfType(_element))) ReleaseEntries<false, true>(clear);
+	else ReleaseEntries<false, false>(clear);
 }
 
 static bool SetKeyEquals(const SetInfo& owner, SetNode& node, ValueRef pKey, u32 hash)
@@ -195,6 +222,13 @@ int SetInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 		return SET_NODE_END;
 
 	const int main = (int)(hash & _HashBase);
+	if (_element != VAR_NONE)
+	{
+		if (_element == VAR_INT)
+			return pKey.GetType() == VAR_INT ? FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious) : SET_NODE_END;
+		if (_element == VAR_STRING)
+			return pKey.GetType() == VAR_STRING ? FindFixedKeyIndex(_Bucket, main, pKey->_str, pPrevious) : SET_NODE_END;
+	}
 	if (!IsSetNodeUsed(_Bucket[main]))
 		return SET_NODE_END;
 
@@ -340,12 +374,7 @@ bool SetInfo::NextNode(CollectionIterator& r)
 
 void SetInfo::Free()
 {
-	for (int i = 0; i < _BucketCapa; ++i)
-	{
-		if (IsSetNodeUsed(_Bucket[i]))
-			FreeNodeData(_Bucket[i].data);
-	}
-
+	if (_itemCount) ReleaseEntries(false);
 	delete[] _Bucket;
 	_Bucket = nullptr;
 	_BucketCapa = _HashBase = 0;

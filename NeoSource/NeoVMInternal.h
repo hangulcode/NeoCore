@@ -1229,6 +1229,28 @@ NEOS_FORCEINLINE void Move_DestNoRelease(ValueRef v1, ValueRef v2)
 	}
 }
 
+// 고정 키는 체인에 들어가기 전에 한 번만 타입을 확인한다. 문자열 키는 이미 인터닝되어 있다.
+inline bool FixedKeyEquals(const VarInfo& stored, NS_INT key) { return stored._int == key; }
+inline bool FixedKeyEquals(const VarInfo& stored, const StringInfo* key) { return stored._str == key; }
+
+template<class Node, class Key>
+NEOS_FORCEINLINE int FindFixedKeyIndex(const Node* bucket, int main, Key key, int* previous = nullptr)
+{
+	static_assert(MAP_NODE_END == SET_NODE_END, "shared hash chain sentinel");
+	if (!bucket[main].data) return MAP_NODE_END;
+	int prior = MAP_NODE_END;
+	for (int i = main; i != MAP_NODE_END; i = bucket[i].next)
+	{
+		if (FixedKeyEquals(bucket[i].data->key, key))
+		{
+			if (previous) *previous = prior;
+			return i;
+		}
+		prior = i;
+	}
+	return MAP_NODE_END;
+}
+
 // 문자열 키 전용 fast path.
 // MapInfo::Find의 문자열 의미론을 인라인해 타입 switch / GetHashCode 디스패치를 생략한다.
 // 정규 문자열 키의 적중 경로. _hash 는 인터닝 시점에 이미 채워졌으므로 GetHash() 의 "아직 계산 안 됨(0)"
@@ -1238,10 +1260,16 @@ NEOS_FORCEINLINE VarInfo* MapInfo::FindInternedString(StringInfo* pKeyStr)
 	if (_BucketCapa <= 0)
 		return nullptr;
 	const u32 hash = pKeyStr->_hash;
+	if (_layout.Fixed())
+	{
+		if (_layout.key != VAR_STRING) return nullptr;
+		const int index = FindFixedKeyIndex(_Bucket, hash & _HashBase, pKeyStr);
+		return index == MAP_NODE_END ? nullptr : std::addressof(_Bucket[index].data->value);
+	}
 	MapNode* node = _Bucket + (hash & _HashBase);
 	while (node->next != MAP_NODE_EMPTY)
 	{
-		if (node->hash == hash && KeyType(node->data) == VAR_STRING && node->data->key._str == pKeyStr)
+		if (node->hash == hash && static_cast<TaggedMapData*>(node->data)->keyTag == VAR_STRING && node->data->key._str == pKeyStr)
 			return std::addressof(node->data->value);
 		if (node->next == MAP_NODE_END)
 			break;
@@ -1272,10 +1300,17 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindInt(NS_INT key)
 {
 	if (_BucketCapa <= 0)
 		return nullptr;
-	MapNode* node = _Bucket + (HashIntegerKey(key) & _HashBase);
+	const int main = HashIntegerKey(key) & _HashBase;
+	if (_layout.Fixed())
+	{
+		if (_layout.key != VAR_INT) return nullptr;
+		const int index = FindFixedKeyIndex(_Bucket, main, key);
+		return index == MAP_NODE_END ? ValueRef() : ValueRef(&_Bucket[index].data->value, _layout.value);
+	}
+	MapNode* node = _Bucket + main;
 	while (node->next != MAP_NODE_EMPTY)
 	{
-		if (KeyType(node->data) == VAR_INT && node->data->key._int == key)
+		if (static_cast<TaggedMapData*>(node->data)->keyTag == VAR_INT && node->data->key._int == key)
 			return Value(node->data);
 		if (node->next == MAP_NODE_END)
 			break;

@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "NeoCore.h"
 #include "NeoCoreTypes.h"

@@ -471,6 +471,8 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
                 op.Code() == OP_JMP_RANGE_INSIDE ? "JRIN " : "JROT ";
             std::string text;
             Check(FormatDebugOperation(context, text) && text.find(name) == 0, std::string("linked listing: ") + name);
+            if (live.op == NOP_CLT_ALLOC)
+                Check(text == std::string(name) + "slot, " + std::to_string(op.n23), "listing restores allocation size");
         }
         Check(found, "expected allocation or range instruction " + std::to_string(code));
     }
@@ -508,6 +510,75 @@ static void CheckBulkResize()
     Check(a.ResizeFilled(4, &seed) && a.ResizeFilled(1000, a.At(0)) && a.At(999)->_int == 17
         && a._mutationVersion == 2, "one structural change per bulk resize, including aliased growth");
     a.Free();
+}
+
+static void CheckHashOwnership()
+{
+    CNeoVM vm;
+    BoundaryValue number(static_cast<NS_INT>(13));
+    for (int policy = 0; policy < 5; ++policy)
+    {
+        const bool stringKey = (policy & 1) || policy == 4;
+        const bool stringValue = (policy & 2) || policy == 4;
+        const MapLayout layout = policy == 4 ? MapLayout() :
+            MapLayout(stringKey ? VAR_STRING : VAR_INT, stringValue ? VAR_STRING : VAR_INT);
+        auto* map = vm.TableAlloc(0, layout);
+        for (int action = 0; action < 3; ++action)
+        {
+            BoundaryValue key(VAR_STRING), value(VAR_STRING);
+            if (stringKey) key._str = vm.StringIntern("owned key");
+            if (stringValue) value._str = vm.StringIntern("owned value");
+            ValueRef k = stringKey ? &key : &number;
+            ValueRef v = stringValue ? &value : &number;
+            Check(map->Insert(k, v) && map->Find(k), "lookup before map cleanup");
+            if (stringKey) Check(!map->FindInt(13), "integer lookup misses a string key");
+            else if (stringValue) Check(!map->FindString(value._str), "string lookup misses an integer key");
+            if (action == 0) map->Remove(k);
+            else if (action == 1) map->Clear();
+            else vm.FreeTable(map);
+            Check(!vm.StringFind("owned key") && !vm.StringFind("owned value"), "release owned map slots");
+            if (action < 2) Check(map->GetCount() == 0, "reusable map after cleanup");
+        }
+    }
+    for (const auto type : {VAR_INT, VAR_STRING, VAR_NONE})
+    {
+        auto* set = vm.SetAlloc(type);
+        for (int action = 0; action < 3; ++action)
+        {
+            BoundaryValue key(VAR_STRING);
+            if (type != VAR_INT) key._str = vm.StringIntern("owned element");
+            ValueRef k = type == VAR_INT ? &number : &key;
+            Check(set->Insert(k) && set->Find(k), "lookup before set cleanup");
+            if (action == 0) set->Remove(k);
+            else if (action == 1) set->Clear();
+            else vm.FreeSet(set);
+            Check(!vm.StringFind("owned element"), "release owned set element");
+            if (action < 2) Check(set->GetCount() == 0, "reusable set after cleanup");
+        }
+    }
+    auto* map = vm.TableAlloc(256, MapLayout(VAR_INT, VAR_INT));
+    auto* set = vm.SetAlloc(VAR_INT);
+    set->Reserve(256);
+    std::vector<NS_INT> keys;
+    for (NS_INT i = 1; i <= 65535 && keys.size() < 24; ++i)
+    {
+        if ((HashIntegerKey(i) & (map->_HashBase | set->_HashBase)) != 0) continue;
+        map->Insert(i, i);
+        set->Insert(i);
+        keys.push_back(i);
+    }
+    Check(keys.size() == 24, "form a long chain of fixed keys");
+    for (std::size_t i = 0; i < keys.size(); ++i)
+    {
+        BoundaryValue k(keys[i]);
+        auto value = map->FindInt(keys[i]);
+        Check(value && value->_int == keys[i] && set->Find(&k), "fixed key collision lookup");
+        const bool remove = i % 2 == 0;
+        if (remove) { map->Remove(&k); set->Remove(&k); }
+        Check(bool(map->FindInt(keys[i])) == !remove && set->Find(&k) == !remove, "fixed key collision removal");
+    }
+    vm.FreeTable(map);
+    vm.FreeSet(set);
 }
 
 static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
@@ -1088,6 +1159,7 @@ int main()
     {
         CheckFixedWrites();
         CheckBulkResize();
+        CheckHashOwnership();
         CheckSlotTypeTables(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);

@@ -1,4 +1,4 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreTypes.h"
 #include "NeoCoreDebugAccess.h"
 #include "NeoCoreHostBridge.h"
