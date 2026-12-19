@@ -1181,13 +1181,9 @@ void CNeoVMWorker::UnwindActiveClosures()
 void CNeoVMWorker::ReleaseExecution()
 {
     m_sDebugLineSkips.clear();
-	// The running coroutine's saved high-water is updated only on a switch.
-	// Preserve it before error unwinding, including a failure on first resume.
+	// 오류나 취소로 종료할 때도 실행 참조는 모든 프레임을 비운 다음 반납한다.
 	if (m_pCur != nullptr) m_pCur->_info = *(CoroutineBase*)this;
 	CoroutineInfo* activeCoroutine = (m_pCur != m_pMainCtx) ? m_pCur : nullptr;
-	if (activeCoroutine != nullptr) ++activeCoroutine->_refCount;
-	for (CoroutineInfo* context : m_sCoroutines)
-		if (context != m_pMainCtx && context != activeCoroutine) ++context->_refCount;
 
 	// cancel/강제 정리는 RET를 밟지 않으므로, 아직 프레임에 남은 closure 참조와
 	// 캡처 슬롯을 실행 컨텍스트 반납 전에 정리한다.
@@ -1195,8 +1191,6 @@ void CNeoVMWorker::ReleaseExecution()
 	for (CoroutineInfo* pCI : m_sCoroutines)
 		if (pCI != m_pCur)
 			DrainCoroutineClosures(pCI);
-	// These contexts belong to the discarded execution. Hold them until all
-	// stacks are cleared because a parent stack may own its running child.
 	if (activeCoroutine != nullptr) DeadCoroutine(activeCoroutine);
 	for (CoroutineInfo* context : m_sCoroutines)
 		if (context != m_pMainCtx && context != activeCoroutine) DeadCoroutine(context);
@@ -1208,15 +1202,9 @@ void CNeoVMWorker::ReleaseExecution()
 		m_pMainCtx->m_sCallStack.clear();
 		m_pPool->Release(m_pMainCtx);
 	}
-	if (activeCoroutine != nullptr)
-	{
-		BoundaryValue held(VAR_COROUTINE); held._cor = activeCoroutine; Var_Release(&held);
-	}
+	if (activeCoroutine != nullptr) ReleaseCoroutineExecutionRef(activeCoroutine);
 	for (CoroutineInfo* context : m_sCoroutines)
-	{
-		if (context == m_pMainCtx || context == activeCoroutine) continue;
-		BoundaryValue held(VAR_COROUTINE); held._cor = context; Var_Release(&held);
-	}
+		if (context != m_pMainCtx) ReleaseCoroutineExecutionRef(context);
 	m_pCur = nullptr;
 	m_pMainCtx = nullptr;
 	m_pRegisterActive = nullptr;
@@ -2833,6 +2821,44 @@ void	CNeoVMWorker::DeadCoroutine(CoroutineInfo* pCI)
 	pCI->m_sAsyncWaitReturnStack.clear();
 }
 
+void CNeoVMWorker::ReleaseCoroutineExecutionRef(CoroutineInfo* context)
+{
+	assert(context != nullptr && context != m_pMainCtx && context->_refCount > 0);
+	BoundaryValue held(VAR_COROUTINE);
+	held._cor = context;
+	Var_Release(&held);
+}
+
+void CNeoVMWorker::CloseRegisteredCoroutine()
+{
+	CoroutineInfo* target = m_pRegisterActive;
+	m_pRegisterActive = nullptr;
+	switch (target->_state)
+	{
+	case COROUTINE_STATE_SUSPENDED:
+		DeadCoroutine(target);
+		break;
+	case COROUTINE_STATE_RUNNING:
+		if (m_pCur != target) SetError(RTE_COROUTINE_INVALID);
+		else StopCoroutine(true);
+		break;
+	case COROUTINE_STATE_DEAD:
+		break;
+	case COROUTINE_STATE_NORMAL:
+		// 대기 중인 조상만 빼고 자식은 계속 실행한다. 자식은 자체 실행 참조를 갖는다.
+		for (auto it = m_sCoroutines.begin(); it != m_sCoroutines.end(); ++it)
+		{
+			if (*it != target) continue;
+			m_sCoroutines.erase(it);
+			DeadCoroutine(target);
+			ReleaseCoroutineExecutionRef(target);
+			return;
+		}
+		SetError(RTE_COROUTINE_INVALID);
+		break;
+	}
+}
+
 bool CNeoVMWorker::StopCoroutine(bool doDead)
 {
 	if (m_pCur == nullptr || (doDead && IsMainCoroutine(m_pCur)))
@@ -2856,14 +2882,14 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 	}
 	else
 	{
-		auto it = m_sCoroutines.begin();
-		m_pCur = (*it);
-		m_sCoroutines.erase(it);
-		if(m_pCur->_state != COROUTINE_STATE_NORMAL)
+		CoroutineInfo* stopped = m_pCur;
+		if (m_sCoroutines.front()->_state != COROUTINE_STATE_NORMAL)
 		{
 			SetError(RTE_COROUTINE_STATE);
 			return false;
 		}
+		m_pCur = m_sCoroutines.front();
+		m_sCoroutines.pop_front();
 		m_pCur->_state = COROUTINE_STATE_RUNNING;
 		SetVarStackBase(&m_pCur->m_sVarStack);
 		m_pCallStack = &m_pCur->m_sCallStack;
@@ -2874,8 +2900,9 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		if (m_pActiveClosure) SyncMutableClosureCaptures<false>(m_pActiveClosure, _iSP_Vars);
 		SetStackPointer(_iSP_Vars);
 		RestoreFrameTables();
-		// 이 컨텍스트가 coroutine.resume으로 넘겨 둔 호출 창을 이제 놓는다. 창이 잡은 코루틴
-		// 참조 덕분에 임시 코루틴도 전환 동안 살아 있었다. 결과 슬롯은 호출자가 가져간다.
+		// 레지스터와 스택을 복원하면 이전 컨텍스트를 풀에 돌려도 안전하다.
+		ReleaseCoroutineExecutionRef(stopped);
+		// 재개자의 호출 창은 별도로 정리한다. 닫힌 조상의 창은 이미 정리됐다.
 		if (_activePlan != nullptr)
 		{
 			ReleaseCallWindow(*_activePlan, GetStackFromBase(_iSP_VarsMax), false);
@@ -2907,6 +2934,8 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 		CoroutineInfo* pPre = m_pCur;
 
 		m_pCur = m_pRegisterActive;
+		// 실행 중이거나 자식을 기다리는 각 코루틴을 부모의 호출 창과 독립적으로 보유한다.
+		++m_pCur->_refCount;
 		// 중단된 코루틴이 지연 파괴 대기열에서 워커보다 오래 살아남을 수 있다.
 		if (!m_pCur->_frameProgram)
 		{
@@ -3333,34 +3362,9 @@ bool CNeoVMWorker::CallNative(FunctionPtrNative functionPtrNative, void* pUserDa
 		switch(m_pRegisterActive->_sub_state)
 		{
 			case COROUTINE_SUB_START:
-				// 부모 창은 부모가 다시 실행될 때 놓는다(StopCoroutine). 창이 잡은 코루틴 참조가
-				// 전환 동안 살아 있어야 임시 코루틴도 안전하다.
 				return StartCoroutione(argSP_Vars, n3);
 			case COROUTINE_SUB_CLOSE:
-				switch (m_pRegisterActive->_state)
-				{
-					case COROUTINE_STATE_SUSPENDED:
-						DeadCoroutine(m_pRegisterActive);
-						break;
-					case COROUTINE_STATE_RUNNING:
-						if (m_pCur != m_pRegisterActive)SetError(RTE_COROUTINE_INVALID);
-						else							StopCoroutine(true);
-						break;
-					case COROUTINE_STATE_DEAD:
-						break;
-					case COROUTINE_STATE_NORMAL:
-						DeadCoroutine(m_pRegisterActive);
-						for(auto it = m_sCoroutines.begin(); it != m_sCoroutines.end(); it++)
-						{
-							if((*it) == m_pRegisterActive)
-							{
-								m_sCoroutines.erase(it);
-								break;
-							}
-						}
-						break;
-				}
-				m_pRegisterActive = nullptr;
+				CloseRegisteredCoroutine();
 				break;
 			default:
 				SetError(RTE_COROUTINE_INVALID);
@@ -3420,33 +3424,9 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 		switch(m_pRegisterActive->_sub_state)
 		{
 			case COROUTINE_SUB_START:
-				// 부모 창은 부모가 다시 실행될 때 놓는다(StopCoroutine).
 				return StartCoroutione(argSP_Vars, n3);
 			case COROUTINE_SUB_CLOSE:
-				switch (m_pRegisterActive->_state)
-				{
-					case COROUTINE_STATE_SUSPENDED:
-						DeadCoroutine(m_pRegisterActive);
-						break;
-					case COROUTINE_STATE_RUNNING:
-						if (m_pCur != m_pRegisterActive)SetError(RTE_COROUTINE_INVALID);
-						else							StopCoroutine(true);
-						break;
-					case COROUTINE_STATE_DEAD:
-						break;
-					case COROUTINE_STATE_NORMAL:
-						DeadCoroutine(m_pRegisterActive);
-						for(auto it = m_sCoroutines.begin(); it != m_sCoroutines.end(); it++)
-						{
-							if((*it) == m_pRegisterActive)
-							{
-								m_sCoroutines.erase(it);
-								break;
-							}
-						}
-						break;
-				}
-				m_pRegisterActive = nullptr;
+				CloseRegisteredCoroutine();
 				break;
 			default:
 				SetError(RTE_COROUTINE_INVALID);
@@ -3518,30 +3498,7 @@ bool CNeoVMWorker::FinishPropertyTransfer(int argSP_Vars)
 				return false;
 			break;
 		case COROUTINE_SUB_CLOSE:
-			switch (m_pRegisterActive->_state)
-			{
-			case COROUTINE_STATE_SUSPENDED:
-				DeadCoroutine(m_pRegisterActive);
-				break;
-			case COROUTINE_STATE_RUNNING:
-				if (m_pCur != m_pRegisterActive)SetError(RTE_COROUTINE_INVALID);
-				else							StopCoroutine(true);
-				break;
-			case COROUTINE_STATE_DEAD:
-				break;
-			case COROUTINE_STATE_NORMAL:
-				DeadCoroutine(m_pRegisterActive);
-				for (auto it = m_sCoroutines.begin(); it != m_sCoroutines.end(); it++)
-				{
-					if ((*it) == m_pRegisterActive)
-					{
-						m_sCoroutines.erase(it);
-						break;
-					}
-				}
-				break;
-			}
-			m_pRegisterActive = nullptr;
+			CloseRegisteredCoroutine();
 			break;
 		default:
 			SetError(RTE_COROUTINE_INVALID);

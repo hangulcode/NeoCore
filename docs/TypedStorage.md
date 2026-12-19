@@ -207,8 +207,13 @@ in its window slot. Script entry then clears only the callee's owned block and
 selects its fixed layout without clearing the arguments. The callee releases the
 arguments and its owned block when it returns, so the window is empty again
 except for a result the caller takes. Natives release their window by plan after
-returning; `coroutine.resume` leaves the parent's window in place until the
-parent runs again, which keeps a temporary coroutine alive while it executes.
+returning. The VM holds one execution reference per running or waiting script
+coroutine, independently of the caller's `coroutine.resume` window. Closing a
+waiting ancestor releases its window and removes the ancestor from the resume
+chain. The child retains its frame and returns to the nearest surviving caller.
+Yield and return release the execution reference after switching stacks.
+Cancellation and error unwinding release all such references after clearing
+the frames. A host suspension keeps those references across garbage collection.
 Async dispatch similarly selects its fixed `void(bool,string)` callback window
 before writing the completion values. Named and captured callbacks use the same
 argument contract. A call without arguments to a function defined earlier whose

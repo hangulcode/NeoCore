@@ -474,6 +474,8 @@ private:
 
 	bool	StopCoroutine(bool doDead = true);
 	void	DeadCoroutine(CoroutineInfo* pCI);
+	void	ReleaseCoroutineExecutionRef(CoroutineInfo* context);
+	void	CloseRegisteredCoroutine();
 
 	//BoundaryValue _intA1;
 	//BoundaryValue _intA2, _intA3;

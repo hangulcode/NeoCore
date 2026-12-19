@@ -43,6 +43,55 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+void CloseWaitingAncestor()
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(runtime && error.ok(), "create ancestor runtime");
+    const auto baseline = NeoCore::GetAllocationStats();
+    for (bool debug : {false, true}) for (bool cancel : {false, true}) {
+        auto program = runtime->Compile(R"NC(
+            import coroutine;
+            coroutine<fn()->void> parent = null;
+            int result = 0;
+            void Child() {
+                int score = 123;
+                list<int> data = [7];
+                yield;
+                coroutine.close(parent);
+                sleep(0);
+                result = score + data[0];
+            }
+            void Parent() {
+                coroutine<fn()->void> child = coroutine.create(Child);
+                coroutine.resume(child);
+                coroutine.resume(child);
+                result = -1;
+            }
+            export int Run() {
+                parent = coroutine.create(Parent);
+                coroutine.resume(parent);
+                return result;
+            }
+        )NC", error, "ancestor.nc", debug);
+        Check(program && program->Call("Run").suspended(), "suspend after closing parent");
+        runtime->CollectGarbage(true);
+        Check(NeoCore::GetAllocationStats().coroutines == baseline.coroutines + 2,
+            "child survives parent close and collection");
+        if (cancel) Check(program->Cancel(error), "cancel after closing parent");
+        else {
+            auto result = program->Resume();
+            Check(result.ok() && !result.suspended() && result.value.asInt() == 130,
+                "child keeps its frame and returns to main");
+        }
+        program.reset();
+        runtime->CollectGarbage(true);
+        const auto after = NeoCore::GetAllocationStats();
+        Check(after.coroutines == baseline.coroutines && after.lists == baseline.lists,
+            "release all execution references on return and cancellation");
+    }
+}
+
 void DeferredCoroutineFrames()
 {
     NeoCore::Error error;
@@ -573,6 +622,7 @@ void Destroy()
 }
 int main()
 {
+    CloseWaitingAncestor();
     DeferredCoroutineFrames();
     FailedContinuation();
     ReadDuringPass();
