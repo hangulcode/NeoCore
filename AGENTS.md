@@ -25,6 +25,8 @@ Read [StaticTyping.md](docs/StaticTyping.md) before changing the language. The o
 - Follow [StaticTyping.md](docs/StaticTyping.md) for scalar widths, nullability and declaration order.
 - Keep evaluation order, overflow/division behavior, value/reference semantics, and host error unwinding unless a language change is explicitly approved.
 - Register built-in APIs once in `NeoSource/NeoCoreApiTable.inc`. The checker, tools and runtime share the signature and body table. Keep operator lowering separate.
+- When adding or changing a built-in, keep parameter names meaningful and update the final `NEOCORE_API` argument with short English [completion help](docs/API.md). Describe behavior once. Use `\n` for unclear units, ranges or failure results. The editor gets the signature from the declaration.
+- For [user function help](docs/ScriptAuthoring.md#declarations-and-functions), use one standalone `//` or `///` line immediately above the declaration. Resolve comments on demand in editor tooling only.
 - For compiler or VM changes, consult [StaticTyping.md](docs/StaticTyping.md) and [TypedStorage.md](docs/TypedStorage.md) for typed IR, value copies, host writes and reference cleanup. Keep operand types explicit and reject unsupported lowering.
 - Keep the core, public API, C ABI, console, and mini game C++11-compatible. Do not introduce C++14+ syntax or library dependencies. Vendored PCRE2 requires C99.
 - Order `switch` cases by actual enum/numeric value; put `default` last and preserve fallthrough.

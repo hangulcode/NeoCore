@@ -43,6 +43,18 @@ runtime error.
 functions or variables to the host. Neither keyword implies the other.
 `import`, `const`, `public` and `export` are file-scope constructs.
 
+To supply [completion help](API.md) for a function, put a standalone `//` or `///`
+comment directly above its declaration. Only that line is read. Use `\n` within
+the comment for a display line break. The editor gets the signature from the declaration.
+
+```nc
+// Returns the progress of a timed effect.\nA nonpositive duration finishes immediately.
+float Progress(float elapsed, float duration) {
+    if (duration <= 0.0) { return 1.0; }
+    return elapsed / duration;
+}
+```
+
 ## Enums
 
 Declare an enum at file scope. In `tasks.nc`, for example, give saved states
