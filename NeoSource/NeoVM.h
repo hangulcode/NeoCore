@@ -263,7 +263,8 @@ enum class NeoArrayElementType : u8
 template<typename T>
 struct CycleState
 {
-	T* _cycleNext;
+	// 후보에서 분리된 객체는 같은 공간에 파괴 스택의 다음 객체를 보관한다.
+	union { T* _cycleNext; void* _destroyNext; };
 	T* _cyclePrev;
 	bool _destroying;
 	bool _cycleCollecting;
@@ -271,7 +272,7 @@ struct CycleState
 	// 순환 수집 중에만 쓰는 임시 상태다. x64에서는 기존 bool 뒤의 padding을
 	// 사용하므로 CycleState 크기는 24B 그대로다.
 	u8   _cycleColor;
-	int  _cycleScratchRefCount;
+	union { int _cycleScratchRefCount; VAR_TYPE _destroyNextType; };
 
 	NEOS_FORCEINLINE void Init(T* owner)
 	{

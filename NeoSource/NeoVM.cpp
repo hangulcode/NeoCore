@@ -403,7 +403,7 @@ bool GetNeoVMAllocStats(CNeoVM* pVM, SNeoVMAllocStats& outStats)
 // 실제 유지 시간은 더 길어지는 방향이라 안전하다.
 long long CNeoVM::CollectEmptyPages(bool force)
 {
-	// 순환 참조 회수는 VM 안전 지점에서 자동으로 수행한다.
+	// 순환 참조 회수는 호스트가 CollectCycles로 요청한다.
 	// 이 함수는 pool 페이지 반환만 담당한다.
 	//
 	// 페이지 반환 비용은 "장수 예산"으로 호출당 상한이 있다.
@@ -1290,35 +1290,6 @@ void CNeoVM::FreeClosure(ClosureInfo* closure)
 	--m_sAllocStats.closures;
 }
 
-void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
-{
-	// value 는 참조를 새로 잡지 않는 "파괴 권한"이다. refcount 가 이미 0 이하가 된
-	// 객체만 들어오며, Free* 가 먼저 _destroying 을 세워 순환에서 다시 들어온 항목은
-	// 무시한다.
-	_sDestroyQueue.push_back(value);
-	if (_bDrainingDestroyQueue)
-		return;
-
-	_bDrainingDestroyQueue = true;
-	while (_sDestroyQueue.empty() == false)
-	{
-		BoundaryValue next = _sDestroyQueue.back();
-		_sDestroyQueue.pop_back();
-		switch (next.GetType())
-		{
-		case VAR_MAP:       FreeTable(next._tbl); break;
-		case VAR_LIST:      FreeList(next._lst); break;
-		case VAR_SET:       FreeSet(next._set); break;
-		case VAR_COROUTINE: FreeCoroutine(&next); break;
-		case VAR_MODULE:    FreeWorker((CNeoVMWorker*)next._module); break;
-		case VAR_ASYNC:     FreeAsync(&next); break;
-		case VAR_CLOSURE:   FreeClosure(next._closure); break;
-		default: break;
-		}
-	}
-	_bDrainingDestroyQueue = false;
-}
-
 static void* GetContainerObject(BoundaryValue value)
 {
 	switch (value.GetType())
@@ -1467,6 +1438,89 @@ static BoundaryValue MakeContainerVar(VAR_TYPE type, void* object)
 	default: break;
 	}
 	return value;
+}
+
+// 후보 링크를 파괴 스택으로 넘겨 해제 중에는 스택 확장 할당이 필요 없다.
+template<typename T>
+static bool PushDestroy(T* p, const BoundaryValue& head)
+{
+	auto& state = p->_cycleState;
+	if (state._destroying) return false;
+	assert(!state.IsQueued(p));
+	state._destroying = true;
+	state._destroyNext = GetContainerObject(head);
+	state._destroyNextType = head.GetType();
+	return true;
+}
+
+template<typename T>
+static BoundaryValue PopDestroy(T* p)
+{
+	auto& state = p->_cycleState;
+	BoundaryValue next = MakeContainerVar(state._destroyNextType, state._destroyNext);
+	state._cycleNext = nullptr;
+	state._cycleScratchRefCount = 0;
+	state._destroying = false;
+	return next;
+}
+
+struct VMFlagScope
+{
+	bool& flag;
+	explicit VMFlagScope(bool& f) : flag(f) { flag = true; }
+	~VMFlagScope() { flag = false; }
+};
+
+void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
+{
+	if (_bDrainingDestroyQueue)
+	{
+		CancelCycleCandidate(value.GetType(), GetContainerObject(value));
+		bool pushed = false;
+		switch (value.GetType())
+		{
+		case VAR_MAP:       pushed = PushDestroy(value._tbl, _destroyHead); break;
+		case VAR_LIST:      pushed = PushDestroy(value._lst, _destroyHead); break;
+		case VAR_SET:       pushed = PushDestroy(value._set, _destroyHead); break;
+		case VAR_COROUTINE: pushed = PushDestroy(value._cor, _destroyHead); break;
+		case VAR_MODULE:    pushed = PushDestroy((CNeoVMWorker*)value._module, _destroyHead); break;
+		case VAR_ASYNC:     pushed = PushDestroy(value._async, _destroyHead); break;
+		case VAR_CLOSURE:   pushed = PushDestroy(value._closure, _destroyHead); break;
+		default: return;
+		}
+		if (!pushed) return;
+		_destroyHead = value;
+		return;
+	}
+	VMFlagScope draining(_bDrainingDestroyQueue);
+	BoundaryValue next = value;
+	for (;;)
+	{
+		switch (next.GetType())
+		{
+		case VAR_MAP:       FreeTable(next._tbl); break;
+		case VAR_LIST:      FreeList(next._lst); break;
+		case VAR_SET:       FreeSet(next._set); break;
+		case VAR_COROUTINE: FreeCoroutine(&next); break;
+		case VAR_MODULE:    FreeWorker((CNeoVMWorker*)next._module); break;
+		case VAR_ASYNC:     FreeAsync(&next); break;
+		case VAR_CLOSURE:   FreeClosure(next._closure); break;
+		default: assert(false); return;
+		}
+		if (_destroyHead.GetType() == VAR_NONE) break;
+		next = _destroyHead;
+		switch (next.GetType())
+		{
+		case VAR_MAP:       _destroyHead = PopDestroy(next._tbl); break;
+		case VAR_LIST:      _destroyHead = PopDestroy(next._lst); break;
+		case VAR_SET:       _destroyHead = PopDestroy(next._set); break;
+		case VAR_COROUTINE: _destroyHead = PopDestroy(next._cor); break;
+		case VAR_MODULE:    _destroyHead = PopDestroy((CNeoVMWorker*)next._module); break;
+		case VAR_ASYNC:     _destroyHead = PopDestroy(next._async); break;
+		case VAR_CLOSURE:   _destroyHead = PopDestroy(next._closure); break;
+		default: assert(false); return;
+		}
+	}
 }
 
 // Cycle collector의 gray/black 단계에서만 쓴다. 그래프를 별도 노드/children
@@ -1712,92 +1766,114 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 			setActiveCoroutineNativeRoot(true);
 			activeCoroutineRootsMarked = true;
 		}
+		_cycleWorkList.push_back(MakeContainerVar(type, object));
 		SetCycleColorState(type, object, CYCLE_COLOR_GRAY);
 		GetCycleScratchRefCount(type, object) = GetContainerRefCount(type, object);
-		_cycleWorkList.push_back(MakeContainerVar(type, object));
 	};
 
 	int processed = 0;
-	while (_cycleCandidateCount != 0 && (size_t)processed < rootBudget)
+	size_t touchedCount = 0, whiteBegin = 0, whiteEnd = 0;
+	BoundaryValue popped;
+	try
 	{
-		VAR_TYPE type = VAR_NONE;
-		void* object = nullptr;
-		if (PopCycleCandidate(type, object) == false)
-			break;
-		++processed;
-		markGray(type, object);
-	}
-	if (_cycleWorkList.empty())
-		return processed;
-
-	for (size_t cursor = 0; cursor < _cycleWorkList.size(); ++cursor)
-	{
-		BoundaryValue source = _cycleWorkList[cursor]; // child 추가로 vector가 재할당될 수 있다.
-		if (IsCycleNativeRoot(source.GetType(), GetContainerObject(source)))
-			continue;
-		VisitCycleContainerChildren(source, [&](VAR_TYPE type, void* object)
+		while (_cycleCandidateCount != 0 && (size_t)processed < rootBudget)
 		{
-			if (object == nullptr)
-				return;
-			// 컨테이너 자식을 담은 적 없는 객체는 순환의 구성원이 될 수 없다.
-			// parent가 white이면 release 단계에서 이 참조를 정상 해제한다.
-			if (MayContainContainerChild(type, object) == false)
-				return;
-
-			if (GetCycleColorState(type, object) == CYCLE_COLOR_NONE)
-				markGray(type, object);
-			// 같은 child에 여러 간선이 오면 모두 감소해야 한다. 자식 자체는 한 번만
-			// worklist에 들어가지만, 이 감소는 간선마다 수행한다.
-			--GetCycleScratchRefCount(type, object);
-		});
-	}
-
-	const size_t touchedCount = _cycleWorkList.size();
-
-	// scratchRC = refCount - internalIncoming 이다. 0이 아닌 값은 외부 사용처
-	// (음수는 참조 장부 불일치)를 뜻하므로 모두 black으로 보수적으로 처리한다.
-	const size_t blackBegin = _cycleWorkList.size();
-	for (size_t i = 0; i < touchedCount; ++i)
-	{
-		BoundaryValue value = _cycleWorkList[i];
-		const VAR_TYPE type = value.GetType();
-		void* object = GetContainerObject(value);
-		const bool nativeRoot = IsCycleNativeRoot(type, object);
-		if (nativeRoot || GetCycleScratchRefCount(type, object) != 0)
-		{
-			SetCycleColorState(type, object, CYCLE_COLOR_BLACK);
-			_cycleWorkList.push_back(value);
+			VAR_TYPE type = VAR_NONE;
+			void* object = nullptr;
+			if (PopCycleCandidate(type, object) == false)
+				break;
+			popped = MakeContainerVar(type, object);
+			markGray(type, object);
+			popped.ClearType();
+			++processed;
 		}
-	}
-	for (size_t cursor = blackBegin; cursor < _cycleWorkList.size(); ++cursor)
-	{
-		BoundaryValue source = _cycleWorkList[cursor];
-		if (IsCycleNativeRoot(source.GetType(), GetContainerObject(source)))
-			continue;
-		VisitCycleContainerChildren(source, [&](VAR_TYPE type, void* object)
-		{
-			if (object == nullptr || GetCycleColorState(type, object) != CYCLE_COLOR_GRAY)
-				return;
-			SetCycleColorState(type, object, CYCLE_COLOR_BLACK);
-			_cycleWorkList.push_back(MakeContainerVar(type, object));
-		});
-	}
+		if (_cycleWorkList.empty())
+			return processed;
 
-	// worklist의 앞쪽은 touched node, 뒤쪽은 black BFS다. White만 다시 뒤에 복사해
-	// 기존과 같은 hold/release 3단계를 유지하면서도 별도 white vector를 만들지 않는다.
-	const size_t whiteBegin = _cycleWorkList.size();
-	for (size_t i = 0; i < touchedCount; ++i)
-	{
-		BoundaryValue value = _cycleWorkList[i];
-		const VAR_TYPE type = value.GetType();
-		void* object = GetContainerObject(value);
-		if (GetCycleColorState(type, object) == CYCLE_COLOR_GRAY)
+		for (size_t cursor = 0; cursor < _cycleWorkList.size(); ++cursor)
 		{
-			SetCycleColorState(type, object, CYCLE_COLOR_WHITE);
-			_cycleWorkList.push_back(value);
+			BoundaryValue source = _cycleWorkList[cursor]; // child 추가로 vector가 재할당될 수 있다.
+			if (IsCycleNativeRoot(source.GetType(), GetContainerObject(source)))
+				continue;
+			VisitCycleContainerChildren(source, [&](VAR_TYPE type, void* object)
+			{
+				if (object == nullptr)
+					return;
+				// 컨테이너 자식을 담은 적 없는 객체는 순환의 구성원이 될 수 없다.
+				// parent가 white이면 release 단계에서 이 참조를 정상 해제한다.
+				if (MayContainContainerChild(type, object) == false)
+					return;
+
+				if (GetCycleColorState(type, object) == CYCLE_COLOR_NONE)
+					markGray(type, object);
+				// 같은 child에 여러 간선이 오면 모두 감소해야 한다. 자식 자체는 한 번만
+				// worklist에 들어가지만, 이 감소는 간선마다 수행한다.
+				--GetCycleScratchRefCount(type, object);
+			});
 		}
+
+		touchedCount = _cycleWorkList.size();
+
+		// scratchRC = refCount - internalIncoming 이다. 0이 아닌 값은 외부 사용처
+		// (음수는 참조 장부 불일치)를 뜻하므로 모두 black으로 보수적으로 처리한다.
+		const size_t blackBegin = _cycleWorkList.size();
+		for (size_t i = 0; i < touchedCount; ++i)
+		{
+			BoundaryValue value = _cycleWorkList[i];
+			const VAR_TYPE type = value.GetType();
+			void* object = GetContainerObject(value);
+			const bool nativeRoot = IsCycleNativeRoot(type, object);
+			if (nativeRoot || GetCycleScratchRefCount(type, object) != 0)
+			{
+				SetCycleColorState(type, object, CYCLE_COLOR_BLACK);
+				_cycleWorkList.push_back(value);
+			}
+		}
+		for (size_t cursor = blackBegin; cursor < _cycleWorkList.size(); ++cursor)
+		{
+			BoundaryValue source = _cycleWorkList[cursor];
+			if (IsCycleNativeRoot(source.GetType(), GetContainerObject(source)))
+				continue;
+			VisitCycleContainerChildren(source, [&](VAR_TYPE type, void* object)
+			{
+				if (object == nullptr || GetCycleColorState(type, object) != CYCLE_COLOR_GRAY)
+					return;
+				SetCycleColorState(type, object, CYCLE_COLOR_BLACK);
+				_cycleWorkList.push_back(MakeContainerVar(type, object));
+			});
+		}
+
+		// worklist의 앞쪽은 touched node, 뒤쪽은 black BFS다. White만 다시 뒤에 복사해
+		// 기존과 같은 hold/release 3단계를 유지하면서도 별도 white vector를 만들지 않는다.
+		whiteBegin = _cycleWorkList.size();
+		for (size_t i = 0; i < touchedCount; ++i)
+		{
+			BoundaryValue value = _cycleWorkList[i];
+			const VAR_TYPE type = value.GetType();
+			void* object = GetContainerObject(value);
+			if (GetCycleColorState(type, object) == CYCLE_COLOR_GRAY)
+			{
+				SetCycleColorState(type, object, CYCLE_COLOR_WHITE);
+				_cycleWorkList.push_back(value);
+			}
+		}
+		whiteEnd = _cycleWorkList.size();
 	}
-	const size_t whiteEnd = _cycleWorkList.size();
+	catch (...)
+	{
+		// 실제 참조를 바꾸기 전이다. 중복 항목을 포함해 색을 지우고 꺼낸 후보만 복구한다.
+		if (activeCoroutineRootsMarked) setActiveCoroutineNativeRoot(false);
+		for (const auto& item : _cycleWorkList)
+		{
+			void* p = GetContainerObject(item);
+			GetCycleColor(item.GetType(), p) = CYCLE_COLOR_NONE;
+			GetCycleScratchRefCount(item.GetType(), p) = 0;
+		}
+		for (int i = 0; i < processed; ++i) QueueContainerForCycleCheck(_cycleWorkList[i]);
+		if (popped.IsContainerType()) QueueContainerForCycleCheck(popped);
+		_cycleWorkList.clear();
+		throw;
+	}
 
 	// White 전체를 먼저 hold한다. 이 뒤에 내부 간선을 지우는 동안에는 어느 white도
 	// pool로 반납되지 않는다.
@@ -1853,7 +1929,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 	//
 	// 이 루프만 _cycleWorkList 원소를 참조로 잡는다(다른 루프는 전부 복사한다). 아래
 	// releaseVar 가 도는 Var_Release -> QueueContainerForDestroy/QueueContainerForCycleCheck
-	// 경로는 _sDestroyQueue 와 후보 intrusive 링크만 건드리고 _cycleWorkList 에는
+	// 경로는 _destroyHead 와 후보 intrusive 링크만 건드리고 _cycleWorkList 에는
 	// push 하지 않으며, 재진입은 _isCollectingCycles 가 막는다. 그래서 여기서는
 	// 재할당이 일어나지 않는다 — 이 루프 안에서 워크리스트에 뭔가 넣게 되면
 	// owner 가 즉시 dangling 이 되므로, 그때는 복사로 바꿔야 한다.
@@ -1969,20 +2045,11 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget)
 	return processed;
 }
 
-class CycleCollectingScope
-{
-public:
-	explicit CycleCollectingScope(bool& flag) : _flag(flag) { _flag = true; }
-	~CycleCollectingScope() { _flag = false; }
-private:
-	bool& _flag;
-};
-
 int CNeoVM::CollectCycles(bool force)
 {
 	if (_isTearingDown || _isCollectingCycles || _cycleCandidateCount == 0)
 		return 0;
-	CycleCollectingScope collectingScope(_isCollectingCycles);
+	VMFlagScope collectingScope(_isCollectingCycles);
 
 	int processedTotal = 0;
 	do

@@ -1347,7 +1347,7 @@ private:
 	ClosureInfo* _sClosureHead = nullptr;
 	// 컨테이너 파괴는 자식 Var_Release 로 다시 컨테이너 파괴를 유발한다. 호출 스택 대신
 	// 이 대기열을 깊이 우선으로 비워서, 깊은 트리와 순환 모두 안전하게 처리한다.
-	std::vector<BoundaryValue> _sDestroyQueue;
+	BoundaryValue _destroyHead;
 	bool _bDrainingDestroyQueue = false;
 	// CollectCycles는 객체 내부의 임시 color/scratch를 쓴다. 재진입하면 상태가
 	// 겹치므로 수집 중에는 같은 VM의 중첩 호출을 무시한다.

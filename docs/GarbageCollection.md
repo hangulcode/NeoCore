@@ -1,0 +1,42 @@
+# VM garbage collection
+
+Reference counts release ordinary values. The host calls `CollectCycles` to find
+unreachable groups and `TrimMemory` to return empty pool pages. Neither call starts
+a background thread. Use one VM owner thread. Programs sharing a runtime share
+these queues.
+
+## Measurement method
+
+The [GC driver](../Tests/neocore_gc_bench.cpp) is an opt-in target
+(`cmake --build <build> --target neocore_gc_bench`). These Windows x64 runs used
+Clang 23.1.8, C++11, Release -O3, IPO off and the same static libraries as the
+console. The driver calls VM methods directly, without bytecode dispatch.
+Each comparison pairs a stage with its immediate predecessor, starting at
+`b45cb16`. After a warmup round, five alternating rounds checked the workload
+counts, graph contents and final live list count. Each process warms up each
+case and keeps the fastest of five samples. Tables show medians and min–max
+ranges in microseconds. Overlap leaves the direction unresolved.
+
+- live drains a retained ring of 1,024 lists four times.
+- record drains a retained ring of 1,024 records with 64 fields twice.
+- dead releases an unrooted 8,192-list ring through the collector.
+- empty checks a cleared 262,144-bucket map twelve times.
+- wide drops a parent holding 32,768 leaf lists and drains pending work.
+- A peak row gives the longest individual call in that sample. Totals exclude
+  setup, verification and pool trimming. Clock overhead matters on very short calls.
+
+## 1. Allocation failure recovery
+
+Graph classification records each object before changing its color. Failure
+restores native roots, scratch counts, colors and popped candidates before
+propagating the exception. The destruction stack reuses links in detached
+objects and needs no growing vector. The first object drains directly.
+The regression injects allocation failures across the traversal and checks
+that a subsequent forced pass reclaims every list. It also forbids allocation
+while releasing a wide list. Release CTest passed 96/96.
+
+| Case | Previous µs | Current µs | Ranges |
+| --- | --- | --- | --- |
+| dead | 345.00 (338.90–368.00) | 343.10 (337.90–353.60) | overlap |
+| wide | 673.60 (590.50–740.70) | 421.70 (386.60–594.50) | overlap |
+| live | 4258.40 (4129.30–4280.80) | 4150.10 (4000.50–4192.80) | overlap |
