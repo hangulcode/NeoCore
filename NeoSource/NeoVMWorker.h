@@ -610,7 +610,7 @@ private:
 	// bTwoVar: foreach(var k, v in ...) 형태(컴파일러가 op argFlag 로 전달).
 	// list 는 2변수 순회를 지원하지 않으므로 런타임에 여기서 에러를 낸다.
 	// pKey/pValue는 선언 타입을 붙인 슬롯 뷰다. 반복자·버전 슬롯은 pKey 뒤 두 payload다.
-	bool ForEach(ValueRef v1, ValueRef pKey, ValueRef pValue, bool bTwoVar);
+	bool ForEach(const SVMOperation& op);
 	// string/set 순회와 미지원 타입. 본문이 커서 디스패치 루프 밖으로 뺀다.
 	bool ForEachRare(ValueRef v1, ValueRef pKey, bool bTwoVar);
 	int Sleep(int iTimeout, ValueRef v1);

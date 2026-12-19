@@ -1449,6 +1449,26 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 		const bool noResult = (f & NEOS_OP_CALL_NORESULT) != 0;
 		OperationCode to = NOP_NONE;
 
+		if (op.op == NOP_JMP_FOREACH)
+		{
+			// 컴파일러가 정한 반복 변수의 저장형으로 참조 대입과 단순 복사를 구분한다.
+			const auto scalar = [](VAR_TYPE t) { return t == VAR_INT || t == VAR_FLOAT || t == VAR_BOOL; };
+			const bool plain = scalar(SlotTypeOf(owners[i], op.n3, (f & L3) != 0));
+			ForEachPath path = ForEachPath::Generic;
+			switch (SlotTypeOf(owners[i], op.n2, (f & L2) != 0))
+			{
+			case VAR_ARRAY: path = plain ? ForEachPath::ArrayScalar : ForEachPath::Array; break;
+			case VAR_MAP:
+				path = plain && scalar(SlotTypeOf(owners[i], op.n3 + 1, (f & L3) != 0))
+					? ForEachPath::MapScalar : ForEachPath::Map;
+				break;
+			case VAR_LIST: path = plain ? ForEachPath::ListScalar : ForEachPath::List; break;
+			default: break;
+			}
+			op.argFlag = static_cast<u8>((f & ~NEOS_OP_SUB_MASK) | static_cast<unsigned>(path));
+			continue;
+		}
+
 		// 지역 슬롯끼리의 payload 복사와 지역 슬롯 즉값 저장은 전용 opcode로 바꾼다. 핸들러가 정책·위치 비트를
 		// 보지 않고 프레임 기준만으로 쓴다. 표기와 검증은 NormalizeRuntimeOp이 원래 MOV로 되돌린다.
 		if (op.op == NOP_MOV)

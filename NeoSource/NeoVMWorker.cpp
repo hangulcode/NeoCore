@@ -2531,10 +2531,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		// 단독 JMP_FOR와 묶음 명령이 같은 반복 검사를 쓴다. 단독 명령은 하위 연산 분기를 거치지 않는다.
 		case NOP_JMP_FOR:       pairedOp = &OP; goto loop_test;
 		case NOP_JMP_FOREACH:
-			// 키·값·반복자·버전 슬롯은 n3부터 연속이다. 값 슬롯은 자기 선언 타입의 뷰로 넘긴다.
-			if (ForEach(GetVarPtr2(OP), GetVarPtr3(OP),
-				(OP.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarPtr_L(OP.n3 + 1) : GetVarPtr_G(OP.n3 + 1),
-				(OP.argFlag & NEOS_OP_FOREACH_TWOVAR) != 0)) SetCodeIncPtr(OP.n1);
+			if (ForEach(OP)) SetCodeIncPtr(OP.n1);
 			break;
 		case NOP_STR_ADD:       handle_STR_ADD(OP); break;
 		case NOP_STR_ADD_L:     handle_STR_ADD_L(OP); break;

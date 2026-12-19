@@ -422,6 +422,12 @@ the distinction between a float32 value and its unrounded input. Fill checks
 and converts its argument once and retains shared vectors across replacement.
 It leaves the constructor's fill value intact for subsequent growth.
 
+After image validation the loader selects a foreach path from the collection
+and iteration slots. Numeric and boolean list entries and map pairs use payload
+copies. Scalar arrays read the actual buffer width and widen narrow elements.
+Owned values still use reference-aware assignment. Iteration checks the saved
+mutation version on each advance. Saved instructions retain the original format.
+
 ## Validation
 
 Regression coverage must include alternating functions with different slot

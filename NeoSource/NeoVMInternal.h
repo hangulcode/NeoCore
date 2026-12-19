@@ -130,6 +130,8 @@ typedef u8	ArgFlag;
 #define NEOS_OP_REF_LOADED       NEOS_OP_MODIFIER
 #define NEOS_OP_REF_WRITE        NEOS_OP_MODIFIER
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER
+// 검증한 뒤 로더가 foreach 하위 비트에 넣는다. 저장 이미지의 하위 비트는 0이다.
+enum class ForEachPath : u8 { Generic, List, ListScalar, Array, ArrayScalar, Map, MapScalar };
 
 // NOP_JMP_RANGE descriptor 전용 플래그. opcode의 argFlag와 분리해
 // lower/upper가 각각 stack인지 global/static인지와 경계 포함 여부를 보관한다.
@@ -661,6 +663,11 @@ inline eNOperation PairFirstRuntimeOpcode(const SVMOperation& op)
 
 inline bool NormalizeRuntimeOp(SVMOperation& op)
 {
+    if (op.op == NOP_JMP_FOREACH && (op.argFlag & NEOS_OP_SUB_MASK))
+    {
+        op.SetCode(NOP_JMP_FOREACH);
+        return true;
+    }
     if (!IsRuntimeOpcode(op.op)) return false;
     if (op.op == NOP_RT_TO_FOR)
     {

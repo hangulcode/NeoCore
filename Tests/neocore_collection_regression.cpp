@@ -693,6 +693,21 @@ int main()
         CheckLists(debug);
         ExpectInt(R"(
 export int Probe(){
+    list<int> a=[1,2];array<int> b=array<int>(2,3);array32<int> c=array32<int>(2,-2);
+    array32<float> d=array32<float>(1,0.5);array<bool> flags=array<bool>(2,true);
+    map<int,int> m={3:5};list<string> names=["a","b"];int sum=0;
+    foreach(int x in a){sum+=x;a[1]=4;}
+    foreach(int x in b)sum+=x;
+    foreach(int x in c)sum+=x;
+    foreach(float x in d)if(x==0.5)sum++;
+    foreach(bool x in flags)if(x)sum++;
+    foreach(int k,int v in m)sum+=k+v;
+    foreach(string name in names)sum+=name.len();
+    return sum;
+}
+)", 20, "foreach over typed sequences and map pairs", debug);
+        ExpectInt(R"(
+export int Probe(){
     array<int> a=array<int>(4,3);a.fill(9007199254740993);
     if(a.find(9007199254740993)!=0 || a.contains(9007199254740992))return -1;
     array32<float> b=array32<float>(2);b.fill(0.1);
