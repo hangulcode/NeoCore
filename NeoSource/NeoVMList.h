@@ -29,11 +29,17 @@ struct ListLayout
 	VAR_TYPE element;
 	// 논리 인덱스와 슬롯 번호가 같은지 배치를 만들 때 한 번만 결정한다.
 	bool direct;
+	// 한 슬롯짜리 행 참조 목록만 길이를 그대로 쓴다. 나머지는 태그 검사로 보낸다.
+	signed char rowMask = 0;
+	// 구조체만 물리 슬롯을 직접 읽는다. 태그 저장소는 논리 필드 번호를 복원한다.
+	int rowSlots = 0;
 	std::shared_ptr<const RecordLayout> record;
 	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE)
-		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)) {}
+		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)),
+		  rowMask(r == ListRole::Sequence && t == VAR_LIST ? -1 : 0) {}
 	explicit ListLayout(std::shared_ptr<const RecordLayout> fields)
-		: role(ListRole::Record), element(VAR_NONE), direct(fields->offsets.empty()), record(std::move(fields)) {}
+		: role(ListRole::Record), element(VAR_NONE), direct(fields->offsets.empty()),
+		  rowSlots(fields->SingleSlots()), record(std::move(fields)) {}
 };
 
 // 작은 리스트 인라인 버킷(SBO): 원소 수가 이 값 이하면 힙 할당 없이 struct 내부에 담는다.

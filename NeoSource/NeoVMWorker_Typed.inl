@@ -311,7 +311,7 @@ static NEOS_NOINLINE VarInfo* GeneralListSlot(ListInfo* list, int index)
     return list->DataAt(index);
 }
 
-// 호출자가 범위를 확인했다. 구조체 목록의 행과 행 안의 필드도 같은 기준으로 접근한다.
+// 호출자가 범위를 확인했다. 일반 숫자 목록과 구조체의 개별 필드에 사용한다.
 static NEOS_FORCEINLINE VarInfo* ScalarListSlot(ListInfo* list, NS_UINT index)
 {
     if (list->_layout.direct) return list->_Bucket + index;
@@ -377,28 +377,11 @@ NEOS_NOINLINE void ScalarRowAccessError(bool nullList)
     else SetError(RTE_LIST_INDEX_READ);
 }
 
-// 행 포인터는 현재 명령 또는 같은 행의 연속 읽기 두 개에서만 빌린다.
-NEOS_FORCEINLINE ListInfo* ResolveScalarRow(const SVMOperation& op)
-{
-    ListInfo* list = GetVarRaw2(op)->_lst;
-    const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
-    if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return nullptr; }
-    assert(list->At(static_cast<int>(index)).GetType() == VAR_LIST);
-    ListInfo* row = ScalarListSlot(list, index)->_lst;
-    if (!row) ScalarRowAccessError(false);
-    return row;
-}
-
 template<eNOperation Op>
-NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
+NEOS_FORCEINLINE void ApplyScalarRowField(VarInfo* member, const SVMOperation& op)
 {
-    const unsigned field = op.argFlag & RowFieldMask(Op);
-    if (field >= static_cast<unsigned>(row->_itemCount)) { ScalarRowAccessError(false); return false; }
     // 로더가 숫자 읽기의 결과를 지역 슬롯 또는 호출 인자 창으로 제한한다.
     VarInfo* payload = Op == NOP_ROW_LOAD ? GetVarRaw_L(op.n1) : GetVarRawF1(op);
-    assert(row->At(field).GetType() == VAR_INT || row->At(field).GetType() == VAR_FLOAT ||
-        row->At(field).GetType() == VAR_BOOL);
-    VarInfo* member = ScalarListSlot(row, field);
     if (Op == NOP_ROW_LOAD) *payload = *member;
     else if (Op == NOP_ROW_STORE) *member = *payload;
     else if (Op == NOP_ROW_BOOL)
@@ -410,14 +393,50 @@ NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
         member->_float = (op.argFlag & ROW_UPDATE_SUB) ? member->_float - payload->_float : member->_float + payload->_float;
     else
         member->_int = (op.argFlag & ROW_UPDATE_SUB) ? NeoIntSub(member->_int, payload->_int) : NeoIntAdd(member->_int, payload->_int);
+}
+
+// 태그 목록의 행 참조는 두 슬롯 간격이다. 패치된 피연산자는 원래 필드 번호로 되돌린다.
+template<eNOperation Op>
+NEOS_NOINLINE bool GeneralScalarRowAccess(const SVMOperation& op)
+{
+    ListInfo* list = GetVarRaw2(op)->_lst;
+    const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
+    if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return false; }
+    const ValueRef entry = list->At(static_cast<int>(index));
+    ListInfo* row = entry.GetType() == VAR_LIST ? entry->_lst : nullptr;
+    const unsigned field = _pProgram->LogicalRowField(static_cast<int>(&op - _pProgram->code.data()), op.argFlag & RowFieldMask(Op));
+    if (!row || field >= static_cast<unsigned>(row->_itemCount)) { ScalarRowAccessError(false); return false; }
+    const ValueRef member = row->At(static_cast<int>(field));
+    if (Op == NOP_ROW_BOOL ? member.GetType() != VAR_BOOL :
+        member.GetType() != VAR_INT && member.GetType() != VAR_FLOAT) { ScalarRowAccessError(false); return false; }
+    ApplyScalarRowField<Op>(member.Data(), op);
+    return true;
+}
+
+// 행 포인터는 현재 명령 또는 같은 행의 연속 읽기 두 개에서만 빌린다.
+NEOS_FORCEINLINE ListInfo* ResolveScalarRow(const SVMOperation& op)
+{
+    ListInfo* list = GetVarRaw2(op)->_lst;
+    const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
+    if (!list || index >= static_cast<NS_UINT>(list->_itemCount & list->_layout.rowMask)) return nullptr;
+    return list->_Bucket[index]._lst;
+}
+
+template<eNOperation Op>
+NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
+{
+    const unsigned slot = op.argFlag & RowFieldMask(Op);
+    if (!row || slot >= static_cast<unsigned>(row->_layout.rowSlots)) return GeneralScalarRowAccess<Op>(op);
+    assert(row->_Bucket + slot == row->DataAt(_pProgram->LogicalRowField(
+        static_cast<int>(&op - _pProgram->code.data()), slot)));
+    ApplyScalarRowField<Op>(row->_Bucket + slot, op);
     return true;
 }
 
 template<eNOperation Op>
 NEOS_FORCEINLINE bool ScalarRowAccess(const SVMOperation& op)
 {
-    ListInfo* row = ResolveScalarRow(op);
-    return row && ScalarRowField<Op>(row, op);
+    return ScalarRowField<Op>(ResolveScalarRow(op), op);
 }
 
 // 행과 목록은 이 명령 안에서만 빌린다. 안쪽 첨자 오류는 단순 저장만 쓰기 오류이고 복합 대입은 읽기 오류다.
