@@ -23,6 +23,30 @@ inline void PrintExecutionProfile(const NeoCore::ProfileSnapshot& snapshot)
     }
 }
 
+inline void PrintObjectStats(const NeoCore::ObjectStats& stats)
+{
+    std::puts("[OBJECTS] kind\tcreated\tdestroyed\tpending\toutstanding");
+    const auto print = [](const char* kind, const NeoCore::ObjectCounts& counts) {
+        if (!counts.created) return;
+        std::printf("[OBJECTS] %s\t%llu\t%llu\t%llu\t%llu\n", kind,
+            static_cast<unsigned long long>(counts.created), static_cast<unsigned long long>(counts.destroyed),
+            static_cast<unsigned long long>(counts.pendingDestruction), static_cast<unsigned long long>(counts.Outstanding()));
+    };
+    print("plainRecords", stats.plainRecords);
+    print("ownedRecords", stats.ownedRecords);
+    print("lists", stats.lists);
+    print("cells", stats.cells);
+    print("maps", stats.maps);
+    print("sets", stats.sets);
+    print("closures", stats.closures);
+    print("arrays", stats.arrays);
+    print("strings", stats.strings);
+    print("nativeFunctions", stats.nativeFunctions);
+    print("coroutines", stats.coroutines);
+    print("modules", stats.modules);
+    print("asyncs", stats.asyncs);
+}
+
 inline void PrintAllocationStats()
 {
     const NeoCore::AllocationStats stats = NeoCore::GetAllocationStats();

@@ -479,10 +479,15 @@ static int Execute(const std::string& mode, const std::string& argument,
     if (mode == "--check") { std::puts("Type check and backend compilation passed."); return 0; }
     if (settings.flush) std::cout.setf(std::ios::unitbuf);
     if (settings.profile && !program->SetProfiling(true, error)) { PrintError(error); return 1; }
-    struct ProfileOnExit {
-        NeoCore::Program* program;
-        ~ProfileOnExit() { if (program) PrintExecutionProfile(program->ReadProfile()); }
-    } profileOnExit{settings.profile ? program.get() : nullptr};
+    // VM별 누적 수치는 프로그램을 놓기 전에 읽고, 프로세스 전체 수치는 StatsOnExit에서 읽는다.
+    struct DiagnosticsOnExit {
+        NeoCore::Program& program;
+        const ConsoleSettings& settings;
+        ~DiagnosticsOnExit() {
+            if (settings.profile) PrintExecutionProfile(program.ReadProfile());
+            if (settings.stats) PrintObjectStats(program.GetObjectStats());
+        }
+    } diagnostics{*program, settings};
     NeoCore::Result result = program->Run();
     for (unsigned poll = 0; result.ok() && result.suspended() && poll < 30000; ++poll)
     {
@@ -587,6 +592,7 @@ static int Usage(int status = 2)
     std::puts("       neocore --file|--check|--emit-backend <file.nc>");
     std::puts("Options: --debug, --asm, --stats, --profile, --flush (before or after the command)");
     std::puts("  --flush: flush script print output immediately, including when redirected to a file or pipe");
+    std::puts("  --stats: VM object counts by kind before shutdown and process allocations after shutdown");
     std::puts("  --profile: function/host calls, self/inclusive time and self %, sorted by self time");
     std::puts("  Add --debug for private function names and source locations; profiling adds overhead.");
     std::puts("         --sample-dir <directory> (named samples and menu; relative to working directory)");
