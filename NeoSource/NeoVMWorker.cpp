@@ -2591,6 +2591,14 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 				VarInfo* target = window + _activePlan->cells[1];
 				const SVMOperation* copies = _pCodeCurrent;
 				_pCodeCurrent += OP.n2;
+				if (OP.argFlag)
+				{
+					// 앞의 연속 구간만 묶는다. 나머지는 각각 한 슬롯짜리 지역값이다.
+					std::memcpy(static_cast<void*>(target), GetVarRaw_L(copies[0].n2), OP.n3 * sizeof(VarInfo));
+					target += OP.n3;
+					for (int i = OP.argFlag; i < OP.n2; ++i) *target++ = *GetVarRaw_L(copies[i].n2);
+					break;
+				}
 				unsigned vectors = OP.n3;
 				for (int i = 1; i <= OP.n2; ++i, vectors >>= 1)
 				{

@@ -616,6 +616,59 @@ static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
     image->Release();
 }
 
+// 이미지의 논리 인자 수와 로더가 계산한 물리 슬롯 수를 따로 확인한다.
+static void CheckArgumentRuns(IRuntime& runtime, bool debug)
+{
+    const char* source =
+        "float Combine(Vector3 a,Vector4 b,float x){return a.z+b.w+x;}"
+        "float Forward(Vector3 a,Vector4 b,float x){return Combine(a,b,x);}"
+        "float Tail(float x,Vector3 a,Vector4 b){return Combine(a,b,x);}"
+        "float Spread(Vector3 a,float x,Vector4 b){return Combine(a,b,x);}"
+        "export float Block(){return Forward(Vector3(1,2,3),Vector4(4,5,6,7),8);}"
+        "export float BlockTail(){return Tail(9,Vector3(1,2,4),Vector4(4,5,6,8));}"
+        "export float Scattered(){return Spread(Vector3(1,2,5),10,Vector4(4,5,6,9));}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    for (const auto& op : Operations(bytes))
+        if (op.op == NOP_PREPARE_CALL)
+            Check(!op.argFlag && !op.n23, "copy span is runtime-only");
+
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "argument run image loads");
+    if (!image) return;
+    bool block = false, tail = false, scattered = false;
+    for (const auto& op : image->code)
+    {
+        if (op.op != NOP_PREPARE_CALL) continue;
+        if (debug) Check(!op.argFlag && !op.n23, "debug image steps through individual copies");
+        if (op.n2 != 3) continue;
+        if (op.argFlag == 3 && op.n3 == 5) block = true;
+        if (op.argFlag == 2 && op.n3 == 4) tail = true;
+        if (op.argFlag == 0 && op.n3 == 3) scattered = true;
+    }
+    if (!debug) Check(block && tail && scattered, "mixed-width runs and scattered vector fallback");
+    image->Release();
+
+    Error error;
+    const auto program = runtime.LoadProgram(bytes, &error);
+    Check(bool(program), "argument run program loads");
+    if (!program) return;
+    const auto instance = runtime.CreateInstance(program);
+    Check(bool(instance), "argument run instance");
+    if (instance)
+    {
+        Check(SameValue(Invoke(runtime, instance, "Block"), Float(18)), "contiguous vector and number arguments");
+        Check(SameValue(Invoke(runtime, instance, "BlockTail"), Float(21)), "separate scalar after vector run");
+        Check(SameValue(Invoke(runtime, instance, "Scattered"), Float(24)), "scattered vector arguments");
+        auto call = runtime.Call(instance, "BlockTail");
+        Check(call.timeout(1000).invoke() == RunStatus::Completed && call.retFloat() == 21,
+            "controlled mode copies each argument");
+    }
+    if (instance) runtime.DestroyInstance(instance);
+    runtime.DestroyProgram(program);
+}
+
 static void CheckVectorStorage(IRuntime& runtime, bool debug)
 {
     const char* source =
@@ -1240,6 +1293,7 @@ int main()
         CheckHashOwnership();
         CheckSlotTypeTables(*runtime, debug);
         CheckVectorStorage(*runtime, debug);
+        CheckArgumentRuns(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);
         Values(*runtime, debug);

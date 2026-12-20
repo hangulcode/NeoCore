@@ -228,7 +228,14 @@ For up to 15 simple copies from outside the window, the loader records the
 copy count and a two-slot argument mask in the two unused operands of
 `PREPARE_CALL`. Each copy must fill the next argument in order and match its
 storage policy. Only payload and vector copies qualify. The fast interpreter
-copies one or two slots per argument according to the mask. The original
+normally copies one or two slots per argument according to the mask.
+
+After slot relocation the loader checks for a contiguous run of at least two
+local arguments at the start of the sequence. If any remaining arguments
+are single-slot locals and the source range ends before the destination,
+the loader stores the prefix argument count in the low four flag bits and
+replaces the mask with the prefix slot count. The fast interpreter copies
+that range once, then reads the remaining locals individually. The original
 instructions remain available for branches, debugging and budgeted execution.
 The serialized instruction format stays unchanged.
 

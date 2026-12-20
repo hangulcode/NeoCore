@@ -1693,6 +1693,34 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
     }
 }
 
+// 단순 복사로 확인된 인자 중 연속된 지역 슬롯을 한 번에 복사한다. 뒤에는 한 칸짜리 지역값만 허용한다.
+static void GroupLocalArguments(SVMOperation& prepare, const SVMOperation* copies)
+{
+	const int count = prepare.n2;
+	// PatchStorageOps가 연속 MOV를 확인했고 이제 피연산자는 실제 슬롯 번호다.
+	if (count < 2 || prepare.n3 < 0) return;
+	assert(count <= NEOS_OP_SUB_MASK && prepare.argFlag == 0);
+	int prefix = 0;
+	int cells = 0;
+	for (int i = 0; i < count; ++i)
+	{
+		const SVMOperation& move = copies[i];
+		if (!(move.argFlag & NEOS_ARG_N2_LOCAL)) return;
+		const int width = 1 + ((prepare.n3 >> i) & 1);
+		if (prefix == i && move.n2 == copies[0].n2 + cells)
+		{
+			++prefix;
+			cells += width;
+		}
+		else if (width != 1) return;
+	}
+	if (prefix < 2 || copies[0].n2 + cells > copies[0].n1) return;
+	// 위치 비트가 없는 PREPARE_CALL에만 쓴다. 복사 수(n2)는 그대로 두고
+	// 하위 네 비트에 연속 인자 수, 기존 벡터 마스크(n3)에 그 구간의 실제 슬롯 수를 기록한다.
+	prepare.argFlag = static_cast<u8>(prefix);
+	prepare.n3 = static_cast<short>(cells);
+}
+
 // 두 곱으로 시작하는 내적 형태를 확인한다. 첫 두 명령과 소속 함수는 쌍 규칙에서 검사했다.
 // 각 결과를 원래 순서로 기록하므로 중간 슬롯을 재사용하거나 다른 피연산자가 읽어도 안전하다.
 static bool CanGroupDot3(const SVMOperation* p, int remaining, const int* owners)
@@ -1723,6 +1751,12 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 		const u8 f = op.argFlag;
 		const bool noResult = (f & NEOS_OP_CALL_NORESULT) != 0;
 		OperationCode to = NOP_NONE;
+
+		if (op.op == NOP_PREPARE_CALL && op.n2 > 0)
+		{
+			GroupLocalArguments(op, &code[i + 1]);
+			continue;
+		}
 
 		// 지역 슬롯끼리의 payload 복사와 지역 슬롯 즉값 저장은 전용 opcode로 바꾼다. 핸들러가 정책·위치 비트를
 		// 보지 않고 프레임 기준만으로 쓴다. 표기와 검증은 NormalizeRuntimeOp이 원래 MOV로 되돌린다.
