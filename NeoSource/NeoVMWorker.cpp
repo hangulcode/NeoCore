@@ -3414,12 +3414,9 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	if (!receiver && _activePlan && pRet && TryMathCall(index, static_cast<short>(n3), m_pVarStackData + _iSP_VarsMax))
 	{
 		VarInfo* window = m_pVarStackData + _iSP_VarsMax;
-		if (!_activePlan->zeroEnd) *pRet = *window;
-		else
-		{
-			TakeByPolicy(pRet, window, static_cast<StoragePolicy>(_activePlan->policies[0]));
-			ReleaseCallWindow(*_activePlan, window, false);
-		}
+		// 수학 함수의 인자와 결과는 모두 값이다. 두 슬롯인 결과도 한 번에 복사한다.
+		if (IsWideVector(_activePlan->types[0])) CopyWide(pRet, window);
+		else *pRet = *window;
 		_activePlan = nullptr;
 		return true;
 	}

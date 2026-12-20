@@ -237,7 +237,7 @@ struct SFunctionTable
 	FUNCTION_TYPE		_funType;
     VAR_TYPE _resultType = VAR_NONE;
     // 소유 슬롯은 인자 뒤에 연속으로 놓인다. 반환 정리는 [_releaseFirst, _releaseCount)만 돈다.
-    // _releaseFirst는 그 구간에서 정책이 payload가 아닌 첫 슬롯이고, 없으면 _releaseCount와 같다.
+    // _releaseFirst는 첫 참조 슬롯이고, 없으면 _releaseCount와 같다.
     int _ownedCount = 0;
     int _releaseCount = 1;
     int _releaseFirst = 1;

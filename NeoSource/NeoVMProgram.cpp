@@ -864,7 +864,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                     call.zeroFirst = call.zeroEnd = 0;
                     for (std::size_t slot = 0; slot < call.policies.size(); ++slot)
                     {
-                        if (static_cast<StoragePolicy>(call.policies[slot]) == StoragePolicy::Payload) continue;
+                        if (!PolicyOwns(static_cast<StoragePolicy>(call.policies[slot]))) continue;
                         if (call.zeroEnd == 0) call.zeroFirst = static_cast<int>(slot);
                         call.zeroEnd = static_cast<int>(slot) + 1;
                     }
@@ -991,15 +991,13 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
             if (i >= ownedEnd && policy != StoragePolicy::Payload)
             { SetLoadError(err, "Owned slot outside the owned range"); return false; }
         }
+        // 직렬화된 소유 구간에는 벡터도 포함된다. 실행 시 해제하는 구간은 실제 참조만 양 끝에 둔다.
+        function._releaseFirst = 1;
         function._releaseCount = ownedEnd;
-        // 숫자 인자만 있는 함수는 반환 정리가 슬롯을 하나도 보지 않는다.
-        function._releaseFirst = ownedEnd;
-        for (int i = 1; i < ownedEnd; ++i)
-        {
-            if (SlotInfoPolicy(function._slotInfo[i]) == StoragePolicy::Payload) continue;
-            function._releaseFirst = i;
-            break;
-        }
+        while (function._releaseFirst < ownedEnd && !PolicyOwns(function.SlotPolicy(function._releaseFirst)))
+            ++function._releaseFirst;
+        while (function._releaseFirst < function._releaseCount && !PolicyOwns(function.SlotPolicy(function._releaseCount - 1)))
+            --function._releaseCount;
     }
 	// range jump은 descriptor를 반드시 참조해야 한다. descriptor의 local slot은 해당
 	// opcode를 소유한 함수 프레임 기준이고, global slot은 상수 0 기준 signed offset이다.
@@ -1136,7 +1134,7 @@ bool CNeoVMProgram::PrepareCells(std::string* err)
     {
         fun.cells.Build(fun._slotTypes, fun._localAddCount);
         fun.frameCells = fun.cells.Size();
-        fun.ownedBegin = fun.cells[1 + fun._argsCount];
+        fun.ownedBegin = fun.cells[(std::max)(1 + fun._argsCount, fun._releaseFirst)];
         fun.ownedEnd = fun.cells[fun._releaseCount];
         int outgoing = fun._stackSlotCount - fun._localAddCount;
         for (CallStoragePlan& plan : fun._calls)

@@ -72,8 +72,8 @@ plans, and one slot-info byte per frame slot (low nibble: storage policy; bit 4:
 temporary). The exporter permutes each frame so that owning slots form one
 contiguous block immediately after the arguments, grouped by policy, with numeric
 slots after them; `for`/`foreach` hidden slots and aggregate windows move as a
-block. A frame therefore releases only `[1, 1 + args + owned)` on return, and the
-image carries no separate cleanup list. Programs share these arrays across
+block. This serialized range includes wide vectors. The loader trims its
+ends to the first and last reference. Cleanup skips all value types. Programs share these arrays across
 instances and recursive calls. The loader validates serialized plans and slot info
 rather than deciding new storage optimizations. Older images must be recompiled
 and host libraries rebuilt. Loop constant hoisting moves numeric constants used
