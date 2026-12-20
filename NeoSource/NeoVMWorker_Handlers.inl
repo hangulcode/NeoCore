@@ -590,6 +590,9 @@ NEOS_FORCEINLINE void handle_MOV(const SVMOperation& OP) {
     case static_cast<unsigned>(StoragePolicy::Payload):
         target->_int = GetVarRaw2(OP)->_int;
         return;
+    case static_cast<unsigned>(StoragePolicy::Vec):
+        CopyWide(target, GetVarRaw2(OP));
+        return;
     case MOV_SUB_IMMEDIATE_INT:
         target->_int = OP.n23;
         return;

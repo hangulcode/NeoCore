@@ -70,7 +70,8 @@ NEOS_NOINLINE void TypedVectorMake(const SVMOperation& op)
         for (int i = 0; i < Dimension; ++i)
             components[i] = NeoNarrowFloat32(arguments[i]._float);
     }
-    StoreVector(GetVarPtr1(op), Dimension, components[0], components[1], components[2], components[3]);
+    // 로더가 목적지의 형식과 폭을 확인했다. 고정 슬롯에는 태그나 참조 갱신이 없다.
+    std::memcpy(static_cast<void*>(GetVarRawF1(op)), components, Dimension == 2 ? 8 : 16);
 }
 
 template<int Dimension, VectorOp Operation>
@@ -89,26 +90,25 @@ NEOS_NOINLINE void TypedVectorArithmetic(const SVMOperation& op)
     for (int i = 0; i < Dimension; ++i)
         left[i] = Operation == VectorOp::Add ? left[i] + right[i] : Operation == VectorOp::Sub ? left[i] - right[i]
             : Operation == VectorOp::Mul ? left[i] * right[i] : left[i] / right[i];
-    StoreVector(GetVarPtr1(op), Dimension, left[0], left[1], left[2], left[3]);
+    std::memcpy(static_cast<void*>(GetVarRawF1(op)), left, Dimension == 2 ? 8 : 16);
 }
 
-template<int Dimension>
-NEOS_NOINLINE void TypedVectorGet(const SVMOperation& op)
+NEOS_FORCEINLINE void TypedVectorGet(const SVMOperation& op)
 {
-    float components[4];
-    ReadTypedVector<Dimension>(GetVarRaw2(op), components);
-    StoreNumberFloat(GetVarRawF1(op), static_cast<NS_FLOAT>(components[op.n3]));
+    // 성분 번호의 상위 비트는 슬롯, 하위 비트는 슬롯 안의 성분을 고른다.
+    const float component = GetVarRaw2(op)[op.n3 >> 1]._vecXY[op.n3 & 1];
+    StoreNumberFloat(GetVarRawF1(op), static_cast<NS_FLOAT>(component));
 }
 
 template<int Dimension>
-NEOS_NOINLINE void TypedVectorSet(const SVMOperation& op)
+NEOS_FORCEINLINE void TypedVectorSet(const SVMOperation& op)
 {
     const VarInfo* arguments = GetVarRaw_L(op.n2);
-    float components[4];
-    ReadTypedVector<Dimension>(&arguments[0], components);
-    components[op.n3] = NeoNarrowFloat32(arguments[Dimension == 2 ? 1 : 2]._float);
-    // 성분 교체는 새 값을 만든다. 원래 변수·배열·프로퍼티에 되쓰는 것은 별도 명령이다.
-    StoreVector(GetVarPtr1(op), Dimension, components[0], components[1], components[2], components[3]);
+    const float component = NeoNarrowFloat32(arguments[Dimension == 2 ? 1 : 2]._float);
+    VarInfo* target = GetVarRawF1(op);
+    if (Dimension == 2) *target = *arguments;
+    else CopyWide(target, arguments);
+    target[op.n3 >> 1]._vecXY[op.n3 & 1] = component;
 }
 
 NEOS_NOINLINE void TypedCellNew(const SVMOperation& op)
@@ -835,7 +835,7 @@ inline void DispatchVector(const SVMOperation& op)
     case VectorOp::Mul: TypedVectorArithmetic<Dimension, VectorOp::Mul>(op); break;
     case VectorOp::Div: TypedVectorArithmetic<Dimension, VectorOp::Div>(op); break;
     case VectorOp::Make: TypedVectorMake<Dimension>(op); break;
-    case VectorOp::Get: TypedVectorGet<Dimension>(op); break;
+    case VectorOp::Get: TypedVectorGet(op); break;
     case VectorOp::Set: TypedVectorSet<Dimension>(op); break;
     default: SetError(RTE_UNKNOWN_OP); break;
     }
