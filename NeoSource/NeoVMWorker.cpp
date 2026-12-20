@@ -2583,6 +2583,14 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_PREPARE_CALL:
 			if (MODE == RunMode::Fast && OP.n2)
 			{
+				if (OP.n3 < 0)
+				{
+					// 입력은 호출자가 계속 소유한다. 창을 열지 않고 뒤의 호출까지 소비한다.
+					const SVMOperation* copies = _pCodeCurrent;
+					_pCodeCurrent += OP.n2 + 1;
+					CallBorrowedMath(copies, copies[OP.n2]);
+					break;
+				}
 				// 창의 소유 참조는 앞 호출이 이미 놓았다. 덮어쓸 인자는 비우거나 해제하지 않는다.
 				_activePlan = &m_pFunction->_calls[OP.n1];
 				VarInfo* window = m_pVarStackData + _iSP_VarsMax;

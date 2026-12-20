@@ -1696,6 +1696,7 @@ public:
 
 	// 내장 API 본체 표(NeoLib.cpp). 번호는 NeoCore::CoreApi() 의 선언 순서와 같고, 이미지에는 연결 이름이 남는다.
 	static int ApiCount();
+	static bool CanBorrowMathArgs(int index, const CallStoragePlan& plan);
 	// 이미지의 연결 이름(소유자.이름)을 본체 번호로 바꾼다. 프로그램을 읽을 때 한 번만 쓴다. 없으면 -1 이다.
 	static int FindApiIndex(const std::string& key);
 	static bool CallApi(int index, CNeoVMWorker* pWorker, ValueRef receiver, short args);

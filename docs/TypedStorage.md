@@ -111,10 +111,11 @@ natives and the method opcodes for `len`, `contains`, set operations and array
 argument slot of the plan: the runtime leaves that slot in place when it releases
 the window, and the following `MOV` takes ownership of it.
 
-Selected math functions use the same registered bodies with a smaller call
-frame. The worker temporarily points at the prepared window and restores the
-caller on exit. Only functions that read their arguments, write their result
-and always succeed without calling script or switching contexts qualify.
+Selected math functions can run without a full call frame. When they need
+a prepared window, the worker temporarily points at it, runs the registered
+body and restores the caller on exit. Only functions that read their arguments,
+write their result and always succeed without calling script or switching
+contexts qualify.
 Other API calls retain the full native frame for reentry and error cleanup.
 
 Image version 0170 introduced direct access to an `int`, `float` or `bool` field of
@@ -211,6 +212,15 @@ storage policy. Only payload and vector copies qualify. The fast interpreter
 writes these slots directly and retains each shared vector once. The original
 instructions remain available for branches, debugging and budgeted execution.
 The serialized instruction format stays unchanged.
+
+If the copies lead directly to an eligible math call, the loader checks the
+linked body, arity, slot types and result destination. A negative mask marks
+a call whose inputs can stay in their original slots. The fast interpreter
+reads them there and writes the result after consuming all inputs, using the
+same math helpers as the registered body. No argument acquires ownership.
+Vector results still use copy-on-write, including when an input and the
+destination share storage. Discarded results, output parameters and computed
+arguments keep the ordinary call sequence.
 
 A direct call to a named script function whose parameters and result are all
 payload kinds (or void) emits no `PREPARE_CALL` at all: the plan still exists

@@ -1538,6 +1538,22 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
             {
                 op.n2 = static_cast<short>(count);
                 op.n3 = static_cast<short>(vectors);
+
+                // 연속 복사 직후의 순수 수학 호출은 원본 슬롯에서 바로 읽는다.
+                // 15개 이하 인자의 벡터 비트는 항상 음수가 아니므로 -1과 겹치지 않는다.
+                const int next = i + count + 1;
+                if (next >= opCount || owners[next] != owners[i]) continue;
+                const SVMOperation& call = code[next];
+                if (call.Code() != OP_NATIVECALL_LINKED || call.n2 != count ||
+                    (call.argFlag & NEOS_OP_CALL_NORESULT) || ((call.argFlag & L3) && call.n3 >= fun._localAddCount) ||
+                    !CNeoVM::CanBorrowMathArgs(call.n1, plan) ||
+                    SlotTypeOf(owners[i], call.n3, (call.argFlag & L3) != 0) != plan.types[0]) continue;
+                for (k = 1; k <= count; ++k)
+                {
+                    const SVMOperation& move = code[i + k];
+                    if (SlotTypeOf(owners[i], move.n2, (move.argFlag & L2) != 0) != plan.types[k]) break;
+                }
+                if (k > count) op.n3 = -1;
             }
             continue;
         }

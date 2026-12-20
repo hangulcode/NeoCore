@@ -1533,17 +1533,16 @@ struct neo_libs
 		}
 		return true;
 	}
+	static void Lerp3Value(CNeoVMWorker* worker, ValueRef result, const float* a, const float* b, NS_FLOAT time)
+	{
+		const float t = NeoNarrowFloat32(time);
+		worker->Var_SetVec3(result, LerpValue(a[0], b[0], t), LerpValue(a[1], b[1], t), LerpValue(a[2], b[2], t));
+	}
 	static bool Math_Lerp3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 3);
-
-		float a[3], b[3];
-		ReadVec3(pN->GetStackVar(1), a);
-		ReadVec3(pN->GetStackVar(2), b);
-		const float t = NeoNarrowFloat32(FloatArgument(pN, 3));
-
-		return WriteVec3(pN,
-			LerpValue(a[0], b[0], t), LerpValue(a[1], b[1], t), LerpValue(a[2], b[2], t));
+		Lerp3Value(pN, pN->GetReturnVar(), pN->GetStack(1)->_vec->v, pN->GetStack(2)->_vec->v, FloatArgument(pN, 3));
+		return true;
 	}
 	static bool Math_DistanceSquared3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
@@ -1822,17 +1821,21 @@ struct neo_libs
 		pN->ReturnValue(color);
 		return true;
 	}
+	static int ColorARGBValue(NS_FLOAT alpha, NS_FLOAT red, NS_FLOAT green, NS_FLOAT blue)
+	{
+		const int a = MathColorByte(alpha);
+		const int r = MathColorByte(red);
+		const int g = MathColorByte(green);
+		const int b = MathColorByte(blue);
+		const int rgb = b * 65536 + g * 256 + r;
+		// 각 채널은 0..255다. 알파를 먼저 부호 범위로 옮겨 int32 오버플로를 피한다.
+		return a < 128 ? a * 16777216 + rgb : (a - 256) * 16777216 + rgb;
+	}
 	static bool Math_ColorARGB(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 4);
-		const int a = MathColorByte(FloatArgument(pN, 1));
-		const int r = MathColorByte(FloatArgument(pN, 2));
-		const int g = MathColorByte(FloatArgument(pN, 3));
-		const int b = MathColorByte(FloatArgument(pN, 4));
-		const int rgb = b * 65536 + g * 256 + r;
-		// 각 채널은 0..255다. 알파를 먼저 부호 범위로 옮겨 int32 오버플로를 피한다.
-		const int color = a < 128 ? a * 16777216 + rgb : (a - 256) * 16777216 + rgb;
-		pN->ReturnValue(color);
+		pN->ReturnValue(ColorARGBValue(FloatArgument(pN, 1), FloatArgument(pN, 2),
+			FloatArgument(pN, 3), FloatArgument(pN, 4)));
 		return true;
 	}
 
@@ -2483,25 +2486,50 @@ static const TYPE_NeoLib g_sApiBodies[] = {
 };
 
 // 값 이외의 상태에 접근하거나 오류를 보고하거나 재진입할 수 있는 본체는 제외한다.
-static constexpr bool IsMathLeaf(TYPE_NeoLib body)
+enum class MathLeaf : u8 { None, Lerp3, Lerp, Clamp01, Min, Max, Clamp, Sin, Cos, Sqrt, ColorARGB, SmoothStep01 };
+
+static constexpr MathLeaf MathLeafFor(TYPE_NeoLib body)
 {
-	return body == neo_libs::Math_Lerp || body == neo_libs::Math_Lerp3 || body == neo_libs::Math_Clamp01 ||
-		body == neo_libs::Math_Min || body == neo_libs::Math_Max || body == neo_libs::Math_Clamp ||
-		body == neo_libs::Math_sin || body == neo_libs::Math_cos || body == neo_libs::Math_sqrt ||
-		body == neo_libs::Math_ColorARGB || body == neo_libs::Math_SmoothStep01;
+	return body == neo_libs::Math_Lerp3 ? MathLeaf::Lerp3 :
+		body == neo_libs::Math_Lerp ? MathLeaf::Lerp :
+		body == neo_libs::Math_Clamp01 ? MathLeaf::Clamp01 :
+		body == neo_libs::Math_Min ? MathLeaf::Min :
+		body == neo_libs::Math_Max ? MathLeaf::Max :
+		body == neo_libs::Math_Clamp ? MathLeaf::Clamp :
+		body == neo_libs::Math_sin ? MathLeaf::Sin :
+		body == neo_libs::Math_cos ? MathLeaf::Cos :
+		body == neo_libs::Math_sqrt ? MathLeaf::Sqrt :
+		body == neo_libs::Math_ColorARGB ? MathLeaf::ColorARGB :
+		body == neo_libs::Math_SmoothStep01 ? MathLeaf::SmoothStep01 : MathLeaf::None;
 }
 
-static const bool g_sMathLeaf[] = {
-#define NEOCORE_API(owner, declaration, flags, body, description) IsMathLeaf(body),
+static const MathLeaf g_sMathLeaf[] = {
+#define NEOCORE_API(owner, declaration, flags, body, description) MathLeafFor(body),
 #include "NeoCoreApiTable.inc"
 #undef NEOCORE_API
 };
+
+// 빌린 슬롯을 읽을 때는 등록된 인자 수와 호출 계획의 저장형이 모두 맞아야 한다.
+bool CNeoVM::CanBorrowMathArgs(int index, const CallStoragePlan& plan)
+{
+	if (index < 0 || index >= ApiCount() || plan.keepMask) return false;
+	const MathLeaf leaf = g_sMathLeaf[index];
+	if (leaf == MathLeaf::None || NeoCore::CoreApi()[index].parameters.size() + 1 != plan.types.size())
+		return false;
+	if (leaf == MathLeaf::Lerp3)
+		return plan.types.size() == 4 && plan.types[0] == VAR_VEC3 && plan.types[1] == VAR_VEC3 &&
+			plan.types[2] == VAR_VEC3 && plan.types[3] == VAR_FLOAT;
+	if (plan.types[0] != (leaf == MathLeaf::ColorARGB ? VAR_INT : VAR_FLOAT)) return false;
+	for (size_t i = 1; i < plan.types.size(); ++i)
+		if (plan.types[i] != VAR_FLOAT) return false;
+	return true;
+}
 
 // 재진입이나 오류 반환 없이 인자와 결과 슬롯만 쓰는 내장 함수에 한정한다.
 // 등록된 본체를 그대로 실행하므로 수학 연산과 정밀도 규칙은 한 곳에서 유지된다.
 bool CNeoVMWorker::TryMathCall(int index, short args, VarInfo* window)
 {
-	if (index < 0 || index >= CNeoVM::ApiCount() || !g_sMathLeaf[index]) return false;
+	if (index < 0 || index >= CNeoVM::ApiCount() || g_sMathLeaf[index] == MathLeaf::None) return false;
 	struct RestoreWindow
 	{
 		VarInfo*& slot;
@@ -2512,6 +2540,33 @@ bool CNeoVMWorker::TryMathCall(int index, short args, VarInfo* window)
 	const bool ok = g_sApiBodies[index](this, ValueRef(nullptr), args);
 	assert(ok);
 	return ok;
+}
+
+// 입력은 모두 호출 창 밖에 있다. 목적지가 입력과 같아도 쓰기 전에 모든 성분을 읽는다.
+void CNeoVMWorker::CallBorrowedMath(const SVMOperation* copies, const SVMOperation& call)
+{
+	VarInfo* result = GetVarRaw3(call);
+	const auto arg = [this, copies](int i) -> const VarInfo* { return GetVarRaw2(copies[i]); };
+	const auto number = [&arg](int i) { return arg(i)->_float; };
+	switch (g_sMathLeaf[call.n1])
+	{
+	case MathLeaf::Lerp3:
+		neo_libs::Lerp3Value(this, ValueRef(result, VAR_VEC3), arg(0)->_vec->v, arg(1)->_vec->v, number(2));
+		break;
+	case MathLeaf::Lerp: result->_float = neo_libs::LerpValue(number(0), number(1), number(2)); break;
+	case MathLeaf::Clamp01: result->_float = neo_libs::MathClamp01Value(number(0)); break;
+	case MathLeaf::Min: result->_float = neo_libs::MinValue(number(0), number(1)); break;
+	case MathLeaf::Max: result->_float = neo_libs::MaxValue(number(0), number(1)); break;
+	case MathLeaf::Clamp: result->_float = neo_libs::MathClampValue(number(0), number(1), number(2)); break;
+	case MathLeaf::Sin: result->_float = ::sin(number(0)); break;
+	case MathLeaf::Cos: result->_float = ::cos(number(0)); break;
+	case MathLeaf::Sqrt: result->_float = ::sqrt(number(0)); break;
+	case MathLeaf::ColorARGB:
+		result->_int = neo_libs::ColorARGBValue(number(0), number(1), number(2), number(3));
+		break;
+	case MathLeaf::SmoothStep01: result->_float = neo_libs::SmoothStep01Value(number(0)); break;
+	default: assert(false); break;
+	}
 }
 
 int CNeoVM::ApiCount()
