@@ -49,7 +49,7 @@ void ListInfo::Resize(int size)
 		++_mutationVersion;
 	if (PlainElements())
 	{
-		if (size < _itemCount) std::fill(_Bucket + size, _Bucket + _itemCount, VarInfo());
+		if (size < _itemCount) std::fill(DataAt(size), DataAt(_itemCount), VarInfo());
 	}
 	else
 		for (int i = size; i < _itemCount; ++i) _pVM->Var_Release(At(i));
@@ -65,8 +65,15 @@ bool ListInfo::ResizeFilled(int size, ValueRef fill)
 	// 재할당으로 원소의 주소가 바뀔 수 있어 채울 값은 먼저 복사한다.
 	BoundaryValue value(fill);
 	Reserve(size);
-	if (PlainElements() || _layout.element == VAR_VEC)
-		std::fill_n(_Bucket + previous, size - previous, static_cast<const VarInfo&>(value));
+	if (PlainElements())
+	{
+		if (IsWideVector(_layout.element))
+		{
+			VarInfo* target = DataAt(previous);
+			for (int i = previous; i < size; ++i, target += 2) CopyWide(target, std::addressof(value));
+		}
+		else std::fill_n(_Bucket + previous, size - previous, static_cast<const VarInfo&>(value));
+	}
 	else
 	{
 		if (value.IsContainerType()) MarkContainerChild();
@@ -124,8 +131,7 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 		return false;
 	if (PlainElements())
 	{
-		assert(pValue.GetType() == _layout.element);
-		_Bucket[idx] = *pValue.Data();
+		CopyPlain(idx, pValue);
 		return true;
 	}
 	if (pValue.IsContainerType()) MarkContainerChild();
@@ -179,7 +185,7 @@ bool ListInfo::Remove(int idx)
 {
 	if (FixedSize()) return false;
 	if (idx < 0 || idx >= _itemCount) return false;
-	_pVM->Var_Release(At(idx));
+	if (!PlainElements()) _pVM->Var_Release(At(idx));
 	// Transfer ownership while closing the gap. The duplicate tail does not
 	// own an extra reference and must be cleared without releasing it again.
 	const int count = _itemCount - idx - 1;
@@ -206,11 +212,7 @@ bool ListInfo::InsertLast(ValueRef pValue)
 		pValue = &saved;
 		Reserve(capacity);
 	}
-	if (PlainElements())
-	{
-		assert(pValue.GetType() == _layout.element);
-		_Bucket[_itemCount++] = *pValue.Data();
-	}
+	if (PlainElements()) CopyPlain(_itemCount++, pValue);
 	else
 	{
 		if (pValue.IsContainerType()) MarkContainerChild();

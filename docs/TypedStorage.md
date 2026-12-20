@@ -510,7 +510,11 @@ registry can use boundary storage. The roles share lifetime and cycle tracking.
 A typed list has a single declared element kind. Its inline and heap buffers
 use the element width of one or two eight-byte slots. Growth transfers ownership without retaining
 moved references, and removal clears the duplicate tail without releasing it.
-Numeric stores, searches and teardown bypass per-entry ownership tests.
+Numeric and vector lists copy values at their declared width on assignment,
+append and filled growth. A fill value borrowed from the list is copied before
+growth can move its source. Shrinking clears the discarded slots so regrowth
+starts with zero values. Immediate and deferred teardown skip the entire
+element range for these lists. Numeric searches use the stored payload.
 Host and standalone lists use separate type bytes when no declaration exists.
 Individual element views are borrowed only until the next storage change.
 

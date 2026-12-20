@@ -58,7 +58,14 @@ struct ListInfo : AllocBase
 	{
 		return ValueRef::AcceptsStorage(_layout.record ? _layout.record->fields[i] : _layout.element, type);
 	}
-	bool PlainElements() const { return !_tags && _layout.element <= VAR_BOOL; }
+	// 원소 해제 여부와 복사 폭은 별개다. 벡터는 소유 참조 없이 한 칸 또는 두 칸을 차지한다.
+	bool PlainElements() const { return !_tags && (_layout.element <= VAR_BOOL || IsVectorType(_layout.element)); }
+	void CopyPlain(int i, ValueRef value)
+	{
+		assert(PlainElements() && value.GetType() == _layout.element);
+		if (IsWideVector(_layout.element)) CopyWide(DataAt(i), value.Data());
+		else _Bucket[i] = *value.Data();
+	}
 	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 
 	int _BucketCapa;

@@ -722,7 +722,24 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
         auto* list = vm.ListAlloc(2, ListLayout(ListRole::Sequence, type));
         Check(list->At(1).Data() - list->At(0).Data() == (type == VAR_VEC ? 1 : 2),
             "typed list stride matches dimension");
+        if (type == VAR_VEC) cells[0]._vecXY[0] = 4;
+        if (type == VAR_VEC3) cells[1]._vecXY[1] = 0;
+        Check(list->PlainElements() && list->SetValue(1, v), "fixed vectors need no per-element release");
+        Check(list->ResizeFilled(17, list->At(1)) && list->InsertLast(list->At(1)),
+            "copy a vector fill and append across list growth");
+        for (int i = 1; i < 18; ++i)
+            Check(list->At(i).GetType() == type && std::memcmp(list->DataAt(i), cells,
+                SlotWidth(type) * sizeof(VarInfo)) == 0, "copy both slots of each vector");
+        Check(list->Remove(3), "remove a vector from the middle");
+        list->Resize(2);
+        list->Resize(17);
+        Check(std::memcmp(list->DataAt(1), cells, SlotWidth(type) * sizeof(VarInfo)) == 0,
+            "shrink preserves the preceding vector");
+        for (int i = 2; i < 17; ++i)
+            for (int lane = 0; lane < SlotWidth(type); ++lane)
+                Check(list->DataAt(i)[lane]._int == 0, "regrown vector slots start clear");
         vm.FreeList(list);
+        cells[0]._int = 0;
         auto* map = vm.TableAlloc(0, MapLayout(VAR_INT, type));
         BoundaryValue key(static_cast<NS_INT>(7));
         Check(map->Insert(&key, v), "typed vector map insertion");
