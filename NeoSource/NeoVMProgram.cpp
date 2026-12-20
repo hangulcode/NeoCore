@@ -75,12 +75,16 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
         if (static_cast<size_t>(fields->cells) != fields->fields.size())
         {
             fields->offsets.reserve(fields->fields.size());
-            int offset = 0;
+            // 한 슬롯 필드를 먼저 모으면 물리 번호가 원래 필드 번호보다 커지지 않는다.
+            // 따라서 행 명령의 4/5/6비트를 그대로 쓰며 벡터의 두 슬롯도 붙어 있다.
+            int single = 0, wide = fields->SingleSlots();
             for (VAR_TYPE storage : fields->fields)
             {
+                int& offset = IsWideVector(storage) ? wide : single;
                 fields->offsets.push_back(offset);
                 offset += SlotWidth(storage);
             }
+            assert(single == fields->SingleSlots() && wide == fields->cells);
         }
         layout.list = ListLayout(std::move(fields));
     }

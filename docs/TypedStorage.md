@@ -529,8 +529,12 @@ Individual element views are borrowed only until the next storage change.
 A struct type owns one shared field descriptor and the indices of its
 reference-owning fields. When every field occupies one slot, its field number
 is its slot index. Only records containing Vector3, Vector4 or Quaternion need
-an offset table. A record uses the total width of its fields, with up to four
-slots inline.
+an offset table. These records keep single-slot fields first and two-slot
+vectors last, preserving declaration order within each group. Every scalar
+slot index is therefore at most its logical field number and fits the same
+row instruction operand. Constructors, field access by name, serialization
+and ownership traversal still use declaration order. A record uses the total
+width of its fields, with up to four slots inline.
 Field slots have no mutable tags. The descriptor survives the originating program through shared
 ownership. Records share the VM lifetime header and cycle traversal with
 lists, while record construction and destruction use their fixed layout.

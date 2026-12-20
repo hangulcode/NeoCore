@@ -14,6 +14,12 @@ struct RecordLayout
 	std::vector<VAR_TYPE> fields;
 	std::vector<int> offsets;
 	int cells = 0;
+	// 논리 필드 수를 넘는 슬롯 수가 곧 두 슬롯짜리 벡터 수다.
+	int SingleSlots() const
+	{
+		const int count = static_cast<int>(fields.size());
+		return count - (cells - count);
+	}
 	std::vector<int> owned;
 	std::vector<int> cycleFields;
 };
