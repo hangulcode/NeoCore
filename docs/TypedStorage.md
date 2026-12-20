@@ -111,6 +111,12 @@ natives and the method opcodes for `len`, `contains`, set operations and array
 argument slot of the plan: the runtime leaves that slot in place when it releases
 the window, and the following `MOV` takes ownership of it.
 
+Selected math functions use the same registered bodies with a smaller call
+frame. The worker temporarily points at the prepared window and restores the
+caller on exit. Only functions that read their arguments, write their result
+and always succeed without calling script or switching contexts qualify.
+Other API calls retain the full native frame for reentry and error cleanup.
+
 Image version 0170 introduced direct access to an `int`, `float` or `bool` field of
 a script struct in a list. Enum fields use the same storage as `int`. For
 eligible expressions such as `rows[i].hp` and

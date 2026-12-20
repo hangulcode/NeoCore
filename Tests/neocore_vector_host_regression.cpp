@@ -414,6 +414,24 @@ void BatchSnapshots(bool debug)
     ExpectFloat(Run(fixture, source.c_str(), debug), 80, "value batch, wide and mixed signatures");
 }
 
+// 한 창을 숫자와 공유 벡터가 번갈아 쓴다. 인자의 별칭과 호출 뒤 원본을 모두 확인한다.
+void ReusedCallWindow(bool debug)
+{
+    Fixture fixture;
+    const char* source =
+        "import math; Vector3 Blend(Vector3 a,Vector3 b,float t){"
+        "a.x+=4;return math.Lerp3(a,b,t);}"
+        "export float Probe(){"
+        "Vector3 v=Vector3(2,4,6);float total=0;"
+        "int i=0;while(i<32){i+=1;"
+        "float t=math.Clamp01(math.Lerp(0,1,0.5));"
+        "Vector3 r=Blend(v,v,t);"
+        "r=GameObject.Echo3(r);"
+        "total+=r.x+v.x+math.Min(r.y,v.z);"
+        "}return total;}";
+    ExpectFloat(Run(fixture, source, debug), 320, "shared vector arguments across repeated math and host calls");
+}
+
 // 비트 마스크의 마지막 자리와 그 다음 인자 수에서 같은 값 복사 규칙을 확인한다.
 void CopyWindowBoundary(bool debug)
 {
@@ -496,6 +514,7 @@ int main()
         WholeVectorArithmetic(debug);
         ReentrySnapshots(debug);
         BatchSnapshots(debug);
+        ReusedCallWindow(debug);
         CopyWindowBoundary(debug);
         Narrowing(debug);
     }

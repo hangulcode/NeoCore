@@ -2482,6 +2482,38 @@ static const TYPE_NeoLib g_sApiBodies[] = {
 #undef NEOCORE_API
 };
 
+// 값 이외의 상태에 접근하거나 오류를 보고하거나 재진입할 수 있는 본체는 제외한다.
+static constexpr bool IsMathLeaf(TYPE_NeoLib body)
+{
+	return body == neo_libs::Math_Lerp || body == neo_libs::Math_Lerp3 || body == neo_libs::Math_Clamp01 ||
+		body == neo_libs::Math_Min || body == neo_libs::Math_Max || body == neo_libs::Math_Clamp ||
+		body == neo_libs::Math_sin || body == neo_libs::Math_cos || body == neo_libs::Math_sqrt ||
+		body == neo_libs::Math_ColorARGB || body == neo_libs::Math_SmoothStep01;
+}
+
+static const bool g_sMathLeaf[] = {
+#define NEOCORE_API(owner, declaration, flags, body, description) IsMathLeaf(body),
+#include "NeoCoreApiTable.inc"
+#undef NEOCORE_API
+};
+
+// 재진입이나 오류 반환 없이 인자와 결과 슬롯만 쓰는 내장 함수에 한정한다.
+// 등록된 본체를 그대로 실행하므로 수학 연산과 정밀도 규칙은 한 곳에서 유지된다.
+bool CNeoVMWorker::TryMathCall(int index, short args, VarInfo* window)
+{
+	if (index < 0 || index >= CNeoVM::ApiCount() || !g_sMathLeaf[index]) return false;
+	struct RestoreWindow
+	{
+		VarInfo*& slot;
+		VarInfo* saved;
+		~RestoreWindow() { slot = saved; }
+	} restore = { m_pVarStack_Pointer, m_pVarStack_Pointer };
+	m_pVarStack_Pointer = window;
+	const bool ok = g_sApiBodies[index](this, ValueRef(nullptr), args);
+	assert(ok);
+	return ok;
+}
+
 int CNeoVM::ApiCount()
 {
 	return static_cast<int>(sizeof(g_sApiBodies) / sizeof(g_sApiBodies[0]));

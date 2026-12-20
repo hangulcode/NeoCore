@@ -3403,6 +3403,19 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 {
 	if (!EnsureStackRange(_iSP_VarsMax, n3))
 		return false;
+	// 실패나 재진입이 없는 수학 함수는 네이티브 복원 프레임 없이 같은 본체를 실행한다.
+	if (!receiver && _activePlan && pRet && TryMathCall(index, static_cast<short>(n3), m_pVarStackData + _iSP_VarsMax))
+	{
+		VarInfo* window = m_pVarStackData + _iSP_VarsMax;
+		if (!_activePlan->zeroEnd) *pRet = *window;
+		else
+		{
+			TakeByPolicy(pRet, window, static_cast<StoragePolicy>(_activePlan->policies[0]));
+			ReleaseCallWindow(*_activePlan, window, false);
+		}
+		_activePlan = nullptr;
+		return true;
+	}
 	// 수신자 타입은 컴파일러가 서명으로 확정했다. 실행 중에는 null 만 검사한다.
 	if (receiver && receiver->GetType() == VAR_NONE)
 	{

@@ -639,6 +639,7 @@ private:
 	// 내장 API를 본체 번호로 부른다. receiver는 호출 창 밖의 수신자 슬롯을 가리키며, 수신자가 없으면 nullptr이다.
 	// pRet 이 있으면 결과를 그 슬롯으로 옮기고, 없으면 keepResult 일 때 창 0번에 남긴다(뒤따르는 MOV 가 가져간다).
 	bool CallApi(int index, const ValueRef* receiver, int argc, VarInfo* pRet, bool keepResult);
+	bool TryMathCall(int index, short args, VarInfo* window);
 	bool PropertyNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo* pStr, ValueRef pRet, bool get,
         int* deferredTransferFrame = nullptr);
     bool FinishPropertyTransfer(int argSP_Vars);
