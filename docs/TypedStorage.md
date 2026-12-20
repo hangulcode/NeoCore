@@ -534,7 +534,14 @@ slots inline.
 Field slots have no mutable tags. The descriptor survives the originating program through shared
 ownership. Records share the VM lifetime header and cycle traversal with
 lists, while record construction and destruction use their fixed layout.
-Copying a struct still copies nested values and shares collection references.
+For a nonempty struct containing only numbers, enums, booleans or vectors,
+the compiler emits a call to the existing list clone operation inside the
+generated copy helper. The runtime allocates an independent record and copies
+its physical slots in bulk when the layouts match and no field owns a
+reference. The physical slot count includes both slots of wide vectors.
+Tagged storage keeps the per-element copy path. Structs with nested records
+or references retain the generated field assignments, including recursive
+copies of nested records and shared references to collections.
 
 ### Maps and sets
 

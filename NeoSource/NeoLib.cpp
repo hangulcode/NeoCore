@@ -690,7 +690,12 @@ struct neo_libs
 			ListInfo* source = receiver.value._lst;
 			ListInfo* dest = vm->ListAlloc(source->GetCount(), source->_layout);
 			pN->Var_SetList(pN->GetStack(0), dest);
-			for (int i = 0; i < source->GetCount(); ++i) dest->SetValue(i, source->GetValue(i));
+			// ListAlloc은 필드 수까지 일치해야 원본 배치를 적용한다. 벡터의 두 번째 슬롯도 복사한다.
+			const RecordLayout* record = dest->_layout.record.get();
+			if (record && record->owned.empty())
+				std::memcpy(dest->_Bucket, source->_Bucket, sizeof(VarInfo) * record->cells);
+			else
+				for (int i = 0; i < source->GetCount(); ++i) dest->SetValue(i, source->GetValue(i));
 			break;
 		}
 		case VAR_SET:

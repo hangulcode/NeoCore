@@ -5199,23 +5199,36 @@ private:
         {
             const TypeDesc& description = types_.Get(type);
             std::vector<std::pair<std::string, TypeId>> parameters;
+            bool plain = !description.fields.empty();
             for (std::size_t i = 0; i < description.fields.size(); ++i)
-                parameters.push_back(std::make_pair("a" + std::to_string(i), description.fields[i].type));
+            {
+                const TypeId field = description.fields[i].type;
+                parameters.push_back(std::make_pair("a" + std::to_string(i), field));
+                plain = plain && (types_.IsIntegerStorage(field) || field == types_.Float() ||
+                    field == types_.Bool() || IsVector(field));
+            }
             result += HelperDefinition(Helper("make", type), type, parameters) + "return [";
             for (std::size_t i = 0; i < description.fields.size(); ++i)
             {
                 if (i) result += ",";
                 result += "a" + std::to_string(i);
             }
-            result += "]; }" + HelperDefinition(Helper("clone", type), type, {{"s", type}}) + "return [";
-            for (std::size_t i = 0; i < description.fields.size(); ++i)
+            result += "]; }" + HelperDefinition(Helper("clone", type), type, {{"s", type}});
+            // 값 필드만 있는 구조체는 같은 배치의 독립 저장소로 한 번에 복사한다.
+            if (plain)
+                result += "return s" + ApiMethodText("list", "clone") + "();}";
+            else
             {
-                if (i) result += ",";
-                std::string value = "s[" + std::to_string(i) + "]";
-                if (IsStruct(description.fields[i].type)) value = Helper("clone", description.fields[i].type) + "(" + value + ")";
-                result += value;
+                result += "return [";
+                for (std::size_t i = 0; i < description.fields.size(); ++i)
+                {
+                    if (i) result += ",";
+                    std::string value = "s[" + std::to_string(i) + "]";
+                    if (IsStruct(description.fields[i].type)) value = Helper("clone", description.fields[i].type) + "(" + value + ")";
+                    result += value;
+                }
+                result += "]; }";
             }
-            result += "]; }";
             if (Defaultable(type))
             {
                 result += HelperDefinition(Helper("default", type), type, {}) + "return [";
