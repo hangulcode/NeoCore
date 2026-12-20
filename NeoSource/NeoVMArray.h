@@ -11,7 +11,7 @@ namespace NeoScript
 {
 
 // 벡터 배열은 BoundaryValue 원소를 보관한다. 2성분은 슬롯 안에 직접 들어가고,
-// 3·4성분은 참조 카운트와 COW를 사용한다. 벡터는 리프라 배열이 순환에 참여하지 않는다.
+// 벡터 원소는 2성분이면 한 슬롯, 3·4성분이면 두 슬롯을 연속 사용한다.
 // 풀은 헤더만 재활용하므로 별도 원소 버퍼의 수명은 Allocate/Free가 관리한다.
 struct ArrayInfo : AllocBase
 {
@@ -28,7 +28,7 @@ struct ArrayInfo : AllocBase
 		NS_FLOAT _initialFloat;
 	};
 
-	VarInfo _initialVector; // resize로 늘어나는 원소에 복사할 생성 값
+	VarInfo _initialVector[2]; // resize로 늘어나는 원소에 복사할 생성 값
 
 	// Lets VM shutdown release payloads still referenced by host/script values.
 	ArrayInfo* _liveNext = nullptr;
@@ -59,7 +59,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Float: return (size_t)_capacity * sizeof(NS_FLOAT);
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
-		case NeoArrayElementType::Vector4: return (size_t)_capacity * sizeof(VarInfo);
+		case NeoArrayElementType::Vector4: return (size_t)_capacity * VectorStride() * sizeof(VarInfo);
 		case NeoArrayElementType::Int32: return (size_t)_capacity * sizeof(int32_t);
 		case NeoArrayElementType::Float32: return (size_t)_capacity * sizeof(float);
 		}
@@ -90,19 +90,10 @@ struct ArrayInfo : AllocBase
 
 	NEOS_FORCEINLINE VarInfo* VectorValues() { return static_cast<VarInfo*>(_data); }
 	NEOS_FORCEINLINE const VarInfo* VectorValues() const { return static_cast<const VarInfo*>(_data); }
+	int VectorStride() const { return _elementType == NeoArrayElementType::Vector2 ? 1 : 2; }
 	VAR_TYPE VectorType() const { return VectorDimension() == 2 ? VAR_VEC : VectorDimension() == 3 ? VAR_VEC3 : VAR_VEC4; }
-	ValueRef VectorAt(int index) const { return ValueRef(const_cast<VarInfo*>(VectorValues()) + index, VectorType()); }
-	NEOS_FORCEINLINE void ReadVector(int index, ValueRef out)
-	{
-		ValueRef source = VectorAt(index);
-		if (source.GetType() == VAR_VEC && !out.IsAllocType())
-		{
-			*out = *source;
-			return;
-		}
-		ReadVectorRare(index, out);
-	}
-	void ReadVectorRare(int index, ValueRef out);
+	ValueRef VectorAt(int index) const { return ValueRef(const_cast<VarInfo*>(VectorValues()) + static_cast<size_t>(index) * VectorStride(), VectorType()); }
+	void ReadVector(int index, ValueRef out);
 	bool SetVectorComponents(int index, const float* components, int dimension);
 
 	NEOS_FORCEINLINE bool GetBool(int index) const
@@ -137,7 +128,7 @@ struct ArrayInfo : AllocBase
 			break;
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
-			for (int i = 0; i < n; ++i) AssignVectorRare(i, &value);
+			for (int i = 0; i < n; ++i) AssignVector(i, &value);
 			break;
 		case NeoArrayElementType::Int32: std::fill_n(Int32Data(), n, static_cast<int32_t>(value._int)); break;
 		case NeoArrayElementType::Float32:
@@ -147,7 +138,7 @@ struct ArrayInfo : AllocBase
 	}
 
 	// 같은 타입의 int/float 저장과 성분 수가 맞는 인라인 벡터(2성분) 저장만 인라인한다.
-	// 변환·bool·공유 벡터 저장은 아웃라인으로 보낸다.
+	// 변환·bool·두 슬롯 벡터 저장은 아웃라인으로 보낸다.
 	// (디스패치 루프의 인라인 크기가 곧 성능 — CltRead 의 배열 읽기와 같은 분리).
 	NEOS_FORCEINLINE bool AssignValue(int index, ValueRef value)
 	{
@@ -239,7 +230,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
-			RetainInitialVector(value);
+			ValueRef(_initialVector, VectorType()).CopyPayload(&value);
 			break;
 		case NeoArrayElementType::Int32: _initialInt = value._int; break;
 		case NeoArrayElementType::Float32: _initialFloat = NarrowFloat32(value._float); break;
@@ -287,9 +278,9 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
 		{
-			VarInfo* replacement = new VarInfo[capacity];
+			VarInfo* replacement = new VarInfo[static_cast<size_t>(capacity) * VectorStride()];
 			if (_count > 0)
-				memcpy(replacement, VectorValues(), sizeof(VarInfo) * (size_t)_count);
+				memcpy(replacement, VectorValues(), sizeof(VarInfo) * VectorStride() * (size_t)_count);
 			// 소유권을 새 버퍼로 옮기므로 참조를 증감하지 않는다.
 			delete[] VectorValues();
 			_data = replacement;
@@ -331,8 +322,6 @@ struct ArrayInfo : AllocBase
 		}
 		if (count > oldCount)
 			SetInitialRange(oldCount, count);
-		else if (VectorDimension())
-			ReleaseVectorRange(count, oldCount);
 		_count = count;
 		++_mutationVersion;
 		return true;
@@ -347,7 +336,7 @@ struct ArrayInfo : AllocBase
 		_capacity = count;
 		_elementType = elementType;
 		_mutationVersion = 0;
-		_initialVector = VarInfo();
+		_initialVector[0] = _initialVector[1] = VarInfo();
 		if (count == 0)
 			return true;
 
@@ -365,7 +354,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
-			_data = new VarInfo[count];
+			_data = new VarInfo[static_cast<size_t>(count) * VectorStride()];
 			return true;
 		case NeoArrayElementType::Int32: _data = new int32_t[count]; return true;
 		case NeoArrayElementType::Float32: _data = new float[count]; return true;
@@ -383,7 +372,6 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
-			FreeVectors();
 			delete[] VectorValues();
 			break;
 		case NeoArrayElementType::Int32: delete[] Int32Data(); break;
@@ -426,7 +414,7 @@ private:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
 			for (int i = begin; i < end; ++i)
-				AssignVector(i, ValueRef(&_initialVector, VectorType()));
+				AssignVector(i, ValueRef(_initialVector, VectorType()));
 			break;
 		case NeoArrayElementType::Int32:
 			for (int i = begin; i < end; ++i) Int32Data()[i] = static_cast<int32_t>(_initialInt);
@@ -438,14 +426,8 @@ private:
 	}
 	NEOS_FORCEINLINE void AssignVector(int index, ValueRef value)
 	{
-		// 타입 검사가 끝난 인라인 벡터는 이전 원소 해제 없이 슬롯 전체를 복사한다.
-		if (_elementType == NeoArrayElementType::Vector2) VectorValues()[index] = *value.Data();
-		else AssignVectorRare(index, value);
+		VectorAt(index).CopyPayload(value);
 	}
-	void AssignVectorRare(int index, ValueRef value);
-	void RetainInitialVector(const BoundaryValue& value);
-	void ReleaseVectorRange(int begin, int end);
-	void FreeVectors();
 };
 
 inline const char* GetArrayElementTypeName(NeoArrayElementType type)

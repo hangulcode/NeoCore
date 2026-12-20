@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,13 @@ struct Fixture
         Check(types.NullableOf(types.Vector3()) == InvalidType, "vectors never hold null");
         Method("Reenter3", types.Vector3(), {types.Vector3()});
         Method("Reenter4", types.Vector4(), {types.Vector4()});
+        std::vector<TypeId> batch = { types.Vector3(), types.Vector3(), types.Vector3(), types.Vector3(),
+            types.Vector2(), types.Vector2(), types.Vector2(), types.Vector2(),
+            types.Int(), types.Float(), types.Bool(), types.Quaternion() };
+        Method("Batch", types.Float(), batch);
+        batch.push_back(types.Vector4());
+        Method("Wide", types.Float(), batch);
+        Method("Mixed", types.Float(), {types.Vector3(), types.String(), types.Bool(), objectType});
         Check(schema.AddGlobal("GameObject", objectType), "register primary global");
         Check(schema.AddGlobal("Other", objectType), "register parent global");
         objects[1].parent = ObjectHandle(2);
@@ -152,6 +160,29 @@ struct Fixture
         else if (name == "EchoQ") call.ReturnQuaternion(call.Quaternion(0));
         else if (name == "Maybe") call.ReturnNull();
         else if (name == "AcceptMaybe") call.ReturnBool(call.IsNull(0));
+        else if (name == "Batch" || name == "Wide")
+        {
+            const bool wide = name == "Wide";
+            const std::size_t count = wide ? 13 : 12;
+            Check(call.ArgumentCount() == count, "value argument count");
+            if (!wide && !call.CallScript("Nested").ok()) return false;
+            for (std::size_t i = 0; i < count; ++i) Check(!call.IsNull(i), "non-null value argument");
+            Check(call.Vector3(0).x == 1 && call.Argument(3).asVector()[2] == 12 &&
+                call.Vector2(4).x == 13 && call.Argument(7).asVector()[1] == 20, "vector argument snapshots");
+            Check(call.Int(8) == 4294967297LL && call.Argument(8).asInt() == call.Int(8) &&
+                call.Float(9) == 0.5 && call.Bool(10) && call.Quaternion(11).z == 24, "mixed numeric snapshots");
+            bool rejected = false;
+            try { call.Argument(count); } catch (const std::out_of_range&) { rejected = true; }
+            Check(rejected, "argument index checked against signature");
+            call.ReturnFloat(wide ? call.Vector4(12).w : call.Quaternion(11).w);
+        }
+        else if (name == "Mixed")
+        {
+            Check(call.IsNull(1) && call.Argument(1).kind() == Scalar::Kind::Null, "null string in mixed signature");
+            Check(call.Object(3) && call.ObjectId(3).value == 2 && call.Argument(3).asObject() == 2,
+                "object in mixed signature");
+            call.ReturnFloat(call.Bool(2) ? call.Vector3(0).z : 0);
+        }
         else if (name == "Reenter3")
         {
             const Vector3Value before = call.Vector3(0);
@@ -368,6 +399,59 @@ void ReentrySnapshots(bool debug)
     Check(v4.reentrySucceeded && v4.argumentsPreserved, "vector4 arguments owned across reentry");
 }
 
+// 같은 호출에서 짧은 값 전용 서명과 긴 서명, 참조를 섞은 서명을 오간다.
+void BatchSnapshots(bool debug)
+{
+    Fixture fixture;
+    const std::string args =
+        "Vector3(1,2,3),Vector3(4,5,6),Vector3(7,8,9),Vector3(10,11,12),"
+        "Vector2(13,14),Vector2(15,16),Vector2(17,18),Vector2(19,20),"
+        "4294967297,0.5,true,Quaternion(21,22,23,24)";
+    const std::string source =
+        "export void Nested(){GameObject.Echo3(Vector3(90,80,70));}"
+        "export float Probe(){return GameObject.Batch(" + args + ") + GameObject.Wide(" + args +
+        ",Vector4(25,26,27,28)) + GameObject.Mixed(Vector3(29,30,31),null,true,Other);}";
+    ExpectFloat(Run(fixture, source.c_str(), debug), 80, "value batch, wide and mixed signatures");
+}
+
+// 한 창을 숫자와 공유 벡터가 번갈아 쓴다. 인자의 별칭과 호출 뒤 원본을 모두 확인한다.
+void ReusedCallWindow(bool debug)
+{
+    Fixture fixture;
+    const char* source =
+        "import math; Vector3 Blend(Vector3 a,Vector3 b,float t){"
+        "a.x+=4;return math.Lerp3(a,b,t);}"
+        "export float Probe(){"
+        "Vector3 v=Vector3(2,4,6);float total=0;"
+        "int i=0;while(i<32){i+=1;"
+        "float t=math.Clamp01(math.Lerp(0,1,0.5));"
+        "Vector3 r=Blend(v,v,t);"
+        "r=GameObject.Echo3(r);"
+        "total+=r.x+v.x+math.Min(r.y,v.z);"
+        "}return total;}";
+    ExpectFloat(Run(fixture, source, debug), 320, "shared vector arguments across repeated math and host calls");
+}
+
+// 비트 마스크의 마지막 자리와 그 다음 인자 수에서 같은 값 복사 규칙을 확인한다.
+void CopyWindowBoundary(bool debug)
+{
+    for (int width : {15, 16})
+    {
+        Fixture fixture;
+        std::string params, args;
+        for (int i = 1; i < width; ++i)
+        {
+            params += "float a" + std::to_string(i) + ",";
+            args += "scale,";
+        }
+        const std::string source =
+            "float Change(" + params + "Vector3 last){last.x+=a1;return last.x;}"
+            "export float Probe(){Vector3 v=Vector3(4,5,6);float scale=7;"
+            "float x=Change(" + args + "v);return x+v.x;}";
+        ExpectFloat(Run(fixture, source.c_str(), debug), 15, "last vector argument stays independent");
+    }
+}
+
 void Narrowing(bool debug)
 {
     Fixture fixture;
@@ -429,6 +513,9 @@ int main()
         LifetimeAndErrors(debug);
         WholeVectorArithmetic(debug);
         ReentrySnapshots(debug);
+        BatchSnapshots(debug);
+        ReusedCallWindow(debug);
+        CopyWindowBoundary(debug);
         Narrowing(debug);
     }
     CompileRejections();

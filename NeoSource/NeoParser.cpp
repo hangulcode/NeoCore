@@ -3184,14 +3184,15 @@ static SOperand EmitCoreNumber(OperationCode op, const SOperand& left, const SOp
 }
 
 // 쓰기 매크로는 컴파일 중에 전용 명령열로 펼친다. 우변과 대상은 이미 원래 순서로 확정되어 있다.
-static SOperand EmitCoreWrite(const std::string& family, bool array, OperationCode indexedRead, int component, int mode,
+static SOperand EmitCoreWrite(const std::string& family, bool array, bool direct, OperationCode indexedRead, int component, int mode,
     bool discardResult, const SOperand* arguments, CArchiveRdWC& ar, SFunctions& funs, int sourceLine)
 {
     const bool vector = family[0] == 'v';
     const bool whole = !vector || component == 4;
     SOperand readArguments[] = { arguments[1], arguments[2] };
     SOperand old;
-    if (mode != 0 || !whole)
+    if (direct) old = arguments[1];
+    else if (mode != 0 || !whole)
     {
         // 먼저 읽는 이전 값의 저장형. 소유자(셀·배열·컬렉션·구조체) 타입을 알면 저장소 추론과 같이 그 원소 타입이고,
         // 모르면 이 매크로가 다루는 값의 타입이다. 셀 쓰기에는 키가 없다.
@@ -3236,7 +3237,13 @@ static SOperand EmitCoreWrite(const std::string& family, bool array, OperationCo
     }
     SOperand writeArguments[] = { stored, arguments[1], arguments[2] };
     SOperand result = stored;
-    if (indexedRead != NOP_NONE)
+    if (direct)
+    {
+        // 대입식·전위식은 저장한 float32 값을 다시 읽는다. 그 임시를 목적지로 합치면 안 된다.
+        const bool keepStored = !discardResult && mode != 5 && mode != 6;
+        funs._cur->Push_OP2(ar, NOP_MOV, arguments[1]._iVar, stored._iVar, keepStored, sourceLine);
+    }
+    else if (indexedRead != NOP_NONE)
         PushSlotOperands(ar, funs, NOP_CLT_MOV, arguments[1]._iVar, arguments[2], stored, sourceLine);
     else result = EmitCoreAggregate(array ? "a" + family + "set" : "cellset", writeArguments,
         0, ar, funs, sourceLine);
@@ -3268,7 +3275,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
     const AggregateOpInfo* aggregate = nullptr;
     bool swapOperands = false;
     bool invert = false;
-    bool arrayWrite = false;
+    bool arrayWrite = false, variableWrite = false, direct = false;
     OperationCode indexedRead = NOP_NONE;
     bool discardResult = false;
     bool collectionSet = false;
@@ -3296,7 +3303,8 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
                 else if (operation == family + "fieldwrite") indexedRead = NOP_CLT_READ;
                 else if (component < dimension && operation == family + "miwrite") indexedRead = NOP_MAP_I64_READ;
                 else if (component < dimension && operation == family + "mswrite") indexedRead = NOP_MAP_STRING_READ;
-                else if (operation != family + "cellwrite") continue;
+                else if (operation == family + "varwrite") variableWrite = true;
+                else continue;
                 writeFamily = family;
                 break;
             }
@@ -3374,6 +3382,22 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
         if (arguments[i].IsNullLiteral()) continue;
         // 다음 인자가 바꾸기 전에 현재 값과 선택자 읽기를 확정한다.
         MaterializeValue(arguments[i], ar, funs);
+        if (variableWrite && i == 1)
+        {
+            // 우변이 이미 확정되었다. 이름으로 쓸 때는 원래 슬롯을 보존하고, 공유 셀만 참조를 복사한다.
+            const SlotKind kind = CopyTempStorage(funs, arguments[i]).kind;
+            if ((kind == SlotKind::Vector3 && writeFamily == "v3") ||
+                (kind == SlotKind::Vector4 && writeFamily == "v4"))
+            {
+                direct = true;
+                continue;
+            }
+            if (kind != SlotKind::List)
+            {
+                SetParserCompileError(ar, PCE_INVALID_CALL_ARGUMENT);
+                return false;
+            }
+        }
         int laterEffects = scanned ? 0 : EXPR_EFFECT_ALL;
         for (size_t later = static_cast<size_t>(i) + 1; later < effects.size(); ++later)
             laterEffects |= effects[later];
@@ -3396,7 +3420,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
     }
     if (!writeFamily.empty())
     {
-        result = EmitCoreWrite(writeFamily, arrayWrite, indexedRead, component, mode, discardResult, arguments, ar, funs, sourceLine);
+        result = EmitCoreWrite(writeFamily, arrayWrite, direct, indexedRead, component, mode, discardResult, arguments, ar, funs, sourceLine);
         return true;
     }
     if (aggregate)

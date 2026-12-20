@@ -111,6 +111,13 @@ NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, ValueRef pKey, Valu
 													: tbl->FindInt(pKey->_int);
 				if (pFind)
 				{
+					// 고정 벡터 값은 맵 항목 안에서 한두 슬롯만 교체한다.
+					const VAR_TYPE value = tbl->_layout.value;
+					if (value == pValue.DeclaredType() && tbl->_layout.Fixed())
+					{
+						if (value == VAR_VEC) { *pFind.Data() = *pValue.Data(); return; }
+						if (IsWideVector(value)) { CopyWide(pFind.Data(), pValue.Data()); return; }
+					}
 					if (pValue.IsContainerType())
 						tbl->MarkContainerChild();
 					Move(pFind, pValue);
@@ -590,14 +597,13 @@ NEOS_NOINLINE bool CNeoVMWorker::CompareEQRare(ValueRef v1, ValueRef v2)
 			return true;
 		break;
 	case VAR_VEC:
+	case VAR_VEC3:
+	case VAR_VEC4:
 		return VectorValuesEqual(v1, v2);
 	case VAR_STRING:
 		if (v2.GetType() == VAR_STRING)
 			return v1->_str->_str == v2->_str->_str;
 		break;
-	case VAR_VEC3:
-	case VAR_VEC4:
-		return VectorValuesEqual(v1, v2);
 	default:
 		return ReferenceEquals(v1, v2);
 	}
@@ -799,7 +805,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 
 NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 {
-	const auto path = static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK);
+	const auto path = static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK & ~FOREACH_WIDE_VALUE);
 	const bool pair = (op.argFlag & NEOS_OP_FOREACH_TWOVAR) != 0;
 	VarInfo* collection = GetVarRaw2(op);
 	if (path == ForEachPath::Generic || collection->_int == 0)
@@ -807,8 +813,9 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 
 	// 키·값·반복자·버전은 연속 슬롯이다. 숫자 경로에서는 타입 뷰를 만들지 않는다.
 	VarInfo* key = GetVarRaw3(op);
-	VarInfo& iterator = key[2];
-	NS_INT& version = key[3]._int;
+	const int span = (op.argFlag & FOREACH_WIDE_VALUE) ? 3 : 2;
+	VarInfo& iterator = key[span];
+	NS_INT& version = key[span + 1]._int;
 	if (path == ForEachPath::Map || path == ForEachPath::MapScalar)
 	{
 		MapInfo* map = collection->_tbl;
@@ -865,7 +872,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	{ iterator._int = 0; return false; }
 	if (list)
 	{
-		if (path == ForEachPath::ListScalar) *key = collection->_lst->_Bucket[index];
+		if (path == ForEachPath::ListScalar) *key = *ScalarListSlot(collection->_lst, index);
 		else Move(GetVarPtr3(op), collection->_lst->At(index));
 		return true;
 	}

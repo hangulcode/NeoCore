@@ -31,8 +31,15 @@ NEOS_FORCEINLINE void TypedMapRead(const SVMOperation& op)
     VarInfo* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
     if (item)
     {
-        ValueRef found = receiver->_tbl->ValueSlot(item);
+        // 고정 벡터 맵은 태그와 참조를 처리할 필요가 없다. 경계 맵은 실제 태그를 읽는다.
+        const VAR_TYPE value = receiver->_tbl->_layout.value;
         ValueRef result = GetVarPtr1(op);
+        if (result.DeclaredType() == value && receiver->_tbl->_layout.Fixed())
+        {
+            if (value == VAR_VEC) { *result.Data() = *item; return; }
+            if (IsWideVector(value)) { CopyWide(result.Data(), item); return; }
+        }
+        ValueRef found = receiver->_tbl->ValueSlot(item);
         // 두 값 모두 비참조형이면 소유권 분기·해제 없이 슬롯만 복사한다.
         if (!found.IsAllocType() && !result.IsAllocType()) *result = *found;
         else StoreMapReference(result, found);
@@ -51,8 +58,7 @@ static NEOS_FORCEINLINE void ReadTypedVector(const VarInfo* value, float* compon
     }
     else
     {
-        assert(value->_vec != nullptr && value->_vec->_refCount > 0);
-        std::memcpy(components, value->_vec->v, sizeof(float) * 4);
+        std::memcpy(components, value, sizeof(float) * 4);
     }
 }
 
@@ -71,7 +77,8 @@ NEOS_NOINLINE void TypedVectorMake(const SVMOperation& op)
         for (int i = 0; i < Dimension; ++i)
             components[i] = NeoNarrowFloat32(arguments[i]._float);
     }
-    StoreVector(GetVarPtr1(op), Dimension, components[0], components[1], components[2], components[3]);
+    // 로더가 목적지의 형식과 폭을 확인했다. 고정 슬롯에는 태그나 참조 갱신이 없다.
+    std::memcpy(static_cast<void*>(GetVarRawF1(op)), components, Dimension == 2 ? 8 : 16);
 }
 
 template<int Dimension, VectorOp Operation>
@@ -86,30 +93,29 @@ NEOS_NOINLINE void TypedVectorArithmetic(const SVMOperation& op)
         const float scalar = NeoNarrowFloat32(GetVarRaw3(op)->_float);
         for (int i = 0; i < Dimension; ++i) right[i] = scalar;
     }
-    // 목적지가 어느 입력과 같아도 해제나 COW 전에 모든 입력 성분을 확보한다.
+    // 목적지가 입력과 같아도 모든 입력 성분을 먼저 읽은 뒤 결과를 쓴다.
     for (int i = 0; i < Dimension; ++i)
         left[i] = Operation == VectorOp::Add ? left[i] + right[i] : Operation == VectorOp::Sub ? left[i] - right[i]
             : Operation == VectorOp::Mul ? left[i] * right[i] : left[i] / right[i];
-    StoreVector(GetVarPtr1(op), Dimension, left[0], left[1], left[2], left[3]);
+    std::memcpy(static_cast<void*>(GetVarRawF1(op)), left, Dimension == 2 ? 8 : 16);
 }
 
-template<int Dimension>
-NEOS_NOINLINE void TypedVectorGet(const SVMOperation& op)
+NEOS_FORCEINLINE void TypedVectorGet(const SVMOperation& op)
 {
-    float components[4];
-    ReadTypedVector<Dimension>(GetVarRaw2(op), components);
-    StoreNumberFloat(GetVarRawF1(op), static_cast<NS_FLOAT>(components[op.n3]));
+    // 성분 번호의 상위 비트는 슬롯, 하위 비트는 슬롯 안의 성분을 고른다.
+    const float component = GetVarRaw2(op)[op.n3 >> 1]._vecXY[op.n3 & 1];
+    StoreNumberFloat(GetVarRawF1(op), static_cast<NS_FLOAT>(component));
 }
 
 template<int Dimension>
-NEOS_NOINLINE void TypedVectorSet(const SVMOperation& op)
+NEOS_FORCEINLINE void TypedVectorSet(const SVMOperation& op)
 {
     const VarInfo* arguments = GetVarRaw_L(op.n2);
-    float components[4];
-    ReadTypedVector<Dimension>(&arguments[0], components);
-    components[op.n3] = NeoNarrowFloat32(arguments[1]._float);
-    // 성분 교체는 새 값을 만든다. 원래 변수·배열·프로퍼티에 되쓰는 것은 별도 명령이다.
-    StoreVector(GetVarPtr1(op), Dimension, components[0], components[1], components[2], components[3]);
+    const float component = NeoNarrowFloat32(arguments[Dimension == 2 ? 1 : 2]._float);
+    VarInfo* target = GetVarRawF1(op);
+    if (Dimension == 2) *target = *arguments;
+    else CopyWide(target, arguments);
+    target[op.n3 >> 1]._vecXY[op.n3 & 1] = component;
 }
 
 NEOS_NOINLINE void TypedCellNew(const SVMOperation& op)
@@ -157,17 +163,8 @@ NEOS_FORCEINLINE void ReadTypedArrayValue(ArrayInfo* array, int index, VarInfo* 
         StoreNumberInt(result, array->Int32Data()[index]);
     else if (Element == NeoArrayElementType::Float32)
         StoreNumberFloat(result, array->Float32Data()[index]);
-    else
-    {
-        // 결과 해제로 배열이 사라지더라도 공유 벡터 저장소는 결과가 계속 보유한다.
-        BoundaryValue value(array->VectorAt(index));
-        if (Element != NeoArrayElementType::Vector2)
-        {
-            ++value._vec->_refCount;
-            ReleaseByPolicy(result, StoragePolicy::Vec);
-        }
-        *result = static_cast<const VarInfo&>(value);
-    }
+    else if (Element == NeoArrayElementType::Vector2) *result = array->VectorValues()[index];
+    else CopyWide(result, array->VectorAt(index).Data());
 }
 
 template<NeoArrayElementType Element>
@@ -180,12 +177,7 @@ NEOS_FORCEINLINE void WriteTypedArrayValue(ArrayInfo* array, int index, const Va
     else if (Element == NeoArrayElementType::Float32) array->Float32Data()[index] = NeoNarrowFloat32(value->_float);
     else if (Element == NeoArrayElementType::Vector3 || Element == NeoArrayElementType::Vector4)
     {
-        BoundaryValue copy(Element == NeoArrayElementType::Vector3 ? VAR_VEC3 : VAR_VEC4);
-        static_cast<VarInfo&>(copy) = *value;
-        ++copy._vec->_refCount;
-        ValueRef target = array->VectorAt(index);
-        Var_Release(target);
-        *target = copy;
+        CopyWide(array->VectorAt(index).Data(), value);
     }
     else array->VectorValues()[index] = *value;
 }
@@ -250,9 +242,10 @@ template<NeoArrayElementType Element>
 NEOS_NOINLINE void TypedArraySet(const SVMOperation& op)
 {
     const VarInfo* arguments = GetVarRaw_L(op.n2);
-    if (!CheckTypedArrayReceiver(&arguments[1])) return;
-    ArrayInfo* array = arguments[1]._array;
-    const NS_INT index = arguments[2]._int;
+    const int owner = Element == NeoArrayElementType::Vector3 || Element == NeoArrayElementType::Vector4 ? 2 : 1;
+    if (!CheckTypedArrayReceiver(&arguments[owner])) return;
+    ArrayInfo* array = arguments[owner]._array;
+    const NS_INT index = arguments[owner + 1]._int;
     if (!array->IsValidIndex(index))
     {
         SetError(RTE_ARRAY_INDEX_WRITE);
@@ -312,6 +305,19 @@ NEOS_NOINLINE VarInfo* ScalarMapStringRare(MapInfo* table, VarInfo* key)
     return found;
 }
 
+// 두 칸짜리 값이 있는 구조체와 독립 바이트코드의 태그 저장소는 일반 주소 계산을 쓴다.
+static NEOS_NOINLINE VarInfo* GeneralListSlot(ListInfo* list, int index)
+{
+    return list->DataAt(index);
+}
+
+// 호출자가 범위를 확인했다. 구조체 목록의 행과 행 안의 필드도 같은 기준으로 접근한다.
+static NEOS_FORCEINLINE VarInfo* ScalarListSlot(ListInfo* list, NS_UINT index)
+{
+    if (list->_layout.direct) return list->_Bucket + index;
+    return GeneralListSlot(list, static_cast<int>(index));
+}
+
 // Owner: 0은 목록, 1은 정수 키 맵, 2는 문자열 키 맵이다. 값의 타입은 템플릿으로 고정한다.
 // 스칼라 경로는 값 주소만 얻고 태그가 필요한 경계 연산에서만 뷰를 만든다.
 template<int Owner>
@@ -330,8 +336,7 @@ NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key
             SetError(write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ);
             return nullptr;
         }
-        // operator&가 뷰를 만들므로 포인터 산술로 원소 주소를 얻는다.
-        return receiver->_lst->_Bucket + index;
+        return ScalarListSlot(receiver->_lst, index);
     }
     if (Owner == 2)
     {
@@ -379,7 +384,7 @@ NEOS_FORCEINLINE ListInfo* ResolveScalarRow(const SVMOperation& op)
     const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
     if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return nullptr; }
     assert(list->At(static_cast<int>(index)).GetType() == VAR_LIST);
-    ListInfo* row = list->_Bucket[index]._lst;
+    ListInfo* row = ScalarListSlot(list, index)->_lst;
     if (!row) ScalarRowAccessError(false);
     return row;
 }
@@ -393,7 +398,7 @@ NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
     VarInfo* payload = Op == NOP_ROW_LOAD ? GetVarRaw_L(op.n1) : GetVarRawF1(op);
     assert(row->At(field).GetType() == VAR_INT || row->At(field).GetType() == VAR_FLOAT ||
         row->At(field).GetType() == VAR_BOOL);
-    VarInfo* member = row->_Bucket + field;
+    VarInfo* member = ScalarListSlot(row, field);
     if (Op == NOP_ROW_LOAD) *payload = *member;
     else if (Op == NOP_ROW_STORE) *member = *payload;
     else if (Op == NOP_ROW_BOOL)
@@ -849,7 +854,7 @@ inline void DispatchVector(const SVMOperation& op)
     case VectorOp::Mul: TypedVectorArithmetic<Dimension, VectorOp::Mul>(op); break;
     case VectorOp::Div: TypedVectorArithmetic<Dimension, VectorOp::Div>(op); break;
     case VectorOp::Make: TypedVectorMake<Dimension>(op); break;
-    case VectorOp::Get: TypedVectorGet<Dimension>(op); break;
+    case VectorOp::Get: TypedVectorGet(op); break;
     case VectorOp::Set: TypedVectorSet<Dimension>(op); break;
     default: SetError(RTE_UNKNOWN_OP); break;
     }

@@ -1643,6 +1643,7 @@ struct Symbol
     bool constant;
     const ConstantValue* constantValue = nullptr;
     bool boxed = false, parameter = false, foreachVariable = false, invalid = false;
+    bool captured = false, vectorWrite = false;
     bool hostGlobal = false;
     bool fileGlobal = false;
     std::size_t hostGlobalIndex = 0;
@@ -2190,10 +2191,14 @@ private:
         if (!property.hostProperty && !target.vectorComponent && !vectorCompound && !arrayElement && !listElement) return;
         if (!property.hostProperty && !indexed)
         {
-            // 벡터 쓰기는 저장 셀을 전달한다. 성분 쓰기의 반환값은 저장된 float32를 다시 읽는다.
+            // 두 슬롯 벡터는 이름으로 직접 쓸 수 있다. 캡처가 있으면 기존 셀의 공유 규칙을 유지한다.
             Symbol* symbol = Writable(property);
-            if (property.kind == ExprKind::Name) symbol->boxed = true;
-            property.cellStorage = property.kind == ExprKind::Name;
+            if (property.kind == ExprKind::Name)
+            {
+                symbol->vectorWrite = true;
+                symbol->boxed = symbol->captured || VectorSize(property.type) == 2;
+                property.cellStorage = true;
+            }
         }
         if (!property.hostProperty)
         {
@@ -2215,7 +2220,7 @@ private:
             {
                 // 맵은 키 타입에 맞는 검사형 읽기를 사용한다. 원소가 없으면 쓰기 전에 실패한다.
                 const char* write = arrayElement ? "write" :
-                    listElement || property.kind == ExprKind::Member ? "fieldwrite" : "cellwrite";
+                    listElement || property.kind == ExprKind::Member ? "fieldwrite" : "varwrite";
                 if (target.vectorComponent && indexed && types_.Get(property.children[0]->type).kind == TypeKind::Map)
                     write = types_.IsIntegerStorage(types_.Get(property.children[0]->type).key) ? "miwrite" : "mswrite";
                 name = (arrayElement ? "av" : "v") + std::to_string(VectorSize(property.type)) + write
@@ -3259,6 +3264,9 @@ private:
                 {
                     if (lambda->Rare().captures.size() >= MaxCallArguments)
                         Fail(expression.token, "lambda exceeds 2766 captures");
+                    // 성분 쓰기 뒤에 람다가 선언되어도 같은 저장 방식을 쓴다.
+                    symbol->captured = true;
+                    if (symbol->vectorWrite) symbol->boxed = true;
                     lambda->MutableRare().captures.push_back(ExprExtra::Capture{symbol, false});
                 }
             }
@@ -5191,23 +5199,36 @@ private:
         {
             const TypeDesc& description = types_.Get(type);
             std::vector<std::pair<std::string, TypeId>> parameters;
+            bool plain = !description.fields.empty();
             for (std::size_t i = 0; i < description.fields.size(); ++i)
-                parameters.push_back(std::make_pair("a" + std::to_string(i), description.fields[i].type));
+            {
+                const TypeId field = description.fields[i].type;
+                parameters.push_back(std::make_pair("a" + std::to_string(i), field));
+                plain = plain && (types_.IsIntegerStorage(field) || field == types_.Float() ||
+                    field == types_.Bool() || IsVector(field));
+            }
             result += HelperDefinition(Helper("make", type), type, parameters) + "return [";
             for (std::size_t i = 0; i < description.fields.size(); ++i)
             {
                 if (i) result += ",";
                 result += "a" + std::to_string(i);
             }
-            result += "]; }" + HelperDefinition(Helper("clone", type), type, {{"s", type}}) + "return [";
-            for (std::size_t i = 0; i < description.fields.size(); ++i)
+            result += "]; }" + HelperDefinition(Helper("clone", type), type, {{"s", type}});
+            // 값 필드만 있는 구조체는 같은 배치의 독립 저장소로 한 번에 복사한다.
+            if (plain)
+                result += "return s" + ApiMethodText("list", "clone") + "();}";
+            else
             {
-                if (i) result += ",";
-                std::string value = "s[" + std::to_string(i) + "]";
-                if (IsStruct(description.fields[i].type)) value = Helper("clone", description.fields[i].type) + "(" + value + ")";
-                result += value;
+                result += "return [";
+                for (std::size_t i = 0; i < description.fields.size(); ++i)
+                {
+                    if (i) result += ",";
+                    std::string value = "s[" + std::to_string(i) + "]";
+                    if (IsStruct(description.fields[i].type)) value = Helper("clone", description.fields[i].type) + "(" + value + ")";
+                    result += value;
+                }
+                result += "]; }";
             }
-            result += "]; }";
             if (Defaultable(type))
             {
                 result += HelperDefinition(Helper("default", type), type, {}) + "return [";

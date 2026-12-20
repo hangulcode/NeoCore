@@ -3,6 +3,8 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
+const { EventEmitter } = require("events");
+const { PassThrough } = require("stream");
 const { fileURLToPath, pathToFileURL } = require("url");
 
 const root = path.resolve(__dirname, "..");
@@ -12,7 +14,85 @@ assert.strictEqual(manifest.contributes.debuggers[0].type, "neocore");
 for (const grammar of manifest.contributes.grammars) JSON.parse(fs.readFileSync(path.join(root, grammar.path), "utf8"));
 for (const snippet of manifest.contributes.snippets) JSON.parse(fs.readFileSync(path.join(root, snippet.path), "utf8"));
 
+const extensionSource = fs.readFileSync(path.join(root, "src/extension.js"), "utf8");
+
+function mockLanguageServer() {
+  const timers = new Set();
+  const child = new EventEmitter();
+  child.stdin = new PassThrough();
+  child.stdout = new PassThrough();
+  child.kill = () => {
+    child.killed = true;
+    child.emit("exit", null, "SIGKILL");
+    child.emit("close", null, "SIGKILL");
+  };
+  const Client = vm.runInNewContext(extensionSource + "\nNeoCoreLanguageClient", {
+    module: {}, Buffer, process,
+    require: name => name === "vscode" ? {} : name === "child_process" ? { spawn: () => child } : require(name),
+    setTimeout: callback => { timers.add(callback); return callback; },
+    clearTimeout: callback => timers.delete(callback)
+  });
+  const client = new Client("neocore", root, ["--lsp"]);
+  assert(client.start());
+  return { client, child, timers };
+}
+
+async function checkLanguageServerShutdown() {
+  const pipeError = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
+  {
+    const { client, child, timers } = mockLanguageServer();
+    const pending = client.request("textDocument/hover", {});
+    child.stdin.emit("error", pipeError);
+    assert.strictEqual(await pending, undefined);
+    assert.strictEqual(client.notify("exit", {}), false);
+    child.emit("exit", 1);
+    child.emit("close", 1);
+    child.stdin.emit("error", pipeError);
+    await client.dispose();
+    assert(!child.killed);
+    assert.strictEqual(timers.size, 0);
+  }
+  {
+    const { client, child, timers } = mockLanguageServer();
+    child.stdin.write = () => { throw pipeError; };
+    const stopped = client.dispose();
+    assert(child.stdin.destroyed);
+    child.emit("exit", 1);
+    child.emit("close", 1);
+    await stopped;
+    assert.strictEqual(timers.size, 0);
+  }
+  {
+    const { client, child, timers } = mockLanguageServer();
+    function readMessage() {
+      const frame = child.stdin.read().toString();
+      return JSON.parse(frame.slice(frame.indexOf("\r\n\r\n") + 4));
+    }
+    function reply(request, result) {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: request.id, result });
+      child.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    }
+    reply(readMessage(), { capabilities: {} });
+    const stopped = client.dispose();
+    assert.strictEqual(client.dispose(), stopped);
+    const shutdown = readMessage();
+    assert.strictEqual(shutdown.method, "shutdown");
+    reply(shutdown, null);
+    await new Promise(setImmediate);
+    assert.strictEqual(readMessage().method, "exit");
+    assert(child.stdin.writableEnded);
+    assert(!child.killed);
+    assert.strictEqual(timers.size, 1);
+    const [expire] = timers;
+    expire();
+    await stopped;
+    assert(child.killed);
+    assert.strictEqual(timers.size, 0);
+  }
+}
+
 async function run(executable) {
+  await checkLanguageServerShutdown();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "neocore-extension-"));
   const sourcePath = path.join(directory, "sample.nc");
   const source = "import math;\nfloat value=1.0;\nprint(math.sqrt(value));\n";
@@ -89,7 +169,7 @@ async function run(executable) {
     require: (name) => name === "vscode" ? vscode : name === "child_process" ? childProcess : require(name),
     Buffer, process, setTimeout, clearTimeout, console
   };
-  vm.runInNewContext(fs.readFileSync(path.join(root, "src/extension.js"), "utf8"), sandbox);
+  vm.runInNewContext(extensionSource, sandbox);
   try {
     moduleObject.exports.activate({ extensionPath: root, subscriptions: [] });
     const items = await providers.completion.provideCompletionItems(document, { line: 2, character: 13 });
@@ -229,17 +309,22 @@ async function run(executable) {
     }
     assert.deepStrictEqual(Array.from(spawned[0][1]), ["--lsp", "--max-errors", "7"]);
   } finally {
-    moduleObject.exports.deactivate();
-    await Promise.all(children.map((child) => child.exitCode !== null ? Promise.resolve() : new Promise((resolve) => {
-      const timer = setTimeout(() => child.kill(), 2000);
-      child.once("exit", () => { clearTimeout(timer); resolve(); });
-    })));
+    await moduleObject.exports.deactivate();
     fs.rmSync(directory, { recursive: true, force: true });
+  }
+  for (const child of children) {
+    assert.strictEqual(child.exitCode, 0, "language server must exit cleanly");
+    assert.strictEqual(child.signalCode, null);
+    assert(!child.killed);
   }
 }
 
 if (process.argv[2]) {
-  run(path.resolve(process.argv[2])).then(() => console.log("NeoCore extension regression passed"), (error) => { console.error(error); process.exitCode = 1; });
+  process.exitCode = 1;
+  run(path.resolve(process.argv[2])).then(() => {
+    console.log("NeoCore extension regression passed");
+    process.exitCode = 0;
+  }, (error) => console.error(error));
 } else {
   console.log("NeoCore extension manifest and resources passed; supply neocore to test the language/debug adapters");
 }

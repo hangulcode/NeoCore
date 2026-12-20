@@ -106,6 +106,32 @@ const FloatCase floatCases[] = {
 };
 
 const char* otherCases = R"nc(
+Vector3 globalEnd = Vector3(8, 12, 16);
+float globalTime = 0.5;
+export bool MathSlotCopies()
+{
+    Vector3 start = Vector3(0, 4, 8);
+    Vector3 saved = start;
+    Vector3 endCopy = globalEnd;
+    float t = globalTime;
+    float zero = 0;
+    float one = 1;
+    for (int i in 0, 32)
+    {
+        start = math.Lerp3(saved, globalEnd, t);
+        Vector3 shared = start;
+        start = math.Lerp3(start, start, one);
+        globalEnd = math.Lerp3(start, globalEnd, one);
+        if (shared.x != 4 || shared.y != 8 || shared.z != 12 || start.z != 12) return false;
+        t = math.Lerp(zero, one, t);
+        if (math.Clamp01(t) != t || math.SmoothStep01(t) != t || math.Clamp(t, zero, one) != t) return false;
+        if (math.Min(t, one) != t || math.Max(zero, t) != t) return false;
+        if (math.sin(zero) != zero || math.cos(zero) != one || math.sqrt(one) != one) return false;
+        if (math.ColorARGB(one, one, zero, zero) != -16776961) return false;
+    }
+    return saved.x == 0 && saved.z == 8 && endCopy.y == 12 && globalEnd.z == 16 && t == globalTime;
+}
+
 export bool Vectors()
 {
     Vector2 v2 = Vector2(1, 2);
@@ -285,6 +311,18 @@ void CheckNonFiniteText(NeoCore::Program& program)
 void Verify(NeoCore::Program& program, bool debug)
 {
     CheckNonFiniteText(program);
+    NeoCore::ExecutionLimits limits;
+    limits.instructionBudget = 1;
+    NeoCore::Result sliced = program.Call("MathSlotCopies", {}, limits);
+    unsigned slices = 0;
+    while (sliced.suspended() && slices < 10000)
+    {
+        sliced = program.Resume(0.0, 1);
+        ++slices;
+    }
+    Check(slices > 1 && sliced.ok() && !sliced.suspended() &&
+        sliced.value.kind() == NeoCore::Scalar::Kind::Bool && sliced.value.asBool(),
+        "math argument copies survive single-instruction resumes: " + sliced.error.message);
     for (std::size_t i = 0; i < sizeof(floatCases) / sizeof(floatCases[0]); ++i)
     {
         const FloatCase& test = floatCases[i];
@@ -302,7 +340,7 @@ void Verify(NeoCore::Program& program, bool debug)
         Check(axis.ok() && axis.value.asFloat() == 1, "small nonzero basis axis preserves orientation");
     }
     Check(!program.Call("BasisAxis", {NeoCore::Scalar::Float(0)}).ok(), "zero basis axis fails");
-    const char* boolTests[] = {"Vectors", "ShortestArc", "Colors", "Random",
+    const char* boolTests[] = {"Vectors", "MathSlotCopies", "ShortestArc", "Colors", "Random",
         "FiniteValues", "NaNValue", "InfiniteValues", "Format", "Fixed", "EvaluationOrder"};
     for (const char* name : boolTests)
     {

@@ -616,6 +616,145 @@ static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
     image->Release();
 }
 
+// 이미지의 논리 인자 수와 로더가 계산한 물리 슬롯 수를 따로 확인한다.
+static void CheckArgumentRuns(IRuntime& runtime, bool debug)
+{
+    const char* source =
+        "float Combine(Vector3 a,Vector4 b,float x){return a.z+b.w+x;}"
+        "float Forward(Vector3 a,Vector4 b,float x){return Combine(a,b,x);}"
+        "float Tail(float x,Vector3 a,Vector4 b){return Combine(a,b,x);}"
+        "float Spread(Vector3 a,float x,Vector4 b){return Combine(a,b,x);}"
+        "export float Block(){return Forward(Vector3(1,2,3),Vector4(4,5,6,7),8);}"
+        "export float BlockTail(){return Tail(9,Vector3(1,2,4),Vector4(4,5,6,8));}"
+        "export float Scattered(){return Spread(Vector3(1,2,5),10,Vector4(4,5,6,9));}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    for (const auto& op : Operations(bytes))
+        if (op.op == NOP_PREPARE_CALL)
+            Check(!op.argFlag && !op.n23, "copy span is runtime-only");
+
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "argument run image loads");
+    if (!image) return;
+    bool block = false, tail = false, scattered = false;
+    for (const auto& op : image->code)
+    {
+        if (op.op != NOP_PREPARE_CALL) continue;
+        if (debug) Check(!op.argFlag && !op.n23, "debug image steps through individual copies");
+        if (op.n2 != 3) continue;
+        if (op.argFlag == 3 && op.n3 == 5) block = true;
+        if (op.argFlag == 2 && op.n3 == 4) tail = true;
+        if (op.argFlag == 0 && op.n3 == 3) scattered = true;
+    }
+    if (!debug) Check(block && tail && scattered, "mixed-width runs and scattered vector fallback");
+    image->Release();
+
+    Error error;
+    const auto program = runtime.LoadProgram(bytes, &error);
+    Check(bool(program), "argument run program loads");
+    if (!program) return;
+    const auto instance = runtime.CreateInstance(program);
+    Check(bool(instance), "argument run instance");
+    if (instance)
+    {
+        Check(SameValue(Invoke(runtime, instance, "Block"), Float(18)), "contiguous vector and number arguments");
+        Check(SameValue(Invoke(runtime, instance, "BlockTail"), Float(21)), "separate scalar after vector run");
+        Check(SameValue(Invoke(runtime, instance, "Scattered"), Float(24)), "scattered vector arguments");
+        auto call = runtime.Call(instance, "BlockTail");
+        Check(call.timeout(1000).invoke() == RunStatus::Completed && call.retFloat() == 21,
+            "controlled mode copies each argument");
+    }
+    if (instance) runtime.DestroyInstance(instance);
+    runtime.DestroyProgram(program);
+}
+
+static void CheckVectorStorage(IRuntime& runtime, bool debug)
+{
+    const char* source =
+        "Vector2 uv=Vector2(4,5);Vector3 dir=Vector3(0,0,6);int id=3;"
+        "struct Row{Vector3 p;int n;Vector2 v;Quaternion q;string name;};"
+        "export Quaternion Mix(Vector2 v,Vector3 p,int n,Vector4 c){"
+        "Row r=Row(p,n,v,Quaternion(c.w,c.x,c.y,c.z),\"x\");return r.q;}"
+        "export Quaternion Probe(){return Mix(uv,dir,id,Vector4(1,2,3,4));}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "mixed-width slot image loads");
+    if (!image) return;
+    image->BindCollectionLayouts(checked.types);
+    const int index = image->FindFunction("Mix");
+    Check(index >= 0, "mixed-width function layout");
+    if (index >= 0)
+    {
+        const auto& f = image->functions[index];
+        Check(f.cells[0] == 0 && f.cells[1] == 2 && f.cells[2] == 3 && f.cells[3] == 5 &&
+            f.cells[4] == 6 && f.cells[5] == 8, "return value and parameters use declared widths");
+        Check(f.cellTypes[2] == VAR_VEC && f.cellTypes[3] == VAR_VEC3 && f.cellTypes[5] == VAR_INT
+            && f.cellTypes[6] == VAR_VEC4, "declared types start at physical offsets");
+    }
+    bool record = false;
+    for (const auto& item : image->collectionLayouts)
+    {
+        const auto& fields = item.second.list.record;
+        if (!fields || fields->fields.size() != 5) continue;
+        record = !item.second.list.direct && fields->cells == 7 && fields->offsets == std::vector<int>({0,2,3,4,6}) &&
+            fields->owned == std::vector<int>({4});
+    }
+    Check(record, "only reference fields own storage in a mixed-width record");
+    Check(image->globalCells.Size() == image->ConstantBase() + 1, "only Vector3 widens these globals");
+    image->Release();
+
+    CNeoVM vm;
+    BoundaryValue text(VAR_STRING);
+    Check(text.IsAllocType() && !text.IsVector() && text.VectorComponentCount() == 0
+        && ValueRef::AcceptsStorage(VAR_STRING, VAR_NONE), "strings start the nullable owned range");
+    for (VAR_TYPE type : {VAR_VEC, VAR_VEC3, VAR_VEC4})
+    {
+        BoundaryValue vector(type);
+        Check(vector.IsVector() && !vector.IsAllocType() && !ValueRef::AcceptsStorage(type, VAR_NONE),
+            "inline vectors are non-nullable values");
+        VarInfo cells[2];
+        cells[1]._vecXY[0] = 7;
+        cells[1]._vecXY[1] = 9;
+        ValueRef v(cells, type);
+        auto* list = vm.ListAlloc(2, ListLayout(ListRole::Sequence, type));
+        Check(list->At(1).Data() - list->At(0).Data() == (type == VAR_VEC ? 1 : 2),
+            "typed list stride matches dimension");
+        if (type == VAR_VEC) cells[0]._vecXY[0] = 4;
+        if (type == VAR_VEC3) cells[1]._vecXY[1] = 0;
+        Check(list->PlainElements() && list->SetValue(1, v), "fixed vectors need no per-element release");
+        Check(list->ResizeFilled(17, list->At(1)) && list->InsertLast(list->At(1)),
+            "copy a vector fill and append across list growth");
+        for (int i = 1; i < 18; ++i)
+            Check(list->At(i).GetType() == type && std::memcmp(list->DataAt(i), cells,
+                SlotWidth(type) * sizeof(VarInfo)) == 0, "copy both slots of each vector");
+        Check(list->Remove(3), "remove a vector from the middle");
+        list->Resize(2);
+        list->Resize(17);
+        Check(std::memcmp(list->DataAt(1), cells, SlotWidth(type) * sizeof(VarInfo)) == 0,
+            "shrink preserves the preceding vector");
+        for (int i = 2; i < 17; ++i)
+            for (int lane = 0; lane < SlotWidth(type); ++lane)
+                Check(list->DataAt(i)[lane]._int == 0, "regrown vector slots start clear");
+        vm.FreeList(list);
+        cells[0]._int = 0;
+        auto* map = vm.TableAlloc(0, MapLayout(VAR_INT, type));
+        BoundaryValue key(static_cast<NS_INT>(7));
+        Check(map->Insert(&key, v), "typed vector map insertion");
+        ValueRef stored = map->FindInt(7);
+        v.ClearType();
+        Check(stored && stored.GetType() == type && !stored.IsAllocType() && !stored.IsBoundary(),
+            "map keeps an inline value even with a zero first slot");
+        if (stored && type != VAR_VEC)
+            Check(stored.VectorComponent(2) == 7 && (type == VAR_VEC3 || stored.VectorComponent(3) == 9),
+                "map owns an independent second slot");
+        Check(cells[1]._vecXY[0] == (type == VAR_VEC ? 7 : 0), "clear respects the value width");
+        vm.FreeTable(map);
+    }
+}
+
 static void ListLayouts(IRuntime& runtime, bool debug)
 {
     const char* source = "struct R{int n;string s;};export int Probe(){list<int> a=[3];R r=R(a[0],\"x\");return r.n;}";
@@ -630,7 +769,9 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     list._mutationVersion = 0;
     list._layout = ListLayout(ListRole::Sequence, VAR_INT);
     list.InitInlineBucket();
-    Check(!list._tags && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
+    Check(list._layout.direct && !list._tags && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
+    Check(ListLayout(ListRole::Sequence, VAR_LIST).direct && ListLayout(ListRole::Sequence, VAR_VEC).direct &&
+        !ListLayout(ListRole::Sequence, VAR_VEC3).direct && !ListLayout().direct, "direct indexing follows storage width");
     for (int i = 0; i < 4; ++i) { BoundaryValue v(static_cast<NS_INT>(i)); list.InsertLast(&v); }
     list.InsertLast(list.At(2));
     Check(!list._tags && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
@@ -642,7 +783,8 @@ static void ListLayouts(IRuntime& runtime, bool debug)
         if (layout.second.list.role == ListRole::Record)
         {
             record = true;
-            Check(layout.second.list.record && layout.second.list.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
+            Check(layout.second.list.direct && layout.second.list.record && layout.second.list.record->offsets.empty()
+                && layout.second.list.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
                 && layout.second.list.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
         }
     }
@@ -735,8 +877,17 @@ void Shapes(IRuntime& runtime, bool debug)
         {OP_V4_MAKE,OP_V4_GET,OP_V4_SET}, debug, "Quaternion uses validated Vec4 physical ops");
     static_assert(NOP_CELL_NEW != NOP_CELL_GET && NOP_CELL_NEW != NOP_CELL_SET && NOP_CELL_GET != NOP_CELL_SET,
         "cell operations must have distinct primary opcodes");
-    CheckShape(runtime, "export float Probe(float a){Vector3 v=Vector3(a,2,3);v.x=a;v=Vector3(4,5,6);return v.z;}",
-        {NOP_CELL_NEW,NOP_CELL_GET,NOP_CELL_SET}, debug, "internal vector storage uses direct cell operations");
+    CheckShape(runtime, "export float Probe(float a){Vector2 v=Vector2(a,2);v.x=a;v=Vector2(4,5);return v.y;}",
+        {NOP_CELL_NEW,NOP_CELL_GET,NOP_CELL_SET}, debug, "Vector2 retains its existing cell operations");
+    {
+        std::vector<uint8_t> bytes;
+        NeoCore::StaticCompileResult checked;
+        const char* source = "export float Probe(float a){Vector3 v=Vector3(a,2,3);v.x=a;v=Vector3(4,5,6);"
+            "Quaternion q=Quaternion();q.z+=v.x;return q.z;}";
+        if (CompileImage(runtime, source, debug, bytes, checked))
+            for (const SVMOperation& op : Operations(bytes))
+                Check(!IsCellOperation(op.op), "uncaptured wide vector writes require no heap cell");
+    }
     {
         std::vector<uint8_t> bytes;
         NeoCore::StaticCompileResult checked;
@@ -780,6 +931,13 @@ void Shapes(IRuntime& runtime, bool debug)
 
 void Values(IRuntime& runtime, bool debug)
 {
+    // 직접 실행은 고정 폭 목록, 독립 바이트코드는 태그와 두 슬롯을 사용한다. 0번 이외의 주소도 대조한다.
+    Compare(runtime, "export int Probe(){list<int> a=[11,22,33];int s=a[1];s+=a[2];a[1]=77;"
+        "foreach(int v in a)s+=v;return s+a[1];}", Int(253), debug, "integer list indexing and iteration preserve stride");
+    Compare(runtime, "export float Probe(){list<float> a=[1.5,2.5,3.5];float s=a[1];s+=a[2];a[1]=4.5;"
+        "foreach(float v in a)s+=v;return s+a[1];}", Float(20.0), debug, "float list indexing and iteration preserve stride");
+    Compare(runtime, "export bool Probe(){list<bool> a=[false,true,false];bool b=a[1];a[2]=true;int n=0;"
+        "foreach(bool v in a){if(v)n+=1;}return b&&a[2]&&n==2;}", Bool(true), debug, "bool list indexing and iteration preserve stride");
     Compare(runtime, "Vector3 initial=Vector3(1,2,3);map<string,Vector3> m={\"a\":initial,\"b\":initial};"
         "export bool Probe(){Vector3 copy=m[\"a\"];m[\"a\"].z=9.0;float n=(m[\"a\"].x=16777217);"
         "return n==16777216&&m[\"a\"].x==n&&m[\"a\"].y==2&&m[\"a\"].z==9"
@@ -937,6 +1095,15 @@ void RowListElementMismatch(IRuntime& runtime, bool debug)
 void RowLists(IRuntime& runtime, bool debug)
 {
     RowListElementMismatch(runtime, debug);
+    Compare(runtime, "struct R{Vector2 v;int n;bool active;};export bool Probe(){"
+        "list<R> a=[R(Vector2(1,2),4,true),R(Vector2(3,4),7,false)];int i=1;"
+        "a[i].n+=3;a[i].active=true;return a[i].active&&a[i].n==10&&a[i].v.y==4&&a[0].n==4;}",
+        Bool(true), debug, "direct row indexing preserves one-slot fields");
+    Compare(runtime, "struct R{Vector3 v;int n;Quaternion q;bool active;float x;};export bool Probe(){"
+        "R r=R(Vector3(0,0,7),4,Quaternion(1,2,3,4),false,3.0);list<R> a=[r,r];int i=1;"
+        "a[i].n+=3;a[i].active=true;a[i].x=6.5;return a[i].active&&a[i].n==7&&a[i].x==6.5"
+        "&&a[i].v.z==7&&a[i].q.z==4&&!a[0].active&&a[0].n==4&&a[0].x==3.0;}",
+        Bool(true), debug, "row offsets preserve neighboring wide fields and independent copies");
     // 같은 목록을 공유하는 행, 슬롯 재배치, 동적 첨자와 상수 첨자, 정수 넘침을 함께 검사한다.
     Compare(runtime, "struct R{string label;list<int> q;list<float> f;};"
         "export float Probe(){list<int> q=[2,5];list<R> rows=[R(\"a\",q,[1.0]),R(\"b\",q,[2.0])];"
@@ -1161,6 +1328,8 @@ int main()
         CheckBulkResize();
         CheckHashOwnership();
         CheckSlotTypeTables(*runtime, debug);
+        CheckVectorStorage(*runtime, debug);
+        CheckArgumentRuns(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);
         Values(*runtime, debug);

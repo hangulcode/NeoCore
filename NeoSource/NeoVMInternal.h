@@ -133,6 +133,8 @@ typedef u8	ArgFlag;
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER
 // 검증한 뒤 로더가 foreach 하위 비트에 넣는다. 저장 이미지의 하위 비트는 0이다.
 enum class ForEachPath : u8 { Generic, List, ListScalar, Array, ArrayScalar, Map, MapScalar };
+// 반복자 앞의 값이 두 슬롯이면 로더가 하위 코드의 빈 비트에 표시한다.
+constexpr u8 FOREACH_WIDE_VALUE = 8;
 
 // NOP_JMP_RANGE descriptor 전용 플래그. opcode의 argFlag와 분리해
 // lower/upper가 각각 stack인지 global/static인지와 경계 포함 여부를 보관한다.
@@ -1163,6 +1165,7 @@ struct AsyncInfo : AllocBase
 
 struct ClosureCaptureLayout
 {
+    CellLayout cells;
     std::vector<VAR_TYPE> types;
     // 중첩 호출에서 동기화할 캡처 번호와 프레임 슬롯. 앞의 plainCount 개는 int·float·bool이라
     // 값만 복사하고, 나머지는 각 저장 타입의 복사 규칙을 따른다.
@@ -1186,7 +1189,8 @@ struct ClosureInfo : AllocBase
 	// 보관함(_captures)에 쓸 때마다 올리는 판 번호. 대기 중인 프레임은 자기가 게시한 뒤의 번호를 기억했다가,
 	// 복귀할 때 번호가 그대로면 그 사이에 같은 클로저가 다시 실행되지 않은 것이므로 캡처를 다시 읽지 않는다.
 	unsigned long long _boxVersion = 0;
-	ValueRef Capture(size_t index) { return ValueRef(_captures.data() + index, _captureLayout->types[index]); }
+	size_t CaptureCount() const { return _captureLayout ? _captureLayout->types.size() : 0; }
+	ValueRef Capture(size_t index) { return ValueRef(_captures.data() + _captureLayout->cells[index], _captureLayout->types[index]); }
 	CycleState<ClosureInfo> _cycleState;
 	ClosureInfo*	_livePrev = nullptr;
 	ClosureInfo*	_liveNext = nullptr;
@@ -1219,10 +1223,10 @@ NEOS_FORCEINLINE void Move_DestNoRelease(ValueRef v1, ValueRef v2)
 	case VAR_VEC:
 		// 인라인 벡터는 참조 조정 없이 슬롯 전체를 값으로 복사한다. 자기 대입도 허용한다.
 		*v1 = *v2; break;
-	case VAR_STRING: v1->_str = v2->_str; ++v1->_str->_refCount; break;
 	case VAR_VEC3:
 	case VAR_VEC4:
-		v1->_vec = v2->_vec; ++v1->_vec->_refCount; break;
+		CopyWide(v1.Data(), v2.Data()); break;
+	case VAR_STRING: v1->_str = v2->_str; ++v1->_str->_refCount; break;
 	case VAR_FP_NATIVE: v1->_fpNative = v2->_fpNative; ++v1->_fpNative->_refCount; break;
 	case VAR_ARRAY: v1->_array = v2->_array; ++v1->_array->_refCount; break;
 	case VAR_MAP: v1->_tbl = v2->_tbl; ++v1->_tbl->_refCount; break;
@@ -1463,11 +1467,11 @@ public:
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
 	bool AnyEmptyPages() const
 	{
-		return m_sPool_TableData.HasEmptyPages() || m_sPool_TaggedMapData.HasEmptyPages() || m_sPool_TableInfo.HasEmptyPages()
+		return m_sPool_TableData.HasEmptyPages() || m_sPool_WideMapData.HasEmptyPages() || m_sPool_TaggedMapData.HasEmptyPages() || m_sPool_TableInfo.HasEmptyPages()
 			|| m_sPool_FunctionProperty.HasEmptyPages()
 			|| m_sPool_SetData.HasEmptyPages() || m_sPool_TaggedSetData.HasEmptyPages()
 			|| m_sPool_SetInfo.HasEmptyPages()
-			|| m_sPool_ListInfo.HasEmptyPages()  || m_sPool_Vec.HasEmptyPages()
+			|| m_sPool_ListInfo.HasEmptyPages()
 			|| m_sPool_Array.HasEmptyPages()
 			|| m_sPool_Async.HasEmptyPages()     || m_sPool_String.HasEmptyPages()
 			|| m_sPool_Closure.HasEmptyPages();
@@ -1513,11 +1517,6 @@ public:
 	StringInfo* StringFind(StringInfo* pString) const;
 	void FreeString(ValueRef d);
 
-	VecInfo* VecAlloc();
-	void FreeVec(VecInfo* p);
-	// 공유 중이면 복제해서 단독 소유로 만든다(성분 쓰기 직전에 호출). 값 의미론 보존용.
-	VecInfo* VecCopyOnWrite(ValueRef d);
-
 	MapInfo* TableAlloc(int cnt = 0, MapLayout layout = MapLayout());
 	void FreeTable(MapInfo* tbl);
 	FunctionPropertyInfo* FunctionPropertyAlloc();
@@ -1562,18 +1561,6 @@ public:
 	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* owner, std::uint64_t& through);
 	size_t DiscardOrphanedAsync(size_t limit);
 	void DiscardAsyncByWorker(AsyncCompletionQueue& queue);
-
-	NEOS_FORCEINLINE bool Var_ReleaseVecFast(ValueRef d)
-	{
-		VecInfo* vec = d->_vec;
-		if (vec->_refCount <= 1)
-			return false;
-
-		--vec->_refCount;
-		d->_vec = nullptr;
-		d.ClearType();
-		return true;
-	}
 
 	NEOS_FORCEINLINE bool Var_ReleaseStringFast(ValueRef d)
 	{
@@ -1638,8 +1625,6 @@ public:
 		}
 
 		const VAR_TYPE type = d.GetType();
-		if ((type == VAR_VEC3 || type == VAR_VEC4) && Var_ReleaseVecFast(d))
-			return;
 		if (type == VAR_STRING && Var_ReleaseStringFast(d))
 			return;
 		if (type == VAR_LIST && Var_ReleaseListFast(d))
@@ -1666,7 +1651,7 @@ public:
 	CNVMAllocPool< SetInfo, 32> m_sPool_SetInfo;
 	CNVMAllocPool< ListInfo, 64> m_sPool_ListInfo;
 
-	CNVMAllocPool< VecInfo, 512> m_sPool_Vec;
+	CNVMAllocPool< WideMapData, 256> m_sPool_WideMapData;
 	CNVMAllocPool< ArrayInfo, 64> m_sPool_Array;
 
 	CNVMInstPool< AsyncInfo, 16> m_sPool_Async;
@@ -1696,6 +1681,7 @@ public:
 
 	// 내장 API 본체 표(NeoLib.cpp). 번호는 NeoCore::CoreApi() 의 선언 순서와 같고, 이미지에는 연결 이름이 남는다.
 	static int ApiCount();
+	static bool CanBorrowMathArgs(int index, const CallStoragePlan& plan);
 	// 이미지의 연결 이름(소유자.이름)을 본체 번호로 바꾼다. 프로그램을 읽을 때 한 번만 쓴다. 없으면 -1 이다.
 	static int FindApiIndex(const std::string& key);
 	static bool CallApi(int index, CNeoVMWorker* pWorker, ValueRef receiver, short args);

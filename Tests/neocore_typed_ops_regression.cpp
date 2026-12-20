@@ -252,6 +252,12 @@ static void Arithmetic(IRuntime* runtime, bool debug)
         {"export int Probe(){float z=0.0;return int(z/z);}", Int(0), "NaN conversion is zero"},
         {"export int Probe(){float z=0.0;return int(1.0/z);}", Int(maximum), "infinity conversion saturates"},
         {"export int Probe(){int a=7;int b=3;a=a-b;b=a*b;return b;}", Int(12), "destination aliases inputs"},
+        // 곱의 반올림을 건너뛰면 결과가 -1이 된다. 덧셈은 저장된 중간값을 다시 읽어야 한다.
+        {"float Sum(float a,float b,float c){return a*b+c;}"
+         "export float Probe(){return Sum(134217729.0,134217727.0,-18014398509481984.0);}",
+            Float(0.0), "multiply rounds before add"},
+        {"float Apply(float a,float b,float c){a=a*b+c;b=c*a+b;return a*b+c;}"
+         "export float Probe(){return Apply(2,3,4);}", Float(434.0), "consecutive multiply and add with aliases"},
         {"export float Probe(){float a=7.5;float b=2.0;a=b+a;b=a/b;return b;}", Float(4.75), "float destination aliases inputs"},
         {"int x=1;int Change(){x=5;return 2;}export int Probe(){int value=x+Change();return value*10+x;}", Int(35), "left operand snapshot"},
         {"int x=3;int Change(){x=8;return 2;}int Pair(int a,int b){return a*10+b;}export int Probe(){return Pair(x,Change());}", Int(32), "argument snapshot before global mutation"},
@@ -561,6 +567,16 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         "int Mix(int a,int b){return a*37+b;}int Inc(int x){return x+1;}"
         "int Touch(float x){calls++;return int(x);}"
         "float Delta(float a,float b,float c,float d){return (a-b)+(c-d);}"
+        "float DotTerm(float a,float b,float c){return a*b+c;}"
+        "export float ProductSum(){return DotTerm(2.5,4,3);}"
+        "float xScale=2;float yScale=-3;float zScale=4;"
+        "float Dot(float a,float b,float c,float x,float y,float z){return a*x+b*y+c*z;}"
+        "float Project(float a,float b,float c){return a*xScale+b*yScale+c*zScale;}"
+        "float Mixed(float a,float b,float c){return a*xScale+b*c+c*zScale;}"
+        "export float DotLocal(){return Dot(2,3,4,5,6,7);}"
+        "export float DotGlobal(){return Project(2,3,4);}"
+        "export float DotMixed(){return Mixed(2,3,4);}"
+        "export float DotOrder(){return Dot(1e20,-1e20,3,1,1,1);}"
         "export int Locals(){int a=3;int b=4;return Mix(a,b);}"
         "export int Single(){int a=7;return Inc(a);}"
         "export int Globals(){return Mix(g,h);}"
@@ -598,6 +614,7 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
     if (!program) return;
     bool pairs[NEOS_OP_SUB_MASK + 1] = {};
     bool arrayPairs[NOP_MAX] = {};
+    int localDots = 0, globalDots = 0;
     bool jump = false, equal = false, less = false;
     for (std::size_t pc = 0; pc < stored.size() && pc < program->code.size(); ++pc)
     {
@@ -617,6 +634,11 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         {
             const u8 sub = OperationSubCode(op.Code());
             pairs[sub] = true;
+            if (static_cast<PairOp>(sub) == PairOp::F64_DOT3)
+            {
+                if (op.argFlag & NEOS_ARG_N3_LOCAL) ++localDots;
+                else ++globalDots;
+            }
             if (static_cast<PairOp>(sub) == PairOp::MOVI_L_JMP_TO_FOR)
                 Check(pc + 1 < program->code.size() && program->code[pc+1].Code() == OP_RT_JMP_TO_FOR,
                     label + " immediate pairs only with an unconditional loop jump");
@@ -651,6 +673,7 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
 #define CHECK_ARRAY_PAIR(NAME, FIRST, SECOND) Check(arrayPairs[NOP_RT_PAIR_##NAME], #NAME " pair selected");
         NEOCORE_RUNTIME_ARRAY_PAIRS(CHECK_ARRAY_PAIR)
 #undef CHECK_ARRAY_PAIR
+        Check(localDots == 1 && globalDots == 1, "group uniform dot operands only");
         Check(jump && equal && less, "all three loop jump subcodes selected");
         // 정의되지 않은 세부 코드를 복원하려 해도 다음 조회에서 다른 명령으로 보이면 안 된다.
         for (eNOperation family : {NOP_RT_PAIR, NOP_RT_TO_FOR})
@@ -672,10 +695,14 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         const Case cases[] = {
             {"Locals", Int(115)}, {"Single", Int(8)}, {"Globals", Int(79)}, {"Subs", Float(11.5)},
             {"Ints", Int(3)}, {"Equal", Int(7)}, {"Less", Int(5)}, {"Other", Int(8)}, {"Flags", Int(5)},
-            {"Two", Float(-1.0)}, {"Read", Int(3)}
+            {"Two", Float(-1.0)}, {"Read", Int(3)}, {"ProductSum", Float(13.0)},
+            {"DotLocal", Float(56.0)}, {"DotGlobal", Float(11.0)}, {"DotMixed", Float(32.0)}, {"DotOrder", Float(3.0)}
         };
         for (const Case& c : cases)
             Check(Same(Invoke(runtime, instance, c.name), c.expected), std::string(c.name) + " group result");
+        auto controlled = runtime->Call(instance, "DotGlobal");
+        Check(controlled.timeout(1000).invoke() == RunStatus::Completed && controlled.retFloat() == 11.0,
+            "controlled execution visits every product and sum");
         const Outcome bad = Invoke(runtime, instance, "Bad");
         Check(bad.status == RunStatus::Failed && bad.text.find("array index out of range on read") == 0,
             "paired array read fails before call");

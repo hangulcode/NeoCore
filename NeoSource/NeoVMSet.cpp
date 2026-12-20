@@ -68,10 +68,10 @@ u32 GetHashCode(ValueRef p)
 	case VAR_NONE:       return 0;
 	case VAR_FUN:        return (u32)p.FunctionIndex();
 	case VAR_FUN_NATIVE: return (u32)(uintptr_t)p->_funPtr;
-	case VAR_VEC:       return GetVectorHashCode(p);
-	case VAR_STRING:     return p->_str->GetHash();
+	case VAR_VEC:
 	case VAR_VEC3:
-	case VAR_VEC4:      return GetVectorHashCode(p);
+	case VAR_VEC4:       return GetVectorHashCode(p);
+	case VAR_STRING:     return p->_str->GetHash();
 	// 컨테이너 키의 동등성은 저장소 포인터 동일성이다(ReferenceEquals 참조).
 	// 따라서 해시도 포인터 "값" 에서 나와야 한다 — 반드시 &p->_xxx 다.
 	//
@@ -191,11 +191,10 @@ static bool SetKeyEquals(const SetInfo& owner, SetNode& node, ValueRef pKey, u32
 	case VAR_FLOAT:      return data->key._float == pKey->_float;
 	case VAR_BOOL:       return data->key._bl == pKey->_bl;
 	case VAR_NONE:       return true;
-	case VAR_VEC:       return VectorValuesEqual(owner.Key(data), pKey);
-	case VAR_STRING:
-		return data->key._str == pKey->_str;
+	case VAR_VEC:
 	case VAR_VEC3:
-	case VAR_VEC4:       return VectorValuesEqual(owner.Key(data), pKey);
+	case VAR_VEC4:      return VectorValuesEqual(owner.Key(data), pKey);
+	case VAR_STRING:    return data->key._str == pKey->_str;
 	default:           return ReferenceEquals(owner.Key(data), pKey);
 	}
 }

@@ -12,6 +12,8 @@ enum class ListRole : u8 { Boundary, Sequence, Record, Cell };
 struct RecordLayout
 {
 	std::vector<VAR_TYPE> fields;
+	std::vector<int> offsets;
+	int cells = 0;
 	std::vector<int> owned;
 	std::vector<int> cycleFields;
 };
@@ -19,8 +21,13 @@ struct ListLayout
 {
 	ListRole role;
 	VAR_TYPE element;
+	// 논리 인덱스와 슬롯 번호가 같은지 배치를 만들 때 한 번만 결정한다.
+	bool direct;
 	std::shared_ptr<const RecordLayout> record;
-	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE) : role(r), element(t) {}
+	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE)
+		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)) {}
+	explicit ListLayout(std::shared_ptr<const RecordLayout> fields)
+		: role(ListRole::Record), element(VAR_NONE), direct(fields->offsets.empty()), record(std::move(fields)) {}
 };
 
 // 작은 리스트 인라인 버킷(SBO): 원소 수가 이 값 이하면 힙 할당 없이 struct 내부에 담는다.
@@ -40,16 +47,31 @@ struct ListInfo : AllocBase
 	ListLayout _layout;
 	bool IsCell() const { return _layout.role == ListRole::Cell; }
 	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
+	// 가변 길이 목록의 폭이다. 구조체는 InitRecord에서 전체 슬롯 수를 사용한다.
+	int Stride() const { return _layout.direct ? 1 : 2; }
+	VarInfo* DataAt(int i) const
+	{
+		if (_layout.direct) return _Bucket + i;
+		return _Bucket + (_layout.record ? static_cast<size_t>(_layout.record->offsets[i]) :
+			static_cast<size_t>(i) * 2);
+	}
 	ValueRef At(int i) const
 	{
-		if (_layout.record) return ValueRef(_Bucket + i, _layout.record->fields[i]);
-		return _tags ? ValueRef::Tagged(_Bucket + i, _tags + i) : ValueRef(_Bucket + i, _layout.element);
+		if (_layout.record) return ValueRef(DataAt(i), _layout.record->fields[i]);
+		return _tags ? ValueRef::Tagged(DataAt(i), _tags + i) : ValueRef(DataAt(i), _layout.element);
 	}
 	bool Accepts(int i, VAR_TYPE type) const
 	{
 		return ValueRef::AcceptsStorage(_layout.record ? _layout.record->fields[i] : _layout.element, type);
 	}
-	bool PlainElements() const { return !_tags && _layout.element <= VAR_BOOL; }
+	// 원소 해제 여부와 복사 폭은 별개다. 벡터는 소유 참조 없이 한 칸 또는 두 칸을 차지한다.
+	bool PlainElements() const { return !_tags && (_layout.element <= VAR_BOOL || IsVectorType(_layout.element)); }
+	void CopyPlain(int i, ValueRef value)
+	{
+		assert(PlainElements() && value.GetType() == _layout.element);
+		if (IsWideVector(_layout.element)) CopyWide(DataAt(i), value.Data());
+		else _Bucket[i] = *value.Data();
+	}
 	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 
 	int _BucketCapa;
@@ -68,7 +90,7 @@ struct ListInfo : AllocBase
 	NEOS_FORCEINLINE void InitInlineBucket()
 	{
 		_Bucket = _inlineBucket;
-		_BucketCapa = NEOS_LIST_INLINE_CAP;
+		_BucketCapa = NEOS_LIST_INLINE_CAP / Stride();
 		_itemCount = 0;
 		_tags = !_layout.record && _layout.element == VAR_NONE ? _inlineTags : nullptr;
 		for (int i = 0; i < NEOS_LIST_INLINE_CAP; i++)

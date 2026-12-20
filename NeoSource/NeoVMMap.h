@@ -15,11 +15,17 @@ struct MapLayout
 };
 struct MapData
 {
-	VarInfo value; // 숫자 명령이 받은 값 주소로 원래 노드를 찾을 수 있도록 첫 멤버로 둔다.
 	VarInfo key;
+	VarInfo value;
 };
-static_assert(sizeof(MapData) == 16 && offsetof(MapData, value) == 0, "Map payload layout");
-struct TaggedMapData : MapData
+static_assert(sizeof(MapData) == 16 && offsetof(MapData, value) == 8, "Map payload layout");
+// 숫자 맵의 크기를 유지하고 값이 두 슬롯인 맵만 추가 공간을 쓴다.
+struct WideMapData : MapData
+{
+	VarInfo upper;
+};
+static_assert(sizeof(WideMapData) == 24, "Wide map payload layout");
+struct TaggedMapData : WideMapData
 {
 	VAR_TYPE keyTag = VAR_NONE;
 	VAR_TYPE valueTag = VAR_NONE;
@@ -84,7 +90,7 @@ struct MapInfo : AllocBase
 	}
 	ValueRef ValueSlot(VarInfo* payload) const
 	{
-		return Value(reinterpret_cast<MapData*>(payload));
+		return Value(reinterpret_cast<MapData*>(reinterpret_cast<char*>(payload) - offsetof(MapData, value)));
 	}
 
 	// 살아있는 객체 추적용 intrusive 이중연결 리스트 (std::map 레지스트리 대체)

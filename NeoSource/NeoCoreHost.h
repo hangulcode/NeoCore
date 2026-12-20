@@ -135,8 +135,9 @@ public:
 private:
     friend struct HostRuntimeAccess;
     struct Impl;
-    explicit HostCall(std::unique_ptr<Impl> impl);
-    std::unique_ptr<Impl> impl_;
+    // Dispatch의 호출 프레임에서만 유효하다. 중첩 호출은 각자 별도 프레임을 쓴다.
+    explicit HostCall(Impl& impl);
+    Impl* impl_;
 };
 
 }

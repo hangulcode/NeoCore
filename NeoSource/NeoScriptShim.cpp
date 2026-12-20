@@ -7,6 +7,7 @@
 #include <algorithm>
 #include "NeoScript.h"
 #include "NeoCoreHostBridge.h"
+#include "NeoCoreTypes.h"
 #include "NeoCoreIR.h"
 #include "NeoCoreModules.h"
 
@@ -493,19 +494,10 @@ static ValueType VarTypeToValueType(ValueRef v)
     case VAR_NONE:   return ValueType::None;
     case VAR_FUN:
     case VAR_FUN_NATIVE: return ValueType::Function;
-    case VAR_VEC:
-    {
-        const int n = v.VectorComponentCount();
-        return (n <= 2) ? ValueType::Vec2 : (n == 3 ? ValueType::Vec3 : ValueType::Vec4);
-    }
+    case VAR_VEC: return ValueType::Vec2;
+    case VAR_VEC3: return ValueType::Vec3;
+    case VAR_VEC4: return ValueType::Vec4; // Quaternion도 네 성분으로 전달한다.
     case VAR_STRING: return ValueType::String;
-    // 성분 수가 곧 타입이다. Quat 은 4성분 벡터와 구분하지 않는다(해석은 호출자 규약).
-    case VAR_VEC3:
-    case VAR_VEC4:
-    {
-        const int n = v.VectorComponentCount();
-        return (n <= 2) ? ValueType::Vec2 : (n == 3 ? ValueType::Vec3 : ValueType::Vec4);
-    }
     case VAR_ARRAY:  return ValueType::Array;
     case VAR_MAP:    return ValueType::Map;
     case VAR_LIST:   return ValueType::List;
@@ -1413,7 +1405,7 @@ void GetAllocStats(AllocStats& out)
     GetNeoVMAllocStats(s);   // 내부 전역 통계(NeoVM.h)
     out.strings = s.strings; out.maps = s.maps; out.lists = s.lists; out.sets = s.sets;
     out.coroutines = s.coroutines; out.modules = s.modules; out.asyncs = s.asyncs;
-    out.vectors = s.vectors; out.arrays = s.arrays; out.bufferBytes = s.bufferBytes; out.poolBytes = s.poolBytes;
+    out.vectors = 0; out.arrays = s.arrays; out.bufferBytes = s.bufferBytes; out.poolBytes = s.poolBytes;
     out.stringIdleBytes = s.stringIdleBytes;
     out.closures = s.closures;
 }
@@ -2353,6 +2345,35 @@ NeoScript::ValueRef Argument(const NeoScript::CallContext& context, std::size_t 
     assert(value != nullptr);
     return value;
 }
+}
+
+void ReadHostValues(const NeoScript::CallContext& context, const NeoCore::TypeKind* kinds, std::size_t count, HostValue* out)
+{
+    if (!count) return;
+    // 0번은 수신자다. 링크된 메서드 인자는 그 뒤 연속 슬롯에 있으며 복사 중에는 재진입하지 않는다.
+    assert(context.argCount() == count + 1);
+    const NeoScript::VarInfo* slots = Argument(context, 1).Data();
+    using NeoCore::TypeKind;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        switch (kinds[i])
+        {
+        case TypeKind::Int: out[i].integer = slots[i]._int; break;
+        case TypeKind::Float: out[i].number = slots[i]._float; break;
+        case TypeKind::Bool: out[i].boolean = slots[i]._bl; break;
+        case TypeKind::Vector2: std::memcpy(out[i].vector, slots[i]._vecXY, 2 * sizeof(float)); break;
+        case TypeKind::Vector3:
+            std::memcpy(out[i].vector, slots + i, 3 * sizeof(float));
+            ++slots;
+            break;
+        case TypeKind::Vector4:
+        case TypeKind::Quaternion:
+            std::memcpy(out[i].vector, slots + i, 4 * sizeof(float));
+            ++slots;
+            break;
+        default: assert(false); break;
+        }
+    }
 }
 
 std::int64_t ReadInt(const NeoScript::CallContext& context, std::size_t index)

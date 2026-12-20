@@ -16,7 +16,8 @@ void ListInfo::InitRecord()
 {
 	assert(_layout.record && !_tags && IsInlineBucket());
 	const int count = static_cast<int>(_layout.record->fields.size());
-	if (count > NEOS_LIST_INLINE_CAP) _Bucket = new VarInfo[count];
+	const int cells = _layout.record->cells;
+	if (cells > NEOS_LIST_INLINE_CAP) _Bucket = new VarInfo[cells];
 	_BucketCapa = _itemCount = count;
 }
 
@@ -48,7 +49,7 @@ void ListInfo::Resize(int size)
 		++_mutationVersion;
 	if (PlainElements())
 	{
-		if (size < _itemCount) std::fill(_Bucket + size, _Bucket + _itemCount, VarInfo());
+		if (size < _itemCount) std::fill(DataAt(size), DataAt(_itemCount), VarInfo());
 	}
 	else
 		for (int i = size; i < _itemCount; ++i) _pVM->Var_Release(At(i));
@@ -64,8 +65,15 @@ bool ListInfo::ResizeFilled(int size, ValueRef fill)
 	// 재할당으로 원소의 주소가 바뀔 수 있어 채울 값은 먼저 복사한다.
 	BoundaryValue value(fill);
 	Reserve(size);
-	if (PlainElements() || _layout.element == VAR_VEC)
-		std::fill_n(_Bucket + previous, size - previous, static_cast<const VarInfo&>(value));
+	if (PlainElements())
+	{
+		if (IsWideVector(_layout.element))
+		{
+			VarInfo* target = DataAt(previous);
+			for (int i = previous; i < size; ++i, target += 2) CopyWide(target, std::addressof(value));
+		}
+		else std::fill_n(_Bucket + previous, size - previous, static_cast<const VarInfo&>(value));
+	}
 	else
 	{
 		if (value.IsContainerType()) MarkContainerChild();
@@ -83,7 +91,7 @@ void ListInfo::Reserve(int capa)
 	if (_BucketCapa >= capa) return;
 	if (FixedSize()) throw std::logic_error("cannot grow fixed storage");
 	// 두 할당이 모두 성공한 뒤에만 소유권을 넘긴다. 새 칸은 0 또는 null이다.
-	std::unique_ptr<VarInfo[]> values(new VarInfo[capa]);
+	std::unique_ptr<VarInfo[]> values(new VarInfo[static_cast<size_t>(capa) * Stride()]);
 	std::unique_ptr<VAR_TYPE[]> tags;
 	if (_tags)
 	{
@@ -91,7 +99,7 @@ void ListInfo::Reserve(int capa)
 		std::copy_n(_tags, _itemCount, tags.get());
 		std::fill(tags.get() + _itemCount, tags.get() + capa, VAR_NONE);
 	}
-	std::copy_n(_Bucket, _itemCount, values.get());
+	std::copy_n(_Bucket, static_cast<size_t>(_itemCount) * Stride(), values.get());
 	if (!IsInlineBucket())
 	{
 		delete[] _Bucket;
@@ -123,8 +131,7 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 		return false;
 	if (PlainElements())
 	{
-		assert(pValue.GetType() == _layout.element);
-		_Bucket[idx] = *pValue.Data();
+		CopyPlain(idx, pValue);
 		return true;
 	}
 	if (pValue.IsContainerType()) MarkContainerChild();
@@ -138,7 +145,7 @@ bool ListInfo::SetValue(int idx, NS_INT v)
 	if (At(idx).IsAllocType())
 		_pVM->Var_Release(At(idx));
 	At(idx).SetType(VAR_INT);
-	_Bucket[idx]._int = v;
+	DataAt(idx)->_int = v;
 	return true;
 }
 bool ListInfo::SetValue(int idx, NS_FLOAT v)
@@ -148,7 +155,7 @@ bool ListInfo::SetValue(int idx, NS_FLOAT v)
 	if (At(idx).IsAllocType())
 		_pVM->Var_Release(At(idx));
 	At(idx).SetType(VAR_FLOAT);
-	_Bucket[idx]._float = v;
+	DataAt(idx)->_float = v;
 	return true;
 }
 
@@ -161,9 +168,11 @@ bool ListInfo::Insert(int idx, ValueRef pValue)
 
 	if (!InsertLast(pValue)) return false;
 	const int count = _itemCount - idx - 1;
-	const VarInfo tmp = _Bucket[_itemCount - 1];
-	memmove(_Bucket + idx + 1, _Bucket + idx, sizeof(VarInfo) * count);
-	_Bucket[idx] = tmp;
+	const int width = Stride();
+	VarInfo tmp[2];
+	std::copy_n(DataAt(_itemCount - 1), width, tmp);
+	memmove(DataAt(idx + 1), DataAt(idx), sizeof(VarInfo) * width * count);
+	std::copy_n(tmp, width, DataAt(idx));
 	if (_tags)
 	{
 		const VAR_TYPE tag = _tags[_itemCount - 1];
@@ -176,11 +185,11 @@ bool ListInfo::Remove(int idx)
 {
 	if (FixedSize()) return false;
 	if (idx < 0 || idx >= _itemCount) return false;
-	_pVM->Var_Release(At(idx));
+	if (!PlainElements()) _pVM->Var_Release(At(idx));
 	// Transfer ownership while closing the gap. The duplicate tail does not
 	// own an extra reference and must be cleared without releasing it again.
 	const int count = _itemCount - idx - 1;
-	memmove(_Bucket + idx, _Bucket + idx + 1, sizeof(VarInfo) * count);
+	memmove(DataAt(idx), DataAt(idx + 1), sizeof(VarInfo) * Stride() * count);
 	if (_tags) memmove(_tags + idx, _tags + idx + 1, sizeof(VAR_TYPE) * count);
 	At(--_itemCount).ClearType();
 	_pVM->ForgetEmptyContainer(VAR_LIST, this);
@@ -203,11 +212,7 @@ bool ListInfo::InsertLast(ValueRef pValue)
 		pValue = &saved;
 		Reserve(capacity);
 	}
-	if (PlainElements())
-	{
-		assert(pValue.GetType() == _layout.element);
-		_Bucket[_itemCount++] = *pValue.Data();
-	}
+	if (PlainElements()) CopyPlain(_itemCount++, pValue);
 	else
 	{
 		if (pValue.IsContainerType()) MarkContainerChild();

@@ -94,8 +94,8 @@ and some aggregate operations still use ordered transitional paths, so the typed
 finished; see the [status and roadmap](docs/StaticTyping.md) and
 [typed storage](docs/TypedStorage.md).
 
-NeoCore writes and loads bytecode image version `0177` only. Recompile scripts to
-regenerate cached images or bundles built with `0176` or earlier. Dynamic NeoScript
+NeoCore writes and loads bytecode image version `0178` only. Recompile scripts to
+regenerate cached images or bundles built with `0177` or earlier. Dynamic NeoScript
 images are also rejected. Rebuild C++ hosts against matching headers. The NeoCore
 C ABI is a separate API; NeoScript C#/C hosts must migrate to its checked contracts.
 

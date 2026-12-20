@@ -13,7 +13,7 @@ overview was first written against the `dev` branch on 2026-11-08. The styled
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0177` |
+| Image version (`NEO_VER`) | `0178` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·
@@ -123,7 +123,7 @@ threads share one program.
 
 ## 5. Virtual machine
 
-`CNeoVM` is the engine instance. It owns the allocation pools for strings, vectors,
+`CNeoVM` is the engine instance. It owns the allocation pools for strings,
 lists, maps, sets, typed arrays, closures, coroutines and async requests, the
 execution-context pool, the loaded programs and the cycle collector. `CNeoVMWorker`
 is one execution engine over a VM: it holds the current program, the globals of an
@@ -173,15 +173,14 @@ for ownership during suspension, work budgets and forced cleanup.
 | Representation | Where it lives | Type information |
 | --- | --- | --- |
 | `VarInfo` (8 bytes) | Frame slots, globals, constants, closure captures, typed vector arrays, list elements, record fields, map keys and values, set elements | The instruction, slot table, call plan or collection layout. Untyped collections carry separate tags. |
-| `BoundaryValue` (`VarInfo` plus a one-byte tag) | Host transfers, native scratch values and GC work lists | Its own tag. |
+| `BoundaryValue` (two slots plus a one-byte tag) | Host transfers, native scratch values and GC work lists | Its own tag. |
 | `ValueRef` (payload pointer plus type-byte pointer) | A borrowed view created only at boundaries: collections, natives, conversions, the debugger | The pointed-to byte. A frame or global view points directly into the shared type table marked with `NEOS_TYPE_READONLY`, so a view can never write a tag into a frame. |
-| Heap objects | `StringInfo`, `VecInfo`, `ListInfo`, `MapInfo`, `SetInfo`, `ArrayInfo`, `ClosureInfo`, `CoroutineInfo`, `AsyncInfo`, pooled by `CNeoVM` | Reference counted; copy and release follow the storage policy carried in the instruction or layout. |
+| Heap objects | `StringInfo`, `ListInfo`, `MapInfo`, `SetInfo`, `ArrayInfo`, `ClosureInfo`, `CoroutineInfo`, `AsyncInfo`, pooled by `CNeoVM` | Reference counted; copy and release follow the storage policy carried in the instruction or layout. |
 
 Nullability follows the type: numbers, vectors, quaternions and structs never hold
 null; strings, collections, function values, coroutines and host objects use a zero
 payload for null. Structs use fixed records with a shared field layout and are copied on assignment.
-Vectors with three or four components share `VecInfo` storage with copy-on-write;
-two-component vectors are inline.
+Vector2 uses one eight-byte slot. Vector3, Vector4 and Quaternion each use two adjacent slots, including in typed collections. The loader translates logical slot numbers into physical offsets.
 
 ## 7. Public API and host boundary
 

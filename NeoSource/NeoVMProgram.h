@@ -146,25 +146,27 @@ inline StoragePolicy PolicyOfType(VAR_TYPE type)
 {
     switch (type)
     {
+    case VAR_FUN: return StoragePolicy::Callable;
+    case VAR_VEC3:
+    case VAR_VEC4: return StoragePolicy::Vec;
     case VAR_STRING: return StoragePolicy::String;
-    case VAR_VEC3: case VAR_VEC4: return StoragePolicy::Vec;
     case VAR_FP_NATIVE: return StoragePolicy::Native;
     case VAR_ARRAY: return StoragePolicy::Array;
     case VAR_MAP: return StoragePolicy::Map;
     case VAR_LIST: return StoragePolicy::List;
     case VAR_SET: return StoragePolicy::Set;
     case VAR_COROUTINE: return StoragePolicy::Coroutine;
-    case VAR_ASYNC: return StoragePolicy::Async;
     case VAR_MODULE: return StoragePolicy::Module;
-    case VAR_CLOSURE: case VAR_FUN: return StoragePolicy::Callable;
+    case VAR_ASYNC: return StoragePolicy::Async;
+    case VAR_CLOSURE: return StoragePolicy::Callable;
     default: break;
     }
     if (type == ValueRef::CallableStorageType()) return StoragePolicy::Callable;
     return StoragePolicy::Payload;
 }
-// 정책이 참조 카운트를 소유하는가. Payload와 Boxed는 해제 대상이 아니다.
+// 정책이 참조 카운트를 소유하는가. 숫자·벡터·Boxed는 해제 대상이 아니다.
 inline bool PolicyOwns(StoragePolicy policy)
-{ return policy != StoragePolicy::Payload && policy != StoragePolicy::Boxed; }
+{ return policy != StoragePolicy::Payload && policy != StoragePolicy::Vec && policy != StoragePolicy::Boxed; }
 inline const char* StoragePolicyName(StoragePolicy policy)
 {
     switch (policy)
@@ -192,6 +194,7 @@ inline StoragePolicy SlotInfoPolicy(u8 info) { return static_cast<StoragePolicy>
 
 struct CallStoragePlan
 {
+    CellLayout cells;
     std::vector<VAR_TYPE> types; // [0] 반환값, [1..] 순서가 확정된 인자
     std::vector<u8> policies;    // types와 같은 순서의 복사·해제 정책
     // PREPARE_CALL이 0으로 채우는 창 구간. 정책이 payload가 아닌 첫 슬롯부터 마지막 슬롯 다음까지다.
@@ -236,12 +239,17 @@ struct SFunctionTable
 	FUNCTION_TYPE		_funType;
     VAR_TYPE _resultType = VAR_NONE;
     // 소유 슬롯은 인자 뒤에 연속으로 놓인다. 반환 정리는 [_releaseFirst, _releaseCount)만 돈다.
-    // _releaseFirst는 그 구간에서 정책이 payload가 아닌 첫 슬롯이고, 없으면 _releaseCount와 같다.
+    // _releaseFirst는 첫 참조 슬롯이고, 없으면 _releaseCount와 같다.
     int _ownedCount = 0;
     int _releaseCount = 1;
     int _releaseFirst = 1;
     // 프레임 슬롯 [0, _stackSlotCount)의 선언 타입. 창 슬롯은 VAR_NONE이다.
     SlotTypeTable _slotTypes;
+    CellLayout cells;
+    SlotTypeTable cellTypes;
+    int frameCells = 0;
+    int ownedBegin = 0;
+    int ownedEnd = 0;
     // 프레임 슬롯 [0, _localAddCount)의 정책·임시 표시. 0번은 반환값 정책이다.
     std::vector<u8> _slotInfo;
 	// 익명 함수 생성 시 부모 프레임에서 복사할 슬롯과, 호출 프레임에서
@@ -360,12 +368,14 @@ class CNeoVMProgram
 	bool Load(CNArchive& ar, std::string* err);
 	void ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& codeOwners);
 	bool VerifyCode(const std::vector<int>& codeOwners, std::string* err);
+    bool PrepareCells(std::string* err);
 	// 내장 API 호출의 연결 이름을 본체 번호로 바꾼다(NATIVECALL의 n1, PTRCALL → APICALL의 n2).
 	// Create() 안에서 딱 한 번만 실행된다. 등록부에 없는 이름이 있으면 실패한다.
 	bool PatchNativeCalls(std::string* err);
 	// n2가 static 문자열인 READ를 문자열 키 전용 opcode로 치환한다.
 	// Program은 여러 VM이 공유하므로 StringInfo/MapInfo 포인터는 코드에 저장하지 않는다.
 	void PatchStaticStringReads();
+	void PatchStorageOps(const std::vector<int>& owners);
 	// 오퍼랜드가 전부 로컬인 op 를 _L 변형으로 치환한다(런타임 argFlag 테스트 제거).
 	// 컴파일러/이미지는 건드리지 않고 로드 후 메모리 코드만 바꾸므로 저장 바이트코드는 그대로다.
 	// 이 순회에서 구성 의존 opcode도 검증한다. false면 Program 생성 실패다.
@@ -383,6 +393,12 @@ public:
     const CollectionAllocation& Allocation(const SVMOperation& op) const { return allocations[~op.n23]; }
     std::vector<RowListAccess> rowListAccesses;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
+    CellLayout globalCells;
+    SlotTypeTable globalCellTypes;
+    int GlobalCell(int slot) const
+    {
+        return slot >= 0 ? slot : globalCells[ConstantBase() + slot] - globalCells.Size();
+    }
     SlotTypeTable globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치
 	std::map<std::string, int>	exportFunctions;   // 함수명 → 함수 ID
 	std::map<std::string, int>	exportVariables;   // 전역 변수명 → 전역 슬롯 인덱스
@@ -458,18 +474,18 @@ inline void ForEachContextFrameSlot(CoroutineInfo* ctx, Visitor visitor, const C
     {
         if (functionIndex < 0 || functionIndex >= static_cast<int>(functions.size()) || base < 0) return;
         const SFunctionTable& fun = functions[functionIndex];
-        for (int i = 0; i < fun._releaseCount && base + i < stackSize; ++i)
+        for (int i = 0; i < fun._releaseCount && base + fun.cells[i] < stackSize; ++i)
         {
             const VAR_TYPE type = fun._slotTypes[i];
             if (type == VAR_NONE) continue;
-            visitor(stack + base + i, type);
+            visitor(stack + base + fun.cells[i], type);
         }
     };
     auto window = [&](int base, const CallStoragePlan* plan)
     {
         if (plan == nullptr || base < 0) return;
-        for (std::size_t i = 0; i < plan->types.size() && base + static_cast<int>(i) < stackSize; ++i)
-            if (plan->types[i] != VAR_NONE) visitor(stack + base + i, plan->types[i]);
+        for (std::size_t i = 0; i < plan->types.size() && base + plan->cells[i] < stackSize; ++i)
+            if (plan->types[i] != VAR_NONE) visitor(stack + base + plan->cells[i], plan->types[i]);
     };
     for (int i = 0; i < ctx->m_sCallStack.size(); ++i)
         frame(ctx->m_sCallStack[i]._iSP_Vars, ctx->m_sCallStack[i]._functionIndex);

@@ -10,7 +10,7 @@ struct ValueAccess
     static void SetVector(NeoScript::BoundaryValue& value, int count, const float* components)
     {
         if (count == 2) value.SetInlineVec(components[0], components[1]);
-        else value.SetVecType(count);
+        else { value.SetVecType(count); std::memcpy(static_cast<void*>(std::addressof(value)), components, count * sizeof(float)); }
     }
     static bool WorkerAlive(NeoScript::RuntimeImpl& runtime, std::uint32_t id)
     {
@@ -88,7 +88,7 @@ bool UsableFunction(const ValuePtr& value, NeoScript::INeoVMWorker* target = nul
             if ((target && target->GetWorkerID() != current->_closure->_ownerWorkerId) ||
                 !ValueAccess::WorkerAlive(*value->runtime, current->_closure->_ownerWorkerId)) return false;
             if (visited.insert(current->_closure).second)
-                for (size_t i = 0; i < current->_closure->_captures.size(); ++i) pending.push_back(current->_closure->Capture(i));
+                for (size_t i = 0; i < current->_closure->CaptureCount(); ++i) pending.push_back(current->_closure->Capture(i));
             break;
         default: break;
         }
@@ -163,10 +163,7 @@ ValuePtr MakeValue(NeoScript::IRuntime& runtime, const ValueData& data, const st
     case ValueKind::Vector2: ValueAccess::SetVector(value, 2, data.vector); break;
     case ValueKind::Vector3:
     case ValueKind::Vector4:
-        value._vec = result->vm->VecAlloc();
         ValueAccess::SetVector(value, data.kind == ValueKind::Vector3 ? 3 : 4, data.vector);
-        value._vec->_refCount = 1;
-        std::copy(data.vector, data.vector + 4, value._vec->v);
         break;
     default: return ValuePtr();
     }
@@ -259,14 +256,10 @@ bool ReadValue(const ValuePtr& owner, ValueData& data)
     case VAR_BOOL: data.kind = ValueKind::Bool; data.integer = value._bl ? 1 : 0; break;
     case VAR_NONE: break;
     case VAR_FUN: data.kind = ValueKind::Function; break;
-    case VAR_VEC:
-        data.kind = ValueKind::Vector2;
-        value.CopyVectorComponents(data.vector); break;
+    case VAR_VEC: data.kind = ValueKind::Vector2; value.CopyVectorComponents(data.vector); break;
+    case VAR_VEC3: data.kind = ValueKind::Vector3; value.CopyVectorComponents(data.vector); break;
+    case VAR_VEC4: data.kind = ValueKind::Vector4; value.CopyVectorComponents(data.vector); break;
     case VAR_STRING: data.kind = ValueKind::String; data.text = value._str->_str; break;
-    case VAR_VEC3:
-    case VAR_VEC4:
-        data.kind = value.VectorComponentCount() == 3 ? ValueKind::Vector3 : ValueKind::Vector4;
-        value.CopyVectorComponents(data.vector); break;
     case VAR_FP_NATIVE: data.kind = ValueKind::Object; break;
     case VAR_ARRAY: data.kind = ValueKind::Array; break;
     case VAR_MAP: data.kind = ValueKind::Map; break;

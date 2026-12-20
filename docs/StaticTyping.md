@@ -221,8 +221,10 @@ and prefix results retain the stored value; postfix results retain the old value
 even when later operands modify the same storage. Typed arithmetic errors occur before
 the write, preserving the destination while retaining already completed RHS effects.
 Struct fields store values directly, without alias cells. Whole-struct assignment
-replaces the destination with an independent copy. Internal boxed vector locals
-remain only for component writes.
+replaces the destination with an independent copy. For a named Vector3, Vector4 or Quaternion with no closure capture,
+a component update reads the current two slots after evaluating the right-hand
+side, then writes back the replacement. A captured variable or a Vector2
+component update retains the existing cell representation.
 
 An assignment or increment that forms a whole statement does not use its result. The
 checker marks that root node (`IRNode::discardResult`), and the emitter then stores
@@ -338,9 +340,9 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0177` only. Restoring two
-dedicated runtime opcodes for array pairs changed the encoded values of
-`NOP_NONE` and `NOP_ERROR`. Recompile modules built with `0176` or earlier
+The compiler and loader use backend image version `0178` only. Grouping the
+three inline vector types changed the type tag for string constants and
+string `switch` keys. Recompile modules built with `0177` or earlier
 from source. The outer image container with the static type table is
 at version 6, which stores each debug position as a source file and a line
 within that file and the variable name with each debug scope. Debug information keeps line numbers for lines 1 to 65,534 of
@@ -856,8 +858,8 @@ A few temporaries are created where the compiler cannot state their type, and
 each takes a new slot:
 
 - a lambda value (`h = fn(int a)->int { ... };`);
-- the cell of a vector local that has a component assigned
-  (`{ Vector3 q = v; q.x = 1.0; }`), one for each such declaration;
+- the cell of a Vector2 or a captured vector local with a component assignment
+  (`{ Vector2 q = v; q.x = 1.0; }`), one for each such declaration;
 - the unused result of a call through a function value that returns nothing
   (`g();`).
 
@@ -1264,7 +1266,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0177`. Existing `map.get` calls must be
+backend version `0178`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

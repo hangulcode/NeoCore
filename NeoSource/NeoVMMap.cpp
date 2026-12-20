@@ -47,6 +47,7 @@ MapData* MapInfo::AllocNodeData()
 {
 	// 선언이 없는 호스트 값과 독립 이미지에만 원소별 태그가 필요하다.
 	if (!_layout.Fixed()) return new (_pVM->m_sPool_TaggedMapData.Receive()) TaggedMapData;
+	if (IsWideVector(_layout.value)) return new (_pVM->m_sPool_WideMapData.Receive()) WideMapData;
 	return new (_pVM->m_sPool_TableData.Receive()) MapData;
 }
 
@@ -73,7 +74,8 @@ NEOS_FORCEINLINE void MapInfo::Recycle(MapData* data, bool ownKey, bool ownValue
 	}
 	if (ownKey) _pVM->Var_Release(ValueRef(&data->key, _layout.key));
 	if (ownValue) _pVM->Var_Release(ValueRef(&data->value, _layout.value));
-	_pVM->m_sPool_TableData.Confer(data);
+	if (IsWideVector(_layout.value)) _pVM->m_sPool_WideMapData.Confer(static_cast<WideMapData*>(data));
+	else _pVM->m_sPool_TableData.Confer(data);
 }
 
 void MapInfo::FreeNodeData(MapData* data)
@@ -121,11 +123,10 @@ static bool MapKeyEquals(const MapInfo& owner, MapNode& node, ValueRef pKey, u32
 	case VAR_FLOAT:     return data->key._float == pKey->_float;
 	case VAR_BOOL:      return data->key._bl == pKey->_bl;
 	case VAR_NONE:      return true;
-	case VAR_VEC:       return VectorValuesEqual(owner.Key(data), pKey);
-	case VAR_STRING:
-		return data->key._str == pKey->_str;
+	case VAR_VEC:
 	case VAR_VEC3:
-	case VAR_VEC4:       return VectorValuesEqual(owner.Key(data), pKey);
+	case VAR_VEC4:      return VectorValuesEqual(owner.Key(data), pKey);
+	case VAR_STRING:    return data->key._str == pKey->_str;
 	default:           return ReferenceEquals(owner.Key(data), pKey);
 	}
 }

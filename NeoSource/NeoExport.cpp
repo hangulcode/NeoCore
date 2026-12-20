@@ -198,7 +198,7 @@ static FrameLayout BuildFrameLayout(SFunctions& funs, SFunctionInfo& fi)
 	std::vector<u8> used(frameCount, 0);
 	CollectFrameGroups(funs, fi, groupOf, groupSize, used);
 
-	struct Block { int first; int count; bool owned; int order; };
+	struct Block { int first; int count; bool inPrefix; int order; };
 	std::vector<Block> blocks;
 	for (int slot = 1 + argCount; slot < frameCount;)
 	{
@@ -206,7 +206,7 @@ static FrameLayout BuildFrameLayout(SFunctions& funs, SFunctionInfo& fi)
 		block.first = slot;
 		block.count = groupOf[slot] >= 0 ? groupSize[groupOf[slot]] : 1;
 		if (slot + block.count > frameCount) block.count = frameCount - slot;
-		block.owned = false;
+		block.inPrefix = false;
 		block.order = 16;
 		bool keep = false;
 		for (int i = 0; i < block.count; ++i)
@@ -215,18 +215,19 @@ static FrameLayout BuildFrameLayout(SFunctions& funs, SFunctionInfo& fi)
 			const StoragePolicy p = policy[slot + i];
 			if (p != StoragePolicy::Payload)
 			{
-				block.owned = true;
-				block.order = (std::min)(block.order, static_cast<int>(p));
+				block.inPrefix = true;
+				if (PolicyOwns(p)) block.order = (std::min)(block.order, static_cast<int>(p));
 			}
 		}
 		if (keep) blocks.push_back(block);
 		slot += block.count;
 	}
-	// 소유 블록은 정책 순, 그 안에서는 원래 순서를 유지한다. 숫자 블록은 원래 순서 그대로 뒤에 둔다.
+	// 0178 이미지의 앞 구간에는 두 슬롯 벡터도 들어간다. 참조가 있는 블록부터 배치하면
+	// 로더가 정하는 실제 초기화·해제 구간에서 벡터 전용 블록을 제외할 수 있다.
 	std::stable_sort(blocks.begin(), blocks.end(), [](const Block& a, const Block& b)
 	{
-		if (a.owned != b.owned) return a.owned;
-		if (a.owned && a.order != b.order) return a.order < b.order;
+		if (a.inPrefix != b.inPrefix) return a.inPrefix;
+		if (a.inPrefix && a.order != b.order) return a.order < b.order;
 		return false;
 	});
 
@@ -247,7 +248,7 @@ static FrameLayout BuildFrameLayout(SFunctions& funs, SFunctionInfo& fi)
 			layout.slotInfo[next] = static_cast<u8>(static_cast<u8>(policy[from]) | (temporary[from] ? SLOT_INFO_TEMPORARY : 0));
 			++next;
 		}
-		if (block.owned) layout.ownedCount += block.count;
+		if (block.inPrefix) layout.ownedCount += block.count;
 	}
 	layout.localAddCount = next;
 	layout.slotInfo.resize(next);
