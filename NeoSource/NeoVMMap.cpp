@@ -123,11 +123,10 @@ static bool MapKeyEquals(const MapInfo& owner, MapNode& node, ValueRef pKey, u32
 	case VAR_FLOAT:     return data->key._float == pKey->_float;
 	case VAR_BOOL:      return data->key._bl == pKey->_bl;
 	case VAR_NONE:      return true;
-	case VAR_VEC:       return VectorValuesEqual(owner.Key(data), pKey);
-	case VAR_STRING:
-		return data->key._str == pKey->_str;
+	case VAR_VEC:
 	case VAR_VEC3:
-	case VAR_VEC4:       return VectorValuesEqual(owner.Key(data), pKey);
+	case VAR_VEC4:      return VectorValuesEqual(owner.Key(data), pKey);
+	case VAR_STRING:    return data->key._str == pKey->_str;
 	default:           return ReferenceEquals(owner.Key(data), pKey);
 	}
 }

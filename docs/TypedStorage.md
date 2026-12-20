@@ -448,6 +448,10 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
+- Version 0178 groups the inline vector tags at 8, 9 and 10. Owned types
+  start at `VAR_STRING` (11). The previous string tag (9) now identifies
+  a Vector3, so recompile images containing string constants or string
+  `switch` keys along with all other older images.
 - Version 0177 keeps one-byte opcodes and eight-byte instructions. The 96
   image opcodes and 75 runtime opcodes bring `NOP_MAX` to 171, leaving 84
   available under the `NOP_MAX <= 255` limit.

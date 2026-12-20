@@ -280,12 +280,12 @@ std::string CNeoVMWorker::ToString(ValueRef v1)
 	case VAR_FUN:
 	case VAR_FUN_NATIVE:
 		return "function";
-	case VAR_STRING:
-		return v1->_str->_str;
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
 		return VectorText(v1, [](int, const char*) {});
+	case VAR_STRING:
+		return v1->_str->_str;
 	case VAR_FP_NATIVE:
 		return "native_object";
 	case VAR_ARRAY:
@@ -1087,8 +1087,8 @@ bool CNeoVMWorker::StoreArgument(const SFunctionTable& fun, int base, int index,
 	const VAR_TYPE actual = value ? value.GetType() : VAR_NONE;
 	if (declared == VAR_NONE)
 	{
-		// 종류를 정하지 못한 인자 슬롯은 payload만 받는다. 참조는 소유권을 나눌 수 없다.
-		if (actual >= VAR_STRING) return false;
+		// 타입이 정해지지 않은 한 슬롯에는 두 슬롯 벡터나 소유권 관리가 필요한 참조를 넣을 수 없다.
+		if (IsWideVector(actual) || IsOwnedType(actual)) return false;
 		if (value) *slot = *value.Data(); else slot->_int = 0;
 		return true;
 	}
@@ -1841,15 +1841,15 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 		out.type = "native_function";
 		out.value = "native_function";
 		break;
-	case VAR_STRING:
-		out.type = "string";
-		out.value = pVar->_str ? budget.Text(pVar->_str->_str) : "";
-		break;
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
 		// 캡처 벡터의 성분은 재귀 탐색이 없는 숫자다. 깊이 한도에서도 노드 예산 안에서 표시한다.
 		NeoDebugVector(pVar, out, budget, expand || capture);
+		break;
+	case VAR_STRING:
+		out.type = "string";
+		out.value = pVar->_str ? budget.Text(pVar->_str->_str) : "";
 		break;
 	case VAR_FP_NATIVE:
 		out.type = "native_object";
@@ -3589,14 +3589,12 @@ std::string GetDataType(VAR_TYPE t)
 	case VAR_FUN_NATIVE:
 		return "fun";
 	case VAR_VEC:
-		// 진단에서는 저장 방식과 성분 수에 관계없이 벡터의 공통 이름을 쓴다.
-		return "vector";
-	case VAR_STRING:
-		return "string";
 	case VAR_VEC3:
 	case VAR_VEC4:
 		// 진단에서는 저장 방식과 성분 수에 관계없이 벡터의 공통 이름을 쓴다.
 		return "vector";
+	case VAR_STRING:
+		return "string";
 	case VAR_FP_NATIVE:
 		return "native_object";
 	case VAR_ARRAY:

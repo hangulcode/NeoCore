@@ -13,7 +13,7 @@ overview was first written against the `dev` branch on 2026-11-08. The styled
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0177` |
+| Image version (`NEO_VER`) | `0178` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·

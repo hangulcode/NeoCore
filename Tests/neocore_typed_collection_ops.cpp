@@ -654,8 +654,14 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
     image->Release();
 
     CNeoVM vm;
+    BoundaryValue text(VAR_STRING);
+    Check(text.IsAllocType() && !text.IsVector() && text.VectorComponentCount() == 0
+        && ValueRef::AcceptsStorage(VAR_STRING, VAR_NONE), "strings start the nullable owned range");
     for (VAR_TYPE type : {VAR_VEC, VAR_VEC3, VAR_VEC4})
     {
+        BoundaryValue vector(type);
+        Check(vector.IsVector() && !vector.IsAllocType() && !ValueRef::AcceptsStorage(type, VAR_NONE),
+            "inline vectors are non-nullable values");
         VarInfo cells[2];
         cells[1]._vecXY[0] = 7;
         cells[1]._vecXY[1] = 9;

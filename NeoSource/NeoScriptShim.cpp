@@ -494,19 +494,10 @@ static ValueType VarTypeToValueType(ValueRef v)
     case VAR_NONE:   return ValueType::None;
     case VAR_FUN:
     case VAR_FUN_NATIVE: return ValueType::Function;
-    case VAR_VEC:
-    {
-        const int n = v.VectorComponentCount();
-        return (n <= 2) ? ValueType::Vec2 : (n == 3 ? ValueType::Vec3 : ValueType::Vec4);
-    }
+    case VAR_VEC: return ValueType::Vec2;
+    case VAR_VEC3: return ValueType::Vec3;
+    case VAR_VEC4: return ValueType::Vec4; // Quaternion도 네 성분으로 전달한다.
     case VAR_STRING: return ValueType::String;
-    // 성분 수가 곧 타입이다. Quat 은 4성분 벡터와 구분하지 않는다(해석은 호출자 규약).
-    case VAR_VEC3:
-    case VAR_VEC4:
-    {
-        const int n = v.VectorComponentCount();
-        return (n <= 2) ? ValueType::Vec2 : (n == 3 ? ValueType::Vec3 : ValueType::Vec4);
-    }
     case VAR_ARRAY:  return ValueType::Array;
     case VAR_MAP:    return ValueType::Map;
     case VAR_LIST:   return ValueType::List;

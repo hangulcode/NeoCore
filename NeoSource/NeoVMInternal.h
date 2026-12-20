@@ -1223,10 +1223,10 @@ NEOS_FORCEINLINE void Move_DestNoRelease(ValueRef v1, ValueRef v2)
 	case VAR_VEC:
 		// 인라인 벡터는 참조 조정 없이 슬롯 전체를 값으로 복사한다. 자기 대입도 허용한다.
 		*v1 = *v2; break;
-	case VAR_STRING: v1->_str = v2->_str; ++v1->_str->_refCount; break;
 	case VAR_VEC3:
 	case VAR_VEC4:
 		CopyWide(v1.Data(), v2.Data()); break;
+	case VAR_STRING: v1->_str = v2->_str; ++v1->_str->_refCount; break;
 	case VAR_FP_NATIVE: v1->_fpNative = v2->_fpNative; ++v1->_fpNative->_refCount; break;
 	case VAR_ARRAY: v1->_array = v2->_array; ++v1->_array->_refCount; break;
 	case VAR_MAP: v1->_tbl = v2->_tbl; ++v1->_tbl->_refCount; break;

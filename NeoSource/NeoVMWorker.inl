@@ -597,14 +597,13 @@ NEOS_NOINLINE bool CNeoVMWorker::CompareEQRare(ValueRef v1, ValueRef v2)
 			return true;
 		break;
 	case VAR_VEC:
+	case VAR_VEC3:
+	case VAR_VEC4:
 		return VectorValuesEqual(v1, v2);
 	case VAR_STRING:
 		if (v2.GetType() == VAR_STRING)
 			return v1->_str->_str == v2->_str->_str;
 		break;
-	case VAR_VEC3:
-	case VAR_VEC4:
-		return VectorValuesEqual(v1, v2);
 	default:
 		return ReferenceEquals(v1, v2);
 	}

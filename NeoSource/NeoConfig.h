@@ -131,7 +131,8 @@ struct debug_info
 // 0175: 행 필드 인자·내부 목록 접근을 추가하고 NONE과 ERROR를 명령표 끝에 둔다.
 // 0176: 실행 전용 PAIR와 TO_FOR를 각각 묶어 이미지의 NONE과 ERROR 번호가 바뀐다.
 // 0177: 배열 연속 읽기와 bool 배열 읽기·분기 쌍을 독립시켜 NONE과 ERROR 번호가 바뀐다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('7' << 8) | ('7'))
+// 0178: VAR_VEC3·VAR_VEC4를 VAR_VEC 뒤로 옮겨 문자열 상수와 switch 키의 VAR_STRING 번호가 바뀐다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('7' << 8) | ('8'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

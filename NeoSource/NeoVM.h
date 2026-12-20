@@ -141,13 +141,14 @@ enum VAR_TYPE : u8
 	VAR_FUN_NATIVE,
 	// Non-owning temporary, confined to the atomic chained-write handler.
 	VAR_REF,
-	// 2성분 벡터는 슬롯 안에 직접 보관하는 비할당 값이다.
+	// 벡터는 모두 비할당 값이다. Vector2는 한 슬롯, 나머지는 연속 두 슬롯을 쓴다.
 	VAR_VEC,
+	VAR_VEC3,
+	VAR_VEC4,
 
 	// =====================================================================
-	// 문자열과 VAR_FP_NATIVE 이후는 참조 타입이다.
-	//
-	// 이미지 타입 번호를 유지한다. 참조 여부는 IsOwnedType으로 판단한다.
+	// 여기부터 alloc — IsAllocType() == (_type >= VAR_STRING)
+	// 문자열 상수와 switch 키에 VAR_STRING 번호를 기록하므로 번호가 바뀌면 NEO_VER도 올린다.
 	//
 	// [이 열거 순서를 바꾸면 반드시 함께 할 일]
 	// VAR_TYPE 을 대상으로 하는 **모든 switch 의 case 순서**도 같은 순서로 맞춰야 한다.
@@ -159,10 +160,6 @@ enum VAR_TYPE : u8
 	// --- 비순환 alloc: 리프 또는 리프 자식만 가진 배열 ---
 	// 순환 참조의 당사자가 될 수 없고, 해제가 다른 객체로 내려가지 않는다.
 	VAR_STRING,
-
-	// 이미지의 문자열 타입 번호를 유지한다. 아래 두 벡터는 참조가 아닌 두 슬롯짜리 값이다.
-	VAR_VEC3,
-	VAR_VEC4,
 
 	// 네이티브 Function/Property 객체. map 저장소를 갖지 않는 독립 alloc 타입이다.
 	// _pUserData 는 호스트 소유의 불투명 포인터라 VM 관점에서는 리프다.
@@ -198,11 +195,10 @@ enum VAR_TYPE : u8
 	VAR_CLOSURE,
 };
 
-// 배치 계약을 코드로 고정한다. IsAllocType()/IsContainerType() 이 단일 비교인 근거가
-// 이미지에 기록되는 문자열 번호와 참조 타입 구간을 유지한다.
-// 새 타입은 반드시 해당 구간의 **끝**에 추가할 것.
+// 벡터 성분 수 계산과 할당·컨테이너 판정에 쓰는 연속 구간을 고정한다.
+static_assert(VAR_VEC + 1 == VAR_VEC3 && VAR_VEC3 + 1 == VAR_VEC4 && VAR_VEC4 + 1 == VAR_STRING,
+    "VAR_TYPE: 벡터 구간 바로 뒤에 alloc 구간이 와야 한다");
 static_assert(VAR_ARRAY + 1 == VAR_MAP, "VAR_TYPE: 리프 alloc 구간 바로 뒤에 컨테이너 구간이 와야 한다");
-static_assert(VAR_VEC + 1 == VAR_STRING, "VAR_VEC must remain non-owning");
 static_assert(VAR_MAP < VAR_CLOSURE, "VAR_TYPE: 컨테이너 구간이 열거 맨 뒤여야 한다");
 
 struct SNeoVMAllocStats
@@ -316,9 +312,11 @@ struct CollectionIterator
 
 // 실행 슬롯은 값 8바이트만 보관한다. 타입과 수명은 소유 프레임·컨테이너의 고정 서술자에 있다.
 // Vector3·Vector4·Quaternion은 연속 두 슬롯, 나머지 값은 한 슬롯을 사용한다.
+NEOS_FORCEINLINE bool IsVectorType(VAR_TYPE type) { return type >= VAR_VEC && type <= VAR_VEC4; }
+NEOS_FORCEINLINE int VectorDimensionOf(VAR_TYPE type) { return IsVectorType(type) ? type - VAR_VEC + 2 : 0; }
 NEOS_FORCEINLINE bool IsWideVector(VAR_TYPE type) { return type == VAR_VEC3 || type == VAR_VEC4; }
 NEOS_FORCEINLINE int SlotWidth(VAR_TYPE type) { return 1 + static_cast<int>(IsWideVector(type)); }
-NEOS_FORCEINLINE bool IsOwnedType(VAR_TYPE type) { return type == VAR_STRING || type >= VAR_FP_NATIVE; }
+NEOS_FORCEINLINE bool IsOwnedType(VAR_TYPE type) { return type >= VAR_STRING; }
 
 // 이미지와 디버거는 논리 슬롯 번호를 유지한다. 실행 시에는 로더가 계산한 셀 오프셋을 쓴다.
 struct CellLayout
@@ -442,12 +440,12 @@ public:
 	}
 	NEOS_FORCEINLINE bool IsVector() const
 	{
-		return (_type == VAR_VEC || _type == VAR_VEC3 || _type == VAR_VEC4);
+		return IsVectorType(_type);
 	}
 	// 벡터가 아니면 0. 내부 저장 방식과 무관하게 같은 성분 수를 돌려준다.
 	NEOS_FORCEINLINE int VectorComponentCount() const
 	{
-		return _type == VAR_VEC ? 2 : _type == VAR_VEC3 ? 3 : _type == VAR_VEC4 ? 4 : 0;
+		return VectorDimensionOf(_type);
 	}
 	NEOS_FORCEINLINE float VectorComponent(int index) const;
 	NEOS_FORCEINLINE void CopyVectorComponents(float* out) const;
@@ -552,7 +550,7 @@ public:
         if (declared == VAR_NONE || declared == actual) return true;
         if (declared == CallableStorageType()) return actual == VAR_FUN || actual == VAR_CLOSURE || actual == VAR_NONE;
         if (declared == ObjectIdStorageType()) return actual == VAR_INT || actual == VAR_NONE;
-        return actual == VAR_NONE && (declared == VAR_STRING || declared >= VAR_FP_NATIVE);
+        return actual == VAR_NONE && IsOwnedType(declared);
     }
     // 읽기 전용 비트를 벗긴 선언 타입. 분기 없이 로드 하나와 마스크 하나다.
     NEOS_FORCEINLINE VAR_TYPE DeclaredType() const { return static_cast<VAR_TYPE>(*type_ & ~NEOS_TYPE_READONLY); }
@@ -594,9 +592,9 @@ public:
     NEOS_FORCEINLINE bool IsAllocType() const { return IsOwnedType(GetType()); }
     NEOS_FORCEINLINE bool IsContainerType() const { return GetType() >= VAR_MAP; }
     NEOS_FORCEINLINE bool IsNumber() const { return GetType() == VAR_INT || GetType() == VAR_FLOAT; }
-    bool IsVector() const { return VectorComponentCount() != 0; }
+    bool IsVector() const { return IsVectorType(GetType()); }
     NEOS_FORCEINLINE bool IsTrue() const { return GetType() == VAR_BOOL && value_->_bl; }
-    int VectorComponentCount() const { const VAR_TYPE t = GetType(); return t == VAR_VEC ? 2 : t == VAR_VEC3 ? 3 : t == VAR_VEC4 ? 4 : 0; }
+    int VectorComponentCount() const { return VectorDimensionOf(GetType()); }
     NS_FLOAT GetFloatNumber() const { return GetType() == VAR_INT ? static_cast<NS_FLOAT>(value_->_int) : GetType() == VAR_FLOAT ? value_->_float : 0; }
     float VectorComponent(int index) const;
     void CopyVectorComponents(float* out) const;

@@ -256,14 +256,10 @@ bool ReadValue(const ValuePtr& owner, ValueData& data)
     case VAR_BOOL: data.kind = ValueKind::Bool; data.integer = value._bl ? 1 : 0; break;
     case VAR_NONE: break;
     case VAR_FUN: data.kind = ValueKind::Function; break;
-    case VAR_VEC:
-        data.kind = ValueKind::Vector2;
-        value.CopyVectorComponents(data.vector); break;
+    case VAR_VEC: data.kind = ValueKind::Vector2; value.CopyVectorComponents(data.vector); break;
+    case VAR_VEC3: data.kind = ValueKind::Vector3; value.CopyVectorComponents(data.vector); break;
+    case VAR_VEC4: data.kind = ValueKind::Vector4; value.CopyVectorComponents(data.vector); break;
     case VAR_STRING: data.kind = ValueKind::String; data.text = value._str->_str; break;
-    case VAR_VEC3:
-    case VAR_VEC4:
-        data.kind = value.VectorComponentCount() == 3 ? ValueKind::Vector3 : ValueKind::Vector4;
-        value.CopyVectorComponents(data.vector); break;
     case VAR_FP_NATIVE: data.kind = ValueKind::Object; break;
     case VAR_ARRAY: data.kind = ValueKind::Array; break;
     case VAR_MAP: data.kind = ValueKind::Map; break;

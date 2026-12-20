@@ -146,17 +146,19 @@ inline StoragePolicy PolicyOfType(VAR_TYPE type)
 {
     switch (type)
     {
+    case VAR_FUN: return StoragePolicy::Callable;
+    case VAR_VEC3:
+    case VAR_VEC4: return StoragePolicy::Vec;
     case VAR_STRING: return StoragePolicy::String;
-    case VAR_VEC3: case VAR_VEC4: return StoragePolicy::Vec;
     case VAR_FP_NATIVE: return StoragePolicy::Native;
     case VAR_ARRAY: return StoragePolicy::Array;
     case VAR_MAP: return StoragePolicy::Map;
     case VAR_LIST: return StoragePolicy::List;
     case VAR_SET: return StoragePolicy::Set;
     case VAR_COROUTINE: return StoragePolicy::Coroutine;
-    case VAR_ASYNC: return StoragePolicy::Async;
     case VAR_MODULE: return StoragePolicy::Module;
-    case VAR_CLOSURE: case VAR_FUN: return StoragePolicy::Callable;
+    case VAR_ASYNC: return StoragePolicy::Async;
+    case VAR_CLOSURE: return StoragePolicy::Callable;
     default: break;
     }
     if (type == ValueRef::CallableStorageType()) return StoragePolicy::Callable;
