@@ -193,11 +193,20 @@ Reference locals start empty. Arguments retain the values set by the caller.
 
 The compiler records one call plan per call site after the argument expressions
 have finished, so nested argument calls cannot overwrite already evaluated
-arguments. `PREPARE_CALL` selects that plan at run time and zeroes the window
-slots whose policy is not payload (the loader computes this range), so a stale
-numeric payload left by an earlier callee frame can never be mistaken for an
-owned pointer; payload slots are simply overwritten by the argument copies. A
-direct call to a named script function whose parameters and result are all
+arguments. `PREPARE_CALL` selects that plan at run time. The loader identifies
+the range of slots that may own references. The worker normally clears that
+range before copying arguments so that numeric data from an earlier frame
+cannot be released as a pointer.
+
+For up to 15 simple copies from outside the window, the loader records the
+copy count and a vector ownership mask in the two unused operands of
+`PREPARE_CALL`. Each copy must fill the next argument in order and match its
+storage policy. Only payload and vector copies qualify. The fast interpreter
+writes these slots directly and retains each shared vector once. The original
+instructions remain available for branches, debugging and budgeted execution.
+The serialized instruction format stays unchanged.
+
+A direct call to a named script function whose parameters and result are all
 payload kinds (or void) emits no `PREPARE_CALL` at all: the plan still exists
 for the exporter, which activates it at the recorded code position, but nothing
 at run time needs it. Calls to natives, function values, anonymous functions and

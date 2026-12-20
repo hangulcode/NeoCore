@@ -414,6 +414,26 @@ void BatchSnapshots(bool debug)
     ExpectFloat(Run(fixture, source.c_str(), debug), 80, "value batch, wide and mixed signatures");
 }
 
+// 비트 마스크의 마지막 자리와 그 다음 인자 수에서 같은 값 복사 규칙을 확인한다.
+void CopyWindowBoundary(bool debug)
+{
+    for (int width : {15, 16})
+    {
+        Fixture fixture;
+        std::string params, args;
+        for (int i = 1; i < width; ++i)
+        {
+            params += "float a" + std::to_string(i) + ",";
+            args += "scale,";
+        }
+        const std::string source =
+            "float Change(" + params + "Vector3 last){last.x+=a1;return last.x;}"
+            "export float Probe(){Vector3 v=Vector3(4,5,6);float scale=7;"
+            "float x=Change(" + args + "v);return x+v.x;}";
+        ExpectFloat(Run(fixture, source.c_str(), debug), 15, "last vector argument stays independent");
+    }
+}
+
 void Narrowing(bool debug)
 {
     Fixture fixture;
@@ -476,6 +496,7 @@ int main()
         WholeVectorArithmetic(debug);
         ReentrySnapshots(debug);
         BatchSnapshots(debug);
+        CopyWindowBoundary(debug);
         Narrowing(debug);
     }
     CompileRejections();

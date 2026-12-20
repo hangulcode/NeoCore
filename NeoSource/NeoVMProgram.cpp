@@ -1512,6 +1512,36 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 		const bool noResult = (f & NEOS_OP_CALL_NORESULT) != 0;
 		OperationCode to = NOP_NONE;
 
+        // 인자 전체가 단순 복사이면 호출 창을 채우는 연속 명령을 한 번에 처리할 수 있다.
+        // 원본은 호출 창 밖에 있고, 각 목적지는 한 번만 쓴다. 원래 명령은 그대로 남겨 둔다.
+        if (op.op == NOP_PREPARE_CALL && !IsDebugInfo() && owners[i] >= 0)
+        {
+            const SFunctionTable& fun = functions[owners[i]];
+            const CallStoragePlan& plan = fun._calls[op.n1];
+            const int count = static_cast<int>(plan.types.size()) - 1;
+            // 이미지 검증에서 0으로 확인한 n2와 n3에 복사 수와 벡터 비트를 넣는다.
+            if (count < 1 || count > 15 || count >= opCount - i) continue;
+            int vectors = 0;
+            int k = 1;
+            for (; k <= count; ++k)
+            {
+                const SVMOperation& move = code[i + k];
+                if (owners[i + k] != owners[i] || move.op != NOP_MOV ||
+                    (move.argFlag & (L1 | NEOS_OP_MODIFIER)) != L1 || move.n1 != fun._localAddCount + k ||
+                    ((move.argFlag & L2) && move.n2 >= fun._localAddCount) ||
+                    (move.argFlag & NEOS_OP_SUB_MASK) != plan.policies[k]) break;
+                const StoragePolicy policy = static_cast<StoragePolicy>(plan.policies[k]);
+                if (policy == StoragePolicy::Vec) vectors |= 1 << (k - 1);
+                else if (policy != StoragePolicy::Payload) break;
+            }
+            if (k > count)
+            {
+                op.n2 = static_cast<short>(count);
+                op.n3 = static_cast<short>(vectors);
+            }
+            continue;
+        }
+
         if (op.op == NOP_CLT_ALLOC)
         {
             // 검증된 크기는 계획에 보존한다. 음수는 실행 중에만 쓰는 계획 번호다.

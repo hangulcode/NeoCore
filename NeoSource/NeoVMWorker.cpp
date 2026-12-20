@@ -2580,7 +2580,25 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		NEOCORE_SCALAR_ARRAY_STORE(BOOL, Bool)
 		NEOCORE_SCALAR_ARRAY_STORE(I32, Int32)
 		NEOCORE_SCALAR_ARRAY_STORE(F32, Float32)
-		case NOP_PREPARE_CALL: SelectCallPlan(OP.n1); break;
+		case NOP_PREPARE_CALL:
+			if (MODE == RunMode::Fast && OP.n2)
+			{
+				// 창의 소유 참조는 앞 호출이 이미 놓았다. 덮어쓸 인자는 비우거나 해제하지 않는다.
+				_activePlan = &m_pFunction->_calls[OP.n1];
+				VarInfo* window = m_pVarStackData + _iSP_VarsMax;
+				window[0]._int = 0;
+				const SVMOperation* copies = _pCodeCurrent;
+				_pCodeCurrent += OP.n2;
+				unsigned vectors = OP.n3;
+				for (int i = 1; i <= OP.n2; ++i, vectors >>= 1)
+				{
+					const VarInfo value = *GetVarRaw2(copies[i - 1]);
+					if ((vectors & 1) && value._vec) ++value._vec->_refCount;
+					window[i] = value;
+				}
+			}
+			else SelectCallPlan(OP.n1);
+			break;
 		// 로드가 펼친 런타임 opcode. 세부 연산이 템플릿 인자라 switch 한 번으로 끝난다.
 #define NEOCORE_RT_CASE_ARITH(T, N, S) \
 		case NOP_RT_##T##_##N: T##ArithmeticRT<ArithmeticOp::S, false>(OP); break; \
