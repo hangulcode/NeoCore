@@ -69,12 +69,20 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
             const VAR_TYPE storage = StorageValueType(kind);
             if (ValueRef::MayStoreContainer(storage))
                 fields->cycleFields.push_back(static_cast<int>(fields->fields.size()));
-            fields->offsets.push_back(fields->cells);
             fields->cells += SlotWidth(storage);
             fields->fields.push_back(storage);
         }
-        layout.list.role = ListRole::Record;
-        layout.list.record = std::move(fields);
+        if (static_cast<size_t>(fields->cells) != fields->fields.size())
+        {
+            fields->offsets.reserve(fields->fields.size());
+            int offset = 0;
+            for (VAR_TYPE storage : fields->fields)
+            {
+                fields->offsets.push_back(offset);
+                offset += SlotWidth(storage);
+            }
+        }
+        layout.list = ListLayout(std::move(fields));
     }
     else if (type.kind == NeoCore::TypeKind::List)
     {

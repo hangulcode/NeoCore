@@ -699,7 +699,7 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
     {
         const auto& fields = item.second.list.record;
         if (!fields || fields->fields.size() != 5) continue;
-        record = fields->cells == 7 && fields->offsets == std::vector<int>({0,2,3,4,6}) &&
+        record = !item.second.list.direct && fields->cells == 7 && fields->offsets == std::vector<int>({0,2,3,4,6}) &&
             fields->owned == std::vector<int>({4});
     }
     Check(record, "only reference fields own storage in a mixed-width record");
@@ -769,7 +769,9 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     list._mutationVersion = 0;
     list._layout = ListLayout(ListRole::Sequence, VAR_INT);
     list.InitInlineBucket();
-    Check(!list._tags && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
+    Check(list._layout.direct && !list._tags && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
+    Check(ListLayout(ListRole::Sequence, VAR_LIST).direct && ListLayout(ListRole::Sequence, VAR_VEC).direct &&
+        !ListLayout(ListRole::Sequence, VAR_VEC3).direct && !ListLayout().direct, "direct indexing follows storage width");
     for (int i = 0; i < 4; ++i) { BoundaryValue v(static_cast<NS_INT>(i)); list.InsertLast(&v); }
     list.InsertLast(list.At(2));
     Check(!list._tags && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
@@ -781,7 +783,8 @@ static void ListLayouts(IRuntime& runtime, bool debug)
         if (layout.second.list.role == ListRole::Record)
         {
             record = true;
-            Check(layout.second.list.record && layout.second.list.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
+            Check(layout.second.list.direct && layout.second.list.record && layout.second.list.record->offsets.empty()
+                && layout.second.list.record->fields == std::vector<VAR_TYPE>{VAR_INT, VAR_STRING}
                 && layout.second.list.record->owned == std::vector<int>{1}, "shared field layout and owned offsets");
         }
     }
@@ -1092,6 +1095,15 @@ void RowListElementMismatch(IRuntime& runtime, bool debug)
 void RowLists(IRuntime& runtime, bool debug)
 {
     RowListElementMismatch(runtime, debug);
+    Compare(runtime, "struct R{Vector2 v;int n;bool active;};export bool Probe(){"
+        "list<R> a=[R(Vector2(1,2),4,true),R(Vector2(3,4),7,false)];int i=1;"
+        "a[i].n+=3;a[i].active=true;return a[i].active&&a[i].n==10&&a[i].v.y==4&&a[0].n==4;}",
+        Bool(true), debug, "direct row indexing preserves one-slot fields");
+    Compare(runtime, "struct R{Vector3 v;int n;Quaternion q;bool active;float x;};export bool Probe(){"
+        "R r=R(Vector3(0,0,7),4,Quaternion(1,2,3,4),false,3.0);list<R> a=[r,r];int i=1;"
+        "a[i].n+=3;a[i].active=true;a[i].x=6.5;return a[i].active&&a[i].n==7&&a[i].x==6.5"
+        "&&a[i].v.z==7&&a[i].q.z==4&&!a[0].active&&a[0].n==4&&a[0].x==3.0;}",
+        Bool(true), debug, "row offsets preserve neighboring wide fields and independent copies");
     // 같은 목록을 공유하는 행, 슬롯 재배치, 동적 첨자와 상수 첨자, 정수 넘침을 함께 검사한다.
     Compare(runtime, "struct R{string label;list<int> q;list<float> f;};"
         "export float Probe(){list<int> q=[2,5];list<R> rows=[R(\"a\",q,[1.0]),R(\"b\",q,[2.0])];"

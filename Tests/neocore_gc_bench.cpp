@@ -58,8 +58,8 @@ Times Ring(bool dead, bool record)
         fields->fields[63] = VAR_LIST;
         fields->owned.push_back(63);
         fields->cycleFields.push_back(63);
-        layout.role = ListRole::Record;
-        layout.record = fields;
+        fields->cells = 64;
+        layout = ListLayout(std::move(fields));
     }
     std::vector<BoundaryValue> nodes;
     for (int i = 0; i < count; ++i) nodes.push_back(List(vm, layout, record ? 64 : 0));

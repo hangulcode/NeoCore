@@ -21,8 +21,13 @@ struct ListLayout
 {
 	ListRole role;
 	VAR_TYPE element;
+	// 논리 인덱스와 슬롯 번호가 같은지 배치를 만들 때 한 번만 결정한다.
+	bool direct;
 	std::shared_ptr<const RecordLayout> record;
-	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE) : role(r), element(t) {}
+	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE)
+		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)) {}
+	explicit ListLayout(std::shared_ptr<const RecordLayout> fields)
+		: role(ListRole::Record), element(VAR_NONE), direct(fields->offsets.empty()), record(std::move(fields)) {}
 };
 
 // 작은 리스트 인라인 버킷(SBO): 원소 수가 이 값 이하면 힙 할당 없이 struct 내부에 담는다.
@@ -42,12 +47,13 @@ struct ListInfo : AllocBase
 	ListLayout _layout;
 	bool IsCell() const { return _layout.role == ListRole::Cell; }
 	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
-	// 일반 목록은 고정 폭, 구조체는 필드별 오프셋을 사용한다. 경계 값은 최대 폭을 확보한다.
-	int Stride() const { return _layout.element == VAR_NONE ? 2 : SlotWidth(_layout.element); }
+	// 가변 길이 목록의 폭이다. 구조체는 InitRecord에서 전체 슬롯 수를 사용한다.
+	int Stride() const { return _layout.direct ? 1 : 2; }
 	VarInfo* DataAt(int i) const
 	{
+		if (_layout.direct) return _Bucket + i;
 		return _Bucket + (_layout.record ? static_cast<size_t>(_layout.record->offsets[i]) :
-			static_cast<size_t>(i) * Stride());
+			static_cast<size_t>(i) * 2);
 	}
 	ValueRef At(int i) const
 	{

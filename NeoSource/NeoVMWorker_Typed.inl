@@ -305,16 +305,16 @@ NEOS_NOINLINE VarInfo* ScalarMapStringRare(MapInfo* table, VarInfo* key)
     return found;
 }
 
-// 독립 바이트코드의 태그가 있는 목록은 숫자도 두 칸을 쓴다. 일반 주소 계산은 루프 밖에 둔다.
+// 두 칸짜리 값이 있는 구조체와 독립 바이트코드의 태그 저장소는 일반 주소 계산을 쓴다.
 static NEOS_NOINLINE VarInfo* GeneralListSlot(ListInfo* list, int index)
 {
     return list->DataAt(index);
 }
 
-// 호출자가 범위를 확인했다. 실제 저장 타입이 int, float, bool로 고정된 목록만 한 칸씩 읽고 쓴다.
-static NEOS_FORCEINLINE VarInfo* NumericListSlot(ListInfo* list, NS_UINT index)
+// 호출자가 범위를 확인했다. 구조체 목록의 행과 행 안의 필드도 같은 기준으로 접근한다.
+static NEOS_FORCEINLINE VarInfo* ScalarListSlot(ListInfo* list, NS_UINT index)
 {
-    if (list->_layout.element <= VAR_BOOL) return list->_Bucket + index;
+    if (list->_layout.direct) return list->_Bucket + index;
     return GeneralListSlot(list, static_cast<int>(index));
 }
 
@@ -336,7 +336,7 @@ NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key
             SetError(write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ);
             return nullptr;
         }
-        return NumericListSlot(receiver->_lst, index);
+        return ScalarListSlot(receiver->_lst, index);
     }
     if (Owner == 2)
     {
@@ -384,7 +384,7 @@ NEOS_FORCEINLINE ListInfo* ResolveScalarRow(const SVMOperation& op)
     const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
     if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return nullptr; }
     assert(list->At(static_cast<int>(index)).GetType() == VAR_LIST);
-    ListInfo* row = list->DataAt(static_cast<int>(index))->_lst;
+    ListInfo* row = ScalarListSlot(list, index)->_lst;
     if (!row) ScalarRowAccessError(false);
     return row;
 }
@@ -398,7 +398,7 @@ NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
     VarInfo* payload = Op == NOP_ROW_LOAD ? GetVarRaw_L(op.n1) : GetVarRawF1(op);
     assert(row->At(field).GetType() == VAR_INT || row->At(field).GetType() == VAR_FLOAT ||
         row->At(field).GetType() == VAR_BOOL);
-    VarInfo* member = row->At(field).Data();
+    VarInfo* member = ScalarListSlot(row, field);
     if (Op == NOP_ROW_LOAD) *payload = *member;
     else if (Op == NOP_ROW_STORE) *member = *payload;
     else if (Op == NOP_ROW_BOOL)

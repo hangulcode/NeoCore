@@ -518,17 +518,19 @@ growth can move its source. Shrinking clears the discarded slots so regrowth
 starts with zero values. Immediate and deferred teardown skip the entire
 element range for these lists. Numeric searches use the stored payload.
 Host and standalone lists use separate type bytes when no declaration exists.
-Scalar indexing and iteration use a one-slot stride only when the list
-itself declares int, float or bool elements. A scalar instruction can also
-operate on a tagged list, where even a number occupies a two-slot entry.
-These accesses use the general layout after the same bounds check.
+Each layout records whether logical indices directly address physical slots.
+Scalar indexing, iteration and row lookups use this flag after bounds checks.
+A list of structs holds one reference per row. A tagged list reserves two slots
+per entry even for numbers and uses the general address calculation.
 Individual element views are borrowed only until the next storage change.
 
 ### Fixed records
 
 A struct type owns one shared field descriptor and the indices of its
-reference-owning fields. A field index addresses a precomputed slot offset.
-A record uses the total width of its fields, with up to four slots inline.
+reference-owning fields. When every field occupies one slot, its field number
+is its slot index. Only records containing Vector3, Vector4 or Quaternion need
+an offset table. A record uses the total width of its fields, with up to four
+slots inline.
 Field slots have no mutable tags. The descriptor survives the originating program through shared
 ownership. Records share the VM lifetime header and cycle traversal with
 lists, while record construction and destruction use their fixed layout.

@@ -872,7 +872,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	{ iterator._int = 0; return false; }
 	if (list)
 	{
-		if (path == ForEachPath::ListScalar) *key = *NumericListSlot(collection->_lst, index);
+		if (path == ForEachPath::ListScalar) *key = *ScalarListSlot(collection->_lst, index);
 		else Move(GetVarPtr3(op), collection->_lst->At(index));
 		return true;
 	}
