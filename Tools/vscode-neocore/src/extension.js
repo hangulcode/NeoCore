@@ -224,18 +224,33 @@ class NeoCoreLanguageClient {
       return false;
     }
 
-    this.process.stdout.on("data", (data) => this.onData(data));
-    this.process.on("exit", () => this.onExit());
-    this.process.on("error", () => this.onExit());
+    const child = this.process;
+    this.stopping = undefined;
+    child.stdout.on("data", (data) => {
+      if (this.process === child) this.onData(data);
+    });
+    child.stdin.on("error", () => this.onPipeError(child));
+    child.on("exit", () => this.onExit(child));
+    child.on("error", () => this.onExit(child));
     this.request("initialize", { processId: process.pid, rootUri: null, capabilities: { textDocument: { hover: { contentFormat: ["markdown", "plaintext"] } } } })
       .then((result) => {
-        this.incremental = result?.capabilities?.textDocumentSync === 2;
+        if (!result || this.process !== child || this.stopping) return;
+        this.incremental = result.capabilities?.textDocumentSync === 2;
         this.notify("initialized", {});
       });
     return true;
   }
 
-  onExit() {
+  onPipeError(child) {
+    if (this.process !== child) return;
+    // 파이프가 먼저 끊기면 대기 요청은 즉시 끝내고 서버에는 종료할 시간을 준다.
+    child.stdin.destroy();
+    this.waitForExit(child);
+    this.onExit(child);
+  }
+
+  onExit(child) {
+    if (this.process !== child) return;
     this.process = undefined;
     for (const resolve of this.pendingRequests.values()) {
       resolve(undefined);
@@ -286,14 +301,19 @@ class NeoCoreLanguageClient {
   }
 
   send(message) {
-    if (!this.process || !this.process.stdin.writable) {
-      return false;
-    }
+    const child = this.process;
+    if (!child || !child.stdin.writable) return false;
 
     const body = Buffer.from(JSON.stringify(message), "utf8");
-    this.process.stdin.write(`Content-Length: ${body.length}\r\n\r\n`);
-    this.process.stdin.write(body);
-    return true;
+    const header = Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, "ascii");
+    const frame = Buffer.concat([header, body]);
+    try {
+      child.stdin.write(frame);
+      return true;
+    } catch (_) {
+      this.onPipeError(child);
+      return false;
+    }
   }
 
   notify(method, params) {
@@ -379,17 +399,31 @@ class NeoCoreLanguageClient {
     return this.query("signatureHelp", document, position);
   }
 
-  dispose() {
-    ++this.documentEpoch;
-    if (!this.process) {
-      return;
+  waitForExit(child) {
+    if (!this.stopping) {
+      this.stopping = new Promise((resolve) => {
+        const timer = setTimeout(() => child.kill("SIGKILL"), 2000);
+        child.once("close", () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
     }
-    this.request("shutdown", {}).finally(() => {
-      this.notify("exit", {});
-      if (this.process) {
-        this.process.kill();
+    return this.stopping;
+  }
+
+  dispose() {
+    const child = this.process;
+    if (!child || this.stopping) return this.stopping;
+
+    ++this.documentEpoch;
+    const stopped = this.waitForExit(child);
+    this.request("shutdown", {}).then(() => {
+      if (this.process === child && this.notify("exit", {})) {
+        child.stdin.end();
       }
     });
+    return stopped;
   }
 }
 
@@ -618,12 +652,11 @@ function activate(context) {
 }
 
 function deactivate() {
-  if (languageClient) {
-    languageClient.dispose();
-    languageClient = undefined;
-  }
+  const stopped = languageClient?.dispose();
+  languageClient = undefined;
   lspDiagnostics?.dispose();
   debugDiagnostics?.dispose();
+  return stopped;
 }
 
 module.exports = {
