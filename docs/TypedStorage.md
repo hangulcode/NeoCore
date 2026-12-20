@@ -77,13 +77,15 @@ language type.
 
 Image version 0162 carries `SLOT` layouts, function result storage, `CALL`
 plans, and one slot-info byte per frame slot (low nibble: storage policy; bit 4:
-temporary). The exporter permutes each frame so that owning slots form one
-contiguous block immediately after the arguments, grouped by policy, with numeric
-slots after them; `for`/`foreach` hidden slots and aggregate windows move as a
-block. This serialized range includes wide vectors. The loader trims its
-ends to the first and last reference. Cleanup skips all value types. Programs share these arrays across
-instances and recursive calls. The loader validates serialized plans and slot info
-rather than deciding new storage optimizations. Older images must be recompiled
+temporary). After the arguments, the exporter groups blocks containing
+references by ownership policy, then places blocks containing wide vectors
+without references, followed by single-slot payload blocks. Hidden loop
+slots and aggregate windows move together. The serialized prefix still
+includes wide vectors. The loader trims this prefix to the first and last
+reference, keeping trailing vector blocks outside the frame initialization
+and release loops. Cleanup skips value slots inside a mixed block. Programs
+share these arrays across instances and recursive calls. The loader validates
+serialized plans and slot info. Older images must be recompiled
 and host libraries rebuilt. Loop constant hoisting moves numeric constants used
 inside loops into hidden frame slots before inference runs; each function keeps
 its (slot, constant) pairs so that inference still resolves a struct field key

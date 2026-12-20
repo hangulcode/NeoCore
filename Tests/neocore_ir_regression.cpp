@@ -1257,6 +1257,8 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         "export void Empty(){}"
         "export Vector4 Wide(Vector4 v){return v;}"
         "export float WideResult(){Vector4 v=Wide(Vector4(0,0,7,9));return v.z+v.w;}"
+        "export int MixedFrame(){string s=string(42);Vector3 p=Vector3(0,0,7);"
+        "array<int> a=array<int>(1,5);return s.len()+int(p.z)+a[0];}"
         "export int Owned(){string s=string(4);return s.len();}", checked),
         "compact recursive frame frontend: " + checked.errorMessage);
     if (!checked.success) return;
@@ -1268,6 +1270,19 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     if (!program) return;
     bool sawCompact = false, sawPayloadReturn = false, sawOwnedReturn = false;
     const int emptyFunction = program->FindFunction("Empty");
+    const int mixed = program->FindFunction("MixedFrame");
+    bool sawVectorAfterReferences = false;
+    if (mixed >= 0)
+    {
+        const SFunctionTable& frame = program->functions[mixed];
+        for (int slot = 1; slot < frame._localAddCount; ++slot)
+        {
+            if (frame.SlotPolicy(slot) != StoragePolicy::Vec) continue;
+            Check(frame.cells[slot] >= frame.ownedEnd, "separate vector blocks follow references");
+            sawVectorAfterReferences = true;
+        }
+    }
+    Check(sawVectorAfterReferences, "mixed frame includes a vector");
     const int fib = program->FindFunction("Fib");
     const int wide = program->FindFunction("Wide");
     const int wideResult = program->FindFunction("WideResult");
@@ -1312,6 +1327,8 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         InstanceHandle instance = runtime.CreateInstance(loaded);
         const Value result = Invoke(runtime, instance, "Probe");
         Check(result.status == RunStatus::Completed && result.integer == 55, "compacted recursive calls preserve results");
+        const Value mixedResult = Invoke(runtime, instance, "MixedFrame");
+        Check(mixedResult.status == RunStatus::Completed && mixedResult.integer == 14, "mixed frame layout preserves values");
         const Value vector = Invoke(runtime, instance, "WideResult");
         Check(vector.status == RunStatus::Completed && vector.number == 16, "wide return preserves both upper lanes");
         runtime.DestroyInstance(instance);
