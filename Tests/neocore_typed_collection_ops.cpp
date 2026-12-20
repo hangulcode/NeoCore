@@ -697,12 +697,18 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
     bool record = false;
     for (const auto& item : image->collectionLayouts)
     {
-        const auto& fields = item.second.list.record;
-        if (!fields || fields->fields.size() != 5) continue;
-        record = !item.second.list.direct && fields->cells == 7 && fields->offsets == std::vector<int>({0,2,3,4,6}) &&
-            fields->owned == std::vector<int>({4});
+        const auto& layout = item.second.list;
+        const auto& fields = layout.record;
+        if (!fields || fields->fields != std::vector<VAR_TYPE>{VAR_VEC3, VAR_INT, VAR_VEC, VAR_VEC4, VAR_STRING}) continue;
+        record = true;
+        Check(!layout.direct && layout.rowSlots == 3 && fields->cells == 7,
+            "mixed-width record has three single-slot fields and two wide vectors");
+        Check(fields->offsets == std::vector<int>{3, 0, 1, 5, 2},
+            "single-slot fields precede wide vectors in physical storage");
+        Check(fields->owned == std::vector<int>{4},
+            "only reference fields own storage in a mixed-width record");
     }
-    Check(record, "only reference fields own storage in a mixed-width record");
+    Check(record, "mixed-width record retains field types in declaration order");
     Check(image->globalCells.Size() == image->ConstantBase() + 1, "only Vector3 widens these globals");
     image->Release();
 

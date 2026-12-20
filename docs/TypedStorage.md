@@ -173,6 +173,15 @@ bits, covering up to the first 64 fields of a row. The loader checks the
 operands and field access against the saved layout. Loading a full program
 image also checks that layout against the static type table.
 
+For a program with type metadata, the loader records each verified row
+instruction's list type before relocating frame slots. It replaces the
+logical field number with the field's physical slot in the executable copy,
+including both instructions in a runtime pair. The image still stores logical
+field numbers. Only changed operands need a reverse mapping for the debugger
+and tagged storage. Row reads, assignments and updates check the row index
+and the single-slot region before indexing the payload directly. Standalone
+bytecode retains logical field numbers and tagged storage.
+
 Version 0175 introduced `ROW_LIST` for an indexed numeric list field such as
 `rows[i].items[j]`. A single instruction handles a read or a standalone
 `=`, `+=` or `-=` on an `int` or `float` element. The outer list must be a
@@ -519,7 +528,7 @@ starts with zero values. Immediate and deferred teardown skip the entire
 element range for these lists. Numeric searches use the stored payload.
 Host and standalone lists use separate type bytes when no declaration exists.
 Each layout records whether logical indices directly address physical slots.
-Scalar indexing, iteration and row lookups use this flag after bounds checks.
+Scalar list indexing and iteration use this flag after bounds checks.
 A list of structs holds one reference per row. A tagged list reserves two slots
 per entry even for numbers and uses the general address calculation.
 Individual element views are borrowed only until the next storage change.
@@ -529,8 +538,12 @@ Individual element views are borrowed only until the next storage change.
 A struct type owns one shared field descriptor and the indices of its
 reference-owning fields. When every field occupies one slot, its field number
 is its slot index. Only records containing Vector3, Vector4 or Quaternion need
-an offset table. A record uses the total width of its fields, with up to four
-slots inline.
+an offset table. These records keep single-slot fields first and two-slot
+vectors last, preserving declaration order within each group. Every scalar
+slot index is therefore at most its logical field number and fits the same
+row instruction operand. Constructors, field access by name, serialization
+and ownership traversal still use declaration order. A record uses the total
+width of its fields, with up to four slots inline.
 Field slots have no mutable tags. The descriptor survives the originating program through shared
 ownership. Records share the VM lifetime header and cycle traversal with
 lists, while record construction and destruction use their fixed layout.

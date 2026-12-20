@@ -142,17 +142,25 @@ runtime. Choose one caller. Each call first advances graph and destruction
 work, then returns eligible empty pool pages. Pages can become eligible on
 idle frames, so schedule the call even when no script ran.
 
-`SetCollectionBudget` controls object work. `SetEmptyPageHoldSeconds` and
+The VM automatically adjusts release work across frames. A host that knows its
+remaining time in microseconds can use `CollectGarbageForFrame(availableMicros)`
+in place of `CollectGarbage()` for extra releases and a work report.
+See [adaptive release](GarbageCollection.md#adaptive-release).
+`SetEmptyPageHoldSeconds` and
 `SetTrimPagesPerCall` control page return. Enable `SetDeferredDestruction(true)`
 only if the host calls the collector regularly and can delay resource release.
 At scene unload, release host subscriptions, retained values and instances
 before calling `runtime->CollectGarbage(true)`. Forced cleanup preserves live
 owners in other programs.
 
-The method returns `void`. Read `GetCollectionStats().HasPendingWork()` for
+`CollectGarbage()` returns `void`. Read `GetCollectionStats().HasPendingWork()` for
 unfinished object work and `GetCollectionStats().lastTrimmedBytes` for bytes
-of pool pages returned by the latest call. Allocation statistics are process-wide.
-See the [migration and scheduling guide](GarbageCollection.md).
+of pool pages returned by the latest call. `GetObjectStats()` reports created,
+destroyed and pending objects by kind for the shared VM. Typed records with
+no owned fields return synchronously on their last release even in deferred
+mode. `GetAllocationStats()` reports process-wide totals.
+See the [object counters](GarbageCollection.md#object-counts-by-kind) and
+[migration and scheduling guide](GarbageCollection.md).
 
 ## Compile-time definitions
 

@@ -107,10 +107,12 @@ neocore --pooltrim-check
 
 `--flush` makes script `print` output visible immediately in a redirected file or pipe.
 By default the console uses normal stream buffering.
-`--asm` prints the compiled bytecode diagnostics. `--stats` prints process-global
-allocation and pool counters after the individual program and sample host are
-destroyed; they are not per-instance counters, and retained pool capacity is not
-the same as live script objects. `--file` paths remain relative to the current
+`--asm` prints the compiled bytecode diagnostics. For `--file` and `--run`,
+`--stats` prints an `[OBJECTS]` row for each object kind created in the VM
+before teardown. Each row shows created, destroyed, pending and outstanding
+counts. Outstanding includes pending objects. After destroying the program
+and sample host, the console prints process-wide `[ALLOC]` totals. Pools
+can retain capacity after returning all objects. `--file` paths remain relative to the current
 working directory unless an absolute path is supplied.
 
 `--dap` runs the typed stdio debugger adapter: breakpoints, stepping, call stacks,

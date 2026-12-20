@@ -305,11 +305,17 @@ void Runtime::CollectGarbage(bool force)
     CollectCycles(force);
     TrimMemory(force);
 }
+FrameCollectionStats Runtime::CollectGarbageForFrame(std::uint32_t availableMicros)
+{
+    const auto stats = NeoCoreBackend::CollectForFrame(*impl_->runtime, availableMicros);
+    TrimMemory(false);
+    return stats;
+}
 std::int64_t Runtime::TrimMemory(bool force) { return impl_->runtime->TrimMemory(force); }
 std::int64_t Runtime::CollectCycles(bool force) { return impl_->runtime->CollectCycles(force); }
 CollectionStats Runtime::GetCollectionStats() const { return NeoCoreBackend::ReadCollectionStats(*impl_->runtime); }
+ObjectStats Runtime::GetObjectStats() const { return NeoCoreBackend::ReadObjectStats(*impl_->runtime); }
 void Runtime::SetDeferredDestruction(bool enabled) { NeoCoreBackend::SetDeferredDestruction(*impl_->runtime, enabled); }
-void Runtime::SetCollectionBudget(int units) { NeoCoreBackend::SetCollectionBudget(*impl_->runtime, units); }
 void Runtime::SetEmptyPageHoldSeconds(float seconds) { impl_->runtime->SetEmptyPageHoldSeconds(seconds); }
 void Runtime::SetTrimPagesPerCall(int pages) { impl_->runtime->SetTrimPagesPerCall(pages); }
 std::uint64_t Instance::Id() const { return impl_->id; }
@@ -787,11 +793,17 @@ void Program::CollectGarbage(bool force)
     CollectCycles(force);
     TrimMemory(force);
 }
+FrameCollectionStats Program::CollectGarbageForFrame(std::uint32_t availableMicros)
+{
+    const auto stats = NeoCoreBackend::CollectForFrame(*impl_->runtime, availableMicros);
+    TrimMemory(false);
+    return stats;
+}
 std::int64_t Program::TrimMemory(bool force) { return impl_->runtime->TrimMemory(force); }
 std::int64_t Program::CollectCycles(bool force) { return impl_->runtime->CollectCycles(force); }
 CollectionStats Program::GetCollectionStats() const { return NeoCoreBackend::ReadCollectionStats(*impl_->runtime); }
+ObjectStats Program::GetObjectStats() const { return NeoCoreBackend::ReadObjectStats(*impl_->runtime); }
 void Program::SetDeferredDestruction(bool enabled) { NeoCoreBackend::SetDeferredDestruction(*impl_->runtime, enabled); }
-void Program::SetCollectionBudget(int units) { NeoCoreBackend::SetCollectionBudget(*impl_->runtime, units); }
 void Program::SetEmptyPageHoldSeconds(float seconds) { impl_->runtime->SetEmptyPageHoldSeconds(seconds); }
 void Program::SetTrimPagesPerCall(int pages) { impl_->runtime->SetTrimPagesPerCall(pages); }
 bool Program::SetHostObject(const std::string& name, ObjectHandle object, Error& error)

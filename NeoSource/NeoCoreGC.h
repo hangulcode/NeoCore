@@ -3,6 +3,44 @@
 
 namespace NeoCore
 {
+// created와 destroyed는 VM 생성 이후 누적값이다. 아직 반환하지 않은 수에는 지연 해제 대기도 포함된다.
+struct ObjectCounts
+{
+    std::uint64_t created = 0;
+    std::uint64_t destroyed = 0;
+    std::uint64_t pendingDestruction = 0;
+    std::uint64_t Outstanding() const { return created - destroyed; }
+};
+
+// 공유 VM의 객체 수명 통계. 같은 풀을 쓰는 구조체, 목록, 캡처 셀도 따로 집계한다.
+struct ObjectStats
+{
+    ObjectCounts plainRecords;  // 소유 참조 필드가 없는 구조체
+    ObjectCounts ownedRecords;  // 소유 참조 필드가 있는 구조체
+    ObjectCounts lists;         // 일반 목록과 타입 정보가 없는 태그 저장소
+    ObjectCounts cells;
+    ObjectCounts maps;
+    ObjectCounts sets;
+    ObjectCounts closures;
+    ObjectCounts arrays;
+    ObjectCounts strings;
+    ObjectCounts nativeFunctions;
+    ObjectCounts coroutines;
+    ObjectCounts modules;
+    ObjectCounts asyncs;
+};
+
+// 프레임 수집 한 번의 지연 파괴 작업량이다. 순환 검사와 빈 페이지 반환은 따로 진행한다.
+struct FrameCollectionStats
+{
+    std::uint32_t budget = 0;         // 이번 호출에 배정한 기본 예산
+    std::uint32_t nextBudget = 0;     // 다음 호출의 기본 예산
+    std::uint32_t ceiling = 0;        // 다음 호출의 가변 상한
+    std::uint64_t pendingUnits = 0;   // 부모 완료와 아직 방문하지 않은 칸
+    std::uint64_t processedUnits = 0; // 추가 작업을 포함한 실제 처리량
+    std::uint32_t extraUnits = 0;     // 여유 시간으로 처리한 양
+};
+
 // VM별 누적 작업량과 조회 시점의 대기열 상태. 같은 런타임을 쓰는 프로그램은 공유한다.
 struct CollectionStats
 {

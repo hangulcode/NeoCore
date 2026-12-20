@@ -75,12 +75,16 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
         if (static_cast<size_t>(fields->cells) != fields->fields.size())
         {
             fields->offsets.reserve(fields->fields.size());
-            int offset = 0;
+            // 한 슬롯 필드를 먼저 모으면 물리 번호가 원래 필드 번호보다 커지지 않는다.
+            // 따라서 행 명령의 4/5/6비트를 그대로 쓰며 벡터의 두 슬롯도 붙어 있다.
+            int single = 0, wide = fields->SingleSlots();
             for (VAR_TYPE storage : fields->fields)
             {
+                int& offset = IsWideVector(storage) ? wide : single;
                 fields->offsets.push_back(offset);
                 offset += SlotWidth(storage);
             }
+            assert(single == fields->SingleSlots() && wide == fields->cells);
         }
         layout.list = ListLayout(std::move(fields));
     }
@@ -104,6 +108,36 @@ void CNeoVMProgram::BindCollectionLayouts(const NeoCore::TypeRegistry& types)
             it = collectionLayouts.emplace(plan.typeId, DescribeCollection(types, plan.typeId)).first;
         plan.layout = &it->second;
     }
+
+    // 프레임 재배치 전 검증한 목록 타입을 쓴다. 쌍으로 묶인 첫 명령과 뒤의 독립 진입점 모두 패치한다.
+    size_t patched = 0;
+    for (const RowBinding& binding : rowBindings)
+    {
+        const auto& list = types.Get(binding.listType);
+        if (list.kind != NeoCore::TypeKind::List) continue;
+        auto it = collectionLayouts.find(list.element);
+        if (it == collectionLayouts.end())
+            it = collectionLayouts.emplace(list.element, DescribeCollection(types, list.element)).first;
+        const auto& record = it->second.list.record;
+        if (!record || record->offsets.empty() || binding.field >= record->fields.size()) continue;
+        SVMOperation& op = code[binding.pc];
+        const u8 mask = RowFieldMask(PairFirstRuntimeOpcode(op));
+        const int slot = record->offsets[binding.field];
+        if (slot == binding.field || IsWideVector(record->fields[binding.field])) continue;
+        assert(slot < binding.field && slot <= mask);
+        op.argFlag = static_cast<u8>((op.argFlag & ~mask) | slot);
+        rowBindings[patched++] = binding;
+    }
+    // 태그 저장소와 디버거에서 역변환이 필요한 명령만 남긴다.
+    rowBindings.resize(patched);
+    rowBindings.shrink_to_fit();
+}
+
+unsigned CNeoVMProgram::LogicalRowField(int pc, unsigned field) const
+{
+    const auto it = std::lower_bound(rowBindings.begin(), rowBindings.end(), pc,
+        [](const RowBinding& entry, int index) { return entry.pc < index; });
+    return it != rowBindings.end() && it->pc == pc ? it->field : field;
 }
 
 bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program)
@@ -1081,7 +1115,7 @@ static VAR_TYPE RowArgumentType(const CNeoVMProgram& program, const std::vector<
 
 // 피연산자 범위를 확인한 뒤에 호출한다. n3는 항상 지역 정수이고 호출 창과 반환 슬롯은 쓰지 않는다.
 // n2는 일반 목록과 구조체 자체도 List이므로 정확한 목록 타입의 필드표를 찾아야 한다.
-static bool ValidRowOperands(const CNeoVMProgram& program, const std::vector<int>& owners, std::size_t i,
+static bool ValidRowOperands(CNeoVMProgram& program, const std::vector<int>& owners, std::size_t i,
     const CallStoragePlan* prepared, std::size_t& nextCall)
 {
     const SFunctionTable& fun = program.functions[owners[i]];
@@ -1093,7 +1127,9 @@ static bool ValidRowOperands(const CNeoVMProgram& program, const std::vector<int
     const auto layout = std::lower_bound(program.rowLayouts.begin(), program.rowLayouts.end(), list->typeId,
         [](const ScalarRowLayout& row, u32 id) { return row.listType < id; });
     if (layout == program.rowLayouts.end() || layout->listType != list->typeId) return false;
-    const SlotKind field = layout->Field(op.argFlag & RowFieldMask(op.op));
+    const u8 fieldIndex = op.argFlag & RowFieldMask(op.op);
+    program.rowBindings.push_back({static_cast<int>(i), list->typeId, fieldIndex});
+    const SlotKind field = layout->Field(fieldIndex);
     const bool local = (op.argFlag & NEOS_ARG_N1_LOCAL) != 0;
     const bool load = op.op == NOP_ROW_LOAD || (op.op == NOP_ROW_BOOL && !(op.argFlag & ROW_BOOL_STORE));
     if (load && !local) return false;
@@ -1999,6 +2035,11 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	const bool immediate3 = IsImmediateRuntimeOp(PairFirstRuntimeOpcode(v));
 	// 로드가 펼친 런타임 opcode는 이미지 형식으로 되돌려 같은 표기를 쓴다.
 	if (!NormalizeRuntimeOp(v, context.program) && v.op == NOP_CLT_ALLOC && v.n23 < 0) return false;
+	if (context.program && IsRowOperation(v.op))
+	{
+		const u8 mask = RowFieldMask(v.op);
+		v.argFlag = static_cast<u8>((v.argFlag & ~mask) | context.program->LogicalRowField(context.opIndex, v.argFlag & mask));
+	}
 	v.SetCode(NormalizeLocalOp((OperationCode)v.Code(), &isLocalVariant));
 	// MOV·LOADK·CLR은 하위 4비트에 정책이나 즉값 종류를 싣는다. 표기 뒤에 정책 이름을 붙인다.
 	const unsigned storageSub = v.argFlag & NEOS_OP_SUB_MASK;

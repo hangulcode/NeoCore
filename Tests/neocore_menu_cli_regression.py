@@ -107,6 +107,7 @@ def main():
         assert re.search(r"(?m)\b55\s*$", result.stdout), result.stdout
         assert "Compile Success. Code :" in result.stdout, result.stdout
         assert "[ALLOC] process-global" in result.stdout, result.stdout
+        assert 0 <= result.stdout.find("[OBJECTS] kind") < result.stdout.find("[ALLOC] process-global"), result.stdout
         assert result.stdout.rfind("[ALLOC]") > result.stdout.find("55\n"), result.stdout
         checks += 1
 
@@ -119,6 +120,15 @@ def main():
         result = run(arguments, cwd=console.parent)
         assert "Benchmark checks passed: 9 cases, 54 calls; no timing." in result.stdout, result.stdout
         assert "compile=" not in result.stdout and "run=" not in result.stdout, result.stdout
+        checks += 1
+
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "counts.nc"
+        path.write_text("struct P{int x;}; int use(){list<P> a=[P(7)];return a[0].x;} print(use());", encoding="utf-8")
+        result = run(("--file", str(path), "--stats"))
+        for kind in ("plainRecords", "lists"):
+            match = re.search(rf"(?m)^\[OBJECTS\] {kind}\t(\d+)\t(\d+)\t0\t0$", result.stdout)
+            assert match and int(match[1]) > 0 and match[1] == match[2], result.stdout
         checks += 1
 
     for arguments in (("--pooltrim-check",), ("--debug", "--pooltrim-check")):

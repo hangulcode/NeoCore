@@ -95,6 +95,13 @@ struct RowListAccess
     u8 flags;
 };
 
+struct RowBinding
+{
+    int pc;
+    u32 listType;
+    u8 field;
+};
+
 struct ScalarRowLayout
 {
     u32 listType = 0;
@@ -392,6 +399,8 @@ public:
     void BindCollectionLayouts(const NeoCore::TypeRegistry& types);
     const CollectionAllocation& Allocation(const SVMOperation& op) const { return allocations[~op.n23]; }
     std::vector<RowListAccess> rowListAccesses;
+    std::vector<RowBinding> rowBindings; // 검증한 명령 순서. 태그 저장소와 디버거에는 논리 번호가 필요하다.
+    unsigned LogicalRowField(int pc, unsigned field) const;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
     CellLayout globalCells;
     SlotTypeTable globalCellTypes;

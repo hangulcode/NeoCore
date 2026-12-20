@@ -6,8 +6,8 @@ instances, frame/event dispatch, suspension, and object-ID validation.
 
 ## Frame cleanup
 
-The host in [main.cpp](main.cpp) sets a 1,024-unit allowance once on the
-shared runtime and opts into deferred destruction. After updating every
+The host in [main.cpp](main.cpp) opts into deferred destruction on the
+shared runtime. The VM adjusts the allowance automatically. After updating every
 instance, the frame loop calls `runtime->CollectGarbage()` once. It advances
 object collection and returns eligible empty pages in that order.
 [replay.cpp](replay.cpp) uses the same order for all 120 recorded frames.

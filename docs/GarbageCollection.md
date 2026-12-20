@@ -21,7 +21,6 @@ unchanged.
 ```cpp
 void ConfigureScene(NeoCore::Runtime& runtime)
 {
-    runtime.SetCollectionBudget(1024);
     runtime.SetDeferredDestruction(true);
     runtime.SetEmptyPageHoldSeconds(5.0f);
     runtime.SetTrimPagesPerCall(4);
@@ -47,15 +46,54 @@ shutdown or an explicit memory pressure response.
 | Call or setting | Default | Meaning |
 | --- | --- | --- |
 | `CollectGarbage(force)` | `false` | Advance the graph and destruction queues, then check empty pages. Passing `true` drains pending object work, returns all empty pages and drops oversized idle traversal storage. |
-| `SetCollectionBudget(units)` | 8,192 | Work units per ordinary call. A nonpositive value disables this cap while keeping the normal root selection policy. |
-| `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectGarbage(true)` to finish the current backlog. |
+| `CollectGarbageForFrame(availableMicros)` | 0 in C++ | Use in place of the ordinary call when the host knows the time available for collection. The VM can spend the remaining time on additional deferred releases. |
+| `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records with owned fields, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectGarbage(true)` to finish the current backlog. |
 | `SetEmptyPageHoldSeconds(seconds)` | 5 | Start counting at the first trim that observes the empty page. Zero makes a page immediately eligible. |
 | `SetTrimPagesPerCall(pages)` | 4 | Share this many page returns among the pools in one ordinary trim. Nonpositive values remove the page count cap. |
 
 The boolean argument selects forced cleanup. In C++, passing an integer such
-as `CollectGarbage(1024)` converts it to true. Configure work units separately
-with `SetCollectionBudget(1024)`. The current settings apply to all programs on
-the same runtime.
+as `CollectGarbage(1024)` converts it to true. Remove any calls that set a
+fixed work allowance. Scheduling is automatic and shared by the runtime.
+
+## Adaptive release
+
+The VM tracks the remaining work to finish queued containers and visit their
+owned slots. A list of references costs one visit per element plus completion.
+A partial visit leaves the unvisited slots in the estimate. When an object
+finishes exactly at a slice boundary the VM also counts its completion, so a
+slice can report one more unit than its allowance.
+
+The first ordinary call allows 1,024 release units. The VM keeps the last
+16 calls, including frames with no arrivals. It estimates arrivals from
+completed work plus the change in remaining work. For example, 60 simulation
+ticks at 200 frames per second leave 140 frames to help catch up. At 30 frames
+per second, two ticks can arrive together. Call the collector on both busy and
+quiet frames.
+
+- The target is 120% of average incoming work, with a floor of 256 units.
+  After the first 16 frames, the allowance can fall by up to 10% per empty
+  finish. A shrinking backlog keeps its allowance.
+- Two consecutive releases with a nondecreasing backlog double the allowance.
+  Another check compares outstanding work across four release opportunities
+  to catch periodic bursts. Continued pressure at the initial ceiling of
+  65,536 doubles that ceiling too. Doubling stops at 2^30 units to keep
+  arithmetic safe on 32-bit platforms. The ceiling falls as the queue clears.
+- A suspended graph blocks ordinary releases. These frames contribute
+  arrivals without counting as failed release attempts. Forced cleanup
+  drains work and resets the controller for a new scene.
+
+With no time hint the release loop reads no clock. A positive hint is the
+host's available time in microseconds at entry. The VM runs the base batch,
+checks elapsed time on a monotonic clock, then checks again between extra
+batches of 256 units. Extra batches can spend up to one more base allowance.
+A zero hint or expired time skips the extra batches. The base work, the
+last batch and the separate page trim can run past the hint.
+
+In C++, `CollectGarbageForFrame()` returns `FrameCollectionStats`. Read
+`budget`, `nextBudget` and `ceiling` for the controller state. The
+`processedUnits` count includes `extraUnits`. The `pendingUnits` field
+counts the remaining deferred work. Graph visits and page returns have
+their own counters in `GetCollectionStats()`.
 
 ## Migrating existing hosts
 
@@ -71,7 +109,7 @@ Rebuild C++ hosts with the updated headers and library.
 | Check remaining object work | C++ `runtime.GetCollectionStats().HasPendingWork()` or Unity `program.HasPendingCollection` |
 | Inspect the last page return | C++ `runtime.GetCollectionStats().lastTrimmedBytes` |
 | Count roots across several calls | Subtract two C++ snapshots of `candidates` |
-| Drive collection from C | `NcProgramCollectGarbage(program, force)` in [ABI 4](../Unity/NeoCore/README.md#scheduling-vm-collection-with-abi-4) |
+| Drive collection from C | `NcProgramCollectGarbage(program, force)` in [ABI 5](../Unity/NeoCore/README.md#scheduling-vm-collection-with-abi-5) |
 
 HTTP completions belong to the instance that submitted them. Dropping an
 instance discards its completed requests. Later responses go to a separate
@@ -130,6 +168,11 @@ cleanup at the last reference.
    FIFO queue so newer arrivals cannot indefinitely postpone older entries.
    The collector stores the current parent and slot separately so
    that newly detached children cannot overwrite the parent's progress.
+   A typed record whose layout has no owned fields returns synchronously
+   on its last release, even with deferred destruction enabled. The same
+   rule covers inline records and records with a separate payload buffer.
+   A string field requires release even when the string is currently null.
+   Tagged storage without a record descriptor keeps the general queue path.
    Completed graph work and pending destruction take turns when both are
    available. Children detached by a cycle sweep can also enter this queue.
    VM shutdown finishes committed groups and drains this queue before freeing
@@ -138,12 +181,16 @@ cleanup at the last reference.
 The allowance is a **work estimate**. Each selected root, object visit, seed
 check, potential record edge, list slot, hash bucket, closure capture and
 release position consumes work. The final slot can finish its object in the
-same unit. A bucket can own both a key and a value. Slot types, destructors
-and allocator behavior change the duration of each unit.
+same unit. A bucket can own both a key and a value. A list holding a plain
+record still takes work to visit. Releasing its last reference also returns
+the record during that visit, without scheduling a second queue entry.
+The number of objects destroyed in a call can therefore exceed the work
+allowance. Slot types, destructors and allocator behavior change the duration
+of each unit.
 
 There is no strict millisecond ceiling. Final group validation, pinning and
 mark cleanup, invalidation and native cleanup can scale with the graph.
-With a positive budget a coroutine or asynchronous root starts a separate
+During ordinary collection a coroutine or asynchronous root starts a separate
 synchronous pass. A sliced walk encountering a native child queues it as a
 root and treats references from that child as external. Its own pass follows
 the complete reachable graph, including any cycle crossing the boundary.
@@ -172,6 +219,45 @@ across a frame. The process-wide allocation totals have a different scope.
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
 | `lastTrimmedBytes` | Bytes of empty pool pages returned by the latest call, zero on an idle call. Excludes object payloads and traversal storage. |
 | `scratchBytes` | Current traversal vector capacity in bytes, separate from the pool counters. |
+
+### Object counts by kind
+
+C++ hosts can read `Runtime::GetObjectStats()` or `Program::GetObjectStats()`
+on the VM owner thread. Both return a snapshot of the same shared VM.
+Each `ObjectCounts` entry reports cumulative `created` and `destroyed` counts
+since VM creation, including reuse of a pool entry for a new object.
+`Outstanding()` is their difference. It includes objects still in use,
+objects awaiting destruction and objects that a cycle pass has yet to release.
+`pendingDestruction` counts zero-reference objects on the deferred queue,
+including a parent paused partway through releasing its fields. Sum this
+field across kinds to recover `GetCollectionStats().pendingDestruction`.
+
+| Entry | Objects counted |
+| --- | --- |
+| `plainRecords` | Typed records with no owned fields, including vector and quaternion fields |
+| `ownedRecords` | Typed records with any owned field, including strings, collections and nested structs |
+| `lists` | Ordinary lists and tagged storage without a record layout |
+| `cells` | Cells for captured variables |
+| `maps`, `sets`, `closures` | Other containers eligible for deferred destruction |
+| `arrays`, `strings`, `nativeFunctions` | Arrays, string objects and native function or property objects |
+| `coroutines`, `modules`, `asyncs` | Coroutines, VM workers and asynchronous requests |
+
+For a per-frame count, subtract the previous snapshot's cumulative fields.
+Read pending and outstanding counts directly. For example, given a
+`NeoCore::Runtime& runtime` and a saved `NeoCore::ObjectStats previous`,
+
+```cpp
+const auto now = runtime.GetObjectStats();
+const auto created = now.plainRecords.created - previous.plainRecords.created;
+const auto released = now.plainRecords.destroyed - previous.plainRecords.destroyed;
+const auto queuedLists = now.lists.pendingDestruction;
+previous = now;
+```
+
+A record held by a queued list still has a reference. It contributes to
+the record's outstanding count while only the list contributes to the
+pending count. Returning an object to a pool and returning an empty page
+to the operating system are separate events.
 
 ## Examples and checks
 
@@ -298,11 +384,10 @@ passed 96/96.
 ## 6. Resumable graph traversal
 
 The graph phase of `CollectGarbage()` selects up to the larger of 16 roots or
-2% rounded up. It also spends at most 8,192 traversal units by default, saving
-the graph phase, object and slot between calls. A root selection, object visit,
-seed check, list element, potential record edge, capture or hash bucket costs
-one unit. `SetCollectionBudget(n)` changes the per-VM allowance. A nonpositive
-value removes the traversal cap while retaining root selection. The pool page
+2% rounded up. A new pass starts with 1,024 traversal units. Each continuation
+doubles the allowance up to 8,192, saving the graph phase, object and slot
+between calls. A root selection, object visit, seed check, list element,
+potential record edge, capture or hash bucket costs one unit. The pool page
 budget remains independent.
 
 A suspended pass owns no raw object lifetimes. Removing a potentially counted
@@ -317,12 +402,11 @@ A unit budget cannot guarantee a frame duration. Final validation and pinning
 are atomic. Only a pass rooted at a coroutine or async object needs synchronous
 native classification. A sliced pass queues such children separately.
 
-The driver now requests 1,024 units. This reduces the longest calls at the cost
+The historical driver requested 1,024 units. This reduces the longest calls at the cost
 of some total time. Release CTest passed 96/96. The 28 functional samples,
 debug checks, 24 compiler errors, nine untimed benchmarks, pool diagnostics,
 C bridge and managed smoke passed. The C# demo ran against test stubs using
-PowerShell Roslyn. The Unity Editor and .NET SDK were unavailable. The current
-Unity bindings require a matching ABI 4 plugin.
+PowerShell Roslyn. The Unity Editor and .NET SDK were unavailable. Those runs used ABI 4. Current Unity bindings require ABI 5.
 
 | Case | Previous µs | Current µs | Ranges |
 | --- | --- | --- | --- |
@@ -451,7 +535,7 @@ No bytecode executed. The synchronous destruction stack still drains depth first
 ### Mixed ordinary and native roots
 
 A 65,536-row list and an independent suspended coroutine previously consumed
-131,076 traversal slots in the first call. At the default 8,192-unit budget the
+131,076 traversal slots in the first call. At the former default 8,192-unit budget the
 first call now visits 8,190 slots. Across all calls both versions visit 131,076
 slots. Timing only the first ordinary call gave 567.9 (531.4–582.0) before and
 32.6 (31.9–38.4) after. Offsets +48 and +32. This measures the distribution of

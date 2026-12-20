@@ -265,7 +265,6 @@ void JsonHashGrowth(bool debug)
         error, "hash-growth.nc", debug);
     Check(program && error.ok(), "hash growth types");
     runtime->SetDeferredDestruction(true);
-    runtime->SetCollectionBudget(1024);
     runtime->CollectGarbage(true);
     for (bool unique : {false, true}) {
         std::string map = "{", set = "[";
@@ -304,7 +303,6 @@ void PartialListCleanup(bool debug)
         error, "partial-list.nc", debug);
     Check(program && error.ok(), "partial list types");
     runtime->SetDeferredDestruction(true);
-    runtime->SetCollectionBudget(1024);
     runtime->CollectGarbage(true);
     const auto before = GetAllocationStats();
     std::string text = "[1";

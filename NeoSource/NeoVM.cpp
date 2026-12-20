@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <limits.h>
 #include <atomic>
+#include <chrono>
 #include <new>
 #include "NeoVMInternal.h"
 #include "NeoVMWorker.h"
@@ -628,6 +629,7 @@ void CNeoVM::Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, 
 	}
 	value->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(value->_str);
 	++m_sAllocStats.strings;
+	++_objectStats.strings.created;
 	if (d.IsAllocType()) Var_Release(d);
 	d.SetType(VAR_STRING);
 	d->_str = value;
@@ -661,6 +663,7 @@ CNeoVMWorker* CNeoVM::WorkerAlloc(int iStackSize)
 	p->_cycleState.Init(p);
 	p->_cycleState._mayContainContainerChild = true;
 	++m_sAllocStats.modules;
+	++_objectStats.modules.created;
 
 	_sVMWorkers[_dwLastIDVMWorker] = p;
 	return p;
@@ -677,6 +680,7 @@ void CNeoVM::FreeWorker(CNeoVMWorker *d)
 	CancelCycleCandidate(VAR_MODULE, d);
 	_sVMWorkers.erase(it);
 	--m_sAllocStats.modules;
+	++_objectStats.modules.destroyed;
 	delete d;
 }
 CNeoVMWorker* CNeoVM::FindWorker(int iModule)
@@ -700,6 +704,7 @@ CoroutineInfo* CNeoVM::CoroutineAlloc()
 	p->_function.ClearType();
 	p->_activeClosure = nullptr;
 	++m_sAllocStats.coroutines;
+	++_objectStats.coroutines.created;
 	return p;
 }
 void CNeoVM::FreeCoroutine(ValueRef d)
@@ -710,6 +715,7 @@ void CNeoVM::FreeCoroutine(ValueRef d)
 		return;
 	pCI->_cycleState._destroying = true;
 	--m_sAllocStats.coroutines;
+	++_objectStats.coroutines.destroyed;
 	// 공유 풀로 반납하기 전에 컨텍스트의 스택 참조를 정리한다.
 	// 완료(DeadCoroutine)를 거친 코루틴은 _iSP_Vars_Max2 가 0 이라 무해하지만,
 	// yield 된 채 버려진 코루틴은 live ref 가 남아있어 정리하지 않으면 다른 VM 재사용 시 손상된다.
@@ -772,6 +778,7 @@ StringInfo* CNeoVM::StringAlloc(const std::string& str)
 	p->_StringLen = utf_string::UTF8_LENGTH(str);
 
 	++m_sAllocStats.strings;
+	++_objectStats.strings.created;
 	return p;
 }
 
@@ -917,6 +924,7 @@ void CNeoVM::FreeString(ValueRef d)
 		RemoveInternedString(p);
 
 	--m_sAllocStats.strings;
+	++_objectStats.strings.destroyed;
 	std::string& str = p->_str;
 	const size_t capa = str.capacity();
 	if (capa >= kStringReleaseCapacity)
@@ -998,6 +1006,7 @@ ArrayInfo* CNeoVM::ArrayAlloc(NeoArrayElementType elementType, int count, const 
 
 	LiveList_Insert(_sArrayHead, array);
 	++m_sAllocStats.arrays;
+	++_objectStats.arrays.created;
 	m_sAllocStats.bufferBytes += (long long)array->BufferBytes();
 	return array;
 }
@@ -1023,6 +1032,7 @@ void CNeoVM::FreeArray(ArrayInfo* array)
 	array->Free();
 	m_sPool_Array.Confer(array);
 	--m_sAllocStats.arrays;
+	++_objectStats.arrays.destroyed;
 }
 MapInfo* CNeoVM::TableAlloc(int cnt, MapLayout layout)
 {
@@ -1050,6 +1060,7 @@ MapInfo* CNeoVM::TableAlloc(int cnt, MapLayout layout)
 	}
 	LiveList_Insert(_sTableHead, pTable);
 	++m_sAllocStats.maps;
+	++_objectStats.maps.created;
 	return pTable;
 }
 void CNeoVM::FreeTable(MapInfo* tbl)
@@ -1064,6 +1075,7 @@ void CNeoVM::FreeTable(MapInfo* tbl)
 	//delete tbl;
 	m_sPool_TableInfo.Confer(tbl);
 	--m_sAllocStats.maps;
+	++_objectStats.maps.destroyed;
 }
 FunctionPropertyInfo* CNeoVM::FunctionPropertyAlloc()
 {
@@ -1074,6 +1086,7 @@ FunctionPropertyInfo* CNeoVM::FunctionPropertyAlloc()
 	fp->_pUserData = nullptr;
 	fp->_identityType = nullptr;
 	fp->_identityObject = nullptr;
+	++_objectStats.nativeFunctions.created;
 	return fp;
 }
 void CNeoVM::FreeFunctionProperty(FunctionPropertyInfo* fp)
@@ -1085,7 +1098,17 @@ void CNeoVM::FreeFunctionProperty(FunctionPropertyInfo* fp)
 	fp->_identityObject = nullptr;
 	fp->_payloadOwner.reset();
 	m_sPool_FunctionProperty.Confer(fp);
+	++_objectStats.nativeFunctions.destroyed;
 }
+
+static NeoCore::ObjectCounts& ListCounts(NeoCore::ObjectStats& stats, const ListInfo* list)
+{
+	if (list->_plainRecord) return stats.plainRecords;
+	if (list->_layout.role == ListRole::Record) return stats.ownedRecords;
+	if (list->IsCell()) return stats.cells;
+	return stats.lists;
+}
+
 ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
 {
 	ListInfo* pList = new (m_sPool_ListInfo.Receive()) ListInfo;
@@ -1112,6 +1135,7 @@ ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
 	}
 	LiveList_Insert(_sListHead, pList);
 	++m_sAllocStats.lists;
+	++ListCounts(_objectStats, pList).created;
 	return pList;
 }
 void CNeoVM::FreeList(ListInfo* lst)
@@ -1123,6 +1147,7 @@ void CNeoVM::FreeList(ListInfo* lst)
 	LiveList_Remove(_sListHead, lst);
 	lst->Free();
 
+	++ListCounts(_objectStats, lst).destroyed;
 	lst->~ListInfo();
 	m_sPool_ListInfo.Confer(lst);
 	--m_sAllocStats.lists;
@@ -1144,6 +1169,7 @@ SetInfo* CNeoVM::SetAlloc(VAR_TYPE element, bool inferElement)
 
 	LiveList_Insert(_sSetHead, pSet);
 	++m_sAllocStats.sets;
+	++_objectStats.sets.created;
 	return pSet;
 }
 void CNeoVM::FreeSet(SetInfo* set)
@@ -1158,6 +1184,7 @@ void CNeoVM::FreeSet(SetInfo* set)
 	//delete tbl;
 	m_sPool_SetInfo.Confer(set);
 	--m_sAllocStats.sets;
+	++_objectStats.sets.destroyed;
 }
 // 용량이 임계값 이상이면 버퍼를 확정 해제한다(문자열 풀과 같은 규칙).
 static NEOS_FORCEINLINE void ReleaseIfLarge(std::string& s)
@@ -1185,6 +1212,7 @@ AsyncInfo* CNeoVM::AsyncAlloc()
 	p->_success = false;
 	p->_callback.ClearType();
 	++m_sAllocStats.asyncs;
+	++_objectStats.asyncs.created;
 	return p;
 }
 void CNeoVM::FreeAsync(ValueRef d)
@@ -1195,6 +1223,7 @@ void CNeoVM::FreeAsync(ValueRef d)
 		return;
 	p->_cycleState._destroying = true;
 	--m_sAllocStats.asyncs;
+	++_objectStats.asyncs.destroyed;
 	// AsyncInfo 는 노드가 372B 로 가장 크고, 문자열 멤버 셋에 HTTP 본문까지 담긴다
 	// (_resultValue 는 응답 전문이라 MB 단위도 가능). 문자열 풀과 같은 규칙으로 놓아준다.
 	ReleaseIfLarge(p->_request);
@@ -1219,6 +1248,7 @@ ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const
 	closure->_captures.resize(layout->cells.Size());
 	LiveList_Insert(_sClosureHead, closure);
 	++m_sAllocStats.closures;
+	++_objectStats.closures.created;
 	return closure;
 }
 
@@ -1238,6 +1268,7 @@ void CNeoVM::FreeClosure(ClosureInfo* closure)
 	closure->_pVM = nullptr;
 	m_sPool_Closure.Confer(closure);
 	--m_sAllocStats.closures;
+	++_objectStats.closures.destroyed;
 }
 
 static void* GetContainerObject(BoundaryValue value)
@@ -1465,14 +1496,46 @@ void CNeoVM::DestroyOne(BoundaryValue next)
 	}
 }
 
+// 큐에서 꺼내도 분할 해제가 끝날 때까지 같은 종류의 대기 수에 포함한다.
+static NeoCore::ObjectCounts& DeferredCounts(NeoCore::ObjectStats& stats, const BoundaryValue& value)
+{
+	switch (value.GetType())
+	{
+	case VAR_MAP:     return stats.maps;
+	case VAR_LIST:    return ListCounts(stats, value._lst);
+	case VAR_SET:     return stats.sets;
+	case VAR_CLOSURE: return stats.closures;
+	default: assert(false); return stats.lists;
+	}
+}
+
+// 등록 시점의 예상 작업량과 실제 해제 루프가 같은 슬롯 수를 사용해야 한다.
+static size_t ReleaseSlots(const BoundaryValue& owner)
+{
+	switch (owner.GetType())
+	{
+	case VAR_MAP: return owner._tbl->_itemCount ? owner._tbl->_BucketCapa : 0;
+	case VAR_LIST:
+	{
+		const ListInfo* list = owner._lst;
+		const RecordLayout* record = list->_layout.record.get();
+		return record ? record->owned.size() : list->PlainElements() ? 0 : list->_itemCount;
+	}
+	case VAR_SET: return owner._set->_itemCount ? owner._set->_BucketCapa : 0;
+	case VAR_CLOSURE: return owner._closure->CaptureCount();
+	default: assert(false); return 0;
+	}
+}
+
 void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
 {
-	// 참조 수가 0이 된 일반 객체는 기본적으로 동기 해제한다. 호스트가 지연을
-	// 선택했거나 순환 그룹에서 떨어진 자식만 별도 FIFO로 넘긴다. 워커, 코루틴,
-	// 비동기 객체는 외부 수명 전환과 맞물리므로 지연 대상으로 등록하지 않는다.
+	// 소유 참조가 없는 구조체는 자식 해제나 순환 탐색이 필요 없다. 외부 버킷을 쓰더라도
+	// 기존 동기 파괴 경로에서 반환한다. 이미 파괴 중이면 같은 호출의 스택에서 처리한다.
+	// 워커, 코루틴, 비동기 객체도 외부 수명 전환과 맞물리므로 지연하지 않는다.
 	const VAR_TYPE type = value.GetType();
 	const bool defer = !_isTearingDown && (_deferDestruction || Sweeping()) &&
-		(type == VAR_MAP || type == VAR_LIST || type == VAR_SET || type == VAR_CLOSURE);
+		(type == VAR_MAP || (type == VAR_LIST && !value._lst->_plainRecord) ||
+		 type == VAR_SET || type == VAR_CLOSURE);
 	if (_bDrainingDestroyQueue || defer)
 	{
 		const BoundaryValue head = defer ? BoundaryValue() : _destroyHead;
@@ -1507,7 +1570,9 @@ void CNeoVM::QueueContainerForDestroy(const BoundaryValue& value)
 		default: assert(false); return;
 		}
 		_deferredTail = value;
+		_pendingUnits += 1ULL + ReleaseSlots(value);
 		++_collectionStats.pendingDestruction;
+		++DeferredCounts(_objectStats, value).pendingDestruction;
 		return;
 	}
 	VMFlagScope draining(_bDrainingDestroyQueue);
@@ -2051,7 +2116,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 	case VAR_MAP:
 	{
 		MapInfo* map = owner._tbl;
-		const size_t count = map->_itemCount ? map->_BucketCapa : 0;
+		const size_t count = ReleaseSlots(owner);
 		const size_t end = endOfSlice(count);
 		for (; cursor < end; ++cursor)
 		{
@@ -2068,7 +2133,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 	{
 		ListInfo* list = owner._lst;
 		const RecordLayout* record = list->_layout.record.get();
-		const size_t count = record ? record->owned.size() : list->PlainElements() ? 0 : list->_itemCount;
+		const size_t count = ReleaseSlots(owner);
 		const size_t end = endOfSlice(count);
 		for (; cursor < end; ++cursor)
 			Var_Release(list->At(record ? record->owned[cursor] : static_cast<int>(cursor)));
@@ -2080,7 +2145,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 	case VAR_SET:
 	{
 		SetInfo* set = owner._set;
-		const size_t count = set->_itemCount ? set->_BucketCapa : 0;
+		const size_t count = ReleaseSlots(owner);
 		const size_t end = endOfSlice(count);
 		for (; cursor < end; ++cursor)
 		{
@@ -2131,9 +2196,10 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 	case VAR_CLOSURE:
 	{
 		ClosureInfo* closure = owner._closure;
-		const size_t end = endOfSlice(closure->CaptureCount());
+		const size_t count = ReleaseSlots(owner);
+		const size_t end = endOfSlice(count);
 		for (; cursor < end; ++cursor) Var_Release(closure->Capture(cursor));
-		if (cursor < closure->CaptureCount()) return false;
+		if (cursor < count) return false;
 		closure->_captures.clear();
 		break;
 	}
@@ -2177,8 +2243,11 @@ void CNeoVM::FinishSweep(size_t& work)
 // 부모를 처리하는 도중에 자식이나 다른 호스트 값이 큐에 추가될 수 있다.
 // 중단한 부모는 큐 밖에 따로 두므로 새 항목이 그 부모의 커서를 물려받지 않는다.
 // pendingDestruction은 현재 처리 중인 부모까지 포함하며 실제 반환 직전에만 줄인다.
-void CNeoVM::DrainDeferred(size_t& work)
+std::uint64_t CNeoVM::DrainDeferred(size_t& work)
 {
+	const size_t before = work;
+	// 마지막 슬롯이 예산의 끝과 일치해도 부모는 같은 호출에서 마무리한다.
+	bool completedAtBoundary = false;
 	while (work && _collectionStats.pendingDestruction)
 	{
 		if (_deferredOwner.GetType() == VAR_NONE)
@@ -2187,19 +2256,115 @@ void CNeoVM::DrainDeferred(size_t& work)
 			// 마지막 부모가 자식을 놓기 전에 빈 큐로 바꿔야 자식이 새 머리가 된다.
 			if (_deferredHead.GetType() == VAR_NONE) _deferredTail.ClearType();
 		}
-		if (!ReleaseSlice(_deferredOwner, _deferredSlot, work)) return;
+		if (!ReleaseSlice(_deferredOwner, _deferredSlot, work)) break;
 		if (work) --work;
+		else completedAtBoundary = true;
 		BoundaryValue value = _deferredOwner;
 		_deferredOwner.ClearType();
 		--_collectionStats.pendingDestruction;
+		--DeferredCounts(_objectStats, value).pendingDestruction;
 		DestroyOne(value);
 	}
+	const std::uint64_t used = std::uint64_t(before - work) + completedAtBoundary;
+	assert(_pendingUnits >= used);
+	_pendingUnits -= used;
+	assert((_pendingUnits == 0) == (_collectionStats.pendingDestruction == 0));
+	return used;
+}
+
+// 연속된 두 번의 정체에는 빨리 반응한다. 간헐적인 갱신은 생성이 없는 프레임까지
+// 포함한 16회 평균으로 흡수한다. 강제 회수는 추세에 포함하지 않는다.
+void CNeoVM::ReleasePolicy::Observe(std::uint64_t pending, std::uint64_t processed)
+{
+	const std::uint32_t maxBudget = 1u << 30; // 32비트에서도 두 배 증가와 SIZE_MAX를 구별한다.
+	const std::uint64_t total = pending + processed;
+	const auto incoming = total > previous ? total - previous : 0;
+	previous = pending;
+	sum -= arrivals[index];
+	arrivals[index] = static_cast<std::uint32_t>(std::min<std::uint64_t>(maxBudget, incoming));
+	sum += arrivals[index];
+	index = (index + 1) % 16;
+	if (samples < 16) ++samples;
+
+	// 순환 탐색에 막힌 프레임의 유입은 기록하되 처리 기회로 세지 않는다.
+	if (pending && !processed) return;
+	const auto target = static_cast<std::uint32_t>(std::min<std::uint64_t>(maxBudget,
+		std::max<std::uint64_t>(256, (sum * 6 + 79) / 80))); // 16프레임 평균에 20% 여유
+	const bool growing = pending && pending >= lastServed;
+	lastServed = pending;
+	pressure = growing ? pressure + 1 : 0;
+	// 생성과 휴지 프레임이 번갈아 오면 연속 증가 없이도 잔량이 쌓일 수 있다.
+	// 네 번 처리하고도 줄지 않은 경우를 함께 확인한다.
+	bool stalled = false;
+	if (!pending || ++window == 4)
+	{
+		stalled = windowStart && pending >= windowStart;
+		windowStart = pending;
+		window = 0;
+	}
+	if (pressure >= 2 || stalled)
+	{
+		if (budget == ceiling && ceiling < maxBudget) ceiling *= 2;
+		budget = std::min(ceiling, budget * 2);
+		pressure = 0;
+		windowStart = pending;
+		window = 0;
+	}
+	else if (target > budget && (growing || !pending))
+		budget = std::min(ceiling, std::min(target, budget * 2));
+	else if (!pending && samples == 16 && target < budget)
+	{
+		budget = std::max(target, budget - budget / 10);
+		if (ceiling > 65536 && budget <= ceiling / 2) ceiling /= 2;
+	}
+}
+
+static std::uint64_t SteadyMicros()
+{
+	return std::chrono::duration_cast<std::chrono::microseconds>(
+		std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
 int CNeoVM::CollectCycles(bool force)
 {
 	if (_isTearingDown || _isCollectingCycles || _bDrainingDestroyQueue) return 0;
-	size_t work = force || !_collectionBudget ? SIZE_MAX : _collectionBudget;
+	if (force)
+	{
+		const int result = CollectStep(true, SIZE_MAX, nullptr);
+		_releasePolicy = ReleasePolicy();
+		_graphBudget = 1024;
+		return result;
+	}
+	NeoCore::FrameCollectionStats frame;
+	return CollectAdaptive(frame, 0, nullptr);
+}
+
+NeoCore::FrameCollectionStats CNeoVM::CollectForFrame(std::uint32_t availableMicros, MicroClock clock)
+{
+	NeoCore::FrameCollectionStats frame;
+	if (!_isTearingDown && !_isCollectingCycles && !_bDrainingDestroyQueue)
+		CollectAdaptive(frame, availableMicros, clock);
+	return frame;
+}
+
+int CNeoVM::CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t availableMicros, MicroClock clock)
+{
+	frame.budget = _releasePolicy.budget;
+	const int result = CollectStep(false, _graphBudget, &frame, availableMicros, clock ? clock : SteadyMicros);
+	// 긴 순환 탐색은 이어갈 때만 예산을 키운다. 해제 적체가 탐색 비용까지 늘리지 않게 분리한다.
+	_graphBudget = _pass.phase == CyclePass::Idle ? 1024 : std::min<size_t>(8192, _graphBudget * 2);
+	frame.pendingUnits = _pendingUnits;
+	_releasePolicy.Observe(_pendingUnits, frame.processedUnits);
+	frame.nextBudget = _releasePolicy.budget;
+	frame.ceiling = _releasePolicy.ceiling;
+	return result;
+}
+
+int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* frame,
+	std::uint32_t availableMicros, MicroClock clock)
+{
+	const bool timed = frame && availableMicros && _collectionStats.pendingDestruction;
+	const auto start = timed ? clock() : 0;
 	const bool graphWork = _cycleCandidateCount || _pass.phase != CyclePass::Idle ||
 		_collectionStats.pendingDestruction;
 	// 완료 요청을 놓으면 중단된 탐색의 약한 참조가 무효화될 수 있다.
@@ -2231,7 +2396,19 @@ int CNeoVM::CollectCycles(bool force)
 			(!_cycleCandidateCount || !_preferGraph))
 		{
 			_preferGraph = true;
-			DrainDeferred(work);
+			if (frame) work = frame->budget - std::min<size_t>(discarded, frame->budget / 2);
+			const auto used = DrainDeferred(work);
+			if (frame) frame->processedUnits = used;
+			// 기본 작업을 포함한 실제 경과 시간으로 판단한다. 시간이 남아도 기본량만큼만
+			// 더 하고, 작은 묶음마다 다시 확인한다. 중간에 순환 탐색으로 넘어가지 않는다.
+			while (timed && _pendingUnits && frame->extraUnits < frame->budget &&
+				clock() - start < availableMicros)
+			{
+				size_t batch = std::min<size_t>(256, frame->budget - frame->extraUnits);
+				const auto extra = DrainDeferred(batch);
+				frame->extraUnits += static_cast<std::uint32_t>(extra);
+				frame->processedUnits += extra;
+			}
 		}
 		else
 		{

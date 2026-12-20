@@ -23,6 +23,30 @@ inline void PrintExecutionProfile(const NeoCore::ProfileSnapshot& snapshot)
     }
 }
 
+inline void PrintObjectStats(const NeoCore::ObjectStats& stats)
+{
+    std::puts("[OBJECTS] kind\tcreated\tdestroyed\tpending\toutstanding");
+    const auto print = [](const char* kind, const NeoCore::ObjectCounts& counts) {
+        if (!counts.created) return;
+        std::printf("[OBJECTS] %s\t%llu\t%llu\t%llu\t%llu\n", kind,
+            static_cast<unsigned long long>(counts.created), static_cast<unsigned long long>(counts.destroyed),
+            static_cast<unsigned long long>(counts.pendingDestruction), static_cast<unsigned long long>(counts.Outstanding()));
+    };
+    print("plainRecords", stats.plainRecords);
+    print("ownedRecords", stats.ownedRecords);
+    print("lists", stats.lists);
+    print("cells", stats.cells);
+    print("maps", stats.maps);
+    print("sets", stats.sets);
+    print("closures", stats.closures);
+    print("arrays", stats.arrays);
+    print("strings", stats.strings);
+    print("nativeFunctions", stats.nativeFunctions);
+    print("coroutines", stats.coroutines);
+    print("modules", stats.modules);
+    print("asyncs", stats.asyncs);
+}
+
 inline void PrintAllocationStats()
 {
     const NeoCore::AllocationStats stats = NeoCore::GetAllocationStats();
@@ -88,7 +112,6 @@ inline int RunPoolTrim(bool debug, bool measure)
     std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(source, error, "pooltrim.nc", debug);
     if (!program) { Error(error); return 1; }
     // 실제 호스트에서는 프레임마다 한 번만 호출한다. 여기서는 프레임을 모의 실행한다.
-    program->SetCollectionBudget(256);
     if (!Call(*program, "Cycle", 512, {NeoCore::Scalar::Int(512)})) return 1;
     int steps = 0;
     while (program->GetCollectionStats().HasPendingWork() && steps < 1000)

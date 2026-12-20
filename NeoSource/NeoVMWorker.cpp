@@ -2797,7 +2797,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		{
 			// 첫 필드를 기록한 뒤에만 둘째로 진행해 범위 오류 위치를 지킨다.
 			ListInfo* row = ResolveScalarRow(OP);
-			if (!row || !ScalarRowField<NOP_ROW_LOAD>(row, OP)) break;
+			if (!ScalarRowField<NOP_ROW_LOAD>(row, OP)) break;
 			ScalarRowField<NOP_ROW_LOAD>(row, *GetOP());
 			break;
 		}

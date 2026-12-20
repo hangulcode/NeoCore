@@ -260,8 +260,6 @@ int32_t NcSetLogHandler(NcLogCallback callback, void* userData, NcRelease releas
 }
 void NcProgramSetDeferredDestruction(NcProgram* program, int32_t enabled)
 { try { if (program) program->value->SetDeferredDestruction(enabled != 0); } catch (...) {} }
-void NcProgramSetCollectionBudget(NcProgram* program, int32_t units)
-{ try { if (program) program->value->SetCollectionBudget(units); } catch (...) {} }
 int32_t NcProgramHasPendingCollection(NcProgram* program)
 { try { return program && program->value->GetCollectionStats().HasPendingWork() ? 1 : 0; } catch (...) { return 0; } }
 int32_t NcProgramCollectGarbage(NcProgram* program, int32_t force)
@@ -270,6 +268,16 @@ int32_t NcProgramCollectGarbage(NcProgram* program, int32_t force)
     try
     {
         program->value->CollectGarbage(force != 0);
+        return 1;
+    }
+    catch (...) { return 0; }
+}
+int32_t NcProgramCollectGarbageForFrame(NcProgram* program, uint32_t availableMicros)
+{
+    if (!program) return 0;
+    try
+    {
+        program->value->CollectGarbageForFrame(availableMicros);
         return 1;
     }
     catch (...) { return 0; }

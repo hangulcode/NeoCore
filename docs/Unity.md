@@ -51,12 +51,13 @@ with `call.OutInt(index, value)`, `OutFloat`, `OutBool`, `OutString`, `OutObject
 `OutNull` or `call.Out(index, scalar)`; scripts call the member with
 `out variable`. An unwritten `out` parameter leaves the script variable unchanged.
 C hosts use `NcSchemaMethodOut` (a `uint8_t` mode per parameter, or `NULL` for
-inputs only) and `NcHostOut*`. Version 4 of the C ABI combines collection and page return.
+inputs only) and `NcHostOut*`. Version 5 of the C ABI removes
+the fixed work allowance and adds an optional time hint for collection.
 The managed package checks `NcGetAbiVersion` and must be paired with a plugin
 built from the same revision.
 
 The [basic demo](../Unity/com.neocore.unity/Samples~/Basic/NeoCoreDemo.cs)
-sets a work budget and calls `CollectGarbage()` once per frame. On shutdown
+calls `CollectGarbage()` once per frame. On shutdown
 it calls `CollectGarbage(true)` after releasing the instance. The method
 returns `void` and throws `InvalidOperationException` on a native failure.
 Once the instance is released, the demo detaches the program handle and
@@ -64,7 +65,11 @@ disposes it in `finally` even if collection throws. The error still reaches
 the caller. A later `OnDestroy` can safely follow `OnDisable`.
 `Program.HasPendingCollection` includes suspended work. Continue calling the
 collector on idle frames so the pool can return pages after the hold period.
-The sample also opts into deferred destruction. The default
+The VM adjusts release work using recent arrivals and changes in queued work.
+If the host has a reliable estimate of the time left for collection, it can
+call `program.CollectGarbageForFrame(availableMicros)` instead. This hint
+allows extra releases when the base work finishes early. It does not enforce a
+hard deadline. The sample also opts into deferred destruction. The default
 keeps the previous synchronous release of ordinary collections. Deferred mode
 can keep referenced native resources alive longer. Set it only when the host
 continues to call the collector between script updates. For an existing build,
@@ -72,7 +77,6 @@ rebuild the native plugin and update the managed package together.
 
 ```csharp
 // 시작할 때 한 번 설정한다.
-program.SetCollectionBudget(1024);
 program.SetDeferredDestruction(true);
 program.SetTrimPagesPerCall(4);
 
