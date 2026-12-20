@@ -2734,6 +2734,11 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 				pairedOp = GetOP();
 				goto call_local;
 			}
+			case PairOp::F64_MUL_F64_ADD:
+				// 중간 곱은 원래 슬롯에 저장한다. 명령 예산이나 디버거가 있으면 한 명령씩 진행한다.
+				F64ArithmeticRT<ArithmeticOp::Mul, false>(OP);
+				if (MODE == RunMode::Fast) F64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
+				break;
 			default: assert(false); return false;
 			}
 			break;

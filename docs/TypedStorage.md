@@ -375,11 +375,15 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
 - A group is two instructions (a pair) or three or four (a chain). The loader
   marks only the first instruction. Each later instruction remains a valid
   branch target and may itself start another group.
-- Ten pairs share `NOP_RT_PAIR`. Three jumps to a range-loop test
+- Eleven pairs share `NOP_RT_PAIR`. Three jumps to a range-loop test
   share `NOP_RT_TO_FOR` (unconditional, integer equality and float less-than).
   For each opcode, a nested switch selects the variant from the low four bits
   of `argFlag`. The upper bits retain operand locations and comparison inversion.
   Pair and chain rules match the specific jump variant.
+- In the fast interpreter a floating-point multiply followed by an add
+  shares a dispatch. The multiply stores its rounded result before the add
+  reads its operands. The controlled interpreter visits the two instructions
+  separately so each counts against the instruction budget.
 - Two array pairs bypass the nested switch. `NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET`
   executes two consecutive `float` array reads. `NOP_RT_PAIR_ARRAY_BOOL_GET_JMP_FALSE`
   reads a `bool` array element and branches if it is false.

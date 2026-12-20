@@ -252,6 +252,12 @@ static void Arithmetic(IRuntime* runtime, bool debug)
         {"export int Probe(){float z=0.0;return int(z/z);}", Int(0), "NaN conversion is zero"},
         {"export int Probe(){float z=0.0;return int(1.0/z);}", Int(maximum), "infinity conversion saturates"},
         {"export int Probe(){int a=7;int b=3;a=a-b;b=a*b;return b;}", Int(12), "destination aliases inputs"},
+        // 곱의 반올림을 건너뛰면 결과가 -1이 된다. 덧셈은 저장된 중간값을 다시 읽어야 한다.
+        {"float Sum(float a,float b,float c){return a*b+c;}"
+         "export float Probe(){return Sum(134217729.0,134217727.0,-18014398509481984.0);}",
+            Float(0.0), "multiply rounds before add"},
+        {"float Apply(float a,float b,float c){a=a*b+c;b=c*a+b;return a*b+c;}"
+         "export float Probe(){return Apply(2,3,4);}", Float(434.0), "consecutive multiply and add with aliases"},
         {"export float Probe(){float a=7.5;float b=2.0;a=b+a;b=a/b;return b;}", Float(4.75), "float destination aliases inputs"},
         {"int x=1;int Change(){x=5;return 2;}export int Probe(){int value=x+Change();return value*10+x;}", Int(35), "left operand snapshot"},
         {"int x=3;int Change(){x=8;return 2;}int Pair(int a,int b){return a*10+b;}export int Probe(){return Pair(x,Change());}", Int(32), "argument snapshot before global mutation"},
@@ -561,6 +567,8 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         "int Mix(int a,int b){return a*37+b;}int Inc(int x){return x+1;}"
         "int Touch(float x){calls++;return int(x);}"
         "float Delta(float a,float b,float c,float d){return (a-b)+(c-d);}"
+        "float DotTerm(float a,float b,float c){return a*b+c;}"
+        "export float ProductSum(){return DotTerm(2.5,4,3);}"
         "export int Locals(){int a=3;int b=4;return Mix(a,b);}"
         "export int Single(){int a=7;return Inc(a);}"
         "export int Globals(){return Mix(g,h);}"
@@ -672,7 +680,7 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         const Case cases[] = {
             {"Locals", Int(115)}, {"Single", Int(8)}, {"Globals", Int(79)}, {"Subs", Float(11.5)},
             {"Ints", Int(3)}, {"Equal", Int(7)}, {"Less", Int(5)}, {"Other", Int(8)}, {"Flags", Int(5)},
-            {"Two", Float(-1.0)}, {"Read", Int(3)}
+            {"Two", Float(-1.0)}, {"Read", Int(3)}, {"ProductSum", Float(13.0)}
         };
         for (const Case& c : cases)
             Check(Same(Invoke(runtime, instance, c.name), c.expected), std::string(c.name) + " group result");
