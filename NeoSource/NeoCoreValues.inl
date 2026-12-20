@@ -10,7 +10,7 @@ struct ValueAccess
     static void SetVector(NeoScript::BoundaryValue& value, int count, const float* components)
     {
         if (count == 2) value.SetInlineVec(components[0], components[1]);
-        else value.SetVecType(count);
+        else { value.SetVecType(count); std::memcpy(static_cast<void*>(std::addressof(value)), components, count * sizeof(float)); }
     }
     static bool WorkerAlive(NeoScript::RuntimeImpl& runtime, std::uint32_t id)
     {
@@ -88,7 +88,7 @@ bool UsableFunction(const ValuePtr& value, NeoScript::INeoVMWorker* target = nul
             if ((target && target->GetWorkerID() != current->_closure->_ownerWorkerId) ||
                 !ValueAccess::WorkerAlive(*value->runtime, current->_closure->_ownerWorkerId)) return false;
             if (visited.insert(current->_closure).second)
-                for (size_t i = 0; i < current->_closure->_captures.size(); ++i) pending.push_back(current->_closure->Capture(i));
+                for (size_t i = 0; i < current->_closure->CaptureCount(); ++i) pending.push_back(current->_closure->Capture(i));
             break;
         default: break;
         }
@@ -163,10 +163,7 @@ ValuePtr MakeValue(NeoScript::IRuntime& runtime, const ValueData& data, const st
     case ValueKind::Vector2: ValueAccess::SetVector(value, 2, data.vector); break;
     case ValueKind::Vector3:
     case ValueKind::Vector4:
-        value._vec = result->vm->VecAlloc();
         ValueAccess::SetVector(value, data.kind == ValueKind::Vector3 ? 3 : 4, data.vector);
-        value._vec->_refCount = 1;
-        std::copy(data.vector, data.vector + 4, value._vec->v);
         break;
     default: return ValuePtr();
     }

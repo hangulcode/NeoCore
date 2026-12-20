@@ -137,13 +137,11 @@ void INeoVMWorker::Var_SetVec3(ValueRef d, float x, float y, float z)
 }
 void INeoVMWorker::Var_SetVec4(ValueRef d, float x, float y, float z, float w)
 {
-	VecInfo* p = VecStoreFor(d, 4);
-	p->v[0] = x; p->v[1] = y; p->v[2] = z; p->v[3] = w;
+	StoreVector(d, 4, x, y, z, w);
 }
 void INeoVMWorker::Var_SetQuat(ValueRef d, float w, float x, float y, float z)
 {
-	VecInfo* p = VecStoreFor(d, 4);
-	p->v[0] = w; p->v[1] = x; p->v[2] = y; p->v[3] = z;
+	StoreVector(d, 4, w, x, y, z);
 }
 
 int& GetModuleRefCount(ValueRef p)
@@ -184,7 +182,7 @@ CNeoVMWorker::~CNeoVMWorker()
 	if (_pProgram && m_pVarGlobal_Pointer)
 	{
 		for (const SlotLayout& slot : _pProgram->globalStorage)
-			ReleaseByPolicy(m_pVarGlobal_Pointer + slot.slot, PolicyOf(slot.kind));
+			ReleaseByPolicy(m_pVarGlobal_Pointer + _pProgram->GlobalCell(slot.slot), PolicyOf(slot.kind));
 		for (int i = -1; i < _pProgram->header._iStaticVarCount; ++i)
 			Var_Release(ValueRef(m_pVarGlobal_Pointer + i, m_pGlobalTypes + i));
 	}
@@ -438,12 +436,12 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, i
 	// 상수 개수가 늘어도 전역 번호/한도는 바뀌지 않는다. static 은 프로그램 서술자에서
 	// 이 VM 의 할당자로 실체화한다 (StringInfo 는 VM 별 풀 소유라 공유 불가).
 	const int staticCount = pProgram->header._iStaticVarCount;
-	const int iMaxVar = pProgram->GetGlobalSlotCount();
+	const int iMaxVar = static_cast<int>(pProgram->globalCellTypes.size());
 	m_sVarGlobal.clear();
 	m_sVarGlobal.resize(iMaxVar);
-	m_pVarGlobal_Pointer = m_sVarGlobal.data() + pProgram->ConstantBase();
+	m_pVarGlobal_Pointer = m_sVarGlobal.data() + pProgram->globalCells.Size();
 	// 전역 뷰가 원소를 바로 가리키는 읽기 전용 사본이다. 값으로 쓸 때는 SlotType_G가 비트를 벗긴다.
-	m_pGlobalTypes = pProgram->globalTypes.ReadOnlyData() + pProgram->ConstantBase();
+	m_pGlobalTypes = pProgram->globalCellTypes.ReadOnlyData() + pProgram->globalCells.Size();
 	// 전역은 모두 0(숫자 0, null 참조)에서 시작한다. 선언 초기화는 전역 초기화 함수가 한다.
 
 	for (int i = 0; i < staticCount; i++)
@@ -572,7 +570,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 				}
 				if (name) length = AppendDiagnostic(frame, capacity, length, "%s%s:", argIndex ? ", " : "", name);
 				else length = AppendDiagnostic(frame, capacity, length, "%sarg%d:", argIndex ? ", " : "", argIndex + 1);
-				const int slot = stackBase + 1 + argIndex;
+				const int slot = stackBase + fun.cells[1 + argIndex];
 				const bool valid = slot >= 0 && slot < (int)m_pVarStack_Base->size();
 				length = AppendDiagnostic(frame, capacity, length, "%s", valid
 					? GetDataType(ValueRef(m_pVarStackData + slot, fun._slotTypes[1 + argIndex]).GetType()).c_str() : "out_of_range");
@@ -950,9 +948,7 @@ void CNeoVMWorker::ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* windo
 	{
 		if (keepMask != 0 && i >= 1 && i <= 32 && (keepMask & (1u << (i - 1)))) continue;
 		const StoragePolicy policy = static_cast<StoragePolicy>(plan.policies[i]);
-		if (policy == StoragePolicy::Vec) ReleaseKnownStorage<VAR_VEC3>(GetVM(), window + i);
-		else if (PolicyOwns(policy)) ReleaseByPolicy(window + i, policy);
-		else window[i]._int = 0;
+		if (PolicyOwns(policy)) ReleaseByPolicy(window + plan.cells[i], policy);
 	}
 }
 
@@ -972,9 +968,10 @@ NEOS_NOINLINE void CNeoVMWorker::ReleaseFrameOwned(const SFunctionTable& fun, in
 		// 빈 슬롯(아직 쓰지 않은 임시, 소유권을 넘긴 값)은 놓을 것이 없다. payload 0은 모든 소유 정책에서 null이고
 		// 숫자 슬롯은 어차피 보지 않는다. 조기 반환에서는 소유 슬롯 대부분이 비어 있어 슬롯마다 정책 분기 함수를
 		// 부르던 비용이 비교 한 번이 된다.
-		if (slots[i]._int == 0) continue;
+		VarInfo* slot = slots + fun.cells[i];
+		if (slot->_int == 0) continue;
 		const StoragePolicy policy = SlotInfoPolicy(info[i]);
-		if (policy != StoragePolicy::Payload) ReleaseByPolicy(slots + i, policy);
+		if (PolicyOwns(policy)) ReleaseByPolicy(slot, policy);
 	}
 }
 
@@ -986,7 +983,7 @@ void CNeoVMWorker::ReleaseByPolicy(VarInfo* slot, StoragePolicy policy)
 	case StoragePolicy::Payload:
 	case StoragePolicy::Boxed: return;
 	case StoragePolicy::String: ReleaseKnownStorage<VAR_STRING>(vm, slot); return;
-	case StoragePolicy::Vec: ReleaseKnownStorage<VAR_VEC3>(vm, slot); return;
+	case StoragePolicy::Vec: return;
 	case StoragePolicy::Native: ReleaseKnownStorage<VAR_FP_NATIVE>(vm, slot); return;
 	case StoragePolicy::Array: ReleaseKnownStorage<VAR_ARRAY>(vm, slot); return;
 	case StoragePolicy::Map: ReleaseKnownStorage<VAR_MAP>(vm, slot); return;
@@ -1011,7 +1008,7 @@ void CNeoVMWorker::CopyByPolicy(VarInfo* target, const VarInfo* source, StorageP
 	case StoragePolicy::Payload:
 	case StoragePolicy::Boxed: *target = *source; return;
 	case StoragePolicy::String: CopyKnownStorage<VAR_STRING>(vm, target, source); return;
-	case StoragePolicy::Vec: CopyKnownStorage<VAR_VEC3>(vm, target, source); return;
+	case StoragePolicy::Vec: CopyWide(target, source); return;
 	case StoragePolicy::Native: CopyKnownStorage<VAR_FP_NATIVE>(vm, target, source); return;
 	case StoragePolicy::Array: CopyKnownStorage<VAR_ARRAY>(vm, target, source); return;
 	case StoragePolicy::Map: CopyKnownStorage<VAR_MAP>(vm, target, source); return;
@@ -1049,8 +1046,6 @@ NEOS_FORCEINLINE void CNeoVMWorker::ReleaseKnownStorage(CNeoVM* vm, VarInfo* val
     switch (Type)
     {
     case VAR_STRING: if (value->_str && --value->_str->_refCount <= 0) vm->FreeString(ValueRef(value, Type)); break;
-    case VAR_VEC3:
-    case VAR_VEC4: if (value->_vec && --value->_vec->_refCount <= 0) vm->FreeVec(value->_vec); break;
     case VAR_FP_NATIVE: if (value->_fpNative && --value->_fpNative->_refCount <= 0) vm->FreeFunctionProperty(value->_fpNative); break;
     case VAR_ARRAY: if (value->_array && --value->_array->_refCount <= 0) vm->FreeArray(value->_array); break;
     case VAR_MAP: ReleaseStorageContainer<Type>(vm, value->_tbl, value); break;
@@ -1071,8 +1066,6 @@ NEOS_FORCEINLINE void CNeoVMWorker::CopyKnownStorage(CNeoVM* vm, VarInfo* target
     switch (Type)
     {
     case VAR_STRING: if (copy._str) ++copy._str->_refCount; break;
-    case VAR_VEC3:
-    case VAR_VEC4: if (copy._vec) ++copy._vec->_refCount; break;
     case VAR_FP_NATIVE: if (copy._fpNative) ++copy._fpNative->_refCount; break;
     case VAR_ARRAY: if (copy._array) ++copy._array->_refCount; break;
     case VAR_MAP: if (copy._tbl) ++copy._tbl->_refCount; break;
@@ -1089,7 +1082,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::CopyKnownStorage(CNeoVM* vm, VarInfo* target
 // 호스트가 준 태그 있는 값을 피호출자의 인자 슬롯에 넣는다. 선언 타입과 다른 값은 거부한다.
 bool CNeoVMWorker::StoreArgument(const SFunctionTable& fun, int base, int index, ValueRef value)
 {
-	VarInfo* slot = (m_pVarStackData + (base + 1 + index));
+	VarInfo* slot = (m_pVarStackData + (base + fun.cells[1 + index]));
 	const VAR_TYPE declared = fun._slotTypes[1 + index];
 	const VAR_TYPE actual = value ? value.GetType() : VAR_NONE;
 	if (declared == VAR_NONE)
@@ -1477,7 +1470,7 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			closureValue->_closure == nullptr || closureValue->_closure->_funIndex != iFunctionID ||
 			closureValue->_closure->_ownerWorkerId != GetWorkerID() ||
 			iFunctionID < 0 || iFunctionID >= (int)Functions().size() ||
-			closureValue->_closure->_captures.size() != Functions()[iFunctionID]._captures.size()))
+			closureValue->_closure->CaptureCount() != Functions()[iFunctionID]._captures.size()))
 			return NEOEXEC_ERROR;
 		// Native arguments remain live throughout reentry, including while the
 		// child Invocation is alive. Child locals must not reuse that window.
@@ -1577,7 +1570,7 @@ bool	CNeoVMWorker::Setup(int iFunctionID, std::vector<BoundaryValue>& _args)
 	if (!EnsureStackRange(_iSP_Vars, fun._stackSlotCount - 1))
 		return false;
 	// 호스트 진입 프레임은 깨끗한 구간에서 시작한다. 인자 슬롯도 비운 뒤 채운다.
-	memset((m_pVarStackData + (_iSP_Vars)), 0, sizeof(VarInfo) * fun._localAddCount);
+	memset((m_pVarStackData + (_iSP_Vars)), 0, sizeof(VarInfo) * fun.frameCells);
 	EnterFrame(iFunctionID, _iSP_Vars);
 	_activePlan = nullptr;
 
@@ -1585,7 +1578,7 @@ bool	CNeoVMWorker::Setup(int iFunctionID, std::vector<BoundaryValue>& _args)
 
 //	_iSP_Vars = 0;// _header._iStaticVarCount;
 	SetStackPointer(_iSP_Vars);
-	_iSP_VarsMax = _iSP_Vars + fun._localAddCount;
+	_iSP_VarsMax = _iSP_Vars + fun.frameCells;
 	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
 		_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
 
@@ -2028,9 +2021,9 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 		out.value = buf;
 		if (!shared && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH)
 		{
-			std::vector<VarInfo>& captures = pVar->_closure->_captures;
-			const int childCount = (int)std::min<size_t>(captures.size(), NEO_DEBUG_MAX_COLLECTION_ITEMS);
-			out.children.reserve(childCount + (captures.size() > (size_t)childCount ? 1 : 0));
+			const size_t captureCount = pVar->_closure->CaptureCount();
+			const int childCount = (int)std::min<size_t>(captureCount, NEO_DEBUG_MAX_COLLECTION_ITEMS);
+			out.children.reserve(childCount + (captureCount > (size_t)childCount ? 1 : 0));
 			for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 			{
 				NeoDebugVariable child;
@@ -2038,12 +2031,12 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				NeoDebugFormatValue(pVar->_closure->Capture(i), child, budget, collectionDepth + 1, true);
 				out.children.push_back(std::move(child));
 			}
-			if (out.children.size() < captures.size())
+			if (out.children.size() < captureCount)
 			{
 				NeoDebugVariable more;
 				more.name = "...";
 				more.type = "omitted";
-				more.value = std::to_string(captures.size() - out.children.size()) + " more captures";
+				more.value = std::to_string(captureCount - out.children.size()) + " more captures";
 				out.children.push_back(std::move(more));
 			}
 		}
@@ -2158,12 +2151,12 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 			var.stackIndex = slot;
 			var.scope = NeoCore::DebugVariableScope::Global;
 			var.name = name;
-			NeoDebugFormatValue(GetVarPtr_G(static_cast<short>(slot)), var, budget);
+			NeoDebugFormatValue(GetVarPtr_G(static_cast<short>(_pProgram->GlobalCell(slot))), var, budget);
 		}
 		else
 		{
 			if (slot >= total) return;
-			const int index = frame.stackBase + slot;
+			const int index = frame.stackBase + (layout ? layout->cells[slot] : slot);
 			if (index < 0 || index >= (int)m_pVarStack_Base->size()) return;
 			var.stackIndex = index;
 			var.scope = slot > 0 && slot <= frame.argsCount ? NeoCore::DebugVariableScope::Argument : NeoCore::DebugVariableScope::Local;
@@ -2595,14 +2588,15 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 				_activePlan = &m_pFunction->_calls[OP.n1];
 				VarInfo* window = m_pVarStackData + _iSP_VarsMax;
 				window[0]._int = 0;
+				VarInfo* target = window + _activePlan->cells[1];
 				const SVMOperation* copies = _pCodeCurrent;
 				_pCodeCurrent += OP.n2;
 				unsigned vectors = OP.n3;
 				for (int i = 1; i <= OP.n2; ++i, vectors >>= 1)
 				{
-					const VarInfo value = *GetVarRaw2(copies[i - 1]);
-					if ((vectors & 1) && value._vec) ++value._vec->_refCount;
-					window[i] = value;
+					const VarInfo* source = GetVarRaw2(copies[i - 1]);
+					if (vectors & 1) { CopyWide(target, source); target += 2; }
+					else *target++ = *source;
 				}
 			}
 			else SelectCallPlan(OP.n1);
@@ -2992,7 +2986,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 				return false;
 			// 새 컨텍스트의 프레임 구간을 비우고 배치를 고른다. 인자는 부모의 호출 창에서 복사한다.
 			// 부모 창은 부모가 다시 실행될 때 놓는다(StopCoroutine).
-			memset(&m_pCur->m_sVarStack[0], 0, sizeof(VarInfo) * fun._localAddCount);
+			memset(&m_pCur->m_sVarStack[0], 0, sizeof(VarInfo) * fun.frameCells);
 			EnterFrame(m_pCur->_fun_index, 0);
 			_activePlan = nullptr;
 			const CallStoragePlan* resumePlan = pPre->_info._activePlan;
@@ -3000,12 +2994,12 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 			{
 				const VAR_TYPE given = resumePlan != nullptr && 2 + i < (int)resumePlan->types.size()
 					? resumePlan->types[2 + i] : VAR_NONE;
-				Move(ValueRef(&m_pCur->m_sVarStack[i + 1], fun._slotTypes[1 + i]),
-					ValueRef(&pPre->m_sVarStack[i + argSP_Vars + 2], given));
+				Move(ValueRef(&m_pCur->m_sVarStack[fun.cells[1 + i]], fun._slotTypes[1 + i]),
+					ValueRef(&pPre->m_sVarStack[argSP_Vars + (resumePlan ? resumePlan->cells[i + 2] : i + 2)], given));
 			}
 			SetCodePtr(fun._codePtr);
 			_iSP_Vars = 0;// iSP_VarsMax;
-			_iSP_VarsMax = _iSP_Vars + fun._localAddCount;
+			_iSP_VarsMax = _iSP_Vars + fun.frameCells;
 			_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
 			// 첫 재개의 캡처 슬롯도 부모가 아닌 새 코루틴 프레임을 가리켜야 한다.
 			SetStackPointer(_iSP_Vars);
@@ -3013,7 +3007,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 			{
 				ClosureInfo* closure = m_pCur->_function._closure;
 				if (closure == nullptr || closure->_funIndex != m_pCur->_fun_index ||
-					closure->_captures.size() != fun._captures.size())
+					closure->CaptureCount() != fun._captures.size())
 					return false;
 				LoadClosureCaptures(closure, _iSP_Vars);
 				++closure->_refCount;
@@ -3082,7 +3076,7 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, in
 		return nullptr;
 	const SFunctionTable& fun = Functions()[closure->_funIndex];
 	const int base = _iSP_Vars_Max2;
-	if (argc != fun._argsCount || closure->_captures.size() != fun._captures.size() ||
+	if (argc != fun._argsCount || closure->CaptureCount() != fun._captures.size() ||
 		!EnsureStackRange(base, fun._stackSlotCount - 1))
 		return nullptr;
 	NativeCallerClosure caller(*this);
@@ -3115,10 +3109,10 @@ bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, i
 	SetCodePtr(fun._codePtr);
 	_iSP_Vars = base;
 	SetStackPointer(_iSP_Vars);
-	memset((m_pVarStackData + (base)), 0, sizeof(VarInfo) * fun._localAddCount);
+	memset((m_pVarStackData + (base)), 0, sizeof(VarInfo) * fun.frameCells);
 	EnterFrame(functionIndex, base);
 	_activePlan = nullptr;
-	_iSP_VarsMax = base + fun._localAddCount;
+	_iSP_VarsMax = base + fun.frameCells;
 	if (_iSP_Vars_Max2 < base + fun._stackSlotCount)
 		_iSP_Vars_Max2 = base + fun._stackSlotCount;
 	for (int i = 0; i < argc; ++i)
@@ -3184,7 +3178,7 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 		SetError(RTE_CALL_ARG_COUNT);
 		return;
 	}
-	if (closure->_captures.size() != fun._captures.size() ||
+	if (closure->CaptureCount() != fun._captures.size() ||
 		!EnsureStackRange(_iSP_VarsMax, fun._stackSlotCount - 1))
 	{
 		SetError(RTE_CALL_INVALID);
@@ -3221,7 +3215,7 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 	// 인자는 호출자가 창에 넣었고 이제 피호출자 프레임의 것이다. 창 계획은 소비됐다.
 	EnterFrame(closure->_funIndex, _iSP_Vars);
 	_activePlan = nullptr;
-	_iSP_VarsMax = _iSP_Vars + fun._localAddCount;
+	_iSP_VarsMax = _iSP_Vars + fun.frameCells;
 	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
 		_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
 
@@ -3251,15 +3245,15 @@ void CNeoVMWorker::SyncMutableClosureCaptures(ClosureInfo* closure, int stackBas
 	const size_t plainCount = layout.plainCount;
 	for (size_t i = 0; i < plainCount; ++i)
 	{
-		if (Publish) box[slots[i].capture] = frame[slots[i].slot];
-		else frame[slots[i].slot] = box[slots[i].capture];
+		if (Publish) box[layout.cells[slots[i].capture]] = frame[fun.cells[slots[i].slot]];
+		else frame[fun.cells[slots[i].slot]] = box[layout.cells[slots[i].capture]];
 	}
 	for (size_t i = plainCount; i < count; ++i)
 	{
 		const ClosureCaptureLayout::MutableSlot entry = slots[i];
 		const u16 index = entry.capture;
-		ValueRef local(frame + entry.slot, fun._slotTypes[entry.slot]);
-		ValueRef saved(box + index, layout.types[index]);
+		ValueRef local(frame + fun.cells[entry.slot], fun._slotTypes[entry.slot]);
+		ValueRef saved(box + layout.cells[index], layout.types[index]);
 		if (Publish)
 		{
 			if (local.IsContainerType()) closure->_cycleState._mayContainContainerChild = true;
@@ -3297,7 +3291,7 @@ void CNeoVMWorker::LoadClosureCaptures(ClosureInfo* closure, int stackBase)
 	for (size_t i = 0; i < fun._captures.size(); ++i)
 	{
 		const int slot = fun._captures[i].second;
-		Move(ValueRef(m_pVarStackData + stackBase + slot, fun._slotTypes[slot]), closure->Capture(i));
+		Move(ValueRef(m_pVarStackData + stackBase + fun.cells[slot], fun._slotTypes[slot]), closure->Capture(i));
 	}
 }
 
@@ -3326,18 +3320,18 @@ void CNeoVMWorker::StoreReturningClosureCaptures(ClosureInfo* closure, int stack
 	if (varStack == nullptr || stackBase < 0)
 		return;
 	const SFunctionTable& fun = Functions()[closure->_funIndex];
-	if (closure->_captures.size() != fun._captures.size())
+	if (closure->CaptureCount() != fun._captures.size())
 		return;
 	for (size_t i = 0; i < fun._captures.size(); ++i)
 	{
-		const int sourceIndex = stackBase + fun._captures[i].second;
+		const int sourceIndex = stackBase + fun.cells[fun._captures[i].second];
 		if (sourceIndex < 0 || sourceIndex >= (int)varStack->size())
 			return;
 	}
 	bool mayContainContainerChild = false;
 	for (size_t i = 0; i < fun._captures.size(); ++i)
 	{
-		ValueRef source(&(*varStack)[stackBase + fun._captures[i].second], fun._slotTypes[fun._captures[i].second]);
+		ValueRef source(&(*varStack)[stackBase + fun.cells[fun._captures[i].second]], fun._slotTypes[fun._captures[i].second]);
 		// 반환값 원본은 호출자가 읽을 때까지 보존하고, 나머지 슬롯의 소유권은 보관함에 넘긴다.
 		if (source.IsContainerType())
 			mayContainContainerChild = true;

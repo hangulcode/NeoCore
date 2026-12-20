@@ -145,11 +145,9 @@ enum VAR_TYPE : u8
 	VAR_VEC,
 
 	// =====================================================================
-	// 여기부터 alloc 타입 — IsAllocType() == (_type >= VAR_STRING)
+	// 문자열과 VAR_FP_NATIVE 이후는 참조 타입이다.
 	//
-	// 풀에서 받아 refcount 로 공유하는 객체다. 대입/해제마다 참조 카운트를 만져야 하므로
-	// 경계 판정이 핫패스에 들어간다. 그래서 "구간의 시작" 한 번 비교로 끝나도록 배치
-	// 순서 자체가 계약이다. 새 타입은 반드시 알맞은 구간의 **끝**에 추가한다.
+	// 이미지 타입 번호를 유지한다. 참조 여부는 IsOwnedType으로 판단한다.
 	//
 	// [이 열거 순서를 바꾸면 반드시 함께 할 일]
 	// VAR_TYPE 을 대상으로 하는 **모든 switch 의 case 순서**도 같은 순서로 맞춰야 한다.
@@ -162,7 +160,7 @@ enum VAR_TYPE : u8
 	// 순환 참조의 당사자가 될 수 없고, 해제가 다른 객체로 내려가지 않는다.
 	VAR_STRING,
 
-	// 3·4성분 벡터와 쿼터니언은 풀 저장소를 공유하고 쓰기 시 복제한다.
+	// 이미지의 문자열 타입 번호를 유지한다. 아래 두 벡터는 참조가 아닌 두 슬롯짜리 값이다.
 	VAR_VEC3,
 	VAR_VEC4,
 
@@ -170,8 +168,8 @@ enum VAR_TYPE : u8
 	// _pUserData 는 호스트 소유의 불투명 포인터라 VM 관점에서는 리프다.
 	VAR_FP_NATIVE,
 
-	// 밀집 배열. bool/int/float/Vector2/3/4 중 한 형식만 담는다. 벡터 자식은
-	// 리프라 순환 추적 대상이 아니다. List와 같은 참조 의미론(대입 뒤 같은 저장소 공유)을 쓴다.
+	// 밀집 배열. bool/int/float/Vector2/3/4 중 한 형식만 담는다. 벡터는 직접 저장한다.
+	// List와 같은 참조 의미론(대입 뒤 같은 저장소 공유)을 쓴다.
 	VAR_ARRAY,
 
 	// =====================================================================
@@ -201,7 +199,7 @@ enum VAR_TYPE : u8
 };
 
 // 배치 계약을 코드로 고정한다. IsAllocType()/IsContainerType() 이 단일 비교인 근거가
-// 순전히 열거 순서라서, 주석만 두면 다음 사람이 구간 사이에 새 타입을 끼워 넣는다.
+// 이미지에 기록되는 문자열 번호와 참조 타입 구간을 유지한다.
 // 새 타입은 반드시 해당 구간의 **끝**에 추가할 것.
 static_assert(VAR_ARRAY + 1 == VAR_MAP, "VAR_TYPE: 리프 alloc 구간 바로 뒤에 컨테이너 구간이 와야 한다");
 static_assert(VAR_VEC + 1 == VAR_STRING, "VAR_VEC must remain non-owning");
@@ -217,7 +215,6 @@ struct SNeoVMAllocStats
 	int modules = 0;
 	int asyncs = 0;
 	int closures = 0;
-	int vectors = 0;
 	int arrays = 0;
 	// VM이 풀 밖에서 직접 보유하는 가변 buffer의 논리적 바이트 합계. 현재는 ArrayInfo
 	// 원소 payload가 기여하며, 이후 같은 종류의 저장소도 이 카운터에 합산한다.
@@ -244,9 +241,8 @@ struct SetInfo;
 struct AsyncInfo;
 struct MapNode;
 struct SetNode;
-struct VecInfo;
 
-// system.array의 원소 형식. bool은 비트, int/float은 원시 배열, 벡터는 BoundaryValue 원소로 저장한다.
+// system.array의 원소 형식. bool은 비트, int/float은 원시 배열, 벡터는 원소당 한두 슬롯에 저장한다.
 enum class NeoArrayElementType : u8
 {
 	Bool,
@@ -319,6 +315,31 @@ struct CollectionIterator
 #pragma pack()
 
 // 실행 슬롯은 값 8바이트만 보관한다. 타입과 수명은 소유 프레임·컨테이너의 고정 서술자에 있다.
+// Vector3·Vector4·Quaternion은 연속 두 슬롯, 나머지 값은 한 슬롯을 사용한다.
+NEOS_FORCEINLINE bool IsWideVector(VAR_TYPE type) { return type == VAR_VEC3 || type == VAR_VEC4; }
+NEOS_FORCEINLINE int SlotWidth(VAR_TYPE type) { return 1 + static_cast<int>(IsWideVector(type)); }
+NEOS_FORCEINLINE bool IsOwnedType(VAR_TYPE type) { return type == VAR_STRING || type >= VAR_FP_NATIVE; }
+
+// 이미지와 디버거는 논리 슬롯 번호를 유지한다. 실행 시에는 로더가 계산한 셀 오프셋을 쓴다.
+struct CellLayout
+{
+    std::vector<int> offsets;
+    template<class Types>
+    void Build(const Types& types, size_t count)
+    {
+        offsets.resize(count + 1);
+        int cells = 0;
+        for (size_t i = 0; i < count; ++i)
+        {
+            offsets[i] = cells;
+            cells += SlotWidth(types[i]);
+        }
+        offsets[count] = cells;
+    }
+    int operator[](size_t i) const { return offsets[i]; }
+    int Size() const { return offsets.back(); }
+};
+
 struct VarInfo
 {
 	union
@@ -338,7 +359,7 @@ struct VarInfo
 		AsyncInfo*	_async;
 		ClosureInfo*	_closure;
 		CollectionIterator	_it;
-		VecInfo*	_vec; // 3·4성분 벡터의 공유 저장소
+
 		float _vecXY[2]; // 2성분 벡터는 값 영역 안에 직접 보관한다.
 		ArrayInfo*	_array; // VAR_ARRAY 밀집 원시 배열
 		VarInfo* _ref; // VAR_REF: never stored in script values
@@ -348,11 +369,21 @@ struct VarInfo
 };
 static_assert(sizeof(VarInfo) == 8, "VM payload must be exactly eight bytes");
 
-// 호스트 호출·컴파일 상수·GC 작업 항목처럼 독립된 값 경계에서만 타입을 함께 보관한다.
+// 두 슬롯의 바이트를 통째로 옮긴다. 16바이트 정렬이나 float[4] 별칭을 가정하지 않는다.
+NEOS_FORCEINLINE void CopyWide(VarInfo* dst, const VarInfo* src)
+{
+    // 원본을 먼저 읽으면 자기 대입과 겹치는 범위 모두 같은 코드로 처리한다.
+    unsigned char bytes[2 * sizeof(VarInfo)];
+    std::memcpy(bytes, src, sizeof(bytes));
+    std::memcpy(static_cast<void*>(dst), bytes, sizeof(bytes));
+}
+
+// 호스트 호출·컴파일 상수·GC 작업 항목처럼 독립된 값 경계에서만 타입과 최대 두 슬롯을 함께 보관한다.
 struct BoundaryValue : VarInfo
 {
 	friend class ValueRef;
 private:
+    VarInfo _upper;
 	VAR_TYPE	_type;
 	NEOS_FORCEINLINE void SetType(VAR_TYPE t) { _type = t; }
 	NEOS_FORCEINLINE void SetVecType(int count) { _type = count == 2 ? VAR_VEC : count == 3 ? VAR_VEC3 : VAR_VEC4; }
@@ -390,7 +421,7 @@ public:
 	// 풀 객체 + refcount 를 쓰는 타입인가. 대입/해제 때 참조 카운트를 만져야 하는지 판정.
 	NEOS_FORCEINLINE bool IsAllocType()
 	{
-		return ((_type >= VAR_STRING));
+		return IsOwnedType(_type);
 	}
 	// alloc 타입 중 **다른 alloc 객체를 자식으로 들 수 있는가**.
 	// 참이면 순환 참조의 당사자가 될 수 있고, 해제가 자식으로 내려간다.
@@ -532,7 +563,7 @@ public:
         const VAR_TYPE type = DeclaredType();
         if (type < VAR_FUN_NATIVE) return type;
         if (type >= ObjectIdStorageType()) return StorageIdentityType(type);
-        if (!IsBoundary() && (type >= VAR_STRING || type == VAR_FUN_NATIVE) && value_->_int == 0) return VAR_NONE;
+        if (!IsBoundary() && (IsOwnedType(type) || type == VAR_FUN_NATIVE) && value_->_int == 0) return VAR_NONE;
         return type;
     }
     // 함수 슬롯은 같은 정적 함수 타입 안에서 이름 함수 ID와 캡처 포인터를 표현하고, 객체 ID 슬롯은 0을 null로 본다.
@@ -552,10 +583,15 @@ public:
             (DeclaredType() == ObjectIdStorageType() && type == VAR_INT) ||
             (DeclaredType() == CallableStorageType() && (type == VAR_FUN || type == VAR_CLOSURE)));
     }
-    NEOS_FORCEINLINE void ClearType() const { value_->_int = 0; if (IsBoundary()) *type_ = VAR_NONE; }
+    NEOS_FORCEINLINE void ClearType() const
+    {
+        value_->_int = 0;
+        if (IsBoundary()) *type_ = VAR_NONE;
+        else if (IsWideVector(DeclaredType())) value_[1]._int = 0;
+    }
     void SetVecType(int count) const { SetType(count == 2 ? VAR_VEC : count == 3 ? VAR_VEC3 : VAR_VEC4); }
     void SetInlineVec(float x, float y) const { SetVecType(2); value_->_vecXY[0] = x; value_->_vecXY[1] = y; }
-    NEOS_FORCEINLINE bool IsAllocType() const { return GetType() >= VAR_STRING; }
+    NEOS_FORCEINLINE bool IsAllocType() const { return IsOwnedType(GetType()); }
     NEOS_FORCEINLINE bool IsContainerType() const { return GetType() >= VAR_MAP; }
     NEOS_FORCEINLINE bool IsNumber() const { return GetType() == VAR_INT || GetType() == VAR_FLOAT; }
     bool IsVector() const { return VectorComponentCount() != 0; }
@@ -581,6 +617,7 @@ public:
         SetType(type);
         if (type == VAR_NONE) value_->_int = 0;
         else if (type == VAR_FUN) SetFunctionIndex(source.FunctionIndex());
+        else if (IsWideVector(type)) CopyWide(value_, source.value_);
         else *value_ = *source.value_;
     }
     class Element;
@@ -596,7 +633,10 @@ public:
 };
 inline ValueRef::Element ValueRef::operator*() const { return Element(*this); }
 inline BoundaryValue::BoundaryValue(ValueRef value) : VarInfo(*value.Data()), _type(value.GetType())
-{ if (_type == VAR_FUN) { _int = 0; _fun_index = value.FunctionIndex(); } }
+{
+    if (IsWideVector(_type)) CopyWide(this, value.Data());
+    else if (_type == VAR_FUN) { _int = 0; _fun_index = value.FunctionIndex(); }
+}
 // 고정 슬롯(선언 타입 payload)을 함수 슬롯 표현까지 풀어 경계 값으로 복사한다.
 inline BoundaryValue BoundaryFromSlot(const VarInfo* slot, VAR_TYPE declared)
 { return BoundaryValue(ValueRef(const_cast<VarInfo*>(slot), declared)); }
@@ -613,7 +653,7 @@ inline bool ValueRef::ListFindFloat(int index, NS_FLOAT& v) const { BoundaryValu
 inline bool ValueRef::SetListIndexer(VMHash<int>* indexer) const { BoundaryValue b(*this); return b.SetListIndexer(indexer); }
 
 // 경계 값의 태그는 일반 VM 슬롯의 크기에 포함되지 않는다.
-static_assert(sizeof(BoundaryValue) == 16, "BoundaryValue must remain 16 bytes");
+static_assert(sizeof(BoundaryValue) == 24, "Two cells and a boundary tag");
 // 뷰는 값 포인터와 타입 바이트 포인터뿐이다. 멤버를 더하면 인라인된 경계 연산마다 복사와 스필이 늘어난다.
 static_assert(sizeof(ValueRef) == 2 * sizeof(void*), "ValueRef must stay two pointers");
 static_assert(VAR_CLOSURE < NEOS_TYPE_READONLY, "VAR_TYPE values must leave the read-only bit clear");
@@ -721,7 +761,7 @@ public:
 protected:
 	// 공유 중인 리프/비순환 list는 full release dispatcher를 거치지 않고
 	// refcount만 내린다. false면 마지막 참조 또는 순환 후보라 fallback한다.
-	NEOS_FORCEINLINE bool Var_ReleaseVecFast(ValueRef d);
+
 	NEOS_FORCEINLINE bool Var_ReleaseStringFast(ValueRef d);
 	NEOS_FORCEINLINE bool Var_ReleaseListFast(ValueRef d);
 	NEOS_FORCEINLINE bool Var_ReleaseArrayFast(ValueRef d);
@@ -855,7 +895,7 @@ public:
 	void Var_SetFloat(ValueRef d, NS_FLOAT v);
 	void Var_SetBool(ValueRef d, bool v);
 	// 3·4성분 저장소는 단독 소유일 때 재사용한다. 2성분은 StoreVector가 직접 저장한다.
-	VecInfo*	VecStoreFor(ValueRef d, int dimension);
+
 	void StoreVector(ValueRef d, int count, float x, float y, float z, float w);
 	float&	WritableVectorComponent(ValueRef d, int index);
 	// 외부 setter의 인자 수와 벡터 성분 수는 기존과 같다.

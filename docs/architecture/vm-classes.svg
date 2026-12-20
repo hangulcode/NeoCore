@@ -29,7 +29,7 @@
   <rect class="cls" x="270" y="20" width="310" height="138" rx="8"/>
   <rect class="head" x="271" y="21" width="308" height="26" rx="7"/>
   <text class="t" x="282" y="39">CNeoVM</text>
-  <text class="m" x="282" y="66">pools: StringInfo VecInfo ListInfo MapInfo</text>
+  <text class="m" x="282" y="66">pools: StringInfo ListInfo MapInfo</text>
   <text class="m" x="282" y="82">SetInfo ArrayInfo ClosureInfo CoroutineInfo</text>
   <text class="m" x="282" y="98">NeoExecContextPool, loaded programs</text>
   <text class="m" x="282" y="114">cycle collector, allocation stats</text>
@@ -77,9 +77,9 @@
   <rect class="cls" x="10" y="420" width="470" height="104" rx="8"/>
   <rect class="head" x="11" y="421" width="468" height="26" rx="7"/>
   <text class="t" x="22" y="439">Value representations</text>
-  <text class="m" x="22" y="466">VarInfo 8 B payload; BoundaryValue = VarInfo + tag</text>
+  <text class="m" x="22" y="466">VarInfo 8 B payload; BoundaryValue = 2 slots + tag</text>
   <text class="m" x="22" y="482">ValueRef { VarInfo* value_; VAR_TYPE* type_ } borrowed view</text>
-  <text class="m" x="22" y="498">heap: StringInfo VecInfo ListInfo MapInfo SetInfo ArrayInfo</text>
+  <text class="m" x="22" y="498">heap: StringInfo ListInfo MapInfo SetInfo ArrayInfo</text>
   <text class="m" x="22" y="514">ClosureInfo AsyncInfo (reference counted, pooled)</text>
 
   <rect class="cls" x="520" y="420" width="470" height="104" rx="8"/>

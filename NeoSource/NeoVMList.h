@@ -12,6 +12,8 @@ enum class ListRole : u8 { Boundary, Sequence, Record, Cell };
 struct RecordLayout
 {
 	std::vector<VAR_TYPE> fields;
+	std::vector<int> offsets;
+	int cells = 0;
 	std::vector<int> owned;
 	std::vector<int> cycleFields;
 };
@@ -40,10 +42,17 @@ struct ListInfo : AllocBase
 	ListLayout _layout;
 	bool IsCell() const { return _layout.role == ListRole::Cell; }
 	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
+	// 일반 목록은 고정 폭, 구조체는 필드별 오프셋을 사용한다. 경계 값은 최대 폭을 확보한다.
+	int Stride() const { return _layout.element == VAR_NONE ? 2 : SlotWidth(_layout.element); }
+	VarInfo* DataAt(int i) const
+	{
+		return _Bucket + (_layout.record ? static_cast<size_t>(_layout.record->offsets[i]) :
+			static_cast<size_t>(i) * Stride());
+	}
 	ValueRef At(int i) const
 	{
-		if (_layout.record) return ValueRef(_Bucket + i, _layout.record->fields[i]);
-		return _tags ? ValueRef::Tagged(_Bucket + i, _tags + i) : ValueRef(_Bucket + i, _layout.element);
+		if (_layout.record) return ValueRef(DataAt(i), _layout.record->fields[i]);
+		return _tags ? ValueRef::Tagged(DataAt(i), _tags + i) : ValueRef(DataAt(i), _layout.element);
 	}
 	bool Accepts(int i, VAR_TYPE type) const
 	{
@@ -68,7 +77,7 @@ struct ListInfo : AllocBase
 	NEOS_FORCEINLINE void InitInlineBucket()
 	{
 		_Bucket = _inlineBucket;
-		_BucketCapa = NEOS_LIST_INLINE_CAP;
+		_BucketCapa = NEOS_LIST_INLINE_CAP / Stride();
 		_itemCount = 0;
 		_tags = !_layout.record && _layout.element == VAR_NONE ? _inlineTags : nullptr;
 		for (int i = 0; i < NEOS_LIST_INLINE_CAP; i++)

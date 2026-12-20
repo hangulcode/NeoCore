@@ -861,7 +861,7 @@ struct AllocStats
     int32_t coroutines = 0;
     int32_t modules = 0;
     int32_t asyncs = 0;
-    int32_t vectors = 0;   // Vector2/3/4/Quaternion 성분 저장소(VecInfo)
+    int32_t vectors = 0;   // 이전 호스트와의 호환용. 인라인 벡터는 항상 0이다.
     int32_t arrays = 0;    // system.array bool/int/float/vector 저장소(ArrayInfo)
     // VM이 풀 밖에서 직접 보유하는 가변 buffer 할당 바이트 합계. 현재는 array의
     // 실제 capacity payload가 기여하며, 이후 같은 종류의 저장소도 이 카운터에 합산한다.

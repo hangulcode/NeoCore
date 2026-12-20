@@ -315,7 +315,7 @@ private:
 		_functionIndex = index;
 		m_pFunction = &fun;
 		// 뷰가 원소를 바로 가리키므로 읽기 전용 비트가 든 사본을 든다. SlotType_L이 비트를 벗긴다.
-		m_pSlotTypes = fun._slotTypes.ReadOnlyData();
+		m_pSlotTypes = fun.cellTypes.ReadOnlyData();
 		if (CHECK_PROFILE && profileEnabled) ProfileRefresh(frameBase);
 	}
 	template<bool CHECK_PROFILE>
@@ -376,15 +376,15 @@ private:
         const CallStoragePlan& selected = m_pFunction->_calls[plan];
         _activePlan = &selected;
         VarInfo* window = m_pVarStackData + _iSP_VarsMax;
-        assert(_iSP_VarsMax + static_cast<int>(selected.types.size()) <= m_iVarStackSize);
-        for (int i = selected.zeroFirst; i < selected.zeroEnd; ++i) window[i]._int = 0;
+        assert(_iSP_VarsMax + selected.cells.Size() <= m_iVarStackSize);
+        for (int i = selected.zeroFirst; i < selected.zeroEnd; ++i) window[selected.cells[i]]._int = 0;
     }
     // 프레임 진입: 소유 슬롯 구간을 0으로 채우고 함수 배치를 고른다. 숫자 슬롯은 선언이 초기화한다.
     template<bool CHECK_PROFILE>
     NEOS_FORCEINLINE void EnterFrame(int functionIndex, const SFunctionTable& fun, int base, bool profileEnabled = false)
     {
-        if (fun._ownedCount)
-            memset(m_pVarStackData + base + 1 + fun._argsCount, 0, sizeof(VarInfo) * fun._ownedCount);
+        if (fun.ownedEnd > fun.ownedBegin)
+            memset(m_pVarStackData + base + fun.ownedBegin, 0, sizeof(VarInfo) * (fun.ownedEnd - fun.ownedBegin));
         SelectFunction<false>(functionIndex, fun, base);
         if (CHECK_PROFILE && profileEnabled) { ProfileRefresh(base); ProfileEntered(functionIndex); }
     }
@@ -413,6 +413,7 @@ private:
     {
         // 원본은 소유권을 넘기고 비워진다. 같은 슬롯이면 할 일이 없다.
         if (target == source) return;
+        if (policy == StoragePolicy::Vec) { CopyWide(target, source); return; }
         if (PolicyOwns(policy)) ReleaseByPolicy(target, policy);
         *target = *source;
         source->_int = 0;
@@ -533,7 +534,7 @@ private:
 
 	// 피연산자의 선언 타입·정책. 종류가 필요한 범용 명령만 배치표를 읽는다.
 	NEOS_FORCEINLINE VAR_TYPE SlotType_G(short n) const { return static_cast<VAR_TYPE>(m_pGlobalTypes[n] & ~NEOS_TYPE_READONLY); }
-	NEOS_FORCEINLINE StoragePolicy SlotPolicy_L(short n) const { return m_pFunction->SlotPolicy(n); }
+	NEOS_FORCEINLINE StoragePolicy SlotPolicy_L(short n) const { return PolicyOfType(m_pFunction->cellTypes[n]); }
 	NEOS_FORCEINLINE StoragePolicy SlotPolicy_G(short n) const { return PolicyOfType(SlotType_G(n)); }
 	NEOS_FORCEINLINE StoragePolicy SlotPolicy1(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N1_LOCAL) ? SlotPolicy_L(OP.n1) : SlotPolicy_G(OP.n1); }
 	NEOS_FORCEINLINE StoragePolicy SlotPolicy3(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N3_LOCAL) ? SlotPolicy_L(OP.n3) : SlotPolicy_G(OP.n3); }
@@ -687,8 +688,13 @@ public:
 		if (_activePlan != nullptr) return _activePlan->types[0];
 		return _functionIndex >= 0 ? _pProgram->functions[_functionIndex]._resultType : VAR_NONE;
 	}
-	NEOS_FORCEINLINE ValueRef GetStack(int idx) { return ValueRef(m_pVarStack_Pointer + idx, idx == 0 ? ReturnSlotType() : PlanType(idx)); }
-	NEOS_FORCEINLINE VarInfo* GetStackFromBase(int idx) { return m_pVarStackData + idx; }
+	NEOS_FORCEINLINE ValueRef GetStack(int idx)
+    {
+        if (_activePlan && idx >= 0 && idx < static_cast<int>(_activePlan->types.size()))
+            return ValueRef(m_pVarStack_Pointer + _activePlan->cells[idx], _activePlan->types[idx]);
+        return ValueRef(m_pVarStack_Pointer + idx, idx == 0 ? ReturnSlotType() : VAR_NONE);
+    }
+    NEOS_FORCEINLINE VarInfo* GetStackFromBase(int idx) { return m_pVarStackData + idx; }
 
 	template<typename T>
 	T read(int idx) { T r; _read(GetStack(idx), r); return r; }
@@ -703,7 +709,7 @@ public:
 		int idx = _pProgram->FindGlobalVar(name);
 		if (!_pProgram->IsGlobalVariable(idx))
 			return nullptr;
-		return GetVarPtr_G(static_cast<short>(idx));
+		return GetVarPtr_G(static_cast<short>(_pProgram->GlobalCell(idx)));
 	}
 
 	ValueRef testCall(int iFID, const BoundaryValue* args, int argc);
@@ -765,12 +771,6 @@ public:
 		{
 		case VAR_STRING:
 			++d->_str->_refCount;
-			break;
-		case VAR_VEC3:
-		case VAR_VEC4:
-			// 짝인 Var_ReleaseInternal / Move_DestNoRelease 는 처리하는데 여기만 빠져 있었다.
-			// alloc 타입은 하나도 빠짐없이 여기 있어야 한다.
-			++d->_vec->_refCount;
 			break;
 		case VAR_FP_NATIVE:
 			++d->_fpNative->_refCount;

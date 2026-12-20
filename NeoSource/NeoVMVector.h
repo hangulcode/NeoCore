@@ -4,50 +4,39 @@
 
 namespace NeoScript
 {
-// 3·4성분 벡터의 공유 저장소. 2성분 벡터만 값 영역 안에 직접 저장한다.
-// Quaternion 은 엔진 컨벤션대로 v[0..3] = w,x,y,z 순서.
-//
-// refcount 로 공유하되 값 의미론을 유지한다 — 대입은 공유(incref)만 하고, 성분을 쓰는
-// 순간(v[i] = x) 공유 중이면 복제한다(copy-on-write). 그래서 `var b = a;` 뒤에 b 를
-// 고쳐도 a 는 그대로다.
-struct VecInfo : AllocBase
+// 호출 경계와 VM 슬롯은 같은 성분 순서를 사용한다. 쿼터니언은 w, x, y, z 순서다.
+inline float BoundaryValue::VectorComponent(int index) const
 {
-	float v[4];
-};
-
-NEOS_FORCEINLINE float BoundaryValue::VectorComponent(int index) const
-{
-	if (GetType() == VAR_VEC) return _vecXY[index];
-	return _vec->v[index];
+    assert(index >= 0 && index < VectorComponentCount());
+    return index < 2 ? _vecXY[index] : _upper._vecXY[index - 2];
 }
-template<int Dimension>
-NEOS_FORCEINLINE void BoundaryValue::CopyVectorComponents(float* out) const
+
+template<int Dimension> inline void BoundaryValue::CopyVectorComponents(float* out) const
 {
-    static_assert(Dimension >= 2 && Dimension <= 4, "vector dimension must be 2..4");
     assert(VectorComponentCount() == Dimension);
-    if (Dimension == 2) std::memcpy(out, _vecXY, sizeof(_vecXY));
-    else std::memmove(out, _vec->v, sizeof(float) * Dimension);
-}
-NEOS_FORCEINLINE void BoundaryValue::CopyVectorComponents(float* out) const
-{
-	// 호출자가 요청한 유효 성분만 쓴다. 남는 출력 레인은 보존한다.
-	if (GetType() == VAR_VEC)
-		std::memcpy(out, _vecXY, sizeof(_vecXY));
-	else
-		std::memmove(out, _vec->v, sizeof(float) * VectorComponentCount());
+    std::memmove(out, static_cast<const void*>(this), sizeof(float) * Dimension);
 }
 
-inline float ValueRef::VectorComponent(int index) const { return GetType() == VAR_VEC ? value_->_vecXY[index] : value_->_vec->v[index]; }
+inline void BoundaryValue::CopyVectorComponents(float* out) const
+{
+    std::memmove(out, static_cast<const void*>(this), sizeof(float) * VectorComponentCount());
+}
+
+inline float ValueRef::VectorComponent(int index) const
+{
+    assert(index >= 0 && index < VectorComponentCount());
+    return value_[index / 2]._vecXY[index % 2];
+}
+
 inline void ValueRef::CopyVectorComponents(float* out) const
 {
-    if (GetType() == VAR_VEC) std::memcpy(out, value_->_vecXY, sizeof(value_->_vecXY));
-    else std::memmove(out, value_->_vec->v, sizeof(float) * VectorComponentCount());
+    std::memmove(out, static_cast<const void*>(value_), sizeof(float) * VectorComponentCount());
 }
+
 template<int Dimension> inline void ValueRef::CopyVectorComponents(float* out) const
 {
     assert(VectorComponentCount() == Dimension);
-    if (Dimension == 2) std::memcpy(out, value_->_vecXY, sizeof(value_->_vecXY));
-    else std::memmove(out, value_->_vec->v, sizeof(float) * Dimension);
+    std::memmove(out, static_cast<const void*>(value_), sizeof(float) * Dimension);
 }
 
 } // namespace NeoScript

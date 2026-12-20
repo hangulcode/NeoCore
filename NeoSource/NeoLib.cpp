@@ -382,8 +382,8 @@ struct neo_libs
 		needle.CopyVectorComponents<N>(components);
 		for (int i = 0; i < array._count; ++i)
 		{
-			const VarInfo& item = array.VectorValues()[i];
-			const float* v = N == 2 ? item._vecXY : item._vec->v;
+			float v[N];
+			array.VectorAt(i).CopyVectorComponents<N>(v);
 			int j = 0;
 			while (j < N && v[j] == components[j]) ++j;
 			if (j == N) return i;
@@ -400,13 +400,13 @@ struct neo_libs
 				switch (list->_layout.element)
 				{
 				case VAR_INT:
-					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._int == value->_int) return i;
+					for (int i = 0; i < list->_itemCount; ++i) if (list->DataAt(i)->_int == value->_int) return i;
 					return -1;
 				case VAR_FLOAT:
-					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._float == value->_float) return i;
+					for (int i = 0; i < list->_itemCount; ++i) if (list->DataAt(i)->_float == value->_float) return i;
 					return -1;
 				case VAR_BOOL:
-					for (int i = 0; i < list->_itemCount; ++i) if (list->_Bucket[i]._bl == value->_bl) return i;
+					for (int i = 0; i < list->_itemCount; ++i) if (list->DataAt(i)->_bl == value->_bl) return i;
 					return -1;
 				default: break;
 				}
@@ -498,16 +498,10 @@ struct neo_libs
 				std::memmove(dst->FloatData() + d, src->FloatData() + s, n * sizeof(NS_FLOAT));
 				break;
 			case NeoArrayElementType::Vector2:
-				std::memmove(dst->VectorValues() + d, src->VectorValues() + s, n * sizeof(VarInfo));
-				break;
 			case NeoArrayElementType::Vector3:
 			case NeoArrayElementType::Vector4:
-				// 3·4성분은 저장소를 공유하므로 참조를 보유하고 덮어쓴 원소를 해제한다.
-				for (int i = 0; i < n; ++i)
-				{
-					const int offset = backward ? n - 1 - i : i;
-					pN->GetVM()->Move(dst->VectorAt(d + offset), src->VectorAt(s + offset));
-				}
+				std::memmove(dst->VectorAt(d).Data(), src->VectorAt(s).Data(),
+					static_cast<size_t>(n) * dst->VectorStride() * sizeof(VarInfo));
 				break;
 			case NeoArrayElementType::Int32:
 				std::memmove(dst->Int32Data() + d, src->Int32Data() + s, n * sizeof(int32_t));
@@ -661,7 +655,7 @@ struct neo_libs
 			case NeoArrayElementType::Float: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
 			case NeoArrayElementType::Vector2:
 			case NeoArrayElementType::Vector3:
-			case NeoArrayElementType::Vector4: initial = BoundaryValue(ValueRef(&source->_initialVector, source->VectorType())); break;
+			case NeoArrayElementType::Vector4: initial = BoundaryValue(ValueRef(source->_initialVector, source->VectorType())); break;
 			case NeoArrayElementType::Int32: initial = BoundaryValue(VAR_INT); initial._int = source->_initialInt; break;
 			case NeoArrayElementType::Float32: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
 			}
@@ -1533,15 +1527,18 @@ struct neo_libs
 		}
 		return true;
 	}
-	static void Lerp3Value(CNeoVMWorker* worker, ValueRef result, const float* a, const float* b, NS_FLOAT time)
+	static void Lerp3Value(CNeoVMWorker* worker, ValueRef result, const VarInfo* from, const VarInfo* to, NS_FLOAT time)
 	{
+		float a[3], b[3];
+		std::memcpy(a, from, sizeof(a));
+		std::memcpy(b, to, sizeof(b));
 		const float t = NeoNarrowFloat32(time);
 		worker->Var_SetVec3(result, LerpValue(a[0], b[0], t), LerpValue(a[1], b[1], t), LerpValue(a[2], b[2], t));
 	}
 	static bool Math_Lerp3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 3);
-		Lerp3Value(pN, pN->GetReturnVar(), pN->GetStack(1)->_vec->v, pN->GetStack(2)->_vec->v, FloatArgument(pN, 3));
+		Lerp3Value(pN, pN->GetReturnVar(), pN->GetStack(1).Data(), pN->GetStack(2).Data(), FloatArgument(pN, 3));
 		return true;
 	}
 	static bool Math_DistanceSquared3(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -2551,7 +2548,7 @@ void CNeoVMWorker::CallBorrowedMath(const SVMOperation* copies, const SVMOperati
 	switch (g_sMathLeaf[call.n1])
 	{
 	case MathLeaf::Lerp3:
-		neo_libs::Lerp3Value(this, ValueRef(result, VAR_VEC3), arg(0)->_vec->v, arg(1)->_vec->v, number(2));
+		neo_libs::Lerp3Value(this, ValueRef(result, VAR_VEC3), arg(0), arg(1), number(2));
 		break;
 	case MathLeaf::Lerp: result->_float = neo_libs::LerpValue(number(0), number(1), number(2)); break;
 	case MathLeaf::Clamp01: result->_float = neo_libs::MathClamp01Value(number(0)); break;

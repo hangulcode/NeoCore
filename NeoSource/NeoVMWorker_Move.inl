@@ -70,7 +70,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::Call(int n1, int n2, int returnValueIndex, b
 	// 인자는 호출자가 창에 넣었고 이제 피호출자 프레임의 것이다. 창 계획은 소비됐다.
 	EnterFrame<CHECK_PROFILE>(n1, fun, _iSP_Vars, profileEnabled);
 	_activePlan = nullptr;
-	_iSP_VarsMax = _iSP_Vars + fun._localAddCount;
+	_iSP_VarsMax = _iSP_Vars + fun.frameCells;
 	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
 		_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
 }

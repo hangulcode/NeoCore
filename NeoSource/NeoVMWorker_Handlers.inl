@@ -158,7 +158,7 @@ NEOS_NOINLINE void set_script_closure_value(ValueRef dst, int functionIndex) {
     for (size_t i = 0; i < fun._captures.size(); ++i)
     {
         // 원본 슬롯의 종류는 캡처 배치표가 준다. 부모 프레임 슬롯이라 현재 함수 표와 같다.
-        ValueRef source(GetVarRaw_L(fun._captures[i].first), fun._captureLayout->types[i]);
+        ValueRef source(GetVarRaw_L(static_cast<short>(m_pFunction->cells[fun._captures[i].first])), fun._captureLayout->types[i]);
         if (source.IsContainerType())
             mayContainContainerChild = true;
         Move(closure->Capture(i), source);
@@ -288,6 +288,7 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
 // 반환값을 목적지로 옮긴다. 지역 원본은 소유권을 넘기고(참조 증감 없음), 전역 원본은 복사한다.
 NEOS_FORCEINLINE void StoreReturnValue(VarInfo* destination, VarInfo* source, bool sourceLocal, StoragePolicy policy) {
     if (source == nullptr) return;
+    if (policy == StoragePolicy::Vec) { CopyWide(destination, source); return; }
     if (!PolicyOwns(policy)) { destination->_int = source->_int; return; }
     if (sourceLocal) TakeByPolicy(destination, source, policy);
     else CopyByPolicy(destination, source, policy);
@@ -621,7 +622,13 @@ NEOS_NOINLINE void handle_LOADK_cold(const SVMOperation& OP) {
 NEOS_FORCEINLINE void handle_VAR_CLEAR(const SVMOperation& OP) {
     const StoragePolicy policy = static_cast<StoragePolicy>(OP.argFlag & NEOS_OP_SUB_MASK);
     if (policy == StoragePolicy::Boxed) Var_Release(GetVarPtr1(OP));
-    else { VarInfo* slot = GetVarRawF1(OP); ReleaseByPolicy(slot, policy); slot->_int = 0; }
+    else
+    {
+        VarInfo* slot = GetVarRawF1(OP);
+        ReleaseByPolicy(slot, policy);
+        slot->_int = 0;
+        if (policy == StoragePolicy::Vec) slot[1]._int = 0;
+    }
 }
 NEOS_NOINLINE void handle_LOG_NOT_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), !GetVarRaw2(OP)->_bl); }
 NEOS_NOINLINE void handle_GREAT_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), CompareGR(GetVarPtr2(OP), GetVarPtr3(OP))); }

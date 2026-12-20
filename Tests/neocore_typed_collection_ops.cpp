@@ -616,6 +616,69 @@ static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
     image->Release();
 }
 
+static void CheckVectorStorage(IRuntime& runtime, bool debug)
+{
+    const char* source =
+        "Vector2 uv=Vector2(4,5);Vector3 dir=Vector3(0,0,6);int id=3;"
+        "struct Row{Vector3 p;int n;Vector2 v;Quaternion q;string name;};"
+        "export Quaternion Mix(Vector2 v,Vector3 p,int n,Vector4 c){"
+        "Row r=Row(p,n,v,Quaternion(c.w,c.x,c.y,c.z),\"x\");return r.q;}"
+        "export Quaternion Probe(){return Mix(uv,dir,id,Vector4(1,2,3,4));}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "mixed-width slot image loads");
+    if (!image) return;
+    image->BindCollectionLayouts(checked.types);
+    const int index = image->FindFunction("Mix");
+    Check(index >= 0, "mixed-width function layout");
+    if (index >= 0)
+    {
+        const auto& f = image->functions[index];
+        Check(f.cells[0] == 0 && f.cells[1] == 2 && f.cells[2] == 3 && f.cells[3] == 5 &&
+            f.cells[4] == 6 && f.cells[5] == 8, "return value and parameters use declared widths");
+        Check(f.cellTypes[2] == VAR_VEC && f.cellTypes[3] == VAR_VEC3 && f.cellTypes[5] == VAR_INT
+            && f.cellTypes[6] == VAR_VEC4, "declared types start at physical offsets");
+    }
+    bool record = false;
+    for (const auto& item : image->collectionLayouts)
+    {
+        const auto& fields = item.second.list.record;
+        if (!fields || fields->fields.size() != 5) continue;
+        record = fields->cells == 7 && fields->offsets == std::vector<int>({0,2,3,4,6}) &&
+            fields->owned == std::vector<int>({4});
+    }
+    Check(record, "only reference fields own storage in a mixed-width record");
+    Check(image->globalCells.Size() == image->ConstantBase() + 1, "only Vector3 widens these globals");
+    image->Release();
+
+    CNeoVM vm;
+    for (VAR_TYPE type : {VAR_VEC, VAR_VEC3, VAR_VEC4})
+    {
+        VarInfo cells[2];
+        cells[1]._vecXY[0] = 7;
+        cells[1]._vecXY[1] = 9;
+        ValueRef v(cells, type);
+        auto* list = vm.ListAlloc(2, ListLayout(ListRole::Sequence, type));
+        Check(list->At(1).Data() - list->At(0).Data() == (type == VAR_VEC ? 1 : 2),
+            "typed list stride matches dimension");
+        vm.FreeList(list);
+        auto* map = vm.TableAlloc(0, MapLayout(VAR_INT, type));
+        BoundaryValue key(static_cast<NS_INT>(7));
+        Check(map->Insert(&key, v), "typed vector map insertion");
+        ValueRef stored = map->FindInt(7);
+        v.ClearType();
+        Check(stored && stored.GetType() == type && !stored.IsAllocType() && !stored.IsBoundary(),
+            "map keeps an inline value even with a zero first slot");
+        if (stored && type != VAR_VEC)
+            Check(stored.VectorComponent(2) == 7 && (type == VAR_VEC3 || stored.VectorComponent(3) == 9),
+                "map owns an independent second slot");
+        Check(cells[1]._vecXY[0] == (type == VAR_VEC ? 7 : 0), "clear respects the value width");
+        vm.FreeTable(map);
+    }
+}
+
 static void ListLayouts(IRuntime& runtime, bool debug)
 {
     const char* source = "struct R{int n;string s;};export int Probe(){list<int> a=[3];R r=R(a[0],\"x\");return r.n;}";
@@ -1161,6 +1224,7 @@ int main()
         CheckBulkResize();
         CheckHashOwnership();
         CheckSlotTypeTables(*runtime, debug);
+        CheckVectorStorage(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);
         Values(*runtime, debug);

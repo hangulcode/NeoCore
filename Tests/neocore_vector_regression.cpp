@@ -120,6 +120,57 @@ static void CheckCopiesAndReferences(bool debug)
         10, "struct and field arguments are separate values", debug);
 }
 
+static void CheckSlotWidths(bool debug)
+{
+    ExpectBool(R"(
+        struct Entry { int prefix; Vector3 p; string tag; Quaternion q; Vector2 uv; int suffix; };
+        int before=13;
+        Vector3 point=Vector3(0,0,9);
+        int after=21;
+        Quaternion turn=Quaternion(0,0,3,4);
+        Vector4 Mix(Vector3 p,int n,Quaternion q,Vector2 uv,float f){
+            return Vector4(p.z+n,q.y+uv.y,q.z,f);
+        }
+        export bool Probe(){
+            Entry e=Entry(before,point,"tag",turn,Vector2(1,5),after);
+            point.z=31;
+            turn.z=41;
+            Vector4 a=Mix(e.p,2,e.q,e.uv,6.0);
+            return a.x>10.5 && a.y>=8.0 && 4.5>a.z && a.w==6 && e.tag=="tag"
+                && e.prefix==13 && e.suffix==21 && before==13 && after==21 && point.z==31 && turn.z==41;
+        }
+    )", true, "Wide global, mixed arguments, reversed comparisons and struct fields", debug);
+    ExpectBool(R"(
+        export bool Probe(){
+            list<Vector3> points=[Vector3(0,0,1),Vector3(0,0,2)];
+            points.insert(1,Vector3(0,0,7));
+            points.remove(0);
+            points.resize(12,points[0]);
+            array<Quaternion> q=array<Quaternion>(2,Quaternion(0,0,3,4));
+            q.append(Quaternion(0,0,5,6));
+            q.resize(10);
+            q.resize(4);
+            return points[0].z==7 && points[1].z==2 && points[11].z==7
+                && q[0].y==3 && q[1].z==4 && q[2].z==6 && q[3].w==0 && q[3].z==4;
+        }
+    )", true, "Wide list and array growth, insertion, compaction and reuse", debug);
+    ExpectBool(R"(
+        export bool Probe(){
+            Vector3 p=Vector3(0,0,1);
+            int step=3;
+            Quaternion q=Quaternion(0,0,4,5);
+            fn(int)->Vector4 f=fn(int n)->Vector4{
+                p.z+=step;
+                q.z+=n;
+                return Vector4(p.z,step,q.y,q.z);
+            };
+            Vector4 a=f(2);
+            Vector4 b=f(3);
+            return a.x==4 && a.y==3 && a.z==4 && a.w==7 && b.x==7 && b.w==10;
+        }
+    )", true, "Captured wide values and mixed return window", debug);
+}
+
 static void CheckForeachCopies(bool debug)
 {
     ExpectBool(R"(
@@ -418,6 +469,7 @@ int main()
         const bool debug = mode != 0;
         CheckValues(debug);
         CheckCopiesAndReferences(debug);
+        CheckSlotWidths(debug);
         CheckForeachCopies(debug);
         CheckOrder(debug);
         CheckArithmetic(debug);

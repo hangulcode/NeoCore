@@ -16,22 +16,33 @@ this payload directly.
 | --- | --- |
 | int / float / bool | Integer, binary64 or boolean payload |
 | Vector2 | Two inline float32 components |
-| Vector3 / Vector4 / Quaternion | Pointer to shared `VecInfo` storage |
+| Vector3 / Vector4 / Quaternion | Two adjacent slots holding four float32 components |
 | string / collections / struct / owned builtin object | Pointer to the corresponding owned representation |
 | host object | Non-owning object ID; the host resolves and validates it on access |
 | function | Zero for null, encoded named-function ID, or aligned closure pointer |
 | coroutine | Pointer to its execution context |
 
-Vector3 and Vector4 retain reference-counted value semantics and copy-on-write.
-Their dimensions come from checked instructions and immutable storage descriptors.
-Vector3 construction and detached writes have allocation/reference costs that its
-former inline representation avoided. Smaller slots alone do not prove a speedup.
+Vector2 occupies one slot. Vector3 occupies two, with the last component
+set to zero. Vector4 uses xyzw order and Quaternion uses wxyz order.
+These values copy directly, including when both components of the first
+slot are zero. They require no vector allocation, release or detachment.
+
+Images and debug metadata use logical slot numbers. At load time, `CellLayout`
+computes a prefix sum of slot widths for each frame, global block, capture
+layout and call window. The loader checks operands and selects storage paths
+using the logical types, then rewrites slot operands to physical offsets
+before reordering comparisons or combining instructions. Jump distances,
+field indices, immediate values and argument counts keep their original
+units. The return value starts at offset zero. Its width determines the
+offset of the first argument. Global offsets stay negative and static
+constant indices stay unchanged. The loader rejects expanded layouts that
+exceed the signed 16-bit addressing range.
 
 The program owns immutable frame, global and outgoing-call layouts. Captures
 retain a shared immutable layout, so their ownership information survives the
 creating frame. A borrowed `ValueRef` points to the payload and its type byte.
 A `BoundaryValue` owns a writable tag. For frame slots, globals and constants
-the loader builds a single `SlotTypeTable` with one byte per slot. Its top bit
+the loader builds a `SlotTypeTable` with one byte per physical slot. Its top bit
 (`NEOS_TYPE_READONLY`) protects the declaration from writes through a view.
 Workers borrow the encoded bytes directly. Indexed reads for validation,
 cleanup and debugging mask the bit. Clearing a slot zeros its payload and
@@ -206,10 +217,10 @@ range before copying arguments so that numeric data from an earlier frame
 cannot be released as a pointer.
 
 For up to 15 simple copies from outside the window, the loader records the
-copy count and a vector ownership mask in the two unused operands of
+copy count and a two-slot argument mask in the two unused operands of
 `PREPARE_CALL`. Each copy must fill the next argument in order and match its
 storage policy. Only payload and vector copies qualify. The fast interpreter
-writes these slots directly and retains each shared vector once. The original
+copies one or two slots per argument according to the mask. The original
 instructions remain available for branches, debugging and budgeted execution.
 The serialized instruction format stays unchanged.
 
@@ -218,8 +229,7 @@ linked body, arity, slot types and result destination. A negative mask marks
 a call whose inputs can stay in their original slots. The fast interpreter
 reads them there and writes the result after consuming all inputs, using the
 same math helpers as the registered body. No argument acquires ownership.
-Vector results still use copy-on-write, including when an input and the
-destination share storage. Discarded results, output parameters and computed
+A vector result can overwrite an input once all components have been read. Discarded results, output parameters and computed
 arguments keep the ordinary call sequence.
 
 A direct call to a named script function whose parameters and result are all
@@ -268,10 +278,10 @@ instructions preserve results and captures before releasing local ownership.
 
 ## Remaining tagged boundaries
 
-`BoundaryValue` is a separate sixteen-byte value used by host transfers, native
-scratch values and GC work queues. Lists without a declaration use a side
-array of mutable tags. Maps and sets without a declaration allocate entries
-with explicit tags from separate VM pools. Generic operations borrow a
+`BoundaryValue` is a tagged value with room for two slots, used by host transfers,
+native scratch values and GC work queues. Lists without a declaration reserve
+two slots per element with a separate tag array. Maps without a declaration
+reserve a key slot and two value slots. Tagged maps and sets use separate entry pools. Generic operations borrow a
 `ValueRef` with the appropriate immutable descriptor or mutable tag.
 
 ## Local lifetime
@@ -451,7 +461,7 @@ claim is made for this storage migration without a fresh paired benchmark.
 Array search and fill select the storage representation once per call.
 Search compares expanded values, preserving 64-bit integer precision and
 the distinction between a float32 value and its unrounded input. Fill checks
-and converts its argument once and retains shared vectors across replacement.
+and converts its argument once, then copies the components for each vector.
 It leaves the constructor's fill value intact for subsequent growth.
 
 After image validation the loader selects a foreach path from the collection
@@ -464,12 +474,12 @@ mutation version on each advance. Saved instructions retain the original format.
 
 The compiler and full image loader bind the destination type of each list
 allocation to a sequence or a fixed record. Compiler cells have a distinct
-single-slot role and remain transparent to the debugger. Cloning preserves
+single-value role and remain transparent to the debugger. Cloning preserves
 the source layout. Host builders and standalone bytecode without the type
 registry can use boundary storage. The roles share lifetime and cycle tracking.
 
 A typed list has a single declared element kind. Its inline and heap buffers
-both hold eight-byte payloads. Growth transfers ownership without retaining
+use the element width of one or two eight-byte slots. Growth transfers ownership without retaining
 moved references, and removal clears the duplicate tail without releasing it.
 Numeric stores, searches and teardown bypass per-entry ownership tests.
 Host and standalone lists use separate type bytes when no declaration exists.
@@ -478,9 +488,9 @@ Individual element views are borrowed only until the next storage change.
 ### Fixed records
 
 A struct type owns one shared field descriptor and the indices of its
-reference-owning fields. A record allocates exactly its field count, using
-inline storage for up to four fields. Field slots are eight bytes with no
-mutable tags. The descriptor survives the originating program through shared
+reference-owning fields. A field index addresses a precomputed slot offset.
+A record uses the total width of its fields, with up to four slots inline.
+Field slots have no mutable tags. The descriptor survives the originating program through shared
 ownership. Records share the VM lifetime header and cycle traversal with
 lists, while record construction and destruction use their fixed layout.
 Copying a struct still copies nested values and shares collection references.
@@ -493,7 +503,9 @@ When the script constructor receives an untyped empty list, the first valid
 insertion fixes the representation. Clones and set operations preserve that
 choice. Enum keys use integer storage.
 
-A typed map entry holds two eight-byte payloads. A typed set entry holds one.
+A typed map entry holds an eight-byte key and one or two value slots.
+The entry payload is 16 bytes for Vector2 and 24 bytes for Vector3, Vector4
+or Quaternion. A typed set entry holds one slot.
 Bucket arrays, collision links and pool bookkeeping have separate costs.
 Both compact and tagged entries retain stable addresses across rehashes.
 The VM counts and trims the pools for both representations. Iteration,
@@ -529,7 +541,7 @@ The VM still retains the row during iteration and checks structural changes.
 
 Non-struct lists grow in one VM resize operation. An explicit fill goes
 directly to the built-in. The default-fill helper supplies a typed value.
-Numeric, boolean and inline vector ranges use bulk stores. Other elements
+Numbers, booleans and Vector2 use bulk stores. Wider vectors copy two slots per element. Other elements
 acquire their own references to the fill value. Growth snapshots the fill
 before reserving storage and advances the mutation version once.
 Struct lists still copy each new element independently. Existing images

@@ -1414,7 +1414,7 @@ void GetAllocStats(AllocStats& out)
     GetNeoVMAllocStats(s);   // 내부 전역 통계(NeoVM.h)
     out.strings = s.strings; out.maps = s.maps; out.lists = s.lists; out.sets = s.sets;
     out.coroutines = s.coroutines; out.modules = s.modules; out.asyncs = s.asyncs;
-    out.vectors = s.vectors; out.arrays = s.arrays; out.bufferBytes = s.bufferBytes; out.poolBytes = s.poolBytes;
+    out.vectors = 0; out.arrays = s.arrays; out.bufferBytes = s.bufferBytes; out.poolBytes = s.poolBytes;
     out.stringIdleBytes = s.stringIdleBytes;
     out.closures = s.closures;
 }
@@ -2372,11 +2372,13 @@ void ReadHostValues(const NeoScript::CallContext& context, const NeoCore::TypeKi
         case TypeKind::Bool: out[i].boolean = slots[i]._bl; break;
         case TypeKind::Vector2: std::memcpy(out[i].vector, slots[i]._vecXY, 2 * sizeof(float)); break;
         case TypeKind::Vector3:
-            if (slots[i]._vec) std::memcpy(out[i].vector, slots[i]._vec->v, 3 * sizeof(float));
+            std::memcpy(out[i].vector, slots + i, 3 * sizeof(float));
+            ++slots;
             break;
         case TypeKind::Vector4:
         case TypeKind::Quaternion:
-            if (slots[i]._vec) std::memcpy(out[i].vector, slots[i]._vec->v, 4 * sizeof(float));
+            std::memcpy(out[i].vector, slots + i, 4 * sizeof(float));
+            ++slots;
             break;
         default: assert(false); break;
         }

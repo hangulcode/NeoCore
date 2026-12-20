@@ -126,12 +126,6 @@ void CNeoVM::Var_ReleaseInternal(ValueRef d)
 			FreeString(d);
 		d->_str = nullptr;
 		break;
-	case VAR_VEC3:
-	case VAR_VEC4:
-		if (--d->_vec->_refCount <= 0)
-			FreeVec(d->_vec);
-		d->_vec = nullptr;
-		break;
 	case VAR_FP_NATIVE:
 		if (--d->_fpNative->_refCount <= 0)
 			FreeFunctionProperty(d->_fpNative);
@@ -327,7 +321,6 @@ static std::atomic<int> g_iNeoVMAllocCoroutines{ 0 };
 static std::atomic<int> g_iNeoVMAllocModules{ 0 };
 static std::atomic<int> g_iNeoVMAllocAsyncs{ 0 };
 static std::atomic<int> g_iNeoVMAllocClosures{ 0 };
-static std::atomic<int> g_iNeoVMAllocVectors{ 0 };
 static std::atomic<int> g_iNeoVMAllocArrays{ 0 };
 static std::atomic<long long> g_iNeoVMBufferBytes{ 0 };
 static std::atomic<long long> g_iNeoVMPoolBytes{ 0 };       // 모든 VM 의 오브젝트 풀 합계
@@ -370,7 +363,6 @@ void GetNeoVMAllocStats(SNeoVMAllocStats& outStats)
 	outStats.modules = g_iNeoVMAllocModules.load(std::memory_order_relaxed);
 	outStats.asyncs = g_iNeoVMAllocAsyncs.load(std::memory_order_relaxed);
 	outStats.closures = g_iNeoVMAllocClosures.load(std::memory_order_relaxed);
-	outStats.vectors = g_iNeoVMAllocVectors.load(std::memory_order_relaxed);
 	outStats.arrays = g_iNeoVMAllocArrays.load(std::memory_order_relaxed);
 	outStats.bufferBytes = g_iNeoVMBufferBytes.load(std::memory_order_relaxed);
 	outStats.poolBytes = g_iNeoVMPoolBytes.load(std::memory_order_relaxed)
@@ -451,7 +443,7 @@ size_t CNeoVM::CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, 
 	case 3:  return m_sPool_SetData.Collect(now, holdMs, pageBudget);
 	case 4:  return m_sPool_SetInfo.Collect(now, holdMs, pageBudget);
 	case 5:  return m_sPool_ListInfo.Collect(now, holdMs, pageBudget);
-	case 6:  return m_sPool_Vec.Collect(now, holdMs, pageBudget);
+	case 6:  return m_sPool_WideMapData.Collect(now, holdMs, pageBudget);
 	case 7:  return m_sPool_Array.Collect(now, holdMs, pageBudget);
 	case 8:  return m_sPool_Async.Collect(now, holdMs, pageBudget);
 	case 9:  return m_sPool_String.Collect(now, holdMs, pageBudget);
@@ -469,7 +461,7 @@ long long CNeoVM::PoolBytes() const
 	     + (long long)m_sPool_SetData.ReservedBytes()
 	     + (long long)m_sPool_SetInfo.ReservedBytes()
 	     + (long long)m_sPool_ListInfo.ReservedBytes()
-	     + (long long)m_sPool_Vec.ReservedBytes()
+	     + (long long)m_sPool_WideMapData.ReservedBytes()
 	     + (long long)m_sPool_Array.ReservedBytes()
 	     + (long long)m_sPool_Async.ReservedBytes()
 	     + (long long)m_sPool_String.ReservedBytes()
@@ -523,7 +515,6 @@ void CNeoVM::PublishAllocStats()
 	PublishNeoVMAllocStatValue(g_iNeoVMAllocModules, m_sPublishedAllocStats.modules, m_sAllocStats.modules);
 	PublishNeoVMAllocStatValue(g_iNeoVMAllocAsyncs, m_sPublishedAllocStats.asyncs, m_sAllocStats.asyncs);
 	PublishNeoVMAllocStatValue(g_iNeoVMAllocClosures, m_sPublishedAllocStats.closures, m_sAllocStats.closures);
-	PublishNeoVMAllocStatValue(g_iNeoVMAllocVectors, m_sPublishedAllocStats.vectors, m_sAllocStats.vectors);
 	PublishNeoVMAllocStatValue(g_iNeoVMAllocArrays, m_sPublishedAllocStats.arrays, m_sAllocStats.arrays);
 	PublishNeoVMAllocStatValue(g_iNeoVMBufferBytes, m_sPublishedAllocStats.bufferBytes, m_sAllocStats.bufferBytes);
 }
@@ -935,57 +926,24 @@ void CNeoVM::FreeString(ValueRef d)
 	}
 	m_sPool_String.Confer(p);
 }
-VecInfo* CNeoVM::VecAlloc()
+void ArrayInfo::ReadVector(int index, ValueRef out)
 {
-	// MapNode 와 같은 CNVMAllocPool — 생성자를 부르지 않는 raw 블록이라 성분은 호출측이 채운다.
-	VecInfo* p = m_sPool_Vec.Receive();
-	p->_refCount = 0;
-	++m_sAllocStats.vectors;
-	return p;
+    // 목적지가 배열의 마지막 참조일 수 있으므로 먼저 원소를 보존한다.
+    const BoundaryValue copy(VectorAt(index));
+    if (out.IsAllocType()) _pVM->Var_Release(out);
+    *out = copy;
 }
-void CNeoVM::FreeVec(VecInfo* p)
-{
-	assert(p->_refCount == 0);
-	--m_sAllocStats.vectors;
-	m_sPool_Vec.Confer(p);
-}
-// 3·4성분은 공유 저장소를 보유한다. 2성분 벡터는 일반 값 복사다.
-void ArrayInfo::AssignVectorRare(int index, ValueRef value)
-{
-	_pVM->Move(VectorAt(index), value);
-}
-void ArrayInfo::RetainInitialVector(const BoundaryValue& value)
-{
-	_initialVector = value;
-	if (VectorDimension() > 2) ++_initialVector._vec->_refCount;
-}
-void ArrayInfo::ReleaseVectorRange(int begin, int end)
-{
-	for (int i = begin; i < end; ++i) _pVM->Var_Release(VectorAt(i));
-}
-void ArrayInfo::FreeVectors()
-{
-	ReleaseVectorRange(0, _count);
-	_pVM->Var_Release(ValueRef(&_initialVector, VectorType()));
-}
-void ArrayInfo::ReadVectorRare(int index, ValueRef out)
-{
-	// a = a[0]이면 out 해제와 동시에 이 배열도 파괴된다. 먼저 원소 소유권을 확보한다.
-	BoundaryValue value(VectorAt(index));
-	if (value.GetType() == VAR_VEC3 || value.GetType() == VAR_VEC4) ++value._vec->_refCount;
-	_pVM->Var_Release(out);
-	*out = value;
-}
+
 bool ArrayInfo::SetVectorComponents(int index, const float* components, int dimension)
 {
 	if (!components || !IsValidIndex(index) || !VectorDimension() || dimension != VectorDimension())
 		return false;
-	// 입력이 기존 원소의 일부를 가리켜도 COW나 덮어쓰기 전에 읽기를 끝낸다.
+	// 입력이 기존 원소의 일부를 가리켜도 덮어쓰기 전에 읽기를 끝낸다.
 	float copy[4] = {};
 	std::memcpy(copy, components, dimension * sizeof(float));
 	ValueRef value = VectorAt(index);
 	if (dimension == 2) value.SetInlineVec(copy[0], copy[1]);
-	else std::memcpy(_pVM->VecCopyOnWrite(value)->v, copy, sizeof(copy));
+	else std::memcpy(static_cast<void*>(value.Data()), copy, sizeof(copy));
 	return true;
 }
 ArrayInfo* CNeoVM::ArrayAlloc(NeoArrayElementType elementType, int count, const BoundaryValue& initialValue)
@@ -1065,20 +1023,6 @@ void CNeoVM::FreeArray(ArrayInfo* array)
 	array->Free();
 	m_sPool_Array.Confer(array);
 	--m_sAllocStats.arrays;
-}
-VecInfo* CNeoVM::VecCopyOnWrite(ValueRef d)
-{
-	VecInfo* src = d->_vec;
-	if (src->_refCount <= 1)
-		return src;              // 단독 소유 → 그대로 쓴다
-
-	VecInfo* dst = VecAlloc();   // 공유 중 → 복제해서 이 BoundaryValue 만 새 것을 갖는다
-	dst->v[0] = src->v[0]; dst->v[1] = src->v[1];
-	dst->v[2] = src->v[2]; dst->v[3] = src->v[3];
-	--src->_refCount;
-	dst->_refCount = 1;
-	d->_vec = dst;
-	return dst;
 }
 MapInfo* CNeoVM::TableAlloc(int cnt, MapLayout layout)
 {
@@ -1272,7 +1216,7 @@ ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const
 	closure->_cycleState.Init(closure);
 	closure->_captures.clear();
 	closure->_captureLayout = layout;
-	closure->_captures.resize(layout->types.size());
+	closure->_captures.resize(layout->cells.Size());
 	LiveList_Insert(_sClosureHead, closure);
 	++m_sAllocStats.closures;
 	return closure;
@@ -1287,7 +1231,7 @@ void CNeoVM::FreeClosure(ClosureInfo* closure)
 		return;
 	closure->_cycleState._destroying = true;
 	LiveList_Remove(_sClosureHead, closure);
-	for (size_t i = 0; i < closure->_captures.size(); ++i)
+	for (size_t i = 0; i < closure->CaptureCount(); ++i)
 		Var_Release(closure->Capture(i));
 	closure->_captures.clear();
 	closure->_captureLayout.reset();
@@ -1634,7 +1578,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 		{
 			// 구조체 목록과 중첩 목록의 원소는 태그 없는 리스트 포인터다.
 			for (size_t i = first; i < end; ++i)
-				if (ListInfo* child = list->_Bucket[i]._lst) visitor(VAR_LIST, child);
+				if (ListInfo* child = list->DataAt(static_cast<int>(i))->_lst) visitor(VAR_LIST, child);
 		}
 		else if (ValueRef::MayStoreContainer(list->_layout.element))
 			for (size_t i = first; i < end; ++i) visitSlot(list->At(static_cast<int>(i)));
@@ -1693,7 +1637,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 	}
 	case VAR_CLOSURE:
 	{
-		const size_t end = take(source._closure->_captures.size());
+		const size_t end = take(source._closure->CaptureCount());
 		for (size_t i = first; i < end; ++i)
         {
             BoundaryValue value(source._closure->Capture(i));
@@ -2187,9 +2131,9 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 	case VAR_CLOSURE:
 	{
 		ClosureInfo* closure = owner._closure;
-		const size_t end = endOfSlice(closure->_captures.size());
+		const size_t end = endOfSlice(closure->CaptureCount());
 		for (; cursor < end; ++cursor) Var_Release(closure->Capture(cursor));
-		if (cursor < closure->_captures.size()) return false;
+		if (cursor < closure->CaptureCount()) return false;
 		closure->_captures.clear();
 		break;
 	}
