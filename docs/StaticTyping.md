@@ -221,8 +221,10 @@ and prefix results retain the stored value; postfix results retain the old value
 even when later operands modify the same storage. Typed arithmetic errors occur before
 the write, preserving the destination while retaining already completed RHS effects.
 Struct fields store values directly, without alias cells. Whole-struct assignment
-replaces the destination with an independent copy. Internal boxed vector locals
-remain only for component writes.
+replaces the destination with an independent copy. For a named Vector3, Vector4 or Quaternion with no closure capture,
+a component update reads the current two slots after evaluating the right-hand
+side, then writes back the replacement. A captured variable or a Vector2
+component update retains the existing cell representation.
 
 An assignment or increment that forms a whole statement does not use its result. The
 checker marks that root node (`IRNode::discardResult`), and the emitter then stores
@@ -856,8 +858,8 @@ A few temporaries are created where the compiler cannot state their type, and
 each takes a new slot:
 
 - a lambda value (`h = fn(int a)->int { ... };`);
-- the cell of a vector local that has a component assigned
-  (`{ Vector3 q = v; q.x = 1.0; }`), one for each such declaration;
+- the cell of a Vector2 or a captured vector local with a component assignment
+  (`{ Vector2 q = v; q.x = 1.0; }`), one for each such declaration;
 - the unused result of a call through a function value that returns nothing
   (`g();`).
 

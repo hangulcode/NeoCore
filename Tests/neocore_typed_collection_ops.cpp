@@ -798,8 +798,17 @@ void Shapes(IRuntime& runtime, bool debug)
         {OP_V4_MAKE,OP_V4_GET,OP_V4_SET}, debug, "Quaternion uses validated Vec4 physical ops");
     static_assert(NOP_CELL_NEW != NOP_CELL_GET && NOP_CELL_NEW != NOP_CELL_SET && NOP_CELL_GET != NOP_CELL_SET,
         "cell operations must have distinct primary opcodes");
-    CheckShape(runtime, "export float Probe(float a){Vector3 v=Vector3(a,2,3);v.x=a;v=Vector3(4,5,6);return v.z;}",
-        {NOP_CELL_NEW,NOP_CELL_GET,NOP_CELL_SET}, debug, "internal vector storage uses direct cell operations");
+    CheckShape(runtime, "export float Probe(float a){Vector2 v=Vector2(a,2);v.x=a;v=Vector2(4,5);return v.y;}",
+        {NOP_CELL_NEW,NOP_CELL_GET,NOP_CELL_SET}, debug, "Vector2 retains its existing cell operations");
+    {
+        std::vector<uint8_t> bytes;
+        NeoCore::StaticCompileResult checked;
+        const char* source = "export float Probe(float a){Vector3 v=Vector3(a,2,3);v.x=a;v=Vector3(4,5,6);"
+            "Quaternion q=Quaternion();q.z+=v.x;return q.z;}";
+        if (CompileImage(runtime, source, debug, bytes, checked))
+            for (const SVMOperation& op : Operations(bytes))
+                Check(!IsCellOperation(op.op), "uncaptured wide vector writes require no heap cell");
+    }
     {
         std::vector<uint8_t> bytes;
         NeoCore::StaticCompileResult checked;

@@ -38,6 +38,14 @@ offset of the first argument. Global offsets stay negative and static
 constant indices stay unchanged. The loader rejects expanded layouts that
 exceed the signed 16-bit addressing range.
 
+For a component write to a named wide vector, the compiler keeps the
+destination as a slot when the variable has no captures. It evaluates the
+right-hand side first. An assignment or prefix expression returns the
+stored float32 component, while a postfix expression preserves the old one.
+A captured variable with component writes retains its existing single-value
+cell and snapshot behavior. That cell stores the components inline.
+Vector2 keeps its existing lowering.
+
 The program owns immutable frame, global and outgoing-call layouts. Captures
 retain a shared immutable layout, so their ownership information survives the
 creating frame. A borrowed `ValueRef` points to the payload and its type byte.
