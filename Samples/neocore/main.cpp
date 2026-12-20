@@ -507,7 +507,6 @@ static int Execute(const std::string& mode, const std::string& argument,
         if (!host.Verify(argument, *program, error)) { PrintError(error); return 1; }
         if (argument == "cycle")
         {
-            program->SetCollectionBudget(256);
             int steps = 0;
             while (program->GetCollectionStats().HasPendingWork() && steps < 1000)
             {

@@ -1,4 +1,5 @@
 ﻿#include <thread>
+#include <algorithm>
 #include <chrono>
 #include <new>
 #include <cstdlib>
@@ -10,6 +11,14 @@
 #include "NeoCore.h"
 
 using namespace NeoScript;
+
+namespace NeoScript {
+// 테스트만 수집의 특정 중단 지점을 선택한다. VM에 예산을 설정하거나 자동 조절 상태를 바꾸지 않는다.
+struct CollectionTestAccess
+{
+    static int Step(CNeoVM& vm, size_t work) { return vm.CollectStep(false, work, nullptr); }
+};
+}
 
 // 이 실행 파일에서 지정한 한 번의 할당만 실패시킨다.
 static thread_local int failAfter = -1;
@@ -138,7 +147,6 @@ void ReadDuringPass()
         export int Read() { return Count(live); }
     )NC", error);
     Check(program && program->Run().ok() && program->Call("Setup").ok(), "setup read graph");
-    runtime->SetCollectionBudget(64);
     for (int i = 0; i < 100; ++i) {
         const auto result = program->Call("Read");
         Check(result.ok() && result.value.asInt() == 2048, "read during pass");
@@ -148,12 +156,11 @@ void ReadDuringPass()
     Check(!stats.restarts && stats.unreachable == 2, "read aliases allow unrelated cycle to finish");
 
     CNeoVM vm;
-    vm.SetCollectionBudget(5);
     const auto before = Lists(vm);
     auto root = List(vm);
     Check(root._lst->InsertLast(&root), "late release cycle");
     vm.QueueContainerForCycleCheck(root);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 5);
     Check(vm.GetCollectionStats().inProgress, "paused after live seed");
     --root._lst->_refCount;
     vm.QueueContainerForCycleCheck(root, CNeoVM::ReleaseSource::WorkerSlot);
@@ -166,14 +173,13 @@ void ChangedGraph()
 {
     // 작은 예산으로 시작해 참조 감소와 새 외부 소유권이 서로 다른 호출에 생기게 한다.
     CNeoVM vm;
-    vm.SetCollectionBudget(3);
     auto a = List(vm), b = List(vm);
     Check(a._lst->InsertLast(&b) && b._lst->InsertLast(&a), "cross links");
     vm.QueueContainerForCycleCheck(a);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 3);
     vm.Var_Release(&b);
     Check(!vm.GetCollectionStats().inProgress, "cancel touched child before reuse");
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 3);
     BoundaryValue held;
     vm.Move(&held, a._lst->At(0));
     vm.CollectCycles(true);
@@ -196,8 +202,7 @@ void FailedContinuation()
         vm.Var_Release(&child);
     }
     vm.Var_Release(&root);
-    vm.SetCollectionBudget(1);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 1);
     Check(vm.GetCollectionStats().inProgress, "retry resumed");
     bool interrupted = false;
     failAfter = 0;
@@ -212,7 +217,6 @@ void DeferredOrder()
 {
     CNeoVM vm;
     vm.SetDeferredDestruction(true);
-    vm.SetCollectionBudget(16);
     auto parent = List(vm), child = List(vm);
     Check(parent._lst->InsertLast(&child), "oldest reference");
     vm.Var_Release(&parent);
@@ -223,7 +227,7 @@ void DeferredOrder()
             vm.Var_Release(&next);
             failAfter = -1;
         }
-        vm.CollectCycles(false);
+        CollectionTestAccess::Step(vm, 16);
         Check(child._lst->_refCount == 1, "new arrivals cannot starve older releases");
     }
     vm.Var_Release(&child);
@@ -262,7 +266,6 @@ export bool References() {
     Check(instance && instance->Run().ok(), "record initialization");
     runtime->CollectGarbage(true);
     runtime->SetDeferredDestruction(true);
-    runtime->SetCollectionBudget(1024);
     const auto start = runtime->GetObjectStats();
     const auto result = instance->Call("Plain");
     Check(result.ok() && result.value.asInt() == 523776, "inline and external record payloads");
@@ -277,10 +280,10 @@ export bool References() {
     const auto queued = runtime->GetObjectStats().ownedRecords;
     Check(queued.pendingDestruction && queued.pendingDestruction == program->GetCollectionStats().pendingDestruction,
         "records owning strings use deferred destruction");
-    program->CollectGarbage();
+    const auto slice = program->CollectGarbageForFrame();
     const auto remaining = runtime->GetObjectStats().ownedRecords.pendingDestruction;
-    Check(remaining && remaining < queued.pendingDestruction,
-        "records with owned fields drain in slices");
+    Check(remaining && remaining < queued.pendingDestruction && slice.pendingUnits == remaining * 3 - 1,
+        "partially released record remains pending with only its unfinished work");
     runtime->CollectGarbage(true);
     const auto done = program->GetObjectStats().ownedRecords;
     Check(!done.pendingDestruction && done.Outstanding() == start.ownedRecords.Outstanding() &&
@@ -307,8 +310,7 @@ void SharedRecordRelease()
     Check(vm.GetObjectStats().lists.pendingDestruction == 1 && !vm.GetObjectStats().plainRecords.pendingDestruction,
         "only the outer list is pending");
     failAfter = 0;
-    vm.SetCollectionBudget(1);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 1);
     Check(failAfter == 0, "last record release requires no allocation");
     failAfter = -1;
     const auto done = vm.GetObjectStats();
@@ -336,7 +338,6 @@ void SharedRecordRelease()
 void Deferred()
 {
     CNeoVM vm;
-    vm.SetCollectionBudget(32);
     vm.SetDeferredDestruction(true);
     auto parent = List(vm);
     for (int i = 0; i < 2048; ++i) {
@@ -349,12 +350,12 @@ void Deferred()
     Check(failAfter == 0, "no deferred enqueue allocation");
     failAfter = -1;
     Check(vm.GetCollectionStats().pendingDestruction == 1 && Lists(vm) == 2049, "only parent queued");
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 32);
     Check(vm.GetCollectionStats().pendingDestruction == 33 && Lists(vm) == 2049, "parent suspended");
     int calls = 1;
     while (vm.GetCollectionStats().HasPendingWork()) {
         const auto before = vm.GetCollectionStats().destroyed;
-        Check(vm.CollectCycles(false) && ++calls < 512, "progress");
+        Check(CollectionTestAccess::Step(vm, 32) && ++calls < 512, "progress");
         Check(vm.GetCollectionStats().destroyed - before <= 32, "bounded destruction");
         if (calls % 17 == 0) vm.CollectEmptyPages(true);
     }
@@ -370,7 +371,7 @@ void Deferred()
         vm.Var_Release(&child);
     }
     vm.Var_Release(&m);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 32);
     vm.Var_Release(&set);
     const auto pending = vm.GetObjectStats();
     Check(pending.maps.pendingDestruction == 1 && pending.sets.pendingDestruction == 1 &&
@@ -389,12 +390,11 @@ void SweepLifetime()
 {
     for (int mode = 0; mode < 3; ++mode) {
         CNeoVM vm;
-        vm.SetCollectionBudget(7);
         auto v = List(vm);
         for (int i = 0; i < 5000; ++i) Check(v._lst->InsertLast(&v), "sweep ring");
         vm.Var_Release(&v);
         for (int i = 0; i < 1000 && !vm.GetCollectionStats().unreachable; ++i)
-            vm.CollectCycles(false);
+            CollectionTestAccess::Step(vm, 7);
         Check(vm.GetCollectionStats().unreachable == 1 && vm.GetCollectionStats().inProgress,
             "suspend white edge release");
         vm.CollectEmptyPages(true);
@@ -406,7 +406,7 @@ void SweepLifetime()
             Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "forced sweep");
         } else if (mode == 2) {
             int steps = 0;
-            while (vm.CollectCycles(false)) Check(++steps < 1000, "sweep finishes");
+            while (CollectionTestAccess::Step(vm, 7)) Check(++steps < 1000, "sweep finishes");
             Check(steps > 500 && !Lists(vm), "sweep spread across calls");
         }
     }
@@ -418,7 +418,6 @@ void NativeIsolation()
     NeoCore::Error error;
     auto runtime = NeoCore::Runtime::Create(error);
     Check(runtime && error.ok(), "native runtime");
-    runtime->SetCollectionBudget(32);
     auto program = runtime->Compile(R"NC(
         import coroutine;
         struct Row { int x; };
@@ -436,12 +435,12 @@ void NativeIsolation()
     while (runtime->GetCollectionStats().HasPendingWork()) {
         auto before = runtime->GetCollectionStats().slots;
         runtime->CollectGarbage();
-        Check(++calls < 200 && runtime->GetCollectionStats().slots - before <= 32, "separate native batch");
+        const auto limit = calls == 0 ? 1024u : 8192u;
+        Check(++calls < 200 && runtime->GetCollectionStats().slots - before <= limit, "separate native batch");
     }
-    Check(calls > 100, "ordinary graph stayed sliced");
+    Check(calls > 1, "ordinary graph stayed sliced");
 
     CNeoVM vm;
-    vm.SetCollectionBudget(8);
     BoundaryValue parent(VAR_LIST), request(VAR_ASYNC);
     parent._lst = vm.ListAlloc(0, ListLayout(ListRole::Sequence, VAR_ASYNC));
     ++parent._lst->_refCount;
@@ -451,7 +450,7 @@ void NativeIsolation()
     vm.Move(&request._async->_LockReferance, &request);
     for (int i = 0; i < 128; ++i) Check(parent._lst->InsertLast(&request), "async child");
     vm.QueueContainerForCycleCheck(parent);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 8);
     Check(vm.GetCollectionStats().slots <= 8 && vm.GetCollectionStats().inProgress &&
         vm.GetCollectionStats().pendingCandidates == 1, "nested native ticket");
     vm.Var_Release(&request);
@@ -472,15 +471,14 @@ void DefaultSlices()
     while (vm.CollectCycles(false)) Check(++calls < 100, "legacy drain must terminate");
     Check(calls >= 4 && Lists(vm) == 0, "legacy drain must finish");
 
-    vm.SetCollectionBudget(4);
     BoundaryValue m(VAR_MAP), key(NS_INT(1));
     m._tbl = vm.TableAlloc(4096, MapLayout(VAR_INT, VAR_MAP));
     ++m._tbl->_refCount;
     Check(m._tbl->Insert(&key, &m), "map cycle");
     vm.QueueContainerForCycleCheck(m);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 4);
     m._tbl->Reserve(65536);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 4);
     Check(vm.GetCollectionStats().restarts > 0, "rehash invalidates bucket cursor");
     m._tbl->Clear();
     vm.Var_Release(&m);
@@ -491,15 +489,14 @@ void DefaultSlices()
 void Slices()
 {
     CNeoVM vm;
-    vm.SetCollectionBudget(16);
     auto v = List(vm);
     for (int i = 0; i < 4096; ++i) Check(v._lst->InsertLast(&v), "wide repeated edge");
     vm.QueueContainerForCycleCheck(v);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 16);
     Check(vm.GetCollectionStats().inProgress && vm.GetCollectionStats().slots <= 16, "suspended");
     vm.CollectEmptyPages(true);
     Check(v._lst->InsertLast(&v), "mutation during pause");
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 16);
     Check(vm.GetCollectionStats().restarts == 1, "resume from changed list");
     vm.Var_Release(&v);
     Check(!vm.GetCollectionStats().inProgress && vm.GetCollectionStats().pendingCandidates == 1,
@@ -507,25 +504,24 @@ void Slices()
     int calls = 0;
     while (vm.GetCollectionStats().HasPendingWork()) {
         const auto before = vm.GetCollectionStats().slots;
-        vm.CollectCycles(false);
+        CollectionTestAccess::Step(vm, 16);
         Check(vm.GetCollectionStats().slots - before <= 16 && ++calls < 1000, "bounded traversal");
     }
     Check(calls > 250 && !Lists(vm), "sliced repeated edges");
-    vm.SetCollectionBudget(1);
     auto a = List(vm), b = List(vm);
     Check(a._lst->InsertLast(&b) && b._lst->InsertLast(&a), "pair");
     vm.QueueContainerForCycleCheck(a);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 1);
     vm.Var_Release(&a);
     vm.Var_Release(&b);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 1);
     vm.CollectCycles(true);
     Check(!vm.GetCollectionStats().HasPendingWork() && !Lists(vm), "forced resume");
     auto p = List(vm), child = List(vm);
     Check(p._lst->InsertLast(&child), "child");
     vm.Var_Release(&child);
     vm.QueueContainerForCycleCheck(p);
-    vm.CollectCycles(false);
+    CollectionTestAccess::Step(vm, 1);
     vm.Var_Release(&p);
     Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "release before resume");
 }
@@ -580,7 +576,6 @@ export int Make() {
     Check(!!program, error.message.c_str());
     auto instance = program->CreateInstance(error);
     Check(instance && instance->Run().ok(), "initialize");
-    runtime->SetCollectionBudget(16);
     program->SetEmptyPageHoldSeconds(3600);
     program->SetTrimPagesPerCall(1);
     runtime->CollectGarbage(true);
@@ -676,7 +671,9 @@ void RetainedRing()
         vm.Var_Release(&copy);
     }
     Check(vm.CollectCycles(false) == 21, "root budget");
-    Check(vm.CollectCycles(false) == 0 && Lists(vm) == 1024, "one graph walk");
+    while (vm.GetCollectionStats().inProgress) Check(vm.CollectCycles(false) != 0, "resume live ring");
+    Check(vm.CollectCycles(false) == 0 && Lists(vm) == 1024 &&
+        vm.GetCollectionStats().objects == 1024, "one graph walk");
     for (auto& item : a) vm.Var_Release(&item);
     Check(vm.CollectCycles(true) != 0 && Lists(vm) == 0, "requeue after last release");
 
@@ -689,6 +686,119 @@ void RetainedRing()
     vm.Var_Release(&y);
     vm.CollectCycles(true);
     Check(Lists(vm) == 0, "last survivor");
+}
+
+// 한 목록이 소유한 칸 수만 바꿔 작업량을 만든다. 슬롯을 전부 비워야 부모가 반환된다.
+void EnqueueUnits(CNeoVM& vm, int units)
+{
+    BoundaryValue value(VAR_LIST);
+    value._lst = vm.ListAlloc(units - 1, ListLayout(ListRole::Sequence, VAR_LIST));
+    ++value._lst->_refCount;
+    vm.Var_Release(&value);
+}
+
+std::uint64_t clockMicros;
+std::uint64_t FakeMicros() { clockMicros += 100; return clockMicros; }
+
+void FrameTime()
+{
+    CNeoVM vm;
+    vm.SetDeferredDestruction(true);
+    clockMicros = 0;
+    Check(vm.CollectForFrame(1000, FakeMicros).processedUnits == 0 && !clockMicros, "idle skips clock");
+    EnqueueUnits(vm, 10000);
+    auto none = vm.CollectForFrame(0, FakeMicros);
+    Check(none.processedUnits == 1024 && !none.extraUnits && !clockMicros, "no slack still makes progress");
+    auto slow = vm.CollectForFrame(100, FakeMicros);
+    Check(slow.processedUnits == slow.budget && !slow.extraUnits, "base work used the time allowance");
+    auto fast = vm.CollectForFrame(300, FakeMicros);
+    Check(fast.extraUnits == 512 && fast.processedUnits == fast.budget + 512, "stop at the deadline");
+    auto spare = vm.CollectForFrame(1000000, FakeMicros);
+    Check(spare.extraUnits == spare.budget && spare.pendingUnits, "extra work has a second bound");
+    vm.CollectCycles(true);
+    const auto reset = vm.CollectForFrame(0);
+    Check(reset.budget == 1024 && reset.ceiling == 65536 && !reset.pendingUnits && !Lists(vm), "force resets history");
+
+    // 실제 단조 시계도 거친다. 실행 환경에 따라 달라지는 시간이나 추가 묶음 수는 단정하지 않는다.
+    EnqueueUnits(vm, 5000);
+    auto real = vm.CollectForFrame(200);
+    Check(real.processedUnits + real.pendingUnits == 5000 && real.extraUnits <= real.budget, "real clock accounting");
+    vm.CollectCycles(true);
+}
+
+void FrameRate(int fps)
+{
+    CNeoVM vm;
+    vm.SetDeferredDestruction(true);
+    int phase = 0, ticks = 0, idle = 0;
+    std::uint64_t processed = 0, idleWork = 0, steadyPeak = 0;
+    NeoCore::FrameCollectionStats stats;
+    // 초당 60회 갱신을 그대로 유지한다. 200 FPS에서는 중간에 빈 프레임이 있고
+    // 30 FPS에서는 한 프레임에 갱신 두 번이 몰린다. 여유 시간이 없어도 따라잡아야 한다.
+    for (int f = 0; f < fps * 10; ++f) {
+        phase += 60;
+        const int updates = phase / fps;
+        phase %= fps;
+        for (int i = 0; i < updates; ++i) EnqueueUnits(vm, 5000);
+        ticks += updates;
+        stats = vm.CollectForFrame(0);
+        processed += stats.processedUnits;
+        if (!updates) { ++idle; idleWork += stats.processedUnits; }
+        Check(processed + stats.pendingUnits == std::uint64_t(ticks) * 5000, "frame work conservation");
+        if (f >= fps * 5) steadyPeak = std::max(steadyPeak, stats.pendingUnits);
+    }
+    Check(ticks == 600 && steadyPeak < 5000, "periodic and sustained loads stay bounded");
+    if (fps == 200) Check(idle == 1400 && idleWork > 0 && stats.nextBudget < 3000, "use idle frames");
+    if (fps == 30) Check(!idle && !steadyPeak && stats.nextBudget >= 10000, "two updates per frame");
+    std::printf("fps=%d ticks=%d idle=%d idleWork=%llu peakAfterWarmup=%llu nextBudget=%u pending=%llu\n",
+        fps, ticks, idle, (unsigned long long)idleWork, (unsigned long long)steadyPeak,
+        stats.nextBudget, (unsigned long long)stats.pendingUnits);
+    for (int i = 0; i < 100; ++i) stats = vm.CollectForFrame(0);
+    Check(stats.nextBudget == 256 && !stats.pendingUnits && !Lists(vm), "decay after updates stop");
+}
+
+void SustainedPressure()
+{
+    for (int period : {1, 4}) {
+        CNeoVM vm;
+        vm.SetDeferredDestruction(true);
+        std::uint32_t peak = 0;
+        NeoCore::FrameCollectionStats stats;
+        for (int f = 0; f < 96; ++f) {
+            if (f % period == 0) EnqueueUnits(vm, 80000 * period);
+            stats = vm.CollectForFrame(0);
+            peak = std::max(peak, stats.ceiling);
+            if (f >= 64 && (f + 1) % period == 0) Check(!stats.pendingUnits, "above soft ceiling catches up");
+        }
+        Check(peak > 65536 && !stats.pendingUnits, "raise the ceiling on continued pressure");
+        std::printf("period=%d peakCeiling=%u nextBudget=%u pending=%llu\n",
+            period, peak, stats.nextBudget, (unsigned long long)stats.pendingUnits);
+        for (int f = 0; f < 120; ++f) stats = vm.CollectForFrame(0);
+        Check(stats.nextBudget == 256 && stats.ceiling == 65536 && !Lists(vm), "recover baseline");
+    }
+}
+
+void MixedFrameWork()
+{
+    CNeoVM vm;
+    auto ring = List(vm);
+    for (int i = 0; i < 30000; ++i) Check(ring._lst->InsertLast(&ring), "make large cycle");
+    vm.Var_Release(&ring);
+    vm.SetDeferredDestruction(true);
+    vm.CollectForFrame(0);
+    Check(vm.GetCollectionStats().inProgress, "graph paused");
+    for (int i = 0; i < 3; ++i) {
+        EnqueueUnits(vm, 5000);
+        auto frame = vm.CollectForFrame(500, FakeMicros);
+        Check(frame.pendingUnits == (i + 1) * 5000u && frame.processedUnits == 0 &&
+            frame.nextBudget == 1024, "paused traversal blocks release and pressure escalation");
+    }
+    int frames = 0;
+    while (vm.GetCollectionStats().HasPendingWork()) {
+        vm.CollectForFrame(0);
+        Check(++frames < 100, "cycle and deferred work both complete");
+    }
+    Check(!Lists(vm) && vm.GetCollectionStats().unreachable == 1, "mixed frame balance");
 }
 
 void Failure()
@@ -749,6 +859,12 @@ int main()
     TypedRecords();
     Cleared();
     RetainedRing();
+    FrameTime();
+    FrameRate(200);
+    FrameRate(60);
+    FrameRate(30);
+    SustainedPressure();
+    MixedFrameWork();
     Failure();
     Destroy();
     std::puts("GC checks passed");

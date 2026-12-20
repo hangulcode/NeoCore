@@ -69,13 +69,13 @@ static void demo(const char* path)
     require(program != NULL, "typed demo compiles");
     require(NcGetAbiVersion() == NEOCORE_C_ABI_VERSION, "matching collection API");
     NcProgramSetDeferredDestruction(program, 1);
-    NcProgramSetCollectionBudget(program, 16);
+    require(!NcProgramCollectGarbageForFrame(NULL, 100), "null frame handle");
+    require(NcProgramCollectGarbageForFrame(program, 100), "frame collection");
     require(!NcProgramCollectGarbage(NULL, 0), "null collection handle");
     require(NcProgramCollectGarbage(program, 0), "ordinary collection");
     require(NcProgramCollectGarbage(program, 1), "forced collection");
     require(!NcProgramHasPendingCollection(program), "forced collection");
     NcProgramSetDeferredDestruction(program, 0);
-    NcProgramSetCollectionBudget(program, 0);
     NcResultDestroy(result);
     first = NcInstanceCreate(program, &result);
     status(result, NC_COMPLETED);

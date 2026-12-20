@@ -196,7 +196,6 @@ public:
         NeoCore::Error error;
         runtime = NeoCore::Runtime::Create(*bindings, error);
         Require(bool(runtime), "cannot create runtime: " + error.message);
-        runtime->SetCollectionBudget(1024);
         runtime->SetDeferredDestruction(true);
     }
 

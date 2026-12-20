@@ -212,8 +212,6 @@ void Verify(const std::string& filename)
 {
     const std::string source = ReadSampleScript(filename);
     World world;
-    // 새 프로그램을 만들어도 같은 런타임의 예산은 유지된다.
-    world.runtime->SetCollectionBudget(1024);
     world.runtime->SetDeferredDestruction(true);
     world.runtime->SetTrimPagesPerCall(4);
     const std::size_t count = 3;

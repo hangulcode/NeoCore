@@ -1334,6 +1334,7 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindInt(NS_INT key)
 class CNeoVM final
 {
 	friend struct NeoVMSystem;
+	friend struct CollectionTestAccess;
 //	friend					CNeoVMWorker;
 	friend					MapInfo;
 	friend					ListInfo;
@@ -1366,7 +1367,9 @@ private:
 	bool _preferGraph = false;
 	void DestroyOne(BoundaryValue value);
 	bool ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work);
-	void DrainDeferred(size_t& work);
+	// 대기 중인 부모의 완료 비용과 아직 해제하지 않은 슬롯 수를 합친다.
+	std::uint64_t _pendingUnits = 0;
+	std::uint64_t DrainDeferred(size_t& work);
 	void FinishSweep(size_t& work);
 	bool _bDrainingDestroyQueue = false;
 	// CollectCycles는 객체 내부의 임시 color/scratch를 쓴다. 재진입하면 상태가
@@ -1405,9 +1408,21 @@ private:
 	std::vector<BoundaryValue> _cycleWorkList;
 	NeoCore::CollectionStats _collectionStats;
 	NeoCore::ObjectStats _objectStats;
-	// 호스트 호출 한 번의 예산이다. 후보 수 제한과 빈 풀 페이지 수 제한은 별도다.
-	// 0이면 탐색/파괴 작업량 제한만 해제한다. force는 모든 제한을 무시한다.
-	size_t _collectionBudget = 8192;
+	// 일반 해제의 처리 기회 사이에서만 추세를 관찰한다. 그래프에 막힌 프레임은 건너뛴다.
+	struct ReleasePolicy
+	{
+		std::uint32_t budget = 1024, ceiling = 65536;
+		std::uint64_t previous = 0, lastServed = 0, windowStart = 0, sum = 0;
+		std::uint32_t arrivals[16] = {};
+		unsigned index = 0, samples = 0, pressure = 0, window = 0;
+		void Observe(std::uint64_t pending, std::uint64_t processed);
+	};
+	ReleasePolicy _releasePolicy;
+	size_t _graphBudget = 1024;
+	typedef std::uint64_t (*MicroClock)();
+	int CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t availableMicros, MicroClock clock);
+	int CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* frame,
+		std::uint32_t availableMicros = 0, MicroClock clock = nullptr);
 	struct CyclePass
 	{
 		enum Phase { Idle, Gray, Seeds, Black, Edges, Holds } phase = Idle;
@@ -1462,10 +1477,10 @@ public:
 	// 일반 호출은 후보 수와 탐색 작업량을 나누며 진행한 호출은 최소 1을 반환한다.
 	// 강제 호출은 중단된 탐색과 남은 후보를 모두 처리한다.
 	int CollectCycles(bool force = false);
+	NeoCore::FrameCollectionStats CollectForFrame(std::uint32_t availableMicros, MicroClock clock = nullptr);
 	NeoCore::CollectionStats GetCollectionStats() const;
 	NeoCore::ObjectStats GetObjectStats() const { return _objectStats; }
 	void SetDeferredDestruction(bool enabled) { _deferDestruction = enabled; }
-	void SetCollectionBudget(int units) { _collectionBudget = units > 0 ? size_t(units) : 0; }
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
 	bool AnyEmptyPages() const
 	{

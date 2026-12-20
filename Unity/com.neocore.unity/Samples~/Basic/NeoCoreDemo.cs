@@ -22,7 +22,6 @@ public sealed class NeoCoreDemo : MonoBehaviour
             program = NeoCore.Unity.Program.Compile(Script.text, Script.name + ".nc");
             // 이 데모는 프로그램 하나가 VM 하나를 소유한다. VM을 공유한다면
             // 설정과 프레임별 호출도 중앙 호스트에서 한 번만 수행한다.
-            program.SetCollectionBudget(1024);
             program.SetDeferredDestruction(true);
             program.SetTrimPagesPerCall(4);
             instance = program.CreateInstance();

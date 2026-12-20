@@ -619,7 +619,8 @@ public:
     //--- 리플렉션/디버거 ---
     IDebugger* GetDebugger() override;
     void SetDeferredDestruction(bool enabled) { if (m_vm) m_vm->SetDeferredDestruction(enabled); }
-    void SetCollectionBudget(int units) { if (m_vm) m_vm->SetCollectionBudget(units); }
+    NeoCore::FrameCollectionStats CollectForFrame(std::uint32_t availableMicros)
+    { return m_vm ? m_vm->CollectForFrame(availableMicros) : NeoCore::FrameCollectionStats(); }
     NeoCore::CollectionStats CollectionStats() const
     { return m_vm ? m_vm->GetCollectionStats() : NeoCore::CollectionStats(); }
     NeoCore::ObjectStats ObjectStats() const
@@ -2327,9 +2328,9 @@ void SetDeferredDestruction(NeoScript::IRuntime& runtime, bool enabled)
 {
     static_cast<NeoScript::RuntimeImpl&>(runtime).SetDeferredDestruction(enabled);
 }
-void SetCollectionBudget(NeoScript::IRuntime& runtime, int units)
+NeoCore::FrameCollectionStats CollectForFrame(NeoScript::IRuntime& runtime, std::uint32_t availableMicros)
 {
-    static_cast<NeoScript::RuntimeImpl&>(runtime).SetCollectionBudget(units);
+    return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectForFrame(availableMicros);
 }
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime)
 {

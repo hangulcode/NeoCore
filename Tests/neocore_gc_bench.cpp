@@ -49,7 +49,6 @@ void Drain(CNeoVM& vm, Times& t)
 Times Ring(bool dead, bool record)
 {
     CNeoVM vm;
-    vm.SetCollectionBudget(1024);
     const int count = dead ? 8192 : 1024;
     ListLayout layout(ListRole::Sequence, VAR_LIST);
     if (record) {
@@ -92,7 +91,6 @@ Times Ring(bool dead, bool record)
 Times Cleared()
 {
     CNeoVM vm;
-    vm.SetCollectionBudget(1024);
     BoundaryValue map(VAR_MAP);
     map._tbl = vm.TableAlloc(100000, MapLayout(VAR_INT, VAR_LIST));
     ++map._tbl->_refCount;
@@ -113,7 +111,6 @@ Times Cleared()
 Times Wide()
 {
     CNeoVM vm;
-    vm.SetCollectionBudget(1024);
     vm.SetDeferredDestruction(true);
     BoundaryValue parent = List(vm);
     for (int i = 0; i < 32768; ++i) {

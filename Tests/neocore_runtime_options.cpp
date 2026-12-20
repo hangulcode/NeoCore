@@ -326,23 +326,24 @@ void CheckOrphanedHttp(bool debug, bool captureRequest, bool late)
     auto instance = program->CreateInstance(error);
     Require(instance && error.ok(), error.message);
     const auto base = NeoCore::GetAllocationStats();
-    for (int i = 0; i < 5; ++i)
+    // 첫 자동 수집의 처리량을 넘겨 완료 큐를 나누어 처리하는지 확인한다.
+    const int requests = late ? 1025 : 5;
+    for (int i = 0; i < requests; ++i)
         Require(instance->Call("Start", {NeoCore::Scalar::Bool(captureRequest)}).ok(), "submit local request");
     transport->WaitForStart(1);
     Require(program->Call("Barrier").ok(), "submit live request");
     if (late) {
         instance.reset();
         runtime->CollectGarbage(true);
-        Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 6, "keep unfinished requests");
+        Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + requests + 1, "keep unfinished requests");
     }
     transport->Open();
-    // 단일 전송 스레드가 마지막 요청에 진입하면 앞선 다섯 건은 모두 완료 큐에 있다.
-    transport->WaitForStart(6);
+    // 단일 전송 스레드가 마지막 요청에 진입하면 앞선 요청은 모두 완료 큐에 있다.
+    transport->WaitForStart(requests + 1);
     if (late) {
         Require(runtime->GetCollectionStats().HasPendingWork(), "report ready orphan work");
-        runtime->SetCollectionBudget(1);
         runtime->CollectGarbage();
-        Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 5, "discard one request per work unit");
+        Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + 2, "one orphan and the live request remain");
     } else instance.reset();
     runtime->CollectGarbage(true);
     auto after = NeoCore::GetAllocationStats();

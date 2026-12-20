@@ -89,7 +89,7 @@ teardown. Do not abandon an owning worker thread with queued releases.
 | Sleep, time slicing, timeout | CallLimited, Resume, IsSuspended, Cancel, Reset |
 | HTTP/HTTPS | Explicit host transport; HttpClientTransport helper |
 | JSON | Declared-type ParseJson and ToJson with named struct fields |
-| GC, pools, diagnostics | CollectGarbage, SetCollectionBudget, SetDeferredDestruction, HasPendingCollection, pool settings, AllocationStat |
+| GC, pools, diagnostics | CollectGarbage, CollectGarbageForFrame, SetDeferredDestruction, HasPendingCollection, pool settings, AllocationStat |
 | Logging | Process-wide Diagnostics.SetLogSink/ClearLogSink |
 | Importer/AOT/reload | .nc TextAsset importer, link.xml, AOT callbacks, reload/subsystem guards |
 
@@ -126,15 +126,20 @@ objects or the VM. The VM cannot forcibly terminate arbitrary host code.
 The original NeoScript repository retains its dynamic bridge and Unity package.
 This checkout contains the typed NeoCore integration only.
 
-## Scheduling VM collection with ABI 4
+## Scheduling VM collection with ABI 5
 
-Rebuild the native plugin and managed package together. ABI 4 replaces the
-two separate object and page collection exports with
-`int32_t NcProgramCollectGarbage(NcProgram* program, int32_t force)`.
+Rebuild the native plugin and managed package together. ABI 5 removes the
+fixed work allowance. The VM adjusts to recent demand on every ordinary call.
+Keep using `int32_t NcProgramCollectGarbage(NcProgram* program, int32_t force)`.
 It returns 1 on success, including an idle call, and 0 for a null program
 or a native exception. An interrupted collection can be retried.
 
-Configure `NcProgramSetCollectionBudget(program, 1024)` once. Optionally call
+If the host tracks remaining frame time, it can instead call
+`NcProgramCollectGarbageForFrame(program, availableMicros)`. This uses the
+same return convention. Zero requests ordinary adaptive collection. A positive
+hint lets the VM do extra releases while time remains.
+
+Optionally call
 `NcProgramSetDeferredDestruction(program, 1)` to spread ordinary container
 destruction across frames. Call `NcProgramCollectGarbage(program, 0)` once
 after all instance updates. Object collection runs before pool page return.

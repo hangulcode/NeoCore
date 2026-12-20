@@ -146,12 +146,12 @@ public:
     // 기본 호출은 작업량과 페이지 예산을 각각 적용한다. true는 남은 작업을 끝내고
     // 보유 시간과 예산에 관계없이 빈 페이지를 모두 반환한다. 살아 있는 값은 유지한다.
     void CollectGarbage(bool force = false);
+    // CollectGarbage(false)와 같은 자동 회수를 진행하고 이번 호출의 처리량을 반환한다.
+    // 남은 시간(마이크로초)은 추가 작업에만 쓴다. 0이면 시계 없이 기본 작업만 한다.
+    FrameCollectionStats CollectGarbageForFrame(std::uint32_t availableMicros = 0);
     CollectionStats GetCollectionStats() const;
     // 기존 수집 작업 통계와 별도로 객체 종류별 생성·반환·해제 대기 수를 조회한다.
     ObjectStats GetObjectStats() const;
-    // 기본 8192. 객체, 슬롯, 버킷 등 작업 단위이며 시간 상한은 아니다.
-    // 0 이하는 작업량 상한만 해제한다. 기존 후보 수 제한과 페이지 예산은 유지한다.
-    void SetCollectionBudget(int units);
     // 기본 false. true면 마지막 참조를 놓은 목록, 맵, 집합, 셀, 클로저와 소유 참조가 있는
     // 구조체를 다음 수집 때 나눠 해제한다. 소유 참조가 없는 구조체는 즉시 반환한다.
     // 이후 false로 바꿔도 이미 쌓인 대기열은 남는다. 즉시 끝내려면 CollectGarbage(true).
@@ -224,10 +224,10 @@ public:
     // 프로그램이 공유하는 런타임 전체에 적용된다. 프레임마다 Program 또는 Runtime 중
     // 한 곳에서만 호출한다. 씬의 인스턴스와 보관한 값을 놓은 뒤 true로 남은 작업을 끝낸다.
     void CollectGarbage(bool force = false);
-    // Runtime의 동일 API에 위임한다. 한 프로그램에서 바꾼 예산은 공유 VM 전체에 적용된다.
+    FrameCollectionStats CollectGarbageForFrame(std::uint32_t availableMicros = 0);
+    // Runtime의 동일 API에 위임한다. 한 프로그램에서 바꾼 설정은 공유 VM 전체에 적용된다.
     CollectionStats GetCollectionStats() const;
     ObjectStats GetObjectStats() const;
-    void SetCollectionBudget(int units);
     void SetDeferredDestruction(bool enabled);
     void SetEmptyPageHoldSeconds(float seconds);
     void SetTrimPagesPerCall(int pages);

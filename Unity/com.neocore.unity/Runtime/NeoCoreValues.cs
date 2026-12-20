@@ -209,8 +209,13 @@ namespace NeoCore.Unity
         // 기본값은 즉시 해제다. 지연 모드에서는 마지막 참조를 놓은 컬렉션과 클로저도
         // 다음 수집에서 나눠 해제한다. 설정을 꺼도 이미 등록한 대기열은 유지한다.
         public void SetDeferredDestruction(bool enabled) { RequireAlive(); Native.NcProgramSetDeferredDestruction(handle, enabled ? 1 : 0); }
-        // 기본값은 8192 작업 단위다. 0 이하는 작업량 상한만 풀고 페이지 예산은 바꾸지 않는다.
-        public void SetCollectionBudget(int units) { RequireAlive(); Native.NcProgramSetCollectionBudget(handle, units); }
+        // 프레임의 여유 시간을 아는 경우 CollectGarbage() 대신 사용한다.
+        public void CollectGarbageForFrame(uint availableMicros)
+        {
+            RequireAlive();
+            if (Native.NcProgramCollectGarbageForFrame(handle, availableMicros) == 0)
+                throw new InvalidOperationException("NeoCore garbage collection failed");
+        }
         public bool HasPendingCollection { get { RequireAlive(); return Native.NcProgramHasPendingCollection(handle) != 0; } }
         // 모든 인스턴스를 갱신한 후 공유 VM당 한 번 호출한다. 순환 참조와 지연 파괴를
         // 처리한 뒤 빈 풀 페이지를 검사한다. true는 두 단계의 예산과 보유 시간을 무시한다.
