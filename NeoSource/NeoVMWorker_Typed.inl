@@ -31,8 +31,15 @@ NEOS_FORCEINLINE void TypedMapRead(const SVMOperation& op)
     VarInfo* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
     if (item)
     {
-        ValueRef found = receiver->_tbl->ValueSlot(item);
+        // 고정 벡터 맵은 태그와 참조를 처리할 필요가 없다. 경계 맵은 실제 태그를 읽는다.
+        const VAR_TYPE value = receiver->_tbl->_layout.value;
         ValueRef result = GetVarPtr1(op);
+        if (result.DeclaredType() == value && receiver->_tbl->_layout.Fixed())
+        {
+            if (value == VAR_VEC) { *result.Data() = *item; return; }
+            if (IsWideVector(value)) { CopyWide(result.Data(), item); return; }
+        }
+        ValueRef found = receiver->_tbl->ValueSlot(item);
         // 두 값 모두 비참조형이면 소유권 분기·해제 없이 슬롯만 복사한다.
         if (!found.IsAllocType() && !result.IsAllocType()) *result = *found;
         else StoreMapReference(result, found);

@@ -142,6 +142,24 @@ static void CheckSlotWidths(bool debug)
     )", true, "Wide global, mixed arguments, reversed comparisons and struct fields", debug);
     ExpectBool(R"(
         export bool Probe(){
+            map<int,Quaternion> rotations={};
+            map<string,Vector2> small={"uv":Vector2(5,8)};
+            for(int i in 0,63){rotations[i]=Quaternion(0,0,i,i+2);}
+            rotations[3]=Quaternion(0,0,100,101);
+            Quaternion copy;
+            if(!rotations.try_get(3,out copy))return false;
+            copy.z+=1;
+            int count=0;
+            foreach(int key,Quaternion q in rotations){
+                if(key==3){if(q.y!=100 || q.z!=101)return false;}
+                else if(q.y!=key || q.z!=key+2)return false;
+                count++;
+            }
+            return count==rotations.len() && count>=63 && small["uv"].y==8 && copy.z==102;
+        }
+    )", true, "Wide map growth, overwrite, output and iteration alongside Vector2", debug);
+    ExpectBool(R"(
+        export bool Probe(){
             list<Vector3> points=[Vector3(0,0,1),Vector3(0,0,2)];
             points.insert(1,Vector3(0,0,7));
             points.remove(0);

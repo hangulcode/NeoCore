@@ -111,6 +111,13 @@ NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, ValueRef pKey, Valu
 													: tbl->FindInt(pKey->_int);
 				if (pFind)
 				{
+					// 고정 벡터 값은 맵 항목 안에서 한두 슬롯만 교체한다.
+					const VAR_TYPE value = tbl->_layout.value;
+					if (value == pValue.DeclaredType() && tbl->_layout.Fixed())
+					{
+						if (value == VAR_VEC) { *pFind.Data() = *pValue.Data(); return; }
+						if (IsWideVector(value)) { CopyWide(pFind.Data(), pValue.Data()); return; }
+					}
 					if (pValue.IsContainerType())
 						tbl->MarkContainerChild();
 					Move(pFind, pValue);
