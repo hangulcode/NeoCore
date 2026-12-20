@@ -1252,9 +1252,11 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult checked;
     Check(NeoCore::CompileStaticSource(
-        "int Fib(int n){if(n<2)return n;return Fib(n-1)+Fib(n-2);}"
+        "export int Fib(int n){if(n<2)return n;return Fib(n-1)+Fib(n-2);}"
         "export int Probe(){return Fib(10);}"
         "export void Empty(){}"
+        "export Vector4 Wide(Vector4 v){return v;}"
+        "export float WideResult(){Vector4 v=Wide(Vector4(0,0,7,9));return v.z+v.w;}"
         "export int Owned(){string s=string(4);return s.len();}", checked),
         "compact recursive frame frontend: " + checked.errorMessage);
     if (!checked.success) return;
@@ -1266,6 +1268,10 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     if (!program) return;
     bool sawCompact = false, sawPayloadReturn = false, sawOwnedReturn = false;
     const int emptyFunction = program->FindFunction("Empty");
+    const int fib = program->FindFunction("Fib");
+    const int wide = program->FindFunction("Wide");
+    const int wideResult = program->FindFunction("WideResult");
+    bool wideReturn = false, scalarReturn = false;
     for (std::size_t i = 2; i < program->code.size(); ++i)
     {
         const SVMOperation& op = program->code[i];
@@ -1273,18 +1279,29 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         const SFunctionTable& frame = program->functions[op.n2];
         if (op.n2 == emptyFunction)
             Check((op.n3 & RETURN_PAYLOAD_FRAME) != 0, "void result does not force an owning return path");
-        if (frame._argsCount == 1)
+        if (op.n2 == wide)
+        {
+            Check((op.n3 & RETURN_PAYLOAD_FRAME) == 0, "wide results require a two-slot copy");
+            wideReturn |= frame.SlotPolicy(0) == StoragePolicy::Vec;
+        }
+        if (op.n2 == wideResult)
+        {
+            Check((op.n3 & RETURN_PAYLOAD_FRAME) != 0, "vector locals need no cleanup for a scalar return");
+            scalarReturn |= frame.SlotPolicy(0) == StoragePolicy::Payload;
+        }
+        if (op.n2 == fib)
         {
             Check(frame._localAddCount == 5, "recursive frame holds only argument, result and three used temporaries");
             sawCompact = true;
             sawPayloadReturn |= (op.n3 & RETURN_PAYLOAD_FRAME) != 0;
         }
-        if (frame._ownedCount != 0)
+        if (frame._releaseFirst < frame._releaseCount)
         {
             Check((op.n3 & RETURN_PAYLOAD_FRAME) == 0, "owning frame cannot skip cleanup");
             sawOwnedReturn = true;
         }
     }
+    Check(wideReturn && scalarReturn, "value frames keep the declared return width");
     Check(sawCompact && sawPayloadReturn && sawOwnedReturn, "compact and owning return forms exercised");
     program->Release();
     Error error;
@@ -1295,17 +1312,25 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         InstanceHandle instance = runtime.CreateInstance(loaded);
         const Value result = Invoke(runtime, instance, "Probe");
         Check(result.status == RunStatus::Completed && result.integer == 55, "compacted recursive calls preserve results");
+        const Value vector = Invoke(runtime, instance, "WideResult");
+        Check(vector.status == RunStatus::Completed && vector.number == 16, "wide return preserves both upper lanes");
         runtime.DestroyInstance(instance);
         runtime.DestroyProgram(loaded);
     }
     // 반환 제어값이 저장된 배치와 다르면 실행 전에 거부한다.
     SNeoVMHeader header;
     std::memcpy(&header, bytes.data(), sizeof(header));
+    bool checkedWideFrame = false;
     for (int offset = 2 * sizeof(SVMOperation); offset < header._iCodeSize; offset += sizeof(SVMOperation))
     {
         SVMOperation op;
         std::memcpy(&op, bytes.data() + sizeof(header) + offset, sizeof(op));
         if (op.op != NOP_RETURN) continue;
+        if (op.n2 == wideResult)
+        {
+            Check((op.n3 & RETURN_PAYLOAD_FRAME) == 0, "saved vector frame retains the original return flag");
+            checkedWideFrame = true;
+        }
         op.n3 ^= RETURN_PAYLOAD_FRAME;
         std::vector<uint8_t> invalid = bytes;
         std::memcpy(invalid.data() + sizeof(header) + offset, &op, sizeof(op));
@@ -1313,8 +1338,8 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         Check(!rejected && error.message.find("return storage policy") != std::string::npos,
             "altered return policy is rejected: " + error.message);
         if (rejected) runtime.DestroyProgram(rejected);
-        break;
     }
+    Check(checkedWideFrame, "verified the serialized return hint for a vector frame");
 }
 
 void FreshRecordCopies()

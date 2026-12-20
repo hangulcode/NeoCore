@@ -1264,12 +1264,22 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         case NOP_RETURN:
         {
             if (op.n2 != owners[i]) return reject("Invalid return frame layout");
-            bool payloadFrame = fun._captures.empty() && (fun.SlotPolicy(0) == StoragePolicy::Payload ||
-                (fun.SlotPolicy(0) == StoragePolicy::Boxed && noResult));
-            for (std::size_t slot = 1; slot < fun._slotInfo.size(); ++slot)
-                if (SlotInfoPolicy(fun._slotInfo[slot]) != StoragePolicy::Payload) payloadFrame = false;
-            const unsigned expected = static_cast<unsigned>(fun.SlotPolicy(0)) | (payloadFrame ? RETURN_PAYLOAD_FRAME : 0);
+            // 0178 이미지의 빠른 반환 비트는 모든 슬롯이 한 칸인 경우에만 허용한다.
+            const StoragePolicy result = fun.SlotPolicy(0);
+            bool payloadFrame = fun._captures.empty() &&
+                (result == StoragePolicy::Payload || (result == StoragePolicy::Boxed && noResult));
+            bool simpleReturn = payloadFrame;
+            for (std::size_t slot = 1; simpleReturn && slot < fun._slotInfo.size(); ++slot)
+            {
+                const StoragePolicy policy = SlotInfoPolicy(fun._slotInfo[slot]);
+                if (policy == StoragePolicy::Payload) continue;
+                payloadFrame = false;
+                simpleReturn = policy == StoragePolicy::Vec;
+            }
+            const unsigned expected = static_cast<unsigned>(result) | (payloadFrame ? RETURN_PAYLOAD_FRAME : 0);
             if (static_cast<unsigned>(op.n3) != expected) return reject("Invalid return storage policy");
+            // 검증 후에는 두 슬롯 벡터 인자·지역값도 정리를 생략한다. 반환값 자체는 한 칸이어야 한다.
+            if (simpleReturn) code[i].n3 |= RETURN_PAYLOAD_FRAME;
             slots = noResult ? 0 : 1; terminal = true; break;
         }
         case NOP_CLT_ALLOC:

@@ -104,11 +104,15 @@ Image version 0165 records the result storage policy in each `RETURN` instructio
 `n3`, plus bit 4 when arguments, locals and temporaries are payload-only, the
 result is payload-only or absent, and the function has no captures. An absent
 void result may retain a boxed slot descriptor without forcing ownership work.
-The loader validates these conditions against the saved layout. Such returns skip
-ownership cleanup and capture synchronization; coroutine completion, async-wait
-restoration, caller closure restoration, and debugger boundaries still use the
-normal return protocol. Other returns use the recorded policy without looking
-it up in the frame's slot-info vector.
+The loader first verifies the saved bit using that single-slot rule. It can
+then set the bit in the execution copy for a capture-free frame whose
+arguments, locals or temporaries include two-slot vectors and whose other
+slots are single-slot payloads. This path requires an absent or single-slot
+payload result. It skips ownership cleanup and capture synchronization.
+A two-slot result keeps the full return handler and its width-aware copy.
+Coroutine completion, async-wait restoration, caller closure restoration
+and debugger boundaries use the normal return protocol.
+Other returns use the recorded policy without a slot-info lookup.
 
 Image version 0166 adds accumulating scalar container reads (`LIST`, `MAP_INT` and
 `MAP_STR` with `I64` or `F64` values): `n1 += n2[n3]`. The compiler emits one when a
