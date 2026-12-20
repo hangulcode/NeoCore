@@ -518,6 +518,10 @@ growth can move its source. Shrinking clears the discarded slots so regrowth
 starts with zero values. Immediate and deferred teardown skip the entire
 element range for these lists. Numeric searches use the stored payload.
 Host and standalone lists use separate type bytes when no declaration exists.
+Scalar indexing and iteration use a one-slot stride only when the list
+itself declares int, float or bool elements. A scalar instruction can also
+operate on a tagged list, where even a number occupies a two-slot entry.
+These accesses use the general layout after the same bounds check.
 Individual element views are borrowed only until the next storage change.
 
 ### Fixed records

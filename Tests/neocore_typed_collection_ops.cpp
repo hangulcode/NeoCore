@@ -928,6 +928,13 @@ void Shapes(IRuntime& runtime, bool debug)
 
 void Values(IRuntime& runtime, bool debug)
 {
+    // 직접 실행은 고정 폭 목록, 독립 바이트코드는 태그와 두 슬롯을 사용한다. 0번 이외의 주소도 대조한다.
+    Compare(runtime, "export int Probe(){list<int> a=[11,22,33];int s=a[1];s+=a[2];a[1]=77;"
+        "foreach(int v in a)s+=v;return s+a[1];}", Int(253), debug, "integer list indexing and iteration preserve stride");
+    Compare(runtime, "export float Probe(){list<float> a=[1.5,2.5,3.5];float s=a[1];s+=a[2];a[1]=4.5;"
+        "foreach(float v in a)s+=v;return s+a[1];}", Float(20.0), debug, "float list indexing and iteration preserve stride");
+    Compare(runtime, "export bool Probe(){list<bool> a=[false,true,false];bool b=a[1];a[2]=true;int n=0;"
+        "foreach(bool v in a){if(v)n+=1;}return b&&a[2]&&n==2;}", Bool(true), debug, "bool list indexing and iteration preserve stride");
     Compare(runtime, "Vector3 initial=Vector3(1,2,3);map<string,Vector3> m={\"a\":initial,\"b\":initial};"
         "export bool Probe(){Vector3 copy=m[\"a\"];m[\"a\"].z=9.0;float n=(m[\"a\"].x=16777217);"
         "return n==16777216&&m[\"a\"].x==n&&m[\"a\"].y==2&&m[\"a\"].z==9"

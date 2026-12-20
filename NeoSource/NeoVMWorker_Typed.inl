@@ -305,6 +305,19 @@ NEOS_NOINLINE VarInfo* ScalarMapStringRare(MapInfo* table, VarInfo* key)
     return found;
 }
 
+// 독립 바이트코드의 태그가 있는 목록은 숫자도 두 칸을 쓴다. 일반 주소 계산은 루프 밖에 둔다.
+static NEOS_NOINLINE VarInfo* GeneralListSlot(ListInfo* list, int index)
+{
+    return list->DataAt(index);
+}
+
+// 호출자가 범위를 확인했다. 실제 저장 타입이 int, float, bool로 고정된 목록만 한 칸씩 읽고 쓴다.
+static NEOS_FORCEINLINE VarInfo* NumericListSlot(ListInfo* list, NS_UINT index)
+{
+    if (list->_layout.element <= VAR_BOOL) return list->_Bucket + index;
+    return GeneralListSlot(list, static_cast<int>(index));
+}
+
 // Owner: 0은 목록, 1은 정수 키 맵, 2는 문자열 키 맵이다. 값의 타입은 템플릿으로 고정한다.
 // 스칼라 경로는 값 주소만 얻고 태그가 필요한 경계 연산에서만 뷰를 만든다.
 template<int Owner>
@@ -323,8 +336,7 @@ NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key
             SetError(write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ);
             return nullptr;
         }
-        // operator&가 뷰를 만들므로 포인터 산술로 원소 주소를 얻는다.
-        return receiver->_lst->DataAt(static_cast<int>(index));
+        return NumericListSlot(receiver->_lst, index);
     }
     if (Owner == 2)
     {
