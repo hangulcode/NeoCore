@@ -945,11 +945,13 @@ void CNeoVMWorker::ReleaseContextFrames(CoroutineInfo* ctx)
 void CNeoVMWorker::ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* window, bool includeResult)
 {
 	const u32 keepMask = plan.keepMask;
-	for (std::size_t i = includeResult ? 0 : 1; i < plan.policies.size(); ++i)
+	// 다음 호출은 인자를 덮어쓰고 소유 슬롯만 미리 비운다. 숫자 슬롯은 정리할 필요가 없다.
+	for (int i = includeResult ? plan.zeroFirst : (std::max)(1, plan.zeroFirst); i < plan.zeroEnd; ++i)
 	{
 		if (keepMask != 0 && i >= 1 && i <= 32 && (keepMask & (1u << (i - 1)))) continue;
 		const StoragePolicy policy = static_cast<StoragePolicy>(plan.policies[i]);
-		if (PolicyOwns(policy)) ReleaseByPolicy(window + i, policy);
+		if (policy == StoragePolicy::Vec) ReleaseKnownStorage<VAR_VEC3>(GetVM(), window + i);
+		else if (PolicyOwns(policy)) ReleaseByPolicy(window + i, policy);
 		else window[i]._int = 0;
 	}
 }

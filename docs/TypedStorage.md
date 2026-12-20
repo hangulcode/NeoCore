@@ -205,10 +205,10 @@ calls that pass or return owned values keep the instruction. The caller copies
 arguments into the window; a single computed argument may be produced directly
 in its window slot. Script entry then clears only the callee's owned block and
 selects its fixed layout without clearing the arguments. The callee releases the
-arguments and its owned block when it returns, so the window is empty again
-except for a result the caller takes. Natives release their window by plan after
-returning. The VM holds one execution reference per running or waiting script
-coroutine, independently of the caller's `coroutine.resume` window. Closing a
+arguments and its owned block on return. Native calls release the owned range
+according to the plan, preserving pending results and output arguments. Numeric
+slots outside that range can retain data until the next write. The VM holds one
+execution reference per running or waiting script coroutine, independently of the caller's `coroutine.resume` window. Closing a
 waiting ancestor releases its window and removes the ancestor from the resume
 chain. The child retains its frame and returns to the nearest surviving caller.
 Yield and return release the execution reference after switching stacks.
