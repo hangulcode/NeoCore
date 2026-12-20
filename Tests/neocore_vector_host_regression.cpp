@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <limits>
 #include <map>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -87,6 +88,13 @@ struct Fixture
         Check(types.NullableOf(types.Vector3()) == InvalidType, "vectors never hold null");
         Method("Reenter3", types.Vector3(), {types.Vector3()});
         Method("Reenter4", types.Vector4(), {types.Vector4()});
+        std::vector<TypeId> batch = { types.Vector3(), types.Vector3(), types.Vector3(), types.Vector3(),
+            types.Vector2(), types.Vector2(), types.Vector2(), types.Vector2(),
+            types.Int(), types.Float(), types.Bool(), types.Quaternion() };
+        Method("Batch", types.Float(), batch);
+        batch.push_back(types.Vector4());
+        Method("Wide", types.Float(), batch);
+        Method("Mixed", types.Float(), {types.Vector3(), types.String(), types.Bool(), objectType});
         Check(schema.AddGlobal("GameObject", objectType), "register primary global");
         Check(schema.AddGlobal("Other", objectType), "register parent global");
         objects[1].parent = ObjectHandle(2);
@@ -152,6 +160,29 @@ struct Fixture
         else if (name == "EchoQ") call.ReturnQuaternion(call.Quaternion(0));
         else if (name == "Maybe") call.ReturnNull();
         else if (name == "AcceptMaybe") call.ReturnBool(call.IsNull(0));
+        else if (name == "Batch" || name == "Wide")
+        {
+            const bool wide = name == "Wide";
+            const std::size_t count = wide ? 13 : 12;
+            Check(call.ArgumentCount() == count, "value argument count");
+            if (!wide && !call.CallScript("Nested").ok()) return false;
+            for (std::size_t i = 0; i < count; ++i) Check(!call.IsNull(i), "non-null value argument");
+            Check(call.Vector3(0).x == 1 && call.Argument(3).asVector()[2] == 12 &&
+                call.Vector2(4).x == 13 && call.Argument(7).asVector()[1] == 20, "vector argument snapshots");
+            Check(call.Int(8) == 4294967297LL && call.Argument(8).asInt() == call.Int(8) &&
+                call.Float(9) == 0.5 && call.Bool(10) && call.Quaternion(11).z == 24, "mixed numeric snapshots");
+            bool rejected = false;
+            try { call.Argument(count); } catch (const std::out_of_range&) { rejected = true; }
+            Check(rejected, "argument index checked against signature");
+            call.ReturnFloat(wide ? call.Vector4(12).w : call.Quaternion(11).w);
+        }
+        else if (name == "Mixed")
+        {
+            Check(call.IsNull(1) && call.Argument(1).kind() == Scalar::Kind::Null, "null string in mixed signature");
+            Check(call.Object(3) && call.ObjectId(3).value == 2 && call.Argument(3).asObject() == 2,
+                "object in mixed signature");
+            call.ReturnFloat(call.Bool(2) ? call.Vector3(0).z : 0);
+        }
         else if (name == "Reenter3")
         {
             const Vector3Value before = call.Vector3(0);
@@ -368,6 +399,21 @@ void ReentrySnapshots(bool debug)
     Check(v4.reentrySucceeded && v4.argumentsPreserved, "vector4 arguments owned across reentry");
 }
 
+// 같은 호출에서 짧은 값 전용 서명과 긴 서명, 참조를 섞은 서명을 오간다.
+void BatchSnapshots(bool debug)
+{
+    Fixture fixture;
+    const std::string args =
+        "Vector3(1,2,3),Vector3(4,5,6),Vector3(7,8,9),Vector3(10,11,12),"
+        "Vector2(13,14),Vector2(15,16),Vector2(17,18),Vector2(19,20),"
+        "4294967297,0.5,true,Quaternion(21,22,23,24)";
+    const std::string source =
+        "export void Nested(){GameObject.Echo3(Vector3(90,80,70));}"
+        "export float Probe(){return GameObject.Batch(" + args + ") + GameObject.Wide(" + args +
+        ",Vector4(25,26,27,28)) + GameObject.Mixed(Vector3(29,30,31),null,true,Other);}";
+    ExpectFloat(Run(fixture, source.c_str(), debug), 80, "value batch, wide and mixed signatures");
+}
+
 void Narrowing(bool debug)
 {
     Fixture fixture;
@@ -429,6 +475,7 @@ int main()
         LifetimeAndErrors(debug);
         WholeVectorArithmetic(debug);
         ReentrySnapshots(debug);
+        BatchSnapshots(debug);
         Narrowing(debug);
     }
     CompileRejections();

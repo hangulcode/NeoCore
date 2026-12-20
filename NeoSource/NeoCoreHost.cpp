@@ -1,4 +1,4 @@
-﻿#include <cassert>
+﻿#include <array>
 #include "NeoCoreHostRuntime.h"
 #include "NeoStringLimits.h"
 #include "NeoCoreHostBridge.h"
@@ -8,6 +8,7 @@
 #include <cassert>
 #include <cstring>
 #include <exception>
+#include <stdexcept>
 #include <utility>
 
 namespace NeoCore
@@ -72,14 +73,20 @@ bool HostBindings::Validate(std::string& error) const
 namespace
 {
 // 값의 타입은 바인딩 서명에 있다. 인자마다 VM 태그를 판별하여 변환하지 않는다.
-struct HostArgument
+struct HostValue
 {
     std::int64_t integer = 0;
     double number = 0;
     bool boolean = false;
     bool null = false;
-    std::string string;
     float vector[4] = {};
+};
+
+// 숫자와 벡터만 받는 짧은 서명은 문자열과 소유 값의 생성·소멸을 생략한다.
+constexpr std::size_t InlineArgumentCount = 12;
+struct HostArgument : HostValue
+{
+    std::string string;
     ObjectHandle object;
     TypeId objectType = InvalidType;
     void* pointer = nullptr;
@@ -87,7 +94,7 @@ struct HostArgument
     Scalar owned;
 };
 
-typedef void (*ArgumentReader)(const NeoScript::CallContext&, std::size_t, HostArgument&);
+typedef void (*ArgumentReader)(const NeoScript::CallContext&, std::size_t, HostValue&);
 struct ArgumentPlan
 {
     ArgumentReader read = nullptr;
@@ -113,12 +120,10 @@ static ObjectHandle ReadHandle(std::int64_t bits)
     std::memcpy(&result.value, &bits, sizeof(bits));
     return result;
 }
-static void ReadInteger(const NeoScript::CallContext& ctx, std::size_t i, HostArgument& a) { a.integer = NeoCoreBackend::ReadInt(ctx, i); }
-static void ReadNumber(const NeoScript::CallContext& ctx, std::size_t i, HostArgument& a) { a.number = NeoCoreBackend::ReadFloat(ctx, i); }
-static void ReadBoolean(const NeoScript::CallContext& ctx, std::size_t i, HostArgument& a) { a.boolean = NeoCoreBackend::ReadBool(ctx, i); }
-static void ReadText(const NeoScript::CallContext& ctx, std::size_t i, HostArgument& a) { a.string = NeoCoreBackend::ReadString(ctx, i); }
-static void ReadVector(const NeoScript::CallContext& ctx, std::size_t i, HostArgument& a) { NeoCoreBackend::ReadVector(ctx, i, a.vector); }
-static void ReadObject(const NeoScript::CallContext& ctx, std::size_t i, HostArgument& a) { a.object = ReadHandle(NeoCoreBackend::ReadInt(ctx, i)); }
+static void ReadInteger(const NeoScript::CallContext& ctx, std::size_t i, HostValue& a) { a.integer = NeoCoreBackend::ReadInt(ctx, i); }
+static void ReadNumber(const NeoScript::CallContext& ctx, std::size_t i, HostValue& a) { a.number = NeoCoreBackend::ReadFloat(ctx, i); }
+static void ReadBoolean(const NeoScript::CallContext& ctx, std::size_t i, HostValue& a) { a.boolean = NeoCoreBackend::ReadBool(ctx, i); }
+static void ReadVector(const NeoScript::CallContext& ctx, std::size_t i, HostValue& a) { NeoCoreBackend::ReadVector(ctx, i, a.vector); }
 
 enum class HostResultKind { Void, Int, Float, Bool, String, Vector2, Vector3, Vector4, Quaternion, Object, Null, Owned };
 struct HostResult
@@ -137,6 +142,7 @@ struct HostRuntimeAccess
         const HostBinding* binding = nullptr;
         std::size_t global = 0;
         std::vector<ArgumentPlan> arguments;
+        bool useInlineValues = false;
         TypeKind returnKind = TypeKind::Void;
         bool nullableReturn = false;
         std::string profileName;
@@ -176,12 +182,49 @@ struct HostCall::Impl
     ObjectHandle receiver;
     void* receiverPointer = nullptr;
     bool receiverResolved = false;
+    std::array<HostValue, InlineArgumentCount> inlineArguments;
     std::vector<HostArgument> arguments;
     HostResult result;
     // Out 매개변수에 쓴 값. 쓴 것이 있을 때만 채운다.
     std::vector<HostResult> outputs;
     std::vector<char> outputSet;
     std::string error;
+
+    void ReadArguments(const NeoScript::CallContext& ctx)
+    {
+        // 링크 시점에 값만 받는 서명을 골라 두고, 재진입 전에 성분을 호출별로 복사한다.
+        if (entry->useInlineValues)
+        {
+            for (std::size_t i = 0; i < entry->arguments.size(); ++i)
+                entry->arguments[i].read(ctx, i + 1, inlineArguments[i]);
+            return;
+        }
+
+        arguments.resize(entry->arguments.size());
+        for (std::size_t i = 0; i < entry->arguments.size(); ++i)
+        {
+            const ArgumentPlan& plan = entry->arguments[i];
+            HostArgument& argument = arguments[i];
+            argument.objectType = plan.objectType;
+            argument.null = plan.nullable && NeoCoreBackend::IsNull(ctx, i + 1);
+            if (argument.null) continue;
+            if (plan.read) plan.read(ctx, i + 1, argument);
+            else if (plan.owned) argument.owned = BoundaryAccess::Capture(*instance, ctx, i + 1, plan.type);
+            else if (plan.objectType != InvalidType) argument.object = ReadHandle(NeoCoreBackend::ReadInt(ctx, i + 1));
+            else
+            {
+                assert(plan.kind == TypeKind::String);
+                argument.string = NeoCoreBackend::ReadString(ctx, i + 1);
+            }
+        }
+    }
+
+    const HostValue& ValueAt(std::size_t index) const
+    {
+        if (!entry->useInlineValues) return arguments.at(index);
+        if (index >= entry->arguments.size()) throw std::out_of_range("host argument index");
+        return inlineArguments[index];
+    }
 
     void Fail(const std::string& message)
     {
@@ -231,7 +274,7 @@ struct HostCall::Impl
     }
 };
 
-HostCall::HostCall(std::unique_ptr<Impl> impl) : impl_(std::move(impl)) {}
+HostCall::HostCall(Impl& impl) : impl_(&impl) {}
 HostCall::~HostCall() = default;
 void* HostCall::UserData() const { return HostRuntimeAccess::UserData(*impl_->entry->state); }
 Instance& HostCall::CallerInstance() const { return *impl_->instance; }
@@ -239,11 +282,11 @@ void* HostCall::InstanceUserData() const { return impl_->instance->GetUserData()
 ObjectHandle HostCall::ReceiverId() const { return impl_->receiver; }
 void* HostCall::Receiver() { return impl_->receiverResolved ? impl_->receiverPointer : impl_->ResolveReceiver(); }
 void* HostCall::ResolveReceiver() { return impl_->ResolveReceiver(); }
-std::size_t HostCall::ArgumentCount() const { return impl_->arguments.size(); }
-bool HostCall::IsNull(std::size_t i) const { return impl_->arguments.at(i).null; }
+std::size_t HostCall::ArgumentCount() const { return impl_->entry->arguments.size(); }
+bool HostCall::IsNull(std::size_t i) const { return impl_->ValueAt(i).null; }
 Scalar HostCall::Argument(std::size_t i) const
 {
-    const HostArgument& argument = impl_->arguments.at(i);
+    const HostValue& argument = impl_->ValueAt(i);
     if (argument.null) return Scalar::Null();
     const TypeRegistry& types = impl_->entry->state->bindings.Schema().Types();
     const TypeId type = impl_->entry->binding->parameters.at(i);
@@ -252,37 +295,37 @@ Scalar HostCall::Argument(std::size_t i) const
     case TypeKind::Int: return Scalar::Int(argument.integer);
     case TypeKind::Float: return Scalar::Float(argument.number);
     case TypeKind::Bool: return Scalar::Bool(argument.boolean);
-    case TypeKind::String: return Scalar::String(argument.string);
+    case TypeKind::String: return Scalar::String(impl_->arguments[i].string);
     case TypeKind::Vector2: return Scalar::Vector(Scalar::Kind::Vector2,argument.vector);
     case TypeKind::Vector3: return Scalar::Vector(Scalar::Kind::Vector3,argument.vector);
     case TypeKind::Vector4: return Scalar::Vector(Scalar::Kind::Vector4,argument.vector);
     case TypeKind::Quaternion: return Scalar::Vector(Scalar::Kind::Quaternion,argument.vector);
-    case TypeKind::Native: return Scalar::Object(types.Get(type).name,argument.object.value);
-    default: return argument.owned;
+    case TypeKind::Native: return Scalar::Object(types.Get(type).name, impl_->arguments[i].object.value);
+    default: return impl_->arguments[i].owned;
     }
 }
-std::int64_t HostCall::Int(std::size_t i) const { return impl_->arguments.at(i).integer; }
-double HostCall::Float(std::size_t i) const { return impl_->arguments.at(i).number; }
-bool HostCall::Bool(std::size_t i) const { return impl_->arguments.at(i).boolean; }
+std::int64_t HostCall::Int(std::size_t i) const { return impl_->ValueAt(i).integer; }
+double HostCall::Float(std::size_t i) const { return impl_->ValueAt(i).number; }
+bool HostCall::Bool(std::size_t i) const { return impl_->ValueAt(i).boolean; }
 const std::string& HostCall::String(std::size_t i) const { return impl_->arguments.at(i).string; }
 Vector2Value HostCall::Vector2(std::size_t i) const
 {
-    const float* v = impl_->arguments.at(i).vector;
+    const float* v = impl_->ValueAt(i).vector;
     return Vector2Value(v[0], v[1]);
 }
 Vector3Value HostCall::Vector3(std::size_t i) const
 {
-    const float* v = impl_->arguments.at(i).vector;
+    const float* v = impl_->ValueAt(i).vector;
     return Vector3Value(v[0], v[1], v[2]);
 }
 Vector4Value HostCall::Vector4(std::size_t i) const
 {
-    const float* v = impl_->arguments.at(i).vector;
+    const float* v = impl_->ValueAt(i).vector;
     return Vector4Value(v[0], v[1], v[2], v[3]);
 }
 QuaternionValue HostCall::Quaternion(std::size_t i) const
 {
-    const float* v = impl_->arguments.at(i).vector;
+    const float* v = impl_->ValueAt(i).vector;
     return QuaternionValue(v[0], v[1], v[2], v[3]);
 }
 ObjectHandle HostCall::ObjectId(std::size_t i) const { return impl_->arguments.at(i).object; }
@@ -490,35 +533,23 @@ bool HostRuntimeAccess::Dispatch(NeoScript::CallContext& ctx, NeoScript::StringV
             ctx.fail(0, "cannot access '" + entry.binding->name + "' on a null host object");
             return false;
         }
-        std::unique_ptr<HostCall::Impl> impl(new HostCall::Impl());
-        impl->entry = &entry;
-        impl->instance = instance->owner;
-        impl->receiver = ReadHandle(NeoCoreBackend::ReadInt(ctx, 0));
-        impl->arguments.resize(entry.arguments.size());
-        for (std::size_t i = 0; i < entry.arguments.size(); ++i)
-        {
-            const ArgumentPlan& plan = entry.arguments[i];
-            HostArgument& argument = impl->arguments[i];
-            argument.objectType = plan.objectType;
-            argument.null = plan.nullable && NeoCoreBackend::IsNull(ctx, i + 1);
-            if (!argument.null)
-            {
-                if (plan.owned) argument.owned = BoundaryAccess::Capture(*instance->owner,ctx,i+1,plan.type);
-                else plan.read(ctx, i + 1, argument);
-            }
-        }
+        HostCall::Impl frame;
+        frame.entry = &entry;
+        frame.instance = instance->owner;
+        frame.receiver = ReadHandle(NeoCoreBackend::ReadInt(ctx, 0));
+        frame.ReadArguments(ctx);
         // 인자 전체를 먼저 스냅샷한다. 이후 ID 조회와 콜백 사이에는 VM 슬롯을 빌려 읽지 않는다.
-        impl->ResolveReceiver();
-        for (std::size_t i = 0; i < impl->arguments.size() && impl->error.empty(); ++i)
-            if (impl->arguments[i].objectType != InvalidType) impl->ResolveObject(i);
-        HostCall call(std::move(impl));
-        bool success = call.impl_->error.empty();
+        frame.ResolveReceiver();
+        for (std::size_t i = 0; i < frame.arguments.size() && frame.error.empty(); ++i)
+            if (frame.arguments[i].objectType != InvalidType) frame.ResolveObject(i);
+        HostCall call(frame);
+        bool success = frame.error.empty();
         if (success) success = entry.state->bindings.functions_[entry.binding->id - 1](call);
-        if (!success && call.impl_->error.empty()) call.impl_->Fail("host call failed: " + entry.binding->name);
-        if (call.impl_->error.empty()) WriteResult(ctx, *instance->owner, entry, call.impl_->result, call.impl_->error);
-        if (call.impl_->error.empty() && !call.impl_->outputSet.empty())
-            WriteOutputs(ctx, *instance->owner, entry, call.impl_->outputs, call.impl_->outputSet, call.impl_->error);
-        if (!call.impl_->error.empty()) { ctx.fail(0, call.impl_->error); return false; }
+        if (!success && frame.error.empty()) frame.Fail("host call failed: " + entry.binding->name);
+        if (frame.error.empty()) WriteResult(ctx, *instance->owner, entry, frame.result, frame.error);
+        if (frame.error.empty() && !frame.outputSet.empty())
+            WriteOutputs(ctx, *instance->owner, entry, frame.outputs, frame.outputSet, frame.error);
+        if (!frame.error.empty()) { ctx.fail(0, frame.error); return false; }
         return true;
     }
     catch (const std::exception& error) {
@@ -557,6 +588,7 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
             TypeId result = entry.binding->returnType;
             entry.nullableReturn = types.AllowsNull(result);
             entry.returnKind = storageKind(result);
+            entry.useInlineValues = entry.binding->parameters.size() <= InlineArgumentCount;
             for (std::size_t index = 0; index < entry.binding->parameters.size(); ++index)
             {
                 const TypeId parameter = entry.binding->parameters[index];
@@ -572,7 +604,7 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
                 case TypeKind::Int: plan.read = &ReadInteger; break;
                 case TypeKind::Float: plan.read = &ReadNumber; break;
                 case TypeKind::Bool: plan.read = &ReadBoolean; break;
-                case TypeKind::String: plan.read = &ReadText; break;
+                case TypeKind::String: break;
                 case TypeKind::Vector2:
                 case TypeKind::Vector3:
                 case TypeKind::Vector4:
@@ -584,9 +616,10 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
                 case TypeKind::Set:
                 case TypeKind::Function:
                 case TypeKind::Struct: plan.owned = true; break;
-                case TypeKind::Native: plan.read = &ReadObject; plan.objectType = parameter; break;
+                case TypeKind::Native: plan.objectType = parameter; break;
                 default: error = "unsupported host parameter type"; return false;
                 }
+                if (!plan.read || plan.nullable) entry.useInlineValues = false;
                 entry.arguments.push_back(plan);
             }
         }

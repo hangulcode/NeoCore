@@ -102,6 +102,12 @@ decides whether that is acceptable. These accessors are not dynamic
 conversions; matching them to the registered signature is the adapter's contract.
 `Receiver()` supplies the already-resolved object for the member's owner type.
 
+Each invocation owns its argument snapshot until its adapter returns. Short
+signatures containing only numeric, boolean, enum or vector values (including
+quaternions) use inline storage. Longer signatures and signatures with references
+use separate argument storage. A nested call has its own snapshot in either case.
+Keep a copy of any value you need after the adapter returns.
+
 Use `HostCall::Argument` and `ReturnValue` for owning aggregate/function values.
 Declare struct names and fields in `schema.Types()` before binding members;
 indirect cycles such as `list<Node>` are supported, while recursive inline struct
