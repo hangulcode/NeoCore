@@ -10,7 +10,7 @@
 #include <vector>
 #include "NeoCoreProfile.h"
 
-namespace NeoCore { struct ModuleBundle; class TypeRegistry; }
+namespace NeoCore { struct ModuleBundle; class TypeRegistry; enum class TypeKind : std::uint8_t; }
 
 namespace NeoScript
 {
@@ -94,6 +94,16 @@ bool ReturnDecodedJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle i
 ValuePtr DecodeJson(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance,
     NeoScript::StringView text, bool strictIntegers, const NeoScript::JsonDecodeTarget& target, const std::shared_ptr<void>& lifetime,
     std::string& error, std::vector<std::string>& warnings);
+// 참조를 포함하지 않는 인자의 호출별 복사본이다. VM 슬롯은 함수 밖으로 내보내지 않는다.
+struct HostValue
+{
+    std::int64_t integer;
+    double number;
+    bool boolean;
+    bool null;
+    float vector[4];
+};
+void ReadHostValues(const NeoScript::CallContext& context, const NeoCore::TypeKind* kinds, std::size_t count, HostValue* out);
 std::int64_t ReadInt(const NeoScript::CallContext& context, std::size_t index);
 double ReadFloat(const NeoScript::CallContext& context, std::size_t index);
 bool ReadBool(const NeoScript::CallContext& context, std::size_t index);

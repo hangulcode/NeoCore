@@ -73,19 +73,13 @@ bool HostBindings::Validate(std::string& error) const
 namespace
 {
 // 값의 타입은 바인딩 서명에 있다. 인자마다 VM 태그를 판별하여 변환하지 않는다.
-struct HostValue
-{
-    std::int64_t integer = 0;
-    double number = 0;
-    bool boolean = false;
-    bool null = false;
-    float vector[4] = {};
-};
+using NeoCoreBackend::HostValue;
 
 // 숫자와 벡터만 받는 짧은 서명은 문자열과 소유 값의 생성·소멸을 생략한다.
 constexpr std::size_t InlineArgumentCount = 12;
 struct HostArgument : HostValue
 {
+    HostArgument() : HostValue() {}
     std::string string;
     ObjectHandle object;
     TypeId objectType = InvalidType;
@@ -143,6 +137,7 @@ struct HostRuntimeAccess
         std::size_t global = 0;
         std::vector<ArgumentPlan> arguments;
         bool useInlineValues = false;
+        std::array<TypeKind, InlineArgumentCount> inlineKinds = {};
         TypeKind returnKind = TypeKind::Void;
         bool nullableReturn = false;
         std::string profileName;
@@ -182,7 +177,8 @@ struct HostCall::Impl
     ObjectHandle receiver;
     void* receiverPointer = nullptr;
     bool receiverResolved = false;
-    std::array<HostValue, InlineArgumentCount> inlineArguments;
+    std::array<HostValue, InlineArgumentCount> inlineArguments = {};
+    std::size_t inlineCount = 0;
     std::vector<HostArgument> arguments;
     HostResult result;
     // Out 매개변수에 쓴 값. 쓴 것이 있을 때만 채운다.
@@ -195,8 +191,8 @@ struct HostCall::Impl
         // 링크 시점에 값만 받는 서명을 골라 두고, 재진입 전에 성분을 호출별로 복사한다.
         if (entry->useInlineValues)
         {
-            for (std::size_t i = 0; i < entry->arguments.size(); ++i)
-                entry->arguments[i].read(ctx, i + 1, inlineArguments[i]);
+            inlineCount = entry->arguments.size();
+            NeoCoreBackend::ReadHostValues(ctx, entry->inlineKinds.data(), inlineCount, inlineArguments.data());
             return;
         }
 
@@ -221,9 +217,8 @@ struct HostCall::Impl
 
     const HostValue& ValueAt(std::size_t index) const
     {
-        if (!entry->useInlineValues) return arguments.at(index);
-        if (index >= entry->arguments.size()) throw std::out_of_range("host argument index");
-        return inlineArguments[index];
+        if (index < inlineCount) return inlineArguments[index];
+        return arguments.at(index);
     }
 
     void Fail(const std::string& message)
@@ -620,6 +615,7 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
                 default: error = "unsupported host parameter type"; return false;
                 }
                 if (!plan.read || plan.nullable) entry.useInlineValues = false;
+                if (entry.useInlineValues) entry.inlineKinds[index] = plan.kind;
                 entry.arguments.push_back(plan);
             }
         }

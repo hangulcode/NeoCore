@@ -7,6 +7,7 @@
 #include <algorithm>
 #include "NeoScript.h"
 #include "NeoCoreHostBridge.h"
+#include "NeoCoreTypes.h"
 #include "NeoCoreIR.h"
 #include "NeoCoreModules.h"
 
@@ -2353,6 +2354,33 @@ NeoScript::ValueRef Argument(const NeoScript::CallContext& context, std::size_t 
     assert(value != nullptr);
     return value;
 }
+}
+
+void ReadHostValues(const NeoScript::CallContext& context, const NeoCore::TypeKind* kinds, std::size_t count, HostValue* out)
+{
+    if (!count) return;
+    // 0번은 수신자다. 링크된 메서드 인자는 그 뒤 연속 슬롯에 있으며 복사 중에는 재진입하지 않는다.
+    assert(context.argCount() == count + 1);
+    const NeoScript::VarInfo* slots = Argument(context, 1).Data();
+    using NeoCore::TypeKind;
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        switch (kinds[i])
+        {
+        case TypeKind::Int: out[i].integer = slots[i]._int; break;
+        case TypeKind::Float: out[i].number = slots[i]._float; break;
+        case TypeKind::Bool: out[i].boolean = slots[i]._bl; break;
+        case TypeKind::Vector2: std::memcpy(out[i].vector, slots[i]._vecXY, 2 * sizeof(float)); break;
+        case TypeKind::Vector3:
+            if (slots[i]._vec) std::memcpy(out[i].vector, slots[i]._vec->v, 3 * sizeof(float));
+            break;
+        case TypeKind::Vector4:
+        case TypeKind::Quaternion:
+            if (slots[i]._vec) std::memcpy(out[i].vector, slots[i]._vec->v, 4 * sizeof(float));
+            break;
+        default: assert(false); break;
+        }
+    }
 }
 
 std::int64_t ReadInt(const NeoScript::CallContext& context, std::size_t index)
