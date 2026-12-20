@@ -400,10 +400,10 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
 `NEOCORE_RUNTIME_PAIRS`, `NEOCORE_RUNTIME_ARRAY_PAIRS`,
 `NEOCORE_RUNTIME_ROW_PAIRS` and `NEOCORE_RUNTIME_CHAINS`.
 
-- A group is two instructions (a pair) or three or four (a chain). The loader
+- A group contains two to five instructions. The loader
   marks only the first instruction. Each later instruction remains a valid
   branch target and may itself start another group.
-- Eleven pairs share `NOP_RT_PAIR`. Three jumps to a range-loop test
+- Eleven pairs and one three-term dot product share `NOP_RT_PAIR`. Three jumps to a range-loop test
   share `NOP_RT_TO_FOR` (unconditional, integer equality and float less-than).
   For each opcode, a nested switch selects the variant from the low four bits
   of `argFlag`. The upper bits retain operand locations and comparison inversion.
@@ -412,6 +412,12 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   shares a dispatch. The multiply stores its rounded result before the add
   reads its operands. The controlled interpreter visits the two instructions
   separately so each counts against the instruction budget.
+- For a three-term dot product, the loader checks the full sequence of
+  multiply, multiply, add, multiply and add in the same function. All three
+  right factors must share a base address (local or global) and the other
+  operands must be local. The fast interpreter selects that base once and
+  executes all five instructions in order, storing every intermediate result.
+  The controlled interpreter still steps through each instruction.
 - Two array pairs bypass the nested switch. `NOP_RT_PAIR_ARRAY_F64_GET_ARRAY_F64_GET`
   executes two consecutive `float` array reads. `NOP_RT_PAIR_ARRAY_BOOL_GET_JMP_FALSE`
   reads a `bool` array element and branches if it is false.

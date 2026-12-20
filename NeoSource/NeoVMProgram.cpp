@@ -1693,6 +1693,21 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
     }
 }
 
+// 두 곱으로 시작하는 내적 형태를 확인한다. 첫 두 명령과 소속 함수는 쌍 규칙에서 검사했다.
+// 각 결과를 원래 순서로 기록하므로 중간 슬롯을 재사용하거나 다른 피연산자가 읽어도 안전하다.
+static bool CanGroupDot3(const SVMOperation* p, int remaining, const int* owners)
+{
+	if (remaining < 5 || owners[2] != owners[0] || owners[3] != owners[0] || owners[4] != owners[0]) return false;
+	if (p[2].op != NOP_RT_F64_ADD || p[3].op != NOP_RT_F64_MUL || p[4].op != NOP_RT_F64_ADD) return false;
+
+	// 세 곱은 우변의 기준 주소를 공유한다. 나머지 슬롯은 모두 지역이어야 한다.
+	const u8 local = NEOS_ARG_N1_LOCAL | NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL;
+	const u8 mul = p[0].argFlag & local;
+	return (mul | NEOS_ARG_N3_LOCAL) == local &&
+		(p[1].argFlag & local) == mul && (p[2].argFlag & local) == local &&
+		(p[3].argFlag & local) == mul && (p[4].argFlag & local) == local;
+}
+
 // 오퍼랜드를 전부 로컬 스택에서 뽑는 op 를 _L 변형으로 바꾼다.
 // 판정 기준은 "VM 이 실제로 GetVarRaw* 로 페치하는 슬롯"이며, 점프 offset / 인자 수 /
 // 함수 인덱스 / 즉값처럼 변수 참조가 아닌 필드는 검사 대상이 아니다.
@@ -1852,6 +1867,8 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 			for (size_t r = 0; r < sizeof(rules) / sizeof(rules[0]) && !grouped; ++r)
 			{
 				if (rules[r].first != first || rules[r].second != second) continue;
+				if (rules[r].pair == MakeOperation(NOP_RT_PAIR, static_cast<unsigned>(PairOp::F64_DOT3)) &&
+					!CanGroupDot3(&code[i], opCount - i, &owners[i])) continue;
 				if (rules[r].pair == NOP_RT_PAIR_ROW_LOAD_SAME_ROW)
 				{
 					// 같은 목록 슬롯과 같은 색인 슬롯을 읽을 때만 행을 재사용한다.

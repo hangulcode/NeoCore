@@ -569,6 +569,14 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         "float Delta(float a,float b,float c,float d){return (a-b)+(c-d);}"
         "float DotTerm(float a,float b,float c){return a*b+c;}"
         "export float ProductSum(){return DotTerm(2.5,4,3);}"
+        "float xScale=2;float yScale=-3;float zScale=4;"
+        "float Dot(float a,float b,float c,float x,float y,float z){return a*x+b*y+c*z;}"
+        "float Project(float a,float b,float c){return a*xScale+b*yScale+c*zScale;}"
+        "float Mixed(float a,float b,float c){return a*xScale+b*c+c*zScale;}"
+        "export float DotLocal(){return Dot(2,3,4,5,6,7);}"
+        "export float DotGlobal(){return Project(2,3,4);}"
+        "export float DotMixed(){return Mixed(2,3,4);}"
+        "export float DotOrder(){return Dot(1e20,-1e20,3,1,1,1);}"
         "export int Locals(){int a=3;int b=4;return Mix(a,b);}"
         "export int Single(){int a=7;return Inc(a);}"
         "export int Globals(){return Mix(g,h);}"
@@ -606,6 +614,7 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
     if (!program) return;
     bool pairs[NEOS_OP_SUB_MASK + 1] = {};
     bool arrayPairs[NOP_MAX] = {};
+    int localDots = 0, globalDots = 0;
     bool jump = false, equal = false, less = false;
     for (std::size_t pc = 0; pc < stored.size() && pc < program->code.size(); ++pc)
     {
@@ -625,6 +634,11 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         {
             const u8 sub = OperationSubCode(op.Code());
             pairs[sub] = true;
+            if (static_cast<PairOp>(sub) == PairOp::F64_DOT3)
+            {
+                if (op.argFlag & NEOS_ARG_N3_LOCAL) ++localDots;
+                else ++globalDots;
+            }
             if (static_cast<PairOp>(sub) == PairOp::MOVI_L_JMP_TO_FOR)
                 Check(pc + 1 < program->code.size() && program->code[pc+1].Code() == OP_RT_JMP_TO_FOR,
                     label + " immediate pairs only with an unconditional loop jump");
@@ -659,6 +673,7 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
 #define CHECK_ARRAY_PAIR(NAME, FIRST, SECOND) Check(arrayPairs[NOP_RT_PAIR_##NAME], #NAME " pair selected");
         NEOCORE_RUNTIME_ARRAY_PAIRS(CHECK_ARRAY_PAIR)
 #undef CHECK_ARRAY_PAIR
+        Check(localDots == 1 && globalDots == 1, "group uniform dot operands only");
         Check(jump && equal && less, "all three loop jump subcodes selected");
         // 정의되지 않은 세부 코드를 복원하려 해도 다음 조회에서 다른 명령으로 보이면 안 된다.
         for (eNOperation family : {NOP_RT_PAIR, NOP_RT_TO_FOR})
@@ -680,10 +695,14 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         const Case cases[] = {
             {"Locals", Int(115)}, {"Single", Int(8)}, {"Globals", Int(79)}, {"Subs", Float(11.5)},
             {"Ints", Int(3)}, {"Equal", Int(7)}, {"Less", Int(5)}, {"Other", Int(8)}, {"Flags", Int(5)},
-            {"Two", Float(-1.0)}, {"Read", Int(3)}, {"ProductSum", Float(13.0)}
+            {"Two", Float(-1.0)}, {"Read", Int(3)}, {"ProductSum", Float(13.0)},
+            {"DotLocal", Float(56.0)}, {"DotGlobal", Float(11.0)}, {"DotMixed", Float(32.0)}, {"DotOrder", Float(3.0)}
         };
         for (const Case& c : cases)
             Check(Same(Invoke(runtime, instance, c.name), c.expected), std::string(c.name) + " group result");
+        auto controlled = runtime->Call(instance, "DotGlobal");
+        Check(controlled.timeout(1000).invoke() == RunStatus::Completed && controlled.retFloat() == 11.0,
+            "controlled execution visits every product and sum");
         const Outcome bad = Invoke(runtime, instance, "Bad");
         Check(bad.status == RunStatus::Failed && bad.text.find("array index out of range on read") == 0,
             "paired array read fails before call");

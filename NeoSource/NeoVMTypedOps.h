@@ -122,6 +122,7 @@
 //     구조체 목록의 숫자·bool 필드 읽기. 첫 명령이 성공한 뒤에만 둘째를 실행한다.
 // 소유 값을 놓는 일반 MOV, 정수 나눗셈, 범용 맵·목록 접근, 호출, 점프는 첫 명령이 될 수 없다.
 // 호출·반환·반복 점검·배열 접근처럼 본문이 큰 둘째 명령은 핸들러가 원래 case의 본문으로 합류해 한 벌만 둔다.
+// F64_DOT3는 처음 두 곱을 찾은 뒤 로더가 뒤의 세 명령과 슬롯 위치까지 검사한다.
 #define NEOCORE_RUNTIME_PAIRS(X) \
     X(MOVL_MOVL,            NOP_RT_MOV_PAYLOAD_L,  NOP_RT_MOV_PAYLOAD_L) \
     X(MOVL_CALL_L,          NOP_RT_MOV_PAYLOAD_L,  NOP_CALL_L) \
@@ -133,7 +134,8 @@
     X(ARRAY_I64_STORE_JMP_FOR,         NOP_ARRAY_I64_STORE, NOP_JMP_FOR) \
     X(ARRAY_I64_GET_JMP_I64_EQ_TO_FOR, NOP_ARRAY_I64_GET,   OP_RT_JMP_I64_EQ_TO_FOR) \
     X(ARRAY_F64_GET_CALL_L,            NOP_ARRAY_F64_GET,   NOP_CALL_L) \
-    X(F64_MUL_F64_ADD,                 NOP_RT_F64_MUL,      NOP_RT_F64_ADD)
+    X(F64_MUL_F64_ADD,                 NOP_RT_F64_MUL,      NOP_RT_F64_ADD) \
+    X(F64_DOT3,                        NOP_RT_F64_MUL,      NOP_RT_F64_MUL)
 // 반복문에서 자주 쓰는 두 배열 쌍은 세부 연산 분기 없이 직접 디스패치한다.
 #define NEOCORE_RUNTIME_ARRAY_PAIRS(X) \
     X(ARRAY_F64_GET_ARRAY_F64_GET,     NOP_ARRAY_F64_GET,   NOP_ARRAY_F64_GET) \

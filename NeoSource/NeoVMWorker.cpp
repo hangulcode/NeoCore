@@ -2741,6 +2741,21 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 				F64ArithmeticRT<ArithmeticOp::Mul, false>(OP);
 				if (MODE == RunMode::Fast) F64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
 				break;
+			case PairOp::F64_DOT3:
+			{
+				if (MODE != RunMode::Fast) { F64ArithmeticRT<ArithmeticOp::Mul, false>(OP); break; }
+				// 곱과 합을 원래 순서대로 모두 기록한다. 앞의 결과를 뒤의 피연산자가 읽을 수 있다.
+				VarInfo* const frame = m_pVarStack_Pointer;
+				const VarInfo* const rhs = (OP.argFlag & NEOS_ARG_N3_LOCAL) ? frame : m_pVarGlobal_Pointer;
+				const SVMOperation* p = &OP;
+				_pCodeCurrent += 4;
+				FloatStep<ArithmeticOp::Mul>(frame + p[0].n1, frame[p[0].n2]._float, rhs[p[0].n3]._float);
+				FloatStep<ArithmeticOp::Mul>(frame + p[1].n1, frame[p[1].n2]._float, rhs[p[1].n3]._float);
+				FloatStep<ArithmeticOp::Add>(frame + p[2].n1, frame[p[2].n2]._float, frame[p[2].n3]._float);
+				FloatStep<ArithmeticOp::Mul>(frame + p[3].n1, frame[p[3].n2]._float, rhs[p[3].n3]._float);
+				FloatStep<ArithmeticOp::Add>(frame + p[4].n1, frame[p[4].n2]._float, frame[p[4].n3]._float);
+				break;
+			}
 			default: assert(false); return false;
 			}
 			break;
