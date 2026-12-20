@@ -151,8 +151,12 @@ owners in other programs.
 
 The method returns `void`. Read `GetCollectionStats().HasPendingWork()` for
 unfinished object work and `GetCollectionStats().lastTrimmedBytes` for bytes
-of pool pages returned by the latest call. Allocation statistics are process-wide.
-See the [migration and scheduling guide](GarbageCollection.md).
+of pool pages returned by the latest call. `GetObjectStats()` reports created,
+destroyed and pending objects by kind for the shared VM. Typed records with
+no owned fields return synchronously on their last release even in deferred
+mode. `GetAllocationStats()` reports process-wide totals.
+See the [object counters](GarbageCollection.md#object-counts-by-kind) and
+[migration and scheduling guide](GarbageCollection.md).
 
 ## Compile-time definitions
 

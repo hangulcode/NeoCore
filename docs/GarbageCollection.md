@@ -48,7 +48,7 @@ shutdown or an explicit memory pressure response.
 | --- | --- | --- |
 | `CollectGarbage(force)` | `false` | Advance the graph and destruction queues, then check empty pages. Passing `true` drains pending object work, returns all empty pages and drops oversized idle traversal storage. |
 | `SetCollectionBudget(units)` | 8,192 | Work units per ordinary call. A nonpositive value disables this cap while keeping the normal root selection policy. |
-| `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectGarbage(true)` to finish the current backlog. |
+| `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records with owned fields, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectGarbage(true)` to finish the current backlog. |
 | `SetEmptyPageHoldSeconds(seconds)` | 5 | Start counting at the first trim that observes the empty page. Zero makes a page immediately eligible. |
 | `SetTrimPagesPerCall(pages)` | 4 | Share this many page returns among the pools in one ordinary trim. Nonpositive values remove the page count cap. |
 
@@ -130,6 +130,11 @@ cleanup at the last reference.
    FIFO queue so newer arrivals cannot indefinitely postpone older entries.
    The collector stores the current parent and slot separately so
    that newly detached children cannot overwrite the parent's progress.
+   A typed record whose layout has no owned fields returns synchronously
+   on its last release, even with deferred destruction enabled. The same
+   rule covers inline records and records with a separate payload buffer.
+   A string field requires release even when the string is currently null.
+   Tagged storage without a record descriptor keeps the general queue path.
    Completed graph work and pending destruction take turns when both are
    available. Children detached by a cycle sweep can also enter this queue.
    VM shutdown finishes committed groups and drains this queue before freeing
@@ -138,8 +143,12 @@ cleanup at the last reference.
 The allowance is a **work estimate**. Each selected root, object visit, seed
 check, potential record edge, list slot, hash bucket, closure capture and
 release position consumes work. The final slot can finish its object in the
-same unit. A bucket can own both a key and a value. Slot types, destructors
-and allocator behavior change the duration of each unit.
+same unit. A bucket can own both a key and a value. A list holding a plain
+record still takes work to visit. Releasing its last reference also returns
+the record during that visit, without scheduling a second queue entry.
+The number of objects destroyed in a call can therefore exceed the work
+allowance. Slot types, destructors and allocator behavior change the duration
+of each unit.
 
 There is no strict millisecond ceiling. Final group validation, pinning and
 mark cleanup, invalidation and native cleanup can scale with the graph.
@@ -172,6 +181,45 @@ across a frame. The process-wide allocation totals have a different scope.
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
 | `lastTrimmedBytes` | Bytes of empty pool pages returned by the latest call, zero on an idle call. Excludes object payloads and traversal storage. |
 | `scratchBytes` | Current traversal vector capacity in bytes, separate from the pool counters. |
+
+### Object counts by kind
+
+C++ hosts can read `Runtime::GetObjectStats()` or `Program::GetObjectStats()`
+on the VM owner thread. Both return a snapshot of the same shared VM.
+Each `ObjectCounts` entry reports cumulative `created` and `destroyed` counts
+since VM creation, including reuse of a pool entry for a new object.
+`Outstanding()` is their difference. It includes objects still in use,
+objects awaiting destruction and objects that a cycle pass has yet to release.
+`pendingDestruction` counts zero-reference objects on the deferred queue,
+including a parent paused partway through releasing its fields. Sum this
+field across kinds to recover `GetCollectionStats().pendingDestruction`.
+
+| Entry | Objects counted |
+| --- | --- |
+| `plainRecords` | Typed records with no owned fields, including vector and quaternion fields |
+| `ownedRecords` | Typed records with any owned field, including strings, collections and nested structs |
+| `lists` | Ordinary lists and tagged storage without a record layout |
+| `cells` | Cells for captured variables |
+| `maps`, `sets`, `closures` | Other containers eligible for deferred destruction |
+| `arrays`, `strings`, `nativeFunctions` | Arrays, string objects and native function or property objects |
+| `coroutines`, `modules`, `asyncs` | Coroutines, VM workers and asynchronous requests |
+
+For a per-frame count, subtract the previous snapshot's cumulative fields.
+Read pending and outstanding counts directly. For example, given a
+`NeoCore::Runtime& runtime` and a saved `NeoCore::ObjectStats previous`,
+
+```cpp
+const auto now = runtime.GetObjectStats();
+const auto created = now.plainRecords.created - previous.plainRecords.created;
+const auto released = now.plainRecords.destroyed - previous.plainRecords.destroyed;
+const auto queuedLists = now.lists.pendingDestruction;
+previous = now;
+```
+
+A record held by a queued list still has a reference. It contributes to
+the record's outstanding count while only the list contributes to the
+pending count. Returning an object to a pool and returning an empty page
+to the operating system are separate events.
 
 ## Examples and checks
 

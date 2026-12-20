@@ -17,6 +17,7 @@ void ListInfo::InitRecord()
 	assert(_layout.record && !_tags && IsInlineBucket());
 	const int count = static_cast<int>(_layout.record->fields.size());
 	const int cells = _layout.record->cells;
+	_plainRecord = _layout.record->owned.empty();
 	if (cells > NEOS_LIST_INLINE_CAP) _Bucket = new VarInfo[cells];
 	_BucketCapa = _itemCount = count;
 }

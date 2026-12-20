@@ -622,6 +622,8 @@ public:
     void SetCollectionBudget(int units) { if (m_vm) m_vm->SetCollectionBudget(units); }
     NeoCore::CollectionStats CollectionStats() const
     { return m_vm ? m_vm->GetCollectionStats() : NeoCore::CollectionStats(); }
+    NeoCore::ObjectStats ObjectStats() const
+    { return m_vm ? m_vm->GetObjectStats() : NeoCore::ObjectStats(); }
     void SetEmptyPageHoldSeconds(float sec) override;
     void SetTrimPagesPerCall(int pages) override;
 
@@ -2332,6 +2334,10 @@ void SetCollectionBudget(NeoScript::IRuntime& runtime, int units)
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime)
 {
     return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectionStats();
+}
+NeoCore::ObjectStats ReadObjectStats(NeoScript::IRuntime& runtime)
+{
+    return static_cast<NeoScript::RuntimeImpl&>(runtime).ObjectStats();
 }
 
 namespace

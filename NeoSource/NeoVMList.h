@@ -87,6 +87,8 @@ struct ListInfo : AllocBase
 	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 
 	int _BucketCapa;
+	// 분할 해제가 배치표를 놓은 뒤에도 반환 시점까지 분류를 유지한다.
+	bool _plainRecord = false;
 
 	VMHash<int>* _pIndexer;
 

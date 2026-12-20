@@ -231,6 +231,108 @@ void DeferredOrder()
     Check(!Lists(vm) && vm.GetCollectionStats().destroyed == 16002, "each owner destroyed once");
 }
 
+void RecordDestruction()
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(!!runtime, "record runtime");
+    auto program = runtime->Compile(R"nc(
+struct Small { bool active; Vector2 v; };
+struct Wide { Vector3 pos; int id; Quaternion q; };
+struct Owned { string name; string label; };
+export int Plain() {
+    int sum = 0;
+    for (int i in 0, 1024) {
+        Small a = Small(true, Vector2(1, 2));
+        Wide b = Wide(Vector3(1, 2, 3), i, Quaternion(1, 0, 0, 0));
+        if (a.active) sum += b.id;
+    }
+    return sum;
+}
+export bool References() {
+    for (int i in 0, 512) {
+        Owned obj = Owned("abc", "xyz");
+        if (obj.name != "abc" || obj.label != "xyz") return false;
+    }
+    return true;
+}
+)nc", error, "records.nc");
+    Check(!!program, error.message.c_str());
+    auto instance = program->CreateInstance(error);
+    Check(instance && instance->Run().ok(), "record initialization");
+    runtime->CollectGarbage(true);
+    runtime->SetDeferredDestruction(true);
+    runtime->SetCollectionBudget(1024);
+    const auto start = runtime->GetObjectStats();
+    const auto result = instance->Call("Plain");
+    Check(result.ok() && result.value.asInt() == 523776, "inline and external record payloads");
+    const auto plain = program->GetObjectStats().plainRecords;
+    Check(plain.created - start.plainRecords.created > 1024 && !plain.pendingDestruction &&
+        plain.Outstanding() == start.plainRecords.Outstanding() && !runtime->GetCollectionStats().pendingDestruction,
+        "plain records return before collection even when creation exceeds the budget");
+    Check(plain.destroyed == runtime->GetObjectStats().plainRecords.destroyed, "shared VM object counts");
+
+    const auto refs = instance->Call("References");
+    Check(refs.ok() && refs.value.asBool(), "record string fields");
+    const auto queued = runtime->GetObjectStats().ownedRecords;
+    Check(queued.pendingDestruction && queued.pendingDestruction == program->GetCollectionStats().pendingDestruction,
+        "records owning strings use deferred destruction");
+    program->CollectGarbage();
+    const auto remaining = runtime->GetObjectStats().ownedRecords.pendingDestruction;
+    Check(remaining && remaining < queued.pendingDestruction,
+        "records with owned fields drain in slices");
+    runtime->CollectGarbage(true);
+    const auto done = program->GetObjectStats().ownedRecords;
+    Check(!done.pendingDestruction && done.Outstanding() == start.ownedRecords.Outstanding() &&
+        done.destroyed - queued.destroyed == queued.pendingDestruction, "owned records returned once");
+}
+
+void SharedRecordRelease()
+{
+    CNeoVM vm;
+    vm.SetDeferredDestruction(true);
+    auto fields = std::make_shared<RecordLayout>();
+    fields->fields.push_back(VAR_INT);
+    fields->cells = 1;
+    BoundaryValue row(VAR_LIST);
+    row._lst = vm.ListAlloc(1, ListLayout(fields));
+    ++row._lst->_refCount;
+    row._lst->At(0)->_int = 42;
+    auto parent = List(vm);
+    Check(parent._lst->InsertLast(&row), "keep row in deferred parent");
+    vm.Var_Release(&row);
+    Check(vm.GetObjectStats().plainRecords.Outstanding() == 1 && parent._lst->At(0)->_lst->At(0)->_int == 42,
+        "another reference keeps a plain record alive");
+    vm.Var_Release(&parent);
+    Check(vm.GetObjectStats().lists.pendingDestruction == 1 && !vm.GetObjectStats().plainRecords.pendingDestruction,
+        "only the outer list is pending");
+    failAfter = 0;
+    vm.SetCollectionBudget(1);
+    vm.CollectCycles(false);
+    Check(failAfter == 0, "last record release requires no allocation");
+    failAfter = -1;
+    const auto done = vm.GetObjectStats();
+    Check(done.plainRecords.created == 1 && done.plainRecords.destroyed == 1 && !done.plainRecords.pendingDestruction &&
+        done.lists.destroyed == 1 && !done.lists.pendingDestruction && vm.GetCollectionStats().destroyed == 2,
+        "last reference from a deferred parent releases the record synchronously");
+
+    // 선언과 칸 수가 다르면 태그 저장소다. 풀을 재사용해도 이전 구조체의 분류가 남지 않는다.
+    BoundaryValue tagged(VAR_LIST), cell(VAR_LIST);
+    tagged._lst = vm.ListAlloc(2, ListLayout(fields));
+    cell._lst = vm.ListAlloc(1, ListLayout(ListRole::Cell, VAR_INT));
+    ++tagged._lst->_refCount;
+    ++cell._lst->_refCount;
+    vm.Var_Release(&tagged);
+    vm.Var_Release(&cell);
+    const auto pending = vm.GetObjectStats();
+    Check(pending.lists.pendingDestruction == 1 && pending.cells.pendingDestruction == 1 &&
+        vm.GetCollectionStats().pendingDestruction == 2, "tagged lists and cells stay deferred");
+    vm.CollectCycles(true);
+    const auto empty = vm.GetObjectStats();
+    Check(!empty.cells.Outstanding() && !empty.lists.Outstanding() && !empty.cells.pendingDestruction &&
+        !empty.lists.pendingDestruction && !vm.GetCollectionStats().HasPendingWork(), "all kinds drained");
+}
+
 void Deferred()
 {
     CNeoVM vm;
@@ -270,10 +372,17 @@ void Deferred()
     vm.Var_Release(&m);
     vm.CollectCycles(false);
     vm.Var_Release(&set);
+    const auto pending = vm.GetObjectStats();
+    Check(pending.maps.pendingDestruction == 1 && pending.sets.pendingDestruction == 1 &&
+        pending.lists.pendingDestruction + 2 == vm.GetCollectionStats().pendingDestruction, "pending hash objects by kind");
     vm.CollectEmptyPages(true);
     vm.CollectCycles(true);
     Check(!vm.GetCollectionStats().HasPendingWork() && !Lists(vm) &&
         !NeoCore::GetAllocationStats().maps && !NeoCore::GetAllocationStats().sets, "hash drain");
+    const auto done = vm.GetObjectStats();
+    Check(!done.maps.Outstanding() && !done.sets.Outstanding() && !done.lists.Outstanding() &&
+        !done.maps.pendingDestruction && !done.sets.pendingDestruction && !done.lists.pendingDestruction,
+        "hash and list counters balance");
 }
 
 void SweepLifetime()
@@ -628,6 +737,8 @@ int main()
     ReadDuringPass();
     ChangedGraph();
     DeferredOrder();
+    RecordDestruction();
+    SharedRecordRelease();
     Deferred();
     SweepLifetime();
     NativeIsolation();

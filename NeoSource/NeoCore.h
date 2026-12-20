@@ -147,10 +147,13 @@ public:
     // 보유 시간과 예산에 관계없이 빈 페이지를 모두 반환한다. 살아 있는 값은 유지한다.
     void CollectGarbage(bool force = false);
     CollectionStats GetCollectionStats() const;
+    // 기존 수집 작업 통계와 별도로 객체 종류별 생성·반환·해제 대기 수를 조회한다.
+    ObjectStats GetObjectStats() const;
     // 기본 8192. 객체, 슬롯, 버킷 등 작업 단위이며 시간 상한은 아니다.
     // 0 이하는 작업량 상한만 해제한다. 기존 후보 수 제한과 페이지 예산은 유지한다.
     void SetCollectionBudget(int units);
-    // 기본 false. true면 마지막 참조를 놓은 컬렉션과 클로저도 다음 수집 때 나눠 해제한다.
+    // 기본 false. true면 마지막 참조를 놓은 목록, 맵, 집합, 셀, 클로저와 소유 참조가 있는
+    // 구조체를 다음 수집 때 나눠 해제한다. 소유 참조가 없는 구조체는 즉시 반환한다.
     // 이후 false로 바꿔도 이미 쌓인 대기열은 남는다. 즉시 끝내려면 CollectGarbage(true).
     void SetDeferredDestruction(bool enabled);
     void SetEmptyPageHoldSeconds(float seconds);
@@ -223,6 +226,7 @@ public:
     void CollectGarbage(bool force = false);
     // Runtime의 동일 API에 위임한다. 한 프로그램에서 바꾼 예산은 공유 VM 전체에 적용된다.
     CollectionStats GetCollectionStats() const;
+    ObjectStats GetObjectStats() const;
     void SetCollectionBudget(int units);
     void SetDeferredDestruction(bool enabled);
     void SetEmptyPageHoldSeconds(float seconds);

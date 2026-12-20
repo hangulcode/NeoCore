@@ -1404,6 +1404,7 @@ private:
 	// 워밍업 뒤에는 CollectCycles가 그래프용 힙을 새로 할당하지 않는다.
 	std::vector<BoundaryValue> _cycleWorkList;
 	NeoCore::CollectionStats _collectionStats;
+	NeoCore::ObjectStats _objectStats;
 	// 호스트 호출 한 번의 예산이다. 후보 수 제한과 빈 풀 페이지 수 제한은 별도다.
 	// 0이면 탐색/파괴 작업량 제한만 해제한다. force는 모든 제한을 무시한다.
 	size_t _collectionBudget = 8192;
@@ -1462,6 +1463,7 @@ public:
 	// 강제 호출은 중단된 탐색과 남은 후보를 모두 처리한다.
 	int CollectCycles(bool force = false);
 	NeoCore::CollectionStats GetCollectionStats() const;
+	NeoCore::ObjectStats GetObjectStats() const { return _objectStats; }
 	void SetDeferredDestruction(bool enabled) { _deferDestruction = enabled; }
 	void SetCollectionBudget(int units) { _collectionBudget = units > 0 ? size_t(units) : 0; }
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
