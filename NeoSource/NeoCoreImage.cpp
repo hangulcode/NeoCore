@@ -261,7 +261,7 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
             case TypeKind::Set: created = types.SetOf(type.element); break;
             case TypeKind::Function: created = types.FunctionOf(type.returnType, type.parameters); break;
             case TypeKind::Struct: created = types.DeclareStruct(type.name); break;
-            case TypeKind::Native: created = types.DeclareNative(type.name); break;
+            case TypeKind::Native: created = types.DeclareNative(type.name, type.element); break;
             case TypeKind::BuiltinObject: created = types.DeclareBuiltinObject(type.name); break;
             case TypeKind::Coroutine: created = types.CoroutineOf(type.element); break;
             case TypeKind::Enum: created = types.DeclareEnum(type.name); break;
@@ -541,6 +541,11 @@ bool Write(const Data& data, const HostSchema* schema, std::vector<std::uint8_t>
         payload.Blob(description);
         WriteMetadata(payload, data);
         payload.Blob(data.bytecode);
+        if (data.checked.hostTarget != InvalidType)
+        {
+            payload.Text("host-target");
+            payload.U32(data.checked.hostTarget);
+        }
         Writer result;
         result.bytes.insert(result.bytes.end(), Magic, Magic + sizeof(Magic));
         result.U32(Version);
@@ -575,6 +580,14 @@ bool Read(const std::vector<std::uint8_t>& image, const HostSchema* schema, Data
         Data restored;
         ReadMetadata(reader, restored);
         restored.bytecode = reader.Blob();
+        if (reader.Remaining())
+        {
+            const auto* self = schema ? schema->FindGlobal("this") : nullptr;
+            if (!self || reader.Text() != "host-target") throw std::runtime_error("invalid host target metadata");
+            restored.checked.hostTarget = reader.U32();
+            if (!schema->Types().IsNativeSubtype(restored.checked.hostTarget, self->type))
+                throw std::runtime_error("invalid host target type");
+        }
         if (reader.Remaining() || restored.bytecode.empty() ||
             restored.bytecode.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
             throw std::runtime_error("invalid NeoCore bytecode payload");

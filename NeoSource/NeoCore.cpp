@@ -815,7 +815,8 @@ bool Instance::SetHostObject(const std::string& name, ObjectHandle object, Error
     error = Error();
     error.sourceName = impl_->sourceName;
     if (!impl_->host) { error.message = "program has no host bindings"; return false; }
-    return impl_->host->SetGlobal(name, object, error.message);
+    return impl_->host->SetGlobal(name, object, error.message,
+        name == "this" ? impl_->module->checked.hostTarget : InvalidType);
 }
 bool Instance::IsSuspended() const { return impl_->suspended; }
 bool Instance::IsExecuting() const { return impl_->executing != 0; }
@@ -868,6 +869,10 @@ Result Instance::Run()
     }
     if (impl_->suspended) return Failure("instance has a suspended call; resume it before starting another call", impl_->sourceName);
     if (impl_->initialized) return impl_->initialization;
+    // 기본 전역 객체를 그대로 쓰는 경우에도 초기화 코드 실행 전에 부착 대상을 확인한다.
+    const TypeId target = impl_->module->checked.hostTarget;
+    if (target != InvalidType && (!impl_->host || !impl_->host->AcceptsTarget(target)))
+        return Failure("missing or incompatible script target", impl_->sourceName);
     if (impl_->module->runtimeState->debugger) impl_->module->runtimeState->debugger->ClearStop(*this);
     impl_->initialized = true;
     impl_->initializing = true;

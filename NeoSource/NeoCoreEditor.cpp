@@ -263,7 +263,7 @@ struct Results
         const auto owner = path.empty() ? TypeName(types, id) : path;
         for (const auto& method : schema.Bindings())
         {
-            if (method.ownerType != id || !Wants(method.name)) continue;
+            if (!schema.Types().IsNativeSubtype(id, method.ownerType) || !Wants(method.name)) continue;
             if (method.kind == HostBindingKind::Getter)
             {
                 const auto detail = TypeName(types, method.returnType) + " " + Qualified(owner, method.name);

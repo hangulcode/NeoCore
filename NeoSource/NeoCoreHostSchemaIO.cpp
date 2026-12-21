@@ -159,7 +159,9 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
             case TypeKind::Set: created = schema.Types().SetOf(type.element); break;
             case TypeKind::Function: created = schema.Types().FunctionOf(type.returnType,type.parameters); break;
             case TypeKind::Struct: created = schema.AddStruct(type.name); break;
-            case TypeKind::Native: created = schema.AddObject(type.name); break;
+            case TypeKind::Native:
+                Require(version >= 5 || type.element == InvalidType, "host inheritance requires schema version 5");
+                created = schema.AddObject(type.name, type.element); break;
             case TypeKind::BuiltinObject: created = schema.Types().DeclareBuiltinObject(type.name); break;
             case TypeKind::Coroutine: created = schema.Types().CoroutineOf(type.element); break;
             case TypeKind::Enum:
@@ -277,7 +279,10 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
             if (schema.Types().Get(named.second).kind == TypeKind::Enum) typedEnums = true;
         bool defaults = false;
         for (const HostBinding& binding : schema.Bindings()) defaults = defaults || !binding.parameterDefaults.empty();
-        Put(doc.get(),root,"format",std::string("NeoCore.HostSchema")); Put(doc.get(),root,"version",std::uint32_t(typedEnums ? 4 : !enums.empty() ? 3 : defaults ? 2 : 1));
+        bool inheritance = false;
+        for (const auto& named : schema.Types().NamedTypes())
+            if (schema.Types().NativeBase(named.second) != InvalidType) inheritance = true;
+        Put(doc.get(),root,"format",std::string("NeoCore.HostSchema")); Put(doc.get(),root,"version",std::uint32_t(inheritance ? 5 : typedEnums ? 4 : !enums.empty() ? 3 : defaults ? 2 : 1));
         yyjson_mut_val* types = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"types",types); WriteTypes(doc.get(),types,schema.Types());
         yyjson_mut_val* members = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"members",members);
         for (const HostBinding& binding : schema.Bindings())
@@ -361,7 +366,7 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
         Require(bool(doc),std::string("invalid host schema JSON: ")+(failure.msg?failure.msg:"parse failed"));
         yyjson_val* root=yyjson_doc_get_root(doc.get());
         const std::uint32_t version = Integer(Member(root,"version"));
-        Require(Text(Member(root,"format"))=="NeoCore.HostSchema" && (version==1 || version==2 || version==3 || version==4),"unsupported host schema format/version");
+        Require(Text(Member(root,"format"))=="NeoCore.HostSchema" && (version==1 || version==2 || version==3 || version==4 || version==5),"unsupported host schema format/version");
         HostSchemaDocument result;
         yyjson_val* values=Array(Member(root,"defines"));
         for(std::size_t i=0;i<yyjson_arr_size(values);++i)
@@ -451,7 +456,7 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
         yyjson_val* globals=Array(Member(root,"globals"));
         for(std::size_t i=0;i<yyjson_arr_size(globals);++i)
         { yyjson_val* item=yyjson_arr_get(globals,i); Require(result.schema.AddGlobal(Text(Member(item,"name")),Integer(Member(item,"type"))),result.schema.LastError()); }
-        Require(result.schema.Validate(error),error);
+        Require(result.schema.Prepare(error),error);
         Require(ValidateHostSymbols(result.schema, prepared, error),error);
         if (symbols) *symbols = std::move(prepared);
         output=std::move(result); return true;

@@ -925,6 +925,24 @@ them. Scripts cannot construct native objects, convert their handles to numbers
 or strings, or print their internal representation. Equality compares compatible
 native handles; unrelated native types are incompatible.
 
+A host can register a single native parent with `AddObject("Gem", item)`.
+Register the parent first. Call `HostSchema::Prepare` once after registration
+to validate member conflicts and share inherited method, property and event
+lookups across programs. Runtime linking also prepares unprepared schemas.
+The resolver must accept a live derived object when a base is requested.
+Use `TypeRegistry::IsNativeSubtype(actual, requested)` to check that relation.
+Schema JSON version 5 records the native parent in `element` (zero for a root).
+The reader still accepts versions 1 through 4.
+
+An implicit upcast preserves object identity in assignments, arguments and
+returns. Mutable collections and callback signatures remain invariant. For
+related native types, `value is Gem` checks the live handle and `value as Gem`
+returns that same handle on success. A missing, expired or incompatible handle
+gives `false` or `null` respectively. Check the result before using members.
+A main script can narrow its host-provided `this` with one top-level
+`target Gem;` declaration. The runtime checks the target when binding `this`
+and before global initialization. Imported modules cannot declare a target.
+
 Host globals are read-only handle bindings in script code. Their writable
 properties can still be changed. `Instance::SetHostObject` replaces a global ID
 in that instance; existing script variables holding an older ID keep that value.
@@ -1574,7 +1592,7 @@ collections and implicit dynamic fallback remain excluded. Script JSON decoding
 uses `jsonDecode<T>` and host decoding uses an explicit registered target rather
 than exposing an untyped script object.
 
-Structs have nominal identity and value assignment. Classes, inheritance,
+Structs have nominal identity and value assignment. Script-defined classes and inheritance,
 user-defined generics and function overloading remain deferred. Built-in collection
 parameters do not imply arbitrary user generics. Registered host schemas support
 structs, collections and complete function signatures; retained function values use

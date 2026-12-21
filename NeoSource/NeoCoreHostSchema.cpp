@@ -112,8 +112,9 @@ bool HostSchema::IsSupportedType(TypeId type, bool allowVoid) const
     return true;
 }
 
-TypeId HostSchema::AddObject(const std::string& name)
+TypeId HostSchema::AddObject(const std::string& name, TypeId base)
 {
+    index_.reset();
     lastError_.clear();
     if (!IsNameAllowed(name))
     {
@@ -127,7 +128,12 @@ TypeId HostSchema::AddObject(const std::string& name)
     }
     Object object;
     object.name = name;
-    object.type = types_.DeclareNative(name);
+    if (base != InvalidType && !FindObject(base))
+    {
+        Fail("host parent must be an earlier object type");
+        return InvalidType;
+    }
+    object.type = types_.DeclareNative(name, base);
     if (object.type == InvalidType)
     {
         Fail("host object type could not be declared");
@@ -139,6 +145,7 @@ TypeId HostSchema::AddObject(const std::string& name)
 
 TypeId HostSchema::AddStruct(const std::string& name)
 {
+    index_.reset();
     lastError_.clear();
     if(!IsNameAllowed(name) || types_.LookupNamed(name)!=InvalidType)
     { Fail("host struct name must be an unused non-reserved identifier"); return InvalidType; }
@@ -146,6 +153,7 @@ TypeId HostSchema::AddStruct(const std::string& name)
 }
 bool HostSchema::DefineStruct(TypeId type, const std::vector<StructField>& fields)
 {
+    index_.reset();
     lastError_.clear();
     for(const auto& field:fields)
         if(!IsNameAllowed(field.name)) return Fail("host struct field must be a non-reserved identifier");
@@ -174,6 +182,7 @@ bool HostSchema::CheckBindingCapacity(std::size_t additional)
 HostBindingId HostSchema::AddMethod(TypeId owner, const std::string& name, TypeId result,
     const std::vector<TypeId>& parameters)
 {
+    index_.reset();
     lastError_.clear();
     if (!CheckMember(owner, name)) return InvalidHostBinding;
     if (!IsSupportedType(result, true))
@@ -205,6 +214,7 @@ HostBindingId HostSchema::AddMethod(TypeId owner, const std::string& name, TypeI
     const std::vector<TypeId>& parameters, const std::vector<std::string>& parameterNames,
     const std::vector<ApiParameterMode>& parameterModes)
 {
+    index_.reset();
     lastError_.clear();
     if ((!parameterNames.empty() && parameterNames.size() != parameters.size()) ||
         (!parameterModes.empty() && parameterModes.size() != parameters.size()))
@@ -234,6 +244,7 @@ HostBindingId HostSchema::AddMethod(TypeId owner, const std::string& name, TypeI
 
 bool HostSchema::SetMethodEnumParameter(HostBindingId method, std::size_t index, const std::string& name)
 {
+    index_.reset();
     lastError_.clear();
     const HostBinding* binding = FindBinding(method);
     if (!binding || binding->kind != HostBindingKind::Method || !binding->eventName.empty() ||
@@ -267,6 +278,7 @@ bool HostSchema::HasMethodEnumParameter(const std::string& name) const
 HostBindingId HostSchema::AddEvent(TypeId owner, const std::string& eventName, TypeId callbackType,
     const std::string& registrationMethod)
 {
+    index_.reset();
     lastError_.clear();
     if (types_.Get(owner).kind != TypeKind::Native || !IsSupportedType(owner, false))
     {
@@ -311,6 +323,7 @@ HostBindingId HostSchema::AddEvent(TypeId owner, const std::string& eventName, T
 bool HostSchema::AddProperty(TypeId owner, const std::string& name, TypeId type,
     bool readable, bool writable)
 {
+    index_.reset();
     lastError_.clear();
     if (!CheckMember(owner, name)) return false;
     if (!readable && !writable) return Fail("host property needs a getter or setter");
@@ -351,6 +364,7 @@ bool HostSchema::AddProperty(TypeId owner, const std::string& name, TypeId type,
 
 bool HostSchema::AddGlobal(const std::string& name, TypeId nativeOrNullable)
 {
+    index_.reset();
     lastError_.clear();
     if (!IsNameAllowed(name)) return Fail("host global name must be a non-reserved identifier");
     if (FindGlobal(name) != nullptr) return Fail("host global name is already declared");
@@ -364,31 +378,96 @@ bool HostSchema::AddGlobal(const std::string& name, TypeId nativeOrNullable)
     return true;
 }
 
+bool HostSchema::Prepare(std::string& error)
+{
+    error.clear();
+    if (index_) return true;
+    if (!Validate(error)) return false;
+    std::shared_ptr<MemberIndex> index(new MemberIndex);
+    for (std::size_t i = 0; i < objects_.size(); ++i)
+    {
+        const Object& object = objects_[i];
+        const TypeId base = types_.NativeBase(object.type);
+        Lookup& lookup = (*index)[object.type];
+        if (base != InvalidType) lookup = index->at(base);
+        for (std::size_t j = 0; j < object.properties.size(); ++j)
+        {
+            const auto& name = object.properties[j].name;
+            if (lookup.methods.count(name) || !lookup.properties.emplace(name, std::make_pair(i, j)).second)
+            { error = "inherited property conflict: " + object.name + "." + name; return false; }
+        }
+        for (const auto& b : bindings_)
+        {
+            if (b.ownerType != object.type || b.kind != HostBindingKind::Method) continue;
+            const auto old = lookup.methods.find(b.name);
+            if (lookup.properties.count(b.name) || (old != lookup.methods.end() &&
+                (b.eventName.empty() || FindBinding(old->second)->eventName.empty())))
+            { error = "inherited method conflict: " + object.name + "." + b.name; return false; }
+            lookup.methods.emplace(b.name, b.id);
+            if (!b.eventName.empty() && !lookup.events.emplace(b.name + '\0' + b.eventName, b.id).second)
+            { error = "inherited event conflict: " + b.eventName; return false; }
+        }
+    }
+    types_.ShareTypes();
+    index_ = index;
+    return true;
+}
+
 const HostBinding* HostSchema::FindMethod(TypeId owner, const std::string& name) const
 {
+    if (index_)
+    {
+        const auto type = index_->find(owner);
+        if (type == index_->end()) return nullptr;
+        const auto& table = type->second.methods;
+        const auto item = table.find(name);
+        return item == table.end() ? nullptr : FindBinding(item->second);
+    }
     for (const HostBinding& binding : bindings_)
         if (binding.ownerType == owner && binding.kind == HostBindingKind::Method && binding.name == name)
             return &binding;
+    const TypeId base = types_.NativeBase(owner);
+    if (base != InvalidType) return FindMethod(base, name);
     return nullptr;
 }
 
 const HostBinding* HostSchema::FindEvent(TypeId owner, const std::string& registrationMethod,
     const std::string& eventName) const
 {
+    if (index_)
+    {
+        const auto type = index_->find(owner);
+        if (type == index_->end()) return nullptr;
+        const auto& table = type->second.events;
+        const auto item = table.find(registrationMethod + '\0' + eventName);
+        return item == table.end() ? nullptr : FindBinding(item->second);
+    }
     if (eventName.empty()) return nullptr;
     for (const HostBinding& binding : bindings_)
         if (binding.ownerType == owner && binding.kind == HostBindingKind::Method &&
             binding.name == registrationMethod && binding.eventName == eventName)
             return &binding;
+    const TypeId base = types_.NativeBase(owner);
+    if (base != InvalidType) return FindEvent(base, registrationMethod, eventName);
     return nullptr;
 }
 
 const HostProperty* HostSchema::FindProperty(TypeId owner, const std::string& name) const
 {
+    if (index_)
+    {
+        const auto type = index_->find(owner);
+        if (type == index_->end()) return nullptr;
+        const auto& table = type->second.properties;
+        const auto item = table.find(name);
+        return item == table.end() ? nullptr : &objects_[item->second.first].properties[item->second.second];
+    }
     const Object* object = FindObject(owner);
     if (object != nullptr)
         for (const HostProperty& property : object->properties)
             if (property.name == name) return &property;
+    const TypeId base = types_.NativeBase(owner);
+    if (base != InvalidType) return FindProperty(base, name);
     return nullptr;
 }
 

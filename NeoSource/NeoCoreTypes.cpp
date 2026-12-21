@@ -35,6 +35,24 @@ bool TypeRegistry::Key::operator<(const Key& other) const
     return name < other.name;
 }
 
+void TypeRegistry::ShareTypes()
+{
+    if (prefix_ || types_.empty()) return;
+    auto base = std::make_shared<std::deque<TypeDesc>>();
+    base->swap(types_);
+    prefix_ = base;
+}
+
+TypeDesc& TypeRegistry::MutableType(TypeId id)
+{
+    if (!prefix_) return types_[id];
+    if (id >= prefix_->size()) return types_[id - prefix_->size()];
+    // 복사본에서 기존 구조체의 기본값을 고칠 때만 선언을 분리한다.
+    types_.insert(types_.begin(), prefix_->begin(), prefix_->end());
+    prefix_.reset();
+    return types_[id];
+}
+
 TypeRegistry::TypeRegistry()
 {
     static const char* const names[] = {
@@ -83,6 +101,7 @@ bool TypeRegistry::CanAssign(TypeId target, TypeId source) const
         return true;
     if (target == Float() && source == Int())
         return true;
+    if (Get(source).kind == TypeKind::Native && IsNativeSubtype(source, target)) return true;
     if (source == Null())
         return AllowsNull(target);
     // 가변 컬렉션의 원소 승격과 함수 시그니처의 변형은 허용하지 않는다.
@@ -105,7 +124,7 @@ TypeId TypeRegistry::Intern(TypeKind kind, const std::vector<TypeId>& arguments,
     const auto found = interned_.find(key);
     if (found != interned_.end())
         return found->second;
-    if (types_.size() >= std::numeric_limits<TypeId>::max())
+    if (TypeCount() >= std::numeric_limits<TypeId>::max())
         return InvalidType;
 
     TypeDesc desc;
@@ -142,7 +161,7 @@ TypeId TypeRegistry::Intern(TypeKind kind, const std::vector<TypeId>& arguments,
         return InvalidType;
     }
 
-    const TypeId id = static_cast<TypeId>(types_.size());
+    const TypeId id = static_cast<TypeId>(TypeCount());
     // deque가 재할당되어도 기존 타입 기술자를 참조하는 AST는 유효하다.
     types_.push_back(desc);
     interned_.insert(std::make_pair(key, id));
@@ -328,7 +347,7 @@ TypeId TypeRegistry::ImportEnum(const std::shared_ptr<const PreparedEnum>& defin
 {
     if (!definition || LookupNamed(definition->Name()) != InvalidType) return InvalidType;
     const TypeId id = DeclareEnum(definition->Name());
-    if (id != InvalidType) types_[id].preparedEnum = definition;
+    if (id != InvalidType) MutableType(id).preparedEnum = definition;
     return id;
 }
 
@@ -342,7 +361,7 @@ bool TypeRegistry::DefineEnumMembers(TypeId id, const std::vector<EnumMember>& m
         return false;
     }
     if (!ValidateEnumMembers(members, error)) return false;
-    types_[id].enumMembers = members;
+    MutableType(id).enumMembers = members;
     return true;
 }
 
@@ -362,9 +381,40 @@ const EnumMember* TypeRegistry::FindEnumMember(TypeId id, std::int64_t value) co
     return nullptr;
 }
 
-TypeId TypeRegistry::DeclareNative(const std::string& qualifiedName)
+TypeId TypeRegistry::DeclareNative(const std::string& qualifiedName, TypeId base)
 {
-    return DeclareNominal(TypeKind::Native, qualifiedName);
+    // 부모를 먼저 등록해야 하므로 순환 참조가 생길 수 없다.
+    if (base != InvalidType && Get(base).kind != TypeKind::Native) return InvalidType;
+    const TypeId previous = LookupNamed(qualifiedName);
+    if (previous != InvalidType)
+        return Get(previous).kind == TypeKind::Native && NativeBase(previous) == base ? previous : InvalidType;
+    const TypeId id = DeclareNominal(TypeKind::Native, qualifiedName);
+    if (id == InvalidType) return id;
+    MutableType(id).nativeRoot = base == InvalidType ? id : Get(base).nativeRoot;
+    if (base != InvalidType)
+    {
+        std::shared_ptr<std::vector<std::uint64_t>> bits(new std::vector<std::uint64_t>());
+        if (Get(base).nativeAncestors) *bits = *Get(base).nativeAncestors;
+        bits->resize(base / 64 + 1);
+        (*bits)[base / 64] |= std::uint64_t(1) << (base % 64);
+        MutableType(id).nativeAncestors = bits;
+        MutableType(id).element = base;
+    }
+    return id;
+}
+
+TypeId TypeRegistry::NativeBase(TypeId type) const
+{
+    return Get(type).kind == TypeKind::Native ? Get(type).element : InvalidType;
+}
+
+bool TypeRegistry::IsNativeSubtype(TypeId actual, TypeId expected) const
+{
+    const TypeDesc& type = Get(actual);
+    if (type.kind != TypeKind::Native) return false;
+    if (actual == expected) return true;
+    const auto& bits = type.nativeAncestors;
+    return bits && expected / 64 < bits->size() && ((*bits)[expected / 64] & (std::uint64_t(1) << (expected % 64))) != 0;
 }
 
 bool TypeRegistry::IsJsonType(TypeId id) const
@@ -487,7 +537,7 @@ bool TypeRegistry::DefineStructFields(TypeId structure, const std::vector<Struct
     }
     // 검증·복사가 모두 끝난 후 교체하여 실패한 정의가 부분적인 필드를 남기지 않게 한다.
     std::vector<StructField> complete(fields);
-    TypeDesc& type = types_[structure];
+    TypeDesc& type = MutableType(structure);
     type.fields.swap(complete);
     type.fieldsDefined = true;
     return true;
@@ -502,7 +552,7 @@ bool TypeRegistry::SetStructFieldDefault(TypeId structure, std::size_t index, co
         if (error) *error = "field default requires a defined struct field";
         return false;
     }
-    StructField& field = types_[structure].fields[index];
+    StructField& field = MutableType(structure).fields[index];
     if (field.type != value.type)
     {
         if (error) *error = "field default type does not match the field";

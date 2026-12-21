@@ -52,7 +52,7 @@ void* ConsoleHost::Resolve(void* context, NeoCore::TypeId type, NeoCore::ObjectH
 {
     ConsoleHost& host = *static_cast<ConsoleHost*>(context);
     const auto found = host.objects_.find(object.value);
-    return found!=host.objects_.end() && found->second.type==type ? &found->second : nullptr;
+    return found != host.objects_.end() && host.schema_.Types().IsNativeSubtype(found->second.type, type) ? &found->second : nullptr;
 }
 
 ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std::string& implementationSource,

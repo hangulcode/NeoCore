@@ -133,6 +133,8 @@ struct HostRuntimeAccess
     struct Entry
     {
         State* state = nullptr;
+        TypeId cast = InvalidType;
+        bool test = false;
         const HostBinding* binding = nullptr;
         std::size_t global = 0;
         std::vector<ArgumentPlan> arguments;
@@ -513,6 +515,16 @@ bool HostRuntimeAccess::Dispatch(NeoScript::CallContext& ctx, NeoScript::StringV
             ctx.fail(0, "invalid NeoCore instance binding context");
             return false;
         }
+        if (entry.cast != InvalidType)
+        {
+            ObjectHandle object;
+            if (!NeoCoreBackend::IsNull(ctx, 0)) object = ReadHandle(NeoCoreBackend::ReadInt(ctx, 0));
+            const bool matches = Resolve(*entry.state, entry.cast, object) != nullptr;
+            if (entry.test) ctx.retBool(matches);
+            else if (matches) ctx.retInt(HandleBits(object));
+            else ctx.retNull();
+            return true;
+        }
         if (!entry.binding)
         {
             const ObjectHandle object = instance->globals[entry.global];
@@ -558,7 +570,7 @@ bool HostRuntimeAccess::Dispatch(NeoScript::CallContext& ctx, NeoScript::StringV
 
 bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const std::string& prefix, std::string& error)
 {
-    if (!state.bindings.Validate(error)) return false;
+    if (!state.bindings.schema_.Prepare(error) || !state.bindings.Validate(error)) return false;
     const HostSchema& schema = state.bindings.schema_;
     const TypeRegistry& types = schema.Types();
     // 타입 ID는 그대로 보존하고 슬롯을 읽고 쓰는 방법만 링크할 때 결정한다.
@@ -567,7 +579,11 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
         return kind == TypeKind::Enum ? TypeKind::Int : kind;
     };
     const std::size_t count = schema.Bindings().size();
-    state.entries.resize(count + schema.Globals().size());
+    const std::size_t castStart = count + schema.Globals().size();
+    std::vector<TypeId> targets;
+    for (const auto& named : types.NamedTypes())
+        if (types.Get(named.second).kind == TypeKind::Native) targets.push_back(named.second);
+    state.entries.resize(castStart + 2 * targets.size());
     for (std::size_t i = 0; i < state.entries.size(); ++i)
     {
         Entry& entry = state.entries[i];
@@ -619,6 +635,12 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
                 entry.arguments.push_back(plan);
             }
         }
+        else if (i >= castStart)
+        {
+            entry.cast = targets[(i - castStart) / 2];
+            entry.test = ((i - castStart) % 2) != 0;
+            name += (entry.test ? "is" : "as") + std::to_string(entry.cast);
+        }
         else
         {
             entry.global = i - count;
@@ -626,6 +648,8 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
         }
         NeoScript::NativeObjectDesc desc;
         desc.name = name;
+        // 호출하는 프로그램만 이 객체에 전역 슬롯을 배정한다.
+        desc.declareGlobal = false;
         desc.method = &Dispatch;
         desc.userData = &entry;
         if (!runtime.RegisterObject(desc)) { error = "could not link host binding: " + name; return false; }
@@ -658,7 +682,15 @@ std::unique_ptr<HostInstance> HostRuntime::CreateInstance(Instance& instance)
     std::unique_ptr<HostInstance::Impl> context(new HostInstance::Impl(impl_->state, instance));
     return std::unique_ptr<HostInstance>(new HostInstance(std::move(context)));
 }
-bool HostInstance::SetGlobal(const std::string& name, ObjectHandle object, std::string& error)
+bool HostInstance::AcceptsTarget(TypeId target) const
+{
+    const auto& globals = impl_->state.state->bindings.Schema().Globals();
+    for (std::size_t i = 0; i < globals.size(); ++i)
+        if (globals[i].name == "this")
+            return HostRuntimeAccess::Resolve(*impl_->state.state, target, impl_->state.globals[i]) != nullptr;
+    return false;
+}
+bool HostInstance::SetGlobal(const std::string& name, ObjectHandle object, std::string& error, TypeId target)
 {
     error.clear();
     const HostSchema& schema = impl_->state.state->bindings.Schema();
@@ -666,6 +698,11 @@ bool HostInstance::SetGlobal(const std::string& name, ObjectHandle object, std::
     for (std::size_t i = 0; i < globals.size(); ++i)
     {
         if (globals[i].name != name) continue;
+        if (target != InvalidType && !HostRuntimeAccess::Resolve(*impl_->state.state, target, object))
+        {
+            error = "incompatible script target, expected " + schema.Types().DisplayName(target);
+            return false;
+        }
         impl_->state.globals[i] = object;
         return true;
     }

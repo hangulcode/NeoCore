@@ -3668,7 +3668,8 @@ class CoreIRValidator
             valid = node.type == IRValueType::Bool && ((inputType == rhs &&
                 (input == IRValueType::Int || input == IRValueType::Float || input == IRValueType::Bool || ir_.types.AllowsNull(inputType))) ||
                 (inputType == ir_.types.Null() && ir_.types.AllowsNull(rhs)) ||
-                (rhs == ir_.types.Null() && ir_.types.AllowsNull(inputType)));
+                (rhs == ir_.types.Null() && ir_.types.AllowsNull(inputType)) ||
+                ir_.types.IsNativeSubtype(inputType, rhs) || ir_.types.IsNativeSubtype(rhs, inputType));
             break;
         }
         case IROp::Less: case IROp::LessEqual: case IROp::Greater: case IROp::GreaterEqual:
@@ -3698,7 +3699,7 @@ class CoreIRValidator
         }
         case IROp::NullableConvert:
             valid = ir_.types.AllowsNull(node.typeId) &&
-                (inputType == ir_.types.Null() || inputType == node.typeId); break;
+                (inputType == ir_.types.Null() || inputType == node.typeId || ir_.types.IsNativeSubtype(inputType, node.typeId)); break;
         case IROp::CopyStruct:
             valid = ir_.types.Get(node.typeId).kind == NeoCore::TypeKind::Struct &&
                 node.typeId == inputType && AbleBackendName(ar_, node.backendName); break;

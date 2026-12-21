@@ -100,6 +100,9 @@ struct TypeDesc
     bool fieldsDefined = false;
     std::vector<EnumMember> enumMembers;
     std::shared_ptr<const PreparedEnum> preparedEnum;
+    // 네이티브 타입만 element에 직계 부모 번호를 보관한다. 조상 비트는 프로그램끼리 공유한다.
+    TypeId nativeRoot = InvalidType;
+    std::shared_ptr<const std::vector<std::uint64_t>> nativeAncestors;
     const std::vector<EnumMember>& EnumMembers() const
     { return preparedEnum ? preparedEnum->Members() : enumMembers; }
 };
@@ -124,7 +127,16 @@ public:
     TypeId LookupBuiltin(const std::string& name) const;
     TypeId LookupNamed(const std::string& qualifiedName) const;
     const std::map<std::string, TypeId>& NamedTypes() const { return names_; }
-    const TypeDesc& Get(TypeId id) const { return id < types_.size() ? types_[id] : types_.front(); }
+    const TypeDesc& Get(TypeId id) const
+    {
+        if (prefix_)
+        {
+            if (id < prefix_->size()) return (*prefix_)[id];
+            id -= static_cast<TypeId>(prefix_->size());
+            if (id >= types_.size()) return prefix_->front();
+        }
+        return id < types_.size() ? types_[id] : types_.front();
+    }
     std::string DisplayName(TypeId id) const;
     // 타입 식별에 쓰는 이름과 모듈 원본을 보여 주는 이름을 분리한다.
     std::string DiagnosticName(TypeId id) const;
@@ -164,7 +176,9 @@ public:
     bool DefineEnumMembers(TypeId id, const std::vector<EnumMember>& members, std::string* error = nullptr);
     const EnumMember* FindEnumMember(TypeId id, const std::string& name) const;
     const EnumMember* FindEnumMember(TypeId id, std::int64_t value) const;
-    TypeId DeclareNative(const std::string& qualifiedName);
+    TypeId DeclareNative(const std::string& qualifiedName, TypeId base = InvalidType);
+    TypeId NativeBase(TypeId type) const;
+    bool IsNativeSubtype(TypeId actual, TypeId expected) const;
     TypeId DeclareBuiltinObject(const std::string& qualifiedName);
     bool DeclareJobTypes();
     bool DefineStructFields(TypeId structure, const std::vector<StructField>& fields, std::string* error = nullptr);
@@ -182,7 +196,13 @@ private:
         bool operator<(const Key& other) const;
     };
 
+    friend class HostSchema;
+    // 호스트에서 이미 완성한 타입은 공유하고, 스크립트가 추가하는 타입만 따로 소유한다.
+    std::shared_ptr<const std::deque<TypeDesc>> prefix_;
     std::deque<TypeDesc> types_;
+    std::size_t TypeCount() const { return types_.size() + (prefix_ ? prefix_->size() : 0); }
+    void ShareTypes();
+    TypeDesc& MutableType(TypeId id);
     bool hasEnums_ = false;
     std::map<Key, TypeId> interned_;
     std::map<std::string, TypeId> names_;
