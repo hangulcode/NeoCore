@@ -11,7 +11,8 @@ class HostInstance
 {
 public:
     ~HostInstance();
-    bool SetGlobal(const std::string& name, ObjectHandle object, std::string& error);
+    bool AcceptsTarget(TypeId target) const;
+    bool SetGlobal(const std::string& name, ObjectHandle object, std::string& error, TypeId target);
     void* UserData();
 private:
     friend class HostRuntime;

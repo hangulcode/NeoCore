@@ -1191,6 +1191,15 @@ private:
     {
         Depth guard(depth_, Peek());
         const Token at = Peek();
+        // target은 선언 위치에서만 의미가 있다. 변수 이름으로 쓰던 코드는 유지한다.
+        if (topLevel && At("target") && Peek(1).kind == TokenKind::Identifier && Peek(2).text == ";")
+        {
+            Take();
+            std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Empty, at));
+            s->name = Take();
+            s->end = Expect(";").end;
+            return s;
+        }
         if (Accept(";")) { std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Empty, at)); s->end = at.end; return s; }
         if (Accept("{"))
         {
@@ -1420,7 +1429,7 @@ private:
         if (op == "^") return 6;
         if (op == "&") return 7;
         if (op == "==" || op == "!=") return 8;
-        if (op == "<" || op == "<=" || op == ">" || op == ">=") return 9;
+        if (op == "<" || op == "<=" || op == ">" || op == ">=" || op == "is" || op == "as") return 9;
         if (op == "<<" || op == ">>") return 10;
         if (op == "..") return 11;
         if (op == "+" || op == "-") return 12;
@@ -1461,6 +1470,20 @@ private:
             const int precedence = Precedence(Peek().text);
             if (precedence < minimum) return left;
             const Token op = Take();
+            if (op.text == "as" || op.text == "is")
+            {
+                const Token type = Take();
+                const TypeId id = FindType(type.text);
+                if (types_.Get(id).kind != TypeKind::Native) Fail(type, "expected a native object type");
+                std::unique_ptr<Expr> cast(new (arena_) Expr(ExprKind::Unary, op));
+                cast->constructorType = id;
+                cast->begin = left->begin;
+                cast->end = type.end;
+                cast->children.push_back(std::move(left));
+                CheckTreeDepth(*cast);
+                left = std::move(cast);
+                continue;
+            }
             std::unique_ptr<Expr> node(new (arena_) Expr(precedence == 1 ? ExprKind::Assignment : ExprKind::Binary, op));
             node->begin = left->begin;
             node->children.reserve(2);
@@ -1744,21 +1767,19 @@ public:
 
     void Check(std::vector<std::unique_ptr<Statement>>& program, const std::vector<StaticDefineReplacement>& replacements)
     {
+        for (const auto& node : program)
+        {
+            if (node->kind != StatementKind::Empty || node->token.text != "target" || node->invalid) continue;
+            const auto* self = hostSchema_ ? hostSchema_->FindGlobal("this") : nullptr;
+            const TypeId target = types_.LookupNamed(node->name.text);
+            if (!self || !types_.IsNativeSubtype(target, self->type))
+                Fail(node->name, "target must be a subtype of the host global 'this'");
+            if (result_.hostTarget != InvalidType) Fail(node->token, "duplicate script target");
+            result_.hostTarget = target;
+            edits_.push_back(Edit(node->token.begin, node->end, Lines(node->token.begin, node->end)));
+        }
         if (hostSchema_)
         {
-            for (const HostBinding& binding : hostSchema_->Bindings())
-            {
-                IRFunction call; call.backendName = result_.hostPrefix + "b" + std::to_string(binding.id);
-                call.returnType = binding.returnType; call.parameterTypes.push_back(binding.ownerType);
-                call.parameterTypes.insert(call.parameterTypes.end(), binding.parameters.begin(), binding.parameters.end());
-                result_.typedIR.nativeCalls.push_back(call);
-            }
-            for (std::size_t i = 0; i < hostSchema_->Globals().size(); ++i)
-            {
-                IRFunction call; call.backendName = result_.hostPrefix + "g" + std::to_string(i);
-                call.returnType = hostSchema_->Globals()[i].type;
-                result_.typedIR.nativeCalls.push_back(call);
-            }
             // 호스트가 선언한 구조체도 같은 생성·복사·기본값 헬퍼를 사용한다.
             for (const auto& named : hostSchema_->Types().NamedTypes())
                 if (types_.Get(named.second).kind == TypeKind::Struct) structures_.push_back(named.second);
@@ -1767,7 +1788,8 @@ public:
                 const HostGlobal& global = hostSchema_->Globals()[i];
                 Token name;
                 name.text = InternedText::Borrow(global.name);
-                symbols_.push_back(Symbol(global.type, false, name));
+                symbols_.push_back(Symbol(global.name == "this" && result_.hostTarget != InvalidType
+                    ? result_.hostTarget : global.type, false, name));
                 Symbol& symbol = symbols_.back();
                 symbol.backendName = global.name;
                 symbol.hostGlobal = true;
@@ -2174,7 +2196,33 @@ private:
     bool IsArray(TypeId type) const { return types_.Get(type).kind == TypeKind::Array || types_.Get(type).kind == TypeKind::Array32; }
     bool IsCollection(TypeId type) const { return IsCollectionKind(types_.Get(type).kind); }
     std::string Helper(const char* operation, TypeId type) const { return internalPrefix_ + operation + "_" + std::to_string(type); }
-    std::string NativeHostCall(HostBindingId binding) const { return result_.hostPrefix + "b" + std::to_string(binding) + ".call"; }
+    // 실제로 사용하는 멤버만 프로그램의 전역 슬롯과 호출 서명에 넣는다.
+    mutable std::unordered_map<std::string, std::size_t> hostCalls_;
+    std::string UseHost(const std::string& suffix) const
+    {
+        const std::string name = result_.hostPrefix + suffix;
+        if (hostCalls_.emplace(name, static_cast<std::size_t>(-1)).second)
+            result_.typedIR.nativeGlobals.push_back(name);
+        return name;
+    }
+    std::size_t HostSignature(const std::string& suffix, TypeId result, TypeId owner,
+        const std::vector<TypeId>* args = nullptr) const
+    {
+        const std::string name = UseHost(suffix);
+        auto& index = hostCalls_.at(name);
+        if (index == static_cast<std::size_t>(-1))
+        {
+            IRFunction call;
+            call.backendName = name;
+            call.returnType = result;
+            if (owner != InvalidType) call.parameterTypes.push_back(owner);
+            if (args) call.parameterTypes.insert(call.parameterTypes.end(), args->begin(), args->end());
+            index = result_.typedIR.nativeCalls.size();
+            result_.typedIR.nativeCalls.push_back(std::move(call));
+        }
+        return index;
+    }
+    std::string NativeHostCall(HostBindingId binding) const { return UseHost("b" + std::to_string(binding)) + ".call"; }
     std::string HostCall(HostBindingId binding) const
     {
         return scriptImplementations_.count(binding) ? internalPrefix_ + "mock_" + std::to_string(binding) : NativeHostCall(binding);
@@ -2576,7 +2624,8 @@ private:
         }
         if (op == "==" || op == "!=")
         {
-            if (left != types_.Void() && right != types_.Void() && (left == right || numeric != InvalidType))
+            if (left != types_.Void() && right != types_.Void() && (left == right || numeric != InvalidType ||
+                types_.IsNativeSubtype(left, right) || types_.IsNativeSubtype(right, left)))
                 return types_.Bool();
             Fail(token, "equality operands have incompatible types");
         }
@@ -3285,6 +3334,15 @@ private:
     {
         Expr& value = *expression.children[0];
         CheckExpr(value, expression.op == "-" && value.kind == ExprKind::Literal && value.begin == value.token.begin);
+        if (expression.op == "as" || expression.op == "is")
+        {
+            const TypeId dest = expression.constructorType;
+            if (!hostSchema_ || (!types_.IsNativeSubtype(value.type, dest) &&
+                !types_.IsNativeSubtype(dest, value.type) && value.type != types_.Null()))
+                Fail(expression.token, "unrelated host object types");
+            expression.type = expression.op == "is" ? types_.Bool() : dest;
+            return;
+        }
         if (checkingConstant_ && expression.op == "!") Fail(expression.token, std::string("logical operators in ") + ConstantContext() + " are not supported by this compiler stage");
         if (expression.op == "!") { Require(value, types_.Bool(), "logical negation"); expression.type = types_.Bool(); }
         else if (expression.op == "~") { Require(value, types_.Int(), "bitwise negation"); expression.type = types_.Int(); }
@@ -3523,6 +3581,8 @@ private:
         CheckExpr(yes); CheckExpr(no);
         TypeId common = types_.CommonNumericType(yes.type, no.type);
         if (yes.type == no.type && yes.type != types_.Void()) common = yes.type;
+        else if (types_.IsNativeSubtype(yes.type, no.type)) common = no.type;
+        else if (types_.IsNativeSubtype(no.type, yes.type)) common = yes.type;
         else if (yes.type == types_.Null() && types_.AllowsNull(no.type)) common = no.type;
         else if (no.type == types_.Null() && types_.AllowsNull(yes.type)) common = yes.type;
         if (common == InvalidType)
@@ -4454,24 +4514,34 @@ private:
                 node.outputs.push_back(output);
             }
         }
+        else if (expression.kind == ExprKind::Unary && expression.constructorType != InvalidType)
+        {
+            node.op = IROp::HostCall;
+            const TypeId dest = expression.constructorType;
+            const TypeId root = types_.Get(dest).nativeRoot;
+            node.functionIndex = HostSignature((expression.op == "is" ? "is" : "as") + std::to_string(dest), expression.type, root);
+            const auto input = BuildValueIR(*expression.children[0]);
+            node.inputs.push_back(ConvertIR(input, root, node.source));
+        }
         else if (DirectHostCall(expression))
         {
             node.op = IROp::HostCall;
             if (expression.kind == ExprKind::Name)
-                node.functionIndex = hostSchema_->Bindings().size() + expression.symbol->hostGlobalIndex;
+                node.functionIndex = HostSignature("g" + std::to_string(expression.symbol->hostGlobalIndex), expression.type, InvalidType);
             else
             {
                 const bool method = expression.kind == ExprKind::Call;
-                const HostBindingId binding = method ? expression.hostBinding : expression.hostProperty->getter;
-                node.functionIndex = binding - 1;
+                const HostBindingId id = method ? expression.hostBinding : expression.hostProperty->getter;
+                const auto& binding = *hostSchema_->FindBinding(id);
+                node.functionIndex = HostSignature("b" + std::to_string(id), binding.returnType, binding.ownerType, &binding.parameters);
                 const Expr& receiver = method ? *expression.children[0]->children[0] : *expression.children[0];
-                node.inputs.push_back(BuildValueIR(receiver));
-                const auto& signature = result_.typedIR.nativeCalls[node.functionIndex];
+                const auto self = BuildValueIR(receiver);
+                node.inputs.push_back(ConvertIR(self, binding.ownerType, node.source));
                 for (std::size_t i = 1; i < expression.children.size(); ++i)
                 {
                     const auto input = BuildValueIR(*expression.children[i]);
                     const IRSourceSpan origin = result_.typedIR.nodes[input].source;
-                    node.inputs.push_back(ConvertIR(input, signature.parameterTypes[i], origin));
+                    node.inputs.push_back(ConvertIR(input, binding.parameters[i - 1], origin));
                 }
             }
         }
@@ -4771,7 +4841,7 @@ private:
             text = Lines(expression.begin, expression.token.begin) + expression.callName + Lines(expression.token.end, expression.end);
             return text;
         }
-        text = expression.symbol->hostGlobal ? result_.hostPrefix + "g" + std::to_string(expression.symbol->hostGlobalIndex) + ".call()" : expression.symbol->backendName;
+        text = expression.symbol->hostGlobal ? UseHost("g" + std::to_string(expression.symbol->hostGlobalIndex)) + ".call()" : expression.symbol->backendName;
         if (!expression.cellStorage && expression.symbol->boxed)
             text = IsVector(expression.type) && !expression.writeTarget
                 ? Intrinsic("cellget", expression.token.line) + "(" + text + ")" : text + "[0]";
@@ -4783,6 +4853,9 @@ private:
     {
         std::string text;
         const Expr& value = *expression.children[0];
+        if (expression.constructorType != InvalidType)
+            return UseHost((expression.op == "is" ? "is" : "as") + std::to_string(expression.constructorType))
+                + ".call(" + RenderExpr(value) + ")" + Lines(value.end, expression.end);
         if (!expression.Rare().typedWriteIntrinsic.empty())
         {
             text = expression.Rare().typedWriteIntrinsic + "(" + (expression.Rare().typedWriteFloat ? "1.0," : "1,")
@@ -5007,6 +5080,7 @@ private:
                     types_.Get(expression.children[0]->children[0]->type).kind == TypeKind::List)
                 || (!expression.writeTarget && !expression.assignmentTarget && !expression.branchCondition &&
                     expression.type != InvalidType && types_.Get(expression.type).kind != TypeKind::Void && expression.kind != ExprKind::Name && expression.kind != ExprKind::Literal)
+                || (expression.kind == ExprKind::Unary && expression.constructorType != InvalidType)
                 || expression.kind == ExprKind::Conditional || expression.outCall || DirectBuiltinCall(expression) || DirectHostCall(expression)
                 || expression.functionIndex != static_cast<std::size_t>(-1)
                 || (expression.widen && !expression.constantWiden)))
@@ -5120,7 +5194,7 @@ private:
             for (std::size_t i = 0; i < binding.parameters.size(); ++i)
                 parameters.push_back(std::make_pair("a" + std::to_string(i), binding.parameters[i]));
             result += HelperDefinition(HostCall(binding.id), binding.returnType, parameters);
-            result += NativeHostCall(validator->second) + "(" + result_.hostPrefix + "g" + std::to_string(apiGlobal) + ".call(),self);return " + implementation.second + "(self";
+            result += NativeHostCall(validator->second) + "(" + UseHost("g" + std::to_string(apiGlobal)) + ".call(),self);return " + implementation.second + "(self";
             for (std::size_t i=0;i<binding.parameters.size();++i) result += ",a" + std::to_string(i);
             result += ");}";
         }
@@ -5630,7 +5704,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     {
         if (hostSchema)
         {
-            if (!hostSchema->Validate(result.errorMessage)) return false;
+            if (!hostSchema->IsPrepared() && !hostSchema->Validate(result.errorMessage)) return false;
             result.types = hostSchema->Types();
         }
         if (usedEnums) for (const auto& definition : *usedEnums)
@@ -5801,6 +5875,12 @@ public:
         if (statement.kind == StatementKind::Declaration &&
             (!inside || OnName(statement.name)))
             Select(statement.name, statement.declared);
+        if (statement.kind == StatementKind::Empty && statement.token.text == "target" && inputs.host)
+        {
+            const auto* self = inputs.host->FindGlobal("this");
+            const TypeId target = types.LookupNamed(statement.name.text);
+            if (self && types.IsNativeSubtype(target, self->type)) variables["this"] = target;
+        }
         if (statement.kind == StatementKind::Import) imports.insert(statement.name.text);
         // 열거형 항목은 매개변수와 저장 구조만 공유하며 이름만으로 변수를 조회할 수 없다.
         if (!inside || statement.kind == StatementKind::Enum) return;
@@ -5857,6 +5937,8 @@ private:
                 if (const auto* global = inputs.host->FindGlobal(expr.op)) return global->type;
             return InvalidType;
         }
+        case ExprKind::Unary:
+            return expr.op == "as" ? expr.constructorType : InvalidType;
         case ExprKind::Binary:
             return expr.op == ".." ? types.String() : InvalidType;
         case ExprKind::Call:

@@ -741,6 +741,12 @@ public:
             {
                 const Token& token = unit.tokens[index];
                 if (!token.identifier) continue;
+                // 모듈 접두사가 타입 검사·변환 연산자에 붙지 않도록 한다.
+                if ((token.Is("as") || token.Is("is")) && index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier)
+                    continue;
+                if (token.Is("target") && index + 2 < unit.tokens.size() && unit.tokens[index + 1].identifier &&
+                    unit.tokens[index + 2].Is(";") && (index == 0 || unit.tokens[index - 1].Is(";") || unit.tokens[index - 1].Is("}")))
+                    Fail(unit.input.sourceName, token, "only the entry script can declare a target");
                 // out 인자 표식과 out이라는 구조체·열거형 이름은 파서가 원래 철자로 검사한다. 일반 값 이름 out에는 접두사를 붙인다.
                 if (token.Is("out") && index > 0)
                 {

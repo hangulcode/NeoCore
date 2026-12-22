@@ -55,7 +55,9 @@ public:
     TypeRegistry& Types() { return types_; }
     const TypeRegistry& Types() const { return types_; }
 
-    TypeId AddObject(const std::string& name);
+    TypeId AddObject(const std::string& name, TypeId base = InvalidType);
+    bool Prepare(std::string& error);
+    bool IsPrepared() const { return index_ != nullptr; }
     TypeId AddStruct(const std::string& name);
     bool DefineStruct(TypeId type, const std::vector<StructField>& fields);
     HostBindingId AddMethod(TypeId owner, const std::string& name, TypeId result,
@@ -96,6 +98,14 @@ private:
         std::vector<HostProperty> properties;
     };
 
+    // 포인터 대신 바인딩 번호와 첨자를 저장해 복사된 스키마에서도 공유한다.
+    struct Lookup
+    {
+        std::unordered_map<std::string, HostBindingId> methods, events;
+        std::unordered_map<std::string, std::pair<std::size_t, std::size_t>> properties;
+    };
+    typedef std::unordered_map<TypeId, Lookup> MemberIndex;
+    std::shared_ptr<const MemberIndex> index_;
     TypeRegistry types_;
     std::vector<Object> objects_;
     std::vector<HostBinding> bindings_;

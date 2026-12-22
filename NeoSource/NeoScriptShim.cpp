@@ -93,6 +93,9 @@ private:
 //------------------------------------------------------------------------------
 struct ProgramRec
 {
+    // 첫 연결에서 이 프로그램이 실제 참조한 네이티브 객체의 번호만 기록한다.
+    std::vector<std::size_t> nativeObjects;
+    bool nativeObjectsReady = false;
     CNeoVMProgram* program = nullptr; // refcount 공유 불변 이미지
     // 디버그 정보의 파일 번호 → 소스 이름. 프로그램 레코드가 먼저 사라져도 인스턴스가 쓰므로 함께 소유한다.
     std::shared_ptr<const std::vector<std::string>> sourceNames;
@@ -981,9 +984,18 @@ void RuntimeImpl::BindRegisteredObjects(INeoVMWorker* worker, InstanceRec* inst)
 
     // 각 등록 객체를 이 워커의 전역 맵에 바인딩(현 neo_globalinterface 모델).
     inst->bindings.clear();
-    inst->bindings.reserve(m_objects.size()); // 주소 안정(트램폴린이 &bindings[i] 보관)
-    for (const RegisteredObject& o : m_objects)
+    ProgramRec* program = resolveProgram(inst->program);
+    if (program && !program->nativeObjectsReady)
     {
+        for (std::size_t i = 0; i < m_objects.size(); ++i)
+            if (worker->GetVar(m_objects[i].name)) program->nativeObjects.push_back(i);
+        program->nativeObjectsReady = true;
+    }
+    const std::size_t count = program ? program->nativeObjects.size() : m_objects.size();
+    if (program) inst->bindings.reserve(count);
+    for (std::size_t i = 0; i < count; ++i)
+    {
+        const RegisteredObject& o = m_objects[program ? program->nativeObjects[i] : i];
         if (o.method == nullptr && o.property == nullptr) continue; // 선언 전용(디스패처 없음)
         ValueRef pVar = worker->GetVar(o.name);
         if (!pVar) continue;

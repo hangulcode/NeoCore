@@ -720,6 +720,79 @@ void CheckSchemaStructures(bool debug)
     if (program) ExpectInt(program->Call("Probe"), 440, "host structs preserve method/property value copies");
 }
 
+void CheckInheritance(bool debug)
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    const TypeId root = schema.AddObject("Entity");
+    const TypeId item = schema.AddObject("Item", root);
+    const TypeId leaf = schema.AddObject("Gem", item);
+    const TypeId sibling = schema.AddObject("Rock", root);
+    TypeRegistry& types = schema.Types();
+    Check(schema.AddGlobal("this", root), "bind target global");
+    Check(schema.AddProperty(root, "Count", types.Int()), "declare inherited property");
+    const HostBindingId method = schema.AddMethod(item, "Read", types.Int(), {root});
+    const HostBindingId event = schema.AddEvent(root, "Changed", types.FunctionOf(types.Void(), {}));
+    std::string diagnostic;
+    Check(schema.Prepare(diagnostic) && schema.IsPrepared(), "prepare inheritance: " + diagnostic);
+    Check(types.IsNativeSubtype(leaf, root) && !types.IsNativeSubtype(sibling, item), "transitive ancestry");
+    const auto* property = schema.FindProperty(leaf, "Count");
+    const auto* inherited = schema.FindEvent(leaf, "AddEvent", "Changed");
+    Check(property && inherited && inherited->id == event, "resolve inherited property and event");
+    if (!property) return;
+    struct State { const TypeRegistry* types; TypeId gem, rock; int count, events; };
+    State state = { &types, leaf, sibling, 0, 0 };
+    HostBindings bindings(schema, [](void* context, TypeId requested, ObjectHandle handle) -> void* {
+        State* s = static_cast<State*>(context);
+        const TypeId actual = handle.value == 1 ? s->gem : handle.value == 2 ? s->rock : InvalidType;
+        return s->types->IsNativeSubtype(actual, requested) ? s : nullptr;
+    }, &state);
+    Check(bindings.BindGlobal("this", ObjectHandle(2)), "incompatible default target");
+    Check(bindings.Bind(property->getter, [&state](HostCall& call) {
+        call.ReturnInt(state.count); return true;
+    }), "bind inherited getter");
+    Check(bindings.Bind(property->setter, [&state](HostCall& call) {
+        state.count = static_cast<int>(call.Int(0)); return true;
+    }), "bind inherited setter");
+    Check(bindings.Bind(method, [](HostCall& call) {
+        call.ReturnInt(call.Object(0) == call.Receiver() ? 10 : 0); return true;
+    }), "bind inherited method");
+    Check(bindings.Bind(event, [&state](HostCall& call) {
+        ++state.events; return call.Receiver() != nullptr;
+    }), "bind inherited event");
+    const char* source = "target Gem;\n"
+        "Entity Up(Entity e){return e;}\n"
+        "export int Probe(){Entity e=Up(this);Entity none=null;"
+        "if(!(e is Item) || e is Rock || none is Gem)return -1;"
+        "if((e as Rock)!=null || (none as Gem)!=null)return -2;"
+        "Gem g=e as Gem;g.Count=6;this.Count+=1;"
+        "g.AddEvent(\"Changed\",fn()->void{});return e.Count+this.Read(g);}";
+    Error error;
+    auto program = Program::Compile(source, bindings, error, "inheritance.nc", debug);
+    Check(program != nullptr, "compile inherited calls: " + error.message);
+    if (!program) return;
+    std::vector<std::uint8_t> image;
+    Check(program->SaveImage(image, error), "save typed target");
+    auto loaded = Program::LoadImage(image, bindings, error);
+    Check(loaded != nullptr, "load typed target: " + error.message);
+    for (auto* current : {program.get(), loaded.get()})
+    {
+        if (!current) continue;
+        auto instance = current->CreateInstance(error);
+        Check(instance != nullptr, "instantiate target");
+        if (!instance) continue;
+        Check(!instance->Run().ok(), "reject incompatible default before initialization");
+        Check(!instance->SetHostObject("this", ObjectHandle(2), error), "reject sibling target");
+        Check(instance->SetHostObject("this", ObjectHandle(1), error), "bind compatible target");
+        state.events = 0;
+        ExpectInt(instance->Call("Probe"), 17, "inheritance and checked cast preserve receiver identity");
+        Check(state.events == 1, "inherited event binds once");
+    }
+    for (const char* invalid : {"Item value=this;", "target Rock;int x=this.Read(this);",
+        "target Gem;target Rock;", "target Missing;", "target Item;Rock r=this;"})
+        Check(!Program::Compile(invalid, bindings, error, "invalid.nc", debug), "reject invalid type or target");
+}
+
 void CheckRejectedSource(bool debug)
 {
     struct Rejected { const char* source; const char* name; };
@@ -771,6 +844,7 @@ int main()
         CheckReturnContracts(debug);
         CheckErrorLocations(debug);
         CheckSchemaStructures(debug);
+        CheckInheritance(debug);
         CheckRejectedSource(debug);
     }
     std::printf("NeoCore host regression: %d/%d checks passed\n", checks - failures, checks);
