@@ -199,7 +199,9 @@ public:
         runtime->SetDeferredDestruction(true);
     }
 
-    ~Scene()
+    ~Scene() { CancelEvents(); }
+
+    void CancelEvents()
     {
         // 함수 값이 프로그램·캡처를 보유하므로 인스턴스 파괴 전에 호스트 등록을 해제한다.
         for (Body& body : bodies)
@@ -253,8 +255,15 @@ public:
                     body.name + " trajectory differs at frame " + std::to_string(frame));
             }
         }
-        // 두 인스턴스가 쓰는 VM 하나에 프레임당 한 번의 예산만 준다.
-        runtime->CollectGarbage();
+        // 고정 시뮬레이션 간격은 실제 여유 시간이 아니다. 시간 힌트 없이 한 번만 자동 회수한다.
+        const auto work = runtime->CollectGarbageForFrame();
+        if (verify)
+        {
+            if (frame == 1) firstBudget_ = work.budget;
+            if (peakBudget_ < work.budget) peakBudget_ = work.budget;
+            lastFrame_ = work;
+            releasedUnits_ += work.processedUnits;
+        }
     }
 
     void Verify()
@@ -269,7 +278,24 @@ public:
                 std::fabs(position.y - ((i == 0 ? 0.0f : 0.5f) + std::sin(6.0f) * 0.5f)) < 0.001f &&
                 position.z == (i == 0 ? -0.5f : 0.5f), "original 120-frame final position");
         }
-        std::cout << "NeoCore motion: all checks passed (1 program, 2 instances, 120 updates each)\n";
+    }
+
+    void Unload(bool verify)
+    {
+        // 호스트에 보관한 함수와 스크립트 소유자를 먼저 놓아야 이번 강제 회수에 포함된다.
+        CancelEvents();
+        bodies.clear();
+        program.reset();
+        runtime->CollectGarbage(true);
+        if (verify)
+        {
+            Require(!runtime->GetCollectionStats().HasPendingWork(), "motion scene cleanup");
+            Require(runtime->GetObjectStats().lists.Outstanding() == 0, "motion scene retained lists");
+            // 강제 회수는 정책을 초기화한다. 프레임별 통계에는 마지막 일반 호출까지만 포함한다.
+            std::cout << "Frame GC: released=" << releasedUnits_ << " pending=" << lastFrame_.pendingUnits
+                << " first=" << firstBudget_ << " peak=" << peakBudget_ << " last=" << lastFrame_.budget << '\n';
+            std::cout << "NeoCore motion: all checks passed (1 program, 2 instances, 120 updates each)\n";
+        }
     }
 
 private:
@@ -277,6 +303,9 @@ private:
     NeoCore::TypeId objectType_ = NeoCore::InvalidType;
     NeoCore::TypeId serviceType_ = NeoCore::InvalidType;
     double elapsed_ = 0.0;
+    std::uint64_t releasedUnits_ = 0;
+    std::uint32_t firstBudget_ = 0, peakBudget_ = 0;
+    NeoCore::FrameCollectionStats lastFrame_;
 
     static void* Resolve(void* context, NeoCore::TypeId type, NeoCore::ObjectHandle handle)
     {
@@ -363,6 +392,7 @@ int RunMotion(const std::vector<std::string>& args)
         if (frame % 30 == 0) Print(scene, frame);
     }
     if (verify) scene.Verify();
+    scene.Unload(verify);
     if (!recording.empty())
     {
         WriteRecording(recording, frames.str());

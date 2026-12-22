@@ -6,6 +6,20 @@ release candidate. Keep the source revision and compiler options fixed
 between runs. The examples assume the build directories are on the executable
 search path. Substitute the actual executable paths when using two builds.
 
+## Mini game lifetime checks
+
+```sh
+ctest --test-dir Build/neocore -C Release -R '^neocore_(minigame|host_regression|gc$)' --output-on-failure
+```
+
+The [mini game](../Samples/neocore/minigame/README.md) checks inherited
+properties and events, a derived method, incompatible target IDs and a stale
+handle across suspension. The motion test verifies both bodies over 120
+updates and forces cleanup after removing callbacks and instances. With
+Python available, the CLI test also creates two bursts of list replacements
+and checks that ordinary frames drain the resulting work before shutdown. These short checks complement
+the longer endurance tests below.
+
 ## Keep a runtime active
 
 ```sh

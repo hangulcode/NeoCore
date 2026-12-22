@@ -46,16 +46,34 @@ the saved base-class handle cannot access a replacement.
 
 ## Frame cleanup
 
-The host in [main.cpp](main.cpp) opts into deferred destruction on the
-shared runtime. The VM adjusts the allowance automatically. After updating every
-instance, the frame loop calls `runtime->CollectGarbage()` once. It advances
-object collection and returns eligible empty pages in that order.
-[replay.cpp](replay.cpp) uses the same order for all 120 recorded frames.
-Calling the collector inside the instance loop would multiply the allowance
-by the number of objects. On scene unload the host releases its subscriptions
-and instances before calling `runtime->CollectGarbage(true)`. See the
-[VM collection guide](../../../docs/GarbageCollection.md) for budget units,
-lifetime changes and cases that can exceed an allowance.
+Both hosts enable deferred destruction on the shared runtime. After **all**
+instances have updated or resumed, each host makes one collection call.
+
+| Host | Ordinary frame call | Scene teardown |
+| --- | --- | --- |
+| [Basic](main.cpp) | `CollectGarbage()` | Cancel events, release instances, then force collection. The program factory was released earlier. |
+| [Motion](replay.cpp) | `CollectGarbageForFrame()` | Clear callbacks, release bodies and their instances, release the program, then force collection. |
+
+Both calls use the same adaptive release policy and trim eligible pool pages.
+The motion sample uses the returned `processedUnits` to report work across
+120 updates. Zero is valid when no containers need deferred destruction.
+The simulation step of 1/60 second gives no information about the CPU time
+remaining on a real frame. A host with a measured allowance can pass the
+remaining microseconds to `CollectGarbageForFrame`. Use just one call, even
+on a frame without new work.
+
+`CollectGarbage(true)` runs after the scene releases its owners. Both checks
+require `HasPendingWork()` to be false. Motion verification also checks for
+outstanding lists. The [CLI regression](../../../Tests/neocore_minigame_cli_regression.py)
+adds a burst of list replacements to the first two frames. Both instances
+keep their final list until teardown. The remaining frames let the collector
+drain the backlog before forced cleanup. The regression also checks that
+the allowance grows under pressure and shrinks on quiet frames.
+
+In motion verification, `Frame GC` reports `released` (total ordinary release
+units), `pending` (units still queued at the end of frame 120), and the
+`first`, `peak` and `last` base allowances. These values exclude the final
+forced call, which resets the adaptive controller. See [adaptive release](../../../docs/GarbageCollection.md#adaptive-release).
 
 ## Build and run
 

@@ -50,6 +50,30 @@ def main():
             result = run(mode + ["--file", str(invalid)], "NeoCore minigame failed:")
             assert "cannot read script:" not in result.stderr, result.stderr
 
+        # 처음 두 프레임에 회수량보다 많은 목록을 만들고 마지막 목록만 종료까지 유지한다.
+        stress = chosen / "motion-gc.nc"
+        replay = (scripts / "replay.nc").read_text(encoding="utf-8-sig")
+        stress.write_text(replay + """
+list<int> snapshots = [];
+void Track(float dt)
+{
+    OnUpdate(dt);
+    int frame = UpdateCount();
+    if (frame <= 2)
+    {
+        for (int i in 0, 1600) snapshots = [frame, i];
+    }
+}
+this.AddEvent("OnUpdate", Track);
+""", encoding="utf-8-sig")
+        result = run(["--motion", "--verify", "--file", str(stress)])
+        lines = [line for line in result.stdout.splitlines() if line.startswith("Frame GC: ")]
+        assert len(lines) == 1, result.stdout
+        stats = {key: int(value) for key, value in (pair.split("=") for pair in lines[0].split()[2:])}
+        # 객체마다 마지막 목록 하나가 남는다. 강제 회수량은 이 합계에서 제외한다.
+        assert stats["released"] >= 2 * (2 * 1600 - 1) and stats["pending"] == 0, result.stdout
+        assert stats["first"] < stats["peak"] and stats["last"] < stats["peak"], result.stdout
+
         recording = chosen / "motion recording.js"
         result = run(["--script", str(chosen / "replay.nc"), "--verify", "--record", str(recording)])
         assert "NeoCore motion: all checks passed" in result.stdout, result.stdout

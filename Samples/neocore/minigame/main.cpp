@@ -247,7 +247,6 @@ void Verify(const std::string& filename)
     const std::string source = ReadSampleScript(filename);
     World world;
     world.runtime->SetDeferredDestruction(true);
-    world.runtime->SetTrimPagesPerCall(4);
     const std::size_t count = 3;
     std::vector<std::uint64_t> ids;
     for (std::size_t i = 0; i < count; ++i) ids.push_back(world.Create(static_cast<float>(i * 10)));

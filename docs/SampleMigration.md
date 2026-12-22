@@ -225,12 +225,13 @@ typed counterparts of the inherited benchmarks. Their `check.nc` or `*_check.nc`
 files exercise reduced inputs with checksums and no timing. Automatic tests compile
 the full workloads but do not run them as performance measurements.
 
-The [typed mini game](../Samples/neocore/minigame/README.md) keeps its shared-program
-instance acceptance scenario and adds the original movement/replay demonstration.
-Both modes register private callbacks with `this.AddEvent("OnUpdate", OnUpdate)`;
-host schema event signatures are checked at compile time. The host retains each
-callback with its registering instance ID and dispatches it through the shared
-runtime. The replay reuses the existing browser viewer format.
+The [typed mini game](../Samples/neocore/minigame/README.md) declares
+`Entity`, `GameObject` and `Mover` in one host schema. Its three instances
+share one program with `target Mover;`. The sample checks inherited members,
+casts, suspension and event ownership. Motion mode runs two instances and
+records 120 updates for offline replay. Both modes retain private callbacks
+with the caller's instance ID and collect once per shared runtime per frame.
+The CLI regression exercises deferred list release during motion and at teardown.
 
 The [Unity package](../Unity/NeoCore/README.md) includes `.nc` examples, typed C ABI,
 C# ownership/status wrappers, static host schemas, an importer and instance-based

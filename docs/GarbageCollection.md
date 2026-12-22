@@ -1,7 +1,7 @@
 # VM garbage collection
 
-Call `CollectGarbage()` **once per shared runtime per frame** after all script
-updates. At a loading boundary, release scene handles and call
+After all script updates, call the collector **once per shared runtime per
+frame**. Use `CollectGarbage()` or the frame-reporting variant below. At a loading boundary, release scene handles and call
 `CollectGarbage(true)`. The same public method works on a C++ `Runtime`,
 a C++ `Program` and a Unity `Program`.
 
@@ -15,8 +15,8 @@ calls. A suspended pass does no work between calls.
 
 The C++ example uses a [shared runtime](../Samples/neocore/minigame/main.cpp).
 A standalone `Program` exposes the same methods. Choose a single place after
-all instance updates so adding another instance leaves the frame budget
-unchanged.
+all instance updates. More instances may create more work, but they should
+not trigger additional collection calls.
 
 ```cpp
 void ConfigureScene(NeoCore::Runtime& runtime)
@@ -94,6 +94,35 @@ In C++, `CollectGarbageForFrame()` returns `FrameCollectionStats`. Read
 `processedUnits` count includes `extraUnits`. The `pendingUnits` field
 counts the remaining deferred work. Graph visits and page returns have
 their own counters in `GetCollectionStats()`.
+
+### Two sample frame loops
+
+[Basic mode](../Samples/neocore/minigame/main.cpp) calls `CollectGarbage()`
+once after updating or resuming all three instances. [Motion mode](../Samples/neocore/minigame/replay.cpp)
+collects once after both bodies and sums the returned work count.
+
+```cpp
+const auto work = runtime->CollectGarbageForFrame();
+releasedUnits += work.processedUnits;
+```
+
+Both run the same adaptive controller. The motion script advances by a
+fixed simulation step. It has no wall-clock deadline, so it passes no time
+hint. On a paced renderer, supply only the measured time remaining in the
+current frame. The result counts deferred release units, not objects, graph
+visits or returned pages. A motion run that only changes vectors can report
+zero units. The [CLI regression](../Tests/neocore_minigame_cli_regression.py)
+replaces a list 1,600 times per body in each of the first two frames. The
+remaining 118 frames allow the queue to drain. The test compares the first,
+peak and final frame allowances. It requires an increase under pressure,
+a later decrease and zero queued release units before forced cleanup.
+
+At unload, detach callbacks first, then destroy instances and release the
+program before the final forced collection. A program factory may be released
+earlier when instances retain its implementation. Check `HasPendingWork()`
+afterwards. A live reference can keep a list out of the queue entirely, so the
+isolated motion test also checks `GetObjectStats().lists.Outstanding()`.
+A runtime shared with other live scenes may still have outstanding lists.
 
 ## Migrating existing hosts
 
@@ -279,7 +308,9 @@ to the operating system are separate events.
 ## Measurement method
 
 The measurements below cover the seven implementation stages before
-the public API consolidation. The focused driver exercises individual VM
+the public API consolidation. Fixed budget values in these historical results
+describe those builds. Use [adaptive release](#adaptive-release) for current
+scheduling. The focused driver exercises individual VM
 phases to isolate their cost. Host examples use the combined call.
 
 The [GC driver](../Tests/neocore_gc_bench.cpp) is an opt-in target

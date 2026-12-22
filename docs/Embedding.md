@@ -153,7 +153,9 @@ idle frames, so schedule the call even when no script ran.
 
 The VM automatically adjusts release work across frames. A host that knows its
 remaining time in microseconds can use `CollectGarbageForFrame(availableMicros)`
-in place of `CollectGarbage()` for extra releases and a work report.
+in place of `CollectGarbage()` for extra releases and a work report. With no
+time hint, `CollectGarbageForFrame()` reports the same ordinary work and skips
+the extra batches. See the [two mini game loops](GarbageCollection.md#two-sample-frame-loops).
 See [adaptive release](GarbageCollection.md#adaptive-release).
 `SetEmptyPageHoldSeconds` and
 `SetTrimPagesPerCall` control page return. Enable `SetDeferredDestruction(true)`
