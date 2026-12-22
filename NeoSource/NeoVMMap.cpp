@@ -45,8 +45,7 @@ void MapInfo::ClearNode(MapNode& node)
 
 MapData* MapInfo::AllocNodeData()
 {
-	// 선언이 없는 호스트 값과 독립 이미지에만 원소별 태그가 필요하다.
-	if (!_layout.Fixed()) return new (_pVM->m_sPool_TaggedMapData.Receive()) TaggedMapData;
+
 	if (IsWideVector(_layout.value)) return new (_pVM->m_sPool_WideMapData.Receive()) WideMapData;
 	return new (_pVM->m_sPool_TableData.Receive()) MapData;
 }
@@ -61,17 +60,8 @@ void MapInfo::Clear()
 	_pVM->ForgetEmptyContainer(VAR_MAP, this);
 }
 
-template<bool Tagged>
 NEOS_FORCEINLINE void MapInfo::Recycle(MapData* data, bool ownKey, bool ownValue)
 {
-	if (Tagged)
-	{
-		auto* tagged = static_cast<TaggedMapData*>(data);
-		_pVM->Var_Release(ValueRef::Tagged(&data->key, &tagged->keyTag));
-		_pVM->Var_Release(ValueRef::Tagged(&data->value, &tagged->valueTag));
-		_pVM->m_sPool_TaggedMapData.Confer(tagged);
-		return;
-	}
 	if (ownKey) _pVM->Var_Release(ValueRef(&data->key, _layout.key));
 	if (ownValue) _pVM->Var_Release(ValueRef(&data->value, _layout.value));
 	if (IsWideVector(_layout.value)) _pVM->m_sPool_WideMapData.Confer(static_cast<WideMapData*>(data));
@@ -81,12 +71,11 @@ NEOS_FORCEINLINE void MapInfo::Recycle(MapData* data, bool ownKey, bool ownValue
 void MapInfo::FreeNodeData(MapData* data)
 {
 	if (!data) return;
-	if (_layout.Fixed()) Recycle<false>(data, PolicyOwns(PolicyOfType(_layout.key)), PolicyOwns(PolicyOfType(_layout.value)));
-	else Recycle<true>(data, true, true);
+	Recycle(data, PolicyOwns(PolicyOfType(_layout.key)), PolicyOwns(PolicyOfType(_layout.value)));
 }
 
 // 일괄 해제는 소유 정책을 버킷 순회 전에 결정한다. 숫자 슬롯은 풀에 바로 돌려준다.
-template<bool Tagged, bool OwnKey, bool OwnValue>
+template<bool OwnKey, bool OwnValue>
 void MapInfo::ReleaseEntries(bool clear)
 {
 	for (int i = 0; i < _BucketCapa; ++i)
@@ -95,26 +84,25 @@ void MapInfo::ReleaseEntries(bool clear)
 		if (!data) continue;
 		// 재사용할 버킷은 순환 참조를 끊기 전에 분리한다.
 		if (clear) ClearNode(_Bucket[i]);
-		Recycle<Tagged>(data, OwnKey, OwnValue);
+		Recycle(data, OwnKey, OwnValue);
 	}
 }
 
 void MapInfo::ReleaseEntries(bool clear)
 {
-	if (!_layout.Fixed()) return ReleaseEntries<true, true, true>(clear);
 	if (PolicyOwns(PolicyOfType(_layout.key)))
 	{
-		if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<false, true, true>(clear);
-		else ReleaseEntries<false, true, false>(clear);
+		if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<true, true>(clear);
+		else ReleaseEntries<true, false>(clear);
 	}
-	else if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<false, false, true>(clear);
-	else ReleaseEntries<false, false, false>(clear);
+	else if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<false, true>(clear);
+	else ReleaseEntries<false, false>(clear);
 }
 
 static bool MapKeyEquals(const MapInfo& owner, MapNode& node, ValueRef pKey, u32 hash)
 {
 	MapData* data = node.data;
-	if (node.hash != hash || data == nullptr || owner.KeyType(data) != pKey.GetType())
+	if (node.hash != hash || data == nullptr || owner._layout.key != pKey.GetType())
 		return false;
 
 	switch (pKey.GetType())
@@ -138,7 +126,6 @@ int MapInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 		return MAP_NODE_END;
 
 	const int main = (int)(hash & _HashBase);
-	if (_layout.Fixed())
 	{
 		if (_layout.key == VAR_INT)
 			return pKey.GetType() == VAR_INT ? FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious) : MAP_NODE_END;
@@ -320,7 +307,7 @@ void MapInfo::Reserve(int sz)
 
 ValueRef MapInfo::Insert(ValueRef pKey)
 {
-	if (pKey.GetType() == VAR_NONE || (_layout.Fixed() && _layout.key != pKey.GetType())) return nullptr;
+	if (pKey.GetType() == VAR_NONE || _layout.key != pKey.GetType()) return nullptr;
 	if (pKey.IsContainerType())
 		MarkContainerChild();
 
@@ -371,7 +358,7 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 
 bool MapInfo::Insert(const std::string& key, ValueRef value)
 {
-	if ((_layout.Fixed() && _layout.key != VAR_STRING) || !ValueRef::AcceptsStorage(_layout.value, value.GetType()))
+	if (_layout.key != VAR_STRING || !ValueRef::AcceptsStorage(_layout.value, value.GetType()))
 		return false;
 	BoundaryValue var(VAR_STRING);
 	var._str = _pVM->StringIntern(key);

@@ -10,11 +10,6 @@ struct SetData
 	VarInfo key;
 };
 static_assert(sizeof(SetData) == 8, "Set payload layout");
-struct TaggedSetData : SetData
-{
-	VAR_TYPE keyTag = VAR_NONE;
-};
-
 struct SetNode
 {
 	u32		hash;
@@ -53,12 +48,7 @@ struct SetInfo : AllocBase
 	int _itemCount;
 	u32 _mutationVersion;
 	VAR_TYPE _element;
-	bool _inferElement;
-	ValueRef Key(SetData* data) const
-	{
-		if (_element != VAR_NONE) return ValueRef(&data->key, _element);
-		return ValueRef::Tagged(&data->key, &static_cast<TaggedSetData*>(data)->keyTag);
-	}
+    ValueRef Key(SetData* data) const { return ValueRef(&data->key, _element); }
 
 	// 살아있는 객체 추적용 intrusive 이중연결 리스트 (std::map 레지스트리 대체)
 	SetInfo* _liveNext;
@@ -92,8 +82,8 @@ private:
 	void ClearNode(SetNode& node);
 	SetData* AllocNodeData();
 	void FreeNodeData(SetData* data);
-	template<bool Tagged> void Recycle(SetData* data, bool ownKey);
-	template<bool Tagged, bool OwnKey> void ReleaseEntries(bool clear);
+	void Recycle(SetData* data, bool ownKey);
+	template<bool OwnKey> void ReleaseEntries(bool clear);
 	void ReleaseEntries(bool clear);
 	int FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious = nullptr) const;
 	int FindFreeNodeIndex();

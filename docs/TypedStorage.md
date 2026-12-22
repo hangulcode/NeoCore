@@ -46,26 +46,19 @@ A captured variable with component writes retains its existing single-value
 cell and snapshot behavior. That cell stores the components inline.
 Vector2 keeps its existing lowering.
 
-The program owns immutable frame, global and outgoing-call layouts. Captures
-retain a shared immutable layout, so their ownership information survives the
-creating frame. A borrowed `ValueRef` points to the payload and its type byte.
-A `BoundaryValue` owns a writable tag. For frame slots, globals and constants
-the loader builds a `SlotTypeTable` with one byte per physical slot. Its top bit
-(`NEOS_TYPE_READONLY`) protects the declaration from writes through a view.
-Workers borrow the encoded bytes directly. Indexed reads for validation,
-cleanup and debugging mask the bit. Clearing a slot zeros its payload and
-preserves the declaration. The ownership and temporary flags in `_slotInfo`
-remain separate. Saved images retain the same format.
-Views built from a literal type or from null point at a static identity
-cell with the same bit. The interpreter creates views only on demand.
-Typed instructions take `VarInfo*` operands (`GetVarRaw*`); only generic bridge
-operations, collections and natives build the typed view (`GetVarPtr*`). For a
-fixed slot, `SetType` checks the contract in Debug and never writes a type tag.
-The view's type accessors are force-inlined: the dispatch loop is too large for
-the compiler to inline them on its own, and an out-of-line `GetType` call spills
-the whole view to the stack. Typed scalar element loads and stores address the payload directly.
-Only entries with mutable tags need tag maintenance on a write. The rare "map key not found" formatting lives in an out-of-line helper so
-the hot handlers carry no string temporaries.
+Image version 0179 includes a required `CLYT` chunk. It describes list elements,
+map keys and values, record fields and the element kinds of list fields. The
+loader checks numeric row instructions against these descriptions, including
+standalone images. The public loader also checks the full type registry.
+Older bytecode must be recompiled.
+
+The loader reads the compiler's slot declarations and policy bytes, verifies
+them and resolves operations before execution. The low four bits of `argFlag`
+select sub-operations within each instruction family. Frame and global values
+have no companion type arrays. Release programs retain external signatures,
+exported globals and physical offsets for addressing. Debug programs also keep
+declarations for named values. Closure layouts carry copy and release policies
+and can outlive the originating program.
 
 Null owning references use a zero pointer, and null host objects use a zero ID.
 Numeric bits are never inspected as an ownership state. A function slot uses the
@@ -177,10 +170,9 @@ For a program with type metadata, the loader records each verified row
 instruction's list type before relocating frame slots. It replaces the
 logical field number with the field's physical slot in the executable copy,
 including both instructions in a runtime pair. The image still stores logical
-field numbers. Only changed operands need a reverse mapping for the debugger
-and tagged storage. Row reads, assignments and updates check the row index
-and the single-slot region before indexing the payload directly. Standalone
-bytecode retains logical field numbers and tagged storage.
+field numbers. Only changed operands need a reverse mapping for the debugger.
+Row reads, assignments and updates check the row index and the single-slot
+region before indexing the payload directly.
 
 Version 0175 introduced `ROW_LIST` for an indexed numeric list field such as
 `rows[i].items[j]`. A single instruction handles a read or a standalone
@@ -209,6 +201,13 @@ references, so they never see an in-place change. The compiler additionally rewr
 a statement `s = s .. a .. b ...` whose links are consecutive instructions and whose
 right operands are not `s` so that every link writes `s` directly; the intermediate
 temporaries disappear and long accumulations no longer copy the growing string.
+
+When the destination and left operand are strings and the right operand is
+an integer, the loader sets sub-operation 1 in the low four bits of the
+executable `STR_ADD`. That path reads the payloads directly and formats the
+integer into a local digit buffer. It still checks for a null prefix and shared
+or interned destinations. Image instructions retain sub-operation 0. The loader
+rejects preselected forms and the debugger restores the original operation.
 
 Copy and clear instructions carry their storage policy in the low four bits of
 `argFlag`: `MOV` (twelve policies, two immediate forms, and a boxed fallback that
@@ -289,17 +288,19 @@ whole body returns one global is folded by the parser into a policy copy of that
 global, so no call plan or instruction exists for it; a top-level return clears
 the selected plan before the host reads the result slot.
 
-The runtime keeps no per-frame range table. The current function index, a
-pointer to its function record, the program's slot type table and the base
-address of the context's value stack are VM registers (a context's stack is
-sized once and never reallocated, so the base stays valid); each call-stack
-entry records the caller's function index. A return
-releases only the owned part of the frame, starting at the first owned slot the
-loader found, so a function with numeric arguments and locals releases nothing.
-Cancellation, errors and context release enumerate the saved frames (call
-stack, frames recorded by active native calls, the current frame and any
-pending window) through the program's layouts to release owned slots, then zero
-the used stack range. There is no high-water sweep.
+An owning frame has a list of physical offsets with release policies. Normal and
+early returns transfer the result and synchronize captures before releasing
+arguments, locals and temporaries. A discarded result forwarded straight from
+a call window is also released. Payloads and inline vectors require no release.
+
+For errors, cancellation, coroutine cleanup and instance teardown, the same
+visitor walks saved script and native frames, the current frame, owning return
+slots and pending call windows. A call may finish before the instruction that
+takes its result or output arguments. The loader records these instruction
+ranges. When execution stops inside a range, the visitor uses the saved next
+instruction to recover the window plan. Normal dispatch does no extra bookkeeping.
+Moving an owned reference clears its source. Stack cleanup runs before the
+frame records are discarded.
 
 Copy/store instructions encode their storage policy at compilation. Owned copies
 retain the new pointer before releasing the old pointer. Host object IDs have a
@@ -309,10 +310,9 @@ instructions preserve results and captures before releasing local ownership.
 ## Remaining tagged boundaries
 
 `BoundaryValue` is a tagged value with room for two slots, used by host transfers,
-native scratch values and GC work queues. Lists without a declaration reserve
-two slots per element with a separate tag array. Maps without a declaration
-reserve a key slot and two value slots. Tagged maps and sets use separate entry pools. Generic operations borrow a
-`ValueRef` with the appropriate immutable descriptor or mutable tag.
+native scratch values and GC work queues. A borrowed `ValueRef` uses either
+the shared identifier of a fixed representation or the tag of a boundary
+value. Host transfers validate the signature before writing a payload.
 
 ## Local lifetime
 
@@ -476,6 +476,8 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
+- Version 0179 requires collection layouts in every image. Instructions still
+  use the same opcode numbers and eight-byte format.
 - Version 0178 groups the inline vector tags at 8, 9 and 10. Owned types
   start at `VAR_STRING` (11). The previous string tag (9) now identifies
   a Vector3, so recompile images containing string constants or string
@@ -515,8 +517,9 @@ mutation version on each advance. Saved instructions retain the original format.
 The compiler and full image loader bind the destination type of each list
 allocation to a sequence or a fixed record. Compiler cells have a distinct
 single-value role and remain transparent to the debugger. Cloning preserves
-the source layout. Host builders and standalone bytecode without the type
-registry can use boundary storage. The roles share lifetime and cycle tracking.
+the source layout. Host builders supply a fixed layout before insertion.
+Standalone bytecode carries its own descriptors. All roles share lifetime
+and cycle tracking.
 
 A typed list has a single declared element kind. Its inline and heap buffers
 use the element width of one or two eight-byte slots. Growth transfers ownership without retaining
@@ -526,11 +529,9 @@ append and filled growth. A fill value borrowed from the list is copied before
 growth can move its source. Shrinking clears the discarded slots so regrowth
 starts with zero values. Immediate and deferred teardown skip the entire
 element range for these lists. Numeric searches use the stored payload.
-Host and standalone lists use separate type bytes when no declaration exists.
 Each layout records whether logical indices directly address physical slots.
 Scalar list indexing and iteration use this flag after bounds checks.
-A list of structs holds one reference per row. A tagged list reserves two slots
-per entry even for numbers and uses the general address calculation.
+A list of structs holds one reference per row.
 Individual element views are borrowed only until the next storage change.
 
 ### Fixed records
@@ -552,7 +553,7 @@ the compiler emits a call to the existing list clone operation inside the
 generated copy helper. The runtime allocates an independent record and copies
 its physical slots in bulk when the layouts match and no field owns a
 reference. The physical slot count includes both slots of wide vectors.
-Tagged storage keeps the per-element copy path. Structs with nested records
+Structs with nested records
 or references retain the generated field assignments, including recursive
 copies of nested records and shared references to collections.
 
@@ -560,16 +561,14 @@ copies of nested records and shared references to collections.
 
 The loader binds map key and value declarations from the destination slot.
 A set built from a list takes its element declaration from the list.
-When the script constructor receives an untyped empty list, the first valid
-insertion fixes the representation. Clones and set operations preserve that
-choice. Enum keys use integer storage.
+The compiler supplies a typed empty list for a zero-argument set constructor.
+Clones and set operations preserve that choice. Enum keys use integer storage.
 
 A typed map entry holds an eight-byte key and one or two value slots.
 The entry payload is 16 bytes for Vector2 and 24 bytes for Vector3, Vector4
 or Quaternion. A typed set entry holds one slot.
 Bucket arrays, collision links and pool bookkeeping have separate costs.
-Both compact and tagged entries retain stable addresses across rehashes.
-The VM counts and trims the pools for both representations. Iteration,
+Entry addresses remain stable across rehashes. The VM counts and trims the entry pools. Iteration,
 reference cleanup and cycle traversal read entries through the owning
 collection. Script assignment of null removes an entry. JSON decoding can
 retain an explicit null for a nullable map value.
@@ -615,8 +614,7 @@ or map allocation to a count and a shared layout. It reuses the verifier's
 function ownership table. The worker reads the plan by index without searching
 slot or type tables. The negative index only exists in loaded code. Images keep
 their original nonnegative counts and eight-byte instructions. A linked listing
-uses the owning program to recover the count. Standalone images without a type
-registry keep the tagged fallback.
+uses the owning program to recover the count. Standalone images supply the layout through `CLYT`.
 
 ### Typed boundary values
 
@@ -625,14 +623,14 @@ value, set element or record fields. Each program caches layouts by type ID
 on first use. Records allocate all fields together and initialize them by
 index, including nested defaults and copies. Copies retain independent record
 values and preserve references to nested collections. Typed JSON decoding writes into these slots directly from the parser document.
-Encoding buffers and untyped bridge calls still accept mixed values. Arrays
-keep their dedicated element storage.
+Encoding reads the original typed storage directly. Arrays keep their dedicated
+element storage.
 
 ### Hash table lookup and cleanup
 
 Fixed integer and interned string keys select the comparison before traversing
 a collision chain. The same probe supports lookup, insertion and removal with
-a predecessor. Tagged entries retain per-key checks. Bulk cleanup chooses the
+a predecessor. Bulk cleanup chooses the
 owning slots once per table. Numeric pairs and numeric sets return their nodes
 directly to their pools. Strings, closures, nested containers and other owning
 slots retain normal release handling. Clearing detaches live nodes before

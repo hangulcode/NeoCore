@@ -1214,18 +1214,18 @@ static void ReferenceCleanup(IRuntime* runtime, bool debug)
 
 static void StringConversionShapes(IRuntime* runtime, bool debug)
 {
-    struct Shape { const char* source; int optimizedConversions; };
+    struct Shape { const char* source; int optimizedConversions; bool appendInteger; };
     const Shape cases[] = {
-        {"export string Probe(int x){return \"v\"..string(x);}", 0},
-        {"export string Probe(int x){return string(x)..\"v\";}", 0},
-        {"export string Probe(int x){return \"v\"..x;}", 0},
-        {"export string Probe(int x){return x..\"v\";}", 0},
-        {"export string Probe(float x){return \"v\"..x;}", 0},
-        {"export string Probe(bool x){return x..\"v\";}", 0},
-        {"int x=1;string Change(){x=7;return \"v\";}export string Probe(){return x..Change();}", 1},
-        {"export string Probe(int x){string s=string(x);return s..\"v\";}", 1},
-        {"int x=1;string Change(){x=7;return \"v\";}export string Probe(){return string(x)..Change();}", 1},
-        {"export string Probe(int x,bool test){string s=\"before\";if(test)s=string(x);return s..\"v\";}", 1}
+        {"export string Probe(int x){return \"v\"..string(x);}", 0, true},
+        {"export string Probe(int x){return string(x)..\"v\";}", 0, false},
+        {"export string Probe(int x){return \"v\"..x;}", 0, true},
+        {"export string Probe(int x){return x..\"v\";}", 0, false},
+        {"export string Probe(float x){return \"v\"..x;}", 0, false},
+        {"export string Probe(bool x){return x..\"v\";}", 0, false},
+        {"int x=1;string Change(){x=7;return \"v\";}export string Probe(){return x..Change();}", 1, false},
+        {"export string Probe(int x){string s=string(x);return s..\"v\";}", 1, false},
+        {"int x=1;string Change(){x=7;return \"v\";}export string Probe(){return string(x)..Change();}", 1, false},
+        {"export string Probe(int x,bool test){string s=\"before\";if(test)s=string(x);return s..\"v\";}", 1, false}
     };
     for (const auto& item : cases)
     {
@@ -1249,6 +1249,21 @@ static void StringConversionShapes(IRuntime* runtime, bool debug)
         }
         Check(conversions == (debug ? 1 : item.optimizedConversions) && concatenations == 1,
             std::string(item.source) + " only immediate temporary conversion is folded");
+        CNeoVMProgram* program = CNeoVMProgram::Create(image.data(), static_cast<int>(image.size()));
+        Check(program != nullptr, "load string conversion image");
+        if (!program) continue;
+        int specialized = 0;
+        for (SVMOperation op : program->code)
+        {
+            if (op.Code() != OP_STR_ADD_INT) continue;
+            ++specialized;
+            const u8 flags = op.argFlag & ~NEOS_OP_SUB_MASK;
+            Check(NormalizeRuntimeOp(op) && op.Code() == NOP_STR_ADD && op.argFlag == flags,
+                "string and integer sub-operation restores the original operand flags");
+        }
+        Check(specialized == (!debug && item.appendInteger ? 1 : 0),
+            std::string(item.source) + " only a string followed by an integer uses the direct path");
+        program->Release();
     }
 }
 
@@ -1365,6 +1380,7 @@ static void SubOperationImages(IRuntime* runtime)
         "export int J(int a,int b){if(a!=b)return 1;return 0;}"
         "export bool S(string a,string b){return a!=b;}"
         "export int SJ(string a,string b){if(a==b)return 1;return 0;}"
+        "export string Append(string s,int x){return s..x;}"
         "export Vector3 V(Vector3 a,float b){return a*b;}"
         "export float Convert(int a){return float(a);}"
         "export int Range(int x,int a,int b){if(x>=a&&x<b)return 1;return 0;}"

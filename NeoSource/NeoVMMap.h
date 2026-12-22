@@ -25,12 +25,6 @@ struct WideMapData : MapData
 	VarInfo upper;
 };
 static_assert(sizeof(WideMapData) == 24, "Wide map payload layout");
-struct TaggedMapData : WideMapData
-{
-	VAR_TYPE keyTag = VAR_NONE;
-	VAR_TYPE valueTag = VAR_NONE;
-};
-
 struct MapNode
 {
 	u32		hash;
@@ -74,24 +68,8 @@ struct MapInfo : AllocBase
 	u32 _mutationVersion;
 	MapLayout _layout;
 
-	VAR_TYPE KeyType(const MapData* data) const
-	{
-		return _layout.Fixed() ? _layout.key : static_cast<const TaggedMapData*>(data)->keyTag;
-	}
-	ValueRef Key(MapData* data) const
-	{
-		if (_layout.Fixed()) return ValueRef(&data->key, _layout.key);
-		return ValueRef::Tagged(&data->key, &static_cast<TaggedMapData*>(data)->keyTag);
-	}
-	ValueRef Value(MapData* data) const
-	{
-		if (_layout.Fixed()) return ValueRef(&data->value, _layout.value);
-		return ValueRef::Tagged(&data->value, &static_cast<TaggedMapData*>(data)->valueTag);
-	}
-	ValueRef ValueSlot(VarInfo* payload) const
-	{
-		return Value(reinterpret_cast<MapData*>(reinterpret_cast<char*>(payload) - offsetof(MapData, value)));
-	}
+    ValueRef Key(MapData* data) const { return ValueRef(&data->key, _layout.key); }
+    ValueRef Value(MapData* data) const { return ValueRef(&data->value, _layout.value); }
 
 	// 살아있는 객체 추적용 intrusive 이중연결 리스트 (std::map 레지스트리 대체)
 	MapInfo* _liveNext;
@@ -134,8 +112,8 @@ private:
 	void ClearNode(MapNode& node);
 	MapData* AllocNodeData();
 	void FreeNodeData(MapData* data);
-	template<bool Tagged> void Recycle(MapData* data, bool ownKey, bool ownValue);
-	template<bool Tagged, bool OwnKey, bool OwnValue> void ReleaseEntries(bool clear);
+	void Recycle(MapData* data, bool ownKey, bool ownValue);
+	template<bool OwnKey, bool OwnValue> void ReleaseEntries(bool clear);
 	void ReleaseEntries(bool clear);
 	int FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious = nullptr) const;
 	int FindFreeNodeIndex();

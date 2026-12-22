@@ -4,6 +4,7 @@ class StorageCompiler
 {
     SFunctions& functions_;
     SVars& variables_;
+    NeoCore::TypeRegistry* inferred_;
     bool changed_ = false;
     SFunctionInfo* activeFunction_ = nullptr;
     CompileCallStorage* activeCall_ = nullptr;
@@ -62,9 +63,7 @@ class StorageCompiler
 
     SlotType Primitive(NeoCore::TypeKind kind) const
     {
-        if (functions_._typedIR) return CoreStorageType(functions_._typedIR->types, static_cast<NeoCore::TypeId>(kind));
-        return Physical(kind == NeoCore::TypeKind::Int ? SlotKind::Int : kind == NeoCore::TypeKind::Float ? SlotKind::Float :
-            kind == NeoCore::TypeKind::Bool ? SlotKind::Bool : kind == NeoCore::TypeKind::String ? SlotKind::String : SlotKind::Boxed);
+        return CoreStorageType(inferred_ ? *inferred_ : functions_._typedIR->types, static_cast<NeoCore::TypeId>(kind));
     }
     SlotType Physical(SlotKind kind) const { SlotType type; type.kind = kind; return type; }
     SlotType Get(SFunctionInfo& function, int slot) const
@@ -143,8 +142,8 @@ class StorageCompiler
     }
     SlotType Element(SFunctionInfo& function, int owner, int key) const
     {
-        if (!functions_._typedIR) return SlotType();
-        const NeoCore::TypeDesc& type = functions_._typedIR->types.Get(Get(function, owner).typeId);
+        const auto& types = inferred_ ? *inferred_ : functions_._typedIR->types;
+        const NeoCore::TypeDesc& type = types.Get(Get(function, owner).typeId);
         NeoCore::TypeId element = type.element;
         if (type.kind == NeoCore::TypeKind::Map) element = type.value;
         if (type.kind == NeoCore::TypeKind::Struct)
@@ -158,7 +157,7 @@ class StorageCompiler
         }
         if (type.kind >= NeoCore::TypeKind::Vector2 && type.kind <= NeoCore::TypeKind::Quaternion)
             element = static_cast<NeoCore::TypeId>(NeoCore::TypeKind::Float);
-        return CoreStorageType(functions_._typedIR->types, element);
+        return CoreStorageType(types, element);
     }
     // 수신자 슬롯으로 네이티브 호출 서명을 찾는다. 서명 이름의 전역 슬롯은 추론 중에 바뀌지 않으므로 표를 한 번만
     // 만든다. 호출마다 모든 서명의 이름을 다시 찾으면 호출 수 × 서명 수만큼 문자열 조회가 든다. 같은 슬롯을 가리키는
@@ -357,7 +356,15 @@ class StorageCompiler
         case NOP_CLT_ALLOC:
             Bind(function, op.n1, Physical(op.Code() == OP_TABLE_ALLOC ? SlotKind::Map : SlotKind::List)); break;
         case NOP_CLT_READ: Bind(function, op.n3, Element(function, op.n1, op.n2)); break;
-        case NOP_CLT_MOV: Bind(function, op.n3, Element(function, op.n1, op.n2)); break;
+        case NOP_CLT_MOV:
+            // 독립 백엔드의 동종 목록도 초기화 식으로 원소 선언을 컴파일 때 확정한다.
+            if (inferred_ && Get(function, op.n1).kind == SlotKind::List)
+            {
+                const auto value = Get(function, op.n3);
+                if (value.typeId) Bind(function, op.n1, CoreStorageType(*inferred_, inferred_->ListOf(value.typeId)));
+            }
+            Bind(function, op.n3, Element(function, op.n1, op.n2));
+            break;
         case NOP_RETURN:
             if (!functions_._typedIR && function._returnStorage.kind == SlotKind::Boxed)
             {
@@ -372,7 +379,8 @@ class StorageCompiler
         }
     }
 public:
-    StorageCompiler(SFunctions& functions, SVars& variables) : functions_(functions), variables_(variables) {}
+    StorageCompiler(SFunctions& functions, SVars& variables, NeoCore::TypeRegistry* inferred)
+        : functions_(functions), variables_(variables), inferred_(inferred) {}
     void Run()
     {
         integer_ = Primitive(NeoCore::TypeKind::Int);

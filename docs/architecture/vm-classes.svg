@@ -41,7 +41,7 @@
   <text class="t" x="642" y="39">CNeoVMProgram (immutable, ref-counted)</text>
   <text class="m" x="642" y="66">vector&lt;SVMOperation&gt; code</text>
   <text class="m" x="642" y="82">vector&lt;SFunctionTable&gt; functions</text>
-  <text class="m" x="642" y="98">globalTypes, staticValues, switchTables</text>
+  <text class="m" x="642" y="98">globalOwned, staticValues, switchTables</text>
   <text class="m" x="642" y="114">rangeJumps, debugData</text>
   <text class="m" x="642" y="130">Load() VerifyCode() PatchLocalOps()</text>
   <text class="m" x="642" y="146">FormatDebugOperation()</text>
@@ -50,7 +50,7 @@
   <rect class="head" x="271" y="221" width="338" height="26" rx="7"/>
   <text class="t" x="282" y="239">CNeoVMWorker : INeoVMWorker, CoroutineBase</text>
   <text class="m" x="282" y="266">CNeoVMProgram* _pProgram, CNeoVM* _pVM</text>
-  <text class="m" x="282" y="282">globals VarInfo[], m_pFunction, slot type pointers</text>
+  <text class="m" x="282" y="282">globals VarInfo[], m_pFunction, active call plan</text>
   <text class="m" x="282" y="298">registers: code ptr, frame base, stack ptr, plan</text>
   <text class="m" x="282" y="314">CoroutineInfo* m_pMainCtx, m_pCur</text>
   <text class="m" x="282" y="330">RunInternal&lt;TIMEOUT,DEBUG&gt;() ExecuteColdOp()</text>
@@ -85,7 +85,7 @@
   <rect class="cls" x="520" y="420" width="470" height="104" rx="8"/>
   <rect class="head" x="521" y="421" width="468" height="26" rx="7"/>
   <text class="t" x="532" y="439">Per-function layout from the image</text>
-  <text class="m" x="532" y="466">SFunctionTable: _slotTypes (1 B/slot), _slotInfo</text>
+  <text class="m" x="532" y="466">SFunctionTable: cells, ownedCells, resultPolicy</text>
   <text class="m" x="532" y="482">_argsCount, _ownedCount, _releaseFirst, _releaseCount</text>
   <text class="m" x="532" y="498">CallStoragePlan: types[], policies[], zeroFirst, zeroEnd</text>
   <text class="m" x="532" y="514">SlotLayout, ProgramRangeJump, ProgramSwitchTable</text>

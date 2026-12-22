@@ -1215,8 +1215,9 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
             if (frame._captures.empty()) continue;
             ++closures;
             const ClosureCaptureLayout& layout = *frame._captureLayout;
-            Check(frame._captures.size() == 4 && layout.types == std::vector<VAR_TYPE>{VAR_STRING, VAR_INT, VAR_STRING, VAR_INT},
-                "all four captures retain their entry types");
+            Check(frame._captures.size() == 4 && layout.policies == std::vector<StoragePolicy>{
+                StoragePolicy::String, StoragePolicy::Payload, StoragePolicy::String, StoragePolicy::Payload},
+                "all four captures use the expected copy policies");
             Check(layout.plainCount == test.plainCount, "scalar capture synchronization range");
             Check(layout.mutableSlots.size() == test.syncOrder.size(), "only writable captures are synchronized");
             for (std::size_t i = 0; i < layout.mutableSlots.size() && i < test.syncOrder.size(); ++i)
@@ -1234,7 +1235,7 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177" })
+        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178" })
         {
             header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));
@@ -1277,7 +1278,7 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         const SFunctionTable& frame = program->functions[mixed];
         for (int slot = 1; slot < frame._localAddCount; ++slot)
         {
-            if (frame.SlotPolicy(slot) != StoragePolicy::Vec) continue;
+            if (frame.cells[slot + 1] - frame.cells[slot] != 2) continue;
             Check(frame.cells[slot] >= frame.ownedEnd, "separate vector blocks follow references");
             sawVectorAfterReferences = true;
         }
@@ -1297,12 +1298,12 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         if (op.n2 == wide)
         {
             Check((op.n3 & RETURN_PAYLOAD_FRAME) == 0, "wide results require a two-slot copy");
-            wideReturn |= frame.SlotPolicy(0) == StoragePolicy::Vec;
+            wideReturn |= frame.resultPolicy == StoragePolicy::Vec;
         }
         if (op.n2 == wideResult)
         {
             Check((op.n3 & RETURN_PAYLOAD_FRAME) != 0, "vector locals need no cleanup for a scalar return");
-            scalarReturn |= frame.SlotPolicy(0) == StoragePolicy::Payload;
+            scalarReturn |= frame.resultPolicy == StoragePolicy::Payload;
         }
         if (op.n2 == fib)
         {

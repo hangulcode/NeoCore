@@ -2,17 +2,6 @@
 
 // 정적 프런트엔드가 입력 저장형을 확정한다. 실행 중에는 타입을 다시 고르지 않고
 // 알려진 페이로드를 읽으며, 결과 슬롯의 기존 참조와 배열 범위 검사는 유지한다.
-// 피연산자는 payload 포인터(GetVarRaw*)로 받고, 컬렉션 원소처럼 태그가 있는 값이나
-// 선언 타입이 필요한 저장만 경계 뷰(GetVarPtr*)를 만든다.
-NEOS_NOINLINE void StoreMapReference(ValueRef result, ValueRef found)
-{
-    // 목적지를 해제하면서 원본 맵까지 사라질 수 있으므로 값과 소유권을 먼저 보존한다.
-    BoundaryValue value = *found;
-    Var_AddRef(&value);
-    Var_Release(result);
-    *result = value;
-}
-
 // 키가 없을 때의 오류 문자열 생성은 드문 경로다. 핫 핸들러에 std::string 임시와 그 해제 코드를 남기지 않는다.
 NEOS_NOINLINE void MapKeyNotFound(VarInfo* key, VAR_TYPE keyType)
 {
@@ -31,18 +20,7 @@ NEOS_FORCEINLINE void TypedMapRead(const SVMOperation& op)
     VarInfo* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
     if (item)
     {
-        // 고정 벡터 맵은 태그와 참조를 처리할 필요가 없다. 경계 맵은 실제 태그를 읽는다.
-        const VAR_TYPE value = receiver->_tbl->_layout.value;
-        ValueRef result = GetVarPtr1(op);
-        if (result.DeclaredType() == value && receiver->_tbl->_layout.Fixed())
-        {
-            if (value == VAR_VEC) { *result.Data() = *item; return; }
-            if (IsWideVector(value)) { CopyWide(result.Data(), item); return; }
-        }
-        ValueRef found = receiver->_tbl->ValueSlot(item);
-        // 두 값 모두 비참조형이면 소유권 분기·해제 없이 슬롯만 복사한다.
-        if (!found.IsAllocType() && !result.IsAllocType()) *result = *found;
-        else StoreMapReference(result, found);
+        CopyByPolicy(GetVarRawF1(op), item, PolicyOfType(receiver->_tbl->_layout.value));
     }
 }
 
@@ -120,34 +98,27 @@ NEOS_FORCEINLINE void TypedVectorSet(const SVMOperation& op)
 
 NEOS_NOINLINE void TypedCellNew(const SVMOperation& op)
 {
-    ValueRef value = GetVarPtr2(op);
-    ListInfo* cell = GetVM()->ListAlloc(1, ListLayout(ListRole::Cell, value.DeclaredType()));
-    // 셀 안 값의 참조·순환 추적은 유지한다. 이 검사는 연산자 타입 선택이 아니다.
-    if (value.IsContainerType()) cell->MarkContainerChild();
-    Move(cell->CellValue(), value);
-    Var_SetList(GetVarPtr1(op), cell);
+    const VAR_TYPE storage = static_cast<VAR_TYPE>(op.n3);
+    VarInfo source;
+    source._lst = GetVM()->ListAlloc(1, ListLayout(ListRole::Cell, storage));
+    if (ValueRef::MayStoreContainer(storage)) source._lst->MarkContainerChild();
+    CopyByPolicy(source._lst->_Bucket, GetVarRaw2(op), static_cast<StoragePolicy>(op.argFlag & NEOS_OP_SUB_MASK));
+    CopyKnownStorage<VAR_LIST>(_pVM, GetVarRawF1(op), &source);
 }
 
 NEOS_NOINLINE void TypedCellGet(const SVMOperation& op)
 {
     // 결과 임시가 셀 자체를 보유할 수 있어 셀 해제 전에 원소의 소유권을 확보한다.
-    BoundaryValue value = GetVarRaw2(op)->_lst->CellValue();
-    Var_AddRef(&value);
-    ValueRef result = GetVarPtr1(op);
-    Var_Release(result);
-    *result = value;
+    ListInfo* cell = GetVarRaw2(op)->_lst;
+    CopyByPolicy(GetVarRawF1(op), cell->_Bucket, static_cast<StoragePolicy>(op.argFlag & NEOS_OP_SUB_MASK));
 }
 
 NEOS_NOINLINE void TypedCellSet(const SVMOperation& op)
 {
-    BoundaryValue value = *GetVarPtr2(op);
-    Var_AddRef(&value);
     ListInfo* cell = GetVarRaw3(op)->_lst;
-    if (value.IsContainerType()) cell->MarkContainerChild();
-    Move(cell->CellValue(), &value);
-    ValueRef result = GetVarPtr1(op);
-    Var_Release(result);
-    *result = value;
+    const StoragePolicy policy = static_cast<StoragePolicy>(op.argFlag & NEOS_OP_SUB_MASK);
+    CopyByPolicy(cell->_Bucket, GetVarRaw2(op), policy);
+    CopyByPolicy(GetVarRawF1(op), cell->_Bucket, policy);
 }
 
 template<NeoArrayElementType Element>
@@ -212,7 +183,11 @@ NEOS_NOINLINE void TypedArrayNew(const SVMOperation& op)
         SetError(size < 0 ? RTE_ARRAY_NEGATIVE_LENGTH : RTE_ARRAY_LENGTH_LIMIT);
         return;
     }
-    ValueRef initial = GetVarPtr3(op);
+    const VAR_TYPE type = Element == NeoArrayElementType::Bool ? VAR_BOOL :
+        Element == NeoArrayElementType::Int || Element == NeoArrayElementType::Int32 ? VAR_INT :
+        Element == NeoArrayElementType::Float || Element == NeoArrayElementType::Float32 ? VAR_FLOAT :
+        Element == NeoArrayElementType::Vector2 ? VAR_VEC : Element == NeoArrayElementType::Vector3 ? VAR_VEC3 : VAR_VEC4;
+    ValueRef initial(GetVarRaw3(op), type);
     if (!CheckTypedArrayValue<Element>(initial.Data())) return;
     ArrayInfo* array = GetVM()->ArrayAlloc(Element, static_cast<int>(size), BoundaryValue(initial));
     if (!array)
@@ -220,7 +195,9 @@ NEOS_NOINLINE void TypedArrayNew(const SVMOperation& op)
         SetError(RTE_ARRAY_ALLOCATION);
         return;
     }
-    Var_SetArray(GetVarPtr1(op), array);
+    VarInfo source;
+    source._array = array;
+    CopyKnownStorage<VAR_ARRAY>(_pVM, GetVarRawF1(op), &source);
 }
 
 template<NeoArrayElementType Element>
@@ -305,7 +282,7 @@ NEOS_NOINLINE VarInfo* ScalarMapStringRare(MapInfo* table, VarInfo* key)
     return found;
 }
 
-// 두 칸짜리 값이 있는 구조체와 독립 바이트코드의 태그 저장소는 일반 주소 계산을 쓴다.
+// 두 칸짜리 값이 있는 구조체는 일반 주소 계산을 쓴다.
 static NEOS_NOINLINE VarInfo* GeneralListSlot(ListInfo* list, int index)
 {
     return list->DataAt(index);
@@ -319,7 +296,7 @@ static NEOS_FORCEINLINE VarInfo* ScalarListSlot(ListInfo* list, NS_UINT index)
 }
 
 // Owner: 0은 목록, 1은 정수 키 맵, 2는 문자열 키 맵이다. 값의 타입은 템플릿으로 고정한다.
-// 스칼라 경로는 값 주소만 얻고 태그가 필요한 경계 연산에서만 뷰를 만든다.
+// 스칼라 경로는 값 주소만 얻는다.
 template<int Owner>
 NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key, bool write)
 {
@@ -352,12 +329,6 @@ NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key
     return found.Data();
 }
 
-template<int Owner>
-NEOS_FORCEINLINE ValueRef ScalarSlot(VarInfo* owner, VarInfo* key, VarInfo* item)
-{
-    return Owner == 0 ? owner->_lst->At(static_cast<int>(key->_int)) : owner->_tbl->ValueSlot(item);
-}
-
 // `x += c[k];` 문장의 결합 명령. 읽기와 제자리 덧셈 사이의 디스패치와 임시 슬롯이 사라진다.
 // 정수 덧셈은 제자리 I64_ADD2 와 같이 감싼다(NeoIntAdd).
 template<int Owner, VAR_TYPE Value>
@@ -365,7 +336,6 @@ NEOS_FORCEINLINE void ScalarContainerLoadAdd(VarInfo* accumulator, VarInfo* rece
 {
     VarInfo* found = ScalarContainerElement<Owner>(receiver, key, false);
     if (found == nullptr) return;
-    assert(ScalarSlot<Owner>(receiver, key, found).GetType() == Value);
     if (Value == VAR_INT) accumulator->_int = NeoIntAdd(accumulator->_int, found->_int);
     else accumulator->_float += found->_float;
 }
@@ -395,38 +365,24 @@ NEOS_FORCEINLINE void ApplyScalarRowField(VarInfo* member, const SVMOperation& o
         member->_int = (op.argFlag & ROW_UPDATE_SUB) ? NeoIntSub(member->_int, payload->_int) : NeoIntAdd(member->_int, payload->_int);
 }
 
-// 태그 목록의 행 참조는 두 슬롯 간격이다. 패치된 피연산자는 원래 필드 번호로 되돌린다.
-template<eNOperation Op>
-NEOS_NOINLINE bool GeneralScalarRowAccess(const SVMOperation& op)
-{
-    ListInfo* list = GetVarRaw2(op)->_lst;
-    const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
-    if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return false; }
-    const ValueRef entry = list->At(static_cast<int>(index));
-    ListInfo* row = entry.GetType() == VAR_LIST ? entry->_lst : nullptr;
-    const unsigned field = _pProgram->LogicalRowField(static_cast<int>(&op - _pProgram->code.data()), op.argFlag & RowFieldMask(Op));
-    if (!row || field >= static_cast<unsigned>(row->_itemCount)) { ScalarRowAccessError(false); return false; }
-    const ValueRef member = row->At(static_cast<int>(field));
-    if (Op == NOP_ROW_BOOL ? member.GetType() != VAR_BOOL :
-        member.GetType() != VAR_INT && member.GetType() != VAR_FLOAT) { ScalarRowAccessError(false); return false; }
-    ApplyScalarRowField<Op>(member.Data(), op);
-    return true;
-}
-
 // 행 포인터는 현재 명령 또는 같은 행의 연속 읽기 두 개에서만 빌린다.
 NEOS_FORCEINLINE ListInfo* ResolveScalarRow(const SVMOperation& op)
 {
     ListInfo* list = GetVarRaw2(op)->_lst;
     const NS_UINT index = static_cast<NS_UINT>(GetVarRaw_L(op.n3)->_int);
-    if (!list || index >= static_cast<NS_UINT>(list->_itemCount & list->_layout.rowMask)) return nullptr;
-    return list->_Bucket[index]._lst;
+    if (!list || index >= static_cast<NS_UINT>(list->_itemCount))
+    { ScalarRowAccessError(!list); return nullptr; }
+    ListInfo* row = list->_Bucket[index]._lst;
+    if (!row) ScalarRowAccessError(false);
+    return row;
 }
 
 template<eNOperation Op>
 NEOS_FORCEINLINE bool ScalarRowField(ListInfo* row, const SVMOperation& op)
 {
     const unsigned slot = op.argFlag & RowFieldMask(Op);
-    if (!row || slot >= static_cast<unsigned>(row->_layout.rowSlots)) return GeneralScalarRowAccess<Op>(op);
+    if (!row) return false;
+    if (slot >= static_cast<unsigned>(row->_layout.rowSlots)) { ScalarRowAccessError(false); return false; }
     assert(row->_Bucket + slot == row->DataAt(_pProgram->LogicalRowField(
         static_cast<int>(&op - _pProgram->code.data()), slot)));
     ApplyScalarRowField<Op>(row->_Bucket + slot, op);
@@ -447,19 +403,13 @@ NEOS_NOINLINE void NumericRowListAccess(const SVMOperation& op)
     const VarInfo* rowIndex = (access.flags & ROW_LIST_ROW_LOCAL) ? GetVarRaw_L(access.row) : GetVarRaw_G(access.row);
     const NS_UINT index = static_cast<NS_UINT>(rowIndex->_int);
     if (!list || index >= static_cast<NS_UINT>(list->_itemCount)) { ScalarRowAccessError(!list); return; }
-    // 독립 바이트코드에는 구조체의 전체 타입 표가 없으므로 다른 종류의 값을 포인터로 해석하지 않는다.
-    const ValueRef entry = list->At(static_cast<int>(index));
-    ListInfo* row = entry.GetType() == VAR_LIST ? entry->_lst : nullptr;
+    ListInfo* row = list->_Bucket[index]._lst;
     if (!row || access.field >= row->_itemCount) { SetError(RTE_LIST_INDEX_READ); return; }
-    ValueRef field = row->At(access.field);
-    if (field.GetType() != VAR_LIST) { SetError("cannot access a null list"); return; }
-
+    VarInfo* field = row->DataAt(access.field);
     const RowListOp mode = static_cast<RowListOp>(op.argFlag & NEOS_OP_SUB_MASK);
     VarInfo* item = (access.flags & ROW_LIST_ITEM_LOCAL) ? GetVarRaw_L(access.item) : GetVarRaw_G(access.item);
-    VarInfo* element = ScalarContainerElement<0>(field.Data(), item, mode == RowListOp::Store);
+    VarInfo* element = ScalarContainerElement<0>(field, item, mode == RowListOp::Store);
     if (!element) return;
-    if (field->_lst->At(static_cast<int>(item->_int)).GetType() != ((access.flags & ROW_LIST_FLOAT) ? VAR_FLOAT : VAR_INT))
-    { SetError("invalid row list element type"); return; }
     VarInfo* payload = GetVarRawF1(op);
     VarInfo* target = element;
     if (mode == RowListOp::Load) *payload = *target;
@@ -475,8 +425,7 @@ NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, Va
 {
     VarInfo* found = ScalarContainerElement<Owner>(receiver, key, false);
     if (found == nullptr) return;
-    // 숫자는 int와 float 모두 8바이트다. 원소형은 디버그 검사에서만 구분한다.
-    assert(ScalarSlot<Owner>(receiver, key, found).GetType() == (Boolean ? VAR_BOOL : ((op.argFlag & NEOS_OP_SUB_MASK) ? VAR_FLOAT : VAR_INT)));
+    // 숫자는 int와 float 모두 8바이트다. 두 경우 모두 같은 한 슬롯을 복사한다.
     (void)op;
     if (Boolean) { result->_int = 0; result->_bl = found->_bl; }
     else *result = static_cast<const VarInfo&>(*found);
@@ -492,13 +441,6 @@ NEOS_FORCEINLINE void ScalarContainerStore(VarInfo* receiver, VarInfo* key, VarI
         if (Owner != 0 && !IsErrorTrap())
             receiver->_tbl->Insert(ValueRef(key, Owner == 1 ? VAR_INT : VAR_STRING), ValueRef(value, Value));
         return;
-    }
-    // 고정 원소는 이미 숫자 슬롯이다. 경계 값만 태그를 갱신한다.
-    if (Owner == 0 ? receiver->_lst->_tags != nullptr : !receiver->_tbl->_layout.Fixed())
-    {
-        ValueRef slot = ScalarSlot<Owner>(receiver, key, target);
-        if (slot.IsAllocType()) ReleaseBeforeNumber(slot);
-        slot.SetType(Value);
     }
     if (Value == VAR_INT) target->_int = value->_int;
     else if (Value == VAR_FLOAT) target->_float = value->_float;
@@ -539,48 +481,49 @@ NEOS_FORCEINLINE bool ScalarArrayLoad(VarInfo* result, const VarInfo* receiver, 
 }
 
 // VM은 기본 opcode로 분기하고, 계열별 함수가 하위 비트의 세부 연산을 처리한다.
-inline void handle_COMPARE(const SVMOperation& OP)
+NEOS_NOINLINE bool EvaluateComparison(const SVMOperation& op)
 {
-    switch (static_cast<ComparisonOp>(OP.argFlag & NEOS_OP_SUB_MASK))
+    const unsigned sub = op.argFlag & NEOS_OP_SUB_MASK;
+    VarInfo* a = GetVarRaw2(op);
+    VarInfo* b = GetVarRaw3(op);
+    if (sub < static_cast<unsigned>(EqualityPath::Bool))
     {
-    case ComparisonOp::Equal: handle_EQUAL2_cold(OP); break;
-    case ComparisonOp::Less: handle_LESS_cold(OP); break;
-    case ComparisonOp::LessEqual: handle_LESS_EQ_cold(OP); break;
-    case ComparisonOp::NotEqual: handle_NEQUAL_cold(OP); break;
-    case ComparisonOp::Greater: handle_GREAT_cold(OP); break;
-    case ComparisonOp::GreaterEqual: handle_GREAT_EQ_cold(OP); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
+        const ComparisonOp order = static_cast<ComparisonOp>(sub);
+        const bool reverse = order == ComparisonOp::Less || order == ComparisonOp::LessEqual;
+        const bool inclusive = order == ComparisonOp::LessEqual || order == ComparisonOp::GreaterEqual;
+        return TextOrder(reverse ? b : a, reverse ? a : b, inclusive, reverse);
+    }
+    switch (static_cast<EqualityPath>(sub))
+    {
+    case EqualityPath::Bool: return a->_bl == b->_bl;
+    case EqualityPath::Bits: return a->_int == b->_int;
+    case EqualityPath::Text: return a->_str == b->_str || (a->_str && b->_str && a->_str->_str == b->_str->_str);
+    case EqualityPath::Native: return a->_fpNative == b->_fpNative ||
+        (a->_fpNative && b->_fpNative && ReferenceEquals(ValueRef(a, VAR_FP_NATIVE), ValueRef(b, VAR_FP_NATIVE)));
+    case EqualityPath::XY: return a->_vecXY[0] == b->_vecXY[0] && a->_vecXY[1] == b->_vecXY[1];
+    case EqualityPath::XYZ:
+    case EqualityPath::XYZW:
+        return a->_vecXY[0] == b->_vecXY[0] && a->_vecXY[1] == b->_vecXY[1] &&
+            a[1]._vecXY[0] == b[1]._vecXY[0] &&
+            (sub == static_cast<unsigned>(EqualityPath::XYZ) || a[1]._vecXY[1] == b[1]._vecXY[1]);
+    case EqualityPath::IntFloat: return a->_int == b->_float;
+    case EqualityPath::FloatInt: return a->_float == b->_int;
+    case EqualityPath::Real: return a->_float == b->_float;
+    default: SetError(RTE_UNKNOWN_OP); return false;
     }
 }
 
-// 범용 비교 점프는 문자열 비교 등 타입이 필요하므로 경계 뷰로 넘긴다.
-inline void handle_JMP_COMPARE(const SVMOperation& OP)
+inline void handle_COMPARE(const SVMOperation& op)
 {
-    switch (static_cast<ComparisonOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ComparisonOp::Equal: if (true == CompareEQ(GetVarPtr2(OP), GetVarPtr3(OP))) SetCodeIncPtr(OP.n1); break;
-    case ComparisonOp::Less: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGR(GetVarPtr3(OP), GetVarPtr2(OP), true)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::LessEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGE(GetVarPtr3(OP), GetVarPtr2(OP), true)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::NotEqual: if (false == CompareEQ(GetVarPtr2(OP), GetVarPtr3(OP))) SetCodeIncPtr(OP.n1); break;
-    case ComparisonOp::Greater: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGR(GetVarPtr2(OP), GetVarPtr3(OP))) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::GreaterEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGE(GetVarPtr2(OP), GetVarPtr3(OP))) SetComparisonJump(OP.n1); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
+    StoreNumberBool(GetVarRawF1(op), EvaluateComparison(op) != ((op.argFlag & NEOS_OP_COMPARE_INVERT) != 0));
 }
 
-inline void handle_JMP_COMPARE_L(const SVMOperation& OP)
+inline void handle_JMP_COMPARE(const SVMOperation& op)
 {
-    switch (static_cast<ComparisonOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ComparisonOp::Equal: if (true == CompareEQ(GetVarPtr_L(OP.n2), GetVarPtr_L(OP.n3))) SetCodeIncPtr(OP.n1); break;
-    case ComparisonOp::Less: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGR(GetVarPtr_L(OP.n3), GetVarPtr_L(OP.n2), true)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::LessEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGE(GetVarPtr_L(OP.n3), GetVarPtr_L(OP.n2), true)) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::NotEqual: if (false == CompareEQ(GetVarPtr_L(OP.n2), GetVarPtr_L(OP.n3))) SetCodeIncPtr(OP.n1); break;
-    case ComparisonOp::Greater: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGR(GetVarPtr_L(OP.n2), GetVarPtr_L(OP.n3))) SetComparisonJump(OP.n1); break;
-    case ComparisonOp::GreaterEqual: if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareGE(GetVarPtr_L(OP.n2), GetVarPtr_L(OP.n3))) SetComparisonJump(OP.n1); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
+    if (EvaluateComparison(op) != ((op.argFlag & NEOS_OP_COMPARE_INVERT) != 0)) SetComparisonJump(op.n1);
 }
+
+inline void handle_JMP_COMPARE_L(const SVMOperation& op) { handle_JMP_COMPARE(op); }
 
 // 입력과 목적지가 같은 숫자 슬롯이므로 payload만 갱신한다.
 inline void UpdateIntegerArithmetic(const SVMOperation& OP)

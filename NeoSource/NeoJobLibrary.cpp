@@ -77,14 +77,21 @@ ArrayInfo* OutputArray(CNeoVMWorker* w, ValueRef slot, NeoArrayElementType eleme
 void ReturnBatch(CNeoVMWorker* w, const std::vector<NeoCoreBackend::JobResult>& results)
 {
     auto output = w->GetReturnVar();
-    w->ResetVarType(output, VAR_LIST, static_cast<int>(results.size()));
+    w->Var_SetList(output, w->GetVM()->ListAlloc(static_cast<int>(results.size()), ListLayout(ListRole::Sequence, VAR_LIST)));
+    static const ListLayout recordLayout = []() -> ListLayout {
+        auto layout = std::make_shared<RecordLayout>();
+        layout->fields = {VAR_BOOL, VAR_STRING, VAR_ARRAY, VAR_ARRAY};
+        layout->owned = {1, 2, 3};
+        layout->cells = 4;
+        return ListLayout(layout);
+    }();
     ListInfo& list = *output->_lst;
     if (!results.empty()) list.MarkContainerChild();
     for (size_t i = 0; i < results.size(); ++i)
     {
         // 구조체는 선언 순서대로 필드를 담는 리스트다. 부모가 즉시 소유하므로 부분 생성도 정리된다.
         auto record = list.GetValue(static_cast<int>(i));
-        w->ResetVarType(record, VAR_LIST, 4);
+        w->Var_SetList(record, w->GetVM()->ListAlloc(4, recordLayout));
         auto& fields = *record->_lst;
         const auto& result = results[i];
         w->Var_SetBool(fields.GetValue(0), result.error.empty());

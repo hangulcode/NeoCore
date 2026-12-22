@@ -6,8 +6,7 @@ class CNeoVM;
 class CNeoVMWorker;
 
 // 같은 수명 관리 규칙을 쓰지만 일반 목록만 길이를 바꿀 수 있다.
-// 타입 정보가 없는 호스트 값과 독립 바이트코드는 경계 표현을 유지한다.
-enum class ListRole : u8 { Boundary, Sequence, Record, Cell };
+enum class ListRole : u8 { Unbound, Sequence, Record, Cell };
 // 구조체마다 한 번 만들고 원본 프로그램을 벗어난 값도 배치표를 보유한다.
 struct RecordLayout
 {
@@ -29,14 +28,10 @@ struct ListLayout
 	VAR_TYPE element;
 	// 논리 인덱스와 슬롯 번호가 같은지 배치를 만들 때 한 번만 결정한다.
 	bool direct;
-	// 한 슬롯짜리 행 참조 목록만 길이를 그대로 쓴다. 나머지는 태그 검사로 보낸다.
-	signed char rowMask = 0;
-	// 구조체만 물리 슬롯을 직접 읽는다. 태그 저장소는 논리 필드 번호를 복원한다.
 	int rowSlots = 0;
 	std::shared_ptr<const RecordLayout> record;
-	ListLayout(ListRole r = ListRole::Boundary, VAR_TYPE t = VAR_NONE)
-		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)),
-		  rowMask(r == ListRole::Sequence && t == VAR_LIST ? -1 : 0) {}
+	ListLayout(ListRole r = ListRole::Unbound, VAR_TYPE t = VAR_NONE)
+		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)) {}
 	explicit ListLayout(std::shared_ptr<const RecordLayout> fields)
 		: role(ListRole::Record), element(VAR_NONE), direct(fields->offsets.empty()),
 		  rowSlots(fields->SingleSlots()), record(std::move(fields)) {}
@@ -49,7 +44,6 @@ struct ListLayout
 struct ListInfo : AllocBase
 {
 	VarInfo* _Bucket;
-	VAR_TYPE* _tags; // 타입 표가 없는 경계 값만 별도 태그를 갖는다.
 
 	CNeoVM*	_pVM;
 
@@ -70,14 +64,14 @@ struct ListInfo : AllocBase
 	ValueRef At(int i) const
 	{
 		if (_layout.record) return ValueRef(DataAt(i), _layout.record->fields[i]);
-		return _tags ? ValueRef::Tagged(DataAt(i), _tags + i) : ValueRef(DataAt(i), _layout.element);
+		return ValueRef(DataAt(i), _layout.element);
 	}
 	bool Accepts(int i, VAR_TYPE type) const
 	{
 		return ValueRef::AcceptsStorage(_layout.record ? _layout.record->fields[i] : _layout.element, type);
 	}
 	// 원소 해제 여부와 복사 폭은 별개다. 벡터는 소유 참조 없이 한 칸 또는 두 칸을 차지한다.
-	bool PlainElements() const { return !_tags && (_layout.element <= VAR_BOOL || IsVectorType(_layout.element)); }
+	bool PlainElements() const { return (_layout.element <= VAR_BOOL || IsVectorType(_layout.element)); }
 	void CopyPlain(int i, ValueRef value)
 	{
 		assert(PlainElements() && value.GetType() == _layout.element);
@@ -98,7 +92,6 @@ struct ListInfo : AllocBase
 
 	// SBO 인라인 버킷. 작은 리스트는 _Bucket 이 여기를 가리킨다(_Bucket == _inlineBucket).
 	VarInfo _inlineBucket[NEOS_LIST_INLINE_CAP];
-	VAR_TYPE _inlineTags[NEOS_LIST_INLINE_CAP];
 
 	NEOS_FORCEINLINE bool IsInlineBucket() { return _Bucket == _inlineBucket; }
 	NEOS_FORCEINLINE void InitInlineBucket()
@@ -106,11 +99,9 @@ struct ListInfo : AllocBase
 		_Bucket = _inlineBucket;
 		_BucketCapa = NEOS_LIST_INLINE_CAP / Stride();
 		_itemCount = 0;
-		_tags = !_layout.record && _layout.element == VAR_NONE ? _inlineTags : nullptr;
 		for (int i = 0; i < NEOS_LIST_INLINE_CAP; i++)
 		{
 			_inlineBucket[i]._int = 0;
-			_inlineTags[i] = VAR_NONE;
 		}
 	}
 

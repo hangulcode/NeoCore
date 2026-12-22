@@ -13,7 +13,7 @@ overview was first written against the `dev` branch on 2026-11-08. The styled
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0178` |
+| Image version (`NEO_VER`) | `0179` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·
@@ -42,9 +42,7 @@ Three decisions shape the rest of this page.
 - **The compiler owns storage.** Frame layouts, call windows and copy and release
   policies are decided at compile time and serialized. The loader validates them.
   The VM never writes a type tag into a frame slot.
-- **Untagged payloads.** A VM slot is eight bytes. Types live in the instruction, in
-  an immutable per-function table, or in the tagged boundary values that collections
-  and hosts use.
+- **Untagged payloads.** A VM slot is eight bytes. The loader selects operations using declarations. It keeps a sparse list of owning offsets for cleanup. Host values carry their own tags.
 
 ## 2. Typed front end
 
@@ -103,7 +101,7 @@ checked metadata a host needs to bind the program without recompiling.
 `CNeoVMProgram::Create` runs three passes:
 
 1. **Load** reads the chunks into `SFunctionTable` records, `CallStoragePlan`s,
-   switch tables, range descriptors, constants and the global type table.
+   switch tables, range descriptors, constants and the collection layouts. The loader validates global and local declarations before dropping private slot types in release programs.
 2. **VerifyCode** checks every instruction: operand ranges against the frame, policy
    bytes against declared kinds, jump targets, plan indices and call signatures.
 3. **PatchLocalOps** rewrites the code for execution: all-local operand forms,
@@ -172,9 +170,9 @@ for ownership during suspension, work budgets and forced cleanup.
 
 | Representation | Where it lives | Type information |
 | --- | --- | --- |
-| `VarInfo` (8 bytes) | Frame slots, globals, constants, closure captures, typed vector arrays, list elements, record fields, map keys and values, set elements | The instruction, slot table, call plan or collection layout. Untyped collections carry separate tags. |
+| `VarInfo` (8 bytes) | Frame slots, globals, constants, closure captures, typed vector arrays, list elements, record fields, map keys and values, set elements | The instruction, call signature or fixed collection layout. |
 | `BoundaryValue` (two slots plus a one-byte tag) | Host transfers, native scratch values and GC work lists | Its own tag. |
-| `ValueRef` (payload pointer plus type-byte pointer) | A borrowed view created only at boundaries: collections, natives, conversions, the debugger | The pointed-to byte. A frame or global view points directly into the shared type table marked with `NEOS_TYPE_READONLY`, so a view can never write a tag into a frame. |
+| `ValueRef` (payload pointer plus type-byte pointer) | A borrowed view created only at boundaries: collections, natives, conversions, the debugger | The view refers to a shared storage identifier or to the tag of an external value. |
 | Heap objects | `StringInfo`, `ListInfo`, `MapInfo`, `SetInfo`, `ArrayInfo`, `ClosureInfo`, `CoroutineInfo`, `AsyncInfo`, pooled by `CNeoVM` | Reference counted; copy and release follow the storage policy carried in the instruction or layout. |
 
 Nullability follows the type: numbers, vectors, quaternions and structs never hold

@@ -1,4 +1,6 @@
 ﻿#include <stdio.h>
+#include <set>
+#include "NeoCoreIR.h"
 #include <math.h>
 #include "NeoParser.h"
 #include "NeoCoreApi.h"
@@ -1043,7 +1045,9 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	ar << op;
 	op.SetCode(NOP_IDLE);
 	ar << op;
-    try { StorageCompiler(funs, vars).Run(); }
+    std::unique_ptr<NeoCore::TypeRegistry> inferred;
+    if (!arText.m_coreTypedIR) inferred.reset(new NeoCore::TypeRegistry());
+    try { StorageCompiler(funs, vars, inferred.get()).Run(); }
     catch (const std::logic_error& error)
     {
         SetCompileError(arText, error.what());
@@ -1198,6 +1202,50 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         const auto found = vars._globalStorage.find(index);
         const SlotType type = found == vars._globalStorage.end() ? SlotType() : found->second;
         ar << slot << type.kind << type.typeId;
+    }
+
+    // 독립 실행에도 필요한 배치만 타입별로 한 번 저장한다. 변수나 원소별 태그는 저장하지 않는다.
+    std::set<u32> containers;
+    const auto& types = inferred ? *inferred : arText.m_coreTypedIR->types;
+    auto collect = [&](u32 id)
+    {
+        const auto& type = types.Get(id);
+        if (type.kind == NeoCore::TypeKind::List || type.kind == NeoCore::TypeKind::Map || type.kind == NeoCore::TypeKind::Struct)
+            containers.insert(id);
+        if (type.kind == NeoCore::TypeKind::List && types.Get(type.element).kind == NeoCore::TypeKind::Struct)
+            containers.insert(type.element);
+    };
+    for (const auto& item : funPos)
+        for (const SlotLayout& slot : item.second._storage) collect(slot.typeId);
+    for (const auto& item : vars._globalStorage) collect(item.second.typeId);
+    for (const auto id : funs._rowTypes) collect(id);
+    ar << CollectionLayoutsMagic;
+    ar.WriteCount(static_cast<u32>(containers.size()));
+    for (const u32 id : containers)
+    {
+        const auto& type = types.Get(id);
+        ar << id;
+        if (type.kind == NeoCore::TypeKind::List)
+        {
+            const u32 record = types.Get(type.element).kind == NeoCore::TypeKind::Struct ? type.element : 0;
+            ar << ImageCollection::Sequence << CoreStorageType(types, type.element).kind << record;
+        }
+        else if (type.kind == NeoCore::TypeKind::Struct)
+        {
+            ar << ImageCollection::Record;
+            ar.WriteCount(static_cast<u32>(type.fields.size()));
+            for (const auto& field : type.fields)
+            {
+                const SlotKind kind = CoreStorageType(types, field.type).kind;
+                ar << kind;
+                if (kind == SlotKind::List)
+                {
+                    const auto& item = types.Get(field.type);
+                    ar << (item.kind == NeoCore::TypeKind::List ? CoreStorageType(types, item.element).kind : SlotKind::List);
+                }
+            }
+        }
+        else ar << ImageCollection::Map << CoreStorageType(types, type.key).kind << CoreStorageType(types, type.value).kind;
     }
 
     if (!funs._rowTypes.empty())

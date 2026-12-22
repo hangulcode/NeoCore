@@ -364,7 +364,17 @@ struct neo_libs
 		// 검색은 대입 변환 없이 스크립트 == 규칙을 따른다. 정수끼리는 정밀도를 잃지 않는다.
 		if (a.GetType() == VAR_INT && b.GetType() == VAR_INT) return a->_int == b->_int;
 		if (a.IsNumber() && b.IsNumber()) return a.GetFloatNumber() == b.GetFloatNumber();
-		return pN->CompareEQRare(a, b);
+        if (a.GetType() != b.GetType()) return false;
+        switch (a.GetType())
+        {
+        case VAR_BOOL: return a->_bl == b->_bl;
+        case VAR_NONE: return true;
+        case VAR_VEC:
+        case VAR_VEC3:
+        case VAR_VEC4: return VectorValuesEqual(a, b);
+        case VAR_STRING: return a->_str->_str == b->_str->_str;
+        default: return ReferenceEquals(a, b);
+        }
 	}
 	// 검색값은 배열의 저장 폭으로 좁히지 않는다. 특히 float32는 읽을 때와 같이 확장해서 비교한다.
 	template<class T, class U>
@@ -395,7 +405,7 @@ struct neo_libs
 		if (pVar.GetType() == VAR_LIST)
 		{
 			ListInfo* list = pVar->_lst;
-			if (!list->_tags && list->_layout.element == value.GetType())
+			if (list->_layout.element == value.GetType())
 			{
 				switch (list->_layout.element)
 				{
@@ -569,7 +579,7 @@ struct neo_libs
 		HeldValue left(pN, receiver), right(pN, other);
 		SetInfo* a = left.value._set;
 		SetInfo* b = right.value._set;
-		SetInfo* result = pN->GetVM()->SetAlloc(a->_element, a->_inferElement);
+		SetInfo* result = pN->GetVM()->SetAlloc(a->_element);
 		pN->Var_SetSet(pN->GetStack(0), result);
 		if (op == SetOperation::Intersection && a->GetCount() > b->GetCount()) std::swap(a, b);
 		result->Reserve(a->GetCount());
@@ -701,7 +711,7 @@ struct neo_libs
 		case VAR_SET:
 		{
 			SetInfo* source = receiver.value._set;
-			SetInfo* dest = vm->SetAlloc(source->_element, source->_inferElement);
+			SetInfo* dest = vm->SetAlloc(source->_element);
 			pN->Var_SetSet(pN->GetStack(0), dest);
 			dest->Reserve(source->GetCount());
 			for (CollectionIterator it = source->FirstNode(); it._pSetNode; source->NextNode(it))
@@ -2456,7 +2466,7 @@ struct neo_libs
 		case VAR_LIST:
 			{
 				ListInfo* pListV1 = pArg1->_lst;
-				SetInfo* pSetR = pN->GetVM()->SetAlloc(pListV1->_layout.element, true);
+				SetInfo* pSetR = pN->GetVM()->SetAlloc(pListV1->_layout.element);
 				pN->Var_SetSet(pRet, pSetR);
 				int sz = pListV1->GetCount();
 				for (int i = 0; i < sz; i++)

@@ -1,4 +1,5 @@
-﻿#include <cstdlib>
+﻿#include <set>
+#include <cstdlib>
 #include <limits.h>
 
 #include "NeoVMProgram.h"
@@ -47,6 +48,35 @@ SlotType CoreStorageType(const NeoCore::TypeRegistry& types, NeoCore::TypeId id)
     return storage;
 }
 
+static ListLayout RecordStorage(const std::vector<SlotKind>& kinds)
+{
+    auto fields = std::make_shared<RecordLayout>();
+    for (SlotKind kind : kinds)
+    {
+        if (PolicyOwns(PolicyOf(kind))) fields->owned.push_back(static_cast<int>(fields->fields.size()));
+        const VAR_TYPE storage = StorageValueType(kind);
+        if (ValueRef::MayStoreContainer(storage))
+            fields->cycleFields.push_back(static_cast<int>(fields->fields.size()));
+        fields->cells += SlotWidth(storage);
+        fields->fields.push_back(storage);
+    }
+    if (static_cast<size_t>(fields->cells) != fields->fields.size())
+    {
+        fields->offsets.reserve(fields->fields.size());
+        // 한 슬롯 필드를 먼저 모으면 물리 번호가 원래 필드 번호보다 커지지 않는다.
+        // 따라서 행 명령의 4/5/6비트를 그대로 쓰며 벡터의 두 슬롯도 붙어 있다.
+        int single = 0, wide = fields->SingleSlots();
+        for (VAR_TYPE storage : fields->fields)
+        {
+            int& offset = IsWideVector(storage) ? wide : single;
+            fields->offsets.push_back(offset);
+            offset += SlotWidth(storage);
+        }
+        assert(single == fields->SingleSlots() && wide == fields->cells);
+    }
+    return ListLayout(std::move(fields));
+}
+
 CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId)
 {
     CollectionLayout layout;
@@ -60,36 +90,18 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
         layout.setElement = StorageValueType(CoreStorageType(types, type.element).kind);
     else if (type.kind == NeoCore::TypeKind::Struct)
     {
-        auto fields = std::make_shared<RecordLayout>();
+        std::vector<SlotKind> kinds;
         for (const auto& field : type.fields)
         {
             const SlotKind kind = CoreStorageType(types, field.type).kind;
             if (kind == SlotKind::Boxed) return layout;
-            if (PolicyOwns(PolicyOf(kind))) fields->owned.push_back(static_cast<int>(fields->fields.size()));
-            const VAR_TYPE storage = StorageValueType(kind);
-            if (ValueRef::MayStoreContainer(storage))
-                fields->cycleFields.push_back(static_cast<int>(fields->fields.size()));
-            fields->cells += SlotWidth(storage);
-            fields->fields.push_back(storage);
+            kinds.push_back(kind);
         }
-        if (static_cast<size_t>(fields->cells) != fields->fields.size())
-        {
-            fields->offsets.reserve(fields->fields.size());
-            // 한 슬롯 필드를 먼저 모으면 물리 번호가 원래 필드 번호보다 커지지 않는다.
-            // 따라서 행 명령의 4/5/6비트를 그대로 쓰며 벡터의 두 슬롯도 붙어 있다.
-            int single = 0, wide = fields->SingleSlots();
-            for (VAR_TYPE storage : fields->fields)
-            {
-                int& offset = IsWideVector(storage) ? wide : single;
-                fields->offsets.push_back(offset);
-                offset += SlotWidth(storage);
-            }
-            assert(single == fields->SingleSlots() && wide == fields->cells);
-        }
-        layout.list = ListLayout(std::move(fields));
+        layout.list = RecordStorage(kinds);
     }
     else if (type.kind == NeoCore::TypeKind::List)
     {
+        if (types.Get(type.element).kind == NeoCore::TypeKind::Struct) layout.recordType = type.element;
         const auto kind = CoreStorageType(types, type.element).kind;
         if (kind != SlotKind::Boxed)
             layout.list = ListLayout(ListRole::Sequence, StorageValueType(kind));
@@ -98,28 +110,38 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
 }
 
 // 연결이 끝난 프로그램은 불변이다. 같은 타입의 명령은 주소가 고정된 배치표를 공유한다.
-void CNeoVMProgram::BindCollectionLayouts(const NeoCore::TypeRegistry& types)
+bool CNeoVMProgram::ValidateCollectionLayouts(const NeoCore::TypeRegistry& types) const
 {
-    for (auto& plan : allocations)
+    for (const auto& entry : collectionLayouts)
     {
-        if (!plan.typeId) continue;
-        auto it = collectionLayouts.find(plan.typeId);
-        if (it == collectionLayouts.end())
-            it = collectionLayouts.emplace(plan.typeId, DescribeCollection(types, plan.typeId)).first;
-        plan.layout = &it->second;
+        const auto expected = DescribeCollection(types, entry.first);
+        const auto& actual = entry.second;
+        if (actual.recordType != expected.recordType || actual.map.key != expected.map.key ||
+            actual.map.value != expected.map.value || actual.list.role != expected.list.role ||
+            actual.list.element != expected.list.element || (actual.list.record &&
+            actual.list.record->fields != expected.list.record->fields)) return false;
     }
+    return true;
+}
 
-    // 프레임 재배치 전 검증한 목록 타입을 쓴다. 쌍으로 묶인 첫 명령과 뒤의 독립 진입점 모두 패치한다.
+bool CNeoVMProgram::LinkCollectionLayouts(std::string* error)
+{
+    for (const auto& plan : allocations)
+        if (!plan.layout) { if (error) *error = "Missing fixed collection layout for type " + std::to_string(plan.typeId) + " of size " + std::to_string(plan.count); return false; }
     size_t patched = 0;
     for (const RowBinding& binding : rowBindings)
     {
-        const auto& list = types.Get(binding.listType);
-        if (list.kind != NeoCore::TypeKind::List) continue;
-        auto it = collectionLayouts.find(list.element);
-        if (it == collectionLayouts.end())
-            it = collectionLayouts.emplace(list.element, DescribeCollection(types, list.element)).first;
+        const auto list = collectionLayouts.find(binding.listType);
+        if (list == collectionLayouts.end()) { if (error) *error = "Missing row list layout"; return false; }
+        const auto it = collectionLayouts.find(list->second.recordType);
+        if (it == collectionLayouts.end()) { if (error) *error = "Missing record layout"; return false; }
         const auto& record = it->second.list.record;
-        if (!record || record->offsets.empty() || binding.field >= record->fields.size()) continue;
+        const auto row = std::lower_bound(rowLayouts.begin(), rowLayouts.end(), binding.listType,
+            [](const ScalarRowLayout& layout, u32 id) { return layout.listType < id; });
+        if (!record || binding.field >= record->fields.size() || row == rowLayouts.end() || row->listType != binding.listType ||
+            record->fields[binding.field] != StorageValueType(row->Field(binding.field)))
+        { if (error) *error = "Invalid row layout"; return false; }
+        if (record->offsets.empty()) continue;
         SVMOperation& op = code[binding.pc];
         const u8 mask = RowFieldMask(PairFirstRuntimeOpcode(op));
         const int slot = record->offsets[binding.field];
@@ -128,9 +150,10 @@ void CNeoVMProgram::BindCollectionLayouts(const NeoCore::TypeRegistry& types)
         op.argFlag = static_cast<u8>((op.argFlag & ~mask) | slot);
         rowBindings[patched++] = binding;
     }
-    // 태그 저장소와 디버거에서 역변환이 필요한 명령만 남긴다.
+    // 디버거에서 역변환이 필요한 명령만 남긴다.
     rowBindings.resize(patched);
     rowBindings.shrink_to_fit();
+    return true;
 }
 
 unsigned CNeoVMProgram::LogicalRowField(int pc, unsigned field) const
@@ -138,6 +161,16 @@ unsigned CNeoVMProgram::LogicalRowField(int pc, unsigned field) const
     const auto it = std::lower_bound(rowBindings.begin(), rowBindings.end(), pc,
         [](const RowBinding& entry, int index) { return entry.pc < index; });
     return it != rowBindings.end() && it->pc == pc ? it->field : field;
+}
+
+bool RestoreProperty(SVMOperation& op, const CNeoVMProgram* program)
+{
+    if (!program || static_cast<size_t>(op.n23) >= program->properties.size()) return false;
+    const auto& binding = program->properties[op.n23];
+    op.n2 = binding.key;
+    op.n3 = binding.target;
+    op.SetCode(op.op);
+    return true;
 }
 
 bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program)
@@ -179,34 +212,19 @@ void ProgramSwitchTable::Build()
 	}
 }
 
-int ProgramSwitchTable::Find(ValueRef pKey) const
+int ProgramSwitchTable::Find(const VarInfo* key, SwitchPath path) const
 {
-	if (buckets.empty() || pKey == nullptr)
-		return defaultOffset;
-
-	// strict type match. case key 로 쓸 수 없는 타입(float/map/list/vector/null 등)은 default 로.
-	VAR_TYPE t = pKey.GetType();
-	u32 h;
-	switch (t)
-	{
-	case VAR_INT:    h = HashIntegerKey(pKey->_int); break;
-	case VAR_STRING: h = pKey->_str->GetHash(); break;
-	default: return defaultOffset;
-	}
-
-	for (int i = buckets[h & (u32)(buckets.size() - 1)]; i >= 0; i = entries[i].next)
-	{
-		const ProgramSwitchEntry& e = entries[i];
-		if (e.key._type != t)
-			continue;
-		switch (t)
-		{
-		case VAR_INT:    if (e.key._int == pKey->_int) return e.jumpOffset; break;
-		case VAR_STRING: if (e.key._str == pKey->_str->_str) return e.jumpOffset; break; // UTF-8 바이트 일치
-		default: break;
-		}
-	}
-	return defaultOffset;
+    if (buckets.empty() || path == SwitchPath::Other) return defaultOffset;
+    const bool integer = path == SwitchPath::Integer;
+    if (!integer && !key->_str) return defaultOffset;
+    const u32 hash = integer ? HashIntegerKey(key->_int) : key->_str->GetHash();
+    for (int i = buckets[hash & static_cast<u32>(buckets.size() - 1)]; i >= 0; i = entries[i].next)
+    {
+        const ProgramSwitchEntry& e = entries[i];
+        if (integer ? e.key._type == VAR_INT && e.key._int == key->_int :
+            e.key._type == VAR_STRING && e.key._str == key->_str->_str) return e.jumpOffset;
+    }
+    return defaultOffset;
 }
 
 // 저장과 외부 타입표 대조가 같은 규칙을 쓴다. enum의 저장형은 int와 같다.
@@ -675,7 +693,9 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	}
 
 	// 선택 청크: 디버그 변수명(BVDN) / 함수명(NFDN). 미지의 magic 을 만나면 되돌리고 종료.
-    bool hasStorage = false;
+    bool hasStorage = false, hasCollections = false;
+    std::vector<std::vector<u8>> policies(functions.size());
+    std::map<u32, std::vector<SlotKind>> listElements;
     bool hasDebugLocalScopes = false;
 	while (ImageBytesRemaining(ar) != 0)
 	{
@@ -824,8 +844,8 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                     owned > infoCount)
                     throw ImageLoadError{"Invalid function slot layout"};
                 RequireImageCount(ar, infoCount, 1, "Truncated function slot layout");
-                function._slotInfo.resize(infoCount);
-                if (infoCount && ar.Read(function._slotInfo.data(), static_cast<int>(infoCount)) == 0)
+                policies[id].resize(infoCount);
+                if (infoCount && ar.Read(policies[id].data(), static_cast<int>(infoCount)) == 0)
                     throw ImageLoadError{"Truncated function slot layout"};
                 function._ownedCount = static_cast<int>(owned);
             }
@@ -840,6 +860,57 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 if (slot.slot <= previous || slot.slot >= -1 || slot.kind > SlotKind::Iterator)
                     throw ImageLoadError{"Invalid global storage slot"};
                 previous = slot.slot;
+            }
+        }
+        else if (magic == CollectionLayoutsMagic)
+        {
+            u32 count = 0;
+            if (hasCollections || !ReadCount(ar, count)) throw ImageLoadError{"Invalid collection layouts"};
+            hasCollections = true;
+            RequireImageCount(ar, count, sizeof(u32) + sizeof(u8), "Truncated collection layouts");
+            auto readKind = [&]() -> SlotKind
+            {
+                SlotKind kind;
+                ReadRequired(ar, kind);
+                if (kind == SlotKind::Boxed || kind >= SlotKind::Iterator) throw ImageLoadError{"Invalid collection element"};
+                return kind;
+            };
+            for (u32 n = 0; n < count; ++n)
+            {
+                u32 id;
+                ImageCollection form;
+                ReadRequired(ar, id); ReadRequired(ar, form);
+                if (!id || collectionLayouts.count(id)) throw ImageLoadError{"Invalid collection layout id"};
+                auto& layout = collectionLayouts[id];
+                if (form == ImageCollection::Sequence)
+                {
+                    layout.list = ListLayout(ListRole::Sequence, StorageValueType(readKind()));
+                    ReadRequired(ar, layout.recordType);
+                    if (layout.recordType && layout.list.element != VAR_LIST) throw ImageLoadError{"Invalid row element"};
+                }
+                else if (form == ImageCollection::Record)
+                {
+                    u32 size = 0;
+                    if (!ReadCount(ar, size) || size > SHRT_MAX) throw ImageLoadError{"Invalid record width"};
+                    RequireImageCount(ar, size, sizeof(SlotKind), "Truncated record layout");
+                    std::vector<SlotKind> kinds(size);
+                    for (u32 index = 0; index < size; ++index)
+                    {
+                        kinds[index] = readKind();
+                        if (kinds[index] != SlotKind::List) continue;
+                        auto& elements = listElements[id];
+                        elements.resize(index + 1);
+                        elements[index] = readKind();
+                    }
+                    layout.list = RecordStorage(kinds);
+                }
+                else if (form == ImageCollection::Map)
+                {
+                    layout.map.key = StorageValueType(readKind());
+                    layout.map.value = StorageValueType(readKind());
+                    if (IsWideVector(layout.map.key)) throw ImageLoadError{"Invalid map key width"};
+                }
+                else throw ImageLoadError{"Invalid collection form"};
             }
         }
         else if (magic == RowLayoutsMagic)
@@ -959,31 +1030,36 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		}
 	}
 
-    if (!hasStorage) { SetLoadError(err, "Missing compiler storage layouts"); return false; }
-    globalTypes.Init(GetGlobalSlotCount());
-    for (const SlotLayout& slot : globalStorage)
+    if (!hasCollections) { SetLoadError(err, "Missing collection layouts"); return false; }
+    // 내부 목록의 원소 폭을 확인한 뒤에만 숫자 전용 명령을 허용한다.
+    for (const auto& access : rowListAccesses)
     {
-        if (slot.kind == SlotKind::Boxed) { SetLoadError(err, "Missing global storage type"); return false; }
-        globalTypes.Set(ConstantBase() + slot.slot, StorageValueType(slot.kind));
+        const auto list = collectionLayouts.find(access.listType);
+        const auto record = list == collectionLayouts.end() ? listElements.end() : listElements.find(list->second.recordType);
+        if (record == listElements.end() || access.field >= record->second.size() ||
+            record->second[access.field] != ((access.flags & ROW_LIST_FLOAT) ? SlotKind::Float : SlotKind::Int))
+        { SetLoadError(err, "Invalid row list element type"); return false; }
     }
-    for (int i = 0; i < header._iStaticVarCount; ++i) globalTypes.Set(ConstantBase() + i, staticValues[i]._type);
+    if (!hasStorage) { SetLoadError(err, "Missing compiler storage layouts"); return false; }
+    for (const SlotLayout& slot : globalStorage)
+        if (slot.kind == SlotKind::Boxed) { SetLoadError(err, "Missing global storage type"); return false; }
     for (SFunctionTable& function : functions)
     {
-        // 창 슬롯은 호출 계획이 타입을 주므로 프레임 표에서는 VAR_NONE이다.
-        function._slotTypes.Init(function._stackSlotCount);
-        function._slotTypes.Set(0, function._resultType);
-        for (const SlotLayout& slot : function._storage) function._slotTypes.Set(slot.slot, StorageValueType(slot.kind));
         if (!function._captures.empty())
         {
             auto layout = std::make_shared<ClosureCaptureLayout>();
-            layout->types.reserve(function._captures.size());
+            std::vector<VAR_TYPE> types;
+            types.reserve(function._captures.size());
+            layout->policies.reserve(function._captures.size());
             const auto isPlain = [](VAR_TYPE type) { return type == VAR_INT || type == VAR_FLOAT || type == VAR_BOOL; };
             std::size_t writableCount = 0;
             for (const auto& capture : function._captures)
             {
-                const VAR_TYPE type = function._slotTypes[std::abs(static_cast<int>(capture.second))];
+                const VAR_TYPE type = function.Declaration(std::abs(static_cast<int>(capture.second)));
                 if (type == VAR_NONE) { SetLoadError(err, "Missing capture storage type"); return false; }
-                layout->types.push_back(type);
+                types.push_back(type);
+                layout->policies.push_back(PolicyOfType(type));
+                if (ValueRef::MayStoreContainer(type)) layout->mayContainContainer = true;
                 if (capture.second > 0)
                 {
                     ++writableCount;
@@ -991,7 +1067,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 }
             }
             // 두 구간의 시작 위치를 먼저 정하면 캡처 순서를 유지하면서 각 항목을 한 번만 쓸 수 있다.
-            layout->cells.Build(layout->types, layout->types.size());
+            layout->cells.Build(types, types.size());
             layout->mutableSlots.resize(writableCount);
             std::size_t nextPlain = 0, nextOther = layout->plainCount;
             for (std::size_t i = 0; i < function._captures.size(); ++i)
@@ -1002,14 +1078,16 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                     local = static_cast<short>(-local);
                     continue;
                 }
-                const std::size_t index = isPlain(layout->types[i]) ? nextPlain++ : nextOther++;
+                const std::size_t index = isPlain(types[i]) ? nextPlain++ : nextOther++;
                 layout->mutableSlots[index] = {static_cast<u16>(i), local};
             }
+            if (IsDebugInfo()) layout->debugTypes = std::move(types);
             function._captureLayout = std::move(layout);
         }
         // 로더는 컴파일러의 정리 계획을 검증할 뿐 새 최적화를 선택하지 않는다.
         // 슬롯 정책은 저장표의 종류와 일치해야 하고, 소유 슬롯은 인자 뒤 연속 구간 안에만 있어야 한다.
-        if (static_cast<int>(function._slotInfo.size()) != function._localAddCount)
+        const auto& info = policies[&function - functions.data()];
+        if (static_cast<int>(info.size()) != function._localAddCount)
         { SetLoadError(err, "Missing function slot layout"); return false; }
         const int ownedEnd = 1 + function._argsCount + function._ownedCount;
         if (ownedEnd > function._localAddCount) { SetLoadError(err, "Invalid function owned range"); return false; }
@@ -1019,16 +1097,17 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
             SlotKind kind = SlotKind::Boxed;
             if (typed < function._storage.size() && function._storage[typed].slot == i)
                 kind = function._storage[typed++].kind;
-            const StoragePolicy policy = SlotInfoPolicy(function._slotInfo[i]);
+            const StoragePolicy policy = SlotInfoPolicy(info[i]);
             if (i == 0)
             {
+                function.resultPolicy = policy;
                 if (policy != PolicyOfType(function._resultType) && policy != StoragePolicy::Boxed)
                 { SetLoadError(err, "Invalid function result policy"); return false; }
                 continue;
             }
             if (policy != PolicyOf(kind) && !(kind == SlotKind::Boxed && i <= function._argsCount))
             { SetLoadError(err, "Invalid function slot policy"); return false; }
-            if ((function._slotInfo[i] & ~(SLOT_INFO_POLICY_MASK | SLOT_INFO_TEMPORARY)) != 0)
+            if ((info[i] & ~(SLOT_INFO_POLICY_MASK | SLOT_INFO_TEMPORARY)) != 0)
             { SetLoadError(err, "Invalid function slot flags"); return false; }
             if (i >= ownedEnd && policy != StoragePolicy::Payload)
             { SetLoadError(err, "Owned slot outside the owned range"); return false; }
@@ -1036,9 +1115,9 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
         // 직렬화된 소유 구간에는 벡터도 포함된다. 실행 시 해제하는 구간은 실제 참조만 양 끝에 둔다.
         function._releaseFirst = 1;
         function._releaseCount = ownedEnd;
-        while (function._releaseFirst < ownedEnd && !PolicyOwns(function.SlotPolicy(function._releaseFirst)))
+        while (function._releaseFirst < ownedEnd && !PolicyOwns(SlotInfoPolicy(info[function._releaseFirst])))
             ++function._releaseFirst;
-        while (function._releaseFirst < function._releaseCount && !PolicyOwns(function.SlotPolicy(function._releaseCount - 1)))
+        while (function._releaseFirst < function._releaseCount && !PolicyOwns(SlotInfoPolicy(info[function._releaseCount - 1])))
             --function._releaseCount;
     }
 	// range jump은 descriptor를 반드시 참조해야 한다. descriptor의 local slot은 해당
@@ -1080,7 +1159,23 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 			return false;
 		}
 	}
-    return PrepareCells(err) && VerifyCode(codeOwners, err);
+    if (!PrepareCells(policies, err) || !VerifyCode(codeOwners, policies, err) || !LinkCollectionLayouts(err)) return false;
+    if (!IsDebugInfo())
+    {
+        for (SFunctionTable& fun : functions)
+        {
+            auto& entries = fun._storage;
+            entries.erase(std::remove_if(entries.begin(), entries.end(),
+                [&](const SlotLayout& entry) { return entry.slot > fun._argsCount; }), entries.end());
+            entries.shrink_to_fit();
+        }
+        std::set<int> exported;
+        for (const auto& item : exportVariables) exported.insert(item.second);
+        globalStorage.erase(std::remove_if(globalStorage.begin(), globalStorage.end(),
+            [&](const SlotLayout& entry) { return exported.count(entry.slot) == 0; }), globalStorage.end());
+        globalStorage.shrink_to_fit();
+    }
+    return true;
 }
 
 // 한 호출의 직접 인자를 만드는 구간에는 다른 호출이 없다. 구간을 한 번만 훑어 실제 소비하는 호출을 찾는다.
@@ -1109,7 +1204,7 @@ static VAR_TYPE RowArgumentType(const CNeoVMProgram& program, const std::vector<
     if (call.n1 < 0 || static_cast<std::size_t>(call.n1) >= program.functions.size()) return VAR_NONE;
     const SFunctionTable& callee = program.functions[call.n1];
     if (count != callee._argsCount) return VAR_NONE;
-    const VAR_TYPE type = callee._slotTypes[argument];
+    const VAR_TYPE type = callee.Declaration(argument);
     return prepared && prepared->types[argument] != type ? VAR_NONE : type;
 }
 
@@ -1120,7 +1215,7 @@ static bool ValidRowOperands(CNeoVMProgram& program, const std::vector<int>& own
 {
     const SFunctionTable& fun = program.functions[owners[i]];
     const SVMOperation& op = program.code[i];
-    if (op.n3 <= 0 || op.n3 >= fun._localAddCount || fun._slotTypes[op.n3] != VAR_INT) return false;
+    if (op.n3 <= 0 || op.n3 >= fun._localAddCount || fun.Declaration(op.n3) != VAR_INT) return false;
     const auto& storage = (op.argFlag & NEOS_ARG_N2_LOCAL) ? fun._storage : program.globalStorage;
     const SlotLayout* list = FindSlotLayout(storage, op.n2);
     if (!list || list->kind != SlotKind::List) return false;
@@ -1135,8 +1230,8 @@ static bool ValidRowOperands(CNeoVMProgram& program, const std::vector<int>& own
     if (load && !local) return false;
     if (local && (op.n1 <= 0 || op.n1 == fun._localAddCount)) return false;
     VAR_TYPE value;
-    if (!local) value = program.globalTypes[program.ConstantBase() + op.n1];
-    else if (op.n1 < fun._localAddCount) value = fun._slotTypes[op.n1];
+    if (!local) value = program.GlobalDeclaration(op.n1);
+    else if (op.n1 < fun._localAddCount) value = fun.Declaration(op.n1);
     else if (load) value = RowArgumentType(program, owners, i, op.n1 - fun._localAddCount, prepared, nextCall);
     else return false;
     if (op.op == NOP_ROW_BOOL) return field == SlotKind::Bool && value == VAR_BOOL;
@@ -1156,8 +1251,8 @@ static bool ValidRowListOperands(const CNeoVMProgram& program, const SFunctionTa
     if (!list || list->kind != SlotKind::List || list->typeId != access.listType) return false;
     const auto valid = [&](short slot, bool local, VAR_TYPE kind) -> bool
     {
-        if (local) return slot > 0 && slot < fun._localAddCount && fun._slotTypes[slot] == kind;
-        return program.IsGlobalOperand(slot) && program.globalTypes[program.ConstantBase() + slot] == kind;
+        if (local) return slot > 0 && slot < fun._localAddCount && fun.Declaration(slot) == kind;
+        return program.IsGlobalOperand(slot) && program.GlobalDeclaration(slot) == kind;
     };
     return valid(access.row, (access.flags & ROW_LIST_ROW_LOCAL) != 0, VAR_INT) &&
         valid(access.item, (access.flags & ROW_LIST_ITEM_LOCAL) != 0, VAR_INT) &&
@@ -1165,18 +1260,29 @@ static bool ValidRowListOperands(const CNeoVMProgram& program, const SFunctionTa
 }
 
 // 저장된 슬롯 번호는 바꾸지 않는다. 함수·호출 창별로 필요한 연속 셀을 한 번 계산한다.
-bool CNeoVMProgram::PrepareCells(std::string* err)
+bool CNeoVMProgram::PrepareCells(const std::vector<std::vector<u8>>& policies, std::string* err)
 {
-    globalCells.Build(globalTypes, ConstantBase());
+    // 폭 계산용 임시 선언은 로드가 끝나기 전에 해제한다.
+    std::vector<VAR_TYPE> widths(ConstantBase(), VAR_NONE);
+    for (const SlotLayout& slot : globalStorage) widths[ConstantBase() + slot.slot] = StorageValueType(slot.kind);
+    globalCells.Build(widths, widths.size());
     if (globalCells.Size() - 1 > SHRT_MAX || globalCells.Size() > INT_MAX - header._iStaticVarCount)
     { SetLoadError(err, "Global vector storage exceeds slot limit"); return false; }
-    globalCellTypes.Init(globalCells.Size() + header._iStaticVarCount);
-    for (int i = -header._iGlobalVarCount - 1; i < header._iStaticVarCount; ++i)
-        globalCellTypes.Set(globalCells.Size() + GlobalCell(i), globalTypes[ConstantBase() + i]);
+    for (const SlotLayout& slot : globalStorage)
+        if (PolicyOwns(PolicyOf(slot.kind))) globalOwned.push_back({GlobalCell(slot.slot), PolicyOf(slot.kind)});
 
     for (SFunctionTable& fun : functions)
     {
-        fun.cells.Build(fun._slotTypes, fun._localAddCount);
+        widths.assign(fun._localAddCount, VAR_NONE);
+        widths[0] = fun._resultType;
+        for (const SlotLayout& slot : fun._storage) widths[slot.slot] = StorageValueType(slot.kind);
+        fun.cells.Build(widths, widths.size());
+        const auto& info = policies[&fun - functions.data()];
+        for (int i = fun._releaseFirst; i < fun._releaseCount; ++i)
+        {
+            const StoragePolicy policy = SlotInfoPolicy(info[i]);
+            if (PolicyOwns(policy)) fun.ownedCells.push_back({fun.cells[i], policy});
+        }
         fun.frameCells = fun.cells.Size();
         fun.ownedBegin = fun.cells[(std::max)(1 + fun._argsCount, fun._releaseFirst)];
         fun.ownedEnd = fun.cells[fun._releaseCount];
@@ -1188,16 +1294,14 @@ bool CNeoVMProgram::PrepareCells(std::string* err)
         }
         if (fun.frameCells + outgoing > SHRT_MAX + 1)
         { SetLoadError(err, "Function vector storage exceeds slot limit"); return false; }
-        fun.cellTypes.Init(fun.frameCells + outgoing);
-        for (int i = 0; i < fun._localAddCount; ++i)
-            fun.cellTypes.Set(fun.cells[i], fun._slotTypes[i]);
+
     }
     return true;
 }
 
 // 저장된 명령 형식을 한 번 검증한다. 로드 후 치환용 opcode는 파일에서 받지 않고,
 // 아래의 패치 단계에서 원본 명령 검증을 마친 뒤에만 만든다.
-bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
+bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector<std::vector<u8>>& policies, std::string* err)
 {
     auto reject = [&](const char* reason) { SetLoadError(err, reason); return false; };
     if (functions.empty() || code.size() < 3 || code[0].Code() != NOP_ERROR || code[1].Code() != NOP_IDLE ||
@@ -1242,10 +1346,17 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
             {
                 if (!local) return slot >= 0 ? PolicyOfType(staticValues[slot < header._iStaticVarCount ? slot : 0]._type)
                     : PolicyOf(FindSlotKind(globalStorage, slot));
-                if (slot >= 0 && slot < fun._localAddCount) return fun.SlotPolicy(slot);
+                if (slot >= 0 && slot < fun._localAddCount) return SlotInfoPolicy(policies[owners[i]][slot]);
                 return StoragePolicy::Boxed; // 창 슬롯: 호출 계획이 정한다.
             };
-            if (policy != StoragePolicy::Boxed)
+            if (policy == StoragePolicy::Boxed)
+            {
+                StoragePolicy resolved = SlotPolicyOf(op.n1, (op.argFlag & L1) != 0);
+                if (resolved == StoragePolicy::Boxed && fixedCopy) resolved = SlotPolicyOf(op.n2, (op.argFlag & L2) != 0);
+                if (resolved == StoragePolicy::Boxed) resolved = StoragePolicy::Payload;
+                code[i].SetCode(MakeOperation(op.op, static_cast<unsigned>(resolved)));
+            }
+            else
             {
                 const StoragePolicy destination = SlotPolicyOf(op.n1, (op.argFlag & L1) != 0);
                 if (destination != StoragePolicy::Boxed && destination != policy) return reject("Invalid storage policy destination");
@@ -1308,14 +1419,15 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         case NOP_RETURN:
         {
             if (op.n2 != owners[i]) return reject("Invalid return frame layout");
-            // 0178 이미지의 빠른 반환 비트는 모든 슬롯이 한 칸인 경우에만 허용한다.
-            const StoragePolicy result = fun.SlotPolicy(0);
+            // 이미지의 빠른 반환 비트는 모든 슬롯이 한 칸인 경우에만 허용한다.
+            const auto& info = policies[owners[i]];
+            const StoragePolicy result = fun.resultPolicy;
             bool payloadFrame = fun._captures.empty() &&
                 (result == StoragePolicy::Payload || (result == StoragePolicy::Boxed && noResult));
             bool simpleReturn = payloadFrame;
-            for (std::size_t slot = 1; simpleReturn && slot < fun._slotInfo.size(); ++slot)
+            for (std::size_t slot = 1; simpleReturn && slot < info.size(); ++slot)
             {
-                const StoragePolicy policy = SlotInfoPolicy(fun._slotInfo[slot]);
+                const StoragePolicy policy = SlotInfoPolicy(info[slot]);
                 if (policy == StoragePolicy::Payload) continue;
                 payloadFrame = false;
                 simpleReturn = policy == StoragePolicy::Vec;
@@ -1429,7 +1541,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
         const auto matches = [&](int slot, bool local, VAR_TYPE expected)
         {
             if (local && slot >= fun._localAddCount) return true;
-            return (local ? fun._slotTypes[slot] : globalTypes[ConstantBase() + slot]) == expected;
+            return (local ? fun.Declaration(slot) : GlobalDeclaration(slot)) == expected;
         };
         if (op.op == NOP_NUM_COMPARE || op.op == NOP_JMP_NUM_COMPARE)
         {
@@ -1548,7 +1660,19 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, std::string* err)
     // 비교식 정규화는 두 피연산자를 바꿀 수 있다. 그 전에 원래 필드에 실제 위치를 반영한다.
     for (const Relocation& patch : relocations) *patch.operand = patch.cell;
     for (SFunctionTable& fun : functions)
-        fun._stackSlotCount = static_cast<int>(fun.cellTypes.size());
+    {
+        int outgoing = fun._stackSlotCount - fun._localAddCount;
+        for (const CallStoragePlan& plan : fun._calls) outgoing = (std::max)(outgoing, plan.cells.Size());
+        fun._stackSlotCount = fun.frameCells + outgoing;
+    }
+    for (std::size_t index = 0; index < properties.size(); ++index)
+    {
+        PropertyBinding& binding = properties[index];
+        SVMOperation& op = code[binding.pc];
+        binding.key = op.n2;
+        binding.target = op.n3;
+        op.n23 = static_cast<int>(index);
+    }
     return PatchLocalOps(owners, err);
 }
 
@@ -1626,20 +1750,55 @@ void CNeoVMProgram::PatchStaticStringReads()
 }
 
 // 타입 정보와 호출 계획의 슬롯 번호가 명령과 일치할 때 저장 형식에 따른 치환을 끝낸다.
+static ReceiverPath ReceiverFor(VAR_TYPE type)
+{
+    switch (type)
+    {
+    case VAR_INT: return ReceiverPath::Integer;
+    case VAR_FLOAT: return ReceiverPath::Real;
+    case VAR_BOOL: return ReceiverPath::Boolean;
+    case VAR_VEC: return ReceiverPath::XY;
+    case VAR_VEC3: return ReceiverPath::XYZ;
+    case VAR_VEC4: return ReceiverPath::XYZW;
+    case VAR_STRING: return ReceiverPath::Text;
+    case VAR_FP_NATIVE: return ReceiverPath::Native;
+    case VAR_ARRAY: return ReceiverPath::Array;
+    case VAR_MAP: return ReceiverPath::Map;
+    case VAR_LIST: return ReceiverPath::List;
+    case VAR_SET: return ReceiverPath::Set;
+    case VAR_COROUTINE: return ReceiverPath::Coroutine;
+    case VAR_ASYNC: return ReceiverPath::Async;
+    default: return ReceiverPath::Id;
+    }
+}
+
+static EqualityPath EqualityFor(VAR_TYPE a, VAR_TYPE b)
+{
+    if (a == VAR_NONE || b == VAR_NONE) return EqualityPath::Bits;
+    if (a == VAR_INT && b == VAR_FLOAT) return EqualityPath::IntFloat;
+    if (a == VAR_FLOAT && b == VAR_INT) return EqualityPath::FloatInt;
+    if (a != b) return EqualityPath::Bits;
+    switch (a)
+    {
+    case VAR_BOOL: return EqualityPath::Bool;
+    case VAR_FLOAT: return EqualityPath::Real;
+    case VAR_VEC: return EqualityPath::XY;
+    case VAR_VEC3: return EqualityPath::XYZ;
+    case VAR_VEC4: return EqualityPath::XYZW;
+    case VAR_STRING: return EqualityPath::Text;
+    case VAR_FP_NATIVE: return EqualityPath::Native;
+    default: return EqualityPath::Bits;
+    }
+}
+
 void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 {
     const u8 L1 = NEOS_ARG_N1_LOCAL, L2 = NEOS_ARG_N2_LOCAL, L3 = NEOS_ARG_N3_LOCAL;
     const int opCount = static_cast<int>(code.size());
 	auto SlotTypeOf = [&](int owner, short slot, bool local) -> VAR_TYPE
 	{
-		if (local)
-		{
-			if (owner < 0 || slot < 0 || slot >= (short)functions[owner]._slotTypes.size()) return VAR_NONE;
-			return functions[owner]._slotTypes[slot];
-		}
-		const int index = ConstantBase() + slot;
-		if (index < 0 || index >= (int)globalTypes.size()) return VAR_NONE;
-		return globalTypes[index];
+		if (!local) return GlobalDeclaration(slot);
+		return owner < 0 ? VAR_NONE : functions[owner].Declaration(slot);
 	};
 	for (int i = 0; i < opCount; ++i)
 	{
@@ -1694,11 +1853,92 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         if (op.op == NOP_CLT_ALLOC)
         {
             // 검증된 크기는 계획에 보존한다. 음수는 실행 중에만 쓰는 계획 번호다.
-            static const CollectionLayout fallback;
             const auto& storage = (f & L1) ? functions[owners[i]]._storage : globalStorage;
             const SlotLayout* slot = FindSlotLayout(storage, op.n1);
-            allocations.push_back({op.n23, slot ? slot->typeId : 0u, &fallback});
+            const u32 id = slot ? slot->typeId : 0u;
+            const auto it = collectionLayouts.find(id);
+            const CollectionLayout* layout = it == collectionLayouts.end() ? nullptr : &it->second;
+            if (layout && (op.Code() == OP_TABLE_ALLOC ? !layout->map.Fixed() :
+                layout->list.role == ListRole::Unbound || (layout->list.record &&
+                static_cast<size_t>(op.n23) != layout->list.record->fields.size()))) layout = nullptr;
+            allocations.push_back({op.n23, id, layout});
             op.n23 = ~static_cast<int>(allocations.size() - 1);
+            continue;
+        }
+        if (op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE)
+        {
+            const ComparisonOp compare = static_cast<ComparisonOp>(f & NEOS_OP_SUB_MASK);
+            const VAR_TYPE a = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
+            const VAR_TYPE b = SlotTypeOf(owners[i], op.n3, (f & L3) != 0);
+            if (a == b && (a == VAR_INT || a == VAR_FLOAT))
+            {
+                op.SetCode(MakeOperation(op.op == NOP_COMPARE ? NOP_NUM_COMPARE : NOP_JMP_NUM_COMPARE,
+                    static_cast<unsigned>(compare) | (a == VAR_FLOAT ? NUM_COMPARE_FLOAT : 0)));
+            }
+            else if (compare == ComparisonOp::Equal || compare == ComparisonOp::NotEqual)
+            {
+                const auto path = EqualityFor(a, b);
+                op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
+                if (compare == ComparisonOp::NotEqual) op.argFlag |= NEOS_OP_COMPARE_INVERT;
+            }
+            continue;
+        }
+        if (op.op == NOP_APICALL)
+        {
+            op.SetCode(MakeOperation(op.op, static_cast<unsigned>(ReceiverFor(SlotTypeOf(owners[i], op.n1, (f & L1) != 0)))));
+            continue;
+        }
+        if (IsCellOperation(op.op))
+        {
+            const VAR_TYPE value = op.op == NOP_CELL_NEW ? SlotTypeOf(owners[i], op.n2, (f & L2) != 0)
+                : SlotTypeOf(owners[i], op.n1, (f & L1) != 0);
+            if (op.op == NOP_CELL_NEW) op.n3 = static_cast<short>(value);
+            op.SetCode(MakeOperation(op.op, static_cast<unsigned>(PolicyOfType(value))));
+            continue;
+        }
+        if (op.op == NOP_TOINT || op.op == NOP_TOFLOAT || op.op == NOP_SLEEP || op.op == NOP_SWITCH ||
+            op.op == NOP_TOSTRING)
+        {
+            const VAR_TYPE source = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
+            if (op.op == NOP_SWITCH)
+                op.SetCode(MakeOperation(op.op, static_cast<unsigned>(source == VAR_INT ? SwitchPath::Integer :
+                    source == VAR_STRING ? SwitchPath::Text : SwitchPath::Other)));
+            else
+                op.SetCode(MakeOperation(op.op, static_cast<unsigned>(source == VAR_INT ? ConvertPath::Integer :
+                    source == VAR_FLOAT ? ConvertPath::Real : source == VAR_BOOL ? ConvertPath::Boolean : ConvertPath::Text)));
+            continue;
+        }
+        if (op.op == NOP_STR_ADD)
+        {
+            const VAR_TYPE a = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
+            const VAR_TYPE b = SlotTypeOf(owners[i], op.n3, (f & L3) != 0);
+            const bool prepend = a != VAR_STRING;
+            const VAR_TYPE other = prepend ? a : b;
+            const auto path = other == VAR_INT ? (prepend ? ConcatPath::PrependInt : ConcatPath::AppendInt) :
+                other == VAR_FLOAT ? (prepend ? ConcatPath::PrependReal : ConcatPath::AppendReal) :
+                other == VAR_BOOL ? (prepend ? ConcatPath::PrependBool : ConcatPath::AppendBool) : ConcatPath::Strings;
+            op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
+            continue;
+        }
+        if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_READ_STATIC_STRING ||
+            op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2)
+        {
+            const VAR_TYPE owner = SlotTypeOf(owners[i], op.n1, (f & L1) != 0);
+            AccessPath path = AccessPath::List;
+            if (owner == VAR_LIST && SlotTypeOf(owners[i], op.n2, (f & L2) != 0) == VAR_STRING) path = AccessPath::Fields;
+            else if (owner == VAR_MAP) path = AccessPath::Map;
+            else if (owner == VAR_ARRAY) path = AccessPath::Array;
+            else if (owner >= VAR_VEC && owner <= VAR_VEC4)
+            {
+                const bool integer = op.op == NOP_CLT_MOV && SlotTypeOf(owners[i], op.n3, (f & L3) != 0) == VAR_INT;
+                path = static_cast<AccessPath>(static_cast<unsigned>(integer ? AccessPath::XYInt : AccessPath::XY) + owner - VAR_VEC);
+            }
+            else if (owner == VAR_FP_NATIVE)
+            {
+                path = AccessPath::Property;
+                properties.push_back({i, op.n2, op.n3, SlotTypeOf(owners[i], op.n3, (f & L3) != 0)});
+            }
+            op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;
         }
 		if (op.op == NOP_JMP_FOREACH)
@@ -1706,7 +1946,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 			// 컴파일러가 정한 반복 변수의 저장형으로 참조 대입과 단순 복사를 구분한다.
 			const auto scalar = [](VAR_TYPE t) { return t == VAR_INT || t == VAR_FLOAT || t == VAR_BOOL; };
 			const bool plain = scalar(SlotTypeOf(owners[i], op.n3, (f & L3) != 0));
-			ForEachPath path = ForEachPath::Generic;
+			ForEachPath path = ForEachPath::Text;
 			switch (SlotTypeOf(owners[i], op.n2, (f & L2) != 0))
 			{
 			case VAR_ARRAY: path = plain ? ForEachPath::ArrayScalar : ForEachPath::Array; break;
@@ -1715,6 +1955,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 					? ForEachPath::MapScalar : ForEachPath::Map;
 				break;
 			case VAR_LIST: path = plain ? ForEachPath::ListScalar : ForEachPath::List; break;
+            case VAR_SET: path = ForEachPath::Set; break;
 			default: break;
 			}
 			const int valueSlot = op.n3 + (path == ForEachPath::Map ? 1 : 0);
@@ -1727,10 +1968,10 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 		if (op.op == NOP_JMP_RANGE)
 		{
 			if ((size_t)(u16)op.n3 >= rangeJumps.size()) continue;
-			const ProgramRangeJump& range = rangeJumps[(u16)op.n3];
+			ProgramRangeJump& range = rangeJumps[(u16)op.n3];
 			const bool inside = op.Code() == OP_JMP_RANGE_INSIDE;
 			// 검사값과 두 경계가 모두 int이거나 모두 float이면 뷰와 타입 검사 없이 payload만 비교하는
-			// 런타임 opcode로 바꾼다. 섞인 타입은 기존 범용 경로에 남긴다.
+			// 런타임 opcode로 바꾼다. 섞인 타입도 각 피연산자의 표현을 범위 플래그에 기록한다.
 			const VAR_TYPE test = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
 			const VAR_TYPE lower = SlotTypeOf(owners[i], range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0);
 			const VAR_TYPE upper = SlotTypeOf(owners[i], range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0);
@@ -1742,6 +1983,12 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 			{
 				op.SetCode(inside ? NOP_RT_JMP_F64_RANGE_INSIDE : NOP_RT_JMP_F64_RANGE_OUTSIDE);
 			}
+            else
+            {
+                // 혼합 숫자 비교의 각 피연산자를 실수로 읽을지 정한다. 세 비트가 모두 0이면 문자열이다.
+                range.flags |= (test == VAR_FLOAT ? NEOS_RANGE_TEST_FLOAT : 0) |
+                    (lower == VAR_FLOAT ? NEOS_RANGE_LOWER_FLOAT : 0) | (upper == VAR_FLOAT ? NEOS_RANGE_UPPER_FLOAT : 0);
+            }
 			continue;
 		}
     }
@@ -2563,11 +2810,6 @@ CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param)
 		printf("\x1b[32m" "Compile Success. Code : %d bytes !!" "\x1b[0m" "\n", ar.GetBufferOffset());
 
 	CNeoVMProgram* program = CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err);
-	if (program && param.coreTypedIR)
-	{
-		try { program->BindCollectionLayouts(param.coreTypedIR->types); }
-		catch (...) { program->Release(); throw; }
-	}
 	return program;
 }
 

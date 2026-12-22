@@ -88,7 +88,10 @@ void Verify(bool debug)
         Check(bool(call) && call.invoke() == NeoScript::RunStatus::Completed && call.retInt() == expected,
             "retained capture state");
     }
-    ValuePtr callbacks = MakeCollection(*runtime, ValueKind::List, ArrayStorage::Int64, program);
+    NeoCore::TypeRegistry builderTypes;
+    auto builderDomain = std::make_shared<ValueDomain>();
+    ValuePtr callbacks = MakeTypedCollection(*runtime, ValueKind::List, builderDomain, builderTypes,
+        builderTypes.ListOf(builderTypes.FunctionOf(builderTypes.Int(), {})));
     Check(ValueAppend(callbacks, callback), "host-created closure collection");
     {
         NeoScript::Invocation call = CallFunction(*runtime, instance, ValueAt(callbacks, 0));
@@ -112,7 +115,8 @@ void Verify(bool debug)
     }
     runtime->DestroyInstance(peer);
     peerCallbacks.reset();
-    ValuePtr map = MakeCollection(*runtime, ValueKind::Map, ArrayStorage::Int64, program);
+    ValuePtr map = MakeTypedCollection(*runtime, ValueKind::Map, builderDomain, builderTypes,
+        builderTypes.MapOf(builderTypes.String(), builderTypes.ListOf(builderTypes.Int())));
     data = ValueData(); data.kind = ValueKind::String; data.text.assign("a\0b", 3);
     ValuePtr key = MakeValue(*runtime, data, program);
     Check(ValuePut(map, key, saved) && ValueContains(map, key), "map embedded-NUL key");
@@ -125,7 +129,7 @@ void Verify(bool debug)
         Check(ReadValue(entries[0].first, data) && data.text == std::string("a\0b", 3), "map snapshot retains exact key bytes");
         Check(!SnapshotMap(saved, entries) && entries.empty(), "map snapshot rejects a list");
     }
-    ValuePtr array = MakeCollection(*runtime, ValueKind::Array, ArrayStorage::Vector4, program);
+    ValuePtr array = MakeArray(*runtime, ArrayStorage::Vector4, program);
     Check(ValueResize(array, 2), "vector array resize");
     data = ValueData(); data.kind = ValueKind::Vector4; data.vector[0] = 1; data.vector[3] = 4;
     ValuePtr vector = MakeValue(*runtime, data, program);
@@ -137,7 +141,7 @@ void Verify(bool debug)
     const ArrayStorage storages[] = {ArrayStorage::Int64, ArrayStorage::Float64, ArrayStorage::Int32, ArrayStorage::Float32};
     for (ArrayStorage storage : storages)
     {
-        ValuePtr packed = MakeCollection(*runtime, ValueKind::Array, storage, program);
+        ValuePtr packed = MakeArray(*runtime, storage, program);
         // 이미 그 크기인 배열을 다시 맞추는 것은 성공이다(빈 배열의 0 맞추기 · 비우기 포함).
         Check(ValueResize(packed, 0) && ValueClear(packed) && ValueSize(packed) == 0, "empty array resize to zero");
         Check(ValueResize(packed, 3), "bulk array resize");

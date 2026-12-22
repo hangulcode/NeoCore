@@ -61,7 +61,7 @@ ValuePtr CaptureArgument(const NeoScript::CallContext& context, std::size_t inde
 ValuePtr CaptureResult(const NeoScript::Invocation& invocation, const std::shared_ptr<void>& lifetime);
 bool ReturnValue(NeoScript::CallContext& context, const ValuePtr& value);
 ValuePtr MakeValue(NeoScript::IRuntime& runtime, const ValueData& data, const std::shared_ptr<void>& lifetime);
-ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStorage storage, const std::shared_ptr<void>& lifetime);
+ValuePtr MakeArray(NeoScript::IRuntime& runtime, ArrayStorage storage, const std::shared_ptr<void>& lifetime);
 ValuePtr MakeTypedCollection(NeoScript::IRuntime& runtime, ValueKind kind, const std::shared_ptr<ValueDomain>& domain,
     const NeoCore::TypeRegistry& types, std::uint32_t type);
 bool ReadValue(const ValuePtr& value, ValueData& data);

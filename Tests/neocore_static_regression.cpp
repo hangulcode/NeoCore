@@ -182,6 +182,8 @@ static void CheckStringConcatenation(bool debug)
         "string Change(){saved=\"changed\";return \"right\";}\n"
         "export string Order(){saved=\"left\";return saved..Change()..\"|\"..saved;}\n"
         "export string Right(int x){return \"v\"..string(x);}\n"
+        "export string AppendTwice(int x){saved=\"abc\"..x;string other=saved;"
+        "saved=saved..x;saved=saved..x;return other..\"|\"..saved;}\n"
         "export string Left(int x){return string(x)..\"v\";}\n"
         "export string ImplicitRight(int x){return \"v\"..x;}\n"
         "export string ImplicitLeft(int x){return x..\"v\";}\n"
@@ -249,6 +251,9 @@ static void CheckStringConcatenation(bool debug)
         for (const auto n : integers)
         {
             const std::string digits = std::to_string(n);
+            const Result appended = program->Call("AppendTwice", {Scalar::Int(n)});
+            Check(appended.ok() && appended.value.asString() == "abc" + digits + "|abc" + digits + digits + digits,
+                "integer append preserves a global alias and then grows its private buffer");
             const Result left = program->Call("Left", {Scalar::Int(n)});
             const Result right = program->Call("Right", {Scalar::Int(n)});
             const Result both = program->Call("Both", {Scalar::Int(n), Scalar::Int(n)});

@@ -107,7 +107,7 @@ struct Parts
 bool ReturnFields(CNeoVMWorker* worker, const char* const* keys, const NS_INT* values, int count)
 {
     ValueRef result = worker->GetReturnVar();
-    worker->ResetVarType(result, VAR_MAP, count);
+    worker->Var_SetTable(result, worker->GetVM()->TableAlloc(count, MapLayout(VAR_STRING, VAR_INT)));
     for (int i = 0; i < count; ++i)
     {
         BoundaryValue key;

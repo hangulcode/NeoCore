@@ -477,8 +477,8 @@ public:
 };
 
 
-// 타입 바이트의 읽기 전용 표시. 뷰가 가리키는 바이트에 이 비트가 켜져 있으면 프로그램이 소유한 선언 타입
-// (고정 슬롯 표, 리터럴 셀)이라 SetType이 쓰지 않는다. 경계 값(BoundaryValue::_type)은 실제 태그만 담아
+// 타입 바이트의 읽기 전용 표시. 뷰가 가리키는 바이트에 이 비트가 켜져 있으면 공유하는 저장 표현
+// 식별자라 SetType이 쓰지 않는다. 경계 값(BoundaryValue::_type)은 실제 태그만 담아
 // 비트가 꺼져 있고, 거기에만 쓴다. VAR_TYPE의 실제 값은 모두 이 비트 아래에 있어야 한다.
 #define NEOS_TYPE_READONLY 0x80
 // 리터럴 타입으로 만든 뷰와 null 뷰가 가리키는 읽기 전용 셀. g_typeIdentity[t] == (t | NEOS_TYPE_READONLY).
@@ -493,7 +493,7 @@ extern const VAR_TYPE g_typeIdentity[NEOS_TYPE_READONLY];
 class ValueRef
 {
     VarInfo* value_ = nullptr;
-    // 타입 바이트. 경계 값이면 그 값의 _type, 고정 슬롯이면 워커가 든 읽기 전용 표의 원소, 리터럴·null 뷰면
+    // 타입 바이트. 경계 값이면 그 값의 _type, 고정 뷰와 리터럴·null 뷰면
     // g_typeIdentity의 셀이다. null 포인터가 되는 일은 없으므로 GetType은 value_를 보지 않고도 안전하다.
     VAR_TYPE* type_ = const_cast<VAR_TYPE*>(&g_typeIdentity[VAR_NONE]);
     static VAR_TYPE* ReadOnlyCell(VAR_TYPE type)
@@ -501,8 +501,6 @@ class ValueRef
         assert(static_cast<unsigned>(type) < NEOS_TYPE_READONLY);
         return const_cast<VAR_TYPE*>(&g_typeIdentity[static_cast<unsigned>(type)]);
     }
-    // 고정 뷰를 같은 선언 타입 바이트로 옮길 때만 쓴다.
-    ValueRef(VarInfo* value, VAR_TYPE* type, int) : value_(value), type_(type) {}
 public:
     ValueRef() {}
     ValueRef(std::nullptr_t) {}
@@ -510,9 +508,6 @@ public:
     ValueRef(const BoundaryValue* value) : ValueRef(const_cast<BoundaryValue*>(value)) {}
     // 리터럴 선언 타입. 읽기 전용 셀을 가리키므로 SetType은 계약 검사만 한다.
     ValueRef(VarInfo* value, VAR_TYPE type) : value_(value), type_(ReadOnlyCell(type)) {}
-    // 워커의 읽기 전용 선언 타입 표(m_pSlotTypes, m_pGlobalTypes)의 원소를 가리키는 고정 슬롯 뷰.
-    ValueRef(VarInfo* value, const VAR_TYPE* declared) : value_(value), type_(const_cast<VAR_TYPE*>(declared))
-    { assert(*declared & NEOS_TYPE_READONLY); }
     VarInfo* operator->() const { return value_; }
     VarInfo* Data() const { return value_; }
     NEOS_FORCEINLINE bool IsBoundary() const { return (*type_ & NEOS_TYPE_READONLY) == 0; }
@@ -524,9 +519,6 @@ public:
     bool operator>(ValueRef other) const { return value_ > other.value_; }
     bool operator<=(ValueRef other) const { return value_ <= other.value_; }
     bool operator>=(ValueRef other) const { return value_ >= other.value_; }
-    // 동적 컨테이너가 소유한 별도 태그 한 칸. 원소 이동은 반드시 소유자의 인덱싱을 거친다.
-    static ValueRef Tagged(VarInfo* data, VAR_TYPE* tag)
-    { assert((*tag & NEOS_TYPE_READONLY) == 0); return ValueRef(data, tag, 0); }
     ValueRef operator&() const { return *this; }
     // 이 두 값은 값 태그가 아니라 불변 배치표의 저장 표현 식별자다. 읽기 전용 비트 아래의 맨 위 번호를 쓴다.
     static VAR_TYPE CallableStorageType() { return static_cast<VAR_TYPE>(NEOS_TYPE_READONLY - 1); }

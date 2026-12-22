@@ -14,7 +14,7 @@ namespace NeoScript
 // 레코드는 길이와 해제할 필드가 고정이다. 네 칸을 넘을 때만 정확한 크기로 할당한다.
 void ListInfo::InitRecord()
 {
-	assert(_layout.record && !_tags && IsInlineBucket());
+	assert(_layout.record && IsInlineBucket());
 	const int count = static_cast<int>(_layout.record->fields.size());
 	const int cells = _layout.record->cells;
 	_plainRecord = _layout.record->owned.empty();
@@ -33,9 +33,7 @@ void ListInfo::Free()
 	if (!IsInlineBucket())
 	{
 		delete[] _Bucket;
-		delete[] _tags;
 	}
-	_tags = nullptr;
 	_Bucket = _inlineBucket;
 	_BucketCapa = 0;
 	_itemCount = 0;
@@ -91,23 +89,14 @@ void ListInfo::Reserve(int capa)
 
 	if (_BucketCapa >= capa) return;
 	if (FixedSize()) throw std::logic_error("cannot grow fixed storage");
-	// 두 할당이 모두 성공한 뒤에만 소유권을 넘긴다. 새 칸은 0 또는 null이다.
+	// 할당에 성공한 뒤에만 소유권을 넘긴다. 새 칸은 0 또는 null이다.
 	std::unique_ptr<VarInfo[]> values(new VarInfo[static_cast<size_t>(capa) * Stride()]);
-	std::unique_ptr<VAR_TYPE[]> tags;
-	if (_tags)
-	{
-		tags.reset(new VAR_TYPE[capa]);
-		std::copy_n(_tags, _itemCount, tags.get());
-		std::fill(tags.get() + _itemCount, tags.get() + capa, VAR_NONE);
-	}
 	std::copy_n(_Bucket, static_cast<size_t>(_itemCount) * Stride(), values.get());
 	if (!IsInlineBucket())
 	{
 		delete[] _Bucket;
-		delete[] _tags;
 	}
 	_Bucket = values.release();
-	_tags = tags.release();
 	_BucketCapa = capa;
 }
 bool ListInfo::GetValue(int idx, ValueRef pValue)
@@ -174,12 +163,6 @@ bool ListInfo::Insert(int idx, ValueRef pValue)
 	std::copy_n(DataAt(_itemCount - 1), width, tmp);
 	memmove(DataAt(idx + 1), DataAt(idx), sizeof(VarInfo) * width * count);
 	std::copy_n(tmp, width, DataAt(idx));
-	if (_tags)
-	{
-		const VAR_TYPE tag = _tags[_itemCount - 1];
-		memmove(_tags + idx + 1, _tags + idx, sizeof(VAR_TYPE) * count);
-		_tags[idx] = tag;
-	}
 	return true;
 }
 bool ListInfo::Remove(int idx)
@@ -191,7 +174,6 @@ bool ListInfo::Remove(int idx)
 	// own an extra reference and must be cleared without releasing it again.
 	const int count = _itemCount - idx - 1;
 	memmove(DataAt(idx), DataAt(idx + 1), sizeof(VarInfo) * Stride() * count);
-	if (_tags) memmove(_tags + idx, _tags + idx + 1, sizeof(VAR_TYPE) * count);
 	At(--_itemCount).ClearType();
 	_pVM->ForgetEmptyContainer(VAR_LIST, this);
 	++_mutationVersion;
@@ -208,7 +190,7 @@ bool ListInfo::InsertLast(ValueRef pValue)
 	{
 		const int capacity = _BucketCapa == 0 ? 2 :
 			_BucketCapa > INT32_MAX / 2 ? INT32_MAX : _BucketCapa * 2;
-		// 원본이 이 목록의 원소이면 재할당 전에 값과 태그를 빌려 둔다.
+		// 원본이 이 목록의 원소이면 재할당 전에 값을 보관한다.
 		saved = BoundaryValue(pValue);
 		pValue = &saved;
 		Reserve(capacity);

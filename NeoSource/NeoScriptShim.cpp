@@ -17,6 +17,7 @@
 #include "NeoVMList.h"
 #include "NeoVMProgram.h" // CNeoVMProgram::FindFunction (FindFunction 구현)
 #include "NeoVMWorker.h"  // INeoVMWorker inline Var_Set*/Var_Release 정의
+#include <stdexcept>
 #include "NeoArchive.h"   // CNArchive (CompileToBytecode: 소스→바이트코드)
 
 #include <atomic>
@@ -1600,8 +1601,44 @@ void CallContext::retInstanceGlobal(InstanceHandle instance, StringView name)
 }
 void CallContext::retVec3(float x, float y, float z) { CallContextImpl* c=Ctx(m_impl); c->worker->Var_SetVec3(CtxRetVar(c), x, y, z); }
 void CallContext::retVec4(float x, float y, float z, float w) { CallContextImpl* c=Ctx(m_impl); c->worker->Var_SetVec4(CtxRetVar(c), x, y, z, w); }
-MapBuilder CallContext::retMap() { CallContextImpl* c=Ctx(m_impl); ValueRef r=CtxRetVar(c); c->worker->ResetVarType(r, VAR_MAP); c->mapB.push_back(MapBuilderImpl{ c->worker, r->_tbl, c }); return NeoScriptInternal::mapB(&c->mapB.back()); }
-ListBuilder CallContext::retList() { CallContextImpl* c=Ctx(m_impl); ValueRef r=CtxRetVar(c); c->worker->ResetVarType(r, VAR_LIST); c->listB.push_back(ListBuilderImpl{ c->worker, r->_lst, c }); return NeoScriptInternal::listB(&c->listB.back()); }
+// 호스트도 생성 시점에 원소 선언을 제공한다. 저장할 때마다 태그를 붙이지 않는다.
+static VAR_TYPE BuilderStorage(ValueType element)
+{
+    switch (element)
+    {
+    case ValueType::Bool: return VAR_BOOL;
+    case ValueType::Int: return VAR_INT;
+    case ValueType::Float: return VAR_FLOAT;
+    case ValueType::String: return VAR_STRING;
+    case ValueType::Vec2: return VAR_VEC;
+    case ValueType::Vec3: return VAR_VEC3;
+    case ValueType::Vec4: return VAR_VEC4;
+    case ValueType::Map: return VAR_MAP;
+    case ValueType::List: return VAR_LIST;
+    case ValueType::Array: return VAR_ARRAY;
+    case ValueType::Set: return VAR_SET;
+    case ValueType::Function: return ValueRef::CallableStorageType();
+    case ValueType::Object: return VAR_FP_NATIVE;
+    default: throw std::invalid_argument("a builder requires a fixed element type");
+    }
+}
+
+static MapBuilder BeginMap(CallContextImpl* c, ValueRef dest, ValueType element)
+{
+    auto* worker = static_cast<CNeoVMWorker*>(c->worker);
+    worker->Var_SetTable(dest, worker->GetVM()->TableAlloc(0, MapLayout(VAR_STRING, BuilderStorage(element))));
+    c->mapB.push_back(MapBuilderImpl{worker, dest->_tbl, c});
+    return NeoScriptInternal::mapB(&c->mapB.back());
+}
+static ListBuilder BeginList(CallContextImpl* c, ValueRef dest, ValueType element)
+{
+    auto* worker = static_cast<CNeoVMWorker*>(c->worker);
+    worker->Var_SetList(dest, worker->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, BuilderStorage(element))));
+    c->listB.push_back(ListBuilderImpl{worker, dest->_lst, c});
+    return NeoScriptInternal::listB(&c->listB.back());
+}
+MapBuilder CallContext::retMap(ValueType element) { auto* c = Ctx(m_impl); return BeginMap(c, CtxRetVar(c), element); }
+ListBuilder CallContext::retList(ValueType element) { auto* c = Ctx(m_impl); return BeginList(c, CtxRetVar(c), element); }
 void CallContext::retObject(ObjectType type, void* userData) {
     CallContextImpl* c=Ctx(m_impl);
     const RegisteredObject* ro=static_cast<const RegisteredObject*>(NeoScriptInternal::objImpl(type));
@@ -1632,32 +1669,43 @@ void CallContext::fail(int32_t code, StringView message)
 // 해제돼도 영원히 회수되지 않는다. 스칼라(int/float/bool)는 alloc 타입이 아니라 해당 없음.
 // (Resource.LoadJson 처럼 키가 수만 개인 경로에서 그대로 수만 개 누수로 드러났다.)
 //==============================================================================
-static NEOS_FORCEINLINE ValueRef MapInsertKey(MapBuilderImpl* b, StringView key);
+static NEOS_FORCEINLINE ValueRef MapInsertKey(MapBuilderImpl* b, StringView key, VAR_TYPE type);
 void MapBuilder::setInt(StringView key, int64_t v)    { MapBuilderImpl* b=static_cast<MapBuilderImpl*>(m_impl); BoundaryValue it; b->w->Var_SetInt(&it, v);   b->map->Insert(std::string(key.data(),key.size()), &it); }
 void MapBuilder::setFloat(StringView key, double v)    { MapBuilderImpl* b=static_cast<MapBuilderImpl*>(m_impl); BoundaryValue it; b->w->Var_SetFloat(&it, v); b->map->Insert(std::string(key.data(),key.size()), &it); }
 void MapBuilder::setBool(StringView key, bool v)      { MapBuilderImpl* b=static_cast<MapBuilderImpl*>(m_impl); BoundaryValue it; b->w->Var_SetBool(&it, v);  b->map->Insert(std::string(key.data(),key.size()), &it); }
 void MapBuilder::setString(StringView key, StringView v) { MapBuilderImpl* b=static_cast<MapBuilderImpl*>(m_impl); BoundaryValue it; SetVarString(b->w, &it, v); b->map->Insert(std::string(key.data(),key.size()), &it); b->w->Var_Release(&it); }
-void MapBuilder::setVec2(StringView key, float x, float y) { auto* b=static_cast<MapBuilderImpl*>(m_impl); if (auto slot=MapInsertKey(b,key)) b->w->Var_SetVec2(slot,x,y); }
-void MapBuilder::setVec3(StringView key, float x, float y, float z) { auto* b=static_cast<MapBuilderImpl*>(m_impl); if (auto slot=MapInsertKey(b,key)) b->w->Var_SetVec3(slot,x,y,z); }
-void MapBuilder::setVec4(StringView key, float x, float y, float z, float w) { auto* b=static_cast<MapBuilderImpl*>(m_impl); if (auto slot=MapInsertKey(b,key)) b->w->Var_SetVec4(slot,x,y,z,w); }
+void MapBuilder::setVec2(StringView key, float x, float y) { auto* b=static_cast<MapBuilderImpl*>(m_impl); if (auto slot=MapInsertKey(b,key,VAR_VEC)) b->w->Var_SetVec2(slot,x,y); }
+void MapBuilder::setVec3(StringView key, float x, float y, float z) { auto* b=static_cast<MapBuilderImpl*>(m_impl); if (auto slot=MapInsertKey(b,key,VAR_VEC3)) b->w->Var_SetVec3(slot,x,y,z); }
+void MapBuilder::setVec4(StringView key, float x, float y, float z, float w) { auto* b=static_cast<MapBuilderImpl*>(m_impl); if (auto slot=MapInsertKey(b,key,VAR_VEC4)) b->w->Var_SetVec4(slot,x,y,z,w); }
 bool MapBuilder::setVec(StringView key, const float* data, int dimension)
 {
     if (!m_impl || !data || dimension < 2 || dimension > 4) return false;
-    auto* b=static_cast<MapBuilderImpl*>(m_impl); return WriteVecN(b->w,MapInsertKey(b,key),data,dimension);
+    auto* b=static_cast<MapBuilderImpl*>(m_impl); return WriteVecN(b->w,MapInsertKey(b,key,static_cast<VAR_TYPE>(VAR_VEC + dimension - 2)),data,dimension);
 }
-static NEOS_FORCEINLINE ValueRef MapInsertKey(MapBuilderImpl* b, StringView key)
+static NEOS_FORCEINLINE ValueRef MapInsertKey(MapBuilderImpl* b, StringView key, VAR_TYPE type)
 {
+    if (b->map->_layout.value != type) throw std::invalid_argument("map builder value type mismatch");
     BoundaryValue k; b->w->Var_SetStringA(&k, std::string(key.data(), key.size()));
     ValueRef slot = b->map->Insert(&k);
     b->w->Var_Release(&k);
     return slot;
 }
-MapBuilder MapBuilder::setMap(StringView key) { MapBuilderImpl* b=static_cast<MapBuilderImpl*>(m_impl); ValueRef slot=MapInsertKey(b, key); b->w->ResetVarType(slot, VAR_MAP); b->map->MarkContainerChild(); b->ctx->mapB.push_back(MapBuilderImpl{ b->w, slot->_tbl, b->ctx }); return NeoScriptInternal::mapB(&b->ctx->mapB.back()); }
-ListBuilder MapBuilder::setList(StringView key) { MapBuilderImpl* b=static_cast<MapBuilderImpl*>(m_impl); ValueRef slot=MapInsertKey(b, key); b->w->ResetVarType(slot, VAR_LIST); b->map->MarkContainerChild(); b->ctx->listB.push_back(ListBuilderImpl{ b->w, slot->_lst, b->ctx }); return NeoScriptInternal::listB(&b->ctx->listB.back()); }
+MapBuilder MapBuilder::setMap(StringView key, ValueType element)
+{
+    auto* b = static_cast<MapBuilderImpl*>(m_impl);
+    b->map->MarkContainerChild();
+    return BeginMap(b->ctx, MapInsertKey(b, key, VAR_MAP), element);
+}
+ListBuilder MapBuilder::setList(StringView key, ValueType element)
+{
+    auto* b = static_cast<MapBuilderImpl*>(m_impl);
+    b->map->MarkContainerChild();
+    return BeginList(b->ctx, MapInsertKey(b, key, VAR_LIST), element);
+}
 void MapBuilder::setObject(StringView key, ObjectType type, void* userData) {
     MapBuilderImpl* b=static_cast<MapBuilderImpl*>(m_impl);
     const RegisteredObject* ro=static_cast<const RegisteredObject*>(NeoScriptInternal::objImpl(type)); if(!ro) return;
-    ValueRef slot=MapInsertKey(b, key); b->w->ResetVarType(slot, VAR_FP_NATIVE);
+    ValueRef slot=MapInsertKey(b, key, VAR_FP_NATIVE); b->w->ResetVarType(slot, VAR_FP_NATIVE);
     RuntimeImpl* rt=static_cast<RuntimeImpl*>(b->ctx->runtime);
     auto bind=rt->AcquireNestedBinding(b->ctx->instance, ro, userData); if(!bind) return;
     NeoVMSystem::RegisterTableCallBack(slot, bind.get(), (ro->method)?&MethodTrampoline:nullptr, (ro->property)?&PropertyTrampoline:nullptr, ro, userData, bind);
@@ -1681,7 +1729,7 @@ bool ListBuilder::setVec(int index, const float* data, int dimension)
 {
     if (!m_impl || !data || dimension < 2 || dimension > 4) return false;
     auto* b=static_cast<ListBuilderImpl*>(m_impl); ValueRef value=b->list->GetValue(index);
-    return value && WriteVecN(b->w,value,data,dimension);
+    return value && b->list->_layout.element == VAR_VEC + dimension - 2 && WriteVecN(b->w,value,data,dimension);
 }
 void ListBuilder::pushVec2(float x, float y) { auto* b=static_cast<ListBuilderImpl*>(m_impl); BoundaryValue value; b->w->Var_SetVec2(&value,x,y); b->list->InsertLast(&value); b->w->Var_Release(&value); }
 void ListBuilder::pushVec4(float x, float y, float z, float w) { auto* b=static_cast<ListBuilderImpl*>(m_impl); BoundaryValue value; b->w->Var_SetVec4(&value,x,y,z,w); b->list->InsertLast(&value); b->w->Var_Release(&value); }
@@ -1689,13 +1737,28 @@ void ListBuilder::pushVec3(float x, float y, float z) { ListBuilderImpl* b=stati
 void ListBuilder::setInt(int index, int64_t v)    { ListBuilderImpl* b=static_cast<ListBuilderImpl*>(m_impl); BoundaryValue it; b->w->Var_SetInt(&it, v);   b->list->SetValue(index, &it); }
 void ListBuilder::setFloat(int index, double v)    { ListBuilderImpl* b=static_cast<ListBuilderImpl*>(m_impl); BoundaryValue it; b->w->Var_SetFloat(&it, v); b->list->SetValue(index, &it); }
 void ListBuilder::setString(int index, StringView v) { ListBuilderImpl* b=static_cast<ListBuilderImpl*>(m_impl); BoundaryValue it; SetVarString(b->w, &it, v); b->list->SetValue(index, &it); b->w->Var_Release(&it); }
-MapBuilder ListBuilder::pushMap()  { ListBuilderImpl* b=static_cast<ListBuilderImpl*>(m_impl); int idx=b->list->GetCount(); b->list->Resize(idx+1); ValueRef slot=b->list->GetValue(idx); b->w->ResetVarType(slot, VAR_MAP); b->list->MarkContainerChild(); b->ctx->mapB.push_back(MapBuilderImpl{ b->w, slot->_tbl, b->ctx }); return NeoScriptInternal::mapB(&b->ctx->mapB.back()); }
-ListBuilder ListBuilder::pushList(){ ListBuilderImpl* b=static_cast<ListBuilderImpl*>(m_impl); int idx=b->list->GetCount(); b->list->Resize(idx+1); ValueRef slot=b->list->GetValue(idx); b->w->ResetVarType(slot, VAR_LIST); b->list->MarkContainerChild(); b->ctx->listB.push_back(ListBuilderImpl{ b->w, slot->_lst, b->ctx }); return NeoScriptInternal::listB(&b->ctx->listB.back()); }
+static ValueRef AppendChild(ListBuilderImpl* b, VAR_TYPE type)
+{
+    if (b->list->_layout.element != type) throw std::invalid_argument("list builder element type mismatch");
+    const int index = b->list->GetCount();
+    b->list->Resize(index + 1);
+    b->list->MarkContainerChild();
+    return b->list->GetValue(index);
+}
+MapBuilder ListBuilder::pushMap(ValueType element)
+{
+    auto* b = static_cast<ListBuilderImpl*>(m_impl);
+    return BeginMap(b->ctx, AppendChild(b, VAR_MAP), element);
+}
+ListBuilder ListBuilder::pushList(ValueType element)
+{
+    auto* b = static_cast<ListBuilderImpl*>(m_impl);
+    return BeginList(b->ctx, AppendChild(b, VAR_LIST), element);
+}
 void ListBuilder::pushObject(ObjectType type, void* userData) {
     ListBuilderImpl* b=static_cast<ListBuilderImpl*>(m_impl);
     const RegisteredObject* ro=static_cast<const RegisteredObject*>(NeoScriptInternal::objImpl(type)); if(!ro) return;
-    int idx=b->list->GetCount(); b->list->Resize(idx+1);
-    ValueRef slot=b->list->GetValue(idx); b->w->ResetVarType(slot, VAR_FP_NATIVE);
+    ValueRef slot=AppendChild(b, VAR_FP_NATIVE); b->w->ResetVarType(slot, VAR_FP_NATIVE);
     RuntimeImpl* rt=static_cast<RuntimeImpl*>(b->ctx->runtime);
     auto bind=rt->AcquireNestedBinding(b->ctx->instance, ro, userData); if(!bind) return;
     NeoVMSystem::RegisterTableCallBack(slot, bind.get(), (ro->method)?&MethodTrampoline:nullptr, (ro->property)?&PropertyTrampoline:nullptr, ro, userData, bind);
@@ -2478,7 +2541,6 @@ bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHand
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
     NeoScript::ProgramRec* record = impl.resolveProgram(program);
     if (!record || !record->program) { error = "invalid NeoCore image program"; return false; }
-    record->program->BindCollectionLayouts(types);
     for (const auto& row : record->program->rowLayouts)
     {
         NeoScript::ScalarRowLayout expected;
@@ -2497,6 +2559,8 @@ bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHand
         if (field.kind != NeoCore::TypeKind::List || field.element != element)
         { error = "NeoCore image row list element does not match type metadata"; return false; }
     }
+    if (!record->program->ValidateCollectionLayouts(types))
+    { error = "NeoCore image collection layout does not match type metadata"; return false; }
     for (const auto& signature : signatures)
     {
         const int index = record->program->FindFunction(signature.first);

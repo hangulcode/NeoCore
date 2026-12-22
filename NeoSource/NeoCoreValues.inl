@@ -88,7 +88,7 @@ bool UsableFunction(const ValuePtr& value, NeoScript::INeoVMWorker* target = nul
             if ((target && target->GetWorkerID() != current->_closure->_ownerWorkerId) ||
                 !ValueAccess::WorkerAlive(*value->runtime, current->_closure->_ownerWorkerId)) return false;
             if (visited.insert(current->_closure).second)
-                for (size_t i = 0; i < current->_closure->CaptureCount(); ++i) pending.push_back(current->_closure->Capture(i));
+                for (size_t i = 0; i < current->_closure->CaptureCount(); ++i) pending.push_back(current->_closure->OwnedCapture(i));
             break;
         default: break;
         }
@@ -212,11 +212,10 @@ static ValuePtr AllocateCollection(NeoScript::IRuntime& runtime, ValueKind kind,
     return result;
 }
 
-ValuePtr MakeCollection(NeoScript::IRuntime& runtime, ValueKind kind, ArrayStorage storage,
+ValuePtr MakeArray(NeoScript::IRuntime& runtime, ArrayStorage storage,
     const std::shared_ptr<void>& lifetime)
 {
-    static const NeoScript::CollectionLayout tagged;
-    return AllocateCollection(runtime, kind, storage, lifetime, tagged, 0);
+    return AllocateCollection(runtime, ValueKind::Array, storage, lifetime, NeoScript::CollectionLayout(), 0);
 }
 
 ValuePtr MakeTypedCollection(NeoScript::IRuntime& runtime, ValueKind kind, const std::shared_ptr<ValueDomain>& domain,

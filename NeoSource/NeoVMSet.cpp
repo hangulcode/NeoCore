@@ -122,8 +122,7 @@ void SetInfo::ClearNode(SetNode& node)
 
 SetData* SetInfo::AllocNodeData()
 {
-	// 선언이 없는 호스트 값과 독립 이미지에만 원소별 태그가 필요하다.
-	if (_element == VAR_NONE) return new (_pVM->m_sPool_TaggedSetData.Receive()) TaggedSetData;
+
 	return new (_pVM->m_sPool_SetData.Receive()) SetData;
 }
 
@@ -137,16 +136,8 @@ void SetInfo::Clear()
 	_pVM->ForgetEmptyContainer(VAR_SET, this);
 }
 
-template<bool Tagged>
 NEOS_FORCEINLINE void SetInfo::Recycle(SetData* data, bool ownKey)
 {
-	if (Tagged)
-	{
-		auto* tagged = static_cast<TaggedSetData*>(data);
-		_pVM->Var_Release(ValueRef::Tagged(&data->key, &tagged->keyTag));
-		_pVM->m_sPool_TaggedSetData.Confer(tagged);
-		return;
-	}
 	if (ownKey) _pVM->Var_Release(ValueRef(&data->key, _element));
 	_pVM->m_sPool_SetData.Confer(data);
 }
@@ -154,12 +145,11 @@ NEOS_FORCEINLINE void SetInfo::Recycle(SetData* data, bool ownKey)
 void SetInfo::FreeNodeData(SetData* data)
 {
 	if (!data) return;
-	if (_element != VAR_NONE) Recycle<false>(data, PolicyOwns(PolicyOfType(_element)));
-	else Recycle<true>(data, true);
+	Recycle(data, PolicyOwns(PolicyOfType(_element)));
 }
 
 // 일괄 해제는 소유 정책을 버킷 순회 전에 결정한다. 숫자 슬롯은 풀에 바로 돌려준다.
-template<bool Tagged, bool OwnKey>
+template<bool OwnKey>
 void SetInfo::ReleaseEntries(bool clear)
 {
 	for (int i = 0; i < _BucketCapa; ++i)
@@ -168,15 +158,14 @@ void SetInfo::ReleaseEntries(bool clear)
 		if (!data) continue;
 		// 재사용할 버킷은 순환 참조를 끊기 전에 분리한다.
 		if (clear) ClearNode(_Bucket[i]);
-		Recycle<Tagged>(data, OwnKey);
+		Recycle(data, OwnKey);
 	}
 }
 
 void SetInfo::ReleaseEntries(bool clear)
 {
-	if (_element == VAR_NONE) return ReleaseEntries<true, true>(clear);
-	if (PolicyOwns(PolicyOfType(_element))) ReleaseEntries<false, true>(clear);
-	else ReleaseEntries<false, false>(clear);
+	if (PolicyOwns(PolicyOfType(_element))) ReleaseEntries<true>(clear);
+	else ReleaseEntries<false>(clear);
 }
 
 static bool SetKeyEquals(const SetInfo& owner, SetNode& node, ValueRef pKey, u32 hash)
@@ -222,7 +211,6 @@ int SetInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 		return SET_NODE_END;
 
 	const int main = (int)(hash & _HashBase);
-	if (_element != VAR_NONE)
 	{
 		if (_element == VAR_INT)
 			return pKey.GetType() == VAR_INT ? FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious) : SET_NODE_END;
@@ -394,8 +382,7 @@ bool SetInfo::Insert(ValueRef pKey)
 {
 	if (pKey.GetType() == VAR_NONE) return false;
 	// 빈 생성 목록에 타입 정보가 없으면 최초 삽입 시 딱 한 번 확정한다.
-	if (_inferElement && _element == VAR_NONE) _element = pKey.GetType();
-	if (_element != VAR_NONE && _element != pKey.GetType()) return false;
+	if (_element != pKey.GetType()) return false;
 	if (pKey.IsContainerType())
 		MarkContainerChild();
 

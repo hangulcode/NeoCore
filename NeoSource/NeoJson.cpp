@@ -427,43 +427,13 @@ struct Decoder {
         return list;
     }
 
-    // 타입 표가 없는 내부 호스트 호출만 태그가 있는 VM 객체를 만든다.
-    bool Untyped(yyjson_val* value, ValueRef out, const JsonPath& path, int depth) {
+    // 경계 스칼라는 목적지의 선언 없이도 표현된다. 컨테이너에는 고정 배치가 필요하다.
+    bool Scalar(yyjson_val* value, ValueRef out, const JsonPath& path) {
         if (yyjson_is_null(value)) return true;
         if (yyjson_is_bool(value)) { worker.Var_SetBool(out, yyjson_get_bool(value)); return true; }
         if (yyjson_is_num(value) || yyjson_is_raw(value)) return Number(value, out, path, false);
         if (yyjson_is_str(value)) return String(value, out, path);
-        if (++depth > 64) return result.Fail(path.Text(), "container depth exceeds 64");
-        if (yyjson_get_len(value) > static_cast<size_t>(INT32_MAX))
-            return result.Fail(path.Text(), "container exceeds VM index range");
-        const int size = static_cast<int>(yyjson_get_len(value));
-        size_t i, max;
-        yyjson_val *key, *item;
-        if (yyjson_is_arr(value)) {
-            auto* list = BeginList(out, size, ListLayout());
-            yyjson_arr_foreach(value, i, max, item) {
-                const ValueRef slot = list->At(list->_itemCount++);
-                if (!Untyped(item, slot, JsonPath(path, i), depth)) return false;
-                if (slot.IsContainerType()) list->MarkContainerChild();
-            }
-        } else {
-            HashReservation capacity(value);
-            auto* map = worker.GetVM()->TableAlloc(capacity.reserved);
-            worker.Var_SetTable(out, map);
-            yyjson_obj_foreach(value, i, max, key, item) {
-                const std::string name(yyjson_get_str(key), yyjson_get_len(key));
-                const JsonPath child(path, name);
-                if (name.find('\0') != std::string::npos) return result.Fail(child.Text(), "NUL in key");
-                HeldValue converted(worker), keyValue(worker);
-                if (!Untyped(item, &converted.value, child, depth)) return false;
-                worker.Var_SetStringA(&keyValue.value, name);
-                if (!preserveNullMembers && converted.value.GetType() == VAR_NONE) map->Remove(&keyValue.value);
-                else if (!map->Insert(&keyValue.value, &converted.value))
-                    return result.Fail(child.Text(), "could not store JSON object field");
-                capacity.Grow(map);
-            }
-        }
-        return true;
+        return result.Fail(path.Text(), "JSON collection requires a declared target type");
     }
 
     bool Vector(yyjson_val* value, ValueRef out, const JsonPath& path, TypeId type, Kind kind) {
@@ -733,7 +703,7 @@ bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
         const JsonPath path;
         if (target) {
             if (!decoder.CheckTree(root, path, 0) || !decoder.Typed(root, &decoded.value, path, target->root)) return false;
-        } else if (!decoder.Untyped(root, &decoded.value, path, 0)) return false;
+        } else if (!decoder.Scalar(root, &decoded.value, path)) return false;
         decoded.TransferTo(value);
         return true;
     } catch (const std::exception& error) { return result.Fail("$", error.what()); }

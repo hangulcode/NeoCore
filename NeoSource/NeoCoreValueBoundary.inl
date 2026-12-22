@@ -68,7 +68,7 @@ static NeoCoreBackend::ValuePtr NewCollection(NeoScript::IRuntime& runtime,
     default: throw std::invalid_argument("type is not a collection or struct");
     }
     NeoCoreBackend::ValuePtr result = kind == ValueKind::Array
-        ? NeoCoreBackend::MakeCollection(runtime,kind,storage,lifetime)
+        ? NeoCoreBackend::MakeArray(runtime,storage,lifetime)
         : NeoCoreBackend::MakeTypedCollection(runtime,kind,lifetime,types,type);
     if (!result) throw std::runtime_error("could not allocate typed value");
     return result;

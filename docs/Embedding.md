@@ -255,7 +255,7 @@ source. Reattach callbacks, resolvers, transports and current object IDs through
 options/bindings. The current image format requires the same host schema and
 registration order. Live pointers are never serialized. Images have corruption
 checks, not cryptographic authentication. The version 6 container must hold
-backend bytecode version `0178`. Each debug position is a source file and a
+backend bytecode version `0179`. Each debug position is a source file and a
 line within that file, not a line of the merged module bundle; a stored line of
 65,535 means that the line is unknown. Version 6 stores the variable name with
 each debug scope, because declarations that are never alive together can share

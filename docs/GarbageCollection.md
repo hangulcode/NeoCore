@@ -172,7 +172,6 @@ cleanup at the last reference.
    on its last release, even with deferred destruction enabled. The same
    rule covers inline records and records with a separate payload buffer.
    A string field requires release even when the string is currently null.
-   Tagged storage without a record descriptor keeps the general queue path.
    Completed graph work and pending destruction take turns when both are
    available. Children detached by a cycle sweep can also enter this queue.
    VM shutdown finishes committed groups and drains this queue before freeing
@@ -236,7 +235,7 @@ field across kinds to recover `GetCollectionStats().pendingDestruction`.
 | --- | --- |
 | `plainRecords` | Typed records with no owned fields, including vector and quaternion fields |
 | `ownedRecords` | Typed records with any owned field, including strings, collections and nested structs |
-| `lists` | Ordinary lists and tagged storage without a record layout |
+| `lists` | Ordinary lists with a fixed element layout |
 | `cells` | Cells for captured variables |
 | `maps`, `sets`, `closures` | Other containers eligible for deferred destruction |
 | `arrays`, `strings`, `nativeFunctions` | Arrays, string objects and native function or property objects |
@@ -350,7 +349,7 @@ removal, clearing and reuse.
 Record layouts hold a separate index list for potential cycle edges. Ownership
 cleanup still visits all owned fields. Fixed maps skip scalar columns and
 lists of records or other lists can scan their untagged pointers directly.
-Tagged storage, callable fields and closure captures remain traceable. Source
+Callable fields and closure captures remain traceable. Source
 and image regressions construct a record holding both a list and a callback
 capturing that list. Release CTest passed 96/96.
 

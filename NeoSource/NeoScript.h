@@ -168,6 +168,7 @@ enum class ValueType : uint8_t
     Array,
     Set,
     Function,
+    Object,
 };
 
 // system.array 의 원소 형식. ArrayView 의 raw pointer 는 이 값에 맞는 접근자에서만 얻는다.
@@ -246,8 +247,8 @@ public:
     void setInt(int index, int64_t v);
     void setFloat(int index, double v);
     void setString(int index, StringView v);
-    MapBuilder  pushMap();       // 중첩 map 원소
-    ListBuilder pushList();      // 중첩 list 원소
+    MapBuilder  pushMap(ValueType element);       // 중첩 map 원소
+    ListBuilder pushList(ValueType element);      // 중첩 list 원소
     // 바인딩된 네이티브 객체를 원소로 추가. type=RegisterObject 타입(공유 디스패처),
     // userData=이 인스턴스 포인터(스크립트가 그 객체 메서드/프로퍼티 호출 시 전달).
     void        pushObject(ObjectType type, void* userData);
@@ -269,8 +270,8 @@ public:
     void setVec4(StringView key, float x, float y, float z, float w);
     bool setVec(StringView key, const float* components, int dimension);
     bool setQuat(StringView key, const float wxyz[4]) { return setVec(key, wxyz, 4); }
-    MapBuilder  setMap(StringView key);   // 중첩 map
-    ListBuilder setList(StringView key);  // 중첩 list
+    MapBuilder  setMap(StringView key, ValueType element);   // 중첩 map
+    ListBuilder setList(StringView key, ValueType element);  // 중첩 list
     // 바인딩된 네이티브 객체를 값으로. type=RegisterObject 타입(공유 디스패처),
     // userData=이 인스턴스 포인터. (예: 물리 Raycast 반환 맵의 "Object" = 해당 GameObject)
     void        setObject(StringView key, ObjectType type, void* userData);
@@ -424,8 +425,8 @@ public:
     // [전이용] 다른 인스턴스의 export 전역변수를 현재 반환값으로(임의 타입). 구 GetExport 의 크로스워커
     // ReturnValue(otherWorker->GetVar(name)) 재현. 미존재면 None. GameObject.GetExport 전용.
     void        retInstanceGlobal(InstanceHandle instance, StringView name);
-    MapBuilder  retMap();    // 반환 슬롯에 map 조립
-    ListBuilder retList();   // 반환 슬롯에 list 조립
+    MapBuilder  retMap(ValueType element);    // 반환 슬롯에 map 조립
+    ListBuilder retList(ValueType element);   // 반환 슬롯에 list 조립
     // 반환 슬롯(프로퍼티 get 이면 그 슬롯)에 바인딩된 네이티브 객체를 넣는다.
     // 예: Scene.Find 가 GameObject 를 반환. userData=그 객체의 eventID.
     void        retObject(ObjectType type, void* userData);
@@ -888,10 +889,8 @@ void GetAllocStats(AllocStats& out);
 // 반환 컬렉션 빌드 (기존 _tbl->Insert 대체) — 전부 타입드 in-place, owning Value 없음.
 static bool NativeRaycast(NeoScript::CallContext& ctx)
 {
-    NeoScript::MapBuilder m = ctx.retMap();
-    m.setBool("Hit", true);
+    NeoScript::MapBuilder m = ctx.retMap(NeoScript::ValueType::Float);
     m.setFloat("Distance", 12.5f);
-    m.setVec3("Point", 1, 2, 3);
     return true;
 }
 

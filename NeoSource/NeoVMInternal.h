@@ -132,7 +132,14 @@ typedef u8	ArgFlag;
 #define NEOS_OP_REF_WRITE        NEOS_OP_MODIFIER
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER
 // 검증한 뒤 로더가 foreach 하위 비트에 넣는다. 저장 이미지의 하위 비트는 0이다.
-enum class ForEachPath : u8 { Generic, List, ListScalar, Array, ArrayScalar, Map, MapScalar };
+enum class ForEachPath : u8 { Text, List, ListScalar, Array, ArrayScalar, Map, MapScalar, Set };
+// 이미지에는 없고, 로더에서 피연산자가 확정된 명령에만 사용한다.
+enum class EqualityPath : u8 { Bool = 6, Bits, Text, Native, XY, XYZ, XYZW, IntFloat, FloatInt, Real };
+enum class ConvertPath : u8 { Text, Integer, Real, Boolean };
+enum class ReceiverPath : u8 { Text, Array, Map, List, Set, Native, Coroutine, Async, XY, XYZ, XYZW, Id, Integer, Real, Boolean };
+enum class ConcatPath : u8 { Strings, AppendInt, AppendReal, AppendBool, PrependInt, PrependReal, PrependBool };
+enum class AccessPath : u8 { List, Fields, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property };
+enum class SwitchPath : u8 { Other, Integer, Text };
 // 반복자 앞의 값이 두 슬롯이면 로더가 하위 코드의 빈 비트에 표시한다.
 constexpr u8 FOREACH_WIDE_VALUE = 8;
 
@@ -143,6 +150,10 @@ constexpr u8 FOREACH_WIDE_VALUE = 8;
 #define NEOS_RANGE_LOWER_INCLUSIVE	(1 << 2)
 #define NEOS_RANGE_UPPER_INCLUSIVE	(1 << 3)
 #define NEOS_RANGE_UPPER_FIRST		(1 << 4)
+// 혼합 범위 비교에서만 로더가 설정한다. 이미지에는 이 비트들이 없어야 한다.
+#define NEOS_RANGE_TEST_FLOAT		(1 << 5)
+#define NEOS_RANGE_LOWER_FLOAT		(1 << 6)
+#define NEOS_RANGE_UPPER_FLOAT		(1 << 7)
 
 enum eNOperation : OpType
 {
@@ -362,7 +373,8 @@ static const unsigned MOV_SUB_BOXED = 15;
 constexpr OperationCode OP_MOV_IMM_INT = MakeOperation(NOP_MOV, 12u);
 constexpr OperationCode OP_MOV_IMM_FLOAT = MakeOperation(NOP_MOV, 13u);
 
-// 로더만 연결 완료 표시를 붙인다. 저장된 이미지에서는 이 세부 코드를 허용하지 않는다.
+// 로더만 저장형이나 연결 완료를 표시한다. 저장된 이미지에서는 이 세부 코드를 허용하지 않는다.
+constexpr OperationCode OP_STR_ADD_INT = MakeOperation(NOP_STR_ADD, 1u);
 constexpr OperationCode OP_NATIVECALL_LINKED = MakeOperation(NOP_NATIVECALL, 1u);
 
 constexpr OperationCode OP_TABLE_ALLOC = MakeOperation(NOP_CLT_ALLOC, 0u);
@@ -664,11 +676,36 @@ inline eNOperation PairFirstRuntimeOpcode(const SVMOperation& op)
     }
 }
 
+bool RestoreProperty(SVMOperation& op, const CNeoVMProgram* program);
 bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program);
 
 inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = nullptr)
 {
+    if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_READ_STATIC_STRING ||
+        op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2) &&
+        (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Property))
+        return RestoreProperty(op, program);
     if (op.op == NOP_CLT_ALLOC && op.n23 < 0) return RestoreAllocation(op, program);
+    if ((op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE) &&
+        (op.argFlag & NEOS_OP_SUB_MASK) >= static_cast<unsigned>(EqualityPath::Bool))
+    {
+        op.SetCode(MakeOperation(op.op, (op.argFlag & NEOS_OP_COMPARE_INVERT) ? ComparisonOp::NotEqual : ComparisonOp::Equal));
+        op.argFlag &= ~NEOS_OP_COMPARE_INVERT;
+        return true;
+    }
+    if (IsCellOperation(op.op))
+    {
+        if (op.op == NOP_CELL_NEW) op.n3 = 0;
+        op.SetCode(op.op);
+        return true;
+    }
+    if ((op.op == NOP_SWITCH || op.op == NOP_SLEEP || op.op == NOP_TOINT || op.op == NOP_TOFLOAT ||
+        op.op == NOP_TOSTRING || op.op == NOP_STR_ADD || op.op == NOP_APICALL || op.op == NOP_FMOV2 ||
+        op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_READ_STATIC_STRING || op.op == NOP_CLT_WRITE_REF) && (op.argFlag & NEOS_OP_SUB_MASK))
+    {
+        op.SetCode(op.op);
+        return true;
+    }
     if (op.op == NOP_JMP_FOREACH && (op.argFlag & NEOS_OP_SUB_MASK))
     {
         op.SetCode(NOP_JMP_FOREACH);
@@ -942,7 +979,7 @@ struct AsyncResumeInfo
 };
 
 // 실행 스택은 태그 없는 payload 배열이다. 슬롯의 종류는 콜스택의 함수 번호와
-// 프로그램의 프레임 배치표(SFunctionTable::_slotTypes/_slotInfo)에서 찾는다.
+// 프로그램의 소유권 계획에서 찾는다.
 class ValueStack
 {
 public:
@@ -1163,10 +1200,39 @@ struct AsyncInfo : AllocBase
 	CycleState<AsyncInfo> _cycleState;
 };
 
+// 복사·해제 정책. 언어 타입이 아니라 VM이 슬롯 payload를 다루는 방식이다.
+// argFlag 하위 4비트(NEOS_OP_SUB_MASK)에 실리므로 16개 안에 들어야 한다.
+// Payload는 참조 카운트가 없는 8바이트 값, 나머지는 해제 경로가 다른 소유 참조다.
+enum class StoragePolicy : u8
+{
+    Payload = 0, String, Vec, Native, Array, Map, List, Set, Coroutine, Async, Module, Callable,
+    Boxed = 15 // 컴파일러가 종류를 정하지 못한 슬롯. 해제할 수 없으므로 디버그 빌드에서 검출한다.
+};
+static_assert(static_cast<unsigned>(StoragePolicy::Boxed) <= NEOS_OP_SUB_MASK, "Storage policies must fit the sub-operation");
+inline VAR_TYPE OwnedStorageType(StoragePolicy policy)
+{
+    switch (policy)
+    {
+    case StoragePolicy::String: return VAR_STRING;
+    case StoragePolicy::Native: return VAR_FP_NATIVE;
+    case StoragePolicy::Array: return VAR_ARRAY;
+    case StoragePolicy::Map: return VAR_MAP;
+    case StoragePolicy::List: return VAR_LIST;
+    case StoragePolicy::Set: return VAR_SET;
+    case StoragePolicy::Coroutine: return VAR_COROUTINE;
+    case StoragePolicy::Async: return VAR_ASYNC;
+    case StoragePolicy::Module: return VAR_MODULE;
+    case StoragePolicy::Callable: return ValueRef::CallableStorageType();
+    default: return VAR_NONE;
+    }
+}
+
 struct ClosureCaptureLayout
 {
     CellLayout cells;
-    std::vector<VAR_TYPE> types;
+    std::vector<StoragePolicy> policies;
+    std::vector<VAR_TYPE> debugTypes;
+    bool mayContainContainer = false;
     // 중첩 호출에서 동기화할 캡처 번호와 프레임 슬롯. 앞의 plainCount 개는 int·float·bool이라
     // 값만 복사하고, 나머지는 각 저장 타입의 복사 규칙을 따른다.
     struct MutableSlot { u16 capture; short slot; };
@@ -1189,8 +1255,13 @@ struct ClosureInfo : AllocBase
 	// 보관함(_captures)에 쓸 때마다 올리는 판 번호. 대기 중인 프레임은 자기가 게시한 뒤의 번호를 기억했다가,
 	// 복귀할 때 번호가 그대로면 그 사이에 같은 클로저가 다시 실행되지 않은 것이므로 캡처를 다시 읽지 않는다.
 	unsigned long long _boxVersion = 0;
-	size_t CaptureCount() const { return _captureLayout ? _captureLayout->types.size() : 0; }
-	ValueRef Capture(size_t index) { return ValueRef(_captures.data() + _captureLayout->cells[index], _captureLayout->types[index]); }
+	size_t CaptureCount() const { return _captureLayout ? _captureLayout->policies.size() : 0; }
+	VarInfo* Capture(size_t index) { return _captures.data() + _captureLayout->cells[index]; }
+	ValueRef OwnedCapture(size_t index) { return ValueRef(Capture(index), OwnedStorageType(_captureLayout->policies[index])); }
+	ValueRef DebugCapture(size_t index)
+	{
+		return _captureLayout->debugTypes.empty() ? OwnedCapture(index) : ValueRef(Capture(index), _captureLayout->debugTypes[index]);
+	}
 	CycleState<ClosureInfo> _cycleState;
 	ClosureInfo*	_livePrev = nullptr;
 	ClosureInfo*	_liveNext = nullptr;
@@ -1271,22 +1342,9 @@ NEOS_FORCEINLINE VarInfo* MapInfo::FindInternedString(StringInfo* pKeyStr)
 	if (_BucketCapa <= 0)
 		return nullptr;
 	const u32 hash = pKeyStr->_hash;
-	if (_layout.Fixed())
-	{
-		if (_layout.key != VAR_STRING) return nullptr;
-		const int index = FindFixedKeyIndex(_Bucket, hash & _HashBase, pKeyStr);
-		return index == MAP_NODE_END ? nullptr : std::addressof(_Bucket[index].data->value);
-	}
-	MapNode* node = _Bucket + (hash & _HashBase);
-	while (node->next != MAP_NODE_EMPTY)
-	{
-		if (node->hash == hash && static_cast<TaggedMapData*>(node->data)->keyTag == VAR_STRING && node->data->key._str == pKeyStr)
-			return std::addressof(node->data->value);
-		if (node->next == MAP_NODE_END)
-			break;
-		node = _Bucket + node->next;
-	}
-	return nullptr;
+	if (_layout.key != VAR_STRING) return nullptr;
+	const int index = FindFixedKeyIndex(_Bucket, hash & _HashBase, pKeyStr);
+	return index == MAP_NODE_END ? nullptr : std::addressof(_Bucket[index].data->value);
 }
 
 NEOS_FORCEINLINE ValueRef MapInfo::FindString(StringInfo* pKeyStr)
@@ -1300,7 +1358,7 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindString(StringInfo* pKeyStr)
 			return nullptr;
 	}
 	VarInfo* found = FindInternedString(pKeyStr);
-	return found ? ValueSlot(found) : ValueRef();
+	return found ? ValueRef(found, _layout.value) : ValueRef();
 }
 
 // 정수 키 전용 fast path. 문자열 키와 대칭 — 없으면 CltReadRare -> GetTableItem ->
@@ -1312,22 +1370,9 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindInt(NS_INT key)
 	if (_BucketCapa <= 0)
 		return nullptr;
 	const int main = HashIntegerKey(key) & _HashBase;
-	if (_layout.Fixed())
-	{
-		if (_layout.key != VAR_INT) return nullptr;
-		const int index = FindFixedKeyIndex(_Bucket, main, key);
-		return index == MAP_NODE_END ? ValueRef() : ValueRef(&_Bucket[index].data->value, _layout.value);
-	}
-	MapNode* node = _Bucket + main;
-	while (node->next != MAP_NODE_EMPTY)
-	{
-		if (static_cast<TaggedMapData*>(node->data)->keyTag == VAR_INT && node->data->key._int == key)
-			return Value(node->data);
-		if (node->next == MAP_NODE_END)
-			break;
-		node = _Bucket + node->next;
-	}
-	return nullptr;
+	if (_layout.key != VAR_INT) return nullptr;
+	const int index = FindFixedKeyIndex(_Bucket, main, key);
+	return index == MAP_NODE_END ? ValueRef() : ValueRef(&_Bucket[index].data->value, _layout.value);
 }
 
 
@@ -1484,9 +1529,9 @@ public:
 	// 어느 풀이든 완전히 빈 페이지가 있는가. 매 프레임 경로의 조기 반환용.
 	bool AnyEmptyPages() const
 	{
-		return m_sPool_TableData.HasEmptyPages() || m_sPool_WideMapData.HasEmptyPages() || m_sPool_TaggedMapData.HasEmptyPages() || m_sPool_TableInfo.HasEmptyPages()
+		return m_sPool_TableData.HasEmptyPages() || m_sPool_WideMapData.HasEmptyPages() || m_sPool_TableInfo.HasEmptyPages()
 			|| m_sPool_FunctionProperty.HasEmptyPages()
-			|| m_sPool_SetData.HasEmptyPages() || m_sPool_TaggedSetData.HasEmptyPages()
+			|| m_sPool_SetData.HasEmptyPages()
 			|| m_sPool_SetInfo.HasEmptyPages()
 			|| m_sPool_ListInfo.HasEmptyPages()
 			|| m_sPool_Array.HasEmptyPages()
@@ -1507,9 +1552,8 @@ public:
 	void GetAllocStats(SNeoVMAllocStats& outStats);
 	void Var_SetString(ValueRef d, const char* str);
 	void Var_SetStringA(ValueRef d, const std::string& str);
-	// 두 조각을 이은 새 문자열을 d에 넣는다. 조각은 d가 가리키는 문자열 안을 가리켜도 된다(완성 뒤에 해제한다).
-	// 조각별 UTF-8 글자 수는 바이트 한도를 확인한 뒤에 합산한다.
-	void Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, int leftChars,
+	// 완성한 뒤 호출자가 이전 값을 놓는다. 두 조각 중 어느 쪽이든 이전 버퍼를 빌릴 수 있다.
+	StringInfo* StringConcatAlloc(const char* left, size_t leftSize, int leftChars,
 		const char* right, size_t rightSize, int rightChars);
 	void Var_SetTable(ValueRef d, MapInfo* p);
 
@@ -1534,19 +1578,19 @@ public:
 	StringInfo* StringFind(StringInfo* pString) const;
 	void FreeString(ValueRef d);
 
-	MapInfo* TableAlloc(int cnt = 0, MapLayout layout = MapLayout());
+	MapInfo* TableAlloc(int cnt, MapLayout layout);
 	void FreeTable(MapInfo* tbl);
 	FunctionPropertyInfo* FunctionPropertyAlloc();
 	void FreeFunctionProperty(FunctionPropertyInfo* fp);
 
-	ListInfo* ListAlloc(int cnt = 0, const ListLayout& layout = ListLayout());
+	ListInfo* ListAlloc(int cnt, const ListLayout& layout);
 	void FreeList(ListInfo* tbl);
 	ArrayInfo* ArrayAlloc(NeoArrayElementType elementType, int count, const BoundaryValue& initialValue);
 	bool ArrayResize(ArrayInfo* array, int count);
 	void ArrayReserve(ArrayInfo* array, int capacity);
 	void FreeArray(ArrayInfo* array);
 
-	SetInfo* SetAlloc(VAR_TYPE element = VAR_NONE, bool inferElement = false);
+	SetInfo* SetAlloc(VAR_TYPE element);
 	void FreeSet(SetInfo* tbl);
 	void QueueContainerForDestroy(const BoundaryValue& value);
 	enum class ReleaseSource { Unknown, WorkerSlot };
@@ -1660,11 +1704,9 @@ public:
 	// (구조체 크기는 필드가 늘 때마다 바뀌므로 여기 적지 않는다. 필요하면 sizeof 로 확인할 것)
 	// MapNode/SetNode 자체는 컬렉션별 연속 배열에 있고, key/value는 안정 주소의 별도 풀에 둔다.
 	CNVMAllocPool < MapData, 256> m_sPool_TableData;
-	CNVMAllocPool< TaggedMapData, 256> m_sPool_TaggedMapData;
 	CNVMAllocPool< MapInfo, 64> m_sPool_TableInfo;
 	CNVMInstPool< FunctionPropertyInfo, 64> m_sPool_FunctionProperty;
 	CNVMAllocPool < SetData, 256> m_sPool_SetData;
-	CNVMAllocPool< TaggedSetData, 256> m_sPool_TaggedSetData;
 	CNVMAllocPool< SetInfo, 32> m_sPool_SetInfo;
 	CNVMAllocPool< ListInfo, 64> m_sPool_ListInfo;
 
@@ -1682,7 +1724,7 @@ public:
 	int m_iTrimPagesPerCall = 4;
 	// 라운드로빈 시작 풀. 앞쪽 풀이 예산을 독식해 뒤쪽이 굶는 것을 막는다.
 	int m_iTrimPoolCursor = 0;
-	static const int kTrimPoolCount = 13;
+	static const int kTrimPoolCount = 11;
 	size_t CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, int& pageBudget);
 	// 코루틴 컨텍스트는 공유 실행 컨텍스트 풀(_pExecPool)로 통합됨 → per-VM 풀 제거.
 

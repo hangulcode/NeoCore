@@ -448,8 +448,6 @@ size_t CNeoVM::CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, 
 	case 7:  return m_sPool_Array.Collect(now, holdMs, pageBudget);
 	case 8:  return m_sPool_Async.Collect(now, holdMs, pageBudget);
 	case 9:  return m_sPool_String.Collect(now, holdMs, pageBudget);
-	case 10: return m_sPool_TaggedMapData.Collect(now, holdMs, pageBudget);
-	case 11: return m_sPool_TaggedSetData.Collect(now, holdMs, pageBudget);
 	default: return m_sPool_Closure.Collect(now, holdMs, pageBudget);
 	}
 }
@@ -466,8 +464,6 @@ long long CNeoVM::PoolBytes() const
 	     + (long long)m_sPool_Array.ReservedBytes()
 	     + (long long)m_sPool_Async.ReservedBytes()
 	     + (long long)m_sPool_String.ReservedBytes()
-	     + (long long)m_sPool_TaggedMapData.ReservedBytes()
-	     + (long long)m_sPool_TaggedSetData.ReservedBytes()
 	     + (long long)m_sPool_Closure.ReservedBytes();
 	// _pExecPool 은 스레드별 공유(엔진 소유)라 여기서 세면 VM 수만큼 중복된다 → 자기가 직접 publish.
 }
@@ -604,7 +600,7 @@ void CNeoVM::Var_SetStringA(ValueRef d, const std::string& str)
 	d.SetType(VAR_STRING);
 	d->_str = value;
 }
-void CNeoVM::Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, int leftChars,
+StringInfo* CNeoVM::StringConcatAlloc(const char* left, size_t leftSize, int leftChars,
 	const char* right, size_t rightSize, int rightChars)
 {
 	const int chars = CheckedConcatChars(leftSize, leftChars, right, rightSize, rightChars);
@@ -613,7 +609,7 @@ void CNeoVM::Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, 
 	StringInfo* value = m_sPool_String.Receive();
 	value->_hash = 0;
 	value->_interned = false;
-	value->_refCount = 1;
+	value->_refCount = 0;
 	try
 	{
 		value->_str.reserve(leftSize + rightSize);
@@ -630,9 +626,7 @@ void CNeoVM::Var_SetStringConcat(ValueRef d, const char* left, size_t leftSize, 
 	value->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(value->_str);
 	++m_sAllocStats.strings;
 	++_objectStats.strings.created;
-	if (d.IsAllocType()) Var_Release(d);
-	d.SetType(VAR_STRING);
-	d->_str = value;
+	return value;
 }
 void CNeoVM::Var_SetTable(ValueRef d, MapInfo* p)
 {
@@ -722,7 +716,7 @@ void CNeoVM::FreeCoroutine(ValueRef d)
 	// yield 된 채 버려진 코루틴은 live ref 가 남아있어 정리하지 않으면 다른 VM 재사용 시 손상된다.
 	// 저장된 프레임 배치(콜스택·네이티브 기록·현재 프레임·호출 창)로 소유 슬롯을 찾아 해제하고
 	// 사용 구간을 비운다. 태그가 없으므로 슬롯을 훑어서는 참조를 찾을 수 없다.
-	ForEachContextFrameSlot(pCI, [this](VarInfo* slot, VAR_TYPE type) { Var_Release(ValueRef(slot, type)); });
+	ForEachContextFrameSlot(pCI, [this](VarInfo* slot, StoragePolicy policy) { Var_Release(ValueRef(slot, OwnedStorageType(policy))); });
 	{
 		int n = pCI->_info._iSP_Vars_Max2;
 		ValueStack& s = pCI->m_sVarStack;
@@ -1041,6 +1035,7 @@ void CNeoVM::FreeArray(ArrayInfo* array)
 }
 MapInfo* CNeoVM::TableAlloc(int cnt, MapLayout layout)
 {
+    if (!layout.Fixed() || IsWideVector(layout.key)) throw std::logic_error("fixed map layout required");
 	MapInfo* pTable = new (m_sPool_TableInfo.Receive()) MapInfo;
 	pTable->_layout = layout;
 	pTable->_pVM = this;
@@ -1116,14 +1111,14 @@ static NeoCore::ObjectCounts& ListCounts(NeoCore::ObjectStats& stats, const List
 
 ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
 {
+    if (layout.record ? layout.record->fields.size() != static_cast<size_t>(cnt) : layout.element == VAR_NONE)
+        throw std::logic_error("fixed list layout required");
 	ListInfo* pList = new (m_sPool_ListInfo.Receive()) ListInfo;
 	pList->_pVM = this;
 	pList->_refCount = 0;
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
-	// 독립 이미지나 필드 수가 다른 저장소에 선언 배치를 강제하지 않는다.
-	if (!layout.record || layout.record->fields.size() == static_cast<size_t>(cnt))
-		pList->_layout = layout;
+	pList->_layout = layout;
 	pList->_pIndexer = nullptr;
 	pList->InitInlineBucket();
 
@@ -1157,11 +1152,11 @@ void CNeoVM::FreeList(ListInfo* lst)
 	m_sPool_ListInfo.Confer(lst);
 	--m_sAllocStats.lists;
 }
-SetInfo* CNeoVM::SetAlloc(VAR_TYPE element, bool inferElement)
+SetInfo* CNeoVM::SetAlloc(VAR_TYPE element)
 {
+    if (element == VAR_NONE || IsWideVector(element)) throw std::logic_error("fixed set layout required");
 	SetInfo* pSet = new (m_sPool_SetInfo.Receive()) SetInfo;
 	pSet->_element = element;
-	pSet->_inferElement = inferElement;
 	pSet->_pVM = this;
 	pSet->_refCount = 0;
 	pSet->_cycleState.Init(pSet);
@@ -1250,7 +1245,14 @@ ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const
 	closure->_cycleState.Init(closure);
 	closure->_captures.clear();
 	closure->_captureLayout = layout;
-	closure->_captures.resize(layout->cells.Size());
+	try { closure->_captures.resize(layout->cells.Size()); }
+	catch (...)
+	{
+		closure->_captureLayout.reset();
+		m_sPool_Closure.Confer(closure);
+		throw;
+	}
+	closure->_cycleState._mayContainContainerChild = layout->mayContainContainer;
 	LiveList_Insert(_sClosureHead, closure);
 	++m_sAllocStats.closures;
 	++_objectStats.closures.created;
@@ -1267,7 +1269,7 @@ void CNeoVM::FreeClosure(ClosureInfo* closure)
 	closure->_cycleState._destroying = true;
 	LiveList_Remove(_sClosureHead, closure);
 	for (size_t i = 0; i < closure->CaptureCount(); ++i)
-		Var_Release(closure->Capture(i));
+		Var_Release(closure->OwnedCapture(i));
 	closure->_captures.clear();
 	closure->_captureLayout.reset();
 	closure->_pVM = nullptr;
@@ -1670,10 +1672,10 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 	{
 		CoroutineInfo* coroutine = source._cor;
 		_collectionStats.slots += 2 + coroutine->m_sClosureCallStack.size();
-		ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, VAR_TYPE type)
+		ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, StoragePolicy policy)
 		{
 			++_collectionStats.slots;
-			BoundaryValue value(ValueRef(slot, type));
+			BoundaryValue value(ValueRef(slot, OwnedStorageType(policy)));
 			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		});
 		BoundaryValue function = coroutine->_function;
@@ -1689,9 +1691,9 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 	case VAR_MODULE:
 	{
 		CNeoVMWorker* worker = (CNeoVMWorker*)source._module;
-		for (std::size_t i = 0; i < worker->m_sVarGlobal.size(); ++i)
+		for (const OwnedCell& owned : worker->_pProgram->globalOwned)
         {
-            BoundaryValue value(ValueRef(worker->m_sVarGlobal.data() + i, worker->_pProgram->globalTypes[i]));
+            BoundaryValue value(ValueRef(worker->m_pVarGlobal_Pointer + owned.offset, OwnedStorageType(owned.policy)));
 			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		}
 		break;
@@ -1710,7 +1712,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 		const size_t end = take(source._closure->CaptureCount());
 		for (size_t i = first; i < end; ++i)
         {
-            BoundaryValue value(source._closure->Capture(i));
+            BoundaryValue value(source._closure->OwnedCapture(i));
             if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
         }
 		break;
@@ -2168,9 +2170,9 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 		// 저장된 실행 창과 클로저 스택은 한 단위로 정리한다. 네이티브 루트를
 		// 만난 탐색은 예산을 풀어 이 경로가 프레임 경계에서 중단되지 않게 한다.
 		CoroutineInfo* coroutine = owner._cor;
-		ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, VAR_TYPE type)
+		ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, StoragePolicy policy)
 		{
-			BoundaryValue value(ValueRef(slot, type));
+			BoundaryValue value(ValueRef(slot, OwnedStorageType(policy)));
 			Var_Release(&value);
 			slot->_int = 0;
 		});
@@ -2203,7 +2205,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 		ClosureInfo* closure = owner._closure;
 		const size_t count = ReleaseSlots(owner);
 		const size_t end = endOfSlice(count);
-		for (; cursor < end; ++cursor) Var_Release(closure->Capture(cursor));
+		for (; cursor < end; ++cursor) Var_Release(closure->OwnedCapture(cursor));
 		if (cursor < count) return false;
 		closure->_captures.clear();
 		break;

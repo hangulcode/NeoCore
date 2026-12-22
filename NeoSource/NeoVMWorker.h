@@ -1,4 +1,6 @@
 ﻿#pragma once
+#include "NeoNumberFormat.h"
+#include <cstring>
 
 #include <atomic>
 #include <cassert>
@@ -204,12 +206,12 @@ private:
 	// switch table 은 Program 소유(읽기 전용 공유). 매칭 실패/지원 외 타입이면 default offset
 	// 을 돌려주는 것이 정상 동작이다. n1 은 short 저장이지만 인덱스는 부호 없이 해석한다(0~65535).
 	// 테이블 인덱스가 범위를 벗어나는 건 손상된 이미지/VM 버그뿐이므로 호출측에서 에러 처리한다.
-	NEOS_FORCEINLINE bool TryGetSwitchJumpOffset(u16 tableIndex, ValueRef pKey, int& outOffset) const
+	NEOS_FORCEINLINE bool TryGetSwitchJumpOffset(u16 tableIndex, const VarInfo* pKey, SwitchPath path, int& outOffset) const
 	{
 		const std::vector<ProgramSwitchTable>& t = _pProgram->switchTables;
 		if ((size_t)tableIndex >= t.size())
 			return false;
-		outOffset = t[tableIndex].Find(pKey);
+		outOffset = t[tableIndex].Find(pKey, path);
 		return true;
 	}
 	// 검사값과 두 경계가 모두 같은 숫자 타입인 범위 점프(로드 시 선택). 뷰와 타입 검사 없이 payload만
@@ -237,46 +239,48 @@ private:
 	NEOS_FORCEINLINE bool IsRangeInside(const SVMOperation& op)
 	{
 		const ProgramRangeJump& range = _pProgram->rangeJumps[(u16)op.n3];
-		ValueRef test = GetVarPtr2(op);
-		ValueRef lower = (range.flags & NEOS_RANGE_LOWER_LOCAL)
-			? GetVarPtr_L(range.lower) : GetVarPtr_G(range.lower);
-		ValueRef upper = (range.flags & NEOS_RANGE_UPPER_LOCAL)
-			? GetVarPtr_L(range.upper) : GetVarPtr_G(range.upper);
-
-		const bool lowerInclusive = (range.flags & NEOS_RANGE_LOWER_INCLUSIVE) != 0;
-		const bool upperInclusive = (range.flags & NEOS_RANGE_UPPER_INCLUSIVE) != 0;
-		const bool upperFirst = (range.flags & NEOS_RANGE_UPPER_FIRST) != 0;
-		// 세 피연산자가 모두 float 이면 CompareGR/GE 의 타입 분기와 중간 에러 검사 없이 _float 를 바로 비교한다
-		// (파티클 류 범위 검사의 거의 전부). 비교식은 아래 일반 경로와 같게 두어 NaN 결과도 같고, float 끼리는
-		// 에러가 없어 upperFirst 순서가 결과에 영향을 주지 않는다. int 변환을 섞으면 선택 코드가 오히려 느려 넣지 않는다.
-		if (test.GetType() == VAR_FLOAT && lower.GetType() == VAR_FLOAT && upper.GetType() == VAR_FLOAT)
-		{
-			const NS_FLOAT v = test->_float, lo = lower->_float, hi = upper->_float;
-			if (negateOutside)
-				return !((lowerInclusive ? lo > v : lo >= v) || (upperInclusive ? v > hi : v >= hi));
-			return (lowerInclusive ? v >= lo : v > lo) && (upperInclusive ? hi >= v : hi > v);
-		}
+        VarInfo* test = GetVarRaw2(op);
+        VarInfo* lower = (range.flags & NEOS_RANGE_LOWER_LOCAL) ? GetVarRaw_L(range.lower) : GetVarRaw_G(range.lower);
+        VarInfo* upper = (range.flags & NEOS_RANGE_UPPER_LOCAL) ? GetVarRaw_L(range.upper) : GetVarRaw_G(range.upper);
+        const bool lowerInclusive = (range.flags & NEOS_RANGE_LOWER_INCLUSIVE) != 0;
+        const bool upperInclusive = (range.flags & NEOS_RANGE_UPPER_INCLUSIVE) != 0;
+        const bool upperFirst = (range.flags & NEOS_RANGE_UPPER_FIRST) != 0;
+        if (range.flags & 0xe0)
+        {
+            // 두 정수끼리 비교하는 쪽은 53비트를 넘는 정밀도까지 보존한다.
+            const bool real = (range.flags & NEOS_RANGE_TEST_FLOAT) != 0;
+            const NS_FLOAT x = real ? test->_float : static_cast<NS_FLOAT>(test->_int);
+            const NS_FLOAT lo = range.flags & NEOS_RANGE_LOWER_FLOAT ? lower->_float : static_cast<NS_FLOAT>(lower->_int);
+            const NS_FLOAT hi = range.flags & NEOS_RANGE_UPPER_FLOAT ? upper->_float : static_cast<NS_FLOAT>(upper->_int);
+            const bool above = !real && !(range.flags & NEOS_RANGE_LOWER_FLOAT)
+                ? (lowerInclusive ? test->_int >= lower->_int : test->_int > lower->_int)
+                : negateOutside ? !(lowerInclusive ? lo > x : lo >= x) : (lowerInclusive ? x >= lo : x > lo);
+            const bool below = !real && !(range.flags & NEOS_RANGE_UPPER_FLOAT)
+                ? (upperInclusive ? upper->_int >= test->_int : upper->_int > test->_int)
+                : negateOutside ? !(upperInclusive ? x > hi : x >= hi) : (upperInclusive ? hi >= x : hi > x);
+            return above && below;
+        }
 		// OR ranges require !(x < lower || x > upper), not x >= lower &&
 		// x <= upper: those differ for unordered (NaN) operands.
 		if (negateOutside)
 		{
 			if (upperFirst)
 			{
-				if (upperInclusive ? CompareGR(test, upper) : CompareGE(test, upper)) return false;
+				if (upperInclusive ? TextOrder(test, upper, false) : TextOrder(test, upper, true)) return false;
 				if (IsErrorTrap()) return false;
-				return !(lowerInclusive ? CompareGR(lower, test, true) : CompareGE(lower, test, true));
+				return !(lowerInclusive ? TextOrder(lower, test, false, true) : TextOrder(lower, test, true, true));
 			}
-			if (lowerInclusive ? CompareGR(lower, test, true) : CompareGE(lower, test, true)) return false;
+			if (lowerInclusive ? TextOrder(lower, test, false, true) : TextOrder(lower, test, true, true)) return false;
 			if (IsErrorTrap()) return false;
-			return !(upperInclusive ? CompareGR(test, upper) : CompareGE(test, upper));
+			return !(upperInclusive ? TextOrder(test, upper, false) : TextOrder(test, upper, true));
 		}
 		if (upperFirst)
 		{
-			if (!(upperInclusive ? CompareGE(upper, test, true) : CompareGR(upper, test, true))) return false;
-			return lowerInclusive ? CompareGE(test, lower) : CompareGR(test, lower);
+			if (!(upperInclusive ? TextOrder(upper, test, true, true) : TextOrder(upper, test, false, true))) return false;
+			return lowerInclusive ? TextOrder(test, lower, true) : TextOrder(test, lower, false);
 		}
-		if (!(lowerInclusive ? CompareGE(test, lower) : CompareGR(test, lower))) return false;
-		return upperInclusive ? CompareGE(upper, test, true) : CompareGR(upper, test, true);
+		if (!(lowerInclusive ? TextOrder(test, lower, true) : TextOrder(test, lower, false))) return false;
+		return upperInclusive ? TextOrder(upper, test, true, true) : TextOrder(upper, test, false, true);
 	}
 	NEOS_FORCEINLINE const std::vector<debug_info>& DebugData() const { return _pProgram->debugData; }
 
@@ -294,8 +298,8 @@ private:
 	// 넘치면 에러를 낼 뿐 늘리지 않는다) 베이스가 바뀔 때만 갱신하면 된다.
 	int						m_iVarStackSize;
 	VarInfo*				m_pVarStack_Pointer;
-	// 현재 프레임 함수의 기록과 슬롯 타입 표. SelectFunction이 _functionIndex와 함께 바꾼다.
-	// 종류가 필요한 범용 명령만 타입 표를 읽고, 타입별 명령은 payload만 다룬다.
+	// 현재 프레임 함수의 기록. SelectFunction이 _functionIndex와 함께 바꾼다.
+	// 실행 명령은 로더가 선택한 연산으로 payload만 다룬다.
 	// 반환·호출 계획 선택은 함수 기록 포인터를 바로 읽어 함수 표 색인을 피한다.
 	const SFunctionTable*	m_pFunction = nullptr;
 	struct WorkerProfile;
@@ -306,16 +310,12 @@ private:
 	void ProfileRunBegin();
 	void ProfileRunEnd();
 	class ProfileRunScope;
-	const VAR_TYPE*			m_pSlotTypes = nullptr;
-	const VAR_TYPE*			m_pGlobalTypes = nullptr;
 	// 일반 루프는 검사 자체를 제거하고 공용 루프만 전달받은 프로파일 설정을 확인한다.
 	template<bool CHECK_PROFILE>
 	NEOS_FORCEINLINE void SelectFunction(int index, const SFunctionTable& fun, int frameBase = -1, bool profileEnabled = false)
 	{
 		_functionIndex = index;
 		m_pFunction = &fun;
-		// 뷰가 원소를 바로 가리키므로 읽기 전용 비트가 든 사본을 든다. SlotType_L이 비트를 벗긴다.
-		m_pSlotTypes = fun.cellTypes.ReadOnlyData();
 		if (CHECK_PROFILE && profileEnabled) ProfileRefresh(frameBase);
 	}
 	template<bool CHECK_PROFILE>
@@ -331,7 +331,7 @@ private:
 	NEOS_FORCEINLINE void RestoreFrameTables()
 	{
 		if (_functionIndex >= 0) SelectFunction(_functionIndex);
-		else { m_pFunction = nullptr; m_pSlotTypes = nullptr; }
+		else m_pFunction = nullptr;
 	}
 	NEOS_FORCEINLINE const SFunctionTable& CurrentFunction() const { return *m_pFunction; }
 
@@ -420,17 +420,6 @@ private:
     }
     template <VAR_TYPE Type> void ReleaseKnownStorage(CNeoVM* vm, VarInfo* value);
     template <VAR_TYPE Type> void CopyKnownStorage(CNeoVM* vm, VarInfo* target, const VarInfo* source);
-    // 호출 계획의 반환 타입. 네이티브와 호스트가 반환 슬롯을 읽고 쓸 때 쓴다.
-    NEOS_FORCEINLINE VAR_TYPE PlanType(int index) const
-    {
-        if (_activePlan == nullptr || index < 0 || index >= static_cast<int>(_activePlan->types.size())) return VAR_NONE;
-        return _activePlan->types[index];
-    }
-    NEOS_FORCEINLINE StoragePolicy PlanPolicy(int index) const
-    {
-        if (_activePlan == nullptr || index < 0 || index >= static_cast<int>(_activePlan->policies.size())) return StoragePolicy::Boxed;
-        return static_cast<StoragePolicy>(_activePlan->policies[index]);
-    }
 	void    UnwindActiveClosures();                    // return을 거치지 않는 error/cancel 정리
 	void    ReleaseExecution();                        // 최상위 실행 컨텍스트를 풀로 반납
 	int     RunSettle(bool retainCompletedResult = false);                                // Run() 후 완료/정지/에러 판정 (NeoExecStatus)
@@ -532,20 +521,6 @@ private:
 		third = GetVarRaw3(OP);
 	}
 
-	// 피연산자의 선언 타입·정책. 종류가 필요한 범용 명령만 배치표를 읽는다.
-	NEOS_FORCEINLINE VAR_TYPE SlotType_G(short n) const { return static_cast<VAR_TYPE>(m_pGlobalTypes[n] & ~NEOS_TYPE_READONLY); }
-	NEOS_FORCEINLINE StoragePolicy SlotPolicy_L(short n) const { return PolicyOfType(m_pFunction->cellTypes[n]); }
-	NEOS_FORCEINLINE StoragePolicy SlotPolicy_G(short n) const { return PolicyOfType(SlotType_G(n)); }
-	NEOS_FORCEINLINE StoragePolicy SlotPolicy1(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N1_LOCAL) ? SlotPolicy_L(OP.n1) : SlotPolicy_G(OP.n1); }
-	NEOS_FORCEINLINE StoragePolicy SlotPolicy3(const SVMOperation& OP) const { return (OP.argFlag & NEOS_ARG_N3_LOCAL) ? SlotPolicy_L(OP.n3) : SlotPolicy_G(OP.n3); }
-	// 경계 API(컬렉션·네이티브·변환)로 넘길 때만 선언 타입을 붙인 뷰를 만든다. 뷰는 읽기 전용 표의 원소를
-	// 직접 가리키므로 타입 바이트를 복사하지 않고, SetType은 그 비트를 보고 쓰기를 거른다.
-	NEOS_FORCEINLINE ValueRef GetVarPtr_L(short n) { return ValueRef(m_pVarStack_Pointer + n, m_pSlotTypes + n); }
-	NEOS_FORCEINLINE ValueRef GetVarPtr_G(short n) { return ValueRef(m_pVarGlobal_Pointer + n, m_pGlobalTypes + n); }
-	NEOS_FORCEINLINE ValueRef GetVarPtr1(const SVMOperation& OP) { return (OP.argFlag & NEOS_ARG_N1_LOCAL) ? GetVarPtr_L(OP.n1) : GetVarPtr_G(OP.n1); }
-	NEOS_FORCEINLINE ValueRef GetVarPtr2(const SVMOperation& OP) { return (OP.argFlag & NEOS_ARG_N2_LOCAL) ? GetVarPtr_L(OP.n2) : GetVarPtr_G(OP.n2); }
-	NEOS_FORCEINLINE ValueRef GetVarPtr3(const SVMOperation& OP) { return (OP.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarPtr_L(OP.n3) : GetVarPtr_G(OP.n3); }
-
 	NEOS_FORCEINLINE void SetStackPointer(int n) { m_pVarStack_Pointer = m_pVarStackData + n; }
 	// base부터 lastOffset까지(반환값 슬롯은 offset 0) 접근 가능한지 확인한다.
 	bool EnsureStackRange(int base, int lastOffset);
@@ -587,27 +562,15 @@ public:
 private:
 
 	// 숫자 저장. 컴파일러가 목적지를 숫자 슬롯으로 확정했으므로 payload만 쓴다.
-	// 경계 뷰 버전은 태그 있는 값(컬렉션 원소·네이티브)용이다.
 	NEOS_FORCEINLINE void StoreNumberInt(VarInfo* r, NS_INT v) { r->_int = v; }
 	NEOS_FORCEINLINE void StoreNumberFloat(VarInfo* r, NS_FLOAT v) { r->_float = v; }
 	NEOS_FORCEINLINE void StoreNumberBool(VarInfo* r, bool v) { r->_int = 0; r->_bl = v; }
-	void StoreNumberInt(ValueRef r, NS_INT v);
-	void StoreNumberFloat(ValueRef r, NS_FLOAT v);
-	void StoreNumberBool(ValueRef r, bool v);
-	NEOS_NOINLINE void ReleaseBeforeNumber(ValueRef r);
 	bool CheckIntegerDivision(NS_INT dividend, NS_INT divisor);
 	bool CheckIntegerDivisionOverflow(NS_INT dividend);
 	bool CheckShiftCount(NS_INT count);
 
 
-	bool CompareEQ(ValueRef v1, ValueRef v2);
-	bool CompareGR(ValueRef v1, ValueRef v2, bool reverseDiagnostic = false);
-	bool CompareGE(ValueRef v1, ValueRef v2, bool reverseDiagnostic = false);
-	// 숫자 외 비교는 interpreter switch 안에 복제하지 않는다. 문자열/벡터/오류 처리는
-	// 드문 경로라 noinline으로 두어 숫자 비교 opcode의 기계 코드가 안정적으로 유지된다.
-	NEOS_NOINLINE bool CompareEQRare(ValueRef v1, ValueRef v2);
-	NEOS_NOINLINE bool CompareGRRare(ValueRef v1, ValueRef v2, bool reverseDiagnostic);
-	NEOS_NOINLINE bool CompareGERare(ValueRef v1, ValueRef v2, bool reverseDiagnostic);
+    bool TextOrder(VarInfo* a, VarInfo* b, bool inclusive, bool reverse = false);
 	bool For(VarInfo* v1);
 	bool ForRare(VarInfo* v1, NS_INT step);   // step != 1 (일반 양수 스텝·역방향·0) — For 의 인라인 본문을 step==1 로만 유지
 	// bTwoVar: foreach(var k, v in ...) 형태(컴파일러가 op argFlag 로 전달).
@@ -615,8 +578,8 @@ private:
 	// pKey/pValue는 선언 타입을 붙인 슬롯 뷰다. 반복자·버전 슬롯은 pKey 뒤 두 payload다.
 	bool ForEach(const SVMOperation& op);
 	// string/set 순회와 미지원 타입. 본문이 커서 디스패치 루프 밖으로 뺀다.
-	bool ForEachRare(ValueRef v1, ValueRef pKey, bool bTwoVar);
-	int Sleep(int iTimeout, ValueRef v1);
+	bool ForEachRare(ForEachPath path, VarInfo* collection, VarInfo* key, bool pair);
+	int Sleep(int iTimeout, const VarInfo* v1, ConvertPath path);
 	// pReturnValue: 결과를 받을 슬롯. nullptr이고 keepResult면 뒤따르는 MOV가 창 0번에서 가져간다.
 	void Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue = nullptr, bool keepResult = true);
 	template<bool CHECK_PROFILE>
@@ -647,22 +610,10 @@ private:
     bool FinishPropertyTransfer(int argSP_Vars);
 
 	static std::string ToString(ValueRef v1);
-	void ConvertToIntSlow(VarInfo* dst, ValueRef src);
-	void ConvertToFloatSlow(VarInfo* dst, ValueRef src);
+	void ConvertToIntSlow(VarInfo* dst, const StringInfo* src);
+	void ConvertToFloatSlow(VarInfo* dst, const StringInfo* src);
 
-	void CltInsert(ValueRef pClt, ValueRef pArray, ValueRef pValue, const SVMOperation* write = nullptr);
-	void CommitRefVector(ValueRef value);
-	void CltInsertRare(ValueRef pClt, ValueRef pArray, ValueRef pValue);
-	void CltInsert(ValueRef pClt, int array, ValueRef v);
-	void CltInsert(ValueRef pClt, ValueRef pArray, NS_INT v);
-	void CltInsert(ValueRef pClt, NS_INT key, NS_INT v);
-	void CltRead(ValueRef pClt, ValueRef pArray, ValueRef pValue);
-	void CltReadRare(ValueRef pClt, ValueRef pArray, ValueRef pValue);
 	void SetArrayAssignError(ArrayInfo* array, ValueRef value);
-	void TableRemove(ValueRef pTable, ValueRef pArray);
-	ValueRef GetTableItem(ValueRef pTable, ValueRef pArray);
-
-
 	bool ChangeNumber(ValueRef p);
 
 
@@ -709,7 +660,7 @@ public:
 		int idx = _pProgram->FindGlobalVar(name);
 		if (!_pProgram->IsGlobalVariable(idx))
 			return nullptr;
-		return GetVarPtr_G(static_cast<short>(_pProgram->GlobalCell(idx)));
+		return ValueRef(m_pVarGlobal_Pointer + _pProgram->GlobalCell(idx), _pProgram->GlobalDeclaration(idx));
 	}
 
 	ValueRef testCall(int iFID, const BoundaryValue* args, int argc);

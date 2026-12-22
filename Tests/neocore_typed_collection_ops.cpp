@@ -426,9 +426,9 @@ void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
     if (!program) return;
 
     for (const auto& plan : program->allocations)
-        Check(plan.layout && !plan.layout->map.Fixed() && plan.layout->list.role == ListRole::Boundary,
-            "standalone allocation uses tagged layout");
-    program->BindCollectionLayouts(checked.types);
+        Check(plan.layout && (plan.layout->map.Fixed() || plan.layout->list.role != ListRole::Unbound),
+            "standalone allocation has a fixed layout");
+    Check(program->ValidateCollectionLayouts(checked.types), "linked collection layouts");
     const OperationCode expected[] = {OP_TABLE_ALLOC, OP_LIST_ALLOC, OP_JMP_RANGE_INSIDE, OP_JMP_RANGE_OUTSIDE,
         NOP_RT_JMP_I64_RANGE_INSIDE, NOP_RT_JMP_I64_RANGE_OUTSIDE,
         NOP_RT_JMP_F64_RANGE_INSIDE, NOP_RT_JMP_F64_RANGE_OUTSIDE};
@@ -516,12 +516,15 @@ static void CheckHashOwnership()
 {
     CNeoVM vm;
     BoundaryValue number(static_cast<NS_INT>(13));
-    for (int policy = 0; policy < 5; ++policy)
+    bool rejectedMap = false, rejectedSet = false;
+    try { vm.TableAlloc(0, MapLayout()); } catch (const std::logic_error&) { rejectedMap = true; }
+    try { vm.SetAlloc(VAR_NONE); } catch (const std::logic_error&) { rejectedSet = true; }
+    Check(rejectedMap && rejectedSet, "unbound map and set allocation rejected");
+    for (int policy = 0; policy < 4; ++policy)
     {
-        const bool stringKey = (policy & 1) || policy == 4;
-        const bool stringValue = (policy & 2) || policy == 4;
-        const MapLayout layout = policy == 4 ? MapLayout() :
-            MapLayout(stringKey ? VAR_STRING : VAR_INT, stringValue ? VAR_STRING : VAR_INT);
+        const bool stringKey = (policy & 1);
+        const bool stringValue = (policy & 2);
+        const MapLayout layout = MapLayout(stringKey ? VAR_STRING : VAR_INT, stringValue ? VAR_STRING : VAR_INT);
         auto* map = vm.TableAlloc(0, layout);
         for (int action = 0; action < 3; ++action)
         {
@@ -540,7 +543,7 @@ static void CheckHashOwnership()
             if (action < 2) Check(map->GetCount() == 0, "reusable map after cleanup");
         }
     }
-    for (const auto type : {VAR_INT, VAR_STRING, VAR_NONE})
+    for (const auto type : {VAR_INT, VAR_STRING})
     {
         auto* set = vm.SetAlloc(type);
         for (int action = 0; action < 3; ++action)
@@ -581,7 +584,7 @@ static void CheckHashOwnership()
     vm.FreeSet(set);
 }
 
-static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
+static void CheckDeclarationLifetime(IRuntime& runtime, bool debug)
 {
     const char* source = "string label=\"global\";export int Probe(fn(int)->int f,string s){return f(3);}";
     NeoCore::StaticCompileResult checked;
@@ -590,28 +593,19 @@ static void CheckSlotTypeTables(IRuntime& runtime, bool debug)
     CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
     Check(image != nullptr, "slot table image loads");
     if (!image) return;
-    const auto verify = [](const SlotTypeTable& types)
+    if (!debug)
     {
-        for (std::size_t i = 0; i < types.size(); ++i)
-        {
-            const VAR_TYPE* declared = types.ReadOnlyData() + i;
-            Check((*declared & NEOS_TYPE_READONLY) && !(types[i] & NEOS_TYPE_READONLY), "slot encoding");
-            VarInfo payload;
-            ValueRef ref(std::addressof(payload), declared);
-            const VAR_TYPE before = types[i];
-            ref.ClearType();
-            Check(!ref.IsBoundary() && ref.DeclaredType() == before && types[i] == before, "slot survives clear");
-        }
-    };
-    verify(image->globalTypes);
-    for (const auto& f : image->functions) verify(f._slotTypes);
+        for (const auto& f : image->functions)
+            for (const auto& entry : f._storage)
+                Check(entry.slot <= f._argsCount, "non-debug locals expire after linking");
+    }
     const int index = image->FindFunction("Probe");
     Check(index >= 0, "export with typed arguments");
     if (index >= 0)
     {
-        const auto& types = image->functions[index]._slotTypes;
-        Check(types.size() >= 3 && types[0] == VAR_INT && types[1] == ValueRef::CallableStorageType()
-            && types[2] == VAR_STRING, "result, callable and string declarations");
+        const auto& f = image->functions[index];
+        Check(f.Declaration(0) == VAR_INT && f.Declaration(1) == ValueRef::CallableStorageType()
+            && f.Declaration(2) == VAR_STRING, "result, callable and string declarations");
     }
     image->Release();
 }
@@ -683,7 +677,7 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
     CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
     Check(image != nullptr, "mixed-width slot image loads");
     if (!image) return;
-    image->BindCollectionLayouts(checked.types);
+    Check(image->ValidateCollectionLayouts(checked.types), "collection bindings match declarations");
     const int index = image->FindFunction("Mix");
     Check(index >= 0, "mixed-width function layout");
     if (index >= 0)
@@ -691,8 +685,8 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
         const auto& f = image->functions[index];
         Check(f.cells[0] == 0 && f.cells[1] == 2 && f.cells[2] == 3 && f.cells[3] == 5 &&
             f.cells[4] == 6 && f.cells[5] == 8, "return value and parameters use declared widths");
-        Check(f.cellTypes[2] == VAR_VEC && f.cellTypes[3] == VAR_VEC3 && f.cellTypes[5] == VAR_INT
-            && f.cellTypes[6] == VAR_VEC4, "declared types start at physical offsets");
+        Check(f.Declaration(1) == VAR_VEC && f.Declaration(2) == VAR_VEC3 && f.Declaration(3) == VAR_INT
+            && f.Declaration(4) == VAR_VEC4, "signature uses logical parameter indices");
     }
     bool record = false;
     for (const auto& item : image->collectionLayouts)
@@ -768,19 +762,19 @@ static void ListLayouts(IRuntime& runtime, bool debug)
     std::vector<uint8_t> bytes;
     if (!CompileImage(runtime, source, debug, bytes, checked)) return;
     CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
-    Check(image && image->collectionLayouts.empty(), "standalone storage fallback");
+    Check(image && !image->collectionLayouts.empty(), "standalone storage contracts");
     if (!image) return;
-    image->BindCollectionLayouts(checked.types);
+    Check(image->ValidateCollectionLayouts(checked.types), "collection bindings match declarations");
     ListInfo list;
     list._mutationVersion = 0;
     list._layout = ListLayout(ListRole::Sequence, VAR_INT);
     list.InitInlineBucket();
-    Check(list._layout.direct && !list._tags && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
+    Check(list._layout.direct && list._layout.element == VAR_INT && sizeof(list._Bucket[0]) == 8, "inline numeric storage");
     Check(ListLayout(ListRole::Sequence, VAR_LIST).direct && ListLayout(ListRole::Sequence, VAR_VEC).direct &&
         !ListLayout(ListRole::Sequence, VAR_VEC3).direct && !ListLayout().direct, "direct indexing follows storage width");
     for (int i = 0; i < 4; ++i) { BoundaryValue v(static_cast<NS_INT>(i)); list.InsertLast(&v); }
     list.InsertLast(list.At(2));
-    Check(!list._tags && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
+    Check(list._layout.element == VAR_INT && !list.IsInlineBucket() && list.At(4)->_int == 2, "dense growth from an alias");
     list.Free();
     bool sequence = false, record = false;
     for (const auto& layout : image->collectionLayouts)
@@ -1086,13 +1080,8 @@ void RowListElementMismatch(IRuntime& runtime, bool debug)
         bytes[i + 14] = 1;
         Error error;
         const auto program = runtime.LoadProgram(bytes, &error);
-        if (!program) { Check(!error.ok(), "invalid inner field image rejected"); return; }
-        const auto instance = runtime.CreateInstance(program);
-        const Outcome result = Invoke(runtime, instance, "Probe");
-        Check(result.status == RunStatus::Failed && result.error.message.find("invalid row list element type") != std::string::npos,
-            "raw row list store rejects reference elements");
-        runtime.DestroyInstance(instance);
-        runtime.DestroyProgram(program);
+        Check(!program && error.message.find("row list element type") != std::string::npos,
+            "loader rejects a numeric row list store into reference elements");
         return;
     }
     Check(false, "inner field store emits row list metadata");
@@ -1333,7 +1322,7 @@ int main()
         CheckFixedWrites();
         CheckBulkResize();
         CheckHashOwnership();
-        CheckSlotTypeTables(*runtime, debug);
+        CheckDeclarationLifetime(*runtime, debug);
         CheckVectorStorage(*runtime, debug);
         CheckArgumentRuns(*runtime, debug);
         ListLayouts(*runtime, debug);

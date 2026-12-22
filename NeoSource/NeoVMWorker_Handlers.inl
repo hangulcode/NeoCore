@@ -7,40 +7,24 @@
 
 // 연결 피연산자 하나의 텍스트. 문자열은 그 버퍼를 가리키고, 정수는 임시 std::string 없이 자릿수를 만든다.
 // 그 밖의 값(실수·bool·null 등)은 기존 ToString 표기를 그대로 쓴다.
-struct ConcatPiece
+struct ConcatText
 {
-    const char* data = nullptr;
-    size_t size = 0;
-    int chars = 0;      // UTF-8 글자 수. 문자열은 저장된 값을, 정수 자릿수는 바이트 수를 쓴다.
-    char digits[24];
-    std::string storage;
+    const char* data;
+    size_t size;
+    int chars;
 };
-NEOS_FORCEINLINE void MakeConcatPiece(ConcatPiece& piece, ValueRef value)
+NEOS_FORCEINLINE static ConcatText ConcatInteger(NS_INT number, char* end)
 {
-    const VAR_TYPE type = value.GetType();
-    if (type == VAR_STRING)
-    {
-        piece.data = value->_str->_str.data();
-        piece.size = value->_str->_str.size();
-        piece.chars = value->_str->_StringLen;
-        return;
-    }
-    if (type == VAR_INT)
-    {
-        char* end = piece.digits + sizeof(piece.digits);
-        char* begin = end;
-        NS_UINT magnitude = value->_int < 0 ? NS_UINT(0) - NS_UINT(value->_int) : NS_UINT(value->_int);
-        do { *--begin = char('0' + magnitude % 10); magnitude /= 10; } while (magnitude);
-        if (value->_int < 0) *--begin = '-';
-        piece.data = begin;
-        piece.size = static_cast<size_t>(end - begin);
-        piece.chars = static_cast<int>(piece.size);
-        return;
-    }
-    piece.storage = ToString(value);
-    piece.data = piece.storage.data();
-    piece.size = piece.storage.size();
-    piece.chars = utf_string::UTF8_LENGTH(piece.storage);
+    char* begin = end;
+    NS_UINT magnitude = number < 0 ? NS_UINT(0) - NS_UINT(number) : NS_UINT(number);
+    do { *--begin = char('0' + magnitude % 10); magnitude /= 10; } while (magnitude);
+    if (number < 0) *--begin = '-';
+    return {begin, static_cast<size_t>(end - begin), static_cast<int>(end - begin)};
+}
+NEOS_FORCEINLINE static ConcatText ConcatString(const StringInfo* value)
+{
+    if (!value) return {"null", 4, 4};
+    return {value->_str.data(), value->_str.size(), value->_StringLen};
 }
 // 목적지가 참조 하나뿐인 일반 문자열이면 그 버퍼를 다시 쓴다. `s = s .. x` 는 뒤에 붙이기만 하므로 반복 누적이
 // 길이에 비례하는 복사·할당 없이 끝난다. 오른쪽 피연산자가 목적지 자신이면(`s = x .. s`) 일반 경로로 간다.
@@ -52,92 +36,121 @@ NEOS_FORCEINLINE void ReserveConcat(std::string& text, size_t needed)
     const size_t capacity = text.capacity();
     if (needed > capacity) text.reserve((std::max)(needed, capacity + capacity / 2));
 }
-NEOS_FORCEINLINE void ConcatenateStrings(ValueRef result, ValueRef first, ValueRef second) {
-    StringInfo* own = result.GetType() == VAR_STRING ? result->_str : nullptr;
-    if (own != nullptr && own->_refCount == 1 && !own->_interned &&
-        !(second.GetType() == VAR_STRING && second->_str == own))
+NEOS_FORCEINLINE void StoreString(VarInfo* slot, StringInfo* text)
+{
+    VarInfo source;
+    source._str = text;
+    CopyKnownStorage<VAR_STRING>(_pVM, slot, &source);
+}
+
+NEOS_FORCEINLINE void WriteConcat(VarInfo* result, StringInfo* own, bool append,
+    const ConcatText& left, const ConcatText& right)
+{
+    if (!own || own->_refCount != 1 || own->_interned)
     {
-        ConcatPiece right;
-        MakeConcatPiece(right, second);
-        if (first.GetType() == VAR_STRING && first->_str == own)
-        {
-            const int chars = CheckedConcatChars(own->_str.size(), own->_StringLen, right.data, right.size, right.chars);
-            ReserveConcat(own->_str, own->_str.size() + right.size);
-            own->_str.append(right.data, right.size);
-            own->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(own->_str);
-        }
-        else
-        {
-            ConcatPiece left;
-            MakeConcatPiece(left, first);
-            const int chars = CheckedConcatChars(left.size, left.chars, right.data, right.size, right.chars);
-            ReserveConcat(own->_str, left.size + right.size);
-            own->_str.assign(left.data, left.size);
-            own->_str.append(right.data, right.size);
-            own->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(own->_str);
-        }
-        own->_hash = 0;
+        StoreString(result, _pVM->StringConcatAlloc(left.data, left.size, left.chars, right.data, right.size, right.chars));
         return;
     }
-    ConcatPiece left, right;
-    MakeConcatPiece(left, first);
-    MakeConcatPiece(right, second);
-    _pVM->Var_SetStringConcat(result, left.data, left.size, left.chars, right.data, right.size, right.chars);
+    const int chars = CheckedConcatChars(left.size, left.chars, right.data, right.size, right.chars);
+    ReserveConcat(own->_str, left.size + right.size);
+    if (!append) own->_str.assign(left.data, left.size);
+    own->_str.append(right.data, right.size);
+    own->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(own->_str);
+    own->_hash = 0;
+}
+static ConcatText ConcatReal(NS_FLOAT value, char (&buffer)[64])
+{
+    FormatDisplayNumber(value, buffer);
+    const size_t length = std::strlen(buffer);
+    return {buffer, length, static_cast<int>(length)};
+}
+static ConcatText ConcatBool(bool value)
+{
+    return value ? ConcatText{"true", 4, 4} : ConcatText{"false", 5, 5};
 }
 
-NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& OP) {
-    ConcatenateStrings(GetVarPtr1(OP), GetVarPtr2(OP), GetVarPtr3(OP));
+NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& op) {
+    VarInfo *dst, *first, *second;
+    GetVarRaw123(op, dst, first, second);
+    const auto path = static_cast<ConcatPath>(op.argFlag & NEOS_OP_SUB_MASK);
+    const bool prepend = path >= ConcatPath::PrependInt;
+    const VarInfo* number = prepend ? first : second;
+    char buffer[64];
+    ConcatText part;
+    switch (path)
+    {
+    case ConcatPath::Strings: part = ConcatString(second->_str); break;
+    case ConcatPath::AppendInt:
+    case ConcatPath::PrependInt: part = ConcatInteger(number->_int, buffer + sizeof(buffer)); break;
+    case ConcatPath::AppendReal:
+    case ConcatPath::PrependReal: part = ConcatReal(number->_float, buffer); break;
+    case ConcatPath::AppendBool:
+    case ConcatPath::PrependBool: part = ConcatBool(number->_bl); break;
+    default: SetError(RTE_UNKNOWN_OP); return false;
+    }
+    StringInfo* own = dst->_str;
+    if ((prepend || path == ConcatPath::Strings) && second->_str == own) own = nullptr;
+    WriteConcat(dst, own, !prepend && first->_str == own,
+        prepend ? part : ConcatString(first->_str), prepend ? ConcatString(second->_str) : part);
     return false;
 }
 
-NEOS_NOINLINE bool handle_STR_ADD_L(const SVMOperation& OP) {
-    ConcatenateStrings(GetVarPtr_L(OP.n1), GetVarPtr_L(OP.n2), GetVarPtr_L(OP.n3));
+NEOS_NOINLINE bool handle_STR_ADD_L(const SVMOperation& op) { return handle_STR_ADD(op); }
+
+NEOS_NOINLINE bool handle_TOSTRING(const SVMOperation& op) {
+    VarInfo* src = GetVarRaw2(op);
+    char buffer[64];
+    ConcatText text;
+    switch (static_cast<ConvertPath>(op.argFlag & NEOS_OP_SUB_MASK))
+    {
+    case ConvertPath::Text: text = ConcatString(src->_str); break;
+    case ConvertPath::Integer: text = ConcatInteger(src->_int, buffer + sizeof(buffer)); break;
+    case ConvertPath::Real: text = ConcatReal(src->_float, buffer); break;
+    case ConvertPath::Boolean: text = ConcatBool(src->_bl); break;
+    default: SetError(RTE_UNKNOWN_OP); return false;
+    }
+    StoreString(GetVarRawF1(op), _pVM->StringAlloc(std::string(text.data, text.size)));
     return false;
 }
 
-NEOS_NOINLINE bool handle_TOSTRING(const SVMOperation& OP) {
-    Var_SetStringA(GetVarPtr1(OP), ToString(GetVarPtr2(OP)));
+// 숫자 변환은 로드 때 확정한 연산을 실행한다. 문자열은 파싱이 성공한 뒤에만 대입한다.
+NEOS_FORCEINLINE bool handle_TOINT(const SVMOperation& op) {
+    VarInfo* dst = GetVarRawF1(op);
+    VarInfo* src = GetVarRaw2(op);
+    switch (static_cast<ConvertPath>(op.argFlag & NEOS_OP_SUB_MASK))
+    {
+    case ConvertPath::Text: ConvertToIntSlow(dst, src->_str); break;
+    case ConvertPath::Integer: dst->_int = src->_int; break;
+    case ConvertPath::Real: dst->_int = NeoFloatToInt(src->_float); break;
+    case ConvertPath::Boolean: dst->_int = src->_bl; break;
+    }
     return false;
 }
 
-// 숫자는 공통 변환의 타입 분기를 피한다. 목적지는 숫자 슬롯이라 payload만 쓴다.
-NEOS_FORCEINLINE void ConvertToInt(VarInfo* dst, ValueRef src) {
-    const VAR_TYPE type = src.GetType();
-    if (type == VAR_INT) dst->_int = src->_int;
-    else if (type == VAR_FLOAT) dst->_int = NeoFloatToInt(src->_float);
-    else ConvertToIntSlow(dst, src);
-}
-NEOS_FORCEINLINE void ConvertToFloat(VarInfo* dst, ValueRef src) {
-    const VAR_TYPE type = src.GetType();
-    if (type == VAR_INT) dst->_float = static_cast<NS_FLOAT>(src->_int);
-    else if (type == VAR_FLOAT) dst->_float = src->_float;
-    else ConvertToFloatSlow(dst, src);
-}
-
-NEOS_FORCEINLINE bool handle_TOINT(const SVMOperation& OP) {
-    ConvertToInt(GetVarRawF1(OP), GetVarPtr2(OP));
+NEOS_FORCEINLINE bool handle_TOINT_L(const SVMOperation& op) {
+    ConvertToIntSlow(GetVarRaw_L(op.n1), GetVarRaw_L(op.n2)->_str);
     return false;
 }
 
-// _L 변형: 오퍼랜드가 전부 로컬인 것이 프로그램 빌드 시(PatchLocalOps) 확정된 op.
-// argFlag 비트 테스트 없이 스택 베이스로 직행한다(test+cmov 제거).
-NEOS_FORCEINLINE bool handle_TOINT_L(const SVMOperation& OP) {
-    ConvertToInt(GetVarRaw_L(OP.n1), GetVarPtr_L(OP.n2));
+NEOS_FORCEINLINE bool handle_TOFLOAT(const SVMOperation& op) {
+    VarInfo* dst = GetVarRawF1(op);
+    VarInfo* src = GetVarRaw2(op);
+    switch (static_cast<ConvertPath>(op.argFlag & NEOS_OP_SUB_MASK))
+    {
+    case ConvertPath::Text: ConvertToFloatSlow(dst, src->_str); break;
+    case ConvertPath::Integer: dst->_float = static_cast<NS_FLOAT>(src->_int); break;
+    case ConvertPath::Real: dst->_float = src->_float; break;
+    case ConvertPath::Boolean: dst->_float = src->_bl; break;
+    }
     return false;
 }
-
-NEOS_FORCEINLINE bool handle_TOFLOAT(const SVMOperation& OP) {
-    ConvertToFloat(GetVarRawF1(OP), GetVarPtr2(OP));
-    return false;
-}
-
 
 NEOS_NOINLINE bool handle_SLEEP(const SVMOperation& OP) {
 	if (m_iNativeScriptCallDepth > 0) {
 		SetErrorFormat(RTE_NESTED_NOT_ALLOWED, "sleep");
 		return false;
 	}
-    int r = Sleep(m_iTimeout, GetVarPtr2(OP));
+    int r = Sleep(m_iTimeout, GetVarRaw2(OP), static_cast<ConvertPath>(OP.argFlag & NEOS_OP_SUB_MASK));
     if (r == 0) {
         return true; // Exit RunInternal
     }
@@ -150,50 +163,43 @@ NEOS_NOINLINE bool handle_SLEEP(const SVMOperation& OP) {
 // 캡처 closure 생성(할당 + 캡처 복사 루프)은 함수값 대입에서만 실행되는 드문 경로다.
 // FORCEINLINE으로 두면 FMOV1/FMOV2 두 곳에 전개돼 디스패치 루프의 인라인 크기만 키우므로
 // 드문 경로의 본문은 별도 헬퍼로 분리하여 RunInternal의 크기를 줄인다.
-NEOS_NOINLINE void set_script_closure_value(ValueRef dst, int functionIndex) {
+NEOS_NOINLINE void set_script_closure_value(VarInfo* dst, int functionIndex) {
     const SFunctionTable& fun = Functions()[functionIndex];
     ClosureInfo* closure = GetVM()->ClosureAlloc(functionIndex, fun._captureLayout);
     closure->_ownerWorkerId = GetWorkerID();
-    bool mayContainContainerChild = false;
     for (size_t i = 0; i < fun._captures.size(); ++i)
     {
-        // 원본 슬롯의 종류는 캡처 배치표가 준다. 부모 프레임 슬롯이라 현재 함수 표와 같다.
-        ValueRef source(GetVarRaw_L(static_cast<short>(m_pFunction->cells[fun._captures[i].first])), fun._captureLayout->types[i]);
-        if (source.IsContainerType())
-            mayContainContainerChild = true;
-        Move(closure->Capture(i), source);
+        VarInfo* source = m_pVarStack_Pointer + m_pFunction->cells[fun._captures[i].first];
+        CopyByPolicy(closure->Capture(i), source, fun._captureLayout->policies[i]);
     }
-    if (mayContainContainerChild)
-        closure->_cycleState._mayContainContainerChild = true;
 
     // f = fun() { return f; } 처럼 목적지와 캡처 원본이 같은 경우가 있다.
     // 캡처를 먼저 복사해야 기존 alloc 값을 지우고 난 뒤 null을 보관하지 않는다.
-    if (dst.IsAllocType())
-        Var_Release(dst);
-    dst.SetType(VAR_CLOSURE);
+    ReleaseByPolicy(dst, StoragePolicy::Callable);
     dst->_closure = closure;
     ++closure->_refCount;
 }
 
 // 캡처 없는 함수값 대입(대부분의 FMOV)만 인라인에 남긴다.
-NEOS_FORCEINLINE void set_script_function_value(ValueRef dst, int functionIndex) {
+NEOS_FORCEINLINE void set_script_function_value(VarInfo* dst, int functionIndex) {
     if (Functions()[functionIndex]._captures.empty()) {
-        Var_SetFun(dst, functionIndex);
+        ReleaseByPolicy(dst, StoragePolicy::Callable);
+        dst->_int = static_cast<NS_INT>((NS_UINT(functionIndex) << 1) | 1);
         return;
     }
     set_script_closure_value(dst, functionIndex);
 }
 
 NEOS_NOINLINE bool handle_FMOV1(const SVMOperation& OP) {
-    set_script_function_value(GetVarPtr1(OP), OP.n2);
+    set_script_function_value(GetVarRawF1(OP), OP.n2);
     return false;
 }
 
 NEOS_NOINLINE bool handle_FMOV2(const SVMOperation& OP) {
-    BoundaryValue fun;
+    VarInfo fun;
     set_script_function_value(&fun, OP.n3);
-    CltInsert(GetVarPtr1(OP), GetVarPtr2(OP), &fun);
-    Var_Release(&fun);
+    CollectionAccess<true>(OP, &fun);
+    ReleaseByPolicy(&fun, StoragePolicy::Callable);
     return false;
 }
 
@@ -224,42 +230,23 @@ NEOS_FORCEINLINE bool handle_CALL_L(const SVMOperation& OP, bool profileEnabled)
 }
 
 // 함수값 호출(n2=-1)에는 이름 슬롯이 없다. 호스트 멤버 호출에서만 이름을 읽는다.
-NEOS_NOINLINE bool handle_PTRCALL_native(const SVMOperation& OP, ValueRef receiver) {
-    const ValueRef name = GetVarPtr2(OP);
-    if (name.GetType() != VAR_STRING) {
-        SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], receiver);
-        return false;
-    }
-    if (receiver.GetType() == VAR_FP_NATIVE) {
-        const bool keepResult = (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0;
-        CallNative(receiver->_fpNative->_fun, receiver->_fpNative->_pUserData, name->_str, OP.n3, nullptr, keepResult);
-    } else {
-        SetErrorFormat(receiver.GetType() == VAR_NONE ? RTE_CALL_NULL_RECEIVER : RTE_CALL_NAMED, name->_str->_str.c_str());
-    }
+NEOS_NOINLINE bool handle_PTRCALL_native(const SVMOperation& op) {
+    StringInfo* name = GetVarRaw2(op)->_str;
+    FunctionPropertyInfo* receiver = GetVarRawF1(op)->_fpNative;
+    if (!name) SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], ValueRef(GetVarRawF1(op), VAR_FP_NATIVE));
+    else if (!receiver) SetErrorFormat(RTE_CALL_NULL_RECEIVER, name->_str.c_str());
+    else CallNative(receiver->_fun, receiver->_pUserData, name, op.n3, nullptr, !(op.argFlag & NEOS_OP_CALL_NORESULT));
     return false;
 }
 
-NEOS_FORCEINLINE bool handle_PTRCALL(const SVMOperation& OP) {
-    const ValueRef target = GetVarPtr1(OP);
-    if ((OP.argFlag & NEOS_ARG_N2_LOCAL) == 0 && OP.n2 == -1) {
-        const int discard = (OP.argFlag & NEOS_OP_CALL_NORESULT) ? RETURN_DISCARD : -1;
-        switch (target.GetType())
-        {
-        case VAR_FUN:
-            CallFunctionValue(target.FunctionIndex(), OP.n3, discard);
-            return false;
-        case VAR_FUN_NATIVE:
-            Call(target->_funPtr, OP.n3, nullptr, discard == -1);
-            return false;
-        case VAR_CLOSURE:
-            Call(target->_closure, OP.n3, discard);
-            return false;
-        default:
-            SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], target);
-            return false;
-        }
-    }
-    return handle_PTRCALL_native(OP, target);
+NEOS_FORCEINLINE bool handle_PTRCALL(const SVMOperation& op) {
+    if ((op.argFlag & NEOS_ARG_N2_LOCAL) || op.n2 != -1) return handle_PTRCALL_native(op);
+    const int discard = (op.argFlag & NEOS_OP_CALL_NORESULT) ? RETURN_DISCARD : -1;
+    VarInfo* target = GetVarRawF1(op);
+    if (target->_int & 1) CallFunctionValue(static_cast<int>(NS_UINT(target->_int) >> 1), op.n3, discard);
+    else if (target->_closure) Call(target->_closure, op.n3, discard);
+    else SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], ValueRef(target, VAR_NONE));
+    return false;
 }
 
 NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
@@ -277,7 +264,9 @@ NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
 // 뒤따르는 MOV 가 가져가며, 결과를 쓰지 않는 호출문(NORESULT)은 창과 함께 놓는다.
 NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
     short n3 = OP.n3;
-    const ValueRef receiver = GetVarPtr1(OP);
+    static const VAR_TYPE receivers[] = { VAR_STRING, VAR_ARRAY, VAR_MAP, VAR_LIST, VAR_SET, VAR_FP_NATIVE,
+        VAR_COROUTINE, VAR_ASYNC, VAR_VEC, VAR_VEC3, VAR_VEC4, ValueRef::ObjectIdStorageType(), VAR_INT, VAR_FLOAT, VAR_BOOL };
+    const ValueRef receiver(GetVarRawF1(OP), receivers[OP.argFlag & NEOS_OP_SUB_MASK]);
     CallApi(OP.n2, std::addressof(receiver), n3, nullptr, (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0);
 
     if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n3))
@@ -385,97 +374,121 @@ NEOS_FORCEINLINE bool handle_RETURN_L(const SVMOperation& OP, bool profileEnable
 
 // 할당 크기와 타입은 로드 때 연결한 계획에서 함께 읽는다.
 NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
-    const ValueRef target = GetVarPtr1(OP);
+    VarInfo* target = GetVarRawF1(OP);
     const auto& plan = _pProgram->Allocation(OP);
-    if (OP.Code() == OP_TABLE_ALLOC) Var_SetTable(target, GetVM()->TableAlloc(plan.count, plan.layout->map));
-    else Var_SetList(target, GetVM()->ListAlloc(plan.count, plan.layout->list));
-}
-
-NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& OP) {
-    CltRead(GetVarPtr1(OP), GetVarPtr2(OP), GetVarPtr3(OP));
-    return false;
-}
-
-NEOS_FORCEINLINE bool handle_CLT_READ_L(const SVMOperation& OP) {
-    CltRead(GetVarPtr_L(OP.n1), GetVarPtr_L(OP.n2), GetVarPtr_L(OP.n3));
-    return false;
-}
-
-// Program 로드 시 n2가 static 문자열 상수인 READ만 이 경로로 바뀐다.
-// 키는 워커별 static 슬롯에서 매번 읽고 FindString도 매번 수행한다. 따라서 맵 수정이나
-// 풀 재사용 뒤의 value 포인터를 보관하는 inline cache와 달리 수명/무효화 상태가 없다.
-NEOS_FORCEINLINE bool handle_CLT_READ_STATIC_STRING(const SVMOperation& OP) {
-    ValueRef pClt = GetVarPtr1(OP);
-    ValueRef pKey = GetVarPtr_G(OP.n2);
-    ValueRef pValue = GetVarPtr3(OP);
-    if (pClt.GetType() == VAR_MAP) {
-        ValueRef pFind = pClt->_tbl->FindString(pKey->_str);
-        if (pFind)
-            Move(pValue, pFind);
-        else
-            Var_Release(pValue);
-        return false;
+    VarInfo source;
+    if (OP.Code() == OP_TABLE_ALLOC)
+    {
+        source._tbl = GetVM()->TableAlloc(plan.count, plan.layout->map);
+        CopyKnownStorage<VAR_MAP>(_pVM, target, &source);
     }
-
-    // static 문자열로 가능한 나머지 컨테이너/프로퍼티 의미론은 범용 경로와 같다.
-    CltReadRare(pClt, pKey, pValue);
-    return false;
-}
-
-NEOS_FORCEINLINE bool handle_CLT_MOV(const SVMOperation& OP) {
-    CltInsert(GetVarPtr1(OP), GetVarPtr2(OP), GetVarPtr3(OP), &OP);
-    return false;
-}
-
-NEOS_FORCEINLINE bool handle_CLT_MOV_L(const SVMOperation& OP) {
-    CltInsert(GetVarPtr_L(OP.n1), GetVarPtr_L(OP.n2), GetVarPtr_L(OP.n3), &OP);
-    return false;
-}
-
-// Keep the atomic vector body out of the dispatch loop. The common list/map
-// read below stays inline, just like an ordinary CLT_READ.
-NEOS_NOINLINE void WriteStoredVector(ValueRef target, ValueRef temp) {
-    const SVMOperation write = *GetOP();
-    Var_Release(temp); // release old values before deciding whether COW is needed
-    CltInsert(target, GetVarPtr2(write), GetVarPtr3(write));
-    if (GetCodeptr() != 0) CltRead(target, GetVarPtr2(write), temp);
-}
-
-// Stored vectors consume the validated pair atomically. Other values leave the
-// ordinary write to normal dispatch, including after a suspended native getter.
-NEOS_NOINLINE void handle_CLT_WRITE_REF(const SVMOperation& OP) {
-    ValueRef temp = GetVarPtr3(OP);
-    ValueRef owner = GetVarPtr1(OP);
-    ValueRef key = GetVarPtr2(OP);
-    ValueRef target = nullptr;
-    if (owner.GetType() == VAR_LIST)
-        target = GetTableItem(owner, key);
-    else if (owner.GetType() == VAR_MAP) {
-        // Match CLT_READ's common key paths without the generic Find dispatch.
-        const VAR_TYPE kt = key.GetType();
-        target = kt == VAR_STRING ? owner->_tbl->FindString(key->_str) :
-            kt == VAR_INT ? owner->_tbl->FindInt(key->_int) : owner->_tbl->Find(key);
+    else
+    {
+        source._lst = GetVM()->ListAlloc(plan.count, plan.layout->list);
+        CopyKnownStorage<VAR_LIST>(_pVM, target, &source);
     }
-    else if (owner.GetType() == VAR_ARRAY && owner->_array->VectorDimension()) {
-        // 배열도 리스트와 같이 원소 VarInfo를 직접 빌려 원자적으로 성분을 수정한다.
-        assert(key.GetType() == VAR_INT);
-        if (!owner->_array->IsValidIndex(key->_int)) {
-            SetError(RTE_ARRAY_INDEX_WRITE);
-            return;
-        }
-        target = owner->_array->VectorAt(static_cast<int>(key->_int));
-    }
+}
 
-    if (target) {
-        if (target.IsVector()) WriteStoredVector(target, temp);
-        else if ((OP.argFlag & NEOS_OP_REF_LOADED) == 0) Move(temp, target);
+// 프로퍼티에만 C++ 경계 서명이 필요하다. 나머지는 실제 값 주소와 로더가 정한 연산으로 처리한다.
+template<bool Write>
+NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = nullptr)
+{
+    const auto path = static_cast<AccessPath>(op.argFlag & NEOS_OP_SUB_MASK);
+    VarInfo* owner = GetVarRawF1(op);
+    if (path == AccessPath::Property)
+    {
+        const auto& binding = _pProgram->properties[op.n23];
+        FunctionPropertyInfo* property = owner->_fpNative;
+        if (!property) { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "null"); return; }
+        StringInfo* key = ((op.argFlag & NEOS_ARG_N2_LOCAL) ? GetVarRaw_L(binding.key) : GetVarRaw_G(binding.key))->_str;
+        VarInfo* target = supplied ? supplied : (op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarRaw_L(binding.target) : GetVarRaw_G(binding.target);
+        PropertyNative(property->_fun, property->_pUserData, key, ValueRef(target, binding.value), !Write);
         return;
     }
-    if (GetCodeptr() != 0 && (OP.argFlag & NEOS_OP_REF_LOADED) == 0)
-        CltRead(owner, key, temp);
+    VarInfo* key = GetVarRaw2(op);
+    VarInfo* value = supplied ? supplied : GetVarRaw3(op);
+    if (path >= AccessPath::XY)
+    {
+        const bool integer = path >= AccessPath::XYInt;
+        const unsigned dimension = 2 + static_cast<unsigned>(path) - static_cast<unsigned>(integer ? AccessPath::XYInt : AccessPath::XY);
+        if (static_cast<NS_UINT>(key->_int) >= dimension)
+        { SetError(Write ? RTE_VECTOR_INDEX_WRITE : RTE_VECTOR_INDEX_READ); return; }
+        float& component = owner[key->_int >> 1]._vecXY[key->_int & 1];
+        if (!Write) value->_float = component;
+        else
+        {
+            component = NeoNarrowFloat32(integer ? static_cast<NS_FLOAT>(value->_int) : value->_float);
+            if (op.argFlag & NEOS_OP_REF_WRITE) CollectionAccess<true>(_pCodeCurrent[-2], owner);
+        }
+        return;
+    }
+    if (!owner->_int) { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "null"); return; }
+    if (path == AccessPath::Map)
+    {
+        MapInfo* map = owner->_tbl;
+        ValueRef k(key, map->_layout.key);
+        if (Write)
+        {
+            if (!key->_int && IsOwnedType(map->_layout.key)) { SetError("map key cannot be null"); return; }
+            if (!value->_int && IsOwnedType(map->_layout.value)) map->Remove(k);
+            else map->Insert(k, ValueRef(value, map->_layout.value));
+        }
+        else
+        {
+            const ValueRef item = map->Find(k);
+            const auto policy = PolicyOfType(map->_layout.value);
+            if (item) CopyByPolicy(value, item.Data(), policy);
+            else { ReleaseByPolicy(value, policy); value->_int = 0; if (policy == StoragePolicy::Vec) value[1]._int = 0; }
+        }
+        return;
+    }
+    if (path == AccessPath::Array)
+    {
+        ArrayInfo* array = owner->_array;
+        if (!array->IsValidIndex(key->_int))
+        { SetError(Write ? RTE_ARRAY_INDEX_WRITE : RTE_ARRAY_INDEX_READ); return; }
+        const int index = static_cast<int>(key->_int);
+        switch (array->_elementType)
+        {
+#define NEOCORE_FIXED_ACCESS(T, E, S, D, V) \
+        case NeoArrayElementType::E: \
+            if (Write) { if (CheckTypedArrayValue<NeoArrayElementType::E>(value)) WriteTypedArrayValue<NeoArrayElementType::E>(array, index, value); } \
+            else ReadTypedArrayValue<NeoArrayElementType::E>(array, index, value); \
+            break;
+        NEOCORE_ARRAY_ELEMENTS(NEOCORE_FIXED_ACCESS)
+#undef NEOCORE_FIXED_ACCESS
+        }
+        return;
+    }
+    ListInfo* list = owner->_lst;
+    int index;
+    if (path == AccessPath::Fields)
+    {
+        if (!list->_pIndexer || !list->_pIndexer->TryGetValue(key->_str, &index))
+        { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "list"); return; }
+    }
+    else
+    {
+        if (static_cast<NS_UINT>(key->_int) >= static_cast<unsigned>(list->_itemCount))
+        { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
+        index = static_cast<int>(key->_int);
+    }
+    VarInfo* item = list->DataAt(index);
+    const VAR_TYPE storage = list->_layout.record ? list->_layout.record->fields[index] : list->_layout.element;
+    if (Write && ValueRef::MayStoreContainer(storage)) list->MarkContainerChild();
+    CopyByPolicy(Write ? item : value, Write ? value : item, PolicyOfType(storage));
 }
 
+NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& op) { CollectionAccess<false>(op); return false; }
+NEOS_FORCEINLINE bool handle_CLT_READ_L(const SVMOperation& op) { return handle_CLT_READ(op); }
+NEOS_FORCEINLINE bool handle_CLT_READ_STATIC_STRING(const SVMOperation& op) { return handle_CLT_READ(op); }
+NEOS_FORCEINLINE bool handle_CLT_MOV(const SVMOperation& op) { CollectionAccess<true>(op); return false; }
+NEOS_FORCEINLINE bool handle_CLT_MOV_L(const SVMOperation& op) { return handle_CLT_MOV(op); }
 
+NEOS_NOINLINE void handle_CLT_WRITE_REF(const SVMOperation& op) {
+    // 다음 명령의 성분 쓰기가 끝나면 원래 소유자에 반영한다. 이미 읽은 값은 다시 조회하지 않는다.
+    if (!(op.argFlag & NEOS_OP_REF_LOADED)) CollectionAccess<false>(op);
+}
 
 NEOS_NOINLINE bool handle_YIELD(const SVMOperation& OP) {
 	if (m_iNativeScriptCallDepth > 0) {
@@ -532,7 +545,7 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     (*m_pCallStack)[callStackSize]._ReturnIP |= FLAG_ASYNCWAIT;
     // 프레임 진입 성공 후에만 문자열을 만들면 오류 정리 시에도 소유자가 항상 존재한다.
     window[1]._bl = p->_success;
-    Var_SetStringA(ValueRef(window + 2, VAR_STRING), p->_resultValue);
+    StoreString(window + 2, _pVM->StringAlloc(p->_resultValue));
     return false;
 }
 
@@ -540,7 +553,7 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
 // 점프는 op 단위 상대(다음 op 기준)라 기존 JMP 계열과 동일하다.
 NEOS_NOINLINE bool handle_SWITCH(const SVMOperation& OP) {
     int jumpOffset = 0;
-    if (false == TryGetSwitchJumpOffset((u16)OP.n1, GetVarPtr2(OP), jumpOffset))
+    if (false == TryGetSwitchJumpOffset((u16)OP.n1, GetVarRaw2(OP), static_cast<SwitchPath>(OP.argFlag & NEOS_OP_SUB_MASK), jumpOffset))
     {   // 정상 컴파일 결과에서는 발생하지 않는다 (손상된 이미지 등)
         SetError(RTE_SWITCH_TABLE);
         return false;
@@ -599,10 +612,6 @@ NEOS_FORCEINLINE void handle_MOV(const SVMOperation& OP) {
     case MOV_SUB_IMMEDIATE_FLOAT:
         MoveF(target, OP.n23);
         return;
-    case MOV_SUB_BOXED:
-        // 종류를 정하지 못한 복사. 배치표의 선언 타입으로 경계 복사를 한다.
-        Move(GetVarPtr1(OP), GetVarPtr2(OP));
-        return;
     default:
         if (OP.argFlag & NEOS_OP_MODIFIER) TakeByPolicy(target, GetVarRaw2(OP), static_cast<StoragePolicy>(sub));
         else CopyByPolicy(target, GetVarRaw2(OP), static_cast<StoragePolicy>(sub));
@@ -618,25 +627,14 @@ NEOS_FORCEINLINE void handle_MOV(const SVMOperation& OP) {
 // 상수 복사. 목적지 정책이 하위 4비트에 있다. 문자열 상수는 참조를 나눠 가진다.
 NEOS_NOINLINE void handle_LOADK_cold(const SVMOperation& OP) {
     const StoragePolicy policy = static_cast<StoragePolicy>(OP.argFlag & NEOS_OP_SUB_MASK);
-    if (policy == StoragePolicy::Boxed) Move(GetVarPtr1(OP), GetVarPtr_G(static_cast<short>(OP.n23)));
-    else CopyByPolicy(GetVarRawF1(OP), m_pVarGlobal_Pointer + OP.n23, policy);
+    CopyByPolicy(GetVarRawF1(OP), m_pVarGlobal_Pointer + OP.n23, policy);
 }
 // 참조 슬롯 비우기. 정책이 하위 4비트에 있다.
 NEOS_FORCEINLINE void handle_VAR_CLEAR(const SVMOperation& OP) {
     const StoragePolicy policy = static_cast<StoragePolicy>(OP.argFlag & NEOS_OP_SUB_MASK);
-    if (policy == StoragePolicy::Boxed) Var_Release(GetVarPtr1(OP));
-    else
-    {
-        VarInfo* slot = GetVarRawF1(OP);
-        ReleaseByPolicy(slot, policy);
-        slot->_int = 0;
-        if (policy == StoragePolicy::Vec) slot[1]._int = 0;
-    }
+    VarInfo* slot = GetVarRawF1(OP);
+    ReleaseByPolicy(slot, policy);
+    slot->_int = 0;
+    if (policy == StoragePolicy::Vec) slot[1]._int = 0;
 }
 NEOS_NOINLINE void handle_LOG_NOT_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), !GetVarRaw2(OP)->_bl); }
-NEOS_NOINLINE void handle_GREAT_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), CompareGR(GetVarPtr2(OP), GetVarPtr3(OP))); }
-NEOS_NOINLINE void handle_GREAT_EQ_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), CompareGE(GetVarPtr2(OP), GetVarPtr3(OP))); }
-NEOS_NOINLINE void handle_LESS_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), CompareGR(GetVarPtr3(OP), GetVarPtr2(OP), true)); }
-NEOS_NOINLINE void handle_LESS_EQ_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), CompareGE(GetVarPtr3(OP), GetVarPtr2(OP), true)); }
-NEOS_NOINLINE void handle_EQUAL2_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), CompareEQ(GetVarPtr2(OP), GetVarPtr3(OP))); }
-NEOS_NOINLINE void handle_NEQUAL_cold(const SVMOperation& OP) { StoreNumberBool(GetVarRawF1(OP), !CompareEQ(GetVarPtr2(OP), GetVarPtr3(OP))); }

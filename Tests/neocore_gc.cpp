@@ -401,17 +401,20 @@ void SharedRecordRelease()
         done.lists.destroyed == 1 && !done.lists.pendingDestruction && vm.GetCollectionStats().destroyed == 2,
         "last reference from a deferred parent releases the record synchronously");
 
-    // 선언과 칸 수가 다르면 태그 저장소다. 풀을 재사용해도 이전 구조체의 분류가 남지 않는다.
-    BoundaryValue tagged(VAR_LIST), cell(VAR_LIST);
-    tagged._lst = vm.ListAlloc(2, ListLayout(fields));
+    bool rejected = false;
+    try { vm.ListAlloc(2, ListLayout(fields)); }
+    catch (const std::logic_error&) { rejected = true; }
+    Check(rejected, "record size mismatch must not allocate an untyped list");
+    BoundaryValue sequence(VAR_LIST), cell(VAR_LIST);
+    sequence._lst = vm.ListAlloc(2, ListLayout(ListRole::Sequence, VAR_INT));
     cell._lst = vm.ListAlloc(1, ListLayout(ListRole::Cell, VAR_INT));
-    ++tagged._lst->_refCount;
+    ++sequence._lst->_refCount;
     ++cell._lst->_refCount;
-    vm.Var_Release(&tagged);
+    vm.Var_Release(&sequence);
     vm.Var_Release(&cell);
     const auto pending = vm.GetObjectStats();
     Check(pending.lists.pendingDestruction == 1 && pending.cells.pendingDestruction == 1 &&
-        vm.GetCollectionStats().pendingDestruction == 2, "tagged lists and cells stay deferred");
+        vm.GetCollectionStats().pendingDestruction == 2, "ordinary lists and cells stay deferred");
     vm.CollectCycles(true);
     const auto empty = vm.GetObjectStats();
     Check(!empty.cells.Outstanding() && !empty.lists.Outstanding() && !empty.cells.pendingDestruction &&

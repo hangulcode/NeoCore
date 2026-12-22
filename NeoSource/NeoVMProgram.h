@@ -83,6 +83,8 @@ inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, short slot)
 
 // 독립 바이트코드에는 전체 언어 타입표가 없다. 행 명령이 쓰는 목록 타입마다 앞 64개 필드의
 // 저장형만 2비트씩 기록한다. 0은 범위 밖 또는 전용 명령으로 접근할 수 없는 필드다.
+static const u32 CollectionLayoutsMagic = 0x54594c43; // CLYT
+enum class ImageCollection : u8 { Sequence, Record, Map };
 static const u32 RowLayoutsMagic = 0x53574f52; // ROWS
 // 두 첨자는 프레임 배치 후의 실제 슬롯이다. 포인터나 실행 중의 원소 주소를 캐시하지 않는다.
 static const u32 RowListMagic = 0x54534c52; // RLST
@@ -120,15 +122,6 @@ inline VAR_TYPE StorageValueType(SlotKind kind)
         kind == SlotKind::Iterator ? VAR_ITERATOR : types[static_cast<unsigned>(kind)];
 }
 
-// 복사·해제 정책. 언어 타입이 아니라 VM이 슬롯 payload를 다루는 방식이다.
-// argFlag 하위 4비트(NEOS_OP_SUB_MASK)에 실리므로 16개 안에 들어야 한다.
-// Payload는 참조 카운트가 없는 8바이트 값, 나머지는 해제 경로가 다른 소유 참조다.
-enum class StoragePolicy : u8
-{
-    Payload = 0, String, Vec, Native, Array, Map, List, Set, Coroutine, Async, Module, Callable,
-    Boxed = 15 // 컴파일러가 종류를 정하지 못한 슬롯. 해제할 수 없으므로 디버그 빌드에서 검출한다.
-};
-static_assert(static_cast<unsigned>(StoragePolicy::Boxed) <= NEOS_OP_SUB_MASK, "Storage policies must fit the sub-operation");
 inline StoragePolicy PolicyOf(SlotKind kind)
 {
     switch (kind)
@@ -212,26 +205,11 @@ struct CallStoragePlan
     u32 keepMask = 0;
 };
 
-// 슬롯마다 읽기 전용 비트가 붙은 타입 한 바이트만 보관한다.
-// 워커의 뷰는 이 바이트를 빌리고, 일반 조회는 비트를 제거한 선언 타입을 받는다.
-class SlotTypeTable
+// 값 슬롯과 별개인 수명 계획. 참조를 소유할 수 있는 위치만 기록한다.
+struct OwnedCell
 {
-    friend class CNeoVMProgram;
-    std::vector<VAR_TYPE> types_;
-
-    static VAR_TYPE Encode(VAR_TYPE type)
-    {
-        assert(static_cast<unsigned>(type) < NEOS_TYPE_READONLY);
-        return static_cast<VAR_TYPE>(type | NEOS_TYPE_READONLY);
-    }
-    void Init(std::size_t count) { types_.assign(count, Encode(VAR_NONE)); }
-    void Set(std::size_t slot, VAR_TYPE type) { types_[slot] = Encode(type); }
-
-public:
-    std::size_t size() const { return types_.size(); }
-    VAR_TYPE operator[](std::size_t slot) const
-    { return static_cast<VAR_TYPE>(types_[slot] & ~NEOS_TYPE_READONLY); }
-    const VAR_TYPE* ReadOnlyData() const { return types_.data(); }
+    int offset;
+    StoragePolicy policy;
 };
 
 // 호출·반환이 읽는 멤버를 앞에 모은다. 벡터 뒤에 두면 캐시 라인을 하나 더 건드린다.
@@ -250,25 +228,26 @@ struct SFunctionTable
     int _ownedCount = 0;
     int _releaseCount = 1;
     int _releaseFirst = 1;
-    // 프레임 슬롯 [0, _stackSlotCount)의 선언 타입. 창 슬롯은 VAR_NONE이다.
-    SlotTypeTable _slotTypes;
     CellLayout cells;
-    SlotTypeTable cellTypes;
     int frameCells = 0;
     int ownedBegin = 0;
     int ownedEnd = 0;
-    // 프레임 슬롯 [0, _localAddCount)의 정책·임시 표시. 0번은 반환값 정책이다.
-    std::vector<u8> _slotInfo;
+    StoragePolicy resultPolicy = StoragePolicy::Boxed;
 	// 익명 함수 생성 시 부모 프레임에서 복사할 슬롯과, 호출 프레임에서
 	// 값을 받을 숨은 지역 슬롯. 캡처가 없으면 빈 벡터라 기존 함수 호출은
 	// 추가 비용이 없다.
 	std::vector<std::pair<short, short>> _captures;
     std::shared_ptr<const ClosureCaptureLayout> _captureLayout;
+    // 검증 후 일반 실행에는 외부에서 전달받는 인자 선언만 남긴다.
     std::vector<SlotLayout> _storage;
+    std::vector<OwnedCell> ownedCells;
+    VAR_TYPE Declaration(int slot) const
+    {
+        if (!slot) return _resultType;
+        if (slot < 0 || slot >= _localAddCount) return VAR_NONE;
+        return StorageValueType(FindSlotKind(_storage, static_cast<short>(slot)));
+    }
     std::vector<CallStoragePlan> _calls;
-    NEOS_FORCEINLINE StoragePolicy SlotPolicy(int slot) const { return SlotInfoPolicy(_slotInfo[slot]); }
-    NEOS_FORCEINLINE bool IsTemporarySlot(int slot) const
-    { return slot >= 0 && slot < static_cast<int>(_slotInfo.size()) && (_slotInfo[slot] & SLOT_INFO_TEMPORARY) != 0; }
 };
 
 // static(상수) 슬롯 1개. BoundaryValue 가 아니라 원시 값으로 들고 있는다.
@@ -310,7 +289,7 @@ struct ProgramSwitchTable
 	int								defaultOffset = 0;
 
 	void Build();                             // entries 로부터 buckets 구성
-	int  Find(ValueRef pKey) const;           // 매칭 실패/지원 외 타입이면 defaultOffset
+	int  Find(const VarInfo* pKey, SwitchPath path) const;           // 매칭 실패/지원 외 타입이면 defaultOffset
 };
 
 // 디버그 정보의 파일 번호마다 그 파일에 선언된 전역 슬롯 목록을 둔다.
@@ -348,6 +327,7 @@ struct ProgramRangeJump
 struct CollectionLayout
 {
     ListLayout list;
+    u32 recordType = 0;
     MapLayout map;
     VAR_TYPE setElement = VAR_NONE;
 };
@@ -374,8 +354,8 @@ class CNeoVMProgram
 
 	bool Load(CNArchive& ar, std::string* err);
 	void ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& codeOwners);
-	bool VerifyCode(const std::vector<int>& codeOwners, std::string* err);
-    bool PrepareCells(std::string* err);
+	bool VerifyCode(const std::vector<int>& codeOwners, const std::vector<std::vector<u8>>& policies, std::string* err);
+    bool PrepareCells(const std::vector<std::vector<u8>>& policies, std::string* err);
 	// 내장 API 호출의 연결 이름을 본체 번호로 바꾼다(NATIVECALL의 n1, PTRCALL → APICALL의 n2).
 	// Create() 안에서 딱 한 번만 실행된다. 등록부에 없는 이름이 있으면 실패한다.
 	bool PatchNativeCalls(std::string* err);
@@ -395,20 +375,28 @@ public:
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;
+    // C++ 프로퍼티 호출에만 필요한 경계 서명이다.
+    struct PropertyBinding { int pc; short key, target; VAR_TYPE value; };
+    std::vector<PropertyBinding> properties;
     std::vector<CollectionAllocation> allocations;
-    void BindCollectionLayouts(const NeoCore::TypeRegistry& types);
+    bool ValidateCollectionLayouts(const NeoCore::TypeRegistry& types) const;
+    bool LinkCollectionLayouts(std::string* error);
     const CollectionAllocation& Allocation(const SVMOperation& op) const { return allocations[~op.n23]; }
     std::vector<RowListAccess> rowListAccesses;
     std::vector<RowBinding> rowBindings; // 검증한 명령 순서. 태그 저장소와 디버거에는 논리 번호가 필요하다.
     unsigned LogicalRowField(int pc, unsigned field) const;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
     CellLayout globalCells;
-    SlotTypeTable globalCellTypes;
+    std::vector<OwnedCell> globalOwned;
     int GlobalCell(int slot) const
     {
         return slot >= 0 ? slot : globalCells[ConstantBase() + slot] - globalCells.Size();
     }
-    SlotTypeTable globalTypes; // 전체 인스턴스가 공유하는 고정 전역·상수 배치
+    VAR_TYPE GlobalDeclaration(int slot) const
+    {
+        if (slot >= 0) return slot < header._iStaticVarCount ? staticValues[slot]._type : VAR_NONE;
+        return IsGlobalVariable(slot) ? StorageValueType(FindSlotKind(globalStorage, static_cast<short>(slot))) : VAR_NONE;
+    }
 	std::map<std::string, int>	exportFunctions;   // 함수명 → 함수 ID
 	std::map<std::string, int>	exportVariables;   // 전역 변수명 → 전역 슬롯 인덱스
 	std::vector<SStaticConst>	staticValues;
@@ -468,9 +456,9 @@ public:
 };
 
 // 컨텍스트가 소유할 수 있는 슬롯의 열거. 호출자가 저장한 프레임(콜스택), 실행 중인 네이티브가
-// 기록한 프레임과 창, 저장된 현재 프레임(_info), 대기 중인 호출 창 순서로 (슬롯 포인터, 선언 타입)을
+// 기록한 프레임과 창, 저장된 현재 프레임(_info), 대기 중인 호출 창 순서로 (슬롯 포인터, 해제 정책)을
 // 넘긴다. 태그 없는 스택에서 소유 참조를 찾는 유일한 방법이며, 실행 중인 컨텍스트는 먼저 _info를
-// 저장해야 한다. 프레임은 [base, base + _releaseCount)만 본다. 숫자 슬롯은 소유하지 않는다.
+// 저장해야 한다. 반환 슬롯과 참조 위치만 방문한다. 숫자와 인라인 벡터는 소유하지 않는다.
 template<typename Visitor>
 inline void ForEachContextFrameSlot(CoroutineInfo* ctx, Visitor visitor, const CNeoVMProgram* workerProgram = nullptr)
 {
@@ -483,18 +471,18 @@ inline void ForEachContextFrameSlot(CoroutineInfo* ctx, Visitor visitor, const C
     {
         if (functionIndex < 0 || functionIndex >= static_cast<int>(functions.size()) || base < 0) return;
         const SFunctionTable& fun = functions[functionIndex];
-        for (int i = 0; i < fun._releaseCount && base + fun.cells[i] < stackSize; ++i)
-        {
-            const VAR_TYPE type = fun._slotTypes[i];
-            if (type == VAR_NONE) continue;
-            visitor(stack + base + fun.cells[i], type);
-        }
+        if (base < stackSize && PolicyOwns(fun.resultPolicy)) visitor(stack + base, fun.resultPolicy);
+        for (const OwnedCell& owned : fun.ownedCells)
+            if (owned.offset < stackSize - base) visitor(stack + base + owned.offset, owned.policy);
     };
     auto window = [&](int base, const CallStoragePlan* plan)
     {
         if (plan == nullptr || base < 0) return;
-        for (std::size_t i = 0; i < plan->types.size() && base + plan->cells[i] < stackSize; ++i)
-            if (plan->types[i] != VAR_NONE) visitor(stack + base + plan->cells[i], plan->types[i]);
+        for (int i = plan->zeroFirst; i < plan->zeroEnd && plan->cells[i] < stackSize - base; ++i)
+        {
+            const StoragePolicy policy = static_cast<StoragePolicy>(plan->policies[i]);
+            if (PolicyOwns(policy)) visitor(stack + base + plan->cells[i], policy);
+        }
     };
     for (int i = 0; i < ctx->m_sCallStack.size(); ++i)
         frame(ctx->m_sCallStack[i]._iSP_Vars, ctx->m_sCallStack[i]._functionIndex);

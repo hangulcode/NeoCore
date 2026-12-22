@@ -132,7 +132,8 @@ struct debug_info
 // 0176: 실행 전용 PAIR와 TO_FOR를 각각 묶어 이미지의 NONE과 ERROR 번호가 바뀐다.
 // 0177: 배열 연속 읽기와 bool 배열 읽기·분기 쌍을 독립시켜 NONE과 ERROR 번호가 바뀐다.
 // 0178: VAR_VEC3·VAR_VEC4를 VAR_VEC 뒤로 옮겨 문자열 상수와 switch 키의 VAR_STRING 번호가 바뀐다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('7' << 8) | ('8'))
+// 0179: 독립 실행 이미지에도 목록·구조체·맵의 고정 원소 배치를 포함한다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('7' << 8) | ('9'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

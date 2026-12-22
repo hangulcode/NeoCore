@@ -1,29 +1,5 @@
 ﻿#pragma once
 
-NEOS_FORCEINLINE void CNeoVMWorker::StoreNumberInt(ValueRef r, NS_INT v)
-{
-	if (r.IsAllocType()) ReleaseBeforeNumber(r);
-	r.SetType(VAR_INT);
-	r->_int = v;
-}
-NEOS_FORCEINLINE void CNeoVMWorker::StoreNumberFloat(ValueRef r, NS_FLOAT v)
-{
-	if (r.IsAllocType()) ReleaseBeforeNumber(r);
-	r.SetType(VAR_FLOAT);
-	r->_float = v;
-}
-NEOS_FORCEINLINE void CNeoVMWorker::StoreNumberBool(ValueRef r, bool v)
-{
-	if (r.IsAllocType()) ReleaseBeforeNumber(r);
-	r.SetType(VAR_BOOL);
-	r->_bl = v;
-}
-// 산술 결과가 참조형 값을 덮어쓰는 드문 경우만 여기로 온다. 핫 경로에서 해제 코드를 떼어 두는 것이 목적이다.
-NEOS_NOINLINE void CNeoVMWorker::ReleaseBeforeNumber(ValueRef r)
-{
-	Var_ReleaseAlloc(r);
-}
-
 NEOS_FORCEINLINE bool CNeoVMWorker::EnsureStackRange(int base, int lastOffset)
 {
 	// SetVarStackBase 가 유지하는 캐시. 옛 코드는 여기서 m_pVarStack_Base->size() 를
@@ -51,458 +27,10 @@ NEOS_FORCEINLINE void CNeoVMWorker::MoveF(VarInfo* v1, int bits)
 	v1->_float = static_cast<NS_FLOAT>(immediate);
 }
 
-NEOS_NOINLINE void ArrayReadValue(CNeoVMWorker* worker, ArrayInfo* array, int index, ValueRef out)
-{
-	switch (array->_elementType)
-	{
-	case NeoArrayElementType::Bool:  worker->Var_SetBool(out, array->GetBool(index)); break;
-	case NeoArrayElementType::Int:   worker->Var_SetInt(out, array->IntData()[index]); break;
-	case NeoArrayElementType::Float: worker->Var_SetFloat(out, array->FloatData()[index]); break;
-	case NeoArrayElementType::Vector2:
-	case NeoArrayElementType::Vector3:
-	case NeoArrayElementType::Vector4:
-		array->ReadVector(index, out);
-		break;
-	case NeoArrayElementType::Int32: worker->Var_SetInt(out, array->Int32Data()[index]); break;
-	case NeoArrayElementType::Float32: worker->Var_SetFloat(out, array->Float32Data()[index]); break;
-	}
-}
-
-NEOS_FORCEINLINE bool ArrayWriteValue(ArrayInfo* array, int index, ValueRef value)
-{
-	return array->AssignValue(index, value);
-}
-
-
-// 디스패치 루프에 인라인되는 것은 list[int] / array[int] / map[string] 세 경로뿐이다.
-// 나머지(프로퍼티 맵, 벡터 성분 쓰기, 문자열 인덱서, 에러 포맷)는 CltInsertRare 로 밀어낸다 —
-// RunInternal이 커지지 않도록 드문 경로를 루프 밖에 둔다.
-NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, ValueRef pKey, ValueRef pValue, const SVMOperation* write)
-{
-	const VAR_TYPE t = pClt.GetType();
-	if (t == VAR_LIST)
-	{
-		if (pKey.GetType() == VAR_INT)
-		{
-			ListInfo* lst = pClt->_lst;
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)lst->_itemCount)
-			{
-				if (pValue.IsContainerType())
-					lst->MarkContainerChild();
-				Move(lst->At(static_cast<int>(idx)), pValue);
-				return;
-			}
-		}
-	}
-	else if (t == VAR_MAP)
-	{
-		if (pKey.GetType() == VAR_NONE) { SetError("map key cannot be null"); return; }
-		MapInfo* tbl = pClt->_tbl;
-		if (pValue.GetType() != VAR_NONE)
-		{
-			// 기존 키 갱신은 노드를 찾아 값만 옮기면 된다 — 구조가 안 바뀌므로
-			// MapInfo::Insert 와 결과가 같다(_mutationVersion 은 신규 노드에서만 증가).
-			// 새 키는 할당/ReMap 이 필요해 그대로 아웃오브라인 Insert 로 보낸다.
-			const VAR_TYPE kt = pKey.GetType();
-			if (kt == VAR_STRING || kt == VAR_INT)
-			{
-				ValueRef pFind = (kt == VAR_STRING) ? tbl->FindString(pKey->_str)
-													: tbl->FindInt(pKey->_int);
-				if (pFind)
-				{
-					// 고정 벡터 값은 맵 항목 안에서 한두 슬롯만 교체한다.
-					const VAR_TYPE value = tbl->_layout.value;
-					if (value == pValue.DeclaredType() && tbl->_layout.Fixed())
-					{
-						if (value == VAR_VEC) { *pFind.Data() = *pValue.Data(); return; }
-						if (IsWideVector(value)) { CopyWide(pFind.Data(), pValue.Data()); return; }
-					}
-					if (pValue.IsContainerType())
-						tbl->MarkContainerChild();
-					Move(pFind, pValue);
-					return;
-				}
-			}
-			tbl->Insert(pKey, pValue);
-			return;
-		}
-	}
-	else if (pClt.IsVector())
-	{
-		// v[i] = x. 인라인 성분은 직접 쓰고 공유 중인 4성분 저장소만 복제한다.
-		assert(pKey.GetType() == VAR_INT && pValue.IsNumber());
-		{
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)pClt.VectorComponentCount())
-			{
-				WritableVectorComponent(pClt, static_cast<int>(idx)) = NeoNarrowFloat32(pValue.GetFloatNumber());
-				if (write && (write->argFlag & NEOS_OP_REF_WRITE)) CommitRefVector(pClt);
-				return;
-			}
-		}
-	}
-	else if (t == VAR_ARRAY)
-	{
-		assert(pKey.GetType() == VAR_INT);
-		ArrayInfo* array = pClt->_array;
-		const NS_INT index = pKey->_int;
-		if (array->IsValidIndex(index) == false)
-		{
-			SetError(RTE_ARRAY_INDEX_WRITE);
-			return;
-		}
-		if (ArrayWriteValue(array, static_cast<int>(index), pValue))
-			return;
-		SetArrayAssignError(array, pValue);
-		return;
-	}
-	CltInsertRare(pClt, pKey, pValue);
-}
-
-// The loader validates the adjacent WREF. Recover its owner in the resumed
-// frame, without retaining a pointer or pending state across native callbacks.
-NEOS_NOINLINE void CNeoVMWorker::CommitRefVector(ValueRef value)
-{
-	const SVMOperation& owner = _pCodeCurrent[-2];
-	CltInsert(GetVarPtr1(owner), GetVarPtr2(owner), value);
-}
-
-NEOS_NOINLINE void CNeoVMWorker::CltInsertRare(ValueRef pClt, ValueRef pKey, ValueRef pValue)
-{
-	switch (pClt.GetType())
-	{
-	case VAR_VEC:
-	case VAR_VEC3:
-	case VAR_VEC4:
-		// 가변 성분 쓰기: 인라인 값은 직접 수정하고 4성분 벡터만 COW로 분리한다.
-		assert(pKey.GetType() == VAR_INT && pValue.IsNumber());
-		{
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)pClt.VectorComponentCount())
-			{
-				WritableVectorComponent(pClt, static_cast<int>(idx)) = NeoNarrowFloat32(pValue.GetFloatNumber());
-				return;
-			}
-		}
-		SetError(RTE_VECTOR_INDEX_WRITE);
-		return;
-	case VAR_FP_NATIVE:
-	{
-		assert(pKey.GetType() == VAR_STRING);
-		FunctionPropertyInfo* fp = pClt->_fpNative;
-		PropertyNative(fp->_fun, fp->_pUserData, pKey->_str, pValue, false);
-		return;
-	}
-	case VAR_ARRAY:
-	{
-		assert(pKey.GetType() == VAR_INT);
-		ArrayInfo* array = pClt->_array;
-		const NS_INT index = pKey->_int;
-		if (array->IsValidIndex(index) == false)
-		{
-			SetError(RTE_ARRAY_INDEX_WRITE);
-			return;
-		}
-		if (ArrayWriteValue(array, static_cast<int>(index), pValue))
-			return;
-		SetArrayAssignError(array, pValue);
-		return;
-	}
-	case VAR_MAP:
-	{
-		if (pKey.GetType() == VAR_NONE) { SetError("map key cannot be null"); return; }
-		if (pValue.GetType() == VAR_NONE)
-		{
-			TableRemove(pClt, pKey);
-			return;
-		}
-		pClt->_tbl->Insert(pKey, pValue);
-		return;
-	}
-	case VAR_LIST:
-	{
-		ListInfo* lst = pClt->_lst;
-		if (pKey.GetType() == VAR_INT)
-		{
-			// fast path: CltRead 와 동일한 이유로 버킷에 직접 쓴다.
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)lst->_itemCount)
-			{
-				if (pValue.IsContainerType())
-					lst->MarkContainerChild();
-				Move(lst->At(static_cast<int>(idx)), pValue);
-				return;
-			}
-			SetError(RTE_LIST_INDEX_WRITE);
-			return;
-		}
-		if (lst->_pIndexer != nullptr && pKey.GetType() == VAR_STRING)
-		{
-			int idx;
-			if(lst->_pIndexer->TryGetValue(pKey->_str, &idx))
-			{
-				if(lst->SetValue(idx, pValue))
-					return;
-			}
-		}
-
-		SetErrorFormat(RTE_INDEX_WRITE, GetDataType(pClt.GetType()).c_str());
-		return;
-	}
-	default:
-		break;
-	}
-	SetErrorFormat(RTE_INDEX_WRITE, GetDataType(pClt.GetType()).c_str());
-}
-NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, int key, ValueRef v)
-{
-	switch (pClt.GetType())
-	{
-	case VAR_MAP:
-		pClt->_tbl->Insert(key, v);
-		return;
-	case VAR_LIST:
-		pClt->_lst->SetValue(NeoNarrowInt(key), v);
-		return;
-	default:
-		break;
-	}
-	SetErrorFormat(RTE_INDEX_WRITE, GetDataType(pClt.GetType()).c_str());
-}
-
-NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, ValueRef pKey, NS_INT v)
-{
-	switch (pClt.GetType())
-	{
-	case VAR_MAP:
-		if (pKey.GetType() == VAR_NONE) { SetError("map key cannot be null"); return; }
-		pClt->_tbl->Insert(pKey, v);
-		return;
-	case VAR_LIST:
-		pClt->_lst->SetValue(NeoNarrowInt(pKey->_int), v);
-		return;
-	default:
-		break;
-	}
-	SetErrorFormat(RTE_INDEX_WRITE, GetDataType(pClt.GetType()).c_str());
-}
-NEOS_FORCEINLINE void CNeoVMWorker::CltInsert(ValueRef pClt, NS_INT key, NS_INT v)
-{
-	switch (pClt.GetType())
-	{
-	case VAR_MAP:
-		pClt->_tbl->Insert(key, v);
-		return;
-	case VAR_LIST:
-		pClt->_lst->SetValue(NeoNarrowInt(key), v);
-		return;
-	default:
-		break;
-	}
-	SetErrorFormat(RTE_INDEX_WRITE, GetDataType(pClt.GetType()).c_str());
-}
-NEOS_FORCEINLINE ValueRef CNeoVMWorker::GetTableItem(ValueRef pClt, ValueRef pKey)
-{
-	if (pClt.GetType() == VAR_MAP)
-	{
-		return pClt->_tbl->Find(pKey);
-	}
-	else if (pClt.GetType() == VAR_LIST)
-	{
-		if (pKey.GetType() == VAR_INT)
-		{
-			return pClt->_lst->GetValue(NeoNarrowInt(pKey->_int));
-		}
-		else
-		{
-			if (pClt->_lst->_pIndexer != nullptr && pKey.GetType() == VAR_STRING)
-			{
-				int idx;
-				if (pClt->_lst->_pIndexer->TryGetValue(pKey->_str, &idx))
-					return pClt->_lst->GetValue(idx);
-			}
-		}
-	}
-
-	SetErrorFormat(RTE_INDEX_READ, GetDataType(pClt.GetType()).c_str());
-	return nullptr;
-}
-// CltInsert 와 같은 이유로 list[int] / array[int] / map[string]만 인라인하고 나머지는 분리한다.
-NEOS_FORCEINLINE void CNeoVMWorker::CltRead(ValueRef pClt, ValueRef pKey, ValueRef pValue)
-{
-	const VAR_TYPE t = pClt.GetType();
-	if (t == VAR_LIST)
-	{
-		if (pKey.GetType() == VAR_INT)
-		{
-			ListInfo* lst = pClt->_lst;
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)lst->_itemCount)
-			{
-				Move(pValue, lst->At(static_cast<int>(idx)));
-				return;
-			}
-		}
-	}
-	else if (t == VAR_MAP)
-	{
-		MapInfo* tbl = pClt->_tbl;
-		const VAR_TYPE kt = pKey.GetType();
-		// 문자열/정수 두 키 타입만 인라인한다. 꼬리(Move/Release)는 공유해서 본문을 작게 유지.
-		if (kt == VAR_STRING || kt == VAR_INT)
-		{
-			ValueRef pFind = (kt == VAR_STRING) ? tbl->FindString(pKey->_str)
-												: tbl->FindInt(pKey->_int);
-			if (pFind)
-				Move(pValue, pFind);
-			else
-				Var_Release(pValue);
-			return;
-		}
-	}
-	else if (pClt.IsVector())
-	{
-		// 벡터 첨자 타입은 정적 계약이고, 실제 범위는 실행 중 검사한다.
-		assert(pKey.GetType() == VAR_INT);
-		{
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)pClt.VectorComponentCount())
-			{
-				Var_SetFloat(pValue, pClt.VectorComponent(static_cast<int>(idx)));
-				return;
-			}
-		}
-	}
-	else if (t == VAR_ARRAY)
-	{
-		assert(pKey.GetType() == VAR_INT);
-		ArrayInfo* array = pClt->_array;
-		const NS_INT index = pKey->_int;
-		if (array->IsValidIndex(index) == false)
-		{
-			SetError(RTE_ARRAY_INDEX_READ);
-			return;
-		}
-		// 숫자는 목적지의 이전 타입과 무관하게 직접 저장하고, 참조 해제만 드문 경로로 보낸다.
-		// 원소 값을 먼저 읽으므로 목적지가 배열 자체를 덮어써도 해제된 저장소를 읽지 않는다.
-		if (array->_elementType == NeoArrayElementType::Int)
-			StoreNumberInt(pValue, array->IntData()[index]);
-		else if (array->_elementType == NeoArrayElementType::Float)
-			StoreNumberFloat(pValue, array->FloatData()[index]);
-		else
-			ArrayReadValue(this, array, static_cast<int>(index), pValue);
-		return;
-	}
-	CltReadRare(pClt, pKey, pValue);
-}
-
-NEOS_NOINLINE void CNeoVMWorker::CltReadRare(ValueRef pClt, ValueRef pKey, ValueRef pValue)
-{
-	ValueRef pFind;
-	switch (pClt.GetType())
-	{
-	case VAR_VEC:
-	case VAR_VEC3:
-	case VAR_VEC4:
-		assert(pKey.GetType() == VAR_INT);
-		{
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)pClt.VectorComponentCount())
-			{
-				Var_SetFloat(pValue, pClt.VectorComponent(static_cast<int>(idx)));
-				return;
-			}
-		}
-		SetError(RTE_VECTOR_INDEX_READ);
-		return;
-	case VAR_FP_NATIVE:
-		{
-			assert(pKey.GetType() == VAR_STRING);
-			FunctionPropertyInfo* fp = pClt->_fpNative;
-			PropertyNative(fp->_fun, fp->_pUserData, pKey->_str, pValue, true);
-			return;
-		}
-	case VAR_ARRAY:
-	{
-		assert(pKey.GetType() == VAR_INT);
-		ArrayInfo* array = pClt->_array;
-		const NS_INT index = pKey->_int;
-		if (array->IsValidIndex(index) == false)
-		{
-			SetError(RTE_ARRAY_INDEX_READ);
-			return;
-		}
-		ArrayReadValue(this, array, static_cast<int>(index), pValue);
-		return;
-	}
-	case VAR_MAP:
-		{
-			MapInfo* tbl = pClt->_tbl;
-			// 문자열 키는 타입 디스패치를 생략하는 전용 경로로 직행
-			if (pKey.GetType() == VAR_STRING)
-				pFind = tbl->FindString(pKey->_str);
-			else
-				pFind = GetTableItem(pClt, pKey);
-			if (pFind)
-				Move(pValue, pFind);
-			else
-				Var_Release(pValue);
-			return;
-		}
-	case VAR_LIST:
-	{
-		ListInfo* lst = pClt->_lst;
-		if (pKey.GetType() == VAR_INT)
-		{
-			// fast path: 함수 호출(ListInfo::GetValue)과 VM 간접참조 없이 버킷을 직접 읽는다.
-			// 음수는 unsigned 로 접히므로 비교 한 번으로 범위 검사가 끝난다.
-			NS_UINT idx = (NS_UINT)pKey->_int;
-			if (idx < (unsigned)lst->_itemCount)
-			{
-				Move(pValue, lst->At(static_cast<int>(idx)));
-				return;
-			}
-			SetError(RTE_LIST_INDEX_READ);
-			return;
-		}
-		if (lst->_pIndexer != nullptr && pKey.GetType() == VAR_STRING)
-		{
-			int idx;
-			if (lst->_pIndexer->TryGetValue(pKey->_str, &idx))
-			{
-				lst->GetValue(idx, pValue);
-				return;
-			}
-		}
-		SetErrorFormat(RTE_INDEX_READ, GetDataType(pClt.GetType()).c_str());
-		return;
-	}
-	default:
-		break;
-	}
-	SetErrorFormat(RTE_INDEX_READ, GetDataType(pClt.GetType()).c_str());
-}
-
-NEOS_FORCEINLINE void CNeoVMWorker::TableRemove(ValueRef pTable, ValueRef pKey)
-{
-	if (pTable.GetType() != VAR_MAP)
-	{
-		SetErrorFormat(RTE_INDEX_WRITE, GetDataType(pTable.GetType()).c_str());
-		return;
-	}
-
-	pTable->_tbl->Remove(pKey);
-}
-
 bool CNeoVMWorker::ResetVarType(ValueRef p, VAR_TYPE type, int capa)
 {
-	if(type == VAR_MAP)
-	{
-		Var_SetTable(p, GetVM()->TableAlloc(capa));
-		return true;
-	}
-	else if (type == VAR_FP_NATIVE)
+    (void)capa;
+    if (type == VAR_FP_NATIVE)
 	{
 		if (p.IsAllocType())
 			Var_Release(p);
@@ -510,11 +38,6 @@ bool CNeoVMWorker::ResetVarType(ValueRef p, VAR_TYPE type, int capa)
 		p.SetType(VAR_FP_NATIVE);
 		p->_fpNative = fp;
 		++fp->_refCount;
-		return true;
-	}
-	else if (type == VAR_LIST)
-	{
-		Var_SetList(p, GetVM()->ListAlloc(capa));
 		return true;
 	}
 	else if (type == VAR_NONE)
@@ -563,109 +86,13 @@ NEOS_FORCEINLINE bool CNeoVMWorker::CheckShiftCount(NS_INT count)
 	return false;
 }
 
-NEOS_FORCEINLINE bool CNeoVMWorker::CompareEQ(ValueRef v1, ValueRef v2)
+NEOS_NOINLINE bool CNeoVMWorker::TextOrder(VarInfo* a, VarInfo* b, bool inclusive, bool reverse)
 {
-	const VAR_TYPE t1 = v1.GetType();
-	const VAR_TYPE t2 = v2.GetType();
-	if (t1 == VAR_INT)
-	{
-		if (t2 == VAR_INT)
-			return v1->_int == v2->_int;
-		if (t2 == VAR_FLOAT)
-			return v1->_int == v2->_float;
-	}
-	else if (t1 == VAR_FLOAT)
-	{
-		if (t2 == VAR_INT)
-			return v1->_float == v2->_int;
-		if (t2 == VAR_FLOAT)
-			return v1->_float == v2->_float;
-	}
-	return CompareEQRare(v1, v2);
-}
-
-NEOS_NOINLINE bool CNeoVMWorker::CompareEQRare(ValueRef v1, ValueRef v2)
-{
-	switch (v1.GetType())
-	{
-	case VAR_BOOL:
-		if (v2.GetType() == VAR_BOOL)
-			return v1->_bl == v2->_bl;
-		break;
-	case VAR_NONE:
-		if (v2.GetType() == VAR_NONE)
-			return true;
-		break;
-	case VAR_VEC:
-	case VAR_VEC3:
-	case VAR_VEC4:
-		return VectorValuesEqual(v1, v2);
-	case VAR_STRING:
-		if (v2.GetType() == VAR_STRING)
-			return v1->_str->_str == v2->_str->_str;
-		break;
-	default:
-		return ReferenceEquals(v1, v2);
-	}
-	return false;
-}
-
-NEOS_FORCEINLINE bool CNeoVMWorker::CompareGR(ValueRef v1, ValueRef v2, bool reverseDiagnostic)
-{
-	const VAR_TYPE t1 = v1.GetType();
-	const VAR_TYPE t2 = v2.GetType();
-	if (t1 == VAR_INT)
-	{
-		if (t2 == VAR_INT)
-			return v1->_int > v2->_int;
-		if (t2 == VAR_FLOAT)
-			return v1->_int > v2->_float;
-	}
-	else if (t1 == VAR_FLOAT)
-	{
-		if (t2 == VAR_INT)
-			return v1->_float > v2->_int;
-		if (t2 == VAR_FLOAT)
-			return v1->_float > v2->_float;
-	}
-	return CompareGRRare(v1, v2, reverseDiagnostic);
-}
-
-NEOS_NOINLINE bool CNeoVMWorker::CompareGRRare(ValueRef v1, ValueRef v2, bool reverseDiagnostic)
-{
-	if (v1.GetType() == VAR_STRING && v2.GetType() == VAR_STRING)
-		return v1->_str->_str > v2->_str->_str;
-	SetErrorOperator(reverseDiagnostic ? "<" : ">", reverseDiagnostic ? v2 : v1, reverseDiagnostic ? v1 : v2);
-	return false;
-}
-
-NEOS_FORCEINLINE bool CNeoVMWorker::CompareGE(ValueRef v1, ValueRef v2, bool reverseDiagnostic)
-{
-	const VAR_TYPE t1 = v1.GetType();
-	const VAR_TYPE t2 = v2.GetType();
-	if (t1 == VAR_INT)
-	{
-		if (t2 == VAR_INT)
-			return v1->_int >= v2->_int;
-		if (t2 == VAR_FLOAT)
-			return v1->_int >= v2->_float;
-	}
-	else if (t1 == VAR_FLOAT)
-	{
-		if (t2 == VAR_INT)
-			return v1->_float >= v2->_int;
-		if (t2 == VAR_FLOAT)
-			return v1->_float >= v2->_float;
-	}
-	return CompareGERare(v1, v2, reverseDiagnostic);
-}
-
-NEOS_NOINLINE bool CNeoVMWorker::CompareGERare(ValueRef v1, ValueRef v2, bool reverseDiagnostic)
-{
-	if (v1.GetType() == VAR_STRING && v2.GetType() == VAR_STRING)
-		return v1->_str->_str >= v2->_str->_str;
-	SetErrorOperator(reverseDiagnostic ? "<=" : ">=", reverseDiagnostic ? v2 : v1, reverseDiagnostic ? v1 : v2);
-	return false;
+    if (a->_str && b->_str)
+        return inclusive ? a->_str->_str >= b->_str->_str : a->_str->_str > b->_str->_str;
+    SetErrorOperator(reverse ? (inclusive ? "<=" : "<") : (inclusive ? ">=" : ">"),
+        ValueRef(reverse ? b : a, VAR_STRING), ValueRef(reverse ? a : b, VAR_STRING));
+    return false;
 }
 
 NEOS_FORCEINLINE bool CNeoVMWorker::For(VarInfo* slots)
@@ -711,14 +138,14 @@ NEOS_NOINLINE bool CNeoVMWorker::ForRare(VarInfo* pCur, NS_INT step)
 // foreach 의 드문 컨테이너. string/set 순회는 스크립트에서 거의 안 쓰이는데 본문이 커서
 // 디스패치 루프만 키운다 — CltInsert/PTRCALL 과 같은 fast/rare 분리다.
 // 반복자·버전 슬롯은 소유권이 없는 payload다. 컴파일러가 key 뒤에 value/iterator/version을 연속 배치한다.
-NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool bTwoVar)
+NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ForEachPath path, VarInfo* pClt, VarInfo* pKey, bool bTwoVar)
 {
-	VarInfo* pIterator = pKey.Data() + 2;
-	VarInfo* pMutationVersion = pKey.Data() + 3;
+	VarInfo* pIterator = pKey + 2;
+	VarInfo* pMutationVersion = pKey + 3;
 
-	switch (pClt.GetType())
+	switch (path)
 	{
-	case VAR_STRING:
+	case ForEachPath::Text:
 	{
 		if (bTwoVar)
 		{
@@ -741,7 +168,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 
 		if (pIterator->_it._iStringOffset < (int)str->length())
 		{
-			Var_SetStringA(pKey, utf_string::UTF8_ONE(*str, pIterator->_it._iStringOffset));
+			StoreString(pKey, _pVM->StringAlloc(utf_string::UTF8_ONE(*str, pIterator->_it._iStringOffset)));
 			return true;
 		}
 		else
@@ -751,7 +178,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 		}
 		break;
 	}
-	case VAR_SET:
+	case ForEachPath::Set:
 	{
 		// set 도 값만 순회한다. foreach(var k, v in set) 는 미지원.
 		if (bTwoVar)
@@ -785,7 +212,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 		SetNode* n = pIterator->_it._pSetNode;
 		if (n)
 		{
-			Move(pKey, set->Key(n->data));
+			CopyByPolicy(pKey, &n->data->key, PolicyOfType(set->_element));
 			return true;
 		}
 		else
@@ -798,8 +225,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ValueRef pClt, ValueRef pKey, bool 
 	default:
 		break;
 	}
-	if (pClt.GetType() == VAR_NONE && TryReportNullCollectionOperand(true)) return false;
-	SetErrorFormat(RTE_FOREACH_UNSUPPORTED, GetDataType(pClt.GetType()).c_str());
+	assert(false);
 	return false;
 }
 
@@ -808,8 +234,13 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	const auto path = static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK & ~FOREACH_WIDE_VALUE);
 	const bool pair = (op.argFlag & NEOS_OP_FOREACH_TWOVAR) != 0;
 	VarInfo* collection = GetVarRaw2(op);
-	if (path == ForEachPath::Generic || collection->_int == 0)
-		return ForEachRare(GetVarPtr2(op), GetVarPtr3(op), pair);
+    if (!collection->_int)
+    {
+        if (!TryReportNullCollectionOperand(true)) SetErrorFormat(RTE_FOREACH_UNSUPPORTED, GetDataType(VAR_NONE).c_str());
+        return false;
+    }
+    if (path == ForEachPath::Text || path == ForEachPath::Set)
+        return ForEachRare(path, collection, GetVarRaw3(op), pair);
 
 	// 키·값·반복자·버전은 연속 슬롯이다. 숫자 경로에서는 타입 뷰를 만들지 않는다.
 	VarInfo* key = GetVarRaw3(op);
@@ -844,8 +275,8 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		}
 		else
 		{
-			Move(GetVarPtr3(op), map->Key(node->data));
-			Move((op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarPtr_L(op.n3 + 1) : GetVarPtr_G(op.n3 + 1), map->Value(node->data));
+            CopyByPolicy(key, &node->data->key, PolicyOfType(map->_layout.key));
+            CopyByPolicy(key + 1, &node->data->value, PolicyOfType(map->_layout.value));
 		}
 		return true;
 	}
@@ -873,7 +304,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	if (list)
 	{
 		if (path == ForEachPath::ListScalar) *key = *ScalarListSlot(collection->_lst, index);
-		else Move(GetVarPtr3(op), collection->_lst->At(index));
+		else CopyByPolicy(key, collection->_lst->DataAt(index), PolicyOfType(collection->_lst->_layout.element));
 		return true;
 	}
 	ArrayInfo* array = collection->_array;
@@ -890,6 +321,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		default: break;
 		}
 	}
-	ArrayReadValue(this, array, index, GetVarPtr3(op));
+	if (span == 3) CopyWide(key, array->VectorAt(index).Data());
+	else *key = array->VectorValues()[index];
 	return true;
 }

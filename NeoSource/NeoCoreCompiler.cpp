@@ -3042,7 +3042,13 @@ private:
             {
                 if (count > 1) Fail(callee.token, "set constructor requires no arguments or one list");
                 if (count) Require(*expression.children[1], types_.ListOf(types_.Get(callee.constructorType).element), "set initializer");
-                else expression.MutableRare().extraArgument = "[]";
+                else
+                {
+                    // 빈 집합도 원소 선언을 가진 목록으로 내린다. 문자열 "[]"는 원소 정보를 잃는다.
+                    std::unique_ptr<Expr> empty(new Expr(ExprKind::List, callee.token));
+                    empty->type = types_.ListOf(types_.Get(callee.constructorType).element);
+                    expression.children.push_back(std::move(empty));
+                }
                 expression.api = FindCoreApi("system", "set")->index;
                 expression.callName = ApiFunctionText(*FindCoreApi("system", "set"));
                 expression.type = callee.constructorType;

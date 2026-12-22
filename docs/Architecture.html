@@ -103,7 +103,7 @@
 <body>
 <header class="top">
   <div class="top-inner">
-    <div class="brand">NeoCore Architecture <small>dev · image 0178</small></div>
+    <div class="brand">NeoCore Architecture <small>dev · image 0179</small></div>
     <nav aria-label="Sections">
       <a href="#pipeline">Pipeline</a><a href="#frontend">Front end</a><a href="#lowering">Lowering</a><a href="#image">Image</a><a href="#vm">VM</a><a href="#values">Values</a><a href="#api">API</a><a href="#tools">Tools</a><a href="#classes">Class diagrams</a><a href="#files">Source map</a>
     </nav>
@@ -118,7 +118,7 @@
     <div class="fact"><b>8 bytes</b><span>per VM slot (<code>VarInfo</code>), untagged</span></div>
     <div class="fact"><b>8 bytes</b><span>per instruction, one-byte opcode</span></div>
     <div class="fact"><b>2 pointers</b><span>in a boundary view (<code>ValueRef</code>)</span></div>
-    <div class="fact"><b>0178</b><span>current image version (<code>NEO_VER</code>)</span></div>
+    <div class="fact"><b>0179</b><span>current image version (<code>NEO_VER</code>)</span></div>
   </div>
 </div>
 
@@ -166,7 +166,7 @@
 <p><strong>Three decisions shape the rest of this page.</strong></p>
 <p><strong>Checked before lowered.</strong> The typed front end rejects a program before any instruction exists, so lowering never infers a type; it reads the typed IR and the signatures the front end recorded.</p>
 <p><strong>The compiler owns storage.</strong> Frame layouts, call windows and copy and release policies are decided at compile time and serialized. The loader validates them. The VM never writes a type tag into a frame slot.</p>
-<p><strong>Untagged payloads.</strong> A VM slot is eight bytes. Types live in the instruction, in an immutable per-function table, or in the tagged boundary values that collections and hosts use.</p>
+<p><strong>Untagged payloads.</strong> A VM slot is eight bytes. The loader selects operations using declarations. It keeps a sparse list of owning offsets for cleanup. Host values carry their own tags.</p>
 </div>
 </section>
 
@@ -207,7 +207,7 @@
 <h2><span class="no">04</span>Image format and loader</h2>
 <p>An image is a byte buffer stamped with <code>NEO_VER</code> from <code>NeoConfig.h</code>. Every change to opcodes, layouts or validation bumps the version, and the loader refuses older images with a message instead of guessing. <code>NeoCoreImage</code> pairs the bytes with the checked metadata a host needs to bind the program without recompiling. <code>CNeoVMProgram::Create</code> runs three passes:</p>
 <ol>
-<li><strong>Load</strong> reads the chunks into <code>SFunctionTable</code> records, <code>CallStoragePlan</code>s, switch tables, range descriptors, constants and the global type table.</li>
+<li><strong>Load</strong> reads the chunks into <code>SFunctionTable</code> records, <code>CallStoragePlan</code>s, switch tables, range descriptors, constants and the collection layouts. The loader validates global and local declarations before dropping private slot types in release programs.</li>
 <li><strong>VerifyCode</strong> checks every instruction: operand ranges against the frame, policy bytes against declared kinds, jump targets, plan indices and call signatures.</li>
 <li><strong>PatchLocalOps</strong> rewrites the code for execution: all-local operand forms, static-string map reads, one-byte runtime opcodes for the numeric families, integer immediate forms, local copy and immediate-store forms, typed range branches, in-place loop-entry tests and paired adjacent instructions (the second instruction stays in place for incoming branches). These opcodes never appear in a stored image; the disassembler maps them back.</li>
 </ol>
@@ -240,9 +240,9 @@
 <div class="tablewrap">
 <table>
 <tr><th>Representation</th><th>Where it lives</th><th>Type information</th></tr>
-<tr><td><code>VarInfo</code> (8 bytes)</td><td>Frame slots, globals, constants, closure captures, typed vector arrays, list elements, record fields, map keys and values, set elements</td><td>The instruction, slot table, call plan or collection layout. Untyped collections carry separate tags.</td></tr>
+<tr><td><code>VarInfo</code> (8 bytes)</td><td>Frame slots, globals, constants, closure captures, typed vector arrays, list elements, record fields, map keys and values, set elements</td><td>The instruction, call signature or fixed collection layout.</td></tr>
 <tr><td><code>BoundaryValue</code> (two slots plus a one-byte tag)</td><td>Host transfers, native scratch values and GC work lists</td><td>Its own tag.</td></tr>
-<tr><td><code>ValueRef</code> (payload pointer plus type-byte pointer)</td><td>A borrowed view created only at boundaries: collections, natives, conversions, the debugger</td><td>The pointed-to byte. A frame or global view points directly into the shared type table marked with <code>NEOS_TYPE_READONLY</code>, so a view can never write a tag into a frame.</td></tr>
+<tr><td><code>ValueRef</code> (payload pointer plus type-byte pointer)</td><td>A borrowed view created only at boundaries: collections, natives, conversions, the debugger</td><td>The view refers to a shared storage identifier or to the tag of an external value.</td></tr>
 <tr><td>Heap objects</td><td><code>StringInfo</code>, <code>ListInfo</code>, <code>MapInfo</code>, <code>SetInfo</code>, <code>ArrayInfo</code>, <code>ClosureInfo</code>, <code>CoroutineInfo</code>, <code>AsyncInfo</code>, pooled by <code>CNeoVM</code></td><td>Reference counted; copy and release follow the storage policy carried in the instruction or layout.</td></tr>
 </table>
 </div>
