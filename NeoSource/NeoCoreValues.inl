@@ -565,14 +565,14 @@ bool WriteGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instanc
     return true;
 }
 
-bool EncodeJson(const ValuePtr& value, bool sortKeys, std::string& text,
+bool EncodeJson(const ValuePtr& value, const NeoCore::TypeRegistry& types, NeoCore::TypeId type, bool sortKeys, std::string& text,
     std::string& error, std::vector<std::string>& warnings)
 {
     text.clear(); error.clear(); warnings.clear();
     if (!value) { error = "JSON value is unavailable"; return false; }
     NeoScript::JsonResult result;
     // 정적 구조체의 nullable 필드는 누락된 필드와 구분되므로 JSON null을 보존한다.
-    const bool success = NeoScript::JsonInternal::Encode(value->value, text, result, sortKeys, true);
+    const bool success = NeoScript::JsonInternal::Encode(value->value, text, result, sortKeys, true, &types, type);
     error = result.error;
     warnings = std::move(result.warnings);
     return success;

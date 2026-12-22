@@ -197,22 +197,52 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
 
 struct Encoder {
     yyjson_mut_doc* doc; JsonResult& result; bool sorted; bool preserveNullMembers;
+    const NeoCore::TypeRegistry* types;
     std::vector<const void*> active;
     yyjson_mut_val* Fail(const JsonPath& path, const std::string& message) { result.Fail(path.Text(), message); return nullptr; }
-    yyjson_mut_val* Value(const BoundaryValue& v, const JsonPath& path, int depth) {
+    // 선언된 필드와 원소를 바로 순회한다. 이종 값으로 된 임시 VM 맵이나 목록은 만들지 않는다.
+    yyjson_mut_val* Real(double number, const JsonPath& path) {
+        if (!std::isfinite(number)) return Fail(path, NonFiniteFloatReason(number));
+        return yyjson_mut_real(doc, number);
+    }
+    yyjson_mut_val* ArrayItem(const ArrayInfo& array, int i, const JsonPath& path, int depth, NeoCore::TypeId element) {
+        switch (array._elementType) {
+        case NeoArrayElementType::Bool: return yyjson_mut_bool(doc, array.GetBool(i));
+        case NeoArrayElementType::Int: return yyjson_mut_sint(doc, array.IntData()[i]);
+        case NeoArrayElementType::Float: return Real(array.FloatData()[i], path);
+        case NeoArrayElementType::Vector2:
+        case NeoArrayElementType::Vector3:
+        case NeoArrayElementType::Vector4: return Value(array.VectorAt(i), path, depth, element);
+        case NeoArrayElementType::Int32: return yyjson_mut_sint(doc, array.Int32Data()[i]);
+        case NeoArrayElementType::Float32: return Real(array.Float32Data()[i], path);
+        default: return Fail(path, "invalid array storage");
+        }
+    }
+    yyjson_mut_val* Value(const BoundaryValue& v, const JsonPath& path, int depth, NeoCore::TypeId type) {
+        using Kind = NeoCore::TypeKind;
+        const auto* desc = types ? &types->Get(type) : nullptr;
+        if (desc && v.GetType() == VAR_NONE && !types->AllowsNull(type))
+            return Fail(path, "null is not allowed for " + types->DiagnosticName(type));
         switch (v.GetType()) {
         case VAR_INT: return yyjson_mut_sint(doc, v._int);
-        case VAR_FLOAT: {
-            if (!std::isfinite(v._float)) return Fail(path, NonFiniteFloatReason(v._float));
-            auto* number = yyjson_mut_real(doc, v._float);
-            return number;
-        }
+        case VAR_FLOAT: return Real(v._float, path);
         case VAR_BOOL: return yyjson_mut_bool(doc, v._bl);
         case VAR_NONE: return yyjson_mut_null(doc);
         case VAR_FUN: return Fail(path, "unsupported type: function");
         case VAR_VEC:
         case VAR_VEC3:
-        case VAR_VEC4: return Fail(path, "unsupported type: Vector" + std::to_string(v.VectorComponentCount()));
+        case VAR_VEC4: {
+            if (!types) return Fail(path, "unsupported type: Vector" + std::to_string(v.VectorComponentCount()));
+            if (++depth > 64) return Fail(path, "container depth exceeds 64");
+            auto* array = yyjson_mut_arr(doc);
+            if (!array) throw std::bad_alloc();
+            for (int i = 0; i < v.VectorComponentCount(); ++i) {
+                auto* number = Real(v.VectorComponent(i), JsonPath(path, i));
+                if (!number) return nullptr;
+                if (!yyjson_mut_arr_append(array, number)) throw std::bad_alloc();
+            }
+            return array;
+        }
         case VAR_STRING: {
             const auto& s = v._str->_str;
             if (!ValidString(s.data(), s.size())) return Fail(path, "invalid UTF-8 or NUL in string");
@@ -220,50 +250,76 @@ struct Encoder {
             return yyjson_mut_strn(doc, s.data(), s.size());
         }
         case VAR_FP_NATIVE: return Fail(path, "unsupported type: engine object");
-        case VAR_ARRAY: return Fail(path, "unsupported type: system.array");
+        case VAR_ARRAY:
         case VAR_MAP:
-        case VAR_LIST: {
+        case VAR_LIST:
+        case VAR_SET: {
+            if (!types && v.GetType() == VAR_ARRAY) return Fail(path, "unsupported type: system.array");
+            if (!types && v.GetType() == VAR_SET) return Fail(path, "unsupported type: set");
             if (++depth > 64) return Fail(path, "container depth exceeds 64");
-            const void* identity = v.GetType() == VAR_MAP ? static_cast<void*>(v._tbl) : static_cast<void*>(v._lst);
-            if (std::find(active.begin(), active.end(), identity) != active.end()) return Fail(path, "cyclic reference");
-            active.push_back(identity);
-            yyjson_mut_val* container = v.GetType() == VAR_MAP ? yyjson_mut_obj(doc) : yyjson_mut_arr(doc);
+            const bool record = desc && desc->kind == Kind::Struct;
+            const bool map = v.GetType() == VAR_MAP;
+            const bool tracked = map || (!record && v.GetType() == VAR_LIST);
+            if (tracked) {
+                const void* identity = map ? static_cast<void*>(v._tbl) : static_cast<void*>(v._lst);
+                if (std::find(active.begin(), active.end(), identity) != active.end())
+                    return Fail(path, types ? "collection contains a cycle" : "cyclic reference");
+                active.push_back(identity);
+            }
+            auto* container = map || record ? yyjson_mut_obj(doc) : yyjson_mut_arr(doc);
             if (!container) throw std::bad_alloc();
-            if (v.GetType() == VAR_MAP) {
-                std::vector<MapData*> members;
-                members.reserve(v._tbl->GetCount());
-                for (int i = 0; i < v._tbl->_BucketCapa; ++i) {
-                    const auto& node = v._tbl->_Bucket[i];
-                    if (!IsMapNodeUsed(node)) continue;
-                    if (v._tbl->Key(node.data).GetType() != VAR_STRING) {
-                        result.Fail(path.Text() + "[<key>]", std::string("non-string key: ") + (v._tbl->Key(node.data).GetType() == VAR_INT ? "int" : v._tbl->Key(node.data).GetType() == VAR_FLOAT ? "float" : v._tbl->Key(node.data).GetType() == VAR_BOOL ? "bool" : "unsupported value"));
-                        return nullptr;
+            if (map || record) {
+                struct Member { std::string name; ValueRef value; NeoCore::TypeId type; };
+                std::vector<Member> members;
+                if (record) {
+                    if (v.GetType() != VAR_LIST || static_cast<size_t>(v._lst->GetCount()) != desc->fields.size())
+                        return Fail(path, "invalid struct storage");
+                    for (size_t i = 0; i < desc->fields.size(); ++i) {
+                        const auto& f = desc->fields[i];
+                        members.push_back({f.name, v._lst->At(static_cast<int>(i)), f.type});
                     }
-                    members.push_back(node.data);
+                } else {
+                    const bool integer = desc && types->Get(desc->key).kind == Kind::Enum;
+                    members.reserve(v._tbl->GetCount());
+                    for (int i = 0; i < v._tbl->_BucketCapa; ++i) {
+                        const auto& node = v._tbl->_Bucket[i];
+                        if (!IsMapNodeUsed(node)) continue;
+                        const auto key = v._tbl->Key(node.data);
+                        if (!integer && key.GetType() != VAR_STRING) return Fail(path, "JSON objects require string or enum keys");
+                        members.push_back({integer ? std::to_string(key->_int) : key->_str->_str,
+                            v._tbl->Value(node.data), desc ? desc->value : NeoCore::InvalidType});
+                    }
                 }
-                if (sorted) std::sort(members.begin(), members.end(), [](const MapData* a, const MapData* b) {
-                    return a->key._str->_str < b->key._str->_str;
+                if (sorted) std::sort(members.begin(), members.end(), [](const Member& a, const Member& b) {
+                    return a.name < b.name;
                 });
-                for (MapData* member : members) {
-                    const auto& key = member->key._str->_str;
+                for (const auto& member : members) {
+                    const auto& key = member.name;
                     const JsonPath child(path, key);
                     if (!ValidString(key.data(), key.size())) return Fail(child, "invalid UTF-8 or NUL in key");
-                    const BoundaryValue field(v._tbl->Value(member));
-                    if (!preserveNullMembers && field.GetType() == VAR_NONE) continue;
-                    auto* value = Value(field, child, depth); if (!value) return nullptr;
-                    auto* name = yyjson_mut_strn(doc, key.data(), key.size());
+                    if (!preserveNullMembers && member.value.GetType() == VAR_NONE) continue;
+                    auto* value = Value(member.value, child, depth, member.type);
+                    if (!value) return nullptr;
+                    auto* name = yyjson_mut_strncpy(doc, key.data(), key.size());
                     if (!name || !yyjson_mut_obj_add(container, name, value)) throw std::bad_alloc();
                 }
             } else {
-                for (int i = 0; i < v._lst->GetCount(); ++i) {
-                    auto* item = Value(*v._lst->GetValue(i), JsonPath(path, i), depth);
+                const auto element = desc ? desc->element : NeoCore::InvalidType;
+                const bool set = v.GetType() == VAR_SET, array = v.GetType() == VAR_ARRAY;
+                const int count = set ? v._set->_BucketCapa : array ? v._array->_count : v._lst->GetCount();
+                int index = 0;
+                for (int i = 0; i < count; ++i) {
+                    if (set && !IsSetNodeUsed(v._set->_Bucket[i])) continue;
+                    const JsonPath child(path, index++);
+                    auto* item = array ? ArrayItem(*v._array, i, child, depth, element) :
+                        Value(set ? v._set->Key(v._set->_Bucket[i].data) : v._lst->At(i), child, depth, element);
                     if (!item) return nullptr;
                     if (!yyjson_mut_arr_append(container, item)) throw std::bad_alloc();
                 }
             }
-            active.pop_back(); return container;
+            if (tracked) active.pop_back();
+            return container;
         }
-        case VAR_SET: return Fail(path, "unsupported type: set");
         case VAR_CLOSURE: return Fail(path, "unsupported type: function");
         default: return Fail(path, "unsupported type: opaque VM value");
         }
@@ -645,13 +701,14 @@ struct Decoder {
 };
 }
 
-bool Encode(const BoundaryValue& value, std::string& text, JsonResult& result, bool sortKeys, bool preserveNullMembers) {
+bool Encode(const BoundaryValue& value, std::string& text, JsonResult& result, bool sortKeys, bool preserveNullMembers,
+    const NeoCore::TypeRegistry* types, NeoCore::TypeId type) {
     result = JsonResult(); text.clear();
     try {
         MutableDocument doc(yyjson_mut_doc_new(nullptr), yyjson_mut_doc_free);
         if (!doc) throw std::bad_alloc();
-        Encoder encoder{doc.get(), result, sortKeys, preserveNullMembers, {}};
-        auto* root = encoder.Value(value, JsonPath(), 0);
+        Encoder encoder{doc.get(), result, sortKeys, preserveNullMembers, types, {}};
+        auto* root = encoder.Value(value, JsonPath(), 0, type);
         if (!root) { if (result.error.empty()) throw std::bad_alloc(); return false; }
         yyjson_mut_doc_set_root(doc.get(), root);
         size_t size = 0; yyjson_write_err error;

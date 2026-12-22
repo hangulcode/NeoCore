@@ -259,8 +259,9 @@ one parser pointer per declared field to resolve duplicates and report errors
 in declaration order. Maps visit key pointers in reverse and fill each key
 only once. Arrays use their declared element width. Sets insert checked values
 into their final table. This avoids a second VM tree, map snapshots and a host
-value handle per converted element. The low-level untyped host API still builds
-tagged values. Encoding still normalizes the source before writing JSON.
+value handle per converted element. Encoding walks the source directly
+with the checked type descriptor. It preserves enum keys, field names, sort
+order and cycle checks without building a second VM collection tree.
 
 The root owns partially initialized children until the entire conversion
 succeeds. Failure releases that root and leaves the caller's fallback intact.

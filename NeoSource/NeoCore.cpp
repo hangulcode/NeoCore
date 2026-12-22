@@ -1131,10 +1131,11 @@ std::string Program::ToJson(const Scalar& value, Error& error, bool sortKeys)
             throw std::invalid_argument("value cannot be encoded as JSON");
         if(value.kind()==Scalar::Kind::Null) return "null";
         const auto raw=BoundaryAccess::Copy(*impl_->runtime,types,type,impl_,value);
-        const auto normalized=PrepareJsonEncoding(*impl_->runtime,types,type,impl_,raw);
+        if (!types.IsJsonType(type))
+            throw std::invalid_argument("JSON does not support this declared type: " + types.DiagnosticName(type));
         std::string result;
         std::vector<std::string> warnings;
-        if(!NeoCoreBackend::EncodeJson(normalized,sortKeys,result,error.message,warnings)) return std::string();
+        if(!NeoCoreBackend::EncodeJson(raw,types,type,sortKeys,result,error.message,warnings)) return std::string();
         return result;
     }
     catch(const std::exception& failure) { error.message=failure.what(); }

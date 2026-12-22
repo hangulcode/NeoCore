@@ -41,7 +41,8 @@ bool ParseCanonicalInt64(const std::string& text, std::int64_t& value);
 size_t AppendPathKey(char* buffer, size_t capacity, size_t used, const std::string& key);
 const char* NonFiniteFloatReason(double number);
 bool Encode(const BoundaryValue& value, std::string& text, JsonResult& result, bool sortKeys,
-    bool preserveNullMembers = false);
+    bool preserveNullMembers = false, const NeoCore::TypeRegistry* types = nullptr,
+    NeoCore::TypeId type = NeoCore::InvalidType);
 bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
     JsonResult& result, bool strictIntegers = true, bool requireMap = false,
     bool preserveNullMembers = false, const JsonDecodeTarget* target = nullptr);
