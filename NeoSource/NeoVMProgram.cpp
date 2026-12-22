@@ -1301,6 +1301,15 @@ bool CNeoVMProgram::PrepareCells(const std::vector<std::vector<u8>>& policies, s
 
 // 저장된 명령 형식을 한 번 검증한다. 로드 후 치환용 opcode는 파일에서 받지 않고,
 // 아래의 패치 단계에서 원본 명령 검증을 마친 뒤에만 만든다.
+const CallStoragePlan* CNeoVMProgram::PendingPlan(const SVMOperation* next) const
+{
+    if (!next || pendingWindows.empty()) return nullptr;
+    const int pc = static_cast<int>(next - code.data());
+    const auto it = std::lower_bound(pendingWindows.begin(), pendingWindows.end(), pc,
+        [](const PendingWindow& entry, int index) { return entry.last < index; });
+    return it != pendingWindows.end() && it->first <= pc ? it->plan : nullptr;
+}
+
 bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector<std::vector<u8>>& policies, std::string* err)
 {
     auto reject = [&](const char* reason) { SetLoadError(err, reason); return false; };
@@ -1314,6 +1323,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
     std::vector<Relocation> relocations;
     std::size_t nextRowCall = 0;
     const CallStoragePlan* completed = nullptr;
+    int afterCall = 0;
     for (size_t i = 2; i < code.size(); ++i)
     {
         if (owners[i] < 0) return reject("Instruction outside function");
@@ -1592,10 +1602,30 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 return reject("Invalid array write operands");
         }
         if (rowOp && !ValidRowOperands(*this, owners, i, prepared, nextRowCall)) return reject("Invalid scalar row operands");
+        // 호출자는 MOV로 소유권을 가져오거나 RETURN으로 결과를 바로 전달한다.
+        // 두 명령 사이에 중단된 경우에도 창의 반환값과 Out 인자는 여전히 살아 있다.
+        const bool forward = op.op == NOP_RETURN && !noResult && (op.argFlag & L1) && op.n1 >= fun._localAddCount;
+        const bool take = fixedCopy && (op.argFlag & L2) && op.n2 >= fun._localAddCount;
+        if (forward || take)
+        {
+            const StoragePolicy policy = forward ? fun.resultPolicy : static_cast<StoragePolicy>(op.argFlag & NEOS_OP_SUB_MASK);
+            if (PolicyOwns(policy))
+            {
+                const int source = (forward ? op.n1 : op.n2) - fun._localAddCount;
+                if (!completed || source >= static_cast<int>(completed->policies.size()) ||
+                    completed->policies[source] != static_cast<u8>(policy))
+                    return reject("Invalid call window transfer");
+                if (take) code[i].argFlag |= NEOS_OP_MODIFIER;
+                if (pendingWindows.empty() || pendingWindows.back().first != afterCall)
+                    pendingWindows.push_back({afterCall, static_cast<int>(i), completed});
+                else pendingWindows.back().last = static_cast<int>(i);
+            }
+        }
         // 인자 삼항식의 JMP는 같은 호출 창 안에서 합류한다. 다음 인자도 준비된 타입을 사용한다.
         if (argumentCount >= 0 || (terminal && !jump))
         {
             completed = prepared;
+            afterCall = static_cast<int>(i + 1);
             prepared = nullptr;
         }
         if (op.op == NOP_ROW_LIST && !ValidRowListOperands(*this, fun, op)) return reject("Invalid row list operands");

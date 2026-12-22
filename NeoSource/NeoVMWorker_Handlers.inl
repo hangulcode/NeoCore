@@ -323,7 +323,9 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, int fu
 
     if (callStack._iReturnValueIndex == RETURN_DISCARD)
     {
-        // 결과를 쓰지 않는 호출문. 지역 결과는 프레임 정리가 해제한다.
+        // 지역 결과는 프레임 정리가 맡지만 바로 전달한 호출 창 결과는 그 범위 밖이다.
+        if (!PayloadFrame && sourceLocal && pSrc && pSrc >= m_pVarStack_Pointer + fun.frameCells && PolicyOwns(resultPolicy))
+            ReleaseByPolicy(pSrc, resultPolicy);
     }
     else if (callStack._iReturnValueIndex != -1)
     {

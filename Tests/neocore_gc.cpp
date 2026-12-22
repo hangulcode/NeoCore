@@ -9,6 +9,7 @@
 #include "NeoVMProgram.h"
 #include "NeoVMWorker.h"
 #include "NeoCore.h"
+#include "NeoCoreHost.h"
 #include "NeoCoreCompiler.h"
 #include "NeoScript.h"
 #include <stdexcept>
@@ -110,6 +111,18 @@ void CloseWaitingAncestor()
     }
 }
 
+// 지역 참조만 사라지는 시점과 전역 참조까지 사라지는 시점을 구분해서 검사한다.
+void CheckOwners(NeoCore::Runtime& runtime, const NeoCore::AllocationStats& expected, const char* label)
+{
+    runtime.CollectGarbage(true);
+    const auto live = NeoCore::GetAllocationStats();
+    Check(!runtime.GetCollectionStats().HasPendingWork(), label);
+    Check(live.strings == expected.strings && live.lists == expected.lists && live.maps == expected.maps &&
+        live.sets == expected.sets && live.arrays == expected.arrays && live.coroutines == expected.coroutines &&
+        live.closures == expected.closures && live.asyncs == expected.asyncs && live.modules == expected.modules &&
+        live.bufferBytes == expected.bufferBytes, label);
+}
+
 void FailedInstanceBinding()
 {
     struct Binding { bool fail; InstanceHandle latest; } binding = {true, {}};
@@ -182,6 +195,118 @@ void FailedInternGrowth()
     Check(failAfter == -1 && vm.StringIntern("96") == held[96]._str, "failed shrink preserves interned identities");
     for (int i = 49; i < 97; ++i) vm.Var_Release(&held[i]);
     Check(vm.GetObjectStats().strings.Outstanding() == baseline, "intern growth and shrink release all user strings");
+}
+
+void FrameOwnership()
+{
+    NeoCore::HostSchema schema;
+    const auto object = schema.AddObject("Trap");
+    Check(schema.AddGlobal("trap", object), "register exception fixture");
+    const auto fail = schema.AddMethod(object, "Fail", schema.Types().Int(), {schema.Types().String()});
+    int calls = 0;
+    NeoCore::HostBindings bindings(schema,
+        [](void* data, NeoCore::TypeId, NeoCore::ObjectHandle) -> void* { return data; }, &calls);
+    Check(bindings.BindGlobal("trap", NeoCore::ObjectHandle(1)), "bind exception fixture");
+    Check(bindings.Bind(fail, [&calls](NeoCore::HostCall&) -> bool {
+        ++calls;
+        throw std::runtime_error("intentional host failure");
+    }), "bind throwing callback");
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(bindings, error);
+    Check(!!runtime, error.message.c_str());
+    runtime->CollectGarbage(true);
+    const auto baseline = NeoCore::GetAllocationStats();
+    for (bool debug : {false, true}) for (bool deferred : {false, true}) {
+        runtime->SetDeferredDestruction(deferred);
+        auto program = runtime->Compile(R"NC(
+            import system;
+            import coroutine;
+            struct Row { Vector3 pos; string label; list<int> values; };
+            Quaternion rot = Quaternion(1,0,0,0);
+            Row root = Row(Vector3(1,2,3), "root", [7]);
+            list<string> names = [root.label];
+            map<string,int> ids = {"root":7};
+            set<string> keys = set<string>();
+            keys.add(names[0]);
+            array<float> data = array<float>(8);
+            AsyncRequest request = system.async_create();
+            string Leaf(int mode, list<int> values, string prefix) {
+                Vector3 v = Vector3(1,2,3);
+                Row row = Row(v, prefix .. "!", values);
+                list<string> labels = [row.label];
+                fn()->string read = fn()->string { return labels[0]; };
+                if (mode == 0) return read();
+                if (mode == 1) return prefix .. values[mode];
+                if (mode == 2) return prefix .. trap.Fail(read() .. "?");
+                sleep(0);
+                return read();
+            }
+            string Middle(int mode, Row parent) {
+                array<float> local = array<float>(16);
+                map<string,int> copy = ids.clone();
+                string result = Leaf(mode, parent.values, parent.label .. "+");
+                if (copy["root"] == 7 && local.len() == 16) return result;
+                return "wrong";
+            }
+            string Top(int mode) {
+                list<Row> rows = [root];
+                return Middle(mode, rows[0]);
+            }
+            export string Window() {
+                list<string> result = names.clone();
+                fn()->string read = fn()->string { return result[0] .. "!"; };
+                return read();
+            }
+            export void Discard() { Window(); }
+            export string Early() { return Top(0); }
+            export string Bounds() { return Top(1); }
+            export string ThrowHost() { return Top(2); }
+            export string Pause() { return Top(3); }
+        )NC", error, "frames.nc", debug);
+        Check(!!program, error.message.c_str());
+        auto instance = program->CreateInstance(error);
+        Check(instance && instance->Run().ok(), "initialize owned globals");
+        runtime->CollectGarbage(true);
+        const auto globals = NeoCore::GetAllocationStats();
+        // 호출 인자를 채우는 도중, 반환 직후, 결과를 가져온 직후까지 한 명령씩 경계를 옮긴다.
+        NeoCore::ExecutionLimits limits;
+        for (unsigned budget = 1; ; ++budget) {
+            Check(budget < 128, "bounded window fixture");
+            limits.instructionBudget = budget;
+            const auto result = instance->Call("Window", {}, limits);
+            Check(result.ok(), result.error.message.c_str());
+            if (!result.suspended()) {
+                Check(result.value.asString() == "root!", "completed window result");
+                break;
+            }
+            Check(instance->Cancel(error), "cancel at instruction boundary");
+            CheckOwners(*runtime, globals, "cancel around call window");
+        }
+        Check(instance->Call("Discard").ok(), "discard forwarded reference result");
+        CheckOwners(*runtime, globals, "discard forwarded reference releases the call window");
+        for (int i = 0; i < 2; ++i) {
+            const auto early = instance->Call("Early");
+            Check(early.ok() && early.value.asString() == "root+!", "return owned value through three frames");
+            CheckOwners(*runtime, globals, "early return releases only locals");
+            Check(!instance->Call("Bounds").ok(), "inner bounds error");
+            CheckOwners(*runtime, globals, "bounds error unwinds all frames");
+            const int before = calls;
+            Check(!instance->Call("ThrowHost").ok() && calls == before + 1, "host callback threw");
+            CheckOwners(*runtime, globals, "throw unwinds native arguments and script frames");
+            Check(instance->Call("Pause").suspended(), "suspend nested calls");
+            runtime->CollectGarbage(true);
+            Check(NeoCore::GetAllocationStats().lists > globals.lists, "suspended frames are live");
+            Check(instance->Cancel(error), "cancel nested calls");
+            CheckOwners(*runtime, globals, "cancel releases only locals");
+        }
+        Check(instance->Call("Pause").suspended() && instance->Reset(error), "reset suspended instance");
+        Check(instance->Run().ok(), "initialize after reset");
+        CheckOwners(*runtime, globals, "reset replaces globals exactly once");
+        Check(instance->Call("Pause").suspended(), "suspend before teardown");
+        program.reset();
+        instance.reset();
+        CheckOwners(*runtime, baseline, "destroy suspended instance and globals");
+    }
 }
 
 void DeferredCoroutineFrames()
@@ -929,6 +1054,7 @@ int main()
 {
     FailedInstanceBinding();
     FailedInternGrowth();
+    FrameOwnership();
     CloseWaitingAncestor();
     DeferredCoroutineFrames();
     FailedContinuation();

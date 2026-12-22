@@ -379,6 +379,10 @@ public:
     struct PropertyBinding { int pc; short key, target; VAR_TYPE value; };
     std::vector<PropertyBinding> properties;
     std::vector<CollectionAllocation> allocations;
+    // 호출 복귀부터 마지막 소유권 이동까지. 중단한 경우에만 다음 명령 번호로 찾는다.
+    struct PendingWindow { int first, last; const CallStoragePlan* plan; };
+    std::vector<PendingWindow> pendingWindows;
+    const CallStoragePlan* PendingPlan(const SVMOperation* next) const;
     bool ValidateCollectionLayouts(const NeoCore::TypeRegistry& types) const;
     bool LinkCollectionLayouts(std::string* error);
     const CollectionAllocation& Allocation(const SVMOperation& op) const { return allocations[~op.n23]; }
@@ -493,7 +497,11 @@ inline void ForEachContextFrameSlot(CoroutineInfo* ctx, Visitor visitor, const C
         window(native._window, native._plan);
     }
     frame(ctx->_info._iSP_Vars, ctx->_info._functionIndex);
-    window(ctx->_info._iSP_VarsMax, ctx->_info._activePlan);
+    const auto& info = ctx->_info;
+    const CallStoragePlan* plan = info._activePlan;
+    if (!plan && info._functionIndex >= 0 && info._iSP_VarsMax > info._iSP_Vars)
+        plan = program->PendingPlan(info._pCodeCurrent);
+    window(info._iSP_VarsMax, plan);
 }
 
 // opcode별 어셈블리 표기는 이 공통 포맷터만 사용한다. 컴파일러와 런타임은
