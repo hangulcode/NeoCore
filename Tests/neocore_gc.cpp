@@ -309,6 +309,112 @@ void FrameOwnership()
     }
 }
 
+// 결과를 받지 않는 호출문도 참조 결과를 바로 놓고, 두 칸짜리 결과 뒤의 인자를 제자리에 전달해야 한다.
+void DiscardedResults()
+{
+    NeoCore::HostSchema schema;
+    const auto object = schema.AddObject("Maker");
+    Check(schema.AddGlobal("maker", object), "register result fixture");
+    const auto name = schema.AddMethod(object, "Name", schema.Types().String(), {schema.Types().String()});
+    const auto place = schema.AddMethod(object, "Place", schema.Types().Vector3(),
+        {schema.Types().String(), schema.Types().Vector3(), schema.Types().Int()});
+    int placed = 0;
+    NeoCore::HostBindings bindings(schema,
+        [](void* data, NeoCore::TypeId, NeoCore::ObjectHandle) -> void* { return data; }, &placed);
+    Check(bindings.BindGlobal("maker", NeoCore::ObjectHandle(1)), "bind result fixture");
+    Check(bindings.Bind(name, [](NeoCore::HostCall& call) -> bool {
+        call.ReturnString(call.String(0) + " from host");
+        return true;
+    }), "bind string result");
+    Check(bindings.Bind(place, [&placed](NeoCore::HostCall& call) -> bool {
+        const auto value = call.Vector3(1);
+        if (call.String(0) == "at 5" && value.x == 1 && value.y == 2 && value.z == 3 && call.Int(2) == 4) ++placed;
+        call.ReturnVector3(value);
+        return true;
+    }), "bind vector result");
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(bindings, error);
+    Check(!!runtime, error.message.c_str());
+    // 이름마다 한 종류의 호출문만 두어 어느 호출이 결과를 남겼는지 바로 알 수 있게 한다.
+    const char* const cases[] = {"Remove", "Pop", "Text", "Clone", "Keys", "Json", "Host", "Named", "Stale", "Closure", "Chained", "Record",
+        "Lists", "Vectors"};
+    for (bool debug : {false, true}) {
+        auto program = runtime->Compile(R"NC(
+            import math;
+            import system;
+            import coroutine;
+            struct Row { string label; list<int> values; Vector3 pos; };
+            float seen = 0.0;
+            string Label(int i) { return "label " .. i; }
+            fn(int)->string Capture(int i) { list<int> held = [i]; return fn(int k)->string { return "held " .. held[0] + k; }; }
+            list<string> Labels(int i) { return [Label(i), Label(i + 1)]; }
+            Row Make(int i) { return Row(Label(i), [i], Vector3(1,2,3)); }
+            Vector2 Two(string text, Vector3 v, int k) { if (text == "at 5") seen += v.x + v.y * 10 + v.z * 100 + k * 1000; return Vector2(1,2); }
+            Vector3 Three(string text, Vector3 v, int k) { if (text == "at 5") seen += v.x + v.y * 10 + v.z * 100 + k * 1000; return v; }
+            Vector4 Four(string text, Vector3 v, int k) { if (text == "at 5") seen += v.x + v.y * 10 + v.z * 100 + k * 1000; return Vector4(1,2,3,4); }
+            Quaternion Turn(string text, Vector3 v, int k) { if (text == "at 5") seen += v.x + v.y * 10 + v.z * 100 + k * 1000; return Quaternion(1,0,0,0); }
+            string Slow(string text) { sleep(0); return text .. "!"; }
+            int Fill(int k) { int a = k + 1; int b = a + 1; int c = b + 1; int d = c + 1; int e = d + 1; int f = e + 1; return a + b + c + d + e + f; }
+
+            export void Remove() { list<string> a = Labels(5); a.remove(0); }
+            export void Pop() { list<string> a = Labels(5); a.pop(); }
+            export void Text() { string s = Label(5); s.upper(); s.sub(0, 3); s.split(" "); }
+            export void Clone() { list<string> a = Labels(5); a.clone(); set<string> b = set<string>(a); b.clone(); }
+            export void Keys() { map<string,string> m = {}; m[Label(5)] = Label(6); m.keys(); m.values(); }
+            export void Json() { list<int> a = [5]; system.jsonEncode(a); system.jsonDecode<list<string>>("[\"a\",\"b\"]"); }
+            export void Host() { maker.Name(Label(5)); }
+            export void Named() { fn(int)->string f = Label; f(5); }
+            // 앞 호출이 호출 창 자리에 남긴 값을 결과로 오인해 놓으면 안 된다.
+            export void Stale() { Fill(1234567); Named(); }
+            export void Closure() { fn(int)->string f = Capture(5); f(6); }
+            export void Chained() { Capture(5)(6); }
+            export void Record() { fn(int)->Row f = Make; f(5); }
+            export void Lists() { fn(int)->list<string> f = Labels; f(5); }
+            export float Vectors() {
+                seen = 0.0;
+                int i = 5;
+                fn(string,Vector3,int)->Vector2 two = Two; two("at " .. i, Vector3(1,2,3), 4);
+                fn(string,Vector3,int)->Vector3 three = Three; three("at " .. i, Vector3(1,2,3), 4);
+                fn(string,Vector3,int)->Vector4 four = Four; four("at " .. i, Vector3(1,2,3), 4);
+                fn(string,Vector3,int)->Quaternion turn = Turn; turn("at " .. i, Vector3(1,2,3), 4);
+                maker.Place("at " .. i, Vector3(1,2,3), 4);
+                return seen;
+            }
+            export void Pause() { fn(string)->string f = Slow; f(Label(5)); }
+            export void All() {
+                Remove(); Pop(); Text(); Clone(); Keys(); Json(); Host(); Named(); Stale(); Closure(); Chained(); Record(); Lists(); Vectors();
+            }
+        )NC", error, "discard.nc", debug);
+        Check(!!program, error.message.c_str());
+        auto instance = program->CreateInstance(error);
+        Check(instance && instance->Run().ok(), "initialize discard fixture");
+        runtime->CollectGarbage(true);
+        const auto globals = NeoCore::GetAllocationStats();
+        for (const char* entry : cases) {
+            const auto result = instance->Call(entry);
+            Check(result.ok() && !result.suspended(), entry);
+            CheckOwners(*runtime, globals, entry);
+        }
+        placed = 0;
+        const auto vectors = instance->Call("Vectors");
+        Check(vectors.ok() && vectors.value.asFloat() == 4 * 4321.0 && placed == 1, "arguments before a discarded vector result");
+        Check(instance->Call("Pause").suspended() && instance->Cancel(error), "cancel a discarded function value call");
+        CheckOwners(*runtime, globals, "cancelled discard releases arguments and result");
+        // 인자 준비, 호출, 반환의 각 명령 경계에서 멈춰도 결과를 두 번 놓거나 남기지 않는다.
+        NeoCore::ExecutionLimits limits;
+        for (unsigned budget = 1; ; ++budget) {
+            Check(budget < 1024, "bounded discard fixture");
+            limits.instructionBudget = budget;
+            const auto result = instance->Call("All", {}, limits);
+            Check(result.ok(), result.error.message.c_str());
+            if (!result.suspended()) break;
+            Check(instance->Cancel(error), "cancel around a discarded result");
+            CheckOwners(*runtime, globals, "cancel around a discarded result");
+        }
+        CheckOwners(*runtime, globals, "completed discard fixture");
+    }
+}
+
 void DeferredCoroutineFrames()
 {
     NeoCore::Error error;
@@ -1055,6 +1161,7 @@ int main()
     FailedInstanceBinding();
     FailedInternGrowth();
     FrameOwnership();
+    DiscardedResults();
     CloseWaitingAncestor();
     DeferredCoroutineFrames();
     FailedContinuation();

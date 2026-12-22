@@ -521,8 +521,8 @@ public:
     bool operator>=(ValueRef other) const { return value_ >= other.value_; }
     ValueRef operator&() const { return *this; }
     // 이 두 값은 값 태그가 아니라 불변 배치표의 저장 표현 식별자다. 읽기 전용 비트 아래의 맨 위 번호를 쓴다.
-    static VAR_TYPE CallableStorageType() { return static_cast<VAR_TYPE>(NEOS_TYPE_READONLY - 1); }
-    static VAR_TYPE ObjectIdStorageType() { return static_cast<VAR_TYPE>(NEOS_TYPE_READONLY - 2); }
+    static constexpr VAR_TYPE CallableStorageType() { return static_cast<VAR_TYPE>(NEOS_TYPE_READONLY - 1); }
+    static constexpr VAR_TYPE ObjectIdStorageType() { return static_cast<VAR_TYPE>(NEOS_TYPE_READONLY - 2); }
     int FunctionIndex() const
     { assert(GetType() == VAR_FUN); return DeclaredType() == CallableStorageType() ? static_cast<int>(NS_UINT(value_->_int) >> 1) : value_->_fun_index; }
     void SetFunctionIndex(int index) const

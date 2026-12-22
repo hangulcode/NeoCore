@@ -1743,6 +1743,20 @@ static void ReserveLoopLocals(SFunctions& funs, const SFunctionInfo::LocalRun& r
 {
 	if (funs.GetCurFunName() != GLOBAL_INIT_FUN_NAME) funs._cur->ReserveLocalRun(run, reusable);
 }
+// 결과를 꺼내는 MOV 를 지우기 전에 부른다. 바로 앞의 메서드·호스트·함수값 호출에 결과를 쓰지 않는다는 표시와 결과의
+// 저장형을 남긴다. 표시가 없으면 런타임이 참조 결과를 놓지 않고, 저장형이 없으면 두 칸짜리 벡터 결과 뒤의 인자 위치가
+// 피호출자의 프레임과 어긋난다.
+static void DiscardCallResult(SFunctionInfo& function, int result)
+{
+	if (function.GetLastOP() != NOP_MOV || function.GetN(function._iLastOPOffset, 1) != STACK_POS_RETURN) return;
+	const int offset = function._iLastOPOffset - static_cast<int>(sizeof(SVMOperation));
+	if (offset < function._iCode_Begin) return;
+	SVMOperation* call = function.GetOPPointer(offset);
+	if (call->op != NOP_PTRCALL) return;
+	call->argFlag |= NEOS_OP_CALL_NORESULT;
+	const auto storage = function._storage.find(result);
+	if (storage != function._storage.end()) function._calls.back().returnType = storage->second;
+}
 void ClearTempVars(SFunctions& funs)
 {
 	funs._cur->FreeLocalTempVar();
@@ -1754,6 +1768,7 @@ void ClearTempVars(SFunctions& funs)
 		if (IsTempVar(iVar))
 		{
 			//funs._cur->_code->SetPointer(funs._cur->_iLastOPOffset - (ar._debug ? sizeof(debug_info) : 0), SEEK_SET);
+			DiscardCallResult(*funs._cur, iVar);
 			funs._cur->_code->SetPointer(funs._cur->_iLastOPOffset, SEEK_SET);
 			funs._cur->ClearLastOP();
 		}
