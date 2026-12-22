@@ -319,23 +319,19 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, int fu
 	if (returnIP & FLAG_CLOSURE)
 		RestoreCallerClosure();
 
-    if (callStack._iReturnValueIndex == RETURN_DISCARD)
+    // 지역 결과를 받는 보통 호출은 스택 위치 확인 한 번으로 끝낸다.
+    const int target = callStack._iReturnValueIndex;
+    if (target >= 0)
+        StoreReturnValue(m_pVarStackData + target, pSrc, sourceLocal, resultPolicy);
+    else if (target == RETURN_DISCARD)
     {
         // 지역 결과는 프레임 정리가 맡지만 바로 전달한 호출 창 결과는 그 범위 밖이다.
         if (!PayloadFrame && sourceLocal && pSrc && pSrc >= m_pVarStack_Pointer + fun.frameCells && PolicyOwns(resultPolicy))
             ReleaseByPolicy(pSrc, resultPolicy);
     }
-    else if (callStack._iReturnValueIndex != -1)
-    {
-        VarInfo* pReturnValue = (callStack._iReturnValueIndex >= 0)
-            ? m_pVarStackData + callStack._iReturnValueIndex
-            : m_pVarGlobal_Pointer + callStack._iReturnValueIndex;
-        StoreReturnValue(pReturnValue, pSrc, sourceLocal, resultPolicy);
-    }
     else
-    {
-        StoreReturnValue(m_pVarStack_Pointer, pSrc, sourceLocal, resultPolicy);
-    }
+        StoreReturnValue(target == -1 ? m_pVarStack_Pointer : m_pVarGlobal_Pointer + target,
+            pSrc, sourceLocal, resultPolicy);
 
     if (!PayloadFrame) LeaveFrame(fun, _iSP_Vars);
 
