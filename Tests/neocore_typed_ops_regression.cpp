@@ -1245,7 +1245,7 @@ static void StringConversionShapes(IRuntime* runtime, bool debug)
         for (const auto& operation : Operations(image))
         {
             if (operation.Code() == NOP_TOSTRING) ++conversions;
-            if (operation.Code() == NOP_STR_ADD || operation.Code() == NOP_STR_ADD_L) ++concatenations;
+            if (operation.Code() == NOP_STR_ADD) ++concatenations;
         }
         Check(conversions == (debug ? 1 : item.optimizedConversions) && concatenations == 1,
             std::string(item.source) + " only immediate temporary conversion is folded");
@@ -1368,6 +1368,17 @@ static void StaticProfile(IRuntime* runtime)
 // 기본 opcode는 같아도 정의되지 않은 세부 연산을 이미지 로더가 받으면 안 된다.
 static void SubOperationImages(IRuntime* runtime)
 {
+    // 실행 루프에는 이미지용 숫자 명령이 없다. 제자리 연산까지 전부 실행 명령으로 연결되어야 한다.
+    unsigned numericCount = 0;
+    const TypedOpInfo* numeric = TypedOperations(numericCount);
+    for (unsigned i = 0; i < numericCount; ++i)
+    {
+        const OperationCode code = numeric[i].op;
+        const OperationCode canonical = CanonicalComparison(code);
+        Check(IsRuntimeOpcode(RuntimeOpcode(canonical, false)), "numeric instruction has a runtime opcode");
+        if (SupportsArithmeticUpdate(code))
+            Check(IsRuntimeOpcode(RuntimeOpcode(canonical, true)), "in-place instruction has a runtime opcode");
+    }
     // 마지막 두 명령은 이미지에서 쓰므로 런타임 전용 구간 밖이다.
     Check(!IsRuntimeOpcode(NOP_PREPARE_CALL) && IsRuntimeOpcode(NOP_RT_I64_ADD) &&
         IsRuntimeOpcode(static_cast<eNOperation>(NOP_NONE - 1)) &&

@@ -250,12 +250,15 @@ The core does not automatically link sockets or an HTTP library. The native
 console can link libcurl; other hosts explicitly install their transport.
 
 `SaveImage` writes actual backend bytecode, checked types, exports, source mappings
-and the host schema. `LoadImage` validates and loads that data without recompiling
-source. Reattach callbacks, resolvers, transports and current object IDs through
+and the host schema. A script that declares `target` also saves its target
+type ID. `LoadImage` verifies the target against the declared `this` type and
+loads the program without recompiling source. Reattach callbacks, resolvers, transports and current object IDs through
 options/bindings. The current image format requires the same host schema and
 registration order. Live pointers are never serialized. Images have corruption
 checks, not cryptographic authentication. The version 6 container must hold
-backend bytecode version `0179`. Each debug position is a source file and a
+backend bytecode version `0180`. A version 6 container holding older bytecode
+still requires recompilation. The [host schema JSON version](HeadlessHost.md)
+describes the registered interface separately. Each debug position is a source file and a
 line within that file, not a line of the merged module bundle; a stored line of
 65,535 means that the line is unknown. Version 6 stores the variable name with
 each debug scope, because declarations that are never alive together can share

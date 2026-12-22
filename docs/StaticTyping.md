@@ -21,9 +21,11 @@ operands n1/n2/n3. Sub-operation values are independent between opcode families.
 Array construction and writes that return a value each use one primary opcode.
 Bits 0-2 select the element type. Array reads and plain scalar stores retain
 their dedicated opcodes. Lists, integer-keyed maps and string-keyed maps each
-have one numeric load opcode. Its sub-operation preserves the checked integer
-or float type for validation, disassembly and accumulating reads. The VM copies
-the eight-byte numeric payload directly.
+have one numeric load opcode and one numeric store opcode. Sub-operation 0
+selects an integer and 1 selects a float. The loader checks the destination
+of a load and the source of a store against that selection. The VM copies
+the eight-byte payload directly and uses the selected type on map insertion.
+Accumulating reads retain separate integer and floating-point operations.
 
 Direct field instructions for lists of structs use `n1` for the scalar value,
 `n2` for the list and `n3` for a local index. The index always refers to a frame
@@ -98,8 +100,8 @@ instructions (copies, branches, calls and returns, runtime numeric opcodes,
 typed element access and map lookups); every other opcode is handled by a
 separate non-inlined function, which keeps the loop small enough for the
 compiler to hold its registers and lay out each handler without shared tails.
-Combinations without a runtime opcode fall back to the family handler, which
-switches on the low-bit sub-operation. Integer arithmetic and comparison jumps
+The loader rejects a numeric family operation if it cannot select an execution
+opcode. This includes in-place updates. Integer arithmetic and comparison jumps
 with a 16-bit constant right operand, local payload copies and local immediate
 stores also get load-time opcodes, and frequent adjacent groups of two to four
 instructions (copy and immediate staging before copies and calls, index arithmetic,
@@ -340,9 +342,9 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0179` only. Each backend image
+The compiler and loader use backend image version `0180` only. Each backend image
 includes the fixed list, record and map layouts needed for standalone execution.
-Recompile modules built with `0178` or earlier from source. The outer image container with the static type table is
+Recompile modules built with `0179` or earlier from source. The outer image container with the static type table is
 at version 6, which stores each debug position as a source file and a line
 within that file and the variable name with each debug scope. Debug information keeps line numbers for lines 1 to 65,534 of
 each source file, whatever the size of the whole program; later code compiles
@@ -1283,7 +1285,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0179`. Existing `map.get` calls must be
+backend version `0180`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

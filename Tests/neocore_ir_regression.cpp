@@ -620,9 +620,9 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
                 ++owners; ++stores;
                 continue;
             }
-            if (op.Code() == access.lookup || (access.lookup == NOP_CLT_READ && op.op == NOP_CLT_READ_L)) ++owners;
-            else if (op.Code() == OP_LIST_I64_LOAD || op.op == NOP_CLT_READ || op.op == NOP_CLT_READ_L) ++reads;
-            if (op.Code() == NOP_LIST_I64_STORE || op.op == NOP_CLT_MOV || op.op == NOP_CLT_MOV_L) ++stores;
+            if (op.Code() == access.lookup) ++owners;
+            else if (op.Code() == OP_LIST_I64_LOAD || op.op == NOP_CLT_READ) ++reads;
+            if (op.Code() == OP_LIST_I64_STORE || op.op == NOP_CLT_MOV) ++stores;
         }
         Check(owners == 1 && reads == access.fieldReads && stores == 1,
             std::string(access.name) + " looks up the row once and only reads the old field for a compound write");
@@ -1235,7 +1235,7 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178" })
+        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179" })
         {
             header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));

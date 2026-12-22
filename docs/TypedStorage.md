@@ -46,7 +46,7 @@ A captured variable with component writes retains its existing single-value
 cell and snapshot behavior. That cell stores the components inline.
 Vector2 keeps its existing lowering.
 
-Image version 0179 includes a required `CLYT` chunk. It describes list elements,
+Image version 0180 retains the required `CLYT` chunk. It describes list elements,
 map keys and values, record fields and the element kinds of list fields. The
 loader checks numeric row instructions against these descriptions, including
 standalone images. The public loader also checks the full type registry.
@@ -476,15 +476,22 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
+- Version 0180 removes five redundant local and static-key variants and
+  combines integer and floating-point stores for lists and both map key
+  types. The low four bits of a numeric store select integer (0) or float (1).
+  The loader verifies the value slot before execution. Updating an existing
+  element copies eight bytes. Inserting a new map entry also uses the selected
+  value type. There are 88 non-runtime opcode numbers including `NONE` and
+  `ERROR`, plus 75 runtime opcodes. `NOP_MAX` is 163. Recompile older images
+  because the numbering changed, including the image sentinels.
 - Version 0179 requires collection layouts in every image. Instructions still
   use the same opcode numbers and eight-byte format.
 - Version 0178 groups the inline vector tags at 8, 9 and 10. Owned types
   start at `VAR_STRING` (11). The previous string tag (9) now identifies
   a Vector3, so recompile images containing string constants or string
   `switch` keys along with all other older images.
-- Version 0177 keeps one-byte opcodes and eight-byte instructions. The 96
-  image opcodes and 75 runtime opcodes bring `NOP_MAX` to 171, leaving 84
-  available under the `NOP_MAX <= 255` limit.
+- Version 0177 keeps one-byte opcodes and eight-byte instructions. Its 96
+  image opcodes and 75 runtime opcodes brought `NOP_MAX` to 171.
 - The loader resolves the name in a function-style `NATIVECALL` to an API
   index and marks it linked.
   Saved images cannot supply that linked form. The compiler already requires

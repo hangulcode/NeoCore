@@ -13,7 +13,7 @@ overview was first written against the `dev` branch on 2026-11-08. The styled
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0179` |
+| Image version (`NEO_VER`) | `0180` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·
@@ -94,18 +94,19 @@ and `NOP_RT_TO_FOR`.*
 
 ## 4. Image format and loader
 
-An image is a byte buffer stamped with `NEO_VER` from `NeoConfig.h`. Every change to
-opcodes, layouts or validation bumps the version, and the loader refuses older
-images with a message instead of guessing. `NeoCoreImage` pairs the bytes with the
-checked metadata a host needs to bind the program without recompiling.
+The public program image uses container version 6. Its backend bytecode
+carries `NEO_VER` from `NeoConfig.h`. A matching outer container cannot make
+old opcode numbers valid. Recompile older bytecode for the current loader.
+The separate [host schema JSON format](HeadlessHost.md) uses version 5 for
+native inheritance. A saved program also preserves the optional `target` type.
 `CNeoVMProgram::Create` runs three passes:
 
 1. **Load** reads the chunks into `SFunctionTable` records, `CallStoragePlan`s,
    switch tables, range descriptors, constants and the collection layouts. The loader validates global and local declarations before dropping private slot types in release programs.
 2. **VerifyCode** checks every instruction: operand ranges against the frame, policy
    bytes against declared kinds, jump targets, plan indices and call signatures.
-3. **PatchLocalOps** rewrites the code for execution: all-local operand forms,
-   static-string map reads, one-byte runtime opcodes for the numeric families,
+3. **PatchLocalOps** rewrites the code for execution: local conversions,
+   calls and returns, one-byte runtime opcodes for the numeric families,
    integer immediate forms, local copy and immediate-store forms, typed range
    branches, in-place loop-entry tests and paired adjacent instructions (the
    second instruction stays in place for incoming branches). These opcodes never

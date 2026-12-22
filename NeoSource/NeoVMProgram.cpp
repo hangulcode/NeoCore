@@ -555,17 +555,10 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	// 내보내기가 접던 getter의 창 반환 슬롯 쓰기는 파서 접기로 사라져 따로 허용하지 않는다.
 	// WREF consumes its next instruction only for stored vectors. Validate the
 	// immutable pair once here, so ordinary collection writes need no hot checks.
-	auto IsRefWriteOpcode = [](OperationCode op) {
-		switch (op) {
-		case NOP_CLT_MOV:
-		case NOP_CLT_MOV_L: return true;
-		default: return false;
-		}
-	};
 	for (size_t i = 0; i < code.size(); ++i)
 	{
 		const SVMOperation& op = code[i];
-		if (IsRefWriteOpcode(op.Code()) && (op.argFlag & NEOS_OP_REF_WRITE) &&
+		if (op.Code() == NOP_CLT_MOV && (op.argFlag & NEOS_OP_REF_WRITE) &&
 			(i == 0 || code[i - 1].Code() != NOP_CLT_WRITE_REF))
 		{
 			SetLoadError(err, "Orphan chained write");
@@ -584,12 +577,11 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 			return local ? slot >= 0 && slot < fun._localAddCount :
 				(writable ? IsGlobalVariable(slot) : IsGlobalOperand(slot));
 		};
-		if (!IsRefWriteOpcode(write.Code()) || !(write.argFlag & NEOS_OP_REF_WRITE) ||
+		if (write.Code() != NOP_CLT_MOV || !(write.argFlag & NEOS_OP_REF_WRITE) ||
 			(op.argFlag & ~(locals | NEOS_OP_REF_LOADED)) ||
 			(write.argFlag & ~(locals | NEOS_OP_REF_WRITE)) ||
 			write.n1 != op.n3 ||
 			((write.argFlag & NEOS_ARG_N1_LOCAL) != 0) != ((op.argFlag & NEOS_ARG_N3_LOCAL) != 0) ||
-			(write.Code() == NOP_CLT_MOV_L && (write.argFlag & locals) != locals) ||
 			!ValidSlot(op.n1, op.argFlag & NEOS_ARG_N1_LOCAL, false) ||
 			!ValidSlot(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL, false) ||
 			!ValidSlot(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL, true) ||
@@ -1568,6 +1560,16 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             if (!matches(op.n1, (op.argFlag & L1) != 0, floating ? VAR_FLOAT : VAR_INT))
                 return reject("Invalid fixed storage destination");
         }
+        // 읽기의 목적지는 n1이고 쓰기의 값은 n3다. 숫자 쓰기는 새 맵 항목에도 이 타입을 사용한다.
+        if (op.op == NOP_LIST_NUMBER_STORE || op.op == NOP_MAP_INT_NUMBER_STORE || op.op == NOP_MAP_STR_NUMBER_STORE)
+        {
+            const VAR_TYPE owner = op.op == NOP_LIST_NUMBER_STORE ? VAR_LIST : VAR_MAP;
+            const VAR_TYPE key = op.op == NOP_MAP_STR_NUMBER_STORE ? VAR_STRING : VAR_INT;
+            const VAR_TYPE value = OperationSubCode(op.Code()) == 1 ? VAR_FLOAT : VAR_INT;
+            if (!matches(op.n1, (op.argFlag & L1) != 0, owner) || !matches(op.n2, (op.argFlag & L2) != 0, key) ||
+                !matches(op.n3, (op.argFlag & L3) != 0, value))
+                return reject("Invalid numeric collection store operands");
+        }
         // 같은 기본 명령 안에서 세부 연산만 바뀌어도 슬롯의 저장 타입이 맞아야 한다.
         if (op.op == NOP_CLT_ALLOC && !matches(op.n1, (op.argFlag & L1) != 0, op.Code() == OP_TABLE_ALLOC ? VAR_MAP : VAR_LIST))
             return reject("Invalid collection allocation destination");
@@ -1685,7 +1687,6 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             return reject("Instruction falls through function boundary");
     }
     if (!PatchNativeCalls(err)) return false;
-    PatchStaticStringReads();
     PatchStorageOps(owners);
     // 비교식 정규화는 두 피연산자를 바꿀 수 있다. 그 전에 원래 필드에 실제 위치를 반영한다.
     for (const Relocation& patch : relocations) *patch.operand = patch.cell;
@@ -1754,29 +1755,6 @@ bool CNeoVMProgram::PatchNativeCalls(std::string* err)
 		}
 	}
 	return true;
-}
-
-void CNeoVMProgram::PatchStaticStringReads()
-{
-	const int staticCount = (int)staticValues.size();
-	const int opCount = (int)code.size();
-	for (int i = 0; i < opCount; ++i)
-	{
-		SVMOperation& op = code[i];
-		if (op.Code() != NOP_CLT_READ)
-			continue;
-
-		// READ의 n2가 static 영역의 문자열 상수여야 한다. local/global 변수와
-		// immediate key는 값이 바뀔 수 있으므로 범용 경로를 유지한다.
-		if ((op.argFlag & (NEOS_ARG_N2_LOCAL)) != 0)
-			continue;
-		if (op.n2 < 0 || op.n2 >= staticCount)
-			continue;
-		if (staticValues[op.n2]._type != VAR_STRING)
-			continue;
-
-		op.SetCode(NOP_CLT_READ_STATIC_STRING);
-	}
 }
 
 // 타입 정보와 호출 계획의 슬롯 번호가 명령과 일치할 때 저장 형식에 따른 치환을 끝낸다.
@@ -1950,7 +1928,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;
         }
-        if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_READ_STATIC_STRING ||
+        if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV ||
             op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2)
         {
             const VAR_TYPE owner = SlotTypeOf(owners[i], op.n1, (f & L1) != 0);
@@ -2067,10 +2045,7 @@ static bool CanGroupDot3(const SVMOperation* p, int remaining, const int* owners
 		(p[3].argFlag & local) == mul && (p[4].argFlag & local) == local;
 }
 
-// 오퍼랜드를 전부 로컬 스택에서 뽑는 op 를 _L 변형으로 바꾼다.
-// 판정 기준은 "VM 이 실제로 GetVarRaw* 로 페치하는 슬롯"이며, 점프 offset / 인자 수 /
-// 함수 인덱스 / 즉값처럼 변수 참조가 아닌 필드는 검사 대상이 아니다.
-// NOP_JMP(페치 0개)와 NOP_JMP_FOR(이미 GetVarRaw_L 고정)은 _L 이 원본과 동일해 치환하지 않는다.
+// 전용 처리가 있는 지역 명령만 치환한다. 숫자 기본 명령은 디버그 이미지에서도 반드시 펼친다.
 bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* err)
 {
 	const u8 L1 = NEOS_ARG_N1_LOCAL, L2 = NEOS_ARG_N2_LOCAL, L3 = NEOS_ARG_N3_LOCAL;
@@ -2105,23 +2080,9 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 
 		switch (op.Code())
 		{
-
-		case OP_JMP_EQUAL2:   if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_EQUAL2_L;   break;
-		case NOP_STR_ADD:      if ((f & (L1|L2|L3)) == (L1|L2|L3)) to = NOP_STR_ADD_L; break;
-
 		case NOP_TOINT:        if ((f & (L1|L2)) == (L1|L2)) to = NOP_TOINT_L;      break;
-
 		case NOP_CALL:         if (!noResult && (f & L3)) to = NOP_CALL_L;           break;
 		case NOP_RETURN:       if (!noResult && (f & L1)) to = NOP_RETURN_L;         break;
-		case NOP_CLT_READ:     if ((f & (L1|L2|L3)) == (L1|L2|L3)) to = NOP_CLT_READ_L;  break;
-		case NOP_CLT_MOV:      if ((f & (L1|L2|L3)) == (L1|L2|L3)) to = NOP_CLT_MOV_L;   break;
-
-		case OP_JMP_LESS:     if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_LESS_L;     break;
-		case OP_JMP_LESS_EQ:  if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_LESS_EQ_L;  break;
-		case OP_JMP_NEQUAL:   if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_NEQUAL_L;   break;
-
-		case OP_JMP_GREAT:    if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_GREAT_L;    break;
-		case OP_JMP_GREAT_EQ: if ((f & (L2|L3)) == (L2|L3)) to = OP_JMP_GREAT_EQ_L; break;
 		default:
 			break;
 		}
@@ -2134,9 +2095,14 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 		}
 		// 숫자 계열은 (기본 opcode, 세부 연산, 제자리 여부)를 한 바이트 런타임 opcode로 펼친다.
 		// 디스패치 루프가 switch 한 번으로 고르고, 표기는 NormalizeRuntimeOp이 되돌린다.
+		if (op.op < NOP_I64_ARITH || op.op > NOP_JMP_NUM_COMPARE) continue;
 		const OperationCode meaning = CanonicalComparison(op.Code());
 		const eNOperation runtime = RuntimeOpcode(meaning, IsArithmeticUpdate(op));
-		if (runtime == NOP_NONE) continue;
+		if (!IsRuntimeOpcode(runtime))
+		{
+			SetLoadError(err, "Missing runtime opcode for numeric instruction");
+			return false;
+		}
 		if (meaning != op.Code()) TransformComparison(op);
 		op.op = runtime;
 		// 오른쪽이 16비트 정수 상수(정적 풀)면 n3에 값을 넣은 즉값 형식으로 바꾼다. 상수 슬롯 적재와
@@ -2268,27 +2234,15 @@ CNeoVMProgram* NeoVMSystem::CreateProgram(const void* pBuffer, int iSize, std::s
 // 예전엔 이 switch 가 NeoExport.cpp 안에 있었고 std::cout 으로 직접 찍었다.
 // ---------------------------------------------------------------------------
 
-// 로드 후 PatchLocalOps 가 만든 _L 변형을 원래 opcode 로 되돌린다.
-// _L 은 "오퍼랜드가 전부 로컬"이라는 실행 최적화 표시일 뿐 의미가 같으므로, 표기도 같아야
-// 한다. 이 정규화가 없으면 런타임 코드의 상당수가 default 로 빠져 빈 줄이 된다
-// (치환 대상이 MOV/ADD/CALL/RETURN 같은 최빈 op 이다 — PatchLocalOps 참조).
+// 지역 전용 변환과 호출·복귀도 원래 명령으로 표시한다.
 static OperationCode NormalizeLocalOp(OperationCode op, bool* outIsLocal)
 {
 	OperationCode base = op;
 	switch (op)
 	{
-	case OP_JMP_EQUAL2_L:   base = OP_JMP_EQUAL2;   break;
-	case NOP_STR_ADD_L:      base = NOP_STR_ADD;      break;
 	case NOP_TOINT_L:        base = NOP_TOINT;        break;
 	case NOP_CALL_L:         base = NOP_CALL;         break;
 	case NOP_RETURN_L:       base = NOP_RETURN;       break;
-	case NOP_CLT_READ_L:     base = NOP_CLT_READ;     break;
-	case NOP_CLT_MOV_L:      base = NOP_CLT_MOV;      break;
-	case OP_JMP_LESS_L:     base = OP_JMP_LESS;     break;
-	case OP_JMP_LESS_EQ_L:  base = OP_JMP_LESS_EQ;  break;
-	case OP_JMP_NEQUAL_L:   base = OP_JMP_NEQUAL;   break;
-	case OP_JMP_GREAT_L:    base = OP_JMP_GREAT;    break;
-	case OP_JMP_GREAT_EQ_L: base = OP_JMP_GREAT_EQ; break;
 	default: break;
 	}
 	if (outIsLocal != nullptr)
@@ -2492,10 +2446,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 			outAssembly = FormatAsm("yield return");
 		else
 			{ outAssembly = FormatAsm("?? yield sub(%d)", v.n1); known = false; }
-		break;
-	case NOP_CLT_READ_STATIC_STRING:
-		byteCount = OpFlagByteChars + 2 * 3;
-		outAssembly = FormatAsm("READ.S %s = %s.%s", context.operand(3).c_str(), context.operand(1).c_str(), context.operand(2).c_str());
 		break;
 	case OP_JMP_RANGE_INSIDE:
 		byteCount = OpFlagByteChars + 2 * 3;

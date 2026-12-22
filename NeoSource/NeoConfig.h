@@ -133,7 +133,8 @@ struct debug_info
 // 0177: 배열 연속 읽기와 bool 배열 읽기·분기 쌍을 독립시켜 NONE과 ERROR 번호가 바뀐다.
 // 0178: VAR_VEC3·VAR_VEC4를 VAR_VEC 뒤로 옮겨 문자열 상수와 switch 키의 VAR_STRING 번호가 바뀐다.
 // 0179: 독립 실행 이미지에도 목록·구조체·맵의 고정 원소 배치를 포함한다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('7' << 8) | ('9'))
+// 0180: 중복 명령을 제거하고 목록·맵 숫자 쓰기를 통합해 명령 번호와 저장형 인코딩이 바뀐다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('0'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

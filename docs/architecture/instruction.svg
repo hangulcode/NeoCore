@@ -29,11 +29,11 @@
   <text class="m" x="556" y="52">bytes 6-7</text><text x="556" y="70">n3 (short)</text>
   <path class="brace" d="M392,84 L392,92 L696,92 L696,84"/>
   <text class="lbl" x="470" y="108">or one 32-bit immediate n23 (MOVI, MOVF, LOADK index)</text>
-  <text class="t" x="740" y="20">argFlag bits</text>
+  <text class="t" x="740" y="20">Common argFlag layout</text>
   <text class="m" x="740" y="44">7  n1 is a local slot</text>
   <text class="m" x="740" y="60">6  n2 is a local slot</text>
   <text class="m" x="740" y="76">5  n3 is a local slot</text>
-  <text class="m" x="740" y="92">4  modifier: in-place arithmetic, take ownership, no result</text>
+  <text class="m" x="740" y="92">4  opcode-specific modifier</text>
   <text class="m" x="740" y="108">3-0  sub-operation or storage policy</text>
-  <text class="lbl" x="10" y="134">Operands index the frame (local) or the global table (negative offsets, constants above). The loader rewrites op for all-local forms and runtime opcodes; the stored image keeps the compile-time numbers.</text>
+  <text class="lbl" x="10" y="134">The loader resolves local and global slots and selects execution opcodes. The stored image keeps the compiler’s opcode numbers.</text>
 </svg>

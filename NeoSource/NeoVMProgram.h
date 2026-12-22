@@ -359,19 +359,14 @@ class CNeoVMProgram
 	// 내장 API 호출의 연결 이름을 본체 번호로 바꾼다(NATIVECALL의 n1, PTRCALL → APICALL의 n2).
 	// Create() 안에서 딱 한 번만 실행된다. 등록부에 없는 이름이 있으면 실패한다.
 	bool PatchNativeCalls(std::string* err);
-	// n2가 static 문자열인 READ를 문자열 키 전용 opcode로 치환한다.
-	// Program은 여러 VM이 공유하므로 StringInfo/MapInfo 포인터는 코드에 저장하지 않는다.
-	void PatchStaticStringReads();
 	void PatchStorageOps(const std::vector<int>& owners);
-	// 오퍼랜드가 전부 로컬인 op 를 _L 변형으로 치환한다(런타임 argFlag 테스트 제거).
-	// 컴파일러/이미지는 건드리지 않고 로드 후 메모리 코드만 바꾸므로 저장 바이트코드는 그대로다.
-	// 이 순회에서 구성 의존 opcode도 검증한다. false면 Program 생성 실패다.
+	// 지역 전용 처리와 숫자 실행 명령을 선택한 뒤 함께 실행할 명령을 묶는다.
 	bool PatchLocalOps(const std::vector<int>& owners, std::string* err);
 
 public:
 	SNeoVMHeader				header;
 	std::vector<SVMOperation>	code;              // 패치 완료 상태
-	int							localOpCount = 0;  // PatchLocalOps 가 _L 로 바꾼 op 수(진단용)
+	int							localOpCount = 0;  // 지역 전용 명령과 묶음 등으로 치환한 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;

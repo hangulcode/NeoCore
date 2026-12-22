@@ -74,7 +74,7 @@
     X(NOP_MAP_I64_READ, "MAP_I64_READ", "miread", 2, Binary, 0, 0) \
     X(NOP_MAP_STRING_READ, "MAP_STRING_READ", "msread", 2, Binary, 0, 0)
 
-// 숫자 읽기는 저장소마다 8바이트를 그대로 복사한다. 쓰기와 누적은 원소형에 따라 처리한다.
+// 숫자 읽기와 쓰기는 한 슬롯을 복사한다. 세부 연산은 슬롯 검증과 새 맵 항목 삽입에 쓰고 누적은 연산별로 구분한다.
 #define NEOCORE_SCALAR_OWNERS(X) \
     X(LIST,    0, "l") \
     X(MAP_INT, 1, "mi") \

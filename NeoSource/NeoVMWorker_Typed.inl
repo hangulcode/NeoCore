@@ -250,20 +250,6 @@ NEOS_FORCEINLINE void DispatchArray(const SVMOperation& op)
     }
 }
 
-NEOS_NOINLINE void TypedIntegerRemainder(const SVMOperation& op)
-{
-    const NS_INT left = GetVarRaw2(op)->_int, right = GetVarRaw3(op)->_int;
-    if (CheckIntegerDivision(left, right)) StoreNumberInt(GetVarRawF1(op), left % right);
-}
-
-template<bool Left>
-NEOS_NOINLINE void TypedIntegerShift(const SVMOperation& op)
-{
-    const NS_INT value = GetVarRaw2(op)->_int, count = GetVarRaw3(op)->_int;
-    if (CheckShiftCount(count))
-        StoreNumberInt(GetVarRawF1(op), Left ? NeoShiftLeft(value, count) : NeoShiftRight(value, count));
-}
-
 // 문자열 키 맵의 드문 경로: null 키, 아직 정규화되지 않은 키, 없는 키. 핫 핸들러 안에 호출이 남으면
 // 컴파일러가 디스패치 루프의 레지스터 상수를 핸들러 끝에서 다시 적재하므로 본문을 루프 밖에 둔다.
 template<bool Write>
@@ -295,7 +281,7 @@ static NEOS_FORCEINLINE VarInfo* ScalarListSlot(ListInfo* list, NS_UINT index)
     return GeneralListSlot(list, static_cast<int>(index));
 }
 
-// Owner: 0은 목록, 1은 정수 키 맵, 2는 문자열 키 맵이다. 값의 타입은 템플릿으로 고정한다.
+// Owner는 0이 목록, 1이 정수 키 맵, 2가 문자열 키 맵이다.
 // 스칼라 경로는 값 주소만 얻는다.
 template<int Owner>
 NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key, bool write)
@@ -421,30 +407,32 @@ NEOS_NOINLINE void NumericRowListAccess(const SVMOperation& op)
 }
 
 template<int Owner, bool Boolean>
-NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, VarInfo* key, const SVMOperation& op)
+NEOS_FORCEINLINE void ScalarContainerLoad(VarInfo* result, VarInfo* receiver, VarInfo* key)
 {
     VarInfo* found = ScalarContainerElement<Owner>(receiver, key, false);
     if (found == nullptr) return;
     // 숫자는 int와 float 모두 8바이트다. 두 경우 모두 같은 한 슬롯을 복사한다.
-    (void)op;
     if (Boolean) { result->_int = 0; result->_bl = found->_bl; }
     else *result = static_cast<const VarInfo&>(*found);
 }
 
-template<int Owner, VAR_TYPE Value>
-NEOS_FORCEINLINE void ScalarContainerStore(VarInfo* receiver, VarInfo* key, VarInfo* value)
+template<int Owner, bool Boolean>
+NEOS_FORCEINLINE void ScalarContainerStore(VarInfo* receiver, VarInfo* key, VarInfo* value, const SVMOperation& op)
 {
     VarInfo* target = ScalarContainerElement<Owner>(receiver, key, true);
     if (target == nullptr)
     {
         // 목록은 nullptr가 곧 오류다. 맵은 오류가 아니면 키가 없는 것이라 새 항목을 넣는다.
         if (Owner != 0 && !IsErrorTrap())
-            receiver->_tbl->Insert(ValueRef(key, Owner == 1 ? VAR_INT : VAR_STRING), ValueRef(value, Value));
+        {
+            // 새 키를 넣을 때만 검증한 세부 연산에서 값의 타입을 복원한다.
+            const VAR_TYPE type = Boolean ? VAR_BOOL : ((op.argFlag & NEOS_OP_SUB_MASK) ? VAR_FLOAT : VAR_INT);
+            receiver->_tbl->Insert(ValueRef(key, Owner == 1 ? VAR_INT : VAR_STRING), ValueRef(value, type));
+        }
         return;
     }
-    if (Value == VAR_INT) target->_int = value->_int;
-    else if (Value == VAR_FLOAT) target->_float = value->_float;
-    else { target->_int = 0; target->_bl = value->_bl; }
+    if (Boolean) { target->_int = 0; target->_bl = value->_bl; }
+    else *target = *value;
 }
 
 // 스칼라 배열 접근 실패의 드문 경로. 디스패치 루프 안의 인라인 본문마다 오류 호출을 두지 않으려고 밖에 둔다.
@@ -521,44 +509,6 @@ inline void handle_COMPARE(const SVMOperation& op)
 inline void handle_JMP_COMPARE(const SVMOperation& op)
 {
     if (EvaluateComparison(op) != ((op.argFlag & NEOS_OP_COMPARE_INVERT) != 0)) SetComparisonJump(op.n1);
-}
-
-inline void handle_JMP_COMPARE_L(const SVMOperation& op) { handle_JMP_COMPARE(op); }
-
-// 입력과 목적지가 같은 숫자 슬롯이므로 payload만 갱신한다.
-inline void UpdateIntegerArithmetic(const SVMOperation& OP)
-{
-    VarInfo* value = GetVarRawF1(OP);
-    const VarInfo* right = GetVarRaw2(OP);
-    const NS_INT a = value->_int, b = right->_int;
-    switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ArithmeticOp::Add: value->_int = NeoIntAdd(a, b); break;
-    case ArithmeticOp::Sub: value->_int = NeoIntSub(a, b); break;
-    case ArithmeticOp::Mul: value->_int = NeoIntMul(a, b); break;
-    case ArithmeticOp::Div: if (CheckIntegerDivision(a, b)) value->_int = a / b; break;
-    case ArithmeticOp::Mod: if (CheckIntegerDivision(a, b)) value->_int = a % b; break;
-    case ArithmeticOp::BitAnd: value->_int = a & b; break;
-    case ArithmeticOp::BitOr: value->_int = a | b; break;
-    case ArithmeticOp::BitXor: value->_int = a ^ b; break;
-    case ArithmeticOp::ShiftLeft: if (CheckShiftCount(b)) value->_int = NeoShiftLeft(a, b); break;
-    case ArithmeticOp::ShiftRight: if (CheckShiftCount(b)) value->_int = NeoShiftRight(a, b); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-inline void UpdateFloatArithmetic(const SVMOperation& OP)
-{
-    VarInfo* value = GetVarRawF1(OP);
-    const VarInfo* right = GetVarRaw2(OP);
-    const NS_FLOAT a = value->_float, b = right->_float;
-    switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ArithmeticOp::Add: value->_float = a + b; break;
-    case ArithmeticOp::Sub: value->_float = a - b; break;
-    case ArithmeticOp::Mul: value->_float = a * b; break;
-    case ArithmeticOp::Div: value->_float = a / b; break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
 }
 
 // 숫자 산술의 한 단계. 세부 연산이 템플릿 인자라 분기가 접힌다. 검사에 실패하면 오류를 올리고 false.
@@ -718,91 +668,6 @@ NEOS_FORCEINLINE void I64JumpCompareImmRT(const SVMOperation& OP)
 {
     const NS_INT a = (OP.argFlag & NEOS_ARG_N2_LOCAL) ? m_pVarStack_Pointer[OP.n2]._int : GetVarRaw2(OP)->_int;
     if (((OP.argFlag & NEOS_OP_COMPARE_INVERT) == 0) == CompareStep<Sub>(a, static_cast<NS_INT>(OP.n3))) SetCodeIncPtr(OP.n1);
-}
-
-inline void handle_I64_ARITH(const SVMOperation& OP)
-{
-    if (OP.argFlag & NEOS_OP_ARITH_UPDATE) { UpdateIntegerArithmetic(OP); return; }
-    switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ArithmeticOp::Add: StoreNumberInt(GetVarRawF1(OP), NeoIntAdd(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
-    case ArithmeticOp::Sub: StoreNumberInt(GetVarRawF1(OP), NeoIntSub(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
-    case ArithmeticOp::Mul: StoreNumberInt(GetVarRawF1(OP), NeoIntMul(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int)); break;
-    case ArithmeticOp::Div:
-        if (CheckIntegerDivision(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int))
-            StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int / GetVarRaw3(OP)->_int);
-        break;
-    case ArithmeticOp::Mod:
-        if (CheckIntegerDivision(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int))
-            StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int % GetVarRaw3(OP)->_int);
-        break;
-    case ArithmeticOp::BitAnd: StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int & GetVarRaw3(OP)->_int); break;
-    case ArithmeticOp::BitOr: StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int | GetVarRaw3(OP)->_int); break;
-    case ArithmeticOp::BitXor: StoreNumberInt(GetVarRawF1(OP), GetVarRaw2(OP)->_int ^ GetVarRaw3(OP)->_int); break;
-    case ArithmeticOp::ShiftLeft:
-        if (CheckShiftCount(GetVarRaw3(OP)->_int))
-            StoreNumberInt(GetVarRawF1(OP), NeoShiftLeft(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int));
-        break;
-    case ArithmeticOp::ShiftRight:
-        if (CheckShiftCount(GetVarRaw3(OP)->_int))
-            StoreNumberInt(GetVarRawF1(OP), NeoShiftRight(GetVarRaw2(OP)->_int, GetVarRaw3(OP)->_int));
-        break;
-    case ArithmeticOp::Neg: StoreNumberInt(GetVarRawF1(OP), NeoIntNeg(GetVarRaw2(OP)->_int)); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-
-inline void handle_F64_ARITH(const SVMOperation& OP)
-{
-    if (OP.argFlag & NEOS_OP_ARITH_UPDATE) { UpdateFloatArithmetic(OP); return; }
-    switch (static_cast<ArithmeticOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ArithmeticOp::Add: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float + GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Sub: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float - GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Mul: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float * GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Div: StoreNumberFloat(GetVarRawF1(OP), GetVarRaw2(OP)->_float / GetVarRaw3(OP)->_float); break;
-    case ArithmeticOp::Neg: StoreNumberFloat(GetVarRawF1(OP), -GetVarRaw2(OP)->_float); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-
-inline void handle_NUM_CONVERT(const SVMOperation& OP)
-{
-    switch (static_cast<ConversionOp>(OP.argFlag & NEOS_OP_SUB_MASK))
-    {
-    case ConversionOp::IntToFloat: StoreNumberFloat(GetVarRawF1(OP), static_cast<NS_FLOAT>(GetVarRaw2(OP)->_int)); break;
-    case ConversionOp::FloatToInt: StoreNumberInt(GetVarRawF1(OP), NeoFloatToInt(GetVarRaw2(OP)->_float)); break;
-    default: SetError(RTE_UNKNOWN_OP); break;
-    }
-}
-
-// 숫자 비교를 실행 전용 명령으로 펼치지 못한 경우에만 하위 비트로 조건을 고른다.
-template<bool Jump, typename Number>
-inline void CompareNumbers(const SVMOperation& op, Number a, Number b)
-{
-    bool result;
-    switch (static_cast<ComparisonOp>(op.argFlag & NUM_COMPARE_RELATION_MASK))
-    {
-    case ComparisonOp::Equal: result = a == b; break;
-    case ComparisonOp::Less: result = a < b; break;
-    case ComparisonOp::LessEqual: result = a <= b; break;
-    case ComparisonOp::NotEqual: result = a != b; break;
-    case ComparisonOp::Greater: result = a > b; break;
-    case ComparisonOp::GreaterEqual: result = a >= b; break;
-    default: SetError(RTE_UNKNOWN_OP); return;
-    }
-    if (op.argFlag & NEOS_OP_COMPARE_INVERT) result = !result;
-    if (!Jump) StoreNumberBool(GetVarRawF1(op), result);
-    else if (result) SetComparisonJump(op.n1);
-}
-
-template<bool Jump>
-inline void DispatchNumberComparison(const SVMOperation& op)
-{
-    if (op.argFlag & NUM_COMPARE_FLOAT)
-        CompareNumbers<Jump>(op, GetVarRaw2(op)->_float, GetVarRaw3(op)->_float);
-    else
-        CompareNumbers<Jump>(op, GetVarRaw2(op)->_int, GetVarRaw3(op)->_int);
 }
 
 // 차원은 바깥 switch에서 확정한다. 개별 연산은 기존의 차원별 구현을 사용한다.

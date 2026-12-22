@@ -210,8 +210,7 @@ bool IsRuntimeCall(OperationCode op)
 
 bool IsGenericAggregate(OperationCode op)
 {
-    return op == NOP_CLT_READ || op == NOP_CLT_READ_L || op == NOP_CLT_READ_STATIC_STRING ||
-        op == NOP_CLT_MOV || op == NOP_CLT_MOV_L || op == NOP_CLT_WRITE_REF;
+    return op == NOP_CLT_READ || op == NOP_CLT_MOV || op == NOP_CLT_WRITE_REF;
 }
 
 // 원본 이미지의 다른 명령·슬롯 배치를 유지한 채 검증할 명령 하나만 바꾼다.
@@ -270,6 +269,15 @@ void CheckShape(IRuntime& runtime, const char* source, const std::vector<Operati
                 bad.argFlag ^= 1;
                 Check(GetAggregateOpInfo(bad.Code()) != nullptr, std::string(label) + " alternate numeric load exists");
                 RejectInstruction(runtime, bytes, i, bad, std::string(label) + " numeric load destination type mismatch rejected");
+            }
+            if (op.op == NOP_LIST_NUMBER_STORE || op.op == NOP_MAP_INT_NUMBER_STORE || op.op == NOP_MAP_STR_NUMBER_STORE)
+            {
+                SVMOperation bad = op;
+                bad.argFlag ^= 1;
+                Check(GetAggregateOpInfo(bad.Code()) != nullptr, std::string(label) + " alternate numeric store exists");
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " numeric store source mismatch rejected");
+                bad.SetCode(MakeOperation(op.op, 2u));
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " undefined numeric store rejected");
             }
             // 배열의 원소형만 바꾸고 초기값 또는 쓰기 창과 결과 슬롯은 그대로 둔다.
             const bool arrayOperation = op.op == NOP_ARRAY_NEW || op.op == NOP_ARRAY_SET;
@@ -903,10 +911,10 @@ void Shapes(IRuntime& runtime, bool debug)
                 "struct replacement requires no in-place assignment helper");
         }
     }
-    CheckShape(runtime, "export int Probe(list<int> l,int i){return l[i];}",
-        {OP_LIST_I64_LOAD}, debug, "integer list load");
-    CheckShape(runtime, "export float Probe(list<float> l,int i){return l[i];}",
-        {OP_LIST_F64_LOAD}, debug, "float list load");
+    CheckShape(runtime, "export int Probe(list<int> l,int i,int v){l[i]=v;return l[i];}",
+        {OP_LIST_I64_LOAD,OP_LIST_I64_STORE}, debug, "integer list load and store");
+    CheckShape(runtime, "export float Probe(list<float> l,int i,float v){l[i]=v;return l[i];}",
+        {OP_LIST_F64_LOAD,OP_LIST_F64_STORE}, debug, "float list load and store");
     CheckShape(runtime, "export int Probe(array<int> a){return ++a[0];}",
         {OP_ARRAY_I64_SET}, debug, "integer array increment returns stored value");
     CheckShape(runtime, "export float Probe(array<float> a){return ++a[0];}",
@@ -1188,6 +1196,14 @@ void MapCompounds(IRuntime& runtime, bool debug)
         const std::string type = floating ? "float" : "int";
         const std::string key = stringKey ? "\"value\"" : "7";
         const std::string mapType = "map<" + std::string(stringKey ? "string" : "int") + "," + type + ">";
+        const OperationCode store = stringKey ? (floating ? OP_MAP_STR_F64_STORE : OP_MAP_STR_I64_STORE)
+            : (floating ? OP_MAP_INT_F64_STORE : OP_MAP_INT_I64_STORE);
+        const std::string assign = "export void Set(" + mapType + " m," + type + " v){m[" + key + "]=v;}";
+        CheckShape(runtime, assign.c_str(), {store}, debug, "numeric map store");
+        const std::string item = "m[" + key + "]";
+        const std::string insert = mapType + " m={};export " + type + " Probe(){" + item +
+            (floating ? "=1.25;" : "=2;") + item + "=" + item + "+3;return " + item + ";}";
+        Compare(runtime, insert.c_str(), floating ? Float(4.25) : Int(5), debug, "insert then update numeric map entry");
         for (int operation = 0; operation < 4; ++operation)
         {
             const std::string update = "x" + std::string(operators[operation]) + "m[" + key + "];";

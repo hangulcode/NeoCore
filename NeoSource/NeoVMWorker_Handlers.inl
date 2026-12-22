@@ -95,8 +95,6 @@ NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& op) {
     return false;
 }
 
-NEOS_NOINLINE bool handle_STR_ADD_L(const SVMOperation& op) { return handle_STR_ADD(op); }
-
 NEOS_NOINLINE bool handle_TOSTRING(const SVMOperation& op) {
     VarInfo* src = GetVarRaw2(op);
     char buffer[64];
@@ -482,10 +480,7 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
 }
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& op) { CollectionAccess<false>(op); return false; }
-NEOS_FORCEINLINE bool handle_CLT_READ_L(const SVMOperation& op) { return handle_CLT_READ(op); }
-NEOS_FORCEINLINE bool handle_CLT_READ_STATIC_STRING(const SVMOperation& op) { return handle_CLT_READ(op); }
 NEOS_FORCEINLINE bool handle_CLT_MOV(const SVMOperation& op) { CollectionAccess<true>(op); return false; }
-NEOS_FORCEINLINE bool handle_CLT_MOV_L(const SVMOperation& op) { return handle_CLT_MOV(op); }
 
 NEOS_NOINLINE void handle_CLT_WRITE_REF(const SVMOperation& op) {
     // 다음 명령의 성분 쓰기가 끝나면 원래 소유자에 반영한다. 이미 읽은 값은 다시 조회하지 않는다.

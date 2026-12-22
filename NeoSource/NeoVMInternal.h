@@ -179,13 +179,11 @@ enum eNOperation : OpType
 	NOP_JMP_TRUE,
 
 	NOP_JMP_COMPARE,
-	NOP_JMP_COMPARE_L,
 	NOP_JMP_FOR,	// for (step 부호를 런타임에 보고 방향 결정 — 양수/음수/변수 모두 처리)
 	NOP_JMP_FOREACH,// foreach
 	NOP_SWITCH,		// n1 = switch table index, n2 = 조건식 위치. 매칭 offset(op 단위)만큼 상대 점프
 
 	NOP_STR_ADD,	// ..
-	NOP_STR_ADD_L,
 
 	NOP_TOSTRING,
 	NOP_TOINT,
@@ -207,17 +205,11 @@ enum eNOperation : OpType
 
 	NOP_CLT_ALLOC,	// n1=목적지, n23=크기. 세부 코드로 맵과 목록을 구분한다.
 	NOP_CLT_READ,
-	NOP_CLT_READ_L,
 	NOP_CLT_MOV,
-	NOP_CLT_MOV_L,
 
 	NOP_YIELD,
 	NOP_IDLE,
 
-	// 기존 opcode 값을 보존하려고 끝에 추가한 READ 특수화.
-	// 로드 시 n2가 static 문자열 상수인 READ만 이 opcode로 치환한다.
-	// 키 StringInfo는 워커별 static 슬롯에서 매번 얻으며 Map/value 포인터는 보관하지 않는다.
-	NOP_CLT_READ_STATIC_STRING,
 	NOP_JMP_RANGE,	// n1=상대 점프, n2=검사 값, n3=범위 정보 번호. 세부 코드로 안쪽과 바깥쪽을 구분한다.
 	// WREF owner/key/temp, followed by an ordinary collection write marked REF_WRITE.
 	// Stored vectors consume both atomically. Other values use normal dispatch;
@@ -249,7 +241,7 @@ enum eNOperation : OpType
     // n1은 숫자 값, n2는 구조체 목록, n3는 두 첨자와 필드를 담은 표의 번호다.
     NOP_ROW_LIST,
 #define NEOCORE_SCALAR_ENUM(O, I, S) \
-    NOP_##O##_NUMBER_LOAD, NOP_##O##_I64_STORE, NOP_##O##_F64_STORE, \
+    NOP_##O##_NUMBER_LOAD, NOP_##O##_NUMBER_STORE, \
     NOP_##O##_BOOL_LOAD, NOP_##O##_BOOL_STORE, NOP_##O##_I64_LOAD_ADD, NOP_##O##_F64_LOAD_ADD,
     NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_ENUM)
 #undef NEOCORE_SCALAR_ENUM
@@ -384,22 +376,16 @@ constexpr OperationCode OP_JMP_RANGE_OUTSIDE = MakeOperation(NOP_JMP_RANGE, 1u);
 
 constexpr OperationCode OP_GREAT = MakeOperation(NOP_COMPARE, ComparisonOp::Greater);
 constexpr OperationCode OP_JMP_GREAT = MakeOperation(NOP_JMP_COMPARE, ComparisonOp::Greater);
-constexpr OperationCode OP_JMP_GREAT_L = MakeOperation(NOP_JMP_COMPARE_L, ComparisonOp::Greater);
 constexpr OperationCode OP_GREAT_EQ = MakeOperation(NOP_COMPARE, ComparisonOp::GreaterEqual);
 constexpr OperationCode OP_JMP_GREAT_EQ = MakeOperation(NOP_JMP_COMPARE, ComparisonOp::GreaterEqual);
-constexpr OperationCode OP_JMP_GREAT_EQ_L = MakeOperation(NOP_JMP_COMPARE_L, ComparisonOp::GreaterEqual);
 constexpr OperationCode OP_LESS = MakeOperation(NOP_COMPARE, ComparisonOp::Less);
 constexpr OperationCode OP_JMP_LESS = MakeOperation(NOP_JMP_COMPARE, ComparisonOp::Less);
-constexpr OperationCode OP_JMP_LESS_L = MakeOperation(NOP_JMP_COMPARE_L, ComparisonOp::Less);
 constexpr OperationCode OP_LESS_EQ = MakeOperation(NOP_COMPARE, ComparisonOp::LessEqual);
 constexpr OperationCode OP_JMP_LESS_EQ = MakeOperation(NOP_JMP_COMPARE, ComparisonOp::LessEqual);
-constexpr OperationCode OP_JMP_LESS_EQ_L = MakeOperation(NOP_JMP_COMPARE_L, ComparisonOp::LessEqual);
 constexpr OperationCode OP_EQUAL2 = MakeOperation(NOP_COMPARE, ComparisonOp::Equal);
 constexpr OperationCode OP_JMP_EQUAL2 = MakeOperation(NOP_JMP_COMPARE, ComparisonOp::Equal);
-constexpr OperationCode OP_JMP_EQUAL2_L = MakeOperation(NOP_JMP_COMPARE_L, ComparisonOp::Equal);
 constexpr OperationCode OP_NEQUAL = MakeOperation(NOP_COMPARE, ComparisonOp::NotEqual);
 constexpr OperationCode OP_JMP_NEQUAL = MakeOperation(NOP_JMP_COMPARE, ComparisonOp::NotEqual);
-constexpr OperationCode OP_JMP_NEQUAL_L = MakeOperation(NOP_JMP_COMPARE_L, ComparisonOp::NotEqual);
 // 타입 정보는 검증·저장소 추론·역어셈블에 쓰고, 실행할 때는 기본 명령으로 분기한다.
 #define NEOCORE_ARRAY_CODE(T, E, S, D, V) \
     constexpr OperationCode OP_ARRAY_##T##_NEW = MakeOperation(NOP_ARRAY_NEW, static_cast<unsigned>(NeoArrayElementType::E)); \
@@ -408,7 +394,9 @@ NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_CODE)
 #undef NEOCORE_ARRAY_CODE
 #define NEOCORE_SCALAR_CODE(O, I, S) \
     constexpr OperationCode OP_##O##_I64_LOAD = MakeOperation(NOP_##O##_NUMBER_LOAD, 0u); \
-    constexpr OperationCode OP_##O##_F64_LOAD = MakeOperation(NOP_##O##_NUMBER_LOAD, 1u);
+    constexpr OperationCode OP_##O##_F64_LOAD = MakeOperation(NOP_##O##_NUMBER_LOAD, 1u); \
+    constexpr OperationCode OP_##O##_I64_STORE = MakeOperation(NOP_##O##_NUMBER_STORE, 0u); \
+    constexpr OperationCode OP_##O##_F64_STORE = MakeOperation(NOP_##O##_NUMBER_STORE, 1u);
 NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_CODE)
 #undef NEOCORE_SCALAR_CODE
 
@@ -536,8 +524,8 @@ inline const AggregateOpInfo* AggregateOperations(unsigned& count)
 #define NEOCORE_SCALAR_INFO(O, I, S) \
         NEOCORE_AGGREGATE_INFO(OP_##O##_I64_LOAD, #O "_I64_LOAD", S "iload", 2, Binary, 0, 0) \
         NEOCORE_AGGREGATE_INFO(OP_##O##_F64_LOAD, #O "_F64_LOAD", S "fload", 2, Binary, 0, 0) \
-        NEOCORE_AGGREGATE_INFO(NOP_##O##_I64_STORE, #O "_I64_STORE", "", 3, Store, 0, 0) \
-        NEOCORE_AGGREGATE_INFO(NOP_##O##_F64_STORE, #O "_F64_STORE", "", 3, Store, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(OP_##O##_I64_STORE, #O "_I64_STORE", "", 3, Store, 0, 0) \
+        NEOCORE_AGGREGATE_INFO(OP_##O##_F64_STORE, #O "_F64_STORE", "", 3, Store, 0, 0) \
         NEOCORE_AGGREGATE_INFO(NOP_##O##_BOOL_LOAD, #O "_BOOL_LOAD", S "bload", 2, Binary, 0, 0) \
         NEOCORE_AGGREGATE_INFO(NOP_##O##_BOOL_STORE, #O "_BOOL_STORE", "", 3, Store, 0, 0) \
         NEOCORE_AGGREGATE_INFO(NOP_##O##_I64_LOAD_ADD, #O "_I64_LOAD_ADD", S "iloadadd", 2, Binary, 0, 0) \
@@ -681,7 +669,7 @@ bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program);
 
 inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = nullptr)
 {
-    if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_READ_STATIC_STRING ||
+    if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV ||
         op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2) &&
         (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Property))
         return RestoreProperty(op, program);
@@ -701,7 +689,7 @@ inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = 
     }
     if ((op.op == NOP_SWITCH || op.op == NOP_SLEEP || op.op == NOP_TOINT || op.op == NOP_TOFLOAT ||
         op.op == NOP_TOSTRING || op.op == NOP_STR_ADD || op.op == NOP_APICALL || op.op == NOP_FMOV2 ||
-        op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_READ_STATIC_STRING || op.op == NOP_CLT_WRITE_REF) && (op.argFlag & NEOS_OP_SUB_MASK))
+        op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_WRITE_REF) && (op.argFlag & NEOS_OP_SUB_MASK))
     {
         op.SetCode(op.op);
         return true;

@@ -2322,17 +2322,16 @@ void CNeoVMWorker::JumpAsyncMsg()
 #define NEOCORE_ARRAY_ACCESS_DISPATCH(NAME, ELEMENT) \
         case NOP_ARRAY_##NAME##_GET: TypedArrayGet<NeoArrayElementType::ELEMENT>(OP); break;
 #define NEOCORE_SCALAR_LOAD(OWNER, INDEX, TYPE, BOOLEAN) \
-        case NOP_##OWNER##_##TYPE##_LOAD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoad<INDEX, BOOLEAN>(a, b, c, OP); } break;
-#define NEOCORE_SCALAR_STORE(OWNER, INDEX, TYPE, TAG) \
-        case NOP_##OWNER##_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerStore<INDEX, TAG>(a, b, c); } break;
+        case NOP_##OWNER##_##TYPE##_LOAD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoad<INDEX, BOOLEAN>(a, b, c); } break;
+#define NEOCORE_SCALAR_STORE(OWNER, INDEX, TYPE, BOOLEAN) \
+        case NOP_##OWNER##_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerStore<INDEX, BOOLEAN>(a, b, c, OP); } break;
 #define NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, TYPE, TAG) \
         case NOP_##OWNER##_##TYPE##_LOAD_ADD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoadAdd<INDEX, TAG>(a, b, c); } break;
 #define NEOCORE_SCALAR_OWNER_DISPATCH(OWNER, INDEX, SUFFIX) \
         NEOCORE_SCALAR_LOAD(OWNER, INDEX, NUMBER, false) \
-        NEOCORE_SCALAR_STORE(OWNER, INDEX, I64, VAR_INT) \
-        NEOCORE_SCALAR_STORE(OWNER, INDEX, F64, VAR_FLOAT) \
+        NEOCORE_SCALAR_STORE(OWNER, INDEX, NUMBER, false) \
         NEOCORE_SCALAR_LOAD(OWNER, INDEX, BOOL, true) \
-        NEOCORE_SCALAR_STORE(OWNER, INDEX, BOOL, VAR_BOOL) \
+        NEOCORE_SCALAR_STORE(OWNER, INDEX, BOOL, true) \
         NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, I64, VAR_INT) \
         NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, F64, VAR_FLOAT)
 #define NEOCORE_SCALAR_ARRAY_STORE(TYPE, ELEMENT) \
@@ -2351,7 +2350,6 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_LOG_NOT:       handle_LOG_NOT_cold(OP); break;
 	case NOP_COMPARE:       handle_COMPARE(OP); break;
 	case NOP_JMP_COMPARE:   handle_JMP_COMPARE(OP); break;
-	case NOP_JMP_COMPARE_L: handle_JMP_COMPARE_L(OP); break;
 	case NOP_SWITCH:        handle_SWITCH(OP); break;
 	case NOP_TOINT:         handle_TOINT(OP); break;
 	case NOP_TOINT_L:       handle_TOINT_L(OP); break;
@@ -2362,24 +2360,15 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_PTRCALL:       handle_PTRCALL(OP); break;
 	case NOP_CLT_ALLOC:     handle_CLT_ALLOC(OP); break;
 	case NOP_CLT_READ:      handle_CLT_READ(OP); break;
-	case NOP_CLT_READ_L:    handle_CLT_READ_L(OP); break;
 	case NOP_CLT_MOV:       handle_CLT_MOV(OP); break;
-	case NOP_CLT_MOV_L:     handle_CLT_MOV_L(OP); break;
 	case NOP_YIELD:         return handle_YIELD(OP);
 	case NOP_IDLE:          handle_IDLE(OP); break;
-	case NOP_CLT_READ_STATIC_STRING: handle_CLT_READ_STATIC_STRING(OP); break;
 	case NOP_JMP_RANGE:
 		// OR는 바깥쪽 비교의 부정, AND는 안쪽 비교의 부정으로 점프한다. NaN일 때도 원식을 따른다.
 		if (OP.Code() == OP_JMP_RANGE_INSIDE ? IsRangeInside<true>(OP) : !IsRangeInside(OP))
 			SetComparisonJump(OP.n1);
 		break;
 	case NOP_CLT_WRITE_REF: handle_CLT_WRITE_REF(OP); break;
-	// 펼치지 못한 조합은 세부 연산을 실행 중 고르는 기존 경로로 간다.
-	case NOP_I64_ARITH: handle_I64_ARITH(OP); break;
-	case NOP_F64_ARITH: handle_F64_ARITH(OP); break;
-	case NOP_NUM_CONVERT: handle_NUM_CONVERT(OP); break;
-	case NOP_NUM_COMPARE: DispatchNumberComparison<false>(OP); break;
-	case NOP_JMP_NUM_COMPARE: DispatchNumberComparison<true>(OP); break;
 	case NOP_V2: DispatchVector<2>(OP); break;
 	case NOP_V3: DispatchVector<3>(OP); break;
 	case NOP_V4: DispatchVector<4>(OP); break;
@@ -2499,7 +2488,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			if (ForEach(OP)) SetCodeIncPtr(OP.n1);
 			break;
 		case NOP_STR_ADD:       handle_STR_ADD(OP); break;
-		case NOP_STR_ADD_L:     handle_STR_ADD_L(OP); break;
 		case NOP_TOSTRING:      handle_TOSTRING(OP); break;
 		case NOP_CALL:          handle_CALL<MODE != RunMode::Fast>(OP, collectProfile); break;
 		// 호출 본문은 한 벌만 둔다. 쌍 명령(MOVL_CALL_L)이 둘째 명령 포인터로 여기에 합류한다.

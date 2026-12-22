@@ -4178,7 +4178,7 @@ static OperationCode CoreIRCollectionOp(const NeoCore::TypeDesc& owner, NeoCore:
 {
     const bool integer = value == NeoCore::IRValueType::Int, floating = value == NeoCore::IRValueType::Float;
 #define NEOCORE_SELECT_ACCESS(OWNER) \
-    return write ? (integer ? NOP_##OWNER##_I64_STORE : floating ? NOP_##OWNER##_F64_STORE : NOP_##OWNER##_BOOL_STORE) \
+    return write ? (integer ? OP_##OWNER##_I64_STORE : floating ? OP_##OWNER##_F64_STORE : NOP_##OWNER##_BOOL_STORE) \
         : (integer ? OP_##OWNER##_I64_LOAD : floating ? OP_##OWNER##_F64_LOAD : NOP_##OWNER##_BOOL_LOAD)
     if (owner.kind == NeoCore::TypeKind::List) { NEOCORE_SELECT_ACCESS(LIST); }
     if (owner.kind == NeoCore::TypeKind::Map)
@@ -4405,8 +4405,8 @@ static bool EmitCoreIRStorage(const NeoCore::IRNode& node, SOperand& result,
     SOperand stored = value;
     if (!node.storage.fields.empty())
     {
-        const OperationCode op = node.type == NeoCore::IRValueType::Int ? NOP_LIST_I64_STORE :
-            node.type == NeoCore::IRValueType::Float ? NOP_LIST_F64_STORE :
+        const OperationCode op = node.type == NeoCore::IRValueType::Int ? OP_LIST_I64_STORE :
+            node.type == NeoCore::IRValueType::Float ? OP_LIST_F64_STORE :
             node.type == NeoCore::IRValueType::Bool ? NOP_LIST_BOOL_STORE : NOP_CLT_MOV;
         const int key = funs.AddStaticInt(static_cast<NS_INT>(node.storage.fields.back()));
         funs._cur->Push_OP(ar, op, target._iVar, key, value.ReadSlot(funs), node.source.line);
