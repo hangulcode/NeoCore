@@ -273,9 +273,6 @@
     <ClInclude Include="..\NeoSource\NeoVMVector.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\NeoSource\NeoVMWorker.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="..\NeoSource\UTFString.h">
       <Filter>Header Files</Filter>
     </ClInclude>
@@ -285,8 +282,14 @@
     <ClInclude Include="..\NeoSource\NeoVM.h">
       <Filter>Core</Filter>
     </ClInclude>
+    <ClInclude Include="..\NeoSource\NeoVMWorker.h">
+      <Filter>Core</Filter>
+    </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\NeoSource\NeoStorageCompiler.inl">
+      <Filter>Implementation</Filter>
+    </None>
     <None Include="..\NeoSource\NeoVMWorker.inl">
       <Filter>Implementation</Filter>
     </None>
