@@ -2593,7 +2593,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_RT_MOV_PAYLOAD_GL: m_pVarStack_Pointer[OP.n1]._int = m_pVarGlobal_Pointer[OP.n2]._int; break;
 		// 점프 거리의 기준은 점프 명령 다음, 반복 몸체 거리의 기준은 JMP_FOR 다음이다.
 		// 쌍·묶음은 이미 종류를 알기 때문에 해당 레이블로 곧바로 합류한다.
-		// 기본 JMP_FOR는 합류점으로 만들면 레지스터 복원이 붙으므로 자기 본문을 따로 둔다.
 		case NOP_RT_TO_FOR:
 			switch (static_cast<ToForOp>(OP.argFlag & NEOS_OP_SUB_MASK))
 			{
@@ -2602,7 +2601,8 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 				pairedOp = _pCodeCurrent + pairedOp->n1;
 				_pCodeCurrent = pairedOp + 1;
 			loop_test:
-				if (For(GetVarRaw_L(pairedOp->n2))) SetCodeIncPtr(pairedOp->n1);
+				// 현재 점검 명령 다음이 상대 점프 기준이다. 방금 쓴 명령 포인터를 다시 읽지 않는다.
+				if (For(GetVarRaw_L(pairedOp->n2))) _pCodeCurrent = pairedOp + 1 + pairedOp->n1;
 				break;
 			// 대상이 JMP_FOR인 조건 점프(로드가 확인). 점프했으면 그 자리의 반복 점검을 디스패치 없이 이어서 한다.
 			// 떨어졌으면(코드 위치가 그대로면) 아무것도 더 하지 않는다. 거리 0인 점프는 떨어진 것과 같은 자리다.
