@@ -658,15 +658,16 @@ CNeoVMWorker* CNeoVM::WorkerAlloc(int iStackSize)
 		}
 	}
 
-	CNeoVMWorker* p = new CNeoVMWorker(this, _dwLastIDVMWorker, iStackSize);
+	std::unique_ptr<CNeoVMWorker> worker(new CNeoVMWorker(this, _dwLastIDVMWorker, iStackSize));
+	CNeoVMWorker* p = worker.get();
+	_sVMWorkers.emplace(_dwLastIDVMWorker, p);
 	p->_refCount = 0;
 	p->_cycleState.Init(p);
 	p->_cycleState._mayContainContainerChild = true;
 	++m_sAllocStats.modules;
 	++_objectStats.modules.created;
 
-	_sVMWorkers[_dwLastIDVMWorker] = p;
-	return p;
+	return worker.release();
 }
 void CNeoVM::FreeWorker(CNeoVMWorker *d)
 {
@@ -789,6 +790,13 @@ StringInfo* CNeoVM::StringIntern(const std::string& str)
 	if (StringInfo* existing = FindInternedString(str, hash))
 		return existing;
 
+	// 전역 문자열을 만들기 전에 공간을 확보한다. 실패하면 기존 인스턴스의 인터너도 그대로다.
+	if (m_sStringIntern.empty()
+		|| (m_sStringInternCount + 1) * 4 > (int)m_sStringIntern.size() * 3)
+	{
+		RehashStringIntern(m_sStringIntern.empty() ? 64 : (int)m_sStringIntern.size() << 1);
+	}
+
 	StringInfo* p = StringAlloc(str);
 	p->_hash = hash;
 	p->_interned = true;
@@ -836,9 +844,8 @@ void CNeoVM::RehashStringIntern(int capacity)
 	while (powerOfTwo < capacity)
 		powerOfTwo <<= 1;
 
-	std::vector<StringInfo*> oldSlots;
+	std::vector<StringInfo*> oldSlots(powerOfTwo, nullptr);
 	oldSlots.swap(m_sStringIntern);
-	m_sStringIntern.assign(powerOfTwo, nullptr);
 	m_sStringInternCount = 0;
 
 	const int mask = powerOfTwo - 1;
@@ -857,12 +864,6 @@ void CNeoVM::RehashStringIntern(int capacity)
 
 void CNeoVM::InsertInternedString(StringInfo* p)
 {
-	if (m_sStringIntern.empty()
-		|| (m_sStringInternCount + 1) * 4 > (int)m_sStringIntern.size() * 3)
-	{
-		RehashStringIntern(m_sStringIntern.empty() ? 64 : (int)m_sStringIntern.size() << 1);
-	}
-
 	const int mask = (int)m_sStringIntern.size() - 1;
 	int index = (int)(p->_hash & mask);
 	while (m_sStringIntern[index] != nullptr)
@@ -907,7 +908,11 @@ void CNeoVM::RemoveInternedString(StringInfo* p)
 	while (m_sStringInternCount * 4 > desiredCapacity * 3)
 		desiredCapacity <<= 1;
 	if (desiredCapacity < (int)m_sStringIntern.size() / 2)
-		RehashStringIntern(desiredCapacity);
+	{
+		// 소멸 중 축소가 실패해도 원래 버킷은 유효하다.
+		try { RehashStringIntern(desiredCapacity); }
+		catch (const std::bad_alloc&) {}
+	}
 }
 // 이 용량 이상이면 반납 시 문자 버퍼를 즉시 놓아준다(미만이면 재사용을 위해 유지).
 // 풀은 노드를 재사용하므로 버퍼를 남겨두면 재할당을 아낀다. 다만 상한이 없으면
@@ -2748,9 +2753,8 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, void* pBuffer, int iS
 		return nullptr;
 	}
 
-	INeoVMWorker* pWorker = LoadVM(vparam, pProgram, blMainWorker, init, iStackSize);
-	pProgram->Release();   // 성공했으면 워커가 자기 참조를 들고 있다
-	return pWorker;
+	std::unique_ptr<CNeoVMProgram, FrameProgramRelease> program(pProgram);
+	return LoadVM(vparam, program.get(), blMainWorker, init, iStackSize);
 }
 
 INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool blMainWorker, bool init, int iStackSize)
@@ -2768,18 +2772,26 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgr
 		return nullptr;
 	}
 
-	CNeoVMWorker*pWorker = WorkerAlloc(iStackSize);
-	if (false == pWorker->Init(vparam, pProgram, iStackSize))
+	CNeoVMWorker* pWorker = WorkerAlloc(iStackSize);
+	try
 	{
-		FreeWorker(pWorker);
-		return nullptr;
+		if (!pWorker->Init(vparam, pProgram, iStackSize))
+		{
+			FreeWorker(pWorker);
+			return nullptr;
+		}
+		if (blMainWorker && !_pMainWorker) _pMainWorker = pWorker;
+		if (init)
+		{
+			std::vector<BoundaryValue> args;
+			pWorker->ExecuteTop(0, args);
+		}
 	}
-	if (blMainWorker && nullptr == _pMainWorker)
-		_pMainWorker = pWorker;
-	if(init)
+	catch (...)
 	{
-		std::vector<BoundaryValue> _args;
-		pWorker->ExecuteTop(0, _args);
+		// 바인딩 훅도 예외를 던질 수 있다. 이미 만든 전역과 실행 컨텍스트를 함께 정리한다.
+		ReleaseWorker(pWorker);
+		throw;
 	}
 	PublishAllocStats();
 	return pWorker;

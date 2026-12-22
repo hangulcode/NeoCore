@@ -48,22 +48,21 @@ template <typename T>
 class HandleTable
 {
 public:
-    struct Slot { T* ptr = nullptr; uint32_t generation = 1; bool live = false; };
+    struct Slot { T* ptr = nullptr; uint32_t generation = 1; uint32_t nextFree = 0; };
 
     uint32_t add(T* ptr)
     {
         uint32_t slot;
-        if (!m_free.empty()) { slot = m_free.back(); m_free.pop_back(); }
+        if (m_free) { slot = m_free - 1; m_free = m_slots[slot].nextFree; }
         else { slot = static_cast<uint32_t>(m_slots.size()); m_slots.emplace_back(); }
         m_slots[slot].ptr = ptr;
-        m_slots[slot].live = true;
         return slot + 1; // id
     }
     T* get(uint32_t id, uint32_t generation) const
     {
         if (id == 0 || id > m_slots.size()) return nullptr;
         const Slot& s = m_slots[id - 1];
-        if (!s.live || s.generation != generation) return nullptr;
+        if (!s.ptr || s.generation != generation) return nullptr;
         return s.ptr;
     }
     uint32_t generationOf(uint32_t id) const { return (id && id <= m_slots.size()) ? m_slots[id - 1].generation : 0; }
@@ -71,21 +70,23 @@ public:
     {
         if (id == 0 || id > m_slots.size()) return;
         Slot& s = m_slots[id - 1];
-        if (!s.live || s.generation != generation) return;
-        s.live = false; s.ptr = nullptr; ++s.generation; // 다음 재사용에서 옛 핸들 무효화
-        m_free.push_back(id - 1);
+        if (!s.ptr || s.generation != generation) return;
+        s.ptr = nullptr; ++s.generation; // 다음 재사용에서 옛 핸들 무효화
+        // 예외 처리 중에도 새 메모리를 요청하지 않고 핸들을 반납한다.
+        s.nextFree = m_free;
+        m_free = id;
     }
     // 살아있는 항목 순회(Runtime 소멸 시 남은 소유물 일괄 반납용). fn 이 free 를 담당.
     template<typename Fn>
     void forEachLive(Fn fn) const
     {
         for (const Slot& s : m_slots)
-            if (s.live && s.ptr) fn(s.ptr);
+            if (s.ptr) fn(s.ptr);
     }
 
 private:
     std::vector<Slot> m_slots;
-    std::vector<uint32_t> m_free;
+    uint32_t m_free = 0;
 };
 
 //------------------------------------------------------------------------------
@@ -632,6 +633,7 @@ public:
     void SetTrimPagesPerCall(int pages) override;
 
     // 내부: 글로벌 인터페이스 훅에서 등록 객체를 워커 맵에 바인딩
+    bool LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program);
     void BindRegisteredObjects(INeoVMWorker* worker, InstanceRec* inst);
     // Invocation 이 쓰는 내부 훅
     uint64_t identity() const { return m_identity; }
@@ -946,7 +948,8 @@ InstanceHandle RuntimeImpl::CreateInstance(ProgramHandle programHandle, const In
     ProgramRec* prog = resolveProgram(programHandle);
     if (!prog) return {};
 
-    InstanceRec* inst = new InstanceRec();
+    std::unique_ptr<InstanceRec> pending(new InstanceRec());
+    InstanceRec* inst = pending.get();
     inst->runtime = this;
     inst->program = programHandle;
     inst->sourceNames = prog->sourceNames;
@@ -959,20 +962,36 @@ InstanceHandle RuntimeImpl::CreateInstance(ProgramHandle programHandle, const In
     uint32_t id = m_instances.add(inst);
     InstanceHandle h{ id, m_instances.generationOf(id) };
     inst->handle = h;
+    if (!LoadInstanceWorker(pending.release(), prog->program)) return {};
+    return h;
+}
 
+// 생성과 리셋은 같은 훅을 거친다. 실패한 워커는 LoadVM이 정리하고 이쪽에서는 핸들을 무효화한다.
+bool RuntimeImpl::LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program)
+{
+    std::unique_ptr<InstanceRec> pending(inst);
     NeoLoadVMParam vparam;
     vparam.execPool = m_pool;
     vparam.NeoGlobalInterface = &ShimGlobalInterface;
-    // 훅에서 Runtime+Instance 를 찾도록 heap-안정 InstanceRec 를 전달(스택 지역변수 금지).
     vparam.param = inst;
-
-    // 인스턴스 = program 공유 비-메인 워커. desc.runGlobalInit -> init 플래그.
-    INeoVMWorker* worker = m_vm->LoadVM(&vparam, prog->program, /*mainWorker=*/false, /*init=*/desc.runGlobalInit);
-    if (worker == nullptr) { m_instances.remove(h.id, h.generation); delete inst; return {}; }
-    inst->worker = worker;
-    inst->lifecycleBusy = false;
-    m_workerHandle[worker] = h;      // 디버거 역참조 + 이후 조회용(훅 중엔 BindRegisteredObjects 에서 이미 등록)
-    return h;
+    try
+    {
+        if (m_vm->LoadVM(&vparam, program, false, inst->runGlobalInit))
+        {
+            // ShimGlobalInterface가 워커와 역조회 핸들을 모두 등록했다.
+            inst->lifecycleBusy = false;
+            pending.release();
+            return true;
+        }
+    }
+    catch (...)
+    {
+        if (inst->worker) m_workerHandle.erase(inst->worker);
+        m_instances.remove(inst->handle.id, inst->handle.generation);
+        throw;
+    }
+    m_instances.remove(inst->handle.id, inst->handle.generation);
+    return false;
 }
 
 void RuntimeImpl::BindRegisteredObjects(INeoVMWorker* worker, InstanceRec* inst)
@@ -987,8 +1006,10 @@ void RuntimeImpl::BindRegisteredObjects(INeoVMWorker* worker, InstanceRec* inst)
     ProgramRec* program = resolveProgram(inst->program);
     if (program && !program->nativeObjectsReady)
     {
+        std::vector<std::size_t> objects;
         for (std::size_t i = 0; i < m_objects.size(); ++i)
-            if (worker->GetVar(m_objects[i].name)) program->nativeObjects.push_back(i);
+            if (worker->GetVar(m_objects[i].name)) objects.push_back(i);
+        program->nativeObjects.swap(objects);
         program->nativeObjectsReady = true;
     }
     const std::size_t count = program ? program->nativeObjects.size() : m_objects.size();
@@ -1140,24 +1161,7 @@ bool RuntimeImpl::ResetInstance(InstanceHandle h)
     inst->callError = Error();
     inst->failCode = 0;
 
-    // 2) 같은 Program 으로 워커 재생성. 전역 슬롯은 Init 이 static 상수부터 새로 실체화하고,
-    //    NeoGlobalInterface 훅이 네이티브 바인딩 + onInstanceBind 를 다시 돌린다.
-    NeoLoadVMParam vparam;
-    vparam.execPool = m_pool;
-    vparam.NeoGlobalInterface = &ShimGlobalInterface;
-    vparam.param = inst;
-    INeoVMWorker* worker = m_vm->LoadVM(&vparam, prog->program, /*mainWorker=*/false, /*init=*/inst->runGlobalInit);
-    if (worker == nullptr)
-    {
-        // 워커 없는 인스턴스는 이후 모든 API 가 역참조하므로 살려둘 수 없다 → 파괴 + 핸들 무효화.
-        delete inst;
-        m_instances.remove(h.id, h.generation);
-        return false;
-    }
-    inst->worker = worker;
-    inst->lifecycleBusy = false;
-    m_workerHandle[worker] = h;
-    return true;
+    return LoadInstanceWorker(inst, prog->program);
 }
 
 RunStatus RuntimeImpl::RunGlobalInit(InstanceHandle h)

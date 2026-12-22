@@ -9,6 +9,9 @@
 #include "NeoVMProgram.h"
 #include "NeoVMWorker.h"
 #include "NeoCore.h"
+#include "NeoCoreCompiler.h"
+#include "NeoScript.h"
+#include <stdexcept>
 
 using namespace NeoScript;
 
@@ -29,6 +32,12 @@ void* operator new(std::size_t bytes)
     if (void* p = std::malloc(bytes ? bytes : 1)) return p;
     throw std::bad_alloc();
 }
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new(bytes); }
+    catch (...) { return nullptr; }
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 void operator delete(void* p) noexcept { std::free(p); }
 #if defined(__cpp_sized_deallocation)
 void operator delete(void* p, std::size_t) noexcept { std::free(p); }
@@ -99,6 +108,80 @@ void CloseWaitingAncestor()
         Check(after.coroutines == baseline.coroutines && after.lists == baseline.lists,
             "release all execution references on return and cancellation");
     }
+}
+
+void FailedInstanceBinding()
+{
+    struct Binding { bool fail; InstanceHandle latest; } binding = {true, {}};
+    RuntimeDesc options;
+    options.onInstanceBind = [](IRuntime*, InstanceHandle handle, void* data) {
+        Binding& state = *static_cast<Binding*>(data);
+        state.latest = handle;
+        if (state.fail) throw std::runtime_error("binding failed");
+    };
+    std::unique_ptr<IRuntime, decltype(&DestroyRuntime)> runtime(CreateRuntime(options), DestroyRuntime);
+    Check(!!runtime, "binding runtime");
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource("list<string> names=[\"global\"];export string Read(){return names[0];}", checked),
+        "compile binding fixture");
+    CompileDesc desc;
+    desc.source = checked.loweredSource;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    const auto program = runtime->Compile(desc);
+    Check(!!program.program, "load binding fixture");
+    runtime->CollectGarbage(true);
+    const auto baseline = NeoCore::GetAllocationStats();
+    InstanceDesc instance;
+    instance.userData = &binding;
+    for (bool reset : {false, true}) {
+        binding.fail = !reset;
+        bool threw = false;
+        try {
+            const auto handle = runtime->CreateInstance(program.program, instance);
+            Check(reset && handle, "bind before failed reset");
+            binding.fail = true;
+            runtime->ResetInstance(handle);
+        } catch (const std::runtime_error&) { threw = true; }
+        Check(threw && binding.latest && !runtime->ResetInstance(binding.latest), "failed bind invalidates instance");
+        runtime->CollectGarbage(true);
+        const auto live = NeoCore::GetAllocationStats();
+        Check(live.modules == baseline.modules && live.strings == baseline.strings && live.lists == baseline.lists,
+            "failed bind releases worker and initialized globals");
+    }
+    binding.fail = false;
+    const auto valid = runtime->CreateInstance(program.program, instance);
+    Check(valid && runtime->ResetInstance(valid), "reuse instance handle after binding failure");
+    runtime->DestroyInstance(valid);
+    runtime->DestroyProgram(program.program);
+}
+
+void FailedInternGrowth()
+{
+    CNeoVM vm;
+    const auto baseline = vm.GetObjectStats().strings.Outstanding();
+    std::vector<BoundaryValue> held(97);
+    auto hold = [&](int i) {
+        held[i] = BoundaryValue(VAR_STRING);
+        held[i]._str = vm.StringIntern(std::to_string(i));
+        ++held[i]._str->_refCount;
+    };
+    // 초기 64칸에서 3/4를 채운 뒤 새 버킷 확보만 실패시킨다.
+    for (int i = 0; i < 48; ++i) hold(i);
+    bool failed = false;
+    failAfter = 0;
+    try { vm.StringIntern("new"); }
+    catch (const std::bad_alloc&) { failed = true; }
+    failAfter = -1;
+    Check(failed && vm.StringIntern("0") == held[0]._str, "failed growth preserves interned identities");
+    for (int i = 48; i < 97; ++i) hold(i);
+    // 256칸에서 48개로 줄어들 때 축소가 실패해도 해제는 완료해야 한다.
+    for (int i = 0; i < 48; ++i) vm.Var_Release(&held[i]);
+    failAfter = 0;
+    vm.Var_Release(&held[48]);
+    Check(failAfter == -1 && vm.StringIntern("96") == held[96]._str, "failed shrink preserves interned identities");
+    for (int i = 49; i < 97; ++i) vm.Var_Release(&held[i]);
+    Check(vm.GetObjectStats().strings.Outstanding() == baseline, "intern growth and shrink release all user strings");
 }
 
 void DeferredCoroutineFrames()
@@ -841,6 +924,8 @@ void Destroy()
 }
 int main()
 {
+    FailedInstanceBinding();
+    FailedInternGrowth();
     CloseWaitingAncestor();
     DeferredCoroutineFrames();
     FailedContinuation();
