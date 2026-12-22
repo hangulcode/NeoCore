@@ -159,7 +159,7 @@ void Frame(Runtime& runtime, const Actors& actors, long long number)
     runtime.CollectGarbage();
 }
 
-void Drain(Runtime& runtime, Program& program, int budget)
+void Drain(Runtime& runtime, Program& program, int maxIdleCalls)
 {
     const auto actors = CreateActors(program);
     Frame(runtime, actors, 1);
@@ -167,12 +167,11 @@ void Drain(Runtime& runtime, Program& program, int budget)
     const auto baseline = GetAllocationStats();
     for (int i = 2; i <= 4800; ++i) Frame(runtime, actors, i);
     const auto queued = runtime.GetCollectionStats();
-    std::cout << "budget=" << budget << " pending=" << queued.pendingDestruction
+    std::cout << "max_idle_calls=" << maxIdleCalls << " pending=" << queued.pendingDestruction
               << " candidates=" << queued.pendingCandidates << std::endl;
     // 새 입력을 중지한 다음 강제 수집 없이 원래의 생존 객체 수로 돌아오는지 확인한다.
     int calls = 0;
-    const int limit = 30000 + 8000000 / budget;
-    while (runtime.GetCollectionStats().HasPendingWork() && calls < limit) {
+    while (calls < maxIdleCalls && runtime.GetCollectionStats().HasPendingWork()) {
         runtime.CollectGarbage();
         ++calls;
     }
@@ -217,9 +216,9 @@ void Soak(Runtime& runtime, Program& program, int seconds)
 int main(int argc, char** argv)
 {
     try {
-        Check(argc == 3, "use --soak-seconds N, --scenes N or --drain-budget N");
+        Check(argc == 3, "use --soak-seconds N, --scenes N or --drain-max-calls N");
         const bool scenes = std::string(argv[1]) == "--scenes";
-        const bool drain = std::string(argv[1]) == "--drain-budget";
+        const bool drain = std::string(argv[1]) == "--drain-max-calls";
         Check(scenes || drain || std::string(argv[1]) == "--soak-seconds", "unexpected mode");
         const std::string arg = argv[2];
         Check(!arg.empty() && arg.find_first_not_of("0123456789") == std::string::npos, "invalid count");
@@ -229,7 +228,6 @@ int main(int argc, char** argv)
         Error error;
         auto runtime = Runtime::Create(error);
         Check(runtime && error.ok(), error.message);
-        runtime->SetCollectionBudget(drain ? count : 256);
         runtime->SetDeferredDestruction(true);
         auto program = runtime->Compile(scenes ? sceneSource : source, error, "endurance.nc");
         Check(program && error.ok(), error.message);

@@ -1,6 +1,6 @@
 # Runtime validation
 
-CTest includes 16 scene lifecycles, the 256-unit drain check and, when
+CTest includes 16 scene lifecycles, the adaptive GC drain check and, when
 Python 3 is available, 100 generated gameplay cases. Use the longer checks below for a
 release candidate. Keep the source revision and compiler options fixed
 between runs. The examples assume the build directories are on the executable
@@ -19,36 +19,35 @@ result against an integer calculation. It leaves at least 16,667 microseconds
 between frame starts. Gaps of two seconds or longer are logged and excluded
 from the active duration. Keep the machine awake. Restarting starts a new run.
 
-The test opts into deferred destruction with 256 work units per frame.
+The test enables deferred destruction. The runtime adjusts the release
+allowance automatically on each ordinary call to `CollectGarbage()`.
 It forces cleanup at the first frame, every 3,600 frames and at the end.
 Each checkpoint compares live allocation counts and buffer bytes with the
 first checkpoint. Pool capacity and idle string bytes are logged separately.
 The process must exit successfully with `PASS` after releasing all instances
 and the runtime. A partial log does not establish a completed run.
 
-A small budget can leave a growing backlog between checkpoints. Check
-`pendingDestruction` and `pendingCandidates` separately from process memory.
-If the backlog keeps growing, compare a larger budget and the default
-synchronous destruction policy under the same workload. The forced checkpoints
-test eventual reclamation. They do not guarantee a steady memory footprint in
-a game that never forces collection. See [Garbage collection](GarbageCollection.md).
+Check `pendingDestruction` and `pendingCandidates` separately from process
+memory. Forced checkpoints verify eventual reclamation. Use the drain check
+below to see whether ordinary calls can clear the backlog once the actors
+stop creating work. See [Garbage collection](GarbageCollection.md).
 
 ## Check whether the GC backlog drains
 
 ```sh
-neocore_endurance --drain-budget 256
-neocore_endurance --drain-budget 1024
-neocore_endurance --drain-budget 8192
+neocore_endurance --drain-max-calls 30000
 ```
 
-The argument is a positive work budget per frame. The test uses the same
-16 actors for 4,800 frames without pacing. It forces collection after the
-first frame to establish a baseline. It then stops generating work after
-frame 4,800 and calls only ordinary `CollectGarbage()` until the queues empty
-or the iteration limit is reached. The actors stay alive. The test checks
-that live allocations return to baseline before releasing them. A growing
-queue during the workload can coexist with successful cleanup once the game
-stops generating new objects.
+The argument limits the number of idle collection calls. It must be positive.
+The runtime controls how much work each call does. The previous
+`--drain-budget` option was removed along with the fixed work allowance.
+
+The test runs 16 actors for 4,800 frames without pacing. It forces collection
+after the first frame to establish a baseline. After frame 4,800 the actors
+stay alive but stop generating work. The test calls ordinary `CollectGarbage()`
+until the queues empty or the call limit is reached. It fails if any work
+remains or live allocations differ from the baseline. The output records
+the limit as `max_idle_calls` and the actual call count as `idle_calls`.
 
 ## Recreate scenes
 
@@ -117,8 +116,9 @@ the probability of defects across games.
   a spherical grid, save/load and weather. They did not exercise rendering.
 - CTest passed all 99 tests in each configuration.
 
-With deferred destruction enabled, both builds produced these results after
-4,800 frames and during idle collection.
+Both builds used the fixed work allowance available in revision `1da41cd`.
+The following measurements predate adaptive collection and describe that
+revision only.
 
 | Budget | Pending destruction | Pending candidates | Ordinary calls to drain |
 | ---: | ---: | ---: | ---: |
@@ -128,4 +128,3 @@ With deferred destruction enabled, both builds produced these results after
 
 All three workloads returned to their live baselines. For this workload,
 256 units per frame allowed destruction work to accumulate during play.
-Check queue trends in a representative scene before lowering the budget.
