@@ -949,8 +949,10 @@ properties can still be changed. `Instance::SetHostObject` replaces a global ID
 in that instance; existing script variables holding an older ID keep that value.
 Set instance-specific IDs before `Run` when global initializers use those objects.
 `Program::SetHostObject` changes only the default instance.
-Native parameters and results are supported between checked script functions,
-but do not extend the scalar host `Call` entry point.
+For an exported function with a native parameter, C++ can supply a typed
+handle such as `Scalar::Object("GameObject", id)` to `Instance::Call`.
+See the [mini game](../Samples/neocore/minigame/main.cpp) for a base-class
+argument passed to `IsMover` and `MoverId`.
 
 Property reads call the registered getter. Assignments evaluate the right-hand
 side before the complete target object path; compound assignments then call the
@@ -963,13 +965,11 @@ callback runs and passes null arguments through to the host callback, which deci
 whether null is acceptable. Object liveness is still validated by the runtime
 resolver on every host call.
 
-This implementation uses private fixed binding objects and generated property
-helpers over the inherited call machinery and value slots. Host argument readers
-are selected from the schema, but the entire VM is not tagless. Host result
-validation, null-receiver checks, and object-lifetime resolution remain runtime work.
-With debug metadata enabled, generated property-helper locations are mapped to
-their original property operation's source line. Internal helper frames can still
-appear in the call stack. No performance claim follows from this binding milestone.
+Host argument readers are selected from the schema. Host result validation,
+null-receiver checks and lifetime resolution remain runtime work. With debug
+metadata enabled, generated property-helper locations map to the original
+property operation. The [runtime error snapshot](RuntimeDiagnostics.md#runtime-errors)
+omits property-helper frames with hidden debug locations.
 
 ## Struct values
 

@@ -22,11 +22,24 @@ void Complete(const NeoCore::Result& result, const std::string& operation)
     Require(result.ok() && !result.suspended(), operation + ": " + result.error.message);
 }
 
-struct GameObject
+struct Entity
 {
-    std::uint64_t id;
+    const std::uint64_t id;
+    const NeoCore::TypeId type;
+    Entity(std::uint64_t value, NeoCore::TypeId actual) : id(value), type(actual) {}
+    virtual ~Entity() = default;
+};
+
+struct GameObject : Entity
+{
     NeoCore::Vector3Value position;
-    GameObject(std::uint64_t value, float x) : id(value), position(x, 0, 0) {}
+    GameObject(std::uint64_t value, NeoCore::TypeId actual, float x) : Entity(value, actual), position(x, 0, 0) {}
+};
+
+struct Mover final : GameObject
+{
+    using GameObject::GameObject;
+    void MoveX(double distance) { position.x = static_cast<float>(position.x + distance); }
 };
 
 struct EventRecord
@@ -42,15 +55,18 @@ public:
     NeoCore::HostSchema schema;
     std::unique_ptr<NeoCore::HostBindings> bindings;
     std::unique_ptr<NeoCore::Runtime> runtime;
-    std::map<std::uint64_t, GameObject> objects;
+    std::map<std::uint64_t, std::unique_ptr<GameObject>> objects;
     std::vector<EventRecord> records;
     std::size_t resolutions = 0;
 
     World()
     {
-        objectType_ = schema.AddObject("GameObject");
+        // 부모부터 등록한다. 자식은 부모의 멤버와 바인딩 ID를 그대로 공유한다.
+        entityType_ = schema.AddObject("Entity");
+        objectType_ = schema.AddObject("GameObject", entityType_);
+        moverType_ = schema.AddObject("Mover", objectType_);
         serviceType_ = schema.AddObject("Services");
-        Require(schema.AddProperty(objectType_, "Id", schema.Types().Int(), true, false), schema.LastError());
+        Require(schema.AddProperty(entityType_, "Id", schema.Types().Int(), true, false), schema.LastError());
         Require(schema.AddProperty(objectType_, "Position", schema.Types().Vector3()), schema.LastError());
         Require(schema.AddEvent(objectType_, "OnUpdate", schema.Types().FunctionOf(schema.Types().Void(),
             {schema.Types().Float()})) != NeoCore::InvalidHostBinding, schema.LastError());
@@ -58,10 +74,14 @@ public:
             {schema.Types().Int()})) != NeoCore::InvalidHostBinding, schema.LastError());
         Require(schema.AddEvent(objectType_, "DelayedEvent", schema.Types().FunctionOf(schema.Types().Void(),
             {})) != NeoCore::InvalidHostBinding, schema.LastError());
+        const auto move = schema.AddMethod(moverType_, "MoveX", schema.Types().Void(), {schema.Types().Float()});
+        Require(move != NeoCore::InvalidHostBinding, schema.LastError());
         Require(schema.AddMethod(serviceType_, "Record", schema.Types().Void(),
             {schema.Types().Int(), schema.Types().String()}) != NeoCore::InvalidHostBinding, schema.LastError());
         Require(schema.AddGlobal("this", objectType_), schema.LastError());
         Require(schema.AddGlobal("Services", serviceType_), schema.LastError());
+        std::string diagnostic;
+        Require(schema.Prepare(diagnostic), diagnostic);
         bindings.reset(new NeoCore::HostBindings(schema, &Resolve, this));
         for (const NeoCore::HostBinding& binding : schema.Bindings())
         {
@@ -69,6 +89,11 @@ public:
             bool bound;
             if (binding.ownerType == serviceType_)
                 bound = bindings->Bind(binding.id, [this](NeoCore::HostCall& call) { return Record(call); });
+            else if (binding.id == move)
+                bound = bindings->Bind(binding.id, [](NeoCore::HostCall& call) {
+                    static_cast<Mover*>(call.Receiver())->MoveX(call.Float(0));
+                    return true;
+                });
             else if (!binding.eventName.empty())
             {
                 const std::string eventName = binding.eventName;
@@ -81,8 +106,7 @@ public:
             }
             else if (binding.name == "Id")
                 bound = bindings->Bind(binding.id, [](NeoCore::HostCall& call) {
-                    GameObject* object = static_cast<GameObject*>(call.Receiver());
-                    if (!object) return false;
+                    const auto* object = static_cast<Entity*>(call.Receiver());
                     call.ReturnInt(static_cast<std::int64_t>(object->id));
                     return true;
                 });
@@ -110,11 +134,12 @@ public:
         Require(bool(runtime), "create shared runtime: " + error.message);
     }
 
-    std::uint64_t Create(float x)
+    std::uint64_t Create(float x, bool moving = true)
     {
         // 파괴된 ID를 재사용하지 않으므로 저장된 핸들이 새 객체를 가리키지 않는다.
         const std::uint64_t id = nextId_++;
-        objects.insert(std::make_pair(id, GameObject(id, x)));
+        std::unique_ptr<GameObject> object(moving ? new Mover(id, moverType_, x) : new GameObject(id, objectType_, x));
+        objects.emplace(id, std::move(object));
         return id;
     }
 
@@ -155,7 +180,9 @@ public:
 private:
     static const std::uint64_t ServiceId = 1000000;
     std::uint64_t nextId_ = 1;
+    NeoCore::TypeId entityType_ = NeoCore::InvalidType;
     NeoCore::TypeId objectType_ = NeoCore::InvalidType;
+    NeoCore::TypeId moverType_ = NeoCore::InvalidType;
     NeoCore::TypeId serviceType_ = NeoCore::InvalidType;
     struct Subscription
     {
@@ -170,7 +197,14 @@ private:
         ++world.resolutions;
         if (type == world.serviceType_ && handle.value == ServiceId) return &world;
         const auto found = world.objects.find(handle.value);
-        return type == world.objectType_ && found != world.objects.end() ? &found->second : nullptr;
+        if (found == world.objects.end()) return nullptr;
+        GameObject* object = found->second.get();
+        // 검사에는 실제 타입을, 콜백 포인터에는 요청한 선언 타입을 사용한다.
+        if (!world.schema.Types().IsNativeSubtype(object->type, type)) return nullptr;
+        if (type == world.entityType_) return static_cast<Entity*>(object);
+        if (type == world.objectType_) return object;
+        if (type == world.moverType_) return static_cast<Mover*>(object);
+        return nullptr;
     }
 
     bool Record(NeoCore::HostCall& call)
@@ -238,6 +272,22 @@ void Verify(const std::string& filename)
         instances.push_back(std::move(instance));
     }
 
+    // 일반 GameObject는 멤버 조회와 매개변수 전달은 가능하지만 Mover 전용 스크립트를 실행할 수 없다.
+    const auto stationary = world.Create(30.0f, false);
+    Require(!instances[0]->SetHostObject("this", NeoCore::ObjectHandle(stationary), error) &&
+        error.message.find("Mover") != std::string::npos, "reject a base object as the script target");
+    for (auto id : {ids[0], stationary})
+    {
+        const auto object = NeoCore::Scalar::Object("GameObject", id);
+        const auto matches = instances[0]->Call("IsMover", {object});
+        const auto cast = instances[0]->Call("MoverId", {object});
+        Complete(matches, "native type test");
+        Complete(cast, "checked native cast");
+        Require(matches.value.asBool() == (id == ids[0]), "is checks the live type");
+        Require(cast.value.asInt() == (id == ids[0] ? static_cast<std::int64_t>(id) : 0), "as preserves identity or returns null");
+    }
+    world.Destroy(stationary);
+
     Frame(world, ids, instances);
     Frame(world, ids, instances);
     Complete(world.Dispatch(ids[1], "OnEvent", {NeoCore::Scalar::Int(3)}), "dispatch event");
@@ -254,7 +304,7 @@ void Verify(const std::string& filename)
         Require(ReadInt(*instances[i], "EventCount") == (i == 1 ? 1 : 0), "event isolation");
         Require(ReadInt(*instances[i], "WakeCount") == (i == 0 ? 1 : 0), "sleep resume isolation");
         const float expectedX[] = {0.75f, 12.0f, 21.0f};
-        Require(world.objects.at(ids[i]).position.x == expectedX[i], "per-instance position write");
+        Require(world.objects.at(ids[i])->position.x == expectedX[i], "per-instance position write");
     }
     Require(world.records.size() == 2 && world.records[0].id == ids[1] && world.records[0].name == "event"
         && world.records[1].id == ids[0] && world.records[1].name == "awake", "service dispatch retains invoking object");
@@ -274,7 +324,7 @@ void Verify(const std::string& filename)
     const NeoCore::Result destroyed = instances[2]->Resume(0.25);
     Require(!destroyed.ok() && !instances[2]->IsSuspended(), "saved object ID fails after destruction");
     Require(destroyed.error.line > 0 && destroyed.error.sourceName == filename, "resume error retains script location");
-    Require(world.objects.at(replacement).position.y == 0.0f, "old ID must not redirect to replacement");
+    Require(world.objects.at(replacement)->position.y == 0.0f, "old ID must not redirect to replacement");
     Require(ReadInt(*instances[0], "UpdateCount") == 3, "failed neighbor does not corrupt another instance");
 
     // 다른 객체에 등록한 함수도 그 객체의 스크립트가 아니라 등록한 인스턴스에서 실행한다.

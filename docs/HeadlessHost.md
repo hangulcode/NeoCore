@@ -31,7 +31,7 @@ exporters and readers with different host locales.
 Registration order and schema-local IDs are preserved. Resolver callbacks,
 implementations, live objects, object IDs and file paths are not serialized.
 
-The reader accepts four versions. Version 1 has ordinary methods. Version 2
+The reader accepts versions 1 through 5. Version 1 has ordinary methods. Version 2
 adds `parameterDefaults` for trailing inputs. Loading validates each default.
 The compiler fills omissions and mock implementations receive the full signature.
 See [default registration](HostBindings.md#default-arguments).
@@ -42,7 +42,7 @@ signed 64-bit value. On a method, the optional `parameterEnums` list aligns with
 underlying slot remains an integer in the host callback and mock implementation.
 Use the optional final output argument to `HostSchemaDocument::LoadFile` or
 `FromJson` to obtain the prepared table for `CompileOptions::symbols`. Documents
-without enums continue to use version 1 or 2. See
+without enums or inheritance use version 1 or 2. See
 [predefined enum inputs](HostBindings.md#predefined-enum-inputs).
 
 Version 4 adds `Enum` entries in `types` for enums used in host signatures.
@@ -51,7 +51,13 @@ properties, struct fields and callback signatures use the corresponding type
 ID. An enum default uses a typed expression such as `Mode.Off`. Headless
 implementations must use the declared enum type for these slots. A bare
 integer is rejected. A name listed as an enum in `types` cannot also appear
-in `parameterEnums`. The loader still accepts versions 1 through 3.
+in `parameterEnums`. Version 5 adds native inheritance. A native type's
+`element` field contains its parent type ID or zero for a root. Register
+parents first. The writer selects version 5 whenever a native type has a
+parent, even in a schema without enums. Otherwise it selects 4 for enum type
+entries, 3 for predefined enums, 2 for method defaults or 1 for the base
+format. These are schema versions, independent of the saved program and VM
+bytecode versions. See [native inheritance](HostBindings.md#native-inheritance-and-script-targets).
 
 Export again whenever the registered interface or compile defines change.
 
@@ -199,6 +205,14 @@ For each native type `Node`, the console supplies:
 - `Headless.Destroy_Node(value)` invalidates its ID.
 - `Headless.SetGlobal_this(value)` replaces a declared global named `this`.
   The same `SetGlobal_NAME` form is generated for other declared globals.
+
+Use the declaring class in the canonical path for an inherited member.
+For example, bind `Entity.Id.get` once when `Mover` inherits `Id` from
+`Entity`. The first parameter of that getter has type `Entity`. The console
+resolver accepts a live `Mover` ID for an `Entity` request. Its initial
+mock globals have their declared types. A script with `target Mover;` needs
+a compatible live `this` before initialization, even when the schema permits a
+more general global.
 
 Native receiver IDs are validated on every mapped call. Destroyed objects cannot
 be used as live receivers and IDs are not reused. Store per-object properties and

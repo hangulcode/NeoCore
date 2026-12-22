@@ -59,8 +59,9 @@ typed foreach and signature-bound coroutines are supported. See the
 [struct](Samples/neocore/scripts/structs.nc), [vector](Samples/neocore/scripts/vectors.nc)
 and [particles](Samples/neocore/scripts/particles.nc) samples and the [JSON guide](docs/JSON.md).
 
-Typed host schemas declare object types, structs, globals, methods, and read/write
-properties before compilation. Calls go to a fixed binding without a per-member name
+Typed host schemas declare native classes with optional single inheritance,
+structs, globals, methods, events and properties before compilation. A main
+script can narrow its host-provided `this` with `target`. Calls go to a fixed binding without a per-member name
 lookup, and hosts resolve object IDs when a member call begins. See the
 [binding contract and current limits](docs/HostBindings.md).
 
@@ -159,8 +160,10 @@ diagnostics. Execution omits debug metadata unless `--debug` comes first, for ex
 `neocore --debug --file source.nc`; run timed benchmarks without it. The
 [console feature matrix](docs/SampleMigration.md) lists smoke tests and remaining
 tooling limits. The [mini game host](Samples/neocore/minigame/README.md) runs one
-`.nc` program in three instances to check frame and event dispatch, `sleep`,
-callback reentry, and object-ID validation, without a graphics engine.
+`.nc` program in three instances. It demonstrates inherited members, `target`,
+`is` and `as`, callback reentry, suspension and stale IDs. Its second mode
+records 120 frames for offline replay. Both hosts collect once per shared
+runtime after updating all instances.
 
 [`Samples/bench/check.nc`](Samples/bench/check.nc) checks all eight benchmark
 algorithms on small inputs without timers; [`Samples/bench/bench.nc`](Samples/bench/bench.nc)

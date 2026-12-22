@@ -7,6 +7,12 @@ NeoCore frontend; the former NeoScript plugin is a separate product.
 
 ## Surface and setup
 
+The C++ [host schema](HostBindings.md#native-inheritance-and-script-targets)
+accepts a parent type in `AddObject`. The current C ABI `NcSchemaObject`
+and managed `CompileOptions.Object(name)` register root types only. Their
+signatures have no parent parameter. The C ABI version, schema JSON version,
+saved image container and backend bytecode are separate compatibility checks.
+
 After registering a host method, use
 `options.MethodDefaults(owner, "Play", "1.0", "false")` to set constant defaults
 for its trailing input parameters. Values are NeoCore expressions (a string default

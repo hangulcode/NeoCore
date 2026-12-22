@@ -114,6 +114,15 @@ an exported function. The host owns registration storage and must remove old
 callbacks before reset, script replacement or destruction. See
 [typed event registration](HostBindings.md#typed-event-registration).
 
+### Choosing a native script target
+
+A host can declare `this` as a base type and compile a main script with a
+narrower `target`. Set the instance's `this` ID before initialization.
+The resolver must accept a derived object when a base is requested. Assigning
+an incompatible ID to a narrowed `this` fails and leaves the previous binding
+intact. Initialization also validates the target, including the default ID.
+See the [C++ hierarchy and resolver](HostBindings.md#native-inheritance-and-script-targets).
+
 ## Suspension and lifetime
 
 Calls return Completed, Suspended or Failed. `ok()` alone does not mean completion;
@@ -223,7 +232,7 @@ later keeps a shared reference for those compilations.
 Predefined enum names are available without an import. They follow the
 [script enum rules](StaticTyping.md#enums). Register [typed enum signatures](HostBindings.md#predefined-enum-inputs)
 with `ImportHostEnum` and verify the completed schema with `ValidateHostSymbols`.
-[Host schema version 4](HeadlessHost.md) carries those types to the console
+[Host schema versions 4 and 5](HeadlessHost.md) carry those types to the console
 and language service. Enums used in host signatures belong to the schema and
 image contract even if the current script omits those calls.
 

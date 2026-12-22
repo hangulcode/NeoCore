@@ -5,8 +5,8 @@ execution. Include [`NeoCoreHost.h`](../NeoSource/NeoCoreHost.h), link
 the `NeoCore::Runtime` CMake target. Create a public `Runtime` with the bindings
 when several programs must share one backend VM. The static `Program::Compile`
 overload remains a convenience for an isolated program/runtime.
-The frontend fixes signatures before execution; the backend is not a completely
-tagless VM.
+VM frame and global slots carry payloads. The host boundary checks values
+against the signatures resolved by the frontend.
 
 ## Schema and execution connections
 
@@ -21,14 +21,64 @@ types, typed lists/maps/sets/arrays, structs and function values. Strings, colle
 function values and object types may carry null; value types never do. Methods also
 support `void` results. Ordinary methods have one exact signature;
 event registration selects a declared callback signature by a literal event name.
-Scripts receive ordinary int-to-float widening before the call. The language has
-no reference parameters.
+Scripts receive ordinary int-to-float widening before the call. Host methods may also declare the `out` parameters described below.
 
 Host bindings and built-in APIs share one signature model: the compiler checks a
 host method call with the same routine it uses for built-in APIs. `HostBinding`
 carries `parameterNames` and `parameterModes` for that model.
 
-### `out` parameters
+## Native inheritance and script targets
+
+Register one optional parent per native class. Register the parent first and
+declare each member on its owner only. The [mini game](../Samples/neocore/minigame/README.md#native-class-hierarchy)
+uses the following hierarchy.
+
+```cpp
+NeoCore::HostSchema schema;
+const auto entity = schema.AddObject("Entity");
+const auto object = schema.AddObject("GameObject", entity);
+const auto mover = schema.AddObject("Mover", object);
+schema.AddProperty(entity, "Id", schema.Types().Int(), true, false);
+schema.AddMethod(mover, "MoveX", schema.Types().Void(), {schema.Types().Float()});
+schema.AddGlobal("this", object);
+std::string diagnostic;
+if (!schema.Prepare(diagnostic)) throw std::runtime_error(diagnostic);
+```
+
+Prepare the completed schema before creating the bindings. Runtime linking
+also prepares an unprepared schema. Inherited properties, methods and events
+reuse the declaring owner's binding IDs. The resolver receives the requested
+type, which can be an ancestor of the live object. Check the handle first,
+then `schema.Types().IsNativeSubtype(actual, requested)`. Return a pointer
+adjusted to the requested C++ base before converting it to `void*`. Returning
+a derived pointer as `void*` first can lose a base-pointer adjustment.
+
+```nc
+target Mover;
+
+void Advance(float dt)
+{
+    Entity owner = this;
+    if (owner is Mover) this.MoveX(dt);
+}
+
+int MoverId(GameObject candidate)
+{
+    Mover mover = candidate as Mover;
+    return mover == null ? 0 : mover.Id;
+}
+```
+
+A main script can declare one `target` for the host global `this`. Imports
+cannot declare one. `SetHostObject("this", ...)` rejects a missing or
+incompatible object before replacing the old ID. Initialization checks the
+live target again. Upcasts preserve the ID. For related native types, `is`
+and `as` test the current object through the resolver. Null, stale and
+incompatible handles produce `false` and `null` respectively. A successful cast
+does not extend object lifetime. Mutable collections and callback signatures
+keep their declared types.
+
+## `out` parameters
 
 Register a method with parameter names and modes to declare outputs:
 
@@ -215,8 +265,9 @@ a complete schema, value adapters, object-ID resolver, and mutation/error cases.
 
 ## Object IDs and ownership
 
-`ObjectHandle` is an opaque unsigned 64-bit ID. `0` denotes null; any object-typed
-global, argument or result may carry it. Scripts cannot convert IDs to integers, manufacture
+`ObjectHandle` is an opaque unsigned 64-bit ID. `0` denotes null. Ordinary
+object globals, arguments and results may carry it. A declared script target
+requires a live `this`. Scripts cannot convert IDs to integers, manufacture
 objects, or inspect pointer bits. Compatible native handles support equality.
 Script variables copy IDs; they do not own or retain the corresponding C++ object.
 
@@ -248,9 +299,9 @@ instance without recompiling or changing its siblings. Set it before `Run` when
 file initializers must observe the instance-specific object. The next access reads
 the new ID; a script variable that previously copied the global still holds its
 previous ID. `Program::SetHostObject` targets only the program's default instance.
-Globals accept ID zero; a script then reads the global as null, and a member access
-on it fails at runtime. The host validates actual object state when a nonzero ID
-is resolved for a later member call.
+For ordinary globals, zero reads as null and a member access fails at runtime.
+A nonzero ID is resolved at member access. A narrowed `this` also follows
+the [target checks](#native-inheritance-and-script-targets).
 
 ## Shared runtime, programs and execution instances
 
@@ -378,9 +429,8 @@ Read-only/write-only misuse is rejected during compilation.
 
 The frontend fixes member IDs at compilation, and linking chooses typed argument
 readers plus fixed callback connections. Execution does not search the object's
-member table by name. The transitional backend still uses private binding objects,
-generic VM call frames/value slots, and generated property-write helpers. It is
-not fully tagless. With debug metadata enabled, generated property-helper source
+member table by name. The loader selects the access operation and fixed slot layout.
+Native values still cross a checked boundary. With debug metadata enabled, generated property-helper source
 locations map back to the original property operation. The runtime error snapshot
 omits hidden property-helper frames and preserves script callers across synchronous
 host reentry. Null-receiver checks, result validation, and lifetime
@@ -477,7 +527,7 @@ host image contract.
 type descriptor shares the prepared members and index. Only import types
 needed in signatures. Other predefined names are resolved on first source use.
 Version 3's `SetMethodEnumParameter` remains available for legacy, required
-integer inputs. Use version 4 type references for new bindings. Each enum name
+integer inputs. Use typed enum references from schema version 4 or 5 for new bindings. Each enum name
 must use one representation throughout a schema. If you use both APIs for
 the same name, the second registration fails and the first remains intact.
 Different names may use different representations. A script cannot declare

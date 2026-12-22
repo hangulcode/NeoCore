@@ -1,8 +1,48 @@
 # NeoCore mini game host
 
-This console sample connects a checked `.nc` script to a small C++ world. It runs
-without graphics or timers and verifies shared compilation, independent script
-instances, frame/event dispatch, suspension, and object-ID validation.
+The basic mode runs [mover.nc](scripts/mover.nc) on three objects in one
+C++ world. It checks native inheritance, event delivery, suspension and object
+lifetimes. Motion mode runs [replay.nc](scripts/replay.nc) on two objects and
+can write a recording for [viewer.html](viewer.html). Both modes advance the
+simulation without a graphics engine or a real-time frame deadline.
+
+## Native class hierarchy
+
+[World](main.cpp) registers three C++ types in parent-first order. Each row
+lists only the members declared at that level.
+
+| Native class | Base | Script members |
+| --- | --- | --- |
+| `Entity` | — | Read-only `Id` |
+| `GameObject` | `Entity` | Read/write `Position`, events `OnUpdate`, `OnEvent` and `DelayedEvent` |
+| `Mover` | `GameObject` | `MoveX(float distance)` |
+
+`Services` is an independent shared object. The schema declares the global
+`this` as `GameObject`. The main script narrows it before global initialization.
+
+```nc
+target Mover;
+
+void OnUpdate(float dt)
+{
+    this.MoveX(dt);
+}
+
+this.AddEvent("OnUpdate", OnUpdate);
+```
+
+The sample also scales the movement by the instance's speed. The event comes
+from `GameObject`. The method belongs to `Mover`. Reading `this.Id` uses the
+getter on `Entity`. None of the inherited members require a second binding.
+`HostSchema::Prepare` validates the completed schema before the host binds it.
+
+The resolver looks up the ID, checks `IsNativeSubtype(actual, requested)`
+and returns the C++ pointer adjusted to the requested class. A plain
+`GameObject` can be passed to `IsMover` and `MoverId`, but binding it as
+`this` fails. The checks cover both outcomes of `is` and `as`. `MoverId`
+returns the inherited ID after a successful cast and zero for a failed cast.
+The final checks destroy an object while its script sleeps and confirm that
+the saved base-class handle cannot access a replacement.
 
 ## Frame cleanup
 
@@ -22,7 +62,7 @@ lifetime changes and cases that can exceed an allowance.
 From the repository root:
 
 ```sh
-cmake -S . -B Build/neocore -DNEOCORE_BUILD_EXAMPLES=OFF
+cmake -S . -B Build/neocore -DNEOCORE_BUILD_TESTS=ON -DNEOCORE_BUILD_EXAMPLES=ON
 cmake --build Build/neocore --config Release --target neocore_minigame
 ctest --test-dir Build/neocore -C Release -R '^neocore_minigame$' --output-on-failure
 ```
@@ -104,7 +144,7 @@ The callback is private: `export` is needed only for host lookup by function nam
 such as the sample's `UpdateCount()` query. The host validates object IDs, rejects
 nonfinite position writes, and applies an instruction budget to each update.
 
-Run both mini game checks with:
+Run the basic and motion checks and, when Python is available, the CLI regression.
 
 ```sh
 ctest --test-dir Build/neocore -C Release -R '^neocore_minigame' --output-on-failure
@@ -112,11 +152,9 @@ ctest --test-dir Build/neocore -C Release -R '^neocore_minigame' --output-on-fai
 
 ## One program, several instances
 
-[main.cpp](main.cpp) declares `GameObject` and `Services` in a `HostSchema`, then
-connects their members with `HostBindings`. The owning `GameObject` of each instance
-is exposed to its script as the global `this`; `Services` is shared. Compilation resolves the member names,
-argument types, and result types before execution. Registration selects each
-concrete member callback once; execution has no member-name switch.
+[main.cpp](main.cpp) uses a single prepared schema and one set of callbacks
+for all three movers. The registration loop selects each adapter once.
+The compiler resolves the member names, argument types and result types.
 
 `Runtime::Create(bindings, error)` creates one shared runtime with fixed bindings.
 `Runtime::Compile(source, error, sourceName, true)` compiles once.
@@ -127,9 +165,8 @@ concrete member callback once; execution has no member-name switch.
 all three instances share one compiled program and one service implementation.
 The instances retain the compiled program after the `Program` factory is destroyed.
 Host resolver/callback user data still belongs to the host and must remain alive.
-The new `Instance` API wraps the existing backend Runtime/Program/Worker model and
-shared execution-context pool used by the inherited host sample; it does not
-create a separate VM or runtime for each game object.
+Each `Instance` has a separate worker. All three share the VM and its pool of
+execution contexts.
 
 ## Frame calls, events, and suspension
 
@@ -181,7 +218,7 @@ property write resolves its receiver for the getter and setter independently.
 Compilation fixes the signature, not whether that particular object is still alive.
 
 The sample destroys an object during suspension, creates another with a fresh ID,
-and rebinds the instance's `this` global. The saved `target` local still holds
+and rebinds the instance's `this` global. The `saved` local still holds
 the old ID: accessing it after resume reports a script error with its source
 location instead of touching the replacement object. Destroying a suspended script
 instance also leaves its neighbors' counters and invocation state intact.
