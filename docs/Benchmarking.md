@@ -17,7 +17,9 @@ differences of 20-30% between builds that execute the same instructions.
   reference with [`build_cpp.bat`](../Samples/bench/build_cpp.bat) (`cl /O2 /std:c++17`).
 - **Checksums:** every case prints a checksum; all processes of a session must agree,
   and the runner stops on the first mismatch. [`check.nc`](../Samples/bench/check.nc)
-  checks the eight algorithms on small inputs without timers (`neocore --bench-check`).
+  checks the eight algorithms on small inputs without timers. The console's
+  `neocore --bench-check` runs a separate nine-case correctness suite, including
+  `read4_only`. The timed comparison below uses the eight cases in `bench.nc`.
 - Other scripts in `Samples/bench` (`bench_call.nc`, `bench_dense.nc`, `mapbench.nc` and
   their `_check` files) are focused workloads for call, dense numeric and map paths and
   follow the same output format; they are not part of the readme table.

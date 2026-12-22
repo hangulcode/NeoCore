@@ -39,8 +39,10 @@ behavior remain separate. Host APIs use `HostSchema::SetMethodDefaults`; see
 
 `print`, `sleep`, `yield` and the scalar conversions below are checked language
 operations. Collection and string sizes use the `len()` method. Types are known at
-compile time. There is no runtime type query. Use explicit typed declarations and
-`fn(...)->T` function values. Conditions require bools.
+compile time. For related native classes, `object is Mover` tests a live host
+handle and `object as Mover` returns the same handle or null. These operators
+are specific to [native objects](ScriptAuthoring.md#native-classes-and-target).
+Conditions require bools.
 
 | Conversion | Accepted argument types | Example |
 | --- | --- | --- |
@@ -254,6 +256,10 @@ rejects `==` and `!=` between two collections.
 Their supported operations include size/membership queries, typed mutation,
 removal, copies and iteration. Lists provide append/insert/pop/remove/remove_swap,
 resize/reserve and sorting where supported by their comparator contract.
+`list.sort(fn(T,T)->bool)` sorts in place. `map.sort(fn(V,V)->bool)` reorders
+values among the existing keys. Return true when the first value belongs
+before the second. Comparators run synchronously. Struct elements and struct
+map values cannot use this comparator interface.
 List `find(value)` and `contains(value)` are compile errors for struct and
 collection elements. For example, `list<list<int>>` has no implicit rule
 for matching one row against another.
@@ -383,7 +389,8 @@ timestamps on Windows.
 
 ## HTTP and asynchronous requests
 
-`system.async_create()` creates an `AsyncRequest`. It exposes
+`system.async_create()` creates an `AsyncRequest`. The legacy spelling
+`system.aysnc_create()` is also accepted. A request exposes
 `get(timeoutMs, url, callback)`, `post(timeoutMs, url, body, callback)`,
 `add_header(name, value)`, `wait()` and `close()`.
 The callback type is `fn(bool, string)->void`. The host installs the transport;
@@ -399,7 +406,19 @@ handled by a subsequent wait, including an explicit wait inside a callback.
 Nested waits and host suspension preserve the outer wait's result. Repeating
 a wait on a completed request does not invoke its callback again.
 
+## Coroutines
+
+After `import coroutine;`, `coroutine.create(entry)` creates a suspended task
+whose type records the entry signature. Supply the checked entry arguments on
+each `coroutine.resume(task, ...)` call. Only the initial start consumes them.
+A `yield;` returns control to the resumer. `coroutine.status(task)` reports
+`"suspended"`, `"running"` or `"dead"`. `coroutine.close(task)` ends the task.
+See the [coroutine sample](../Samples/neocore/scripts/coroutine.nc).
+
 ## Host APIs, JSON, images and tools
+
+`system.jsonError()` returns the last script JSON operation's error message
+in the current instance. A successful encode or decode clears it.
 
 - [Embedding.md](Embedding.md): C++ program/instance ownership, calls and images.
 - [HostBindings.md](HostBindings.md): static host schemas, object IDs and adapters.

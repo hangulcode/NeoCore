@@ -133,15 +133,13 @@ slices and breakpoints only park a context.
 
 ### Dispatch loop
 
-`RunInternal<TIMEOUT, DEBUG>` switches on the opcode byte of the current instruction
-and keeps only the frequent instructions inline: copies and clears, branches and
-loops, calls and returns, the runtime numeric opcodes, typed element access and map
-lookups. Every other opcode goes through `ExecuteColdOp`, a separate function with
-its own switch. Keeping the loop small is what lets the compiler hold the worker
-pointer in a register and lay out each handler as one block that ends in the
-dispatch jump. Handlers live in `NeoVMWorker_Handlers.inl` (generic),
-`NeoVMWorker_Typed.inl` (numeric, vector, array and container) and
-`NeoVMWorker_Move.inl` (copies and script calls).
+The worker selects a `RunInternal<MODE>` loop on entry. `Debug` handles
+breakpoints and stepping. With debugging off, a time limit, profiling or a job
+stop check selects `Controlled`. Other calls use `Fast`. The loop handles frequent
+instructions inline and sends less frequent ones to `ExecuteColdOp`. Handlers
+live in `NeoVMWorker_Handlers.inl` (generic), `NeoVMWorker_Typed.inl` (numeric,
+vector, array and container operations) and `NeoVMWorker_Move.inl` (copies and
+script calls).
 
 ### Frames and calls
 
@@ -154,8 +152,9 @@ Script calls push an `SCallStack` record with the return address, frame base and
 caller's function index; natives run through `CallNative` with the plan that
 describes their window. Errors and cancellation enumerate the saved frames
 (`ForEachContextFrameSlot`) through the program's layouts to release owned values
-exactly once and then zero the used stack range. There is no per-frame runtime
-table and no high-water sweep.
+exactly once and then zero the used stack range. If the callee has returned
+but the caller has yet to claim its result or `out` arguments, the saved next
+instruction identifies the pending ownership plan. See [frame cleanup](TypedStorage.md#compiler-and-call-layouts).
 
 ### Builtins, libraries and memory
 
@@ -163,8 +162,10 @@ table and no high-water sweep.
 `NeoJson.cpp`, `NeoTime.cpp`, `NeoRegex.cpp` (vendored PCRE2) and `NeoHttp.h`
 (through a host-supplied `IHttpTransport`) back the library modules. Heap objects
 are reference counted. Containers that can form cycles are tracked.
-`CollectGarbage` advances graph inspection and destruction, then returns
-eligible empty pool pages in the same call. See [VM collection](GarbageCollection.md)
+The shared runtime performs one adaptive collection after all instances
+update. `CollectGarbage` and `CollectGarbageForFrame` both advance graph
+inspection and destruction, then trim empty pool pages. The latter reports
+release work and accepts an optional time hint in microseconds. See [VM collection](GarbageCollection.md)
 for ownership during suspension, work budgets and forced cleanup.
 
 ## 6. Values and storage
@@ -194,8 +195,9 @@ to call script functions with `Scalar` arguments and `Result` values. Hosts neve
 `NeoCoreValueBoundary` and `NeoCoreHostBridge`.
 
 - **Bindings.** `HostBindings` pairs a `HostSchema` with a resolver and functions
-  keyed by binding id. Receivers are typed ids validated on every access; borrowed
-  pointers cannot survive reentry or external deletion. The rules are in
+  keyed by binding ID. Native subclasses inherit their parent's bindings.
+  The resolver checks live IDs against the requested type. Borrowed pointers
+  cannot survive reentry or external deletion. The rules are in
   [HostBindings.md](HostBindings.md).
 - **Backend shim.** `NeoScriptShim.cpp` implements the backend-facing `IRuntime` over
   `NeoVMSystem`, `CNeoVM` and the workers, keeping handle tables for programs,
@@ -213,7 +215,7 @@ to call script functions with `Scalar` arguments and `Result` values. Hosts neve
 | --- | --- | --- |
 | Console runner | `Samples/neocore` | `neocore --file`, `--check`, `--asm`, `--debug`; sample and regression modes (`--smoke`, `--bench-check`, `--compiler-error-regression`, `--pooltrim-check`); the stdio `--dap` and `--lsp` servers. `ConsoleHost.cpp` provides the host schema the samples use. |
 | Benchmarks | `Samples/bench` | `bench.nc` (timed) and `check.nc` (checksums only) with the Lua and C++ references. Results and method: [FourWayBenchmark.md](FourWayBenchmark.md). |
-| Mini game | `Samples/neocore/minigame` | A small C++ host that binds a schema and runs a script per frame. |
+| Mini game | `Samples/neocore/minigame` | [C++ host](../Samples/neocore/minigame/README.md) demonstrating native inheritance, per-instance events, frame collection and motion replay. |
 | VS Code extension | `Tools/vscode-neocore` | Highlighting, completion and diagnostics through the LSP mode; debugging through the DAP mode. |
 | Tests | `Tests` | C++ regressions under CTest (storage, typed ops, collections, hosts, images, modules, debugger) and Python protocol and CLI regressions. Linux builds and the Android NDK syntax check guard the non-Windows paths. |
 

@@ -24,13 +24,13 @@
   <rect class="slot own" x="258" y="34" width="190" height="46" rx="6"/>
   <text class="m" x="266" y="52">owned block</text><text x="266" y="70">strings, collections, closures</text>
   <rect class="slot" x="452" y="34" width="230" height="46" rx="6"/>
-  <text class="m" x="460" y="52">numeric locals and temporaries</text><text x="460" y="70">int, float, bool, inline Vector2</text>
+  <text class="m" x="460" y="52">payloads and inline vectors</text><text x="460" y="70">2 slots for Vector3/4 and Quaternion</text>
   <rect class="slot" x="686" y="34" width="304" height="46" rx="6"/>
   <text class="m" x="694" y="52">outgoing call windows</text><text x="694" y="70">result + arguments of each call this frame makes</text>
   <path class="brace" d="M104,90 L104,98 L448,98 L448,90"/>
-  <text class="lbl" x="150" y="114">LeaveFrame releases [_releaseFirst, _releaseCount): only owned slots, nothing when the frame has none</text>
+  <text class="lbl" x="150" y="114">LeaveFrame releases owned arguments and locals via ownedCells</text>
   <path class="brace" d="M258,124 L258,132 L448,132 L448,124"/>
   <text class="lbl" x="266" y="148">EnterFrame zeroes only this block</text>
-  <text class="lbl" x="686" y="114">PREPARE_CALL zeroes only the owning window slots</text>
-  <text class="lbl" x="686" y="130">(skipped entirely for numeric direct calls)</text>
+  <text class="lbl" x="686" y="114">PREPARE_CALL clears the planned window range</text>
+  <text class="lbl" x="686" y="130">(omitted for direct payload-only calls)</text>
 </svg>

@@ -280,7 +280,7 @@ adapter. The `.nc` console connects [libcurl](https://curl.se/libcurl/) for
 HTTP/HTTPS: its native Windows build downloads pinned libcurl 8.23.0 (SHA-256
 verified), links it statically, and uses Schannel with the Windows certificate store.
 Core-only builds do not fetch curl. See
-[transport integration](docs/Embedding.md#http-and-https-transport), and include
+[transport integration](docs/Embedding.md#modules-http-and-serialized-programs), and include
 `THIRD_PARTY_NOTICES.txt` when distributing the console. The inherited backend uses
 bundled [PCRE2](ThirdParty/pcre2) for regular expressions; retain its license notices
 when distributing it.

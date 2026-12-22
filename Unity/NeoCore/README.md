@@ -82,7 +82,7 @@ teardown. Do not abandon an owning worker thread with queued releases.
 | Lists/maps/sets/dense and compact arrays | Owned typed values, checked mutations, identity, reserve/resize |
 | Raw numeric array views | Bounded CopyTo/CopyFrom with int64/double/int32/float32 storage |
 | Script callbacks and reentry | Owned fn values, HostCall.Call, Instance.Call(function) |
-| Exported globals | ReadGlobal/WriteGlobal, including boxed vector storage |
+| Exported globals | ReadGlobal/WriteGlobal, including exported Vector3 values |
 | Imports | Copied .nc sources through SetModuleLoader |
 | Compile-time definitions | DefineInt/Float/Bool/String/Null/Identifier, checked token replacements |
 | Bytecode images | SaveImage/LoadImage with descriptors and schema validation |

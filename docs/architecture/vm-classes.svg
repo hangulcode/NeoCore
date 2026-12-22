@@ -53,7 +53,7 @@
   <text class="m" x="282" y="282">globals VarInfo[], m_pFunction, active call plan</text>
   <text class="m" x="282" y="298">registers: code ptr, frame base, stack ptr, plan</text>
   <text class="m" x="282" y="314">CoroutineInfo* m_pMainCtx, m_pCur</text>
-  <text class="m" x="282" y="330">RunInternal&lt;TIMEOUT,DEBUG&gt;() ExecuteColdOp()</text>
+  <text class="m" x="282" y="330">RunInternal&lt;MODE&gt;() ExecuteColdOp()</text>
   <text class="m" x="282" y="346">Call() CallNative() RunHostCall() testCall()</text>
   <text class="m" x="282" y="362">ReleaseContextFrames() StopCoroutine()</text>
 
@@ -64,11 +64,11 @@
   <text class="m" x="672" y="282">SimpleVector&lt;SCallStack&gt; call stack</text>
   <text class="m" x="672" y="298">SNativeFrame[], closure call states</text>
   <text class="m" x="672" y="314">saved registers (_info), state, async waits</text>
-  <text class="m" x="672" y="330">_program for frame-walk cleanup</text>
+  <text class="m" x="672" y="330">program layout for frame cleanup</text>
 
   <rect class="cls" x="10" y="220" width="210" height="112" rx="8"/>
   <rect class="head" x="11" y="221" width="208" height="26" rx="7"/>
-  <text class="t" x="22" y="239">neo_libs, SystemFun</text>
+  <text class="t" x="22" y="239">neo_libs, built-in APIs</text>
   <text class="m" x="22" y="266">NeoLib.cpp builtin natives</text>
   <text class="m" x="22" y="282">NeoJson, NeoTime, NeoRegex,</text>
   <text class="m" x="22" y="298">NeoHttp via transport</text>

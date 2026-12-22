@@ -57,7 +57,9 @@ Set `inputs.host` to a read-only [HostSchema](HostBindings.md). The analyzer
 copies its type registry and follows registered globals, readable properties
 and method results. For example, if `Find` returns `GameObject` and `Name` is
 a string property, `Services.Scene.Find("Tree").Name.` offers string methods.
-No host object, VM, getter or binding callback is needed. While recovering
+For a native receiver, the member list includes bindings declared on its
+ancestors. The analyzer uses the schema type hierarchy. It needs no live
+host object, VM, getter or binding callback. While recovering
 from a conflicting declaration, the editor prefers the local type. The
 compiler still rejects declarations that hide host globals.
 

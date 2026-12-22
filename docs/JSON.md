@@ -102,10 +102,10 @@ that can fail may be passed without a null check. `jsonDecode` and
 `jsonDecodeLenient` stop with that reason. The JSON text `"null"` is a document
 and still decodes to a null reference.
 
-`system.jsonError()` returns the reason recorded by the most recent `jsonDecodeOr`
-or `jsonDecodeLenientOr` call in the same instance; a successful call clears it to
-an empty string. The value is per instance, so two instances sharing a program do
-not see each other's errors. The error-throwing forms also record the reason
+`system.jsonError()` returns the reason recorded by the latest script JSON
+encode or decode in the current instance. This includes `jsonEncodeOrNull`,
+`jsonDecodeOr` and `jsonDecodeLenientOr`. A successful operation clears the
+message. Two instances sharing a program keep separate messages. The error-throwing forms also record the reason
 before raising the runtime error, which is useful when the host inspects the
 instance after a failed call. A successful `Instance::Reset` clears the stored
 reason before global initializers run again.
@@ -391,7 +391,9 @@ build for each change, Windows x64 LLVM-MinGW Clang C++11 Release -O3, IPO off,
 without script dispatch. Each process reports the best of five trials after
 warmup. One warmup round precedes five alternating rounds. Timings below are
 medians with full ranges. Results and cleanup counts are checked in each run.
-The ordinary work budget is 1,024 units with deferred destruction enabled.
+These measurements used a fixed allowance of 1,024 units with deferred
+destruction enabled. Current builds [adjust release work automatically](GarbageCollection.md#adaptive-release),
+so the historical call counts below are specific to those builds.
 
 ### Failed list construction
 
