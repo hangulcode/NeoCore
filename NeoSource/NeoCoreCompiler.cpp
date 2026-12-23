@@ -940,12 +940,16 @@ struct TokenWindow
         }
         return Item(index);
     }
+    void ResumeAfter(std::size_t index)
+    {
+        size = index + 1;
+        lexer.ResumeAfter(Item(index));
+    }
     void SkipBody(std::size_t position, const Token& close)
     {
         // 바깥 문장이 끝난 위치는 여는 괄호가 아닌 닫는 괄호 뒤다. 미리 읽은 토큰도 함께 버린다.
-        size = position;
         Item(position - 1) = close;
-        lexer.ResumeAfter(close);
+        ResumeAfter(position - 1);
     }
     void Consume(std::size_t count)
     {
@@ -1115,7 +1119,20 @@ private:
             MeasureStatement(*statement);
             return statement;
         }
-        catch (const Diagnostic& error) { return SkipFailedStatement(error, first, depth, topLevel); }
+        catch (const Diagnostic& error)
+        {
+            // 뒤 절을 읽다가 실패하면 앞 절의 지연 블록까지 트리와 함께 사라진다.
+            // 닫는 괄호로 압축한 토큰을 원문에서 복구해 이 switch만 문법 순서대로 다시 읽는다.
+            if (bodyPass_ && window_->Item(first).text == "switch")
+            {
+                WholeStatement whole(bodyPass_);
+                depth_ = depth;
+                position_ = first;
+                window_->ResumeAfter(first);
+                return ReadStatement(topLevel);
+            }
+            return SkipFailedStatement(error, first, depth, topLevel);
+        }
     }
 
     // catch 절 안에서만 호출한다. 복구하지 않는 모드에서는 잡은 진단을 다시 던진다.

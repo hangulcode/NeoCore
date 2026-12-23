@@ -451,6 +451,9 @@ gets a syntax check. An invalid or repeated `target` is reported once. Uses of
 `this` then produce no further errors, and the rest of the program is checked
 as usual. The language server uses the full-tree parser for diagnostics.
 
+If a malformed switch label interrupts parsing, earlier clause bodies still
+receive syntax checks.
+
 Frontend diagnostics identify the original source line and column in every mode.
 The CLI omits debug metadata by default; use `neocore --debug --file source.nc` for
 runtime source-line information. The compiler tracks the original positions of

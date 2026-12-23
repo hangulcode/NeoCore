@@ -74,6 +74,14 @@ void StreamedDiagnostics()
         "for(int i in 0,b){\nint x=;\n}\nforeach(int v in c){\nint x=;\n}\n}",7);
     CompareDiagnostics("switch errors keep syntax errors in later clauses",
         "void F(int n){\nswitch(n){\ncase 1:{\nint x=;\n}\ncase bad:{\nint y=;\n}\ndefault:\nif(true){\nint z=;\n}\n}\n}",4);
+    const std::string brokenSwitch =
+        "void F(int n){\nswitch(n){\ncase 1:{int x=;}\ncase 2 break;\n}\nint z=missing;\n}";
+    CompareDiagnostics("malformed case preserves syntax in earlier blocks and resumes after switch",
+        brokenSwitch,3,100,nullptr,{3,4,6});
+    CompareDiagnostics("malformed case with a single diagnostic",brokenSwitch,1,1,nullptr,{3});
+    CompareDiagnostics("nested switch preserves preceding branches",
+        "void F(int n){\nswitch(n){case 1:\nif(true){int x=;}\nelse{int y=;}\ncase : break;}\n}",
+        3,100,nullptr,{3,4,5});
     CompareDiagnostics("invalid header reports syntax but not semantic errors in its block",
         "void F(){\nif(a){\nint x=bad;\n}\nint y=unknown;\n}",2);
     CompareDiagnostics("invalid header in a body checked twice",
@@ -148,6 +156,12 @@ int main()
     options.moduleLoader=[](const std::string&,const std::string&,ModuleSource&,Error&){return false;};
     program=Program::Compile("import missing1;import missing2;",error,"root.nc",false,options);
     Check(!program && error.diagnostics.size()==2,"report independent missing imports together");
+    options.diagnosticLimit=2;
+    program=Program::Compile("void F(int n){\nswitch(n){\ncase 1:{int x=;}\ncase 2 break;}\n}",
+        error,"switch.nc",false,options);
+    Check(!program && error.diagnostics.size()==2 && error.line==3 && error.column==15 &&
+        error.diagnostics[1].line==4 && error.diagnostics[1].column==8,
+        "public compiler preserves earlier switch syntax and the primary diagnostic");
     options.diagnosticLimit=1;
     program=Program::Compile("import missing1;import missing2;",error,"root.nc",false,options);
     Check(!program && error.diagnostics.size()==1,"module diagnostics respect the configured limit");
