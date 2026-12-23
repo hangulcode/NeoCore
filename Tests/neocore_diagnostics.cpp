@@ -99,6 +99,20 @@ void StreamedDiagnostics()
         "void F(){int x=;}\nint g=;",1,1,nullptr,{1});
 }
 
+void FunctionSyntaxDiagnostics()
+{
+    const std::string broken = "int Add(int a,int b){\nreturn a+;\n}\n";
+    CompareDiagnostics("incomplete return reports only the syntax error",broken,1,100,nullptr,{2});
+    CompareDiagnostics("an invalid return inside a branch does not imply fallthrough",
+        "int F(bool b){\nif(b){return 1;}else{return 2+;}\n}",1,100,nullptr,{2});
+    CompareDiagnostics("syntax recovery still checks later statements in the body",
+        "int F(){\nint x=;\nint y=unknown;\n}",2,100,nullptr,{2,3});
+    CompareDiagnostics("a different function still requires a return at the diagnostic limit",
+        broken+"int Missing(int n){if(n>0)return n;}",2,2,nullptr,{2,4});
+    CompareDiagnostics("a valid empty statement does not satisfy the return requirement",
+        "int Missing(){;}",1,100,nullptr,{1});
+}
+
 void LambdaDiagnostics()
 {
     const std::string grade = "fn(int)->int grade=fn(int score)->int{\n";
@@ -166,6 +180,7 @@ int main()
 {
     using namespace NeoCore;
     StreamedDiagnostics();
+    FunctionSyntaxDiagnostics();
     LambdaDiagnostics();
     TargetDiagnostics();
     const std::string source="void First(){\nint a=\"wrong\";\nfloat b=false;\na+1;\n}\nvoid Second(){\nmissing();\nint c=true;\n}\n";

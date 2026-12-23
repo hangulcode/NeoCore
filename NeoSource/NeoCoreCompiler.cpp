@@ -793,6 +793,7 @@ struct Statement
     bool invalid = false;
     // 건너뛴 본문(deferredDepth)을 끝까지 검사했다.
     bool bodyChecked = false;
+    bool bodyHasSyntaxError = false;
     // 자식 문장과 식을 합친 트리 높이. 파서가 정하고 한계를 검사한다.
     int height = 1;
     std::vector<Parameter> parameters;
@@ -1120,6 +1121,7 @@ private:
     TypeRegistry& types_;
     std::size_t position_ = 0;
     int depth_ = 0;
+    std::size_t recoveredStatements_ = 0;
     Recovery* recovery_;
     NodeArena* arena_;
     Mode mode_;
@@ -1198,9 +1200,18 @@ private:
         if (topLevel && position_ == first && Peek().kind != TokenKind::End) ++position_;
         std::unique_ptr<Statement> empty(new (arena_) Statement(StatementKind::Empty, token(first)));
         empty->invalid = true;
+        ++recoveredStatements_;
         // 본문이 미완성인 단일 문장도 마지막 삽입 위치를 감싸야 반복 변수가 보인다.
         empty->end = Peek().begin + (EditorEnd() || (mode_ == Mode::Editor && At("}")) ? 1 : 0);
         return empty;
+    }
+
+    // 본문을 미리 읽으면 검사기가 시작되기 전에 이미 깨진 문장이 빈 문장으로 바뀌어 있다.
+    void ReadFunctionBody(Statement& function)
+    {
+        const std::size_t before = recoveredStatements_;
+        function.children.push_back(ReadStatement(false));
+        function.bodyHasSyntaxError = recoveredStatements_ != before;
     }
 
     // 자식이 정해진 뒤에 부른다. 연쇄의 안쪽 문장부터 불러야 한다.
@@ -1725,7 +1736,7 @@ private:
                     window_->SkipBody(position_, body.close);
                     return s;
                 }
-                s->children.push_back(ReadStatement(false));
+                ReadFunctionBody(*s);
             }
             else
             {
@@ -4298,10 +4309,11 @@ private:
         }
     }
 
-    bool ShouldReportMissingReturn(int flow, std::size_t errorsBeforeBody) const
+    bool ShouldReportMissingReturn(const Statement& function, int flow, std::size_t errorsBeforeBody) const
     {
         // 본문 오류를 복구하며 남은 경로만으로는 반환 누락을 판단할 수 없다.
-        return result_.diagnostics.size() == errorsBeforeBody && returnType_ != types_.Void() && (flow & FallsThrough);
+        return !function.bodyHasSyntaxError && result_.diagnostics.size() == errorsBeforeBody &&
+            returnType_ != types_.Void() && (flow & FallsThrough);
     }
 
     void CheckLambda(Expr& expression)
@@ -4336,7 +4348,7 @@ private:
         }
         const std::size_t errorsBeforeBody = result_.diagnostics.size();
         const int flow = CheckStatement(*function.children[0]);
-        if (ShouldReportMissingReturn(flow, errorsBeforeBody))
+        if (ShouldReportMissingReturn(function, flow, errorsBeforeBody))
             Fail(expression.token, "not all anonymous function paths return a value");
         scopes_.Pop();
         activeLambdas_.pop_back();
@@ -4872,7 +4884,7 @@ private:
             if (deferred && body.height >= MaxStatementHeight) Fail(statement.token, "source nesting exceeds compiler limit");
             scopes_.Pop();
             --functionDepth_;
-            if (ShouldReportMissingReturn(flow, errorsBeforeBody))
+            if (ShouldReportMissingReturn(statement, flow, errorsBeforeBody))
                 Fail(statement.name, "not all paths return a value");
             returnType_ = previousReturn;
             currentFunction_ = previousFunction;

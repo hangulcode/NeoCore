@@ -76,6 +76,21 @@ def check_unfinished_scope(client, uri):
     assert any("unclosed delimiter" in d["message"] for d in message["params"]["diagnostics"]), message
 
 
+def check_incomplete_return(client, uri):
+    def errors():
+        message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                              m["params"]["uri"] == uri)
+        return [(d["range"]["start"]["line"], d["message"]) for d in message["params"]["diagnostics"]]
+
+    source = "int Add(int a, int b)\n{\n    return a + ;\n}\n"
+    open_source(client, uri, source)
+    assert errors() == [(2, "expected an expression")]
+    change_source(client, uri, source.replace("a + ;", "a + b;"))
+    assert errors() == []
+    change_source(client, uri, "int Add(int a, int b) {}")
+    assert errors() == [(0, "not all paths return a value")]
+
+
 def check_discarded_branches(client, uri):
     # 버린 if 문에 이어진 else 가지는 새 문장으로 읽지 않는다. 한계를 넘은 연쇄 하나에 진단 하나만 나오고,
     # 그 뒤 문장의 진단과 선언 조회는 그대로다.
@@ -601,6 +616,7 @@ def main(exe):
             check_incremental(client, root)
             check_scopes(client, (root / "scopes.nc").as_uri())
             check_unfinished_scope(client, (root / "scopes.nc").as_uri())
+            check_incomplete_return(client, (root / "return.nc").as_uri())
             check_discarded_branches(client, (root / "branches.nc").as_uri())
             check_unknown_types(client, (root / "unknown.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
