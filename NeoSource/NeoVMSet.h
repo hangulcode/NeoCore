@@ -48,6 +48,7 @@ struct SetInfo : AllocBase
 	int _itemCount;
 	u32 _mutationVersion;
 	VAR_TYPE _element;
+	StoragePolicy _elementPolicy;
     ValueRef Key(SetData* data) const { return ValueRef(&data->key, _element); }
 
 	// 살아있는 객체 추적용 intrusive 이중연결 리스트 (std::map 레지스트리 대체)

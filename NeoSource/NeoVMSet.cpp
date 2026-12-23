@@ -145,7 +145,7 @@ NEOS_FORCEINLINE void SetInfo::Recycle(SetData* data, bool ownKey)
 void SetInfo::FreeNodeData(SetData* data)
 {
 	if (!data) return;
-	Recycle(data, PolicyOwns(PolicyOfType(_element)));
+	Recycle(data, PolicyOwns(_elementPolicy));
 }
 
 // 일괄 해제는 소유 정책을 버킷 순회 전에 결정한다. 숫자 슬롯은 풀에 바로 돌려준다.
@@ -164,7 +164,7 @@ void SetInfo::ReleaseEntries(bool clear)
 
 void SetInfo::ReleaseEntries(bool clear)
 {
-	if (PolicyOwns(PolicyOfType(_element))) ReleaseEntries<true>(clear);
+	if (PolicyOwns(_elementPolicy)) ReleaseEntries<true>(clear);
 	else ReleaseEntries<false>(clear);
 }
 
@@ -190,7 +190,7 @@ static bool SetKeyEquals(const SetInfo& owner, SetNode& node, ValueRef pKey, u32
 
 static ValueRef NormalizeSetStringKey(CNeoVM* vm, ValueRef pKey, BoundaryValue& normalized, bool forInsert)
 {
-	if (pKey.GetType() != VAR_STRING || pKey->_str->_interned)
+	if (pKey->_str->_interned)
 		return pKey;
 
 	StringInfo* canonical = forInsert
@@ -204,6 +204,14 @@ static ValueRef NormalizeSetStringKey(CNeoVM* vm, ValueRef pKey, BoundaryValue& 
 	return &normalized;
 }
 
+// 세 진입점에서 한 번 검증한 키만 받는다. 정수와 문자열은 일반 해시의 타입 분기를 생략한다.
+static inline u32 SetKeyHash(VAR_TYPE type, ValueRef key)
+{
+	if (type == VAR_INT) return HashIntegerKey(key->_int);
+	if (type == VAR_STRING) return key->_str->_hash;
+	return GetHashCode(key);
+}
+
 int SetInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 {
 	if (pPrevious) *pPrevious = SET_NODE_END;
@@ -213,9 +221,9 @@ int SetInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 	const int main = (int)(hash & _HashBase);
 	{
 		if (_element == VAR_INT)
-			return pKey.GetType() == VAR_INT ? FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious) : SET_NODE_END;
+			return FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious);
 		if (_element == VAR_STRING)
-			return pKey.GetType() == VAR_STRING ? FindFixedKeyIndex(_Bucket, main, pKey->_str, pPrevious) : SET_NODE_END;
+			return FindFixedKeyIndex(_Bucket, main, pKey->_str, pPrevious);
 	}
 	if (!IsSetNodeUsed(_Bucket[main]))
 		return SET_NODE_END;
@@ -380,19 +388,17 @@ void SetInfo::Reserve(int sz)
 
 bool SetInfo::Insert(ValueRef pKey)
 {
-	if (pKey.GetType() == VAR_NONE) return false;
-	// 빈 생성 목록에 타입 정보가 없으면 최초 삽입 시 딱 한 번 확정한다.
 	if (_element != pKey.GetType()) return false;
-	if (pKey.IsContainerType())
+	if (ValueRef::MayStoreContainer(_element) && pKey.IsContainerType())
 		MarkContainerChild();
 
 	BoundaryValue normalizedKey;
 	PendingInternedKey pendingKey(_pVM, normalizedKey);
-	pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, true);
+	if (_element == VAR_STRING) pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, true);
 	if (pKey == nullptr)
 		return false;
 
-	const u32 hash = GetHashCode(pKey);
+	const u32 hash = SetKeyHash(_element, pKey);
 	if (FindNodeIndex(pKey, hash) != SET_NODE_END)
 		return true;
 
@@ -449,14 +455,14 @@ void SetInfo::Insert(NS_INT key)
 
 void SetInfo::Remove(ValueRef pKey)
 {
-	if (_BucketCapa <= 0)
+	if (_BucketCapa <= 0 || _element != pKey.GetType())
 		return;
 	BoundaryValue normalizedKey;
-	pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, false);
+	if (_element == VAR_STRING) pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, false);
 	if (pKey == nullptr)
 		return;
 
-	const u32 hash = GetHashCode(pKey);
+	const u32 hash = SetKeyHash(_element, pKey);
 	int previous = SET_NODE_END;
 	const int index = FindNodeIndex(pKey, hash, &previous);
 	if (index == SET_NODE_END)
@@ -490,12 +496,15 @@ void SetInfo::Remove(ValueRef pKey)
 
 bool SetInfo::Find(ValueRef pKey)
 {
+	if (_BucketCapa <= 0 || _element != pKey.GetType()) return false;
+	if (_element == VAR_INT)
+		return FindFixedKeyIndex(_Bucket, HashIntegerKey(pKey->_int) & _HashBase, pKey->_int) != SET_NODE_END;
 	BoundaryValue normalizedKey;
-	pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, false);
+	if (_element == VAR_STRING) pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, false);
 	if (pKey == nullptr)
 		return false;
 
-	return FindNodeIndex(pKey, GetHashCode(pKey)) != SET_NODE_END;
+	return FindNodeIndex(pKey, SetKeyHash(_element, pKey)) != SET_NODE_END;
 }
 
 bool SetInfo::Find(std::string& key)

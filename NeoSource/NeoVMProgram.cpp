@@ -1914,7 +1914,10 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         }
         if (op.op == NOP_APICALL)
         {
-            op.SetCode(MakeOperation(op.op, static_cast<unsigned>(ReceiverFor(SlotTypeOf(owners[i], op.n1, (f & L1) != 0)))));
+            ReceiverPath path = ReceiverFor(SlotTypeOf(owners[i], op.n1, (f & L1) != 0));
+            if (path == ReceiverPath::Set && op.n3 == 1 && std::strcmp(CNeoVM::ApiName(op.n2), "set.contains") == 0)
+                path = ReceiverPath::SetContains;
+            op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;
         }
         if (IsCellOperation(op.op))
@@ -1984,7 +1987,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 					? ForEachPath::MapScalar : ForEachPath::Map;
 				break;
 			case VAR_LIST: path = plain ? ForEachPath::ListScalar : ForEachPath::List; break;
-            case VAR_SET: path = ForEachPath::Set; break;
+            case VAR_SET: path = plain ? ForEachPath::SetScalar : ForEachPath::Set; break;
 			default: break;
 			}
 			const int valueSlot = op.n3 + (path == ForEachPath::Map ? 1 : 0);

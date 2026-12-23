@@ -1157,6 +1157,7 @@ SetInfo* CNeoVM::SetAlloc(VAR_TYPE element)
     if (element == VAR_NONE || IsWideVector(element)) throw std::logic_error("fixed set layout required");
 	SetInfo* pSet = new (m_sPool_SetInfo.Receive()) SetInfo;
 	pSet->_element = element;
+	pSet->_elementPolicy = PolicyOfType(element);
 	pSet->_pVM = this;
 	pSet->_refCount = 0;
 	pSet->_cycleState.Init(pSet);

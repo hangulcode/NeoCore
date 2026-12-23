@@ -391,6 +391,9 @@ import system;
 enum E{A,B,C};
 export int Probe(){
     set<E> a=set<E>([E.A,E.B]);
+    int seen=0;
+    foreach(E item in a){if(a.contains(item))seen++;}
+    if(seen!=2)return -3;
     set<E> b=set<E>([E.B,E.C]);
     set<E> u=a.union(b);
     set<E> i=a.intersection(b);
@@ -401,6 +404,19 @@ export int Probe(){
     return a.len()*10+b.len();
 }
 )", 22, "set methods preserve enum types and input sets", debug);
+    ExpectInt(R"(
+import system;
+export int Probe(){
+    set<string> s=set<string>();
+    string name="key" .. string(7);
+    if(!s.add(name) || s.add("key7"))return -1;
+    s.contains("key7");
+    if(!s.contains("key7") || s.contains("missing"))return -2;
+    foreach(string v in s)if(v!=name)return -3;
+    if(!s.remove(name) || s.contains("key7"))return -4;
+    return s.len();
+}
+)", 0, "set lookup retains string ownership and normalized keys", debug);
     ExpectInt(R"(
 struct Inner{int n;};
 struct Row{Inner field; list<int> shared;};

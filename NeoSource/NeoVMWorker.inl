@@ -179,6 +179,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ForEachPath path, VarInfo* pClt, Va
 		break;
 	}
 	case ForEachPath::Set:
+	case ForEachPath::SetScalar:
 	{
 		// set 도 값만 순회한다. foreach(var k, v in set) 는 미지원.
 		if (bTwoVar)
@@ -212,7 +213,8 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ForEachPath path, VarInfo* pClt, Va
 		SetNode* n = pIterator->_it._pSetNode;
 		if (n)
 		{
-			CopyByPolicy(pKey, &n->data->key, PolicyOfType(set->_element));
+			if (path == ForEachPath::SetScalar) *pKey = n->data->key;
+			else CopyByPolicy(pKey, &n->data->key, set->_elementPolicy);
 			return true;
 		}
 		else
@@ -239,7 +241,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
         if (!TryReportNullCollectionOperand(true)) SetErrorFormat(RTE_FOREACH_UNSUPPORTED, GetDataType(VAR_NONE).c_str());
         return false;
     }
-    if (path == ForEachPath::Text || path == ForEachPath::Set)
+    if (path == ForEachPath::Text || path == ForEachPath::Set || path == ForEachPath::SetScalar)
         return ForEachRare(path, collection, GetVarRaw3(op), pair);
 
 	// 키·값·반복자·버전은 연속 슬롯이다. 숫자 경로에서는 타입 뷰를 만들지 않는다.

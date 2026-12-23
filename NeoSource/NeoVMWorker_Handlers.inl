@@ -263,8 +263,24 @@ NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
 NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
     short n3 = OP.n3;
     static const VAR_TYPE receivers[] = { VAR_STRING, VAR_ARRAY, VAR_MAP, VAR_LIST, VAR_SET, VAR_FP_NATIVE,
-        VAR_COROUTINE, VAR_ASYNC, VAR_VEC, VAR_VEC3, VAR_VEC4, ValueRef::ObjectIdStorageType(), VAR_INT, VAR_FLOAT, VAR_BOOL };
-    const ValueRef receiver(GetVarRawF1(OP), receivers[OP.argFlag & NEOS_OP_SUB_MASK]);
+        VAR_COROUTINE, VAR_ASYNC, VAR_VEC, VAR_VEC3, VAR_VEC4, ValueRef::ObjectIdStorageType(), VAR_INT, VAR_FLOAT, VAR_BOOL, VAR_SET };
+    const unsigned path = OP.argFlag & NEOS_OP_SUB_MASK;
+    VarInfo* owner = GetVarRawF1(OP);
+    // contains는 사용자 코드로 재진입하지 않는다. null과 비표준 호출은 공통 오류 처리를 거친다.
+    if (path == static_cast<unsigned>(ReceiverPath::SetContains) && owner->_set && _activePlan &&
+        _activePlan->types.size() == 2 && _activePlan->types[0] == VAR_BOOL &&
+        (_activePlan->types[1] == VAR_INT || _activePlan->types[1] == VAR_STRING))
+    {
+        if (!EnsureStackRange(_iSP_VarsMax, 1)) return false;
+        VarInfo* window = m_pVarStackData + _iSP_VarsMax;
+        if (_iSP_Vars_Max2 < _iSP_VarsMax + 2) _iSP_Vars_Max2 = _iSP_VarsMax + 2;
+        const bool found = owner->_set->Find(ValueRef(window + 1, _activePlan->types[1]));
+        StoreNumberBool(window, found);
+        ReleaseCallWindow(*_activePlan, window, (OP.argFlag & NEOS_OP_CALL_NORESULT) != 0);
+        _activePlan = nullptr;
+        return false;
+    }
+    const ValueRef receiver(owner, receivers[path]);
     CallApi(OP.n2, std::addressof(receiver), n3, nullptr, (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0);
 
     if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n3))

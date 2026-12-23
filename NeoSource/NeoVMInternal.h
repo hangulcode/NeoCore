@@ -132,11 +132,11 @@ typedef u8	ArgFlag;
 #define NEOS_OP_REF_WRITE        NEOS_OP_MODIFIER
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER
 // 검증한 뒤 로더가 foreach 하위 비트에 넣는다. 저장 이미지의 하위 비트는 0이다.
-enum class ForEachPath : u8 { Text, List, ListScalar, Array, Map, MapScalar, Set };
+enum class ForEachPath : u8 { Text, List, ListScalar, Array, Map, MapScalar, Set, SetScalar };
 // 이미지에는 없고, 로더에서 피연산자가 확정된 명령에만 사용한다.
 enum class EqualityPath : u8 { Bool = 6, Bits, Text, Native, XY, XYZ, XYZW, IntFloat, FloatInt, Real };
 enum class ConvertPath : u8 { Text, Integer, Real, Boolean };
-enum class ReceiverPath : u8 { Text, Array, Map, List, Set, Native, Coroutine, Async, XY, XYZ, XYZW, Id, Integer, Real, Boolean };
+enum class ReceiverPath : u8 { Text, Array, Map, List, Set, Native, Coroutine, Async, XY, XYZ, XYZW, Id, Integer, Real, Boolean, SetContains };
 enum class ConcatPath : u8 { Strings, AppendInt, AppendReal, AppendBool, PrependInt, PrependReal, PrependBool };
 enum class AccessPath : u8 { List, Fields, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property };
 enum class SwitchPath : u8 { Other, Integer, Text };
