@@ -432,7 +432,7 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
         else
         {
             const ValueRef item = map->Find(k);
-            const auto policy = PolicyOfType(map->_layout.value);
+            const auto policy = map->_layout.valuePolicy;
             if (item) CopyByPolicy(value, item.Data(), policy);
             else { ReleaseByPolicy(value, policy); value->_int = 0; if (policy == StoragePolicy::Vec) value[1]._int = 0; }
         }
@@ -470,9 +470,11 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
         index = static_cast<int>(key->_int);
     }
     VarInfo* item = list->DataAt(index);
-    const VAR_TYPE storage = list->_layout.record ? list->_layout.record->fields[index] : list->_layout.element;
+    const ListLayout& layout = list->_layout;
+    const VAR_TYPE storage = layout.record ? layout.record->fields[index] : layout.element;
     if (Write && ValueRef::MayStoreContainer(storage)) list->MarkContainerChild();
-    CopyByPolicy(Write ? item : value, Write ? value : item, PolicyOfType(storage));
+    const StoragePolicy policy = layout.record ? PolicyOfType(storage) : layout.elementPolicy;
+    CopyByPolicy(Write ? item : value, Write ? value : item, policy);
 }
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& op) { CollectionAccess<false>(op); return false; }

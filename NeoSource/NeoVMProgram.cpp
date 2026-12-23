@@ -898,8 +898,9 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 }
                 else if (form == ImageCollection::Map)
                 {
-                    layout.map.key = StorageValueType(readKind());
-                    layout.map.value = StorageValueType(readKind());
+                    const VAR_TYPE key = StorageValueType(readKind());
+                    const VAR_TYPE value = StorageValueType(readKind());
+                    layout.map = MapLayout(key, value);
                     if (IsWideVector(layout.map.key)) throw ImageLoadError{"Invalid map key width"};
                 }
                 else throw ImageLoadError{"Invalid collection form"};

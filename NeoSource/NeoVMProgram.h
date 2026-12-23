@@ -142,28 +142,6 @@ inline StoragePolicy PolicyOf(SlotKind kind)
     }
     return StoragePolicy::Boxed;
 }
-inline StoragePolicy PolicyOfType(VAR_TYPE type)
-{
-    switch (type)
-    {
-    case VAR_FUN: return StoragePolicy::Callable;
-    case VAR_VEC3:
-    case VAR_VEC4: return StoragePolicy::Vec;
-    case VAR_STRING: return StoragePolicy::String;
-    case VAR_FP_NATIVE: return StoragePolicy::Native;
-    case VAR_ARRAY: return StoragePolicy::Array;
-    case VAR_MAP: return StoragePolicy::Map;
-    case VAR_LIST: return StoragePolicy::List;
-    case VAR_SET: return StoragePolicy::Set;
-    case VAR_COROUTINE: return StoragePolicy::Coroutine;
-    case VAR_MODULE: return StoragePolicy::Module;
-    case VAR_ASYNC: return StoragePolicy::Async;
-    case VAR_CLOSURE: return StoragePolicy::Callable;
-    default: break;
-    }
-    if (type == ValueRef::CallableStorageType()) return StoragePolicy::Callable;
-    return StoragePolicy::Payload;
-}
 // 정책이 참조 카운트를 소유하는가. 숫자·벡터·Boxed는 해제 대상이 아니다.
 inline bool PolicyOwns(StoragePolicy policy)
 { return policy != StoragePolicy::Payload && policy != StoragePolicy::Vec && policy != StoragePolicy::Boxed; }

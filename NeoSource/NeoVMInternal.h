@@ -1188,14 +1188,6 @@ struct AsyncInfo : AllocBase
 	CycleState<AsyncInfo> _cycleState;
 };
 
-// 복사·해제 정책. 언어 타입이 아니라 VM이 슬롯 payload를 다루는 방식이다.
-// argFlag 하위 4비트(NEOS_OP_SUB_MASK)에 실리므로 16개 안에 들어야 한다.
-// Payload는 참조 카운트가 없는 8바이트 값, 나머지는 해제 경로가 다른 소유 참조다.
-enum class StoragePolicy : u8
-{
-    Payload = 0, String, Vec, Native, Array, Map, List, Set, Coroutine, Async, Module, Callable,
-    Boxed = 15 // 컴파일러가 종류를 정하지 못한 슬롯. 해제할 수 없으므로 디버그 빌드에서 검출한다.
-};
 static_assert(static_cast<unsigned>(StoragePolicy::Boxed) <= NEOS_OP_SUB_MASK, "Storage policies must fit the sub-operation");
 inline VAR_TYPE OwnedStorageType(StoragePolicy policy)
 {

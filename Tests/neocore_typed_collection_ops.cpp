@@ -533,6 +533,9 @@ static void CheckHashOwnership()
         const bool stringKey = (policy & 1);
         const bool stringValue = (policy & 2);
         const MapLayout layout = MapLayout(stringKey ? VAR_STRING : VAR_INT, stringValue ? VAR_STRING : VAR_INT);
+        Check(layout.keyPolicy == (stringKey ? StoragePolicy::String : StoragePolicy::Payload) &&
+            layout.valuePolicy == (stringValue ? StoragePolicy::String : StoragePolicy::Payload),
+            "key and value policies are independent");
         auto* map = vm.TableAlloc(0, layout);
         for (int action = 0; action < 3; ++action)
         {
@@ -749,6 +752,9 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
         vm.FreeList(list);
         cells[0]._int = 0;
         auto* map = vm.TableAlloc(0, MapLayout(VAR_INT, type));
+        Check(map->_layout.valuePolicy == (type == VAR_VEC ? StoragePolicy::Payload : StoragePolicy::Vec) &&
+            ListLayout(ListRole::Sequence, type).elementPolicy == map->_layout.valuePolicy,
+            "list and map layouts bind the same vector copy width");
         BoundaryValue key(static_cast<NS_INT>(7));
         Check(map->Insert(&key, v), "typed vector map insertion");
         ValueRef stored = map->FindInt(7);

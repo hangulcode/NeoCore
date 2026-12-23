@@ -71,7 +71,7 @@ NEOS_FORCEINLINE void MapInfo::Recycle(MapData* data, bool ownKey, bool ownValue
 void MapInfo::FreeNodeData(MapData* data)
 {
 	if (!data) return;
-	Recycle(data, PolicyOwns(PolicyOfType(_layout.key)), PolicyOwns(PolicyOfType(_layout.value)));
+	Recycle(data, PolicyOwns(_layout.keyPolicy), PolicyOwns(_layout.valuePolicy));
 }
 
 // 일괄 해제는 소유 정책을 버킷 순회 전에 결정한다. 숫자 슬롯은 풀에 바로 돌려준다.
@@ -90,12 +90,12 @@ void MapInfo::ReleaseEntries(bool clear)
 
 void MapInfo::ReleaseEntries(bool clear)
 {
-	if (PolicyOwns(PolicyOfType(_layout.key)))
+	if (PolicyOwns(_layout.keyPolicy))
 	{
-		if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<true, true>(clear);
+		if (PolicyOwns(_layout.valuePolicy)) ReleaseEntries<true, true>(clear);
 		else ReleaseEntries<true, false>(clear);
 	}
-	else if (PolicyOwns(PolicyOfType(_layout.value))) ReleaseEntries<false, true>(clear);
+	else if (PolicyOwns(_layout.valuePolicy)) ReleaseEntries<false, true>(clear);
 	else ReleaseEntries<false, false>(clear);
 }
 

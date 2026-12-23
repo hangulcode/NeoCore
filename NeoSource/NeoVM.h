@@ -642,6 +642,37 @@ inline bool ValueRef::ListInsertFloat(int index, NS_FLOAT v) const { BoundaryVal
 inline bool ValueRef::ListFindFloat(int index, NS_FLOAT& v) const { BoundaryValue b(*this); return b.ListFindFloat(index,v); }
 inline bool ValueRef::SetListIndexer(VMHash<int>* indexer) const { BoundaryValue b(*this); return b.SetListIndexer(indexer); }
 
+// 복사·해제 정책. 언어 타입이 아니라 VM이 슬롯 payload를 다루는 방식이다.
+// argFlag 하위 4비트(NEOS_OP_SUB_MASK)에 실리므로 16개 안에 들어야 한다.
+// Payload는 참조 카운트가 없는 8바이트 값, Vec은 두 슬롯 값이며 소유 참조는 종류별로 해제한다.
+enum class StoragePolicy : u8
+{
+    Payload = 0, String, Vec, Native, Array, Map, List, Set, Coroutine, Async, Module, Callable,
+    Boxed = 15 // 컴파일러가 종류를 정하지 못한 슬롯. 해제할 수 없으므로 디버그 빌드에서 검출한다.
+};
+inline StoragePolicy PolicyOfType(VAR_TYPE type)
+{
+    switch (type)
+    {
+    case VAR_FUN: return StoragePolicy::Callable;
+    case VAR_VEC3:
+    case VAR_VEC4: return StoragePolicy::Vec;
+    case VAR_STRING: return StoragePolicy::String;
+    case VAR_FP_NATIVE: return StoragePolicy::Native;
+    case VAR_ARRAY: return StoragePolicy::Array;
+    case VAR_MAP: return StoragePolicy::Map;
+    case VAR_LIST: return StoragePolicy::List;
+    case VAR_SET: return StoragePolicy::Set;
+    case VAR_COROUTINE: return StoragePolicy::Coroutine;
+    case VAR_MODULE: return StoragePolicy::Module;
+    case VAR_ASYNC: return StoragePolicy::Async;
+    case VAR_CLOSURE: return StoragePolicy::Callable;
+    default: break;
+    }
+    if (type == ValueRef::CallableStorageType()) return StoragePolicy::Callable;
+    return StoragePolicy::Payload;
+}
+
 // 경계 값의 태그는 일반 VM 슬롯의 크기에 포함되지 않는다.
 static_assert(sizeof(BoundaryValue) == 24, "Two cells and a boundary tag");
 // 뷰는 값 포인터와 타입 바이트 포인터뿐이다. 멤버를 더하면 인라인된 경계 연산마다 복사와 스필이 늘어난다.

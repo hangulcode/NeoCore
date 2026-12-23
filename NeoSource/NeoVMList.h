@@ -28,13 +28,14 @@ struct ListLayout
 	VAR_TYPE element;
 	// 논리 인덱스와 슬롯 번호가 같은지 배치를 만들 때 한 번만 결정한다.
 	bool direct;
+	StoragePolicy elementPolicy; // 구조체는 실행 중 선택한 필드의 정책을 사용한다.
 	int rowSlots = 0;
 	std::shared_ptr<const RecordLayout> record;
 	ListLayout(ListRole r = ListRole::Unbound, VAR_TYPE t = VAR_NONE)
-		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)) {}
+		: role(r), element(t), direct(t != VAR_NONE && !IsWideVector(t)), elementPolicy(PolicyOfType(t)) {}
 	explicit ListLayout(std::shared_ptr<const RecordLayout> fields)
 		: role(ListRole::Record), element(VAR_NONE), direct(fields->offsets.empty()),
-		  rowSlots(fields->SingleSlots()), record(std::move(fields)) {}
+		  elementPolicy(StoragePolicy::Boxed), rowSlots(fields->SingleSlots()), record(std::move(fields)) {}
 };
 
 // 작은 리스트 인라인 버킷(SBO): 원소 수가 이 값 이하면 힙 할당 없이 struct 내부에 담는다.

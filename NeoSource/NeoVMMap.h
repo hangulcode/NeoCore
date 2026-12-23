@@ -10,7 +10,9 @@ class CNeoVM;
 struct MapLayout
 {
 	VAR_TYPE key, value;
-	MapLayout(VAR_TYPE k = VAR_NONE, VAR_TYPE v = VAR_NONE) : key(k), value(v) {}
+	StoragePolicy keyPolicy, valuePolicy;
+	MapLayout(VAR_TYPE k = VAR_NONE, VAR_TYPE v = VAR_NONE)
+		: key(k), value(v), keyPolicy(PolicyOfType(k)), valuePolicy(PolicyOfType(v)) {}
 	bool Fixed() const { return key != VAR_NONE && value != VAR_NONE; }
 };
 struct MapData

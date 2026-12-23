@@ -275,8 +275,8 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		}
 		else
 		{
-            CopyByPolicy(key, &node->data->key, PolicyOfType(map->_layout.key));
-            CopyByPolicy(key + 1, &node->data->value, PolicyOfType(map->_layout.value));
+            CopyByPolicy(key, &node->data->key, map->_layout.keyPolicy);
+            CopyByPolicy(key + 1, &node->data->value, map->_layout.valuePolicy);
 		}
 		return true;
 	}
@@ -304,7 +304,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	if (list)
 	{
 		if (path == ForEachPath::ListScalar) *key = *ScalarListSlot(collection->_lst, index);
-		else CopyByPolicy(key, collection->_lst->DataAt(index), PolicyOfType(collection->_lst->_layout.element));
+		else CopyByPolicy(key, collection->_lst->DataAt(index), collection->_lst->_layout.elementPolicy);
 		return true;
 	}
 	ArrayInfo* array = collection->_array;
