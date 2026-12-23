@@ -266,6 +266,29 @@ static void CheckForeachCopies(bool debug)
 
 static void CheckOrder(bool debug)
 {
+    ExpectFloat(R"(
+        Vector2 /* global */ point=Vector2(1,2);
+        void Change(){ {point.x+=2;} }
+        float Adjust(Vector2 p){p.y++;return p.y;}
+        export float Probe(){Change();return point.x*100+Adjust(point)*10+point.y;}
+    )", 332, "global and parameter Vector2 writes without local vector declarations", debug);
+    ExpectFloat(R"(
+        float Read(Vector3 p){
+            p.z=7;
+            fn()->float f=fn()->float{return p.z;};
+            p.z=9;
+            return f()*10+p.z;
+        }
+        export float Probe(){return Read(Vector3(0,1,2));}
+    )", 79, "a later closure captures a written wide parameter by value", debug);
+    ExpectFloat(R"(
+        float Plain(float x){return x+1;}
+        export float Probe(){
+            Quaternion q=Quaternion();
+            fn()->float f=fn()->float{q.w+=2;return q.w;};
+            return f()*100+f()*10+q.w+Plain(0);
+        }
+    )", 352, "captured quaternion writes persist without changing the enclosing value", debug);
     ExpectFloat("Vector3 g=Vector3(1,2,3);int Change(){g.x=9;return 0;}float Read(Vector3 v,int unused){return v.x;}export float Probe(){return Read(g,Change())*10+g.x;}",
         19, "vector3 argument snapshot before later mutation", debug);
     ExpectFloat("Vector4 g=Vector4(1,2,3,4);int Change(){g.w=9;return 0;}float Read(Vector4 v,int unused){return v.w;}export float Probe(){return Read(g,Change())*10+g.w;}",

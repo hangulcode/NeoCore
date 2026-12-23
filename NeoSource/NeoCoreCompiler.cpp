@@ -806,19 +806,42 @@ struct SourcePass
 {
     const std::string& source;
     TokenTexts& texts;
-    struct Body { Token close; };
+    struct Body
+    {
+        Token close;
+        bool vector2, wide, closure;
+    };
     enum class Phase { Layout, Diagnostics, Emit };
     Phase phase = Phase::Emit;
     bool skippedBodies = false;
-    bool vector2 = false, longVector = false, closure = false, defaults = false;
+    bool defaults = false;
+    std::size_t lastVector2 = 0, lastWide = 0, lastClosure = 0;
     bool Emitting() const { return phase == Phase::Emit; }
     std::unordered_set<std::size_t> boxed;
     std::map<std::size_t, ConstantValue> initializers;
     std::map<HostBindingId, std::string> implementations;
     std::function<void(const Statement&, const Statement*)> observe;
 
-    bool CheckWrites() const { return vector2 || (closure && longVector); }
+    bool CheckWrites() const { return lastVector2 || (lastClosure && lastWide); }
     std::unordered_map<std::size_t, Body> blocks;
+
+    // 두 슬롯 벡터는 같은 함수 안의 람다가 지역 변수를 캡처할 때만 셀이 필요하다.
+    // Vector2는 지역 선언 외에 앞서 선언된 전역을 쓰는 함수도 조사한다.
+    bool NeedsBody(const Statement& function, const TypeRegistry& types) const
+    {
+        if (!CheckWrites()) return false;
+        const auto found = blocks.find(function.children[0]->token.begin);
+        if (found == blocks.end()) return true;
+        const Body& body = found->second;
+        if (body.vector2 || (body.wide && body.closure)) return true;
+        for (const auto& parameter : function.parameters)
+        {
+            const TypeId type = parameter.type.type;
+            if (type == types.Vector2() || (body.closure &&
+                (type == types.Vector3() || type == types.Vector4() || type == types.Quaternion()))) return true;
+        }
+        return false;
+    }
 
     SourcePass(const std::string& s, TokenTexts& t) : source(s), texts(t) {}
 
@@ -829,7 +852,8 @@ struct SourcePass
         std::vector<Token> names;
         std::vector<std::size_t> opens;
         Token token;
-        bool nextName = false;
+        bool nextName = false, nextVector2Name = false;
+        std::unordered_set<NameRef, NameHash, NameEqual> globalVector2Names;
         int parentheses = 0;
         while (lexer.Next(token, false))
         {
@@ -861,19 +885,32 @@ struct SourcePass
                 if (*word == ')') --parentheses;
                 if (*word == '=' && parentheses > 0) defaults = true;
             }
-            if (n == 2 && word[0] == 'f' && word[1] == 'n') closure = true;
-            if (n == 7 && !std::memcmp(word, "Vector", 6))
+            // 마지막 위치를 여는 괄호와 비교하면 중첩 블록의 사용도 바깥 함수에 반영된다.
+            // 전역 이름은 원문을 빌린다. 반환형과 같은 이름이 걸려도 검사만 한 번 더 한다.
+            if (nextVector2Name)
             {
-                if (word[6] == '2') vector2 = true;
-                if (word[6] == '3' || word[6] == '4') longVector = true;
+                if (token.kind == TokenKind::Identifier) globalVector2Names.insert(NameRef{word, n});
+                nextVector2Name = false;
             }
-            if (n == 10 && !std::memcmp(word, "Quaternion", 10)) longVector = true;
+            if (token.kind == TokenKind::Identifier)
+            {
+                if (n == 2 && word[0] == 'f' && word[1] == 'n') lastClosure = token.end;
+                else if (n == 7 && !std::memcmp(word, "Vector", 6) && word[6] == '2')
+                {
+                    lastVector2 = token.end;
+                    nextVector2Name = opens.empty() && parentheses == 0;
+                }
+                else if ((n == 7 && (word[6] == '3' || word[6] == '4') && !std::memcmp(word, "Vector", 6)) ||
+                    (n == 10 && !std::memcmp(word, "Quaternion", 10))) lastWide = token.end;
+                else if (!globalVector2Names.empty() && !opens.empty() && globalVector2Names.count(NameRef{word, n}))
+                    lastVector2 = token.end;
+            }
             if (n == 1 && *word == '{') opens.push_back(token.begin);
             if (n == 1 && *word == '}' && !opens.empty())
             {
                 const std::size_t open = opens.back();
                 opens.pop_back();
-                blocks.emplace(open, Body{token});
+                blocks.emplace(open, Body{token, lastVector2 > open, lastWide > open, lastClosure > open});
             }
         }
         names.push_back(token);
@@ -4743,7 +4780,7 @@ private:
             const std::size_t errorsBeforeBody = result_.diagnostics.size();
             Statement& body = *statement.children[0];
             const bool deferred = body.deferredDepth != 0;
-            const bool skip = pass_ && pass_->phase == SourcePass::Phase::Layout && !pass_->CheckWrites();
+            const bool skip = pass_ && pass_->phase == SourcePass::Phase::Layout && !pass_->NeedsBody(statement, types_);
             if (skip) pass_->skippedBodies = true;
             const int flow = skip ? Returns : deferred ? CheckBody(body) : CheckStatement(body);
             body.deferredDepth = 0;

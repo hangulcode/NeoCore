@@ -437,6 +437,18 @@ an explicit registered target type. The
 without dynamic fallback. The CLI's `--lsp` and `--dap` modes use the NeoCore
 frontend and source maps. Dynamic NeoScript integrations remain in the original repository.
 
+The runtime compiler indexes declarations and brace positions before reading
+function bodies one statement at a time. A preliminary pass resolves default
+arguments and host bindings when needed. It checks only bodies that might
+require shared storage for Vector2 writes or captured wide vectors. A possible
+reference to a previously declared Vector2 global also qualifies.
+
+If the preliminary pass reports errors and skipped bodies, a diagnostic pass
+checks the source one statement at a time without emitting code, up to the
+configured diagnostic limit. A rejected function signature still permits
+syntax checks in its body. The language server uses the full-tree parser for
+diagnostics.
+
 Frontend diagnostics identify the original source line and column in every mode.
 The CLI omits debug metadata by default; use `neocore --debug --file source.nc` for
 runtime source-line information. The compiler tracks the original positions of
