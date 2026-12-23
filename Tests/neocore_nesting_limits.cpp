@@ -159,8 +159,34 @@ void CheckLimitLocations()
     RejectAt(path + "S128 root;\nint r=root" + Repeat(".x", 129) + ";", 131, 268, "field access exceeds 128 levels");
 }
 
+#if defined(_WIN32) && defined(_DEBUG)
+std::size_t CommittedStack()
+{
+    const NT_TIB* thread = reinterpret_cast<const NT_TIB*>(NtCurrentTeb());
+    return reinterpret_cast<std::uintptr_t>(thread->StackBase) - reinterpret_cast<std::uintptr_t>(thread->StackLimit);
+}
+#endif
+
+void CheckSwitchRetry()
+{
+    const std::string expression = Repeat("(", 60) + "n + " + Repeat(")", 60);
+    const std::string prefix = "void F(int n){\n";
+    RejectAt(prefix + "if (" + expression + "){}\n}", 2, 69, "expected an expression");
+#if defined(_WIN32) && defined(_DEBUG)
+    // 새 스레드에서 같은 깊이의 if를 먼저 읽는다. switch 재시도 때 두 번의 스택이 겹치면 거의 두 배가 된다.
+    const std::size_t single = CommittedStack();
+#endif
+    RejectAt(prefix + "switch (" + expression + "){case 1:break;}\n}", 2, 73, "expected an expression");
+#if defined(_WIN32) && defined(_DEBUG)
+    const std::size_t retry = CommittedStack();
+    Check(single && retry && retry <= single + single / 2,
+        "switch retry stack: " + std::to_string(single) + " -> " + std::to_string(retry));
+#endif
+}
+
 void Cases()
 {
+    CheckSwitchRetry();
     CheckLimitLocations();
     // 중첩: 64단계까지는 컴파일된다. 단계마다 연산자나 문장이 더 끼면 재귀를 더 쓰므로 그만큼 일찍 한계에 닿는다.
     Accept("64 nested calls", Calls(64));

@@ -1148,18 +1148,16 @@ private:
         }
         catch (const Diagnostic& error)
         {
-            // 뒤 절을 읽다가 실패하면 앞 절의 지연 블록까지 트리와 함께 사라진다.
-            // 닫는 괄호로 압축한 토큰을 원문에서 복구해 이 switch만 문법 순서대로 다시 읽는다.
-            if (bodyPass_ && window_->Item(first).text == "switch")
-            {
-                WholeStatement whole(bodyPass_);
-                depth_ = depth;
-                position_ = first;
-                window_->ResumeAfter(first);
-                return ReadStatement(topLevel);
-            }
-            return SkipFailedStatement(error, first, depth, topLevel);
+            if (!bodyPass_ || window_->Item(first).text != "switch")
+                return SkipFailedStatement(error, first, depth, topLevel);
         }
+        // 뒤 절의 오류로 앞 절의 지연 블록까지 사라졌으므로 원문에서 이 switch를 다시 읽는다.
+        // MSVC에서는 catch를 벗어나야 첫 파싱에 쓴 스택을 재사용할 수 있다.
+        WholeStatement whole(bodyPass_);
+        depth_ = depth;
+        position_ = first;
+        window_->ResumeAfter(first);
+        return ReadStatement(topLevel);
     }
 
     // catch 절 안에서만 호출한다. 복구하지 않는 모드에서는 잡은 진단을 다시 던진다.
