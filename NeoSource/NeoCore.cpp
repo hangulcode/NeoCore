@@ -542,7 +542,7 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
     };
     if (!CompileStaticSource(impl->bundle.source, impl->checked, impl->host ? &impl->host->Schema() : nullptr,
         nullptr, options.diagnosticLimit, options.scriptHost.get(), implementationSource, &impl->bundle.symbolNames,
-        unusedWarnings, &impl->bundle.usedEnums))
+        unusedWarnings, &impl->bundle.usedEnums, true))
     {
         error.message = impl->checked.errorMessage;
         error.sourceName = sourceName;

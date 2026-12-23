@@ -1475,9 +1475,9 @@ static void ReportLimit(CArchiveRdWC& ar, const CompileLimitError& error)
     if (ar.m_coreTypedIR)
     {
         const auto& ir = *ar.m_coreTypedIR;
-        if (ar.m_expressionIndex < ir.nodes.size())
+        if (ar.m_expressionIndex < ir.NodeCount())
         {
-            const auto& source = ir.nodes[ar.m_expressionIndex].source;
+            const auto& source = ir.Node(ar.m_expressionIndex).source;
             SetLimitError(ar, error.what(), source.line, source.column);
             return;
         }
@@ -2410,7 +2410,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 					// 인자가 IR 뿌리 하나면 그 계산(숫자 연산·컨테이너 읽기)이 창 슬롯을 목적지로 받는다.
 					std::size_t irIndex = 0;
 					if (GetToken(ar, tk2) != TK_STRING ||
-						!ParseCoreIRIndex(tk2, ar.m_coreTypedIR->prefix, ar.m_coreTypedIR->nodes.size(), irIndex, ar))
+						!ParseCoreIRIndex(tk2, ar.m_coreTypedIR->prefix, ar.m_coreTypedIR->NodeCount(), irIndex, ar))
 						return false;
 					// null 인자는 코드를 내지 않고 두었다가 창 슬롯을 직접 비운다.
 					SlotType nullStorage;
@@ -3526,19 +3526,19 @@ class CoreIRValidator
     }
     bool NestingLimit(std::size_t index)
     {
-        const auto& source = ir_.nodes[index].source;
+        const auto& source = ir_.Node(index).source;
         return SetLimitError(ar_, "expression nesting exceeds the compiler limit of 128 levels", source.line, source.column);
     }
     bool Visit(std::size_t index, int depth)
     {
         using NeoCore::IROp;
         using NeoCore::IRValueType;
-        if (index >= ir_.nodes.size()) return Fail(index, "operand index is out of range");
+        if (index >= ir_.NodeCount()) return Fail(index, "operand index is out of range");
         if (depth > NeoCore::MaxBackendDepth) return NestingLimit(index);
         if (states_[index] == 1) return Fail(index, "cyclic expression graph");
         if (states_[index] == 2) return true;
         states_[index] = 1;
-        const NeoCore::IRNode& node = ir_.nodes[index];
+        const NeoCore::IRNode& node = ir_.Node(index);
         if (!ValidType(node)) return Fail(index, "unknown or inconsistent value type");
         if (!ValidSpan(node.source)) return Fail(index, "invalid source span");
         std::size_t arity = 0;
@@ -3639,9 +3639,9 @@ class CoreIRValidator
         }
         if (indexedField)
         {
-            const auto& container = ir_.types.Get(ir_.nodes[node.inputs[arity]].typeId);
+            const auto& container = ir_.types.Get(ir_.Node(node.inputs[arity]).typeId);
             const bool map = container.kind == NeoCore::TypeKind::Map;
-            const auto key = ir_.nodes[node.inputs[arity + 1]].typeId;
+            const auto key = ir_.Node(node.inputs[arity + 1]).typeId;
             if ((!map && container.kind != NeoCore::TypeKind::List) ||
                 (!ir_.types.IsIntegerStorage(key) && key != ir_.types.String()) || key != (map ? container.key : ir_.types.Int()))
                 return Fail(index, "invalid indexed field receiver or key");
@@ -3655,11 +3655,11 @@ class CoreIRValidator
             }
             if (fieldType != node.typeId) return Fail(index, "indexed field type mismatch");
         }
-        const IRValueType input = arity ? ir_.nodes[node.inputs[0]].type : IRValueType::Invalid;
-        const NeoCore::TypeId inputType = arity ? ir_.nodes[node.inputs[0]].typeId : NeoCore::InvalidType;
+        const IRValueType input = arity ? ir_.Node(node.inputs[0]).type : IRValueType::Invalid;
+        const NeoCore::TypeId inputType = arity ? ir_.Node(node.inputs[0]).typeId : NeoCore::InvalidType;
         // enum은 저장 형식만 정수와 같다. 연산의 허용 여부는 선언 타입으로 판정한다.
         const bool numeric = ir_.types.IsNumeric(inputType);
-        const bool sameOperands = arity == 2 && inputType == ir_.nodes[node.inputs[1]].typeId;
+        const bool sameOperands = arity == 2 && inputType == ir_.Node(node.inputs[1]).typeId;
         bool valid = false;
         switch (node.op)
         {
@@ -3679,7 +3679,7 @@ class CoreIRValidator
             valid = sameOperands && inputType == ir_.types.Int() && node.typeId == ir_.types.Int(); break;
         case IROp::Equal: case IROp::NotEqual:
         {
-            const NeoCore::TypeId rhs = ir_.nodes[node.inputs[1]].typeId;
+            const NeoCore::TypeId rhs = ir_.Node(node.inputs[1]).typeId;
             valid = node.type == IRValueType::Bool && ((inputType == rhs &&
                 (input == IRValueType::Int || input == IRValueType::Float || input == IRValueType::Bool || ir_.types.AllowsNull(inputType))) ||
                 (inputType == ir_.types.Null() && ir_.types.AllowsNull(rhs)) ||
@@ -3709,7 +3709,7 @@ class CoreIRValidator
             const NeoCore::IRFunction& function = ir_.functions[node.functionIndex];
             valid = node.typeId == function.returnType;
             for (std::size_t i = 0; valid && i < node.inputs.size(); ++i)
-                valid = ir_.nodes[node.inputs[i]].typeId == function.parameterTypes[i];
+                valid = ir_.Node(node.inputs[i]).typeId == function.parameterTypes[i];
             break;
         }
         case IROp::NullableConvert:
@@ -3724,7 +3724,7 @@ class CoreIRValidator
             valid = map.kind == NeoCore::TypeKind::Map && map.value == node.typeId &&
                 (node.type == IRValueType::Int || node.type == IRValueType::Float) &&
                 (ir_.types.IsIntegerStorage(map.key) || map.key == ir_.types.String()) &&
-                map.key == ir_.nodes[node.inputs[1]].typeId;
+                map.key == ir_.Node(node.inputs[1]).typeId;
             break;
         }
         case IROp::ListLiteral:
@@ -3732,7 +3732,7 @@ class CoreIRValidator
             const NeoCore::TypeDesc& list = ir_.types.Get(node.typeId);
             valid = list.kind == NeoCore::TypeKind::List;
             for (auto child : node.inputs)
-                if (ir_.nodes[child].typeId != list.element) { valid = false; break; }
+                if (ir_.Node(child).typeId != list.element) { valid = false; break; }
             break;
         }
         case IROp::ToString:
@@ -3743,18 +3743,18 @@ class CoreIRValidator
             valid = node.type == IRValueType::String;
             for (auto child : node.inputs)
             {
-                const auto type = ir_.nodes[child].type;
+                const auto type = ir_.Node(child).type;
                 if (type != IRValueType::String && type != IRValueType::Int &&
                     type != IRValueType::Float && type != IRValueType::Bool) valid = false;
             }
-            valid = valid && (input == IRValueType::String || ir_.nodes[node.inputs[1]].type == IRValueType::String);
+            valid = valid && (input == IRValueType::String || ir_.Node(node.inputs[1]).type == IRValueType::String);
             break;
         case IROp::HostCall:
         {
             const auto& signature = ir_.nativeCalls[node.functionIndex];
             valid = signature.returnType == node.typeId && AbleBackendName(ar_, signature.backendName);
             for (std::size_t i = 0; valid && i < arity; ++i)
-                valid = signature.parameterTypes[i] == ir_.nodes[node.inputs[i]].typeId;
+                valid = signature.parameterTypes[i] == ir_.Node(node.inputs[i]).typeId;
             break;
         }
         case IROp::BuiltinCall:
@@ -3768,7 +3768,7 @@ class CoreIRValidator
                 arity <= first + api.parameters.size() && (!first || NeoCore::CoreApiOwner(ir_.types, receiver) == api.owner) &&
                 NeoCore::ResolveApiType(*apiTypes_, api.result, receiver) == node.typeId;
             for (std::size_t i = first; valid && i < arity; ++i)
-                valid = NeoCore::ResolveApiType(*apiTypes_, api.parameters[i - first].type, receiver) == ir_.nodes[node.inputs[i]].typeId;
+                valid = NeoCore::ResolveApiType(*apiTypes_, api.parameters[i - first].type, receiver) == ir_.Node(node.inputs[i]).typeId;
             break;
         }
         case IROp::NullLiteral: valid = node.typeId == ir_.types.Null(); break;
@@ -3776,19 +3776,19 @@ class CoreIRValidator
             valid = node.type == IRValueType::String && node.text.find('\0') == std::string::npos; break;
         case IROp::Conditional:
             valid = input == IRValueType::Bool && node.type != IRValueType::Void &&
-                ir_.nodes[node.inputs[1]].typeId == node.typeId && ir_.nodes[node.inputs[2]].typeId == node.typeId;
+                ir_.Node(node.inputs[1]).typeId == node.typeId && ir_.Node(node.inputs[2]).typeId == node.typeId;
             break;
         case IROp::CollectionRead:
         case IROp::CollectionWrite:
         {
             const bool write = node.op == IROp::CollectionWrite;
             const std::size_t receiver = write ? 1 : 0;
-            const NeoCore::TypeDesc& owner = ir_.types.Get(ir_.nodes[node.inputs[receiver]].typeId);
+            const NeoCore::TypeDesc& owner = ir_.types.Get(ir_.Node(node.inputs[receiver]).typeId);
             const bool map = owner.kind == NeoCore::TypeKind::Map;
             const NeoCore::TypeId element = map ? owner.value : owner.element;
             valid = (map || owner.kind == NeoCore::TypeKind::List || owner.kind == NeoCore::TypeKind::Array || owner.kind == NeoCore::TypeKind::Array32) &&
                 element == node.typeId && (node.type == IRValueType::Int || node.type == IRValueType::Float || node.type == IRValueType::Bool) &&
-                ir_.nodes[node.inputs[receiver + 1]].typeId == (map ? owner.key : ir_.types.Int());
+                ir_.Node(node.inputs[receiver + 1]).typeId == (map ? owner.key : ir_.types.Int());
             if (write)
             {
                 valid = valid && inputType == node.typeId &&
@@ -3814,11 +3814,11 @@ class CoreIRValidator
     }
 public:
     CoreIRValidator(CArchiveRdWC& ar, const NeoCore::TypedIR& ir, std::vector<unsigned char>& effects)
-        : ar_(ar), ir_(ir), states_(ir.nodes.size(), 0), heights_(ir.nodes.size(), 0), effects_(effects)
-    { effects_.assign(ir.nodes.size(), 0); }
+        : ar_(ar), ir_(ir), states_(ir.NodeCount(), 0), heights_(ir.NodeCount(), 0), effects_(effects)
+    { effects_.assign(ir.NodeCount(), 0); }
     bool Validate()
     {
-        if (!ir_.nodes.empty() && (ir_.prefix.empty() || !AbleBackendName(ar_, ir_.prefix)))
+        if (ir_.NodeCount() && (ir_.prefix.empty() || !AbleBackendName(ar_, ir_.prefix)))
         { SetCompileError(ar_, "invalid typed IR marker prefix"); return false; }
         if (!ir_.returns.empty() && (ir_.returnPrefix.empty() || !AbleBackendName(ar_, ir_.returnPrefix) || ir_.returnPrefix == ir_.prefix))
         { SetCompileError(ar_, "invalid typed IR return marker prefix"); return false; }
@@ -3832,7 +3832,7 @@ public:
                 valid = valid && ir_.types.IsStorable(parameter);
             if (!valid) { SetCompileError(ar_, "invalid typed IR function signature"); return false; }
         }
-        for (std::size_t i = 0; i < ir_.nodes.size(); ++i)
+        for (std::size_t i = 0; i < ir_.NodeCount(); ++i)
             if (!Visit(i, 1)) return false;
         for (const NeoCore::IRReturn& statement : ir_.returns)
         {
@@ -3841,8 +3841,8 @@ public:
             const NeoCore::TypeId expected = ir_.functions[statement.functionIndex].returnType;
             const bool noValue = statement.valueIndex == static_cast<std::size_t>(-1);
             if ((noValue && expected != ir_.types.Void()) || (!noValue &&
-                (statement.valueIndex >= ir_.nodes.size() || expected == ir_.types.Void() ||
-                    ir_.nodes[statement.valueIndex].typeId != expected)))
+                (statement.valueIndex >= ir_.NodeCount() || expected == ir_.types.Void() ||
+                    ir_.Node(statement.valueIndex).typeId != expected)))
             { SetCompileError(ar_, "invalid typed IR return type contract"); return false; }
         }
         return true;
@@ -4008,7 +4008,7 @@ static bool TryEmitScalarRow(const NeoCore::IRNode& node, const SOperand& receiv
     if (node.storage.fields.size() != 1 || key.IsNumericLiteral() ||
         key._iVar <= 0 || key._iVar >= COMPILE_STATIC_VAR_BEGIN) return false;
     const auto& ir = *ar.m_coreTypedIR;
-    const auto listType = ir.nodes[node.inputs[node.inputs.size() - 2]].typeId;
+    const auto listType = ir.Node(node.inputs[node.inputs.size() - 2]).typeId;
     const auto& list = ir.types.Get(listType);
     if (list.kind != NeoCore::TypeKind::List || ir.types.Get(list.element).kind != NeoCore::TypeKind::Struct)
         return false;
@@ -4059,7 +4059,7 @@ static void ResolveIndexedOwner(const NeoCore::IRNode& node, const SOperand& rec
     SOperand& target, CArchiveRdWC& ar, SFunctions& funs)
 {
     const auto& ir = *ar.m_coreTypedIR;
-    const auto& container = ir.types.Get(ir.nodes[node.inputs[node.inputs.size() - 2]].typeId);
+    const auto& container = ir.types.Get(ir.Node(node.inputs[node.inputs.size() - 2]).typeId);
     const bool map = container.kind == NeoCore::TypeKind::Map;
     target = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, map ? container.value : container.element)));
     if (map)
@@ -4083,12 +4083,12 @@ static bool IsCoreNullLiteral(const NeoCore::IRNode& node)
 // 저장형을 모르므로 Boxed 이고, 받는 슬롯이나 호출 계획이 정한다.
 static bool CoreNullInput(CArchiveRdWC& ar, std::size_t input, SlotType& storage)
 {
-    const NeoCore::IRNode* node = &ar.m_coreTypedIR->nodes[input];
+    const NeoCore::IRNode* node = &ar.m_coreTypedIR->Node(input);
     storage = SlotType();
     if (node->op == NeoCore::IROp::NullableConvert && node->inputs.size() == 1)
     {
         storage = CoreStorageType(ar.m_coreTypedIR->types, node->typeId);
-        node = &ar.m_coreTypedIR->nodes[node->inputs[0]];
+        node = &ar.m_coreTypedIR->Node(node->inputs[0]);
     }
     return IsCoreNullLiteral(*node);
 }
@@ -4222,10 +4222,10 @@ static bool CanFuseRowList(const NeoCore::IRNode& node, const NeoCore::IRNode& f
         return false;
     if (node.op == IROp::CollectionWrite && (!node.discardResult ||
         (node.text != "=" && node.text != "+=" && node.text != "-="))) return false;
-    const auto& rows = ir.nodes[field.inputs[0]];
+    const auto& rows = ir.Node(field.inputs[0]);
     const auto plainIndex = [](const NeoCore::IRNode& n) { return n.op == IROp::Symbol || n.op == IROp::IntLiteral; };
     return rows.op == IROp::Symbol && ir.types.Get(rows.typeId).kind == NeoCore::TypeKind::List &&
-        plainIndex(ir.nodes[field.inputs[1]]) && plainIndex(item);
+        plainIndex(ir.Node(field.inputs[1])) && plainIndex(item);
 }
 
 static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
@@ -4234,7 +4234,7 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
     using NeoCore::IROp;
     const bool write = node.op == IROp::CollectionWrite;
     const std::size_t receiverIndex = write ? 1 : 0;
-    const NeoCore::TypeDesc& owner = ar.m_coreTypedIR->types.Get(ar.m_coreTypedIR->nodes[node.inputs[receiverIndex]].typeId);
+    const NeoCore::TypeDesc& owner = ar.m_coreTypedIR->types.Get(ar.m_coreTypedIR->Node(node.inputs[receiverIndex]).typeId);
     SOperand value, receiver, key;
     if (write)
     {
@@ -4244,8 +4244,8 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
         if (NeedsSnapshot(funs, value, effects)) SnapshotValue(value, ar, funs);
     }
     const auto& ir = *ar.m_coreTypedIR;
-    const auto& field = ir.nodes[node.inputs[receiverIndex]];
-    if (owner.kind == NeoCore::TypeKind::List && CanFuseRowList(node, field, ir.nodes[node.inputs.back()], ar, funs))
+    const auto& field = ir.Node(node.inputs[receiverIndex]);
+    if (owner.kind == NeoCore::TypeKind::List && CanFuseRowList(node, field, ir.Node(node.inputs.back()), ar, funs))
     {
         SOperand row;
         if (!EmitCoreIRIndexedInputs(field, 0, receiver, row, ar, funs, vars) ||
@@ -4256,7 +4256,7 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
         if (!write) value = SOperand(destination > 0 && destination < COMPILE_CALLARG_VAR_BEGIN ? destination :
             funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, node.typeId)));
         RowListAccess access{};
-        access.listType = ir.nodes[field.inputs[0]].typeId;
+        access.listType = ir.Node(field.inputs[0]).typeId;
         access.row = CompileShort("row index", row.ReadSlot(funs));
         access.item = CompileShort("item index", key.ReadSlot(funs));
         access.field = static_cast<u8>(field.storage.fields[0]);
@@ -4637,17 +4637,17 @@ static bool EmitCoreIRConcat(const NeoCore::IRNode& node, SOperand& result,
         SOperand value;
         if (!EmitCoreIRNode(child, value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
-        if (node.op == IROp::ToString || ir.nodes[child].type != NeoCore::IRValueType::String)
+        if (node.op == IROp::ToString || ir.Node(child).type != NeoCore::IRValueType::String)
         {
             const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
-            funs._cur->Push_ToType(ar, NOP_TOSTRING, slot, value.ReadSlot(funs), ir.nodes[child].source.line);
+            funs._cur->Push_ToType(ar, NOP_TOSTRING, slot, value.ReadSlot(funs), ir.Node(child).source.line);
             value = SOperand(slot);
         }
         if (!i) { result = value; continue; }
         ElideImmediateSnapshot(result, ar, funs);
         ElideConcatConversion(result, value, ar, funs);
         const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
-        funs._cur->Push_OP(ar, NOP_STR_ADD, slot, result._iVar, value.ReadSlot(funs), ir.nodes[child].source.line);
+        funs._cur->Push_OP(ar, NOP_STR_ADD, slot, result._iVar, value.ReadSlot(funs), ir.Node(child).source.line);
         result = SOperand(slot);
     }
     return true;
@@ -4746,7 +4746,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
 {
     using NeoCore::IROp;
     ParserDepthGuard depth(ar);
-    const NeoCore::IRNode& node = ar.m_coreTypedIR->nodes[index];
+    const NeoCore::IRNode& node = ar.m_coreTypedIR->Node(index);
     if (node.op >= IROp::LoadStorage && node.op <= IROp::PostDecrement)
         return EmitCoreIRStorage(node, result, ar, funs, vars, destination);
     switch (node.op)
@@ -4786,7 +4786,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     {
         SOperand arguments[2];
         if (!EmitCoreIRIndexedInputs(node, 0, arguments[0], arguments[1], ar, funs, vars)) return false;
-        const bool stringKey = ar.m_coreTypedIR->nodes[node.inputs[1]].type == NeoCore::IRValueType::String;
+        const bool stringKey = ar.m_coreTypedIR->Node(node.inputs[1]).type == NeoCore::IRValueType::String;
         result = EmitCoreAggregate(stringKey ? "msread" : "miread", arguments, 0, ar, funs, node.source.line);
         return true;
     }
@@ -4813,7 +4813,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     SOperand operands[2];
     const auto& ir = *ar.m_coreTypedIR;
     const bool equality = node.op == IROp::Equal || node.op == IROp::NotEqual;
-    if (equality && IsCoreNullLiteral(ir.nodes[node.inputs[0]]) && IsCoreNullLiteral(ir.nodes[node.inputs[1]]))
+    if (equality && IsCoreNullLiteral(ir.Node(node.inputs[0])) && IsCoreNullLiteral(ir.Node(node.inputs[1])))
     {
         result = SOperand(funs.AddStaticBool(node.op == IROp::Equal));
         return true;
@@ -4821,10 +4821,10 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     // null 이 어느 쪽에 있어도 반대편의 정적 타입으로 임시를 잡는다. 피연산자 평가 순서는 그대로다.
     const auto emitOperand = [&](std::size_t i) -> bool
     {
-        const auto& input = ir.nodes[node.inputs[i]];
+        const auto& input = ir.Node(node.inputs[i]);
         if (equality && IsCoreNullLiteral(input))
         {
-            const SlotType storage = CoreStorageType(ir.types, ir.nodes[node.inputs[1 - i]].typeId);
+            const SlotType storage = CoreStorageType(ir.types, ir.Node(node.inputs[1 - i]).typeId);
             return EmitCoreNull(INVALID_ERROR_PARSEJOB, input.source.line, storage, operands[i], ar, funs);
         }
         return EmitCoreIRNode(node.inputs[i], operands[i], ar, funs, vars);
@@ -4874,7 +4874,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         funs._cur->Push_OP2(ar, NOP_LOG_NOT, result._iVar, operands[0].ReadSlot(funs), false, node.source.line);
         return true;
     }
-    const auto inputType = ar.m_coreTypedIR->nodes[node.inputs[0]].type;
+    const auto inputType = ar.m_coreTypedIR->Node(node.inputs[0]).type;
     if ((node.op == IROp::Equal || node.op == IROp::NotEqual) &&
         inputType != NeoCore::IRValueType::Int && inputType != NeoCore::IRValueType::Float)
     {
@@ -4908,7 +4908,7 @@ static bool EmitCoreIRNode(std::size_t index, SOperand& result,
     if (!EmitCoreIRNodeImpl(index, result, ar, funs, vars, destination)) return false;
     ar.m_expressionIndex = parent;
     result._storage = CoreStorageType(ar.m_coreTypedIR->types,
-        ar.m_coreTypedIR->nodes[index].typeId);
+        ar.m_coreTypedIR->Node(index).typeId);
     if (IsTempVar(result._iVar)) funs._cur->SetStorage(result._iVar, result._storage);
     return true;
 }
@@ -4936,7 +4936,7 @@ static bool ParseCoreIR(SOperand& result, const std::string& name,
 {
     const NeoCore::TypedIR& ir = *ar.m_coreTypedIR;
     std::size_t index;
-    return ParseCoreIRIndex(name, ir.prefix, ir.nodes.size(), index, ar) &&
+    return ParseCoreIRIndex(name, ir.prefix, ir.NodeCount(), index, ar) &&
         EmitCoreIRNode(index, result, ar, funs, vars);
 }
 
@@ -8909,6 +8909,7 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 	{
 		funs._cur->_iCode_Size = funs._cur->_code->GetBufferOffset();
 
+        if (ar.m_coreTypedIR && ar.m_coreTypedIR->stream) ar.m_coreTypedIR->stream->Finish();
 		FinalizeFuction(funs);
 //		SFunctionInfo* pF = funs.FindFun(funs.GetCurFunName());
 //		*pF = funs._cur;
@@ -8961,7 +8962,7 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 		std::vector<unsigned char> irEffects;
 		if (ar2.m_coreTypedIR)
 		{
-			CheckCompileRange("typed IR node count", static_cast<int64_t>(ar2.m_coreTypedIR->nodes.size()), 0, INT_MAX);
+			CheckCompileRange("typed IR node count", static_cast<int64_t>(ar2.m_coreTypedIR->NodeCount()), 0, INT_MAX);
 			if (!CoreIRValidator(ar2, *ar2.m_coreTypedIR, irEffects).Validate())
 			{
 				arw.SetBufferOffset(0);

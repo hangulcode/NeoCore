@@ -1735,6 +1735,220 @@ private:
     std::vector<std::size_t> marks_;
 };
 
+// 백엔드는 먼저 모든 서명과 저장 위치를 등록한 다음 본문 표시에 있는 식을 요청한다.
+// 슬롯 번호와 상대 입력 번호만 넘기고, 사용하지 않는 문자열·컨테이너는 만들지 않는다.
+// 이 자료는 컴파일 중에만 사용한다. 파일이나 외부 입력에서 읽는 바이트코드가 아니다.
+class StatementStream final : public IRStatementSource
+{
+    typedef std::vector<unsigned char> Bytes;
+    struct Group
+    {
+        std::size_t first, count;
+        Bytes data;
+    };
+    std::vector<Group> groups_;
+    std::map<std::size_t, std::size_t> helpers_;
+    mutable std::size_t first_ = 0;
+    mutable std::vector<IRNode> window_;
+
+    static void Put(Bytes& data, std::size_t value)
+    {
+        while (value >= 128)
+        {
+            data.push_back(static_cast<unsigned char>(value | 128));
+            value >>= 7;
+        }
+        data.push_back(static_cast<unsigned char>(value));
+    }
+    static std::size_t Get(const unsigned char*& p)
+    {
+        std::size_t n = 0;
+        for (unsigned shift = 0; ; shift += 7)
+        {
+            unsigned char b = *p++;
+            n |= static_cast<std::size_t>(b & 127) << shift;
+            if (b < 128) return n;
+        }
+    }
+    static void WriteText(Bytes& data, const std::string& value)
+    {
+        Put(data, value.size());
+        data.insert(data.end(), value.begin(), value.end());
+    }
+    static void ReadText(const unsigned char*& p, std::string& value)
+    {
+        const std::size_t size = Get(p);
+        value.assign(reinterpret_cast<const char*>(p), size);
+        p += size;
+    }
+    static void WriteStorage(Bytes& data, const IRStorageTarget& target)
+    {
+        Put(data, static_cast<unsigned>(target.kind));
+        Put(data, target.symbolId);
+        Put(data, target.fields.size());
+        for (std::size_t field : target.fields) Put(data, field);
+    }
+    static void ReadStorage(const unsigned char*& p, IRStorageTarget& target, const std::vector<IRStorageSymbol>& symbols)
+    {
+        target.kind = static_cast<IRStorageKind>(Get(p));
+        target.symbolId = Get(p);
+        if (target.symbolId) target.backendName = symbols.at(target.symbolId - 1).backendName;
+        target.fields.resize(Get(p));
+        for (auto& field : target.fields) field = Get(p);
+    }
+    enum Flags
+    {
+        HasSymbol = 1, HasTarget = 2, HasFunction = 4, HasText = 8, HasLegacy = 16, HasOutputs = 32,
+        HasName = 64, Discard = 128, LegacyCall = 256, LegacyMap = 512
+    };
+    static void Write(Bytes& data, const IRNode& n, std::size_t id, std::size_t& previous)
+    {
+        Put(data, static_cast<unsigned>(n.op));
+        Put(data, static_cast<unsigned>(n.type) + 8 * n.inputs.size());
+        Put(data, n.typeId);
+        // 부호 있는 차이 대신 부호와 크기를 분리해 큰 소스의 위치를 보존한다.
+        const std::size_t at = n.source.begin;
+        Put(data, at >= previous ? 2 * (at - previous) : 2 * (previous - at) + 1);
+        previous = at;
+        Put(data, n.source.end - at);
+        Put(data, n.source.line);
+        Put(data, n.source.column);
+        for (std::size_t child : n.inputs) Put(data, id - child);
+        const unsigned flags = (n.symbolId ? HasSymbol : 0) | (n.storage.kind != IRStorageKind::Invalid ? HasTarget : 0)
+            | (n.functionIndex != std::size_t(-1) ? HasFunction : 0) | (!n.text.empty() ? HasText : 0)
+            | (!n.legacySource.empty() ? HasLegacy : 0) | (!n.outputs.empty() ? HasOutputs : 0)
+            | (!n.symbolId && !n.backendName.empty() ? HasName : 0) | (n.discardResult ? Discard : 0)
+            | (n.legacyCall ? LegacyCall : 0) | (n.legacyMap ? LegacyMap : 0);
+        Put(data, flags);
+        if (flags & HasSymbol) Put(data, n.symbolId);
+        if (flags & HasTarget) WriteStorage(data, n.storage);
+        if (flags & HasFunction) Put(data, n.functionIndex);
+        if (flags & HasText) WriteText(data, n.text);
+        if (flags & HasLegacy) WriteText(data, n.legacySource);
+        if (flags & HasName) WriteText(data, n.backendName);
+        if (flags & HasOutputs)
+        {
+            Put(data, n.outputs.size());
+            for (const auto& out : n.outputs)
+            {
+                Put(data, out.parameter);
+                Put(data, out.typeId);
+                WriteStorage(data, out.storage);
+                WriteText(data, out.cloneHelper);
+            }
+        }
+        if (n.op == IROp::BoolLiteral) Put(data, n.boolean);
+        if (n.op == IROp::IntLiteral || n.op == IROp::FloatLiteral)
+        {
+            const void* value = n.op == IROp::IntLiteral ? static_cast<const void*>(&n.integer) : &n.number;
+            const auto* bytes = static_cast<const unsigned char*>(value);
+            data.insert(data.end(), bytes, bytes + 8);
+        }
+    }
+    void Expand(const Group& group, const std::vector<IRStorageSymbol>& symbols) const
+    {
+        const unsigned char* p = group.data.data();
+        first_ = group.first;
+        // 같은 창을 검증과 명령 생성에 반복 사용한다. 입력 배열과 이름 버퍼는 용량만 재사용한다.
+        window_.resize(group.count);
+        std::size_t previous = 0, id = first_;
+        for (IRNode& n : window_)
+        {
+            n.symbolId = 0;
+            n.functionIndex = std::size_t(-1);
+            n.text.clear();
+            n.legacySource.clear();
+            n.backendName.clear();
+            n.storage.kind = IRStorageKind::Invalid;
+            n.storage.symbolId = 0;
+            n.storage.fields.clear();
+            n.storage.backendName.clear();
+            n.outputs.clear();
+            n.integer = 0;
+            n.number = 0;
+            n.boolean = false;
+            n.op = static_cast<IROp>(Get(p));
+            const std::size_t shape = Get(p);
+            n.type = static_cast<IRValueType>(shape & 7);
+            n.typeId = static_cast<TypeId>(Get(p));
+            const std::size_t offset = Get(p);
+            previous = n.source.begin = offset & 1 ? previous - (offset >> 1) : previous + (offset >> 1);
+            n.source.end = previous + Get(p);
+            n.source.line = static_cast<int>(Get(p));
+            n.source.column = static_cast<int>(Get(p));
+            n.inputs.resize(shape >> 3);
+            for (auto& child : n.inputs) child = id - Get(p);
+            const std::size_t flags = Get(p);
+            n.discardResult = (flags & Discard) != 0;
+            n.legacyCall = (flags & LegacyCall) != 0;
+            n.legacyMap = (flags & LegacyMap) != 0;
+            if (flags & HasSymbol)
+            {
+                n.symbolId = Get(p);
+                n.backendName = symbols.at(n.symbolId - 1).backendName;
+            }
+            if (flags & HasTarget) ReadStorage(p, n.storage, symbols);
+            if (flags & HasFunction) n.functionIndex = Get(p);
+            if (flags & HasText) ReadText(p, n.text);
+            if (flags & HasLegacy) ReadText(p, n.legacySource);
+            if (flags & HasName) ReadText(p, n.backendName);
+            if (flags & HasOutputs)
+            {
+                n.outputs.resize(Get(p));
+                for (auto& out : n.outputs)
+                {
+                    out.parameter = static_cast<std::uint32_t>(Get(p));
+                    out.typeId = static_cast<TypeId>(Get(p));
+                    ReadStorage(p, out.storage, symbols);
+                    ReadText(p, out.cloneHelper);
+                }
+            }
+            if (n.op == IROp::BoolLiteral) n.boolean = Get(p) != 0;
+            if (n.op == IROp::IntLiteral) { std::memcpy(&n.integer, p, 8); p += 8; }
+            if (n.op == IROp::FloatLiteral) { std::memcpy(&n.number, p, 8); p += 8; }
+            if (!helpers_.empty() && n.op == IROp::ScriptCall)
+            {
+                const auto found = helpers_.find(id);
+                if (found != helpers_.end()) n.functionIndex = found->second;
+            }
+            ++id;
+        }
+        assert(p == group.data.data() + group.data.size());
+    }
+public:
+    void Finish() override
+    {
+        std::vector<Group>().swap(groups_);
+        std::vector<IRNode>().swap(window_);
+        helpers_.clear();
+    }
+    void FixHelper(std::size_t index, std::size_t function) { helpers_[index] = function; }
+    void Flush(TypedIR& ir, bool finish = false)
+    {
+        // 식 중간에서 자르지 않는다. 이전 식의 노드를 이후 식에서 참조하지 않는다.
+        if (ir.nodes.empty() || (!finish && ir.nodes.size() < 256)) return;
+        groups_.emplace_back();
+        Group& group = groups_.back();
+        group.first = ir.firstNode;
+        group.count = ir.nodes.size();
+        group.data.reserve(16 * group.count);
+        std::size_t previous = 0;
+        for (const IRNode& node : ir.nodes) Write(group.data, node, ir.firstNode++, previous);
+        ir.nodes.clear();
+    }
+    const IRNode& Read(std::size_t index, const std::vector<IRStorageSymbol>& symbols) const override
+    {
+        if (index - first_ >= window_.size())
+        {
+            const auto after = std::upper_bound(groups_.begin(), groups_.end(), index,
+                [](std::size_t value, const Group& group) { return value < group.first; });
+            assert(after != groups_.begin());
+            Expand(*(after - 1), symbols);
+        }
+        return window_[index - first_];
+    }
+};
+
 class Checker
 {
 public:
@@ -1765,8 +1979,14 @@ public:
         return *value.evaluatedConstant;
     }
 
-    void Check(std::vector<std::unique_ptr<Statement>>& program, const std::vector<StaticDefineReplacement>& replacements)
+    void Check(std::vector<std::unique_ptr<Statement>>& program, const std::vector<StaticDefineReplacement>& replacements,
+        bool streamBodies = false)
     {
+        if (streamBodies)
+        {
+            stream_ = std::make_shared<StatementStream>();
+            result_.typedIR.stream = stream_;
+        }
         for (const auto& node : program)
         {
             if (node->kind != StatementKind::Empty || node->token.text != "target" || node->invalid) continue;
@@ -1877,32 +2097,11 @@ public:
         CheckGlobalInitializationCalls();
         FinishStorage();
         // 주석·문자열의 길이 대신 검사한 식 수로 예약한다. 변환 등에서 더 생기는 노드는 벡터가 수용한다.
-        result_.typedIR.nodes.reserve(checkedExpressionCount_);
+        if (!stream_) result_.typedIR.nodes.reserve(checkedExpressionCount_);
         for (const StaticDefineReplacement& replacement : replacements)
             edits_.push_back(Edit(replacement.begin, replacement.end, replacement.text));
-        for (Expr* expression : roots_)
-        {
-            std::string text = RenderExpr(*expression);
-            edits_.push_back(Edit(expression->begin, expression->end, text));
-        }
-        for (const auto& entry : returns_)
-        {
-            const Statement& statement = *entry.first;
-            IRReturn result;
-            result.functionIndex = entry.second;
-            result.source.begin = statement.token.begin;
-            result.source.end = statement.end;
-            result.source.line = statement.token.line;
-            result.source.column = statement.token.column;
-            if (!statement.expressions.empty())
-                result.valueIndex = ConvertIR(BuildValueIR(*statement.expressions[0]),
-                    result_.typedIR.functions[entry.second].returnType, result.source);
-            const std::string marker = "return " + result_.typedIR.returnPrefix
-                + std::to_string(result_.typedIR.returns.size()) + "();"
-                + Lines(statement.token.begin, statement.end);
-            result_.typedIR.returns.push_back(std::move(result));
-            edits_.push_back(Edit(statement.token.begin, statement.end, marker));
-        }
+        EmitChecked(0, 0);
+        if (stream_) stream_->Flush(result_.typedIR, true);
         result_.loweredSource = Lower();
         const std::string helpers = Helpers();
         assert(pendingCollectionCalls_.empty());
@@ -1936,6 +2135,40 @@ public:
     }
 
 private:
+    std::shared_ptr<StatementStream> stream_;
+    void EmitChecked(std::size_t firstRoot, std::size_t firstReturn)
+    {
+        for (std::size_t i = firstRoot; i < roots_.size(); ++i)
+        {
+            Expr* expression = roots_[i];
+            std::string text = RenderExpr(*expression);
+            edits_.push_back(Edit(expression->begin, expression->end, text));
+            if (stream_) stream_->Flush(result_.typedIR);
+        }
+        for (std::size_t i = firstReturn; i < returns_.size(); ++i)
+        {
+            const auto& entry = returns_[i];
+            const Statement& statement = *entry.first;
+            IRReturn result;
+            result.functionIndex = entry.second;
+            result.source.begin = statement.token.begin;
+            result.source.end = statement.end;
+            result.source.line = statement.token.line;
+            result.source.column = statement.token.column;
+            if (!statement.expressions.empty())
+                result.valueIndex = ConvertIR(BuildValueIR(*statement.expressions[0]),
+                    result_.typedIR.functions[entry.second].returnType, result.source);
+            const std::string marker = "return " + result_.typedIR.returnPrefix
+                + std::to_string(result_.typedIR.returns.size()) + "();"
+                + Lines(statement.token.begin, statement.end);
+            result_.typedIR.returns.push_back(std::move(result));
+            edits_.push_back(Edit(statement.token.begin, statement.end, marker));
+            if (stream_) stream_->Flush(result_.typedIR);
+        }
+        roots_.resize(firstRoot);
+        returns_.resize(firstReturn);
+    }
+
     std::map<std::string, Statement*> functionDeclarations_;
     std::vector<std::pair<Expr*, Statement*>> defaultCalls_;
     std::map<std::pair<TypeId, std::string>, ConstantValue> apiDefaults_;
@@ -4414,12 +4647,12 @@ private:
     std::size_t AppendIR(IRNode&& node) const
     {
         result_.typedIR.nodes.push_back(std::move(node));
-        return result_.typedIR.nodes.size() - 1;
+        return result_.typedIR.NodeCount() - 1;
     }
 
     std::size_t WidenIR(std::size_t input, const IRSourceSpan& source) const
     {
-        if (result_.typedIR.nodes[input].type != IRValueType::Int) return input;
+        if (result_.typedIR.Node(input).type != IRValueType::Int) return input;
         IRNode conversion;
         conversion.op = IROp::ToFloat;
         conversion.type = IRValueType::Float;
@@ -4431,10 +4664,10 @@ private:
 
     std::size_t ConvertIR(std::size_t input, TypeId target, const IRSourceSpan& source) const
     {
-        if (result_.typedIR.nodes[input].typeId == target) return input;
+        if (result_.typedIR.Node(input).typeId == target) return input;
         if (target == types_.Float()) return WidenIR(input, source);
         IRNode conversion;
-        conversion.op = target == types_.Int() && IsEnum(result_.typedIR.nodes[input].typeId)
+        conversion.op = target == types_.Int() && IsEnum(result_.typedIR.Node(input).typeId)
             ? IROp::EnumCast : IROp::NullableConvert;
         conversion.type = IRType(target);
         conversion.typeId = target;
@@ -4546,7 +4779,7 @@ private:
                 for (std::size_t i = 1; i < expression.children.size(); ++i)
                 {
                     const auto input = BuildValueIR(*expression.children[i]);
-                    const IRSourceSpan origin = result_.typedIR.nodes[input].source;
+                    const IRSourceSpan origin = result_.typedIR.Node(input).source;
                     node.inputs.push_back(ConvertIR(input, binding.parameters[i - 1], origin));
                 }
             }
@@ -4566,7 +4799,7 @@ private:
             for (std::size_t i = 1; i < expression.children.size(); ++i)
             {
                 const auto input = BuildValueIR(*expression.children[i]);
-                const IRSourceSpan origin = result_.typedIR.nodes[input].source;
+                const IRSourceSpan origin = result_.typedIR.Node(input).source;
                 node.inputs.push_back(ConvertIR(input, ResolveApiType(types_, api.parameters[i - 1].type, receiver), origin));
             }
         }
@@ -4600,7 +4833,7 @@ private:
             for (const auto& child : expression.children)
             {
                 const std::size_t input = BuildValueIR(*child);
-                const IRSourceSpan origin = result_.typedIR.nodes[input].source;
+                const IRSourceSpan origin = result_.typedIR.Node(input).source;
                 node.inputs.push_back(ConvertIR(input, element, origin));
             }
         }
@@ -4611,7 +4844,7 @@ private:
             for (std::size_t i = 1; i < 3; ++i)
             {
                 const std::size_t input = BuildValueIR(*expression.children[i]);
-                const IRSourceSpan origin = result_.typedIR.nodes[input].source;
+                const IRSourceSpan origin = result_.typedIR.Node(input).source;
                 node.inputs.push_back(ConvertIR(input, expression.type, origin));
             }
         }
@@ -4624,7 +4857,7 @@ private:
             if (expression.children.size() == 2)
             {
                 const auto input = BuildValueIR(*expression.children[1]);
-                const IRSourceSpan source = result_.typedIR.nodes[input].source;
+                const IRSourceSpan source = result_.typedIR.Node(input).source;
                 node.inputs.push_back(ConvertIR(input, receiver.type, source));
             }
         }
@@ -4636,7 +4869,7 @@ private:
             for (std::size_t i = 1; i < expression.children.size(); ++i)
             {
                 const std::size_t input = BuildValueIR(*expression.children[i]);
-                const IRSourceSpan source = result_.typedIR.nodes[input].source;
+                const IRSourceSpan source = result_.typedIR.Node(input).source;
                 node.inputs.push_back(ConvertIR(input, function.parameterTypes[i - 1], source));
             }
         }
@@ -4648,7 +4881,7 @@ private:
             {
                 std::size_t value = BuildValueIR(*expression.children[1]);
                 // float 승격과 참조형 변수에 들어가는 null 은 모두 명시적 변환 노드를 거친다.
-                const IRSourceSpan origin = result_.typedIR.nodes[value].source;
+                const IRSourceSpan origin = result_.typedIR.Node(value).source;
                 value = ConvertIR(value, node.typeId, origin);
                 node.inputs.push_back(value);
             }
@@ -4660,7 +4893,7 @@ private:
             node.text = expression.op;
             node.discardResult = expression.discardResult;
             const std::size_t value = BuildValueIR(*expression.children[1]);
-            const IRSourceSpan source = result_.typedIR.nodes[value].source;
+            const IRSourceSpan source = result_.typedIR.Node(value).source;
             node.inputs.push_back(ConvertIR(value, expression.type, source));
             node.inputs.push_back(BuildValueIR(*target.children[0]));
             node.inputs.push_back(BuildValueIR(*target.children[1]));
@@ -4687,7 +4920,7 @@ private:
                 (expression.children[0]->type == types_.Float() || expression.children[1]->type == types_.Float()))
                 for (std::size_t i = 0; i < node.inputs.size(); ++i)
                 {
-                    const IRSourceSpan origin = result_.typedIR.nodes[node.inputs[i]].source;
+                    const IRSourceSpan origin = result_.typedIR.Node(node.inputs[i]).source;
                     node.inputs[i] = WidenIR(node.inputs[i], origin);
                 }
         }
@@ -5179,7 +5412,8 @@ private:
         if (pending != pendingCollectionCalls_.end())
         {
             for (auto index : pending->second)
-                result_.typedIR.nodes[index].functionIndex = result_.typedIR.functions.size();
+                if (stream_) stream_->FixHelper(index, result_.typedIR.functions.size());
+                else result_.typedIR.nodes[index].functionIndex = result_.typedIR.functions.size();
             pendingCollectionCalls_.erase(pending);
         }
         result_.typedIR.functions.push_back(std::move(signature));
@@ -5697,7 +5931,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
     const ScriptHostCompileConfig* scriptHost, const std::function<bool(int)>& implementationSource,
     const std::map<std::string, std::string>* diagnosticNames, std::vector<CompileDiagnostic>* unusedWarnings,
-    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums)
+    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums, bool streamBodies)
 {
     if (unusedWarnings) unusedWarnings->clear();
     result = StaticCompileResult();
@@ -5739,7 +5973,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
         }
         std::vector<std::unique_ptr<Statement>> program = Parser(std::move(tokens), result.types, &recovery, &nodes).Read();
         Checker checker(source, result, hostSchema, &recovery, scriptHost, implementationSource);
-        checker.Check(program, replacements);
+        checker.Check(program, replacements, streamBodies);
         result.success = result.diagnostics.empty();
         if (result.success)
         {

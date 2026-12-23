@@ -230,6 +230,6 @@ bool CompileStaticSource(const std::string& source, StaticCompileResult& result,
     const std::function<bool(int)>& implementationSource = std::function<bool(int)>(),
     const std::map<std::string, std::string>* diagnosticNames = nullptr,
     std::vector<CompileDiagnostic>* unusedWarnings = nullptr,
-    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums = nullptr);
+    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums = nullptr, bool streamBodies = false);
 
 }

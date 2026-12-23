@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -148,6 +149,16 @@ struct IRStatementLocation
     int line, column;
 };
 
+// 실행용 컴파일에서는 완성한 식을 작은 묶음으로 넘긴다. 검사 도구는 수정 가능한 전체 nodes를 사용한다.
+// 한 식의 입력과 내부 호출 표시는 항상 같은 묶음에 있다. 다른 묶음을 요청하면 이전 참조는 만료된다.
+struct IRStatementSource
+{
+    virtual ~IRStatementSource() {}
+    // 코드 생성이 끝난 뒤 슬롯 배치와 내보내기 전에 식 버퍼를 반환한다.
+    virtual void Finish() = 0;
+    virtual const IRNode& Read(std::size_t index, const std::vector<IRStorageSymbol>& symbols) const = 0;
+};
+
 struct TypedIR
 {
     std::vector<IRStatementLocation> statements;
@@ -159,6 +170,13 @@ struct TypedIR
     // 호출 경계의 정확한 타입 계약은 컴파일 요청 동안만 유지한다.
     TypeRegistry types;
     std::vector<IRNode> nodes;
+    std::shared_ptr<IRStatementSource> stream;
+    std::size_t firstNode = 0;
+    std::size_t NodeCount() const { return firstNode + nodes.size(); }
+    const IRNode& Node(std::size_t index) const
+    {
+        return index >= firstNode ? nodes[index - firstNode] : stream->Read(index, storageSymbols);
+    }
     std::vector<IRFunction> functions;
     std::vector<IRFunction> nativeCalls;
     // 람다 팩토리 인자 순서의 쓰기 여부. 백엔드는 실제 캡처의 부모 슬롯으로 찾는다.
