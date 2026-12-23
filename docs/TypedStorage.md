@@ -518,11 +518,15 @@ the distinction between a float32 value and its unrounded input. Fill checks
 and converts its argument once, then copies the components for each vector.
 It leaves the constructor's fill value intact for subsequent growth.
 
-After image validation the loader selects a foreach path from the collection
-and iteration slots. Numeric and boolean list entries and map pairs use payload
-copies. Scalar arrays read the actual buffer width and widen narrow elements.
-Owned values still use reference-aware assignment. Iteration checks the saved
-mutation version on each advance. Saved instructions retain the original format.
+The loader verifies each foreach destination against the source layout.
+It binds one of fourteen paths in the low four bits of the execution copy.
+The array paths select one slot, two slots, a packed bit, sign extension
+from int32 or widening from float32. A loop reloads the current buffer after
+checking the mutation version and index because reserve can move it.
+Lists and maps use separate paths for plain, wide and owning copies.
+Sets copy integer keys directly and retain strings. Text has its own path.
+The iterator and mutation version stay in the frame. Saved instructions
+and debugger listings retain the original operand flags.
 
 ### List storage roles
 

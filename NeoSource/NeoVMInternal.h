@@ -132,7 +132,13 @@ typedef u8	ArgFlag;
 #define NEOS_OP_REF_WRITE        NEOS_OP_MODIFIER
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER
 // 검증한 뒤 로더가 foreach 하위 비트에 넣는다. 저장 이미지의 하위 비트는 0이다.
-enum class ForEachPath : u8 { Text, List, ListScalar, Array, Map, MapScalar, Set, SetScalar };
+enum class ForEachPath : u8
+{
+    Text, Set, SetScalar,
+    ArrayBit, ArraySlot, ArrayInt32, ArrayFloat32, ArrayWide,
+    ListWide, MapWide, Map, MapScalar, List, ListScalar
+};
+static_assert(static_cast<unsigned>(ForEachPath::ListScalar) <= NEOS_OP_SUB_MASK, "foreach paths must fit the sub-operation");
 // 이미지에는 없고, 로더에서 피연산자가 확정된 명령에만 사용한다.
 enum class EqualityPath : u8 { Bool = 6, Bits, Text, Native, XY, XYZ, XYZW, IntFloat, FloatInt, Real };
 enum class ConvertPath : u8 { Text, Integer, Real, Boolean };
@@ -140,8 +146,6 @@ enum class ReceiverPath : u8 { Text, Array, Map, List, Set, Native, Coroutine, A
 enum class ConcatPath : u8 { Strings, AppendInt, AppendReal, AppendBool, PrependInt, PrependReal, PrependBool };
 enum class AccessPath : u8 { List, Fields, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property, Sequence, SequenceWide, SequenceOwned, Record };
 enum class SwitchPath : u8 { Other, Integer, Text };
-// 반복자 앞의 값이 두 슬롯이면 로더가 하위 코드의 빈 비트에 표시한다.
-constexpr u8 FOREACH_WIDE_VALUE = 8;
 
 // NOP_JMP_RANGE descriptor 전용 플래그. opcode의 argFlag와 분리해
 // lower/upper가 각각 stack인지 global/static인지와 경계 포함 여부를 보관한다.

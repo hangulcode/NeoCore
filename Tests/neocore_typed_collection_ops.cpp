@@ -781,6 +781,37 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
     }
 }
 
+static void ForEachLayouts(IRuntime& runtime, bool debug)
+{
+    const char* source =
+        "export int Probe(array<int> a,array32<int> b,array32<float> c,array<bool> d,array<Vector3> e,"
+        "list<Vector4> f,map<int,Vector3> g,set<int> h,set<string> j){int s=0;"
+        "foreach(int v in a)s+=v;foreach(int v in b)s+=v;foreach(float v in c)s+=int(v);"
+        "foreach(bool v in d)if(v)s++;foreach(Vector3 v in e)s+=int(v.z);"
+        "foreach(Vector4 v in f)s+=int(v.w);foreach(int k,Vector3 v in g)s+=k+int(v.z);"
+        "foreach(int v in h)s+=v;foreach(string v in j)if(v==\"x\")s++;return s;}";
+    std::vector<uint8_t> bytes;
+    NeoCore::StaticCompileResult checked;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    const auto saved = Operations(bytes);
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "load foreach layout fixture");
+    if (!image) return;
+    std::vector<ForEachPath> paths;
+    for (std::size_t i = 0; i < saved.size(); ++i)
+    {
+        if (saved[i].op != NOP_JMP_FOREACH) continue;
+        SVMOperation op = image->code[i];
+        paths.push_back(static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK));
+        Check(saved[i].Code() == NOP_JMP_FOREACH && NormalizeRuntimeOp(op, image) &&
+            op.argFlag == saved[i].argFlag && op.op == saved[i].op, "restore foreach flags for listings");
+    }
+    Check(paths == std::vector<ForEachPath>{ForEachPath::ArraySlot, ForEachPath::ArrayInt32,
+        ForEachPath::ArrayFloat32, ForEachPath::ArrayBit, ForEachPath::ArrayWide, ForEachPath::ListWide,
+        ForEachPath::MapWide, ForEachPath::SetScalar, ForEachPath::Set}, "foreach binds declared layouts");
+    image->Release();
+}
+
 static void ArrayAndSetLayouts(IRuntime& runtime, bool debug)
 {
     const char* source = "export int Probe(array<int> a,array32<int> b,set<int> c,set<string> d){"
@@ -1394,6 +1425,7 @@ int main()
         CheckDeclarationLifetime(*runtime, debug);
         CheckVectorStorage(*runtime, debug);
         CheckArgumentRuns(*runtime, debug);
+        ForEachLayouts(*runtime, debug);
         ArrayAndSetLayouts(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);

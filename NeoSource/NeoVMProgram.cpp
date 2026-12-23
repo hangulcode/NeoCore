@@ -1334,6 +1334,72 @@ const CallStoragePlan* CNeoVMProgram::PendingPlan(const SVMOperation* next) cons
     return it != pendingWindows.end() && it->first <= pc ? it->plan : nullptr;
 }
 
+static VAR_TYPE ArrayValueType(NeoArrayElementType format)
+{
+    switch (format)
+    {
+#define NEOCORE_ARRAY_VALUE_TYPE(T, E, S, D, V) case NeoArrayElementType::E: return V;
+    NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_VALUE_TYPE)
+#undef NEOCORE_ARRAY_VALUE_TYPE
+    default: return VAR_NONE;
+    }
+}
+
+// 반복 변수와 컨테이너의 배치를 함께 검증한 뒤 실행 사본만 바꾼다.
+static bool BindForEach(const CNeoVMProgram& program, const SFunctionTable& fun, SVMOperation& op)
+{
+    const bool local = (op.argFlag & NEOS_ARG_N2_LOCAL) != 0;
+    const bool outputLocal = (op.argFlag & NEOS_ARG_N3_LOCAL) != 0;
+    const VAR_TYPE owner = local ? fun.Declaration(op.n2) : program.GlobalDeclaration(op.n2);
+    const VAR_TYPE key = outputLocal ? fun.Declaration(op.n3) : program.GlobalDeclaration(op.n3);
+    if (owner == VAR_STRING) return key == VAR_STRING;
+    const SlotLayout* source = FindSlotLayout(local ? fun._storage : program.globalStorage, op.n2);
+    if (!source) return false;
+    const auto found = program.collectionLayouts.find(source->typeId);
+    if (found == program.collectionLayouts.end()) return false;
+    const auto& layout = found->second;
+    ForEachPath path;
+    switch (owner)
+    {
+    case VAR_ARRAY:
+        if (!layout.isArray || key != ArrayValueType(layout.arrayElement)) return false;
+        switch (layout.arrayElement)
+        {
+        case NeoArrayElementType::Bool: path = ForEachPath::ArrayBit; break;
+        case NeoArrayElementType::Int:
+        case NeoArrayElementType::Float:
+        case NeoArrayElementType::Vector2: path = ForEachPath::ArraySlot; break;
+        case NeoArrayElementType::Vector3:
+        case NeoArrayElementType::Vector4: path = ForEachPath::ArrayWide; break;
+        case NeoArrayElementType::Int32: path = ForEachPath::ArrayInt32; break;
+        case NeoArrayElementType::Float32: path = ForEachPath::ArrayFloat32; break;
+        default: return false;
+        }
+        break;
+    case VAR_MAP:
+    {
+        const VAR_TYPE value = outputLocal ? fun.Declaration(op.n3 + 1) : program.GlobalDeclaration(op.n3 + 1);
+        if (!layout.map.Fixed() || key != layout.map.key || value != layout.map.value) return false;
+        path = layout.map.valuePolicy == StoragePolicy::Vec ? ForEachPath::MapWide :
+            layout.map.keyPolicy == StoragePolicy::Payload && layout.map.valuePolicy == StoragePolicy::Payload
+            ? ForEachPath::MapScalar : ForEachPath::Map;
+        break;
+    }
+    case VAR_LIST:
+        if (layout.list.role != ListRole::Sequence || key != layout.list.element) return false;
+        path = layout.list.elementPolicy == StoragePolicy::Vec ? ForEachPath::ListWide :
+            layout.list.elementPolicy == StoragePolicy::Payload ? ForEachPath::ListScalar : ForEachPath::List;
+        break;
+    case VAR_SET:
+        if (layout.setElement == VAR_NONE || key != layout.setElement) return false;
+        path = key == VAR_INT ? ForEachPath::SetScalar : ForEachPath::Set;
+        break;
+    default: return false;
+    }
+    op.SetCode(MakeOperation(NOP_JMP_FOREACH, static_cast<unsigned>(path)));
+    return true;
+}
+
 bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector<std::vector<u8>>& policies, std::string* err)
 {
     auto reject = [&](const char* reason) { SetLoadError(err, reason); return false; };
@@ -1577,6 +1643,8 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             if (local && slot >= fun._localAddCount) return true;
             return (local ? fun.Declaration(slot) : GlobalDeclaration(slot)) == expected;
         };
+        if (op.op == NOP_JMP_FOREACH && !BindForEach(*this, fun, code[i]))
+            return reject("Invalid foreach storage layout");
         if (op.op == NOP_NUM_COMPARE || op.op == NOP_JMP_NUM_COMPARE)
         {
             // 유효한 비교끼리도 실수 비트만 바꾸면 다른 저장형의 페이로드를 읽게 된다.
@@ -1645,14 +1713,8 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             const auto layout = collectionLayouts.find(owner ? owner->typeId : 0u);
             if (layout == collectionLayouts.end() || !layout->second.isArray || layout->second.arrayElement != format)
                 return reject("Invalid array storage layout");
-            VAR_TYPE element;
-            switch (format)
-            {
-#define NEOCORE_ARRAY_VALUE_TYPE(T, E, S, D, V) case NeoArrayElementType::E: element = V; break;
-            NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_VALUE_TYPE)
-#undef NEOCORE_ARRAY_VALUE_TYPE
-            default: return reject("Invalid array element type");
-            }
+            const VAR_TYPE element = ArrayValueType(format);
+            if (element == VAR_NONE) return reject("Invalid array element type");
             if (arrayRead)
             {
                 if (!matches(op.n1, (op.argFlag & L1) != 0, element) ||
@@ -2053,30 +2115,6 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;
         }
-		if (op.op == NOP_JMP_FOREACH)
-		{
-			// 컴파일러가 정한 반복 변수의 저장형으로 참조 대입과 단순 복사를 구분한다.
-			const auto scalar = [](VAR_TYPE t) { return t == VAR_INT || t == VAR_FLOAT || t == VAR_BOOL; };
-			const bool plain = scalar(SlotTypeOf(owners[i], op.n3, (f & L3) != 0));
-			ForEachPath path = ForEachPath::Text;
-			switch (SlotTypeOf(owners[i], op.n2, (f & L2) != 0))
-			{
-			case VAR_ARRAY: path = ForEachPath::Array; break;
-			case VAR_MAP:
-				path = plain && scalar(SlotTypeOf(owners[i], op.n3 + 1, (f & L3) != 0))
-					? ForEachPath::MapScalar : ForEachPath::Map;
-				break;
-			case VAR_LIST: path = plain ? ForEachPath::ListScalar : ForEachPath::List; break;
-            case VAR_SET: path = plain ? ForEachPath::SetScalar : ForEachPath::Set; break;
-			default: break;
-			}
-			const int valueSlot = op.n3 + (path == ForEachPath::Map ? 1 : 0);
-            const bool wide = IsWideVector(SlotTypeOf(owners[i], valueSlot, (f & L3) != 0));
-            op.argFlag = static_cast<u8>((f & ~NEOS_OP_SUB_MASK) | static_cast<unsigned>(path) |
-                (wide ? FOREACH_WIDE_VALUE : 0));
-			continue;
-		}
-
 		if (op.op == NOP_JMP_RANGE)
 		{
 			if ((size_t)(u16)op.n3 >= rangeJumps.size()) continue;

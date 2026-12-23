@@ -233,7 +233,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ForEachRare(ForEachPath path, VarInfo* pClt, Va
 
 NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 {
-	const auto path = static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK & ~FOREACH_WIDE_VALUE);
+	const auto path = static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK);
 	const bool pair = (op.argFlag & NEOS_OP_FOREACH_TWOVAR) != 0;
 	VarInfo* collection = GetVarRaw2(op);
     if (!collection->_int)
@@ -241,12 +241,12 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
         if (!TryReportNullCollectionOperand(true)) SetErrorFormat(RTE_FOREACH_UNSUPPORTED, GetDataType(VAR_NONE).c_str());
         return false;
     }
-    if (path == ForEachPath::Text || path == ForEachPath::Set || path == ForEachPath::SetScalar)
+    if (path <= ForEachPath::SetScalar)
         return ForEachRare(path, collection, GetVarRaw3(op), pair);
 
 	// 키·값·반복자·버전은 연속 슬롯이다. 숫자 경로에서는 타입 뷰를 만들지 않는다.
 	VarInfo* key = GetVarRaw3(op);
-	const int span = (op.argFlag & FOREACH_WIDE_VALUE) ? 3 : 2;
+	const int span = (path >= ForEachPath::ArrayWide && path <= ForEachPath::MapWide) ? 3 : 2;
 	VarInfo& iterator = key[span];
 	NS_INT& version = key[span + 1]._int;
 	// 구조가 바뀌었으면 마지막 원소 뒤에서도 오류를 보고한다.
@@ -270,7 +270,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		iterator._int = 0;
 		return -1;
 	};
-	if (path == ForEachPath::Array)
+	if (path <= ForEachPath::ArrayWide)
 	{
 		if (pair) { iterator._int = 0; SetError(RTE_FOREACH_ARRAY_TWOVAR); return false; }
 		ArrayInfo* array = collection->_array;
@@ -278,20 +278,21 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		if (index < 0) return false;
 
 		// reserve로 버퍼가 바뀔 수 있으므로 인덱스만 유지한다.
-		switch (array->_reader)
+		switch (path)
 		{
-		case ArrayInfo::Reader::Slot:
+		case ForEachPath::ArrayBit: StoreNumberBool(key, array->GetBool(index)); break;
+		case ForEachPath::ArraySlot:
 			std::memcpy(key, static_cast<const unsigned char*>(array->_data) +
 				static_cast<size_t>(index) * sizeof(VarInfo), sizeof(VarInfo));
 			break;
-		case ArrayInfo::Reader::Wide: CopyWide(key, array->WideVectorAt(index)); break;
-		case ArrayInfo::Reader::Bit: StoreNumberBool(key, array->GetBool(index)); break;
-		case ArrayInfo::Reader::Int32: key->_int = array->Int32Data()[index]; break;
-		case ArrayInfo::Reader::Float32: key->_float = array->Float32Data()[index]; break;
+		case ForEachPath::ArrayInt32: key->_int = array->Int32Data()[index]; break;
+		case ForEachPath::ArrayFloat32: key->_float = array->Float32Data()[index]; break;
+		case ForEachPath::ArrayWide: CopyWide(key, array->WideVectorAt(index)); break;
+		default: assert(false); return false;
 		}
 		return true;
 	}
-	if (path == ForEachPath::Map || path == ForEachPath::MapScalar)
+	if (path >= ForEachPath::MapWide && path <= ForEachPath::MapScalar)
 	{
 		MapInfo* map = collection->_tbl;
 		if (version == -1)
@@ -320,7 +321,8 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		else
 		{
             CopyByPolicy(key, &node->data->key, map->_layout.keyPolicy);
-            CopyByPolicy(key + 1, &node->data->value, map->_layout.valuePolicy);
+            if (path == ForEachPath::MapWide) CopyWide(key + 1, &node->data->value);
+            else CopyByPolicy(key + 1, &node->data->value, map->_layout.valuePolicy);
 		}
 		return true;
 	}
@@ -329,7 +331,8 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	ListInfo* list = collection->_lst;
 	const int index = nextIndex(list->_mutationVersion, list->_itemCount);
 	if (index < 0) return false;
-	if (path == ForEachPath::ListScalar) *key = *ScalarListSlot(list, index);
-	else CopyByPolicy(key, list->DataAt(index), list->_layout.elementPolicy);
+	if (path == ForEachPath::ListWide) CopyWide(key, list->_Bucket + static_cast<size_t>(index) * 2);
+	else if (path == ForEachPath::ListScalar) *key = list->_Bucket[index];
+	else CopyByPolicy(key, list->_Bucket + index, list->_layout.elementPolicy);
 	return true;
 }

@@ -350,7 +350,7 @@ public:
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;
-    // C++ 프로퍼티 호출에만 필요한 경계 서명이다.
+    // C++ 프로퍼티와 고정 구조체 필드의 원래 피연산자 및 저장 계약이다.
     struct PropertyBinding
     {
         int pc;

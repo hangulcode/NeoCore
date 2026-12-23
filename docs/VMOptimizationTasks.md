@@ -5,12 +5,12 @@ and check the combined build against the original baseline.
 
 ## 1. Array foreach
 
-- [x] Bind a read mode when allocating the array, including empty arrays.
+- [x] Select the physical read mode for each loop when loading the program.
 - [ ] Compare indexed reads with advancing a cursor by a fixed stride.
 
-[ArrayInfo](../NeoSource/NeoVMArray.h) selects a read mode once for the
-lifetime of the array. [ForEach](../NeoSource/NeoVMWorker.inl) still
-dispatches on that mode at each step. Int64, float64 and Vector2 share a
+[BindForEach](../NeoSource/NeoVMProgram.cpp) verifies the array layout against
+the iteration variable. [ForEach](../NeoSource/NeoVMWorker.inl) uses the
+instruction's low four bits. Int64, float64 and Vector2 share a
 one-slot copy. Wide vectors use two slots. Int32 needs sign extension,
 float32 needs widening and packed booleans need bit indexing. A separate
 reader function called indirectly on every step slowed numeric iteration
