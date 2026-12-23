@@ -84,7 +84,7 @@ inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, short slot)
 // 독립 바이트코드에는 전체 언어 타입표가 없다. 행 명령이 쓰는 목록 타입마다 앞 64개 필드의
 // 저장형만 2비트씩 기록한다. 0은 범위 밖 또는 전용 명령으로 접근할 수 없는 필드다.
 static const u32 CollectionLayoutsMagic = 0x54594c43; // CLYT
-enum class ImageCollection : u8 { Sequence, Record, Map };
+enum class ImageCollection : u8 { Sequence, Record, Map, Array, Set };
 static const u32 RowLayoutsMagic = 0x53574f52; // ROWS
 // 두 첨자는 프레임 배치 후의 실제 슬롯이다. 포인터나 실행 중의 원소 주소를 캐시하지 않는다.
 static const u32 RowListMagic = 0x54534c52; // RLST
@@ -308,6 +308,8 @@ struct CollectionLayout
     u32 recordType = 0;
     MapLayout map;
     VAR_TYPE setElement = VAR_NONE;
+    bool isArray = false;
+    NeoArrayElementType arrayElement = NeoArrayElementType::Bool;
 };
 CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId);
 

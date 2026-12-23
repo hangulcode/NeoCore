@@ -46,7 +46,8 @@ A captured variable with component writes retains its existing single-value
 cell and snapshot behavior. That cell stores the components inline.
 Vector2 keeps its existing lowering.
 
-Image version 0180 retains the required `CLYT` chunk. It describes list elements,
+Image version 0181 extends the required `CLYT` chunk with each array's physical
+element type and the key type of each set. It also describes list elements,
 map keys and values, record fields and the element kinds of list fields. The
 loader checks numeric row instructions against these descriptions, including
 standalone images. The public loader also checks the full type registry.
@@ -476,6 +477,10 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
+- Version 0181 records array formats and set keys once per declared type.
+  The loader distinguishes 32-bit and 64-bit buffers even when their values
+  occupy identical VM slots. The opcode numbers and outer container version
+  stay unchanged. Recompile cached 0180 images.
 - Version 0180 removes five redundant local and static-key variants and
   combines integer and floating-point stores for lists and both map key
   types. The low four bits of a numeric store select integer (0) or float (1).

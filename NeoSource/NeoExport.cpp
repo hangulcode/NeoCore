@@ -1210,7 +1210,8 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
     auto collect = [&](u32 id)
     {
         const auto& type = types.Get(id);
-        if (type.kind == NeoCore::TypeKind::List || type.kind == NeoCore::TypeKind::Map || type.kind == NeoCore::TypeKind::Struct)
+        if (type.kind == NeoCore::TypeKind::List || type.kind == NeoCore::TypeKind::Map || type.kind == NeoCore::TypeKind::Struct ||
+            type.kind == NeoCore::TypeKind::Array || type.kind == NeoCore::TypeKind::Array32 || type.kind == NeoCore::TypeKind::Set)
             containers.insert(id);
         if (type.kind == NeoCore::TypeKind::List && types.Get(type.element).kind == NeoCore::TypeKind::Struct)
             containers.insert(type.element);
@@ -1245,6 +1246,14 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
                 }
             }
         }
+        else if (type.kind == NeoCore::TypeKind::Array || type.kind == NeoCore::TypeKind::Array32)
+        {
+            const auto layout = DescribeCollection(types, id);
+            if (!layout.isArray) throw std::logic_error("invalid array storage type");
+            ar << ImageCollection::Array << layout.arrayElement;
+        }
+        else if (type.kind == NeoCore::TypeKind::Set)
+            ar << ImageCollection::Set << CoreStorageType(types, type.element).kind;
         else ar << ImageCollection::Map << CoreStorageType(types, type.key).kind << CoreStorageType(types, type.value).kind;
     }
 

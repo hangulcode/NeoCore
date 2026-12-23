@@ -260,7 +260,7 @@ forward that option to their private runtime.
 The core does not automatically link sockets or an HTTP library. The native
 console can link libcurl; other hosts explicitly install their transport.
 
-`SaveImage` writes a version 7 container with backend bytecode `0180`, checked
+`SaveImage` writes a version 7 container with backend bytecode `0181`, checked
 types, exports and the host schema. `LoadImage` accepts this combination only.
 Recompile all older cached images and bundled assets from source, including
 version 6 images that already contain `0180` bytecode.

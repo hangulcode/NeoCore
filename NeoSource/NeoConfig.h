@@ -134,7 +134,8 @@ struct debug_info
 // 0178: VAR_VEC3·VAR_VEC4를 VAR_VEC 뒤로 옮겨 문자열 상수와 switch 키의 VAR_STRING 번호가 바뀐다.
 // 0179: 독립 실행 이미지에도 목록·구조체·맵의 고정 원소 배치를 포함한다.
 // 0180: 중복 명령을 제거하고 목록·맵 숫자 쓰기를 통합해 명령 번호와 저장형 인코딩이 바뀐다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('0'))
+// 0181: 독립 이미지의 CLYT에 배열의 실제 저장 폭과 집합 원소형을 추가한다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('1'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

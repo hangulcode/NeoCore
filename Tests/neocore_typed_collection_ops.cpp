@@ -286,6 +286,12 @@ void CheckShape(IRuntime& runtime, const char* source, const std::vector<Operati
                 RejectInstruction(runtime, bytes, i, bad, std::string(label) + " undefined numeric store rejected");
             }
             // 배열의 원소형만 바꾸고 초기값 또는 쓰기 창과 결과 슬롯은 그대로 둔다.
+            if (op.op == NOP_ARRAY_I64_GET || op.op == NOP_ARRAY_I32_GET)
+            {
+                SVMOperation bad = op;
+                bad.op = op.op == NOP_ARRAY_I64_GET ? NOP_ARRAY_I32_GET : NOP_ARRAY_I64_GET;
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " incompatible integer array width rejected");
+            }
             const bool arrayOperation = op.op == NOP_ARRAY_NEW || op.op == NOP_ARRAY_SET;
             if (arrayOperation)
             {
@@ -773,6 +779,41 @@ static void CheckVectorStorage(IRuntime& runtime, bool debug)
         Check(cells[1]._vecXY[0] == (type == VAR_VEC ? 7 : 0), "clear respects the value width");
         vm.FreeTable(map);
     }
+}
+
+static void ArrayAndSetLayouts(IRuntime& runtime, bool debug)
+{
+    const char* source = "export int Probe(array<int> a,array32<int> b,set<int> c,set<string> d){"
+        "return a[0]+b[0]+c.len()+d.len();}";
+    NeoCore::StaticCompileResult checked;
+    std::vector<uint8_t> bytes;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image && image->ValidateCollectionLayouts(checked.types), "standalone array and set bindings");
+    if (!image) return;
+    bool full = false, narrow = false, integers = false, strings = false;
+    for (auto& entry : image->collectionLayouts)
+    {
+        auto& layout = entry.second;
+        if (layout.isArray && layout.arrayElement == NeoArrayElementType::Int) full = true;
+        if (layout.isArray && layout.arrayElement == NeoArrayElementType::Int32)
+        {
+            narrow = true;
+            layout.arrayElement = NeoArrayElementType::Int;
+            Check(!image->ValidateCollectionLayouts(checked.types), "array storage width must match registry");
+            layout.arrayElement = NeoArrayElementType::Int32;
+        }
+        if (layout.setElement == VAR_INT) integers = true;
+        if (layout.setElement == VAR_STRING)
+        {
+            strings = true;
+            layout.setElement = VAR_INT;
+            Check(!image->ValidateCollectionLayouts(checked.types), "set key must match registry");
+            layout.setElement = VAR_STRING;
+        }
+    }
+    Check(full && narrow && integers && strings, "standalone image preserves both widths and both key kinds");
+    image->Release();
 }
 
 static void ListLayouts(IRuntime& runtime, bool debug)
@@ -1353,6 +1394,7 @@ int main()
         CheckDeclarationLifetime(*runtime, debug);
         CheckVectorStorage(*runtime, debug);
         CheckArgumentRuns(*runtime, debug);
+        ArrayAndSetLayouts(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);
         Values(*runtime, debug);

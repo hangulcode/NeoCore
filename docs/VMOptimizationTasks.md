@@ -34,8 +34,10 @@ packed bits across byte boundaries.
 derive policies when a layout is built from type metadata, loaded from an
 image or created by the host. Scalar shortcuts stay in place. General
 copies still dispatch on the policy. [CollectionAccess](../NeoSource/NeoVMWorker_Handlers.inl)
-selects the policy of an individual record field at runtime. Set iteration
-also still derives the policy from the element type.
+uses the linked field offset and copy policy for a constant record field.
+Named or dynamic fields use the record layout. Fixed sequences select a
+one-slot, two-slot or owning copy at load time. Set iteration copies integer
+keys directly and uses the stored ownership policy for strings.
 
 Test overwriting owned references, self-assignment, nulls, missing keys,
 wide vector copies and cleanup after errors. Check live allocation counts.

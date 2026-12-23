@@ -88,6 +88,22 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
     }
     else if (type.kind == NeoCore::TypeKind::Set)
         layout.setElement = StorageValueType(CoreStorageType(types, type.element).kind);
+    else if (type.kind == NeoCore::TypeKind::Array || type.kind == NeoCore::TypeKind::Array32)
+    {
+        // 반복 변수의 타입만으로는 32비트 저장소와 일반 배열을 구분할 수 없다.
+        const bool narrow = type.kind == NeoCore::TypeKind::Array32;
+        switch (CoreStorageType(types, type.element).kind)
+        {
+        case SlotKind::Int: layout.arrayElement = narrow ? NeoArrayElementType::Int32 : NeoArrayElementType::Int; break;
+        case SlotKind::Float: layout.arrayElement = narrow ? NeoArrayElementType::Float32 : NeoArrayElementType::Float; break;
+        case SlotKind::Bool: layout.arrayElement = NeoArrayElementType::Bool; break;
+        case SlotKind::Vector2: layout.arrayElement = NeoArrayElementType::Vector2; break;
+        case SlotKind::Vector3: layout.arrayElement = NeoArrayElementType::Vector3; break;
+        case SlotKind::Vector4: layout.arrayElement = NeoArrayElementType::Vector4; break;
+        default: return layout;
+        }
+        layout.isArray = !narrow || layout.arrayElement >= NeoArrayElementType::Int32;
+    }
     else if (type.kind == NeoCore::TypeKind::Struct)
     {
         std::vector<SlotKind> kinds;
@@ -116,7 +132,9 @@ bool CNeoVMProgram::ValidateCollectionLayouts(const NeoCore::TypeRegistry& types
     {
         const auto expected = DescribeCollection(types, entry.first);
         const auto& actual = entry.second;
-        if (actual.recordType != expected.recordType || actual.map.key != expected.map.key ||
+        if (actual.isArray != expected.isArray || actual.arrayElement != expected.arrayElement ||
+            actual.setElement != expected.setElement ||
+            actual.recordType != expected.recordType || actual.map.key != expected.map.key ||
             actual.map.value != expected.map.value || actual.list.role != expected.list.role ||
             actual.list.element != expected.list.element || (actual.list.record &&
             actual.list.record->fields != expected.list.record->fields)) return false;
@@ -903,6 +921,19 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                     layout.map = MapLayout(key, value);
                     if (IsWideVector(layout.map.key)) throw ImageLoadError{"Invalid map key width"};
                 }
+                else if (form == ImageCollection::Array)
+                {
+                    layout.isArray = true;
+                    ReadRequired(ar, layout.arrayElement);
+                    if (layout.arrayElement > NeoArrayElementType::Float32)
+                        throw ImageLoadError{"Invalid array storage"};
+                }
+                else if (form == ImageCollection::Set)
+                {
+                    layout.setElement = StorageValueType(readKind());
+                    if (layout.setElement != VAR_INT && layout.setElement != VAR_STRING)
+                        throw ImageLoadError{"Invalid set element"};
+                }
                 else throw ImageLoadError{"Invalid collection form"};
             }
         }
@@ -1602,18 +1633,34 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             if (!matches(values[cell], (op.argFlag & flags[cell]) != 0, VAR_LIST))
                 return reject("Invalid cell operand");
         }
-        if (op.op == NOP_ARRAY_NEW || op.op == NOP_ARRAY_SET)
+        const bool arrayRead = op.op >= NOP_ARRAY_BOOL_GET && op.op <= NOP_ARRAY_F32_GET;
+        if (op.op == NOP_ARRAY_NEW || arrayRead || op.op == NOP_ARRAY_SET)
         {
-            // 등록된 세부 명령끼리 바뀌어도 입력과 결과의 슬롯 타입이 다르면 실행 전에 거부한다.
+            // 생성·읽기·쓰기 모두 실제 저장 폭을 비교한다. int와 int32의 결과 슬롯은 같다.
+            const auto format = static_cast<NeoArrayElementType>(arrayRead ?
+                op.op - NOP_ARRAY_BOOL_GET : OperationSubCode(op.Code()));
+            const bool local = op.op == NOP_ARRAY_SET || (op.argFlag & (arrayRead ? L2 : L1)) != 0;
+            const short slot = arrayRead ? op.n2 : op.op == NOP_ARRAY_NEW ? op.n1 : static_cast<short>(op.n2 + 1);
+            const SlotLayout* owner = FindSlotLayout(local ? fun._storage : globalStorage, slot);
+            const auto layout = collectionLayouts.find(owner ? owner->typeId : 0u);
+            if (layout == collectionLayouts.end() || !layout->second.isArray || layout->second.arrayElement != format)
+                return reject("Invalid array storage layout");
             VAR_TYPE element;
-            switch (static_cast<NeoArrayElementType>(OperationSubCode(op.Code())))
+            switch (format)
             {
 #define NEOCORE_ARRAY_VALUE_TYPE(T, E, S, D, V) case NeoArrayElementType::E: element = V; break;
             NEOCORE_ARRAY_ELEMENTS(NEOCORE_ARRAY_VALUE_TYPE)
 #undef NEOCORE_ARRAY_VALUE_TYPE
             default: return reject("Invalid array element type");
             }
-            if (op.op == NOP_ARRAY_NEW)
+            if (arrayRead)
+            {
+                if (!matches(op.n1, (op.argFlag & L1) != 0, element) ||
+                    !matches(op.n2, (op.argFlag & L2) != 0, VAR_ARRAY) ||
+                    !matches(op.n3, (op.argFlag & L3) != 0, VAR_INT))
+                    return reject("Invalid array read operands");
+            }
+            else if (op.op == NOP_ARRAY_NEW)
             {
                 if (!matches(op.n1, (op.argFlag & L1) != 0, VAR_ARRAY) ||
                     !matches(op.n2, (op.argFlag & L2) != 0, VAR_INT) ||
