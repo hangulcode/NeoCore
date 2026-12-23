@@ -4298,6 +4298,12 @@ private:
         }
     }
 
+    bool ShouldReportMissingReturn(int flow, std::size_t errorsBeforeBody) const
+    {
+        // 본문 오류를 복구하며 남은 경로만으로는 반환 누락을 판단할 수 없다.
+        return result_.diagnostics.size() == errorsBeforeBody && returnType_ != types_.Void() && (flow & FallsThrough);
+    }
+
     void CheckLambda(Expr& expression)
     {
         if (checkingConstant_) Fail(expression.token, "a function value is not a constant initializer");
@@ -4328,8 +4334,10 @@ private:
             symbol.functionBody = function.children[0]->token.end;
             expression.MutableRare().lambdaParameters.push_back(&symbol);
         }
+        const std::size_t errorsBeforeBody = result_.diagnostics.size();
         const int flow = CheckStatement(*function.children[0]);
-        if (returnType_ != types_.Void() && (flow & FallsThrough)) Fail(expression.token, "not all anonymous function paths return a value");
+        if (ShouldReportMissingReturn(flow, errorsBeforeBody))
+            Fail(expression.token, "not all anonymous function paths return a value");
         scopes_.Pop();
         activeLambdas_.pop_back();
         --functionDepth_;
@@ -4864,7 +4872,7 @@ private:
             if (deferred && body.height >= MaxStatementHeight) Fail(statement.token, "source nesting exceeds compiler limit");
             scopes_.Pop();
             --functionDepth_;
-            if (result_.diagnostics.size() == errorsBeforeBody && returnType_ != types_.Void() && (flow & FallsThrough))
+            if (ShouldReportMissingReturn(flow, errorsBeforeBody))
                 Fail(statement.name, "not all paths return a value");
             returnType_ = previousReturn;
             currentFunction_ = previousFunction;

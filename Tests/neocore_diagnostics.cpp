@@ -99,6 +99,29 @@ void StreamedDiagnostics()
         "void F(){int x=;}\nint g=;",1,1,nullptr,{1});
 }
 
+void LambdaDiagnostics()
+{
+    const std::string grade = "fn(int)->int grade=fn(int score)->int{\n";
+    const std::string condition = "if(score>bad){return 1;}else{return 2;}\n";
+    const std::string selector = "switch(bad){case 1:return 1;default:return 2;}\n";
+    CompareDiagnostics("lambda condition reports only the unknown name",
+        grade+condition+"};",1,100,nullptr,{2});
+    CompareDiagnostics("lambda switch reports only the unknown selector",
+        grade+selector+"};",1,100,nullptr,{2});
+    CompareDiagnostics("lambda recovery leaves room for the next error",
+        "void F(){\n"+grade+condition+"};\nint x=missing;}",2,2,nullptr,{3,5});
+    CompareDiagnostics("an earlier error does not hide a genuine missing lambda return",
+        "int x=missing;\n"+grade+"if(score>0)return 1;};",2,100,nullptr,{1,2});
+
+    NeoCore::Error error;
+    auto program=NeoCore::Program::Compile(grade+condition+"};",error);
+    Check(!program && error.diagnostics.size()==1 && error.line==2 && error.message=="unknown variable 'bad'",
+        "the unknown name is the primary lambda diagnostic");
+    program=NeoCore::Program::Compile(grade+"if(score>0)return 1;};",error);
+    Check(!program && error.diagnostics.size()==1 && error.message=="not all anonymous function paths return a value",
+        "a lambda with a missing branch still requires a return");
+}
+
 void TargetDiagnostics()
 {
     using namespace NeoCore;
@@ -143,6 +166,7 @@ int main()
 {
     using namespace NeoCore;
     StreamedDiagnostics();
+    LambdaDiagnostics();
     TargetDiagnostics();
     const std::string source="void First(){\nint a=\"wrong\";\nfloat b=false;\na+1;\n}\nvoid Second(){\nmissing();\nint c=true;\n}\n";
     StaticCompileResult result;
