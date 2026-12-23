@@ -34,6 +34,43 @@ std::vector<std::uint8_t> Save(const NeoCore::Program& program)
     return image;
 }
 
+// 여러 IR 묶음과 중첩 블록을 지나도 이름, 기본 인자, 캡처, 반환값을 같은 위치에서 복원해야 한다.
+void StreamedBodies(bool debug)
+{
+    std::string source =
+        "export int Probe(){\n"
+        "  int x=Later();\n"
+        "  Vector2 v=Vector2(1,2);\n"
+        "  if(x==7){\n";
+    for (int i = 0; i < 512; ++i) source += "    x+=2;\n";
+    source +=
+        "    { int y=x; x=y+1; }\n"
+        "  } else { x=0; }\n"
+        "  v.x+=3;\n"
+        "  fn()->int get=fn()->int {return x;};\n"
+        "  return get()+(v.x==4 ? 10 : 0);\n"
+        "}\n"
+        "const int baseValue=7;\n"
+        "int Later(int value=baseValue){return value;}\n";
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(source, error, "stream.nc", debug);
+    Require(bool(program), "streamed function: " + error.message);
+    Int(program->Call("Probe"), 1042, "streamed result");
+    const auto saved = Save(*program);
+    std::vector<std::uint8_t> direct;
+    Require(NeoCore::Program::CompileImage(source, direct, error, "stream.nc", debug), "streamed direct image");
+    Require(saved == direct && Save(*program) == saved, "repeated serialization and direct compilation agree");
+    auto loaded = NeoCore::Program::LoadImage(direct, error);
+    Require(bool(loaded), "load streamed program");
+    Int(loaded->Call("Probe"), 1042, "reloaded streamed result");
+
+    const auto offset = source.find("int y=x;");
+    source.replace(offset, 8, "int y=missing;");
+    Require(!NeoCore::Program::Compile(source, error, "stream.nc", debug) &&
+        error.line == 517 && error.column == 13 && error.message.find("missing") != std::string::npos,
+        "late statement diagnostic: " + error.message);
+}
+
 void RoundTrip(bool debug)
 {
     int moduleLoads = 0;
@@ -354,7 +391,7 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
+        for (bool debug : {false, true}) { StreamedBodies(debug); RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
         MalformedImages();
         std::printf("NeoCore image regression passed: %d checks\n", checks);
         return 0;
