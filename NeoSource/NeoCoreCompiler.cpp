@@ -1440,6 +1440,38 @@ private:
         return s;
     }
 
+    std::unique_ptr<Statement> ParseSwitch(const Token& at)
+    {
+        // 레거시 switch 와 같은 문법이다. 절 본문은 다음 case/default/'}' 까지이며 fallthrough 는 없다.
+        std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Switch, at));
+        Expect("("); s->expressions.push_back(ParseExpression()); Expect(")");
+        Expect("{");
+        while (!At("}") && !EditorEnd())
+        {
+            const Token label = Peek();
+            if (label.kind == TokenKind::End) Fail(label, "expected '}'");
+            std::unique_ptr<Statement> clause(new (arena_) Statement(StatementKind::Case, label));
+            if (Accept("case"))
+            {
+                do clause->expressions.push_back(ParseExpression()); while (Accept(","));
+            }
+            else if (Accept("default")) clause->isDefault = true;
+            else Fail(label, "expected 'case' or 'default' in switch");
+            clause->end = Expect(":").end;
+            while (!At("case") && !At("default") && !At("}") && !EditorEnd())
+            {
+                if (Peek().kind == TokenKind::End) Fail(Peek(), "expected '}'");
+                clause->children.push_back(ReadStatement(false));
+                clause->end = clause->children.back()->end;
+            }
+            if (EditorEnd()) clause->end = Peek().begin + 1;
+            MeasureStatement(*clause);
+            s->children.push_back(std::move(clause));
+        }
+        s->end = EditorEnd() ? Peek().begin + 1 : Take().end;
+        return s;
+    }
+
     std::unique_ptr<Statement> ParseStatement(bool topLevel)
     {
         Depth guard(depth_, Peek());
@@ -1487,37 +1519,7 @@ private:
         if (Accept("enum")) return ParseEnum(at, topLevel, false);
         if (At("class")) Fail(at, "this statement is not supported by this compiler stage");
         if (At("case") || At("default")) Fail(at, "'case' and 'default' are only allowed inside a switch");
-        if (Accept("switch"))
-        {
-            // 레거시 switch 와 같은 문법이다. 절 본문은 다음 case/default/'}' 까지이며 fallthrough 는 없다.
-            std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Switch, at));
-            Expect("("); s->expressions.push_back(ParseExpression()); Expect(")");
-            Expect("{");
-            while (!At("}") && !EditorEnd())
-            {
-                const Token label = Peek();
-                if (label.kind == TokenKind::End) Fail(label, "expected '}'");
-                std::unique_ptr<Statement> clause(new (arena_) Statement(StatementKind::Case, label));
-                if (Accept("case"))
-                {
-                    do clause->expressions.push_back(ParseExpression()); while (Accept(","));
-                }
-                else if (Accept("default")) clause->isDefault = true;
-                else Fail(label, "expected 'case' or 'default' in switch");
-                clause->end = Expect(":").end;
-                while (!At("case") && !At("default") && !At("}") && !EditorEnd())
-                {
-                    if (Peek().kind == TokenKind::End) Fail(Peek(), "expected '}'");
-                    clause->children.push_back(ReadStatement(false));
-                    clause->end = clause->children.back()->end;
-                }
-                if (EditorEnd()) clause->end = Peek().begin + 1;
-                MeasureStatement(*clause);
-                s->children.push_back(std::move(clause));
-            }
-            s->end = EditorEnd() ? Peek().begin + 1 : Take().end;
-            return s;
-        }
+        if (Accept("switch")) return ParseSwitch(at);
         if (Accept("import"))
         {
             if (!topLevel) Fail(at, "import is only allowed at file scope");
@@ -3662,6 +3664,12 @@ private:
             CheckMethod(expression);
             return;
         }
+        CheckNamedCall(expression, callee);
+    }
+
+    // 메서드 인자를 재귀 검사할 때 이름으로 찾는 호출의 지역 변수까지 쌓지 않는다.
+    void CheckNamedCall(Expr& expression, Expr& callee)
+    {
         std::string name;
         if (callee.kind == ExprKind::Name) name = callee.op;
         else if (callee.kind == ExprKind::Member && callee.children[0]->kind == ExprKind::Name)
@@ -5158,6 +5166,19 @@ private:
         return AppendIR(std::move(conversion));
     }
 
+    // 재귀 깊이마다 복사 노드를 위한 스택 공간을 잡지 않고 실제 복사 시에만 만든다.
+    std::size_t CloneIR(std::size_t input, TypeId type, const IRSourceSpan& source) const
+    {
+        IRNode copy;
+        copy.op = IROp::CopyStruct;
+        copy.type = IRType(type);
+        copy.typeId = type;
+        copy.source = source;
+        copy.inputs.push_back(input);
+        copy.backendName = Helper("clone", type);
+        return AppendIR(std::move(copy));
+    }
+
     std::size_t ConvertIR(std::size_t input, TypeId target, const IRSourceSpan& source) const
     {
         if (result_.typedIR.Node(input).typeId == target) return input;
@@ -5494,17 +5515,7 @@ private:
         std::size_t result = AppendIR(std::move(node));
         if (expression.collectionCopyCall) pendingCollectionCalls_[expression.callName].push_back(result);
         if (expression.widen) result = WidenIR(result, origin);
-        if (expression.clone)
-        {
-            IRNode copy;
-            copy.op = IROp::CopyStruct;
-            copy.type = IRType(expression.type);
-            copy.typeId = expression.type;
-            copy.source = origin;
-            copy.inputs.push_back(result);
-            copy.backendName = Helper("clone", expression.type);
-            result = AppendIR(std::move(copy));
-        }
+        if (expression.clone) result = CloneIR(result, expression.type, origin);
         return result;
     }
 
