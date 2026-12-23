@@ -94,9 +94,11 @@ and `NOP_RT_TO_FOR`.*
 
 ## 4. Image format and loader
 
-The public program image uses container version 6. Its backend bytecode
-carries `NEO_VER` from `NeoConfig.h`. A matching outer container cannot make
-old opcode numbers valid. Recompile older bytecode for the current loader.
+The loader requires container version 7 and backend bytecode `0180`
+(`NEO_VER` in `NeoConfig.h`). Recompile all earlier images from source.
+Ordinary images save the source file list. Debug images include symbols and
+line mappings. The loader restores the storage of exported globals from the
+declared type and bytecode slot layout in both modes.
 The separate [host schema JSON format](HeadlessHost.md) uses version 5 for
 native inheritance. A saved program also preserves the optional `target` type.
 `CNeoVMProgram::Create` runs three passes:

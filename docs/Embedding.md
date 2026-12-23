@@ -260,23 +260,28 @@ forward that option to their private runtime.
 The core does not automatically link sockets or an HTTP library. The native
 console can link libcurl; other hosts explicitly install their transport.
 
-`SaveImage` writes actual backend bytecode, checked types, exports, source mappings
-and the host schema. A script that declares `target` also saves its target
-type ID. `LoadImage` verifies the target against the declared `this` type and
-loads the program without recompiling source. Reattach callbacks, resolvers, transports and current object IDs through
-options/bindings. The current image format requires the same host schema and
-registration order. Live pointers are never serialized. Images have corruption
-checks, not cryptographic authentication. The version 6 container must hold
-backend bytecode version `0180`. A version 6 container holding older bytecode
-still requires recompilation. The [host schema JSON version](HeadlessHost.md)
-describes the registered interface separately. Each debug position is a source file and a
-line within that file, not a line of the merged module bundle; a stored line of
-65,535 means that the line is unknown. Version 6 stores the variable name with
-each debug scope, because declarations that are never alive together can share
-a slot, so `LoadImage` rejects version 5 and earlier images. When a program declares enums, its type table
-also stores their member names and signed 64-bit codes. Recompile the scripts
-and replace any cached images or bundled assets containing `0177` or earlier
-bytecode before loading them.
+`SaveImage` writes a version 7 container with backend bytecode `0180`, checked
+types, exports and the host schema. `LoadImage` accepts this combination only.
+Recompile all older cached images and bundled assets from source, including
+version 6 images that already contain `0180` bytecode.
+
+A regular image retains the source file list for `GetSourceFiles` and the module
+name mappings used by diagnostics and profiling. Debug images keep variable
+symbols, helper mappings and file-relative line numbers. Each debug scope
+stores its variable name so declarations can share a slot across disjoint
+lifetimes. Line 65,535 denotes an unknown line. Both modes translate compile
+errors and warnings before releasing the column mappings.
+
+The loader checks the exported globals against their storage slots and
+restores which values use a shared cell. Host reads and writes can therefore
+use the global declaration directly. Enum entries include member names and
+signed 64-bit codes. A script that declares `target` also saves its target type ID.
+`LoadImage` verifies that target against the declared `this` type and loads the
+program without recompiling. Supply the same host schema and registration order.
+Reattach callbacks, resolvers, transports and current object IDs through
+options or bindings. Live pointers are never serialized. The image checksum
+detects corruption and provides no cryptographic authentication. The
+[host schema JSON version](HeadlessHost.md) is independent of the container.
 
 [JSON.md](JSON.md) describes typed JSON conversion.
 [Unity.md](Unity.md) describes the C ABI and managed wrappers.

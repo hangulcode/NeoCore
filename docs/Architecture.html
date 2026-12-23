@@ -205,7 +205,7 @@
 
 <section id="image">
 <h2><span class="no">04</span>Image format and loader</h2>
-<p>The public program image uses container version 6. Its backend bytecode carries <code>NEO_VER</code> from <code>NeoConfig.h</code>. Recompile older bytecode for the current loader. The separate <a href="HeadlessHost.md">host schema JSON format</a> uses version 5 for native inheritance. A saved program also preserves the optional <code>target</code> type. <code>CNeoVMProgram::Create</code> runs three passes:</p>
+<p>The loader requires container version 7 and backend bytecode <code>0180</code> (<code>NEO_VER</code> in <code>NeoConfig.h</code>). Recompile all earlier images from source. Ordinary images save the source file list. Debug images include symbols and line mappings. The loader restores the storage of exported globals from the declared type and bytecode slot layout in both modes. The separate <a href="HeadlessHost.md">host schema JSON format</a> uses version 5 for native inheritance. A saved program also preserves the optional <code>target</code> type. <code>CNeoVMProgram::Create</code> runs three passes:</p>
 <ol>
 <li><strong>Load</strong> reads the chunks into <code>SFunctionTable</code> records, <code>CallStoragePlan</code>s, switch tables, range descriptors, constants and the collection layouts. The loader validates global and local declarations before dropping private slot types in release programs.</li>
 <li><strong>VerifyCode</strong> checks every instruction: operand ranges against the frame, policy bytes against declared kinds, jump targets, plan indices and call signatures.</li>
