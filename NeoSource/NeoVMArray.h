@@ -10,7 +10,6 @@
 namespace NeoScript
 {
 
-// 벡터 배열은 BoundaryValue 원소를 보관한다. 2성분은 슬롯 안에 직접 들어가고,
 // 벡터 원소는 2성분이면 한 슬롯, 3·4성분이면 두 슬롯을 연속 사용한다.
 // 풀은 헤더만 재활용하므로 별도 원소 버퍼의 수명은 Allocate/Free가 관리한다.
 struct ArrayInfo : AllocBase
@@ -90,6 +89,12 @@ struct ArrayInfo : AllocBase
 
 	NEOS_FORCEINLINE VarInfo* VectorValues() { return static_cast<VarInfo*>(_data); }
 	NEOS_FORCEINLINE const VarInfo* VectorValues() const { return static_cast<const VarInfo*>(_data); }
+	// 전용 명령이나 반복 변수의 슬롯 폭이 두 칸으로 확정된 경로에서만 사용한다.
+	NEOS_FORCEINLINE VarInfo* WideVectorAt(int index)
+	{
+		assert(_elementType == NeoArrayElementType::Vector3 || _elementType == NeoArrayElementType::Vector4);
+		return VectorValues() + static_cast<size_t>(index) * 2;
+	}
 	int VectorStride() const { return _elementType == NeoArrayElementType::Vector2 ? 1 : 2; }
 	VAR_TYPE VectorType() const { return VectorDimension() == 2 ? VAR_VEC : VectorDimension() == 3 ? VAR_VEC3 : VAR_VEC4; }
 	ValueRef VectorAt(int index) const { return ValueRef(const_cast<VarInfo*>(VectorValues()) + static_cast<size_t>(index) * VectorStride(), VectorType()); }

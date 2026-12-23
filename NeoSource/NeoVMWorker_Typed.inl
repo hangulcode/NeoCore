@@ -135,7 +135,7 @@ NEOS_FORCEINLINE void ReadTypedArrayValue(ArrayInfo* array, int index, VarInfo* 
     else if (Element == NeoArrayElementType::Float32)
         StoreNumberFloat(result, array->Float32Data()[index]);
     else if (Element == NeoArrayElementType::Vector2) *result = array->VectorValues()[index];
-    else CopyWide(result, array->VectorAt(index).Data());
+    else CopyWide(result, array->WideVectorAt(index));
 }
 
 template<NeoArrayElementType Element>
@@ -148,7 +148,7 @@ NEOS_FORCEINLINE void WriteTypedArrayValue(ArrayInfo* array, int index, const Va
     else if (Element == NeoArrayElementType::Float32) array->Float32Data()[index] = NeoNarrowFloat32(value->_float);
     else if (Element == NeoArrayElementType::Vector3 || Element == NeoArrayElementType::Vector4)
     {
-        CopyWide(array->VectorAt(index).Data(), value);
+        CopyWide(array->WideVectorAt(index), value);
     }
     else array->VectorValues()[index] = *value;
 }

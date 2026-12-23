@@ -85,6 +85,10 @@ void ConstructionAndStorage(bool debug)
 
 void MethodsAndAliases(bool debug)
 {
+    ExpectBool("export bool Probe(){array<Vector3> a=array<Vector3>(3,Vector3(0,0,4));"
+        "a[0]=Vector3(0,0,2);a[2].z=8;float s=0;foreach(Vector3 v in a){s+=v.z;v.z=99;}"
+        "return s==14&&a[0].z==2&&a[1].z==4&&a[2].z==8;}",
+        "wide reads, writes and foreach preserve neighbors and copy both slots", debug);
     ExpectInt("export int Probe(){array<int> a=array<int>(3,7);a[0]=9;a.resize(1);a.reserve(12);a.resize(3);a.append(11);return a.len()*1000+a[0]*100+a[1]*10+a[2]+a[3];}",
         4988, "resize regrowth restores original fill and reserve preserves size", debug);
     ExpectInt("export int Probe(){array<int> a=array<int>(3,7);a.resize(-5);a.append(3);return a.len()*10+a[0];}",

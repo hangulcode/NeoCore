@@ -321,7 +321,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		default: break;
 		}
 	}
-	if (span == 3) CopyWide(key, array->VectorAt(index).Data());
+	if (span == 3) CopyWide(key, array->WideVectorAt(index));
 	else *key = array->VectorValues()[index];
 	return true;
 }
