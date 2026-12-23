@@ -67,6 +67,19 @@ types and the set has no general hash path.
 Test null receivers and keys, discarded results, nested calls and lookups of
 strings that are not interned.
 
+## 5. String concatenation
+
+- [x] Keep the text pointer, byte count and character count in separate locals.
+
+[handle_STR_ADD](../NeoSource/NeoVMWorker_Handlers.inl) previously returned
+them in a structure and copied it after choosing the operand order. MSVC wrote
+the fields separately and read them back with wider loads. The processor
+cannot forward such stores, so each concatenation waited for them. Check the
+generated code for this pattern when adding small structures to a handler.
+
+Test every operand type on both sides, null strings, appending to the
+destination and strings with several owners.
+
 ## Validation
 
 Run the CMake regression suite and checksum checks for each change.

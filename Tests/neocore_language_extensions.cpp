@@ -607,6 +607,15 @@ int main()
             "return s==\"2:0.5\"?1:0;}", 1, "conditional scalar expressions can be concatenated", debug);
         Expect("export int Probe(){int n=0;bool b=false;string s=(b?\"\"..++n:\"skip\")..(b&&++n>0);"
             "return s==\"skipfalse\"&&n==0?1:0;}", 1, "implicit conversion preserves short-circuit evaluation", debug);
+        // 숫자·bool·문자열을 양쪽에 놓고, 새 문자열을 만드는 경우와 목적지 버퍼를 다시 쓰는 경우를 모두 지난다.
+        Expect("export int Probe(){int lo=-9223372036854775808;float f=-0.5;bool t=true;bool b=false;string x=\"x\";string none=null;int n=0;"
+            "for(int i in 0,2){string s=x..lo;if(s==\"x-9223372036854775808\"&&s.len()==21)n++;s=lo..x;if(s==\"-9223372036854775808x\"&&s.len()==21)n++;"
+            "s=x..f;if(s==\"x-0.5\"&&s.len()==5)n++;s=f..x;if(s==\"-0.5x\"&&s.len()==5)n++;"
+            "s=x..t;if(s==\"xtrue\"&&s.len()==5)n++;s=b..x;if(s==\"falsex\"&&s.len()==6)n++;"
+            "s=x..none;if(s==\"xnull\"&&s.len()==5)n++;s=none..x;if(s==\"nullx\"&&s.len()==5)n++;"
+            "s=none..i;if(s==\"null\"..string(i)&&s.len()==5)n++;s=i..s;if(s.len()==6)n++;"
+            "string shared=s;s=s..7;if(shared.len()==6&&s.len()==7)n++;s=7..s;if(s.len()==8)n++;}"
+            "return n;}", 24, "every concatenation operand on both sides", debug);
         // 긴 .. 사슬은 항마다 조각 파싱을 중첩하지 않아야 파서 깊이 한도에 걸리지 않는다.
         {
             std::string chain = "export int Probe(){string s=\"x\"";

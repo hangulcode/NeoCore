@@ -5,26 +5,38 @@
 // --- Instruction Handlers ---
 // Return 'true' to exit the RunInternal loop, 'false' to continue.
 
-// 연결 피연산자 하나의 텍스트. 문자열은 그 버퍼를 가리키고, 정수는 임시 std::string 없이 자릿수를 만든다.
-// 그 밖의 값(실수·bool·null 등)은 기존 ToString 표기를 그대로 쓴다.
-struct ConcatText
-{
-    const char* data;
-    size_t size;
-    int chars;
-};
-NEOS_FORCEINLINE static ConcatText ConcatInteger(NS_INT number, char* end)
+// 연결 피연산자의 텍스트를 읽는다. 문자열은 그 버퍼를 가리키고, 숫자는 임시 std::string 없이 버퍼에 만든다.
+// 포인터·바이트 수·글자 수는 구조체로 묶지 않는다. 묶은 값을 분기마다 골라 복사하면 컴파일러가 나눠 쓴 필드를
+// 더 넓게 다시 읽어, 매 연결에서 앞선 쓰기가 끝나기를 기다린다.
+NEOS_FORCEINLINE static const char* IntegerText(NS_INT number, char* end, size_t& size, int& chars)
 {
     char* begin = end;
     NS_UINT magnitude = number < 0 ? NS_UINT(0) - NS_UINT(number) : NS_UINT(number);
     do { *--begin = char('0' + magnitude % 10); magnitude /= 10; } while (magnitude);
     if (number < 0) *--begin = '-';
-    return {begin, static_cast<size_t>(end - begin), static_cast<int>(end - begin)};
+    size = static_cast<size_t>(end - begin);
+    chars = static_cast<int>(size);
+    return begin;
 }
-NEOS_FORCEINLINE static ConcatText ConcatString(const StringInfo* value)
+NEOS_FORCEINLINE static const char* StringText(const StringInfo* value, size_t& size, int& chars)
 {
-    if (!value) return {"null", 4, 4};
-    return {value->_str.data(), value->_str.size(), value->_StringLen};
+    if (!value) { size = 4; chars = 4; return "null"; }
+    size = value->_str.size();
+    chars = value->_StringLen;
+    return value->_str.data();
+}
+NEOS_FORCEINLINE static const char* RealText(NS_FLOAT value, char (&buffer)[64], size_t& size, int& chars)
+{
+    FormatDisplayNumber(value, buffer);
+    size = std::strlen(buffer);
+    chars = static_cast<int>(size);
+    return buffer;
+}
+NEOS_FORCEINLINE static const char* BoolText(bool value, size_t& size, int& chars)
+{
+    size = value ? 4 : 5;
+    chars = value ? 4 : 5;
+    return value ? "true" : "false";
 }
 // 목적지가 참조 하나뿐인 일반 문자열이면 그 버퍼를 다시 쓴다. `s = s .. x` 는 뒤에 붙이기만 하므로 반복 누적이
 // 길이에 비례하는 복사·할당 없이 끝난다. 오른쪽 피연산자가 목적지 자신이면(`s = x .. s`) 일반 경로로 간다.
@@ -44,29 +56,19 @@ NEOS_FORCEINLINE void StoreString(VarInfo* slot, StringInfo* text)
 }
 
 NEOS_FORCEINLINE void WriteConcat(VarInfo* result, StringInfo* own, bool append,
-    const ConcatText& left, const ConcatText& right)
+    const char* left, size_t leftSize, int leftChars, const char* right, size_t rightSize, int rightChars)
 {
     if (!own || own->_refCount != 1 || own->_interned)
     {
-        StoreString(result, _pVM->StringConcatAlloc(left.data, left.size, left.chars, right.data, right.size, right.chars));
+        StoreString(result, _pVM->StringConcatAlloc(left, leftSize, leftChars, right, rightSize, rightChars));
         return;
     }
-    const int chars = CheckedConcatChars(left.size, left.chars, right.data, right.size, right.chars);
-    ReserveConcat(own->_str, left.size + right.size);
-    if (!append) own->_str.assign(left.data, left.size);
-    own->_str.append(right.data, right.size);
+    const int chars = CheckedConcatChars(leftSize, leftChars, right, rightSize, rightChars);
+    ReserveConcat(own->_str, leftSize + rightSize);
+    if (!append) own->_str.assign(left, leftSize);
+    own->_str.append(right, rightSize);
     own->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(own->_str);
     own->_hash = 0;
-}
-static ConcatText ConcatReal(NS_FLOAT value, char (&buffer)[64])
-{
-    FormatDisplayNumber(value, buffer);
-    const size_t length = std::strlen(buffer);
-    return {buffer, length, static_cast<int>(length)};
-}
-static ConcatText ConcatBool(bool value)
-{
-    return value ? ConcatText{"true", 4, 4} : ConcatText{"false", 5, 5};
 }
 
 NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& op) {
@@ -76,38 +78,45 @@ NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& op) {
     const bool prepend = path >= ConcatPath::PrependInt;
     const VarInfo* number = prepend ? first : second;
     char buffer[64];
-    ConcatText part;
+    const char* part;
+    size_t partSize;
+    int partChars;
     switch (path)
     {
-    case ConcatPath::Strings: part = ConcatString(second->_str); break;
+    case ConcatPath::Strings: part = StringText(second->_str, partSize, partChars); break;
     case ConcatPath::AppendInt:
-    case ConcatPath::PrependInt: part = ConcatInteger(number->_int, buffer + sizeof(buffer)); break;
+    case ConcatPath::PrependInt: part = IntegerText(number->_int, buffer + sizeof(buffer), partSize, partChars); break;
     case ConcatPath::AppendReal:
-    case ConcatPath::PrependReal: part = ConcatReal(number->_float, buffer); break;
+    case ConcatPath::PrependReal: part = RealText(number->_float, buffer, partSize, partChars); break;
     case ConcatPath::AppendBool:
-    case ConcatPath::PrependBool: part = ConcatBool(number->_bl); break;
+    case ConcatPath::PrependBool: part = BoolText(number->_bl, partSize, partChars); break;
     default: SetError(RTE_UNKNOWN_OP); return false;
     }
     StringInfo* own = dst->_str;
+    size_t textSize;
+    int textChars;
+    const char* text = StringText(prepend ? second->_str : first->_str, textSize, textChars);
     if ((prepend || path == ConcatPath::Strings) && second->_str == own) own = nullptr;
-    WriteConcat(dst, own, !prepend && first->_str == own,
-        prepend ? part : ConcatString(first->_str), prepend ? ConcatString(second->_str) : part);
+    if (prepend) WriteConcat(dst, own, false, part, partSize, partChars, text, textSize, textChars);
+    else WriteConcat(dst, own, first->_str == own, text, textSize, textChars, part, partSize, partChars);
     return false;
 }
 
 NEOS_NOINLINE bool handle_TOSTRING(const SVMOperation& op) {
     VarInfo* src = GetVarRaw2(op);
     char buffer[64];
-    ConcatText text;
+    const char* text;
+    size_t size;
+    int chars;
     switch (static_cast<ConvertPath>(op.argFlag & NEOS_OP_SUB_MASK))
     {
-    case ConvertPath::Text: text = ConcatString(src->_str); break;
-    case ConvertPath::Integer: text = ConcatInteger(src->_int, buffer + sizeof(buffer)); break;
-    case ConvertPath::Real: text = ConcatReal(src->_float, buffer); break;
-    case ConvertPath::Boolean: text = ConcatBool(src->_bl); break;
+    case ConvertPath::Text: text = StringText(src->_str, size, chars); break;
+    case ConvertPath::Integer: text = IntegerText(src->_int, buffer + sizeof(buffer), size, chars); break;
+    case ConvertPath::Real: text = RealText(src->_float, buffer, size, chars); break;
+    case ConvertPath::Boolean: text = BoolText(src->_bl, size, chars); break;
     default: SetError(RTE_UNKNOWN_OP); return false;
     }
-    StoreString(GetVarRawF1(op), _pVM->StringAlloc(std::string(text.data, text.size)));
+    StoreString(GetVarRawF1(op), _pVM->StringAlloc(std::string(text, size)));
     return false;
 }
 
