@@ -59,6 +59,21 @@ void StreamedDiagnostics()
         "void F(int n,int n){int x=;}",2);
     CompareDiagnostics("invalid declaration skips semantic checks",
         "void F(){}\nvoid F(){int x=unknown;}",1);
+    CompareDiagnostics("invalid if condition keeps syntax errors in every branch",
+        "void F(){\nif(a){\nint x=;\n}\nelse if(b){\nint x=;\n}\nelse{\nint x=;\n}\n}",4);
+    CompareDiagnostics("invalid else-if condition keeps the checked branch",
+        "void F(){\nif(true){\nint x=;\nint y=bad;\n}\nelse if(b){\nint x=;\nint y=bad;\n}\n}",4);
+    CompareDiagnostics("invalid loop headers keep body syntax errors",
+        "void F(){\nwhile(a){\nint x=;\nif(true){\nint y=;\n}\n}\n"
+        "for(int i in 0,b){\nint x=;\n}\nforeach(int v in c){\nint x=;\n}\n}",7);
+    CompareDiagnostics("switch errors keep syntax errors in later clauses",
+        "void F(int n){\nswitch(n){\ncase 1:{\nint x=;\n}\ncase bad:{\nint y=;\n}\ndefault:\nif(true){\nint z=;\n}\n}\n}",4);
+    CompareDiagnostics("invalid header reports syntax but not semantic errors in its block",
+        "void F(){\nif(a){\nint x=bad;\n}\nint y=unknown;\n}",2);
+    CompareDiagnostics("invalid header in a body checked twice",
+        "void F(){\nVector2 p=Vector2(1,2);\np.x=3;\nif(a){\nint x=;\n}\n}",2);
+    CompareDiagnostics("diagnostic limit inside a skipped block",
+        "void F(){\nif(a){\nint x=;\nint y=;\nint z=;\n}\n}",4,4);
 }
 }
 int main()

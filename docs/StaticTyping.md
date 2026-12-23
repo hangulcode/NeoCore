@@ -445,8 +445,9 @@ reference to a previously declared Vector2 global also qualifies.
 
 If the preliminary pass reports errors and skipped bodies, a diagnostic pass
 checks the source one statement at a time without emitting code, up to the
-configured diagnostic limit. A rejected function signature still permits
-syntax checks in its body. The language server uses the full-tree parser for
+configured diagnostic limit. When an error in a function signature, condition,
+loop header or `switch` label keeps the compiler out of a body, that body still
+gets a syntax check. The language server uses the full-tree parser for
 diagnostics.
 
 Frontend diagnostics identify the original source line and column in every mode.

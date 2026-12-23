@@ -787,6 +787,8 @@ struct Statement
     // switch 의 default 절이다. case 절은 expressions 에 상수 레이블을 둔다.
     bool isDefault = false;
     bool invalid = false;
+    // 건너뛴 본문(deferredDepth)을 끝까지 검사했다.
+    bool bodyChecked = false;
     // 자식 문장과 식을 합친 트리 높이. 파서가 정하고 한계를 검사한다.
     int height = 1;
     std::vector<Parameter> parameters;
@@ -2350,11 +2352,7 @@ public:
             const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size();
             const std::size_t locals = symbols_.size(), lambdas = lambdas_.size();
             if (!node->invalid) RecoverStatement(*node);
-            if (pass_ && node->kind == StatementKind::Function && node->children[0]->deferredDepth)
-            {
-                // 중복 선언이나 매개변수 오류로 본문에 들어가지 못해도 독립된 문법 오류는 보고한다.
-                CheckBodySyntax(*node->children[0]);
-            }
+            else CheckSkippedSyntax(*node);
             if (pass_ && (!pass_->Emitting() || !result_.diagnostics.empty()))
             {
                 roots_.clear();
@@ -2531,6 +2529,21 @@ private:
         }
     }
 
+    // 중복 선언이나 조건식 오류로 들어가지 못한 본문에서도 독립된 문법 오류는 보고한다.
+    // 전체 트리 검사에서는 파서가 이미 모든 본문을 읽었으므로 건너뛴 본문이 없다.
+    void CheckSkippedSyntax(const Statement& statement)
+    {
+        if (!pass_) return;
+        std::vector<const Statement*> pending(1, &statement);
+        while (!pending.empty())
+        {
+            const Statement& node = *pending.back();
+            pending.pop_back();
+            if (node.deferredDepth && !node.bodyChecked) CheckBodySyntax(node);
+            for (auto it = node.children.rbegin(); it != node.children.rend(); ++it) pending.push_back(it->get());
+        }
+    }
+
     // 서명 수집 때 건너뛴 본문을 다시 연다. 매 문장은 기존 문법·타입·제어 흐름 검사를 그대로 거친다.
     int CheckBody(Statement& body)
     {
@@ -2578,6 +2591,7 @@ private:
             if (held == lambdaStatements_.size()) statementArena_.Rewind(mark);
         }
         scopes_.Pop();
+        body.bodyChecked = true;
         return flow;
     }
 
@@ -4615,6 +4629,7 @@ private:
         chainNodes_.resize(chain); checkedOperand_ = nullptr;
         returnType_ = resultType; loopDepth_ = loops; switchDepth_ = switches; functionDepth_ = functions;
         checkingConstant_ = constant; currentFunction_ = function;
+        CheckSkippedSyntax(statement);
         if (statement.kind == StatementKind::Declaration && !Lookup(statement.name.text) && types_.IsStorable(statement.declared.type))
         {
             try { Define(statement.name, statement.declared.type, false).invalid = true; }
@@ -4782,8 +4797,7 @@ private:
             const bool deferred = body.deferredDepth != 0;
             const bool skip = pass_ && pass_->phase == SourcePass::Phase::Layout && !pass_->NeedsBody(statement, types_);
             if (skip) pass_->skippedBodies = true;
-            const int flow = skip ? Returns : deferred ? CheckBody(body) : CheckStatement(body);
-            body.deferredDepth = 0;
+            const int flow = skip ? Returns : CheckStatement(body);
             if (deferred && body.height >= MaxStatementHeight) Fail(statement.token, "source nesting exceeds compiler limit");
             scopes_.Pop();
             --functionDepth_;
