@@ -88,6 +88,15 @@ void StreamedDiagnostics()
         "void F(){\nVector2 p=Vector2(1,2);\np.x=3;\nif(a){\nint x=;\n}\n}",2);
     CompareDiagnostics("diagnostic limit inside a skipped block",
         "void F(){\nif(a){\nint x=;\nint y=;\nint z=;\n}\n}",4,4);
+    const std::string capped = "void F(){\nif(bad){\nint x=;\nint y=;\n}\n}";
+    CompareDiagnostics("syntax fills a partial diagnostic limit",capped,2,2,nullptr,{3,4});
+    CompareDiagnostics("syntax precedes the first type error",capped,1,1,nullptr,{3});
+    CompareDiagnostics("later syntax precedes type errors across functions",
+        "void F(){int x=a;int y=b;}\nvoid G(){int z=;}",2,2,nullptr,{1,2});
+    CompareDiagnostics("layout errors do not displace earlier skipped bodies",
+        "void F(){int x=a;}\nvoid G(){Vector2 p=bad;}\nint x=unknown;",2,2,nullptr,{1,2});
+    CompareDiagnostics("syntax in a deferred function precedes later global syntax",
+        "void F(){int x=;}\nint g=;",1,1,nullptr,{1});
 }
 
 void TargetDiagnostics()
@@ -162,6 +171,9 @@ int main()
     Check(!program && error.diagnostics.size()==2 && error.line==3 && error.column==15 &&
         error.diagnostics[1].line==4 && error.diagnostics[1].column==8,
         "public compiler preserves earlier switch syntax and the primary diagnostic");
+    program=Program::Compile("void F(){\nif(bad){\nint x=;\nint y=;\n}\n}",error,"limit.nc",false,options);
+    Check(!program && error.diagnostics.size()==2 && error.line==3 && error.diagnostics[1].line==4,
+        "public compiler fills the diagnostic limit in parser order");
     options.diagnosticLimit=1;
     program=Program::Compile("import missing1;import missing2;",error,"root.nc",false,options);
     Check(!program && error.diagnostics.size()==1,"module diagnostics respect the configured limit");

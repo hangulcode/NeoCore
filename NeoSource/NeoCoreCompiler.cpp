@@ -132,9 +132,13 @@ struct Recovery
     Recovery(StaticCompileResult& output, std::size_t maximum) : result(output), limit((std::max)(std::size_t(1), maximum)) {}
     void Add(const Diagnostic& error)
     {
-        for (const auto& previous : result.diagnostics)
-            if (previous.line == error.token.line && previous.column == error.token.column && previous.message == error.message) return;
         CompileDiagnostic value; value.message = error.message; value.line = error.token.line; value.column = error.token.column;
+        Add(value);
+    }
+    void Add(const CompileDiagnostic& value)
+    {
+        for (const auto& previous : result.diagnostics)
+            if (previous.line == value.line && previous.column == value.column && previous.message == value.message) return;
         result.diagnostics.push_back(value);
         if (result.diagnostics.size() >= limit) { result.diagnosticsTruncated = true; throw DiagnosticLimit(); }
     }
@@ -962,7 +966,7 @@ struct TokenWindow
 class Parser
 {
 public:
-    enum class Mode { Compile, Editor };
+    enum class Mode { Compile, Editor, SyntaxOnly };
 
     // 토큰 배열을 넘겨받는다. 파서가 `>>`를 둘로 나누며 배열을 고치므로 자기 것이어야 하고, 호출한 쪽은 파싱 뒤에
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
@@ -1029,10 +1033,33 @@ public:
         }
         while (Peek().kind != TokenKind::End)
         {
-            program.push_back(ReadStatement(true));
+            if (mode_ == Mode::SyntaxOnly)
+            {
+                const auto mark = arena_->Save();
+                auto node = ReadStatement(true);
+                if (node->kind == StatementKind::Function && node->children[0]->deferredDepth)
+                    CheckBodySyntax(*node->children[0], *pass, types_, recovery_, *arena_);
+                node.reset();
+                arena_->Rewind(mark);
+            }
+            else program.push_back(ReadStatement(true));
             if (window_) Consume();
         }
         return program;
+    }
+
+    static void CheckBodySyntax(const Statement& body, SourcePass& pass, TypeRegistry& types,
+        Recovery* recovery, NodeArena& arena)
+    {
+        Parser parser({}, types, recovery, &arena);
+        parser.StartBody(pass, body.token, body.deferredDepth, false);
+        std::size_t end = 0;
+        for (;;)
+        {
+            const auto mark = arena.Save();
+            if (!parser.NextStatement(end)) break;
+            arena.Rewind(mark);
+        }
     }
 
     static void UpdateHeight(Statement& statement)
@@ -2548,19 +2575,6 @@ private:
         returns_.resize(firstReturn);
     }
 
-    void CheckBodySyntax(const Statement& body)
-    {
-        Parser parser({}, types_, recovery_, &statementArena_);
-        parser.StartBody(*pass_, body.token, body.deferredDepth, false);
-        std::size_t end = 0;
-        for (;;)
-        {
-            const auto mark = statementArena_.Save();
-            if (!parser.NextStatement(end)) break;
-            statementArena_.Rewind(mark);
-        }
-    }
-
     // 중복 선언이나 조건식 오류로 들어가지 못한 본문에서도 독립된 문법 오류는 보고한다.
     // 전체 트리 검사에서는 파서가 이미 모든 본문을 읽었으므로 건너뛴 본문이 없다.
     void CheckSkippedSyntax(const Statement& statement)
@@ -2571,7 +2585,8 @@ private:
         {
             const Statement& node = *pending.back();
             pending.pop_back();
-            if (node.deferredDepth && !node.bodyChecked) CheckBodySyntax(node);
+            if (node.deferredDepth && !node.bodyChecked)
+                Parser::CheckBodySyntax(node, *pass_, types_, recovery_, statementArena_);
             for (auto it = node.children.rbegin(); it != node.children.rend(); ++it) pending.push_back(it->get());
         }
     }
@@ -6481,23 +6496,25 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     // 구문 트리 노드의 덩어리. 트리(program)와 검사기보다 오래 살도록 try 밖에 둔다.
     NodeArena nodes;
     std::vector<CompileDiagnostic> layoutErrors;
-    try
+    const auto prepareTypes = [&](TypeRegistry& types)
     {
-        if (hostSchema)
-        {
-            if (!hostSchema->IsPrepared() && !hostSchema->Validate(result.errorMessage)) return false;
-            result.types = hostSchema->Types();
-        }
+        if (hostSchema) types = hostSchema->Types();
         if (usedEnums) for (const auto& definition : *usedEnums)
         {
-            const auto& existing = result.types.Get(result.types.LookupNamed(definition->Name())).preparedEnum;
+            const auto& existing = types.Get(types.LookupNamed(definition->Name())).preparedEnum;
             if (existing && existing->Matches(*definition)) continue;
-            if (result.types.ImportEnum(definition) == InvalidType)
+            if (types.ImportEnum(definition) == InvalidType)
                 Fail(Token(), "predefined enum conflicts with a host type: " + definition->Name());
         }
-        std::string normalized;
-        const std::string& source = NormalizeScriptNewlines(input, normalized);
-        if (diagnosticNames) result.types.SetDiagnosticNames(*diagnosticNames);
+        if (diagnosticNames) types.SetDiagnosticNames(*diagnosticNames);
+    };
+    std::string normalized;
+    const std::string& source = NormalizeScriptNewlines(input, normalized);
+    bool streamed = false;
+    try
+    {
+        if (hostSchema && !hostSchema->IsPrepared() && !hostSchema->Validate(result.errorMessage)) return false;
+        prepareTypes(result.types);
         std::vector<StaticDefineReplacement> replacements;
         if (defines && !ExpandStaticDefines(source, *defines, replacements, result.errorMessage, result.errorLine, result.errorColumn))
             return false;
@@ -6508,6 +6525,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
         if (streaming)
         {
             tokens = pass.Scan();
+            streamed = true;
             // 뒤의 성분 쓰기와 캡처가 선언의 저장 방식을 바꿀 수 있다. 이러한 타입이 있을 때만
             // 선언 단계에서 쓰기를 조사한다. 기본값은 선언 위치의 상수와 함께 한 번 확정한다.
             if (pass.CheckWrites() || pass.defaults || scriptHost)
@@ -6523,12 +6541,13 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
                     Checker layoutChecker(source, layout, hostSchema, &diagnostics, scriptHost, implementationSource);
                     layoutChecker.Check(headers, replacements, &pass, false);
                 }
-                catch (const DiagnosticLimit&) { result.diagnosticsTruncated = true; }
+                catch (const DiagnosticLimit&) {}
                 pass.phase = SourcePass::Phase::Emit;
                 if (!layout.diagnostics.empty())
                 {
-                    if (!pass.skippedBodies || result.diagnosticsTruncated)
+                    if (!pass.skippedBodies)
                     {
+                        result.diagnosticsTruncated = layout.diagnosticsTruncated;
                         result.diagnostics.swap(layout.diagnostics);
                         throw DiagnosticLimit();
                     }
@@ -6576,6 +6595,23 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
         try { recovery.Add(diagnostic); } catch (const DiagnosticLimit&) {}
     }
     catch (const DiagnosticLimit&) {}
+    if (streamed && result.diagnosticsTruncated)
+    {
+        // 전체 트리에서는 문법 오류가 타입 오류보다 먼저 한도를 채운다. 한도에 닿은 경우에만
+        // 본문을 한 문장씩 다시 읽고, 남은 자리를 기존 진단으로 채운 뒤 소스 위치순으로 정렬한다.
+        std::vector<CompileDiagnostic> previous;
+        previous.swap(result.diagnostics);
+        try
+        {
+            TypeRegistry types;
+            prepareTypes(types);
+            SourcePass syntax(source, texts);
+            NodeArena scratch;
+            Parser(syntax.Scan(), types, &recovery, &scratch, Parser::Mode::SyntaxOnly).Read(&syntax);
+            for (const auto& diagnostic : previous) recovery.Add(diagnostic);
+        }
+        catch (const DiagnosticLimit&) {}
+    }
     std::stable_sort(result.diagnostics.begin(), result.diagnostics.end(), [](const CompileDiagnostic& a, const CompileDiagnostic& b) {
         return a.line < b.line || (a.line == b.line && a.column < b.column);
     });
