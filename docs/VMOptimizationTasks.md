@@ -22,6 +22,12 @@ including through another reference to the same array. Always resolve the
 current buffer after checking mutation and bounds. Keep mutable iteration
 state out of shared instructions.
 
+The handler separates containers and value widths by comparing ranges of
+`ForEachPath`. A static assertion next to the enum fixes the order. Moving
+those comparisons into `constexpr` helper functions made MSVC reassign
+registers across the whole dispatch loop and added about 300 instructions, so
+the comparisons stay in the handler.
+
 Test empty, singleton and nested loops, break and continue, mutation,
 alias writes after reserve, negative int32 values, float32 rounding and
 packed bits across byte boundaries.

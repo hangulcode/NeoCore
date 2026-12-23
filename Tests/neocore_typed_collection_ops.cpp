@@ -12,6 +12,7 @@
 #include <cstdio>
 #include <cstring>
 #include <limits>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -790,11 +791,14 @@ static void ForEachLayouts(IRuntime& runtime, bool debug)
 {
     const char* source =
         "export int Probe(array<int> a,array32<int> b,array32<float> c,array<bool> d,array<Vector3> e,"
-        "list<Vector4> f,map<int,Vector3> g,set<int> h,set<string> j){int s=0;"
+        "list<Vector4> f,map<int,Vector3> g,set<int> h,set<string> j,string l,map<int,string> m,"
+        "map<int,float> n,list<string> o,list<int> p){int s=0;"
         "foreach(int v in a)s+=v;foreach(int v in b)s+=v;foreach(float v in c)s+=int(v);"
         "foreach(bool v in d)if(v)s++;foreach(Vector3 v in e)s+=int(v.z);"
         "foreach(Vector4 v in f)s+=int(v.w);foreach(int k,Vector3 v in g)s+=k+int(v.z);"
-        "foreach(int v in h)s+=v;foreach(string v in j)if(v==\"x\")s++;return s;}";
+        "foreach(int v in h)s+=v;foreach(string v in j)if(v==\"x\")s++;"
+        "foreach(string v in l)if(v==\"x\")s++;foreach(int k,string v in m)if(v==\"x\")s+=k;"
+        "foreach(int k,float v in n)s+=k+int(v);foreach(string v in o)if(v==\"x\")s++;foreach(int v in p)s+=v;return s;}";
     std::vector<uint8_t> bytes;
     NeoCore::StaticCompileResult checked;
     if (!CompileImage(runtime, source, debug, bytes, checked)) return;
@@ -808,12 +812,17 @@ static void ForEachLayouts(IRuntime& runtime, bool debug)
         if (saved[i].op != NOP_JMP_FOREACH) continue;
         SVMOperation op = image->code[i];
         paths.push_back(static_cast<ForEachPath>(op.argFlag & NEOS_OP_SUB_MASK));
-        Check(saved[i].Code() == NOP_JMP_FOREACH && NormalizeRuntimeOp(op, image) &&
+        // Text는 번호가 0이라 저장 이미지의 명령과 같고 되돌릴 비트가 없다.
+        const bool restored = NormalizeRuntimeOp(op, image);
+        Check(saved[i].Code() == NOP_JMP_FOREACH && restored == (paths.back() != ForEachPath::Text) &&
             op.argFlag == saved[i].argFlag && op.op == saved[i].op, "restore foreach flags for listings");
     }
     Check(paths == std::vector<ForEachPath>{ForEachPath::ArraySlot, ForEachPath::ArrayInt32,
         ForEachPath::ArrayFloat32, ForEachPath::ArrayBit, ForEachPath::ArrayWide, ForEachPath::ListWide,
-        ForEachPath::MapWide, ForEachPath::SetScalar, ForEachPath::Set}, "foreach binds declared layouts");
+        ForEachPath::MapWide, ForEachPath::SetScalar, ForEachPath::Set, ForEachPath::Text, ForEachPath::Map,
+        ForEachPath::MapScalar, ForEachPath::List, ForEachPath::ListScalar}, "foreach binds declared layouts");
+    std::set<ForEachPath> covered(paths.begin(), paths.end());
+    Check(covered.size() == static_cast<std::size_t>(ForEachPath::ListScalar) + 1, "every foreach path is bound");
     image->Release();
 }
 

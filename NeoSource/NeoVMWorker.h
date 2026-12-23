@@ -245,7 +245,7 @@ private:
         const bool lowerInclusive = (range.flags & NEOS_RANGE_LOWER_INCLUSIVE) != 0;
         const bool upperInclusive = (range.flags & NEOS_RANGE_UPPER_INCLUSIVE) != 0;
         const bool upperFirst = (range.flags & NEOS_RANGE_UPPER_FIRST) != 0;
-        if (range.flags & 0xe0)
+        if (range.flags & NEOS_RANGE_ANY_FLOAT)
         {
             // 두 정수끼리 비교하는 쪽은 53비트를 넘는 정밀도까지 보존한다.
             const bool real = (range.flags & NEOS_RANGE_TEST_FLOAT) != 0;
