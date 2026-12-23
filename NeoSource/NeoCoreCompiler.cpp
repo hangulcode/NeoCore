@@ -1011,8 +1011,9 @@ public:
             // Scan은 파일 범위 이름만 남긴다. 이름 대신 나온 여는 중괄호에는 이 목록에 짝이 없다.
             if (!pass)
             {
+                // 짝 없는 닫는 중괄호 뒤도 파일 범위로 보아 다음 타입 이름을 등록한다.
                 if (tokens_[i].text == "{") ++braces;
-                else if (tokens_[i].text == "}") --braces;
+                else if (tokens_[i].text == "}" && braces > 0) --braces;
             }
         }
         std::vector<std::unique_ptr<Statement>> program;

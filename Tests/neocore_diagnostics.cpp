@@ -50,6 +50,8 @@ void StreamedDiagnostics()
         "void A(int n=bad){}\nvoid B(){int x=unknown;}",2);
     CompareDiagnostics("missing struct name preserves following types",
         "struct {int a;};\nstruct A{int n;};\nstruct B{int x;};\nA a;\nB b;",1);
+    CompareDiagnostics("unmatched closing brace preserves following types",
+        "int F(){return 1;}}\nstruct S{int a;};\nenum E{A};\nint P(){S s=S(1);E e=E.A;return s.a;}",1);
     CompareDiagnostics("missing enum name preserves following types",
         "enum { A,B };\nstruct Good{int n;};\nGood ok;",1);
     CompareDiagnostics("duplicate function with nested syntax error",
