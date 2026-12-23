@@ -42,8 +42,9 @@ struct ModuleSourceLine
 {
     ModuleSourceName sourceName;
     int line = 1;
-    // 이 줄의 열 대응은 ModuleBundle::columns 의 [firstColumn, firstColumn + columnCount) 구간이다.
-    std::uint32_t firstColumn = 0, columnCount = 0;
+    // 첫 번째 열 대응의 바이트 위치와 항목 수. 이미지에는 기존의 세 정수 형식으로 기록한다.
+    std::uint32_t columnCount = 0;
+    std::size_t firstColumn = 0;
 };
 
 struct ModuleBundle
@@ -51,7 +52,9 @@ struct ModuleBundle
     std::string source;
     std::vector<ModuleSourceLine> lines;
     // 모든 줄의 열 대응을 줄 순서대로 이어 둔다. 줄마다 따로 할당하지 않는다.
-    std::vector<ModuleSourceColumn> columns;
+    std::vector<std::uint8_t> columns;
+    void AppendColumn(const ModuleSourceColumn& column);
+    ModuleSourceColumn ReadColumn(std::size_t& offset) const;
     std::map<std::string, std::string> symbolNames;
     // 소스에서 직접 만난 열거형만 정적 검사 단계로 넘긴다.
     std::vector<std::shared_ptr<const PreparedEnum>> usedEnums;

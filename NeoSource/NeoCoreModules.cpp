@@ -559,7 +559,7 @@ public:
                 ModuleSourceLine& line = output_.lines.back();
                 line.sourceName = unit.lineName;
                 line.line = static_cast<int>(sourceLine);
-                line.firstColumn = static_cast<std::uint32_t>(output_.columns.size());
+                line.firstColumn = output_.columns.size();
                 newLine_ = false;
                 column_ = 1;
                 mapping = true;
@@ -571,8 +571,20 @@ public:
                 location.generatedColumn = column_;
                 location.sourceColumn = sourceColumn;
                 location.fixed = fixed;
-                output_.columns.push_back(location);
-                ++output_.lines.back().columnCount;
+                // 바로 앞 구간의 변환식으로 복원되는 열은 새 항목이 필요 없다. 첫 구간의 기본값은 원본 열이다.
+                ModuleSourceLine& row = output_.lines.back();
+                bool same = !fixed && column_ == sourceColumn;
+                if (row.columnCount)
+                {
+                    same = fixed == previous_.fixed &&
+                        sourceColumn == previous_.sourceColumn + (fixed ? 0 : column_ - previous_.generatedColumn);
+                }
+                if (!same)
+                {
+                    output_.AppendColumn(location);
+                    previous_ = location;
+                    ++row.columnCount;
+                }
                 mapping = false;
             }
             // 줄 끝까지를 한 번에 붙인다.
@@ -607,14 +619,15 @@ public:
         ModuleSourceColumn column;
         column.sourceColumn = static_cast<int>(unit.input.source.size() - unit.lineStarts.back()) + 1;
         column.fixed = true;
-        line.firstColumn = static_cast<std::uint32_t>(output_.columns.size());
+        line.firstColumn = output_.columns.size();
         line.columnCount = 1;
-        output_.columns.push_back(column);
+        output_.AppendColumn(column);
         output_.lines.push_back(line);
     }
 
 private:
     ModuleBundle& output_;
+    ModuleSourceColumn previous_;
     bool newLine_ = true;
     int column_ = 1;
 };
@@ -797,7 +810,7 @@ public:
         for (std::size_t i = 0; i < units_.size(); ++i)
             lineCount += units_[i]->lineStarts.size() + units_[i]->imports.size() * 4 + 4;
         output.lines.reserve(lineCount);
-        output.columns.reserve(lineCount * 2);
+        if (units_.size() > 1) output.columns.reserve(lineCount * 10);
         for (std::size_t i = 0; i < units_.size(); ++i) units_[i]->lineName = ModuleSourceName(units_[i]->input.sourceName);
         Writer writer(output);
         Emit(0, writer);
@@ -1215,6 +1228,40 @@ std::size_t AppendCallStack(char* buffer, std::size_t capacity, std::size_t used
     return used;
 }
 
+// 대부분의 열 번호는 작다. 변환이 바뀌는 위치만 가변 길이로 보관하고 큰 열에도 기존 범위를 허용한다.
+void ModuleBundle::AppendColumn(const ModuleSourceColumn& column)
+{
+    const auto put = [&](std::uint32_t n) {
+        while (n >= 128)
+        {
+            columns.push_back(static_cast<std::uint8_t>(n | 128));
+            n >>= 7;
+        }
+        columns.push_back(static_cast<std::uint8_t>(n));
+    };
+    put(static_cast<std::uint32_t>(column.generatedColumn));
+    put(static_cast<std::uint32_t>(column.sourceColumn) * 2 + column.fixed);
+}
+
+ModuleSourceColumn ModuleBundle::ReadColumn(std::size_t& offset) const
+{
+    const auto get = [&]() -> std::uint32_t {
+        std::uint32_t value = 0;
+        for (unsigned shift = 0; ; shift += 7)
+        {
+            const std::uint8_t byte = columns.at(offset++);
+            value |= static_cast<std::uint32_t>(byte & 127) << shift;
+            if (byte < 128) return value;
+        }
+    };
+    ModuleSourceColumn result;
+    result.generatedColumn = static_cast<int>(get());
+    const std::uint32_t encoded = get();
+    result.sourceColumn = static_cast<int>(encoded >> 1);
+    result.fixed = (encoded & 1) != 0;
+    return result;
+}
+
 void ModuleBundle::Translate(Error& error) const { Translate(error, true); }
 void ModuleBundle::TranslateRuntime(Error& error) const { Translate(error, false); }
 
@@ -1292,14 +1339,13 @@ void ModuleBundle::Translate(Error& error, bool mergedLines) const
     const ModuleSourceLine& location = lines[static_cast<std::size_t>(error.line - 1)];
     error.sourceName = location.sourceName;
     error.line = location.line;
-    for (std::uint32_t i = location.columnCount; i > 0; --i)
+    const int generated = error.column;
+    std::size_t offset = location.firstColumn;
+    for (std::uint32_t i = 0; i < location.columnCount; ++i)
     {
-        const std::size_t index = static_cast<std::size_t>(location.firstColumn) + i - 1;
-        if (index >= columns.size()) continue;
-        const ModuleSourceColumn& mapping = columns[index];
-        if (error.column < mapping.generatedColumn) continue;
-        error.column = mapping.sourceColumn + (mapping.fixed ? 0 : error.column - mapping.generatedColumn);
-        break;
+        const ModuleSourceColumn mapping = ReadColumn(offset);
+        if (generated < mapping.generatedColumn) continue;
+        error.column = mapping.sourceColumn + (mapping.fixed ? 0 : generated - mapping.generatedColumn);
     }
 }
 

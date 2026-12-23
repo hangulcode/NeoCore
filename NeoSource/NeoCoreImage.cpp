@@ -427,9 +427,10 @@ void WriteMetadata(Writer& writer, const Data& data)
         writer.Text(line.sourceName);
         writer.U32(static_cast<std::uint32_t>(line.line));
         writer.Count(line.columnCount);
+        std::size_t offset = line.firstColumn;
         for (std::uint32_t i = 0; i < line.columnCount; ++i)
         {
-            const ModuleSourceColumn& column = data.bundle.columns.at(static_cast<std::size_t>(line.firstColumn) + i);
+            const ModuleSourceColumn column = data.bundle.ReadColumn(offset);
             writer.U32(static_cast<std::uint32_t>(column.generatedColumn));
             writer.U32(static_cast<std::uint32_t>(column.sourceColumn));
             writer.U32(column.fixed ? 1 : 0);
@@ -503,7 +504,7 @@ void ReadMetadata(Reader& reader, Data& data)
         else line.sourceName = ModuleSourceName(name);
         line.line = reader.Positive();
         const std::uint32_t columns = reader.Count(12);
-        line.firstColumn = static_cast<std::uint32_t>(data.bundle.columns.size());
+        line.firstColumn = data.bundle.columns.size();
         line.columnCount = columns;
         for (std::uint32_t j = 0; j < columns; ++j)
         {
@@ -511,7 +512,7 @@ void ReadMetadata(Reader& reader, Data& data)
             column.generatedColumn = reader.Positive();
             column.sourceColumn = reader.Positive();
             column.fixed = reader.Flag();
-            data.bundle.columns.push_back(column);
+            data.bundle.AppendColumn(column);
         }
         data.bundle.lines.push_back(line);
     }
