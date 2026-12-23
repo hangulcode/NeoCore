@@ -231,6 +231,13 @@ public:
     Lexer(const std::string& source, TokenTexts& texts, CommentRanges* comments = nullptr)
         : source_(source), texts_(texts), comments_(comments) {}
 
+    void ResumeAfter(const Token& token)
+    {
+        started_ = true;
+        offset_ = token.end;
+        line_ = token.line;
+        column_ = token.column + static_cast<int>(token.end - token.begin);
+    }
     std::vector<Token> Read()
     {
         std::vector<Token> tokens;
@@ -589,6 +596,24 @@ public:
         left_ -= size;
         return result;
     }
+    // 중첩 블록을 처리하는 동안 바깥 문장은 살아 있다. 그 뒤에 할당한 구간만 되돌린다.
+    struct Mark { std::size_t blocks, left; char* next; };
+    Mark Save() const { return Mark{blocks_.size(), left_, next_}; }
+    void Rewind(const Mark& mark)
+    {
+        if (!mark.blocks && !blocks_.empty())
+        {
+            blocks_.resize(1);
+            next_ = blocks_.front().get();
+            left_ = BlockSize;
+        }
+        else
+        {
+            blocks_.resize(mark.blocks);
+            next_ = mark.next;
+            left_ = mark.left;
+        }
+    }
     // 노드 앞의 머리 크기. 노드의 정렬(최대 8바이트)과 덩어리 안의 정렬을 함께 지킨다.
     enum : std::size_t { Alignment = 16 };
 
@@ -753,6 +778,7 @@ enum class StatementKind { Empty, Block, Declaration, Function, Expression, If, 
 struct Statement
 {
     StatementKind kind;
+    int deferredDepth = 0;
     Token token;
     Token name;
     TypeSyntax declared;
@@ -776,6 +802,114 @@ inline ExprExtra::ExprExtra() {}
 inline ExprExtra::~ExprExtra() {}
 
 // 파싱과 타입 검사를 분리한다. 함수 서명은 모든 본문보다 먼저 등록할 수 있다.
+struct SourcePass
+{
+    const std::string& source;
+    TokenTexts& texts;
+    struct Body { Token close; };
+    bool layoutOnly = false, vector2 = false, longVector = false, closure = false, defaults = false;
+    std::unordered_set<std::size_t> boxed;
+    std::map<std::size_t, ConstantValue> initializers;
+
+    bool CheckWrites() const { return vector2 || (closure && longVector); }
+    std::unordered_map<std::size_t, Body> blocks;
+
+    SourcePass(const std::string& s, TokenTexts& t) : source(s), texts(t) {}
+
+    // 선언 선등록에는 파일 범위의 타입 이름과 jobs만 필요하다. 본문은 위치로 찾는다.
+    std::vector<Token> Scan()
+    {
+        Lexer lexer(source, texts);
+        std::vector<Token> names;
+        std::vector<std::size_t> opens;
+        Token token;
+        bool nextName = false;
+        int parentheses = 0;
+        while (lexer.Next(token, false))
+        {
+            const char* word = source.data() + token.begin;
+            const std::size_t n = token.end - token.begin;
+            if (token.kind == TokenKind::Identifier && n > MaxEncodedBytes)
+                Fail(token, "identifier exceeds 32767 UTF-8 bytes");
+            if (token.kind == TokenKind::String && n > MaxEncodedBytes + 2)
+            {
+                token.text = texts.Intern(word, n);
+                if (DecodeStringLiteral(token).size() > MaxEncodedBytes)
+                    Fail(token, "string literal exceeds 32767 UTF-8 bytes");
+            }
+            if (opens.empty())
+            {
+                const bool keyword = token.kind == TokenKind::Identifier &&
+                    ((n == 6 && (!std::memcmp(word, "struct", 6) || !std::memcmp(word, "import", 6))) ||
+                     (n == 4 && !std::memcmp(word, "enum", 4)));
+                if (nextName || keyword)
+                {
+                    token.text = texts.Intern(word, n);
+                    names.push_back(token);
+                }
+                nextName = keyword;
+            }
+            if (opens.empty() && n == 1)
+            {
+                if (*word == '(') ++parentheses;
+                if (*word == ')') --parentheses;
+                if (*word == '=' && parentheses > 0) defaults = true;
+            }
+            if (n == 2 && word[0] == 'f' && word[1] == 'n') closure = true;
+            if (n == 7 && !std::memcmp(word, "Vector", 6))
+            {
+                if (word[6] == '2') vector2 = true;
+                if (word[6] == '3' || word[6] == '4') longVector = true;
+            }
+            if (n == 10 && !std::memcmp(word, "Quaternion", 10)) longVector = true;
+            if (n == 1 && *word == '{') opens.push_back(token.begin);
+            if (n == 1 && *word == '}' && !opens.empty())
+            {
+                const std::size_t open = opens.back();
+                opens.pop_back();
+                blocks.emplace(open, Body{token});
+            }
+        }
+        names.push_back(token);
+        return names;
+    }
+};
+
+// 원본을 빌려 필요한 토큰까지만 읽는다. 타입 인자 끝의 >> 분할은 이 버퍼에만 적용한다.
+struct TokenWindow
+{
+    Lexer lexer;
+    // 토큰을 하나씩 할당하지 않는다. 앞을 더 읽어도 이미 빌려 준 토큰의 주소는 바뀌지 않는다.
+    enum : std::size_t { Page = 64 };
+    std::vector<std::unique_ptr<Token[]>> pages;
+    std::size_t size = 0;
+    explicit TokenWindow(SourcePass& pass) : lexer(pass.source, pass.texts) {}
+    Token& Item(std::size_t index) { return pages[index / Page][index % Page]; }
+    Token& At(std::size_t index)
+    {
+        while (size <= index)
+        {
+            if (size && Item(size - 1).kind == TokenKind::End) return Item(size - 1);
+            if (size / Page == pages.size()) pages.push_back(std::unique_ptr<Token[]>(new Token[Page]));
+            lexer.Next(Item(size++), true);
+        }
+        return Item(index);
+    }
+    void SkipBody(std::size_t position, const Token& close)
+    {
+        // 바깥 문장이 끝난 위치는 여는 괄호가 아닌 닫는 괄호 뒤다. 미리 읽은 토큰도 함께 버린다.
+        size = position;
+        Item(position - 1) = close;
+        lexer.ResumeAfter(close);
+    }
+    void Consume(std::size_t count)
+    {
+        assert(count <= size);
+        size -= count;
+        for (std::size_t i = 0; i < size; ++i) Item(i) = Item(count + i);
+    }
+};
+
 class Parser
 {
 public:
@@ -802,7 +936,7 @@ public:
         return value;
     }
 
-    std::vector<std::unique_ptr<Statement>> Read()
+    std::vector<std::unique_ptr<Statement>> Read(SourcePass* pass = nullptr)
     {
         // 이름을 먼저 등록하여 뒤에서 정의된 구조체·열거형도 필드·함수 서명에서 찾는다.
         int braces = 0;
@@ -833,11 +967,74 @@ public:
             else if (tokens_[i].text == "}") --braces;
         }
         std::vector<std::unique_ptr<Statement>> program;
-        while (Peek().kind != TokenKind::End) program.push_back(ReadStatement(true));
+        if (pass)
+        {
+            pass_ = pass;
+            window_.reset(new TokenWindow(*pass));
+            std::vector<Token>().swap(tokens_);
+        }
+        while (Peek().kind != TokenKind::End)
+        {
+            program.push_back(ReadStatement(true));
+            if (window_) Consume();
+        }
         return program;
     }
 
+    static void UpdateHeight(Statement& statement)
+    {
+        // else if 연쇄는 파서처럼 반복해서 처리한다.
+        std::vector<Statement*> chain;
+        Statement* node = &statement;
+        for (;;)
+        {
+            if (node->deferredDepth) break;
+            const bool more = node->kind == StatementKind::If && node->children.size() == 2 &&
+                node->children.back()->kind == StatementKind::If;
+            for (std::size_t i = 0; i < node->children.size() - (more ? 1 : 0); ++i)
+                if (!node->children[i]->children.empty()) UpdateHeight(*node->children[i]);
+            if (!more) { MeasureStatement(*node); break; }
+            chain.push_back(node);
+            node = node->children.back().get();
+        }
+        for (auto it = chain.rbegin(); it != chain.rend(); ++it) MeasureStatement(**it);
+    }
+
+    void StartBody(SourcePass& pass, const Token& open, int depth)
+    {
+        depth_ = depth;
+        bodyPass_ = &pass;
+        window_.reset(new TokenWindow(pass));
+        window_->lexer.ResumeAfter(open);
+    }
+
+    std::unique_ptr<Statement> NextStatement(std::size_t& end)
+    {
+        if (At("}")) return {};
+        if (Peek().kind == TokenKind::End) Fail(Peek(), "expected '}'");
+        auto statement = ReadStatement(false);
+        end = window_->Item(position_ - 1).end;
+        Consume();
+        return statement;
+    }
+
 private:
+    SourcePass* pass_ = nullptr;
+    SourcePass* bodyPass_ = nullptr;
+    // 람다 캡처와 foreach의 행 대여 판단은 해당 문장의 자식들을 함께 검사한다.
+    struct WholeStatement
+    {
+        SourcePass*& active;
+        SourcePass* saved;
+        explicit WholeStatement(SourcePass*& p) : active(p), saved(p) { active = nullptr; }
+        ~WholeStatement() { active = saved; }
+    };
+    std::unique_ptr<TokenWindow> window_;
+    void Consume()
+    {
+        window_->Consume(position_);
+        position_ = 0;
+    }
     std::vector<Token> tokens_;
     TypeRegistry& types_;
     std::size_t position_ = 0;
@@ -877,19 +1074,22 @@ private:
         ReportParseError(error); depth_ = depth;
         int braces = 0, parentheses = 0, brackets = 0;
         // if 문은 이어진 else 가지까지가 한 문장이다. 가지 하나에서 끊으면 남은 else 가 문장마다 오류를 낸다.
-        const bool conditional = tokens_[first].text == "if";
+        const auto token = [&](std::size_t index) -> const Token& {
+            return window_ ? window_->At(index) : tokens_[std::min(index, tokens_.size() - 1)];
+        };
+        const bool conditional = token(first).text == "if";
         std::size_t next = first;
-        for (; next + 1 < tokens_.size(); ++next)
+        for (; token(next).kind != TokenKind::End; ++next)
         {
-            const std::string& text = tokens_[next].text;
+            const std::string& text = token(next).text;
             if (text == "{") ++braces;
             else if (text == "}")
             {
                 if (braces == 0) break;
                 if (--braces == 0 && parentheses == 0 && brackets == 0)
                 {
-                    if (conditional && tokens_[next + 1].text == "else") continue;
-                    ++next; if (tokens_[next].text == ";") ++next; break;
+                    if (conditional && token(next + 1).text == "else") continue;
+                    ++next; if (token(next).text == ";") ++next; break;
                 }
             }
             else if (text == "(") ++parentheses;
@@ -898,13 +1098,13 @@ private:
             else if (text == "]") { if (brackets > 0) --brackets; }
             else if (text == ";" && braces == 0 && parentheses == 0 && brackets == 0)
             {
-                if (conditional && tokens_[next + 1].text == "else") continue;
+                if (conditional && token(next + 1).text == "else") continue;
                 ++next; break;
             }
         }
         position_ = next;
         if (topLevel && position_ == first && Peek().kind != TokenKind::End) ++position_;
-        std::unique_ptr<Statement> empty(new (arena_) Statement(StatementKind::Empty, tokens_[first]));
+        std::unique_ptr<Statement> empty(new (arena_) Statement(StatementKind::Empty, token(first)));
         empty->invalid = true;
         // 본문이 미완성인 단일 문장도 마지막 삽입 위치를 감싸야 반복 변수가 보인다.
         empty->end = Peek().begin + (EditorEnd() || (mode_ == Mode::Editor && At("}")) ? 1 : 0);
@@ -933,9 +1133,12 @@ private:
         ~Depth() { --value; }
     };
 
-    const Token& Peek(std::size_t ahead = 0) const { return tokens_[std::min(position_ + ahead, tokens_.size() - 1)]; }
+    const Token& Peek(std::size_t ahead = 0) const
+    {
+        return window_ ? window_->At(position_ + ahead) : tokens_[std::min(position_ + ahead, tokens_.size() - 1)];
+    }
     bool At(const char* text) const { return Peek().text == text; }
-    Token Take() { return tokens_[position_++]; }
+    Token Take() { Token token = Peek(); ++position_; return token; }
     bool Accept(const char* text) { if (!At(text)) return false; ++position_; return true; }
     Token Expect(const char* text)
     {
@@ -978,7 +1181,7 @@ private:
             static const std::string closing(">");
             Token first = Peek();
             first.text = InternedText::Borrow(closing); --first.end;
-            Token& second = tokens_[position_];
+            Token& second = window_ ? window_->At(position_) : tokens_[position_];
             second.text = InternedText::Borrow(closing); ++second.begin; ++second.column;
             return first;
         }
@@ -1204,6 +1407,17 @@ private:
         if (Accept("{"))
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Block, at));
+            if (bodyPass_)
+            {
+                const auto found = bodyPass_->blocks.find(at.begin);
+                if (found != bodyPass_->blocks.end())
+                {
+                    s->deferredDepth = depth_;
+                    s->end = found->second.close.end;
+                    window_->SkipBody(position_, found->second.close);
+                    return s;
+                }
+            }
             while (!At("}"))
             {
                 if (Peek().kind == TokenKind::End)
@@ -1327,6 +1541,7 @@ private:
         }
         if (Accept("foreach"))
         {
+            WholeStatement whole(bodyPass_);
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Foreach, at));
             Expect("(");
             do { Parameter p; p.type = ParseType(); p.name = DeclarationName(); s->parameters.push_back(p); } while (Accept(","));
@@ -1405,6 +1620,17 @@ private:
                 }
                 Expect(")");
                 if (!At("{")) Fail(Peek(), "a function definition requires a body");
+                if (pass_ && pass_->blocks.count(Peek().begin))
+                {
+                    const Token open = Take();
+                    const SourcePass::Body& body = pass_->blocks.at(open.begin);
+                    std::unique_ptr<Statement> block(new (arena_) Statement(StatementKind::Block, open));
+                    block->end = body.close.end;
+                    block->deferredDepth = depth_ + 1;
+                    s->children.push_back(std::move(block));
+                    window_->SkipBody(position_, body.close);
+                    return s;
+                }
                 s->children.push_back(ReadStatement(false));
             }
             else
@@ -1546,6 +1772,7 @@ private:
             } while (Accept(","));
             Expect(")"); Expect("->"); function.declared = ParseType();
             if (!At("{")) Fail(Peek(), "an anonymous function requires a body");
+            WholeStatement whole(bodyPass_);
             function.children.push_back(ReadStatement(false));
             result->end = function.children.back()->end;
             function.end = result->end;
@@ -1980,12 +2207,14 @@ public:
     }
 
     void Check(std::vector<std::unique_ptr<Statement>>& program, const std::vector<StaticDefineReplacement>& replacements,
-        bool streamBodies = false)
+        SourcePass* pass = nullptr)
     {
-        if (streamBodies)
+        pass_ = pass;
+        if (pass_ && !pass_->layoutOnly)
         {
             stream_ = std::make_shared<StatementStream>();
             result_.typedIR.stream = stream_;
+            result_.loweredSource.reserve(source_.size() / 2);
         }
         for (const auto& node : program)
         {
@@ -2070,10 +2299,40 @@ public:
         for (const auto& node : program)
         {
             bindingDeclaration_ = node->kind == StatementKind::Expression && node->expressions.size() == 1 ? node->expressions[0].get() : nullptr;
+            const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size(), firstDefault = defaultCalls_.size();
+            const std::size_t locals = symbols_.size(), lambdas = lambdas_.size();
             if (!node->invalid) RecoverStatement(*node);
+            if (pass_ && pass_->layoutOnly)
+            {
+                roots_.clear();
+                returns_.clear();
+                defaultCalls_.clear();
+                edits_.clear();
+            }
+            else if (pass_ && result_.diagnostics.empty())
+            {
+                FinishStorage();
+                if (defaultCalls_.size() == firstDefault)
+                {
+                    EmitChecked(firstRoot, firstReturn);
+                    if (node->kind == StatementKind::Function && lambdas == lambdas_.size())
+                    {
+                        // 닫힌 함수의 심볼은 IR 저장 번호와 디버그 이름만 남긴다.
+                        retired_ += symbols_.size() - locals;
+                        while (symbols_.size() > locals) symbols_.pop_back();
+                        stored_ = locals;
+                    }
+                }
+            }
         }
         bindingDeclaration_ = nullptr;
         if (!result_.diagnostics.empty()) return;
+        if (pass_ && pass_->layoutOnly)
+        {
+            for (const auto& symbol : symbols_)
+                if (symbol.boxed) pass_->boxed.insert(symbol.name.begin);
+            return;
+        }
         // 뒤에 선언된 함수도 기본값 검사가 끝난 뒤 인자를 완성한다. VM에는 완성된 호출만 넘긴다.
         for (const auto& pending : defaultCalls_)
         {
@@ -2102,7 +2361,9 @@ public:
             edits_.push_back(Edit(replacement.begin, replacement.end, replacement.text));
         EmitChecked(0, 0);
         if (stream_) stream_->Flush(result_.typedIR, true);
-        result_.loweredSource = Lower();
+        result_.loweredSource += ApplyEdits(written_, source_.size(), result_.loweredSource.size());
+        // 이미 내보낸 구간의 람다 본문 변경만 도우미 생성까지 남긴다.
+        for (auto& edit : lambdaEdits_) edits_.push_back(std::move(edit));
         const std::string helpers = Helpers();
         assert(pendingCollectionCalls_.empty());
         // 생성 도우미도 함수 번호를 쓰고, 람다는 팩토리 외에 본문 번호가 하나 더 필요하다.
@@ -2135,7 +2396,34 @@ public:
     }
 
 private:
+    SourcePass* pass_ = nullptr;
     std::shared_ptr<StatementStream> stream_;
+    std::size_t written_ = 0, stored_ = 0, retired_ = 0;
+    std::size_t savedLambdas_ = 0;
+    std::vector<Edit> lambdaEdits_;
+
+    void WriteThrough(std::size_t end)
+    {
+        result_.loweredSource += ApplyEdits(written_, end, result_.loweredSource.size());
+        written_ = end;
+        if (savedLambdas_ != lambdas_.size())
+        {
+            for (auto& edit : edits_)
+                for (std::size_t i = savedLambdas_; i < lambdas_.size(); ++i)
+                {
+                    const auto& body = *lambdas_[i]->Rare().lambda->children[0];
+                    if (edit.begin < body.token.begin || edit.end > body.end) continue;
+                    lambdaEdits_.push_back(std::move(edit));
+                    break;
+                }
+            savedLambdas_ = lambdas_.size();
+        }
+        edits_.clear();
+    }
+
+    NodeArena statementArena_;
+    std::vector<std::unique_ptr<Statement>> pendingStatements_;
+
     void EmitChecked(std::size_t firstRoot, std::size_t firstReturn)
     {
         for (std::size_t i = firstRoot; i < roots_.size(); ++i)
@@ -2167,6 +2455,61 @@ private:
         }
         roots_.resize(firstRoot);
         returns_.resize(firstReturn);
+    }
+
+    // 서명 수집 때 건너뛴 본문을 다시 연다. 매 문장은 기존 문법·타입·제어 흐름 검사를 그대로 거친다.
+    int CheckBody(Statement& body)
+    {
+        edits_.emplace_back(body.token);
+        scopes_.Push();
+        int flow = FallsThrough;
+        Parser parser({}, types_, recovery_, &statementArena_);
+        parser.StartBody(*pass_, body.token, body.deferredDepth);
+        std::size_t end = 0;
+        for (;;)
+        {
+            const NodeArena::Mark mark = statementArena_.Save();
+            auto statement = parser.NextStatement(end);
+            if (!statement) break;
+            const std::size_t held = pendingStatements_.size();
+            const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size(), firstDefault = defaultCalls_.size();
+            const std::size_t lambdaCount = lambdas_.size();
+            const int next = RecoverStatement(*statement);
+            if (!statement->children.empty()) Parser::UpdateHeight(*statement);
+            body.height = std::max(body.height, statement->height + 1);
+            if (body.height > MaxStatementHeight) Fail(body.token, "source nesting exceeds compiler limit");
+            if (flow & FallsThrough) flow = (flow & ~FallsThrough) | next;
+            if (pass_->layoutOnly)
+            {
+                roots_.clear();
+                returns_.clear();
+                defaultCalls_.clear();
+                edits_.clear();
+                lambdas_.clear();
+            }
+            else if (result_.diagnostics.empty())
+            {
+                FinishStorage();
+                if (defaultCalls_.size() != firstDefault)
+                {
+                    // 뒤의 선언에서 기본 인자의 값을 알 수 있다. 그 호출을 포함한 문장만 보류한다.
+                    pendingStatements_.push_back(std::move(statement));
+                    continue;
+                }
+                EmitChecked(firstRoot, firstReturn);
+                // 식 트리는 매번 놓고 작은 소스 치환 목록만 모아 정렬한다.
+                if (body.deferredDepth == 2 && edits_.size() >= 128 && defaultCalls_.empty()) WriteThrough(end);
+                if (lambdaCount != lambdas_.size())
+                {
+                    pendingStatements_.push_back(std::move(statement));
+                    continue;
+                }
+            }
+            statement.reset();
+            if (held == pendingStatements_.size()) statementArena_.Rewind(mark);
+        }
+        scopes_.Pop();
+        return flow;
     }
 
     std::map<std::string, Statement*> functionDeclarations_;
@@ -2477,7 +2820,7 @@ private:
             if (property.kind == ExprKind::Name)
             {
                 symbol->vectorWrite = true;
-                symbol->boxed = symbol->captured || VectorSize(property.type) == 2;
+                symbol->boxed = symbol->boxed || symbol->captured || VectorSize(property.type) == 2;
                 property.cellStorage = true;
             }
         }
@@ -2653,7 +2996,8 @@ private:
         symbols_.push_back(Symbol(type, constant, name));
         Symbol& symbol = symbols_.back();
         symbol.fileGlobal = scopes_.size() == 1 && !parameter;
-        symbol.backendName = scopes_.size() == 1 ? name.text : internalPrefix_ + std::to_string(symbols_.size());
+        if (pass_ && !pass_->boxed.empty()) symbol.boxed = pass_->boxed.count(name.begin) != 0;
+        symbol.backendName = scopes_.size() == 1 ? name.text : internalPrefix_ + std::to_string(retired_ + symbols_.size());
         symbol.parameter = parameter;
         symbol.functionDepth = functionDepth_;
         scopes_.Insert(name.text, &symbol);
@@ -2663,8 +3007,9 @@ private:
     // 벡터 성분 쓰기의 내부 저장 셀과 기본 초기값만 준비한다. 구조체 필드는 직접 저장한다.
     void FinishStorage()
     {
-        for (Symbol& symbol : symbols_)
+        while (stored_ < symbols_.size())
         {
+            Symbol& symbol = symbols_[stored_++];
             const bool boxedInput = symbol.boxed && (symbol.parameter || symbol.foreachVariable);
             if (!symbol.constant)
             {
@@ -3343,7 +3688,18 @@ private:
             while (minimum && declaration->parameters[minimum - 1].initializer) --minimum;
             if (count < minimum || count > declaration->parameters.size())
                 Fail(callee.token, "function argument count does not match its declaration");
-            if (count < declaration->parameters.size()) defaultCalls_.push_back(std::make_pair(&expression, declaration));
+            if (count < declaration->parameters.size())
+            {
+                if (pass_ && !pass_->layoutOnly && !pass_->initializers.empty())
+                {
+                    for (std::size_t i = count; i < declaration->parameters.size(); ++i)
+                    {
+                        const Parameter& parameter = declaration->parameters[i];
+                        AppendDefault(expression, parameter.type.type, pass_->initializers.at(parameter.name.begin));
+                    }
+                }
+                else defaultCalls_.push_back(std::make_pair(&expression, declaration));
+            }
             for (std::size_t i = 0; i < count; ++i)
             {
                 const TypeId parameter = function->second.parameterTypes[i];
@@ -4236,6 +4592,7 @@ private:
     int CheckStatement(Statement& statement)
     {
         // 분기 거리와 파서 깊이는 명령을 생성할 때 확정된다. 변환으로 열이 바뀌기 전의 문장을 남긴다.
+        if (statement.deferredDepth) return CheckBody(statement);
         edits_.emplace_back(statement.token);
         if (statement.isPublic && !privateEnums_.empty() && statement.kind != StatementKind::Enum)
         {
@@ -4298,6 +4655,8 @@ private:
             {
                 if (!parameter.initializer) continue;
                 CheckDefault(*parameter.initializer, parameter.type.type);
+                if (pass_ && pass_->layoutOnly)
+                    pass_->initializers.emplace(parameter.name.begin, *parameter.initializer->evaluatedConstant);
                 edits_.push_back(Edit(parameter.name.end, parameter.initializer->end,
                     Lines(parameter.name.end, parameter.initializer->end)));
             }
@@ -4316,7 +4675,11 @@ private:
                 ReplaceType(parameter.type, "var");
             }
             const std::size_t errorsBeforeBody = result_.diagnostics.size();
-            const int flow = CheckStatement(*statement.children[0]);
+            Statement& body = *statement.children[0];
+            const bool deferred = body.deferredDepth != 0;
+            const int flow = pass_ && pass_->layoutOnly && !pass_->CheckWrites() ? Returns
+                : deferred ? CheckBody(body) : CheckStatement(body);
+            if (deferred && body.height >= MaxStatementHeight) Fail(statement.token, "source nesting exceeds compiler limit");
             scopes_.Pop();
             --functionDepth_;
             if (result_.diagnostics.size() == errorsBeforeBody && returnType_ != types_.Void() && (flow & FallsThrough))
@@ -5641,6 +6004,7 @@ private:
     std::string ApplyEdits(std::size_t begin, std::size_t end, std::size_t base = 0) const
     {
         std::vector<const Edit*> selected;
+        if (begin == written_) selected.reserve(edits_.size());
         for (const Edit& edit : edits_)
             if (edit.begin >= begin && edit.end <= end) selected.push_back(&edit);
         std::stable_sort(selected.begin(), selected.end(), [](const Edit* a, const Edit* b)
@@ -5675,7 +6039,6 @@ private:
         return output;
     }
 
-    std::string Lower() const { return ApplyEdits(0, source_.size()); }
 };
 
 ConstantValue EvaluateApiDefault(const TypeRegistry& types, TypeId type, const std::string& text)
@@ -5960,20 +6323,54 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
         std::vector<StaticDefineReplacement> replacements;
         if (defines && !ExpandStaticDefines(source, *defines, replacements, result.errorMessage, result.errorLine, result.errorColumn))
             return false;
-        std::vector<Token> tokens = Lexer(source, texts).Read();
-        ApplyDefineTokens(tokens, replacements, texts);
-        // 이스케이프는 디코딩한 뒤의 UTF-8 바이트로 센다. 짧은 리터럴은 다시 읽지 않는다.
-        for (const Token& token : tokens)
+        // 런타임은 모듈 병합 시 define을 처리했다. 원본 IR을 수정하는 도구는 전체 노드를 요청할 수 있다.
+        SourcePass pass(source, texts);
+        SourcePass* streaming = streamBodies && !unusedWarnings && !scriptHost && replacements.empty() ? &pass : nullptr;
+        std::vector<Token> tokens;
+        if (streaming)
         {
-            if (token.kind == TokenKind::String && token.text.size() > MaxEncodedBytes + 2 &&
-                DecodeStringLiteral(token).size() > MaxEncodedBytes)
-                Fail(token, "string literal exceeds 32767 UTF-8 bytes");
-            if (token.kind == TokenKind::Identifier && token.text.size() > MaxEncodedBytes)
-                Fail(token, "identifier exceeds 32767 UTF-8 bytes");
+            tokens = pass.Scan();
+            // 뒤의 성분 쓰기와 캡처가 선언의 저장 방식을 바꿀 수 있다. 이러한 타입이 있을 때만
+            // 선언 단계에서 쓰기를 조사한다. 기본값은 선언 위치의 상수와 함께 한 번 확정한다.
+            if (pass.CheckWrites() || pass.defaults)
+            {
+                StaticCompileResult layout;
+                layout.types = result.types;
+                Recovery diagnostics(layout, diagnosticLimit);
+                NodeArena scratch;
+                pass.layoutOnly = true;
+                try
+                {
+                    auto headers = Parser(tokens, layout.types, &diagnostics, &scratch).Read(&pass);
+                    Checker layoutChecker(source, layout, hostSchema, &diagnostics, scriptHost, implementationSource);
+                    layoutChecker.Check(headers, replacements, &pass);
+                }
+                catch (const DiagnosticLimit&) { result.diagnosticsTruncated = true; }
+                pass.layoutOnly = false;
+                if (!layout.diagnostics.empty())
+                {
+                    result.diagnostics.swap(layout.diagnostics);
+                    throw DiagnosticLimit();
+                }
+            }
         }
-        std::vector<std::unique_ptr<Statement>> program = Parser(std::move(tokens), result.types, &recovery, &nodes).Read();
+        else
+        {
+            tokens = Lexer(source, texts).Read();
+            ApplyDefineTokens(tokens, replacements, texts);
+            // 이스케이프는 디코딩한 뒤의 UTF-8 바이트로 센다. 짧은 리터럴은 다시 읽지 않는다.
+            for (const Token& token : tokens)
+            {
+                if (token.kind == TokenKind::String && token.text.size() > MaxEncodedBytes + 2 &&
+                    DecodeStringLiteral(token).size() > MaxEncodedBytes)
+                    Fail(token, "string literal exceeds 32767 UTF-8 bytes");
+                if (token.kind == TokenKind::Identifier && token.text.size() > MaxEncodedBytes)
+                    Fail(token, "identifier exceeds 32767 UTF-8 bytes");
+            }
+        }
+        auto program = Parser(std::move(tokens), result.types, &recovery, &nodes).Read(streaming);
         Checker checker(source, result, hostSchema, &recovery, scriptHost, implementationSource);
-        checker.Check(program, replacements, streamBodies);
+        checker.Check(program, replacements, streaming);
         result.success = result.diagnostics.empty();
         if (result.success)
         {
