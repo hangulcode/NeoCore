@@ -457,6 +457,11 @@ The runtime checks syntax again one statement at a time only when the
 limit is reached. If a malformed switch label interrupts parsing, earlier
 clause bodies still receive syntax checks.
 
+For named functions and lambdas, the compiler skips the missing-return
+diagnostic if the parser recovered a broken statement in the body or the
+checker reported an error while checking it. A diagnostic in an earlier
+function does not disable return checks in later functions.
+
 Frontend diagnostics identify the original source line and column in every mode.
 The CLI omits debug metadata by default; use `neocore --debug --file source.nc` for
 runtime source-line information. The compiler tracks the original positions of

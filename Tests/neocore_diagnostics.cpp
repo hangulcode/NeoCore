@@ -116,6 +116,16 @@ void FunctionSyntaxDiagnostics()
 void LambdaDiagnostics()
 {
     const std::string grade = "fn(int)->int grade=fn(int score)->int{\n";
+    const std::string broken = grade+"return score+;\n};\n";
+    CompareDiagnostics("incomplete lambda return reports only the syntax error",
+        broken,1,100,nullptr,{2});
+    CompareDiagnostics("a lambda parsed within a streamed statement keeps later errors",
+        "void F(){\n"+broken+"int x=unknown;\n}",2,2,nullptr,{3,5});
+    CompareDiagnostics("a broken lambda does not hide a missing return in the next lambda",
+        broken+"fn()->int other=fn()->int{};",2,100,nullptr,{2,4});
+    CompareDiagnostics("a nested lambda keeps its own syntax diagnostic",
+        "fn()->int outer=fn()->int{\n"+broken+"return 0;};",1,100,nullptr,{3});
+
     const std::string condition = "if(score>bad){return 1;}else{return 2;}\n";
     const std::string selector = "switch(bad){case 1:return 1;default:return 2;}\n";
     CompareDiagnostics("lambda condition reports only the unknown name",
@@ -128,7 +138,10 @@ void LambdaDiagnostics()
         "int x=missing;\n"+grade+"if(score>0)return 1;};",2,100,nullptr,{1,2});
 
     NeoCore::Error error;
-    auto program=NeoCore::Program::Compile(grade+condition+"};",error);
+    auto program=NeoCore::Program::Compile(broken,error);
+    Check(!program && error.diagnostics.size()==1 && error.line==2 && error.message=="expected an expression",
+        "the incomplete return is the primary lambda diagnostic");
+    program=NeoCore::Program::Compile(grade+condition+"};",error);
     Check(!program && error.diagnostics.size()==1 && error.line==2 && error.message=="unknown variable 'bad'",
         "the unknown name is the primary lambda diagnostic");
     program=NeoCore::Program::Compile(grade+"if(score>0)return 1;};",error);

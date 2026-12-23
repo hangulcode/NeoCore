@@ -1878,7 +1878,7 @@ private:
             Expect(")"); Expect("->"); function.declared = ParseType();
             if (!At("{")) Fail(Peek(), "an anonymous function requires a body");
             WholeStatement whole(bodyPass_);
-            function.children.push_back(ReadStatement(false));
+            ReadFunctionBody(function);
             result->end = function.children.back()->end;
             function.end = result->end;
             // 본문 안의 식도 이 람다를 지나 재귀하므로 높이를 이어서 센다.

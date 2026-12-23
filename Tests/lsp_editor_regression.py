@@ -89,6 +89,8 @@ def check_incomplete_return(client, uri):
     assert errors() == []
     change_source(client, uri, "int Add(int a, int b) {}")
     assert errors() == [(0, "not all paths return a value")]
+    change_source(client, uri, "fn(int)->int grade = fn(int score)->int {\n    return score + ;\n};")
+    assert errors() == [(1, "expected an expression")]
 
 
 def check_discarded_branches(client, uri):
