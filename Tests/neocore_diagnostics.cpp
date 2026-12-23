@@ -3,6 +3,7 @@
 #include "NeoCoreHostSchema.h"
 #include <cstdio>
 #include <set>
+#include <vector>
 
 namespace
 {
@@ -11,7 +12,8 @@ void Check(bool condition,const std::string& label)
 {++checks;if(!condition){++failures;std::fprintf(stderr,"FAIL: %s\n",label.c_str());}}
 
 void CompareDiagnostics(const std::string& label, const std::string& source, std::size_t expected,
-    std::size_t limit=100, const NeoCore::HostSchema* schema=nullptr)
+    std::size_t limit=100, const NeoCore::HostSchema* schema=nullptr,
+    const std::vector<int>& lines={})
 {
     using namespace NeoCore;
     StaticCompileResult editor, runtime;
@@ -24,7 +26,8 @@ void CompareDiagnostics(const std::string& label, const std::string& source, std
     {
         const auto& a=editor.diagnostics[i];
         const auto& b=runtime.diagnostics[i];
-        same = a.line==b.line && a.column==b.column && a.message==b.message;
+        same = a.line==b.line && a.column==b.column && a.message==b.message &&
+            (lines.empty() || (lines.size()==expected && b.line==lines[i]));
     }
     Check(same && runtime.errorMessage==editor.errorMessage && runtime.errorLine==editor.errorLine &&
         runtime.errorColumn==editor.errorColumn && runtime.loweredSource.empty() &&
@@ -99,6 +102,20 @@ void TargetDiagnostics()
         "target Item;\ntarget Rock;\nvoid F(){\nint x=unknown;\n}",2,100,&schema);
     CompareDiagnostics("invalid target does not report members of this",
         "target Wrong;\nvoid F(){\nint a=this.Weight;\nif(this.Weight>1){\nint x=;\n}\n}",2,100,&schema);
+    const std::string returns = "target Wrong;\nint F(){if(this==null)return 1;else return 2;}";
+    CompareDiagnostics("invalid target does not invent missing returns",returns,1,100,&schema,{1});
+    CompareDiagnostics("dependent control flow does not consume the diagnostic limit",
+        returns+"\nint x=unknown;",2,2,&schema,{1,3});
+    CompareDiagnostics("invalid target in a returning lambda",
+        "target Wrong;\nvoid F(){fn()->int f=fn()->int{if(this.Weight>0)return 1;else return 2;};}",
+        1,100,&schema,{1});
+    CompareDiagnostics("invalid target in a returning switch",
+        "target Wrong;\nint F(){switch(this.Weight){case 1:return 1;default:return 2;}}",
+        1,100,&schema,{1});
+    CompareDiagnostics("invalid target keeps an unrelated missing return",
+        returns+"\nint G(){int v=1;}",2,100,&schema,{1,3});
+    CompareDiagnostics("invalid target without this does not flood the limit",
+        "target Wrong;\nvoid F(){int a=this.x;int b=this.y;}\nint z=unknown;",2,2,nullptr,{1,3});
     CompareDiagnostics("valid target still checks members of this",
         "target Rock;\nvoid F(){\nint a=this.Weight;\n}",1,100,&schema);
     CompareDiagnostics("diagnostic limit at an invalid target",

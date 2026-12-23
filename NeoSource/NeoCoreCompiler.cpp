@@ -2269,7 +2269,6 @@ public:
             result_.typedIR.stream = stream_;
             result_.loweredSource.reserve(source_.size() / 2);
         }
-        bool invalidTarget = false;
         for (const auto& node : program)
         {
             if (node->kind != StatementKind::Empty || node->token.text != "target" || node->invalid) continue;
@@ -2285,7 +2284,7 @@ public:
             {
                 if (!recovery_) throw;
                 recovery_->Add(error);
-                invalidTarget = true;
+                invalidTarget_ = true;
                 continue;
             }
             result_.hostTarget = target;
@@ -2308,7 +2307,7 @@ public:
                 symbol.hostGlobal = true;
                 symbol.hostGlobalIndex = i;
                 // target이 잘못되면 this의 타입을 알 수 없다. 멤버 접근마다 딸린 오류를 내지 않는다.
-                symbol.invalid = invalidTarget && global.name == "this";
+                symbol.invalid = invalidTarget_ && global.name == "this";
                 scopes_.Insert(global.name, &symbol);
             }
         }
@@ -2670,6 +2669,7 @@ private:
     StaticCompileResult& result_;
     TypeRegistry& types_;
     const HostSchema* hostSchema_;
+    bool invalidTarget_ = false;
     Recovery* recovery_;
     const ScriptHostCompileConfig* scriptHost_;
     std::function<bool(int)> implementationSource_;
@@ -4025,7 +4025,11 @@ private:
         if (!symbol)
         {
             const auto function = functions_.find(expression.op);
-            if (function == functions_.end()) Fail(expression.token, "unknown variable '" + types_.DiagnosticIdentifier(expression.op) + "'");
+            if (function == functions_.end())
+            {
+                if (invalidTarget_ && expression.op == "this") throw DependentDiagnostic();
+                Fail(expression.token, "unknown variable '" + types_.DiagnosticIdentifier(expression.op) + "'");
+            }
             expression.type = types_.FunctionOf(function->second.returnType, function->second.parameterTypes);
             expression.callName = expression.op;
             RecordScriptCall(expression.token, expression.op);
@@ -4644,9 +4648,16 @@ private:
         const bool constant = checkingConstant_;
         const std::string* const function = currentFunction_;
         const std::size_t chain = chainNodes_.size();
+        int flow = statement.kind == StatementKind::Return ? Returns : FallsThrough;
         try { return CheckStatement(statement); }
         catch (const Diagnostic& error) { if (!recovery_) throw; recovery_->Add(error); }
-        catch (const DependentDiagnostic&) { if (!recovery_) throw; }
+        catch (const DependentDiagnostic&)
+        {
+            if (!recovery_) throw;
+            // 조건이나 레이블을 검사하지 못한 분기에는 확인된 후속 경로가 없다.
+            // 바깥 분기의 실제 누락 경로는 그대로 남기고 여기서 반환 오류를 덧붙이지 않는다.
+            if (statement.kind == StatementKind::If || statement.kind == StatementKind::Switch) flow = 0;
+        }
         scopes_.Resize(scopes); activeLambdas_.resize(lambdas);
         chainNodes_.resize(chain); checkedOperand_ = nullptr;
         returnType_ = resultType; loopDepth_ = loops; switchDepth_ = switches; functionDepth_ = functions;
@@ -4657,7 +4668,7 @@ private:
             try { Define(statement.name, statement.declared.type, false).invalid = true; }
             catch (const Diagnostic&) {}
         }
-        return statement.kind == StatementKind::Return ? Returns : FallsThrough;
+        return flow;
     }
 
     void CheckEnum(Statement& statement)
