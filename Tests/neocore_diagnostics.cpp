@@ -1,5 +1,6 @@
 #include "NeoCore.h"
 #include "NeoCoreCompiler.h"
+#include "NeoCoreHostSchema.h"
 #include <cstdio>
 #include <set>
 
@@ -10,12 +11,12 @@ void Check(bool condition,const std::string& label)
 {++checks;if(!condition){++failures;std::fprintf(stderr,"FAIL: %s\n",label.c_str());}}
 
 void CompareDiagnostics(const std::string& label, const std::string& source, std::size_t expected,
-    std::size_t limit=100)
+    std::size_t limit=100, const NeoCore::HostSchema* schema=nullptr)
 {
     using namespace NeoCore;
     StaticCompileResult editor, runtime;
-    const bool full = CompileStaticSource(source,editor,nullptr,nullptr,limit);
-    const bool streamed = CompileStaticSource(source,runtime,nullptr,nullptr,limit,nullptr,{},
+    const bool full = CompileStaticSource(source,editor,schema,nullptr,limit);
+    const bool streamed = CompileStaticSource(source,runtime,schema,nullptr,limit,nullptr,{},
         nullptr,nullptr,nullptr,true);
     bool same = !full && !streamed && editor.diagnostics.size()==expected &&
         runtime.diagnostics.size()==expected && runtime.diagnosticsTruncated==editor.diagnosticsTruncated;
@@ -75,11 +76,38 @@ void StreamedDiagnostics()
     CompareDiagnostics("diagnostic limit inside a skipped block",
         "void F(){\nif(a){\nint x=;\nint y=;\nint z=;\n}\n}",4,4);
 }
+
+void TargetDiagnostics()
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    std::string error;
+    const TypeId root=schema.AddObject("Entity");
+    const TypeId item=schema.AddObject("Item",root);
+    schema.AddObject("Gem",item);
+    schema.AddObject("Rock",root);
+    schema.AddGlobal("this",root);
+    schema.AddProperty(item,"Weight",schema.Types().Int());
+    Check(schema.Prepare(error),"prepare target schema: "+error);
+    CompareDiagnostics("unknown target keeps independent errors",
+        "target Wrong;\nint g=missing;\nvoid F(){\nint x=;\nint y=unknown;\n}",4,100,&schema);
+    CompareDiagnostics("unknown target without a host",
+        "target Wrong;\nint g=;\nvoid F(int n=1){\nint x=;\nint y=unknown;\n}",4);
+    CompareDiagnostics("duplicate target keeps independent errors",
+        "target Item;\ntarget Rock;\nvoid F(){\nint x=unknown;\n}",2,100,&schema);
+    CompareDiagnostics("invalid target does not report members of this",
+        "target Wrong;\nvoid F(){\nint a=this.Weight;\nif(this.Weight>1){\nint x=;\n}\n}",2,100,&schema);
+    CompareDiagnostics("valid target still checks members of this",
+        "target Rock;\nvoid F(){\nint a=this.Weight;\n}",1,100,&schema);
+    CompareDiagnostics("diagnostic limit at an invalid target",
+        "target Wrong;\nint g=missing;",1,1,&schema);
+}
 }
 int main()
 {
     using namespace NeoCore;
     StreamedDiagnostics();
+    TargetDiagnostics();
     const std::string source="void First(){\nint a=\"wrong\";\nfloat b=false;\na+1;\n}\nvoid Second(){\nmissing();\nint c=true;\n}\n";
     StaticCompileResult result;
     Check(!CompileStaticSource(source,result),"reject invalid program");

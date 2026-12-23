@@ -447,8 +447,9 @@ If the preliminary pass reports errors and skipped bodies, a diagnostic pass
 checks the source one statement at a time without emitting code, up to the
 configured diagnostic limit. When an error in a function signature, condition,
 loop header or `switch` label keeps the compiler out of a body, that body still
-gets a syntax check. The language server uses the full-tree parser for
-diagnostics.
+gets a syntax check. An invalid or repeated `target` is reported once. Uses of
+`this` then produce no further errors, and the rest of the program is checked
+as usual. The language server uses the full-tree parser for diagnostics.
 
 Frontend diagnostics identify the original source line and column in every mode.
 The CLI omits debug metadata by default; use `neocore --debug --file source.nc` for

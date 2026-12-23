@@ -2266,14 +2266,25 @@ public:
             result_.typedIR.stream = stream_;
             result_.loweredSource.reserve(source_.size() / 2);
         }
+        bool invalidTarget = false;
         for (const auto& node : program)
         {
             if (node->kind != StatementKind::Empty || node->token.text != "target" || node->invalid) continue;
             const auto* self = hostSchema_ ? hostSchema_->FindGlobal("this") : nullptr;
             const TypeId target = types_.LookupNamed(node->name.text);
-            if (!self || !types_.IsNativeSubtype(target, self->type))
-                Fail(node->name, "target must be a subtype of the host global 'this'");
-            if (result_.hostTarget != InvalidType) Fail(node->token, "duplicate script target");
+            try
+            {
+                if (!self || !types_.IsNativeSubtype(target, self->type))
+                    Fail(node->name, "target must be a subtype of the host global 'this'");
+                if (result_.hostTarget != InvalidType) Fail(node->token, "duplicate script target");
+            }
+            catch (const Diagnostic& error)
+            {
+                if (!recovery_) throw;
+                recovery_->Add(error);
+                invalidTarget = true;
+                continue;
+            }
             result_.hostTarget = target;
             edits_.push_back(Edit(node->token.begin, node->end, Lines(node->token.begin, node->end)));
         }
@@ -2293,6 +2304,8 @@ public:
                 symbol.backendName = global.name;
                 symbol.hostGlobal = true;
                 symbol.hostGlobalIndex = i;
+                // target이 잘못되면 this의 타입을 알 수 없다. 멤버 접근마다 딸린 오류를 내지 않는다.
+                symbol.invalid = invalidTarget && global.name == "this";
                 scopes_.Insert(global.name, &symbol);
             }
         }
