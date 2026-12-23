@@ -182,7 +182,7 @@ every run checks the same eight checksums.
 
 ```text
 CPU       : Intel Core i7-12700F (12C/20T)      RAM : 64 GB
-OS        : Windows 11 Pro 64-bit (build 26200)
+OS        : Windows 11 Pro 64-bit (build 26300)
 NeoCore   : CMake Release, MSVC 19.51 /O2 /Ob2 /MT, static CRT, no IPO (`neocore.exe`)
 NeoScript : console.exe, Release x64, whole-program optimization off
 Lua       : Lua 5.5.0 (official Win64 binary)
@@ -198,19 +198,19 @@ the procedure and its rules are in [docs/Benchmarking.md](docs/Benchmarking.md).
 
 | Benchmark | What it stresses | NeoCore (ms) | NeoScript (ms) | Lua (ms) | C++ (ms) | Lua vs NeoCore | C++ vs NeoCore |
 | :-------- | :--------------- | -----------: | -------------: | -------: | -------: | -------------: | -------------: |
-| `loop_sum` | integer loop, VM dispatch floor | **145** | 179 | 194 | 12.7 | 0.75x | 11.43x |
-| `float_math` | float mul/add/sub chain | **149** | 181 | 308 | 58.6 | 0.48x | 2.54x |
-| `func_call` | script function call overhead | **105** | 135 | 157 | 4.4 | 0.67x | 24.11x |
-| `fib_recursive` | recursion, fib(32) | **73** | 87 | 90 | 7.0 | 0.81x | 10.43x |
-| `array_rw` | sequential list write + read | **35** | 42 | 47 | 2.5 | 0.74x | 14.02x |
-| `map_str` | string-key hash lookup | **31** | 37 | 41 | 63.3 | 0.76x | 0.49x |
-| `string_ops` | string build + length | **34** | 51 | 147 | 13.8 | 0.23x | 2.45x |
-| `particles` | game-style float + list sim | **39** | 48 | 50 | 3.5 | 0.78x | 11.13x |
-| **total** | | **611** | 760 | 1034 | 165.8 | 0.59x | 3.68x |
+| `loop_sum` | integer loop, VM dispatch floor | **135** | 177 | 193 | 12.7 | 0.70x | 10.63x |
+| `float_math` | float mul/add/sub chain | **151** | 183 | 307 | 58.2 | 0.49x | 2.60x |
+| `func_call` | script function call overhead | **102** | 135 | 157 | 4.3 | 0.65x | 23.65x |
+| `fib_recursive` | recursion, fib(32) | **74** | 86 | 90 | 6.9 | 0.82x | 10.79x |
+| `array_rw` | sequential list write + read | **29** | 42 | 47 | 2.5 | 0.62x | 11.82x |
+| `map_str` | string-key hash lookup | **35** | 36 | 39 | 61.3 | 0.90x | 0.57x |
+| `string_ops` | string build + length | **34** | 50 | 144 | 13.5 | 0.24x | 2.51x |
+| `particles` | game-style float + list sim | **36** | 48 | 49 | 3.4 | 0.73x | 10.45x |
+| **total** | | **596** | 757 | 1026 | 162.8 | 0.58x | 3.66x |
 
 - NeoCore is faster than NeoScript, its dynamically typed predecessor, in all eight
-  cases with separated per-round ranges. The sum of case medians is 20% below
-  NeoScript and 41% below Lua.
+  cases, with separated per-round ranges in seven. The sum of case medians is 21% below
+  NeoScript and 42% below Lua.
 - `map_str` is the one case where C++ is slower: its reference uses
   `std::unordered_map<std::string, int>` and hashes on every lookup, while the
   scripts hash interned keys once.

@@ -6,7 +6,8 @@ and check the combined build against the original baseline.
 ## 1. Array foreach
 
 - [x] Select the physical read mode for each loop when loading the program.
-- [ ] Compare indexed reads with advancing a cursor by a fixed stride.
+- [x] Compare indexed reads with advancing a cursor by a fixed stride.
+      The cursor was slower, so the loop keeps the index.
 
 [BindForEach](../NeoSource/NeoVMProgram.cpp) verifies the array layout against
 the iteration variable. [ForEach](../NeoSource/NeoVMWorker.inl) uses the
