@@ -821,8 +821,9 @@ static void ForEachLayouts(IRuntime& runtime, bool debug)
         ForEachPath::ArrayFloat32, ForEachPath::ArrayBit, ForEachPath::ArrayWide, ForEachPath::ListWide,
         ForEachPath::MapWide, ForEachPath::SetScalar, ForEachPath::Set, ForEachPath::Text, ForEachPath::Map,
         ForEachPath::MapScalar, ForEachPath::List, ForEachPath::ListScalar}, "foreach binds declared layouts");
-    std::set<ForEachPath> covered(paths.begin(), paths.end());
-    Check(covered.size() == static_cast<std::size_t>(ForEachPath::ListScalar) + 1, "every foreach path is bound");
+    const std::set<ForEachPath> covered(paths.begin(), paths.end());
+    for (unsigned i = 0; i < static_cast<unsigned>(ForEachPath::Count); ++i)
+        Check(covered.count(static_cast<ForEachPath>(i)) == 1, "every foreach path is bound");
     image->Release();
 }
 

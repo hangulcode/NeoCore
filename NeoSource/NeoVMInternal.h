@@ -135,9 +135,10 @@ enum class ForEachPath : u8
 {
     Text, Set, SetScalar,
     ArrayBit, ArraySlot, ArrayInt32, ArrayFloat32, ArrayWide,
-    ListWide, MapWide, Map, MapScalar, List, ListScalar
+    ListWide, MapWide, Map, MapScalar, List, ListScalar,
+    Count // 항상 마지막에 둔다.
 };
-static_assert(static_cast<unsigned>(ForEachPath::ListScalar) <= NEOS_OP_SUB_MASK, "foreach paths must fit the sub-operation");
+static_assert(static_cast<unsigned>(ForEachPath::Count) <= NEOS_OP_SUB_MASK + 1, "foreach paths must fit the sub-operation");
 // CNeoVMWorker::ForEach는 구간 비교로 드문 순회(~SetScalar), 배열(~ArrayWide), 두 슬롯 값(ArrayWide~MapWide),
 // 맵(MapWide~MapScalar)을 나눈다. 순서를 바꾸거나 종류를 추가하면 여기서 멈추므로 그 비교들도 함께 고친다.
 static_assert(ForEachPath::Text < ForEachPath::Set && ForEachPath::Set < ForEachPath::SetScalar &&
@@ -147,7 +148,7 @@ static_assert(ForEachPath::Text < ForEachPath::Set && ForEachPath::Set < ForEach
     ForEachPath::ListWide < ForEachPath::MapWide && ForEachPath::MapWide < ForEachPath::Map &&
     ForEachPath::Map < ForEachPath::MapScalar && ForEachPath::MapScalar < ForEachPath::List &&
     ForEachPath::List < ForEachPath::ListScalar &&
-    static_cast<unsigned>(ForEachPath::ListScalar) == 13,
+    ForEachPath::ListScalar < ForEachPath::Count && static_cast<unsigned>(ForEachPath::Count) == 14,
     "update the range checks in CNeoVMWorker::ForEach");
 // 이미지에는 없고, 로더에서 피연산자가 확정된 명령에만 사용한다.
 enum class EqualityPath : u8 { Bool = 6, Bits, Text, Native, XY, XYZ, XYZW, IntFloat, FloatInt, Real };
