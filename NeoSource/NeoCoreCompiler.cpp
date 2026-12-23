@@ -810,6 +810,8 @@ struct SourcePass
     bool layoutOnly = false, vector2 = false, longVector = false, closure = false, defaults = false;
     std::unordered_set<std::size_t> boxed;
     std::map<std::size_t, ConstantValue> initializers;
+    std::map<HostBindingId, std::string> implementations;
+    std::function<void(const Statement&, const Statement*)> observe;
 
     bool CheckWrites() const { return vector2 || (closure && longVector); }
     std::unordered_map<std::size_t, Body> blocks;
@@ -2329,6 +2331,7 @@ public:
         if (!result_.diagnostics.empty()) return;
         if (pass_ && pass_->layoutOnly)
         {
+            pass_->implementations = scriptImplementations_;
             for (const auto& symbol : symbols_)
                 if (symbol.boxed) pass_->boxed.insert(symbol.name.begin);
             return;
@@ -2489,6 +2492,8 @@ private:
             }
             else if (result_.diagnostics.empty())
             {
+                if (pass_->observe) pass_->observe(*statement, functionDeclarations_.at(*currentFunction_));
+                if (scriptHost_) CollectHostCalls(*statement, implementationCalls_[*currentFunction_]);
                 FinishStorage();
                 if (defaultCalls_.size() != firstDefault)
                 {
@@ -2667,51 +2672,74 @@ private:
                 Fail(call.first, "function '" + types_.DiagnosticIdentifier(call.second) + "' can access a global before its initializer completes");
     }
 
+    // 구현 함수의 동기 호출 규칙은 문장 AST를 놓은 뒤에도 검사해야 한다.
+    // 함수별로 직접 호출 간선과 동기 실행을 깨는 첫 위치만 보관한다.
+    struct HostCalls
+    {
+        std::vector<std::string> functions;
+        std::vector<HostBindingId> bindings;
+        Token invalid;
+        const char* error = nullptr;
+    };
+    std::map<std::string, HostCalls> implementationCalls_;
+
+    void CollectHostCalls(const Expr& value, HostCalls& calls) const
+    {
+        if (value.kind == ExprKind::Lambda || calls.error) return;
+        if (value.kind == ExprKind::Call)
+        {
+            if (value.indirectCall || value.callName == "sleep" ||
+                (value.api != NoApi && CoreApi()[value.api].key == "coroutine.resume"))
+            {
+                calls.invalid = value.token;
+                calls.error = "host implementation functions must be synchronous; suspension and indirect calls are not allowed";
+                return;
+            }
+            if (functions_.count(value.callName)) calls.functions.push_back(value.callName);
+            if (value.hostBinding) calls.bindings.push_back(value.hostBinding);
+        }
+        if (value.hostProperty)
+        {
+            if (!value.writeTarget) calls.bindings.push_back(value.hostProperty->getter);
+            if (value.writeTarget || value.assignmentTarget) calls.bindings.push_back(value.hostProperty->setter);
+        }
+        for (const auto& child : value.children) CollectHostCalls(*child, calls);
+    }
+
+    void CollectHostCalls(const Statement& value, HostCalls& calls) const
+    {
+        if (calls.error) return;
+        if (value.kind == StatementKind::Yield)
+        {
+            calls.invalid = value.token;
+            calls.error = "host implementation functions must be synchronous; yield is not allowed";
+            return;
+        }
+        for (const auto& expression : value.expressions) CollectHostCalls(*expression, calls);
+        for (const auto& child : value.children) CollectHostCalls(*child, calls);
+    }
+
     void CheckScriptImplementations(const std::vector<std::unique_ptr<Statement>>& program)
     {
         if (!scriptHost_ || scriptImplementations_.empty()) return;
-        std::map<std::string, const Statement*> functions;
         for (const auto& node : program)
-            if (node->kind == StatementKind::Function) functions[node->name.text] = node.get();
+            if (node->kind == StatementKind::Function) CollectHostCalls(*node, implementationCalls_[node->name.text]);
+        std::set<std::string> visited;
         for (const auto& implementation : scriptImplementations_)
         {
-            std::set<std::string> visited;
             std::vector<std::string> pending(1, implementation.second);
             while (!pending.empty())
             {
                 const std::string name = pending.back(); pending.pop_back();
                 if (!visited.insert(name).second) continue;
-                const auto function = functions.find(name);
-                if (function == functions.end()) throw std::logic_error("missing script host function");
-                const auto addBinding = [&](HostBindingId binding) {
+                const HostCalls& calls = implementationCalls_.at(name);
+                if (calls.error) Fail(calls.invalid, calls.error);
+                pending.insert(pending.end(), calls.functions.begin(), calls.functions.end());
+                for (HostBindingId binding : calls.bindings)
+                {
                     const auto target = scriptImplementations_.find(binding);
                     if (target != scriptImplementations_.end()) pending.push_back(target->second);
-                };
-                std::function<void(const Expr&)> expression;
-                std::function<void(const Statement&)> statement;
-                expression = [&](const Expr& value) {
-                    if (value.kind == ExprKind::Lambda) return;
-                    if (value.kind == ExprKind::Call)
-                    {
-                        if (value.indirectCall || value.callName == "sleep" || (value.api != NoApi && CoreApi()[value.api].key == "coroutine.resume"))
-                            Fail(value.token, "host implementation functions must be synchronous; suspension and indirect calls are not allowed");
-                        if (functions.count(value.callName)) pending.push_back(value.callName);
-                        if (value.hostBinding) addBinding(value.hostBinding);
-                    }
-                    if (value.hostProperty)
-                    {
-                        if (!value.writeTarget) addBinding(value.hostProperty->getter);
-                        if (value.writeTarget || value.assignmentTarget) addBinding(value.hostProperty->setter);
-                    }
-                    for (const auto& child : value.children) expression(*child);
-                };
-                statement = [&](const Statement& value) {
-                    if (value.kind == StatementKind::Yield)
-                        Fail(value.token, "host implementation functions must be synchronous; yield is not allowed");
-                    for (const auto& valueExpression : value.expressions) expression(*valueExpression);
-                    for (const auto& child : value.children) statement(*child);
-                };
-                statement(*function->second);
+                }
             }
         }
     }
@@ -2799,9 +2827,13 @@ private:
         return index;
     }
     std::string NativeHostCall(HostBindingId binding) const { return UseHost("b" + std::to_string(binding)) + ".call"; }
+    bool Implemented(HostBindingId binding) const
+    {
+        return (pass_ && !pass_->layoutOnly ? pass_->implementations : scriptImplementations_).count(binding) != 0;
+    }
     std::string HostCall(HostBindingId binding) const
     {
-        return scriptImplementations_.count(binding) ? internalPrefix_ + "mock_" + std::to_string(binding) : NativeHostCall(binding);
+        return Implemented(binding) ? internalPrefix_ + "mock_" + std::to_string(binding) : NativeHostCall(binding);
     }
 
     void HostWriteHelper(Expr& expression, Expr& target, const std::string& operation, TypeId valueType)
@@ -5059,9 +5091,9 @@ private:
         if (expression.kind == ExprKind::Name) return expression.symbol && expression.symbol->hostGlobal;
         if (expression.kind == ExprKind::Member)
             return expression.hostProperty && !expression.writeTarget && !expression.assignmentTarget &&
-                !scriptImplementations_.count(expression.hostProperty->getter);
+                !Implemented(expression.hostProperty->getter);
         return expression.kind == ExprKind::Call && expression.hostBinding && !expression.outCall &&
-            !expression.scriptHostRegistration && !scriptImplementations_.count(expression.hostBinding);
+            !expression.scriptHostRegistration && !Implemented(expression.hostBinding);
     }
 
     // 실패하면 값을 올리지 않는다. 생성자가 던지면 소멸자가 돌지 않기 때문이다.
@@ -6075,6 +6107,8 @@ public:
         }
     }
 
+    void Observe(const Statement& statement, const Statement* owner) { Visit(statement, owner); }
+
     void Collect(std::vector<CompileDiagnostic>& warnings)
     {
         for (const auto& node : program_) Visit(*node, nullptr);
@@ -6325,14 +6359,14 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
             return false;
         // 런타임은 모듈 병합 시 define을 처리했다. 원본 IR을 수정하는 도구는 전체 노드를 요청할 수 있다.
         SourcePass pass(source, texts);
-        SourcePass* streaming = streamBodies && !unusedWarnings && !scriptHost && replacements.empty() ? &pass : nullptr;
+        SourcePass* streaming = streamBodies && replacements.empty() ? &pass : nullptr;
         std::vector<Token> tokens;
         if (streaming)
         {
             tokens = pass.Scan();
             // 뒤의 성분 쓰기와 캡처가 선언의 저장 방식을 바꿀 수 있다. 이러한 타입이 있을 때만
             // 선언 단계에서 쓰기를 조사한다. 기본값은 선언 위치의 상수와 함께 한 번 확정한다.
-            if (pass.CheckWrites() || pass.defaults)
+            if (pass.CheckWrites() || pass.defaults || scriptHost)
             {
                 StaticCompileResult layout;
                 layout.types = result.types;
@@ -6369,13 +6403,19 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
             }
         }
         auto program = Parser(std::move(tokens), result.types, &recovery, &nodes).Read(streaming);
+        std::unique_ptr<UnusedDeclarations> unused;
+        if (unusedWarnings)
+        {
+            unused.reset(new UnusedDeclarations(program, diagnosticNames));
+            pass.observe = [&](const Statement& statement, const Statement* owner) { unused->Observe(statement, owner); };
+        }
         Checker checker(source, result, hostSchema, &recovery, scriptHost, implementationSource);
         checker.Check(program, replacements, streaming);
         result.success = result.diagnostics.empty();
         if (result.success)
         {
             // 옵션을 켠 호출만 별도로 순회한다. 일반 타입 검사 중에는 사용 횟수를 기록하지 않는다.
-            if (unusedWarnings) UnusedDeclarations(program, diagnosticNames).Collect(*unusedWarnings);
+            if (unused) unused->Collect(*unusedWarnings);
             return true;
         }
     }
