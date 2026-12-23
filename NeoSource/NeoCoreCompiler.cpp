@@ -2302,29 +2302,25 @@ public:
         for (const auto& node : program)
         {
             bindingDeclaration_ = node->kind == StatementKind::Expression && node->expressions.size() == 1 ? node->expressions[0].get() : nullptr;
-            const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size(), firstDefault = defaultCalls_.size();
+            const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size();
             const std::size_t locals = symbols_.size(), lambdas = lambdas_.size();
             if (!node->invalid) RecoverStatement(*node);
             if (pass_ && pass_->layoutOnly)
             {
                 roots_.clear();
                 returns_.clear();
-                defaultCalls_.clear();
                 edits_.clear();
             }
             else if (pass_ && result_.diagnostics.empty())
             {
                 FinishStorage();
-                if (defaultCalls_.size() == firstDefault)
+                EmitChecked(firstRoot, firstReturn);
+                if (node->kind == StatementKind::Function && lambdas == lambdas_.size())
                 {
-                    EmitChecked(firstRoot, firstReturn);
-                    if (node->kind == StatementKind::Function && lambdas == lambdas_.size())
-                    {
-                        // 닫힌 함수의 심볼은 IR 저장 번호와 디버그 이름만 남긴다.
-                        retired_ += symbols_.size() - locals;
-                        while (symbols_.size() > locals) symbols_.pop_back();
-                        stored_ = locals;
-                    }
+                    // 닫힌 함수의 심볼은 IR 저장 번호와 디버그 이름만 남긴다.
+                    retired_ += symbols_.size() - locals;
+                    while (symbols_.size() > locals) symbols_.pop_back();
+                    stored_ = locals;
                 }
             }
         }
@@ -2337,7 +2333,7 @@ public:
                 if (symbol.boxed) pass_->boxed.insert(symbol.name.begin);
             return;
         }
-        // 뒤에 선언된 함수도 기본값 검사가 끝난 뒤 인자를 완성한다. VM에는 완성된 호출만 넘긴다.
+        // 전체 트리 검사에서만 뒤에 선언된 함수의 기본값을 호출에 채운다.
         for (const auto& pending : defaultCalls_)
         {
             Expr& call = *pending.first;
@@ -2430,7 +2426,7 @@ private:
     }
 
     NodeArena statementArena_;
-    std::vector<std::unique_ptr<Statement>> pendingStatements_;
+    std::vector<std::unique_ptr<Statement>> lambdaStatements_;
 
     void EmitChecked(std::size_t firstRoot, std::size_t firstReturn)
     {
@@ -2479,8 +2475,8 @@ private:
             const NodeArena::Mark mark = statementArena_.Save();
             auto statement = parser.NextStatement(end);
             if (!statement) break;
-            const std::size_t held = pendingStatements_.size();
-            const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size(), firstDefault = defaultCalls_.size();
+            const std::size_t held = lambdaStatements_.size();
+            const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size();
             const std::size_t lambdaCount = lambdas_.size();
             const int next = RecoverStatement(*statement);
             if (!statement->children.empty()) Parser::UpdateHeight(*statement);
@@ -2491,7 +2487,6 @@ private:
             {
                 roots_.clear();
                 returns_.clear();
-                defaultCalls_.clear();
                 edits_.clear();
                 lambdas_.clear();
             }
@@ -2500,23 +2495,17 @@ private:
                 if (pass_->observe) pass_->observe(*statement, functionDeclarations_.at(*currentFunction_));
                 if (scriptHost_) CollectHostCalls(*statement, implementationCalls_[*currentFunction_]);
                 FinishStorage();
-                if (defaultCalls_.size() != firstDefault)
-                {
-                    // 뒤의 선언에서 기본 인자의 값을 알 수 있다. 그 호출을 포함한 문장만 보류한다.
-                    pendingStatements_.push_back(std::move(statement));
-                    continue;
-                }
                 EmitChecked(firstRoot, firstReturn);
                 // 식 트리는 매번 놓고 작은 소스 치환 목록만 모아 정렬한다.
-                if (body.deferredDepth == 2 && edits_.size() >= 128 && defaultCalls_.empty()) WriteThrough(end);
+                if (body.deferredDepth == 2 && edits_.size() >= 128) WriteThrough(end);
                 if (lambdaCount != lambdas_.size())
                 {
-                    pendingStatements_.push_back(std::move(statement));
+                    lambdaStatements_.push_back(std::move(statement));
                     continue;
                 }
             }
             statement.reset();
-            if (held == pendingStatements_.size()) statementArena_.Rewind(mark);
+            if (held == lambdaStatements_.size()) statementArena_.Rewind(mark);
         }
         scopes_.Pop();
         return flow;
@@ -3731,15 +3720,18 @@ private:
                 Fail(callee.token, "function argument count does not match its declaration");
             if (count < declaration->parameters.size())
             {
-                if (pass_ && !pass_->layoutOnly && !pass_->initializers.empty())
+                // 전체 트리 경로만 뒤의 선언까지 호출을 보류한다. 문장별 생성은 앞 단계의 상수를 쓴다.
+                if (!pass_) defaultCalls_.push_back(std::make_pair(&expression, declaration));
+                else if (!pass_->layoutOnly)
                 {
                     for (std::size_t i = count; i < declaration->parameters.size(); ++i)
                     {
                         const Parameter& parameter = declaration->parameters[i];
-                        AppendDefault(expression, parameter.type.type, pass_->initializers.at(parameter.name.begin));
+                        const auto value = pass_->initializers.find(parameter.name.begin);
+                        if (value == pass_->initializers.end()) Fail(parameter.name, "missing default argument initializer");
+                        AppendDefault(expression, parameter.type.type, value->second);
                     }
                 }
-                else defaultCalls_.push_back(std::make_pair(&expression, declaration));
             }
             for (std::size_t i = 0; i < count; ++i)
             {
