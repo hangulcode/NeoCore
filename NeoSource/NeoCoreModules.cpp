@@ -43,6 +43,31 @@ struct Token
     std::string Text() const { return std::string(text, size); }
 };
 
+// 하나의 큰 파일에서도 토큰 배열을 늘리며 이전 배열 전체를 복사하지 않는다.
+class ModuleTokens
+{
+    enum : std::size_t { Block = 1024 };
+    std::vector<std::vector<Token>> blocks_;
+    std::size_t size_ = 0;
+
+public:
+    void push_back(const Token& value)
+    {
+        if (size_ % Block == 0)
+        {
+            blocks_.emplace_back();
+            blocks_.back().reserve(Block);
+        }
+        blocks_.back().push_back(value);
+        ++size_;
+    }
+    std::size_t size() const { return size_; }
+    bool empty() const { return !size_; }
+    const Token& operator[](std::size_t i) const { return blocks_[i / Block][i % Block]; }
+    const Token& back() const { return blocks_.back().back(); }
+    void clear() { blocks_.clear(); size_ = 0; }
+};
+
 struct Diagnostic
 {
     Error error;
@@ -105,7 +130,7 @@ struct ModuleSymbols
     }
 };
 
-static void Tokenize(const std::string& source, const std::string& name, std::vector<Token>& tokens,
+static void Tokenize(const std::string& source, const std::string& name, ModuleTokens& tokens,
     ModuleSymbols* symbols)
 {
     std::size_t at = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
@@ -249,7 +274,7 @@ struct Unit
     // 같은 모듈을 다시 읽었을 때 바이트가 같은지는 원본으로 비교한다.
     std::string normalizedSource;
     const std::string& Source() const { return normalizedSource.empty() ? input.source : normalizedSource; }
-    std::vector<Token> tokens;
+    ModuleTokens tokens;
     std::vector<std::size_t> lineStarts;
     std::vector<Import> imports;
     std::unique_ptr<Diagnostic> editorError;
@@ -280,13 +305,13 @@ struct Unit
     }
 };
 
-static bool At(const std::vector<Token>& tokens, std::size_t index, const char* value)
+static bool At(const ModuleTokens& tokens, std::size_t index, const char* value)
 {
     return index < tokens.size() && tokens[index].Is(value);
 }
 
 // 같은 파일에 값 이름 coroutine이 있어도 타입 표기는 바꾸지 않는다. 값 비교 coroutine < n 과 구분한다.
-static bool IsCoroutineType(const std::vector<Token>& tokens, std::size_t i)
+static bool IsCoroutineType(const ModuleTokens& tokens, std::size_t i)
 {
     return At(tokens, i, "coroutine") && At(tokens, i + 1, "<") && At(tokens, i + 2, "fn") && At(tokens, i + 3, "(");
 }
@@ -318,7 +343,7 @@ static void FindOwnNames(Unit& unit)
 }
 
 // 타입의 모양만 건너뛰며 지원 여부는 합친 소스의 타입 검사에서 결정한다.
-static bool SkipType(const std::vector<Token>& tokens, std::size_t& index, unsigned depth = 0)
+static bool SkipType(const ModuleTokens& tokens, std::size_t& index, unsigned depth = 0)
 {
     if (depth > 128 || index >= tokens.size() || !tokens[index].identifier) return false;
     const bool function = tokens[index++].Is("fn");
@@ -356,20 +381,17 @@ static bool SkipType(const std::vector<Token>& tokens, std::size_t& index, unsig
 static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
 {
     // 토큰 수는 소스 크기로 어림해 미리 잡는다. 늘리면서 옮기는 일과 그동안의 두 벌 메모리를 피한다.
-    unit.tokens.reserve(unit.input.source.size() / 4 + 16);
     Tokenize(NormalizeScriptNewlines(unit.input.source, unit.normalizedSource), unit.input.sourceName, unit.tokens,
         symbols.table ? &symbols : nullptr);
 }
 
 static void Analyze(Unit& unit, bool collectPublic)
 {
-    if (unit.tokens.capacity() > unit.tokens.size() + unit.tokens.size() / 4 + 16)
-        std::vector<Token>(unit.tokens).swap(unit.tokens);
     const std::string& source = unit.Source();
     unit.lineStarts.push_back(source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0);
     for (std::size_t i = 0; i < source.size(); ++i)
         if (source[i] == '\n') unit.lineStarts.push_back(i + 1);
-    const std::vector<Token>& tokens = unit.tokens;
+    const ModuleTokens& tokens = unit.tokens;
     int braces = 0, parentheses = 0, brackets = 0;
     bool enumBody = false;
     std::set<std::string> aliases;
@@ -703,16 +725,7 @@ public:
             failure.error.line=diagnostics_.front().line; failure.error.column=diagnostics_.front().column;
             failure.error.diagnostics=diagnostics_; throw failure;
         }
-        std::string prefix = "__ncmodule_";
-        for (;;)
-        {
-            bool collision = false;
-            for (const std::unique_ptr<Unit>& unit : units_)
-                for (const Token& token : unit->tokens)
-                    if (token.identifier && token.size >= prefix.size() && std::memcmp(token.text, prefix.data(), prefix.size()) == 0) collision = true;
-            if (!collision) break;
-            prefix += "x";
-        }
+        const std::string prefix = "__ncmodule_" + std::string(prefixSuffix_, 'x');
         std::size_t total = 0;
         for (std::size_t i = 0; i < units_.size(); ++i) total += units_[i]->input.source.size();
         for (std::size_t i = 1; i < units_.size(); ++i) units_[i]->prefix = prefix + std::to_string(i) + "_";
@@ -720,7 +733,7 @@ public:
         std::vector<const std::string*> imported;
         for (std::size_t i = 0; i < units_.size(); ++i)
         {
-            FindOwnNames(*units_[i]);
+            if (!i) FindOwnNames(*units_[i]);
             for (const Import& import : units_[i]->imports)
                 if (import.builtin) imported.push_back(&import.name);
         }
@@ -742,69 +755,11 @@ public:
                         " imported by another module; rename it in the entry file");
             Fail(sourceName, token, std::string(module) + " must be imported before use of " + token.Text() + " in the entry file");
         }
-        for (std::size_t i = 0; i < units_.size(); ++i)
-        {
-            // 식별자가 접두사를 받는지는 글자만으로 정해진다. 모듈 안에서 같은 이름은 한 번만 판정하고, 원래 이름
-            // 표(symbolNames)에도 한 번만 넣는다.
-            Unit& unit = *units_[i];
-            unit.actions.assign(unit.tokens.size(), KeepToken);
-            if (!i) continue;
-            std::unordered_map<NameRef, bool, NameHash, NameEqual> renamed;
-            for (std::size_t index = 0; index < unit.tokens.size(); ++index)
-            {
-                const Token& token = unit.tokens[index];
-                if (!token.identifier) continue;
-                // 모듈 접두사가 타입 검사·변환 연산자에 붙지 않도록 한다.
-                if ((token.Is("as") || token.Is("is")) && index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier)
-                    continue;
-                if (token.Is("target") && index + 2 < unit.tokens.size() && unit.tokens[index + 1].identifier &&
-                    unit.tokens[index + 2].Is(";") && (index == 0 || unit.tokens[index - 1].Is(";") || unit.tokens[index - 1].Is("}")))
-                    Fail(unit.input.sourceName, token, "only the entry script can declare a target");
-                // out 인자 표식과 out이라는 구조체·열거형 이름은 파서가 원래 철자로 검사한다. 일반 값 이름 out에는 접두사를 붙인다.
-                if (token.Is("out") && index > 0)
-                {
-                    const Token& previous = unit.tokens[index - 1];
-                    if (previous.Is("struct") || previous.Is("enum") || ((previous.Is("(") || previous.Is(",")) &&
-                        index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier))
-                        continue;
-                }
-                NameRef key; key.data = token.text; key.size = token.size;
-                const auto known = renamed.find(key);
-                bool rename;
-                if (known != renamed.end()) rename = known->second;
-                else
-                {
-                    const bool aliasTarget = token.expanded && symbols_.table &&
-                        symbols_.table->Find(token.text, token.size);
-                    rename = (!aliasTarget && preserved_.count(key) == 0) || unit.Owns(token);
-                    renamed.insert(std::make_pair(key, rename));
-                    // 사전 열거형과 겹쳐 선언의 철자를 보존해도 별칭을 통한 멤버 참조에는 접두사가 붙는다.
-                    const std::string name = token.Text();
-                    if (rename || unit.symbols.count(name))
-                        output.symbolNames[unit.prefix + name] = name;
-                }
-                if (rename) unit.actions[index] = PrefixToken;
-            }
-            // coroutine 이라는 구조체 이름은 타입 표기와 겹쳐 어느 파일에서든 쓸 수 없다. 원래 철자로 두어 파서가 거부한다.
-            for (std::size_t index : unit.typeNames)
-                if (unit.tokens[index].Is("coroutine")) unit.actions[index] = KeepToken;
-        }
         // 서로 다른 소스가 같은 모듈 이름을 쓰면 진단에서 원본 경로로 구분한다.
-        std::map<std::string, unsigned> moduleNameCounts;
-        for (std::size_t i = 1; i < units_.size(); ++i) ++moduleNameCounts[units_[i]->diagnosticName];
-        for (std::size_t i = 1; i < units_.size(); ++i)
-        {
-            const Unit& unit = *units_[i];
-            const std::string& owner = moduleNameCounts.at(unit.diagnosticName) > 1 ? unit.input.sourceName : unit.diagnosticName;
-            for (std::size_t index : unit.typeNames)
-            {
-                const std::string name = unit.tokens[index].Text();
-                output.symbolNames[unit.prefix + name] = owner + "." + name;
-            }
-        }
-        for (std::size_t i = 0; i < units_.size(); ++i) Rewrite(i);
+        for (std::size_t i = 1; i < units_.size(); ++i) ++moduleNameCounts_[units_[i]->diagnosticName];
+        bundle_ = &output;
         // 접두사가 붙어 원본보다 길어진다. 넉넉히 잡아 두고 모자라면 늘린다.
-        output.source.reserve(total + total / 2 + 64);
+        output.source.reserve(total + (units_.size() > 1 ? total : 0) + 64);
         // 줄 표도 미리 잡는다. 모듈의 줄 수에 import 자리마다 끼우는 구분 줄을 더한 것이 상한에 가깝다.
         std::size_t lineCount = 16;
         for (std::size_t i = 0; i < units_.size(); ++i)
@@ -1013,6 +968,17 @@ private:
                 item.line=failure.error.line; item.column=failure.error.column; diagnostics_.push_back(item);
             }
         }
+        // 1차 순회는 이름 충돌과 선언 정보만 남긴다. 모듈 본문은 실제 출력 순서로 한 번씩 다시 읽는다.
+        static const char prefix[] = "__ncmodule_";
+        for (std::size_t i = 0; i < unit.tokens.size(); ++i)
+        {
+            const Token& token = unit.tokens[i];
+            if (!token.identifier || token.size < sizeof(prefix) - 1 || std::memcmp(token.text, prefix, sizeof(prefix) - 1)) continue;
+            std::size_t n = sizeof(prefix) - 1;
+            while (n < token.size && token.text[n] == 'x') ++n;
+            prefixSuffix_ = std::max(prefixSuffix_, n - (sizeof(prefix) - 1) + 1);
+        }
+        if (index && !enumHints) unit.tokens.clear();
         unit.visiting = false;
         unit.visited = true;
     }
@@ -1085,11 +1051,76 @@ private:
         if (unit.actions[index] == PrefixToken) unit.actions[index] = KeepToken;
     }
 
+    std::size_t prefixSuffix_ = 0;
+    std::map<std::string, unsigned> moduleNameCounts_;
+    ModuleBundle* bundle_ = nullptr;
+
+    void PrepareUnit(std::size_t i)
+    {
+        Unit& unit = *units_[i];
+        if (i && unit.tokens.empty()) TokenizeUnit(unit, symbols_);
+        unit.actions.assign(unit.tokens.size(), KeepToken);
+        if (i)
+        {
+            FindOwnNames(unit);
+            ModuleBundle& output = *bundle_;
+            // 식별자가 접두사를 받는지는 글자만으로 정해진다. 모듈 안에서 같은 이름은 한 번만 판정하고, 원래 이름
+            // 표(symbolNames)에도 한 번만 넣는다.
+            std::unordered_map<NameRef, bool, NameHash, NameEqual> renamed;
+            for (std::size_t index = 0; index < unit.tokens.size(); ++index)
+            {
+                const Token& token = unit.tokens[index];
+                if (!token.identifier) continue;
+                // 모듈 접두사가 타입 검사·변환 연산자에 붙지 않도록 한다.
+                if ((token.Is("as") || token.Is("is")) && index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier)
+                    continue;
+                if (token.Is("target") && index + 2 < unit.tokens.size() && unit.tokens[index + 1].identifier &&
+                    unit.tokens[index + 2].Is(";") && (index == 0 || unit.tokens[index - 1].Is(";") || unit.tokens[index - 1].Is("}")))
+                    Fail(unit.input.sourceName, token, "only the entry script can declare a target");
+                // out 인자 표식과 out이라는 구조체·열거형 이름은 파서가 원래 철자로 검사한다. 일반 값 이름 out에는 접두사를 붙인다.
+                if (token.Is("out") && index > 0)
+                {
+                    const Token& previous = unit.tokens[index - 1];
+                    if (previous.Is("struct") || previous.Is("enum") || ((previous.Is("(") || previous.Is(",")) &&
+                        index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier))
+                        continue;
+                }
+                NameRef key; key.data = token.text; key.size = token.size;
+                const auto known = renamed.find(key);
+                bool rename;
+                if (known != renamed.end()) rename = known->second;
+                else
+                {
+                    const bool aliasTarget = token.expanded && symbols_.table &&
+                        symbols_.table->Find(token.text, token.size);
+                    rename = (!aliasTarget && preserved_.count(key) == 0) || unit.Owns(token);
+                    renamed.insert(std::make_pair(key, rename));
+                    // 사전 열거형과 겹쳐 선언의 철자를 보존해도 별칭을 통한 멤버 참조에는 접두사가 붙는다.
+                    const std::string name = token.Text();
+                    if (rename || unit.symbols.count(name))
+                        output.symbolNames[unit.prefix + name] = name;
+                }
+                if (rename) unit.actions[index] = PrefixToken;
+            }
+            // coroutine 이라는 구조체 이름은 타입 표기와 겹쳐 어느 파일에서든 쓸 수 없다. 원래 철자로 두어 파서가 거부한다.
+            for (std::size_t index : unit.typeNames)
+                if (unit.tokens[index].Is("coroutine")) unit.actions[index] = KeepToken;
+            const std::string& owner = moduleNameCounts_.at(unit.diagnosticName) > 1 ? unit.input.sourceName : unit.diagnosticName;
+            for (std::size_t index : unit.typeNames)
+            {
+                const std::string name = unit.tokens[index].Text();
+                output.symbolNames[unit.prefix + name] = owner + "." + name;
+            }
+        }
+        Rewrite(i);
+    }
+
     void Emit(std::size_t index, Writer& writer)
     {
         Unit& unit = *units_[index];
         if (unit.emitted) return;
         unit.emitted = true;
+        PrepareUnit(index);
         // import 문의 첫 토큰 자리에 그 모듈을 넣는다. 토큰 순서대로 훑으므로 다음 import만 기억한다.
         std::vector<const Import*> imports;
         for (const Import& import : unit.imports) if (!import.builtin) imports.push_back(&import);
@@ -1130,6 +1161,8 @@ private:
         }
         writer.Append(source.data() + offset, source.size() - offset, unit, offset);
         writer.Newline(unit, source.size());
+        unit.tokens.clear();
+        std::vector<unsigned char>().swap(unit.actions);
     }
 };
 
