@@ -3075,6 +3075,7 @@ private:
                 global.name = symbol.backendName;
                 global.type = symbol.type;
                 global.exported = symbol.declaration->isExported;
+                global.boxed = symbol.boxed;
                 result_.globals.push_back(global);
             }
             if (symbol.backendName != symbol.name.text) edits_.push_back(Edit(symbol.name.begin, symbol.name.end,

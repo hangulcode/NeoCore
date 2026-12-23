@@ -9,6 +9,7 @@
 #include "NeoCoreHostBridge.h"
 #include "NeoCoreTypes.h"
 #include "NeoCoreIR.h"
+#include "NeoCoreCompiler.h"
 #include "NeoCoreModules.h"
 
 // 내부 헤더 (공개 헤더는 이걸 include 하지 않는다 — 여기서만)
@@ -584,8 +585,8 @@ class RuntimeImpl final : public IRuntime
     friend struct NeoCoreBackend::ValueAccess;
     friend bool NeoCoreBackend::BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
         const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle);
-    friend bool NeoCoreBackend::ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
-        const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);
+    friend bool NeoCoreBackend::ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, NeoCore::StaticCompileResult& checked,
+        std::string& error);
 public:
     explicit RuntimeImpl(const RuntimeDesc& desc);
     ~RuntimeImpl() override;
@@ -2535,12 +2536,13 @@ bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle pro
     return true;
 }
 
-bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
-    const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error)
+bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, NeoCore::StaticCompileResult& checked,
+    std::string& error)
 {
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
     NeoScript::ProgramRec* record = impl.resolveProgram(program);
     if (!record || !record->program) { error = "invalid NeoCore image program"; return false; }
+    const auto& types = checked.types;
     for (const auto& row : record->program->rowLayouts)
     {
         NeoScript::ScalarRowLayout expected;
@@ -2561,16 +2563,32 @@ bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHand
     }
     if (!record->program->ValidateCollectionLayouts(types))
     { error = "NeoCore image collection layout does not match type metadata"; return false; }
-    for (const auto& signature : signatures)
+    for (const auto& signature : checked.functions)
     {
-        const int index = record->program->FindFunction(signature.first);
+        if (!signature.exported) continue;
+        const int index = record->program->FindFunction(signature.name);
         if (index < 0 || static_cast<std::size_t>(index) >= record->program->functions.size() ||
             record->program->functions[index]._argsCount < 0 ||
-            static_cast<std::size_t>(record->program->functions[index]._argsCount) != signature.second)
+            static_cast<std::size_t>(record->program->functions[index]._argsCount) != signature.parameterTypes.size())
         {
-            error = "NeoCore image function contract does not match bytecode: " + signature.first;
+            error = "NeoCore image function contract does not match bytecode: " + signature.name;
             return false;
         }
+    }
+    // 성분을 쓰는 Vector2 전역은 list<Vector2> 셀에 저장된다. 공개 타입과 슬롯을
+    // 로드할 때 한 번만 대조한다. 일반 목록과 구조체도 슬롯 종류는 List다.
+    for (auto& global : checked.globals)
+    {
+        if (!global.exported) continue;
+        const int slot = record->program->FindGlobalVar(global.name);
+        const auto* layout = NeoScript::FindSlotLayout(record->program->globalStorage, static_cast<short>(slot));
+        if (!layout)
+        { error = "NeoCore image global missing from bytecode: " + global.name; return false; }
+        const auto declared = NeoScript::CoreStorageType(types, global.type);
+        global.boxed = declared.kind == NeoScript::SlotKind::Vector2 && layout->kind == NeoScript::SlotKind::List &&
+            types.Get(layout->typeId).kind == NeoCore::TypeKind::List && types.Get(layout->typeId).element == global.type;
+        if (!global.boxed && (layout->kind != declared.kind || layout->typeId != global.type))
+        { error = "NeoCore image global contract does not match bytecode: " + global.name; return false; }
     }
     return true;
 }

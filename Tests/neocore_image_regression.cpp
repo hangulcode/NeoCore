@@ -71,6 +71,60 @@ void StreamedBodies(bool debug)
         "late statement diagnostic: " + error.message);
 }
 
+// 전역 셀 판정은 디버그 심볼 없이도 동일해야 한다. 일반 목록도 VM에서는 List 슬롯이다.
+void GlobalMetadata(bool debug)
+{
+    using namespace NeoCore;
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& module, Error&) {
+        if (name != "child") return false;
+        module.sourceName = "lib/child.nc";
+        module.source = "public int Add(int x){ return x+1; }\n";
+        return true;
+    };
+    const std::string source =
+        "import child;\n"
+        "export Vector2 pos=Vector2(1,2);\n"
+        "export Vector2 dir=Vector2(3,4);\n"
+        "export list<Vector2> points=[Vector2(5,6)];\n"
+        "export int Move(){pos.x+=1;return child.Add(int(pos.x+dir.y+points[0].x));}\n";
+    Error error;
+    auto runtime = Runtime::Create(error);
+    Require(bool(runtime), "metadata runtime");
+    auto program = runtime->Compile(source, error, "main.nc", debug, options);
+    Require(bool(program), "compile global metadata: " + error.message);
+    const auto image = Save(*program);
+    std::vector<std::uint8_t> direct;
+    Require(Program::CompileImage(source, direct, error, "main.nc", debug, options) && direct == image,
+        "direct and runnable images retain the same metadata");
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        if (pass) program = runtime->LoadImage(image, error);
+        Require(bool(program), "reload global metadata: " + error.message);
+        auto actor = program->CreateInstance(error);
+        Require(bool(actor), "create global metadata instance");
+        Int(actor->Call("Move"), 12, "initial vector state");
+        const auto pos = actor->ReadGlobal("pos");
+        const auto dir = actor->ReadGlobal("dir");
+        Require(pos.ok() && dir.ok() && pos.value.kind() == Scalar::Kind::Vector2 &&
+            pos.value.asVector()[0] == 2 && dir.value.kind() == Scalar::Kind::Vector2 &&
+            dir.value.asVector()[1] == 4, "direct and boxed vector reads");
+        Require(actor->WriteGlobal("pos", dir.value).ok() && actor->WriteGlobal("dir", pos.value).ok(),
+            "direct and boxed vector writes");
+        Int(actor->Call("Move"), 12, "cell survives host write");
+        const auto updated = actor->ReadGlobal("pos");
+        Require(updated.ok() && updated.value.kind() == Scalar::Kind::Vector2 && updated.value.asVector()[0] == 4,
+            "host write updated the shared cell");
+        Require(Save(*program) == image, "global metadata survives reload");
+    }
+    Image::Data changed;
+    Require(Image::Read(image, nullptr, changed, error), "read global metadata");
+    for (auto& global : changed.checked.globals) if (global.name == "pos") global.type = changed.checked.types.Int();
+    Require(Image::Write(changed, nullptr, direct, error), "rebuild wrong global type");
+    Require(!runtime->LoadImage(direct, error) && error.message.find("global contract") != std::string::npos,
+        "reject global declaration and storage mismatch");
+}
+
 void RoundTrip(bool debug)
 {
     int moduleLoads = 0;
@@ -391,7 +445,7 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { StreamedBodies(debug); RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
+        for (bool debug : {false, true}) { StreamedBodies(debug); GlobalMetadata(debug); RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
         MalformedImages();
         std::printf("NeoCore image regression passed: %d checks\n", checks);
         return 0;

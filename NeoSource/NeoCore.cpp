@@ -733,10 +733,7 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>&
         if (error.ok()) error = impl->BackendError("could not load NeoCore bytecode");
         return std::unique_ptr<Program>();
     }
-    std::vector<std::pair<std::string, std::size_t>> signatures;
-    for (const StaticFunctionSignature& function : impl->checked.functions)
-        if (function.exported) signatures.push_back(std::make_pair(function.name, function.parameterTypes.size()));
-    if (!NeoCoreBackend::ValidateImageContracts(*impl->runtime, impl->program, impl->checked.types, signatures, error.message))
+    if (!NeoCoreBackend::ValidateImageContracts(*impl->runtime, impl->program, impl->checked, error.message))
         return std::unique_ptr<Program>();
     if (impl->includeDebugInfo && (!impl->BuildDebugSources(nullptr, nullptr, error) ||
         !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->debugSourceNames, impl->bundle)))
@@ -1166,8 +1163,7 @@ Result Instance::ReadGlobal(const std::string& name)
         Result result=Run();
         if (!result.ok() || result.suspended()) return result;
         auto value=NeoCoreBackend::ReadGlobal(*impl_->runtime,impl_->instance,name,impl_->module);
-        for(const auto& symbol:impl_->checked.debugSymbols)
-            if(symbol.backendName==name && symbol.boxed) { value=NeoCoreBackend::ValueAt(value,0); break; }
+        if (global->boxed) value = NeoCoreBackend::ValueAt(value, 0);
         result.value=BoundaryAccess::Wrap(*impl_->runtime,impl_->checked.types,global->type,impl_->module,value);
         if(result.value.kind()==Scalar::Kind::Struct)
             result.value=BoundaryAccess::Wrap(*impl_->runtime,impl_->checked.types,global->type,impl_->module,
@@ -1193,10 +1189,7 @@ Result Instance::WriteGlobal(const std::string& name, const Scalar& value)
         Result result=Run();
         if (!result.ok() || result.suspended()) return result;
         const auto stored=BoundaryAccess::Copy(*impl_->runtime,impl_->checked.types,global->type,impl_->module,value);
-        bool boxed=false;
-        for(const auto& symbol:impl_->checked.debugSymbols)
-            if(symbol.backendName==name && symbol.boxed) { boxed=true; break; }
-        const bool written=boxed ? NeoCoreBackend::ValueSet(NeoCoreBackend::ReadGlobal(*impl_->runtime,impl_->instance,name,impl_->module),0,stored)
+        const bool written = global->boxed ? NeoCoreBackend::ValueSet(NeoCoreBackend::ReadGlobal(*impl_->runtime,impl_->instance,name,impl_->module),0,stored)
             : NeoCoreBackend::WriteGlobal(*impl_->runtime,impl_->instance,name,stored);
         if (!written)
             return Failure("could not update exported global",impl_->sourceName);

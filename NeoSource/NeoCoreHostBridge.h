@@ -10,7 +10,7 @@
 #include <vector>
 #include "NeoCoreProfile.h"
 
-namespace NeoCore { struct ModuleBundle; class TypeRegistry; enum class TypeKind : std::uint8_t; }
+namespace NeoCore { struct StaticCompileResult; struct ModuleBundle; class TypeRegistry; enum class TypeKind : std::uint8_t; }
 
 namespace NeoScript
 {
@@ -117,9 +117,9 @@ bool IsNull(const NeoScript::CallContext& context, std::size_t index);
 // sourceNames 의 순서는 컴파일할 때 넘긴 줄 표(CompileDesc::debugSourceLines)의 파일 번호와 같아야 한다.
 bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
     const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle);
-// 공개 함수 서명과 구조체 목록의 필드 배치를 이미지의 언어 타입표와 대조한다.
-bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, const NeoCore::TypeRegistry& types,
-    const std::vector<std::pair<std::string, std::size_t>>& signatures, std::string& error);
+// 공개 서명과 구조체 목록의 필드 배치를 검사하고 전역 셀 사용 여부를 복원한다.
+bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, NeoCore::StaticCompileResult& checked,
+    std::string& error);
 // NeoCore 인스턴스의 sleep을 실행 제한과 무관하게 협력적 대기로 설정한다.
 class JobFactory;
 bool ConfigureInstance(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, JobFactory* jobs,

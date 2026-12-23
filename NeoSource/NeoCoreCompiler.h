@@ -40,6 +40,8 @@ struct StaticGlobalSignature
     std::string name;
     TypeId type = InvalidType;
     bool exported = false;
+    // 스크립트에 공개한 값과 달리 VM 슬롯에는 공유 셀이 들어갈 수 있다.
+    bool boxed = false;
 };
 
 struct StaticDeclaration
