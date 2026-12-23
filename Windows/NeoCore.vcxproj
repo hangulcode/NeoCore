@@ -156,7 +156,6 @@
     <ClInclude Include="..\NeoSource\NeoConfig.h" />
     <ClInclude Include="..\NeoSource\NeoExport.h" />
     <ClInclude Include="..\NeoSource\NeoJson.h" />
-    <ClInclude Include="..\NeoSource\NeoLibDCall.h" />
     <ClInclude Include="..\NeoSource\NeoNumeric.h" />
     <ClInclude Include="..\NeoSource\NeoNumberFormat.h" />
     <ClInclude Include="..\NeoSource\NeoParser.h" />

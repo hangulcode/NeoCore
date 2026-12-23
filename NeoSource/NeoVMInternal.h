@@ -74,7 +74,6 @@ inline bool ReferenceEquals(ValueRef a, ValueRef b)
 }
 
 struct neo_libs;
-struct neo_DCalllibs;;
 class CNArchive;
 class CNeoVMWorker;
 
@@ -1385,7 +1384,6 @@ class CNeoVM final
 	friend					SetInfo;
 	friend					ArrayInfo;
 	friend					neo_libs;
-	friend					neo_DCalllibs;
 private:
 	// VM 인스턴스 자체가 실행 상태와 마지막 오류를 소유한다. 별도 기반 클래스를 두지
 	// 않아 수명과 소유자가 한 곳에 모인다.

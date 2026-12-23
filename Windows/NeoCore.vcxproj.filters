@@ -222,9 +222,6 @@
     <ClInclude Include="..\NeoSource\NeoJson.h">
       <Filter>Header Files</Filter>
     </ClInclude>
-    <ClInclude Include="..\NeoSource\NeoLibDCall.h">
-      <Filter>Header Files</Filter>
-    </ClInclude>
     <ClInclude Include="..\NeoSource\NeoNumeric.h">
       <Filter>Header Files</Filter>
     </ClInclude>
