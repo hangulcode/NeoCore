@@ -3969,7 +3969,8 @@ static SOperand ReadCoreIRStorage(const NeoCore::IRNode& node, const SOperand& t
     return EmitCoreAggregate("cellget", &target, 0, ar, funs, node.source.line, &cellValue);
 }
 
-static SlotType CoreNumericStorage(NeoCore::IRValueType value)
+// 지역 저장형을 바로 전달한다. MSVC ASan은 구조체를 반환할 때 수명 종료 표시 뒤에 패딩을 복사한다.
+static int AllocCoreNumericTemp(SFunctionInfo& function, NeoCore::IRValueType value)
 {
     SlotType type;
     switch (value)
@@ -3979,7 +3980,7 @@ static SlotType CoreNumericStorage(NeoCore::IRValueType value)
     case NeoCore::IRValueType::Bool: type.kind = SlotKind::Bool; type.typeId = static_cast<u32>(NeoCore::TypeKind::Bool); break;
     default: break;
     }
-    return type;
+    return function.AllocLocalTempVar(type);
 }
 
 static bool EmitCoreIRNode(std::size_t index, SOperand& result,
@@ -4520,7 +4521,7 @@ static bool FoldBoolEquality(OperationCode op, SOperand& left, SOperand& right, 
     if ((op == OP_EQUAL2) == value) result = *other;
     else
     {
-        result = SOperand(funs._cur->AllocLocalTempVar(CoreNumericStorage(NeoCore::IRValueType::Bool)));
+        result = SOperand(AllocCoreNumericTemp(*funs._cur, NeoCore::IRValueType::Bool));
         funs._cur->Push_OP2(ar, NOP_LOG_NOT, result._iVar, other->_iVar, false, line);
     }
     return true;
@@ -4844,7 +4845,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         { const NS_INT value = NeoIntNeg(operands[0]._intLiteral); result.SetIntLiteral(value); return true; }
         if (operands[0].IsFloatLiteral())
         { const NS_FLOAT value = -operands[0]._floatLiteral; result.SetFloatLiteral(value); return true; }
-        result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : funs._cur->AllocLocalTempVar(CoreNumericStorage(node.type)));
+        result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : AllocCoreNumericTemp(*funs._cur, node.type));
         funs._cur->Push_OP2(ar, node.type == NeoCore::IRValueType::Int ? OP_I64_NEG : OP_F64_NEG,
             result._iVar, operands[0].ReadSlot(funs), false, node.source.line);
         return true;
@@ -4870,7 +4871,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
                 result = operands[0]; return true;
             }
         }
-        result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : funs._cur->AllocLocalTempVar(CoreNumericStorage(node.type)));
+        result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : AllocCoreNumericTemp(*funs._cur, node.type));
         funs._cur->Push_OP2(ar, NOP_LOG_NOT, result._iVar, operands[0].ReadSlot(funs), false, node.source.line);
         return true;
     }
@@ -4881,7 +4882,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         const OperationCode op = node.op == IROp::Equal ? OP_EQUAL2 : OP_NEQUAL;
         if (inputType == NeoCore::IRValueType::Bool &&
             FoldBoolEquality(op, operands[0], operands[1], result, ar, funs, node.source.line)) return true;
-        result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : funs._cur->AllocLocalTempVar(CoreNumericStorage(node.type)));
+        result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : AllocCoreNumericTemp(*funs._cur, node.type));
         PushSlotOperands(ar, funs, op, result._iVar, operands[0], operands[1], node.source.line);
         return true;
     }
@@ -4892,7 +4893,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     { const NS_INT value = NeoFloatToInt(operands[0]._floatLiteral); result.SetIntLiteral(value); return true; }
     if (node.inputs.size() == 2 && TryFoldLiteralBinOp(operands[0], TypedBinaryOp(op), operands[1]))
     { result = operands[0]; return true; }
-    result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : funs._cur->AllocLocalTempVar(CoreNumericStorage(node.type)));
+    result = SOperand(destination != INVALID_ERROR_PARSEJOB ? destination : AllocCoreNumericTemp(*funs._cur, node.type));
     if (node.inputs.size() == 1)
         funs._cur->Push_OP2(ar, op, result._iVar, operands[0].ReadSlot(funs), false, node.source.line);
     else
