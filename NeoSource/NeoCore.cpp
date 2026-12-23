@@ -589,7 +589,9 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
     auto impl = PrepareSource(source, error, sourceName, debug, runtime, options, privateEntrySource, unusedWarnings);
     if (!impl) return {};
     NeoScript::CompileDesc desc;
-    desc.source = impl->checked.loweredSource;
+    const auto& stream = impl->checked.typedIR.stream;
+    if (stream) stream->text.swap(impl->checked.loweredSource);
+    desc.source = stream ? stream->text : impl->checked.loweredSource;
     desc.coreIntrinsicPrefix = impl->checked.backendIntrinsicPrefix;
     desc.coreTypedIR = &impl->checked.typedIR;
     desc.sourceName = sourceName;
@@ -650,7 +652,9 @@ bool Program::SaveImage(std::vector<std::uint8_t>& image, Error& error) const
     {
         // 정적 검사 결과의 IR에서 저장용 코드를 만든다. 로드할 때 소스나 파서를 다시 실행하지 않는다.
         NeoScript::CompileDesc desc;
-        desc.source = impl_->checked.loweredSource;
+        const auto& stream = impl_->checked.typedIR.stream;
+        if (stream) stream->text.swap(impl_->checked.loweredSource);
+        desc.source = stream ? stream->text : impl_->checked.loweredSource;
         desc.coreIntrinsicPrefix = impl_->checked.backendIntrinsicPrefix;
         desc.coreTypedIR = &impl_->checked.typedIR;
         desc.sourceName = impl_->sourceName;

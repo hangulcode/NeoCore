@@ -8976,7 +8976,11 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 		if (!ToArchiveRdWC((const char*)param.pBufferSrc, param.iLenSrc, ar2))
 			SetCompileError(ar2, "Invalid script source encoding (expected UTF-8 or BOM-marked UTF-16)");
 		else
+		{
+			if (ar2.m_coreTypedIR && ar2.m_coreTypedIR->stream)
+				std::string().swap(ar2.m_coreTypedIR->stream->text);
 			b = Parse(ar2, arw, param.putASM);
+		}
 	}
 	catch (const CompileLimitError& e)
 	{ ReportLimit(ar2, e); }

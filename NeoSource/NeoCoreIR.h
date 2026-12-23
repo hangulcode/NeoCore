@@ -153,6 +153,8 @@ struct IRStatementLocation
 // 한 식의 입력과 내부 호출 표시는 항상 같은 묶음에 있다. 다른 묶음을 요청하면 이전 참조는 만료된다.
 struct IRStatementSource
 {
+    // 컴파일 요청이 넘긴 UTF-8 본문이다. 백엔드가 문자 버퍼를 만든 직후 해제한다.
+    std::string text;
     virtual ~IRStatementSource() {}
     // 코드 생성이 끝난 뒤 슬롯 배치와 내보내기 전에 식 버퍼를 반환한다.
     virtual void Finish() = 0;

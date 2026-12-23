@@ -120,6 +120,8 @@ bool		ToArchiveRdWC(const char* pBuffer, int iBufferSize, CArchiveRdWC& ar)
 		// Neo Script source is UTF-8 whether or not an editor wrote a BOM.
 		const int bomSize = (iBufferSize >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) ? 3 : 0;
 		const char* utf8 = pBuffer == nullptr ? nullptr : pBuffer + bomSize;
+		// UTF-16 코드 단위 수는 입력 바이트 수 이하이다. 긴 본문을 변환하며 두 버퍼가 겹치지 않게 한다.
+		source.reserve(static_cast<std::size_t>(iBufferSize - bomSize));
 		if (utf_string::UTF8_UNICODE(utf8, iBufferSize - bomSize, source) < 0)
 		{
 			std::string sanitized;
