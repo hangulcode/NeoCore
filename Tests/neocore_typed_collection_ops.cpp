@@ -536,10 +536,15 @@ static void CheckHashOwnership()
 {
     CNeoVM vm;
     BoundaryValue number(static_cast<NS_INT>(13));
-    bool rejectedMap = false, rejectedSet = false;
+    bool rejectedMap = false;
     try { vm.TableAlloc(0, MapLayout()); } catch (const std::logic_error&) { rejectedMap = true; }
-    try { vm.SetAlloc(VAR_NONE); } catch (const std::logic_error&) { rejectedSet = true; }
-    Check(rejectedMap && rejectedSet, "unbound map and set allocation rejected");
+    Check(rejectedMap, "unbound map allocation rejected");
+    for (const auto type : {VAR_NONE, VAR_BOOL, VAR_FLOAT, VAR_VEC, VAR_VEC3, VAR_VEC4, VAR_LIST, VAR_MAP, VAR_SET})
+    {
+        bool rejectedSet = false;
+        try { vm.SetAlloc(type); } catch (const std::logic_error&) { rejectedSet = true; }
+        Check(rejectedSet, "set elements are int or string");
+    }
     for (int policy = 0; policy < 4; ++policy)
     {
         const bool stringKey = (policy & 1);
@@ -809,6 +814,32 @@ static void ForEachLayouts(IRuntime& runtime, bool debug)
     Check(paths == std::vector<ForEachPath>{ForEachPath::ArraySlot, ForEachPath::ArrayInt32,
         ForEachPath::ArrayFloat32, ForEachPath::ArrayBit, ForEachPath::ArrayWide, ForEachPath::ListWide,
         ForEachPath::MapWide, ForEachPath::SetScalar, ForEachPath::Set}, "foreach binds declared layouts");
+    image->Release();
+}
+
+// contains의 결과·키 타입은 로더가 확인한다. 실행 중에는 수신자가 null인지만 본다.
+static void SetContainsLayouts(IRuntime& runtime, bool debug)
+{
+    const char* source = "import system;enum Kind{A,B};set<int> g=set<int>([1]);"
+        "export int Probe(set<int> a,set<string> b,set<Kind> c,map<int,set<string>> d,int n,string s){int r=0;"
+        "if(a.contains(n))r++;if(b.contains(s..\"x\"))r++;if(c.contains(Kind.B))r++;if(d[n].contains(s))r++;"
+        "if(g.contains(a.contains(n)?1:2))r++;b.contains(s);a.add(n);b.remove(s);return r+a.len();}";
+    std::vector<uint8_t> bytes;
+    NeoCore::StaticCompileResult checked;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    CNeoVMProgram* image = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
+    Check(image != nullptr, "load set lookup fixture");
+    if (!image) return;
+    int bound = 0, common = 0;
+    for (const auto& op : image->code)
+    {
+        if (op.op != NOP_APICALL) continue;
+        const auto path = static_cast<ReceiverPath>(op.argFlag & NEOS_OP_SUB_MASK);
+        const bool contains = !std::strcmp(CNeoVM::ApiName(op.n2), "set.contains");
+        Check(contains == (path == ReceiverPath::SetContains), "only set lookups take the direct path");
+        ++(contains ? bound : common);
+    }
+    Check(bound == 7 && common == 3, "bind int, enum, string, nested, global and discarded set lookups");
     image->Release();
 }
 
@@ -1098,6 +1129,9 @@ void Sets(IRuntime& runtime, bool debug)
         Int(1), debug, "string set dynamic keys use canonical equality");
     Compare(runtime, "import system;export int Probe(){set<int> s=set<int>();int lo=-9223372036854775808;int hi=9223372036854775807;if(!s.add(lo)||!s.add(hi)||!s.contains(lo)||!s.remove(hi))return 0;return s.len();}",
         Int(1), debug, "integer set full width keys");
+    Compare(runtime, "import system;set<int> g=set<int>([2]);export int Probe(){set<int> a=set<int>([1]);set<string> b=set<string>([\"k1\"]);int r=0;"
+        "for(int i in 0,4){if(g.contains(a.contains(i)?2:3))r+=10;if(b.contains(\"k\"..string(i)))r++;b.contains(\"k1\");a.contains(i);}return r;}",
+        Int(11), debug, "nested, computed and discarded set lookups");
     Compare(runtime, "import system;export int Probe(){set<string> s=set<string>();s.add(\"\");string key=null;if(s.contains(key)||s.remove(key)||!s.contains(\"\"))return 0;return s.len();}",
         Int(1), debug, "null set query differs from an empty string");
     Compare(runtime, "import system;export int Probe(){set<int> s=set<int>();set<int> alias=s;s.add(2);if(!alias.contains(2))return 0;alias.remove(2);return s.len()+1;}",
@@ -1426,6 +1460,7 @@ int main()
         CheckVectorStorage(*runtime, debug);
         CheckArgumentRuns(*runtime, debug);
         ForEachLayouts(*runtime, debug);
+        SetContainsLayouts(*runtime, debug);
         ArrayAndSetLayouts(*runtime, debug);
         ListLayouts(*runtime, debug);
         Shapes(*runtime, debug);

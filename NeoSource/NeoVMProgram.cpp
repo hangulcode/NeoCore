@@ -1938,10 +1938,15 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 		if (!local) return GlobalDeclaration(slot);
 		return owner < 0 ? VAR_NONE : functions[owner].Declaration(slot);
 	};
+    // VerifyCode와 같이 준비 명령부터 그 창을 쓰는 호출까지 이어지는 계획이다.
+    const CallStoragePlan* prepared = nullptr;
 	for (int i = 0; i < opCount; ++i)
 	{
 		SVMOperation& op = code[i];
 		const u8 f = op.argFlag;
+        const CallStoragePlan* const callPlan = prepared;
+        if (op.op == NOP_PREPARE_CALL) prepared = &functions[owners[i]]._calls[op.n1];
+        else if (op.op == NOP_CALL || op.op == NOP_PTRCALL || op.op == NOP_NATIVECALL || op.op == NOP_APICALL) prepared = nullptr;
         // 인자 전체가 단순 복사이면 호출 창을 채우는 연속 명령을 한 번에 처리할 수 있다.
         // 원본은 호출 창 밖에 있고, 각 목적지는 한 번만 쓴다. 원래 명령은 그대로 남겨 둔다.
         if (op.op == NOP_PREPARE_CALL && !IsDebugInfo() && owners[i] >= 0)
@@ -2025,7 +2030,14 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         {
             ReceiverPath path = ReceiverFor(SlotTypeOf(owners[i], op.n1, (f & L1) != 0));
             if (path == ReceiverPath::Set && op.n3 == 1 && std::strcmp(CNeoVM::ApiName(op.n2), "set.contains") == 0)
-                path = ReceiverPath::SetContains;
+            {
+                // 결과와 키의 저장 타입은 실행할 때마다 보지 않고 여기서 한 번 확인한다.
+                const SlotLayout* slot = FindSlotLayout((f & L1) ? functions[owners[i]]._storage : globalStorage, op.n1);
+                const auto layout = collectionLayouts.find(slot ? slot->typeId : 0u);
+                if (layout != collectionLayouts.end() && callPlan && callPlan->types.size() == 2 &&
+                    callPlan->types[0] == VAR_BOOL && callPlan->types[1] == layout->second.setElement)
+                    path = ReceiverPath::SetContains;
+            }
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;
         }

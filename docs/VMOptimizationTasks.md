@@ -53,6 +53,20 @@ index. Callers that need a typed view, including the debugger, use VectorAt.
 Test first and last elements, neighboring values, component write-through
 and foreach copy isolation. Compare optimized assembly for the full VM.
 
+## 4. Set lookup
+
+- [x] Check the result and key types of `set.contains` when loading the program.
+
+[PatchStorageOps](../NeoSource/NeoVMProgram.cpp) selects the direct path only
+when the prepared call returns `bool` and its key matches the declared set
+element. At run time the handler checks the receiver for null and passes the
+key slot to `SetInfo::Contains`. Null receivers use the common API error path.
+Set elements are `int`, enum or `string`, so `SetAlloc` rejects other storage
+types and the set has no general hash path.
+
+Test null receivers and keys, discarded results, nested calls and lookups of
+strings that are not interned.
+
 ## Validation
 
 Run the CMake regression suite and checksum checks for each change.

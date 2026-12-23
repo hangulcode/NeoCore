@@ -1154,7 +1154,8 @@ void CNeoVM::FreeList(ListInfo* lst)
 }
 SetInfo* CNeoVM::SetAlloc(VAR_TYPE element)
 {
-    if (element == VAR_NONE || IsWideVector(element)) throw std::logic_error("fixed set layout required");
+    // 언어가 허용하는 원소는 int(열거형 포함)와 string뿐이다. 해시 조회도 두 타입만 처리한다.
+    if (element != VAR_INT && element != VAR_STRING) throw std::logic_error("set elements must be int or string");
 	SetInfo* pSet = new (m_sPool_SetInfo.Receive()) SetInfo;
 	pSet->_element = element;
 	pSet->_elementPolicy = PolicyOfType(element);

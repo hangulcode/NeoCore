@@ -168,26 +168,6 @@ void SetInfo::ReleaseEntries(bool clear)
 	else ReleaseEntries<false>(clear);
 }
 
-static bool SetKeyEquals(const SetInfo& owner, SetNode& node, ValueRef pKey, u32 hash)
-{
-	SetData* data = node.data;
-	if (node.hash != hash || data == nullptr || owner.Key(data).GetType() != pKey.GetType())
-		return false;
-
-	switch (pKey.GetType())
-	{
-	case VAR_INT:        return data->key._int == pKey->_int;
-	case VAR_FLOAT:      return data->key._float == pKey->_float;
-	case VAR_BOOL:       return data->key._bl == pKey->_bl;
-	case VAR_NONE:       return true;
-	case VAR_VEC:
-	case VAR_VEC3:
-	case VAR_VEC4:      return VectorValuesEqual(owner.Key(data), pKey);
-	case VAR_STRING:    return data->key._str == pKey->_str;
-	default:           return ReferenceEquals(owner.Key(data), pKey);
-	}
-}
-
 static ValueRef NormalizeSetStringKey(CNeoVM* vm, ValueRef pKey, BoundaryValue& normalized, bool forInsert)
 {
 	if (pKey->_str->_interned)
@@ -204,12 +184,10 @@ static ValueRef NormalizeSetStringKey(CNeoVM* vm, ValueRef pKey, BoundaryValue& 
 	return &normalized;
 }
 
-// 세 진입점에서 한 번 검증한 키만 받는다. 정수와 문자열은 일반 해시의 타입 분기를 생략한다.
+// 원소는 int 아니면 문자열이다(SetAlloc). 세 진입점에서 타입을 확인하고 문자열은 공유 문자열로 바꾼 키만 받는다.
 static inline u32 SetKeyHash(VAR_TYPE type, ValueRef key)
 {
-	if (type == VAR_INT) return HashIntegerKey(key->_int);
-	if (type == VAR_STRING) return key->_str->_hash;
-	return GetHashCode(key);
+	return type == VAR_INT ? HashIntegerKey(key->_int) : key->_str->_hash;
 }
 
 int SetInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
@@ -219,26 +197,9 @@ int SetInfo::FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious) const
 		return SET_NODE_END;
 
 	const int main = (int)(hash & _HashBase);
-	{
-		if (_element == VAR_INT)
-			return FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious);
-		if (_element == VAR_STRING)
-			return FindFixedKeyIndex(_Bucket, main, pKey->_str, pPrevious);
-	}
-	if (!IsSetNodeUsed(_Bucket[main]))
-		return SET_NODE_END;
-
-	int previous = SET_NODE_END;
-	for (int index = main; index != SET_NODE_END; index = _Bucket[index].next)
-	{
-		if (SetKeyEquals(*this, _Bucket[index], pKey, hash))
-		{
-			if (pPrevious) *pPrevious = previous;
-			return index;
-		}
-		previous = index;
-	}
-	return SET_NODE_END;
+	if (_element == VAR_INT)
+		return FindFixedKeyIndex(_Bucket, main, pKey->_int, pPrevious);
+	return FindFixedKeyIndex(_Bucket, main, pKey->_str, pPrevious);
 }
 
 int SetInfo::FindFreeNodeIndex()
@@ -389,8 +350,6 @@ void SetInfo::Reserve(int sz)
 bool SetInfo::Insert(ValueRef pKey)
 {
 	if (_element != pKey.GetType()) return false;
-	if (ValueRef::MayStoreContainer(_element) && pKey.IsContainerType())
-		MarkContainerChild();
 
 	BoundaryValue normalizedKey;
 	PendingInternedKey pendingKey(_pVM, normalizedKey);
@@ -494,17 +453,19 @@ void SetInfo::Remove(ValueRef pKey)
 	++_mutationVersion;
 }
 
+bool SetInfo::Contains(const VarInfo* key) const
+{
+	if (_BucketCapa <= 0) return false;
+	if (_element == VAR_INT)
+		return FindFixedKeyIndex(_Bucket, HashIntegerKey(key->_int) & _HashBase, key->_int) != SET_NODE_END;
+	const StringInfo* text = key->_str;
+	if (text && !text->_interned) text = _pVM->StringFind(key->_str);
+	return text && FindFixedKeyIndex(_Bucket, text->_hash & _HashBase, text) != SET_NODE_END;
+}
+
 bool SetInfo::Find(ValueRef pKey)
 {
-	if (_BucketCapa <= 0 || _element != pKey.GetType()) return false;
-	if (_element == VAR_INT)
-		return FindFixedKeyIndex(_Bucket, HashIntegerKey(pKey->_int) & _HashBase, pKey->_int) != SET_NODE_END;
-	BoundaryValue normalizedKey;
-	if (_element == VAR_STRING) pKey = NormalizeSetStringKey(_pVM, pKey, normalizedKey, false);
-	if (pKey == nullptr)
-		return false;
-
-	return FindNodeIndex(pKey, SetKeyHash(_element, pKey)) != SET_NODE_END;
+	return _element == pKey.GetType() && Contains(pKey.Data());
 }
 
 bool SetInfo::Find(std::string& key)

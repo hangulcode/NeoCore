@@ -64,6 +64,8 @@ struct SetInfo : AllocBase
 	void Insert(NS_INT Key);
 	void Remove(ValueRef pKey);
 
+	// 키가 원소와 같은 저장 타입임을 호출자가 보장한다. null 문자열은 어떤 원소와도 같지 않다.
+	bool Contains(const VarInfo* key) const;
 	bool Find(ValueRef pKey);
 	bool Find(std::string& key);
 
@@ -72,8 +74,6 @@ struct SetInfo : AllocBase
 
 	bool ToList(std::vector<ValueRef>& lst);
 	inline int		GetCount() { return _itemCount; }
-	// 비워지기 전까지 컨테이너 자식이 있을 수 있다.
-	NEOS_FORCEINLINE void MarkContainerChild() { _cycleState._mayContainContainerChild = true; }
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크.
 	CycleState<SetInfo> _cycleState;

@@ -266,15 +266,15 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
         VAR_COROUTINE, VAR_ASYNC, VAR_VEC, VAR_VEC3, VAR_VEC4, ValueRef::ObjectIdStorageType(), VAR_INT, VAR_FLOAT, VAR_BOOL, VAR_SET };
     const unsigned path = OP.argFlag & NEOS_OP_SUB_MASK;
     VarInfo* owner = GetVarRawF1(OP);
-    // contains는 사용자 코드로 재진입하지 않는다. null과 비표준 호출은 공통 오류 처리를 거친다.
-    if (path == static_cast<unsigned>(ReceiverPath::SetContains) && owner->_set && _activePlan &&
-        _activePlan->types.size() == 2 && _activePlan->types[0] == VAR_BOOL &&
-        (_activePlan->types[1] == VAR_INT || _activePlan->types[1] == VAR_STRING))
+    // 로더가 결과와 키의 타입까지 확인한 호출이다. 사용자 코드로 재진입하지 않으며 null은 공통 오류 처리를 거친다.
+    if (path == static_cast<unsigned>(ReceiverPath::SetContains) && owner->_set)
     {
+        assert(_activePlan && _activePlan->types.size() == 2 && _activePlan->types[0] == VAR_BOOL &&
+            _activePlan->types[1] == owner->_set->_element);
         if (!EnsureStackRange(_iSP_VarsMax, 1)) return false;
         VarInfo* window = m_pVarStackData + _iSP_VarsMax;
         if (_iSP_Vars_Max2 < _iSP_VarsMax + 2) _iSP_Vars_Max2 = _iSP_VarsMax + 2;
-        const bool found = owner->_set->Find(ValueRef(window + 1, _activePlan->types[1]));
+        const bool found = owner->_set->Contains(window + 1);
         StoreNumberBool(window, found);
         ReleaseCallWindow(*_activePlan, window, (OP.argFlag & NEOS_OP_CALL_NORESULT) != 0);
         _activePlan = nullptr;
