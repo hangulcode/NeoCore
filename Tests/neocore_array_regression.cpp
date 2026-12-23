@@ -85,6 +85,17 @@ void ConstructionAndStorage(bool debug)
 
 void MethodsAndAliases(bool debug)
 {
+    ExpectInt("export int Probe(){array<int> a=array<int>(3,7);array<int> alias=a;int sum=0;"
+        "foreach(int v in a){if(sum==0){alias.reserve(128);alias[1]=11;}sum+=v;}return sum;}",
+        25, "foreach sees the new buffer and alias writes after reserve", debug);
+    ExpectInt("export int Probe(){array<int> empty=array<int>();array32<int> a=array32<int>(3,-7);"
+        "array32<float> b=array32<float>(1,16777217.0);int s=0;foreach(int x in empty)s++;"
+        "for(int r in 0,2){int i=0;foreach(int x in a){i++;if(i==1)continue;"
+        "foreach(float y in b){s+=int(y)-16777216+x;}break;}}return s;}",
+        -14, "compact readers restart after break and keep nested loop state separate", debug);
+    ExpectBool("export bool Probe(){array<bool> a=array<bool>(10);a[7]=true;a[8]=true;int bits=0;"
+        "foreach(bool b in a){bits*=2;if(b)bits++;}return bits==6;}",
+        "packed foreach crosses a byte boundary", debug);
     ExpectBool("export bool Probe(){array<Vector3> a=array<Vector3>(3,Vector3(0,0,4));"
         "a[0]=Vector3(0,0,2);a[2].z=8;float s=0;foreach(Vector3 v in a){s+=v.z;v.z=99;}"
         "return s==14&&a[0].z==2&&a[1].z==4&&a[2].z==8;}",
@@ -194,6 +205,8 @@ void RuntimeFailures(bool debug)
 {
     // 표현 범위 밖 크기를 사용하므로 테스트가 실제 대용량 버퍼를 할당해서는 안 된다.
     const char* statements[] = {
+        "array<int> a=array<int>(1);foreach(int v in a){a.resize(0);}",
+        "array<bool> a=array<bool>(1);foreach(bool b in a){a.append(true);}",
         "array<int> a=array<int>(-1);",
         "array<float> a=array<float>(4294967296);",
         "array<int> a=array<int>(2147483648);",

@@ -19,6 +19,9 @@ struct ArrayInfo : AllocBase
 	int _count = 0;
 	int _capacity = 0;
 	NeoArrayElementType _elementType = NeoArrayElementType::Bool;
+	// 순회는 저장 형식이 달라도 같은 폭이면 같은 읽기 경로를 쓴다.
+	enum class Reader : u8 { Slot, Wide, Bit, Int32, Float32 };
+	Reader _reader = Reader::Bit;
 	u32 _mutationVersion = 0;
 	union
 	{
@@ -340,6 +343,17 @@ struct ArrayInfo : AllocBase
 		_count = count;
 		_capacity = count;
 		_elementType = elementType;
+		switch (elementType)
+		{
+		case NeoArrayElementType::Bool: _reader = Reader::Bit; break;
+		case NeoArrayElementType::Int:
+		case NeoArrayElementType::Float:
+		case NeoArrayElementType::Vector2: _reader = Reader::Slot; break;
+		case NeoArrayElementType::Vector3:
+		case NeoArrayElementType::Vector4: _reader = Reader::Wide; break;
+		case NeoArrayElementType::Int32: _reader = Reader::Int32; break;
+		case NeoArrayElementType::Float32: _reader = Reader::Float32; break;
+		}
 		_mutationVersion = 0;
 		_initialVector[0] = _initialVector[1] = VarInfo();
 		if (count == 0)

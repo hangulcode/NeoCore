@@ -1,54 +1,52 @@
 # VM optimization tasks
 
-Open proposals based on dev at `37e34a3`. No speedup has been measured.
-Track each change independently so regressions can be isolated.
+These tasks started on `dev` at `37e34a3`. Compare each change independently
+and check the combined build against the original baseline.
 
 ## 1. Array foreach
 
-- [ ] Bind the element reader once for each array loop.
+- [x] Bind a read mode when allocating the array, including empty arrays.
 - [ ] Compare indexed reads with advancing a cursor by a fixed stride.
 
-The loader in [NeoVMProgram.cpp](../NeoSource/NeoVMProgram.cpp) selects
-`ForEachPath::ArrayScalar` for numeric and boolean arrays. Each successful
-step of [ForEach](../NeoSource/NeoVMWorker.inl) then switches on
-`array->_elementType`. Vector2 already uses a direct read.
+[ArrayInfo](../NeoSource/NeoVMArray.h) selects a read mode once for the
+lifetime of the array. [ForEach](../NeoSource/NeoVMWorker.inl) still
+dispatches on that mode at each step. Int64, float64 and Vector2 share a
+one-slot copy. Wide vectors use two slots. Int32 needs sign extension,
+float32 needs widening and packed booleans need bit indexing. A separate
+reader function called indirectly on every step slowed numeric iteration
+in the trial.
 
-Carry the declared storage kind through lowering to the loader, or select
-the reader on loop entry when only the buffer reveals the width.
-`NOP_JMP_FOREACH` already uses its three operands for the jump, collection
-and iteration slots. Consider a specialized runtime opcode with per-frame
-cursor state. Keep mutable state out of shared instructions.
-
-Stride alone cannot select conversion. Both compact numeric formats use
-four bytes, but int32 needs sign extension and float32 needs widening.
-Packed booleans need bit indexing. Check bounds and mutation before
-dereferencing a cursor. Avoid caching an address across buffer relocation.
+The loop keeps an index and a mutation version in its own frame.
+`reserve()` can replace the buffer without changing the version or length,
+including through another reference to the same array. Always resolve the
+current buffer after checking mutation and bounds. Keep mutable iteration
+state out of shared instructions.
 
 Test empty, singleton and nested loops, break and continue, mutation,
-negative int32 values, float32 rounding and packed bits across byte boundaries.
+alias writes after reserve, negative int32 values, float32 rounding and
+packed bits across byte boundaries.
 
 ## 2. List and map copies
 
-- [ ] Precompute copy policies for statically known slots.
+- [x] Precompute copy policies for fixed list elements and map keys and values.
 
-[CollectionAccess](../NeoSource/NeoVMWorker_Handlers.inl),
-[TypedMapRead](../NeoSource/NeoVMWorker_Typed.inl) and some foreach paths
-call `PolicyOfType` before `CopyByPolicy`. Bind each applicable policy at
-load time. Keep existing scalar shortcuts and preserve field-specific
-policies when a record field is selected at runtime.
+[ListLayout](../NeoSource/NeoVMList.h) and [MapLayout](../NeoSource/NeoVMMap.h)
+derive policies when a layout is built from type metadata, loaded from an
+image or created by the host. Scalar shortcuts stay in place. General
+copies still dispatch on the policy. [CollectionAccess](../NeoSource/NeoVMWorker_Handlers.inl)
+selects the policy of an individual record field at runtime. Set iteration
+also still derives the policy from the element type.
 
 Test overwriting owned references, self-assignment, nulls, missing keys,
 wide vector copies and cleanup after errors. Check live allocation counts.
 
 ## 3. Vector3 and Vector4 array addressing
 
-- [ ] Use a fixed two-slot stride where the opcode or iteration plan proves it.
+- [x] Use a fixed two-slot stride for proven wide reads and writes.
 
-[Typed array reads and writes](../NeoSource/NeoVMWorker_Typed.inl) and
-wide array foreach use [VectorAt](../NeoSource/NeoVMArray.h), whose
-`VectorStride()` distinguishes Vector2 from wider vectors. Use a shared
-two-slot address helper for proven wide accesses. Keep the generic helper
-for callers that need it and retain bounds checks.
+[Typed array accesses](../NeoSource/NeoVMWorker_Typed.inl) and wide array
+iteration use [WideVectorAt](../NeoSource/NeoVMArray.h) after checking the
+index. Callers that need a typed view, including the debugger, use VectorAt.
 
 Test first and last elements, neighboring values, component write-through
 and foreach copy isolation. Compare optimized assembly for the full VM.
@@ -56,6 +54,7 @@ and foreach copy isolation. Compare optimized assembly for the full VM.
 ## Validation
 
 Run the CMake regression suite and checksum checks for each change.
-Follow [Benchmarking](Benchmarking.md) for approved timing runs. Compare
-identical builds, record executable code size and dispatch offsets, and
-check unrelated workloads for regressions.
+Follow [Benchmarking](Benchmarking.md) for approved timing runs. Use
+`measure.py --vm` for focused cases and the standard suite for unrelated
+workloads. Compare identical build options, record executable code size and
+dispatch offsets, and check the per-round ranges before drawing conclusions.

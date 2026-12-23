@@ -247,6 +247,48 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	const int span = (op.argFlag & FOREACH_WIDE_VALUE) ? 3 : 2;
 	VarInfo& iterator = key[span];
 	NS_INT& version = key[span + 1]._int;
+	// 구조가 바뀌었으면 마지막 원소 뒤에서도 오류를 보고한다.
+	const auto nextIndex = [&](u32 current, int count) -> int
+	{
+		if (version == current)
+			++iterator._it._iListOffset;
+		else if (version == -1)
+		{
+			version = current;
+			iterator._int = 0;
+		}
+		else
+		{
+			iterator._int = 0;
+			SetError(RTE_FOREACH_MODIFIED);
+			return -1;
+		}
+		const int index = iterator._it._iListOffset;
+		if (index < count) return index;
+		iterator._int = 0;
+		return -1;
+	};
+	if (path == ForEachPath::Array)
+	{
+		if (pair) { iterator._int = 0; SetError(RTE_FOREACH_ARRAY_TWOVAR); return false; }
+		ArrayInfo* array = collection->_array;
+		const int index = nextIndex(array->_mutationVersion, array->_count);
+		if (index < 0) return false;
+
+		// reserve로 버퍼가 바뀔 수 있으므로 인덱스만 유지한다.
+		switch (array->_reader)
+		{
+		case ArrayInfo::Reader::Slot:
+			std::memcpy(key, static_cast<const unsigned char*>(array->_data) +
+				static_cast<size_t>(index) * sizeof(VarInfo), sizeof(VarInfo));
+			break;
+		case ArrayInfo::Reader::Wide: CopyWide(key, array->WideVectorAt(index)); break;
+		case ArrayInfo::Reader::Bit: StoreNumberBool(key, array->GetBool(index)); break;
+		case ArrayInfo::Reader::Int32: key->_int = array->Int32Data()[index]; break;
+		case ArrayInfo::Reader::Float32: key->_float = array->Float32Data()[index]; break;
+		}
+		return true;
+	}
 	if (path == ForEachPath::Map || path == ForEachPath::MapScalar)
 	{
 		MapInfo* map = collection->_tbl;
@@ -281,47 +323,11 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		return true;
 	}
 
-	const bool list = path == ForEachPath::List || path == ForEachPath::ListScalar;
-	if (pair)
-	{
-		iterator._int = 0;
-		SetError(list ? RTE_FOREACH_LIST_TWOVAR : RTE_FOREACH_ARRAY_TWOVAR);
-		return false;
-	}
-	const u32 current = list ? collection->_lst->_mutationVersion : collection->_array->_mutationVersion;
-	if (version == -1) { version = current; iterator._int = 0; }
-	else if (static_cast<u32>(version) != current)
-	{
-		iterator._int = 0;
-		SetError(RTE_FOREACH_MODIFIED);
-		return false;
-	}
-	else ++iterator._it._iListOffset;
-
-	const int index = iterator._it._iListOffset;
-	if (index >= (list ? collection->_lst->_itemCount : collection->_array->_count))
-	{ iterator._int = 0; return false; }
-	if (list)
-	{
-		if (path == ForEachPath::ListScalar) *key = *ScalarListSlot(collection->_lst, index);
-		else CopyByPolicy(key, collection->_lst->DataAt(index), collection->_lst->_layout.elementPolicy);
-		return true;
-	}
-	ArrayInfo* array = collection->_array;
-	if (path == ForEachPath::ArrayScalar)
-	{
-		// array와 array32의 선언 슬롯은 같다. 실제 버퍼 폭에 맞춰 읽을 때만 확장한다.
-		switch (array->_elementType)
-		{
-		case NeoArrayElementType::Bool: key->_int = 0; key->_bl = array->GetBool(index); return true;
-		case NeoArrayElementType::Int: key->_int = array->IntData()[index]; return true;
-		case NeoArrayElementType::Float: key->_float = array->FloatData()[index]; return true;
-		case NeoArrayElementType::Int32: key->_int = array->Int32Data()[index]; return true;
-		case NeoArrayElementType::Float32: key->_float = array->Float32Data()[index]; return true;
-		default: break;
-		}
-	}
-	if (span == 3) CopyWide(key, array->WideVectorAt(index));
-	else *key = array->VectorValues()[index];
+	if (pair) { iterator._int = 0; SetError(RTE_FOREACH_LIST_TWOVAR); return false; }
+	ListInfo* list = collection->_lst;
+	const int index = nextIndex(list->_mutationVersion, list->_itemCount);
+	if (index < 0) return false;
+	if (path == ForEachPath::ListScalar) *key = *ScalarListSlot(list, index);
+	else CopyByPolicy(key, list->DataAt(index), list->_layout.elementPolicy);
 	return true;
 }

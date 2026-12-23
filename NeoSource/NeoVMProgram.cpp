@@ -1958,7 +1958,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 			ForEachPath path = ForEachPath::Text;
 			switch (SlotTypeOf(owners[i], op.n2, (f & L2) != 0))
 			{
-			case VAR_ARRAY: path = plain ? ForEachPath::ArrayScalar : ForEachPath::Array; break;
+			case VAR_ARRAY: path = ForEachPath::Array; break;
 			case VAR_MAP:
 				path = plain && scalar(SlotTypeOf(owners[i], op.n3 + 1, (f & L3) != 0))
 					? ForEachPath::MapScalar : ForEachPath::Map;
