@@ -2,6 +2,7 @@
 #include "NeoCoreHost.h"
 #include "NeoCoreImage.h"
 #include "NeoCoreDebugger.h"
+#include "NeoCoreDebugAccess.h"
 
 #include <cstdio>
 #include <cstring>
@@ -106,6 +107,16 @@ void GlobalMetadata(bool debug)
         std::vector<std::string> names;
         Require(runtime->GetDebugger()->GetSourceFiles(*program, names) &&
             names == std::vector<std::string>({"main.nc", "lib/child.nc"}), "ordered files without duplicates");
+        NeoScript::IRuntime* backend = nullptr;
+        NeoScript::ProgramHandle handle;
+        NeoScript::InstanceHandle instance;
+        const StaticCompileResult* checked = nullptr;
+        const ModuleBundle* bundle = nullptr;
+        Require(DebugAccess::Get(*program, backend, handle, instance, checked, bundle), "inspect runtime metadata");
+        Require(checked->debugSymbols.empty() == !debug && bundle->lines.empty() == !debug &&
+            bundle->columns.empty() && (debug || checked->hostWriteSourceLines.empty()), "retain only requested debug data");
+        for (const auto& line : bundle->lines)
+            Require(!line.firstColumn && !line.columnCount, "no stale column offsets");
         auto actor = program->CreateInstance(error);
         Require(bool(actor), "create global metadata instance");
         Int(actor->Call("Move"), 12, "initial vector state");

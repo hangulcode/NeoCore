@@ -2209,9 +2209,10 @@ public:
     }
 
     void Check(std::vector<std::unique_ptr<Statement>>& program, const std::vector<StaticDefineReplacement>& replacements,
-        SourcePass* pass = nullptr)
+        SourcePass* pass, bool includeDebugInfo)
     {
         pass_ = pass;
+        includeDebugInfo_ = includeDebugInfo;
         if (pass_ && !pass_->layoutOnly)
         {
             stream_ = std::make_shared<StatementStream>();
@@ -2382,24 +2383,28 @@ public:
                 if ((*it)->kind == StatementKind::Struct) Fail((*it)->name, message);
             Fail(program.empty() ? Token() : program.back()->token, message);
         }
-        int generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'));
-        generatedLine += static_cast<int>(scriptImplementations_.size());
-        for (const HostWrite& write : hostWrites_)
-            result_.hostWriteSourceLines.push_back(std::make_pair(++generatedLine, write.line));
-        // 사용자 위치가 없는 공통 도우미는 0행으로 표시한다. 람다 본문과 호스트 쓰기의 원본 매핑은 보존한다.
-        std::set<int> mappedLines;
-        for (const auto& mapping : result_.hostWriteSourceLines) mappedLines.insert(mapping.first);
-        generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'));
-        const int helperLines = static_cast<int>(std::count(helpers.begin(), helpers.end(), '\n'));
-        for (int line = 1; line <= helperLines; ++line)
-            if (!mappedLines.count(generatedLine + line))
-                result_.hostWriteSourceLines.push_back(std::make_pair(generatedLine + line, 0));
+        if (includeDebugInfo_)
+        {
+            int generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'));
+            generatedLine += static_cast<int>(scriptImplementations_.size());
+            for (const HostWrite& write : hostWrites_)
+                result_.hostWriteSourceLines.push_back(std::make_pair(++generatedLine, write.line));
+            // 사용자 위치가 없는 공통 도우미는 0행으로 표시한다. 람다 본문과 호스트 쓰기의 원본 매핑은 보존한다.
+            std::set<int> mappedLines;
+            for (const auto& mapping : result_.hostWriteSourceLines) mappedLines.insert(mapping.first);
+            generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'));
+            const int helperLines = static_cast<int>(std::count(helpers.begin(), helpers.end(), '\n'));
+            for (int line = 1; line <= helperLines; ++line)
+                if (!mappedLines.count(generatedLine + line))
+                    result_.hostWriteSourceLines.push_back(std::make_pair(generatedLine + line, 0));
+        }
         result_.loweredSource += helpers;
         result_.typedIR.types = types_;
     }
 
 private:
     SourcePass* pass_ = nullptr;
+    bool includeDebugInfo_ = false;
     std::shared_ptr<StatementStream> stream_;
     std::size_t written_ = 0, stored_ = 0, retired_ = 0;
     std::size_t savedLambdas_ = 0;
@@ -3060,12 +3065,15 @@ private:
                     result_.typedIR.storageSymbols.push_back(storage);
                 }
             }
-            StaticDebugSymbol debug;
-            debug.backendName = symbol.backendName;
-            debug.name = symbol.name.text;
-            debug.type = symbol.type;
-            debug.boxed = symbol.boxed;
-            result_.debugSymbols.push_back(debug);
+            if (includeDebugInfo_)
+            {
+                StaticDebugSymbol debug;
+                debug.backendName = symbol.backendName;
+                debug.name = symbol.name.text;
+                debug.type = symbol.type;
+                debug.boxed = symbol.boxed;
+                result_.debugSymbols.push_back(debug);
+            }
             if (symbol.fileGlobal && symbol.declaration && !symbol.constant)
             {
                 if (result_.globals.size() + result_.typedIR.nativeGlobals.size() >= MaxGlobalSlots)
@@ -6024,11 +6032,14 @@ private:
             const Statement& body = *lambda->Rare().lambda->children[0];
             const std::string loweredBody = ApplyEdits(body.token.begin, body.end,
                 result_.loweredSource.size() + result.size() + 1);
-            const int generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'))
-                + static_cast<int>(std::count(result.begin(), result.end(), '\n'));
-            const int bodyLines = static_cast<int>(std::count(loweredBody.begin(), loweredBody.end(), '\n'));
-            for (int line = 0; line <= bodyLines; ++line)
-                result_.hostWriteSourceLines.push_back(std::make_pair(generatedLine + line, body.token.line + line));
+            if (includeDebugInfo_)
+            {
+                const int generatedLine = 1 + static_cast<int>(std::count(result_.loweredSource.begin(), result_.loweredSource.end(), '\n'))
+                    + static_cast<int>(std::count(result.begin(), result.end(), '\n'));
+                const int bodyLines = static_cast<int>(std::count(loweredBody.begin(), loweredBody.end(), '\n'));
+                for (int line = 0; line <= bodyLines; ++line)
+                    result_.hostWriteSourceLines.push_back(std::make_pair(generatedLine + line, body.token.line + line));
+            }
             result += ")" + loweredBody + ";}";
         }
         return result;
@@ -6329,7 +6340,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
     const ScriptHostCompileConfig* scriptHost, const std::function<bool(int)>& implementationSource,
     const std::map<std::string, std::string>* diagnosticNames, std::vector<CompileDiagnostic>* unusedWarnings,
-    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums, bool streamBodies)
+    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums, bool streamBodies, bool includeDebugInfo)
 {
     if (unusedWarnings) unusedWarnings->clear();
     result = StaticCompileResult();
@@ -6378,7 +6389,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
                 {
                     auto headers = Parser(tokens, layout.types, &diagnostics, &scratch).Read(&pass);
                     Checker layoutChecker(source, layout, hostSchema, &diagnostics, scriptHost, implementationSource);
-                    layoutChecker.Check(headers, replacements, &pass);
+                    layoutChecker.Check(headers, replacements, &pass, false);
                 }
                 catch (const DiagnosticLimit&) { result.diagnosticsTruncated = true; }
                 pass.layoutOnly = false;
@@ -6411,7 +6422,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
             pass.observe = [&](const Statement& statement, const Statement* owner) { unused->Observe(statement, owner); };
         }
         Checker checker(source, result, hostSchema, &recovery, scriptHost, implementationSource);
-        checker.Check(program, replacements, streaming);
+        checker.Check(program, replacements, streaming, includeDebugInfo);
         result.success = result.diagnostics.empty();
         if (result.success)
         {
