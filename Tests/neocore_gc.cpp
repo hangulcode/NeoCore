@@ -20,6 +20,8 @@ namespace NeoScript {
 // 테스트만 수집의 특정 중단 지점을 선택한다. VM에 예산을 설정하거나 자동 조절 상태를 바꾸지 않는다.
 struct CollectionTestAccess
 {
+    static bool Slice(CNeoVM& vm, BoundaryValue owner, size_t& cursor, size_t work)
+    { return vm.ReleaseSlice(owner, cursor, work); }
     static int Step(CNeoVM& vm, size_t work) { return vm.CollectStep(false, work, nullptr); }
 };
 }
@@ -525,6 +527,43 @@ void FailedContinuation()
     Check(interrupted && vm.GetCollectionStats().pendingCandidates, "retry fault injected");
     vm.CollectCycles(true);
     Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "retry after continuation");
+}
+
+void ClosureSlices()
+{
+    CNeoVM vm;
+    auto layout = std::make_shared<ClosureCaptureLayout>();
+    const std::vector<VAR_TYPE> types = {VAR_LIST, VAR_VEC3, VAR_LIST};
+    layout->cells.Build(types, types.size());
+    for (auto type : types) layout->policies.push_back(PolicyOfType(type));
+    layout->mayContainContainer = true;
+    auto child = List(vm);
+    for (bool sliced : {false, true})
+    {
+        BoundaryValue owner(VAR_CLOSURE);
+        ClosureInfo* closure = owner._closure = vm.ClosureAlloc(0, layout);
+        ++closure->_refCount;
+        for (size_t i : {0, 2})
+        {
+            closure->Capture(i)->_lst = child._lst;
+            ++child._lst->_refCount;
+        }
+        if (sliced)
+        {
+            size_t cursor = 0;
+            Check(!CollectionTestAccess::Slice(vm, owner, cursor, 2) && cursor == 2 &&
+                closure->CaptureCount() == 3 && closure->Capture(2)->_lst == child._lst &&
+                child._lst->_refCount == 2, "partial slice keeps the remaining capture and its layout");
+            Check(CollectionTestAccess::Slice(vm, owner, cursor, 1) && !cursor &&
+                closure->_captures.empty() && !closure->CaptureCount() && !closure->_captureLayout &&
+                child._lst->_refCount == 1, "finished slice removes capture storage and layout together");
+        }
+        vm.Var_Release(&owner);
+        vm.CollectCycles(true);
+        Check(child._lst->_refCount == 1, "each closure releases both captures exactly once");
+    }
+    vm.Var_Release(&child);
+    vm.CollectCycles(true);
 }
 
 void DeferredOrder()
@@ -1167,6 +1206,7 @@ int main()
     FailedContinuation();
     ReadDuringPass();
     ChangedGraph();
+    ClosureSlices();
     DeferredOrder();
     RecordDestruction();
     SharedRecordRelease();

@@ -1271,8 +1271,7 @@ void CNeoVM::FreeClosure(ClosureInfo* closure)
 	LiveList_Remove(_sClosureHead, closure);
 	for (size_t i = 0; i < closure->CaptureCount(); ++i)
 		Var_Release(closure->OwnedCapture(i));
-	closure->_captures.clear();
-	closure->_captureLayout.reset();
+	closure->ClearCaptures();
 	closure->_pVM = nullptr;
 	m_sPool_Closure.Confer(closure);
 	--m_sAllocStats.closures;
@@ -2208,7 +2207,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 		const size_t end = endOfSlice(count);
 		for (; cursor < end; ++cursor) Var_Release(closure->OwnedCapture(cursor));
 		if (cursor < count) return false;
-		closure->_captures.clear();
+		closure->ClearCaptures();
 		break;
 	}
 	default: assert(false); break;

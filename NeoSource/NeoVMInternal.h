@@ -1240,6 +1240,8 @@ struct ClosureInfo : AllocBase
 	// 보관함(_captures)에 쓸 때마다 올리는 판 번호. 대기 중인 프레임은 자기가 게시한 뒤의 번호를 기억했다가,
 	// 복귀할 때 번호가 그대로면 그 사이에 같은 클로저가 다시 실행되지 않은 것이므로 캡처를 다시 읽지 않는다.
 	unsigned long long _boxVersion = 0;
+	// 마지막 캡처를 해제한 뒤에는 슬롯과 개수의 근거가 되는 배치를 함께 비운다.
+	void ClearCaptures() { _captures.clear(); _captureLayout.reset(); }
 	size_t CaptureCount() const { return _captureLayout ? _captureLayout->policies.size() : 0; }
 	VarInfo* Capture(size_t index) { return _captures.data() + _captureLayout->cells[index]; }
 	ValueRef OwnedCapture(size_t index) { return ValueRef(Capture(index), OwnedStorageType(_captureLayout->policies[index])); }
