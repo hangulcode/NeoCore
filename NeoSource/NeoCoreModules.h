@@ -42,7 +42,7 @@ struct ModuleSourceLine
 {
     ModuleSourceName sourceName;
     int line = 1;
-    // 첫 번째 열 대응의 바이트 위치와 항목 수. 이미지에는 기존의 세 정수 형식으로 기록한다.
+    // 진단을 원본 열로 변환할 때만 쓰는 바이트 위치와 항목 수다. 이미지에는 저장하지 않는다.
     std::uint32_t columnCount = 0;
     std::size_t firstColumn = 0;
 };

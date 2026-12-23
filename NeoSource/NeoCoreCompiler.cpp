@@ -801,13 +801,17 @@ struct Statement
 inline ExprExtra::ExprExtra() {}
 inline ExprExtra::~ExprExtra() {}
 
-// 파싱과 타입 검사를 분리한다. 함수 서명은 모든 본문보다 먼저 등록할 수 있다.
+// 선언과 본문 위치를 먼저 수집한다. 본문은 문장별로 파싱과 타입 검사를 진행한다.
 struct SourcePass
 {
     const std::string& source;
     TokenTexts& texts;
     struct Body { Token close; };
-    bool layoutOnly = false, vector2 = false, longVector = false, closure = false, defaults = false;
+    enum class Phase { Layout, Diagnostics, Emit };
+    Phase phase = Phase::Emit;
+    bool skippedBodies = false;
+    bool vector2 = false, longVector = false, closure = false, defaults = false;
+    bool Emitting() const { return phase == Phase::Emit; }
     std::unordered_set<std::size_t> boxed;
     std::map<std::size_t, ConstantValue> initializers;
     std::map<HostBindingId, std::string> implementations;
@@ -965,8 +969,12 @@ public:
                 }
                 catch (const Diagnostic& error) { ReportParseError(error); }
             }
-            if (tokens_[i].text == "{") ++braces;
-            else if (tokens_[i].text == "}") --braces;
+            // Scan은 파일 범위 이름만 남긴다. 이름 대신 나온 여는 중괄호에는 이 목록에 짝이 없다.
+            if (!pass)
+            {
+                if (tokens_[i].text == "{") ++braces;
+                else if (tokens_[i].text == "}") --braces;
+            }
         }
         std::vector<std::unique_ptr<Statement>> program;
         if (pass)
@@ -1002,10 +1010,10 @@ public:
         for (auto it = chain.rbegin(); it != chain.rend(); ++it) MeasureStatement(**it);
     }
 
-    void StartBody(SourcePass& pass, const Token& open, int depth)
+    void StartBody(SourcePass& pass, const Token& open, int depth, bool deferBlocks = true)
     {
         depth_ = depth;
-        bodyPass_ = &pass;
+        bodyPass_ = deferBlocks ? &pass : nullptr;
         window_.reset(new TokenWindow(pass));
         window_->lexer.ResumeAfter(open);
     }
@@ -2213,7 +2221,7 @@ public:
     {
         pass_ = pass;
         includeDebugInfo_ = includeDebugInfo;
-        if (pass_ && !pass_->layoutOnly)
+        if (pass_ && pass_->Emitting())
         {
             stream_ = std::make_shared<StatementStream>();
             result_.typedIR.stream = stream_;
@@ -2305,29 +2313,41 @@ public:
             const std::size_t firstRoot = roots_.size(), firstReturn = returns_.size();
             const std::size_t locals = symbols_.size(), lambdas = lambdas_.size();
             if (!node->invalid) RecoverStatement(*node);
-            if (pass_ && pass_->layoutOnly)
+            if (pass_ && node->kind == StatementKind::Function && node->children[0]->deferredDepth)
+            {
+                // 중복 선언이나 매개변수 오류로 본문에 들어가지 못해도 독립된 문법 오류는 보고한다.
+                CheckBodySyntax(*node->children[0]);
+            }
+            if (pass_ && (!pass_->Emitting() || !result_.diagnostics.empty()))
             {
                 roots_.clear();
                 returns_.clear();
                 edits_.clear();
             }
-            else if (pass_ && result_.diagnostics.empty())
+            else if (pass_)
             {
                 FinishStorage();
                 EmitChecked(firstRoot, firstReturn);
-                if (node->kind == StatementKind::Function && lambdas == lambdas_.size())
+            }
+            if (pass_ && node->kind == StatementKind::Function &&
+                (!pass_->Emitting() || !result_.diagnostics.empty() || lambdas == lambdas_.size()))
+            {
+                // 선언 조사에서는 셀 위치만, 코드 생성에서는 IR 저장 번호와 디버그 이름만 남긴다.
+                retired_ += symbols_.size() - locals;
+                while (symbols_.size() > locals)
                 {
-                    // 닫힌 함수의 심볼은 IR 저장 번호와 디버그 이름만 남긴다.
-                    retired_ += symbols_.size() - locals;
-                    while (symbols_.size() > locals) symbols_.pop_back();
-                    stored_ = locals;
+                    if (pass_->phase == SourcePass::Phase::Layout && symbols_.back().boxed)
+                        pass_->boxed.insert(symbols_.back().name.begin);
+                    symbols_.pop_back();
                 }
+                stored_ = locals;
             }
         }
         bindingDeclaration_ = nullptr;
         if (!result_.diagnostics.empty()) return;
-        if (pass_ && pass_->layoutOnly)
+        if (pass_ && !pass_->Emitting())
         {
+            if (pass_->phase == SourcePass::Phase::Diagnostics) return;
             pass_->implementations = scriptImplementations_;
             for (const auto& symbol : symbols_)
                 if (symbol.boxed) pass_->boxed.insert(symbol.name.begin);
@@ -2461,6 +2481,19 @@ private:
         returns_.resize(firstReturn);
     }
 
+    void CheckBodySyntax(const Statement& body)
+    {
+        Parser parser({}, types_, recovery_, &statementArena_);
+        parser.StartBody(*pass_, body.token, body.deferredDepth, false);
+        std::size_t end = 0;
+        for (;;)
+        {
+            const auto mark = statementArena_.Save();
+            if (!parser.NextStatement(end)) break;
+            statementArena_.Rewind(mark);
+        }
+    }
+
     // 서명 수집 때 건너뛴 본문을 다시 연다. 매 문장은 기존 문법·타입·제어 흐름 검사를 그대로 거친다.
     int CheckBody(Statement& body)
     {
@@ -2483,14 +2516,14 @@ private:
             body.height = std::max(body.height, statement->height + 1);
             if (body.height > MaxStatementHeight) Fail(body.token, "source nesting exceeds compiler limit");
             if (flow & FallsThrough) flow = (flow & ~FallsThrough) | next;
-            if (pass_->layoutOnly)
+            if (!pass_->Emitting() || !result_.diagnostics.empty())
             {
                 roots_.clear();
                 returns_.clear();
                 edits_.clear();
                 lambdas_.clear();
             }
-            else if (result_.diagnostics.empty())
+            else
             {
                 if (pass_->observe) pass_->observe(*statement, functionDeclarations_.at(*currentFunction_));
                 if (scriptHost_) CollectHostCalls(*statement, implementationCalls_[*currentFunction_]);
@@ -2823,7 +2856,7 @@ private:
     std::string NativeHostCall(HostBindingId binding) const { return UseHost("b" + std::to_string(binding)) + ".call"; }
     bool Implemented(HostBindingId binding) const
     {
-        return (pass_ && !pass_->layoutOnly ? pass_->implementations : scriptImplementations_).count(binding) != 0;
+        return (pass_ && pass_->Emitting() ? pass_->implementations : scriptImplementations_).count(binding) != 0;
     }
     std::string HostCall(HostBindingId binding) const
     {
@@ -3722,7 +3755,7 @@ private:
             {
                 // 전체 트리 경로만 뒤의 선언까지 호출을 보류한다. 문장별 생성은 앞 단계의 상수를 쓴다.
                 if (!pass_) defaultCalls_.push_back(std::make_pair(&expression, declaration));
-                else if (!pass_->layoutOnly)
+                else if (pass_->Emitting())
                 {
                     for (std::size_t i = count; i < declaration->parameters.size(); ++i)
                     {
@@ -4688,7 +4721,7 @@ private:
             {
                 if (!parameter.initializer) continue;
                 CheckDefault(*parameter.initializer, parameter.type.type);
-                if (pass_ && pass_->layoutOnly)
+                if (pass_ && pass_->phase == SourcePass::Phase::Layout)
                     pass_->initializers.emplace(parameter.name.begin, *parameter.initializer->evaluatedConstant);
                 edits_.push_back(Edit(parameter.name.end, parameter.initializer->end,
                     Lines(parameter.name.end, parameter.initializer->end)));
@@ -4710,8 +4743,10 @@ private:
             const std::size_t errorsBeforeBody = result_.diagnostics.size();
             Statement& body = *statement.children[0];
             const bool deferred = body.deferredDepth != 0;
-            const int flow = pass_ && pass_->layoutOnly && !pass_->CheckWrites() ? Returns
-                : deferred ? CheckBody(body) : CheckStatement(body);
+            const bool skip = pass_ && pass_->phase == SourcePass::Phase::Layout && !pass_->CheckWrites();
+            if (skip) pass_->skippedBodies = true;
+            const int flow = skip ? Returns : deferred ? CheckBody(body) : CheckStatement(body);
+            body.deferredDepth = 0;
             if (deferred && body.height >= MaxStatementHeight) Fail(statement.token, "source nesting exceeds compiler limit");
             scopes_.Pop();
             --functionDepth_;
@@ -6341,6 +6376,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     TokenTexts texts;
     // 구문 트리 노드의 덩어리. 트리(program)와 검사기보다 오래 살도록 try 밖에 둔다.
     NodeArena nodes;
+    std::vector<CompileDiagnostic> layoutErrors;
     try
     {
         if (hostSchema)
@@ -6376,7 +6412,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
                 layout.types = result.types;
                 Recovery diagnostics(layout, diagnosticLimit);
                 NodeArena scratch;
-                pass.layoutOnly = true;
+                pass.phase = SourcePass::Phase::Layout;
                 try
                 {
                     auto headers = Parser(tokens, layout.types, &diagnostics, &scratch).Read(&pass);
@@ -6384,11 +6420,18 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
                     layoutChecker.Check(headers, replacements, &pass, false);
                 }
                 catch (const DiagnosticLimit&) { result.diagnosticsTruncated = true; }
-                pass.layoutOnly = false;
+                pass.phase = SourcePass::Phase::Emit;
                 if (!layout.diagnostics.empty())
                 {
-                    result.diagnostics.swap(layout.diagnostics);
-                    throw DiagnosticLimit();
+                    if (!pass.skippedBodies || result.diagnosticsTruncated)
+                    {
+                        result.diagnostics.swap(layout.diagnostics);
+                        throw DiagnosticLimit();
+                    }
+                    // 기본값이나 호스트 선언 검사에서 건너뛴 본문도 확인한다.
+                    // 첫 검사의 임시 트리를 해제하고 문장별로 진단만 수집한다.
+                    layoutErrors.swap(layout.diagnostics);
+                    pass.phase = SourcePass::Phase::Diagnostics;
                 }
             }
         }
@@ -6415,6 +6458,7 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
         }
         Checker checker(source, result, hostSchema, &recovery, scriptHost, implementationSource);
         checker.Check(program, replacements, streaming, includeDebugInfo);
+        if (result.diagnostics.empty() && !layoutErrors.empty()) result.diagnostics.swap(layoutErrors);
         result.success = result.diagnostics.empty();
         if (result.success)
         {

@@ -8,10 +8,63 @@ namespace
 int checks=0,failures=0;
 void Check(bool condition,const std::string& label)
 {++checks;if(!condition){++failures;std::fprintf(stderr,"FAIL: %s\n",label.c_str());}}
+
+void CompareDiagnostics(const std::string& label, const std::string& source, std::size_t expected,
+    std::size_t limit=100)
+{
+    using namespace NeoCore;
+    StaticCompileResult editor, runtime;
+    const bool full = CompileStaticSource(source,editor,nullptr,nullptr,limit);
+    const bool streamed = CompileStaticSource(source,runtime,nullptr,nullptr,limit,nullptr,{},
+        nullptr,nullptr,nullptr,true);
+    bool same = !full && !streamed && editor.diagnostics.size()==expected &&
+        runtime.diagnostics.size()==expected && runtime.diagnosticsTruncated==editor.diagnosticsTruncated;
+    for(std::size_t i=0;same && i<expected;++i)
+    {
+        const auto& a=editor.diagnostics[i];
+        const auto& b=runtime.diagnostics[i];
+        same = a.line==b.line && a.column==b.column && a.message==b.message;
+    }
+    Check(same && runtime.errorMessage==editor.errorMessage && runtime.errorLine==editor.errorLine &&
+        runtime.errorColumn==editor.errorColumn && runtime.loweredSource.empty() &&
+        runtime.typedIR.nodes.empty() && !runtime.typedIR.stream,
+        label+" (editor "+std::to_string(editor.diagnostics.size())+", compiler "+
+        std::to_string(runtime.diagnostics.size())+")");
+}
+
+void StreamedDiagnostics()
+{
+    const std::string defaults = "int total=missingGlobal;\nvoid Default(int step=1){}\n"
+        "void Move(){int x=missingOne;}\nvoid Stop(){int y=missingTwo;}";
+    CompareDiagnostics("unrelated defaults keep body diagnostics",defaults,3);
+    CompareDiagnostics("layout error preserves skipped scalar body",
+        "void V(){Vector2 p=Vector2(1,2);p.x=bad;}\nvoid Other(){int x=unknown;}",2);
+    CompareDiagnostics("a write pass retains independent body errors",
+        "int x=missing;\nvoid F(){Vector2 p=Vector2(1,2);p.x=bad;}",2);
+    CompareDiagnostics("diagnostic limit across deferred bodies",defaults,2,2);
+    CompareDiagnostics("diagnostic limit during declarations",defaults,1,1);
+    CompareDiagnostics("default argument and invalid body",
+        "int total=missingGlobal;\nvoid Move(int step=1){int x=missingOne;}",2);
+    CompareDiagnostics("invalid default does not hide a later function",
+        "void A(int n=bad){}\nvoid B(){int x=unknown;}",2);
+    CompareDiagnostics("missing struct name preserves following types",
+        "struct {int a;};\nstruct A{int n;};\nstruct B{int x;};\nA a;\nB b;",1);
+    CompareDiagnostics("missing enum name preserves following types",
+        "enum { A,B };\nstruct Good{int n;};\nGood ok;",1);
+    CompareDiagnostics("duplicate function with nested syntax error",
+        "void F(){}\nvoid F(){if(true){int x=;}}",2);
+    CompareDiagnostics("signature conflicts with type",
+        "struct F{int x;};\nvoid F(){int x=;}",2);
+    CompareDiagnostics("duplicate parameter with syntax error",
+        "void F(int n,int n){int x=;}",2);
+    CompareDiagnostics("invalid declaration skips semantic checks",
+        "void F(){}\nvoid F(){int x=unknown;}",1);
+}
 }
 int main()
 {
     using namespace NeoCore;
+    StreamedDiagnostics();
     const std::string source="void First(){\nint a=\"wrong\";\nfloat b=false;\na+1;\n}\nvoid Second(){\nmissing();\nint c=true;\n}\n";
     StaticCompileResult result;
     Check(!CompileStaticSource(source,result),"reject invalid program");

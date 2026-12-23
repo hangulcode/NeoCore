@@ -380,7 +380,7 @@ static bool SkipType(const ModuleTokens& tokens, std::size_t& index, unsigned de
 
 static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
 {
-    // 토큰 수는 소스 크기로 어림해 미리 잡는다. 늘리면서 옮기는 일과 그동안의 두 벌 메모리를 피한다.
+    // 토큰은 고정 크기 블록을 필요할 때 추가해 기존 토큰을 옮기지 않는다.
     Tokenize(NormalizeScriptNewlines(unit.input.source, unit.normalizedSource), unit.input.sourceName, unit.tokens,
         symbols.table ? &symbols : nullptr);
 }

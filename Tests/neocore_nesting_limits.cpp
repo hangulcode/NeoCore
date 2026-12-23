@@ -176,6 +176,10 @@ void Cases()
     Accept("60 nested if statements", Ifs(60));
     Accept("60 nested while statements", Whiles(60));
     Accept("120 nested blocks", Blocks(120));
+    Accept("64 nested blocks inside a function", "void F(){\n" + Blocks(64) + "}\n");
+    Reject("300 nested blocks inside a function", "void F(){\n" + Blocks(300) + "}\n", NestingLimit);
+    Accept("nested expressions inside a function", "void F(){\n" + Parentheses(40) + "}\n");
+    Reject("excessive nesting inside a function", "void F(){\n" + Parentheses(300) + "}\n", NestingLimit);
     Accept("30 nested if statements around 30 nested calls", IfsWithCalls(30));
 
     // 한계를 넘는 중첩은 깊이와 무관하게 진단으로 끝난다.
