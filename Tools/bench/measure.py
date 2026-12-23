@@ -1,7 +1,7 @@
-"""Paired, rotated timing of the eight-case benchmark suite.
+"""Paired, rotated timing of the standard or focused VM benchmark suite.
 
 Usage:
-  python Tools/bench/measure.py [--rounds 5] [--label NAME] [--out DIR] [--bench FILE]
+  python Tools/bench/measure.py [--rounds 5] [--label NAME] [--out DIR] [--bench FILE | --vm]
                                 [--neoscript EXE|none] [--lua EXE|none] [--cpp EXE|none]
                                 NAME=neocore.exe [NAME=neocore.exe ...]
 
@@ -35,6 +35,10 @@ from dispatch_offset import benchmark_offset  # noqa: E402
 ROOT = Path(__file__).resolve().parents[2]
 CASES = ['loop_sum', 'float_math', 'func_call', 'fib_recursive', 'array_rw', 'map_str', 'string_ops', 'particles']
 
+VM_CASES = ['vec3_array_rw', 'vec4_array_rw', 'vec3_foreach', 'list_copy', 'list_foreach',
+            'map_copy', 'map_string', 'map_foreach', 'array_foreach', 'float_foreach',
+            'array32_foreach', 'float32_foreach', 'bool_foreach']
+
 
 def parse_arguments():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -46,7 +50,9 @@ def parse_arguments():
                         help='development run: three rounds, three in-process repetitions, NeoCore builds only')
     parser.add_argument('--label', default=datetime.datetime.now().strftime('%Y%m%d-%H%M%S'))
     parser.add_argument('--out', help='session directory (default Build/bench-sessions/<label>)')
-    parser.add_argument('--bench', default=str(ROOT / 'Samples/bench/bench.nc'), help='NeoCore benchmark script')
+    suite = parser.add_mutually_exclusive_group()
+    suite.add_argument('--vm', action='store_true', help='focused VM cases, NeoCore builds only')
+    suite.add_argument('--bench', default=str(ROOT / 'Samples/bench/bench.nc'), help='NeoCore benchmark script')
     parser.add_argument('--neoscript', default=os.environ.get('NEOCORE_BENCH_NEOSCRIPT',
                         str(ROOT.parent / 'NeoScript/Samples/console/x64/Release/console.exe')),
                         help='NeoScript console, or none; runs bench.ns from its own repository')
@@ -70,7 +76,11 @@ def main():
     out = Path(options.out) if options.out else ROOT / 'Build/bench-sessions' / options.label
     out.mkdir(parents=True, exist_ok=True)
     bench_dir = ROOT / 'Samples/bench'
-    bench = Path(options.bench).resolve()
+    cases = VM_CASES if options.vm else CASES
+    bench = bench_dir / 'bench_vm.nc' if options.vm else Path(options.bench).resolve()
+    if options.vm:
+        options.neoscript = options.lua = options.cpp = 'none'
+        module = bench_dir / 'vm_cases.nc'
     if options.reps != 5:
         # 반복 횟수를 바꾼 사본은 저장소 밖(세션 폴더)에 둔다. 참조 구현은 5회 고정이라 함께 잴 수 없다.
         if any(option.lower() != 'none' for option in (options.neoscript, options.lua, options.cpp)):
@@ -78,7 +88,11 @@ def main():
         text = bench.read_text(encoding='utf-8-sig')
         if text.count('int REPS = 5;') != 1:
             sys.exit('cannot find the REPS declaration in %s' % bench)
-        bench = out / ('bench_reps%d.nc' % options.reps)
+        bench = (out / ('bench_reps%d.nc' % options.reps)).resolve()
+        if options.vm:
+            copy = bench.parent / module.name
+            copy.write_bytes(module.read_bytes())
+            module = copy
         bench.write_text(text.replace('int REPS = 5;', 'int REPS = %d;' % options.reps), encoding='utf-8-sig')
 
     programs = []  # (name, command, working directory, is NeoCore)
@@ -119,6 +133,8 @@ def main():
         if script and Path(script).is_file():
             data['sources'][Path(script).name] = sha256(script)
 
+    if options.vm:
+        data['sources'][module.name] = sha256(module)
     expected = None
     for round_number in range(options.rounds + 1):
         shift = round_number % len(programs)
@@ -132,25 +148,25 @@ def main():
             rows = {}
             for line in text.splitlines():
                 fields = line.strip().split('|')
-                if len(fields) == 3 and fields[0] in CASES:
+                if len(fields) == 3 and fields[0] in cases:
                     if fields[0] in rows:
                         sys.exit('duplicate benchmark row from %s: %s' % (name, line))
                     rows[fields[0]] = {'microseconds': int(fields[1]), 'checksum': int(fields[2])}
-            if set(rows) != set(CASES):
+            if set(rows) != set(cases):
                 sys.exit('missing benchmark rows from %s:\n%s' % (name, text))
-            checksums = {case: rows[case]['checksum'] for case in CASES}
+            checksums = {case: rows[case]['checksum'] for case in cases}
             if expected is None:
                 expected = checksums
             elif checksums != expected:
                 sys.exit('checksum mismatch in %s: %s != %s' % (name, checksums, expected))
             data['runs'].append({'round': round_number, 'warmup': round_number == 0, 'language': name, 'rows': rows})
             (out / 'measurements.json').write_text(json.dumps(data, indent=2), encoding='utf-8')
-            print('round %d/%d %s: checksums %d/%d' % (round_number, options.rounds, name, len(CASES), len(CASES)), flush=True)
+            print('round %d/%d %s: checksums %d/%d' % (round_number, options.rounds, name, len(cases), len(cases)), flush=True)
 
     names = [name for name, _, _, _ in programs]
-    median = {case: {} for case in CASES}
-    spread = {case: {} for case in CASES}
-    for case in CASES:
+    median = {case: {} for case in cases}
+    spread = {case: {} for case in cases}
+    for case in cases:
         for name in names:
             values = [run['rows'][case]['microseconds'] / 1000.0 for run in data['runs']
                       if not run['warmup'] and run['language'] == name]
@@ -164,7 +180,7 @@ def main():
 
     first = names[0]
     references = [name for name in names[1:]]
-    totals = {name: sum(median[case][name] for case in CASES) for name in names}
+    totals = {name: sum(median[case][name] for case in cases) for name in names}
 
     def cell(name, value):
         return '%.1f' % value if name == 'Cpp' else '%d' % round(value)
@@ -172,7 +188,7 @@ def main():
     lines = ['| Case | ' + ' | '.join('%s (ms)' % name for name in names) + ' | '
              + ' | '.join('%s vs %s' % (name, first) for name in references) + ' | Checksum |',
              '| --- | ' + ' | '.join('---:' for _ in names) + ' | ' + ' | '.join('---:' for _ in references) + ' | ---: |']
-    for case in CASES:
+    for case in cases:
         lines.append('| `%s` | ' % case + ' | '.join(cell(name, median[case][name]) for name in names) + ' | '
                      + ' | '.join('%.2fx' % (median[case][first] / median[case][name]) for name in references)
                      + ' | %d |' % expected[case])
@@ -180,7 +196,7 @@ def main():
                  + ' | '.join('%.2fx' % (totals[first] / totals[name]) for name in references) + ' | |')
     lines += ['', '| Case | ' + ' | '.join('%s min-max' % name for name in names) + ' |',
               '| --- | ' + ' | '.join('---:' for _ in names) + ' |']
-    for case in CASES:
+    for case in cases:
         lines.append('| `%s` | ' % case + ' | '.join('%s-%s' % (cell(name, spread[case][name][0]), cell(name, spread[case][name][1]))
                                                      for name in names) + ' |')
     lines += ['', 'Executables:']

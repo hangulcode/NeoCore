@@ -24,6 +24,22 @@ differences of 20-30% between builds that execute the same instructions.
   their `_check` files) are focused workloads for call, dense numeric and map paths and
   follow the same output format; they are not part of the readme table.
 
+### Focused VM cases
+
+Run `neocore --file Samples/bench/bench_vm_check.nc` for short, untimed checks.
+The check and [timed driver](../Samples/bench/bench_vm.nc) use the same
+[workloads](../Samples/bench/vm_cases.nc). They cover wide array reads and writes,
+list and map copies and iteration, and each numeric and packed boolean array
+reader. Construction is included once per case invocation. The standard
+`array_rw` and `particles` cases use lists and do not measure array iteration.
+
+```sh
+python Tools/bench/measure.py --vm --quick Trial=path/to/trial.exe Base=path/to/base.exe
+```
+
+`--vm` selects only the focused cases and disables other language references.
+Use the standard suite separately to check unrelated workloads.
+
 ## Before a timed run
 
 1. Ask the user before starting. Video playback, other builds and background jobs must
