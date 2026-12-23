@@ -50,8 +50,8 @@ struct Debugger::Impl : NeoScript::IDebugListener
     static DebugLocation Location(const Program::Impl& program, int file, int line)
     {
         DebugLocation value;
-        value.sourceName = file > 0 && static_cast<std::size_t>(file) < program.debugSourceNames.size()
-            ? program.debugSourceNames[static_cast<std::size_t>(file)] : program.sourceName;
+        value.sourceName = file > 0 && static_cast<std::size_t>(file) < program.bundle.sourceFiles.size()
+            ? program.bundle.sourceFiles[static_cast<std::size_t>(file)] : program.sourceName;
         value.line = line;
         return value;
     }
@@ -269,7 +269,7 @@ bool Debugger::SetBreakpoints(Instance& instance, const std::vector<DebugLocatio
     if (!target || instance.IsExecuting()) { error.message = "debug instance is not attached or is executing"; return false; }
     std::vector<NeoScript::DebugBreakpoint> backend;
     // 파일 이름은 점마다 다시 정규화하지 않도록 한 번만 바꿔 둔다.
-    const std::vector<std::string>& names = instance.impl_->module->debugSourceNames;
+    const std::vector<std::string>& names = instance.impl_->module->bundle.sourceFiles;
     std::vector<std::string> files;
     files.reserve(names.size());
     for (const std::string& name : names) files.push_back(Impl::Normalize(name));
@@ -338,9 +338,7 @@ bool Debugger::GetSourceFiles(const Program& program, std::vector<std::string>& 
 {
     files.clear();
     if (!program.impl_ || program.impl_->runtimeState.get() != impl_->state) return false;
-    files.push_back(program.impl_->sourceName);
-    for (const auto& line : program.impl_->bundle.lines)
-        if (std::find(files.begin(), files.end(), line.sourceName) == files.end()) files.push_back(line.sourceName);
+    files = program.impl_->bundle.sourceFiles;
     return true;
 }
 }

@@ -1,6 +1,7 @@
 ﻿#include "NeoCore.h"
 #include "NeoCoreHost.h"
 #include "NeoCoreImage.h"
+#include "NeoCoreDebugger.h"
 
 #include <cstdio>
 #include <cstring>
@@ -94,6 +95,7 @@ void GlobalMetadata(bool debug)
     auto program = runtime->Compile(source, error, "main.nc", debug, options);
     Require(bool(program), "compile global metadata: " + error.message);
     const auto image = Save(*program);
+    Require(image[8] == 7, "version 7 container");
     std::vector<std::uint8_t> direct;
     Require(Program::CompileImage(source, direct, error, "main.nc", debug, options) && direct == image,
         "direct and runnable images retain the same metadata");
@@ -101,6 +103,9 @@ void GlobalMetadata(bool debug)
     {
         if (pass) program = runtime->LoadImage(image, error);
         Require(bool(program), "reload global metadata: " + error.message);
+        std::vector<std::string> names;
+        Require(runtime->GetDebugger()->GetSourceFiles(*program, names) &&
+            names == std::vector<std::string>({"main.nc", "lib/child.nc"}), "ordered files without duplicates");
         auto actor = program->CreateInstance(error);
         Require(bool(actor), "create global metadata instance");
         Int(actor->Call("Move"), 12, "initial vector state");
@@ -395,11 +400,14 @@ void MalformedImages()
         corrupted[offset] ^= 0x40;
         Require(!NeoCore::Program::LoadImage(corrupted, error) && !error.ok(), "corrupted image rejected");
     }
-    // 이전 컨테이너 버전(디버그 지역 범위에 이름이 없던 5)은 본문을 읽기 전에 거부한다.
-    std::vector<std::uint8_t> previous = image;
-    previous[8] = 5;
-    Require(!NeoCore::Program::LoadImage(previous, error) && error.message.find("NeoCore image version mismatch") != std::string::npos,
-        "version 5 container rejected: " + error.message);
+    // 이전 컨테이너는 메타데이터를 읽기 전에 버전으로 거부한다.
+    for (int version : {5, 6})
+    {
+        std::vector<std::uint8_t> previous = image;
+        previous[8] = static_cast<std::uint8_t>(version);
+        Require(!NeoCore::Program::LoadImage(previous, error) && error.message.find("NeoCore image version mismatch") != std::string::npos,
+            "old container rejected: " + error.message);
+    }
     std::vector<std::uint8_t> appended = image;
     appended.push_back(0);
     Require(!NeoCore::Program::LoadImage(appended, error), "trailing bytes rejected");

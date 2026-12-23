@@ -22,6 +22,7 @@
 #include <algorithm>
 #include <atomic>
 #include <unordered_map>
+#include <set>
 
 namespace NeoCore
 {
@@ -137,8 +138,7 @@ struct Program::Impl : NeoCoreBackend::ValueDomain
     ModuleBundle bundle;
     std::string sourceName;
     bool includeDebugInfo = false;
-    // 디버그 정보의 파일 번호 → 소스 이름. 0 은 진입 파일이다. 디버그 정보가 없으면 비어 있다.
-    std::vector<std::string> debugSourceNames;
+    void FinishSourceMappings();
     std::vector<CompileDiagnostic> warnings;
     std::vector<std::uint8_t> imageBytecode;
     NeoScript::IRuntime* runtime = nullptr;
@@ -378,6 +378,30 @@ bool DebugAccess::Get(Program& owner, NeoScript::IRuntime*& runtime,
     return runtime && program && instance;
 }
 
+// 컴파일 오류와 경고를 원본 위치로 변환한 뒤에만 호출한다.
+// 디버그 실행은 파일 번호와 줄을 사용하고, 일반 실행은 파일 목록만 공개한다.
+void Program::Impl::FinishSourceMappings()
+{
+    std::vector<std::uint8_t>().swap(bundle.columns);
+    if (includeDebugInfo)
+    {
+        for (auto& line : bundle.lines) line.firstColumn = line.columnCount = 0;
+        return;
+    }
+    bundle.sourceFiles.push_back(sourceName);
+    std::set<std::string> seen{sourceName};
+    const std::string* previous = nullptr;
+    for (const auto& line : bundle.lines)
+    {
+        // 같은 모듈의 연속된 줄은 이름 문자열을 공유한다.
+        const std::string& name = line.sourceName.str();
+        if (&name == previous) continue;
+        previous = &name;
+        if (seen.insert(name).second) bundle.sourceFiles.push_back(name);
+    }
+    std::vector<ModuleSourceLine>().swap(bundle.lines);
+}
+
 // 디버그 정보는 명령마다 (파일 번호, 그 파일 안의 줄)을 16비트씩 적는다. 파일 번호는 진입 파일이 0 이고 나머지는
 // 묶음에 처음 나온 순서다. 묶음의 줄 표에서만 정하므로 이미지를 읽을 때도 같은 번호가 나온다.
 // sourceLines 를 주면 백엔드가 컴파일하는 소스의 줄마다 적을 위치도 만든다. 묶음 뒤에 붙는 생성 코드는 원본 줄로
@@ -388,7 +412,7 @@ bool Program::Impl::BuildDebugSources(std::vector<NeoScript::DebugSourceLine>* s
 {
     const std::size_t limit = std::numeric_limits<std::uint16_t>::max();
     std::vector<bool> warned;
-    debugSourceNames.assign(1, sourceName);
+    bundle.sourceFiles.assign(1, sourceName);
     std::unordered_map<std::string, std::uint16_t> files;
     files.emplace(sourceName, static_cast<std::uint16_t>(0));
     if (sourceLines) { sourceLines->clear(); sourceLines->reserve(bundle.lines.size() + checked.hostWriteSourceLines.size()); }
@@ -400,16 +424,16 @@ bool Program::Impl::BuildDebugSources(std::vector<NeoScript::DebugSourceLine>* s
         const ModuleSourceLine& source = bundle.lines[i];
         if (!i || source.sourceName.str() != bundle.lines[i - 1].sourceName.str())
         {
-            const auto added = files.emplace(source.sourceName.str(), static_cast<std::uint16_t>(debugSourceNames.size()));
+            const auto added = files.emplace(source.sourceName.str(), static_cast<std::uint16_t>(bundle.sourceFiles.size()));
             if (added.second)
             {
-                if (debugSourceNames.size() > limit)
+                if (bundle.sourceFiles.size() > limit)
                 {
                     error.sourceName = source.sourceName; error.line = source.line; error.column = 1;
                     error.message = "debug information supports at most 65536 source files";
                     return false;
                 }
-                debugSourceNames.push_back(source.sourceName);
+                bundle.sourceFiles.push_back(source.sourceName);
             }
             file = added.first->second;
         }
@@ -617,7 +641,7 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
         if (error.ok()) error = impl->BackendError("backend compilation failed");
         return std::unique_ptr<Program>();
     }
-    if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->debugSourceNames, impl->bundle))
+    if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->bundle.sourceFiles, impl->bundle))
     {
         error.sourceName = sourceName;
         error.message = "could not configure NeoCore debug source information";
@@ -639,6 +663,7 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
             return a.line != b.line ? a.line < b.line : a.column < b.column;
         });
     }
+    result->impl_->FinishSourceMappings();
     return result;
 }
 
@@ -675,6 +700,7 @@ bool Program::SaveImage(std::vector<std::uint8_t>& image, Error& error) const
             impl_->bundle.Translate(error);
             return false;
         }
+        impl_->FinishSourceMappings();
     }
     Image::Data data;
     data.checked = impl_->checked;
@@ -736,7 +762,7 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>&
     if (!NeoCoreBackend::ValidateImageContracts(*impl->runtime, impl->program, impl->checked, error.message))
         return std::unique_ptr<Program>();
     if (impl->includeDebugInfo && (!impl->BuildDebugSources(nullptr, nullptr, error) ||
-        !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->debugSourceNames, impl->bundle)))
+        !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->bundle.sourceFiles, impl->bundle)))
     { error.message = "could not restore NeoCore image source locations"; return std::unique_ptr<Program>(); }
     std::unique_ptr<Program> result(new Program(std::move(impl)));
     result->defaultInstance_ = result->CreateInstance(error);

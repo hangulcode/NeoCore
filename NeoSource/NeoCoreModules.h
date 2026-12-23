@@ -50,6 +50,8 @@ struct ModuleSourceLine
 struct ModuleBundle
 {
     std::string source;
+    // 실행용 파일 목록은 진입 파일부터 시작한다. 디버그 빌드에서는 첨자가 파일 번호다.
+    std::vector<std::string> sourceFiles;
     std::vector<ModuleSourceLine> lines;
     // 모든 줄의 열 대응을 줄 순서대로 이어 둔다. 줄마다 따로 할당하지 않는다.
     std::vector<std::uint8_t> columns;

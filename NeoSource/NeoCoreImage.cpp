@@ -18,7 +18,9 @@ namespace
 // 4: 생성 코드의 행 매핑에서 0은 사용자 호출 위치를 따라가는 도우미를 뜻한다.
 // 5: 디버그 정보의 줄이 합친 소스의 줄에서 (파일 번호, 그 파일 안의 줄)로 바뀌었다. 줄 65535 는 '줄 알 수 없음'이다.
 // 6: 디버그 지역 범위가 이름을 직접 가진다. 한 슬롯을 범위가 겹치지 않는 여러 선언이 나눠 쓴다.
-const std::uint32_t Version = 6;
+// 7: 전역 셀 여부는 바이트코드의 슬롯으로 복원한다. 일반 이미지는 파일 목록만,
+// 디버그 이미지는 심볼과 줄 대응을 저장한다. 열 대응은 컴파일 진단에서만 쓴다.
+const std::uint32_t Version = 7;
 const char Magic[] = {'N', 'E', 'O', 'C', 'O', 'R', 'E', '\0'};
 
 struct Writer
@@ -407,34 +409,33 @@ void WriteMetadata(Writer& writer, const Data& data)
         writer.U32(global.type);
         writer.U32(global.exported ? 1 : 0);
     }
-    writer.Count(data.checked.debugSymbols.size());
-    for (const StaticDebugSymbol& symbol : data.checked.debugSymbols)
+    if (data.debug)
     {
-        writer.Text(symbol.backendName);
-        writer.Text(symbol.name);
-        writer.U32(symbol.type);
-        writer.U32(symbol.boxed ? 1 : 0);
-    }
-    writer.Count(data.checked.hostWriteSourceLines.size());
-    for (const auto& line : data.checked.hostWriteSourceLines)
-    {
-        writer.U32(static_cast<std::uint32_t>(line.first));
-        writer.U32(static_cast<std::uint32_t>(line.second));
-    }
-    writer.Count(data.bundle.lines.size());
-    for (const ModuleSourceLine& line : data.bundle.lines)
-    {
-        writer.Text(line.sourceName);
-        writer.U32(static_cast<std::uint32_t>(line.line));
-        writer.Count(line.columnCount);
-        std::size_t offset = line.firstColumn;
-        for (std::uint32_t i = 0; i < line.columnCount; ++i)
+        writer.Count(data.checked.debugSymbols.size());
+        for (const StaticDebugSymbol& symbol : data.checked.debugSymbols)
         {
-            const ModuleSourceColumn column = data.bundle.ReadColumn(offset);
-            writer.U32(static_cast<std::uint32_t>(column.generatedColumn));
-            writer.U32(static_cast<std::uint32_t>(column.sourceColumn));
-            writer.U32(column.fixed ? 1 : 0);
+            writer.Text(symbol.backendName);
+            writer.Text(symbol.name);
+            writer.U32(symbol.type);
+            writer.U32(symbol.boxed ? 1 : 0);
         }
+        writer.Count(data.checked.hostWriteSourceLines.size());
+        for (const auto& line : data.checked.hostWriteSourceLines)
+        {
+            writer.U32(static_cast<std::uint32_t>(line.first));
+            writer.U32(static_cast<std::uint32_t>(line.second));
+        }
+        writer.Count(data.bundle.lines.size());
+        for (const ModuleSourceLine& line : data.bundle.lines)
+        {
+            writer.Text(line.sourceName);
+            writer.U32(static_cast<std::uint32_t>(line.line));
+        }
+    }
+    else
+    {
+        writer.Count(data.bundle.sourceFiles.size());
+        for (const auto& name : data.bundle.sourceFiles) writer.Text(name);
     }
     writer.Count(data.bundle.symbolNames.size());
     for (const auto& name : data.bundle.symbolNames) { writer.Text(name.first); writer.Text(name.second); }
@@ -474,47 +475,53 @@ void ReadMetadata(Reader& reader, Data& data)
         global.exported = reader.Flag();
         data.checked.globals.push_back(global);
     }
-    const std::uint32_t symbols = reader.Count(16);
-    for (std::uint32_t i = 0; i < symbols; ++i)
+    if (data.debug)
     {
-        StaticDebugSymbol symbol;
-        symbol.backendName = reader.Text();
-        symbol.name = reader.Text();
-        symbol.type = ReadTypeId(reader, data.checked.types, false);
-        symbol.boxed = reader.Flag();
-        if (symbol.name.empty() || symbol.backendName.empty()) throw std::runtime_error("invalid NeoCore image debug symbol");
-        data.checked.debugSymbols.push_back(symbol);
-    }
-    const std::uint32_t remaps = reader.Count(8);
-    for (std::uint32_t i = 0; i < remaps; ++i)
-    {
-        const int generated = reader.Positive();
-        const std::uint32_t original = reader.U32();
-        if (original > (std::numeric_limits<std::uint16_t>::max)())
-            throw std::runtime_error("invalid NeoCore source position");
-        data.checked.hostWriteSourceLines.push_back(std::make_pair(generated, static_cast<int>(original)));
-    }
-    const std::uint32_t lines = reader.Count(12);
-    for (std::uint32_t i = 0; i < lines; ++i)
-    {
-        ModuleSourceLine line;
-        // 같은 파일의 이어진 줄은 이름을 나눠 가진다.
-        const std::string name = reader.Text();
-        if (!data.bundle.lines.empty() && data.bundle.lines.back().sourceName == name) line.sourceName = data.bundle.lines.back().sourceName;
-        else line.sourceName = ModuleSourceName(name);
-        line.line = reader.Positive();
-        const std::uint32_t columns = reader.Count(12);
-        line.firstColumn = data.bundle.columns.size();
-        line.columnCount = columns;
-        for (std::uint32_t j = 0; j < columns; ++j)
+        const std::uint32_t symbols = reader.Count(16);
+        for (std::uint32_t i = 0; i < symbols; ++i)
         {
-            ModuleSourceColumn column;
-            column.generatedColumn = reader.Positive();
-            column.sourceColumn = reader.Positive();
-            column.fixed = reader.Flag();
-            data.bundle.AppendColumn(column);
+            StaticDebugSymbol symbol;
+            symbol.backendName = reader.Text();
+            symbol.name = reader.Text();
+            symbol.type = ReadTypeId(reader, data.checked.types, false);
+            symbol.boxed = reader.Flag();
+            if (symbol.name.empty() || symbol.backendName.empty()) throw std::runtime_error("invalid NeoCore image debug symbol");
+            data.checked.debugSymbols.push_back(std::move(symbol));
         }
-        data.bundle.lines.push_back(line);
+        const std::uint32_t remaps = reader.Count(8);
+        for (std::uint32_t i = 0; i < remaps; ++i)
+        {
+            const int generated = reader.Positive();
+            const std::uint32_t original = reader.U32();
+            if (original > (std::numeric_limits<std::uint16_t>::max)())
+                throw std::runtime_error("invalid NeoCore source position");
+            data.checked.hostWriteSourceLines.push_back(std::make_pair(generated, static_cast<int>(original)));
+        }
+        const std::uint32_t lines = reader.Count(8);
+        for (std::uint32_t i = 0; i < lines; ++i)
+        {
+            ModuleSourceLine line;
+            const std::string name = reader.Text();
+            line.line = reader.Positive();
+            // 같은 파일의 이어진 줄은 이름을 나눠 가진다.
+            if (!data.bundle.lines.empty() && data.bundle.lines.back().sourceName == name)
+                line.sourceName = data.bundle.lines.back().sourceName;
+            else line.sourceName = ModuleSourceName(name);
+            data.bundle.lines.push_back(std::move(line));
+        }
+    }
+    else
+    {
+        names.clear();
+        const std::uint32_t files = reader.Count(4);
+        for (std::uint32_t i = 0; i < files; ++i)
+        {
+            std::string name = reader.Text();
+            if (!names.insert(name).second) throw std::runtime_error("duplicate NeoCore image source file");
+            data.bundle.sourceFiles.push_back(std::move(name));
+        }
+        if (data.bundle.sourceFiles.empty() || data.bundle.sourceFiles.front() != data.sourceName)
+            throw std::runtime_error("invalid NeoCore image entry file");
     }
     const std::uint32_t renamed = reader.Count(8);
     for (std::uint32_t i = 0; i < renamed; ++i)
