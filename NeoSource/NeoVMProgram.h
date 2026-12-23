@@ -349,7 +349,14 @@ public:
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;
     // C++ 프로퍼티 호출에만 필요한 경계 서명이다.
-    struct PropertyBinding { int pc; short key, target; VAR_TYPE value; };
+    struct PropertyBinding
+    {
+        int pc;
+        short key, target;
+        VAR_TYPE value;
+        StoragePolicy policy;
+        u16 offset;
+    };
     std::vector<PropertyBinding> properties;
     std::vector<CollectionAllocation> allocations;
     // 호출 복귀부터 마지막 소유권 이동까지. 중단한 경우에만 다음 명령 번호로 찾는다.

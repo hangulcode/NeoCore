@@ -138,7 +138,7 @@ enum class EqualityPath : u8 { Bool = 6, Bits, Text, Native, XY, XYZ, XYZW, IntF
 enum class ConvertPath : u8 { Text, Integer, Real, Boolean };
 enum class ReceiverPath : u8 { Text, Array, Map, List, Set, Native, Coroutine, Async, XY, XYZ, XYZW, Id, Integer, Real, Boolean, SetContains };
 enum class ConcatPath : u8 { Strings, AppendInt, AppendReal, AppendBool, PrependInt, PrependReal, PrependBool };
-enum class AccessPath : u8 { List, Fields, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property };
+enum class AccessPath : u8 { List, Fields, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property, Sequence, SequenceWide, SequenceOwned, Record };
 enum class SwitchPath : u8 { Other, Integer, Text };
 // 반복자 앞의 값이 두 슬롯이면 로더가 하위 코드의 빈 비트에 표시한다.
 constexpr u8 FOREACH_WIDE_VALUE = 8;
@@ -671,7 +671,8 @@ inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = 
 {
     if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV ||
         op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2) &&
-        (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Property))
+        ((op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Property) ||
+         (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Record)))
         return RestoreProperty(op, program);
     if (op.op == NOP_CLT_ALLOC && op.n23 < 0) return RestoreAllocation(op, program);
     if ((op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE) &&

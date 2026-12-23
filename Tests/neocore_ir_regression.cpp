@@ -601,7 +601,7 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
     if (!program) return;
     struct Access { const char* name; OperationCode lookup; int fieldReads; };
     const Access cases[] = { { "Update", NOP_ROW_UPDATE, 0 }, { "UpdateMap", NOP_MAP_STRING_READ, 1 },
-        { "StoreMap", NOP_MAP_I64_READ, 0 }, { "StoreStruct", NOP_CLT_READ, 0 },
+        { "StoreMap", NOP_MAP_I64_READ, 0 }, { "StoreStruct", MakeOperation(NOP_CLT_READ, static_cast<unsigned>(AccessPath::SequenceOwned)), 0 },
         { "StoreVector", NOP_MAP_I64_READ, 0 }, { "StoreList", NOP_MAP_STRING_READ, 0 } };
     for (const auto& access : cases)
     {

@@ -1958,6 +1958,39 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
             const VAR_TYPE owner = SlotTypeOf(owners[i], op.n1, (f & L1) != 0);
             AccessPath path = AccessPath::List;
             if (owner == VAR_LIST && SlotTypeOf(owners[i], op.n2, (f & L2) != 0) == VAR_STRING) path = AccessPath::Fields;
+            else if (owner == VAR_LIST)
+            {
+                const auto& storage = (f & L1) ? functions[owners[i]]._storage : globalStorage;
+                const SlotLayout* slot = FindSlotLayout(storage, op.n1);
+                const auto it = collectionLayouts.find(slot ? slot->typeId : 0u);
+                if (it != collectionLayouts.end())
+                {
+                    const ListLayout& layout = it->second.list;
+                    if (layout.role == ListRole::Sequence)
+                    {
+                        path = layout.elementPolicy == StoragePolicy::Payload ? AccessPath::Sequence :
+                            layout.elementPolicy == StoragePolicy::Vec ? AccessPath::SequenceWide : AccessPath::SequenceOwned;
+                    }
+                    // 상수 필드는 원래 키를 보관하고 실제 슬롯과 소유 정책을 한 번만 연결한다.
+                    // FMOV2의 세 번째 피연산자는 슬롯 대신 함수 번호다.
+                    else if (layout.record && op.op != NOP_FMOV2 && !(f & L2) &&
+                        static_cast<size_t>(op.n2) < staticValues.size() && staticValues[op.n2]._type == VAR_INT)
+                    {
+                        const NS_UINT index = static_cast<NS_UINT>(staticValues[op.n2]._int);
+                        const auto& record = *layout.record;
+                        if (index < record.fields.size())
+                        {
+                            const auto offset = layout.direct ? static_cast<int>(index) : record.offsets[index];
+                            if (offset <= USHRT_MAX)
+                            {
+                                const auto type = record.fields[index];
+                                properties.push_back({i, op.n2, op.n3, type, PolicyOfType(type), static_cast<u16>(offset)});
+                                path = AccessPath::Record;
+                            }
+                        }
+                    }
+                }
+            }
             else if (owner == VAR_MAP) path = AccessPath::Map;
             else if (owner == VAR_ARRAY) path = AccessPath::Array;
             else if (owner >= VAR_VEC && owner <= VAR_VEC4)
@@ -1968,7 +2001,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
             else if (owner == VAR_FP_NATIVE)
             {
                 path = AccessPath::Property;
-                properties.push_back({i, op.n2, op.n3, SlotTypeOf(owners[i], op.n3, (f & L3) != 0)});
+                properties.push_back({i, op.n2, op.n3, SlotTypeOf(owners[i], op.n3, (f & L3) != 0), StoragePolicy::Boxed, 0});
             }
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;

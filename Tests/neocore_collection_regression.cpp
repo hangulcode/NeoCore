@@ -418,6 +418,19 @@ export int Probe(){
 }
 )", 0, "set lookup retains string ownership and normalized keys", debug);
     ExpectInt(R"(
+struct Row{Vector3 v;string name;int count;};
+export int Probe(){
+    list<Row> rows=[Row(Vector3(1,2,3),"old",4)];
+    list<Vector3> vectors=[rows[0].v];
+    vectors[0].z=7;
+    rows[0].v=vectors[0];
+    string before=rows[0].name;
+    rows[0].name=before .. "!";
+    if(before!="old" || rows[0].name!="old!")return -1;
+    return rows[0].count+int(rows[0].v.z);
+}
+)", 11, "packed fixed fields and wide list writeback", debug);
+    ExpectInt(R"(
 struct Inner{int n;};
 struct Row{Inner field; list<int> shared;};
 export int Probe(){

@@ -407,19 +407,35 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
 {
     const auto path = static_cast<AccessPath>(op.argFlag & NEOS_OP_SUB_MASK);
     VarInfo* owner = GetVarRawF1(op);
-    if (path == AccessPath::Property)
+    if (path == AccessPath::Property || path == AccessPath::Record)
     {
         const auto& binding = _pProgram->properties[op.n23];
+        VarInfo* target = supplied ? supplied : (op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarRaw_L(binding.target) : GetVarRaw_G(binding.target);
+        if (path == AccessPath::Record)
+        {
+            ListInfo* list = owner->_lst;
+            if (!list) { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "null"); return; }
+            const auto& record = list->_layout.record;
+            if (!record || binding.offset + SlotWidth(binding.value) > record->cells)
+            { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
+            if (Write && ValueRef::MayStoreContainer(binding.value)) list->MarkContainerChild();
+            VarInfo* item = list->_Bucket + binding.offset;
+            VarInfo* dst = Write ? item : target;
+            VarInfo* src = Write ? target : item;
+            if (binding.policy == StoragePolicy::Vec) CopyWide(dst, src);
+            else if (binding.policy == StoragePolicy::Payload) *dst = *src;
+            else CopyByPolicy(dst, src, binding.policy);
+            return;
+        }
         FunctionPropertyInfo* property = owner->_fpNative;
         if (!property) { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "null"); return; }
         StringInfo* key = ((op.argFlag & NEOS_ARG_N2_LOCAL) ? GetVarRaw_L(binding.key) : GetVarRaw_G(binding.key))->_str;
-        VarInfo* target = supplied ? supplied : (op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarRaw_L(binding.target) : GetVarRaw_G(binding.target);
         PropertyNative(property->_fun, property->_pUserData, key, ValueRef(target, binding.value), !Write);
         return;
     }
     VarInfo* key = GetVarRaw2(op);
     VarInfo* value = supplied ? supplied : GetVarRaw3(op);
-    if (path >= AccessPath::XY)
+    if (path >= AccessPath::XY && path <= AccessPath::XYZWInt)
     {
         const bool integer = path >= AccessPath::XYInt;
         const unsigned dimension = 2 + static_cast<unsigned>(path) - static_cast<unsigned>(integer ? AccessPath::XYInt : AccessPath::XY);
@@ -484,6 +500,25 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
         if (static_cast<NS_UINT>(key->_int) >= static_cast<unsigned>(list->_itemCount))
         { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
         index = static_cast<int>(key->_int);
+    }
+    if (path == AccessPath::SequenceWide)
+    {
+        VarInfo* item = list->_Bucket + static_cast<size_t>(index) * 2;
+        CopyWide(Write ? item : value, Write ? value : item);
+        return;
+    }
+    if (path == AccessPath::Sequence)
+    {
+        if (Write) list->_Bucket[index] = *value;
+        else *value = list->_Bucket[index];
+        return;
+    }
+    if (path == AccessPath::SequenceOwned)
+    {
+        if (Write && ValueRef::MayStoreContainer(list->_layout.element)) list->MarkContainerChild();
+        VarInfo* item = list->_Bucket + index;
+        CopyByPolicy(Write ? item : value, Write ? value : item, list->_layout.elementPolicy);
+        return;
     }
     VarInfo* item = list->DataAt(index);
     const ListLayout& layout = list->_layout;
