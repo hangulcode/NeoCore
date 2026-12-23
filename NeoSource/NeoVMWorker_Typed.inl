@@ -250,6 +250,16 @@ NEOS_FORCEINLINE void DispatchArray(const SVMOperation& op)
     }
 }
 
+// 로더에서 키 종류와 맵 배치가 일치함을 확인한 명령만 사용한다.
+// 호스트에서 찾을 때는 MapInfo의 타입 검사가 그대로 필요하다.
+template<typename Key>
+static NEOS_FORCEINLINE VarInfo* TypedMapSlot(MapInfo* table, Key key, u32 hash)
+{
+    if (table->_BucketCapa <= 0) return nullptr;
+    const int index = FindFixedKeyIndex(table->_Bucket, hash & table->_HashBase, key);
+    return index == MAP_NODE_END ? nullptr : std::addressof(table->_Bucket[index].data->value);
+}
+
 // 문자열 키 맵의 드문 경로: null 키, 아직 정규화되지 않은 키, 없는 키. 핫 핸들러 안에 호출이 남으면
 // 컴파일러가 디스패치 루프의 레지스터 상수를 핸들러 끝에서 다시 적재하므로 본문을 루프 밖에 둔다.
 template<bool Write>
@@ -306,13 +316,13 @@ NEOS_FORCEINLINE VarInfo* ScalarContainerElement(VarInfo* receiver, VarInfo* key
         // 정규화된 키의 적중이 핫 경로다. 리터럴 키는 상수 풀에서 인터닝되어 있다.
         StringInfo* name = key->_str;
         if (name != nullptr && name->_interned)
-            if (VarInfo* found = receiver->_tbl->FindInternedString(name)) return found;
+            if (VarInfo* found = TypedMapSlot(receiver->_tbl, name, name->_hash)) return found;
         return write ? ScalarMapStringRare<true>(receiver->_tbl, key) : ScalarMapStringRare<false>(receiver->_tbl, key);
     }
-    ValueRef found = receiver->_tbl->FindInt(key->_int);
+    VarInfo* found = TypedMapSlot(receiver->_tbl, key->_int, HashIntegerKey(key->_int));
     if (!found && !write)
         MapKeyNotFound(key, VAR_INT);
-    return found.Data();
+    return found;
 }
 
 // `x += c[k];` 문장의 결합 명령. 읽기와 제자리 덧셈 사이의 디스패치와 임시 슬롯이 사라진다.

@@ -263,6 +263,12 @@ void CheckShape(IRuntime& runtime, const char* source, const std::vector<Operati
             const bool numberLoad = op.op == NOP_LIST_NUMBER_LOAD ||
                 op.op == NOP_MAP_INT_NUMBER_LOAD || op.op == NOP_MAP_STR_NUMBER_LOAD;
             // 정수(0)와 실수(1)는 모두 유효하지만 목적지 슬롯의 선언과 다른 쪽을 쓰면 안 된다.
+            if (op.op == NOP_MAP_INT_NUMBER_LOAD || op.op == NOP_MAP_STR_NUMBER_LOAD)
+            {
+                SVMOperation bad = op;
+                bad.op = op.op == NOP_MAP_INT_NUMBER_LOAD ? NOP_MAP_STR_NUMBER_LOAD : NOP_MAP_INT_NUMBER_LOAD;
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " incompatible map key rejected");
+            }
             if (numberLoad)
             {
                 SVMOperation bad = op;

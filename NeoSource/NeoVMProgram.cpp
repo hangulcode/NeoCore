@@ -1554,6 +1554,26 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 (op.op == NOP_NUM_COMPARE && !matches(op.n1, (op.argFlag & L1) != 0, VAR_BOOL)))
                 return reject("Invalid numeric comparison operands");
         }
+        // 전용 맵 명령은 키 검색에서 타입을 다시 확인하지 않는다. 논리 번호가
+        // 물리 슬롯으로 바뀌기 전에 원본 맵의 배치와 키 피연산자를 함께 검사한다.
+        const bool intMap = op.op == NOP_MAP_I64_READ ||
+            (op.op >= NOP_MAP_INT_NUMBER_LOAD && op.op <= NOP_MAP_INT_F64_LOAD_ADD);
+        const bool stringMap = op.op == NOP_MAP_STRING_READ ||
+            (op.op >= NOP_MAP_STR_NUMBER_LOAD && op.op <= NOP_MAP_STR_F64_LOAD_ADD);
+        if (intMap || stringMap)
+        {
+            const bool store = op.op == NOP_MAP_INT_NUMBER_STORE || op.op == NOP_MAP_INT_BOOL_STORE ||
+                op.op == NOP_MAP_STR_NUMBER_STORE || op.op == NOP_MAP_STR_BOOL_STORE;
+            const bool local = (op.argFlag & (store ? L1 : L2)) != 0;
+            const SlotLayout* owner = FindSlotLayout(local ? fun._storage : globalStorage, store ? op.n1 : op.n2);
+            const VAR_TYPE key = intMap ? VAR_INT : VAR_STRING;
+            if (!owner || owner->kind != SlotKind::Map ||
+                !matches(store ? op.n2 : op.n3, (op.argFlag & (store ? L2 : L3)) != 0, key))
+                return reject("Invalid typed map operands");
+            const auto layout = collectionLayouts.find(owner->typeId);
+            if (layout == collectionLayouts.end() || layout->second.map.key != key)
+                return reject("Invalid typed map key layout");
+        }
         const bool numberLoad = op.op == NOP_LIST_NUMBER_LOAD || op.op == NOP_MAP_INT_NUMBER_LOAD || op.op == NOP_MAP_STR_NUMBER_LOAD;
         if (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH || numberLoad)
         {
