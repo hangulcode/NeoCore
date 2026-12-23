@@ -1076,7 +1076,7 @@ struct NeoVMSystem
 	// 반환값의 refCount 는 1 이며, 호출측이 Release() 로 자기 참조를 반납할 책임이 있다.
 	static CNeoVMProgram* CreateProgram(const void* pBuffer, int iSize, std::string* err = nullptr);
 	// Compile + CreateProgram 을 한 번에.
-	static CNeoVMProgram* CompileToProgram(const NeoCompilerParam& param);
+	static CNeoVMProgram* CompileToProgram(const NeoCompilerParam& param, std::vector<uint8_t>* bytecode = nullptr);
 	// 호스트가 내부 헤더를 포함하지 않고 프로그램 수명을 다루기 위한 접근자. nullptr 안전.
 	static void ProgramAddRef(CNeoVMProgram* pProgram);
 	static void ProgramRelease(CNeoVMProgram* pProgram);

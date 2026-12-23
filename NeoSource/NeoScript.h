@@ -511,6 +511,8 @@ struct CompileDesc
     // 여러 파일을 합친 소스의 디버그 위치(선택). [n] 은 소스의 n+1 번째 줄이며, 표 밖의 줄은 생성 코드로 본다.
     // 주면 명령마다 소스의 줄 대신 이 표의 (파일, 줄)을 적으므로 줄 한계가 합친 소스가 아니라 파일마다 적용된다.
     Span<const DebugSourceLine> debugSourceLines;
+    // 실행 프로그램과 동일한 저장용 바이트코드가 필요하면 프로그램 생성 전에 복사한다.
+    std::vector<uint8_t>* generatedBytecode = nullptr;
 };
 
 struct CompileResult

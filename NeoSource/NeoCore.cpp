@@ -601,7 +601,12 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
         if (!impl->BuildDebugSources(&debugLines, &impl->warnings, error)) return std::unique_ptr<Program>();
         desc.debugSourceLines = debugLines;
     }
+    // 원본 문자열은 디버그 줄 표 작성까지 사용한다. 실행과 이미지 저장에는 최종 바이트코드만 필요하다.
+    std::string().swap(impl->bundle.source);
+    desc.generatedBytecode = &impl->imageBytecode;
     NeoScript::CompileResult compiled = impl->runtime->Compile(desc);
+    impl->checked.typedIR = TypedIR();
+    std::string().swap(impl->checked.loweredSource);
     impl->program = compiled.program;
     if (!impl->program || !compiled.error.ok())
     {
@@ -657,6 +662,9 @@ bool Program::SaveImage(std::vector<std::uint8_t>& image, Error& error) const
             desc.debugSourceLines = debugLines;
         }
         const NeoScript::Error compiled = impl_->runtime->CompileToBytecode(desc, impl_->imageBytecode);
+        impl_->checked.typedIR = TypedIR();
+        std::string().swap(impl_->checked.loweredSource);
+        std::string().swap(impl_->bundle.source);
         if (!compiled.ok())
         {
             error = TranslateError(compiled, impl_->sourceName);

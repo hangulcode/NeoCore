@@ -859,7 +859,7 @@ CompileResult RuntimeImpl::Compile(const CompileDesc& desc)
     std::vector<std::string> localSourceNames;
     if (param.debugSourceFiles == nullptr) param.debugSourceFiles = &localSourceNames;
 
-    CNeoVMProgram* prog = NeoVMSystem::CompileToProgram(param);
+    CNeoVMProgram* prog = NeoVMSystem::CompileToProgram(param, desc.generatedBytecode);
     if (prog == nullptr)
     {
         r.error.code = 1;
