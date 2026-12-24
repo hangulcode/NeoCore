@@ -4148,7 +4148,8 @@ private:
             if (expression.op == "++" || expression.op == "--" || expression.op == "post++" || expression.op == "post--")
             {
                 if (value.kind == ExprKind::Index && types_.Get(value.children[0]->type).kind == TypeKind::Map)
-                    Fail(expression.token, "increments on a map element are not supported; read with get and assign the result");
+                    Fail(expression.token, "operator '" + expression.token.text +
+                        "' is not supported on a map element. Read with map[key] and assign the result");
                 Writable(value);
                 HostWriteHelper(expression, value, expression.op, value.type);
             }

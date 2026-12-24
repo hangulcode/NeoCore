@@ -296,6 +296,18 @@ static void CheckRejections(bool debug)
 static void CheckOperatorDiagnostics(bool debug)
 {
     using namespace NeoCore;
+    for (const std::string expression : {"++m[0]", "m[0]++", "--m[0]", "m[0]--"})
+    {
+        Error error;
+        const std::string source = "void Run(){map<int,int> m={0:3};\n" + expression + ";}";
+        const int column = expression[0] == 'm' ? 5 : 1;
+        const std::string op = expression.substr(column - 1, 2);
+        Check(!Program::Compile(source, error, "update.nc", debug) && error.line == 2 && error.column == column &&
+            error.message == "operator '" + op + "' is not supported on a map element. Read with map[key] and assign the result",
+            "map update suggests indexed access at " + expression + ": " + error.message);
+    }
+    ExpectInt("export int Probe(){map<int,int> m={0:3};m[0]=m[0]+1;return m[0];}", 4,
+        "indexed replacement for a map increment", debug);
     for (const std::string type : {"list<int>", "map<string, int>", "set<int>", "array<int>", "array32<float>"})
     {
         for (const std::string op : {"==", "!="})
