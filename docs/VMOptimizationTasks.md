@@ -98,8 +98,9 @@ dispatch offsets, and check the per-round ranges before drawing conclusions.
 ## Large-project work on dev
 
 - [x] Keep compiler operands at 32 bits and use instruction indices for
-  intermediate code and VM return positions. Encode eight-byte instructions
-  with three 16-bit operands or a 16-bit operand and a 32-bit payload.
+  intermediate code. Encode eight-byte instructions with three 16-bit operands
+  or a 16-bit operand and a 32-bit payload. Store VM return positions as
+  unsigned byte offsets with the low three bits reserved for flags.
 - [x] Share 65,535 direct positions between constants and global cells.
   Expand overflow accesses with `LOADK`, `LOADG` and `STOREG` and relocate
   jumps, scopes and debug records. See [limits](StaticTyping.md#instruction-encoding).

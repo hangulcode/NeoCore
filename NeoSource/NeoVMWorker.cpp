@@ -547,7 +547,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 		for (int i = callFrameCount - 1; i >= 0; --i)
 		{
 			SCallStack& cs = (*m_pCallStack)[i];
-			int opIndex = (int)(cs._ReturnIP & IP_MASK);
+			int opIndex = cs.ReturnOpIndex();
 			if (opIndex > 0)
 				--opIndex;
 			if (!appendFrame(opIndex, cs._iSP_Vars)) return;
@@ -558,7 +558,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	for (int i = callFrameCount - 1; i >= callFrameCount - headCallFrameCount; --i)
 	{
 		SCallStack& cs = (*m_pCallStack)[i];
-		int opIndex = (int)(cs._ReturnIP & IP_MASK);
+		int opIndex = cs.ReturnOpIndex();
 		if (opIndex > 0)
 			--opIndex;
 		if (!appendFrame(opIndex, cs._iSP_Vars)) return;
@@ -573,7 +573,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	for (int i = kTailFrames - 1; i >= 0; --i)
 	{
 		SCallStack& cs = (*m_pCallStack)[i];
-		int opIndex = (int)(cs._ReturnIP & IP_MASK);
+		int opIndex = cs.ReturnOpIndex();
 		if (opIndex > 0)
 			--opIndex;
 		if (!appendFrame(opIndex, cs._iSP_Vars)) return;
@@ -735,7 +735,7 @@ void CNeoVMWorker::CaptureErrorStack()
     std::map<int, std::pair<int, int>> frames;
     for (int i = 0; i < callers; ++i) {
         const SCallStack& caller = (*m_pCallStack)[i];
-        const int opIndex = static_cast<int>(caller._ReturnIP & IP_MASK) - 1;
+        const int opIndex = caller.ReturnOpIndex() - 1;
         frames[caller._iSP_Vars] = std::make_pair(opIndex, caller._functionIndex);
     }
     int currentBase = _iSP_Vars;
@@ -810,7 +810,7 @@ int CNeoVMWorker::UserErrorOpIndex(int opIndex) const
 	for (int i = (int)m_pCallStack->size() - 1; i >= 0; --i)
 	{
 		const SCallStack& frame = (*m_pCallStack)[i];
-		const int caller = (int)(frame._ReturnIP & IP_MASK) - 1;
+		const int caller = frame.ReturnOpIndex() - 1;
 		if (caller >= 0 && !IsGeneratedHelperOp(caller, frame._functionIndex)) return caller;
 	}
 	return opIndex;
@@ -2036,7 +2036,7 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 		NeoDebugStackFrame frame;
 		frame.frameId = (int)frames.size();
 		frame.stackBase = cs._iSP_Vars;
-		frame.opIndex = static_cast<int>(cs._ReturnIP & IP_MASK);
+		frame.opIndex = cs.ReturnOpIndex();
 		if (frame.opIndex > 0) --frame.opIndex;
 		frame.functionId = _pProgram->FunctionIndexAt(frame.opIndex);
 		if (frame.functionId >= 0)

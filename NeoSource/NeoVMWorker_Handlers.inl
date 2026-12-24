@@ -334,12 +334,11 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, u16 co
     }
 
     const SCallStack callStack = m_pCallStack->pop_back();
-	const u32 returnIP = callStack._ReturnIP;
 	if (!PayloadFrame && m_pActiveClosure != nullptr)
 		FinishClosureReturn(pSrc);
 
 	// 목적지가 호출자의 캡처 슬롯일 수 있으므로 복원 뒤에 반환값을 기록한다.
-	if (returnIP & FLAG_CLOSURE)
+	if (callStack._ReturnIP & FLAG_CLOSURE)
 		RestoreCallerClosure();
 
     // 지역 결과를 받는 보통 호출은 스택 위치 확인 한 번으로 끝낸다.
@@ -358,8 +357,7 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, u16 co
 
     if (!PayloadFrame) LeaveFrame(fun, _iSP_Vars);
 
-	// 디버거용 원래 복귀 주소는 프레임에 유지하고 콜백 반환만 완료 처리기로 돌린다.
-	SetOpIndex((returnIP & FLAG_ASYNCWAIT) ? 1 : static_cast<int>(returnIP & IP_MASK));
+	SetByteOffset(callStack.ResumeByteOffset());
 	// 끝나는 프레임의 기준이 호출자의 프레임 끝이다(호출 기록에 따로 두지 않는다).
 	_iSP_VarsMax = _iSP_Vars;
 	_iSP_Vars = callStack._iSP_Vars;

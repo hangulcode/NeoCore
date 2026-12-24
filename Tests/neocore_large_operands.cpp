@@ -193,9 +193,28 @@ void ExpandedCode()
     CheckProgram(body + "string s=\"abc\";return s.len();}", 3, "call plans after many direct calls");
 }
 
+// 상위 비트가 주소에 쓰일 때도 플래그와 예약 비트가 복귀 위치에 섞이지 않아야 한다.
+void ReturnFlags()
+{
+    using namespace NeoScript;
+    static_assert(FLAG_CLOSURE == 1 && FLAG_ASYNCWAIT == 2 && IP_MASK == 0xfffffff8u, "return word layout");
+    for (u32 offset : {24u, 0x40000008u, 0x80000010u, 0xfffffff8u})
+    {
+        for (u32 bits = 0; bits < 8; ++bits)
+        {
+            SCallStack frame = {};
+            frame._ReturnIP = offset | bits;
+            Check(frame.ReturnOpIndex() == static_cast<int>(offset / sizeof(SVMOperation)),
+                "debugger preserves the original return location");
+            const u32 expected = (bits & FLAG_ASYNCWAIT) ? 8u : offset;
+            Check(frame.ResumeByteOffset() == expected, "resume at an aligned byte offset or IDLE");
+        }
+    }
+}
+
 // 첫 함수의 반환 뒤에 같은 반환 명령을 반복한다. 호출자는 높은 위치에서 낮은 주소의
 // Seven을 호출하고, 그 다음 명령으로 돌아와 덧셈까지 마쳐야 한다.
-void ReturnIndex(std::uint32_t extra)
+void ReturnOffset(std::uint32_t extra)
 {
     using namespace NeoScript;
     using namespace NeoCore;
@@ -203,7 +222,7 @@ void ReturnIndex(std::uint32_t extra)
     std::vector<std::uint8_t> bytes;
     Image::Data data;
     if (!Program::CompileImage("int Seven(){return 7;} export int Probe(){return Seven()+35;}",
-            bytes, error, "return-index.nc", false) || !Image::Read(bytes, nullptr, data, error))
+            bytes, error, "return-offset.nc", false) || !Image::Read(bytes, nullptr, data, error))
     { Check(false, error.message); return; }
     SNeoVMHeader header;
     std::memcpy(&header, data.bytecode.data(), sizeof(header));
@@ -255,7 +274,7 @@ void ReturnIndex(std::uint32_t extra)
     auto program = Program::LoadImage(bytes, error);
     if (!program) { Check(false, "load large code " + error.message); return; }
     const auto result = program->Call("Probe");
-    Check(result.ok() && result.value.asInt() == 42, "return to high operation index " + result.error.message);
+    Check(result.ok() && result.value.asInt() == 42, "return to high byte offset " + result.error.message);
     if (!failures && extra > INT32_MAX)
         std::printf("PASS code=%u caller_bytes=%u caller_index=%u result=42\n", header._iCodeSize, caller, caller / 8);
 }
@@ -322,7 +341,7 @@ int main(int argc, char** argv)
     if (argc == 2 && std::string(argv[1]) == "--large-code")
     {
         if (sizeof(std::size_t) < 8) return 1;
-        ReturnIndex(3u << 30);
+        ReturnOffset(3u << 30);
         return failures ? 1 : 0;
     }
     if (argc == 2 && std::string(argv[1]) == "--full-image")
@@ -336,7 +355,8 @@ int main(int argc, char** argv)
         if (!failures) std::puts("PASS 1000000 constants + 1000000 globals, compiled and loaded");
         return failures ? 1 : 0;
     }
-    ReturnIndex(32);
+    ReturnFlags();
+    ReturnOffset(32);
     FunctionLimits();
     ExpandedCode();
     ExpandedFunctions();

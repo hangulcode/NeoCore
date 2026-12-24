@@ -186,6 +186,15 @@ private:
 	void ResetFaultStateForNewExecution();
 	void FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity]);
 
+	// 호출과 복귀는 바이트 단위를 유지한다. 큰 오프셋도 부호 있는 정수로 좁히지 않는다.
+	NEOS_FORCEINLINE u32 CurrentByteOffset() const
+	{
+		return static_cast<u32>(reinterpret_cast<std::uintptr_t>(_pCodeCurrent) - reinterpret_cast<std::uintptr_t>(_pCodeBegin));
+	}
+	NEOS_FORCEINLINE void SetByteOffset(u32 offset)
+	{
+		_pCodeCurrent = reinterpret_cast<const SVMOperation*>(reinterpret_cast<const u8*>(_pCodeBegin) + offset);
+	}
 	NEOS_FORCEINLINE int CurrentOpIndex() const { return static_cast<int>(_pCodeCurrent - _pCodeBegin); }
 	NEOS_FORCEINLINE void SetOpIndex(int index) { _pCodeCurrent = _pCodeBegin + index; }
 

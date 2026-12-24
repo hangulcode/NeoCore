@@ -30,12 +30,12 @@ NEOS_FORCEINLINE void CNeoVMWorker::MoveTake(ValueRef v1, ValueRef v2)
 	v2.ClearType();
 }
 
-// 일반 호출과 클로저 호출이 같은 복귀 인덱스와 호출자 상태를 기록한다.
+// 일반 호출과 클로저 호출이 같은 복귀 오프셋과 호출자 상태를 기록한다.
 template<bool CHECK_PROFILE>
 NEOS_FORCEINLINE void CNeoVMWorker::PushScriptFrame(int functionIndex, const SFunctionTable& fun, int returnValueIndex, bool profileEnabled)
 {
 	SCallStack& callStack = m_pCallStack->push_back();
-	callStack._ReturnIP = static_cast<u32>(CurrentOpIndex());
+	callStack._ReturnIP = CurrentByteOffset();
 	callStack._iSP_Vars = _iSP_Vars;
 	callStack._iReturnValueIndex = returnValueIndex;
 	callStack._functionIndex = _functionIndex;

@@ -886,12 +886,20 @@ struct FunctionPtr;
 
 
 
+// 명령은 8바이트이므로 코드 시작점 기준 바이트 오프셋의 하위 3비트가 비어 있다.
+// 비트 2는 예약한다. 복귀 주소를 읽을 때는 세 비트를 모두 지운다.
+static constexpr u32 FLAG_CLOSURE = 1u << 0;   // 보조 스택에서 호출자의 클로저를 복원한다.
+static constexpr u32 FLAG_ASYNCWAIT = 1u << 1; // 콜백 반환 후 wait()의 다음 완료 건을 처리한다.
+static constexpr u32 IP_MASK = ~static_cast<u32>(sizeof(SVMOperation) - 1);
+static_assert((FLAG_CLOSURE & FLAG_ASYNCWAIT) == 0 && ((FLAG_CLOSURE | FLAG_ASYNCWAIT) & IP_MASK) == 0,
+    "return flags must occupy distinct low bits");
+
 // 호출자의 프레임 끝(_iSP_VarsMax)은 기록하지 않는다. 호출은 그 자리에서 피호출자 프레임을 시작하므로, 반환할 때의
 // 프레임 기준이 곧 호출자의 프레임 끝이다.
 struct SCallStack
 {
 	int		_iSP_Vars;
-	u32		_ReturnIP;  // 하위 30비트는 다음 명령의 인덱스
+	u32		_ReturnIP;  // 다음 명령의 바이트 오프셋과 복귀 플래그
 	// >= 0: 절대 실행 스택 인덱스, -1: 명시적 목적지 없음(기본 반환 임시 슬롯 사용),
 	// <= -2: opcode와 같은 전역 음수 오프셋. 상수 0 포인터에 그대로 더해 복원한다.
 	// RETURN_DISCARD: 결과를 쓰지 않는다(함수값 호출문). 피호출자가 정리한다.
@@ -899,15 +907,17 @@ struct SCallStack
 	int	 _iReturnValueIndex = -1;
 	// 저장된(호출자) 프레임의 함수 번호. 오류 정리와 디버거가 프레임 배치를 찾는 열쇠다.
 	int	 _functionIndex = -1;
+
+	// 비동기 콜백은 IDLE로 복귀하지만 디버거와 오류 추적은 원래 복귀 위치를 사용한다.
+	NEOS_FORCEINLINE u32 ResumeByteOffset() const
+	{
+		return (_ReturnIP & FLAG_ASYNCWAIT) ? static_cast<u32>(sizeof(SVMOperation)) : (_ReturnIP & IP_MASK);
+	}
+	int ReturnOpIndex() const { return static_cast<int>((_ReturnIP & IP_MASK) / sizeof(SVMOperation)); }
 };
 static const int RETURN_DISCARD = (std::numeric_limits<int>::min)();
 // RETURN의 n3: 하위 정책 비트와 소유 슬롯·캡처가 없는 프레임 표시. 컴파일러가 확정한다.
 static const u16 RETURN_PAYLOAD_FRAME = 1u << 4;
-
-static constexpr u32 FLAG_CLOSURE = 1u << 31;  // 호출자가 closure였음 → 보조스택에서 복원
-static constexpr u32 FLAG_ASYNCWAIT = 1u << 30; // 콜백 반환 시 wait()의 다음 완료 건을 처리한다.
-static constexpr u32 IP_MASK = ~(FLAG_CLOSURE | FLAG_ASYNCWAIT);
-static_assert(UINT32_MAX / sizeof(SVMOperation) <= IP_MASK, "return index must cover the entire image");
 
 // 일반 호출 프레임에는 closure 포인터를 넣지 않는다. 캡처 함수가 다른 함수를
 // 호출할 때만 이 보조 스택에 부모 프레임을 보관한다.

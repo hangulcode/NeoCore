@@ -107,10 +107,11 @@ names after module rewriting, including any generated prefix.
 A global declaration needs at least five bytes of storage metadata. The
 constant count follows from the compiler slot range [65536, 1073741824).
 The counts are independent ceilings and cannot all be reached together.
-The VM stores a return instruction index in the low 30 bits of a call frame
-word and uses the high two bits for closure and asynchronous state. This
-covers every instruction in a 32-bit image. Only the available bytes after
-headers and tables can be used for code.
+A call frame stores the return byte offset from the start of the code in a
+32-bit word. Each instruction occupies eight bytes, so bit 0 can record a
+closure caller and bit 1 an asynchronous wait. Bit 2 is reserved. The VM
+clears all three bits before adding the offset to the code base. This covers
+every instruction in a 32-bit image. Headers and tables also consume space.
 
 Generated functions occupy the same slots as named functions. A struct
 needs construction and copy helpers and can also have a default initializer.

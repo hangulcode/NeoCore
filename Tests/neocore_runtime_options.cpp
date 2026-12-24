@@ -417,6 +417,19 @@ void CheckHttpDispatch(bool debug)
             if (fence.wait()) return 1;
             return 0;
         }
+        export int ClosureWait() {
+            int base = 35;
+            fn()->int run = fn()->int {
+                AsyncRequest request = system.async_create();
+                request.post(5000, "local", "7", fn(bool ok, string text)->void {
+                    if (ok) trace = int(text);
+                    sleep(0);
+                });
+                if (!request.wait()) return -1;
+                return base + trace;
+            };
+            return run();
+        }
         export int Nested() {
             AsyncRequest outer = system.async_create();
             outer.get(5000, "local", Outer);
@@ -428,6 +441,8 @@ void CheckHttpDispatch(bool debug)
     CompleteInt(program->Resume(), 1200, "FIFO dispatch with bounded stack and repeated wait");
     Suspended(program->Call("Nested"), "pause during nested wait");
     CompleteInt(program->Resume(), 123, "restore nested callback and wait result");
+    Suspended(program->Call("ClosureWait"), "pause in callback dispatched by a closure");
+    CompleteInt(program->Resume(), 42, "restore both a waiting closure and its async continuation");
     NeoCore::Error error;
     auto peer = program->CreateInstance(error);
     Require(peer && error.ok(), error.message);

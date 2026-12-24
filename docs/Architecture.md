@@ -110,8 +110,9 @@ image. The loader converts function byte positions to instruction indices.
 It sorts function IDs by entry point and checks each function within its own
 instruction range. The debugger and error traces use binary search on
 that same index.
-The VM saves the return index in 30 bits and keeps two flag bits in the
-same word. Ordinary images save the source file list. Debug images include symbols and
+The VM saves a 32-bit byte offset from the start of the code.
+Eight-byte instructions leave the low three bits free for two flags
+and one reserved bit. Ordinary images save the source file list. Debug images include symbols and
 line mappings. The loader restores the storage of exported globals from the
 declared type and bytecode slot layout in both modes.
 The separate [host schema JSON format](HeadlessHost.md) uses version 5 for
