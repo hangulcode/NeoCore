@@ -221,6 +221,7 @@ struct SFunctionTable
     int _ownedCount = 0;
     int _releaseCount = 1;
     int _releaseFirst = 1;
+    int _endOp = 0; // 다음 함수의 첫 명령 또는 코드 끝. 이미지에는 시작 위치만 저장한다.
     CellLayout cells;
     int frameCells = 0;
     int ownedBegin = 0;
@@ -348,15 +349,20 @@ class CNeoVMProgram
 	CNeoVMProgram& operator=(const CNeoVMProgram&) = delete;
 
 	bool Load(CNArchive& ar, std::string* err);
-	void ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& codeOwners);
-	bool VerifyCode(const std::vector<int>& codeOwners, const std::vector<std::vector<u8>>& policies, std::string* err);
+    // 함수 ID 순서와 코드 배치 순서는 다를 수 있다. 로드와 디버거가 이 순서를 공유한다.
+    std::vector<int> functionOrder;
+    bool PrepareFunctionCode(SFunctionTable& fun, std::string* err);
+    void ReadDebugLocalScopes(CNArchive& ar);
+    struct Relocations;
+    bool VerifyCode(const std::vector<std::vector<u8>>& policies, std::string* err);
+    bool VerifyFunction(const SFunctionTable& fun, const std::vector<u8>& policies, Relocations& patches, std::string* err);
     bool PrepareCells(const std::vector<std::vector<u8>>& policies, std::string* err);
 	// 내장 API 호출의 연결 이름을 본체 번호로 바꾼다(NATIVECALL의 n1, PTRCALL → APICALL의 n2).
 	// Create() 안에서 딱 한 번만 실행된다. 등록부에 없는 이름이 있으면 실패한다.
-	bool PatchNativeCalls(std::string* err);
-	void PatchStorageOps(const std::vector<int>& owners);
+	bool PatchNativeCalls(const SFunctionTable& fun, std::string* err);
+	void PatchStorageOps(const SFunctionTable& fun);
 	// 지역 전용 처리와 숫자 실행 명령을 선택한 뒤 함께 실행할 명령을 묶는다.
-	bool PatchLocalOps(const std::vector<int>& owners, std::string* err);
+	bool PatchLocalOps(std::string* err);
 
 public:
 	SNeoVMHeader				header;
@@ -448,6 +454,7 @@ public:
 	{ return IsGlobalVariable(slot) || (slot >= 0 && slot < header._iStaticVarCount); }
 	NEOS_FORCEINLINE int GetGlobalSlotCount() const { return header._iStaticVarCount + header._iGlobalVarCount + 1; }
 
+	int FunctionIndexAt(int opIndex) const;
 	int FindFunction(const std::string& name) const
 	{
 		auto it = exportFunctions.find(name);

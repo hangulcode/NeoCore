@@ -103,6 +103,9 @@ The loader requires container version 7 and backend bytecode `0183`
 `CompileImage` creates the container from source. An executable program
 retains no serialized copy. A 32-bit unsigned length covers the entire
 image. The loader converts function byte positions to instruction indices.
+It sorts function IDs by entry point and checks each function within its own
+instruction range. The debugger and error traces use binary search on
+that same index.
 The VM saves the return index in 30 bits and keeps two flag bits in the
 same word. Ordinary images save the source file list. Debug images include symbols and
 line mappings. The loader restores the storage of exported globals from the

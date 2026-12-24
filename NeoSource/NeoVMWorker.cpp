@@ -451,18 +451,6 @@ int CNeoVMWorker::GetDebugLine(int iOPIndex)
 	if ((int)dbg.size() <= iOPIndex || iOPIndex < 0) return -1;
 	return dbg[iOPIndex]._lineseq;
 }
-int CNeoVMWorker::GetFunctionIndexFromOp(int opIndex)
-{
-	int found = -1;
-	const std::vector<SFunctionTable>& funs = Functions();
-	for (int i = 0; i < (int)funs.size(); ++i)
-	{
-		const int start = funs[i]._entryOp;
-		if (start <= opIndex && (found < 0 || start >= funs[found]._entryOp))
-			found = i;
-	}
-	return found;
-}
 void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity])
 {
 	// 오류 보고가 다시 대량 할당을 일으키지 않도록 총 64 프레임까지만 보인다.
@@ -495,7 +483,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	auto appendFrame = [&](int opIndex, int stackBase) -> bool
 	{
 		// 보이지 않는 도우미 프레임은 자리가 없어도 생략으로 치지 않는다.
-		const int functionId = GetFunctionIndexFromOp(opIndex);
+		const int functionId = _pProgram->FunctionIndexAt(opIndex);
 		if (IsGeneratedHelperOp(opIndex, functionId)) return true;
 		if (used >= sizeof(trace) - sizeof("\n  #")) { appendCut(); return false; }
 		// 남은 공간 안에서만 한 줄을 조립한다. 끝까지 못 쓰면 앞서 완성된 줄을 그대로 남긴다.
@@ -2018,7 +2006,7 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 	cur.frameId = 0;
 	cur.opIndex = DebugIsPaused() ? m_sDebugLocation.opIndex : CurrentOpIndex();
 	if (cur.opIndex < 0) cur.opIndex = 0;
-	cur.functionId = GetFunctionIndexFromOp(cur.opIndex);
+	cur.functionId = _pProgram->FunctionIndexAt(cur.opIndex);
 	if (cur.functionId >= 0)
 	{
 		auto itName = _pProgram->debugFunctionNames.find(cur.functionId);
@@ -2050,7 +2038,7 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 		frame.stackBase = cs._iSP_Vars;
 		frame.opIndex = static_cast<int>(cs._ReturnIP & IP_MASK);
 		if (frame.opIndex > 0) --frame.opIndex;
-		frame.functionId = GetFunctionIndexFromOp(frame.opIndex);
+		frame.functionId = _pProgram->FunctionIndexAt(frame.opIndex);
 		if (frame.functionId >= 0)
 		{
 			auto itName = _pProgram->debugFunctionNames.find(frame.functionId);

@@ -356,7 +356,15 @@ CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, std::size_t iSize, std
 	return nullptr;
 }
 
-void CNeoVMProgram::ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& codeOwners)
+int CNeoVMProgram::FunctionIndexAt(int opIndex) const
+{
+    if (opIndex < 2 || opIndex >= static_cast<int>(code.size())) return -1;
+    const auto next = std::upper_bound(functionOrder.begin(), functionOrder.end(), opIndex,
+        [this](int index, int id) { return index < functions[id]._entryOp; });
+    return next == functionOrder.begin() ? -1 : *(next - 1);
+}
+
+void CNeoVMProgram::ReadDebugLocalScopes(CNArchive& ar)
 {
     u32 functionCount = 0;
     if (!IsDebugInfo() || !ReadCount(ar, functionCount) || functionCount > functions.size())
@@ -384,8 +392,7 @@ void CNeoVMProgram::ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& 
             const bool validSlot = (scope.slot > 0 && scope.slot < function._localAddCount) ||
                 (id == 0 && IsGlobalVariable(scope.slot));
             if (scope.name.empty() || !validSlot || scope.depth < 0 || scope.beginOp < 0 ||
-                scope.beginOp > scope.endOp || scope.endOp > static_cast<int>(code.size()) - firstOp ||
-                (scope.endOp > 0 && codeOwners[firstOp + scope.endOp - 1] != id))
+                scope.beginOp > scope.endOp || scope.endOp > function._endOp - firstOp)
                 throw ImageLoadError{"Invalid local variable scope"};
             scopes.push_back(scope);
         }
@@ -394,6 +401,90 @@ void CNeoVMProgram::ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& 
             return a.depth > b.depth;
         });
     }
+}
+
+bool CNeoVMProgram::PrepareFunctionCode(SFunctionTable& fun, std::string* err)
+{
+	// 호출 인자를 만드는 명령은 CALL보다 먼저 실행된다. 호출자 진입 시 전체 인자
+	// 범위를 확보하되, 다음 프레임의 시작 위치는 기존 _localAddCount로 유지한다.
+	fun._stackSlotCount = fun._localAddCount;
+	for (int i = fun._entryOp; i < fun._endOp; ++i)
+	{
+		const SVMOperation& op = code[i];
+		int outgoing = -1;
+		switch (op.Code())
+		{
+		case NOP_CALL:
+		case NOP_CALL_L:
+			if (op.n23 < 0 || op.n23 >= header._iFunctionCount)
+			{
+				SetLoadError(err, "Invalid call target");
+				return false;
+			}
+			outgoing = functions[op.n23]._argsCount;
+			break;
+		case NOP_PTRCALL: outgoing = op.n3; break;
+		case NOP_NATIVECALL: outgoing = op.n2; break;
+		case NOP_APICALL: outgoing = op.n3; break;
+		default: break;
+		}
+		if (outgoing >= 0)
+			fun._stackSlotCount = (std::max)(fun._stackSlotCount, fun._localAddCount + outgoing + 1);
+
+		// 캡처 원본은 함수를 생성한 프레임의 지역 슬롯이다.
+		if (op.Code() == NOP_FMOV1 || op.Code() == NOP_FMOV2)
+		{
+			const int id = op.Code() == NOP_FMOV1 ? op.n23 : op.n3;
+			if (id < 0 || id >= static_cast<int>(functions.size()))
+			{
+				SetLoadError(err, "Invalid closure function reference");
+				return false;
+			}
+			for (const auto& capture : functions[id]._captures)
+			{
+				if (capture.first >= fun._localAddCount)
+				{
+					SetLoadError(err, "Invalid closure source slot");
+					return false;
+				}
+			}
+		}
+
+		// 연결된 두 쓰기 명령은 같은 함수 안에서 이어져야 한다.
+		if (op.Code() == NOP_CLT_MOV && (op.argFlag & NEOS_OP_REF_WRITE) &&
+			(i == fun._entryOp || code[i - 1].Code() != NOP_CLT_WRITE_REF))
+		{
+			SetLoadError(err, "Orphan chained write");
+			return false;
+		}
+		if (op.Code() != NOP_CLT_WRITE_REF) continue;
+		if (i + 1 >= fun._endOp)
+		{
+			SetLoadError(err, "Incomplete chained write");
+			return false;
+		}
+		const SVMOperation& write = code[i + 1];
+		const u8 locals = NEOS_ARG_N1_LOCAL | NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL;
+		auto ValidSlot = [&](short slot, bool local, bool writable) {
+			return local ? slot >= 0 && slot < fun._localAddCount :
+				(writable ? IsGlobalVariable(LogicalSlot(slot)) : IsGlobalOperand(LogicalSlot(slot)));
+		};
+		if (write.Code() != NOP_CLT_MOV || !(write.argFlag & NEOS_OP_REF_WRITE) ||
+			(op.argFlag & ~(locals | NEOS_OP_REF_LOADED)) ||
+			(write.argFlag & ~(locals | NEOS_OP_REF_WRITE)) ||
+			write.n1 != op.n3 ||
+			((write.argFlag & NEOS_ARG_N1_LOCAL) != 0) != ((op.argFlag & NEOS_ARG_N3_LOCAL) != 0) ||
+			!ValidSlot(op.n1, op.argFlag & NEOS_ARG_N1_LOCAL, false) ||
+			!ValidSlot(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL, false) ||
+			!ValidSlot(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL, true) ||
+			!ValidSlot(write.n2, write.argFlag & NEOS_ARG_N2_LOCAL, false) ||
+			!ValidSlot(write.n3, write.argFlag & NEOS_ARG_N3_LOCAL, false))
+		{
+			SetLoadError(err, "Invalid chained write operands");
+			return false;
+		}
+	}
+	return true;
 }
 
 bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
@@ -527,117 +618,26 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		functions[iID] = std::move(fun);
 	}
 
-	// FMOV가 읽는 capture sourceSlot은 생성한 함수(직속 부모)의 스택 기준이다.
-	// 이미지가 손상돼 슬롯/함수 번호가 어긋나면 호출 전에 거부해 프레임 밖 읽기나
-	// 쓰기로 이어지지 않게 한다.
-	std::vector<std::pair<int, int>> functionStarts;
-	functionStarts.reserve(functions.size());
-	for (int i = 0; i < (int)functions.size(); ++i)
-		functionStarts.emplace_back(functions[i]._entryOp, i);
-	std::sort(functionStarts.begin(), functionStarts.end());
-	std::vector<int> codeOwners(code.size(), -1);
-	for (size_t i = 0; i < functionStarts.size(); ++i)
+	// ERROR와 IDLE을 제외한 모든 명령이 정확히 한 함수에 속한다.
+	functionOrder.reserve(functions.size());
+	for (int id = 0; id < static_cast<int>(functions.size()); ++id) functionOrder.push_back(id);
+	std::sort(functionOrder.begin(), functionOrder.end(),
+		[this](int a, int b) { return functions[a]._entryOp < functions[b]._entryOp; });
+	if (functions[functionOrder.front()]._entryOp != 2 || code[0].Code() != NOP_ERROR || code[1].Code() != NOP_IDLE)
 	{
-		const int begin = functionStarts[i].first;
-		const int end = (i + 1 < functionStarts.size()) ? functionStarts[i + 1].first : (int)code.size();
-		if (begin >= end)
+		SetLoadError(err, "Invalid script entry instructions");
+		return false;
+	}
+	for (size_t i = 0; i < functionOrder.size(); ++i)
+	{
+		SFunctionTable& fun = functions[functionOrder[i]];
+		fun._endOp = i + 1 < functionOrder.size() ? functions[functionOrder[i + 1]]._entryOp : static_cast<int>(code.size());
+		if (fun._entryOp >= fun._endOp)
 		{
 			SetLoadError(err, "Invalid function code range");
 			return false;
 		}
-		for (int opIndex = begin; opIndex < end; ++opIndex)
-			codeOwners[opIndex] = functionStarts[i].second;
-	}
-	// 호출 인자를 만드는 명령은 CALL보다 먼저 실행된다. 호출자 진입 시 전체 인자
-	// 범위를 확보하되, 다음 프레임의 시작 위치는 기존 _localAddCount로 유지한다.
-	for (SFunctionTable& fun : functions) fun._stackSlotCount = fun._localAddCount;
-	for (size_t i = 0; i < code.size(); ++i)
-	{
-		if (codeOwners[i] < 0) continue;
-		SFunctionTable& fun = functions[codeOwners[i]];
-		const SVMOperation& op = code[i];
-		int outgoing = -1;
-		switch (op.Code())
-		{
-		case NOP_CALL:
-		case NOP_CALL_L:
-			if (op.n23 < 0 || op.n23 >= header._iFunctionCount)
-			{
-				SetLoadError(err, "Invalid call target");
-				return false;
-			}
-			outgoing = functions[op.n23]._argsCount;
-			break;
-		case NOP_PTRCALL: outgoing = op.n3; break;
-		case NOP_NATIVECALL: outgoing = op.n2; break;
-		case NOP_APICALL: outgoing = op.n3; break;
-		default: break;
-		}
-		if (outgoing >= 0)
-			fun._stackSlotCount = (std::max)(fun._stackSlotCount, fun._localAddCount + outgoing + 1);
-	}
-	// 피연산자 값으로 프레임을 늘리면 잘못된 큰 인덱스도 정상으로 인정하게 된다. 범위는 호출 인자 수로만 정한다.
-	// 내보내기가 접던 getter의 창 반환 슬롯 쓰기는 파서 접기로 사라져 따로 허용하지 않는다.
-	// WREF consumes its next instruction only for stored vectors. Validate the
-	// immutable pair once here, so ordinary collection writes need no hot checks.
-	for (size_t i = 0; i < code.size(); ++i)
-	{
-		const SVMOperation& op = code[i];
-		if (op.Code() == NOP_CLT_MOV && (op.argFlag & NEOS_OP_REF_WRITE) &&
-			(i == 0 || code[i - 1].Code() != NOP_CLT_WRITE_REF))
-		{
-			SetLoadError(err, "Orphan chained write");
-			return false;
-		}
-		if (op.Code() != NOP_CLT_WRITE_REF) continue;
-		if (i + 1 >= code.size() || codeOwners[i] < 0 || codeOwners[i] != codeOwners[i + 1])
-		{
-			SetLoadError(err, "Incomplete chained write");
-			return false;
-		}
-		const SVMOperation& write = code[i + 1];
-		const u8 locals = NEOS_ARG_N1_LOCAL | NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL;
-		const auto& fun = functions[codeOwners[i]];
-		auto ValidSlot = [&](short slot, bool local, bool writable) {
-			return local ? slot >= 0 && slot < fun._localAddCount :
-				(writable ? IsGlobalVariable(LogicalSlot(slot)) : IsGlobalOperand(LogicalSlot(slot)));
-		};
-		if (write.Code() != NOP_CLT_MOV || !(write.argFlag & NEOS_OP_REF_WRITE) ||
-			(op.argFlag & ~(locals | NEOS_OP_REF_LOADED)) ||
-			(write.argFlag & ~(locals | NEOS_OP_REF_WRITE)) ||
-			write.n1 != op.n3 ||
-			((write.argFlag & NEOS_ARG_N1_LOCAL) != 0) != ((op.argFlag & NEOS_ARG_N3_LOCAL) != 0) ||
-			!ValidSlot(op.n1, op.argFlag & NEOS_ARG_N1_LOCAL, false) ||
-			!ValidSlot(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL, false) ||
-			!ValidSlot(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL, true) ||
-			!ValidSlot(write.n2, write.argFlag & NEOS_ARG_N2_LOCAL, false) ||
-			!ValidSlot(write.n3, write.argFlag & NEOS_ARG_N3_LOCAL, false))
-		{
-			SetLoadError(err, "Invalid chained write operands");
-			return false;
-		}
-	}
-	for (int opIndex = 0; opIndex < (int)code.size(); ++opIndex)
-	{
-		const SVMOperation& op = code[opIndex];
-		int functionID = -1;
-		if (op.Code() == NOP_FMOV1) functionID = op.n23;
-		else if (op.Code() == NOP_FMOV2) functionID = op.n3;
-		else continue;
-		if (functionID < 0 || functionID >= (int)functions.size() || codeOwners[opIndex] < 0)
-		{
-			SetLoadError(err, "Invalid closure function reference");
-			return false;
-		}
-		const SFunctionTable& parent = functions[codeOwners[opIndex]];
-		for (const std::pair<short, short>& capture : functions[functionID]._captures)
-		{
-			if (capture.first >= parent._localAddCount)
-			{
-				SetLoadError(err, "Invalid closure source slot");
-				return false;
-			}
-		}
+		if (!PrepareFunctionCode(fun, err)) return false;
 	}
 
 	RequireImageCount(ar, header._iExportVarCount, sizeof(int) + sizeof(short), "Truncated script image (export count)");
@@ -1044,8 +1044,8 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 debug_info location;
                 ReadRequired(ar, op);
                 ReadRequired(ar, location);
-                if (op < 0 || static_cast<size_t>(op) >= debugData.size() || static_cast<size_t>(op) >= codeOwners.size() ||
-                    codeOwners[op] < 0 || !location._lineseq || !debugSwitchHeaders.emplace(op, location).second)
+                if (op < 2 || static_cast<size_t>(op) >= debugData.size() || static_cast<size_t>(op) >= code.size() ||
+                    !location._lineseq || !debugSwitchHeaders.emplace(op, location).second)
                     throw ImageLoadError{"Invalid debug switch header"};
             }
         }
@@ -1053,7 +1053,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
         {
             if (hasDebugLocalScopes) throw ImageLoadError{"Duplicate debug scope chunk"};
             hasDebugLocalScopes = true;
-            ReadDebugLocalScopes(ar, codeOwners);
+            ReadDebugLocalScopes(ar);
         }
 		else
 		{
@@ -1152,36 +1152,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
         while (function._releaseFirst < function._releaseCount && !PolicyOwns(SlotInfoPolicy(info[function._releaseCount - 1])))
             --function._releaseCount;
     }
-	// range jump은 descriptor를 반드시 참조해야 한다. descriptor의 local slot은 해당
-	// opcode를 소유한 함수 프레임 기준이고, global slot은 상수 0 기준 signed offset이다.
-	for (int opIndex = 0; opIndex < (int)code.size(); ++opIndex)
-	{
-		const SVMOperation& op = code[opIndex];
-		if (op.op != NOP_JMP_RANGE)
-			continue;
-		const int rangeIndex = (int)(u16)op.n3;
-		if (rangeIndex < 0 || rangeIndex >= (int)rangeJumps.size() || codeOwners[opIndex] < 0)
-		{
-			SetLoadError(err, "Invalid range jump descriptor");
-			return false;
-		}
-		const SFunctionTable& fun = functions[codeOwners[opIndex]];
-		const ProgramRangeJump& range = rangeJumps[rangeIndex];
-		auto IsValidRangeOperand = [&](short slot, bool isLocal)
-		{
-			if (isLocal)
-				return slot >= 0 && slot < fun._localAddCount;
-			return IsGlobalOperand(LogicalSlot(slot));
-		};
-		if (IsValidRangeOperand(op.n2, (op.argFlag & NEOS_ARG_N2_LOCAL) != 0) == false ||
-			IsValidRangeOperand(range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0) == false ||
-			IsValidRangeOperand(range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0) == false)
-		{
-			SetLoadError(err, "Invalid range jump operand");
-			return false;
-		}
-	}
-    if (!PrepareCells(policies, err) || !VerifyCode(codeOwners, policies, err) || !LinkCollectionLayouts(err)) return false;
+    if (!PrepareCells(policies, err) || !VerifyCode(policies, err) || !LinkCollectionLayouts(err)) return false;
     if (!IsDebugInfo())
     {
         for (SFunctionTable& fun : functions)
@@ -1202,20 +1173,20 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 
 // 한 호출의 직접 인자를 만드는 구간에는 다른 호출이 없다. 구간을 한 번만 훑어 실제 소비하는 호출을 찾는다.
 // 숫자만 주고받는 직접 호출은 PREPARE_CALL이 생략되므로 피호출자의 서명으로도 검사해야 한다.
-static VAR_TYPE RowArgumentType(const CNeoVMProgram& program, const std::vector<int>& owners,
+static VAR_TYPE RowArgumentType(const CNeoVMProgram& program, std::size_t endOp,
     std::size_t i, int argument, const CallStoragePlan* prepared, std::size_t& nextCall)
 {
     if (nextCall <= i)
     {
         nextCall = i + 1;
-        while (nextCall < program.code.size() && owners[nextCall] == owners[i])
+        while (nextCall < endOp)
         {
             const auto op = program.code[nextCall].op;
             if (op == NOP_CALL || op == NOP_PTRCALL || op == NOP_NATIVECALL) break;
             if (op == NOP_PREPARE_CALL || op == NOP_RETURN || op == NOP_ERROR || op == NOP_SWITCH) return VAR_NONE;
             ++nextCall;
         }
-        if (nextCall == program.code.size() || owners[nextCall] != owners[i]) return VAR_NONE;
+        if (nextCall == endOp) return VAR_NONE;
     }
     const SVMOperation& call = program.code[nextCall];
     // 아직 검증하지 않은 명령이다. 함수 번호 범위를 확인한 다음 인자 수와 슬롯 타입을 읽는다.
@@ -1232,10 +1203,9 @@ static VAR_TYPE RowArgumentType(const CNeoVMProgram& program, const std::vector<
 
 // 피연산자 범위를 확인한 뒤에 호출한다. n3는 항상 지역 정수이고 호출 창과 반환 슬롯은 쓰지 않는다.
 // n2는 일반 목록과 구조체 자체도 List이므로 정확한 목록 타입의 필드표를 찾아야 한다.
-static bool ValidRowOperands(CNeoVMProgram& program, const std::vector<int>& owners, std::size_t i,
+static bool ValidRowOperands(CNeoVMProgram& program, const SFunctionTable& fun, std::size_t i,
     const CallStoragePlan* prepared, std::size_t& nextCall)
 {
-    const SFunctionTable& fun = program.functions[owners[i]];
     const SVMOperation& op = program.code[i];
     if (op.n3 <= 0 || op.n3 >= fun._localAddCount || fun.Declaration(op.n3) != VAR_INT) return false;
     const auto& storage = (op.argFlag & NEOS_ARG_N2_LOCAL) ? fun._storage : program.globalStorage;
@@ -1254,7 +1224,7 @@ static bool ValidRowOperands(CNeoVMProgram& program, const std::vector<int>& own
     VAR_TYPE value;
     if (!local) value = program.GlobalDeclaration(program.LogicalSlot(op.n1));
     else if (op.n1 < fun._localAddCount) value = fun.Declaration(op.n1);
-    else if (load) value = RowArgumentType(program, owners, i, op.n1 - fun._localAddCount, prepared, nextCall);
+    else if (load) value = RowArgumentType(program, fun._endOp, i, op.n1 - fun._localAddCount, prepared, nextCall);
     else return false;
     if (op.op == NOP_ROW_BOOL) return field == SlotKind::Bool && value == VAR_BOOL;
     if (field != SlotKind::Int && field != SlotKind::Float) return false;
@@ -1400,25 +1370,32 @@ static bool BindForEach(const CNeoVMProgram& program, const SFunctionTable& fun,
     return true;
 }
 
-bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector<std::vector<u8>>& policies, std::string* err)
+// 명령의 피연산자는 함수 단위로 고친다. 공용 표의 원래 값은 전체 검증이 끝날 때까지 유지한다.
+struct CNeoVMProgram::Relocations
+{
+    struct Patch { short* operand; short cell; };
+    std::vector<Patch> instructions;
+    std::vector<Patch> tables;
+
+    static void Apply(std::vector<Patch>& patches)
+    {
+        for (const Patch& patch : patches) *patch.operand = patch.cell;
+        patches.clear();
+    }
+};
+
+bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<u8>& policies,
+    Relocations& patches, std::string* err)
 {
     auto reject = [&](const char* reason) { SetLoadError(err, reason); return false; };
-    if (functions.empty() || code.size() < 3 || code[0].Code() != NOP_ERROR || code[1].Code() != NOP_IDLE ||
-        owners[2] < 0)
-        return reject("Invalid script entry instructions");
     const u8 L1 = NEOS_ARG_N1_LOCAL, L2 = NEOS_ARG_N2_LOCAL, L3 = NEOS_ARG_N3_LOCAL;
     const CallStoragePlan* prepared = nullptr;
-    // 검증과 저장형 판정은 원래 논리 번호로 한다. 실제 변수 필드에만 새 오프셋을 예약한다.
-    struct Relocation { short* operand; short cell; };
-    std::vector<Relocation> relocations;
     std::size_t nextRowCall = 0;
     const CallStoragePlan* completed = nullptr;
     int afterCall = 0;
-    for (size_t i = 2; i < code.size(); ++i)
+    for (int i = fun._entryOp; i < fun._endOp; ++i)
     {
-        if (owners[i] < 0) return reject("Instruction outside function");
         const SVMOperation& op = code[i];
-        const SFunctionTable& fun = functions[owners[i]];
         unsigned slots = 0, writes = 0;
         int argumentCount = -1;
         bool jump = false, terminal = false;
@@ -1450,7 +1427,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                     if (index >= 0) return index < header._iStaticVarCount ? PolicyOfType(staticValues[index]._type) : StoragePolicy::Boxed;
                     return PolicyOf(FindSlotKind(globalStorage, index));
                 }
-                if (slot >= 0 && slot < fun._localAddCount) return SlotInfoPolicy(policies[owners[i]][slot]);
+                if (slot >= 0 && slot < fun._localAddCount) return SlotInfoPolicy(policies[slot]);
                 return StoragePolicy::Boxed; // 창 슬롯: 호출 계획이 정한다.
             };
             if (policy == StoragePolicy::Boxed)
@@ -1543,7 +1520,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         {
             if (op.n2 != 0) return reject("Invalid reserved return operand");
             // 이미지의 빠른 반환 비트는 모든 슬롯이 한 칸인 경우에만 허용한다.
-            const auto& info = policies[owners[i]];
+            const auto& info = policies;
             const StoragePolicy result = fun.resultPolicy;
             bool payloadFrame = fun._captures.empty() &&
                 (result == StoragePolicy::Payload || (result == StoragePolicy::Boxed && noResult));
@@ -1569,8 +1546,20 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         case NOP_CLT_MOV: slots = 7; writes = 1; break;
         case NOP_YIELD: break;
         case NOP_JMP_RANGE:
+        {
             if (op.argFlag & ~(L2 | NEOS_OP_SUB_MASK)) return reject("Invalid range jump flags");
+            const u16 rangeIndex = static_cast<u16>(op.n3);
+            if (rangeIndex >= rangeJumps.size()) return reject("Invalid range jump descriptor");
+            const auto& range = rangeJumps[rangeIndex];
+            auto valid = [&](short slot, bool local) {
+                return local ? slot >= 0 && slot < fun._localAddCount : IsGlobalOperand(LogicalSlot(slot));
+            };
+            if (!valid(op.n2, (op.argFlag & L2) != 0) ||
+                !valid(range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0) ||
+                !valid(range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0))
+                return reject("Invalid range jump operand");
             slots = 2; jump = true; break;
+        }
         case NOP_CLT_WRITE_REF: slots = 7; writes = 5; break;
         case NOP_ROW_LOAD:
         case NOP_ROW_STORE:
@@ -1617,7 +1606,6 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         }
         if ((op.Code() == NOP_CALL || op.Code() == NOP_PTRCALL || op.Code() == NOP_NATIVECALL) && argumentCount < 0)
             return reject("Invalid call argument count");
-        if (i == 2 || owners[i - 1] != owners[i]) completed = nullptr;
         const short values[] = {op.n1, op.n2, op.n3};
         const u8 flags[] = {L1, L2, L3};
         for (unsigned n = 0; n < 3; ++n)
@@ -1629,7 +1617,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             } else if ((writes & (1u << n)) ? !IsGlobalVariable(LogicalSlot(value)) : !IsGlobalOperand(LogicalSlot(value)))
                 return reject("Invalid global operand");
         }
-        auto relocate = [&](short& operand, bool local, bool output) -> bool
+        auto relocate = [&](std::vector<Relocations::Patch>& list, short& operand, bool local, bool output) -> bool
         {
             int cell;
             if (!local)
@@ -1647,7 +1635,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 cell = fun.frameCells + (plan ? plan->cells[offset] : offset);
             }
             if (cell < SHRT_MIN || cell > SHRT_MAX) return false;
-            if (cell != operand) relocations.push_back({&operand, static_cast<short>(cell)});
+            if (cell != operand) list.push_back({&operand, static_cast<short>(cell)});
             return true;
         };
         short* operands[] = {&code[i].n1, &code[i].n2, &code[i].n3};
@@ -1661,14 +1649,14 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 if (LogicalSlot(values[n]) < 0) return reject("Invalid call name");
                 continue;
             }
-            if (!relocate(*operands[n], local, fixedCopy && n == 1))
+            if (!relocate(patches.instructions, *operands[n], local, fixedCopy && n == 1))
                 return reject("Invalid expanded slot");
         }
         if (op.op == NOP_JMP_RANGE)
         {
             ProgramRangeJump& range = rangeJumps[static_cast<u16>(op.n3)];
-            if (!relocate(range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0, false) ||
-                !relocate(range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0, false))
+            if (!relocate(patches.tables, range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0, false) ||
+                !relocate(patches.tables, range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0, false))
                 return reject("Invalid range cell");
         }
         // 범위를 확인한 뒤 반환 슬롯(0)까지 포함해 고정 타입을 검사한다. 호출 창의 타입은 호출 계획이 정한다.
@@ -1767,7 +1755,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 !matches(op.n2 + 1, true, VAR_ARRAY) || !matches(op.n2 + 2, true, VAR_INT))
                 return reject("Invalid array write operands");
         }
-        if (rowOp && !ValidRowOperands(*this, owners, i, prepared, nextRowCall)) return reject("Invalid scalar row operands");
+        if (rowOp && !ValidRowOperands(*this, fun, i, prepared, nextRowCall)) return reject("Invalid scalar row operands");
         // 호출자는 MOV로 소유권을 가져오거나 RETURN으로 결과를 바로 전달한다.
         // 두 명령 사이에 중단된 경우에도 창의 반환값과 Out 인자는 여전히 살아 있다.
         const bool forward = op.op == NOP_RETURN && !noResult && (op.argFlag & L1) && op.n1 >= fun._localAddCount;
@@ -1798,8 +1786,8 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         if (op.op == NOP_ROW_LIST)
         {
             RowListAccess& access = rowListAccesses[op.n3];
-            if (!relocate(access.row, (access.flags & ROW_LIST_ROW_LOCAL) != 0, false) ||
-                !relocate(access.item, (access.flags & ROW_LIST_ITEM_LOCAL) != 0, false))
+            if (!relocate(patches.tables, access.row, (access.flags & ROW_LIST_ROW_LOCAL) != 0, false) ||
+                !relocate(patches.tables, access.item, (access.flags & ROW_LIST_ITEM_LOCAL) != 0, false))
                 return reject("Invalid row cell");
         }
         // 고정 숫자 슬롯에 다른 타입을 쓰는 이미지는 실행 전에 거부한다.
@@ -1832,7 +1820,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         }
         auto validJump = [&](int offset) {
             const int64_t target = (int64_t)i + 1 + offset;
-            if (target < 2 || target >= (int64_t)code.size() || owners[(size_t)target] != owners[i]) return false;
+            if (target < fun._entryOp || target >= fun._endOp) return false;
             const auto targetOp = code[(size_t)target].Code();
             const bool writeTail = targetOp == NOP_CLT_MOV;
             return !(writeTail && (code[(size_t)target].argFlag & NEOS_OP_REF_WRITE));
@@ -1847,13 +1835,24 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             for (const auto& entry : table.entries)
                 if (!validJump(entry.jumpOffset)) return reject("Invalid switch case target");
         }
-        if (!terminal && (i + 1 >= code.size() || owners[i + 1] != owners[i]))
+        if (!terminal && i + 1 == fun._endOp)
             return reject("Instruction falls through function boundary");
     }
-    if (!PatchNativeCalls(err)) return false;
-    PatchStorageOps(owners);
-    // 비교식 정규화는 두 피연산자를 바꿀 수 있다. 그 전에 원래 필드에 실제 위치를 반영한다.
-    for (const Relocation& patch : relocations) *patch.operand = patch.cell;
+    return true;
+}
+
+bool CNeoVMProgram::VerifyCode(const std::vector<std::vector<u8>>& policies, std::string* err)
+{
+    Relocations patches;
+    for (int id : functionOrder)
+    {
+        const auto& fun = functions[id];
+        if (!VerifyFunction(fun, policies[id], patches, err) || !PatchNativeCalls(fun, err)) return false;
+        PatchStorageOps(fun);
+        // 비교식 정규화가 피연산자를 바꾸기 전에 원래 필드에 실제 위치를 반영한다.
+        Relocations::Apply(patches.instructions);
+    }
+    Relocations::Apply(patches.tables);
     for (SFunctionTable& fun : functions)
     {
         int outgoing = fun._stackSlotCount - fun._localAddCount;
@@ -1868,7 +1867,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         binding.target = op.n3;
         op.n23 = static_cast<int>(index);
     }
-    return PatchLocalOps(owners, err);
+    return PatchLocalOps(err);
 }
 
 // 내장 API 호출을 연결한다. 이미지에는 본체 번호 대신 연결 이름(소유자.이름) 상수가 남아 있으므로 등록부에서 번호를
@@ -1876,10 +1875,9 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
 //   NATIVECALL n1=이름 상수          → NATIVECALL n1=번호      (함수형: math.sin, print …)
 //   PTRCALL  n2=이름 상수('.' 포함)  → APICALL    n2=번호      (메서드형: map.contains …)
 // 등록부에 없는 이름은 다른 버전의 등록부로 만든 이미지이므로 로드를 거부한다.
-bool CNeoVMProgram::PatchNativeCalls(std::string* err)
+bool CNeoVMProgram::PatchNativeCalls(const SFunctionTable& fun, std::string* err)
 {
 	const int staticCount = (int)staticValues.size();
-	const int opCount = (int)code.size();
 	auto linkName = [&](short operand) -> const std::string*
 	{
         const int slot = LogicalSlot(operand);
@@ -1892,7 +1890,7 @@ bool CNeoVMProgram::PatchNativeCalls(std::string* err)
 		if (err) *err = "unknown built-in API '" + name + "'; rebuild the program image for this runtime";
 		return false;
 	};
-	for (int i = 0; i < opCount; ++i)
+	for (int i = fun._entryOp; i < fun._endOp; ++i)
 	{
 		SVMOperation& op = code[i];
 		if (op.Code() == NOP_NATIVECALL)
@@ -1964,39 +1962,36 @@ static EqualityPath EqualityFor(VAR_TYPE a, VAR_TYPE b)
     }
 }
 
-void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
+void CNeoVMProgram::PatchStorageOps(const SFunctionTable& fun)
 {
     const u8 L1 = NEOS_ARG_N1_LOCAL, L2 = NEOS_ARG_N2_LOCAL, L3 = NEOS_ARG_N3_LOCAL;
-    const int opCount = static_cast<int>(code.size());
-	auto SlotTypeOf = [&](int owner, short slot, bool local) -> VAR_TYPE
-	{
-		if (!local) return GlobalDeclaration(LogicalSlot(slot));
-		return owner < 0 ? VAR_NONE : functions[owner].Declaration(slot);
-	};
+    auto SlotTypeOf = [&](short slot, bool local) -> VAR_TYPE
+    {
+        return local ? fun.Declaration(slot) : GlobalDeclaration(LogicalSlot(slot));
+    };
     // VerifyCode와 같이 준비 명령부터 그 창을 쓰는 호출까지 이어지는 계획이다.
     const CallStoragePlan* prepared = nullptr;
-	for (int i = 0; i < opCount; ++i)
+	for (int i = fun._entryOp; i < fun._endOp; ++i)
 	{
 		SVMOperation& op = code[i];
 		const u8 f = op.argFlag;
         const CallStoragePlan* const callPlan = prepared;
-        if (op.op == NOP_PREPARE_CALL) prepared = &functions[owners[i]]._calls[op.TableIndex()];
+        if (op.op == NOP_PREPARE_CALL) prepared = &fun._calls[op.TableIndex()];
         else if (op.op == NOP_CALL || op.op == NOP_PTRCALL || op.op == NOP_NATIVECALL || op.op == NOP_APICALL) prepared = nullptr;
         // 인자 전체가 단순 복사이면 호출 창을 채우는 연속 명령을 한 번에 처리할 수 있다.
         // 원본은 호출 창 밖에 있고, 각 목적지는 한 번만 쓴다. 원래 명령은 그대로 남겨 둔다.
-        if (op.op == NOP_PREPARE_CALL && !IsDebugInfo() && owners[i] >= 0)
+        if (op.op == NOP_PREPARE_CALL && !IsDebugInfo())
         {
-            const SFunctionTable& fun = functions[owners[i]];
             const CallStoragePlan& plan = fun._calls[op.TableIndex()];
             const int count = static_cast<int>(plan.types.size()) - 1;
             // 이미지 검증에서 0으로 확인한 n2와 n3에 복사 수와 벡터 비트를 넣는다.
-            if (count < 1 || count > 15 || count >= opCount - i) continue;
+            if (count < 1 || count > 15 || count >= fun._endOp - i) continue;
             int vectors = 0;
             int k = 1;
             for (; k <= count; ++k)
             {
                 const SVMOperation& move = code[i + k];
-                if (owners[i + k] != owners[i] || move.op != NOP_MOV ||
+                if (move.op != NOP_MOV ||
                     (move.argFlag & (L1 | NEOS_OP_MODIFIER)) != L1 || move.n1 != fun._localAddCount + k ||
                     ((move.argFlag & L2) && move.n2 >= fun._localAddCount) ||
                     (move.argFlag & NEOS_OP_SUB_MASK) != plan.policies[k]) break;
@@ -2012,16 +2007,16 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
                 // 연속 복사 직후의 순수 수학 호출은 원본 슬롯에서 바로 읽는다.
                 // 15개 이하 인자의 벡터 비트는 항상 음수가 아니므로 -1과 겹치지 않는다.
                 const int next = i + count + 1;
-                if (next >= opCount || owners[next] != owners[i]) continue;
+                if (next >= fun._endOp) continue;
                 const SVMOperation& call = code[next];
                 if (call.Code() != OP_NATIVECALL_LINKED || call.n2 != count ||
                     (call.argFlag & NEOS_OP_CALL_NORESULT) || ((call.argFlag & L3) && call.n3 >= fun._localAddCount) ||
                     !CNeoVM::CanBorrowMathArgs(call.n1, plan) ||
-                    SlotTypeOf(owners[i], call.n3, (call.argFlag & L3) != 0) != plan.types[0]) continue;
+                    SlotTypeOf(call.n3, (call.argFlag & L3) != 0) != plan.types[0]) continue;
                 for (k = 1; k <= count; ++k)
                 {
                     const SVMOperation& move = code[i + k];
-                    if (SlotTypeOf(owners[i], move.n2, (move.argFlag & L2) != 0) != plan.types[k]) break;
+                    if (SlotTypeOf(move.n2, (move.argFlag & L2) != 0) != plan.types[k]) break;
                 }
                 if (k > count) op.n3 = -1;
             }
@@ -2031,7 +2026,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         if (op.op == NOP_CLT_ALLOC)
         {
             // 검증된 크기는 계획에 보존한다. 음수는 실행 중에만 쓰는 계획 번호다.
-            const auto& storage = (f & L1) ? functions[owners[i]]._storage : globalStorage;
+            const auto& storage = (f & L1) ? fun._storage : globalStorage;
             const SlotLayout* slot = FindSlotLayout(storage, LogicalSlot(op.n1, (f & L1) != 0));
             const u32 id = slot ? slot->typeId : 0u;
             const auto it = collectionLayouts.find(id);
@@ -2046,8 +2041,8 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         if (op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE)
         {
             const ComparisonOp compare = static_cast<ComparisonOp>(f & NEOS_OP_SUB_MASK);
-            const VAR_TYPE a = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
-            const VAR_TYPE b = SlotTypeOf(owners[i], op.n3, (f & L3) != 0);
+            const VAR_TYPE a = SlotTypeOf(op.n2, (f & L2) != 0);
+            const VAR_TYPE b = SlotTypeOf(op.n3, (f & L3) != 0);
             if (a == b && (a == VAR_INT || a == VAR_FLOAT))
             {
                 op.SetCode(MakeOperation(op.op == NOP_COMPARE ? NOP_NUM_COMPARE : NOP_JMP_NUM_COMPARE,
@@ -2063,11 +2058,11 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         }
         if (op.op == NOP_APICALL)
         {
-            ReceiverPath path = ReceiverFor(SlotTypeOf(owners[i], op.n1, (f & L1) != 0));
+            ReceiverPath path = ReceiverFor(SlotTypeOf(op.n1, (f & L1) != 0));
             if (path == ReceiverPath::Set && op.n3 == 1 && std::strcmp(CNeoVM::ApiName(op.n2), "set.contains") == 0)
             {
                 // 결과와 키의 저장 타입은 실행할 때마다 보지 않고 여기서 한 번 확인한다.
-                const SlotLayout* slot = FindSlotLayout((f & L1) ? functions[owners[i]]._storage : globalStorage, LogicalSlot(op.n1, (f & L1) != 0));
+                const SlotLayout* slot = FindSlotLayout((f & L1) ? fun._storage : globalStorage, LogicalSlot(op.n1, (f & L1) != 0));
                 const auto layout = collectionLayouts.find(slot ? slot->typeId : 0u);
                 if (layout != collectionLayouts.end() && callPlan && callPlan->types.size() == 2 &&
                     callPlan->types[0] == VAR_BOOL && callPlan->types[1] == layout->second.setElement)
@@ -2078,8 +2073,8 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         }
         if (IsCellOperation(op.op))
         {
-            const VAR_TYPE value = op.op == NOP_CELL_NEW ? SlotTypeOf(owners[i], op.n2, (f & L2) != 0)
-                : SlotTypeOf(owners[i], op.n1, (f & L1) != 0);
+            const VAR_TYPE value = op.op == NOP_CELL_NEW ? SlotTypeOf(op.n2, (f & L2) != 0)
+                : SlotTypeOf(op.n1, (f & L1) != 0);
             if (op.op == NOP_CELL_NEW) op.n3 = static_cast<short>(value);
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(PolicyOfType(value))));
             continue;
@@ -2087,7 +2082,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         if (op.op == NOP_TOINT || op.op == NOP_TOFLOAT || op.op == NOP_SLEEP || op.op == NOP_SWITCH ||
             op.op == NOP_TOSTRING)
         {
-            const VAR_TYPE source = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
+            const VAR_TYPE source = SlotTypeOf(op.n2, (f & L2) != 0);
             if (op.op == NOP_SWITCH)
                 op.SetCode(MakeOperation(op.op, static_cast<unsigned>(source == VAR_INT ? SwitchPath::Integer :
                     source == VAR_STRING ? SwitchPath::Text : SwitchPath::Other)));
@@ -2098,8 +2093,8 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         }
         if (op.op == NOP_STR_ADD)
         {
-            const VAR_TYPE a = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
-            const VAR_TYPE b = SlotTypeOf(owners[i], op.n3, (f & L3) != 0);
+            const VAR_TYPE a = SlotTypeOf(op.n2, (f & L2) != 0);
+            const VAR_TYPE b = SlotTypeOf(op.n3, (f & L3) != 0);
             const bool prepend = a != VAR_STRING;
             const VAR_TYPE other = prepend ? a : b;
             const auto path = other == VAR_INT ? (prepend ? ConcatPath::PrependInt : ConcatPath::AppendInt) :
@@ -2111,12 +2106,12 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV ||
             op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2)
         {
-            const VAR_TYPE owner = SlotTypeOf(owners[i], op.n1, (f & L1) != 0);
+            const VAR_TYPE owner = SlotTypeOf(op.n1, (f & L1) != 0);
             AccessPath path = AccessPath::List;
-            if (owner == VAR_LIST && SlotTypeOf(owners[i], op.n2, (f & L2) != 0) == VAR_STRING) path = AccessPath::Fields;
+            if (owner == VAR_LIST && SlotTypeOf(op.n2, (f & L2) != 0) == VAR_STRING) path = AccessPath::Fields;
             else if (owner == VAR_LIST)
             {
-                const auto& storage = (f & L1) ? functions[owners[i]]._storage : globalStorage;
+                const auto& storage = (f & L1) ? fun._storage : globalStorage;
                 const SlotLayout* slot = FindSlotLayout(storage, LogicalSlot(op.n1, (f & L1) != 0));
                 const auto it = collectionLayouts.find(slot ? slot->typeId : 0u);
                 if (it != collectionLayouts.end())
@@ -2151,13 +2146,13 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
             else if (owner == VAR_ARRAY) path = AccessPath::Array;
             else if (owner >= VAR_VEC && owner <= VAR_VEC4)
             {
-                const bool integer = op.op == NOP_CLT_MOV && SlotTypeOf(owners[i], op.n3, (f & L3) != 0) == VAR_INT;
+                const bool integer = op.op == NOP_CLT_MOV && SlotTypeOf(op.n3, (f & L3) != 0) == VAR_INT;
                 path = static_cast<AccessPath>(static_cast<unsigned>(integer ? AccessPath::XYInt : AccessPath::XY) + owner - VAR_VEC);
             }
             else if (owner == VAR_FP_NATIVE)
             {
                 path = AccessPath::Property;
-                properties.push_back({i, op.n2, op.n3, SlotTypeOf(owners[i], op.n3, (f & L3) != 0), StoragePolicy::Boxed, 0});
+                properties.push_back({i, op.n2, op.n3, SlotTypeOf(op.n3, (f & L3) != 0), StoragePolicy::Boxed, 0});
             }
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;
@@ -2169,9 +2164,9 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 			const bool inside = op.Code() == OP_JMP_RANGE_INSIDE;
 			// 검사값과 두 경계가 모두 int이거나 모두 float이면 뷰와 타입 검사 없이 payload만 비교하는
 			// 런타임 opcode로 바꾼다. 섞인 타입도 각 피연산자의 표현을 범위 플래그에 기록한다.
-			const VAR_TYPE test = SlotTypeOf(owners[i], op.n2, (f & L2) != 0);
-			const VAR_TYPE lower = SlotTypeOf(owners[i], range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0);
-			const VAR_TYPE upper = SlotTypeOf(owners[i], range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0);
+			const VAR_TYPE test = SlotTypeOf(op.n2, (f & L2) != 0);
+			const VAR_TYPE lower = SlotTypeOf(range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0);
+			const VAR_TYPE upper = SlotTypeOf(range.upper, (range.flags & NEOS_RANGE_UPPER_LOCAL) != 0);
 			if (test == VAR_INT && lower == VAR_INT && upper == VAR_INT)
 			{
 				op.SetCode(inside ? NOP_RT_JMP_I64_RANGE_INSIDE : NOP_RT_JMP_I64_RANGE_OUTSIDE);
@@ -2221,9 +2216,9 @@ static void GroupLocalArguments(SVMOperation& prepare, const SVMOperation* copie
 
 // 두 곱으로 시작하는 내적 형태를 확인한다. 첫 두 명령과 소속 함수는 쌍 규칙에서 검사했다.
 // 각 결과를 원래 순서로 기록하므로 중간 슬롯을 재사용하거나 다른 피연산자가 읽어도 안전하다.
-static bool CanGroupDot3(const SVMOperation* p, int remaining, const int* owners)
+static bool CanGroupDot3(const SVMOperation* p, int remaining)
 {
-	if (remaining < 5 || owners[2] != owners[0] || owners[3] != owners[0] || owners[4] != owners[0]) return false;
+	if (remaining < 5) return false;
 	if (p[2].op != NOP_RT_F64_ADD || p[3].op != NOP_RT_F64_MUL || p[4].op != NOP_RT_F64_ADD) return false;
 
 	// 세 곱은 우변의 기준 주소를 공유한다. 나머지 슬롯은 모두 지역이어야 한다.
@@ -2235,7 +2230,7 @@ static bool CanGroupDot3(const SVMOperation* p, int remaining, const int* owners
 }
 
 // 전용 처리가 있는 지역 명령만 치환한다. 숫자 기본 명령은 디버그 이미지에서도 반드시 펼친다.
-bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* err)
+bool CNeoVMProgram::PatchLocalOps(std::string* err)
 {
 	const u8 L1 = NEOS_ARG_N1_LOCAL, L2 = NEOS_ARG_N2_LOCAL, L3 = NEOS_ARG_N3_LOCAL;
 	const int opCount = (int)code.size();
@@ -2310,24 +2305,28 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 	if (!IsDebugInfo())
 	{
 		// 반복 점검으로 가는 점프를 한 계열로 묶는다. 원래 거리와 비교 반전 비트는 그대로 둔다.
-		for (int i = 0; i < opCount; ++i)
+		for (int id : functionOrder)
 		{
-			SVMOperation& op = code[i];
-			OperationCode jump;
-			if (op.op == NOP_JMP) jump = OP_RT_JMP_TO_FOR;
-			// 같은 실행 명령을 쓰는 정수 !=와 실수 >는 기존과 같은 명령 예산 단위를 유지한다.
-			else if (op.op == NOP_RT_JMP_I64_EQ && OperationSubCode(op.Code()) == OperationSubCode(OP_JMP_I64_EQ))
-				jump = OP_RT_JMP_I64_EQ_TO_FOR;
-			else if (op.op == NOP_RT_JMP_F64_LT && OperationSubCode(op.Code()) == OperationSubCode(OP_JMP_F64_LT))
-				jump = OP_RT_JMP_F64_LT_TO_FOR;
-			else continue;
-			const int target = i + 1 + op.n1;
-			if (target < 0 || target >= opCount || owners[target] != owners[i] || code[target].op != NOP_JMP_FOR) continue;
-			op.SetCode(jump);
-			++patched;
+			const auto& fun = functions[id];
+			for (int i = fun._entryOp; i < fun._endOp; ++i)
+			{
+				SVMOperation& op = code[i];
+				OperationCode jump;
+				if (op.op == NOP_JMP) jump = OP_RT_JMP_TO_FOR;
+				// 같은 실행 명령을 쓰는 정수 !=와 실수 >는 기존과 같은 명령 예산 단위를 유지한다.
+				else if (op.op == NOP_RT_JMP_I64_EQ && OperationSubCode(op.Code()) == OperationSubCode(OP_JMP_I64_EQ))
+					jump = OP_RT_JMP_I64_EQ_TO_FOR;
+				else if (op.op == NOP_RT_JMP_F64_LT && OperationSubCode(op.Code()) == OperationSubCode(OP_JMP_F64_LT))
+					jump = OP_RT_JMP_F64_LT_TO_FOR;
+				else continue;
+				const int target = i + 1 + op.n1;
+				if (target < fun._entryOp || target >= fun._endOp || code[target].op != NOP_JMP_FOR) continue;
+				op.SetCode(jump);
+				++patched;
+			}
+			// 쌍과 묶음은 첫 명령만 바꾼다. 뒤의 명령이 다른 묶음을 시작하거나 별도 점프의 대상이 될 수 있다.
+			// TO_FOR만 세부 연산까지 비교한다. 다른 명령의 하위 비트는 필드 번호나 이미 확정한 연산일 수 있다.
 		}
-		// 쌍과 묶음은 첫 명령만 바꾼다. 뒤의 명령이 다른 묶음을 시작하거나 별도 점프의 대상이 될 수 있다.
-		// TO_FOR만 세부 연산까지 비교한다. 다른 명령의 하위 비트는 필드 번호나 이미 확정한 연산일 수 있다.
 		const auto groupKey = [](const SVMOperation& op) -> OperationCode {
 			return op.op == NOP_RT_TO_FOR ? op.Code() : static_cast<OperationCode>(op.op);
 		};
@@ -2365,45 +2364,48 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 			}
 		}
 		// 앞에서 뒤로 훑으므로 뒤의 명령은 아직 바뀌지 않은 원래 opcode다. 같은 자리에서는 묶음을 쌍보다 먼저 고른다.
-		for (int i = 0; i + 1 < opCount; ++i)
+		for (int id : functionOrder)
 		{
-			if (owners[i] < 0 || owners[i] != owners[i + 1]) continue;
-			const eNOperation first = code[i].op;
-			const OperationCode second = groupKey(code[i + 1]);
-			// bool 행 읽기와 쓰기는 같은 opcode다. 읽기만 쌍으로 만든다.
-			if (first == NOP_ROW_BOOL && (code[i].argFlag & ROW_BOOL_STORE)) continue;
-			bool grouped = false;
-			for (size_t r = 0; r < sizeof(chains) / sizeof(chains[0]) && !grouped; ++r)
+			const auto& fun = functions[id];
+			for (int i = fun._entryOp; i + 1 < fun._endOp; ++i)
 			{
-				const int length = chains[r].ops[3] == NOP_NONE ? 3 : 4;
-				if (i + length > opCount) continue;
-				bool match = true;
-				for (int k = 0; k < length && match; ++k)
-					match = owners[i + k] == owners[i] && groupKey(code[i + k]) == chains[r].ops[k];
-				if (!match) continue;
-				code[i].op = chains[r].chain;
-				++patched;
-				grouped = true;
-			}
-			for (size_t r = 0; r < sizeof(rules) / sizeof(rules[0]) && !grouped; ++r)
-			{
-				if (rules[r].first != first || rules[r].second != second) continue;
-				if (rules[r].pair == MakeOperation(NOP_RT_PAIR, static_cast<unsigned>(PairOp::F64_DOT3)) &&
-					!CanGroupDot3(&code[i], opCount - i, &owners[i])) continue;
-				if (rules[r].pair == NOP_RT_PAIR_ROW_LOAD_SAME_ROW)
+				const eNOperation first = code[i].op;
+				const OperationCode second = groupKey(code[i + 1]);
+				// bool 행 읽기와 쓰기는 같은 opcode다. 읽기만 쌍으로 만든다.
+				if (first == NOP_ROW_BOOL && (code[i].argFlag & ROW_BOOL_STORE)) continue;
+				bool grouped = false;
+				for (size_t r = 0; r < sizeof(chains) / sizeof(chains[0]) && !grouped; ++r)
 				{
-					// 같은 목록 슬롯과 같은 색인 슬롯을 읽을 때만 행을 재사용한다.
-					// 첫 결과가 색인이나 지역 목록을 덮으면 다음 일반 쌍으로 두 번 조회한다.
-					const SVMOperation& a = code[i];
-					const SVMOperation& b = code[i + 1];
-					if (a.n2 != b.n2 || ((a.argFlag ^ b.argFlag) & NEOS_ARG_N2_LOCAL) || a.n3 != b.n3 ||
-						a.n1 == a.n3 || ((a.argFlag & NEOS_ARG_N2_LOCAL) && a.n1 == a.n2)) continue;
+					const int length = chains[r].ops[3] == NOP_NONE ? 3 : 4;
+					if (i + length > fun._endOp) continue;
+					bool match = true;
+					for (int k = 0; k < length && match; ++k)
+						match = groupKey(code[i + k]) == chains[r].ops[k];
+					if (!match) continue;
+					code[i].op = chains[r].chain;
+					++patched;
+					grouped = true;
 				}
-				// 독립 쌍은 첫 명령의 하위 비트(행 필드 번호 등)를 그대로 둔다.
-				if (PrimaryOperation(rules[r].pair) == NOP_RT_PAIR) code[i].SetCode(rules[r].pair);
-				else code[i].op = PrimaryOperation(rules[r].pair);
-				++patched;
-				grouped = true;
+				for (size_t r = 0; r < sizeof(rules) / sizeof(rules[0]) && !grouped; ++r)
+				{
+					if (rules[r].first != first || rules[r].second != second) continue;
+					if (rules[r].pair == MakeOperation(NOP_RT_PAIR, static_cast<unsigned>(PairOp::F64_DOT3)) &&
+						!CanGroupDot3(&code[i], fun._endOp - i)) continue;
+					if (rules[r].pair == NOP_RT_PAIR_ROW_LOAD_SAME_ROW)
+					{
+						// 같은 목록 슬롯과 같은 색인 슬롯을 읽을 때만 행을 재사용한다.
+						// 첫 결과가 색인이나 지역 목록을 덮으면 다음 일반 쌍으로 두 번 조회한다.
+						const SVMOperation& a = code[i];
+						const SVMOperation& b = code[i + 1];
+						if (a.n2 != b.n2 || ((a.argFlag ^ b.argFlag) & NEOS_ARG_N2_LOCAL) || a.n3 != b.n3 ||
+							a.n1 == a.n3 || ((a.argFlag & NEOS_ARG_N2_LOCAL) && a.n1 == a.n2)) continue;
+					}
+					// 독립 쌍은 첫 명령의 하위 비트(행 필드 번호 등)를 그대로 둔다.
+					if (PrimaryOperation(rules[r].pair) == NOP_RT_PAIR) code[i].SetCode(rules[r].pair);
+					else code[i].op = PrimaryOperation(rules[r].pair);
+					++patched;
+					grouped = true;
+				}
 			}
 		}
 	}
@@ -2804,157 +2806,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	}
 	return known;
 }
-
-// 컴파일 타임 GetValueString(NeoExport.cpp)의 런타임 짝. static 상수 하나를 표기한다.
-// 컴파일 타임은 BoundaryValue, 런타임은 SStaticConst 라 타입이 달라 본문을 공유할 수 없다.
-static std::string StaticConstToString(const SStaticConst& c)
-{
-	char ch[128] = { 0, };
-	switch (c._type)
-	{
-	case VAR_INT:
-		snprintf(ch, sizeof(ch), "%lld", (long long)c._int);
-		break;
-	case VAR_FLOAT:
-#ifdef NS_SINGLE_PRECISION
-		snprintf(ch, sizeof(ch), "%f", c._float);
-#else
-		snprintf(ch, sizeof(ch), "%lf", c._float);
-#endif
-		break;
-	case VAR_BOOL:
-		snprintf(ch, sizeof(ch), "'%s'", c._bl ? "true" : "false");
-		break;
-	case VAR_STRING:
-	{
-		// 제어문자는 컴파일 리스팅과 같은 방식으로 이스케이프한다.
-		std::string r = "'";
-		for (auto it = c._str.begin(); it != c._str.end(); ++it)
-		{
-			char x = *it;
-			if (x == '\n')       r += "\\n";
-			else if (x == '\r')  r += "\\r";
-			else if (x == '\t')  r += "\\t";
-			else                  r += x;
-		}
-		r += "'";
-		return r;
-	}
-	default:
-		snprintf(ch, sizeof(ch), "unknown type (%d)", (int)c._type);
-		break;
-	}
-	return ch;
-}
-
-// 프로그램 이미지용 심볼 캐시. GetDebugInstructions 는 code 전체를 훑으므로
-// 역맵과 함수 경계를 op 마다 다시 만들면 O(N*F) 가 된다. 한 번 만들어 재사용한다.
-struct ProgramSymbolCache
-{
-	const CNeoVMProgram* program = nullptr;
-	std::map<int, std::string> globalNames;       // 전역 슬롯 -> 이름
-	std::vector<std::pair<int, int>> funStarts;   // (시작 op 인덱스, 함수 ID) 오름차순
-
-	void Build(const CNeoVMProgram& p)
-	{
-		program = &p;
-		globalNames = p.debugGlobalNames;
-		// 디버그 정보가 없으면 export 된 것만이라도 이름을 붙인다.
-		for (auto it = p.exportVariables.begin(); it != p.exportVariables.end(); ++it)
-		{
-			if (globalNames.find((*it).second) == globalNames.end())
-				globalNames[(*it).second] = (*it).first;
-		}
-		funStarts.reserve(p.functions.size());
-		for (int i = 0; i < (int)p.functions.size(); ++i)
-			funStarts.push_back(std::make_pair(p.functions[i]._entryOp, i));
-		std::sort(funStarts.begin(), funStarts.end());
-	}
-
-	// op 가 속한 함수 ID. 프롤로그(NOP_ERROR/NOP_IDLE)는 어느 함수에도 안 속하므로 -1.
-	int FunctionOf(int opIndex) const
-	{
-		int found = -1;
-		for (size_t i = 0; i < funStarts.size(); ++i)
-		{
-			if (funStarts[i].first > opIndex)
-				break;
-			found = funStarts[i].second;
-		}
-		return found;
-	}
-
-	std::string FunctionName(int id) const
-	{
-		if (program == nullptr)
-			return "";
-		auto it = program->debugFunctionNames.find(id);
-		if (it != program->debugFunctionNames.end())
-			return (*it).second;
-		for (auto e = program->exportFunctions.begin(); e != program->exportFunctions.end(); ++e)
-		{
-			if ((*e).second == id)
-				return (*e).first;
-		}
-		char ch[64];
-		snprintf(ch, sizeof(ch), "function#%d", id);
-		return ch;
-	}
-
-	// 컴파일 타임 GetLog 와 같은 표기를 낸다.
-	std::string Operand(const SVMOperation& op, int funId, int argIndex) const
-	{
-		if (program == nullptr)
-			return "";
-		int v = 0;
-		bool isLocal = false;
-		if (argIndex == 1)      { v = op.n1; isLocal = (op.argFlag & NEOS_ARG_N1_LOCAL) != 0; }
-		else if (argIndex == 2) { v = op.n2; isLocal = (op.argFlag & NEOS_ARG_N2_LOCAL) != 0; }
-		else if (argIndex == 3) { v = op.n3; isLocal = (op.argFlag & NEOS_ARG_N3_LOCAL) != 0; }
-
-		char ch[256];
-		if (isLocal)
-		{
-			// 로컬 슬롯 이름은 함수별 표에 있다. 임시/인자 슬롯은 이름이 없다.
-			if (funId >= 0)
-			{
-				auto f = program->debugVarNames.find(funId);
-				if (f != program->debugVarNames.end())
-				{
-					auto n = (*f).second.find(v);
-					if (n != (*f).second.end())
-					{
-						snprintf(ch, sizeof(ch), "[S.%d %s]", v, (*n).second.c_str());
-						return ch;
-					}
-				}
-			}
-			snprintf(ch, sizeof(ch), "[S.%d]", v);
-			return ch;
-		}
-
-		// 전역 영역. 음수 오퍼랜드(-1 = 사용 안 함)가 이미지에 남을 수 있으므로 하한도 막는다.
-		const int staticCount = (int)program->staticValues.size();
-		if (v >= 0 && v < staticCount)
-		{
-			snprintf(ch, sizeof(ch), "[G.%d %s]", v, StaticConstToString(program->staticValues[v]).c_str());
-			return ch;
-		}
-		if (program->IsGlobalVariable(v))
-		{
-			auto it = globalNames.find(v);
-			if (it != globalNames.end())
-			{
-				snprintf(ch, sizeof(ch), "[G.%d %s]", v, (*it).second.c_str());
-				return ch;
-			}
-		}
-		snprintf(ch, sizeof(ch), "[G.%d ???]", v);
-		return ch;
-	}
-};
-
-
 
 void NeoVMSystem::ProgramAddRef(CNeoVMProgram* pProgram)
 {

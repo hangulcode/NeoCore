@@ -1178,10 +1178,7 @@ void DirectDestinationStructure(IRuntime& runtime, bool debug)
         if(function<0) continue;
         const SFunctionTable& frame=program->functions[function];
         Check(frame._localTempMax==test.temps,std::string(test.name)+" only allocates live temporaries: "+std::to_string(frame._localTempMax));
-        int end=static_cast<int>(program->code.size());
-        for(const auto& other:program->functions)
-            if(other._entryOp>frame._entryOp && other._entryOp<end) end=other._entryOp;
-        for(int offset=frame._entryOp;offset<end;++offset)
+        for(int offset=frame._entryOp;offset<frame._endOp;++offset)
         {
             const auto& operation=program->code[offset];
             if(std::strcmp(test.name,"Call")==0 && (operation.op==NOP_CALL || operation.op==NOP_CALL_L))
@@ -1256,6 +1253,60 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
     }
 }
 
+void FunctionRanges(IRuntime& runtime, bool debug)
+{
+    // 전역 초기화 함수는 ID가 0이지만 마지막에 배치된다.
+    std::string source = "int seed=1;";
+    for (int i = 0; i < 129; ++i)
+        source += "export int F" + std::to_string(i) + "(int x){if(x>0)return x;return seed;}";
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(source, checked), "function range frontend");
+    if (!checked.success) return;
+    std::vector<uint8_t> bytes;
+    Check(runtime.CompileToBytecode(Description(checked, debug), bytes).ok(), "function range image");
+    std::string message;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), bytes.size(), &message);
+    Check(program != nullptr, "function range load: " + message);
+    if (!program) return;
+    const int size = static_cast<int>(program->code.size());
+    for (int pc : {-1, 0, 1, size, size + 1})
+        Check(program->FunctionIndexAt(pc) == -1, "reserved and out-of-range instructions have no owner");
+    int count = 0;
+    for (int id = 0; id < static_cast<int>(program->functions.size()); ++id)
+    {
+        const auto& fun = program->functions[id];
+        Check(fun._entryOp < fun._endOp && fun._endOp <= size, "nonempty function extent");
+        for (int pc = fun._entryOp; pc < fun._endOp; ++pc)
+        {
+            Check(program->FunctionIndexAt(pc) == id, "lookup follows code order through the last instruction");
+            ++count;
+        }
+    }
+    Check(count == size - 2 && program->FunctionIndexAt(2) != 0, "ranges cover nonmonotonic function IDs");
+    const int id = program->FindFunction("F64");
+    Check(id >= 0, "middle function present");
+    if (id >= 0)
+    {
+        const auto& fun = program->functions[id];
+        auto reject = [&](int pc, OperationCode code, short offset, const char* reason) {
+            SVMOperation op = {};
+            op.SetCode(code);
+            op.n1 = offset;
+            std::vector<uint8_t> invalid = bytes;
+            std::memcpy(invalid.data() + sizeof(SNeoVMHeader) + pc * sizeof(op), &op, sizeof(op));
+            Error error;
+            ProgramHandle result = runtime.LoadProgram(invalid, &error);
+            Check(!result && error.message.find(reason) != std::string::npos, std::string(reason) + ": " + error.message);
+            if (result) runtime.DestroyProgram(result);
+        };
+        reject(fun._entryOp, NOP_JMP, -2, "Invalid branch target");
+        reject(fun._endOp - 1, NOP_JMP, 0, "Invalid branch target");
+        reject(fun._endOp - 1, NOP_NONE, 0, "falls through function boundary");
+        reject(fun._endOp - 1, NOP_CLT_WRITE_REF, 0, "Incomplete chained write");
+    }
+    program->Release();
+}
+
 // 인자 생산자를 호출 창으로 옮긴 뒤 남은 빈 임시가 재귀 프레임 크기를 늘리지 않아야 한다.
 void CompactFrameStructure(IRuntime& runtime, bool debug)
 {
@@ -1295,19 +1346,13 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     const int fib = program->FindFunction("Fib");
     const int wide = program->FindFunction("Wide");
     const int wideResult = program->FindFunction("WideResult");
-    // RETURN에 함수 번호가 없으므로 함수 표의 시작 위치로 소유 프레임을 찾는다.
-    std::vector<int> owners(program->code.size(), -1);
-    for (std::size_t id = 0; id < program->functions.size(); ++id)
-        owners[program->functions[id]._entryOp] = static_cast<int>(id);
-    for (std::size_t i = 2; i < owners.size(); ++i)
-        if (owners[i] < 0) owners[i] = owners[i - 1];
     bool wideReturn = false, scalarReturn = false;
     for (std::size_t i = 2; i < program->code.size(); ++i)
     {
         const SVMOperation& op = program->code[i];
         if (op.op != NOP_RETURN && op.op != NOP_RETURN_L) continue;
         Check(op.n2 == 0, "return leaves the reserved operand clear");
-        const int owner = owners[i];
+        const int owner = program->FunctionIndexAt(static_cast<int>(i));
         const SFunctionTable& frame = program->functions[owner];
         if (owner == emptyFunction)
             Check((op.n3 & RETURN_PAYLOAD_FRAME) != 0, "void result does not force an owning return path");
@@ -1335,7 +1380,6 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     }
     Check(wideReturn && scalarReturn, "value frames keep the declared return width");
     Check(sawCompact && sawPayloadReturn && sawOwnedReturn, "compact and owning return forms exercised");
-    program->Release();
     Error error;
     ProgramHandle loaded = runtime.LoadProgram(bytes, &error);
     Check(bool(loaded), "compact frame runtime load: " + error.message);
@@ -1360,7 +1404,7 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         SVMOperation op;
         std::memcpy(&op, bytes.data() + sizeof(header) + offset, sizeof(op));
         if (op.op != NOP_RETURN) continue;
-        if (owners[offset / sizeof(SVMOperation)] == wideResult)
+        if (program->FunctionIndexAt(static_cast<int>(offset / sizeof(SVMOperation))) == wideResult)
         {
             Check((op.n3 & RETURN_PAYLOAD_FRAME) == 0, "saved vector frame retains the original return flag");
             checkedWideFrame = true;
@@ -1373,6 +1417,7 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
             "altered return policy is rejected: " + error.message);
         if (rejected) runtime.DestroyProgram(rejected);
     }
+    program->Release();
     Check(checkedWideFrame, "verified the serialized return hint for a vector frame");
 }
 
@@ -1729,6 +1774,7 @@ int main()
         ScalarWriteErrors(*runtime, debug);
         DiscardedWrites(*runtime, debug);
         DirectDestinationStructure(*runtime, debug);
+        FunctionRanges(*runtime, debug);
         CompactFrameStructure(*runtime, debug);
         CaptureWriteLayout(*runtime, debug);
         CallTransfers(*runtime, debug);

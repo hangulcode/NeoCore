@@ -41,6 +41,35 @@ struct Listener : NeoCore::IDebugListener
 NeoCore::DebugLocation Point(const char* file, int line)
 { NeoCore::DebugLocation point; point.sourceName = file; point.line = line; return point; }
 
+void CheckDistantFrames(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    Error error;
+    const char* file = "distant-frames.nc";
+    std::string source = "int First(int x){\nreturn x+1;\n}\n";
+    for (int i = 0; i < 257; ++i)
+        source += "int F" + std::to_string(i) + "(){return " + std::to_string(i) + ";}\n";
+    source += "export int Last(){\nreturn First(F128());\n}\n";
+    std::vector<std::uint8_t> image;
+    Check(runtime.CompileImage(source, image, error, file, true), "compile distant frames: " + error.message);
+    if (image.empty()) return;
+    auto loaded = runtime.LoadImage(image, error);
+    Check(loaded != nullptr, "load distant frames: " + error.message);
+    if (!loaded) return;
+    auto instance = loaded->CreateInstance(error);
+    Check(instance && debugger.Attach(*instance, error) && debugger.SetBreakpoints(*instance, {Point(file, 2)}, error),
+        "break at first function");
+    if (!instance) return;
+    Result result = instance->Call("Last");
+    std::vector<DebugStackFrame> frames;
+    Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 2 &&
+        frames[0].functionName == "First" && frames[0].location.line == 2 &&
+        frames[1].functionName == "Last" && frames[1].location.line == 262, "resolve distant callee and caller");
+    Check(debugger.Continue(*instance), "resume distant frames");
+    result = instance->Resume();
+    Check(result.ok() && result.value.asInt() == 129, "return to distant caller");
+}
+
 void CheckSavedCallerScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -678,6 +707,7 @@ int main()
             }
         }
     }
+    CheckDistantFrames(*runtime, *debugger);
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);
     CheckModuleLocations(*runtime, *debugger);

@@ -184,7 +184,6 @@ private:
     }
     void StopDebug(int iOPIndex, NeoDebugStopReason reason, const debug_info& info);
 	void ResetFaultStateForNewExecution();
-    int GetFunctionIndexFromOp(int opIndex);
 	void FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity]);
 
 	NEOS_FORCEINLINE int CurrentOpIndex() const { return static_cast<int>(_pCodeCurrent - _pCodeBegin); }
