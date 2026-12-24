@@ -94,3 +94,39 @@ Follow [Benchmarking](Benchmarking.md) for approved timing runs. Use
 `measure.py --vm` for focused cases and the standard suite for unrelated
 workloads. Compare identical build options, record executable code size and
 dispatch offsets, and check the per-round ranges before drawing conclusions.
+
+## Large-project work on dev
+
+Capture a fresh baseline before implementation. The six items below describe
+planned work. Keep the eight-byte VM instruction and avoid extra dispatch or
+range checks on the ordinary direct-access path.
+
+- [ ] **Separate compiler operands from VM encoding.** Keep n1, n2 and n3
+  as signed 32-bit fields through optimization. Distinguish locals, temporaries,
+  arguments and constants without relying on shared 16-bit number ranges.
+  Narrow ordinary operands only during final encoding, with range checks.
+  Preserve existing wide function IDs. Resolve jumps and debug locations after
+  expanding instructions and reject unrepresentable distances.
+- [ ] **Expand constant addressing.** Reproduce the 15,000-entry check in
+  `NextStaticIndex` and separate the pool limit from direct addressing.
+  Encode indices 0 through 32,767 directly. Use the existing 32-bit `LOADK`
+  for higher indices, targeting the destination directly for simple moves.
+- [ ] **Expand global addressing.** Keep -1 reserved and offsets -2 through
+  -32,768 direct. Use proposed `LOADG` and `STOREG` operations with 32-bit
+  indices for overflow. Check physical cell layouts, native globals, compound
+  updates, reference arguments, ownership and debugger access.
+- [ ] **Define limits and report usage.** Choose explicit compiler caps based
+  on memory and image sizes. Check allocation arithmetic and report overflows
+  before narrowing. Report global slots, pool entries, emitted wide operations
+  and peak frame slots per function.
+- [ ] **Validate scale and regressions.** Test constant counts 15,000/15,001
+  and 32,768/32,769, and global slot counts 32,767/32,768. Combine 100,000
+  distinct constants with 30,000 and then 100,000 globals. Verify results
+  after compilation and after saving and loading the image. Compare compile
+  time, peak compiler memory, image size, load time and execution time on a
+  100,000-line workload and rerun existing projects.
+- [ ] **Reduce VM image memory.** Trace the retained `imageBytecode` payload
+  and the VM's patched code separately. Check whether loaded programs need
+  re-saving before dropping the retained copy. Audit strings, symbols and
+  debug data for duplication. Measure peak load memory and steady-state
+  memory separately before and after changes, accounting for caller buffers.
