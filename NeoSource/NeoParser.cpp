@@ -8485,59 +8485,53 @@ static void HoistLoopConstants(SFunctions& funs, SCompileOperation* ops, int n,
 	}
 }
 
-void FinalizeFuction(SFunctions& funs)
+void FinalizeFunction(SFunctions& funs)
 {
-	int iCode_Begin = funs._cur->_iCode_Begin;
-	funs._cur->_iCode_Begin = funs._codeFinal.Count();
+	SFunctionInfo& fun = *funs._cur;
+	const int begin = fun._iCode_Begin;
+	SCompileOperation* source = funs._codeTemp.Data() + begin;
+	// 루프 상수를 숨은 지역으로 옮긴다. 본문 안의 상대 점프 거리는 그대로다.
+	HoistLoopConstants(funs, source, fun._iCode_Size, fun._hoisted);
+	const int prefix = static_cast<int>(fun._hoisted.size());
+	funs.codeCount = CompileCode::CheckedCount(funs.codeCount, CompileCode::CheckedCount(prefix, fun._iCode_Size));
 
-	SCompileOperation* pSrc = funs._codeTemp.Data() + iCode_Begin;
-
-	// 루프 상수를 hidden 지역변수로 올리고 본문 참조를 재작성한다(제자리 수정).
-	// 점프가 op 단위 상대라 앞에 프롤로그를 붙여도 함수 내부 점프는 보정이 필요 없다.
-	std::vector<std::pair<int, int> > prologue;
-	HoistLoopConstants(funs, pSrc, funs._cur->_iCode_Size, prologue);
-	// 재작성된 키 오퍼랜드는 더 이상 static 상수가 아니다. 저장 종류 추론이 되짚도록 쌍을 남긴다.
-	funs._cur->_hoisted = prologue;
-
-	for (int i = 0; i < (int)prologue.size(); i++)
+	// 바깥 함수가 임시 버퍼를 쓰고 있으면 완성된 꼬리만 떼어낸다.
+	if (begin == 0 && !prefix)
+		fun.body.Swap(funs._codeTemp);
+	else
 	{
-		SCompileOperation mv;
-		memset(&mv, 0, sizeof(mv));
-		mv.op = NOP_MOV;
-		mv.argFlag = 0;					// 플래그는 export 의 ChangeIndex 가 채운다
-		mv.n1 = prologue[i].first;		// hidden 지역변수 슬롯
-		mv.n2 = prologue[i].second;		// static 상수 오퍼랜드
-		mv.n3 = 0;
-		funs._codeFinal.Emit(mv);
+		for (const auto& entry : fun._hoisted)
+		{
+			SCompileOperation mv = {NOP_MOV, 0, false, entry.first, entry.second, 0};
+			fun.body.Emit(mv);
+		}
+		fun.body.Append(source, fun._iCode_Size);
+		funs._codeTemp.Truncate(begin);
 	}
 
-	funs._codeFinal.Append(pSrc, funs._cur->_iCode_Size);
-	funs._codeTemp.Truncate(iCode_Begin);
-
-	if (funs._cur->_pDebugData)
+	if (fun._pDebugData)
 	{
-		int iSrcBeginDebugOff = iCode_Begin;
-		int base = (int)funs.m_sDebugFinal.size();
-		int iPrologue = (int)prologue.size();
-        for (auto& header : funs._cur->_debugSwitchHeaders) header.first += iPrologue;
-        for (auto& scope : funs._cur->_debugLocalScopes)
-        {
-            scope.beginOp += iPrologue;
-            scope.endOp += iPrologue;
-        }
-		funs.m_sDebugFinal.resize(funs._codeFinal.Count());
-		// 프롤로그 op 에는 함수 본문 첫 줄의 디버그 정보를 그대로 붙인다.
-		for (int i = 0; i < iPrologue; i++)
-			funs.m_sDebugFinal[base + i] = (*funs._cur->_pDebugData)[iSrcBeginDebugOff];
-		for (int i = base + iPrologue; i < (int)funs.m_sDebugFinal.size(); i++)
-			funs.m_sDebugFinal[i] = (*funs._cur->_pDebugData)[i + iSrcBeginDebugOff - base - iPrologue];
-
-		funs._cur->_pDebugData->resize(iSrcBeginDebugOff);
+		auto& lines = *fun._pDebugData;
+		lines.resize(begin + fun._iCode_Size);
+		if (begin == 0 && !prefix)
+			fun.bodyLines.swap(lines);
+		else
+		{
+			// 프롤로그에 본문 첫 줄의 위치를 붙인다.
+			if (prefix) fun.bodyLines.assign(prefix, lines[begin]);
+			fun.bodyLines.insert(fun.bodyLines.end(), lines.begin() + begin, lines.end());
+			lines.resize(begin);
+		}
+		for (auto& header : fun._debugSwitchHeaders) header.first += prefix;
+		for (auto& scope : fun._debugLocalScopes)
+		{
+			scope.beginOp += prefix;
+			scope.endOp += prefix;
+		}
 	}
-	funs._cur->_iCode_Size += (int)prologue.size();
-	// 호출 계획의 활성 위치도 프롤로그만큼 뒤로 민다.
-	for (CompileCallStorage& call : funs._cur->_calls)
-		call.prepareOffset += (int)prologue.size();
+	fun._iCode_Begin = 0;
+	fun._iCode_Size = fun.body.Count();
+	for (CompileCallStorage& call : fun._calls) call.prepareOffset += prefix;
 	// 모듈 경계를 지키려고 둔 `int Get() { return value; }`는 호출 비용이 필요 없다. 몸통이 전역 RETURN 하나이고
 	// 인자·캡처가 없으면 기억해 두고, 뒤에 오는 호출 자리에서 전역 복사로 접는다. 함수값 호출과 부작용은 제외다.
 	{
@@ -8546,7 +8540,7 @@ void FinalizeFuction(SFunctions& funs)
 		if ((cur->_funType == FUNT_NORMAL || cur->_funType == FUNT_EXPORT) && cur->_args.empty() && cur->_captures.empty() &&
 			cur->_iCode_Size == 1)
 		{
-			const SCompileOperation& op = funs._codeFinal.Data()[cur->_iCode_Begin];
+			const SCompileOperation& op = cur->body.Data()[0];
 			if (op.Code() == NOP_RETURN && op.argFlag == 0 && op.n1 <= COMPILE_GLOBAL_VAR_BEGIN)
 				cur->_globalGetterSlot = op.n1;
 		}
@@ -8685,7 +8679,7 @@ bool ParseFunction(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string&
 	funs._cur->_iCode_Size = funs._cur->_code->Count() - funs._cur->_iCode_Begin;
 	if (funs._cur->_iCode_Size)
 	{
-		FinalizeFuction(funs);
+		FinalizeFunction(funs);
 	}
 
 //	SFunctionInfo* pF = funs.FindFun(funs.GetCurFunName());
@@ -8821,9 +8815,9 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 		funs._cur->_iCode_Size = funs._cur->_code->Count();
 
         if (ar.m_coreTypedIR && ar.m_coreTypedIR->stream) ar.m_coreTypedIR->stream->Finish();
-		FinalizeFuction(funs);
-//		SFunctionInfo* pF = funs.FindFun(funs.GetCurFunName());
-//		*pF = funs._cur;
+		FinalizeFunction(funs);
+		funs._codeTemp.Release();
+		std::vector<debug_info>().swap(funs.m_sDebugTemp);
 
 		if(false == Write(ar, arw, funs, vars))
 			return false;

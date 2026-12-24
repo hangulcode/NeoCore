@@ -5,8 +5,7 @@ class ExtendedOperands
     SVars& variables;
     int lastDirect = -1;
     std::vector<int> constants;
-    CompileCode output;
-    std::vector<debug_info> lines;
+    bool needed = false;
 
     // 네이티브 연결 이름은 로더가 실행 전에 읽으므로 직접 상수로 남겨야 한다.
     void PlaceLinkNames()
@@ -14,12 +13,15 @@ class ExtendedOperands
         const int count = static_cast<int>(functions._staticVars.size());
         if (count <= functions.directConstants) return;
         std::vector<bool> pinned(count);
-        const auto* code = functions._codeFinal.Data();
-        for (int i = 0; i < functions._codeFinal.Count(); ++i)
+        for (const auto* fun : functions._funSequence)
         {
-            const auto& op = code[i];
-            const int name = op.op == NOP_NATIVECALL ? op.n1 : op.op == NOP_PTRCALL ? op.n2 : -1;
-            if (IsCompileConstant(name)) pinned.at(StaticPoolIndex(name)) = true;
+            const auto* code = fun->body.Data();
+            for (int i = 0; i < fun->body.Count(); ++i)
+            {
+                const auto& op = code[i];
+                const int name = op.op == NOP_NATIVECALL ? op.n1 : op.op == NOP_PTRCALL ? op.n2 : -1;
+                if (IsCompileConstant(name)) pinned.at(StaticPoolIndex(name)) = true;
+            }
         }
         constants.resize(count);
         for (int i = 0; i < count; ++i) constants[i] = i;
@@ -59,17 +61,43 @@ class ExtendedOperands
         return result;
     }
 
+public:
+    ExtendedOperands(SFunctions& f, SVars& v) : functions(f), variables(v) {}
+    void Prepare()
+    {
+        if (variables._globalVarCount <= SHRT_MAX / 2 && functions._staticVars.size() <= SHRT_MAX + 1u) return;
+        int cells = variables._globalVarCount;
+        for (const auto& item : variables._globalStorage)
+            cells += SlotWidth(StorageValueType(item.second.kind)) - 1;
+        functions.directConstants = DirectConstantSlots(static_cast<int>(functions._staticVars.size()), cells);
+        const int capacity = 65535 - functions.directConstants;
+        lastDirect = -variables._globalVarCount - 1;
+        if (cells > capacity)
+        {
+            int used = 0;
+            for (int index = -2; index >= lastDirect; --index)
+            {
+                const auto entry = variables._globalStorage.find(index);
+                used += entry == variables._globalStorage.end() ? 1 : SlotWidth(StorageValueType(entry->second.kind));
+                if (used > capacity) { lastDirect = index + 1; break; }
+            }
+        }
+        PlaceLinkNames();
+        needed = !constants.empty() || lastDirect != -variables._globalVarCount - 1;
+    }
+
     void Expand(SFunctionInfo& fun)
     {
-        const int count = fun._iCode_Size;
-        const int start = output.Count();
-        const auto* input = functions._codeFinal.Data() + fun._iCode_Begin;
+        if (!needed) return;
+        CompileCode output;
+        std::vector<debug_info> lines;
+        const int count = fun.body.Count();
+        const auto* input = fun.body.Data();
         // 흔히 반복되는 저장형마다 한 명령 안에서 동시에 쓰는 수만큼만 슬롯을 잡는다.
         std::map<std::pair<SlotKind, u32>, std::vector<int>> scratch;
         std::vector<int> positions(count + 1), instruction(count);
         std::vector<std::pair<int, int>> operands;
         std::vector<SCompileOperation> stores;
-        auto position = [&]() { return output.Count() - start; };
         auto rewrite = [&](int& value, bool write, bool load)
         {
             const bool constant = IsCompileConstant(value);
@@ -105,7 +133,7 @@ class ExtendedOperands
         for (int i = 0; i < count; ++i)
         {
             const int first = i;
-            positions[i] = position();
+            positions[i] = output.Count();
             operands.clear();
             stores.clear();
             SCompileOperation op = input[i];
@@ -149,23 +177,20 @@ class ExtendedOperands
                 rewrite(tail.n2, false, true);
                 rewrite(tail.n3, false, true);
             }
-            instruction[i] = position();
+            instruction[i] = output.Count();
             output.Emit(op);
             if (pair)
             {
                 ++i;
-                positions[i] = instruction[i] = position();
+                positions[i] = instruction[i] = output.Count();
                 output.Emit(tail);
             }
             for (const auto& store : stores) output.Emit(store);
-            if (!functions.m_sDebugFinal.empty())
-            {
-                const int line = fun._iCode_Begin + first;
-                lines.insert(lines.end(), position() - positions[first], functions.m_sDebugFinal.at(line));
-            }
+            if (!fun.bodyLines.empty())
+                lines.insert(lines.end(), output.Count() - positions[first], fun.bodyLines.at(first));
         }
-        positions[count] = position();
-        auto* code = output.Data() + start;
+        positions[count] = output.Count();
+        auto* code = output.Data();
         for (int i = 0; i < count; ++i)
         {
             auto& op = code[instruction[i]];
@@ -185,34 +210,9 @@ class ExtendedOperands
             scope.endOp = positions.at(scope.endOp);
         }
         for (auto& header : fun._debugSwitchHeaders) header.first = positions.at(header.first);
-        fun._iCode_Begin = start;
-        fun._iCode_Size = output.Count() - start;
-    }
-
-public:
-    ExtendedOperands(SFunctions& f, SVars& v) : functions(f), variables(v) {}
-    void Run()
-    {
-        int cells = variables._globalVarCount;
-        for (const auto& item : variables._globalStorage)
-            cells += SlotWidth(StorageValueType(item.second.kind)) - 1;
-        functions.directConstants = DirectConstantSlots(static_cast<int>(functions._staticVars.size()), cells);
-        const int capacity = 65535 - functions.directConstants;
-        lastDirect = -variables._globalVarCount - 1;
-        if (cells > capacity)
-        {
-            int used = 0;
-            for (int index = -2; index >= lastDirect; --index)
-            {
-                const auto entry = variables._globalStorage.find(index);
-                used += entry == variables._globalStorage.end() ? 1 : SlotWidth(StorageValueType(entry->second.kind));
-                if (used > capacity) { lastDirect = index + 1; break; }
-            }
-        }
-        PlaceLinkNames();
-        if (constants.empty() && lastDirect == -variables._globalVarCount - 1) return;
-        for (auto* fun : functions._funSequence) Expand(*fun);
-        functions._codeFinal.Swap(output);
-        functions.m_sDebugFinal.swap(lines);
+        functions.codeCount = CompileCode::CheckedCount(functions.codeCount - count, output.Count());
+        fun._iCode_Size = output.Count();
+        fun.body.Swap(output);
+        fun.bodyLines.swap(lines);
     }
 };

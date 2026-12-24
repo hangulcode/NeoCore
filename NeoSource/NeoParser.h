@@ -81,18 +81,23 @@ class CompileCode
     // 이미지 앞의 ERROR, IDLE 두 명령을 제외한다. 나머지 표의 크기는 내보낼 때 확인한다.
     static constexpr int MaxOps = static_cast<int>(UINT32_MAX / sizeof(SVMOperation)) - 2;
 public:
+    static int CheckedCount(int previous, int added)
+    {
+        if (added > MaxOps - previous) throw CompileLimitError("program code exceeds the image size limit");
+        return previous + added;
+    }
     int Count() const { return static_cast<int>(ops.size()); }
     SCompileOperation* Data() { return ops.data(); }
     const SCompileOperation* Data() const { return ops.data(); }
     void Emit(const SCompileOperation& op)
     {
-        if (Count() == MaxOps) throw CompileLimitError("program code exceeds the image size limit");
+        CheckedCount(Count(), 1);
         ops.push_back(op);
     }
     void Append(const SCompileOperation* first, int count)
     {
         if (count <= 0) return;
-        if (count > MaxOps - Count()) throw CompileLimitError("program code exceeds the image size limit");
+        CheckedCount(Count(), count);
         ops.insert(ops.end(), first, first + count);
     }
     void Truncate(int first) { ops.resize(first); }
@@ -102,6 +107,7 @@ public:
         Truncate(first);
         return tail;
     }
+    void Release() { std::vector<SCompileOperation>().swap(ops); }
     void Swap(CompileCode& other) { ops.swap(other.ops); }
 };
 
@@ -427,6 +433,9 @@ struct SFunctionInfo
 	int _localRunLeft = 0;
 
 	int frameCells = 0;
+	// 파싱을 마친 함수는 저장형 추론이 끝날 때까지 본문을 소유한다.
+	CompileCode body;
+	std::vector<debug_info> bodyLines;
 	CompileCode*					_code = NULL;
 	int							_iCode_Begin = 0;
 	int							_iCode_Size = 0;
@@ -449,6 +458,8 @@ struct SFunctionInfo
 		_localLive.clear(); _localMarks.clear(); _localFree.clear();
 		_localRunNext = _localRunLeft = 0;
 
+		body.Truncate(0);
+		bodyLines.clear();
 		_iCode_Begin = 0;
 		_iCode_Size = 0;
 		_jumpTargetOffsets.clear();
@@ -1163,13 +1174,12 @@ struct SFunctions
 	// NOP_JMP_RANGE.n3 = 이 배열의 인덱스. 인덱스는 unsigned short로 저장한다.
 	std::vector<SRangeJumpCompile>	_rangeJumps;
 
-	CompileCode		_codeFinal;
+	int codeCount = 0;
 	CompileCode		_codeTemp;
 
 	SFunctionLayer*			_curModule = nullptr;
 	int				_lastModuleIndex = -1;
 
-	std::vector<debug_info> m_sDebugFinal;
 	int directConstants = 32768;
 	std::vector<debug_info> m_sDebugTemp;
 

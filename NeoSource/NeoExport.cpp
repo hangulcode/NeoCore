@@ -110,7 +110,7 @@ static void CollectFrameGroups(SFunctions& funs, SFunctionInfo& fi, std::vector<
 	};
 	for (int i = 0; i < fi._iCode_Size; ++i)
 	{
-		const SCompileOperation& v = funs._codeFinal.Data()[fi._iCode_Begin + i];
+		const SCompileOperation& v = fi.body.Data()[i];
 		// CALL과 FMOV1의 n23은 함수 번호다. 두 조각을 임시 슬롯으로 세지 않는다.
 		Use(v.n1);
 		if (!v.wide)
@@ -281,7 +281,7 @@ int ExportGenericCopyCount() { return g_exportGenericCopies; }
 void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionInfo& fi, SVars& vars, std::map<int, SFunctionTableForWriter>& funPos, const FrameLayout& layout)
 {
 
-	SFunctionTableForWriter fun;
+	SFunctionTableForWriter& fun = funPos.at(fi._funID);
 	fun._codePtr = ar.GetBufferOffset() - static_cast<u32>(sizeof(SNeoVMHeader));
 	fun._argsCount = CompileShort("function arguments", (int)fi._args.size());
 	fun._localTempMax = CompileShort("temporary variables", layout.localAddCount - 1 - fun._argsCount - fi._localVarCount);
@@ -289,10 +289,13 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 	fun._funType = fi._funType;
 	fun._name = fi._name;
     fun._resultType = fi._returnStorage;
-	fun._captures.clear();
-	fun._captures.reserve(fi._captures.size());
-	for (const SClosureCapture& capture : fi._captures)
-		fun._captures.push_back(std::make_pair(capture._sourceSlot, static_cast<short>(capture._readOnly ? -capture._localSlot : capture._localSlot)));
+	// 캡처의 두 슬롯은 각각 그 슬롯을 소유한 함수의 배치가 정해질 때 기록한다.
+	for (size_t i = 0; i < fi._captures.size(); ++i)
+	{
+		const auto& capture = fi._captures[i];
+		const int local = PermuteFrameSlot(&layout, capture._localSlot);
+		fun._captures[i].second = static_cast<short>(capture._readOnly ? -local : local);
+	}
 
 	int curFunStatkSize = 1 + fun._argsCount + fun._localVarCount + fun._localTempMax;
 	CheckCompileRange("function stack slots", curFunStatkSize, 0, SHRT_MAX);
@@ -359,8 +362,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 
 	for (int opOffset = 0; opOffset < fi._iCode_Size; ++opOffset)
 	{
-		const int index = fi._iCode_Begin + opOffset;
-		SCompileOperation v = funs._codeFinal.Data()[index];
+		SCompileOperation v = fi.body.Data()[opOffset];
 		u8 argFlag = v.argFlag;
 		while (nextCall < callOrder.size() && fi._calls[callOrder[nextCall]].prepareOffset <= opOffset) activeCall = &fi._calls[callOrder[nextCall++]];
 		// 종류는 명령 번호를 바꾸기 전의 컴파일 번호로 찾는다.
@@ -437,13 +439,21 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			break;
 
 		case NOP_FMOV1:
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-			break;
 		case NOP_FMOV2:
+		{
+			const int id = v.op == NOP_FMOV1 ? v.n2 : v.n3;
+			const SFunctionInfo* child = funs.FindFun(id);
+			if (child && !child->_captures.empty())
+			{
+				auto& saved = funPos.at(id)._captures;
+				for (size_t i = 0; i < child->_captures.size(); ++i)
+					saved[i].first = static_cast<short>(PermuteFrameSlot(&layout, child->_captures[i]._sourceSlot));
+			}
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
+			if (v.op == NOP_FMOV2)
+				argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			break;
+		}
 
 		case NOP_CALL:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
@@ -648,9 +658,8 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		fi._debugVarNames.swap(names);
         fi._debugLocalScopes.swap(scopes);
 	}
-	funPos[fi._funID] = std::move(fun);
-	assert(fi._iCode_Begin + 2 == static_cast<int>(funPos[fi._funID]._codePtr / sizeof(SVMOperation)));
-	fi._localTempMax = funPos[fi._funID]._localTempMax;
+	assert(fi._iCode_Begin + 2 == static_cast<int>(fun._codePtr / sizeof(SVMOperation)));
+	fi._localTempMax = fun._localTempMax;
 }
 
 static std::string ToPtringString(const std::string & str)
@@ -773,7 +782,8 @@ std::string JumpMark(std::map<int, int>& sJumpMark, int opIndex)
 }
 
 
-void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFunctionInfo& fi, SVars& vars, STempDebug& td)
+void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFunctionInfo& fi, SVars& vars,
+	const SNeoVMHeader& header, STempDebug& td)
 {
 	OutAsm("\n");
 	OutAsm(ANSI_COLOR_YELLOW "Fun - %s [T:%d ID:%d] arg:%d var:%d varTemp:%d" ANSI_RESET_ALL "\n", fi.GetFullName().c_str(), fi._funType, fi._funID, (int)fi._args.size(), fi._localVarCount, fi._localTempMax);
@@ -833,7 +843,9 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 		{
 			const int index = fi._iCode_Begin + 2 + off;
 			// 줄은 그 파일 안의 줄이다. 첫 파일이 아니면 파일 번호를 함께 찍는다.
-			const debug_info at = funs.m_sDebugFinal[index - 2];
+			debug_info at;
+			const auto* lines = static_cast<const u8*>(arw.GetData()) + header.m_iDebugOffset;
+			std::memcpy(&at, lines + index * sizeof(at), sizeof(at));
 			if (at._fileseq != 0) OutAsm("%4d %3d:%d : ", index, at._fileseq, at._lineseq);
 			else OutAsm("%4d %6d : ", index, at._lineseq);
 		}
@@ -1003,8 +1015,6 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	
 	std::map<int, SFunctionTableForWriter> funPos;
 
-	const auto& debugInfo = funs.m_sDebugFinal;
-
 	// Main 함수 코드 저장
 	header._iMainFunctionOffset = ar.GetBufferOffset();
 	//header._iGlobalVarCount = funs._cur->_localVarCount;
@@ -1018,11 +1028,40 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	ar << op;
     std::unique_ptr<NeoCore::TypeRegistry> inferred;
     if (!arText.m_coreTypedIR) inferred.reset(new NeoCore::TypeRegistry());
+    // 변환 전에도 확실한 크기 초과는 먼저 거부한다. 확장한 뒤에는 증가분까지 포함한다.
+    const int64_t fixedBytes = sizeof(SNeoVMHeader) + 2 * sizeof(SVMOperation) +
+        int64_t(vars._globalVarCount) * NeoCore::GlobalLayoutBytes + int64_t(funs._staticVars.size()) * 2;
+    const int64_t bytesPerOp = sizeof(SVMOperation) + (arText._debug ? sizeof(debug_info) : 0);
+    auto checkSize = [&]() {
+        CheckCompileRange("minimum program image bytes", fixedBytes + funs.codeCount * bytesPerOp, 0, UINT32_MAX);
+    };
+    checkSize();
     try
     {
         StorageCompiler(funs, vars, inferred.get()).Run();
-        if (vars._globalVarCount > SHRT_MAX / 2 || funs._staticVars.size() > SHRT_MAX + 1u)
-            ExtendedOperands(funs, vars).Run();
+        ExtendedOperands extended(funs, vars);
+        extended.Prepare();
+        // 부모와 자식 중 어느 쪽이 먼저 기록되어도 캡처의 반대쪽 슬롯을 보존한다.
+        for (const SFunctionInfo* fi : funs._funSequence)
+        {
+            auto& captures = funPos[fi->_funID]._captures;
+            captures.reserve(fi->_captures.size());
+            for (const auto& capture : fi->_captures) captures.emplace_back(capture._sourceSlot, 0);
+        }
+
+        int emitted = 0;
+        for (SFunctionInfo* fi : funs._funSequence)
+        {
+            extended.Expand(*fi);
+            checkSize();
+            fi->_iCode_Begin = emitted;
+            WriteFun(arText, ar, funs, *fi, vars, funPos, BuildFrameLayout(funs, *fi));
+            emitted += fi->_iCode_Size;
+            fi->body.Release();
+            fi->_storage.clear();
+            std::vector<CompileCallStorage>().swap(fi->_calls);
+        }
+        assert(emitted == funs.codeCount);
     }
     catch (const std::logic_error& error)
     {
@@ -1030,49 +1069,8 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         return false;
     }
 
-    const int64_t codeBytes = (2LL + funs._codeFinal.Count()) * sizeof(SVMOperation);
-    CheckCompileRange("minimum program image bytes", sizeof(SNeoVMHeader) + codeBytes +
-        int64_t(vars._globalVarCount) * NeoCore::GlobalLayoutBytes + int64_t(funs._staticVars.size()) * 2, 0, UINT32_MAX);
-
-	// 모든 함수의 프레임 배치를 먼저 정한다. 캡처는 부모 프레임(원본)과 익명 함수 프레임(지역)을
-	// 각각의 배치로 바꿔야 하므로 코드를 쓰기 전에 두 배치가 모두 있어야 한다.
-	std::map<int, FrameLayout> layouts;
-	for (SFunctionInfo* fi : funs._funSequence)
-		layouts[fi->_funID] = BuildFrameLayout(funs, *fi);
-	{
-		std::map<int, SFunctionInfo*> parents;
-		for (SFunctionInfo* fi : funs._funSequence)
-			for (int i = 0; i < fi->_iCode_Size; ++i)
-			{
-				const SCompileOperation& op = funs._codeFinal.Data()[fi->_iCode_Begin + i];
-				if (op.Code() == NOP_FMOV1) parents[op.n2] = fi;
-				else if (op.Code() == NOP_FMOV2) parents[op.n3] = fi;
-			}
-		for (SFunctionInfo* fi : funs._funSequence)
-		{
-			if (fi->_captures.empty()) continue;
-			const auto parent = parents.find(fi->_funID);
-			const FrameLayout* parentLayout = parent == parents.end() ? nullptr : &layouts[parent->second->_funID];
-			const int parentLocals = parent == parents.end() ? 0 : parent->second->_localVarCount;
-			const FrameLayout& own = layouts[fi->_funID];
-			for (SClosureCapture& capture : fi->_captures)
-			{
-				capture._sourceSlot = PermuteFrameSlot(parentLayout, CompileFrameSlot(capture._sourceSlot, parentLocals));
-				capture._localSlot = PermuteFrameSlot(&own, CompileFrameSlot(capture._localSlot, fi->_localVarCount));
-			}
-		}
-	}
-
-	for (auto it = funs._funSequence.begin(); it != funs._funSequence.end(); it++)
-	{
-		SFunctionInfo* fi = (*it);
-		WriteFun(arText, ar, funs, *fi, vars, funPos, layouts[fi->_funID]);
-	}
-
-
-
 	header._iCodeSize = ar.GetBufferOffset() - static_cast<u32>(sizeof(SNeoVMHeader));
-	header.m_iDebugCount = (int)debugInfo.size();
+	header.m_iDebugCount = arText._debug ? funs.codeCount : 0;
 
 	// 함수 포인터 저장
 	if ((int)funPos.size() != header._iFunctionCount)
@@ -1084,7 +1082,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	for (auto it = funPos.begin(); it != funPos.end(); it++)
 	{
 		int iID = (*it).first;
-		SFunctionTableForWriter fun = (*it).second;
+		const SFunctionTableForWriter& fun = (*it).second;
 		ar << iID << fun._codePtr << fun._argsCount << fun._localTempMax << fun._localVarCount << fun._funType;
 		const u16 captureCount = (u16)CheckCompileRange("closure captures", (int64_t)fun._captures.size(), 0, NeoCore::MaxLambdaCaptures);
 		ar << captureCount;
@@ -1147,7 +1145,12 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 		ar.Write(&di, sizeof(debug_info)); // First Error OPeration Insert
 		ar.Write(&di, sizeof(debug_info)); // Second Idle OPeration Insert
 
-		ar.Write(&debugInfo[0], sizeof(debug_info) * header.m_iDebugCount);
+		for (SFunctionInfo* fi : funs._funSequence)
+		{
+			assert(fi->bodyLines.size() == static_cast<size_t>(fi->_iCode_Size));
+			ar.Write(fi->bodyLines.data(), sizeof(debug_info) * fi->bodyLines.size());
+			std::vector<debug_info>().swap(fi->bodyLines);
+		}
 		header.m_iDebugCount += 2;
 		WriteDebugVarNames(ar, funs, vars, header._iStaticVarCount);
 	}
@@ -1390,7 +1393,7 @@ bool WriteLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SVars& var
 	for (auto it = funs._funSequence.begin(); it != funs._funSequence.end(); it++)
 	{
 		SFunctionInfo& fi = *(*it);
-		WriteFunLog(arText, arw, funs, fi, vars, td);
+		WriteFunLog(arText, arw, funs, fi, vars, header, td);
 	}
 
 	//// 함수 포인터 저장

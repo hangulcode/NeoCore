@@ -386,7 +386,7 @@ public:
             {
                 activeFunction_ = function; activeCall_ = nullptr;
                 BindCalls(*function);
-                const SCompileOperation* code = functions_._codeFinal.Data() + function->_iCode_Begin;
+                const SCompileOperation* code = function->body.Data();
                 // 활성 계획은 기록된 준비 위치로 찾는다. PREPARE_CALL이 없는 직접 호출도 창 쓰기의 종류를 받는다.
                 // 옮겨 쓴 루프 조건 때문에 벡터 순서와 위치 순서가 다를 수 있어 위치 순으로 훑는다.
                 const std::vector<std::size_t> order = function->CallPlanOrder();

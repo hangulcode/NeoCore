@@ -145,6 +145,36 @@ void FunctionLimits()
     Reject(wide + "return 0;}", "function frame cells including calls");
 }
 
+// 여러 함수가 같은 확장 전역을 쓰고, 상수 풀이 찬 뒤에 내장 함수 이름이 처음 나타난다.
+void ExpandedFunctions()
+{
+    std::string source;
+    for (int i = 0; i < 32767; ++i) source += "int pad" + std::to_string(i) + ";";
+    source += "int total;string suffix;\nstring Key(){string key=\"\";\n";
+    for (int i = 0; i < 32770; ++i) source += "key=\"k" + std::to_string(i) + "\";\n";
+    source +=
+        "return key;}\n"
+        "fn()->fn()->int Factory(int value,string label){\n"
+        "return fn()->fn()->int{int step=label.len();return fn()->int{\n"
+        "value+=step;total+=value;return total+suffix.len();};};}\n"
+        "int Select(int x){switch(x){case 1:return total;case 2:return total+1;default:return -1;}}\n"
+        "export int Probe(){total=1;suffix=Key();fn()->int f=Factory(2,\"abc\")();\n"
+        "int first=f();int second=f();while(total<16){total+=1;}\n"
+        "return first*10000+second*100+Select(2);}\n";
+    for (bool debug : {false, true})
+    {
+        NeoCore::Error error;
+        std::vector<std::uint8_t> bytes;
+        if (!NeoCore::Program::CompileImage(source, bytes, error, "functions.nc", debug))
+        { Check(false, "expanded functions compile " + error.message); continue; }
+        auto program = NeoCore::Program::LoadImage(bytes, error);
+        if (!program) { Check(false, "expanded functions load " + error.message); continue; }
+        const auto result = program->Call("Probe");
+        Check(result.ok() && result.value.asInt() == 122017,
+            "relocated captures, shared globals and switch across functions " + result.error.message);
+    }
+}
+
 void ExpandedCode()
 {
     std::string globals;
@@ -309,6 +339,7 @@ int main(int argc, char** argv)
     ReturnIndex(32);
     FunctionLimits();
     ExpandedCode();
+    ExpandedFunctions();
     Distribution(32768, 32767, false);
     Distribution(32769, 32766, false);
     Distribution(32767, 32768, false);

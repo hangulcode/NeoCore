@@ -89,6 +89,10 @@ signatures, ordered arguments and explicit value copies. Per-function state live
 - **Export.** `NeoExport.cpp` permutes each frame so owned slots form one block after
   the arguments, stamps the copy or release policy on every `MOV`, `LOADK` and
   `VAR_CLEAR`, renumbers operands to frame slots and writes the image chunks.
+  After whole-program storage inference, the compiler expands
+  and encodes one function at a time. It releases each instruction buffer
+  after emission. The parent and child supply their respective capture
+  slots as each frame is laid out.
 
 ![Instruction encoding](architecture/instruction.svg)
 

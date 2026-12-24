@@ -193,7 +193,7 @@
 <li><strong>Getter folding.</strong> A function whose whole body returns one global is remembered when it is finalized; later argument-less calls to it become a copy of that global.</li>
 <li><strong>Storage inference.</strong> <code>NeoStorageCompiler.inl</code> walks the emitted instructions and the call plans until no slot kind changes, binding every local, temporary, global and window slot to a <code>SlotKind</code>. A conflict is a compile error that names the slot and both kinds.</li>
 <li><strong>Operand expansion.</strong> <code>NeoExtendedOperands.inl</code> inserts <code>LOADK</code>, <code>LOADG</code> and <code>STOREG</code> outside the shared direct range. The compiler adjusts jumps and debug locations in instruction units before encoding 16-bit operands.</li>
-<li><strong>Export.</strong> <code>NeoExport.cpp</code> permutes each frame so owned slots form one block after the arguments, stamps the copy or release policy on every <code>MOV</code>, <code>LOADK</code> and <code>VAR_CLEAR</code>, renumbers operands to frame slots and writes the image chunks.</li>
+<li><strong>Export.</strong> <code>NeoExport.cpp</code> permutes each frame so owned slots form one block after the arguments, stamps the copy or release policy on every <code>MOV</code>, <code>LOADK</code> and <code>VAR_CLEAR</code>, renumbers operands to frame slots and writes the image chunks. After whole-program storage inference, the compiler expands and encodes one function at a time. It releases each instruction buffer after emission. The parent and child supply their respective capture slots as each frame is laid out.</li>
 </ul>
 
 <figure>
