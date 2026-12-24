@@ -67,7 +67,7 @@ namespace NeoCore.Tests
             {
                 options.SetModuleLoader((name,importer)=>{++calls;return new ModuleSource("public int Get(){return 41;}","module.nc");});
                 byte[] image;
-                using(var program=CoreProgram.Compile("import source;export int Run(){return source.Get()+1;}","image.nc",true,options)) image=program.SaveImage();
+                image=CoreProgram.CompileImage("import source;export int Run(){return source.Get()+1;}","image.nc",true,options);
                 Assert.AreEqual(1,calls);
                 options.SetModuleLoader((name,importer)=>{throw new InvalidOperationException("must not recompile image");});
                 using(var loaded=CoreProgram.LoadImage(image,options))

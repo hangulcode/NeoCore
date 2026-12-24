@@ -208,7 +208,7 @@ void Exercise(bool debug, int iterations) {
     auto program = runtime->Compile(source, error, "storage.nc", debug);
     Check(program && error.ok(), "compile: " + error.message);
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save layout: " + error.message);
+    Check(runtime->CompileImage(source, image, error, "storage.nc", debug), "save layout: " + error.message);
     auto loaded = runtime->LoadImage(image, error);
     Check(loaded && error.ok(), "load layout: " + error.message);
     auto instance = loaded->CreateInstance(error);
@@ -339,7 +339,7 @@ void SlotReuse(bool debug) {
         Check(program && error.ok(), label + mode + " compiles: " + error.message);
         // 디버그 이미지는 슬롯을 나눠 쓴 선언마다 범위와 이름을 따로 싣는다.
         std::vector<std::uint8_t> image;
-        Check(program->SaveImage(image, error), label + mode + " saves: " + error.message);
+        Check(runtime->CompileImage(text, image, error, "reuse.nc", debug), label + mode + " saves: " + error.message);
         auto loaded = runtime->LoadImage(image, error);
         Check(loaded && error.ok(), label + mode + " loads: " + error.message);
         auto instance = loaded->CreateInstance(error);

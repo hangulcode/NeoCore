@@ -136,6 +136,8 @@ public:
     std::unique_ptr<Program> Compile(const std::string& source, Error& error,
         const std::string& sourceName = "<source>", bool debug = false,
         const CompileOptions& options = CompileOptions());
+    bool CompileImage(const std::string& source, std::vector<std::uint8_t>& image, Error& error,
+        const std::string& sourceName = "<source>", bool debug = false, const CompileOptions& options = CompileOptions());
     std::unique_ptr<Program> LoadImage(const std::vector<std::uint8_t>& image,
         Error& error, const CompileOptions& options = CompileOptions());
     // 반환 포인터는 인스턴스를 소유하지 않는다. 파괴될 수 있는 호출을 거치면 ID로 다시 찾는다.
@@ -186,10 +188,15 @@ public:
     // 이미지에는 바이트코드와 정적 타입 계약이 함께 들어간다. 호스트 연결과 객체 ID는 저장하지 않는다.
     static bool CompileImage(const std::string& source, std::vector<std::uint8_t>& image, Error& error,
         const std::string& sourceName = "<source>", bool debug = false, const CompileOptions& options = CompileOptions());
-    bool SaveImage(std::vector<std::uint8_t>& image, Error& error) const;
+    static bool CompileImage(const std::string& source, const HostBindings& bindings, std::vector<std::uint8_t>& image,
+        Error& error, const std::string& sourceName = "<source>", bool debug = false,
+        const CompileOptions& options = CompileOptions());
     static std::unique_ptr<Program> LoadImage(const std::vector<std::uint8_t>& image,
         Error& error, const CompileOptions& options = CompileOptions());
     static std::unique_ptr<Program> LoadImage(const std::vector<std::uint8_t>& image,
+        const HostBindings& bindings, Error& error, const CompileOptions& options = CompileOptions());
+    // 동기 로드 중에만 입력을 빌리므로 큰 이미지를 벡터로 복사할 필요가 없다.
+    static std::unique_ptr<Program> LoadImage(const std::uint8_t* bytes, std::size_t length,
         const HostBindings& bindings, Error& error, const CompileOptions& options = CompileOptions());
     ~Program();
     Program(const Program&) = delete;
@@ -247,7 +254,7 @@ private:
     static std::unique_ptr<Program> CompileImpl(const std::string& source, Error& error,
         const std::string& sourceName, bool debug, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options,
         const std::string* privateEntrySource = nullptr, std::vector<CompileDiagnostic>* unusedWarnings = nullptr);
-    static std::unique_ptr<Program> LoadImageImpl(const std::vector<std::uint8_t>& image,
+    static std::unique_ptr<Program> LoadImageImpl(const std::uint8_t* bytes, std::size_t length,
         Error& error, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options);
     explicit Program(std::shared_ptr<Impl> impl);
     std::shared_ptr<Impl> impl_;

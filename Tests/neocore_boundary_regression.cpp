@@ -49,7 +49,7 @@ void Test(bool debug, bool image) {
     Require(program != nullptr, "compile: " + error.message);
     if (image) {
         std::vector<std::uint8_t> bytes;
-        Require(program->SaveImage(bytes, error), "save image: " + error.message);
+        Require(NeoCore::Program::CompileImage(source, host, bytes, error, "boundary.nc", debug), "save image: " + error.message);
         program = NeoCore::Program::LoadImage(bytes, host, error);
         Require(program != nullptr, "load image: " + error.message);
     }

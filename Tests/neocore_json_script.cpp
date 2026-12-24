@@ -148,7 +148,7 @@ void RoundTrips(bool debug)
     Integer(two->Call("Step"), 2, "second instance has independent decoded storage");
     Integer(one->Call("Step"), 3, "first instance retains own decoded state");
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save JSON image: " + error.message);
+    Check(Program::CompileImage(RoundTripSource, image, error, "json-roundtrip.nc", debug), "save JSON image: " + error.message);
     program.reset();
     auto loaded = Program::LoadImage(image, error);
     Check(loaded && error.ok(), "load JSON image: " + error.message);
@@ -162,7 +162,7 @@ void DirectStorage(bool debug)
     Error error;
     auto runtime = Runtime::Create(error);
     Check(runtime && error.ok(), "create JSON storage runtime");
-    auto program = runtime->Compile(R"NC(import system;
+    const std::string imageSource = R"NC(import system;
 struct Child { string name = "default"; Vector3 offset = Vector3(1,2,3); };
 struct Row {
     string title; array<Vector3> points; array<bool> bits; list<string> labels;
@@ -181,10 +181,11 @@ export string CheckFallback(string text) {
     list<Row> rows = system.jsonDecodeLenientOr<list<Row>>(text, []);
     return system.jsonError();
 }
-)NC", error, "json-direct.nc", debug);
+)NC";
+    auto program = runtime->Compile(imageSource, error, "json-direct.nc", debug);
     Check(program && error.ok(), "compile direct storage fixture: " + error.message);
     std::vector<std::uint8_t> image;
-    program->SaveImage(image, error);
+    runtime->CompileImage(imageSource, image, error, "json-direct.nc", debug);
     Check(error.ok() && !image.empty(), "save direct storage fixture");
     auto loaded = runtime->LoadImage(image, error);
     Check(loaded && error.ok(), "load direct storage fixture: " + error.message);
@@ -357,15 +358,16 @@ void ImportedTypes(bool debug)
         return true;
     };
     Error error;
-    auto program = Program::Compile("import data as alias;export string Read(){return alias.Encode();}"
-        "export string Error(){return alias.Error();}export int Fail(){return alias.Fail();}",
+    const std::string imageSource = "import data as alias;export string Read(){return alias.Encode();}"
+        "export string Error(){return alias.Error();}export int Fail(){return alias.Fail();}";
+    auto program = Program::Compile(imageSource,
         error, "json-import.nc", debug, options);
     Check(program && error.ok(), "module-local JSON target: " + error.message);
     const Result result = program->Call("Read");
     Completed(result, "module JSON roundtrip");
     Check(result.value.asString() == "{\"value\":17}", "module rewriting preserves struct JSON field names");
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image,error),"save module diagnostic names");
+    Check(Program::CompileImage(imageSource, image, error, "json-import.nc", debug, options),"save module diagnostic names");
     for(int pass=0;pass<2;++pass)
     {
         if(pass) program=Program::LoadImage(image,error);
@@ -385,7 +387,7 @@ void ImportedTypes(bool debug)
 void LargeIntegerTokens(bool debug)
 {
     Error error;
-    auto program = Program::Compile(R"NC(import system;
+    const std::string imageSource = R"NC(import system;
 enum Code { None };
 struct Packet { int id; list<map<string,float>> rows; };
 export float Number(string s){return system.jsonDecodeOr<float>(s,-1.0);}
@@ -395,10 +397,11 @@ export string CodeError(string s){Code c=system.jsonDecodeOr<Code>(s,Code.None);
 export float First(string s){return system.jsonDecode<Vector2>(s).x;}
 export float Compact(string s){return system.jsonDecode<array32<float>>(s)[0];}
 export string LastError(){return system.jsonError();}
-)NC", error, "json-numbers.nc", debug);
+)NC";
+    auto program = Program::Compile(imageSource, error, "json-numbers.nc", debug);
     Check(bool(program), "compile JSON number targets: " + error.message);
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save JSON number targets");
+    Check(Program::CompileImage(imageSource, image, error, "json-numbers.nc", debug), "save JSON number targets");
     for (int pass = 0; pass < 2; ++pass)
     {
         if (pass) program = Program::LoadImage(image, error);
@@ -442,7 +445,7 @@ export string LastError(){return system.jsonError();}
 void EncodeVariants(bool debug)
 {
     Error error;
-    auto program=Program::Compile(R"NC(import system;
+    const std::string imageSource = R"NC(import system;
 struct Reading { list<float> values; };
 struct Node { int tag; list<Node> links; };
 struct Pair { list<Node> left; list<Node> right; };
@@ -457,10 +460,11 @@ export string Strict(float number){return system.jsonEncode(number);}
 export string Error(){return system.jsonError();}
 export string Null(){string value=null;return system.jsonEncodeOrNull(value);}
 export string Sorted(){map<string,int> value={"z":2,"a":1};return system.jsonEncodeOrNull(value,true);}
-)NC",error,"json-encode-variants.nc",debug);
+)NC";
+    auto program=Program::Compile(imageSource,error,"json-encode-variants.nc",debug);
     Check(bool(program),"compile encode variants: "+error.message);
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image,error),"save encode variant image");
+    Check(Program::CompileImage(imageSource, image, error, "json-encode-variants.nc", debug),"save encode variant image");
     const double infinity = std::numeric_limits<double>::infinity();
     const struct Nonfinite { double number; const char* reason; } rejected[] = {
         {std::numeric_limits<double>::quiet_NaN(), "non-finite float (NaN)"},

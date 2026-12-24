@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreImage.h"
+#include "NeoScript.h"
 #include "NeoCoreHostSchema.h"
 
 #include <cstring>
@@ -23,15 +24,25 @@ namespace
 const std::uint32_t Version = 7;
 const char Magic[] = {'N', 'E', 'O', 'C', 'O', 'R', 'E', '\0'};
 
+using Bytes = NeoScript::Span<const std::uint8_t>;
+
 struct Writer
 {
     std::vector<std::uint8_t> bytes;
+    void RequireSpace(std::size_t length) const
+    {
+        // 헤더와 메타데이터도 같은 32비트 이미지 한도에 넣는다.
+        if (length > UINT32_MAX - bytes.size())
+            throw std::runtime_error("NeoCore image exceeds 4294967295 bytes");
+    }
     void U32(std::uint32_t value)
     {
+        RequireSpace(4);
         for (unsigned i = 0; i < 4; ++i) bytes.push_back(static_cast<std::uint8_t>(value >> (i * 8)));
     }
     void U64(std::uint64_t value)
     {
+        RequireSpace(8);
         for (unsigned i = 0; i < 8; ++i) bytes.push_back(static_cast<std::uint8_t>(value >> (i * 8)));
     }
     void Count(std::size_t value)
@@ -42,11 +53,13 @@ struct Writer
     void Text(const std::string& value)
     {
         Count(value.size());
+        RequireSpace(value.size());
         bytes.insert(bytes.end(), value.begin(), value.end());
     }
     void Blob(const std::vector<std::uint8_t>& value)
     {
         Count(value.size());
+        RequireSpace(value.size());
         bytes.insert(bytes.end(), value.begin(), value.end());
     }
     void Ids(const std::vector<TypeId>& values)
@@ -58,9 +71,9 @@ struct Writer
 
 struct Reader
 {
-    const std::vector<std::uint8_t>& bytes;
+    Bytes bytes;
     std::size_t position = 0;
-    explicit Reader(const std::vector<std::uint8_t>& input) : bytes(input) {}
+    explicit Reader(Bytes input) : bytes(input) {}
     std::size_t Remaining() const { return bytes.size() - position; }
     void Need(std::size_t size) const
     {
@@ -123,7 +136,7 @@ struct Reader
     }
 };
 
-std::uint64_t Fingerprint(const std::vector<std::uint8_t>& bytes, std::size_t first = 0)
+std::uint64_t Fingerprint(Bytes bytes, std::size_t first = 0)
 {
     std::uint64_t value = UINT64_C(14695981039346656037);
     for (std::size_t i = first; i < bytes.size(); ++i)
@@ -544,6 +557,12 @@ bool Write(const Data& data, const HostSchema* schema, std::vector<std::uint8_t>
     try
     {
         Writer payload;
+        payload.bytes.insert(payload.bytes.end(), Magic, Magic + sizeof(Magic));
+        payload.U32(Version);
+        const std::size_t header = payload.bytes.size();
+        payload.U32(0);
+        payload.U64(0);
+        const std::size_t first = payload.bytes.size();
         const std::vector<std::uint8_t> description = SchemaDescription(schema);
         payload.U64(Fingerprint(description));
         payload.Blob(description);
@@ -554,23 +573,26 @@ bool Write(const Data& data, const HostSchema* schema, std::vector<std::uint8_t>
             payload.Text("host-target");
             payload.U32(data.checked.hostTarget);
         }
-        Writer result;
-        result.bytes.insert(result.bytes.end(), Magic, Magic + sizeof(Magic));
-        result.U32(Version);
-        result.Count(payload.bytes.size());
-        result.U64(Fingerprint(payload.bytes));
-        result.bytes.insert(result.bytes.end(), payload.bytes.begin(), payload.bytes.end());
-        image.swap(result.bytes);
+        // 헤더의 길이와 체크섬만 채우고 완성한 버퍼를 넘긴다.
+        Writer fields;
+        fields.Count(payload.bytes.size() - first);
+        fields.U64(Fingerprint(payload.bytes, first));
+        std::memcpy(payload.bytes.data() + header, fields.bytes.data(), fields.bytes.size());
+        image.swap(payload.bytes);
         return true;
     }
     catch (const std::exception& failure) { error.message = failure.what(); return false; }
 }
 
-bool Read(const std::vector<std::uint8_t>& image, const HostSchema* schema, Data& data, Error& error)
+bool Read(const std::uint8_t* bytes, std::size_t length, const HostSchema* schema, Data& data, Error& error, BytecodeView* view)
 {
     error = Error();
+    if (view) *view = BytecodeView();
     try
     {
+        if (length > UINT32_MAX) throw std::runtime_error("NeoCore image exceeds 4294967295 bytes");
+        if (!bytes && length) throw std::runtime_error("null NeoCore image data");
+        const Bytes image(bytes, length);
         Reader reader(image);
         reader.Need(sizeof(Magic));
         if (std::memcmp(image.data(), Magic, sizeof(Magic)) != 0) throw std::runtime_error("not a NeoCore program image");
@@ -587,7 +609,9 @@ bool Read(const std::vector<std::uint8_t>& image, const HostSchema* schema, Data
             throw std::runtime_error("NeoCore image host schema mismatch");
         Data restored;
         ReadMetadata(reader, restored);
-        restored.bytecode = reader.Blob();
+        const std::size_t codeSize = reader.Count();
+        const std::size_t codeOffset = reader.position;
+        reader.position += codeSize;
         if (reader.Remaining())
         {
             const auto* self = schema ? schema->FindGlobal("this") : nullptr;
@@ -596,9 +620,10 @@ bool Read(const std::vector<std::uint8_t>& image, const HostSchema* schema, Data
             if (!schema->Types().IsNativeSubtype(restored.checked.hostTarget, self->type))
                 throw std::runtime_error("invalid host target type");
         }
-        if (reader.Remaining() || restored.bytecode.empty() ||
-            restored.bytecode.size() > static_cast<std::size_t>((std::numeric_limits<int>::max)()))
+        if (reader.Remaining() || !codeSize)
             throw std::runtime_error("invalid NeoCore bytecode payload");
+        if (view) { view->data = image.data() + codeOffset; view->size = codeSize; }
+        else restored.bytecode.assign(image.begin() + codeOffset, image.begin() + codeOffset + codeSize);
         data = std::move(restored);
         return true;
     }

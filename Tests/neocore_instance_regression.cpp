@@ -131,18 +131,19 @@ void TestInitialization(bool debug)
 // 호출 결과를 변수로 직접 받을 때도 일시 정지·실패 중에는 기존 값을 보존한다.
 void TestDirectCallWrites(bool debug)
 {
-    auto program=Compile(
-        "export int target=9;export string text=\"old\";\n"
+    const std::string imageSource = "export int target=9;export string text=\"old\";\n"
         "int Wait(int value){sleep(0);return value;}\n"
         "int Broken(){sleep(0);int zero=0;return 1/zero;}\n"
         "string Delayed(string value){sleep(0);return value;}\n"
         "export int Assign(){target=Wait(target+4);return target;}\n"
         "export int Fail(){target=Broken();return target;}\n"
         "export int Local(int value){value=Wait(value+1);return value;}\n"
-        "export string Text(){text=Delayed(text..\"!\");return text;}\n",debug);
+        "export string Text(){text=Delayed(text..\"!\");return text;}\n";
+    auto program=Compile(
+        imageSource,debug);
     NeoCore::Error error;
     std::vector<std::uint8_t> image;
-    Require(program->SaveImage(image,error),"save direct call writes image");
+    Require(NeoCore::Program::CompileImage(imageSource, image, error, "instances.nc", debug),"save direct call writes image");
     for(int pass=0;pass<2;++pass)
     {
         if(pass) program=NeoCore::Program::LoadImage(image,error);

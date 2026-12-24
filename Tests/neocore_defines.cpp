@@ -67,7 +67,7 @@ void Defines(bool debug)
     result = program->Call("Flag"); Check(result.ok() && result.value.asBool(), "boolean define");
     result = program->Call("Empty"); Check(result.ok() && result.value.kind() == Scalar::Kind::Null, "null define");
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save resolved define image: " + error.message);
+    Check(Program::CompileImage(source, image, error, "defines.nc", debug, options), "save resolved define image: " + error.message);
     CompileOptions changed = options;
     changed.defines[0].text = "100";
     std::unique_ptr<Program> loaded = Program::LoadImage(image, error, changed);
@@ -153,6 +153,8 @@ void SharedSymbols(bool debug)
     Check(program && program->Call("Value").value.asInt() == 22, "prepared symbols in imports: " + error.message);
     if (!program) return;
     Check(program->Call("Text").value.asString() == "EnterLIMIT", "predefined enum formatting and string boundaries");
+    std::vector<std::uint8_t> image;
+    Check(runtime->CompileImage(source, image, error, "main.nc", debug, options), "compile referenced enum image: " + error.message);
     auto invalid = runtime->Compile("export bool Bad(){return KeyCode.Space==32;}", error, "bad.nc", debug, options);
     Check(!invalid && error.line == 1, "predefined enum keeps its distinct type");
     invalid = runtime->Compile("\nexport int Bad(){return int(KeyCode.Missing);}", error, "bad.nc", debug, options);
@@ -193,12 +195,11 @@ void SharedSymbols(bool debug)
     mixed.symbols.reset();
     auto changed = runtime->Compile("export int Value(){return LIMIT;}", error, "next.nc", debug, mixed);
     Check(changed && changed->Call("Value").value.asInt() == 44, "one-off defines remain isolated");
+
     std::weak_ptr<const StaticDefineTable> lifetime = options.symbols;
     options.symbols.reset();
     Check(lifetime.expired(), "ordinary programs release the shared table at compile return");
     Check(program->Call("Value").value.asInt() == 22, "independent lifetime after caller releases the table");
-    std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save referenced enum without the original table: " + error.message);
     auto restored = Program::LoadImage(image, error);
     Check(restored && restored->Call("Text").value.asString() == "EnterLIMIT", "predefined enum image round trip: " + error.message);
     Check(!PrepareSymbols({}, {{"Bad", {{"First", 1}}}}, why), "predefined enum must include zero");
@@ -245,24 +246,23 @@ void HostEnumInput(bool debug)
     Error error;
     options.symbols = PrepareSymbols({{"KEY_SPACE", CompileDefineKind::Int, "32"}},
         {{"KeyCode", {{"None",0},{"Space",32}}}, {"Other", {{"None",0},{"Space",32}}}}, error.message);
-    const auto compile = [&](const std::string& expression) {
-        return Program::Compile("export int Probe(){KeyCode key=KeyCode.Space; int n=32; return Input.Read(1,"
-            + expression + ");}", host, error, "key.nc", debug, options);
+    const auto script = [](const std::string& expression) {
+        return "export int Probe(){KeyCode key=KeyCode.Space; int n=32; return Input.Read(1," + expression + ");}";
     };
     for (const char* invalid : {"32", "n", "KEY_SPACE", "Other.Space", "int(key)", "null", "32.0"})
     {
-        auto program = compile(invalid);
+        auto program = Program::Compile(script(invalid), host, error, "key.nc", debug, options);
         Check(!program && error.message.find("KeyCode") != std::string::npos,
             std::string("reject non-enum input ") + invalid + ": " + error.message);
     }
     Check(calls == 0, "invalid inputs never call the host");
     for (const char* valid : {"KeyCode.Space", "key", "KeyCode(n)"})
     {
-        auto program = compile(valid);
+        auto program = Program::Compile(script(valid), host, error, "key.nc", debug, options);
         Check(program && program->Call("Probe").value.asInt() == 33, "host receives enum code: " + error.message);
         if (!program) continue;
         std::vector<std::uint8_t> bytes;
-        Check(program->SaveImage(bytes, error), "save enum host call");
+        Check(Program::CompileImage(script(valid), host, bytes, error, "key.nc", debug, options), "save enum host call");
         auto loaded = Program::LoadImage(bytes, host, error);
         Check(loaded && loaded->Call("Probe").value.asInt() == 33, "restore enum host call: " + error.message);
     }
@@ -324,10 +324,11 @@ void HostEnumTypes(bool debug)
         Check(!Program::Compile(std::string("int Wrong(int n){return n;} export void Test(){") + invalid + "}",
             host, error, "bad.nc", debug, options), std::string("reject ") + invalid);
     }
-    auto program = Program::Compile(
-        "Mode Echo(Mode m){return m;} export int Probe(){Packet p=Packet(); p.Code=Input.Read();"
+    const std::string imageSource = "Mode Echo(Mode m){return m;} export int Probe(){Packet p=Packet(); p.Code=Input.Read();"
         "Input.Current=p.Code; Mode m=Input.Visit(Echo); Mode v=Mode.None;"
-        "Input.Fetch(out v); return int(Input.Current)+int(m)+int(v);}",
+        "Input.Fetch(out v); return int(Input.Current)+int(m)+int(v);}";
+    auto program = Program::Compile(
+        imageSource,
         host, error, "typed.nc", debug, options);
     Check(bool(program), "compile typed enum host path: " + error.message);
     if (!program) return;
@@ -338,7 +339,7 @@ void HostEnumTypes(bool debug)
     };
     run(*program);
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save enum signature image");
+    Check(Program::CompileImage(imageSource, host, image, error, "typed.nc", debug, options), "save enum signature image");
     auto loaded = Program::LoadImage(image, host, error);
     Check(bool(loaded), "reload enum signature image: " + error.message);
     if (loaded) run(*loaded);

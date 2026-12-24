@@ -681,21 +681,24 @@ NcResult* NcWriteGlobal(NcInstance* instance, const char* name, uint32_t length,
     catch(const std::exception& error) { return Failure(error.what()); }
     catch(...) { return Failure("global write failed"); }
 }
-NcBytes* NcSaveImage(NcProgram* program, NcResult** result)
+NcBytes* NcCompileImage(const char* source, uint32_t sourceLength,
+    const char* sourceName, uint32_t nameLength, int32_t debug, const NcOptions* options, NcResult** result)
 {
     if(!result) return nullptr;
     *result=nullptr;
     try
     {
-        if(!program) { *result=Failure("program is null"); return nullptr; }
+        auto state = std::make_shared<OptionsState>(options ? options->state : OptionsState());
+        const auto bindings = BuildBindings(state);
         std::unique_ptr<NcBytes> bytes(new NcBytes());
         NeoCore::Error error;
-        const bool saved=program->value->SaveImage(bytes->value,error);
+        const bool saved = NeoCore::Program::CompileImage(ReadText(source, sourceLength), bindings,
+            bytes->value, error, ReadText(sourceName, nameLength), debug != 0, BuildOptions(state));
         *result=CopyError(error);
         return saved?bytes.release():nullptr;
     }
     catch(const std::exception& error) { *result=Failure(error.what()); }
-    catch(...) { *result=Failure("image save failed"); }
+    catch(...) { *result=Failure("image compilation failed"); }
     return nullptr;
 }
 NcProgram* NcLoadImage(const uint8_t* bytes, uint64_t length, const NcOptions* options, NcResult** result)
@@ -705,13 +708,12 @@ NcProgram* NcLoadImage(const uint8_t* bytes, uint64_t length, const NcOptions* o
     try
     {
         if(!bytes && length) throw std::invalid_argument("image data is null");
-        std::vector<std::uint8_t> image;
-        if(length) image.assign(bytes,bytes+ValueIndex(length));
+        if(length > UINT32_MAX) throw std::invalid_argument("NeoCore image exceeds 4294967295 bytes");
         std::unique_ptr<NcProgram> program(new NcProgram());
         program->options.reset(new OptionsState(options?options->state:OptionsState()));
         const NeoCore::HostBindings bindings=BuildBindings(program->options);
         NeoCore::Error error;
-        program->value=NeoCore::Program::LoadImage(image,bindings,error,BuildOptions(program->options));
+        program->value=NeoCore::Program::LoadImage(bytes,static_cast<std::size_t>(length),bindings,error,BuildOptions(program->options));
         *result=CopyError(error);
         return program->value?program.release():nullptr;
     }

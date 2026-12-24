@@ -963,7 +963,7 @@ void TypedRecords()
     NeoCore::Error error;
     auto runtime = NeoCore::Runtime::Create(error);
     Check(!!runtime, "runtime");
-    auto program = runtime->Compile(R"nc(
+    const std::string imageSource = R"nc(
 struct Node { int id; string name; list<Node> links; fn()->int read; };
 export int Make() {
     list<Node> edges = [];
@@ -971,10 +971,11 @@ export int Make() {
     edges.append(n);
     return edges[0].read();
 }
-)nc", error, "cycle.nc");
+)nc";
+    auto program = runtime->Compile(imageSource, error, "cycle.nc");
     Check(!!program, error.message.c_str());
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image,error), "save");
+    Check(runtime->CompileImage(imageSource, image, error, "cycle.nc"), "save");
     for (int pass = 0; pass < 2; ++pass) {
         if (pass) program = runtime->LoadImage(image,error);
         Check(!!program, "image");

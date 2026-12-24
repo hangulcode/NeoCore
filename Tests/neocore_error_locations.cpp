@@ -126,8 +126,7 @@ void RuntimeErrors(bool debug)
     using namespace NeoCore;
     Error error;
     auto runtime = Runtime::Create(error);
-    auto program = runtime->Compile(
-        "map<string,int> numbers={\"ok\":3};\n"
+    const std::string imageSource = "map<string,int> numbers={\"ok\":3};\n"
         "map<string,string> texts={\"ok\":\"v\"};\n"
         "string key=null;\n"
         "export void Insert(){\n"
@@ -168,7 +167,9 @@ void RuntimeErrors(bool debug)
         "export map<string,int> Decode(string text){return system.jsonDecode<map<string,int>>(text);}\n"
         "export int Lookup(string name){return numbers[name];}\n"
         "export string FallbackError(string text){map<string,int> v=system.jsonDecodeOr<map<string,int>>(text,null);"
-        "if(v==null)return system.jsonError();return \"\";}\n",
+        "if(v==null)return system.jsonError();return \"\";}\n";
+    auto program = runtime->Compile(
+        imageSource,
         error, "error-locations.nc", debug);
     Check(bool(program), "compile error cases: " + error.message);
     if (!program) return;
@@ -221,7 +222,7 @@ void RuntimeErrors(bool debug)
         if (image == 0)
         {
             std::vector<std::uint8_t> bytes;
-            Check(program->SaveImage(bytes, error), "save helper error metadata: " + error.message);
+            Check(runtime->CompileImage(imageSource, bytes, error, "error-locations.nc", debug), "save helper error metadata: " + error.message);
             program = runtime->LoadImage(bytes, error);
             Check(bool(program), "restore helper error metadata: " + error.message);
             if (!program) return;
@@ -233,8 +234,7 @@ void SetNulls(bool debug)
 {
     using namespace NeoCore;
     Error error;
-    auto program = Program::Compile(
-        "import system;\n"
+    const std::string imageSource = "import system;\n"
         "set<string> names=set<string>();\n"
         "string key=null;\n"
         "export void Add(){\n"
@@ -250,7 +250,9 @@ void SetNulls(bool debug)
         "names.add(null);\n"
         "}\n"
         "export int Count(){return names.len();}\n"
-        "export set<string> Decode(string text){return system.jsonDecode<set<string>>(text);}\n",
+        "export set<string> Decode(string text){return system.jsonDecode<set<string>>(text);}\n";
+    auto program = Program::Compile(
+        imageSource,
         error, "set-null.nc", debug);
     Check(bool(program), "compile nullable set inputs: " + error.message);
     if (!program) return;
@@ -274,7 +276,7 @@ void SetNulls(bool debug)
         if (image == 0)
         {
             std::vector<std::uint8_t> bytes;
-            Check(program->SaveImage(bytes, error), "save set null checks");
+            Check(Program::CompileImage(imageSource, bytes, error, "set-null.nc", debug), "save set null checks");
             program = Program::LoadImage(bytes, error);
             Check(bool(program), "load set null checks: " + error.message);
             if (!program) return;
@@ -293,7 +295,8 @@ void ModuleErrors()
         return true;
     };
     Error error;
-    auto program = Program::Compile("import data;\nexport int Probe(){return data.Read();}\n",
+    const std::string imageSource = "import data;\nexport int Probe(){return data.Read();}\n";
+    auto program = Program::Compile(imageSource,
         error, "main.nc", true, options);
     Check(bool(program), "compile imported helper caller: " + error.message);
     if (!program) return;
@@ -308,7 +311,7 @@ void ModuleErrors()
         if (image == 0)
         {
             std::vector<std::uint8_t> bytes;
-            Check(program->SaveImage(bytes, error), "save module helper metadata");
+            Check(Program::CompileImage(imageSource, bytes, error, "main.nc", true, options), "save module helper metadata");
             program = Program::LoadImage(bytes, error);
             Check(bool(program), "load module helper metadata: " + error.message);
             if (!program) return;
@@ -336,7 +339,8 @@ void LargeModuleErrors()
     for (int debug = 0; debug != 2; ++debug)
     {
         Error error;
-        auto program = Program::Compile("import upper;\nexport int Probe(int z){\nreturn upper.Run(z);\n}\n",
+        const std::string imageSource = "import upper;\nexport int Probe(int z){\nreturn upper.Run(z);\n}\n";
+        auto program = Program::Compile(imageSource,
             error, "main.nc", debug != 0, options);
         Check(bool(program), "compile modules whose bundle exceeds 65535 lines: " + error.message);
         if (!program) continue;
@@ -362,7 +366,7 @@ void LargeModuleErrors()
             if (image == 0)
             {
                 std::vector<std::uint8_t> bytes;
-                Check(program->SaveImage(bytes, error), "save large bundle: " + error.message);
+                Check(Program::CompileImage(imageSource, bytes, error, "main.nc", debug != 0, options), "save large bundle: " + error.message);
                 program = Program::LoadImage(bytes, error);
                 Check(bool(program), "load large bundle: " + error.message);
                 if (!program) break;
@@ -389,7 +393,8 @@ void LargeModuleErrors()
     for (int debug = 0; debug != 2; ++debug)
     {
         Error error;
-        auto program = Program::Compile(std::string(65534, '\n') + body, error, "tall.nc", debug != 0);
+        const std::string imageSource = std::string(65534, '\n') + body;
+        auto program = Program::Compile(imageSource, error, "tall.nc", debug != 0);
         Check(bool(program), "code on line 65535 compiles: " + error.message);
         if (!program) continue;
         const std::vector<CompileDiagnostic>& warnings = program->CompileWarnings();
@@ -417,7 +422,7 @@ void LargeModuleErrors()
             if (image == 0)
             {
                 std::vector<std::uint8_t> bytes;
-                Check(program->SaveImage(bytes, error), "save tall file: " + error.message);
+                Check(Program::CompileImage(imageSource, bytes, error, "tall.nc", debug != 0), "save tall file: " + error.message);
                 program = Program::LoadImage(bytes, error);
                 Check(bool(program), "load tall file: " + error.message);
                 if (!program) break;
@@ -502,7 +507,7 @@ void CheckWideFunctionIds()
             if (pass)
             {
                 std::vector<std::uint8_t> image;
-                if (!program->SaveImage(image, error)) { Check(false, "save wide functions: " + error.message); break; }
+                if (!Program::CompileImage(source, image, error, "functions.nc", debug)) { Check(false, "save wide functions: " + error.message); break; }
                 program.reset();
                 program = Program::LoadImage(image, error);
                 Check(bool(program), "reload wide functions: " + error.message);

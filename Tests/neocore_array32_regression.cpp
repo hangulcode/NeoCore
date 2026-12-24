@@ -65,9 +65,10 @@ void Errors(bool debug)
 }
 void Image(bool debug)
 {
-    auto program=Compile("export array32<float> a=array32<float>(2,1.0/3.0);export float Probe(){a[1]+=1.0;return a[1];}",debug);
+    const char* imageSource = "export array32<float> a=array32<float>(2,1.0/3.0);export float Probe(){a[1]+=1.0;return a[1];}";
+    auto program=Compile(imageSource,debug);
     NeoCore::Error error;std::vector<uint8_t> bytes;
-    Check(program->SaveImage(bytes,error),"save compact array image: "+error.message);
+    Check(NeoCore::Program::CompileImage(imageSource, bytes, error, "compact-array.nc", debug),"save compact array image: "+error.message);
     auto loaded=NeoCore::Program::LoadImage(bytes,error);
     Check(bool(loaded),"load compact array image: "+error.message);
     auto first=program->Call("Probe");auto second=loaded->Call("Probe");

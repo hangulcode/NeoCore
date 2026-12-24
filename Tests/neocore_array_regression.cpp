@@ -346,7 +346,7 @@ void NullReceivers(bool debug)
         const NeoCore::Result result = program->Call("Probe");
         Check(!result.ok() && result.error.message.find("null array")!=std::string::npos, "null returned or nested array fails");
         std::vector<std::uint8_t> image;
-        Check(program->SaveImage(image, error), "save null array image");
+        Check(NeoCore::Program::CompileImage(source, image, error, "nested-null-array.nc", debug), "save null array image");
         auto loaded = NeoCore::Program::LoadImage(image, error);
         Check(bool(loaded), "load null array image");
         if (loaded)

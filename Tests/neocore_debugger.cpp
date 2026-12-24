@@ -57,7 +57,7 @@ void CheckSavedCallerScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugg
         "return sum;}\n";
     std::vector<std::uint8_t> image;
     auto compiled = runtime.Compile(source, error, file, true);
-    Check(compiled && compiled->SaveImage(image, error), "save caller scope metadata: " + error.message);
+    Check(compiled && runtime.CompileImage(source, image, error, file, true), "save caller scope metadata: " + error.message);
     if (image.empty()) return;
     compiled.reset();
     auto loaded = runtime.LoadImage(image, error);
@@ -112,7 +112,7 @@ void CheckSavedEnums(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     Error error;
     std::vector<std::uint8_t> image;
     auto compiled = runtime.Compile(source, error, file, true);
-    Check(compiled && compiled->SaveImage(image, error), "save enum debugger metadata: " + error.message);
+    Check(compiled && runtime.CompileImage(source, image, error, file, true), "save enum debugger metadata: " + error.message);
     if (image.empty()) return;
     compiled.reset();
     auto loaded = runtime.LoadImage(image, error);
@@ -157,7 +157,7 @@ void CheckVariableScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     Error error;
     auto program = runtime.Compile(script, error, file, true);
     std::vector<std::uint8_t> image;
-    Check(program && program->SaveImage(image, error), "compile scopes: " + error.message);
+    Check(program && runtime.CompileImage(script, image, error, file, true), "compile scopes: " + error.message);
     if (image.empty()) return;
     program = runtime.LoadImage(image, error);
     if (!program) { Check(false, "load scopes: " + error.message); return; }
@@ -205,7 +205,7 @@ void CheckSavedCaptures(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     Error error;
     std::vector<std::uint8_t> image;
     auto program = runtime.Compile(source, error, file, true);
-    Check(program && program->SaveImage(image, error), "save captured values: " + error.message);
+    Check(program && runtime.CompileImage(source, image, error, file, true), "save captured values: " + error.message);
     if (image.empty()) return;
     program.reset();
     program = runtime.LoadImage(image, error);
@@ -258,7 +258,7 @@ void CheckSavedModuleGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debug
     Error error;
     auto compiled = runtime.Compile(source, error, "entry.nc", true, options);
     std::vector<std::uint8_t> image;
-    Check(compiled && compiled->SaveImage(image, error), "save module debugger metadata: " + error.message);
+    Check(compiled && runtime.CompileImage(source, image, error, "entry.nc", true, options), "save module debugger metadata: " + error.message);
     if (image.empty()) return;
     compiled.reset();
     auto loaded = runtime.LoadImage(image, error);
@@ -416,7 +416,7 @@ void CheckModuleLocations(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger
         if (image == 0)
         {
             std::vector<std::uint8_t> bytes;
-            Check(program->SaveImage(bytes, error), "save module locations: " + error.message);
+            Check(runtime.CompileImage(source, bytes, error, "entry.nc", true, options), "save module locations: " + error.message);
             program = runtime.LoadImage(bytes, error);
             Check(program != nullptr, "load module locations without source: " + error.message);
             if (!program) return;
@@ -440,7 +440,7 @@ void CheckSavedSwitch(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     Error error;
     std::vector<std::uint8_t> image;
     auto program = runtime.Compile(source, error, file, true);
-    Check(program && program->SaveImage(image, error), "save switch locations: " + error.message);
+    Check(program && runtime.CompileImage(source, image, error, file, true), "save switch locations: " + error.message);
     if (image.empty()) return;
     program = runtime.LoadImage(image, error);
     Check(program != nullptr, "reload switch locations: " + error.message);

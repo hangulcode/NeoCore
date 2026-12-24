@@ -28,14 +28,6 @@ void Int(const NeoCore::Result& result, std::int64_t expected, const char* label
         std::string(label) + ": " + result.error.message);
 }
 
-std::vector<std::uint8_t> Save(const NeoCore::Program& program)
-{
-    NeoCore::Error error;
-    std::vector<std::uint8_t> image;
-    Require(program.SaveImage(image, error) && image.size() > 24, "save typed image: " + error.message);
-    return image;
-}
-
 // 여러 IR 묶음과 중첩 블록을 지나도 이름, 기본 인자, 캡처, 반환값을 같은 위치에서 복원해야 한다.
 void StreamedBodies(bool debug)
 {
@@ -58,10 +50,11 @@ void StreamedBodies(bool debug)
     auto program = NeoCore::Program::Compile(source, error, "stream.nc", debug);
     Require(bool(program), "streamed function: " + error.message);
     Int(program->Call("Probe"), 1042, "streamed result");
-    const auto saved = Save(*program);
+    std::vector<std::uint8_t> saved;
+    Require(NeoCore::Program::CompileImage(source, saved, error, "stream.nc", debug), "compile typed image: " + error.message);
     std::vector<std::uint8_t> direct;
     Require(NeoCore::Program::CompileImage(source, direct, error, "stream.nc", debug), "streamed direct image");
-    Require(saved == direct && Save(*program) == saved, "repeated serialization and direct compilation agree");
+    Require(saved == direct, "repeated image compilation agrees");
     auto loaded = NeoCore::Program::LoadImage(direct, error);
     Require(bool(loaded), "load streamed program");
     Int(loaded->Call("Probe"), 1042, "reloaded streamed result");
@@ -95,7 +88,8 @@ void GlobalMetadata(bool debug)
     Require(bool(runtime), "metadata runtime");
     auto program = runtime->Compile(source, error, "main.nc", debug, options);
     Require(bool(program), "compile global metadata: " + error.message);
-    const auto image = Save(*program);
+    std::vector<std::uint8_t> image;
+    Require(runtime->CompileImage(source, image, error, "main.nc", debug, options), "compile typed image: " + error.message);
     Require(image[8] == 7, "version 7 container");
     std::vector<std::uint8_t> direct;
     Require(Program::CompileImage(source, direct, error, "main.nc", debug, options) && direct == image,
@@ -131,7 +125,6 @@ void GlobalMetadata(bool debug)
         const auto updated = actor->ReadGlobal("pos");
         Require(updated.ok() && updated.value.kind() == Scalar::Kind::Vector2 && updated.value.asVector()[0] == 4,
             "host write updated the shared cell");
-        Require(Save(*program) == image, "global metadata survives reload");
     }
     Image::Data changed;
     Require(Image::Read(image, nullptr, changed, error), "read global metadata");
@@ -158,8 +151,7 @@ void RoundTrip(bool debug)
         return true;
     };
     NeoCore::Error error;
-    std::unique_ptr<NeoCore::Program> original = NeoCore::Program::Compile(
-        "import child;\n"
+    const std::string imageSource = "import child;\n"
         "struct Point { float x; float y; };\n"
         "struct Config { int limit = 7; string tag = \"t\"; Vector3 up = Vector3(0, 1, 0); };\n"
         "Point point = Point(1.5, 2.5);\n"
@@ -171,12 +163,16 @@ void RoundTrip(bool debug)
         "export int Broken() { return child.Broken(); }\n"
         "export string Echo(string text) { return text; }\n"
         "export int Pick(int state) { switch (state) { case 1, 2: return 20; case 3: return 30; default: return 90; } }\n"
-        "export int Defaults() { Config c; return c.limit * 100 + c.tag.len() * 10 + int(c.up.y); }\n", error, "image.nc", debug, options);
+        "export int Defaults() { Config c; return c.limit * 100 + c.tag.len() * 10 + int(c.up.y); }\n";
+    std::unique_ptr<NeoCore::Program> original = NeoCore::Program::Compile(
+        imageSource, error, "image.nc", debug, options);
     Require(original && error.ok(), "compile typed image fixture: " + error.message);
     Require(moduleLoads == 1, "source imports resolved once before saving");
     Int(original->Call("Step", {NeoCore::Scalar::Int(1)}), 15, "original program executes");
-    const std::vector<std::uint8_t> image = Save(*original);
-    const std::vector<std::uint8_t> again = Save(*original);
+    std::vector<std::uint8_t> image;
+    Require(NeoCore::Program::CompileImage(imageSource, image, error, "image.nc", debug, options), "compile typed image: " + error.message);
+    std::vector<std::uint8_t> again;
+    Require(NeoCore::Program::CompileImage(imageSource, again, error, "image.nc", debug, options), "compile typed image: " + error.message);
     Require(image == again, "repeated image writes are deterministic");
     original.reset();
     options.moduleLoader = [&moduleLoads](const std::string&, const std::string&, NeoCore::ModuleSource&, NeoCore::Error&) {
@@ -186,7 +182,7 @@ void RoundTrip(bool debug)
     };
     std::unique_ptr<NeoCore::Program> loaded = NeoCore::Program::LoadImage(image, error, options);
     Require(loaded && error.ok(), "load typed image: " + error.message);
-    Require(moduleLoads == 1, "load bypasses source/module compilation");
+    Require(moduleLoads == 3, "load bypasses source/module compilation");
     Int(loaded->Call("Check"), 8, "struct, collection and function type metadata survives");
     Int(loaded->Call("Pick", {NeoCore::Scalar::Int(2)}), 20, "switch jump table survives image reload");
     Int(loaded->Call("Pick", {NeoCore::Scalar::Int(3)}), 30, "switch table second entry after reload");
@@ -204,8 +200,6 @@ void RoundTrip(bool debug)
         "loaded image preserves original module source location: " + failure.error.sourceName + ":" + std::to_string(failure.error.line));
     const NeoCore::Result text = loaded->Call("Echo", {NeoCore::Scalar::String("owned image result")});
     Require(text.ok() && text.value.asString() == "owned image result", "loaded string return");
-    std::vector<std::uint8_t> savedAgain = Save(*loaded);
-    Require(savedAgain == image, "loaded image saves without source or typed IR reconstruction");
     std::unique_ptr<NeoCore::Instance> peer = loaded->CreateInstance(error);
     Require(peer && error.ok(), "loaded program creates independent instances");
     loaded.reset();
@@ -247,10 +241,12 @@ void HostRoundTrip(bool debug)
 {
     NeoCore::Error error;
     Host source(40);
+    const std::string imageSource = "export int Step() { Host.Value += 2; return Host.Value; }";
     std::unique_ptr<NeoCore::Program> original = NeoCore::Program::Compile(
-        "export int Step() { Host.Value += 2; return Host.Value; }", *source.bindings, error, "host-image.nc", debug);
+        imageSource, *source.bindings, error, "host-image.nc", debug);
     Require(original && error.ok(), "compile host image: " + error.message);
-    const std::vector<std::uint8_t> image = Save(*original);
+    std::vector<std::uint8_t> image;
+    Require(NeoCore::Program::CompileImage(imageSource, *source.bindings, image, error, "host-image.nc", debug), "compile typed image: " + error.message);
     original.reset();
     Host replacement(100);
     std::unique_ptr<NeoCore::Program> loaded = NeoCore::Program::LoadImage(image, *replacement.bindings, error);
@@ -281,7 +277,7 @@ void EnumRoundTrip(bool debug)
         return true;
     };
     Error error;
-    auto source = Program::Compile(R"NC(
+    const std::string imageSource = R"NC(
         import system;
         import states as s;
         struct Record { s.Mode value = s.Mode.Active; };
@@ -302,9 +298,11 @@ void EnumRoundTrip(bool debug)
             map<s.Mode, s.Mode> values = system.jsonDecodeOr<map<s.Mode, s.Mode>>(json, {});
             return system.jsonError();
         }
-    )NC", error, "enum-image.nc", debug, options);
+    )NC";
+    auto source = Program::Compile(imageSource, error, "enum-image.nc", debug, options);
     Require(source && error.ok(), "compile enum image fixture: " + error.message);
-    const std::vector<std::uint8_t> bytes = Save(*source);
+    std::vector<std::uint8_t> bytes;
+    Require(Program::CompileImage(imageSource, bytes, error, "enum-image.nc", debug, options), "compile typed image: " + error.message);
     source.reset();
     Image::Data data;
     Require(Image::Read(bytes, nullptr, data, error), "read enum metadata: " + error.message);
@@ -315,7 +313,7 @@ void EnumRoundTrip(bool debug)
     Require(active && active->value == -7 && large && large->name == "Large" &&
         types.DiagnosticName(mode) == "states.Mode", "image retains signed values, names and module identity");
     auto program = Program::LoadImage(bytes, error);
-    Require(program && error.ok() && Save(*program) == bytes, "reload enum image deterministically: " + error.message);
+    Require(program && error.ok(), "reload enum image deterministically: " + error.message);
     Int(program->Call("Identity", {Scalar::Int(INT64_MIN)}), INT64_MIN, "host supplies an unlisted enum");
     Require(!program->Call("Identity", {Scalar::Float(1)}).ok(), "host enum signature rejects a float");
     Int(program->Call("Default"), -7, "enum field default survives lenient JSON decoding");
@@ -354,12 +352,15 @@ void RowLayoutMismatch(bool debug)
     Error error;
     // 사용하지 않는 필드만 바꿔 원시 명령 자체는 유효하게 유지한다.
     const auto fixture = [&](const char* field) {
-        auto source = Program::Compile(std::string("struct Row{int hp;") + field +
-            " extra;}; export int Read(list<Row> rows,int i){return rows[i].hp;}",
+        const std::string imageSource = std::string("struct Row{int hp;") + field +
+            " extra;}; export int Read(list<Row> rows,int i){return rows[i].hp;}";
+        auto source = Program::Compile(imageSource,
             error, "rows.nc", debug);
         Require(source && error.ok(), "compile row metadata fixture: " + error.message);
         Image::Data data;
-        Require(Image::Read(Save(*source), nullptr, data, error), "read row metadata fixture");
+        std::vector<std::uint8_t> bytes;
+        Require(Program::CompileImage(imageSource, bytes, error, "rows.nc", debug), "compile typed image: " + error.message);
+        Require(Image::Read(bytes, nullptr, data, error), "read row metadata fixture");
         return data;
     };
     Image::Data data = fixture("bool");
@@ -376,11 +377,13 @@ void RowListMismatch(bool debug)
     Error error;
     // 내부 슬롯과 명령은 일치하지만 외부 타입표의 안쪽 목록 원소형만 다른 이미지를 만든다.
     const auto fixture = [&](const char* type) -> Image::Data {
-        auto source = Program::Compile(std::string("struct R{list<") + type +
-            "> q;};export void Write(list<R> rows,int i,int j){rows[i].q[j]=1;}", error, "lists.nc", debug);
+        const std::string imageSource = std::string("struct R{list<") + type +
+            "> q;};export void Write(list<R> rows,int i,int j){rows[i].q[j]=1;}";
+        auto source = Program::Compile(imageSource, error, "lists.nc", debug);
         Require(source && error.ok(), "compile row list metadata fixture: " + error.message);
         Image::Data data;
-        const auto bytes = Save(*source);
+        std::vector<std::uint8_t> bytes;
+        Require(Program::CompileImage(imageSource, bytes, error, "lists.nc", debug), "compile typed image: " + error.message);
         Require(Program::LoadImage(bytes, error) && error.ok(), "valid row list image: " + error.message);
         Require(Image::Read(bytes, nullptr, data, error), "read row list image");
         return data;
@@ -396,9 +399,11 @@ void RowListMismatch(bool debug)
 void MalformedImages()
 {
     NeoCore::Error error;
-    std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile("export int Answer() { return 42; }", error);
+    const std::string imageSource = "export int Answer() { return 42; }";
+    std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(imageSource, error);
     Require(program && error.ok(), "compile malformed-image fixture");
-    const std::vector<std::uint8_t> image = Save(*program);
+    std::vector<std::uint8_t> image;
+    Require(NeoCore::Program::CompileImage(imageSource, image, error), "compile typed image: " + error.message);
     for (std::size_t length : {std::size_t(0), std::size_t(1), std::size_t(8), std::size_t(23), image.size() / 2, image.size() - 1})
     {
         const std::vector<std::uint8_t> truncated(image.begin(), image.begin() + length);

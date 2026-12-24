@@ -54,15 +54,16 @@ void Text(NeoCore::Program& program,const char* function,std::int64_t time,const
 void Run(bool debug)
 {
     NeoCore::Error error;
-    auto program=NeoCore::Program::Compile(
-        "import system;\n"
+    const std::string imageSource = "import system;\n"
         "export string Local(int seconds){return system.date(\"%Y-%m-%d %H:%M:%S\",seconds);}\n"
         "export string Utc(int seconds){return system.utc_date(\"%Y-%m-%d %H:%M:%S\",seconds);}\n"
-        "export string Format(string format,int seconds){return system.date(format,seconds);}\n",
+        "export string Format(string format,int seconds){return system.date(format,seconds);}\n";
+    auto program=NeoCore::Program::Compile(
+        imageSource,
         error,"local-date.nc",debug);
     Check(bool(program),"compile local date: "+error.message);
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image,error),"save date image");
+    Check(NeoCore::Program::CompileImage(imageSource, image, error, "local-date.nc", debug),"save date image");
     for(int pass=0;pass<2;++pass)
     {
         if(pass) program=NeoCore::Program::LoadImage(image,error);

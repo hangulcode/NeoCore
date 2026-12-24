@@ -772,7 +772,7 @@ void CheckInheritance(bool debug)
     Check(program != nullptr, "compile inherited calls: " + error.message);
     if (!program) return;
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save typed target");
+    Check(Program::CompileImage(source, bindings, image, error, "inheritance.nc", debug), "save typed target");
     auto loaded = Program::LoadImage(image, bindings, error);
     Check(loaded != nullptr, "load typed target: " + error.message);
     for (auto* current : {program.get(), loaded.get()})

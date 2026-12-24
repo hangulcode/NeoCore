@@ -38,8 +38,7 @@ void Test(bool debug,bool image) {
     bindings.Bind(nested,[](NeoCore::HostCall& c){const auto r=c.CallScript("Callback");c.ReturnInt(r.value.asInt());return true;});
     bindings.Bind(reenter,[](NeoCore::HostCall& c){const auto r=c.CallScript("Bounce",{NeoCore::Scalar::Int(c.Int(0))});c.ReturnInt(r.value.asInt());return r.ok();});
     NeoCore::Error error;
-    auto program=NeoCore::Program::Compile(
-        "import coroutine;\n"
+    const std::string imageSource = "import coroutine;\n"
         "export int Leaf(){return host.Hit();}\n"
         "export int Callback(){return Leaf();}\n"
         "export int Root(){int v=0;for(int i in 0,3)v+=Leaf();return v+host.Nested();}\n"
@@ -57,10 +56,12 @@ void Test(bool debug,bool image) {
         "export void Chain(int n){Leaf();if(n>0){coroutine<fn(int)->void> c=coroutine.create(Chain);coroutine.resume(c,n-1);coroutine.resume(c,n-1);coroutine.close(c);}yield;Leaf();}\n"
         "export void CoroutineTree(){coroutine<fn(int)->void> c=coroutine.create(Chain);coroutine.resume(c,3);coroutine.resume(c,3);coroutine.close(c);}\n"
         "void Work(){Leaf();yield;Leaf();}\n"
-        "export void Coroutines(){coroutine<fn()->void> c=coroutine.create(Work);coroutine.resume(c);coroutine.resume(c);coroutine.close(c);}\n",
+        "export void Coroutines(){coroutine<fn()->void> c=coroutine.create(Work);coroutine.resume(c);coroutine.resume(c);coroutine.close(c);}\n";
+    auto program=NeoCore::Program::Compile(
+        imageSource,
         bindings,error,"profile.nc",debug);
     Require(program!=nullptr,"compile: "+error.message);
-    if(image){std::vector<std::uint8_t> data;Require(program->SaveImage(data,error),"save");program=NeoCore::Program::LoadImage(data,bindings,error);Require(program!=nullptr,"load");}
+    if(image){std::vector<std::uint8_t> data;Require(NeoCore::Program::CompileImage(imageSource, bindings, data, error, "profile.nc", debug),"save");program=NeoCore::Program::LoadImage(data,bindings,error);Require(program!=nullptr,"load");}
     auto instance=program->CreateInstance(error);
     auto peer=program->CreateInstance(error);
     Require(instance && peer,"instances");
@@ -208,12 +209,13 @@ void ModuleProfile(bool debug,bool image) {
         return true;
     };
     NeoCore::Error error;
-    auto program=NeoCore::Program::Compile("import near;\nimport far;\n\nexport int Root(){\nreturn near.Near(1)+far.Far(1);\n}\n",
+    const std::string imageSource = "import near;\nimport far;\n\nexport int Root(){\nreturn near.Near(1)+far.Far(1);\n}\n";
+    auto program=NeoCore::Program::Compile(imageSource,
         error,"profile_modules.nc",debug,options);
     Require(program!=nullptr,"compile module profile: "+error.message);
     if(image) {
         std::vector<std::uint8_t> bytes;
-        Require(program->SaveImage(bytes,error),"save module profile");
+        Require(NeoCore::Program::CompileImage(imageSource, bytes, error, "profile_modules.nc", debug, options),"save module profile");
         program=NeoCore::Program::LoadImage(bytes,error);
         Require(program!=nullptr,"load module profile: "+error.message);
     }

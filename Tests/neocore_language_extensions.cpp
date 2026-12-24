@@ -23,7 +23,7 @@ static void Expect(const char* source, long long expected, const char* label, bo
         if (pass == 1)
         {
             std::vector<std::uint8_t> image;
-            bool saved = program->SaveImage(image, error);
+            bool saved = NeoCore::Program::CompileImage(source, image, error, label, debug);
             Check(saved, std::string(label) + " save: " + error.message);
             if (!saved) return;
             program = NeoCore::Program::LoadImage(image, error);

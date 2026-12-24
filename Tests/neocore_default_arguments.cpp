@@ -23,7 +23,7 @@ static void Run(const std::string& source, long long expected, bool debug)
     Check(bool(program), "compile: " + error.message);
     ResultInt(program->Call("Probe"), expected);
     std::vector<std::uint8_t> bytes;
-    Check(program->SaveImage(bytes, error), "save: " + error.message);
+    Check(Program::CompileImage(source, bytes, error, "defaults.nc", debug), "save: " + error.message);
     auto loaded = Program::LoadImage(bytes, error);
     Check(bool(loaded), "load: " + error.message);
     ResultInt(loaded->Call("Probe"), expected);
@@ -78,7 +78,7 @@ static void Host(bool debug)
     Check(bool(program), "host compile: " + error.message);
     ResultInt(program->Call("Probe"), 10);
     std::vector<std::uint8_t> bytes;
-    Check(program->SaveImage(bytes, error), "host image save");
+    Check(Program::CompileImage(source, bindings, bytes, error, "host-defaults.nc", debug), "host image save");
     auto loaded = Program::LoadImage(bytes, bindings, error);
     Check(bool(loaded), "host image load: " + error.message);
     ResultInt(loaded->Call("Probe"), 10);

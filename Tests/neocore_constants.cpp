@@ -36,7 +36,7 @@ void Value(const std::string& source, const NeoCore::Scalar& expected, bool debu
         if (image == 0)
         {
             std::vector<std::uint8_t> bytes;
-            Check(program->SaveImage(bytes, error), "save constants: " + error.message);
+            Check(NeoCore::Program::CompileImage(source, bytes, error, "constants.nc", debug), "save constants: " + error.message);
             program = NeoCore::Program::LoadImage(bytes, error);
             Check(bool(program), "load constants: " + error.message);
             if (!program) return;

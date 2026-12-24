@@ -381,7 +381,7 @@ void Run(bool debug)
     if (!program) return;
     Verify(*program, debug);
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save math image: " + error.message);
+    Check(NeoCore::Program::CompileImage(source, image, error, "math.nc", debug), "save math image: " + error.message);
     std::unique_ptr<NeoCore::Program> restored = NeoCore::Program::LoadImage(image, error);
     Check(bool(restored), "load math image: " + error.message);
     if (restored) Verify(*restored, debug);

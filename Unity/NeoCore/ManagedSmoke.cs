@@ -58,6 +58,7 @@ internal static class ManagedSmoke
                 +"export void Save(){int base=10; Host.Save(fn(int n)->int {return base+n;});}\n"
                 +"export int Reenter(){return Host.Reenter(fn(int n)->int {return n+2;});}\n"
                 +"export int Loop(int n){int s=0; for(int i in 0,n){s+=i;} return s;}\n";
+            byte[] image=NeoCore.Unity.Program.CompileImage(source,"migrated.nc",true,options);
             using(var program=NeoCore.Unity.Program.Compile(source,"migrated.nc",true,options))
             using(var instance=program.CreateInstance())
             {
@@ -120,7 +121,6 @@ internal static class ManagedSmoke
                 Result budget;
                 do { budget=instance.Resume(0,16); } while(budget.Status==ExecutionStatus.Suspended);
                 Require(budget.RequireCompleted().AsInt()==4950,"budget resumption");
-                byte[] image=program.SaveImage();
                 Require(image.Length>0,"typed image export");
                 long before=NeoCore.Unity.Resources.AllocationStat(2);
                 for(int i=0;i<80;++i) DropTemporary(instance);
@@ -140,8 +140,19 @@ internal static class ManagedSmoke
                 retained.Dispose();
             }
         }
-        using(var program=NeoCore.Unity.Program.Compile("export int Value(){return 42;}","image.nc"))
-        using(var loaded=NeoCore.Unity.Program.LoadImage(program.SaveImage()))
+        using(var stream=new System.IO.MemoryStream())
+        {
+            NeoCore.Unity.Program.CompileImageToStream("export int Value(){return 43;}",stream,"stream.nc");
+            stream.Position=0;
+            using(var loaded=NeoCore.Unity.Program.LoadImageFromStream(stream,stream.Length))
+            using(var instance=loaded.CreateInstance())
+                Require(instance.Call("Value").RequireCompleted().AsInt()==43,"typed stream image roundtrip");
+            bool over=false;
+            try { NeoCore.Unity.Program.LoadImageFromStream(stream,(long)uint.MaxValue+1); }
+            catch(ArgumentOutOfRangeException) { over=true; }
+            Require(over,"oversized stream rejected before allocation");
+        }
+        using(var loaded=NeoCore.Unity.Program.LoadImage(NeoCore.Unity.Program.CompileImage("export int Value(){return 42;}","image.nc")))
         using(var instance=loaded.CreateInstance()) Require(instance.Call("Value").RequireCompleted().AsInt()==42,"typed image roundtrip");
         string printed=null;
         Diagnostics.SetLogSink(text=>printed=text,null);

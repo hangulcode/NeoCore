@@ -248,13 +248,14 @@ void Contracts(bool debug)
     {
         Fixture host;
         NeoCore::Error error;
-        auto program = NeoCore::Program::Compile("export int Probe(){int v=1;Host.TryGetInt(\"alpha\",out v);return v;}",
+        const std::string imageSource = "export int Probe(){int v=1;Host.TryGetInt(\"alpha\",out v);return v;}";
+        auto program = NeoCore::Program::Compile(imageSource,
             *host.bindings, error, "host_out_image.nc", debug);
         Check(bool(program), "compile image program: " + error.message);
         if (program)
         {
             std::vector<std::uint8_t> image;
-            Check(program->SaveImage(image, error), "save image: " + error.message);
+            Check(NeoCore::Program::CompileImage(imageSource, *host.bindings, image, error, "host_out_image.nc", debug), "save image: " + error.message);
             auto loaded = NeoCore::Program::LoadImage(image, *host.bindings, error);
             Check(bool(loaded), "load image with the same host contract: " + error.message);
             if (loaded) { const NeoCore::Result result = loaded->Call("Probe"); Check(result.ok() && result.value.asInt() == 7, "image host out result: " + result.error.message); }

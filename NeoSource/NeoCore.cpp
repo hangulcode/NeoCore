@@ -139,8 +139,8 @@ struct Program::Impl : NeoCoreBackend::ValueDomain
     std::string sourceName;
     bool includeDebugInfo = false;
     void FinishSourceMappings();
+    bool CompileBackend(Error& error, bool emitAsm, std::vector<std::uint8_t>* bytecode);
     std::vector<CompileDiagnostic> warnings;
-    std::vector<std::uint8_t> imageBytecode;
     NeoScript::IRuntime* runtime = nullptr;
     NeoScript::ProgramHandle program;
     std::shared_ptr<HostRuntime> host;
@@ -288,7 +288,7 @@ std::unique_ptr<Program> Runtime::LoadImage(const std::vector<std::uint8_t>& ima
     if (impl_->executing) { error.message = "cannot load an image while the runtime is executing"; return std::unique_ptr<Program>(); }
     if (options.httpTransport && options.httpTransport != impl_->httpTransport)
     { error.message = "HTTP transport is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
-    return Program::LoadImageImpl(image, error, impl_, options);
+    return Program::LoadImageImpl(image.data(), image.size(), error, impl_, options);
 }
 Instance* Runtime::FindInstance(std::uint64_t id) const
 {
@@ -598,11 +598,54 @@ bool Program::CompileImage(const std::string& source, std::vector<std::uint8_t>&
     const std::string& sourceName, bool debug, const CompileOptions& options)
 {
     image.clear();
-    auto runtime = Runtime::Create(error);
-    if (!runtime) return false;
-    auto checked = PrepareSource(source, error, sourceName, debug, runtime->impl_, options, nullptr, nullptr);
-    if (!checked) return false;
-    return Program(std::move(checked)).SaveImage(image, error);
+    auto runtime = Runtime::Create(error, options);
+    return runtime && runtime->CompileImage(source, image, error, sourceName, debug, options);
+}
+
+bool Program::CompileImage(const std::string& source, const HostBindings& bindings,
+    std::vector<std::uint8_t>& image, Error& error, const std::string& sourceName, bool debug, const CompileOptions& options)
+{
+    image.clear();
+    auto runtime = Runtime::Create(bindings, error, options);
+    return runtime && runtime->CompileImage(source, image, error, sourceName, debug, options);
+}
+
+bool Program::Impl::CompileBackend(Error& error, bool emitAsm, std::vector<std::uint8_t>* bytecode)
+{
+    NeoScript::CompileDesc desc;
+    const auto& stream = checked.typedIR.stream;
+    if (stream) stream->text.swap(checked.loweredSource);
+    desc.source = stream ? stream->text : checked.loweredSource;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    desc.sourceName = sourceName;
+    desc.includeDebugInfo = includeDebugInfo;
+    desc.emitAsm = emitAsm;
+    std::vector<NeoScript::DebugSourceLine> debugLines;
+    if (includeDebugInfo)
+    {
+        if (!BuildDebugSources(&debugLines, bytecode ? nullptr : &warnings, error)) return false;
+        desc.debugSourceLines = debugLines;
+    }
+    std::string().swap(bundle.source);
+    NeoScript::Error failure;
+    if (bytecode) failure = runtime->CompileToBytecode(desc, *bytecode);
+    else
+    {
+        auto result = runtime->Compile(desc);
+        program = result.program;
+        failure = std::move(result.error);
+    }
+    checked.typedIR = TypedIR();
+    std::string().swap(checked.loweredSource);
+    if (!failure.ok() || (!bytecode && !program))
+    {
+        error = TranslateError(failure, sourceName);
+        bundle.Translate(error);
+        if (error.ok()) error = BackendError("backend compilation failed");
+        return false;
+    }
+    return true;
 }
 
 std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& error,
@@ -610,36 +653,7 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
     const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings)
 {
     auto impl = PrepareSource(source, error, sourceName, debug, runtime, options, privateEntrySource, unusedWarnings);
-    if (!impl) return {};
-    NeoScript::CompileDesc desc;
-    const auto& stream = impl->checked.typedIR.stream;
-    if (stream) stream->text.swap(impl->checked.loweredSource);
-    desc.source = stream ? stream->text : impl->checked.loweredSource;
-    desc.coreIntrinsicPrefix = impl->checked.backendIntrinsicPrefix;
-    desc.coreTypedIR = &impl->checked.typedIR;
-    desc.sourceName = sourceName;
-    desc.includeDebugInfo = debug;
-    desc.emitAsm = options.emitAsm;
-    std::vector<NeoScript::DebugSourceLine> debugLines;
-    if (debug)
-    {
-        if (!impl->BuildDebugSources(&debugLines, &impl->warnings, error)) return std::unique_ptr<Program>();
-        desc.debugSourceLines = debugLines;
-    }
-    // 원본 문자열은 디버그 줄 표 작성까지 사용한다. 실행과 이미지 저장에는 최종 바이트코드만 필요하다.
-    std::string().swap(impl->bundle.source);
-    desc.generatedBytecode = &impl->imageBytecode;
-    NeoScript::CompileResult compiled = impl->runtime->Compile(desc);
-    impl->checked.typedIR = TypedIR();
-    std::string().swap(impl->checked.loweredSource);
-    impl->program = compiled.program;
-    if (!impl->program || !compiled.error.ok())
-    {
-        error = TranslateError(compiled.error, sourceName);
-        impl->bundle.Translate(error);
-        if (error.ok()) error = impl->BackendError("backend compilation failed");
-        return std::unique_ptr<Program>();
-    }
+    if (!impl || !impl->CompileBackend(error, options.emitAsm, nullptr)) return {};
     if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->bundle.sourceFiles, impl->bundle))
     {
         error.sourceName = sourceName;
@@ -666,48 +680,24 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
     return result;
 }
 
-bool Program::SaveImage(std::vector<std::uint8_t>& image, Error& error) const
+bool Runtime::CompileImage(const std::string& source, std::vector<std::uint8_t>& image, Error& error,
+    const std::string& sourceName, bool debug, const CompileOptions& options)
 {
     image.clear();
     error = Error();
-    error.sourceName = impl_->sourceName;
-    if (impl_->runtimeState->executing) { error.message = "cannot save an image while the runtime is executing"; return false; }
-    if (impl_->imageBytecode.empty())
-    {
-        // 정적 검사 결과의 IR에서 저장용 코드를 만든다. 로드할 때 소스나 파서를 다시 실행하지 않는다.
-        NeoScript::CompileDesc desc;
-        const auto& stream = impl_->checked.typedIR.stream;
-        if (stream) stream->text.swap(impl_->checked.loweredSource);
-        desc.source = stream ? stream->text : impl_->checked.loweredSource;
-        desc.coreIntrinsicPrefix = impl_->checked.backendIntrinsicPrefix;
-        desc.coreTypedIR = &impl_->checked.typedIR;
-        desc.sourceName = impl_->sourceName;
-        desc.includeDebugInfo = impl_->includeDebugInfo;
-        std::vector<NeoScript::DebugSourceLine> debugLines;
-        if (impl_->includeDebugInfo)
-        {
-            if (!impl_->BuildDebugSources(&debugLines, nullptr, error)) return false;
-            desc.debugSourceLines = debugLines;
-        }
-        const NeoScript::Error compiled = impl_->runtime->CompileToBytecode(desc, impl_->imageBytecode);
-        impl_->checked.typedIR = TypedIR();
-        std::string().swap(impl_->checked.loweredSource);
-        std::string().swap(impl_->bundle.source);
-        if (!compiled.ok())
-        {
-            error = TranslateError(compiled, impl_->sourceName);
-            impl_->bundle.Translate(error);
-            return false;
-        }
-        impl_->FinishSourceMappings();
-    }
+    error.sourceName = sourceName;
+    if (impl_->executing) { error.message = "cannot compile while the runtime is executing"; return false; }
+    if (options.httpTransport && options.httpTransport != impl_->httpTransport)
+    { error.message = "HTTP transport is fixed when the runtime is created"; return false; }
+    auto prepared = Program::PrepareSource(source, error, sourceName, debug, impl_, options, nullptr, nullptr);
     Image::Data data;
-    data.checked = impl_->checked;
-    data.bundle = impl_->bundle;
-    data.sourceName = impl_->sourceName;
-    data.debug = impl_->includeDebugInfo;
-    data.bytecode = impl_->imageBytecode;
-    return Image::Write(data, impl_->host ? &impl_->host->Schema() : nullptr, image, error);
+    if (!prepared || !prepared->CompileBackend(error, options.emitAsm, &data.bytecode)) return false;
+    prepared->FinishSourceMappings();
+    data.checked = std::move(prepared->checked);
+    data.bundle = std::move(prepared->bundle);
+    data.sourceName = sourceName;
+    data.debug = debug;
+    return Image::Write(data, prepared->host ? &prepared->host->Schema() : nullptr, image, error);
 }
 
 std::unique_ptr<Program> Program::LoadImage(const std::vector<std::uint8_t>& image,
@@ -720,16 +710,23 @@ std::unique_ptr<Program> Program::LoadImage(const std::vector<std::uint8_t>& ima
 std::unique_ptr<Program> Program::LoadImage(const std::vector<std::uint8_t>& image,
     const HostBindings& bindings, Error& error, const CompileOptions& options)
 {
-    std::unique_ptr<Runtime> runtime = Runtime::Create(bindings, error, options);
-    return runtime ? runtime->LoadImage(image, error, options) : std::unique_ptr<Program>();
+    return LoadImage(image.data(), image.size(), bindings, error, options);
 }
 
-std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>& image,
+std::unique_ptr<Program> Program::LoadImage(const std::uint8_t* bytes, std::size_t length,
+    const HostBindings& bindings, Error& error, const CompileOptions& options)
+{
+    auto runtime = Runtime::Create(bindings, error, options);
+    return runtime ? LoadImageImpl(bytes, length, error, runtime->impl_, options) : std::unique_ptr<Program>();
+}
+
+std::unique_ptr<Program> Program::LoadImageImpl(const std::uint8_t* bytes, std::size_t length,
     Error& error, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options)
 {
     error = Error();
     Image::Data data;
-    if (!Image::Read(image, runtime->host ? &runtime->host->Schema() : nullptr, data, error)) return std::unique_ptr<Program>();
+    Image::BytecodeView code;
+    if (!Image::Read(bytes, length, runtime->host ? &runtime->host->Schema() : nullptr, data, error, &code)) return std::unique_ptr<Program>();
     if (runtime->host && data.checked.hostPrefix != "$neocore_host_")
     { error.message = "NeoCore host image has an incompatible binding prefix"; return std::unique_ptr<Program>(); }
     std::shared_ptr<Impl> impl(new Impl());
@@ -748,10 +745,9 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::vector<std::uint8_t>&
     impl->bundle = std::move(data.bundle);
     impl->sourceName = std::move(data.sourceName);
     impl->includeDebugInfo = data.debug;
-    impl->imageBytecode = std::move(data.bytecode);
     NeoScript::Error backendError;
     impl->program = impl->runtime->LoadProgram(
-        NeoScript::Span<const std::uint8_t>(impl->imageBytecode.data(), impl->imageBytecode.size()), &backendError);
+        NeoScript::Span<const std::uint8_t>(code.data, code.size), &backendError);
     if (!impl->program || !backendError.ok())
     {
         error = TranslateError(backendError, impl->sourceName);

@@ -20,6 +20,18 @@ struct Data
 };
 
 bool Write(const Data& data, const HostSchema* schema, std::vector<std::uint8_t>& image, Error& error);
-bool Read(const std::vector<std::uint8_t>& image, const HostSchema* schema, Data& data, Error& error);
+// 동기 로드 동안만 호출자의 이미지 버퍼를 빌린다. 도구에서 수정할 때는 Data가 사본을 갖는다.
+struct BytecodeView
+{
+    const std::uint8_t* data = nullptr;
+    std::size_t size = 0;
+};
+bool Read(const std::uint8_t* bytes, std::size_t length, const HostSchema* schema, Data& data, Error& error,
+    BytecodeView* view = nullptr);
+inline bool Read(const std::vector<std::uint8_t>& image, const HostSchema* schema, Data& data, Error& error,
+    BytecodeView* view = nullptr)
+{
+    return Read(image.data(), image.size(), schema, data, error, view);
+}
 }
 }

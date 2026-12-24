@@ -2938,7 +2938,7 @@ void NeoVMSystem::ProgramRelease(CNeoVMProgram* pProgram)
 		pProgram->Release();
 }
 
-CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param, std::vector<uint8_t>* bytecode)
+CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param)
 {
 	CNArchive ar;
 	if (NeoVMSystem::Compile(ar, param) == false)
@@ -2949,11 +2949,6 @@ CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param, std:
 	if (param.putASM)
 		printf("\x1b[32m" "Compile Success. Code : %d bytes !!" "\x1b[0m" "\n", ar.GetBufferOffset());
 
-	if (bytecode)
-	{
-		const auto* bytes = static_cast<const uint8_t*>(ar.GetData());
-		bytecode->assign(bytes, bytes + ar.GetBufferOffset());
-	}
 	CNeoVMProgram* program = CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err);
 	return program;
 }

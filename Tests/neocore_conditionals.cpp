@@ -36,7 +36,7 @@ void Value(const char* source, const NeoCore::Scalar& expected, bool debug)
         if (image == 0)
         {
             std::vector<std::uint8_t> bytes;
-            Check(program->SaveImage(bytes, error), "save image: " + error.message);
+            Check(NeoCore::Program::CompileImage(source, bytes, error, "conditional.nc", debug), "save image: " + error.message);
             program = NeoCore::Program::LoadImage(bytes, error);
             Check(bool(program), "load image: " + error.message);
             if (!program) return;

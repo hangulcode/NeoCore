@@ -137,9 +137,10 @@ void Images(bool debug)
     NeoCore::Error error;
     auto runtime = NeoCore::Runtime::Create(error);
     Check(runtime && error.ok(), "image runtime");
-    auto original = Compile(*runtime, "int n=3;export int Step(){n+=1;return n;}", debug, "image-source.nc");
+    const std::string originalSource = "int n=3;export int Step(){n+=1;return n;}";
+    auto original = Compile(*runtime, originalSource, debug, "image-source.nc");
     std::vector<std::uint8_t> bytes;
-    Check(original->SaveImage(bytes, error), "save typed image: " + error.message);
+    Check(runtime->CompileImage(originalSource, bytes, error, "image-source.nc", debug), "save typed image: " + error.message);
     auto loaded = runtime->LoadImage(bytes, error);
     Check(loaded && error.ok() && Backend(*original) == Backend(*loaded), "source and image share backend");
     Integer(original->Call("Step"), 4, "original image state");
@@ -162,12 +163,13 @@ void TransportContract(bool debug)
     fixed.httpTransport.reset(new Transport()); same.httpTransport = fixed.httpTransport;
     different.httpTransport.reset(new Transport());
     auto runtime = NeoCore::Runtime::Create(error, fixed); Check(runtime && error.ok(), "fixed transport runtime");
-    auto program = runtime->Compile("export int Value(){return 42;}", error, "transport.nc", debug, same);
+    const std::string programSource = "export int Value(){return 42;}";
+    auto program = runtime->Compile(programSource, error, "transport.nc", debug, same);
     Check(program && error.ok(), "same transport is accepted for compile");
     auto inherited = Compile(*runtime, "export int Value(){return 43;}", debug);
     Check(!runtime->Compile("export int Value(){return 0;}", error, "wrong-transport.nc", debug, different) && !error.ok(),
         "compile cannot replace runtime transport");
-    std::vector<std::uint8_t> image; Check(program->SaveImage(image, error), "transport contract image");
+    std::vector<std::uint8_t> image; Check(runtime->CompileImage(programSource, image, error, "transport.nc", debug, same), "transport contract image");
     Check(!runtime->LoadImage(image, error, different) && !error.ok(), "image load cannot replace runtime transport");
     auto sameImage = runtime->LoadImage(image, error, same); Check(sameImage && error.ok(), "same transport accepted for image");
     auto inheritedImage = runtime->LoadImage(image, error); Check(inheritedImage && error.ok(), "null transport inherits fixed service");
@@ -246,8 +248,9 @@ void HostInstances(bool debug)
     Host host; NeoCore::Error error;
     auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
     Check(runtime && error.ok(), "runtime copies host bindings"); host.runtime = runtime.get();
+    const std::string firstSource = "export int Read(){return Host.Value;}export int Add(int x){return Host.Add(x);}export int Owner(){return Host.Owner();}export int Bounce(){return Host.Bounce();}export int Local(){return 101;}";
     auto first = Compile(*runtime,
-        "export int Read(){return Host.Value;}export int Add(int x){return Host.Add(x);}export int Owner(){return Host.Owner();}export int Bounce(){return Host.Bounce();}export int Local(){return 101;}", debug);
+        firstSource, debug);
     auto second = Compile(*runtime,
         "export int Read(){return Host.Value+1000;}export int Add(int x){return Host.Add(x)+1000;}export int Owner(){return Host.Owner();}export int Local(){return 202;}", debug);
     auto a = Instance(*first); auto peer = Instance(*first); auto b = Instance(*second);
@@ -260,7 +263,7 @@ void HostInstances(bool debug)
     Integer(a->Call("Add", {NeoCore::Scalar::Int(3)}), 13, "argument plan registered once");
     Integer(b->Call("Add", {NeoCore::Scalar::Int(4)}), 1024, "second program argument plan intact");
     host.nested = b.get(); Integer(a->Call("Bounce"), 101, "nested callbacks preserve caller program"); host.nested = nullptr;
-    std::vector<std::uint8_t> image; Check(first->SaveImage(image, error), "save host image");
+    std::vector<std::uint8_t> image; Check(runtime->CompileImage(firstSource, image, error, "shared.nc", debug), "save host image");
     auto loaded = runtime->LoadImage(image, error); Check(loaded && error.ok(), "load host image in fixed schema runtime");
     Integer(loaded->Call("Add", {NeoCore::Scalar::Int(1)}), 14, "image reuses host registration without rebuilding plans");
     const auto removed = peer->Id(); peer.reset(); Check(!runtime->FindInstance(removed), "callback owner lookup expires");
@@ -276,22 +279,23 @@ void ActiveRuntimeGuards(bool debug)
     auto runtime = NeoCore::Runtime::Create(*host.bindings, error); Check(runtime && error.ok(), "active guard runtime");
     host.runtime = runtime.get();
     auto outer = Compile(*runtime, "export int Guard(){return Host.Guard();}", debug);
-    auto peer = Compile(*runtime, "export int Value(){return 42;}", debug);
-    std::vector<std::uint8_t> image; Check(peer->SaveImage(image, error), "prepare guard image");
+    const std::string peerSource = "export int Value(){return 42;}";
+    auto peer = Compile(*runtime, peerSource, debug);
+    std::vector<std::uint8_t> image; Check(runtime->CompileImage(peerSource, image, error, "shared.nc", debug), "prepare guard image");
     host.guarded = [&](NeoCore::HostCall& call) {
         NeoCore::Error rejected;
         Check(!runtime->Compile("export int New(){return 7;}", rejected) && !rejected.ok(), "compile during callback rejected");
         Check(!runtime->LoadImage(image, rejected) && !rejected.ok(), "image load during callback rejected");
         std::vector<std::uint8_t> pending;
-        Check(!outer->SaveImage(pending, rejected) && !rejected.ok(), "active program image save rejected");
-        Check(!peer->SaveImage(pending, rejected) && !rejected.ok(), "idle peer image save rejected while runtime executes");
+        Check(!runtime->CompileImage("void F(){}", pending, rejected) && !rejected.ok(), "active program image compilation rejected");
+        Check(!runtime->CompileImage(peerSource, pending, rejected) && !rejected.ok(), "idle peer image compilation rejected while runtime executes");
         Integer(peer->Call("Value"), 42, "existing peer can still execute reentrantly");
         call.ReturnInt(9);
     };
     Integer(outer->Call("Guard"), 9, "guard failures do not poison callback");
     auto next = Compile(*runtime, "export int Value(){return 43;}", debug);
     auto loaded = runtime->LoadImage(image, error); Check(loaded && error.ok(), "image load works after callback");
-    Check(outer->SaveImage(image, error), "image save works after callback");
+    Check(runtime->CompileImage("export int Guard(){return Host.Guard();}", image, error, "shared.nc", debug), "image compilation works after callback");
     Integer(next->Call("Value"), 43, "compile works after callback");
 }
 

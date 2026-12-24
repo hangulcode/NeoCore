@@ -170,8 +170,7 @@ static void CheckStringConcatenation(bool debug)
     NeoScript::AllocStats before;
     NeoScript::GetAllocStats(before);
     Error error;
-    auto program = Program::Compile(
-        "string saved;\n"
+    const std::string imageSource = "string saved;\n"
         "export string Pair(string a,string b){return a..b;}\n"
         "export string ReplaceLeft(string a,string b){string alias=a;a=a..b;return alias..\"|\"..a;}\n"
         "export string ReplaceRight(string a,string b){string alias=b;b=a..b;return alias..\"|\"..b;}\n"
@@ -200,12 +199,14 @@ static void CheckStringConcatenation(bool debug)
         "export string JoinNull(string x){return \"v\"..string(x);}\n"
         "int number;string Bump(){number=7;return \"R\";}\n"
         "export string ScalarOrder(){number=1;return string(number)..Bump();}\n"
-        "export string ImplicitScalarOrder(){number=1;return number..Bump();}\n",
+        "export string ImplicitScalarOrder(){number=1;return number..Bump();}\n";
+    auto program = Program::Compile(
+        imageSource,
         error, "string-concat.nc", debug);
     Check(bool(program), "string concatenation compile: " + error.message);
     if (!program) return;
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save string concatenation image");
+    Check(Program::CompileImage(imageSource, image, error, "string-concat.nc", debug), "save string concatenation image");
     const std::string values[] = {
         "", "item", std::string(15, 'x'), std::string(16, 'y'), std::string(4096, 'z'),
         u8"한글🙂", std::string("a\0b", 3), std::string("\xe2", 1), std::string("\x82\xac", 2)

@@ -227,15 +227,16 @@ void BindingsAndImages(bool debug)
     const char* invalid = "Host.Value=\"wrong\";";
     Program rejected(NcCompileWithOptions(invalid, Length(invalid), "invalid.nc", 10, debug, options.get(), &rejectedRaw), &NcProgramDestroy);
     Rejected(rejectedRaw, "host property type rejected during compile"); Check(!rejected, "invalid host access has no executable");
-    Program program = Compile(
+    const char* source =
         "export int Run(){Host.Value += 2;return Host.Invoke(fn()->int {return Host.Value;});}\n"
-        "export list<int> Echo(){list<int> values=[8,9];return Host.Echo(values);}\n", debug, options.get());
+        "export list<int> Echo(){list<int> values=[8,9];return Host.Echo(values);}\n";
+    Program program = Compile(source, debug, options.get());
     Instance instance = Create(program.get()); host.instance = instance.get();
     Int(Call(instance.get(), "Run"), 42, "nested callback and active guards");
     Int(NcCallFunction(instance.get(), host.saved.get(), 0, -1, 0), 42, "callback survives native return");
     Value list = Capture(Call(instance.get(), "Echo"), NC_LIST, "host collection return");
     Int(NcValueAt(list.get(), 1), 9, "host collection contents");
-    NcResult* raw = 0; Bytes image(NcSaveImage(program.get(), &raw), &NcBytesDestroy);
+    NcResult* raw = 0; Bytes image(NcCompileImage(source, Length(source), "integration.nc", 14, debug, options.get(), &raw), &NcBytesDestroy);
     Result saved(raw, &NcResultDestroy); Status(saved.get(), NC_COMPLETED, "save C image");
     uint64_t size = 0; const uint8_t* data = NcBytesData(image.get(), &size);
     Check(data && size > 24, "owned image bytes");

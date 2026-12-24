@@ -19,12 +19,13 @@ void Test(bool image, bool debug) {
         return true;
     };
     NeoCore::Error error;
-    auto program = NeoCore::Program::Compile("import leaf;\nexport int Root(){\n return leaf.Middle();\n}\n"
-        "export int Recovery(){return 1;}\n", error, "root.nc", debug, options);
+    const std::string imageSource = "import leaf;\nexport int Root(){\n return leaf.Middle();\n}\n"
+        "export int Recovery(){return 1;}\n";
+    auto program = NeoCore::Program::Compile(imageSource, error, "root.nc", debug, options);
     Require(program != nullptr, "compile: " + error.message);
     if (image) {
         std::vector<std::uint8_t> bytes;
-        Require(program->SaveImage(bytes,error), "save image");
+        Require(NeoCore::Program::CompileImage(imageSource, bytes, error, "root.nc", debug, options), "save image");
         program = NeoCore::Program::LoadImage(bytes,error);
         Require(program != nullptr, "load image: " + error.message);
     }

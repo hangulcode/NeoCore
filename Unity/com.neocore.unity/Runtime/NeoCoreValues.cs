@@ -1,4 +1,5 @@
 ﻿using System;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -252,17 +253,53 @@ namespace NeoCore.Unity
         }
         public void SetEmptyPageHoldSeconds(float seconds) { RequireAlive(); Native.NcProgramSetEmptyPageHoldSeconds(handle, seconds); }
         public void SetTrimPagesPerCall(int pages) { RequireAlive(); Native.NcProgramSetTrimPagesPerCall(handle, pages); }
-        public byte[] SaveImage()
+        public static byte[] CompileImage(string source, string sourceName = "source.nc", bool debug = true, CompileOptions options = null)
         {
-            RequireAlive();
+            return CompileImageCore(source, sourceName, debug, options, null);
+        }
+
+        public static void CompileImageToStream(string source, Stream destination, string sourceName = "source.nc",
+            bool debug = true, CompileOptions options = null)
+        {
+            if (destination == null) throw new ArgumentNullException(nameof(destination));
+            if (!destination.CanWrite) throw new ArgumentException("Image stream is not writable", nameof(destination));
+            CompileImageCore(source, sourceName, debug, options, destination);
+        }
+
+        private const int ImageChunkSize = 64 * 1024;
+
+        private static byte[] CompileImageCore(string source, string sourceName, bool debug, CompileOptions options, Stream destination)
+        {
+            Resources.Drain();
+            Native.CheckVersion();
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (sourceName == null) throw new ArgumentNullException(nameof(sourceName));
+            byte[] input = Encoding.UTF8.GetBytes(source);
+            byte[] name = Encoding.UTF8.GetBytes(sourceName);
             IntPtr result;
-            IntPtr image = Native.NcSaveImage(handle, out result);
+            IntPtr image = Native.NcCompileImage(input, checked((uint)input.Length), name, checked((uint)name.Length),
+                debug ? 1 : 0, options == null ? IntPtr.Zero : options.Handle, out result);
             try
             {
                 Result.Take(result).RequireCompleted();
-                if (image == IntPtr.Zero) throw new InvalidOperationException("Image save failed");
+                if (image == IntPtr.Zero) throw new InvalidOperationException("Image compilation failed");
                 ulong length;
                 IntPtr data = Native.NcBytesData(image, out length);
+                if (destination != null)
+                {
+                    byte[] chunk = new byte[ImageChunkSize];
+                    long size = checked((long)length);
+                    for (long offset = 0; offset < size; )
+                    {
+                        int count = (int)Math.Min(size - offset, chunk.Length);
+                        Marshal.Copy(new IntPtr(data.ToInt64() + offset), chunk, 0, count);
+                        destination.Write(chunk, 0, count);
+                        offset += count;
+                    }
+                    return null;
+                }
+                if (length > int.MaxValue)
+                    throw new InvalidOperationException("Use CompileImageToStream for images larger than Int32.MaxValue");
                 byte[] bytes = new byte[checked((int)length)];
                 if (bytes.Length != 0) Marshal.Copy(data, bytes, 0, bytes.Length);
                 return bytes;
@@ -276,6 +313,39 @@ namespace NeoCore.Unity
             if (bytes == null) throw new ArgumentNullException(nameof(bytes));
             IntPtr result;
             IntPtr program = Native.NcLoadImage(bytes, checked((ulong)bytes.LongLength), options == null ? IntPtr.Zero : options.Handle, out result);
+            return FinishImageLoad(program, result);
+        }
+
+        public static Program LoadImageFromStream(Stream source, long length, CompileOptions options = null)
+        {
+            Resources.Drain();
+            Native.CheckVersion();
+            if (source == null) throw new ArgumentNullException(nameof(source));
+            if (!source.CanRead) throw new ArgumentException("Image stream is not readable", nameof(source));
+            if (length <= 0 || length > uint.MaxValue) throw new ArgumentOutOfRangeException(nameof(length));
+            if (IntPtr.Size < 8 && length > int.MaxValue)
+                throw new PlatformNotSupportedException("Large images require a 64-bit process");
+            IntPtr data = Marshal.AllocHGlobal(new IntPtr(length));
+            try
+            {
+                byte[] chunk = new byte[ImageChunkSize];
+                for (long offset = 0; offset < length; )
+                {
+                    int count = source.Read(chunk, 0, (int)Math.Min(length - offset, chunk.Length));
+                    if (count <= 0) throw new EndOfStreamException("Incomplete NeoCore image");
+                    Marshal.Copy(chunk, 0, new IntPtr(data.ToInt64() + offset), count);
+                    offset += count;
+                }
+                IntPtr result;
+                IntPtr program = Native.NcLoadImagePointer(data, (ulong)length,
+                    options == null ? IntPtr.Zero : options.Handle, out result);
+                return FinishImageLoad(program, result);
+            }
+            finally { Marshal.FreeHGlobal(data); }
+        }
+
+        private static Program FinishImageLoad(IntPtr program, IntPtr result)
+        {
             try
             {
                 Result.Take(result).RequireCompleted();

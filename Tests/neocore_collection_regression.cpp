@@ -363,7 +363,7 @@ static void CheckOperatorDiagnostics(bool debug)
         Check(bool(program), "compile " + method + ": " + error.message);
         if (!program) continue;
         std::vector<std::uint8_t> bytes;
-        Check(program->SaveImage(bytes, error), "save " + method + ": " + error.message);
+        Check(Program::CompileImage(source, bytes, error, "methods.nc", debug), "save " + method + ": " + error.message);
         for (int image = 0; image != 2; ++image)
         {
             if (image) program = Program::LoadImage(bytes, error);
@@ -526,7 +526,7 @@ export int Probe(){
         Check(bool(program), "compile direct collection operation: " + error.message);
         if (!program) continue;
         std::vector<std::uint8_t> bytes;
-        Check(program->SaveImage(bytes, error), "save collection helper names");
+        Check(Program::CompileImage(source, bytes, error, "direct.nc", debug), "save collection helper names");
         for (int image = 0; image < 2; ++image)
         {
             if (image) program = Program::LoadImage(bytes, error);
@@ -577,7 +577,7 @@ export int ConsumedLocalSnapshot(){list<int> a=[0];int value=5;int result=(a[0]=
     Check(bool(program),"assignment order compile: "+error.message);
     if(!program) return;
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image,error),"assignment order image: "+error.message);
+    Check(NeoCore::Program::CompileImage(source, image, error, "collection-order.nc", debug),"assignment order image: "+error.message);
     for(int pass=0;pass<2;++pass)
     {
         if(pass) program=NeoCore::Program::LoadImage(image,error);
@@ -690,12 +690,13 @@ static void CheckTryGet(bool debug)
             : "public int Read(){map<int,int> m={1:7};int out=0;m.try_get(1,out out);return out;}";
         return true;
     };
-    auto program=NeoCore::Program::Compile("import helper as h;import vars as v;export int Probe(){map<int,int> m={1:9};m.try_get(1,out h.target);return h.Read()+v.Read()+h.target;}",error,"try-get-entry.nc",debug,options);
+    const std::string imageSource = "import helper as h;import vars as v;export int Probe(){map<int,int> m={1:9};m.try_get(1,out h.target);return h.Read()+v.Read()+h.target;}";
+    auto program=NeoCore::Program::Compile(imageSource,error,"try-get-entry.nc",debug,options);
     Check(bool(program),"try_get imported module compile: "+error.message);
     if(program)
     {
         std::vector<std::uint8_t> bytes;
-        Check(program->SaveImage(bytes,error),"try_get image save: "+error.message);
+        Check(NeoCore::Program::CompileImage(imageSource, bytes, error, "try-get-entry.nc", debug, options),"try_get image save: "+error.message);
         auto loaded=NeoCore::Program::LoadImage(bytes,error);
         Check(bool(loaded),"try_get image load: "+error.message);
         if(loaded){const auto result=loaded->Call("Probe");Check(result.ok()&&result.value.asInt()==25,"try_get imported module image result: "+result.error.message);}

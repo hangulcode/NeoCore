@@ -343,7 +343,7 @@ void ImageContracts(bool debug)
     auto program = original.Compile(Source(), debug);
     Error error;
     std::vector<std::uint8_t> image;
-    Check(program->SaveImage(image, error), "save image with event contract: " + error.message);
+    Check(original.runtime->CompileImage(Source(), image, error, "host_events.nc", debug), "save image with event contract: " + error.message);
     Host matching;
     auto loaded = matching.runtime->LoadImage(image, error);
     Check(loaded && error.ok(), "load image against identical event contract: " + error.message);

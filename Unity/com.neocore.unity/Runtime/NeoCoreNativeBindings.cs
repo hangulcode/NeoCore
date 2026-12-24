@@ -6,7 +6,7 @@ namespace NeoCore.Unity
     internal static partial class Native
     {
         internal static void CheckVersion()
-        { if(NcGetAbiVersion()!=5) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
+        { if(NcGetAbiVersion()!=6) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
         [StructLayout(LayoutKind.Sequential)] internal struct Field { internal IntPtr Name; internal uint Length; internal uint Type; }
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint NcGetAbiVersion();
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcFindFunction(IntPtr program, byte[] name, uint length);
@@ -92,7 +92,9 @@ namespace NeoCore.Unity
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcCallFunction(IntPtr instance, IntPtr function, IntPtr arguments, int timeoutMs, uint instructionBudget);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcReadGlobal(IntPtr instance, byte[] name, uint length);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcWriteGlobal(IntPtr instance, byte[] name, uint length, IntPtr value);
-        [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcSaveImage(IntPtr program, out IntPtr result);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcCompileImage(byte[] source, uint sourceLength, byte[] sourceName, uint nameLength, int debug, IntPtr options, out IntPtr result);
+        [DllImport(Library, EntryPoint = "NcLoadImage", CallingConvention = Convention)]
+        internal static extern IntPtr NcLoadImagePointer(IntPtr bytes, ulong length, IntPtr options, out IntPtr result);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcLoadImage(byte[] bytes, ulong length, IntPtr options, out IntPtr result);
         [DllImport(Library, CallingConvention = Convention)] internal static extern void NcBytesDestroy(IntPtr bytes);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcOptionsCreate();

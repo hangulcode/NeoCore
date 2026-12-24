@@ -53,9 +53,10 @@ void Images(bool debug)
     Check(bool(analyzed) && error.ok() && error.diagnostics.empty(), "analyzed image compilation: " + error.message);
     Check(warnings.size() == 2 && Has(warnings, "unused global variable 'unused'") && Has(warnings, "unused constant 'DEAD'"), "separate warning output");
     if (!regular || !analyzed) return;
-    std::vector<std::uint8_t> a, b;
-    Check(regular->SaveImage(a, error) && analyzed->SaveImage(b, error) && a == b,
-        "serialized bytecode identical with warnings off/on");
+    std::vector<std::uint8_t> image;
+    Check(Program::CompileImage(source, image, error, "image.nc", debug, options), "compile with unused declarations");
+    auto loaded = Program::LoadImage(image, error);
+    Check(loaded && loaded->Call("Probe").value.asInt() == 1, "image keeps unused initializer side effects");
     const auto before = regular->Call("Probe");
     const auto after = analyzed->Call("Probe");
     Check(before.ok() && after.ok() && before.value.asInt() == 1 && after.value.asInt() == 1,
