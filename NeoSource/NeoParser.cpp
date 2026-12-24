@@ -1081,6 +1081,19 @@ OperationCode TokenToOP(TK_TYPE tk, int& iPriority)
 	return tv._op;
 }
 
+// 진단의 위치는 호출자가 파일/줄/열로 출력하므로 메시지에는 이유만 담는다.
+static bool SetCompileErrorAt(CArchiveRdWC& ar, const char* message, int line, int column)
+{
+    if (ar.m_sErrorString.empty())
+    {
+        ar.m_sErrorString = message;
+        ar.m_errorLocation.sourceName = ar.m_sSourceName;
+        ar.m_errorLocation.line = line;
+        ar.m_errorLocation.column = column;
+    }
+    return false;
+}
+
 static bool ReadUnicodeEscape(CArchiveRdWC& ar, u16& value)
 {
 	value = 0;
@@ -1092,10 +1105,7 @@ static bool ReadUnicodeEscape(CArchiveRdWC& ar, u16& value)
 		else if (c >= 'A' && c <= 'F') digit = c - 'A' + 10;
 		else if (c >= 'a' && c <= 'f') digit = c - 'a' + 10;
 		else
-		{
-			SetCompileError(ar, "Error (%d, %d): invalid Unicode escape (expected four hex digits)", ar.CurLine(), ar.CurCol());
-			return false;
-		}
+			return SetCompileErrorAt(ar, "invalid Unicode escape (expected four hex digits)", ar.CurLine(), ar.CurCol());
 		value = static_cast<u16>((value << 4) | digit);
 	}
 	return true;
@@ -1146,16 +1156,10 @@ bool GetQuotationString(CArchiveRdWC& ar, std::string& str, u16 quote)
 				{
 					u16 second;
 					if (ar.GetData(true) != '\\' || ar.GetData(true) != 'u')
-					{
-						SetCompileError(ar, "Error (%d, %d): invalid Unicode escape (missing low surrogate)", ar.CurLine(), ar.CurCol());
-						return false;
-					}
+						return SetCompileErrorAt(ar, "invalid Unicode escape (missing low surrogate)", ar.CurLine(), ar.CurCol());
 					if (!ReadUnicodeEscape(ar, second)) return false;
 					if (second < 0xDC00 || second > 0xDFFF)
-					{
-						SetCompileError(ar, "Error (%d, %d): invalid Unicode escape (expected low surrogate)", ar.CurLine(), ar.CurCol());
-						return false;
-					}
+						return SetCompileErrorAt(ar, "invalid Unicode escape (expected low surrogate)", ar.CurLine(), ar.CurCol());
 					utf_string::UNICODE_UTF8_PAIR(first, second, str);
 				}
 				else
@@ -1163,10 +1167,7 @@ bool GetQuotationString(CArchiveRdWC& ar, std::string& str, u16 quote)
 					// Runtime string APIs use NUL-terminated text. Reject U+0000
 					// rather than compile a string that silently truncates later.
 					if (first == 0 || (first >= 0xDC00 && first <= 0xDFFF))
-					{
-						SetCompileError(ar, "Error (%d, %d): invalid Unicode escape (NUL or unpaired low surrogate)", ar.CurLine(), ar.CurCol());
-						return false;
-					}
+						return SetCompileErrorAt(ar, "invalid Unicode escape (NUL or unpaired low surrogate)", ar.CurLine(), ar.CurCol());
 					utf_string::UNICODE_UTF8_ONE(first, str);
 				}
 				continue;
@@ -1447,19 +1448,6 @@ TK_TYPE GetToken(CArchiveRdWC& ar, std::string& tk)
 	return (tk.size() != 0) ? TK_STRING : TK_NONE;
 }
 
-// 진단의 위치는 호출자가 파일/줄/열로 출력하므로 메시지에는 이유만 담는다.
-static bool SetLimitError(CArchiveRdWC& ar, const char* message, int line, int column)
-{
-    if (ar.m_sErrorString.empty())
-    {
-        ar.m_sErrorString = message;
-        ar.m_errorLocation.sourceName = ar.m_sSourceName;
-        ar.m_errorLocation.line = line;
-        ar.m_errorLocation.column = column;
-    }
-    return false;
-}
-
 static void ReportLimit(CArchiveRdWC& ar, const CompileLimitError& error)
 {
     if (ar.m_coreTypedIR)
@@ -1468,7 +1456,7 @@ static void ReportLimit(CArchiveRdWC& ar, const CompileLimitError& error)
         if (ar.m_expressionIndex < ir.NodeCount())
         {
             const auto& source = ir.Node(ar.m_expressionIndex).source;
-            SetLimitError(ar, error.what(), source.line, source.column);
+            SetCompileErrorAt(ar, error.what(), source.line, source.column);
             return;
         }
         // 제어문 끝에서 패치하는 점프도 문장을 시작한 키워드에 연결한다.
@@ -1478,11 +1466,11 @@ static void ReportLimit(CArchiveRdWC& ar, const CompileLimitError& error)
         if (it != ir.statements.begin())
         {
             --it;
-            SetLimitError(ar, error.what(), it->line, it->column);
+            SetCompileErrorAt(ar, error.what(), it->line, it->column);
             return;
         }
     }
-    SetLimitError(ar, error.what(), ar.CurLine(), ar.CurCol());
+    SetCompileErrorAt(ar, error.what(), ar.CurLine(), ar.CurCol());
 }
 
 struct ParserDepthGuard
@@ -3502,7 +3490,7 @@ class CoreIRValidator
     bool NestingLimit(std::size_t index)
     {
         const auto& source = ir_.Node(index).source;
-        return SetLimitError(ar_, "expression nesting exceeds the compiler limit of 128 levels", source.line, source.column);
+        return SetCompileErrorAt(ar_, "expression nesting exceeds the compiler limit of 128 levels", source.line, source.column);
     }
     bool Visit(std::size_t index, int depth)
     {

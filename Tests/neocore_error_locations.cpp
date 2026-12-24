@@ -571,6 +571,41 @@ void CheckSizeLimits()
         "jump in imported module: " + error.message);
 }
 
+void UnicodeEscapeDiagnostics()
+{
+    using namespace NeoCore;
+    const struct Case { const char* escape; int column; const char* reason; } cases[] = {
+        {"\\u0000", 14, "NUL or unpaired low surrogate"},
+        {"\\uDC00", 14, "NUL or unpaired low surrogate"},
+        {"\\uD800", 15, "missing low surrogate"},
+        {"\\uD800\\u0041", 20, "expected low surrogate"},
+        {"\\uGGxx", 11, "expected four hex digits"}
+    };
+    std::string source;
+    CompileOptions options;
+    options.moduleLoader = [&](const std::string&, const std::string&, ModuleSource& module, Error&) {
+        module.sourceName = "escapes.nc";
+        module.source = source;
+        return true;
+    };
+    for (const auto& test : cases)
+    {
+        source = std::string("\nprint(\"") + test.escape + "\");";
+        const std::string reason = std::string("invalid Unicode escape (") + test.reason + ")";
+        for (bool debug : {false, true})
+        {
+            Error error;
+            const auto program = Program::Compile(source, error, "main.nc", debug);
+            Check(!program && error.sourceName == "main.nc" && error.line == 2 && error.column == test.column &&
+                error.message == reason, "Unicode escape location is separate from the message: " + error.message);
+            std::vector<std::uint8_t> image;
+            const bool ok = Program::CompileImage("\n\nimport escapes;", image, error, "main.nc", debug, options);
+            Check(!ok && image.empty() && error.sourceName == "escapes.nc" && error.line == 2 && error.column == test.column &&
+                error.message == reason, "Unicode escape keeps the module location: " + error.message);
+        }
+    }
+}
+
 void ConstantDiagnostics()
 {
     using namespace NeoCore;
@@ -593,6 +628,7 @@ void ConstantDiagnostics()
 int main()
 {
     CheckSizeLimits();
+    UnicodeEscapeDiagnostics();
     CheckWideFunctionIds();
     RuntimeErrors(false); RuntimeErrors(true); SetNulls(false); SetNulls(true); ModuleErrors(); LargeModuleErrors(); ConstantDiagnostics();
     std::printf("NeoCore error locations: %d checks, %d failures\n", checks, failures);
