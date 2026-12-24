@@ -7125,20 +7125,13 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	// while (bools[i]) 가 한 번도 참이 되지 않는다. 이 명령은 조건 코드 구간
 	// (Pos1~Pos2) 안에 들어가야 루프마다 다시 읽는다.
 	MaterializeValue(iTempOffset, ar, funs);
-	int iStackCheckVar = iTempOffset.ReadSlot(funs);
-	int Pos2 = funs._cur->_code->Count();
+	// 마지막 명령과 합류점 정보가 유효할 때 비교나 부정을 분기와 합친다.
+	// 분기까지 조건과 함께 옮기고, 본문 길이가 정해지면 돌아갈 거리를 채운다.
+	SJumpValue checkJump;
+	if (!TryFuseCompareJump(true, iTempOffset, funs, checkJump))
+		funs._cur->Push_JMPTrue(ar, iTempOffset.ReadSlot(funs), 0, iDebugLoopLine);
+	const int Pos2 = funs._cur->_code->Count();
 	const std::size_t checkPlansEnd = funs._cur->_calls.size();
-	OperationCode opCheck = funs._cur->GetLastOP();
-	bool isCheckOPOpt = false;
-	OperationCode opOpz = NOP_NONE;
-	if (IsTempVar(iStackCheckVar))
-	{
-		opOpz = ConvertCheckOPToOptimize(opCheck);
-		if (opOpz != NOP_NONE)
-		{
-			isCheckOPOpt = true;
-		}
-	}
 	const int iCheckCodeSize = Pos2 - Pos1;
 	auto byTempCheck = funs._cur->_code->TakeTail(Pos1);
 	funs._cur->ClearLastOP();    // 마지막 OP 는 방금 잘라낸 조건에 있었다
@@ -7170,14 +7163,7 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	funs._cur->_code->Append(byTempCheck.data(), iCheckCodeSize);
 	// 조건은 본문 뒤로 옮겨졌다. 그 안의 호출 계획 활성 위치도 같은 거리만큼 옮긴다.
 	funs._cur->ShiftCallPlans(checkPlansBegin, checkPlansEnd, continuePos - Pos1);
-	if (false == isCheckOPOpt)
-		funs._cur->Push_JMPTrue(ar, iStackCheckVar, PosLoopTop, iDebugLoopLine);
-	else
-	{
-        const int end = funs._cur->_code->Count();
-        funs._cur->GetOPPointer(end - 1)->SetCode(opOpz);
-        funs._cur->Set_JumpOffet(SJumpValue(end), PosLoopTop);
-	}
+	funs._cur->Set_JumpOffet(SJumpValue(funs._cur->_code->Count()), PosLoopTop);
 	funs._cur->ClearLastOP();
 
 	int forEndPos = funs._cur->_code->Count();

@@ -540,6 +540,9 @@ int main()
             "int Nested(){int total=0;for(int i in 0,2){calls=0;fn(int)->bool f=Step;while(f(3)){}total+=calls;}return total;}"
             "export int Probe(){return Direct()*10000+Value()*1000+Closure()*100+Method()*10+Nested();}",
             34226, "empty while bodies call the condition once per iteration", debug, true);
+        Expect("int calls=0;bool Step(){calls+=1;return calls>=3;}"
+            "export int Probe(){while(!Step()){}bool done=false;while(!done){done=true;calls+=1;}return calls;}",
+            4, "negated while conditions with empty and nonempty bodies", debug, true);
         // `x += c[k];` 문장은 읽기와 제자리 덧셈을 합친 명령 하나가 된다. 결과·오류·감싸기는 두 명령일 때와 같아야 한다.
         Expect("int total=0;export int Probe(){map<string,int> m={\"a\":1,\"b\":2};list<int> l=[3,4];map<int,int> mi={7:5};int s=0;"
             "for(int i in 0,3){s+=m[\"a\"];s+=m[\"b\"];s+=l[1];s+=mi[7];total+=m[\"b\"];}return s*10+total;}",

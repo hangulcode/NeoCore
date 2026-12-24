@@ -1743,6 +1743,8 @@ void EmptyLoopStructure(IRuntime& runtime, bool debug)
     Check(NeoCore::CompileStaticSource(
         "int calls=0;bool Step(int limit){calls+=1;return calls<limit;}"
         "export void Direct(){while(Step(3)){}}"
+        "export void Negated(){while(!Step(3)){}}"
+        "export void NonEmpty(bool done){while(!done){done=true;}}"
         "export void Value(){fn(int)->bool f=Step;while(f(4)){}}"
         "export void Method(list<int> xs){while(xs.contains(9)){}}",checked),
         "empty loop shape frontend: "+checked.errorMessage);
@@ -1755,7 +1757,7 @@ void EmptyLoopStructure(IRuntime& runtime, bool debug)
     CNeoVMProgram* program=CNeoVMProgram::Create(bytes.data(),static_cast<int>(bytes.size()),&message);
     Check(program!=nullptr,"empty loop shape load: "+message);
     if(!program) return;
-    for(const char* name:{"Direct","Value","Method"})
+    for(const char* name:{"Direct","Value","Method","Negated"})
     {
         const int function=program->FindFunction(name);
         Check(function>=0,"empty loop function exists");
@@ -1767,6 +1769,21 @@ void EmptyLoopStructure(IRuntime& runtime, bool debug)
         Check(entry<frame._endOp,std::string(name)+" enters its loop through a jump");
         if(entry<frame._endOp)
             Check(program->code[entry].n1==0,std::string(name)+" has no instructions in an empty loop body: "+std::to_string(program->code[entry].n1));
+    }
+    for(const char* name:{"Negated","NonEmpty"})
+    {
+        const int function=program->FindFunction(name);
+        Check(function>=0,"negated loop function exists");
+        if(function<0) continue;
+        const SFunctionTable& frame=program->functions[function];
+        int negations=0, falseJumps=0;
+        for(int i=frame._entryOp;i<frame._endOp;++i)
+        {
+            if(program->code[i].op==NOP_LOG_NOT) ++negations;
+            if(program->code[i].op==NOP_JMP_FALSE) ++falseJumps;
+        }
+        Check(negations==(debug?1:0) && falseJumps==(debug?0:1),
+            std::string(name)+" folds negation into the loop jump only outside debug mode");
     }
     program->Release();
 }

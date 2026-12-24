@@ -545,7 +545,13 @@ void CheckSizeLimits()
     std::string call = "print(";
     for (int i = 0; i < MaxCallArguments; ++i) call += "1,";
     reject(call + "\n1);", 2, 1, "call exceeds " + std::to_string(MaxCallArguments) + " arguments", false);
-    for (int i = 0; i < 32768; ++i) body += "c+=1;\n";
+    for (int i = 0; i < 32764; ++i) body += "c+=1;\n";
+    // 조건이 호출과 분기 두 명령이면 바깥 if의 점프가 정확히 32767칸이다.
+    const std::string fit = "int calls=0;bool Step(){calls+=1;return calls>=3;}"
+        "export int Count(bool run){int c=0;if(run){while(!Step()){}" + body + "}return c;}";
+    const auto program = Program::Compile(fit, error, "limits.nc", false);
+    Check(bool(program), "negated while fits the maximum forward jump: " + error.message);
+    for (int i = 0; i < 4; ++i) body += "c+=1;\n";
     const std::string jump = "branch exceeds the jump distance limit (-32768 to 32767 instructions)";
     reject("int c=0;\n  if(c<1){\n" + body + "}", 2, 3, jump, false);
     reject("int c=0;\nif(c<0){}\nelse if(c<1){\n" + body + "}", 3, 6, jump, true);
