@@ -89,7 +89,7 @@ std::vector<SVMOperation> Operations(const std::vector<uint8_t>& bytes)
     if (bytes.size() < sizeof(SNeoVMHeader)) return result;
     SNeoVMHeader header;
     std::memcpy(&header, bytes.data(), sizeof(header));
-    if (header._iCodeSize < 0 || header._iCodeSize % sizeof(SVMOperation) != 0 ||
+    if (header._iCodeSize % sizeof(SVMOperation) != 0 ||
         static_cast<std::size_t>(header._iCodeSize) > bytes.size() - sizeof(header)) return result;
     result.resize(static_cast<std::size_t>(header._iCodeSize) / sizeof(SVMOperation));
     if (!result.empty()) std::memcpy(result.data(), bytes.data() + sizeof(header), header._iCodeSize);

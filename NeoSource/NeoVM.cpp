@@ -2643,7 +2643,7 @@ CNeoVM::CNeoVM()
 //	InitLib();
 }
 
-int CNeoVM::GetBytesSize() const
+u32 CNeoVM::GetBytesSize() const
 {
 	return _pMainWorker != nullptr ? _pMainWorker->GetBytesSize() : 0;
 }

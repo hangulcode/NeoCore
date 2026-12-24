@@ -473,7 +473,7 @@ void ScalarRowImage(IRuntime& runtime, bool debug)
     SNeoVMHeader header;
     std::memcpy(&header, bytes.data(), sizeof(header));
     int loads = 0, stores = 0, updates = 0, bools = 0;
-    for (int offset = 2 * sizeof(SVMOperation); offset < header._iCodeSize; offset += sizeof(SVMOperation))
+    for (std::size_t offset = 2 * sizeof(SVMOperation); offset < header._iCodeSize; offset += sizeof(SVMOperation))
     {
         SVMOperation op;
         std::memcpy(&op, bytes.data() + sizeof(header) + offset, sizeof(op));
@@ -1355,7 +1355,7 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     SNeoVMHeader header;
     std::memcpy(&header, bytes.data(), sizeof(header));
     bool checkedWideFrame = false;
-    for (int offset = 2 * sizeof(SVMOperation); offset < header._iCodeSize; offset += sizeof(SVMOperation))
+    for (std::size_t offset = 2 * sizeof(SVMOperation); offset < header._iCodeSize; offset += sizeof(SVMOperation))
     {
         SVMOperation op;
         std::memcpy(&op, bytes.data() + sizeof(header) + offset, sizeof(op));

@@ -13,95 +13,53 @@ class CNArchive
 {
 private:
 	u8*	m_lpBufStart;
-	int		m_iOffset;
-	int		m_iSize;
-	int		m_iMaxSize;
-	bool	m_bAlloc;
+    u32 m_iOffset;
+    u32 m_iSize;
+    u32 m_iMaxSize;
+    bool m_bAlloc;
 public:
-	CNArchive(int iMaxSize = INT_MAX)
-	{
-		m_iMaxSize = iMaxSize;
-		m_iOffset = 0;
-		CheckCompileRange("archive capacity", iMaxSize, 1, INT_MAX);
-		m_iSize = (std::min)(10 * 1024, iMaxSize);
-		m_lpBufStart = new u8[m_iSize];
-		m_bAlloc = true;
-	}
-	CNArchive(void* pBuffer, int iBufferSize, int iMaxSize = INT_MAX)
-	{
-		m_iMaxSize = iMaxSize;
-		m_lpBufStart = (u8*)pBuffer;
-		m_iOffset = 0;
-		m_iSize = iBufferSize;
-		m_bAlloc = false;
-	}
-	~CNArchive()
-	{
-		if (m_bAlloc)
-		{
-			delete [] m_lpBufStart;
-			m_bAlloc = false;
-		}
-		m_lpBufStart = NULL;
-		m_iOffset = m_iSize = 0;
-	}
+    explicit CNArchive(int64_t limit = UINT32_MAX)
+        : m_lpBufStart(nullptr), m_iOffset(0), m_iSize(0),
+          m_iMaxSize(static_cast<u32>(CheckCompileRange("archive capacity", limit, 1, UINT32_MAX))), m_bAlloc(true)
+    {
+        m_iSize = (std::min)(10u * 1024, m_iMaxSize);
+        m_lpBufStart = new u8[m_iSize];
+    }
+    CNArchive(void* buffer, int64_t size, int64_t limit = UINT32_MAX)
+        : m_lpBufStart(static_cast<u8*>(buffer)), m_iOffset(0),
+          m_iSize(static_cast<u32>(CheckCompileRange("archive size", size, 0, UINT32_MAX))),
+          m_iMaxSize(static_cast<u32>(CheckCompileRange("archive capacity", limit, m_iSize, UINT32_MAX))), m_bAlloc(false)
+    {
+    }
+    CNArchive(const CNArchive&) = delete;
+    CNArchive& operator=(const CNArchive&) = delete;
+    ~CNArchive()
+    {
+        if (m_bAlloc) delete[] m_lpBufStart;
+    }
 
     void*   GetData()
     {
         return (void*)m_lpBufStart;
     }
-	void*   GetDataCurrent()
-	{
-		return (void*)((u8*)m_lpBufStart + m_iOffset);
-	}
 
-	inline int GetBufferOffset()
-	{
-		return m_iOffset;
-	}
-	inline void SetBufferOffset(int offset)
-	{
-		m_iOffset = offset;
-		if (m_iOffset < 0)
-			m_iOffset = 0;
-		if (m_iOffset > m_iSize)
-			m_iOffset = m_iSize;
-	}
-	inline int GetBufferSize()
-	{
-		return m_iSize;
-	}
-	void operator+=(int ln)
-	{
-		if(ln >= 0)
-		{
-			if(ln <= (int)(m_iSize - m_iOffset))
-			{
-				m_iOffset += ln;
-				return;
-			}
-		}
-	}
-	inline int SetPointer(int lDistanceToMove,int dwMoveMethod)
-	{
-		switch(dwMoveMethod)
-		{
-			case SEEK_SET:
-				m_iOffset = lDistanceToMove;
-				break;
-			case SEEK_CUR:
-                m_iOffset += lDistanceToMove;
-				break;
-			case SEEK_END:
-				m_iOffset = m_iSize + lDistanceToMove;
-				break;
-		}
-        if(m_iOffset < 0)
-            m_iOffset = 0;
-        if(m_iOffset > m_iSize)
-            m_iOffset = m_iSize;
+    u32 GetBufferOffset() const { return m_iOffset; }
+    u32 GetBufferSize() const { return m_iSize; }
+    void SetBufferOffset(int64_t offset)
+    {
+        m_iOffset = offset <= 0 ? 0 : offset >= m_iSize ? m_iSize : static_cast<u32>(offset);
+    }
+    void operator+=(int length)
+    {
+        if (length >= 0 && static_cast<u32>(length) <= m_iSize - m_iOffset)
+            m_iOffset += static_cast<u32>(length);
+    }
+    u32 SetPointer(int64_t distance, int method)
+    {
+        const int64_t base = method == SEEK_CUR ? m_iOffset : method == SEEK_END ? m_iSize : 0;
+        SetBufferOffset(distance >= m_iSize - base ? m_iSize : base + distance);
         return m_iOffset;
-	}
+    }
 
 	template<class T>
 	CNArchive& operator<<(const T& t)
@@ -109,10 +67,10 @@ public:
 		Write(&t,sizeof(T));
 		return *this;
 	}
-	bool Alloc(int iSize)
+	bool Alloc(u32 iSize)
 	{
-		if (iSize <= 0 || iSize > m_iMaxSize) return false;
-		const int capacity = (int)(std::min)((int64_t)m_iMaxSize, (int64_t)iSize * 2);
+		if (iSize == 0 || iSize > m_iMaxSize) return false;
+		const u32 capacity = static_cast<u32>((std::min)(int64_t(m_iMaxSize), int64_t(iSize) * 2));
 		std::unique_ptr<u8[]> buffer(new u8[capacity]);
 		if (m_iOffset > 0) memcpy(buffer.get(), m_lpBufStart, m_iOffset);
 		if (m_bAlloc) delete[] m_lpBufStart;
@@ -123,10 +81,9 @@ public:
 	}
 	u32 Write(const void* lpBuf, int64_t nMax)
 	{
-		// A failed write must stop compilation, including operator<< and temporary
-		// code archives. Never return a successfully truncated image to the caller.
-		CheckCompileRange("archive write size", nMax, 0, INT_MAX);
-		const int end = (int)CheckCompileRange("script image/code bytes",
+		// 기록이 실패하면 잘린 이미지를 반환하지 않고 컴파일을 중단한다.
+		CheckCompileRange("archive write size", nMax, 0, UINT32_MAX);
+		const u32 end = (u32)CheckCompileRange("script image/code bytes",
 			(int64_t)m_iOffset + nMax, 0, m_iMaxSize);
 		if (nMax == 0) return 0;
 		if (end > m_iSize && !Alloc(end))
@@ -157,16 +114,16 @@ public:
 		return *this;
 	}
 
-	u32 Read(void* lpBuf, int nMax)
+	u32 Read(void* lpBuf, int64_t nMax)
 	{
 		if (nMax == 0)
 			return 0;
 
-		if (nMax < 0 || m_iOffset < 0 || nMax > m_iSize - m_iOffset)
+		if (nMax < 0 || nMax > m_iSize - m_iOffset)
 			return 0;
-		memcpy(lpBuf, m_lpBufStart + m_iOffset, nMax);
-		m_iOffset += nMax;
-		return nMax;
+		memcpy(lpBuf, m_lpBufStart + m_iOffset, static_cast<size_t>(nMax));
+		m_iOffset += static_cast<u32>(nMax);
+		return static_cast<u32>(nMax);
 	}
 
 	CNArchive& operator << (const char* lpszString)

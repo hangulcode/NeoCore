@@ -38,10 +38,10 @@ struct SNeoVMHeader
 	int		_iGlobalVarCount;
 	int		_iExportVarCount;
 
-	int		_iMainFunctionOffset;
-	int		_iCodeSize;
+	u32		_iMainFunctionOffset;
+	u32		_iCodeSize;
 	int		m_iDebugCount;
-	int		m_iDebugOffset;
+	u32		m_iDebugOffset;
 
 	u32		_dwFlag;
 };
@@ -422,10 +422,10 @@ public:
 	std::map<int, std::string>	debugGlobalNames;                // 전역 슬롯 → 이름
 	std::map<int, std::string>	debugFunctionNames;              // 함수 ID → 이름
 
-	int							byteSize = 0;      // 원본 이미지 바이트 수
+	u32							byteSize = 0;      // 원본 이미지 바이트 수
 
 	// 실패 시 nullptr. err 이 있으면 사유를 담는다. 반환된 프로그램의 refCount 는 1.
-	static CNeoVMProgram* Create(const void* pBuffer, int iSize, std::string* err = nullptr);
+	static CNeoVMProgram* Create(const void* pBuffer, std::size_t iSize, std::string* err = nullptr);
 
 	void AddRef()
 	{

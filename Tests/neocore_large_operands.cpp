@@ -1,6 +1,7 @@
 ﻿#include "NeoCore.h"
 #include "NeoCoreImage.h"
 #include "NeoVMProgram.h"
+#include "NeoArchive.h"
 #include <cstdio>
 #include <cstring>
 #include <string>
@@ -65,11 +66,11 @@ void Distribution(int constants, int globals, bool debug)
         Check(header._iStaticVarCount == constants && header._iGlobalVarCount == globals, label +
             " actual " + std::to_string(header._iStaticVarCount) + "/" + std::to_string(header._iGlobalVarCount));
         if (constants == 1000000)
-            std::printf("image=%zu backend=%zu code=%d instructions=%d\n",
+            std::printf("image=%zu backend=%zu code=%u instructions=%u\n",
                 bytes.size(), view.size, header._iCodeSize, header._iCodeSize / 8);
         static_assert(sizeof(SVMOperation) == 8, "instruction width");
         int loads = 0, stores = 0, wide = 0;
-        for (int i = 0; i < header._iCodeSize; i += sizeof(SVMOperation))
+        for (std::size_t i = 0; i < header._iCodeSize; i += sizeof(SVMOperation))
         {
             SVMOperation op;
             std::memcpy(&op, view.data + sizeof(header) + i, sizeof(op));
@@ -162,17 +163,150 @@ void ExpandedCode()
     CheckProgram(body + "string s=\"abc\";return s.len();}", 3, "call plans after many direct calls");
 }
 
+// 첫 함수의 반환 뒤에 같은 반환 명령을 반복한다. 호출자는 높은 위치에서 낮은 주소의
+// Seven을 호출하고, 그 다음 명령으로 돌아와 덧셈까지 마쳐야 한다.
+void ReturnIndex(std::uint32_t extra)
+{
+    using namespace NeoScript;
+    using namespace NeoCore;
+    NeoCore::Error error;
+    std::vector<std::uint8_t> bytes;
+    Image::Data data;
+    if (!Program::CompileImage("int Seven(){return 7;} export int Probe(){return Seven()+35;}",
+            bytes, error, "return-index.nc", false) || !Image::Read(bytes, nullptr, data, error))
+    { Check(false, error.message); return; }
+    SNeoVMHeader header;
+    std::memcpy(&header, data.bytecode.data(), sizeof(header));
+    CNArchive table(data.bytecode.data(), data.bytecode.size());
+    table.SetBufferOffset(sizeof(header) + header._iCodeSize);
+    const u32 first = 2 * sizeof(SVMOperation);
+    u32 second = header._iCodeSize, caller = 0;
+    for (int i = 0; i < header._iFunctionCount; ++i)
+    {
+        int id, locals;
+        u32 offset;
+        short args, temps;
+        FUNCTION_TYPE kind;
+        u16 captures;
+        table >> id;
+        const u32 field = table.GetBufferOffset();
+        table >> offset >> args >> temps >> locals >> kind >> captures;
+        if (captures) { Check(false, "unexpected capture"); return; }
+        if (offset > first)
+        {
+            second = (std::min)(second, offset);
+            offset += extra;
+            std::memcpy(data.bytecode.data() + field, &offset, sizeof(offset));
+        }
+        if (kind == FUNT_EXPORT) caller = offset;
+        if (kind != FUNT_NORMAL && kind != FUNT_ANONYMOUS)
+        {
+            short length;
+            table >> length;
+            table += length;
+        }
+    }
+    if (caller < extra + second || second >= header._iCodeSize)
+    { Check(false, "missing high caller"); return; }
+    const std::size_t start = sizeof(header) + second;
+    SVMOperation terminal;
+    std::memcpy(&terminal, data.bytecode.data() + start - sizeof(terminal), sizeof(terminal));
+    if (terminal.op != NOP_RETURN) { Check(false, "expected return at end of first function"); return; }
+    const auto size = data.bytecode.size();
+    data.bytecode.resize(size + extra);
+    auto* code = data.bytecode.data() + start;
+    std::memmove(code + extra, code, size - start);
+    for (std::size_t i = 0; i < extra; i += sizeof(terminal))
+        std::memcpy(code + i, &terminal, sizeof(terminal));
+    header._iCodeSize += extra;
+    std::memcpy(data.bytecode.data(), &header, sizeof(header));
+    if (!Image::Write(data, nullptr, bytes, error)) { Check(false, error.message); return; }
+    std::vector<std::uint8_t>().swap(data.bytecode);
+    auto program = Program::LoadImage(bytes, error);
+    if (!program) { Check(false, "load large code " + error.message); return; }
+    const auto result = program->Call("Probe");
+    Check(result.ok() && result.value.asInt() == 42, "return to high operation index " + result.error.message);
+    if (!failures && extra > INT32_MAX)
+        std::printf("PASS code=%u caller_bytes=%u caller_index=%u result=42\n", header._iCodeSize, caller, caller / 8);
+}
+
+// 실제 컴파일 결과에 사용하지 않는 문자열 상수를 더해 컨테이너 크기를 정확히 UINT32_MAX로 맞춘다.
+// 큰 소스 텍스트나 수억 개의 구문 노드를 만들지 않고 직렬화, 복원, 실행을 함께 검사한다.
+void FullImage()
+{
+    using namespace NeoScript;
+    using namespace NeoCore;
+    if (sizeof(std::size_t) < 8) { Check(false, "full image needs a 64-bit process"); return; }
+    NeoCore::Error error;
+    std::vector<std::uint8_t> bytes;
+    Image::Data data;
+    if (!Program::CompileImage("export int Probe(){return 42;}", bytes, error, "large-image.nc", true) ||
+        !Image::Read(bytes, nullptr, data, error))
+    { Check(false, error.message); return; }
+    SNeoVMHeader header;
+    std::memcpy(&header, data.bytecode.data(), sizeof(header));
+    const auto first = header.m_iDebugOffset;
+    if (!first || first >= data.bytecode.size()) { Check(false, "debug section missing"); return; }
+    std::size_t extra = UINT32_MAX - bytes.size();
+    const std::size_t size = data.bytecode.size() + extra;
+    const std::vector<std::uint8_t> tail(data.bytecode.begin() + first, data.bytecode.end());
+    data.bytecode.reserve(size + 1);
+    data.bytecode.resize(size);
+    CNArchive writer(data.bytecode.data(), size, size);
+    writer.SetBufferOffset(first);
+    const std::string text(32767, 'x');
+    while (extra)
+    {
+        const auto record = (std::min)(extra, text.size() + 3);
+        const auto length = static_cast<short>(record - 3 - ((extra > record && extra - record < 3) ? 3 : 0));
+        writer << VAR_STRING << length;
+        writer.Write(text.data(), length);
+        extra -= 3 + length;
+        ++header._iStaticVarCount;
+    }
+    header.m_iDebugOffset = writer.GetBufferOffset();
+    writer.Write(tail.data(), tail.size());
+    Check(writer.GetBufferOffset() == size && header.m_iDebugOffset > INT32_MAX, "32-bit unsigned archive position");
+    std::memcpy(data.bytecode.data(), &header, sizeof(header));
+    data.bytecode.push_back(0);
+    Check(!Image::Write(data, nullptr, bytes, error) && bytes.empty() &&
+        error.message.find("4294967295") != std::string::npos, "reject image one byte past maximum");
+    data.bytecode.pop_back();
+    if (!Image::Write(data, nullptr, bytes, error)) { Check(false, error.message); return; }
+    std::vector<std::uint8_t>().swap(data.bytecode);
+    Check(bytes.size() == UINT32_MAX, "exact maximum image size");
+    std::printf("image=%zu backend=%zu debug_offset=%u\n", bytes.size(), size, header.m_iDebugOffset);
+    std::fflush(stdout);
+    auto program = Program::LoadImage(bytes, error);
+    std::vector<std::uint8_t>().swap(bytes);
+    if (!program) { Check(false, "load full image " + error.message); return; }
+    const auto result = program->Call("Probe");
+    Check(result.ok() && result.value.asInt() == 42, "execute full image " + result.error.message);
+    if (!failures) std::puts("PASS UINT32_MAX image, oversized rejection, reload and execution");
+}
 }
 
 int main(int argc, char** argv)
 {
     // 대형 입력은 별도 실행으로 확인해 기본 회귀 검사에서 요구하는 메모리를 줄인다.
+    if (argc == 2 && std::string(argv[1]) == "--large-code")
+    {
+        if (sizeof(std::size_t) < 8) return 1;
+        ReturnIndex(3u << 30);
+        return failures ? 1 : 0;
+    }
+    if (argc == 2 && std::string(argv[1]) == "--full-image")
+    {
+        FullImage();
+        return failures ? 1 : 0;
+    }
     if (argc == 2 && std::string(argv[1]) == "--million")
     {
         Distribution(1000000, 1000000, false);
         if (!failures) std::puts("PASS 1000000 constants + 1000000 globals, compiled and loaded");
         return failures ? 1 : 0;
     }
+    ReturnIndex(32);
     FunctionLimits();
     ExpandedCode();
     Distribution(32768, 32767, false);

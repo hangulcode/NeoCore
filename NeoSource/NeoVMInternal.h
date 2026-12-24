@@ -1738,7 +1738,7 @@ public:
 
 public:
 	NEOS_FORCEINLINE CNeoVMWorker* GetMainWorker() { return (CNeoVMWorker*)_pMainWorker; }
-	int GetBytesSize() const;
+	u32 GetBytesSize() const;
 	bool IsLocalErrorMsg() const { return _bError; }
 
 	std::string _sErrorMsgDetail;

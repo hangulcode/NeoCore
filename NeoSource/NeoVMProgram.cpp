@@ -328,9 +328,9 @@ static void SetLoadError(std::string* err, const char* msg)
 	}
 }
 
-CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, int iSize, std::string* err)
+CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, std::size_t iSize, std::string* err)
 {
-	if (pBuffer == nullptr || iSize <= (int)sizeof(SNeoVMHeader))
+	if (pBuffer == nullptr || iSize <= sizeof(SNeoVMHeader) || iSize > UINT32_MAX)
 	{
 		SetLoadError(err, "Invalid script image");
 		return nullptr;
@@ -342,7 +342,7 @@ CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, int iSize, std::string
 		CNArchive ar(const_cast<void*>(pBuffer), iSize);
 		auto release = [](CNeoVMProgram* program) { if (program) program->Release(); };
 		std::unique_ptr<CNeoVMProgram, decltype(release)> p(new CNeoVMProgram(), release);
-		p->byteSize = iSize;
+		p->byteSize = static_cast<u32>(iSize);
 		if (!p->Load(ar, err)) return nullptr;
 		return p.release();
 	}
@@ -423,7 +423,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		return false;
 	}
 
-	if (header._iCodeSize < 0 || (header._iCodeSize % (int)sizeof(SVMOperation)) != 0)
+	if (header._iCodeSize % sizeof(SVMOperation) != 0)
 	{
 		SetLoadError(err, "Invalid code size");
 		return false;
@@ -717,7 +717,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	while (ImageBytesRemaining(ar) != 0)
 	{
 		u32 magic = 0;
-		int oldOffset = ar.GetBufferOffset();
+		const u32 oldOffset = ar.GetBufferOffset();
 		ReadRequired(ar, magic);
 		if (magic == 0x4E445642)
 		{
@@ -2411,7 +2411,7 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 	return true;
 }
 
-CNeoVMProgram* NeoVMSystem::CreateProgram(const void* pBuffer, int iSize, std::string* err)
+CNeoVMProgram* NeoVMSystem::CreateProgram(const void* pBuffer, std::size_t iSize, std::string* err)
 {
 	return CNeoVMProgram::Create(pBuffer, iSize, err);
 }
@@ -2977,7 +2977,7 @@ CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param)
 	// 옛 CompileAndLoadVM 과 동일: putASM(진단) 시 컴파일 성공 + 코드 용량 출력.
 	// (ANSI 색상 리터럴 인라인 — NeoParser.h 의존 회피, "\x1b[32m"=green, "\x1b[0m"=reset)
 	if (param.putASM)
-		printf("\x1b[32m" "Compile Success. Code : %d bytes !!" "\x1b[0m" "\n", ar.GetBufferOffset());
+		printf("\x1b[32m" "Compile Success. Code : %u bytes !!" "\x1b[0m" "\n", ar.GetBufferOffset());
 
 	CNeoVMProgram* program = CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err);
 	return program;

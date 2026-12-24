@@ -916,7 +916,7 @@ Error RuntimeImpl::CompileToBytecode(const CompileDesc& desc, std::vector<uint8_
 ProgramHandle RuntimeImpl::LoadProgram(Span<const uint8_t> bytecode, Error* error)
 {
     std::string err;
-    CNeoVMProgram* prog = NeoVMSystem::CreateProgram(bytecode.data(), static_cast<int>(bytecode.size()), &err);
+    CNeoVMProgram* prog = NeoVMSystem::CreateProgram(bytecode.data(), bytecode.size(), &err);
     if (prog == nullptr)
     {
         if (error) { error->code = 1; error->message = err; }

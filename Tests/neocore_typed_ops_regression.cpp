@@ -108,7 +108,7 @@ static std::vector<SVMOperation> Operations(const std::vector<uint8_t>& image)
     if (image.size() < sizeof(SNeoVMHeader)) return result;
     SNeoVMHeader header;
     std::memcpy(&header, image.data(), sizeof(header));
-    if (header._iCodeSize < 0 || header._iCodeSize % sizeof(SVMOperation) != 0 ||
+    if (header._iCodeSize % sizeof(SVMOperation) != 0 ||
         static_cast<std::size_t>(header._iCodeSize) > image.size() - sizeof(header))
         return result;
     result.resize(static_cast<std::size_t>(header._iCodeSize) / sizeof(SVMOperation));

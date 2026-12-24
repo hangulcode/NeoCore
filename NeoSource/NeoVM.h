@@ -738,11 +738,11 @@ protected:
 	CNeoVM* _pVM;
 
 	u32						_idWorker;
-	int	_BytesSize = 0;
+	u32	_BytesSize = 0;
 public:
 	inline void* GetVMPointer() { return _pVM; }
 	inline u32 GetWorkerID() { return _idWorker; }
-	inline int GetBytesSize() { return _BytesSize; }
+	inline u32 GetBytesSize() { return _BytesSize; }
 
 	virtual void GC() =0;
 	virtual ValueRef GetReturnVar() =0;
@@ -1105,7 +1105,7 @@ struct NeoVMSystem
 
 	// 컴파일 이미지 → 공유 가능한 프로그램. 실패하면 nullptr(err 에 사유).
 	// 반환값의 refCount 는 1 이며, 호출측이 Release() 로 자기 참조를 반납할 책임이 있다.
-	static CNeoVMProgram* CreateProgram(const void* pBuffer, int iSize, std::string* err = nullptr);
+	static CNeoVMProgram* CreateProgram(const void* pBuffer, std::size_t iSize, std::string* err = nullptr);
 	// Compile + CreateProgram 을 한 번에.
 	static CNeoVMProgram* CompileToProgram(const NeoCompilerParam& param);
 	// 호스트가 내부 헤더를 포함하지 않고 프로그램 수명을 다루기 위한 접근자. nullptr 안전.
