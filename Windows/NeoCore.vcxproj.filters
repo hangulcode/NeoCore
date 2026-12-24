@@ -284,6 +284,9 @@
     </ClInclude>
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\NeoSource\NeoExtendedOperands.inl">
+      <Filter>Implementation</Filter>
+    </None>
     <None Include="..\NeoSource\NeoStorageCompiler.inl">
       <Filter>Implementation</Filter>
     </None>

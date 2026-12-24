@@ -1694,7 +1694,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 		CNeoVMWorker* worker = (CNeoVMWorker*)source._module;
 		for (const OwnedCell& owned : worker->_pProgram->globalOwned)
         {
-            BoundaryValue value(ValueRef(worker->m_pVarGlobal_Pointer + owned.offset, OwnedStorageType(owned.policy)));
+            BoundaryValue value(ValueRef(worker->ConstantOrigin() + owned.offset, OwnedStorageType(owned.policy)));
 			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		}
 		break;

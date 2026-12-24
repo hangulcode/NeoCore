@@ -1358,7 +1358,7 @@ private:
             std::vector<TypeId> parameters;
             if (!At(")")) do
             {
-                if (parameters.size() >= MaxCallArguments) Fail(Peek(), "function type exceeds 2766 parameters");
+                if (parameters.size() >= MaxFunctionTypeParameters) Fail(Peek(), "function type exceeds " + std::to_string(MaxFunctionTypeParameters) + " parameters");
                 parameters.push_back(ParseType().type);
             } while (Accept(","));
             Expect(")"); Expect("->");
@@ -1459,7 +1459,7 @@ private:
             Parameter field;
             field.type = ParseType();
             field.name = Name();
-            if (fields.size() >= MaxCallArguments) Fail(field.name, "struct exceeds 2766 fields");
+            if (fields.size() >= MaxStructFields) Fail(field.name, "struct exceeds " + std::to_string(MaxStructFields) + " fields");
             // 기본값은 상수식이어야 한다. 검사 단계에서 const 이름을 풀어 평가하고 타입 표에 값으로 보관한다.
             if (Accept("=")) field.initializer = std::shared_ptr<Expr>(ParseExpression().release());
             Expect(";");
@@ -1716,7 +1716,7 @@ private:
                         Parameter parameter;
                         parameter.type = ParseType();
                         parameter.name = DeclarationName();
-                        if (s->parameters.size() >= MaxCallArguments) Fail(parameter.name, "function exceeds 2766 parameters");
+                        if (s->parameters.size() >= MaxCallArguments) Fail(parameter.name, "function exceeds " + std::to_string(MaxCallArguments) + " parameters");
                         if (Accept("=")) parameter.initializer = std::shared_ptr<Expr>(ParseExpression().release());
                         else if (!s->parameters.empty() && s->parameters.back().initializer)
                             Fail(parameter.name, "required parameters cannot follow default parameters");
@@ -1872,7 +1872,7 @@ private:
             if (!At(")")) do
             {
                 Parameter p; p.type = ParseType(); p.name = DeclarationName();
-                if (function.parameters.size() >= MaxCallArguments) Fail(p.name, "function exceeds 2766 parameters");
+                if (function.parameters.size() >= MaxCallArguments) Fail(p.name, "function exceeds " + std::to_string(MaxCallArguments) + " parameters");
                 function.parameters.push_back(p);
             } while (Accept(","));
             Expect(")"); Expect("->"); function.declared = ParseType();
@@ -1953,6 +1953,8 @@ private:
                 {
                     do
                     {
+                        if (call->children.size() > MaxCallArguments)
+                            Fail(Peek(), "call exceeds " + std::to_string(MaxCallArguments) + " arguments");
                         // out 은 예약어가 아니다. 인자 자리에서 바로 뒤에 이름이 이어질 때만 방향 표식이다.
                         const bool output = At("out") && Peek(1).kind == TokenKind::Identifier;
                         if (output) Take();
@@ -2491,6 +2493,9 @@ public:
         assert(pendingCollectionCalls_.empty());
         // 생성 도우미도 함수 번호를 쓰고, 람다는 팩토리 외에 본문 번호가 하나 더 필요하다.
         const std::size_t total = result_.typedIR.functions.size() + lambdas_.size();
+        if (result_.globals.size() + result_.typedIR.nativeGlobals.size() > MaxGlobalSlots)
+            Fail(program.empty() ? Token() : program.back()->token,
+                "program exceeds " + std::to_string(MaxGlobalSlots) + " global variable slots including native globals");
         if (total > MaxScriptFunctions)
         {
             const std::size_t generated = total - result_.functions.size();
@@ -3207,7 +3212,7 @@ private:
             if (symbol.fileGlobal && symbol.declaration && !symbol.constant)
             {
                 if (result_.globals.size() + result_.typedIR.nativeGlobals.size() >= MaxGlobalSlots)
-                    Fail(symbol.name, "program exceeds 32767 global variable slots");
+                    Fail(symbol.name, "program exceeds " + std::to_string(MaxGlobalSlots) + " global variable slots");
                 result_.typedIR.globalDeclarationLines.emplace_back(symbol.storageId, symbol.name.line);
                 StaticGlobalSignature global;
                 global.name = symbol.backendName;
@@ -4090,8 +4095,8 @@ private:
                 if (symbol->functionDepth < static_cast<int>(lambda->fieldIndex) &&
                     !lambda->MutableRare().FindCapture(symbol))
                 {
-                    if (lambda->Rare().captures.size() >= MaxCallArguments)
-                        Fail(expression.token, "lambda exceeds 2766 captures");
+                    if (lambda->Rare().captures.size() >= MaxLambdaCaptures)
+                        Fail(expression.token, "lambda exceeds " + std::to_string(MaxLambdaCaptures) + " captures");
                     // 성분 쓰기 뒤에 람다가 선언되어도 같은 저장 방식을 쓴다.
                     symbol->captured = true;
                     if (symbol->vectorWrite) symbol->boxed = true;

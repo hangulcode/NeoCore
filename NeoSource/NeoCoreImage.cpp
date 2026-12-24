@@ -228,6 +228,8 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
         type.value = reader.U32();
         type.returnType = reader.U32();
         type.parameters = reader.Ids();
+        if (type.kind == TypeKind::Function && type.parameters.size() > MaxFunctionTypeParameters)
+            throw std::runtime_error("invalid NeoCore image function type arity");
         type.name = reader.Text();
         if (type.kind == TypeKind::Enum)
         {
@@ -244,6 +246,7 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
         }
         type.fieldsDefined = reader.Flag();
         const std::uint32_t fields = reader.Count(8);
+        if (fields > MaxStructFields) throw std::runtime_error("invalid NeoCore image field count");
         for (std::uint32_t field = 0; field < fields; ++field)
         {
             const std::string name = reader.Text();
@@ -472,6 +475,8 @@ void ReadMetadata(Reader& reader, Data& data)
         if (function.name.empty() || !names.insert(function.name).second) throw std::runtime_error("duplicate NeoCore image function");
         function.returnType = ReadTypeId(reader, data.checked.types, true);
         function.parameterTypes = reader.Ids();
+        if (function.parameterTypes.size() > MaxCallArguments)
+            throw std::runtime_error("invalid NeoCore image function arity");
         for (TypeId parameter : function.parameterTypes)
             if (!data.checked.types.IsStorable(parameter)) throw std::runtime_error("invalid NeoCore image parameter type");
         function.exported = reader.Flag();

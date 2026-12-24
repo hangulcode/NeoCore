@@ -179,6 +179,8 @@ enum eNOperation : OpType
 	// 32-bit constant index, 16-bit destination: still exactly eight bytes.
 	// The destination flag selects local/global storage; no separate _L opcode is needed.
 	NOP_LOADK,
+	NOP_LOADG,
+	NOP_STOREG,
 
 	NOP_LOG_NOT,	// !
 	//NOP_NOT2,		// ~
@@ -584,6 +586,7 @@ struct SVMOperation
 	eNOperation	  op;
 	u8		argFlag;
 	short	n1;
+    u16 TableIndex() const { return static_cast<u16>(n1); }
 
 	union
 	{
@@ -604,8 +607,8 @@ static_assert(sizeof(SVMOperation) == 8, "NeoScript instructions must remain eig
 
 // 컴파일러의 슬롯 추론과 이미지 검증이 같은 피연산자 배치를 사용한다.
 // V2 생성은 두 슬롯을 직접 읽고, V3/V4 생성과 성분 갱신은 연속 지역 슬롯을 읽는다.
-template<class Visit>
-inline bool VisitVectorSlots(const SVMOperation& op, Visit visit)
+template<class Op, class Visit>
+inline bool VisitVectorSlots(const Op& op, Visit visit)
 {
     const VectorOp sub = static_cast<VectorOp>(OperationSubCode(op.Code()));
     const VAR_TYPE vector = op.op == NOP_V2 ? VAR_VEC : op.op == NOP_V3 ? VAR_VEC3 : VAR_VEC4;
@@ -837,7 +840,8 @@ inline eNOperation ImmediateRuntimeOpcode(eNOperation runtime, NS_INT value)
 }
 // 피연산자 배치가 같은 세부 코드만 기본 명령으로 묶는다.
 // 정의되지 않은 세부 코드는 그대로 두어 이미지 검사에서 거부한다.
-inline OperationCode OperandLayoutCode(const SVMOperation& op)
+template<class Op>
+inline OperationCode OperandLayoutCode(const Op& op)
 {
     if (IsRowOperation(op.op) || op.op == NOP_ROW_LIST || op.Code() == OP_LIST_ALLOC || op.Code() == OP_JMP_RANGE_OUTSIDE ||
         ((op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE) &&
@@ -845,7 +849,8 @@ inline OperationCode OperandLayoutCode(const SVMOperation& op)
         return static_cast<OperationCode>(op.op);
     return op.Code();
 }
-inline bool IsImmediateMove(const SVMOperation& op)
+template<class Op>
+inline bool IsImmediateMove(const Op& op)
 {
     const unsigned sub = op.argFlag & NEOS_OP_SUB_MASK;
     return op.op == NOP_MOV && (sub == MOV_SUB_IMMEDIATE_INT || sub == MOV_SUB_IMMEDIATE_FLOAT);
@@ -856,12 +861,14 @@ inline bool SupportsArithmeticUpdate(OperationCode code)
     return info && info->arity == 2 &&
         (PrimaryOperation(code) == NOP_I64_ARITH || PrimaryOperation(code) == NOP_F64_ARITH);
 }
-inline bool IsArithmeticUpdate(const SVMOperation& op)
+template<class Op>
+inline bool IsArithmeticUpdate(const Op& op)
 {
     return (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH) &&
         (op.argFlag & NEOS_OP_ARITH_UPDATE) != 0;
 }
-inline void PackArithmeticUpdate(SVMOperation& op)
+template<class Op>
+inline void PackArithmeticUpdate(Op& op)
 {
     // 모든 평가 순서 처리와 슬롯 재배치가 끝난 뒤, 같은 저장 위치만 합친다.
     if (!SupportsArithmeticUpdate(op.Code()) || (op.argFlag & NEOS_OP_MODIFIER) ||

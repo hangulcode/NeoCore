@@ -355,6 +355,8 @@ private:
 
 	std::vector<VarInfo>*	m_pVarGlobal;
 	VarInfo* m_pVarGlobal_Pointer;
+    // 일반 명령은 부호 있는 16비트 거리만 더한다. 호스트와 확장 명령은 상수 0이 기준이다.
+    VarInfo* ConstantOrigin() const { return m_pVarGlobal_Pointer - _pProgram->globalBias; }
 
 	std::list< CoroutineInfo*> m_sCoroutines;
 
@@ -663,7 +665,7 @@ public:
 		int idx = _pProgram->FindGlobalVar(name);
 		if (!_pProgram->IsGlobalVariable(idx))
 			return nullptr;
-		return ValueRef(m_pVarGlobal_Pointer + _pProgram->GlobalCell(idx), _pProgram->GlobalDeclaration(idx));
+		return ValueRef(ConstantOrigin() + _pProgram->GlobalCell(idx), _pProgram->GlobalDeclaration(idx));
 	}
 
 	ValueRef testCall(int iFID, const BoundaryValue* args, int argc);

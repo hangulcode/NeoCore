@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreHostSchema.h"
+#include "NeoCoreIR.h"
 
 #include <limits>
 #include <map>
@@ -155,6 +156,7 @@ bool HostSchema::DefineStruct(TypeId type, const std::vector<StructField>& field
 {
     index_.reset();
     lastError_.clear();
+    if (fields.size() > MaxStructFields) return Fail("host struct exceeds " + std::to_string(MaxStructFields) + " fields");
     for(const auto& field:fields)
         if(!IsNameAllowed(field.name)) return Fail("host struct field must be a non-reserved identifier");
     return types_.DefineStructFields(type,fields,&lastError_);
@@ -185,6 +187,11 @@ HostBindingId HostSchema::AddMethod(TypeId owner, const std::string& name, TypeI
     index_.reset();
     lastError_.clear();
     if (!CheckMember(owner, name)) return InvalidHostBinding;
+    if (parameters.size() > MaxCallArguments)
+    {
+        Fail("host method exceeds " + std::to_string(MaxCallArguments) + " parameters");
+        return InvalidHostBinding;
+    }
     if (!IsSupportedType(result, true))
     {
         Fail("unsupported host method return type");

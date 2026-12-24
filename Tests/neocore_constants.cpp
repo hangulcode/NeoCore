@@ -197,12 +197,11 @@ void ConstantLimit(bool debug)
         for (int i = 0; i < count; ++i) text += "s+=" + std::to_string(100000 + i) + ";";
         return text + "return s;}";
     };
-    std::int64_t sum = 0;
-    for (int i = 0; i < 14000; ++i) sum += 100000 + i;
-    Value(source(14000), NeoCore::Scalar::Int(sum), debug);
-    NeoCore::Error error;
-    Check(!NeoCore::Program::Compile(source(15001), error, "constants.nc", debug), "constant pool overflow rejected");
-    Check(error.message.find("constant count limit exceeded") != std::string::npos, "constant pool diagnostic: " + error.message);
+    for (int count : {15000, 15001, 32768, 32769})
+    {
+        const std::int64_t sum = (std::int64_t(200000) + count - 1) * count / 2;
+        Value(source(count), NeoCore::Scalar::Int(sum), debug, "constant pool boundary");
+    }
     std::string full = "string s;";
     for (int i = 0; i < 15000; ++i) full += "s=\"k" + std::to_string(i) + "\";\n";
     const std::string functions = "float Sum(int x,float y){return x+y;}";
@@ -213,12 +212,7 @@ void ConstantLimit(bool debug)
         Value(functions + "export float Probe(){" + body + "return a+b+c+d;}", NeoCore::Scalar::Float(27), debug,
             literalsFirst ? "immediates before full pool" : "immediates after full pool");
     }
-    Check(!NeoCore::Program::Compile(full + "float f=0.1;", error, "constants.nc", debug) &&
-        error.message.find("constant count limit exceeded") != std::string::npos, "full pool rejects a non-immediate float");
-    std::string strings = "export string Probe(){string s=\"\";";
-    for (int i = 0; i < 15001; ++i) strings += "s=\"k" + std::to_string(i) + "\";";
-    Check(!NeoCore::Program::Compile(strings + "return s;}", error, "constants.nc", debug) &&
-        error.message.find("constant count limit exceeded") != std::string::npos, "string constant overflow rejected: " + error.message);
+
 }
 
 int main()

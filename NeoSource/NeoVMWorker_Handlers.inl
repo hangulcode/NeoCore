@@ -220,7 +220,7 @@ NEOS_FORCEINLINE int GetCallReturnValueIndex(const SVMOperation& OP) {
     if (OP.argFlag & NEOS_ARG_N1_LOCAL)
         return _iSP_Vars + OP.n1;
     // 전역 목적지는 opcode와 같은 음수 오프셋을 저장한다. 기준점은 상수 0이다.
-    return OP.n1;
+    return OP.n1 + _pProgram->globalBias;
 }
 
 template<bool CHECK_PROFILE>
@@ -238,7 +238,7 @@ NEOS_FORCEINLINE bool handle_CALL_L(const SVMOperation& OP, bool profileEnabled)
 
 // 함수값 호출(n2=-1)에는 이름 슬롯이 없다. 호스트 멤버 호출에서만 이름을 읽는다.
 NEOS_NOINLINE bool handle_PTRCALL_native(const SVMOperation& op) {
-    StringInfo* name = GetVarRaw2(op)->_str;
+    StringInfo* name = ((op.argFlag & NEOS_ARG_N2_LOCAL) ? GetVarRaw_L(op.n2) : ConstantOrigin() + static_cast<u16>(op.n2))->_str;
     FunctionPropertyInfo* receiver = GetVarRawF1(op)->_fpNative;
     if (!name) SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], ValueRef(GetVarRawF1(op), VAR_FP_NATIVE));
     else if (!receiver) SetErrorFormat(RTE_CALL_NULL_RECEIVER, name->_str.c_str());
@@ -353,7 +353,7 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, u16 co
             ReleaseByPolicy(pSrc, resultPolicy);
     }
     else
-        StoreReturnValue(target == -1 ? m_pVarStack_Pointer : m_pVarGlobal_Pointer + target,
+        StoreReturnValue(target == -1 ? m_pVarStack_Pointer : ConstantOrigin() + target,
             pSrc, sourceLocal, resultPolicy);
 
     if (!PayloadFrame) LeaveFrame(fun, _iSP_Vars);
@@ -680,7 +680,7 @@ NEOS_FORCEINLINE void handle_MOV(const SVMOperation& OP) {
 // 상수 복사. 목적지 정책이 하위 4비트에 있다. 문자열 상수는 참조를 나눠 가진다.
 NEOS_NOINLINE void handle_LOADK_cold(const SVMOperation& OP) {
     const StoragePolicy policy = static_cast<StoragePolicy>(OP.argFlag & NEOS_OP_SUB_MASK);
-    CopyByPolicy(GetVarRawF1(OP), m_pVarGlobal_Pointer + OP.n23, policy);
+    CopyByPolicy(GetVarRawF1(OP), ConstantOrigin() + OP.n23, policy);
 }
 // 참조 슬롯 비우기. 정책이 하위 4비트에 있다.
 NEOS_FORCEINLINE void handle_VAR_CLEAR(const SVMOperation& OP) {

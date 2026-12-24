@@ -142,17 +142,17 @@ void CheckLimitLocations()
             "combined statement and expression nesting exceeds the compiler limit of 128 levels");
     }
     std::string fields = "struct S{\n", arguments = "void F(\n";
-    for (int i = 0; i < 2766; ++i)
+    for (int i = 0; i < 1024; ++i)
     {
         const std::string name = "int x" + std::to_string(i);
         fields += name + ";\n";
         arguments += name + ",\n";
     }
-    RejectAt(fields + "int extra;\n};", 2768, 5, "struct exceeds 2766 fields");
-    RejectAt(arguments + "int extra){}", 2768, 5, "function exceeds 2766 parameters");
-    const std::string signature = "fn(\n" + Repeat("int,\n", 2765) + "int";
+    RejectAt(fields + "int extra;\n};", 1026, 5, "struct exceeds 1024 fields");
+    RejectAt(arguments + "int extra){}", 1026, 5, "function exceeds 1024 parameters");
+    const std::string signature = "fn(\n" + Repeat("int,\n", 1023) + "int";
     Accept("maximum function type", signature + ")->void callback=null;");
-    RejectAt(signature + ",\nint)->void callback=null;", 2768, 1, "function type exceeds 2766 parameters");
+    RejectAt(signature + ",\nint)->void callback=null;", 1026, 1, "function type exceeds 1024 parameters");
     std::string path = "struct S0{int x;};\n";
     for (int i = 1; i <= 128; ++i)
         path += "struct S" + std::to_string(i) + "{S" + std::to_string(i - 1) + " x;};\n";

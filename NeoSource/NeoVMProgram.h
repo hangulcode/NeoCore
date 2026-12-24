@@ -12,6 +12,22 @@ namespace NeoScript
 
 class CNArchive;
 
+// -1을 제외한 65,535칸을 공유한다. 한쪽이 기본 몫을 못 채운 경우에만 경계를 옮긴다.
+inline int DirectConstantSlots(int constants, int globalCells)
+{
+    const int half = 32768;
+    const int remaining = 65535 - globalCells;
+    if (constants > half && remaining > half) return (std::min)(constants, remaining);
+    if (constants < half && remaining < half) return (std::max)(constants, remaining);
+    return half;
+}
+
+inline int DecodeDirectSlot(int operand, int directConstants)
+{
+    const int bits = static_cast<u16>(operand);
+    return bits < directConstants ? bits : bits - 65536;
+}
+
 struct SNeoVMHeader
 {
 	u32		_dwFileType;
@@ -59,12 +75,11 @@ SlotType CoreStorageType(const NeoCore::TypeRegistry& types, u32 id);
 struct SlotLayout
 {
     u32 typeId = 0;
-    short slot = 0;
+    int slot = 0;
     SlotKind kind = SlotKind::Boxed;
     bool IsNumber() const { return kind >= SlotKind::Int && kind <= SlotKind::Bool; }
 };
-static_assert(sizeof(SlotLayout) == 8, "Slot layouts must remain compact");
-inline const SlotLayout* FindSlotLayout(const std::vector<SlotLayout>& layout, short slot)
+inline const SlotLayout* FindSlotLayout(const std::vector<SlotLayout>& layout, int slot)
 {
     std::size_t first = 0, last = layout.size();
     while (first < last)
@@ -75,7 +90,7 @@ inline const SlotLayout* FindSlotLayout(const std::vector<SlotLayout>& layout, s
     }
     return first < layout.size() && layout[first].slot == slot ? &layout[first] : nullptr;
 }
-inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, short slot)
+inline SlotKind FindSlotKind(const std::vector<SlotLayout>& layout, int slot)
 {
     const SlotLayout* entry = FindSlotLayout(layout, slot);
     return entry ? entry->kind : SlotKind::Boxed;
@@ -372,6 +387,14 @@ public:
     std::vector<RowBinding> rowBindings; // 검증한 명령 순서. 태그 저장소와 디버거에는 논리 번호가 필요하다.
     unsigned LogicalRowField(int pc, unsigned field) const;
     std::vector<ScalarRowLayout> rowLayouts; // 타입 번호 오름차순. 인스턴스와 실행 루프는 참조하지 않는다.
+    // 이미지의 상수는 0부터 위로, 전역은 0xfffe부터 아래로 배치한다.
+    // 로더가 논리 번호를 복원한 뒤 실행용 포인터 기준의 부호 있는 셀 거리로 바꾼다.
+    int directConstants = 32768;
+    int globalBias = 0;
+    int LogicalSlot(int operand, bool local = false) const
+    {
+        return local ? operand : DecodeDirectSlot(operand, directConstants);
+    }
     CellLayout globalCells;
     std::vector<OwnedCell> globalOwned;
     int GlobalCell(int slot) const
@@ -381,7 +404,7 @@ public:
     VAR_TYPE GlobalDeclaration(int slot) const
     {
         if (slot >= 0) return slot < header._iStaticVarCount ? staticValues[slot]._type : VAR_NONE;
-        return IsGlobalVariable(slot) ? StorageValueType(FindSlotKind(globalStorage, static_cast<short>(slot))) : VAR_NONE;
+        return IsGlobalVariable(slot) ? StorageValueType(FindSlotKind(globalStorage, slot)) : VAR_NONE;
     }
 	std::map<std::string, int>	exportFunctions;   // 함수명 → 함수 ID
 	std::map<std::string, int>	exportVariables;   // 전역 변수명 → 전역 슬롯 인덱스

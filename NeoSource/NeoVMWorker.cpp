@@ -182,10 +182,10 @@ CNeoVMWorker::~CNeoVMWorker()
 	if (_pProgram && m_pVarGlobal_Pointer)
 	{
 		for (const OwnedCell& owned : _pProgram->globalOwned)
-			ReleaseByPolicy(m_pVarGlobal_Pointer + owned.offset, owned.policy);
+			ReleaseByPolicy(ConstantOrigin() + owned.offset, owned.policy);
 		for (int i = 0; i < _pProgram->header._iStaticVarCount; ++i)
 			if (_pProgram->staticValues[i]._type == VAR_STRING)
-				ReleaseByPolicy(m_pVarGlobal_Pointer + i, StoragePolicy::String);
+				ReleaseByPolicy(ConstantOrigin() + i, StoragePolicy::String);
 	}
 	m_sVarGlobal.clear();
 	m_pVarGlobal_Pointer = nullptr;
@@ -410,13 +410,13 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, i
 	const int iMaxVar = pProgram->globalCells.Size() + staticCount;
 	m_sVarGlobal.clear();
 	m_sVarGlobal.resize(iMaxVar);
-	m_pVarGlobal_Pointer = m_sVarGlobal.data() + pProgram->globalCells.Size();
+	m_pVarGlobal_Pointer = m_sVarGlobal.data() + pProgram->globalCells.Size() + pProgram->globalBias;
 	// 전역은 모두 0(숫자 0, null 참조)에서 시작한다. 선언 초기화는 전역 초기화 함수가 한다.
 
 	for (int i = 0; i < staticCount; i++)
 	{
 		const SStaticConst& sc = pProgram->staticValues[i];
-		ValueRef vi(m_pVarGlobal_Pointer + i, sc._type);
+		ValueRef vi(ConstantOrigin() + i, sc._type);
 		switch (sc._type)
 		{
 		case VAR_INT:
@@ -2104,7 +2104,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 			var.stackIndex = slot;
 			var.scope = NeoCore::DebugVariableScope::Global;
 			var.name = name;
-			NeoDebugFormatValue(ValueRef(m_pVarGlobal_Pointer + _pProgram->GlobalCell(slot), _pProgram->GlobalDeclaration(slot)), var, budget);
+			NeoDebugFormatValue(ValueRef(ConstantOrigin() + _pProgram->GlobalCell(slot), _pProgram->GlobalDeclaration(slot)), var, budget);
 		}
 		else
 		{
@@ -2337,7 +2337,11 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 {
 	switch (OP.op)
 	{
-	case NOP_LOADK:         handle_LOADK_cold(OP); break;
+	case NOP_LOADK:
+    case NOP_LOADG:         handle_LOADK_cold(OP); break;
+    case NOP_STOREG:
+        CopyByPolicy(ConstantOrigin() + OP.n23, GetVarRawF1(OP), static_cast<StoragePolicy>(OP.argFlag & NEOS_OP_SUB_MASK));
+        break;
 	case NOP_LOG_NOT:       handle_LOG_NOT_cold(OP); break;
 	case NOP_COMPARE:       handle_COMPARE(OP); break;
 	case NOP_JMP_COMPARE:   handle_JMP_COMPARE(OP); break;
@@ -2526,7 +2530,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 					break;
 				}
 				// 창의 소유 참조는 앞 호출이 이미 놓았다. 덮어쓸 인자는 비우거나 해제하지 않는다.
-				_activePlan = &m_pFunction->_calls[OP.n1];
+				_activePlan = &m_pFunction->_calls[OP.TableIndex()];
 				VarInfo* window = m_pVarStackData + _iSP_VarsMax;
 				window[0]._int = 0;
 				VarInfo* target = window + _activePlan->cells[1];
@@ -2548,7 +2552,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 					else *target++ = *source;
 				}
 			}
-			else SelectCallPlan(OP.n1);
+			else SelectCallPlan(OP.TableIndex());
 			break;
 		// 로드가 펼친 런타임 opcode. 세부 연산이 템플릿 인자라 switch 한 번으로 끝난다.
 #define NEOCORE_RT_CASE_ARITH(T, N, S) \

@@ -541,13 +541,11 @@ void CheckSizeLimits()
         reject("\nint " + maximum + "b=1;", 2, 5, "identifier exceeds 32767 UTF-8 bytes", debug);
     }
 
-    std::string globals, body;
-    for (int i = 0; i < 32768; ++i)
-    {
-        globals += "int g" + std::to_string(i) + ";\n";
-        body += "c+=1;\n";
-    }
-    reject(globals, 32768, 5, "program exceeds 32767 global variable slots", true);
+    std::string body;
+    std::string call = "print(";
+    for (int i = 0; i < MaxCallArguments; ++i) call += "1,";
+    reject(call + "\n1);", 2, 1, "call exceeds " + std::to_string(MaxCallArguments) + " arguments", false);
+    for (int i = 0; i < 32768; ++i) body += "c+=1;\n";
     const std::string jump = "branch exceeds the jump distance limit (-32768 to 32767 instructions)";
     reject("int c=0;\n  if(c<1){\n" + body + "}", 2, 3, jump, false);
     reject("int c=0;\nif(c<0){}\nelse if(c<1){\n" + body + "}", 3, 6, jump, true);

@@ -65,7 +65,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_EXPECTED_LVALUE, "Error (%d, %d): assignment target must be writable") \
 	X(PCE_LOGIC_NOT_ALLOWED_GLOBAL, "Error (%d, %d): '%s' is not allowed in global initialization") \
 	X(PCE_EXPECTED_TOKEN, "Error (%d, %d): expected %s, but found '%s'") \
-	X(PCE_CODE_BLOCK_TOO_LARGE, "Error (%d, %d): generated %s code is too large (%d bytes)") \
 	X(PCE_INVALID_FOR_INIT, "Error (%d, %d): invalid for-loop initializer") \
 	X(PCE_INVALID_FOR_CONDITION, "Error (%d, %d): invalid for-loop condition") \
 	X(PCE_INVALID_FOR_INCREMENT, "Error (%d, %d): invalid for-loop increment expression") \
@@ -513,16 +512,16 @@ static void ElideImmediateSnapshot(SOperand& operand, CArchiveRdWC& ar, SFunctio
 {
 	SFunctionInfo& fun = *funs._cur;
 	const int offset = operand._snapshotOffset;
-	const int end = fun._code->GetBufferOffset();
+	const int end = fun._code->Count();
 	if (ar._debug || offset < 0 || offset != fun._iLastOPOffset ||
-		offset + (int)sizeof(SVMOperation) != end || fun.GetLastOP() != NOP_MOV ||
+		offset + 1 != end || fun.GetLastOP() != NOP_MOV ||
 		fun._jumpTargetOffsets.count(end) != 0)
 		return;
-	const SVMOperation* move = fun.GetOPPointer(offset);
+	const SCompileOperation* move = fun.GetOPPointer(offset);
 	if (move->n1 != operand._iVar || move->argFlag != 0)
 		return;
 	const int source = move->n2;
-	fun._code->SetBufferOffset(offset);
+	fun._code->Truncate(offset);
 	fun.ClearLastOP();
 	operand = SOperand(source);
 }
@@ -533,16 +532,16 @@ static void ElideConcatConversion(SOperand& left, SOperand& right, CArchiveRdWC&
 {
     SFunctionInfo& fun = *funs._cur;
     const int offset = fun._iLastOPOffset;
-    const int end = fun._code->GetBufferOffset();
-    if (ar._debug || offset < 0 || offset + static_cast<int>(sizeof(SVMOperation)) != end ||
+    const int end = fun._code->Count();
+    if (ar._debug || offset < 0 || offset + 1 != end ||
         fun.GetLastOP() != NOP_TOSTRING || fun._jumpTargetOffsets.count(end) != 0)
         return;
-    const SVMOperation conversion = *fun.GetOPPointer(offset);
+    const SCompileOperation conversion = *fun.GetOPPointer(offset);
     if (conversion.argFlag != 0 || !IsTempVar(conversion.n1)) return;
     const bool replaceLeft = !left.IsArray() && !left.IsFun() && left._iVar == conversion.n1;
     const bool replaceRight = !right.IsArray() && !right.IsFun() && right._iVar == conversion.n1;
     if (!replaceLeft && !replaceRight) return;
-    fun._code->SetBufferOffset(offset);
+    fun._code->Truncate(offset);
     fun.ClearLastOP();
     if (replaceLeft) left = SOperand(conversion.n2);
     if (replaceRight) right = SOperand(conversion.n2);
@@ -557,17 +556,17 @@ static bool TryStoreCallResult(CArchiveRdWC& ar, SFunctions& funs, int dest, SOp
         !((dest > 0 && dest < COMPILE_LOCALTMP_VAR_BEGIN) || dest <= COMPILE_GLOBAL_VAR_BEGIN))
         return false;
     SFunctionInfo& fun = *funs._cur;
-    const int end = fun._code->GetBufferOffset();
+    const int end = fun._code->Count();
     const OperationCode kind = fun.GetLastOP();
     if (kind != NOP_CALL || ar._debug ||
-        fun._iLastOPOffset + (int)sizeof(SVMOperation) != end ||
+        fun._iLastOPOffset + 1 != end ||
         fun._jumpTargetOffsets.count(end) != 0)
         return false;
-    SVMOperation* call = fun.GetOPPointer(fun._iLastOPOffset);
+    SCompileOperation* call = fun.GetOPPointer(fun._iLastOPOffset);
     if (call->n1 != source._iVar || (call->argFlag & NEOS_OP_CALL_NORESULT))
         return false;
     // RET가 실제로 실행될 때만 대입한다. 오류·일시 정지 중에는 목적지 값을 바꾸지 않는다.
-    call->n1 = CompileShort("call destination", dest);
+    call->n1 = dest;
     return true;
 }
 
@@ -1541,7 +1540,7 @@ class DebugLexicalBlock
 
     int CurrentOp() const
     {
-        return (function_._code->GetBufferOffset() - function_._iCode_Begin) / static_cast<int>(sizeof(SVMOperation));
+        return function_._code->Count() - function_._iCode_Begin;
     }
 
 public:
@@ -1749,9 +1748,9 @@ static void ReserveLoopLocals(SFunctions& funs, const SFunctionInfo::LocalRun& r
 static void DiscardCallResult(SFunctionInfo& function, int result)
 {
 	if (function.GetLastOP() != NOP_MOV || function.GetN(function._iLastOPOffset, 1) != STACK_POS_RETURN) return;
-	const int offset = function._iLastOPOffset - static_cast<int>(sizeof(SVMOperation));
+	const int offset = function._iLastOPOffset - 1;
 	if (offset < function._iCode_Begin) return;
-	SVMOperation* call = function.GetOPPointer(offset);
+	SCompileOperation* call = function.GetOPPointer(offset);
 	if (call->op != NOP_PTRCALL) return;
 	call->argFlag |= NEOS_OP_CALL_NORESULT;
 	const auto storage = function._storage.find(result);
@@ -1767,15 +1766,14 @@ void ClearTempVars(SFunctions& funs)
 		int iVar = funs._cur->GetN(funs._cur->_iLastOPOffset, 0);
 		if (IsTempVar(iVar))
 		{
-			//funs._cur->_code->SetPointer(funs._cur->_iLastOPOffset - (ar._debug ? sizeof(debug_info) : 0), SEEK_SET);
 			DiscardCallResult(*funs._cur, iVar);
-			funs._cur->_code->SetPointer(funs._cur->_iLastOPOffset, SEEK_SET);
+			funs._cur->_code->Truncate(funs._cur->_iLastOPOffset);
 			funs._cur->ClearLastOP();
 		}
 	}
 	else if(opLast == NOP_CALL || opLast == NOP_NATIVECALL)
 	{
-		SVMOperation* op = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset);
+		SCompileOperation* op = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset);
 		if (IsTempVar(opLast == NOP_CALL ? op->n1 : op->n3))
 		{
 			op->argFlag |= NEOS_OP_CALL_NORESULT;
@@ -2666,18 +2664,9 @@ TK_TYPE ParseListDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs,
 	iResultStack = funs._cur->AllocLocalTempVar();
 	funs._cur->Push_CollectionAlloc(ar, OP_LIST_ALLOC, iResultStack._iVar);
 
-	int off_cnt = funs._cur->_code->GetBufferOffset() - sizeof(int);
+	const int off_cnt = funs._cur->_iLastOPOffset;
 
-/*	int off_resize = funs._cur->_code->GetBufferOffset();
 
-	// resize (1.param set cnt, 2.call resize)
-	funs._cur->Push_MOV(ar, NOP_MOV, COMPILE_CALLARG_VAR_BEGIN + 1 + 0, 0, true);
-	int off_cnt = funs._cur->_code->GetBufferOffset() - (sizeof(short) * 2);
-
-	int iStaticString = -1;// funs.AddStaticString("resize");
-	funs._cur->Push_CallPtr(ar, iResultStack._iVar, iStaticString, 1); // list resize
-	int off_resize_str = funs._cur->_code->GetBufferOffset() - (sizeof(short) * 2);
-	*/
 	SOperand iTempOffsetValue;
 	std::string str;
 
@@ -2734,12 +2723,10 @@ TK_TYPE ParseListDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs,
 	if (iItemCount > 0)
 	{
 	//	iStaticString = funs.AddStaticString("resize");
-		*((int*)((u8*)funs._cur->_code->GetData() + off_cnt)) = iItemCount;
-	//	*((short*)((u8*)funs._cur->_code->GetData() + off_resize_str)) = iStaticString;
+		funs._cur->GetOPPointer(off_cnt)->n2 = iItemCount;
 	}
 	else
 	{
-//		funs._cur->_code->SetBufferOffset(off_resize);
 //		funs._cur->ClearLastOP();
 	}
 	return tkType1;
@@ -2760,18 +2747,8 @@ TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs
 	iResultStack = funs._cur->AllocLocalTempVar(literalStorage);
 	funs._cur->Push_CollectionAlloc(ar, OP_TABLE_ALLOC, iResultStack._iVar);
 
-	int off_cnt = funs._cur->_code->GetBufferOffset() - sizeof(int);
+	const int off_cnt = funs._cur->_iLastOPOffset;
 
-	/*	int off_reserve = funs._cur->_code->GetBufferOffset();
-
-	// reserve (1.param set cnt, 2.call reserve)
-	funs._cur->Push_MOV(ar, NOP_MOV, COMPILE_CALLARG_VAR_BEGIN + 1 + 0, 0, true);
-	int off_cnt = funs._cur->_code->GetBufferOffset() - (sizeof(short) * 2);
-
-	int iStaticString = -1;// funs.AddStaticString("reserve");
-	funs._cur->Push_CallPtr(ar, iResultStack._iVar, iStaticString, 1); // map reserve
-	int off_reserve_str = funs._cur->_code->GetBufferOffset() - (sizeof(short) * 2);
-	*/
 	SOperand iTempOffsetKey;
 	SOperand iTempOffsetValue;
 	std::string str;
@@ -2854,12 +2831,10 @@ TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs
 	if (iItemCount > 0)
 	{
 		//iStaticString = funs.AddStaticString("reserve");
-		*((int*)((u8*)funs._cur->_code->GetData() + off_cnt)) = iItemCount;
-		//*((short*)((u8*)funs._cur->_code->GetData() + off_reserve_str)) = iStaticString;
+		funs._cur->GetOPPointer(off_cnt)->n2 = iItemCount;
 	}
 	else
 	{
-		//funs._cur->_code->SetBufferOffset(off_reserve);
 		//funs._cur->ClearLastOP();
 	}
 	return tkType1;
@@ -2915,7 +2890,7 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
 		}
 
 		SOperand key;
-        const int keyCodeStart = funs._cur->_code->GetBufferOffset();
+        const int keyCodeStart = funs._cur->_code->Count();
 		if (type == TK_L_ARRAY)
 		{
 			if (ParseTable(key, ar, funs, vars) != TK_R_ARRAY)
@@ -2967,7 +2942,7 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
         // Assignment/prefix keys can return a named slot despite having already
         // executed. Preserve their resulting value; only an unevaluated plain
         // variable key keeps the documented late lookup at the eventual write.
-        if (funs._cur->_code->GetBufferOffset() != keyCodeStart) SnapshotValue(key, ar, funs);
+        if (funs._cur->_code->Count() != keyCodeStart) SnapshotValue(key, ar, funs);
         else MaterializeValue(key, ar, funs);
         const int keySlot = key.ReadSlot(funs);
         if (operand._assignedResult || (operand.IsArray() && operand._pathKeys.empty()))
@@ -3099,7 +3074,7 @@ static void CoreVectorStorage(const AggregateOpInfo& info, CArchiveRdWC& ar, Slo
     if (!ar.m_coreTypedIR || !IsVectorOperation(PrimaryOperation(info.op))) return;
     const auto& types = ar.m_coreTypedIR->types;
     // 가짜 피연산자: 결과 1, 창·둘째 입력 8.., 셋째 입력 16. 번호로 어느 자리인지 구분한다.
-    SVMOperation op;
+    SCompileOperation op;
     memset(&op, 0, sizeof(op));
     op.SetCode(info.op);
     op.n1 = 1; op.n2 = 8; op.n3 = 16;
@@ -4256,10 +4231,10 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
         // 반환 칸과 호출 창은 일반 인자 준비가 담당한다. 두 경우에도 중첩 조회는 한 명령으로 끝낸다.
         if (!write) value = SOperand(destination > 0 && destination < COMPILE_CALLARG_VAR_BEGIN ? destination :
             funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, node.typeId)));
-        RowListAccess access{};
+        CompileRowListAccess access{};
         access.listType = ir.Node(field.inputs[0]).typeId;
-        access.row = CompileShort("row index", row.ReadSlot(funs));
-        access.item = CompileShort("item index", key.ReadSlot(funs));
+        access.row = row.ReadSlot(funs);
+        access.item = key.ReadSlot(funs);
         access.field = static_cast<u8>(field.storage.fields[0]);
         access.flags = node.typeId == ir.types.Float() ? ROW_LIST_FLOAT : 0;
         const int index = static_cast<int>(funs._rowListAccesses.size());
@@ -4305,13 +4280,13 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
 static bool TryFuseContainerLoadAdd(SFunctions& funs, const SOperand& target, SOperand& value, NeoCore::IRValueType type)
 {
     SFunctionInfo& fun = *funs._cur;
-    const int end = fun._code->GetBufferOffset();
+    const int end = fun._code->Count();
     if (value.IsFun() || value._iArrayIndex != INVALID_ERROR_PARSEJOB || !IsTempVar(value._iVar) ||
         target._iVar == INVALID_ERROR_PARSEJOB || IsTempVar(target._iVar) || IsCompileConstant(target._iVar) ||
-        fun._iLastOPOffset < 0 || fun._iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) != end ||
+        fun._iLastOPOffset < 0 || fun._iLastOPOffset + 1 != end ||
         fun._jumpTargetOffsets.count(end) != 0)
         return false;
-    SVMOperation* load = fun.GetOPPointer(fun._iLastOPOffset);
+    SCompileOperation* load = fun.GetOPPointer(fun._iLastOPOffset);
     if (load->n1 != value._iVar) return false;
     OperationCode fused = NOP_NONE;
     switch (load->Code())
@@ -4329,7 +4304,7 @@ static bool TryFuseContainerLoadAdd(SFunctions& funs, const SOperand& target, SO
     }
     if (fused == NOP_NONE) return false;
     load->SetCode(fused);
-    load->n1 = CompileShort("accumulate destination", target._iVar);
+    load->n1 = target._iVar;
     return true;
 }
 
@@ -4340,15 +4315,14 @@ static bool TryFuseContainerLoadAdd(SFunctions& funs, const SOperand& target, SO
 static void FuseConcatChainIntoTarget(SFunctions& funs, int target)
 {
     SFunctionInfo& fun = *funs._cur;
-    const int size = static_cast<int>(sizeof(SVMOperation));
-    const int end = fun._code->GetBufferOffset();
-    if (fun._iLastOPOffset < 0 || fun._iLastOPOffset + size != end) return;
-    std::vector<SVMOperation*> links;
+    const int end = fun._code->Count();
+    if (fun._iLastOPOffset < 0 || fun._iLastOPOffset + 1 != end) return;
+    std::vector<SCompileOperation*> links;
     int expected = target;
     bool head = false;
-    for (int offset = fun._iLastOPOffset; offset >= fun._iCode_Begin; offset -= size)
+    for (int offset = fun._iLastOPOffset; offset >= fun._iCode_Begin; --offset)
     {
-        SVMOperation* link = fun.GetOPPointer(offset);
+        SCompileOperation* link = fun.GetOPPointer(offset);
         if (link->op != NOP_STR_ADD || link->n1 != expected || link->n3 == target) return;
         if (!links.empty() && fun._jumpTargetOffsets.count(offset) != 0) return;
         links.push_back(link);
@@ -4357,10 +4331,10 @@ static void FuseConcatChainIntoTarget(SFunctions& funs, int target)
         expected = link->n2;
     }
     if (!head || links.size() < 2) return;
-    for (SVMOperation* link : links)
+    for (SCompileOperation* link : links)
     {
-        link->n1 = CompileShort("concatenation target", target);
-        link->n2 = CompileShort("concatenation target", target);
+        link->n1 = target;
+        link->n2 = target;
     }
 }
 
@@ -4662,12 +4636,13 @@ static bool EmitCoreIRListLiteral(const NeoCore::IRNode& node, SOperand& result,
     funs._cur->Push_CollectionAlloc(ar, OP_LIST_ALLOC, result._iVar, static_cast<int>(node.inputs.size()), node.source.line);
     for (std::size_t i = 0; i < node.inputs.size(); ++i)
     {
-        SFunctionInfo::OperandTemps elementTemps(*funs._cur);
+        const int savedTemps = funs._cur->_localTempCount;
         SOperand value;
         if (!EmitCoreIRNode(node.inputs[i], value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
         const int indexSlot = funs.AddStaticInt(i);
         funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, result._iVar, indexSlot, value.ReadSlot(funs), false, false, value.IsShort());
+        funs._cur->RestoreTemps(savedTemps);
     }
     return true;
 }
@@ -4684,8 +4659,8 @@ static bool EmitCoreIRConditional(const NeoCore::IRNode& node, SOperand& result,
     bool fused = false;
     if (funs._cur->_iLastOPOffset >= 0 && IsTempVar(condition._iVar))
     {
-        const int end = funs._cur->_code->GetBufferOffset();
-        if (funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == end &&
+        const int end = funs._cur->_code->Count();
+        if (funs._cur->_iLastOPOffset + 1 == end &&
             funs._cur->_jumpTargetOffsets.count(end) == 0 &&
             funs._cur->GetOPPointer(funs._cur->_iLastOPOffset)->n1 == condition._iVar)
             fused = TryFuseCompareJump(false, condition, funs, falseJump);
@@ -4693,8 +4668,8 @@ static bool EmitCoreIRConditional(const NeoCore::IRNode& node, SOperand& result,
     if (!fused)
     {
         funs._cur->Push_JMPFalse(ar, condition._iVar, 0);
-        const int falseBase = funs._cur->_code->GetBufferOffset();
-        falseJump.Set(falseBase - static_cast<int>(sizeof(short) * 3), falseBase);
+        const int falseBase = funs._cur->_code->Count();
+        falseJump.Set(falseBase);
     }
     // 호출자가 준 목적지가 있으면 결과를 거기에 바로 둔다. 가지의 값은 자기 임시에서 다 계산한 뒤 마지막에
     // 옮기고 실행되는 가지는 하나뿐이므로, 가지가 목적지의 옛 값을 읽어도 순서가 바뀌지 않는다. 없으면 새 임시를 쓴다.
@@ -4714,19 +4689,19 @@ static bool EmitCoreIRConditional(const NeoCore::IRNode& node, SOperand& result,
         // 이 가지에서 결과 임시에 쓰는 마지막 명령. 방금 낸 복사·즉값이거나 목적지가 접힌 생산 명령이다.
         writers[branch - 1] = -1;
         if (funs._cur->_iLastOPOffset >= 0 &&
-            funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == funs._cur->_code->GetBufferOffset() &&
+            funs._cur->_iLastOPOffset + 1 == funs._cur->_code->Count() &&
             funs._cur->GetOPPointer(funs._cur->_iLastOPOffset)->n1 == selected &&
             (funs._cur->GetLastOP() == NOP_MOV || SFunctionInfo::IsRetargetableProducerOP(funs._cur->GetLastOP())))
             writers[branch - 1] = funs._cur->_iLastOPOffset;
         if (branch == 1)
         {
             funs._cur->Push_JMP(ar, 0);
-            const int endBase = funs._cur->_code->GetBufferOffset();
-            endJump.Set(endBase - static_cast<int>(sizeof(short) * 3), endBase);
+            const int endBase = funs._cur->_code->Count();
+            endJump.Set(endBase);
             funs._cur->Set_JumpOffet(falseJump, endBase);
         }
     }
-    funs._cur->Set_JumpOffet(endJump, funs._cur->_code->GetBufferOffset());
+    funs._cur->Set_JumpOffet(endJump, funs._cur->_code->Count());
     result = SOperand(selected);
     // 마지막 이동은 거짓 가지 전용이다. 합류 뒤의 반환·목적지 접기를 금지한다.
     funs._cur->ClearLastOP();
@@ -4737,7 +4712,7 @@ static bool EmitCoreIRConditional(const NeoCore::IRNode& node, SOperand& result,
         funs._cur->_conditionalTemp = selected;
         funs._cur->_conditionalWriters[0] = writers[0];
         funs._cur->_conditionalWriters[1] = writers[1];
-        funs._cur->_conditionalEnd = funs._cur->_code->GetBufferOffset();
+        funs._cur->_conditionalEnd = funs._cur->_code->Count();
     }
     return true;
 }
@@ -4861,11 +4836,11 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     {
         if (IsTempVar(operands[0]._iVar) && funs._cur->_iLastOPOffset >= 0)
         {
-            SVMOperation* comparison = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset);
+            SCompileOperation* comparison = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset);
             const TypedOpInfo* info = GetTypedOpInfo(comparison->Code());
             if (info && info->comparison && !info->jump && comparison->n1 == operands[0]._iVar &&
-                funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == funs._cur->_code->GetBufferOffset() &&
-                funs._cur->_jumpTargetOffsets.count(funs._cur->_code->GetBufferOffset()) == 0)
+                funs._cur->_iLastOPOffset + 1 == funs._cur->_code->Count() &&
+                funs._cur->_jumpTargetOffsets.count(funs._cur->_code->Count()) == 0)
             {
                 comparison->argFlag ^= NEOS_OP_COMPARE_INVERT;
                 result = operands[0]; return true;
@@ -5185,10 +5160,10 @@ static bool ParseUnaryOperand(SOperand& operand, TK_TYPE prefix, CArchiveRdWC& a
         const TypedOpInfo* typed = GetTypedOpInfo(funs._cur->GetLastOP());
         if (typed && typed->comparison && !typed->jump)
         {
-            SVMOperation* comparison = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset);
+            SCompileOperation* comparison = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset);
             if (comparison->n1 == operand._iVar &&
-                funs._cur->_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) == funs._cur->_code->GetBufferOffset() &&
-                funs._cur->_jumpTargetOffsets.count(funs._cur->_code->GetBufferOffset()) == 0)
+                funs._cur->_iLastOPOffset + 1 == funs._cur->_code->Count() &&
+                funs._cur->_jumpTargetOffsets.count(funs._cur->_code->Count()) == 0)
             {
                 // NaN에서도 !(a < b)와 a >= b는 다르므로 결과 반전 비트만 뒤집는다.
                 comparison->argFlag ^= NEOS_OP_COMPARE_INVERT;
@@ -5875,7 +5850,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 				return TK_NONE;
 			}
 			funs._cur->Push_JMP(ar, 0);
-			pJumps->push_back(SJumpValue(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset()));
+			pJumps->push_back(SJumpValue(funs._cur->_code->Count()));
 			break;
 		case TK_CONTINUE:
 			if (pContinueJumps == NULL)
@@ -5884,7 +5859,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 				return TK_NONE;
 			}
 			funs._cur->Push_JMP(ar, 0);
-			pContinueJumps->push_back(SJumpValue(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset()));
+			pContinueJumps->push_back(SJumpValue(funs._cur->_code->Count()));
 			break;
 		case TK_L_MIDDLE:
 			iTempOffset.Reset();
@@ -6124,19 +6099,12 @@ static bool TryFuseCompareJump(bool bJumpWhenTrue, const SOperand& operand, SFun
 	if (opOpz == NOP_NONE)
 		return false;
 
-	const int argLen = (int)sizeof(short) * 3;
-	funs._cur->_code->SetPointer(-((int)sizeof(OpType) + (int)sizeof(ArgFlag) + argLen), SEEK_CUR);
-	OpType optype = PrimaryOperation(opOpz);
-	funs._cur->_code->Write(&optype, sizeof(optype));
-	funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->SetCode(opOpz);
-	if (!bJumpWhenTrue && UsesCompareInvert(opCheck))
-		funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->argFlag ^= NEOS_OP_COMPARE_INVERT;
-	funs._cur->_code->SetPointer((int)sizeof(ArgFlag), SEEK_CUR);
-	const int cur = funs._cur->_code->GetBufferOffset();
-	// This is an unresolved forward jump, not a jump to byte offset zero.
-	funs._cur->SetN(cur - (int)sizeof(OpType) - (int)sizeof(ArgFlag), 0, 0);
-	funs._cur->_code->SetPointer(argLen, SEEK_CUR);
-	outJump.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
+    const int end = funs._cur->_code->Count();
+    SCompileOperation* op = funs._cur->GetOPPointer(end - 1);
+    op->SetCode(opOpz);
+    if (!bJumpWhenTrue && UsesCompareInvert(opCheck)) op->argFlag ^= NEOS_OP_COMPARE_INVERT;
+    op->n1 = 0;
+    outJump.Set(end);
 	return true;
 }
 
@@ -6151,8 +6119,8 @@ enum ERangeCompareRelation
 
 struct SRangeBoundCandidate
 {
-	short	_test = 0;
-	short	_bound = 0;
+	int	_test = 0;
+	int	_bound = 0;
 	bool	_lower = false;
 	bool	_inclusive = false;
 };
@@ -6192,7 +6160,7 @@ static ERangeCompareRelation InvertRangeCompareRelation(ERangeCompareRelation re
 // `a < b`는 a의 upper bound 이면서 b의 lower bound 이기도 하다. 두 비교에서
 // 동일한 test slot을 찾은 뒤 lower/upper 한 쌍으로 맞춰, 피연산자 순서까지 포함한
 // 모든 < / <= / >= / > 표기를 처리한다.
-static int BuildRangeBoundCandidates(const SVMOperation& op, bool jumpWhenTrue, bool buildInsideRange,
+static int BuildRangeBoundCandidates(const SCompileOperation& op, bool jumpWhenTrue, bool buildInsideRange,
 	SRangeBoundCandidate outCandidates[2])
 {
 	ERangeCompareRelation relation = GetRangeCompareRelation(op.Code());
@@ -6263,10 +6231,10 @@ static bool TryFuseRangeJump(SFunctions& funs, const std::vector<SJumpValue>& tr
 		return false;
 	}
 
-	const int firstOpOffset = firstJump->_iCodePosOffset - (int)sizeof(OpType) - (int)sizeof(ArgFlag);
-	const int secondOpOffset = secondJump->_iCodePosOffset - (int)sizeof(OpType) - (int)sizeof(ArgFlag);
-	if (firstOpOffset < 0 || secondOpOffset != firstOpOffset + (int)sizeof(SVMOperation) ||
-		funs._cur->_code->GetBufferOffset() != secondOpOffset + (int)sizeof(SVMOperation))
+	const int firstOpOffset = firstJump->Offset();
+	const int secondOpOffset = secondJump->Offset();
+	if (firstOpOffset < 0 || secondOpOffset != firstOpOffset + 1 ||
+		funs._cur->_code->Count() != secondOpOffset + 1)
 	{
 		return false;
 	}
@@ -6275,8 +6243,8 @@ static bool TryFuseRangeJump(SFunctions& funs, const std::vector<SJumpValue>& tr
 	if (funs._cur->_jumpTargetOffsets.count(secondOpOffset) != 0)
 		return false;
 
-	SVMOperation* firstOp = funs._cur->GetOPPointer(firstOpOffset);
-	SVMOperation* secondOp = funs._cur->GetOPPointer(secondOpOffset);
+	SCompileOperation* firstOp = funs._cur->GetOPPointer(firstOpOffset);
+	SCompileOperation* secondOp = funs._cur->GetOPPointer(secondOpOffset);
 	SRangeBoundCandidate firstCandidates[2];
 	SRangeBoundCandidate secondCandidates[2];
 	const bool buildInsideRange = rangeOp == OP_JMP_RANGE_INSIDE;
@@ -6315,7 +6283,7 @@ static bool TryFuseRangeJump(SFunctions& funs, const std::vector<SJumpValue>& tr
 	// 첫 논리 그룹의 비교 순서를 유지한다. 타입 오류가 나는 비교에서는 short-circuit
 	// 순서도 스크립트 관찰 가능 동작이므로, 상한을 먼저 본 표현은 상한부터 검사한다.
 	range._ownerFunction = funs._cur->_funID;
-	const short rangeIndex = (short)funs._rangeJumps.size();
+	const int rangeIndex = (int)funs._rangeJumps.size();
 	funs._rangeJumps.push_back(range);
 
 	// 첫 opcode를 재사용하고, 아직 어느 곳에서도 참조하지 않은 마지막 opcode는
@@ -6325,9 +6293,8 @@ static bool TryFuseRangeJump(SFunctions& funs, const std::vector<SJumpValue>& tr
 	firstOp->n1 = 0;
 	firstOp->n2 = lower._test;
 	firstOp->n3 = rangeIndex;
-	funs._cur->_code->SetBufferOffset(secondOpOffset);
-	outFalseJump.Set(firstOpOffset + (int)sizeof(OpType) + (int)sizeof(ArgFlag),
-		firstOpOffset + (int)sizeof(SVMOperation));
+	funs._cur->_code->Truncate(secondOpOffset);
+	outFalseJump.Set(firstOpOffset + 1);
 	return true;
 }
 
@@ -6372,7 +6339,7 @@ TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchive
 			else
 			{
 				funs._cur->Push_JMPFalse(ar, operand._iVar, 0);
-				andFalseJumps.emplace_back(funs._cur->_code->GetBufferOffset() - (int)(sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
+				andFalseJumps.emplace_back(funs._cur->_code->Count());
 			}
 			continue;
 		}
@@ -6385,11 +6352,11 @@ TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchive
 			else
 			{
 				funs._cur->Push_JMPTrue(ar, operand._iVar, 0, ar.CurLine());
-				trueJumps.emplace_back(funs._cur->_code->GetBufferOffset() - (int)(sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
+				trueJumps.emplace_back(funs._cur->_code->Count());
 			}
 		}
 
-		const int nextOrGroup = funs._cur->_code->GetBufferOffset();
+		const int nextOrGroup = funs._cur->_code->Count();
 		for (const SJumpValue& jump : andFalseJumps)
 			funs._cur->Set_JumpOffet(jump, nextOrGroup);
 		andFalseJumps.clear();
@@ -6405,7 +6372,7 @@ TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchive
 		else
 		{
 			funs._cur->Push_JMPFalse(ar, operand._iVar, 0);
-			andFalseJumps.emplace_back(funs._cur->_code->GetBufferOffset() - (int)(sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
+			andFalseJumps.emplace_back(funs._cur->_code->Count());
 		}
 	}
 
@@ -6421,7 +6388,7 @@ TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchive
 			andFalseJumps.clear();
 			andFalseJumps.push_back(rangeFalseJump);
 		}
-		const int bodyPos = funs._cur->_code->GetBufferOffset();
+		const int bodyPos = funs._cur->_code->Count();
 		for (const SJumpValue& jump : trueJumps)
 			funs._cur->Set_JumpOffet(jump, bodyPos);
 		*pOutFalseJumps = andFalseJumps;
@@ -6433,18 +6400,18 @@ TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchive
 	const int result = funs._cur->AllocLocalTempVar(LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Bool));
 	const int trueValue = funs.AddStaticBool(true);
 	const int falseValue = funs.AddStaticBool(false);
-	const int truePos = funs._cur->_code->GetBufferOffset();
+	const int truePos = funs._cur->_code->Count();
 	funs._cur->Push_OP2(ar, NOP_MOV, result, trueValue, false);
 	funs._cur->Push_JMP(ar, 0);
-	const SJumpValue endJump(funs._cur->_code->GetBufferOffset() - (int)(sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
+	const SJumpValue endJump(funs._cur->_code->Count());
 
-	const int falsePos = funs._cur->_code->GetBufferOffset();
+	const int falsePos = funs._cur->_code->Count();
 	for (const SJumpValue& jump : trueJumps)
 		funs._cur->Set_JumpOffet(jump, truePos);
 	for (const SJumpValue& jump : andFalseJumps)
 		funs._cur->Set_JumpOffet(jump, falsePos);
 	funs._cur->Push_OP2(ar, NOP_MOV, result, falseValue, false);
-	funs._cur->Set_JumpOffet(endJump, funs._cur->_code->GetBufferOffset());
+	funs._cur->Set_JumpOffet(endJump, funs._cur->_code->Count());
 
 	sResultStack = SOperand(result);
 	// 마지막 MOV는 false 경로 전용이다. 이후 return peephole이 이를 반환값으로 바꾸면
@@ -6518,10 +6485,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	TK_TYPE r;
 
 	SOperand iTempOffset;
-	u8 byTempCheck[128 * 8];
-	u8 byTempInc[128 * 8];
-	debug_info DebugCheck[128];
-	debug_info DebugInc[128];
+	std::vector<debug_info> DebugCheck, DebugInc;
 
 	// "for (var i = 0; i < 789; i++)" 로직 처리
 	tkType1 = GetToken(ar, tk1);
@@ -6543,9 +6507,9 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 
 	funs._cur->Push_JMP(ar, 0); // for Check 위치로 JMP(일단은 위치만 확보)
-	SJumpValue jmp1(funs._cur->_code->GetBufferOffset() - (sizeof(short)*3), funs._cur->_code->GetBufferOffset());
+	SJumpValue jmp1(funs._cur->_code->Count());
 
-	int PosLoopTop = funs._cur->_code->GetBufferOffset(); // Loop 의 맨위
+	int PosLoopTop = funs._cur->_code->Count(); // Loop 의 맨위
 
 	// For Check
 	int Pos1 = PosLoopTop;
@@ -6559,7 +6523,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 	MaterializeValue(iTempOffset, ar, funs);
 	int iStackCheckVar = iTempOffset.ReadSlot(funs);
-	int Pos2 = funs._cur->_code->GetBufferOffset();
+	int Pos2 = funs._cur->_code->Count();
 	OperationCode opCheck = funs._cur->GetLastOP();
 	bool isCheckOPOpt = false;
 	OperationCode opOpz = NOP_NONE;
@@ -6571,17 +6535,10 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			isCheckOPOpt = true;
 		}
 	}
-	funs._cur->_code->SetPointer(Pos1, SEEK_SET);
-	int iCheckCodeSize = Pos2 - Pos1;
-	if (iCheckCodeSize > sizeof(byTempCheck))
-	{
-		SetParserCompileError(ar, PCE_CODE_BLOCK_TOO_LARGE, "for condition", iCheckCodeSize);
-		return false;
-	}
-	funs._cur->_code->Read(byTempCheck, iCheckCodeSize);
-	funs._cur->_code->SetPointer(Pos1, SEEK_SET);
-	for (int i = 0; i < iCheckCodeSize / 8; i++)
-		DebugCheck[i] = (*funs._cur->_pDebugData)[Pos1 / 8 + i];
+	const int iCheckCodeSize = Pos2 - Pos1;
+	auto byTempCheck = funs._cur->_code->TakeTail(Pos1);
+	if (ar._debug)
+		DebugCheck.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
 
 	// For Increase
 	const std::size_t incPlansBegin = funs._cur->_calls.size();
@@ -6592,18 +6549,11 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		SetParserCompileError(ar, PCE_INVALID_FOR_INCREMENT);
 		return false;
 	}
-	Pos2 = funs._cur->_code->GetBufferOffset();
-	funs._cur->_code->SetPointer(Pos1, SEEK_SET);
-	int iIncCodeSize = Pos2 - Pos1;
-	if (iIncCodeSize > sizeof(byTempInc))
-	{
-		SetParserCompileError(ar, PCE_CODE_BLOCK_TOO_LARGE, "for increment", iIncCodeSize);
-		return false;
-	}
-	funs._cur->_code->Read(byTempInc, iIncCodeSize);
-	funs._cur->_code->SetPointer(Pos1, SEEK_SET);
-	for (int i = 0; i < iIncCodeSize / 8; i++)
-		DebugInc[i] = (*funs._cur->_pDebugData)[Pos1 / 8 + i];
+	Pos2 = funs._cur->_code->Count();
+	const int iIncCodeSize = Pos2 - Pos1;
+	auto byTempInc = funs._cur->_code->TakeTail(Pos1);
+	if (ar._debug)
+		DebugInc.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
 	const std::size_t incPlansEnd = funs._cur->_calls.size();
 
 	//	for {} Process
@@ -6623,38 +6573,31 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 
 	// Write Inc Code
-	int continuePos = funs._cur->_code->GetBufferOffset();
+	int continuePos = funs._cur->_code->Count();
 	for (int i = 0; i < (int)sContinueJumps.size(); i++)
 	{
 		funs._cur->Set_JumpOffet(sContinueJumps[i], continuePos);
 	}
-	funs._cur->_code->Write(byTempInc, iIncCodeSize);
+	funs._cur->_code->Append(byTempInc.data(), iIncCodeSize);
 	// 조건·증감식은 본문 뒤로 옮겨졌다. 그 안의 호출 계획 활성 위치도 같은 거리만큼 옮긴다.
 	funs._cur->ShiftCallPlans(incPlansBegin, incPlansEnd, continuePos - Pos1);
 	funs._cur->ShiftCallPlans(checkPlansBegin, incPlansBegin, continuePos + iIncCodeSize - Pos1);
 
-	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->GetBufferOffset());
+	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->Count());
 	// Write Check Code
-	funs._cur->_code->Write(byTempCheck, iCheckCodeSize);
+	funs._cur->_code->Append(byTempCheck.data(), iCheckCodeSize);
 	if(false == isCheckOPOpt)
 		funs._cur->Push_JMPTrue(ar, iStackCheckVar, PosLoopTop);
 	else
 	{
-		int argLen = sizeof(short) * 3;
-		funs._cur->_code->SetPointer(-((int)sizeof(OpType) + (int)sizeof(ArgFlag) + argLen), SEEK_CUR); // OP + flag + n1, n2, n3
-		OpType optype = PrimaryOperation(opOpz);
-		funs._cur->_code->Write(&optype, sizeof(optype));
-		funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->SetCode(opOpz);
-		// 부정 비교를 복사해 온 경우에도 결과 반전 비트를 그대로 보존한다.
-		funs._cur->_code->SetPointer(static_cast<int>(sizeof(ArgFlag)), SEEK_CUR);
-		int cur = funs._cur->_code->GetBufferOffset();
-		funs._cur->Set_JumpOffet(SJumpValue(cur, cur + argLen), PosLoopTop);
-		funs._cur->_code->SetPointer(argLen, SEEK_CUR);
+        const int end = funs._cur->_code->Count();
+        funs._cur->GetOPPointer(end - 1)->SetCode(opOpz);
+        funs._cur->Set_JumpOffet(SJumpValue(end), PosLoopTop);
 	}
 	funs._cur->ClearLastOP();
 
 
-	int forEndPos = funs._cur->_code->GetBufferOffset();
+	int forEndPos = funs._cur->_code->Count();
 
 	for (int i = 0; i < (int)sJumps.size(); i++)
 	{
@@ -6663,15 +6606,13 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 
 	DelLocalVar(vars.GetCurrentLayer());
 
-	// Debug info Inc, check restore
-	int iAddDebugCnt = iIncCodeSize / 8 + iCheckCodeSize / 8;
-	int iOffDebug = forEndPos / 8 - iAddDebugCnt;
-	funs._cur->_pDebugData->resize(iOffDebug + iAddDebugCnt);
-
-	for (int i = 0; i < iIncCodeSize / 8; i++)
-		(*funs._cur->_pDebugData)[iOffDebug + i] = DebugInc[i];
-	for (int i = 0; i < iCheckCodeSize / 8; i++)
-		(*funs._cur->_pDebugData)[iOffDebug + (iIncCodeSize / 8) + i] = DebugCheck[i];
+	if (ar._debug)
+	{
+		auto& debug = *funs._cur->_pDebugData;
+		debug.resize(forEndPos);
+		std::copy(DebugInc.begin(), DebugInc.end(), debug.begin() + continuePos);
+		std::copy(DebugCheck.begin(), DebugCheck.end(), debug.begin() + continuePos + iIncCodeSize);
+	}
 
 	return true;
 }
@@ -6858,9 +6799,9 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	//funs._cur->Push_OP2(ar, NOP_MOV, iIterator1, i_Begin, false); // Cur_inter = Begin
 
 	funs._cur->Push_JMP(ar, 0); // for Check 위치로 JMP(일단은 위치만 확보)
-	SJumpValue jmp1(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
+	SJumpValue jmp1(funs._cur->_code->Count());
 
-	int PosLoopTop = funs._cur->_code->GetBufferOffset(); // Loop 의 맨위
+	int PosLoopTop = funs._cur->_code->Count(); // Loop 의 맨위
     if (funs._cur->_debugBlock)
     {
         loop.Declare(iKey);
@@ -6883,8 +6824,8 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			return false;
 	}
 
-	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->GetBufferOffset());
-	int continuePos = funs._cur->_code->GetBufferOffset();
+	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->Count());
+	int continuePos = funs._cur->_code->Count();
 	for (int i = 0; i < (int)sContinueJumps.size(); i++)
 	{
 		funs._cur->Set_JumpOffet(sContinueJumps[i], continuePos);
@@ -6894,7 +6835,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	funs._cur->ClearLastOP();
 
 
-	int forEndPos = funs._cur->_code->GetBufferOffset();
+	int forEndPos = funs._cur->_code->Count();
 
 	for (int i = 0; i < (int)sJumps.size(); i++)
 	{
@@ -7080,9 +7021,9 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	funs._cur->Push_MOVI(ar, iMutationVersion, -1);
 
 	funs._cur->Push_JMP(ar, 0); // for Check 위치로 JMP(일단은 위치만 확보)
-	SJumpValue jmp1(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
+	SJumpValue jmp1(funs._cur->_code->Count());
 
-	int PosLoopTop = funs._cur->_code->GetBufferOffset(); // Loop 의 맨위
+	int PosLoopTop = funs._cur->_code->Count(); // Loop 의 맨위
     if (funs._cur->_debugBlock)
     {
         loop.Declare(iKey);
@@ -7106,8 +7047,8 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			return false;
 	}
 
-	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->GetBufferOffset());
-	int continuePos = funs._cur->_code->GetBufferOffset();
+	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->Count());
+	int continuePos = funs._cur->_code->Count();
 	for (int i = 0; i < (int)sContinueJumps.size(); i++)
 	{
 		funs._cur->Set_JumpOffet(sContinueJumps[i], continuePos);
@@ -7117,7 +7058,7 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	funs._cur->ClearLastOP();
 
 
-	int forEndPos = funs._cur->_code->GetBufferOffset();
+	int forEndPos = funs._cur->_code->Count();
 
 	for (int i = 0; i < (int)sJumps.size(); i++)
 	{
@@ -7145,7 +7086,6 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	TK_TYPE tkType1;
 
 	SOperand iTempOffset;
-	std::vector<u8> byTempCheck;
 	std::vector<debug_info> DebugCheck;
 
 	int iDebugLoopLine = ar.CurLine();
@@ -7161,9 +7101,9 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 
 
 	funs._cur->Push_JMP(ar, 0); // for Check 위치로 JMP(일단은 위치만 확보)
-	SJumpValue jmp1(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset());
+	SJumpValue jmp1(funs._cur->_code->Count());
 
-	int PosLoopTop = funs._cur->_code->GetBufferOffset(); // Loop 의 맨위
+	int PosLoopTop = funs._cur->_code->Count(); // Loop 의 맨위
 
 	// While Check
 	int Pos1 = PosLoopTop;
@@ -7184,7 +7124,7 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	// (Pos1~Pos2) 안에 들어가야 루프마다 다시 읽는다.
 	MaterializeValue(iTempOffset, ar, funs);
 	int iStackCheckVar = iTempOffset.ReadSlot(funs);
-	int Pos2 = funs._cur->_code->GetBufferOffset();
+	int Pos2 = funs._cur->_code->Count();
 	const std::size_t checkPlansEnd = funs._cur->_calls.size();
 	OperationCode opCheck = funs._cur->GetLastOP();
 	bool isCheckOPOpt = false;
@@ -7197,18 +7137,10 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			isCheckOPOpt = true;
 		}
 	}
-	funs._cur->_code->SetPointer(Pos1, SEEK_SET);
-	int iCheckCodeSize = (int)Pos2 - Pos1;
-	byTempCheck.resize(iCheckCodeSize);
-	if (ar._debug) DebugCheck.resize(iCheckCodeSize / 8);
-	funs._cur->_code->Read(byTempCheck.data(), iCheckCodeSize);
-	funs._cur->_code->SetPointer(Pos1, SEEK_SET);
+	const int iCheckCodeSize = Pos2 - Pos1;
+	auto byTempCheck = funs._cur->_code->TakeTail(Pos1);
 	if (ar._debug)
-	{
-		for (int i = 0; i < iCheckCodeSize / 8; i++)
-			DebugCheck[i] = (*funs._cur->_pDebugData)[Pos1 / 8 + i];
-	}
-
+		DebugCheck.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
 
 	//	while {} Process
 	std::vector<SJumpValue> sJumps;
@@ -7226,33 +7158,26 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			return false;
 	}
 
-	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->GetBufferOffset());
-	int continuePos = funs._cur->_code->GetBufferOffset();
+	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->Count());
+	int continuePos = funs._cur->_code->Count();
 	for (int i = 0; i < (int)sContinueJumps.size(); i++)
 	{
 		funs._cur->Set_JumpOffet(sContinueJumps[i], continuePos);
 	}
-	funs._cur->_code->Write(byTempCheck.data(), iCheckCodeSize);
+	funs._cur->_code->Append(byTempCheck.data(), iCheckCodeSize);
 	// 조건은 본문 뒤로 옮겨졌다. 그 안의 호출 계획 활성 위치도 같은 거리만큼 옮긴다.
 	funs._cur->ShiftCallPlans(checkPlansBegin, checkPlansEnd, continuePos - Pos1);
 	if (false == isCheckOPOpt)
 		funs._cur->Push_JMPTrue(ar, iStackCheckVar, PosLoopTop, iDebugLoopLine);
 	else
 	{
-		int argLen = sizeof(short) * 3;
-		funs._cur->_code->SetPointer(-((int)sizeof(OpType) + (int)sizeof(ArgFlag) + argLen), SEEK_CUR); // OP + n1, n2, n3
-		OpType optype = PrimaryOperation(opOpz);
-		funs._cur->_code->Write(&optype, sizeof(optype));
-		funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->SetCode(opOpz);
-		// 부정 비교를 복사해 온 경우에도 결과 반전 비트를 그대로 보존한다.
-		funs._cur->_code->SetPointer(static_cast<int>(sizeof(ArgFlag)), SEEK_CUR);
-		int cur = funs._cur->_code->GetBufferOffset();
-		funs._cur->Set_JumpOffet(SJumpValue(cur, cur + argLen), PosLoopTop);
-		funs._cur->_code->SetPointer(argLen, SEEK_CUR);
+        const int end = funs._cur->_code->Count();
+        funs._cur->GetOPPointer(end - 1)->SetCode(opOpz);
+        funs._cur->Set_JumpOffet(SJumpValue(end), PosLoopTop);
 	}
 	funs._cur->ClearLastOP();
 
-	int forEndPos = funs._cur->_code->GetBufferOffset();
+	int forEndPos = funs._cur->_code->Count();
 
 	for (int i = 0; i < (int)sJumps.size(); i++)
 	{
@@ -7261,15 +7186,11 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 
 	DelLocalVar(vars.GetCurrentLayer());
 
-	// Debug info Inc, check restore
-	if(ar._debug)
+	if (ar._debug)
 	{
-		int iAddDebugCnt = iCheckCodeSize / 8;
-		int iOffDebug = forEndPos / 8 - iAddDebugCnt;
-		funs._cur->_pDebugData->resize(iOffDebug + iAddDebugCnt);
-
-		for (int i = 0; i < iCheckCodeSize / 8; i++)
-			(*funs._cur->_pDebugData)[iOffDebug + i] = DebugCheck[i];
+		auto& debug = *funs._cur->_pDebugData;
+		debug.resize(forEndPos);
+		std::copy(DebugCheck.begin(), DebugCheck.end(), debug.begin() + continuePos);
 	}
 	return true;
 }
@@ -7360,25 +7281,16 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 		else if (false == isCheckOPOpt)
 		{
 			funs._cur->Push_JMPFalse(ar, iTempOffset._iVar, 0);
-			jmp1.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset()); // before "- 2"
+			jmp1.Set(funs._cur->_code->Count());
 		}
 		else
 		{
-			int argLen = sizeof(short) * 3;
-			funs._cur->_code->SetPointer(-((int)sizeof(OpType) + (int)sizeof(ArgFlag) + argLen), SEEK_CUR); // OP + flag +  n1, n2, n3
-		
-			OpType optype = PrimaryOperation(opOpz);
-			funs._cur->_code->Write(&optype, sizeof(optype));
-			funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->SetCode(opOpz);
-			if (UsesCompareInvert(opCheck))
-				funs._cur->GetOPPointer(funs._cur->_code->GetBufferOffset() - sizeof(OpType))->argFlag ^= NEOS_OP_COMPARE_INVERT;
-			funs._cur->_code->SetPointer((int)sizeof(ArgFlag), SEEK_CUR);
-
-			int cur = funs._cur->_code->GetBufferOffset();
-			funs._cur->SetN(cur - (int)sizeof(OpType) - (int)sizeof(ArgFlag), 0, 0);
-			funs._cur->_code->SetPointer(argLen, SEEK_CUR);
-
-			jmp1.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
+            const int end = funs._cur->_code->Count();
+            SCompileOperation* op = funs._cur->GetOPPointer(end - 1);
+            op->SetCode(opOpz);
+            if (UsesCompareInvert(opCheck)) op->argFlag ^= NEOS_OP_COMPARE_INVERT;
+            op->n1 = 0;
+            jmp1.Set(end);
 		}
 
 		bool thenAlwaysReturns = false;
@@ -7419,11 +7331,11 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 			if (!thenAlwaysReturns)
 			{
 				funs._cur->Push_JMP(ar, 0);
-				jmp2.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
+				jmp2.Set(funs._cur->_code->Count());
 				endJumps.emplace_back(jmp2, ar.m_statementEnd);
 			}
 
-			SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
+			SetCondFalseTarget(funs._cur->_code->Count());
 
 			// 뒤쪽 체인만 반환한다고 함수의 기본 반환까지 생략해서는 안 된다.
 			allReturn = allReturn && thenAlwaysReturns;
@@ -7437,9 +7349,9 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 			if (!thenAlwaysReturns)
 			{
 				funs._cur->Push_JMP(ar, 0);
-				jmp2.Set(funs._cur->_code->GetBufferOffset() - 6, funs._cur->_code->GetBufferOffset());
+				jmp2.Set(funs._cur->_code->Count());
 			}
-			SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
+			SetCondFalseTarget(funs._cur->_code->Count());
 
 			bool elseAlwaysReturns = false;
 			tkType1 = GetToken(ar, tk1);
@@ -7459,13 +7371,13 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 		}
 			ClearTempVars(funs);
 			if (!thenAlwaysReturns)
-				funs._cur->Set_JumpOffet(jmp2, funs._cur->_code->GetBufferOffset());
+				funs._cur->Set_JumpOffet(jmp2, funs._cur->_code->Count());
 			allReturn = allReturn && thenAlwaysReturns && elseAlwaysReturns;
 		}
 		else
 		{
 			ar.PushToken(tkType1, tk1);
-			SetCondFalseTarget(funs._cur->_code->GetBufferOffset());
+			SetCondFalseTarget(funs._cur->_code->Count());
 			allReturn = false;
 		}
 		break;
@@ -7476,7 +7388,7 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 		for (const auto& jump : endJumps)
 		{
 			ar.m_statementEnd = jump.second;
-			funs._cur->Set_JumpOffet(jump.first, funs._cur->_code->GetBufferOffset());
+			funs._cur->Set_JumpOffet(jump.first, funs._cur->_code->Count());
 		}
 		ar.m_statementEnd = firstStatement;
 	}
@@ -7903,7 +7815,7 @@ bool ParseSleep(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysReturns, std::vector<SJumpValue>* pContinueJumps)
 {
 	const int switchLine = ar.CurLine();
-	const int selectorStart = funs._cur->_code->GetBufferOffset();
+	const int selectorStart = funs._cur->_code->Count();
 	std::string tk1;
 	TK_TYPE tkType1;
 
@@ -7947,17 +7859,17 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 	funs._switchTables.push_back(SSwitchTableCompile());
 
 	// 선택식의 원본 위치는 오류와 중단점에 모두 필요하다. 키워드가 다른 줄이면 평가 전 정지 위치를 따로 둔다.
-	const bool evaluated = funs._cur->_code->GetBufferOffset() > selectorStart;
+	const bool evaluated = funs._cur->_code->Count() > selectorStart;
 	if (ar._debug && evaluated)
 	{
 		const debug_info header = SFunctionInfo::DebugRecord(ar, switchLine);
-		const debug_info first = (*funs._cur->_pDebugData)[selectorStart / sizeof(SVMOperation)];
+		const debug_info first = (*funs._cur->_pDebugData)[selectorStart];
 		if (header._lineseq && header._data != first._data)
 			funs._cur->_debugSwitchHeaders.emplace_back(
-				(selectorStart - funs._cur->_iCode_Begin) / static_cast<int>(sizeof(SVMOperation)), header);
+				(selectorStart - funs._cur->_iCode_Begin), header);
 	}
 	funs._cur->Push_Switch(ar, (u16)iTableIndex, iKeyVar, evaluated ? 0 : switchLine);
-	const int iBaseOffset = funs._cur->_code->GetBufferOffset(); // NOP_SWITCH 다음 op 기준
+	const int iBaseOffset = funs._cur->_code->Count(); // NOP_SWITCH 다음 op 기준
 
 	std::vector<SJumpValue> sBreakJumps;   // break + 각 case 본문 끝 → switch 끝
 	bool bHasDefault = false;
@@ -8002,7 +7914,7 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 				return false;
 			}
 
-			const int iRel = (funs._cur->_code->GetBufferOffset() - iBaseOffset) / (int)sizeof(SVMOperation);
+			const int iRel = (funs._cur->_code->Count() - iBaseOffset);
 			SSwitchTableCompile& tbl = funs._switchTables[iTableIndex];
 			for (size_t i = 0; i < keys.size(); ++i)
 			{
@@ -8042,7 +7954,7 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 				return false;
 			}
 			bHasDefault = true;
-			iDefaultOffset = (funs._cur->_code->GetBufferOffset() - iBaseOffset) / (int)sizeof(SVMOperation);
+			iDefaultOffset = (funs._cur->_code->Count() - iBaseOffset);
 		}
 		else
 		{
@@ -8059,13 +7971,13 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 
 		// 절을 끝내는 자동 점프에는 미리 읽은 다음 case/default 또는 닫는 괄호의 줄을 붙이지 않는다.
 		funs._cur->Push_JMP(ar, 0, 0);
-		sBreakJumps.push_back(SJumpValue(funs._cur->_code->GetBufferOffset() - (int)(sizeof(short) * 3), funs._cur->_code->GetBufferOffset()));
+		sBreakJumps.push_back(SJumpValue(funs._cur->_code->Count()));
 		funs._cur->ClearLastOP();
 	}
 
-	const int iEndOffset = funs._cur->_code->GetBufferOffset();
+	const int iEndOffset = funs._cur->_code->Count();
 	if (false == bHasDefault)   // default 없으면 switch 끝으로
-		iDefaultOffset = (iEndOffset - iBaseOffset) / (int)sizeof(SVMOperation);
+		iDefaultOffset = (iEndOffset - iBaseOffset);
 	funs._switchTables[iTableIndex]._defaultOffset = iDefaultOffset;
 
 	for (size_t i = 0; i < sBreakJumps.size(); ++i)
@@ -8191,7 +8103,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 				return TK_NONE;
 			}
 			funs._cur->Push_JMP(ar, 0);
-			pJumps->push_back(SJumpValue(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset()));
+			pJumps->push_back(SJumpValue(funs._cur->_code->Count()));
 			tkType2 = GetToken(ar, tk2);
 			if (tkType2 != TK_SEMICOLON)
 			{
@@ -8206,7 +8118,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 				return TK_NONE;
 			}
 			funs._cur->Push_JMP(ar, 0);
-			pContinueJumps->push_back(SJumpValue(funs._cur->_code->GetBufferOffset() - (sizeof(short) * 3), funs._cur->_code->GetBufferOffset()));
+			pContinueJumps->push_back(SJumpValue(funs._cur->_code->Count()));
 			tkType2 = GetToken(ar, tk2);
 			if (tkType2 != TK_SEMICOLON)
 			{
@@ -8385,7 +8297,7 @@ static bool ParseSingleStatement(std::vector<SJumpValue>* breaks, CArchiveRdWC& 
 #define NEOS_HOIST_MAX	32	// 함수당 상한. 프레임이 커지면 재귀 가능 깊이가 줄어든다.
 
 // n1 에 op 단위 상대 점프 offset 을 담는 op. 뒤로 가는 offset = 루프의 back edge.
-static bool IsRelativeJumpOp(OperationCode op)
+bool IsRelativeJumpOp(OperationCode op)
 {
 	const TypedOpInfo* typed = GetTypedOpInfo(op);
 	if (typed != nullptr) return typed->jump;
@@ -8410,7 +8322,7 @@ static bool IsRelativeJumpOp(OperationCode op)
 // bit1 = n2, bit2 = n3.
 // 로드 시 즉값 형식이 될 오른쪽 피연산자인가(NEOCORE_RUNTIME_I64_IMM_ARITH, 정수 비교 점프).
 // 이런 상수는 명령 안으로 들어가므로 hidden 지역으로 올리면 오히려 슬롯 읽기가 생긴다.
-static bool ImmediateRightOperand(const SVMOperation& v, const SFunctions& funs)
+static bool ImmediateRightOperand(const SCompileOperation& v, const SFunctions& funs)
 {
 	const int index = v.n3 - COMPILE_STATIC_VAR_BEGIN;
 	if (index < 0 || index >= (int)funs._staticVars.size() || funs._staticVars[index].GetType() != VAR_INT)
@@ -8420,7 +8332,7 @@ static bool ImmediateRightOperand(const SVMOperation& v, const SFunctions& funs)
 	return ImmediateRuntimeOpcode(runtime, funs._staticVars[index]._int) != NOP_NONE;
 }
 
-static int HoistableOperandMask(const SVMOperation& v, const SFunctions& funs)
+static int HoistableOperandMask(const SCompileOperation& v, const SFunctions& funs)
 {
 	const OperationCode op = v.Code();
 	// 타입 있는 숫자 명령(산술·비교·비교 점프·변환)은 메타데이터의 읽기 피연산자가 곧 슬롯이다.
@@ -8453,20 +8365,18 @@ static int HoistableOperandMask(const SVMOperation& v, const SFunctions& funs)
 	}
 }
 
-static bool IsStaticOperand(short v)
+static bool IsStaticOperand(int v)
 {
 	return (v >= COMPILE_STATIC_VAR_BEGIN && v < COMPILE_CALLARG_VAR_BEGIN);
 }
 
-// 반환: 프롤로그에 넣을 (hidden 슬롯, static 오퍼랜드) 쌍. 코드(pCode)는 제자리에서 재작성된다.
-static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
-	std::vector<std::pair<short, short> >& outPrologue)
+// 반환: 프롤로그에 넣을 (hidden 슬롯, static 오퍼랜드) 쌍. 코드(ops)는 제자리에서 재작성된다.
+static void HoistLoopConstants(SFunctions& funs, SCompileOperation* ops, int n,
+	std::vector<std::pair<int, int> >& outPrologue)
 {
 	outPrologue.clear();
-	const int n = codeSize / (int)sizeof(SVMOperation);
 	if (n <= 0)
 		return;
-	SVMOperation* ops = (SVMOperation*)pCode;
 
 	// 1) back edge 로 루프 구간을 찾는다. 중첩 루프는 구간이 포함관계라 자연히 처리된다.
 	std::vector<u8> inLoop(n, 0);
@@ -8488,7 +8398,7 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 		return;								// 루프 없는 함수는 대상 아님
 
 	// 2) 루프 안에서 쓰인 static 상수를 센다.
-	std::map<short, int> useInLoop;
+	std::map<int, int> useInLoop;
 	for (int i = 0; i < n; i++)
 	{
 		if (inLoop[i] == 0)
@@ -8515,8 +8425,8 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 		return;
 
 	// 3) 숫자/bool만 남기고 사용 횟수 순으로 상위 NEOS_HOIST_MAX 개 선택.
-	std::vector<std::pair<int, short> > cand;	// (사용횟수, static 오퍼랜드)
-	for (std::map<short, int>::iterator it = useInLoop.begin(); it != useInLoop.end(); ++it)
+	std::vector<std::pair<int, int> > cand;	// (사용횟수, static 오퍼랜드)
+	for (std::map<int, int>::iterator it = useInLoop.begin(); it != useInLoop.end(); ++it)
 	{
 		const int idx = it->first - COMPILE_STATIC_VAR_BEGIN;
 		if (idx < 0 || idx >= (int)funs._staticVars.size())
@@ -8528,19 +8438,19 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 	}
 	if (cand.empty())
 		return;
-	std::sort(cand.begin(), cand.end(), std::greater<std::pair<int, short> >());
+	std::sort(cand.begin(), cand.end(), std::greater<std::pair<int, int> >());
 	if ((int)cand.size() > NEOS_HOIST_MAX)
 		cand.resize(NEOS_HOIST_MAX);
 
 	// 4) hidden 지역변수 슬롯 할당 + 함수 전체 참조 재작성.
 	//    루프 밖 사용까지 함께 바꾼다 — 프롤로그가 모든 사용을 지배하므로 안전하고,
 	//    MOV 비용은 이미 지불했으므로 추가 이득이다.
-	std::map<short, short> remap;
+	std::map<int, int> remap;
 	for (int c = 0; c < (int)cand.size(); c++)
 	{
-		const short staticVar = cand[c].second;
+		const int staticVar = cand[c].second;
 		if (1 + (int)funs._cur->_args.size() + funs._cur->_localVarCount >= COMPILE_LOCALTMP_VAR_BEGIN) break;
-		const short slot = (short)funs._cur->AllocLocalVar();
+		const int slot = (int)funs._cur->AllocLocalVar();
 		remap[staticVar] = slot;
 		outPrologue.push_back(std::make_pair(slot, staticVar));
 	}
@@ -8550,12 +8460,12 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 		const int mask = HoistableOperandMask(ops[i], funs);
 		if (mask & 0x2)
 		{
-			std::map<short, short>::iterator it = remap.find(ops[i].n2);
+			std::map<int, int>::iterator it = remap.find(ops[i].n2);
 			if (it != remap.end()) ops[i].n2 = it->second;
 		}
 		if (mask & 0x4)
 		{
-			std::map<short, short>::iterator it = remap.find(ops[i].n3);
+			std::map<int, int>::iterator it = remap.find(ops[i].n3);
 			if (it != remap.end()) ops[i].n3 = it->second;
 		}
 
@@ -8567,9 +8477,9 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 			SRangeJumpCompile& range = funs._rangeJumps[rangeIndex];
 			if (range._ownerFunction != funs._cur->_funID)
 				continue;
-			std::map<short, short>::iterator lower = remap.find(range._lower);
+			std::map<int, int>::iterator lower = remap.find(range._lower);
 			if (lower != remap.end()) range._lower = lower->second;
-			std::map<short, short>::iterator upper = remap.find(range._upper);
+			std::map<int, int>::iterator upper = remap.find(range._upper);
 			if (upper != remap.end()) range._upper = upper->second;
 		}
 	}
@@ -8578,35 +8488,35 @@ static void HoistLoopConstants(SFunctions& funs, u8* pCode, int codeSize,
 void FinalizeFuction(SFunctions& funs)
 {
 	int iCode_Begin = funs._cur->_iCode_Begin;
-	funs._cur->_iCode_Begin = funs._codeFinal.GetBufferOffset();
+	funs._cur->_iCode_Begin = funs._codeFinal.Count();
 
-	funs._codeTemp.SetBufferOffset(iCode_Begin);
-	u8* pSrc = (u8*)funs._codeTemp.GetDataCurrent();
+	SCompileOperation* pSrc = funs._codeTemp.Data() + iCode_Begin;
 
 	// 루프 상수를 hidden 지역변수로 올리고 본문 참조를 재작성한다(제자리 수정).
 	// 점프가 op 단위 상대라 앞에 프롤로그를 붙여도 함수 내부 점프는 보정이 필요 없다.
-	std::vector<std::pair<short, short> > prologue;
+	std::vector<std::pair<int, int> > prologue;
 	HoistLoopConstants(funs, pSrc, funs._cur->_iCode_Size, prologue);
 	// 재작성된 키 오퍼랜드는 더 이상 static 상수가 아니다. 저장 종류 추론이 되짚도록 쌍을 남긴다.
 	funs._cur->_hoisted = prologue;
 
 	for (int i = 0; i < (int)prologue.size(); i++)
 	{
-		SVMOperation mv;
+		SCompileOperation mv;
 		memset(&mv, 0, sizeof(mv));
 		mv.op = NOP_MOV;
 		mv.argFlag = 0;					// 플래그는 export 의 ChangeIndex 가 채운다
 		mv.n1 = prologue[i].first;		// hidden 지역변수 슬롯
 		mv.n2 = prologue[i].second;		// static 상수 오퍼랜드
 		mv.n3 = 0;
-		funs._codeFinal.Write(&mv, sizeof(mv));
+		funs._codeFinal.Emit(mv);
 	}
 
-	funs._codeFinal.Write(pSrc, funs._cur->_iCode_Size);
+	funs._codeFinal.Append(pSrc, funs._cur->_iCode_Size);
+	funs._codeTemp.Truncate(iCode_Begin);
 
 	if (funs._cur->_pDebugData)
 	{
-		int iSrcBeginDebugOff = iCode_Begin / 8;
+		int iSrcBeginDebugOff = iCode_Begin;
 		int base = (int)funs.m_sDebugFinal.size();
 		int iPrologue = (int)prologue.size();
         for (auto& header : funs._cur->_debugSwitchHeaders) header.first += iPrologue;
@@ -8615,7 +8525,7 @@ void FinalizeFuction(SFunctions& funs)
             scope.beginOp += iPrologue;
             scope.endOp += iPrologue;
         }
-		funs.m_sDebugFinal.resize(funs._codeFinal.GetBufferOffset() / 8);
+		funs.m_sDebugFinal.resize(funs._codeFinal.Count());
 		// 프롤로그 op 에는 함수 본문 첫 줄의 디버그 정보를 그대로 붙인다.
 		for (int i = 0; i < iPrologue; i++)
 			funs.m_sDebugFinal[base + i] = (*funs._cur->_pDebugData)[iSrcBeginDebugOff];
@@ -8624,20 +8534,19 @@ void FinalizeFuction(SFunctions& funs)
 
 		funs._cur->_pDebugData->resize(iSrcBeginDebugOff);
 	}
-	funs._cur->_iCode_Size += (int)prologue.size() * (int)sizeof(SVMOperation);
+	funs._cur->_iCode_Size += (int)prologue.size();
 	// 호출 계획의 활성 위치도 프롤로그만큼 뒤로 민다.
 	for (CompileCallStorage& call : funs._cur->_calls)
-		call.prepareOffset += (int)prologue.size() * (int)sizeof(SVMOperation);
+		call.prepareOffset += (int)prologue.size();
 	// 모듈 경계를 지키려고 둔 `int Get() { return value; }`는 호출 비용이 필요 없다. 몸통이 전역 RETURN 하나이고
 	// 인자·캡처가 없으면 기억해 두고, 뒤에 오는 호출 자리에서 전역 복사로 접는다. 함수값 호출과 부작용은 제외다.
 	{
 		SFunctionInfo* cur = funs._cur;
 		cur->_globalGetterSlot = 0;
 		if ((cur->_funType == FUNT_NORMAL || cur->_funType == FUNT_EXPORT) && cur->_args.empty() && cur->_captures.empty() &&
-			cur->_iCode_Size == (int)sizeof(SVMOperation))
+			cur->_iCode_Size == 1)
 		{
-			SVMOperation op;
-			memcpy(&op, (u8*)funs._codeFinal.GetData() + cur->_iCode_Begin, sizeof(op));
+			const SCompileOperation& op = funs._codeFinal.Data()[cur->_iCode_Begin];
 			if (op.Code() == NOP_RETURN && op.argFlag == 0 && op.n1 <= COMPILE_GLOBAL_VAR_BEGIN)
 				cur->_globalGetterSlot = op.n1;
 		}
@@ -8667,10 +8576,10 @@ bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool add
 
 	// 도달 불가능한 문장도 명령을 생성한다. 마지막 명령이 RET여도 분기가 그 다음 위치를
 	// 가리키면, 해당 위치에 함수 안에서 유효한 점프 대상이 될 RET가 필요하다.
-	const int bodyEnd = funs._cur->_code->GetBufferOffset();
+	const int bodyEnd = funs._cur->_code->Count();
 	const int bodySize = bodyEnd - funs._cur->_iCode_Begin;
-	const bool endsWithReturn = bodySize >= (int)sizeof(SVMOperation) &&
-		PrimaryOperation(funs._cur->GetOP(bodyEnd - (int)sizeof(SVMOperation))) == NOP_RETURN;
+	const bool endsWithReturn = bodySize >= 1 &&
+		PrimaryOperation(funs._cur->GetOP(bodyEnd - 1)) == NOP_RETURN;
 	if (addOPFunEnd && (!bodyAlwaysReturns || !endsWithReturn || funs._cur->_jumpTargetOffsets.count(bodyEnd) != 0))
 	{
 		// 전역 코드 뒤에는 람다 도우미가 올 수 있어 파일 끝의 줄은 전역 반환 위치가 아니다.
@@ -8678,8 +8587,8 @@ bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool add
 		// 닫는 중괄호의 암묵적 반환은 본문 블록이 끝난 뒤에 생성된다. 디버거가 그 명령에 멈췄을 때도
 		// 본문에서 선언한 지역 변수가 보이도록, 본문 블록 끝에서 닫힌 범위를 반환 명령 뒤까지 늘린다.
 		// 안쪽 블록의 변수는 깊이가 달라 늘어나지 않는다.
-		const int bodyEndOp = bodySize / (int)sizeof(SVMOperation);
-		const int functionEndOp = (funs._cur->_code->GetBufferOffset() - funs._cur->_iCode_Begin) / (int)sizeof(SVMOperation);
+		const int bodyEndOp = bodySize;
+		const int functionEndOp = funs._cur->_code->Count() - funs._cur->_iCode_Begin;
 		for (auto& scope : funs._cur->_debugLocalScopes)
 			if (scope.depth == DebugLexicalBlock::FunctionBodyDepth && scope.endOp == bodyEndOp)
 				scope.endOp = functionEndOp;
@@ -8769,11 +8678,11 @@ bool ParseFunction(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string&
 		return false;
 	}
 
-	funs._cur->_iCode_Begin = funs._cur->_code->GetBufferOffset();
+	funs._cur->_iCode_Begin = funs._cur->_code->Count();
 	if (false == ParseFunctionBody(ar, funs, vars))
 		return false;
 
-	funs._cur->_iCode_Size = funs._cur->_code->GetBufferOffset() - funs._cur->_iCode_Begin;
+	funs._cur->_iCode_Size = funs._cur->_code->Count() - funs._cur->_iCode_Begin;
 	if (funs._cur->_iCode_Size)
 	{
 		FinalizeFuction(funs);
@@ -8909,7 +8818,7 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
             { SetCompileError(ar, "missing body for typed function '%s'", signature.backendName.c_str()); return false; }
 	if (true == r)
 	{
-		funs._cur->_iCode_Size = funs._cur->_code->GetBufferOffset();
+		funs._cur->_iCode_Size = funs._cur->_code->Count();
 
         if (ar.m_coreTypedIR && ar.m_coreTypedIR->stream) ar.m_coreTypedIR->stream->Finish();
 		FinalizeFuction(funs);
@@ -8920,7 +8829,7 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 			return false;
 		if (putASM)
 		{
-			int off = arw.GetBufferOffset();
+			const u32 off = arw.GetBufferOffset();
 			WriteLog(ar, arw, funs, vars);
 			arw.SetBufferOffset(off);
 		}

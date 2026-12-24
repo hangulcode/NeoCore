@@ -181,6 +181,7 @@
     <None Include="..\Lib\jobs_worker.nc" />
   </ItemGroup>
   <ItemGroup>
+    <None Include="..\NeoSource\NeoExtendedOperands.inl" />
     <None Include="..\NeoSource\NeoStorageCompiler.inl" />
     <None Include="..\NeoSource\NeoVMWorker.inl" />
     <None Include="..\NeoSource\NeoVMWorker_Handlers.inl" />

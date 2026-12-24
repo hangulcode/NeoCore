@@ -80,14 +80,7 @@ class StorageCompiler
         {
             const int index = StaticPoolIndex(slot);
             if (index < 0 || index >= static_cast<int>(functions_._staticVars.size())) return SlotType();
-            switch (functions_._staticVars[index].GetType())
-            {
-            case VAR_INT: return Primitive(NeoCore::TypeKind::Int);
-            case VAR_FLOAT: return Primitive(NeoCore::TypeKind::Float);
-            case VAR_BOOL: return Primitive(NeoCore::TypeKind::Bool);
-            case VAR_STRING: return Primitive(NeoCore::TypeKind::String);
-            default: return SlotType();
-            }
+            return ConstantStorage(functions_._staticVars[index]);
         }
         if (functions_._typedIR)
         {
@@ -136,7 +129,7 @@ class StorageCompiler
     // 구조체 필드 키가 그렇게 옮겨지면 필드 타입을 찾지 못해 읽기 결과 슬롯이 엉뚱한 종류로 고정됐다.
     int ConstantOperand(const SFunctionInfo& function, int slot) const
     {
-        for (const std::pair<short, short>& hoisted : function._hoisted)
+        for (const std::pair<int, int>& hoisted : function._hoisted)
             if (hoisted.first == slot) return hoisted.second;
         return slot;
     }
@@ -256,7 +249,7 @@ class StorageCompiler
             if (result.kind != SlotKind::Boxed) call.returnType = result;
         }
     }
-    void Infer(SFunctionInfo& function, const SVMOperation& op)
+    void Infer(SFunctionInfo& function, const SCompileOperation& op)
     {
         if (op.op == NOP_PREPARE_CALL)
         { activeCall_ = &function._calls[op.n1]; return; }
@@ -309,7 +302,7 @@ class StorageCompiler
             else if ((op.argFlag & NEOS_OP_SUB_MASK) == MOV_SUB_IMMEDIATE_FLOAT) Bind(function, op.n1, number);
             else Copy(function, op.n1, op.n2);
             break;
-        case NOP_LOADK: Bind(function, op.n1, Get(function, StaticCompileIndex(op.n23))); break;
+        case NOP_LOADK: Bind(function, op.n1, Get(function, StaticCompileIndex(op.n2))); break;
         case NOP_LOG_NOT: Bind(function, op.n1, boolean); Bind(function, op.n2, boolean); break;
         case NOP_JMP_FOR:
             for (int i = -2; i <= 1; ++i) Bind(function, op.n3 + i, integer);
@@ -336,7 +329,7 @@ class StorageCompiler
             Copy(function, op.n2, op.n3); break;
         case NOP_CALL:
         {
-            SFunctionInfo* target = functions_.FindFun(op.n23);
+            SFunctionInfo* target = functions_.FindFun(op.n2);
             if (target) Bind(function, op.n1, target->_returnStorage);
             break;
         }
@@ -344,7 +337,7 @@ class StorageCompiler
         case NOP_FMOV2:
         {
             if (op.op == NOP_FMOV1) Bind(function, op.n1, Physical(SlotKind::Function));
-            SFunctionInfo* target = functions_.FindFun(op.op == NOP_FMOV1 ? op.n23 : op.n3);
+            SFunctionInfo* target = functions_.FindFun(op.op == NOP_FMOV1 ? op.n2 : op.n3);
             if (target)
                 for (const SClosureCapture& capture : target->_captures)
                 {
@@ -393,15 +386,14 @@ public:
             {
                 activeFunction_ = function; activeCall_ = nullptr;
                 BindCalls(*function);
-                const SVMOperation* code = reinterpret_cast<const SVMOperation*>(static_cast<const u8*>(functions_._codeFinal.GetData()) + function->_iCode_Begin);
+                const SCompileOperation* code = functions_._codeFinal.Data() + function->_iCode_Begin;
                 // 활성 계획은 기록된 준비 위치로 찾는다. PREPARE_CALL이 없는 직접 호출도 창 쓰기의 종류를 받는다.
                 // 옮겨 쓴 루프 조건 때문에 벡터 순서와 위치 순서가 다를 수 있어 위치 순으로 훑는다.
                 const std::vector<std::size_t> order = function->CallPlanOrder();
                 std::size_t nextCall = 0;
-                for (int i = 0; i < function->_iCode_Size / static_cast<int>(sizeof(SVMOperation)); ++i)
+                for (int i = 0; i < function->_iCode_Size; ++i)
                 {
-                    const int offset = i * static_cast<int>(sizeof(SVMOperation));
-                    while (nextCall < order.size() && function->_calls[order[nextCall]].prepareOffset <= offset)
+                    while (nextCall < order.size() && function->_calls[order[nextCall]].prepareOffset <= i)
                         activeCall_ = &function->_calls[order[nextCall++]];
                     Infer(*function, code[i]);
                 }

@@ -429,9 +429,9 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		return false;
 	}
 	if (header._iFunctionCount <= 0 || header._iStaticVarCount < 0 ||
-		header._iGlobalVarCount < 0 || header._iGlobalVarCount > 32767 || header._iExportVarCount < 0 ||
-		header._iStaticVarCount > INT_MAX - header._iGlobalVarCount - 1 ||
-		header._iFunctionCount > header._iCodeSize / static_cast<int>(sizeof(SVMOperation)) || header.m_iDebugCount < 0)
+		header._iGlobalVarCount < 0 || header._iGlobalVarCount > NeoCore::MaxGlobalSlots || header._iExportVarCount < 0 ||
+		header._iStaticVarCount > NeoCore::MaxConstants ||
+		static_cast<u32>(header._iFunctionCount) > header._iCodeSize / sizeof(SVMOperation) || header.m_iDebugCount < 0)
 	{
 		SetLoadError(err, "Invalid script image counts");
 		return false;
@@ -445,7 +445,8 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		return false;
 	}
 
-	RequireImageCount(ar, header._iFunctionCount, 19, "Truncated script image (function count)");
+	directConstants = DirectConstantSlots(header._iStaticVarCount, header._iGlobalVarCount);
+    RequireImageCount(ar, header._iFunctionCount, 19, "Truncated script image (function count)");
 	functions.resize(header._iFunctionCount);
 	std::vector<bool> functionIDs(header._iFunctionCount, false);
 	std::string name;
@@ -469,8 +470,8 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		fun._entryOp = static_cast<int>(codeOffset / sizeof(SVMOperation));
 		ReadRequired(ar, fun._argsCount);
 		ReadRequired(ar, fun._localTempMax); ReadRequired(ar, fun._localVarCount); ReadRequired(ar, fun._funType);
-		if (fun._argsCount < 0 || fun._localTempMax < 0 || fun._localVarCount < 0 || fun._funType > FUNT_BUILT_IN ||
-			(int64_t)fun._argsCount + fun._localTempMax + fun._localVarCount + 1 > SHRT_MAX)
+		if (fun._argsCount < 0 || fun._argsCount > NeoCore::MaxBackendArguments || fun._localTempMax < 0 || fun._localVarCount < 0 || fun._funType > FUNT_BUILT_IN ||
+			(int64_t)fun._argsCount + fun._localTempMax + fun._localVarCount + 1 > NeoCore::MaxFrameSlots)
 		{
 			SetLoadError(err, "Invalid function local counts");
 			return false;
@@ -478,7 +479,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		u16 captureCount = 0;
 		ReadRequired(ar, captureCount);
 		RequireImageCount(ar, captureCount, 2 * sizeof(short), "Truncated script image (captures)");
-		if (captureCount > (u16)fun._localVarCount)
+		if (captureCount > NeoCore::MaxLambdaCaptures || captureCount > (u16)fun._localVarCount)
 		{
 			SetLoadError(err, "Invalid function closure capture count");
 			return false;
@@ -599,7 +600,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		const auto& fun = functions[codeOwners[i]];
 		auto ValidSlot = [&](short slot, bool local, bool writable) {
 			return local ? slot >= 0 && slot < fun._localAddCount :
-				(writable ? IsGlobalVariable(slot) : IsGlobalOperand(slot));
+				(writable ? IsGlobalVariable(LogicalSlot(slot)) : IsGlobalOperand(LogicalSlot(slot)));
 		};
 		if (write.Code() != NOP_CLT_MOV || !(write.argFlag & NEOS_OP_REF_WRITE) ||
 			(op.argFlag & ~(locals | NEOS_OP_REF_LOADED)) ||
@@ -849,7 +850,9 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                 int previous = 0;
                 for (SlotLayout& slot : function._storage)
                 {
-                    ReadRequired(ar, slot.slot); ReadRequired(ar, slot.kind); ReadRequired(ar, slot.typeId);
+                    short index;
+                    ReadRequired(ar, index); slot.slot = index;
+                    ReadRequired(ar, slot.kind); ReadRequired(ar, slot.typeId);
                     if (slot.slot <= previous || slot.slot >= function._localAddCount ||
                         slot.kind > SlotKind::Iterator)
                         throw ImageLoadError{"Invalid function storage slot"};
@@ -867,15 +870,14 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
             }
             if (!ReadCount(ar, count) || count != static_cast<u32>(header._iGlobalVarCount))
                 throw ImageLoadError{"Invalid global storage count"};
-            RequireImageCount(ar, count, 7, "Truncated global storage layout");
+            RequireImageCount(ar, count, NeoCore::GlobalLayoutBytes, "Truncated global storage layout");
             globalStorage.resize(count);
-            int previous = -header._iGlobalVarCount - 2;
+            int index = -header._iGlobalVarCount - 1;
             for (SlotLayout& slot : globalStorage)
             {
-                ReadRequired(ar, slot.slot); ReadRequired(ar, slot.kind); ReadRequired(ar, slot.typeId);
-                if (slot.slot <= previous || slot.slot >= -1 || slot.kind > SlotKind::Iterator)
-                    throw ImageLoadError{"Invalid global storage slot"};
-                previous = slot.slot;
+                slot.slot = index++;
+                ReadRequired(ar, slot.kind); ReadRequired(ar, slot.typeId);
+                if (slot.kind > SlotKind::Iterator) throw ImageLoadError{"Invalid global storage kind"};
             }
         }
         else if (magic == CollectionLayoutsMagic)
@@ -982,13 +984,13 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
             for (u32 index = 0; index < count; ++index)
             {
                 int id = -1; u32 calls = 0; ReadRequired(ar, id);
-                if (id != static_cast<int>(index) || !ReadCount(ar, calls) || calls > code.size())
+                if (id != static_cast<int>(index) || !ReadCount(ar, calls) || calls > NeoCore::MaxCallPlans || calls > code.size())
                     throw ImageLoadError{"Invalid call storage layout"};
                 functions[id]._calls.resize(calls);
                 for (CallStoragePlan& call : functions[id]._calls)
                 {
                     SlotKind result; u32 args = 0; ReadRequired(ar, result);
-                    if (result > SlotKind::Iterator || !ReadCount(ar, args) || args > SHRT_MAX)
+                    if (result > SlotKind::Iterator || !ReadCount(ar, args) || args > NeoCore::MaxBackendArguments)
                         throw ImageLoadError{"Invalid call signature"};
                     call.types.push_back(StorageValueType(result));
                     call.policies.push_back(static_cast<u8>(PolicyOf(result)));
@@ -1155,16 +1157,6 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	for (int opIndex = 0; opIndex < (int)code.size(); ++opIndex)
 	{
 		const SVMOperation& op = code[opIndex];
-		if (op.Code() == NOP_LOADK)
-		{
-			const bool local = (op.argFlag & NEOS_ARG_N1_LOCAL) != 0;
-			if (op.n23 < 0 || op.n23 >= header._iStaticVarCount || codeOwners[opIndex] < 0 ||
-				(local ? op.n1 < 0 : !IsGlobalVariable(op.n1)))
-			{
-				SetLoadError(err, "Invalid LOADK operand");
-				return false;
-			}
-		}
 		if (op.op != NOP_JMP_RANGE)
 			continue;
 		const int rangeIndex = (int)(u16)op.n3;
@@ -1179,7 +1171,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		{
 			if (isLocal)
 				return slot >= 0 && slot < fun._localAddCount;
-			return IsGlobalOperand(slot);
+			return IsGlobalOperand(LogicalSlot(slot));
 		};
 		if (IsValidRangeOperand(op.n2, (op.argFlag & NEOS_ARG_N2_LOCAL) != 0) == false ||
 			IsValidRangeOperand(range.lower, (range.flags & NEOS_RANGE_LOWER_LOCAL) != 0) == false ||
@@ -1247,7 +1239,7 @@ static bool ValidRowOperands(CNeoVMProgram& program, const std::vector<int>& own
     const SVMOperation& op = program.code[i];
     if (op.n3 <= 0 || op.n3 >= fun._localAddCount || fun.Declaration(op.n3) != VAR_INT) return false;
     const auto& storage = (op.argFlag & NEOS_ARG_N2_LOCAL) ? fun._storage : program.globalStorage;
-    const SlotLayout* list = FindSlotLayout(storage, op.n2);
+    const SlotLayout* list = FindSlotLayout(storage, program.LogicalSlot(op.n2, (op.argFlag & NEOS_ARG_N2_LOCAL) != 0));
     if (!list || list->kind != SlotKind::List) return false;
     const auto layout = std::lower_bound(program.rowLayouts.begin(), program.rowLayouts.end(), list->typeId,
         [](const ScalarRowLayout& row, u32 id) { return row.listType < id; });
@@ -1260,7 +1252,7 @@ static bool ValidRowOperands(CNeoVMProgram& program, const std::vector<int>& own
     if (load && !local) return false;
     if (local && (op.n1 <= 0 || op.n1 == fun._localAddCount)) return false;
     VAR_TYPE value;
-    if (!local) value = program.GlobalDeclaration(op.n1);
+    if (!local) value = program.GlobalDeclaration(program.LogicalSlot(op.n1));
     else if (op.n1 < fun._localAddCount) value = fun.Declaration(op.n1);
     else if (load) value = RowArgumentType(program, owners, i, op.n1 - fun._localAddCount, prepared, nextCall);
     else return false;
@@ -1277,12 +1269,12 @@ static bool ValidRowListOperands(const CNeoVMProgram& program, const SFunctionTa
     if (op.n3 < 0 || static_cast<size_t>(op.n3) >= program.rowListAccesses.size()) return false;
     const RowListAccess& access = program.rowListAccesses[op.n3];
     const auto& storage = (op.argFlag & NEOS_ARG_N2_LOCAL) ? fun._storage : program.globalStorage;
-    const SlotLayout* list = FindSlotLayout(storage, op.n2);
+    const SlotLayout* list = FindSlotLayout(storage, program.LogicalSlot(op.n2, (op.argFlag & NEOS_ARG_N2_LOCAL) != 0));
     if (!list || list->kind != SlotKind::List || list->typeId != access.listType) return false;
     const auto valid = [&](short slot, bool local, VAR_TYPE kind) -> bool
     {
         if (local) return slot > 0 && slot < fun._localAddCount && fun.Declaration(slot) == kind;
-        return program.IsGlobalOperand(slot) && program.GlobalDeclaration(slot) == kind;
+        return program.IsGlobalOperand(program.LogicalSlot(slot)) && program.GlobalDeclaration(program.LogicalSlot(slot)) == kind;
     };
     return valid(access.row, (access.flags & ROW_LIST_ROW_LOCAL) != 0, VAR_INT) &&
         valid(access.item, (access.flags & ROW_LIST_ITEM_LOCAL) != 0, VAR_INT) &&
@@ -1296,7 +1288,9 @@ bool CNeoVMProgram::PrepareCells(const std::vector<std::vector<u8>>& policies, s
     std::vector<VAR_TYPE> widths(ConstantBase(), VAR_NONE);
     for (const SlotLayout& slot : globalStorage) widths[ConstantBase() + slot.slot] = StorageValueType(slot.kind);
     globalCells.Build(widths, widths.size());
-    if (globalCells.Size() - 1 > SHRT_MAX || globalCells.Size() > INT_MAX - header._iStaticVarCount)
+    directConstants = DirectConstantSlots(header._iStaticVarCount, globalCells.Size() - 1);
+    globalBias = directConstants - 32768;
+    if (globalCells.Size() > INT_MAX - header._iStaticVarCount)
     { SetLoadError(err, "Global vector storage exceeds slot limit"); return false; }
     for (const SlotLayout& slot : globalStorage)
         if (PolicyOwns(PolicyOf(slot.kind))) globalOwned.push_back({GlobalCell(slot.slot), PolicyOf(slot.kind)});
@@ -1322,7 +1316,7 @@ bool CNeoVMProgram::PrepareCells(const std::vector<std::vector<u8>>& policies, s
             plan.cells.Build(plan.types, plan.types.size());
             outgoing = (std::max)(outgoing, plan.cells.Size());
         }
-        if (fun.frameCells + outgoing > SHRT_MAX + 1)
+        if (fun.frameCells + outgoing > NeoCore::MaxFrameCells)
         { SetLoadError(err, "Function vector storage exceeds slot limit"); return false; }
 
     }
@@ -1356,10 +1350,10 @@ static bool BindForEach(const CNeoVMProgram& program, const SFunctionTable& fun,
 {
     const bool local = (op.argFlag & NEOS_ARG_N2_LOCAL) != 0;
     const bool outputLocal = (op.argFlag & NEOS_ARG_N3_LOCAL) != 0;
-    const VAR_TYPE owner = local ? fun.Declaration(op.n2) : program.GlobalDeclaration(op.n2);
-    const VAR_TYPE key = outputLocal ? fun.Declaration(op.n3) : program.GlobalDeclaration(op.n3);
+    const VAR_TYPE owner = local ? fun.Declaration(op.n2) : program.GlobalDeclaration(program.LogicalSlot(op.n2));
+    const VAR_TYPE key = outputLocal ? fun.Declaration(op.n3) : program.GlobalDeclaration(program.LogicalSlot(op.n3));
     if (owner == VAR_STRING) return key == VAR_STRING;
-    const SlotLayout* source = FindSlotLayout(local ? fun._storage : program.globalStorage, op.n2);
+    const SlotLayout* source = FindSlotLayout(local ? fun._storage : program.globalStorage, program.LogicalSlot(op.n2, local));
     if (!source) return false;
     const auto found = program.collectionLayouts.find(source->typeId);
     if (found == program.collectionLayouts.end()) return false;
@@ -1384,7 +1378,7 @@ static bool BindForEach(const CNeoVMProgram& program, const SFunctionTable& fun,
         break;
     case VAR_MAP:
     {
-        const VAR_TYPE value = outputLocal ? fun.Declaration(op.n3 + 1) : program.GlobalDeclaration(op.n3 + 1);
+        const VAR_TYPE value = outputLocal ? fun.Declaration(op.n3 + 1) : program.GlobalDeclaration(program.LogicalSlot(op.n3) + 1);
         if (!layout.map.Fixed() || key != layout.map.key || value != layout.map.value) return false;
         path = layout.map.valuePolicy == StoragePolicy::Vec ? ForEachPath::MapWide :
             layout.map.keyPolicy == StoragePolicy::Payload && layout.map.valuePolicy == StoragePolicy::Payload
@@ -1432,12 +1426,12 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         const bool immediateMove = IsImmediateMove(op);
         const bool fixedCopy = op.op == NOP_MOV && !immediateMove;
         const bool rowOp = IsRowOperation(op.op);
-        const OperationCode checkedCode = (op.op == NOP_MOV || op.op == NOP_LOADK || op.op == NOP_VAR_CLEAR)
+        const OperationCode checkedCode = (op.op == NOP_MOV || op.op == NOP_LOADK || op.op == NOP_LOADG || op.op == NOP_STOREG || op.op == NOP_VAR_CLEAR)
             ? static_cast<OperationCode>(op.op) : OperandLayoutCode(op);
         if (immediateMove)
         {
             // 즉값은 숫자 슬롯에만 쓴다. 소유 참조 슬롯에 payload를 덮어쓰는 이미지는 거부한다.
-            const SlotKind actual = FindSlotKind((op.argFlag & L1) ? fun._storage : globalStorage, op.n1);
+            const SlotKind actual = FindSlotKind((op.argFlag & L1) ? fun._storage : globalStorage, LogicalSlot(op.n1, (op.argFlag & L1) != 0));
             const SlotKind expected = (op.argFlag & NEOS_OP_SUB_MASK) == MOV_SUB_IMMEDIATE_FLOAT ? SlotKind::Float : SlotKind::Int;
             if (actual != expected && actual != SlotKind::Boxed) return reject("Invalid immediate destination");
             if (op.argFlag & NEOS_OP_MODIFIER) return reject("Invalid immediate flags");
@@ -1450,8 +1444,12 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 return reject("Invalid storage policy");
             auto SlotPolicyOf = [&](short slot, bool local) -> StoragePolicy
             {
-                if (!local) return slot >= 0 ? PolicyOfType(staticValues[slot < header._iStaticVarCount ? slot : 0]._type)
-                    : PolicyOf(FindSlotKind(globalStorage, slot));
+                if (!local)
+                {
+                    const int index = LogicalSlot(slot);
+                    if (index >= 0) return index < header._iStaticVarCount ? PolicyOfType(staticValues[index]._type) : StoragePolicy::Boxed;
+                    return PolicyOf(FindSlotKind(globalStorage, index));
+                }
                 if (slot >= 0 && slot < fun._localAddCount) return SlotInfoPolicy(policies[owners[i]][slot]);
                 return StoragePolicy::Boxed; // 창 슬롯: 호출 계획이 정한다.
             };
@@ -1480,6 +1478,21 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             slots = writes = 1;
             if (op.n23 < 0 || op.n23 >= header._iStaticVarCount) return reject("Invalid constant operand");
             break;
+        case NOP_LOADG:
+        case NOP_STOREG:
+        {
+            if ((op.argFlag & ~NEOS_OP_SUB_MASK) != L1 || !IsGlobalVariable(op.n23) ||
+                op.n1 <= 0 || op.n1 >= fun._localAddCount) return reject("Invalid extended global operand");
+            const SlotLayout* local = FindSlotLayout(fun._storage, op.n1);
+            const SlotLayout* global = FindSlotLayout(globalStorage, op.n23);
+            if (!local || !global || global->kind != local->kind || global->typeId != local->typeId ||
+                PolicyOf(global->kind) != static_cast<StoragePolicy>(op.argFlag & NEOS_OP_SUB_MASK))
+                return reject("Invalid extended global storage");
+            slots = 1;
+            writes = op.op == NOP_LOADG ? 1 : 0;
+            code[i].n23 = GlobalCell(op.n23);
+            break;
+        }
         case NOP_LOG_NOT:
             slots = 3; writes = 1; break;
         case NOP_VAR_CLEAR: slots = writes = 1; break;
@@ -1497,7 +1510,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             slots = 6; writes = 4; jump = true;
             if (op.argFlag & L3) {
                 if (op.n3 < 0 || op.n3 > fun._localAddCount - 4) return reject("Invalid foreach frame span");
-            } else if (!IsGlobalVariable(op.n3) || !IsGlobalVariable((int)op.n3 + 3))
+            } else if (!IsGlobalVariable(LogicalSlot(op.n3)) || !IsGlobalVariable(LogicalSlot(op.n3) + 3))
                 return reject("Invalid foreach global span");
             break;
         case NOP_SWITCH: slots = 2; terminal = true; break;
@@ -1572,9 +1585,9 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             writes = OperationSubCode(op.Code()) == static_cast<unsigned>(RowListOp::Load) ? 1 : 0;
             break;
         case NOP_PREPARE_CALL:
-            if (op.argFlag || op.n1 < 0 || static_cast<std::size_t>(op.n1) >= fun._calls.size() || op.n23)
+            if (op.argFlag || op.TableIndex() >= fun._calls.size() || op.n23)
                 return reject("Invalid call preparation");
-            prepared = &fun._calls[op.n1];
+            prepared = &fun._calls[op.TableIndex()];
             break;
         case NOP_NONE: break;
         case NOP_ERROR: terminal = true; break;
@@ -1613,13 +1626,18 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             const int value = values[n];
             if ((op.argFlag & flags[n]) || (rowOp && n == 2)) {
                 if (value < 0 || value >= fun._stackSlotCount) return reject("Invalid local operand");
-            } else if ((writes & (1u << n)) ? !IsGlobalVariable(value) : !IsGlobalOperand(value))
+            } else if ((writes & (1u << n)) ? !IsGlobalVariable(LogicalSlot(value)) : !IsGlobalOperand(LogicalSlot(value)))
                 return reject("Invalid global operand");
         }
         auto relocate = [&](short& operand, bool local, bool output) -> bool
         {
             int cell;
-            if (!local) cell = GlobalCell(operand);
+            if (!local)
+            {
+                const int slot = LogicalSlot(operand);
+                if (!IsGlobalOperand(slot)) return false;
+                cell = GlobalCell(slot) - globalBias;
+            }
             else if (operand < fun._localAddCount) cell = fun.cells[operand];
             else
             {
@@ -1637,6 +1655,12 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         {
             if (!(slots & (1u << n))) continue;
             const bool local = (op.argFlag & flags[n]) || (rowOp && n == 2);
+            // 연결용 이름은 셀 피연산자가 아니며 아래에서 API 번호로 바뀐다.
+            if (!local && ((op.op == NOP_NATIVECALL && n == 0) || (op.op == NOP_PTRCALL && n == 1)))
+            {
+                if (LogicalSlot(values[n]) < 0) return reject("Invalid call name");
+                continue;
+            }
             if (!relocate(*operands[n], local, fixedCopy && n == 1))
                 return reject("Invalid expanded slot");
         }
@@ -1651,7 +1675,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         const auto matches = [&](int slot, bool local, VAR_TYPE expected)
         {
             if (local && slot >= fun._localAddCount) return true;
-            return (local ? fun.Declaration(slot) : GlobalDeclaration(slot)) == expected;
+            return (local ? fun.Declaration(slot) : GlobalDeclaration(LogicalSlot(slot))) == expected;
         };
         if (op.op == NOP_JMP_FOREACH && !BindForEach(*this, fun, code[i]))
             return reject("Invalid foreach storage layout");
@@ -1674,7 +1698,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             const bool store = op.op == NOP_MAP_INT_NUMBER_STORE || op.op == NOP_MAP_INT_BOOL_STORE ||
                 op.op == NOP_MAP_STR_NUMBER_STORE || op.op == NOP_MAP_STR_BOOL_STORE;
             const bool local = (op.argFlag & (store ? L1 : L2)) != 0;
-            const SlotLayout* owner = FindSlotLayout(local ? fun._storage : globalStorage, store ? op.n1 : op.n2);
+            const SlotLayout* owner = FindSlotLayout(local ? fun._storage : globalStorage, LogicalSlot(store ? op.n1 : op.n2, local));
             const VAR_TYPE key = intMap ? VAR_INT : VAR_STRING;
             if (!owner || owner->kind != SlotKind::Map ||
                 !matches(store ? op.n2 : op.n3, (op.argFlag & (store ? L2 : L3)) != 0, key))
@@ -1719,7 +1743,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 op.op - NOP_ARRAY_BOOL_GET : OperationSubCode(op.Code()));
             const bool local = op.op == NOP_ARRAY_SET || (op.argFlag & (arrayRead ? L2 : L1)) != 0;
             const short slot = arrayRead ? op.n2 : op.op == NOP_ARRAY_NEW ? op.n1 : static_cast<short>(op.n2 + 1);
-            const SlotLayout* owner = FindSlotLayout(local ? fun._storage : globalStorage, slot);
+            const SlotLayout* owner = FindSlotLayout(local ? fun._storage : globalStorage, LogicalSlot(slot, local));
             const auto layout = collectionLayouts.find(owner ? owner->typeId : 0u);
             if (layout == collectionLayouts.end() || !layout->second.isArray || layout->second.arrayElement != format)
                 return reject("Invalid array storage layout");
@@ -1785,11 +1809,11 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             const StoragePolicy policy = static_cast<StoragePolicy>(op.argFlag & NEOS_OP_SUB_MASK);
             if (fixedCopy && (op.argFlag & NEOS_OP_MODIFIER) && policy != StoragePolicy::Vec && !PolicyOwns(policy))
                 return reject("Invalid ownership transfer copy");
-            const SlotKind target = FindSlotKind((op.argFlag & L1) ? fun._storage : globalStorage, op.n1);
+            const SlotKind target = FindSlotKind((op.argFlag & L1) ? fun._storage : globalStorage, LogicalSlot(op.n1, (op.argFlag & L1) != 0));
             if (target >= SlotKind::Int && target <= SlotKind::Bool)
             {
-                const int source = checkedCode == NOP_LOADK ? op.n23 : op.n2;
                 const bool local = checkedCode == NOP_MOV && (op.argFlag & L2);
+                const int source = checkedCode == NOP_LOADK ? op.n23 : LogicalSlot(op.n2, local);
                 if (!local && source >= 0)
                 {
                     const VAR_TYPE type = staticValues[source]._type;
@@ -1800,7 +1824,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
                 }
                 else
                 {
-                    const SlotKind from = FindSlotKind(local ? fun._storage : globalStorage, static_cast<short>(source));
+                    const SlotKind from = FindSlotKind(local ? fun._storage : globalStorage, source);
                     if (from != SlotKind::Boxed && from != target)
                         return reject("Incompatible fixed storage copy");
                 }
@@ -1856,8 +1880,9 @@ bool CNeoVMProgram::PatchNativeCalls(std::string* err)
 {
 	const int staticCount = (int)staticValues.size();
 	const int opCount = (int)code.size();
-	auto linkName = [&](short slot) -> const std::string*
+	auto linkName = [&](short operand) -> const std::string*
 	{
+        const int slot = LogicalSlot(operand);
 		if (slot < 0 || slot >= staticCount) return nullptr;
 		const SStaticConst& sc = staticValues[slot];
 		return sc._type == VAR_STRING ? &sc._str : nullptr;
@@ -1945,7 +1970,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
     const int opCount = static_cast<int>(code.size());
 	auto SlotTypeOf = [&](int owner, short slot, bool local) -> VAR_TYPE
 	{
-		if (!local) return GlobalDeclaration(slot);
+		if (!local) return GlobalDeclaration(LogicalSlot(slot));
 		return owner < 0 ? VAR_NONE : functions[owner].Declaration(slot);
 	};
     // VerifyCode와 같이 준비 명령부터 그 창을 쓰는 호출까지 이어지는 계획이다.
@@ -1955,14 +1980,14 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
 		SVMOperation& op = code[i];
 		const u8 f = op.argFlag;
         const CallStoragePlan* const callPlan = prepared;
-        if (op.op == NOP_PREPARE_CALL) prepared = &functions[owners[i]]._calls[op.n1];
+        if (op.op == NOP_PREPARE_CALL) prepared = &functions[owners[i]]._calls[op.TableIndex()];
         else if (op.op == NOP_CALL || op.op == NOP_PTRCALL || op.op == NOP_NATIVECALL || op.op == NOP_APICALL) prepared = nullptr;
         // 인자 전체가 단순 복사이면 호출 창을 채우는 연속 명령을 한 번에 처리할 수 있다.
         // 원본은 호출 창 밖에 있고, 각 목적지는 한 번만 쓴다. 원래 명령은 그대로 남겨 둔다.
         if (op.op == NOP_PREPARE_CALL && !IsDebugInfo() && owners[i] >= 0)
         {
             const SFunctionTable& fun = functions[owners[i]];
-            const CallStoragePlan& plan = fun._calls[op.n1];
+            const CallStoragePlan& plan = fun._calls[op.TableIndex()];
             const int count = static_cast<int>(plan.types.size()) - 1;
             // 이미지 검증에서 0으로 확인한 n2와 n3에 복사 수와 벡터 비트를 넣는다.
             if (count < 1 || count > 15 || count >= opCount - i) continue;
@@ -2007,7 +2032,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
         {
             // 검증된 크기는 계획에 보존한다. 음수는 실행 중에만 쓰는 계획 번호다.
             const auto& storage = (f & L1) ? functions[owners[i]]._storage : globalStorage;
-            const SlotLayout* slot = FindSlotLayout(storage, op.n1);
+            const SlotLayout* slot = FindSlotLayout(storage, LogicalSlot(op.n1, (f & L1) != 0));
             const u32 id = slot ? slot->typeId : 0u;
             const auto it = collectionLayouts.find(id);
             const CollectionLayout* layout = it == collectionLayouts.end() ? nullptr : &it->second;
@@ -2042,7 +2067,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
             if (path == ReceiverPath::Set && op.n3 == 1 && std::strcmp(CNeoVM::ApiName(op.n2), "set.contains") == 0)
             {
                 // 결과와 키의 저장 타입은 실행할 때마다 보지 않고 여기서 한 번 확인한다.
-                const SlotLayout* slot = FindSlotLayout((f & L1) ? functions[owners[i]]._storage : globalStorage, op.n1);
+                const SlotLayout* slot = FindSlotLayout((f & L1) ? functions[owners[i]]._storage : globalStorage, LogicalSlot(op.n1, (f & L1) != 0));
                 const auto layout = collectionLayouts.find(slot ? slot->typeId : 0u);
                 if (layout != collectionLayouts.end() && callPlan && callPlan->types.size() == 2 &&
                     callPlan->types[0] == VAR_BOOL && callPlan->types[1] == layout->second.setElement)
@@ -2092,7 +2117,7 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
             else if (owner == VAR_LIST)
             {
                 const auto& storage = (f & L1) ? functions[owners[i]]._storage : globalStorage;
-                const SlotLayout* slot = FindSlotLayout(storage, op.n1);
+                const SlotLayout* slot = FindSlotLayout(storage, LogicalSlot(op.n1, (f & L1) != 0));
                 const auto it = collectionLayouts.find(slot ? slot->typeId : 0u);
                 if (it != collectionLayouts.end())
                 {
@@ -2105,9 +2130,9 @@ void CNeoVMProgram::PatchStorageOps(const std::vector<int>& owners)
                     // 상수 필드는 원래 키를 보관하고 실제 슬롯과 소유 정책을 한 번만 연결한다.
                     // FMOV2의 세 번째 피연산자는 슬롯 대신 함수 번호다.
                     else if (layout.record && op.op != NOP_FMOV2 && !(f & L2) &&
-                        static_cast<size_t>(op.n2) < staticValues.size() && staticValues[op.n2]._type == VAR_INT)
+                        static_cast<size_t>(LogicalSlot(op.n2)) < staticValues.size() && staticValues[LogicalSlot(op.n2)]._type == VAR_INT)
                     {
-                        const NS_UINT index = static_cast<NS_UINT>(staticValues[op.n2]._int);
+                        const NS_UINT index = static_cast<NS_UINT>(staticValues[LogicalSlot(op.n2)]._int);
                         const auto& record = *layout.record;
                         if (index < record.fields.size())
                         {
@@ -2271,9 +2296,10 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 		op.op = runtime;
 		// 오른쪽이 16비트 정수 상수(정적 풀)면 n3에 값을 넣은 즉값 형식으로 바꾼다. 상수 슬롯 적재와
 		// 위치 해독이 사라진다. 검증은 이 단계 전에 끝났다.
-		if ((op.argFlag & L3) == 0 && op.n3 >= 0 && op.n3 < (int)staticValues.size() && staticValues[op.n3]._type == VAR_INT)
+		const int constant = op.n3 + globalBias;
+		if ((op.argFlag & L3) == 0 && constant >= 0 && constant < (int)staticValues.size() && staticValues[constant]._type == VAR_INT)
 		{
-			const NS_INT value = staticValues[op.n3]._int;
+			const NS_INT value = staticValues[constant]._int;
 			const eNOperation immediate = ImmediateRuntimeOpcode(runtime, value);
 			if (immediate == NOP_NONE) continue;
 			op.op = immediate;
@@ -2438,7 +2464,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	v.SetCode(NormalizeLocalOp((OperationCode)v.Code(), &isLocalVariant));
 	// MOV·LOADK·CLR은 하위 4비트에 정책이나 즉값 종류를 싣는다. 표기 뒤에 정책 이름을 붙인다.
 	const unsigned storageSub = v.argFlag & NEOS_OP_SUB_MASK;
-	const bool storageOp = v.op == NOP_MOV || v.op == NOP_LOADK || v.op == NOP_VAR_CLEAR;
+	const bool storageOp = v.op == NOP_MOV || v.op == NOP_LOADK || v.op == NOP_LOADG || v.op == NOP_STOREG || v.op == NOP_VAR_CLEAR;
 	const bool immediateMove = IsImmediateMove(v);
 	if (storageOp) v.SetCode(static_cast<OperationCode>(v.op));
 
@@ -2474,6 +2500,11 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("LOADK %s = K[%d]", context.operand(1).c_str(), v.n23);
 		break;
+    case NOP_LOADG:
+    case NOP_STOREG:
+        byteCount = OpFlagByteChars + 2 * 3;
+        outAssembly = FormatAsm("%s %s, G[%d]", v.op == NOP_LOADG ? "LOADG" : "STOREG", context.operand(1).c_str(), v.n23);
+        break;
 	case NOP_LOG_NOT:
 		byteCount = OpFlagByteChars + 2 * 2;
 		outAssembly = FormatAsm("NOT  %s = !%s", context.operand(1).c_str(), context.operand(2).c_str());
@@ -2642,7 +2673,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
     }
     case NOP_PREPARE_CALL:
         byteCount = OpFlagByteChars + 2;
-        outAssembly = FormatAsm("PREPARE_CALL plan[%d]", v.n1); break;
+        outAssembly = FormatAsm("PREPARE_CALL plan[%d]", v.TableIndex()); break;
     case NOP_NONE:
         byteCount = OpFlagByteChars;
         outAssembly = FormatAsm("NONE"); break;

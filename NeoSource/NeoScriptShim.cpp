@@ -2581,7 +2581,7 @@ bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHand
     {
         if (!global.exported) continue;
         const int slot = record->program->FindGlobalVar(global.name);
-        const auto* layout = NeoScript::FindSlotLayout(record->program->globalStorage, static_cast<short>(slot));
+        const auto* layout = NeoScript::FindSlotLayout(record->program->globalStorage, slot);
         if (!layout)
         { error = "NeoCore image global missing from bytecode: " + global.name; return false; }
         const auto declared = NeoScript::CoreStorageType(types, global.type);

@@ -80,8 +80,22 @@ enum
 {
     MaxEncodedBytes = 32767,
     MaxScriptFunctions = INT32_MAX - 1, // 이미지의 32비트 함수 개수에 0번 전역 초기화 함수도 포함된다.
-    MaxGlobalSlots = 32767,
-    MaxCallArguments = 2766,
+    // 전역마다 SLOT 청크에 종류 1바이트와 타입 번호 4바이트가 필요하다.
+    GlobalLayoutBytes = 5,
+    MaxGlobalSlots = UINT32_MAX / GlobalLayoutBytes,
+    // 컴파일러의 상수 영역은 임시 슬롯 뒤에서 시작해 호출 인자 영역 직전까지다.
+    FirstConstantSlot = 0x10000,
+    FirstArgumentSlot = 0x40000000,
+    MaxConstants = FirstArgumentSlot - FirstConstantSlot,
+    MaxCallArguments = 1024,
+    MaxFunctionTypeParameters = 1024,
+    MaxStructFields = 1024,
+    MaxLambdaCaptures = 4096,
+    // 람다 생성 도우미는 캡처를 인자로 전달한다. 원본 함수의 인자 한도와 구분한다.
+    MaxBackendArguments = MaxLambdaCaptures,
+    MaxCallPlans = 1 << 16,
+    MaxFrameSlots = INT16_MAX,
+    MaxFrameCells = INT16_MAX + 1,
     MaxBackendDepth = 128
 };
 

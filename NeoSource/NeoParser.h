@@ -11,35 +11,23 @@ namespace NeoScript
 
 #define INVALID_ERROR_PARSEJOB			(-1)
 
-#define COMPILE_LOCALTMP_VAR_BEGIN		(10000)
-#define COMPILE_STATIC_VAR_BEGIN		(15000)
-#define COMPILE_CALLARG_VAR_BEGIN		(30000) // Call argument window ends before STACK_POS_RETURN.
-#define COMPILE_STATIC_VAR_CAPACITY (COMPILE_CALLARG_VAR_BEGIN - COMPILE_STATIC_VAR_BEGIN)
-#define COMPILE_EXTENDED_STATIC_BEGIN (65536)
-#define COMPILE_MAX_ARGUMENTS (STACK_POS_RETURN - COMPILE_CALLARG_VAR_BEGIN - 1)
+#define COMPILE_LOCALTMP_VAR_BEGIN      NeoCore::MaxFrameSlots
+// 컴파일 중의 슬롯과 상수는 겹치지 않는 32비트 범위에 둔다.
+#define COMPILE_STATIC_VAR_BEGIN        NeoCore::FirstConstantSlot
+#define COMPILE_CALLARG_VAR_BEGIN       NeoCore::FirstArgumentSlot
+#define COMPILE_MAX_ARGUMENTS           NeoCore::MaxBackendArguments
+#define STACK_POS_RETURN                (COMPILE_CALLARG_VAR_BEGIN + COMPILE_MAX_ARGUMENTS + 1)
 
-inline int StaticCompileIndex(int index)
-{
-    CheckCompileRange("constant index", index, 0, INT_MAX - COMPILE_EXTENDED_STATIC_BEGIN);
-    return index + (index < COMPILE_STATIC_VAR_CAPACITY ? COMPILE_STATIC_VAR_BEGIN : COMPILE_EXTENDED_STATIC_BEGIN);
-}
-inline int StaticPoolIndex(int index)
-{
-    return index - (index >= COMPILE_EXTENDED_STATIC_BEGIN ? COMPILE_EXTENDED_STATIC_BEGIN : COMPILE_STATIC_VAR_BEGIN);
-}
+inline int StaticCompileIndex(int index) { return COMPILE_STATIC_VAR_BEGIN + index; }
+inline int StaticPoolIndex(int index) { return index - COMPILE_STATIC_VAR_BEGIN; }
 inline bool IsCompileConstant(int index)
 {
-    return (index >= COMPILE_STATIC_VAR_BEGIN && index < COMPILE_CALLARG_VAR_BEGIN)
-        || index >= COMPILE_EXTENDED_STATIC_BEGIN;
+    return index >= COMPILE_STATIC_VAR_BEGIN && index < COMPILE_CALLARG_VAR_BEGIN;
 }
-//#define COMPILE_VAR_NULL				(32766)
-#define STACK_POS_RETURN				(32767)
-static_assert(NeoCore::MaxCallArguments == COMPILE_MAX_ARGUMENTS, "call argument window");
+static_assert(COMPILE_STATIC_VAR_BEGIN + NeoCore::MaxConstants <= COMPILE_CALLARG_VAR_BEGIN, "constant index space");
 static_assert(NeoCore::MaxScriptFunctions == INT_MAX - 1, "32-bit function count includes global initialization");
 static_assert(NeoCore::MaxEncodedBytes == SHRT_MAX, "signed word limit");
-#define COMPILE_VAR_MAX					(32768)
-
-#define COMPILE_GLOBAL_VAR_BEGIN		(-2)	// -2 ~ -32768 (32767 globals)
+#define COMPILE_GLOBAL_VAR_BEGIN (-2)
 
 #ifdef _WIN32
 #else
@@ -47,30 +35,90 @@ static_assert(NeoCore::MaxEncodedBytes == SHRT_MAX, "signed word limit");
 #endif
 
 bool IsTempVar(int iVar);
+bool IsRelativeJumpOp(OperationCode op);
 // 테스트·실험용 스위치. false 면 READ_* 융합 명령을 내지 않고 분리된 READ + 산술을 낸다.
 
 
-struct SJumpValue
+struct SCompileOperation
 {
-	int	_iCodePosOffset;
-	int _iBaseJmpOffset;
+    eNOperation op;
+    u8 argFlag;
+    bool wide;
+    int n1, n2, n3;
 
-	SJumpValue()
-	{
-		_iCodePosOffset = _iBaseJmpOffset = 0;
-	}
-	SJumpValue(int iCodePosOffset, int iBaseJmpOffset)
-	{
-		_iCodePosOffset = iCodePosOffset;
-		_iBaseJmpOffset = iBaseJmpOffset;
-	}
-	void Set(int iCodePosOffset, int iBaseJmpOffset)
-	{
-		_iCodePosOffset = iCodePosOffset;
-		_iBaseJmpOffset = iBaseJmpOffset;
-	}
+    OperationCode Code() const { return MakeOperation(op, argFlag & NEOS_OP_SUB_MASK); }
+    void SetCode(OperationCode code)
+    {
+        op = PrimaryOperation(code);
+        argFlag = static_cast<u8>((argFlag & ~NEOS_OP_SUB_MASK) | OperationSubCode(code));
+    }
+
+    // 함수 번호, 즉값, 확장 인덱스 등은 기존 n23 두 칸에 함께 기록한다.
+    SVMOperation Encode() const
+    {
+        SVMOperation out = {};
+        out.op = op;
+        out.argFlag = argFlag;
+        out.n1 = (op == NOP_SWITCH || op == NOP_PREPARE_CALL)
+            ? static_cast<short>(CheckCompileRange("unsigned table index", n1, 0, USHRT_MAX))
+            : CompileShort("first operand", n1);
+        if (wide) out.n23 = n2;
+        else
+        {
+            out.n2 = CompileShort("second operand", n2);
+            out.n3 = op == NOP_JMP_RANGE ? static_cast<short>(CheckCompileRange("range index", n3, 0, USHRT_MAX))
+                                         : CompileShort("third operand", n3);
+        }
+        return out;
+    }
+};
+static_assert(sizeof(int) == 4, "compiler operands require 32-bit integers");
+
+// 중간 명령과 실행 명령은 폭이 다르다. 모든 컴파일 위치와 점프 거리를 명령 단위로 센다.
+class CompileCode
+{
+    std::vector<SCompileOperation> ops;
+    // 이미지 앞의 ERROR, IDLE 두 명령을 제외한다. 나머지 표의 크기는 내보낼 때 확인한다.
+    static constexpr int MaxOps = static_cast<int>(UINT32_MAX / sizeof(SVMOperation)) - 2;
+public:
+    int Count() const { return static_cast<int>(ops.size()); }
+    SCompileOperation* Data() { return ops.data(); }
+    const SCompileOperation* Data() const { return ops.data(); }
+    void Emit(const SCompileOperation& op)
+    {
+        if (Count() == MaxOps) throw CompileLimitError("program code exceeds the image size limit");
+        ops.push_back(op);
+    }
+    void Append(const SCompileOperation* first, int count)
+    {
+        if (count <= 0) return;
+        if (count > MaxOps - Count()) throw CompileLimitError("program code exceeds the image size limit");
+        ops.insert(ops.end(), first, first + count);
+    }
+    void Truncate(int first) { ops.resize(first); }
+    std::vector<SCompileOperation> TakeTail(int first)
+    {
+        std::vector<SCompileOperation> tail(ops.begin() + first, ops.end());
+        Truncate(first);
+        return tail;
+    }
+    void Swap(CompileCode& other) { ops.swap(other.ops); }
 };
 
+struct SJumpValue
+{
+    int _iBaseJmpOffset;
+    explicit SJumpValue(int next = 0) : _iBaseJmpOffset(next) {}
+    void Set(int next) { _iBaseJmpOffset = next; }
+    int Offset() const { return _iBaseJmpOffset - 1; }
+};
+
+struct CompileRowListAccess
+{
+    u32 listType;
+    int row, item;
+    u8 field, flags;
+};
 
 struct SFunctionInfo;
 struct IRSlotBinding
@@ -265,7 +313,7 @@ struct CompileCallStorage
     SlotType returnType;
     // Out 인자의 비트(0번 비트가 창의 첫 인자). 런타임이 창을 놓을 때 이 슬롯은 남기고, 뒤따르는 MOV 가 가져간다.
     u32 outMask = 0;
-    // 계획이 활성화되는 함수 내 코드 위치(바이트). PREPARE_CALL을 낸 경우 그 명령의 위치이고,
+    // 계획이 활성화되는 함수 내 명령 인덱스. PREPARE_CALL을 낸 경우 그 명령의 위치이고,
     // 내지 않은 직접 호출이면 첫 창 쓰기의 위치다. 내보내기와 저장소 추론이 이 위치로 활성 계획을 찾는다.
     int prepareOffset = 0;
 };
@@ -274,7 +322,7 @@ struct SFunctionTableForWriter
 {
 	FUNCTION_TYPE				_funType;
 	std::string					_name;
-	int							_codePtr;
+	u32							_codePtr;
 	short						_argsCount;
 	short						_localTempMax;
 	int							_localVarCount;
@@ -339,7 +387,7 @@ struct SFunctionInfo
     }
     // 루프 상수 hoisting 이 만든 (숨은 지역 슬롯, static 상수 오퍼랜드) 쌍. 저장 종류 추론은 이 표로
     // 숨은 슬롯을 원래 상수로 되짚어 구조체 필드 키를 알아낸다.
-    std::vector<std::pair<short, short> > _hoisted;
+    std::vector<std::pair<int, int> > _hoisted;
     // 몸통이 전역 하나를 돌려주는 RETURN뿐인 함수의 그 전역 슬롯. 0이면 그런 함수가 아니다.
     // 뒤에 오는 인자 없는 호출은 호출 창 없이 이 전역을 복사한다.
     int _globalGetterSlot = 0;
@@ -378,12 +426,12 @@ struct SFunctionInfo
 	int _localRunNext = 0;
 	int _localRunLeft = 0;
 
-	CNArchive*					_code = NULL;
+	int frameCells = 0;
+	CompileCode*					_code = NULL;
 	int							_iCode_Begin = 0;
 	int							_iCode_Size = 0;
 	std::vector<debug_info>*	_pDebugData = nullptr;
-	// Byte offsets in _code that can be entered by a previously emitted jump.
-	// Used only while compiling this function to preserve control-flow joins.
+	// 이미 생성한 점프로 진입할 수 있는 명령의 인덱스.
 	std::set<int>					_jumpTargetOffsets;
 
 	void Clear()
@@ -414,6 +462,7 @@ struct SFunctionInfo
 			return existing;
 
 		const int slot = AllocLocalVar();
+		CheckCompileRange("closure captures", _captures.size() + 1, 0, NeoCore::MaxLambdaCaptures);
 		CheckCompileRange("capture source slot", sourceSlot, 1, COMPILE_LOCALTMP_VAR_BEGIN - 1);
 		layer->AddCapture(name, slot);
 		_debugVarNames[slot] = name;
@@ -570,30 +619,6 @@ struct SFunctionInfo
 	}
 
 
-	struct OperandTemps
-	{
-		SFunctionInfo& fun;
-		int saved;
-		explicit OperandTemps(SFunctionInfo& f) : fun(f), saved(f._localTempCount) {}
-		~OperandTemps() { fun.RestoreTemps(saved); }
-	};
-	void Push_LOADK(CArchiveRdWC& ar, int dest, int index, int line = -1)
-	{
-		AddDebugData(ar, line);
-		_iLastOPOffset = _code->GetBufferOffset();
-		OpType op = NOP_LOADK;
-		_code->Write(&op, sizeof(op));
-		Push_NoFlag(dest, index);
-	}
-	int ReadOperand(CArchiveRdWC& ar, int value)
-	{
-		if (value < COMPILE_EXTENDED_STATIC_BEGIN)
-			return CompileShort("operand", value);
-		const int temp = AllocLocalTempVar();
-		Push_LOADK(ar, temp, StaticPoolIndex(value));
-		return temp;
-	}
-
 	int _iLastOPOffset = -1;
 	int _callOpEmitCount = 0; // CALL/PTRCALL/NATIVECALL 생성 횟수 (인자 융합 안전성 판정용)
 	// 방금 끝난 삼항식의 결과 임시, 그 임시에 쓰는 두 가지의 마지막 명령 위치, 삼항식이 끝난 코드 위치.
@@ -605,18 +630,18 @@ struct SFunctionInfo
 	// 돌려도 가지가 읽는 변수의 옛 값과 평가 순서는 그대로다. 삼항식 뒤로 명령이 하나라도 나왔으면 하지 않는다.
 	bool RetargetConditional(int dest, int source)
 	{
-		if (_conditionalTemp < 0 || source != _conditionalTemp || _conditionalEnd != _code->GetBufferOffset()) return false;
+		if (_conditionalTemp < 0 || source != _conditionalTemp || _conditionalEnd != _code->Count()) return false;
 		const bool variable = (dest > 0 && dest < COMPILE_LOCALTMP_VAR_BEGIN) || dest <= COMPILE_GLOBAL_VAR_BEGIN;
 		if (!variable) return false;
 		for (int i = 0; i < 2; ++i)
 		{
-			SVMOperation* writer = GetOPPointer(_conditionalWriters[i]);
+			SCompileOperation* writer = GetOPPointer(_conditionalWriters[i]);
 			if (writer->n1 != source) return false;
 		}
 		const auto sourceStorage = _storage.find(source);
 		if (sourceStorage != _storage.end() && dest >= 0) SetStorage(dest, sourceStorage->second);
 		for (int i = 0; i < 2; ++i)
-			GetOPPointer(_conditionalWriters[i])->n1 = CompileShort("conditional destination", dest);
+			GetOPPointer(_conditionalWriters[i])->n1 = dest;
 		_conditionalTemp = -1;
 		return true;
 	}
@@ -667,49 +692,20 @@ struct SFunctionInfo
 	{
 		return GetOPPointer(iOffsetOP)->Code();
 	}
-	SVMOperation* GetOPPointer(int iOffsetOP)
+	SCompileOperation* GetOPPointer(int iOffsetOP)
 	{
-		return (SVMOperation*)((u8*)_code->GetData() + iOffsetOP);
+		return _code->Data() + iOffsetOP;
 	}
-	s16 GetN(int iOffsetOP, int n)
-	{
-		s16* pN = (s16*)((u8*)_code->GetData() + iOffsetOP + sizeof(OpType) + sizeof(ArgFlag));
-		return pN[n];
-	}
-	void SetN(int iOffsetOP, int n, s16 v)
-	{
-		s16* pN = (s16*)((u8*)_code->GetData() + iOffsetOP + sizeof(OpType) + sizeof(ArgFlag));
-		pN[n] = v;
-	}
-	void    Push_Flag(ArgFlag arg, int a1, int a2, int a3)
-	{
-		_code->Write(&arg, sizeof(arg));
-		const short n1 = CompileShort("operand", a1);
-		_code->Write(&n1, sizeof(n1));
-		const short n2 = CompileShort("operand", a2);
-		_code->Write(&n2, sizeof(n2));
-		const short n3 = CompileShort("operand", a3);
-		_code->Write(&n3, sizeof(n3));
-	}
-	void    Push_NoFlag(int a1, int a2, int a3)
-	{
-		ArgFlag arg = 0;//
-		_code->Write(&arg, sizeof(arg));
-		const short n1 = CompileShort("operand", a1);
-		_code->Write(&n1, sizeof(n1));
-		const short n2 = CompileShort("operand", a2);
-		_code->Write(&n2, sizeof(n2));
-		const short n3 = CompileShort("operand", a3);
-		_code->Write(&n3, sizeof(n3));
-	}
-	void    Push_NoFlag(int a1, int a23)
-	{
-		ArgFlag arg = 0;//
-		_code->Write(&arg, sizeof(arg));
-		const short n1 = CompileShort("operand", a1);
-		_code->Write(&n1, sizeof(n1));
-		_code->Write(&a23, sizeof(a23));
-	}
+    int GetN(int offset, int n)
+    {
+        const SCompileOperation& op = *GetOPPointer(offset);
+        return n == 0 ? op.n1 : n == 1 ? op.n2 : op.n3;
+    }
+    void Emit(OpType code, ArgFlag flags, int n1, int n2, int n3 = 0, bool wide = false)
+    {
+        SCompileOperation op = {static_cast<eNOperation>(code), flags, wide, n1, n2, n3};
+        _code->Emit(op);
+    }
 	// 명령 하나의 디버그 위치. 줄 표가 있으면 합친 소스의 줄을 원래 파일과 그 안의 줄로 바꿔 적는다. 표 밖의 줄은
 	// 원본에 없는 생성 코드이며 줄 0 으로 적는다. 표가 없으면 이 소스의 줄을 그대로 적는다. 어느 쪽이든 16비트에
 	// 담지 못하는 65,535 번째 줄부터는 '줄 알 수 없음'(DebugLineUnknown)으로 적고 컴파일은 계속한다.
@@ -724,7 +720,7 @@ struct SFunctionInfo
 	{
 		if (ar._debug == false) return;
 		const debug_info record = DebugRecord(ar, iDebugLoopLine != -1 ? iDebugLoopLine : ar.CurLine());
-		int iOff = _code->GetBufferOffset() / 8;
+		int iOff = _code->Count();
 		if ((int)_pDebugData->size() < iOff + 1)
 			_pDebugData->resize(iOff + 1);
 
@@ -732,27 +728,20 @@ struct SFunctionInfo
 	}
 	void	Push_OP(CArchiveRdWC& ar, OperationCode op, int r, int a1, int a2, int debugLine = -1)
 	{
-		OperandTemps temps(*this);
-		a1 = ReadOperand(ar, a1); a2 = ReadOperand(ar, a2);
 		AddDebugData(ar, debugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&r, sizeof(r));
-		Push_Flag(OperationSubCode(op), r, a1, a2);
+		Emit(optype, OperationSubCode(op), r, a1, a2);
 	}
 	void	Push_OP(CArchiveRdWC& ar, OperationCode op, int r, int a1, int a2, bool b2, bool b3)
 	{
-		OperandTemps temps(*this);
-		a1 = ReadOperand(ar, a1); a2 = ReadOperand(ar, a2);
 		AddDebugData(ar);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op);
-		_code->Write(&optype, sizeof(optype));
 
-		Push_Flag(OperationSubCode(op), r, a1, a2);
+		Emit(optype, OperationSubCode(op), r, a1, a2);
 	}
     // 숫자 payload만 오가는 직접 스크립트 호출은 창을 비울 필요도, 실행 중에 계획을 고를 필요도 없다.
     // 피호출자가 내장·익명 함수이거나 캡처가 있거나 인자·반환 종류가 payload가 아니면 PREPARE_CALL을 낸다.
@@ -770,9 +759,9 @@ struct SFunctionInfo
     void PrepareCall(CArchiveRdWC& ar, const std::vector<int>& sources, int line = -1, bool emit = true)
     {
         CompileCallStorage plan; plan.sources = sources; plan.types.resize(sources.size());
-        plan.prepareOffset = _code->GetBufferOffset() - _iCode_Begin;
+        plan.prepareOffset = _code->Count() - _iCode_Begin;
         _calls.push_back(plan);
-        if (emit) Push_OP(ar, NOP_PREPARE_CALL, CompileShort("call storage plan", static_cast<int>(_calls.size()) - 1), 0, 0, line);
+        if (emit) Push_OP(ar, NOP_PREPARE_CALL, static_cast<int>(_calls.size()) - 1, 0, 0, line);
     }
 	// 직접 호출의 인자 수는 피호출자 선언에서 정해진다. n1만 슬롯이고 n23은 함수 번호다.
 	void	Push_Call(CArchiveRdWC& ar, int fun, int res, int iDebugLine = -1)
@@ -781,64 +770,44 @@ struct SFunctionInfo
 		_calls.back().result = res;
 		_calls.back().function = fun;
 		AddDebugData(ar, iDebugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 		++_callOpEmitCount;
 		OpType optype = PrimaryOperation(NOP_CALL);
-		_code->Write(&optype, sizeof(optype));
-		Push_NoFlag(res, fun);
+		Emit(optype, 0, res, fun, 0, true);
 	}
 	void	Push_CallPtr(CArchiveRdWC& ar, int table, int index, int args, bool isRet = false, int iDebugLine = -1)
 	{
-		OperandTemps temps(*this);
-		table = ReadOperand(ar, table); index = ReadOperand(ar, index);
         assert(!_calls.empty()); _calls.back().result = STACK_POS_RETURN;
         _calls.back().receiver = table; _calls.back().member = index;
 		AddDebugData(ar, iDebugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 		++_callOpEmitCount;
 
 		OpType optype = PrimaryOperation(NOP_PTRCALL);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&table, sizeof(table));
-		//_code->Write(&index, sizeof(index));
-		//_code->Write(&args, sizeof(args));
-		Push_Flag(isRet ? NEOS_OP_CALL_NORESULT : 0,table, index, args);
+		Emit(optype, isRet ? NEOS_OP_CALL_NORESULT : 0,table, index, args);
 	}
 	void	Push_NativeCall(CArchiveRdWC& ar, int index, int args, int res, int iDebugLine = -1)
 	{
-		OperandTemps temps(*this);
-		index = ReadOperand(ar, index);
         assert(!_calls.empty()); _calls.back().result = res;
         // 연결 이름 상수를 남겨 저장소 추론이 등록부의 서명을 찾게 한다.
         _calls.back().member = index;
 		AddDebugData(ar, iDebugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 		++_callOpEmitCount;
 
 		OpType optype = PrimaryOperation(NOP_NATIVECALL);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&table, sizeof(table));
-		//_code->Write(&index, sizeof(index));
-		//_code->Write(&args, sizeof(args));
-		Push_NoFlag(index, args, res);
+		Emit(optype, 0, index, args, res);
 	}
 	void	Push_OP2(CArchiveRdWC& ar, OperationCode op, int r, int s, bool b2, int iDebugLine = -1)
 	{
-		OperandTemps temps(*this);
-		if (op == NOP_MOV && s >= COMPILE_EXTENDED_STATIC_BEGIN)
-		{
-			Push_LOADK(ar, r, StaticPoolIndex(s), iDebugLine);
-			return;
-		}
-		if (op != NOP_FMOV1) s = ReadOperand(ar, s);
 		if (op == NOP_MOV)
 		{
 			if (b2 == false && IsTempVar(s))
 			{
 				if (IsRetargetableProducerOP(GetLastOP()))
 				{
-					u8 *pre = (u8*)_code->GetData() + sizeof(OpType) + sizeof(ArgFlag) + _iLastOPOffset;
-					short* preDest = (short*)pre;
+
+					int* preDest = &GetOPPointer(_iLastOPOffset)->n1;
 					// 호출 창 슬롯으로는 고정 숫자 명령만 바로 쓴다(PREPARE_CALL을 내지 않은 호출의 마지막 인자).
 					// 복사·읽기 명령은 원본 종류가 이전 계획에 묶여 있어 창에 직접 쓰지 않는다.
 					const bool window = r >= COMPILE_CALLARG_VAR_BEGIN;
@@ -851,7 +820,7 @@ struct SFunctionInfo
                         // 창에 직접 쓰는 명령부터 이 호출의 계획이 창 슬롯의 종류를 정한다.
                         if (window && _iLastOPOffset - _iCode_Begin < _calls.back().prepareOffset)
                             _calls.back().prepareOffset = _iLastOPOffset - _iCode_Begin;
-                        *preDest = CompileShort("destination operand", r);
+                        *preDest = r;
 						return;
 					}
 				}
@@ -859,33 +828,21 @@ struct SFunctionInfo
 		}
 
 		AddDebugData(ar, iDebugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&r, sizeof(r));
-		//_code->Write(&s, sizeof(s));
 
-		if (op == NOP_FMOV1) Push_NoFlag(r, s);
-		else Push_Flag(OperationSubCode(op), r, s, 0);
+		if (op == NOP_FMOV1) Emit(optype, 0, r, s, 0, true);
+		else Emit(optype, OperationSubCode(op), r, s, 0);
 	}
 	// 즉값 저장은 NOP_MOV의 세부 코드로 낸다. n23이 즉값이다.
-	void    Push_Immediate(unsigned sub, int a1, int a23)
-	{
-		ArgFlag arg = static_cast<ArgFlag>(sub);
-		_code->Write(&arg, sizeof(arg));
-		const short n1 = CompileShort("operand", a1);
-		_code->Write(&n1, sizeof(n1));
-		_code->Write(&a23, sizeof(a23));
-	}
 	void	Push_MOVI(CArchiveRdWC& ar, int r, int v, int iDebugLine = -1)
 	{
 		AddDebugData(ar, iDebugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(NOP_MOV);
-		_code->Write(&optype, sizeof(optype));
-		Push_Immediate(MOV_SUB_IMMEDIATE_INT, r, v);
+		Emit(optype, MOV_SUB_IMMEDIATE_INT, r, v, 0, true);
 	}
 	bool	Push_MOVF(CArchiveRdWC& ar, int r, NS_FLOAT v, int iDebugLine = -1)
 	{
@@ -895,38 +852,31 @@ struct SFunctionInfo
 		const float immediate = static_cast<float>(v);
 		if (static_cast<NS_FLOAT>(immediate) != v || std::signbit(immediate) != std::signbit(v)) return false;
 		AddDebugData(ar, iDebugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 		OpType optype = PrimaryOperation(NOP_MOV);
-		_code->Write(&optype, sizeof(optype));
 		int bits = 0;
 		std::memcpy(&bits, &immediate, sizeof(bits));
-		Push_Immediate(MOV_SUB_IMMEDIATE_FLOAT, r, bits);
+		Emit(optype, MOV_SUB_IMMEDIATE_FLOAT, r, bits, 0, true);
 		return true;
 	}
 	void	Push_OP1(CArchiveRdWC& ar, OperationCode op, int r, int iDebugLine = -1)
 	{
 		AddDebugData(ar, iDebugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&r, sizeof(r));
-		Push_Flag(OperationSubCode(op), r, 0, 0);
+		Emit(optype, OperationSubCode(op), r, 0, 0);
 	}
 	void	Push_OP0(CArchiveRdWC& ar, OperationCode op)
 	{
 		AddDebugData(ar);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&r, sizeof(r));
-		Push_Flag(OperationSubCode(op), 0, 0, 0);
+		Emit(optype, OperationSubCode(op), 0, 0, 0);
 	}
 	void	Push_RETURN(CArchiveRdWC& ar, int r, bool b1, int debugLine = -1)
 	{
-		OperandTemps temps(*this);
-		r = ReadOperand(ar, r);
 		OpType optype = PrimaryOperation(NOP_RETURN);
 		if(b1 == false)
 		{
@@ -935,21 +885,19 @@ struct SFunctionInfo
 			{
 			case NOP_MOV:
 			{
-				ArgFlag* preArgFlag = (ArgFlag*)((u8*)_code->GetData() + sizeof(OpType) + _iLastOPOffset);
-				short* preDest = (short*)((u8*)_code->GetData() + sizeof(OpType) + sizeof(ArgFlag) + _iLastOPOffset);
-				short* preSrc = preDest + 1;
+				SCompileOperation* move = GetOPPointer(_iLastOPOffset);
 				// 점프 도착 지점의 MOV를 RET로 바꾸면 반환을 건너뛴다.
 				// 관찰 가능한 변수 대입도 남겨 두고 임시 슬롯만 합친다.
 				const bool isControlFlowJoin =
-					_jumpTargetOffsets.find(_code->GetBufferOffset()) != _jumpTargetOffsets.end();
-				if (*preDest == r && IsTempVar(r) && isControlFlowJoin == false)
+					_jumpTargetOffsets.find(_code->Count()) != _jumpTargetOffsets.end();
+				if (move->n1 == r && IsTempVar(r) && isControlFlowJoin == false)
 				{
-					*(OpType*)((u8*)_code->GetData() + _iLastOPOffset) = optype;
-					*preDest = *preSrc;
-					*preSrc = 0;
-					*preArgFlag = 0;
+                    move->op = NOP_RETURN;
+                    move->n1 = move->n2;
+                    move->n2 = 0;
+                    move->argFlag = 0;
                     if (ar._debug && debugLine != -1)
-                        (*_pDebugData)[_iLastOPOffset / 8] = DebugRecord(ar, debugLine);
+                        (*_pDebugData)[_iLastOPOffset] = DebugRecord(ar, debugLine);
 					return;
 				}
 				break;
@@ -959,49 +907,32 @@ struct SFunctionInfo
 			}
 		}
 		AddDebugData(ar, debugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&r, sizeof(r));
 
-		Push_NoFlag(r, 0, 0);
+		Emit(optype, 0, r, 0, 0);
 	}
-	//void	Push_FUNEND(CArchiveRdWC& ar)
-	//{
-	//	AddDebugData(ar);
-	//	_iLastOPOffset = _code->GetBufferOffset();
-
-	//	OpType optype = PrimaryOperation(NOP_FUNEND);
-	//	_code->Write(&optype, sizeof(optype));
-	//	Push_Arg(0, 0, 0);
-	//}
-
-
-	static short JumpDistance(int distance)
+	static int JumpDistance(int distance)
 	{
 		if (distance < SHRT_MIN || distance > SHRT_MAX)
 			throw CompileLimitError("branch exceeds the jump distance limit (-32768 to 32767 instructions)");
-		return static_cast<short>(distance);
+		return distance;
 	}
 
-	static short JumpOperand(int destOffset, int opOffset)
+	static int JumpOperand(int destOffset, int opOffset)
 	{
 		if (destOffset == 0) return 0;
-		// 두 바이트 위치의 차이를 부호 있는 명령 수로 환산하고, 다음 명령을 기준으로 삼는다.
-		const int opSize = static_cast<int>(sizeof(SVMOperation));
-		return JumpDistance((destOffset - opOffset) / opSize - 1);
+		return JumpDistance(destOffset - opOffset - 1);
 	}
 	void	Push_JMP(CArchiveRdWC& ar, int destOffset, int debugLine = -1)
 	{
 		AddDebugData(ar, debugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OperationCode op = NOP_JMP;
 		OpType optype = PrimaryOperation(op);
-		short add = JumpOperand(destOffset, _iLastOPOffset);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&add, sizeof(add));
-		Push_NoFlag(add, 0, 0);
+		int add = JumpOperand(destOffset, _iLastOPOffset);
+		Emit(optype, 0, add, 0, 0);
 	}
 	// 직전 명령이 `t = !x` 이고 t 가 지금 검사할 임시면 NOT 을 반대 방향 조건 점프로 바꿔 쓴다. NOT 은 디스패치 루프
 	// 밖의 드문 명령이라 `if (!x)` 가 명령 둘(하나는 함수 호출)이던 것이 점프 하나가 된다. 점프 명령은 방금 그 자리에서
@@ -1009,9 +940,9 @@ struct SFunctionInfo
 	bool	FoldNotIntoJump(CArchiveRdWC& ar, int var, int destOffset, OperationCode jump)
 	{
 		if (ar._debug || _iLastOPOffset < 0 || !IsTempVar(var) || GetLastOP() != NOP_LOG_NOT) return false;
-		const int end = _code->GetBufferOffset();
-		if (_iLastOPOffset + static_cast<int>(sizeof(SVMOperation)) != end || _jumpTargetOffsets.count(end) != 0) return false;
-		SVMOperation* op = GetOPPointer(_iLastOPOffset);
+		const int end = _code->Count();
+		if (_iLastOPOffset + 1 != end || _jumpTargetOffsets.count(end) != 0) return false;
+		SCompileOperation* op = GetOPPointer(_iLastOPOffset);
 		if (op->n1 != var) return false;
 		op->SetCode(jump);
 		op->n1 = JumpOperand(destOffset, _iLastOPOffset);
@@ -1021,48 +952,34 @@ struct SFunctionInfo
 	void	Push_JMPFalse(CArchiveRdWC& ar, int var, int destOffset)
 	{
 		if (FoldNotIntoJump(ar, var, destOffset, NOP_JMP_TRUE)) return;
-		OperandTemps temps(*this);
-		var = ReadOperand(ar, var);
 		AddDebugData(ar);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OperationCode op = NOP_JMP_FALSE;
 		OpType optype = PrimaryOperation(op);
-		short add = JumpOperand(destOffset, _iLastOPOffset);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&var, sizeof(var));
-		//_code->Write(&add, sizeof(add));
-		Push_NoFlag(add, var, 0);
+		int add = JumpOperand(destOffset, _iLastOPOffset);
+		Emit(optype, 0, add, var, 0);
 	}
 	void	Push_JMPTrue(CArchiveRdWC& ar, int var, int destOffset, int iDebugLoopLine)
 	{
 		if (FoldNotIntoJump(ar, var, destOffset, NOP_JMP_FALSE)) return;
-		OperandTemps temps(*this);
-		var = ReadOperand(ar, var);
 		AddDebugData(ar, iDebugLoopLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OperationCode op = NOP_JMP_TRUE;
 		OpType optype = PrimaryOperation(op);
-		short add = JumpOperand(destOffset, _iLastOPOffset);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&var, sizeof(var));
-		//_code->Write(&add, sizeof(add));
-		Push_NoFlag(add, var, 0);
+		int add = JumpOperand(destOffset, _iLastOPOffset);
+		Emit(optype, 0, add, var, 0);
 	}
 	void	Push_JMPFor(CArchiveRdWC& ar, int destOffset, int table, int key, int iDebugLoopLine)
 	{
 		AddDebugData(ar, iDebugLoopLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OperationCode op = NOP_JMP_FOR;
 		OpType optype = PrimaryOperation(op);
-		short add = JumpOperand(destOffset, _iLastOPOffset);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&add, sizeof(add));
-		//_code->Write(&table, sizeof(table));
-		//_code->Write(&key, sizeof(key));
-		Push_NoFlag(add, table, key);
+		int add = JumpOperand(destOffset, _iLastOPOffset);
+		Emit(optype, 0, add, table, key);
 	}
 	// Always Value is Key Next Alloc ID
 	// bTwoVar: foreach(var k, v in ...) 2변수 형태. 대상 타입은 런타임에만 알 수 있어
@@ -1070,104 +987,79 @@ struct SFunctionInfo
 	void	Push_JMPForEach(CArchiveRdWC& ar, int destOffset, int table, int key, int iDebugLoopLine, bool bTwoVar)
 	{
 		AddDebugData(ar, iDebugLoopLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OperationCode op = NOP_JMP_FOREACH;
 		OpType optype = PrimaryOperation(op);
-		short add = JumpOperand(destOffset, _iLastOPOffset);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&add, sizeof(add));
-		//_code->Write(&table, sizeof(table));
-		//_code->Write(&key, sizeof(key));
-		Push_Flag(bTwoVar ? NEOS_OP_FOREACH_TWOVAR : 0, add, table, key);
+		int add = JumpOperand(destOffset, _iLastOPOffset);
+		Emit(optype, bTwoVar ? NEOS_OP_FOREACH_TWOVAR : 0, add, table, key);
 	}
 	// n1 = switch table index (부호 없이 해석, 0~65535), n2 = 조건식 결과 위치.
 	// 점프는 런타임이 table 에서 찾는다.
 	void	Push_Switch(CArchiveRdWC& ar, u16 tableIndex, int keyVar, int debugLine)
 	{
-		OperandTemps temps(*this);
-		keyVar = ReadOperand(ar, keyVar);
 		AddDebugData(ar, debugLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(NOP_SWITCH);
-		_code->Write(&optype, sizeof(optype));
-		Push_NoFlag((short)tableIndex, keyVar, 0);   // 런타임이 u16 으로 되읽는다
+		Emit(optype, 0, tableIndex, keyVar, 0);   // 런타임이 u16 으로 되읽는다
 	}
 	void	Set_JumpOffet(SJumpValue sJmp, int destOffset)
 	{
-		// offset 은 op(SVMOperation) 단위. dest/base 는 바이트 버퍼 위치라 차이를 op 크기로 나눈다.
-		*((short*)((u8*)_code->GetData() + sJmp._iCodePosOffset)) = JumpDistance((destOffset - sJmp._iBaseJmpOffset) / (int)sizeof(SVMOperation));
+		GetOPPointer(sJmp.Offset())->n1 = JumpDistance(destOffset - sJmp._iBaseJmpOffset);
 		_jumpTargetOffsets.insert(destOffset);
 	}
 	// 크기는 슬롯 번호가 아니므로 두 피연산자로 쪼개지 않고 32비트 그대로 쓴다.
 	void	Push_CollectionAlloc(CArchiveRdWC& ar, OperationCode op, int r, int count = 0, int sourceLine = -1)
 	{
 		AddDebugData(ar, sourceLine);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
-		SVMOperation alloc = {};
+		SCompileOperation alloc = {};
 		alloc.SetCode(op);
-		alloc.n1 = CompileShort("operand", r);
-		alloc.n23 = count;
-		_code->Write(&alloc, sizeof(alloc));
+		alloc.n1 = r;
+		alloc.n2 = count;
+		alloc.wide = true;
+		_code->Emit(alloc);
 	}
 	void	Push_Table_MASMDP(CArchiveRdWC& ar, OperationCode op, int nTable, int nArray, int nValue, bool b1, bool b2, bool b3)
 	{
-		OperandTemps temps(*this);
-		nTable = ReadOperand(ar, nTable); nArray = ReadOperand(ar, nArray);
-		if (op != NOP_FMOV2) nValue = ReadOperand(ar, nValue);
 		// null 대입을 REMOVE로 바꾸지 않는다. 대상은 런타임에 목록일 수도 있다.
 		// CltInsert가 목록의 길이/인덱스를 보존하고, 표에 대해서만 키를 삭제한다.
 		AddDebugData(ar);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op == NOP_MOV ? NOP_CLT_MOV : op);
-		_code->Write(&optype, sizeof(optype));
-		Push_Flag(OperationSubCode(op), nTable, nArray, nValue);
+		Emit(optype, OperationSubCode(op), nTable, nArray, nValue);
 	}
 	void Push_TableWriteRef(CArchiveRdWC& ar, int owner, int key,
         int temp, int component, int value, bool loaded)
     {
-        // LOADK가 쓰기 참조 쌍을 나누지 않도록 피연산자를 먼저 확정한다.
-        OperandTemps temps(*this);
-        owner = ReadOperand(ar, owner); key = ReadOperand(ar, key);
-        component = ReadOperand(ar, component); value = ReadOperand(ar, value);
         AddDebugData(ar);
-        _iLastOPOffset = _code->GetBufferOffset();
+        _iLastOPOffset = _code->Count();
         OpType type = PrimaryOperation(NOP_CLT_WRITE_REF);
-        _code->Write(&type, sizeof(type));
-        Push_Flag(loaded ? NEOS_OP_REF_LOADED : 0, owner, key, temp);
+        Emit(type, loaded ? NEOS_OP_REF_LOADED : 0, owner, key, temp);
         AddDebugData(ar);
-        _iLastOPOffset = _code->GetBufferOffset();
+        _iLastOPOffset = _code->Count();
         type = PrimaryOperation(NOP_CLT_MOV);
-        _code->Write(&type, sizeof(type));
-        Push_Flag(NEOS_OP_REF_WRITE, temp, component, value);
+        Emit(type, NEOS_OP_REF_WRITE, temp, component, value);
     }
 	void	Push_TableRead(CArchiveRdWC& ar, int nTable, int nArray, int nValue, bool b2, OperationCode op = NOP_CLT_READ) // value = table[nArray]
 	{
-		OperandTemps temps(*this);
-		nTable = ReadOperand(ar, nTable); nArray = ReadOperand(ar, nArray);
 		AddDebugData(ar);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op);
-		_code->Write(&optype, sizeof(optype));
 
-		Push_Flag(OperationSubCode(op), nTable, nArray, nValue);
+		Emit(optype, OperationSubCode(op), nTable, nArray, nValue);
 	}
 	void	Push_ToType(CArchiveRdWC& ar, OperationCode op, int r, int s, int line = -1)
 	{
-		OperandTemps temps(*this);
-		s = ReadOperand(ar, s);
 		AddDebugData(ar, line);
-		_iLastOPOffset = _code->GetBufferOffset();
+		_iLastOPOffset = _code->Count();
 
 		OpType optype = PrimaryOperation(op);
-		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&r, sizeof(r));
-		//_code->Write(&s, sizeof(s));
-		Push_Flag(OperationSubCode(op), r, s, 0);
+		Emit(optype, OperationSubCode(op), r, s, 0);
 	}
 };
 
@@ -1202,8 +1094,8 @@ struct SSwitchTableCompile
 // stack/global slot으로 바꾼 뒤 'RNGE' chunk로 저장한다.
 struct SRangeJumpCompile
 {
-	short	_lower = 0;
-	short	_upper = 0;
+	int	_lower = 0;
+	int	_upper = 0;
 	u8		_flags = 0;
 	int		_ownerFunction = -1;
 };
@@ -1225,7 +1117,7 @@ struct SFunctions
     // 값을 받는 쪽이 null 을 직접 처리할 때 켠다(호출 인자, 변수 대입·선언, 원소 저장). 다음에 읽을 식이 `null`
     // 하나뿐일 때만 켠다. 토큰 파서는 임시도 명령도 만들지 않고 null 피연산자를 돌려주며, 받는 쪽이 자기 슬롯을 비운다.
     bool _nullDeferred = false;
-    std::vector<RowListAccess> _rowListAccesses;
+    std::vector<CompileRowListAccess> _rowListAccesses;
     std::set<NeoCore::TypeId> _rowTypes; // 직접 필드 명령이 참조한 목록 타입만 내보낸다.
     std::unordered_map<std::string, DeclaredStorage> _declaredStorage;
     std::map<std::string, std::map<std::string, SlotType>> _helperStorage;
@@ -1271,13 +1163,14 @@ struct SFunctions
 	// NOP_JMP_RANGE.n3 = 이 배열의 인덱스. 인덱스는 unsigned short로 저장한다.
 	std::vector<SRangeJumpCompile>	_rangeJumps;
 
-	CNArchive		_codeFinal;
-	CNArchive		_codeTemp;
+	CompileCode		_codeFinal;
+	CompileCode		_codeTemp;
 
 	SFunctionLayer*			_curModule = nullptr;
 	int				_lastModuleIndex = -1;
 
 	std::vector<debug_info> m_sDebugFinal;
+	int directConstants = 32768;
 	std::vector<debug_info> m_sDebugTemp;
 
 	~SFunctions()
@@ -1328,7 +1221,7 @@ struct SFunctions
 		return pFLayer;
 	}
 
-	SFunctionInfo* NewFun(const std::string& name, CNArchive* code, std::vector<debug_info>* pDebugData)
+	SFunctionInfo* NewFun(const std::string& name, CompileCode* code, std::vector<debug_info>* pDebugData)
 	{
 		SFunctionInfo* p = FindFun(name);
 		if(p != nullptr)
@@ -1368,8 +1261,7 @@ struct SFunctions
 
 	int NextStaticIndex() const
 	{
-		// 상수는 명령 피연산자가 바로 가리킬 수 있는 수까지만 둔다. 넘으면 컴파일 오류다(실행 중 잘못된 코드가 되지 않는다).
-		CheckCompileRange("constant count", (int64_t)_staticVars.size() + 1, 0, COMPILE_STATIC_VAR_CAPACITY);
+		CheckCompileRange("constant count", (int64_t)_staticVars.size() + 1, 0, NeoCore::MaxConstants);
 		return StaticCompileIndex((int)_staticVars.size());
 	}
 	int	AddStaticInt(NS_INT num)
@@ -1386,28 +1278,6 @@ struct SFunctions
 		_intConstants.emplace(num, (int)_staticVars.size() - 1);
 		return idx;
 	}
-	bool GetStaticNum(int var, NS_INT* value)
-	{
-		for (int i = (int)_staticVars.size() - 1; i >= 0; i--)
-		{
-			if (StaticCompileIndex(i) == var)
-			{
-				BoundaryValue& v2 = _staticVars[i];
-				if (VAR_INT == v2.GetType())
-				{
-					*value = v2._int;
-					return true;
-				}
-				if (VAR_FLOAT == v2.GetType())
-				{
-					*value = NeoFloatToInt(v2._float);
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-
 	int	AddStaticNum(double num)
 	{
 		// NS_FLOAT 로 바꾼 뒤 비트로 찾는다. double 과 float 을 그대로 비교하면 0.001 처럼 정확히

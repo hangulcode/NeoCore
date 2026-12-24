@@ -30,12 +30,12 @@ static const char* g_sExportCompileErrors[ECE_COUNT] =
 	"Invalid variable type while writing bytecode (%d)",
 };
 
-// 함수 프레임의 최종 슬롯 배치. 컴파일 중 번호(지역 1.., 임시 10000..)를 소유 슬롯이
+// 함수 프레임의 최종 슬롯 배치. 컴파일 중 번호를 소유 슬롯이
 // 인자 바로 뒤에 연속으로 오는 실행 번호로 바꾼다. 숫자 슬롯은 그 뒤에 놓인다.
 struct FrameLayout
 {
 	int localAddCount = 0;
-	std::vector<short> perm;   // 컴파일 프레임 번호 -> 실행 프레임 번호
+	std::vector<int> perm;   // 컴파일 프레임 번호 -> 실행 프레임 번호
 	std::vector<u8> slotInfo;  // 실행 프레임 번호 -> 정책 | 임시 표시
 	int ownedCount = 0;
 };
@@ -46,7 +46,7 @@ static int CompileFrameSlot(int value, int localCount)
 	return value >= COMPILE_LOCALTMP_VAR_BEGIN ? value - COMPILE_LOCALTMP_VAR_BEGIN + localCount : value;
 }
 
-static short PermuteFrameSlot(const FrameLayout* layout, int frameSlot)
+static int PermuteFrameSlot(const FrameLayout* layout, int frameSlot)
 {
 	if (layout != nullptr && frameSlot > 0 && frameSlot < static_cast<int>(layout->perm.size()))
 	{
@@ -56,59 +56,32 @@ static short PermuteFrameSlot(const FrameLayout* layout, int frameSlot)
 	return CompileShort("frame slot", frameSlot);
 }
 
-u8 ChangeIndex(int staticCount, int localCount, int curFunStatkSize, SVMOperation& op, int argIndex, const FrameLayout* layout = nullptr)
+u8 ChangeIndex(int staticCount, int localCount, int curFunStatkSize, SCompileOperation& op, int argIndex, const FrameLayout* layout = nullptr)
 {
-	short* n = nullptr;
-	if (argIndex == 1)		{ n = &op.n1; }
-	else if (argIndex == 2) { n = &op.n2; }
-	else if (argIndex == 3) { n = &op.n3; }
-
-	if (*n == -1)
-		return 0;
-
-	if (*n == STACK_POS_RETURN)
-	{
-		*n = CompileShort("return slot", curFunStatkSize);
-		if (argIndex == 1) return NEOS_ARG_N1_LOCAL;
-		else if (argIndex == 2) return NEOS_ARG_N2_LOCAL;
-		else if (argIndex == 3) return NEOS_ARG_N3_LOCAL;
-	}
-	if(*n <= COMPILE_GLOBAL_VAR_BEGIN)
-	{
-		// Negative globals are independent of the constant pool size.
-		// -1 stays reserved; -2 is the first declared global.
-		return 0;
-	}
-
-	if (*n >= COMPILE_LOCALTMP_VAR_BEGIN)
-	{
-		if (*n >= COMPILE_STATIC_VAR_BEGIN)
-		{
-			if (*n >= COMPILE_CALLARG_VAR_BEGIN)
-			{
-				*n = CompileShort("call argument stack slot", (*n - COMPILE_CALLARG_VAR_BEGIN) + curFunStatkSize);
-				if (argIndex == 1) return NEOS_ARG_N1_LOCAL;
-				else if (argIndex == 2) return NEOS_ARG_N2_LOCAL;
-				else if (argIndex == 3) return NEOS_ARG_N3_LOCAL;
-			}
-			*n = (*n - COMPILE_STATIC_VAR_BEGIN);
-			return 0;
-		}
-		*n = PermuteFrameSlot(layout, CompileShort("temporary stack slot", *n - COMPILE_LOCALTMP_VAR_BEGIN + localCount));
-		if (argIndex == 1) return NEOS_ARG_N1_LOCAL;
-		else if (argIndex == 2) return NEOS_ARG_N2_LOCAL;
-		else if (argIndex == 3) return NEOS_ARG_N3_LOCAL;
-	}
-	*n = PermuteFrameSlot(layout, *n);
-	if (argIndex == 1) return NEOS_ARG_N1_LOCAL;
-	else if (argIndex == 2) return NEOS_ARG_N2_LOCAL;
-	else if (argIndex == 3) return NEOS_ARG_N3_LOCAL;
-	return 0;
+    int& slot = argIndex == 1 ? op.n1 : argIndex == 2 ? op.n2 : op.n3;
+    if (slot == -1) return 0;
+    if (slot <= COMPILE_GLOBAL_VAR_BEGIN)
+    {
+        CheckCompileRange("direct global slot", slot, -65536, -2);
+        if (slot < SHRT_MIN) slot += 65536;
+        return 0;
+    }
+    if (IsCompileConstant(slot))
+    {
+        slot = StaticPoolIndex(slot);
+        CheckCompileRange("direct constant index", slot, 0, (std::min)(staticCount - 1, 65534));
+        if (slot > SHRT_MAX) slot -= 65536;
+        return 0;
+    }
+    if (slot == STACK_POS_RETURN) slot = curFunStatkSize;
+    else if (slot >= COMPILE_CALLARG_VAR_BEGIN) slot = slot - COMPILE_CALLARG_VAR_BEGIN + curFunStatkSize;
+    else slot = PermuteFrameSlot(layout, CompileFrameSlot(slot, localCount));
+    return argIndex == 1 ? NEOS_ARG_N1_LOCAL : argIndex == 2 ? NEOS_ARG_N2_LOCAL : NEOS_ARG_N3_LOCAL;
 }
 
-static bool ChangeRangeOperand(int staticCount, int localCount, int curFunStatkSize, short& operand, const FrameLayout* layout)
+static bool ChangeRangeOperand(int staticCount, int localCount, int curFunStatkSize, int& operand, const FrameLayout* layout)
 {
-	SVMOperation temp;
+	SCompileOperation temp;
 	memset(&temp, 0, sizeof(temp));
 	temp.n1 = operand;
 	const bool isLocal = (ChangeIndex(staticCount, localCount, curFunStatkSize, temp, 1, layout) & NEOS_ARG_N1_LOCAL) != 0;
@@ -135,15 +108,12 @@ static void CollectFrameGroups(SFunctions& funs, SFunctionInfo& fi, std::vector<
 		groupSize.push_back(count);
 		for (int i = 0; i < count; ++i) groupOf[first + i] = id;
 	};
-	CNArchive arRead((u8*)funs._codeFinal.GetData() + fi._iCode_Begin, fi._iCode_Size);
-	arRead.SetPointer(0, SEEK_SET);
-	SVMOperation v;
-	while (arRead.GetBufferOffset() < arRead.GetBufferSize())
+	for (int i = 0; i < fi._iCode_Size; ++i)
 	{
-		arRead.Read(&v, sizeof(v));
+		const SCompileOperation& v = funs._codeFinal.Data()[fi._iCode_Begin + i];
 		// CALL과 FMOV1의 n23은 함수 번호다. 두 조각을 임시 슬롯으로 세지 않는다.
 		Use(v.n1);
-		if (v.op != NOP_CALL && v.op != NOP_FMOV1)
+		if (!v.wide)
 		{
 			Use(v.n2);
 			if (v.op == NOP_ROW_LIST)
@@ -153,7 +123,7 @@ static void CollectFrameGroups(SFunctions& funs, SFunctionInfo& fi, std::vector<
 			}
 			else if (v.op != NOP_FMOV2) Use(v.n3);
 		}
-		const int closureId = v.op == NOP_FMOV1 ? v.n23 : v.op == NOP_FMOV2 ? v.n3 : -1;
+		const int closureId = v.op == NOP_FMOV1 ? v.n2 : v.op == NOP_FMOV2 ? v.n3 : -1;
 		const auto closure = funs._funIDs.find(closureId);
 		if (closure != funs._funIDs.end())
 			for (const SClosureCapture& capture : closure->second->_captures) Use(capture._sourceSlot);
@@ -240,7 +210,7 @@ static FrameLayout BuildFrameLayout(SFunctions& funs, SFunctionInfo& fi)
 	layout.slotInfo.assign(frameCount, 0);
 	for (int slot = 0; slot <= argCount && slot < frameCount; ++slot)
 	{
-		layout.perm[slot] = static_cast<short>(slot);
+		layout.perm[slot] = slot;
 		layout.slotInfo[slot] = static_cast<u8>(policy[slot]);
 	}
 	int next = 1 + argCount;
@@ -249,21 +219,33 @@ static FrameLayout BuildFrameLayout(SFunctions& funs, SFunctionInfo& fi)
 		for (int i = 0; i < block.count; ++i)
 		{
 			const int from = block.first + i;
-			layout.perm[from] = static_cast<short>(next);
+			layout.perm[from] = next;
 			layout.slotInfo[next] = static_cast<u8>(static_cast<u8>(policy[from]) | (temporary[from] ? SLOT_INFO_TEMPORARY : 0));
 			++next;
 		}
 		if (block.inPrefix) layout.ownedCount += block.count;
 	}
-	layout.localAddCount = next;
+	// 제거된 임시 슬롯은 세지 않는다. 반환값과 호출 창까지 실제 셀 수를 검사한다.
+    CheckCompileRange("function stack slots", next, 1, NeoCore::MaxFrameSlots);
+    int cells = next;
+    for (int i = 0; i < next; ++i)
+        if (SlotInfoPolicy(layout.slotInfo[i]) == StoragePolicy::Vec) ++cells;
+    int outgoing = 0;
+    for (const auto& call : fi._calls)
+    {
+        int width = SlotWidth(StorageValueType(call.returnType.kind));
+        for (const auto& argument : call.types) width += SlotWidth(StorageValueType(argument.kind));
+        outgoing = (std::max)(outgoing, width);
+    }
+    CheckCompileRange("function frame cells including calls", cells + outgoing, 1, NeoCore::MaxFrameCells);
+    fi.frameCells = cells + outgoing;
+    layout.localAddCount = next;
 	layout.slotInfo.resize(next);
 	return layout;
 }
 struct STempDebug
 {
-	std::vector<BoundaryValue>				_staticVars;
-	std::vector<std::string>			_globalVars;
-	std::vector< debug_info>			debugInfo;
+	std::vector<std::string> _globalVars;
 };
 
 std::string GetFunctionName(SFunctions& funs, int nID)
@@ -275,31 +257,44 @@ std::string GetFunctionName(SFunctions& funs, int nID)
 	return it->second->GetFullName() + " arg:" + std::to_string(it->second->ArgumentCount());
 }
 
+static SlotType ConstantStorage(const BoundaryValue& value)
+{
+    SlotType result;
+    switch (value.GetType())
+    {
+    case VAR_INT: result.kind = SlotKind::Int; result.typeId = static_cast<u32>(NeoCore::TypeKind::Int); break;
+    case VAR_FLOAT: result.kind = SlotKind::Float; result.typeId = static_cast<u32>(NeoCore::TypeKind::Float); break;
+    case VAR_BOOL: result.kind = SlotKind::Bool; result.typeId = static_cast<u32>(NeoCore::TypeKind::Bool); break;
+    case VAR_STRING: result.kind = SlotKind::String; result.typeId = static_cast<u32>(NeoCore::TypeKind::String); break;
+    default: break;
+    }
+    return result;
+}
+
 #include "NeoStorageCompiler.inl"
+#include "NeoExtendedOperands.inl"
 
 // 내보내기가 종류를 정하지 못해 범용 복사를 남긴 명령 수. 테스트와 진단이 읽는다.
 static int g_exportGenericCopies = 0;
 int ExportGenericCopyCount() { return g_exportGenericCopies; }
 
-void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionInfo& fi, SVars& vars, std::map<int, SFunctionTableForWriter>& funPos, std::vector< debug_info>& debugInfo, const FrameLayout& layout)
+void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionInfo& fi, SVars& vars, std::map<int, SFunctionTableForWriter>& funPos, const FrameLayout& layout)
 {
-	int iOPCount = 0;
 
 	SFunctionTableForWriter fun;
-	fun._codePtr = ar.GetBufferOffset() - sizeof(SNeoVMHeader);
+	fun._codePtr = ar.GetBufferOffset() - static_cast<u32>(sizeof(SNeoVMHeader));
 	fun._argsCount = CompileShort("function arguments", (int)fi._args.size());
 	fun._localTempMax = CompileShort("temporary variables", layout.localAddCount - 1 - fun._argsCount - fi._localVarCount);
 	fun._localVarCount = fi._localVarCount;
 	fun._funType = fi._funType;
 	fun._name = fi._name;
-    fun._calls = fi._calls; fun._resultType = fi._returnStorage;
+    fun._resultType = fi._returnStorage;
 	fun._captures.clear();
 	fun._captures.reserve(fi._captures.size());
 	for (const SClosureCapture& capture : fi._captures)
 		fun._captures.push_back(std::make_pair(capture._sourceSlot, static_cast<short>(capture._readOnly ? -capture._localSlot : capture._localSlot)));
 
 	int curFunStatkSize = 1 + fun._argsCount + fun._localVarCount + fun._localTempMax;
-    int stackSlotCount = curFunStatkSize;
 	CheckCompileRange("function stack slots", curFunStatkSize, 0, SHRT_MAX);
 	for (const auto& entry : fi._storage)
 	{
@@ -319,7 +314,6 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 	for (std::size_t slot = 1; slot < layout.slotInfo.size(); ++slot)
 		if (SlotInfoPolicy(layout.slotInfo[slot]) != StoragePolicy::Payload) payloadFrame = false;
 
-	funPos[fi._funID] = fun;
 
 	//if (fi._funType == FUNT_IMPORT)
 	//	return;
@@ -328,18 +322,13 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 	int staticCount = (int)funs._staticVars.size();
 	int localCount = fi._localVarCount;
 
-	CNArchive arRead((u8*)funs._codeFinal.GetData() + fi._iCode_Begin, fi._iCode_Size);
-	arRead.SetPointer(0, SEEK_SET);
-
-	int iNewCodeBegin = ar.GetBufferOffset();
-
-	SVMOperation v;
-	memset(&v, 0, sizeof(v));
-
 	// 호출 창 슬롯의 종류는 호출 계획이 정한다. 계획은 기록된 준비 위치에서 활성화되어 다음 계획까지
 	// 유지되므로 호출 뒤의 반환 슬롯 읽기도 같은 계획으로 해석한다. 숫자만 오가는 직접 호출은
 	// PREPARE_CALL 명령 없이 계획만 둔다.
 	const CompileCallStorage* activeCall = nullptr;
+    // 호출 창이 실제로 필요한 명령만 같은 서명끼리 계획을 공유한다.
+    std::map<std::pair<u32, std::vector<SlotKind>>, int> plans;
+    auto& savedPlans = fun._calls;
 	// 옮겨 쓴 루프 조건 때문에 벡터 순서와 위치 순서가 다를 수 있어 위치 순으로 훑는다.
 	const std::vector<std::size_t> callOrder = fi.CallPlanOrder();
 	std::size_t nextCall = 0;
@@ -362,30 +351,17 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		{
 			const int index = StaticPoolIndex(n);
 			if (index < 0 || index >= static_cast<int>(funs._staticVars.size())) return SlotKind::Boxed;
-			switch (funs._staticVars[index].GetType())
-			{
-			case VAR_INT: return SlotKind::Int;
-			case VAR_FLOAT: return SlotKind::Float;
-			case VAR_BOOL: return SlotKind::Bool;
-			case VAR_STRING: return SlotKind::String;
-			default: return SlotKind::Boxed;
-			}
+			return ConstantStorage(funs._staticVars[index]).kind;
 		}
 		const auto found = fi._storage.find(n);
 		return found == fi._storage.end() ? SlotKind::Boxed : found->second.kind;
 	};
 
-	while (arRead.GetBufferOffset() < arRead.GetBufferSize())
+	for (int opOffset = 0; opOffset < fi._iCode_Size; ++opOffset)
 	{
-		if (arText._debug)
-		{
-			int off = (arRead.GetBufferOffset() + fi._iCode_Begin) / 8;
-			debug_info di = (funs.m_sDebugFinal)[off];
-			debugInfo.push_back(di);
-		}
-		arRead.Read(&v, sizeof(v));
+		const int index = fi._iCode_Begin + opOffset;
+		SCompileOperation v = funs._codeFinal.Data()[index];
 		u8 argFlag = v.argFlag;
-		const int opOffset = arRead.GetBufferOffset() - static_cast<int>(sizeof(v));
 		while (nextCall < callOrder.size() && fi._calls[callOrder[nextCall]].prepareOffset <= opOffset) activeCall = &fi._calls[callOrder[nextCall++]];
 		// 종류는 명령 번호를 바꾸기 전의 컴파일 번호로 찾는다.
 		const bool immediateMove = IsImmediateMove(v);
@@ -395,12 +371,6 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		// 호출 창에서 꺼내는 MOV 는 결과(0번)이거나 Out 인자다. 런타임이 그 슬롯을 놓지 않으므로 소유권째 가져온다.
 		const bool sourceIsCallResult = slotMove && (v.n2 == STACK_POS_RETURN || v.n2 >= COMPILE_CALLARG_VAR_BEGIN);
 
-		iOPCount++;
-
-		//if (arText._debug)
-		//	ar << v.dbg;
-
-        const bool rowOp = IsRowOperation(v.op);
 		switch (OperandLayoutCode(v))
 		{
 		case NOP_MOV:
@@ -408,6 +378,8 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			break;
 		case NOP_LOADK:
+		case NOP_LOADG:
+		case NOP_STOREG:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
 			break;
 		case NOP_LOG_NOT:
@@ -566,7 +538,18 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			break;
 		}
 		case NOP_PREPARE_CALL:
-			if (v.n1 >= 0 && static_cast<std::size_t>(v.n1) < fi._calls.size()) activeCall = &fi._calls[v.n1];
+			{
+            activeCall = &fi._calls.at(v.n1);
+            std::vector<SlotKind> signature(1, activeCall->returnType.kind);
+            for (const auto& type : activeCall->types) signature.push_back(type.kind);
+            const auto plan = plans.emplace(std::make_pair(activeCall->outMask, std::move(signature)), static_cast<int>(savedPlans.size()));
+            if (plan.second)
+            {
+                CheckCompileRange("distinct call plans", savedPlans.size() + 1, 1, NeoCore::MaxCallPlans);
+                savedPlans.push_back(*activeCall);
+            }
+            v.n1 = plan.first->second;
+        }
 			break;
 		case NOP_NONE:
 			// 피연산자가 없는 빈 명령. 파서는 내지 않지만 로더와 디스어셈블러가 받아들이므로 그대로 쓴다.
@@ -597,21 +580,12 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		}
 
 		v.argFlag = argFlag;
-        const short locations[] = {v.n1, v.n2, v.n3};
-        const u8 locationsFlags[] = {NEOS_ARG_N1_LOCAL, NEOS_ARG_N2_LOCAL, NEOS_ARG_N3_LOCAL};
-        for (unsigned n = 0; n < 3; ++n)
-            if ((argFlag & locationsFlags[n]) || (rowOp && n == 2)) stackSlotCount = (std::max)(stackSlotCount, static_cast<int>(locations[n]) + 1);
-        int outgoing = -1;
         if (v.op == NOP_CALL)
         {
-            const auto* callee = funs.FindFun(v.n23);
+            const auto* callee = funs.FindFun(v.n2);
             if (!callee || !activeCall || activeCall->types.size() != callee->ArgumentCount())
                 throw CompileLimitError("inconsistent direct call signature");
-            outgoing = static_cast<int>(callee->ArgumentCount());
         }
-        else if (v.op == NOP_NATIVECALL) outgoing = v.n2;
-        else if (v.op == NOP_PTRCALL) outgoing = v.n3;
-        if (outgoing >= 0) stackSlotCount = (std::max)(stackSlotCount, curFunStatkSize + outgoing + 1);
         PackArithmeticUpdate(v);
 		// 저장형은 이름이나 실행 중 태그가 아니라 프런트엔드 계약과 임시 슬롯 배치로 결정한다.
 		// 복사·해제 정책은 명령의 하위 4비트에 실어 VM이 실행 중 배치표를 읽지 않게 한다.
@@ -635,12 +609,12 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		{
 			if (destinationPolicy != StoragePolicy::Payload) ++g_exportGenericCopies;
 		}
-		else if (v.op == NOP_LOADK || v.op == NOP_VAR_CLEAR)
+		else if (v.op == NOP_LOADK || v.op == NOP_LOADG || v.op == NOP_STOREG || v.op == NOP_VAR_CLEAR)
 		{
 			if (destinationPolicy == StoragePolicy::Boxed) ++g_exportGenericCopies;
 			v.argFlag = static_cast<u8>((v.argFlag & ~NEOS_OP_SUB_MASK) | static_cast<u8>(destinationPolicy));
 		}
-		ar << v;
+		ar << v.Encode();
 	}
 	// 디버그 변수 이름도 실행 번호를 따른다.
 	{
@@ -660,7 +634,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
             if (fi._debugLocalScopes.empty() || declared.count(item.first)) continue;
             // 인자와 캡처는 함수 전체에서 보인다. 본문의 안쪽 지역 선언이 같은 이름을 가릴 수 있다.
             const DebugLocalScope scope = {
-                slot, 0, fi._iCode_Size / static_cast<int>(sizeof(SVMOperation)), item.first <= fun._argsCount ? 1 : 0, item.second};
+                slot, 0, fi._iCode_Size, item.first <= fun._argsCount ? 1 : 0, item.second};
             scopes.push_back(scope);
         }
         for (DebugLocalScope scope : fi._debugLocalScopes)
@@ -675,9 +649,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
         fi._debugLocalScopes.swap(scopes);
 	}
 	funPos[fi._funID] = std::move(fun);
-	int iNewCodeEnd = ar.GetBufferOffset();
-	fi._iCode_Begin = iNewCodeBegin;
-	fi._iCode_Size = iNewCodeEnd - iNewCodeBegin;
+	assert(fi._iCode_Begin + 2 == static_cast<int>(funPos[fi._funID]._codePtr / sizeof(SVMOperation)));
 	fi._localTempMax = funPos[fi._funID]._localTempMax;
 }
 
@@ -741,7 +713,7 @@ std::string GetValueString(BoundaryValue& vi, std::map<int, std::string>* pFunTa
 	return ch;
 }
 
-std::string GetLog(STempDebug& td, SVMOperation& op, int argIndex)
+std::string GetLog(SFunctions& funs, STempDebug& td, const SVMOperation& op, int argIndex)
 {
 	char ch[64] = {0,};
 	int v = 0;
@@ -757,8 +729,9 @@ std::string GetLog(STempDebug& td, SVMOperation& op, int argIndex)
 
 	if (c[0] == 'G')
 	{
-		if(v >= 0 && v < (int)td._staticVars.size())
-			snprintf(ch, _countof(ch), "[%s%d %s]", c, v, GetValueString(td._staticVars[v]).c_str());
+		v = DecodeDirectSlot(v, funs.directConstants);
+		if(v >= 0 && v < (int)funs._staticVars.size())
+			snprintf(ch, _countof(ch), "[%s%d %s]", c, v, GetValueString(funs._staticVars[v]).c_str());
 		else
 		{
 			if(v <= -2 && -v - 2 < (int)td._globalVars.size())
@@ -808,19 +781,18 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 	//if (fi._funType == FUNT_IMPORT)
 	//	return;
 
-	//CNArchive arRead((u8*)fi._code->GetData() + fi._iCode_Begin, fi._iCode_Size);
-    std::vector<SVMOperation> displayed(static_cast<std::size_t>(fi._iCode_Size) / sizeof(SVMOperation));
-    std::memcpy(displayed.data(), static_cast<u8*>(arw.GetData()) + fi._iCode_Begin, fi._iCode_Size);
-    CNArchive arRead(displayed.data(), fi._iCode_Size);
-	arRead.SetPointer(0, SEEK_SET);
-
+	const auto* code = static_cast<const u8*>(arw.GetData()) + sizeof(SNeoVMHeader);
+	auto readOp = [&](int index) {
+		SVMOperation op;
+		std::memcpy(&op, code + (fi._iCode_Begin + 2 + index) * sizeof(op), sizeof(op));
+		return op;
+	};
 	std::map<int, int> sJumpMark;
-	SVMOperation v;
-	while (arRead.GetBufferOffset() < arRead.GetBufferSize())
+	int wide = 0;
+	for (int off = 0; off < fi._iCode_Size; ++off)
 	{
-		int off = arRead.GetBufferOffset();
-		arRead >> v;
-
+		const SVMOperation v = readOp(off);
+		if (v.op == NOP_LOADG || v.op == NOP_STOREG || v.op == NOP_LOADK) ++wide;
 		switch (OperandLayoutCode(v))
 		{
 		case NOP_JMP:
@@ -830,30 +802,28 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 		case NOP_JMP_FOR:	// for
 		case NOP_JMP_FOREACH:	// foreach
 		case NOP_JMP_RANGE:
-			// op 인덱스로 기록 (다음 op = off/8 + 1, 거기에 op 단위 상대 offset n1)
-			sJumpMark[off / (int)sizeof(SVMOperation) + 1 + v.n1] = 0;
+			// op 인덱스로 기록 (다음 op = off + 1, 거기에 op 단위 상대 offset n1)
+			sJumpMark[off + 1 + v.n1] = 0;
 			break;
 		default:
 		{
 			const TypedOpInfo* typed = GetTypedOpInfo(v.Code());
 			if (typed != nullptr && typed->jump)
-				sJumpMark[off / (int)sizeof(SVMOperation) + 1 + v.n1] = 0;
+				sJumpMark[off + 1 + v.n1] = 0;
 			break;
 		}
 		}
 	}
+	OutAsm("Frame cells: %d  Instructions: %d  LOADK/LOADG/STOREG: %d\n", fi.frameCells, fi._iCode_Size, wide);
 	int idx = 0;
 	for (auto it = sJumpMark.begin(); it != sJumpMark.end(); it++)
 	{
 		(*it).second = idx++;
 	}
 
-	arRead.SetBufferOffset(0);
-
-	while (arRead.GetBufferOffset() < arRead.GetBufferSize())
+	for (int off = 0; off < fi._iCode_Size; ++off)
 	{
-		int off = arRead.GetBufferOffset();
-		auto it = sJumpMark.find(off / (int)sizeof(SVMOperation));
+		auto it = sJumpMark.find(off);
 		if (it != sJumpMark.end())
 		{
 			OutAsm("\t\t\t\t\tgo_%d:\n", (*it).second);
@@ -861,14 +831,14 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 
 		if (arText._debug)
 		{
-			int off = fi._iCode_Begin - sizeof(SNeoVMHeader) + arRead.GetBufferOffset();
+			const int index = fi._iCode_Begin + 2 + off;
 			// 줄은 그 파일 안의 줄이다. 첫 파일이 아니면 파일 번호를 함께 찍는다.
-			const debug_info at = td.debugInfo[off/8];
-			if (at._fileseq != 0) OutAsm("%4d %3d:%d : ", off/8, at._fileseq, at._lineseq);
-			else OutAsm("%4d %6d : ", off/8, at._lineseq);
+			const debug_info at = funs.m_sDebugFinal[index - 2];
+			if (at._fileseq != 0) OutAsm("%4d %3d:%d : ", index, at._fileseq, at._lineseq);
+			else OutAsm("%4d %6d : ", index, at._lineseq);
 		}
 
-		arRead >> v;
+		const SVMOperation v = readOp(off);
 
 		const int skipByteChars = 12;
 
@@ -876,8 +846,8 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 		// 여기서는 컴파일 타임 심볼 표를 resolver 로 공급하고 결과를 콘솔로 내보내기만 한다.
 		DebugInstructionFormatContext context;
 		context.operation = &v;
-		context.opIndex = off / (int)sizeof(SVMOperation);
-		context.operand = [&](int argIndex) { return GetLog(td, v, argIndex); };
+		context.opIndex = off;
+		context.operand = [&](int argIndex) { return GetLog(funs, td, v, argIndex); };
 		context.functionFull = [&](int id) { return GetFunctionName(funs, id); };
 		context.functionShort = [&](int id) { return GetFunName(funs, id); };
 		context.jumpLabel = [&](int target) { return JumpMark(sJumpMark, target); };
@@ -944,7 +914,7 @@ static void WriteRangeJumps(CNArchive& ar, const SFunctions& funs)
 	for (size_t i = 0; i < funs._rangeJumps.size(); ++i)
 	{
 		const SRangeJumpCompile& range = funs._rangeJumps[i];
-		ar << range._lower << range._upper << range._flags;
+		ar << CompileShort("range lower", range._lower) << CompileShort("range upper", range._upper) << range._flags;
 	}
 }
 
@@ -1019,7 +989,7 @@ static void WriteFunctionNames(CNArchive& ar, SFunctions& funs, bool debug)
 
 bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 {
-	int iSaveOffset1 = ar.GetBufferOffset();
+	const u32 iSaveOffset1 = ar.GetBufferOffset();
 	SNeoVMHeader header;
 	memset(&header, 0, sizeof(header));
 	ar << header;
@@ -1033,21 +1003,12 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	
 	std::map<int, SFunctionTableForWriter> funPos;
 
-	std::vector< debug_info> debugInfo;
+	const auto& debugInfo = funs.m_sDebugFinal;
 
 	// Main 함수 코드 저장
 	header._iMainFunctionOffset = ar.GetBufferOffset();
 	//header._iGlobalVarCount = funs._cur->_localVarCount;
 	header._iGlobalVarCount = vars._globalVarCount;
-
-	//WriteFun(arText, ar, funs, funs._cur, vars, funPos, debugInfo);
-	// Sub 함수 코드 저장
-	//for (auto it = funs._funs.begin(); it != funs._funs.end(); it++)
-	//{
-	//	SFunctionInfo& fi = (*it).second;
-	//	if (fi._funType == FUNT_IMPORT)
-	//		WriteFun(arText, ar, funs, fi, vars, funPos, debugInfo);
-	//}
 
 	SVMOperation op;
 	memset(&op, 0, sizeof(op));
@@ -1057,12 +1018,21 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	ar << op;
     std::unique_ptr<NeoCore::TypeRegistry> inferred;
     if (!arText.m_coreTypedIR) inferred.reset(new NeoCore::TypeRegistry());
-    try { StorageCompiler(funs, vars, inferred.get()).Run(); }
+    try
+    {
+        StorageCompiler(funs, vars, inferred.get()).Run();
+        if (vars._globalVarCount > SHRT_MAX / 2 || funs._staticVars.size() > SHRT_MAX + 1u)
+            ExtendedOperands(funs, vars).Run();
+    }
     catch (const std::logic_error& error)
     {
         SetCompileError(arText, error.what());
         return false;
     }
+
+    const int64_t codeBytes = (2LL + funs._codeFinal.Count()) * sizeof(SVMOperation);
+    CheckCompileRange("minimum program image bytes", sizeof(SNeoVMHeader) + codeBytes +
+        int64_t(vars._globalVarCount) * NeoCore::GlobalLayoutBytes + int64_t(funs._staticVars.size()) * 2, 0, UINT32_MAX);
 
 	// 모든 함수의 프레임 배치를 먼저 정한다. 캡처는 부모 프레임(원본)과 익명 함수 프레임(지역)을
 	// 각각의 배치로 바꿔야 하므로 코드를 쓰기 전에 두 배치가 모두 있어야 한다.
@@ -1071,13 +1041,11 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 		layouts[fi->_funID] = BuildFrameLayout(funs, *fi);
 	{
 		std::map<int, SFunctionInfo*> parents;
-		const u8* code = static_cast<const u8*>(funs._codeFinal.GetData());
 		for (SFunctionInfo* fi : funs._funSequence)
-			for (int offset = fi->_iCode_Begin; offset < fi->_iCode_Begin + fi->_iCode_Size; offset += sizeof(SVMOperation))
+			for (int i = 0; i < fi->_iCode_Size; ++i)
 			{
-				SVMOperation op;
-				memcpy(&op, code + offset, sizeof(op));
-				if (op.Code() == NOP_FMOV1) parents[op.n23] = fi;
+				const SCompileOperation& op = funs._codeFinal.Data()[fi->_iCode_Begin + i];
+				if (op.Code() == NOP_FMOV1) parents[op.n2] = fi;
 				else if (op.Code() == NOP_FMOV2) parents[op.n3] = fi;
 			}
 		for (SFunctionInfo* fi : funs._funSequence)
@@ -1098,12 +1066,12 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	for (auto it = funs._funSequence.begin(); it != funs._funSequence.end(); it++)
 	{
 		SFunctionInfo* fi = (*it);
-		WriteFun(arText, ar, funs, *fi, vars, funPos, debugInfo, layouts[fi->_funID]);
+		WriteFun(arText, ar, funs, *fi, vars, funPos, layouts[fi->_funID]);
 	}
 
 
 
-	header._iCodeSize = ar.GetBufferOffset() - sizeof(SNeoVMHeader);
+	header._iCodeSize = ar.GetBufferOffset() - static_cast<u32>(sizeof(SNeoVMHeader));
 	header.m_iDebugCount = (int)debugInfo.size();
 
 	// 함수 포인터 저장
@@ -1118,7 +1086,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 		int iID = (*it).first;
 		SFunctionTableForWriter fun = (*it).second;
 		ar << iID << fun._codePtr << fun._argsCount << fun._localTempMax << fun._localVarCount << fun._funType;
-		const u16 captureCount = (u16)CheckCompileRange("closure captures", (int64_t)fun._captures.size(), 0, USHRT_MAX);
+		const u16 captureCount = (u16)CheckCompileRange("closure captures", (int64_t)fun._captures.size(), 0, NeoCore::MaxLambdaCaptures);
 		ar << captureCount;
 		for (const auto& capture : fun._captures)
 			ar << capture.first << capture.second;
@@ -1198,7 +1166,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         ar << item.second._resultType.kind;
         ar.WriteCount(static_cast<u32>(item.second._storage.size()));
         for (const SlotLayout& slot : item.second._storage)
-            ar << slot.slot << slot.kind << slot.typeId;
+            ar << CompileShort("local storage slot", slot.slot) << slot.kind << slot.typeId;
         // 소유 슬롯 수와 슬롯별 정책·임시 표시. 로더는 저장표와 대조해 검증만 한다.
         ar.WriteCount(static_cast<u32>(item.second._ownedCount));
         ar.WriteCount(static_cast<u32>(item.second._slotInfo.size()));
@@ -1208,10 +1176,9 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
     ar.WriteCount(static_cast<u32>(header._iGlobalVarCount));
     for (int index = -header._iGlobalVarCount - 1; index <= -2; ++index)
     {
-        const short slot = CompileShort("global storage slot", index);
         const auto found = vars._globalStorage.find(index);
         const SlotType type = found == vars._globalStorage.end() ? SlotType() : found->second;
-        ar << slot << type.kind << type.typeId;
+        ar << type.kind << type.typeId;
     }
 
     // 독립 실행에도 필요한 배치만 타입별로 한 번 저장한다. 변수나 원소별 태그는 저장하지 않는다.
@@ -1285,7 +1252,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         ar << RowListMagic;
         ar.WriteCount(static_cast<u32>(funs._rowListAccesses.size()));
         for (const auto& access : funs._rowListAccesses)
-            ar << access.listType << access.row << access.item << access.field << access.flags;
+            ar << access.listType << CompileShort("row", access.row) << CompileShort("item", access.item) << access.field << access.flags;
     }
 
     const u32 callMagic = 0x4c4c4143; // CALL
@@ -1343,10 +1310,10 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         }
     }
 
-	int iSaveOffset2 = ar.GetBufferOffset();
-	ar.SetPointer(iSaveOffset1, SEEK_SET);
+	const u32 iSaveOffset2 = ar.GetBufferOffset();
+	ar.SetBufferOffset(iSaveOffset1);
 	ar << header;
-	ar.SetPointer(iSaveOffset2, SEEK_SET);
+	ar.SetBufferOffset(iSaveOffset2);
 
 	return true;
 }
@@ -1383,7 +1350,7 @@ bool WriteLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SVars& var
 	}
 
 	STempDebug td;
-	td._staticVars = funs._staticVars;
+	OutAsm("Globals: %d  Constants: %d  Code: %u bytes\n", header._iGlobalVarCount, header._iStaticVarCount, header._iCodeSize);
 	// Static 변수
 	for (int i = 0; i < header._iStaticVarCount; i++)
 	{
@@ -1417,16 +1384,6 @@ bool WriteLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SVars& var
 			OutAsm("Global E [%d] %s\n", -idx - 2, (*it2).second.c_str());
 		td._globalVars.push_back((*it2).second);
 	}
-	if (header.m_iDebugCount > 0 && header.m_iDebugOffset > 0)
-	{
-		td.debugInfo.resize(header.m_iDebugCount);
-		int off = arw.GetBufferOffset();
-		arw.SetBufferOffset(header.m_iDebugOffset);
-		arw.Read(&td.debugInfo[0], header.m_iDebugCount * sizeof(debug_info));
-		arw.SetBufferOffset(off);
-	}
-
-
 	// Main 함수 코드 저장
 	//WriteFunLog(arText, arw, funs, funs._cur, vars);
 	// Sub 함수 코드 저장
