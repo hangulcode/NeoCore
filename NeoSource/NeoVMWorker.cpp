@@ -381,7 +381,7 @@ void CNeoVMWorker::Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue, bool ke
 	_activePlan = nullptr;
 }
 
-// CNeoVMWorker::Call(int,int,int) 는 NeoVMWorker_Move.inl 로 옮겼다(핫패스 인라인 실험).
+// CNeoVMWorker::CallScript는 NeoVMWorker_Move.inl 로 옮겼다(핫패스 인라인 실험).
 
 bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, int iStackSize)
 {
@@ -3134,7 +3134,7 @@ void CNeoVMWorker::CallFunctionValue(int functionIndex, int argumentCount, int r
 		SetError(RTE_CALL_ARG_COUNT);
 		return;
 	}
-	Call(functionIndex, argumentCount, returnValueIndex);
+	CallScript(functionIndex, returnValueIndex);
 }
 
 void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)

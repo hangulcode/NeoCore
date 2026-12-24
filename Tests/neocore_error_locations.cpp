@@ -466,6 +466,54 @@ void LargeModuleErrors()
     }
 }
 
+void CheckWideFunctionIds()
+{
+    using namespace NeoCore;
+    // 부호 있는 16비트 경계와 상위 16비트가 필요한 경계를 모두 지난다. 줄 번호 한도와는 독립적으로 검사한다.
+    std::string source;
+    for (int id = 1; id <= 70000; ++id)
+    {
+        const int value = id == 32767 ? 1 : id == 32768 ? 2 : id == 65535 ? 3 :
+            id == 65536 ? 4 : id == 70000 ? 5 : 0;
+        const std::string name = "F" + std::to_string(id);
+        if (value) source += "int " + name + "(int x){return x+" + std::to_string(value) + ";}";
+        else source += "void " + name + "(){}";
+        if (id % 16 == 0) source += '\n';
+    }
+    source +=
+        "struct Box{int value;};\n"
+        "export int Probe(){\n"
+        "  Box b=Box(F32767(0)+F32768(0)+F65535(0)+F65536(0)+F70000(0));\n"
+        "  F70000(5);\n"
+        "  fn(int)->int fp=F65536;\n"
+        "  list<fn(int)->int> seq=[null];seq[0]=F70000;\n"
+        "  map<string,fn(int)->int> m={};m[\"key\"]=F65535;\n"
+        "  int cap=8;fn(int)->int f=fn(int x)->int{return cap+F70000(x);};\n"
+        "  return b.value+fp(0)+seq[0](0)+m[\"key\"](0)+f(0);\n"
+        "}\n";
+    for (bool debug : {false, true})
+    {
+        Error error;
+        auto program = Program::Compile(source, error, "functions.nc", debug);
+        Check(bool(program), "compile 70000 functions plus generated helpers: " + error.message);
+        if (!program) continue;
+        for (int pass = 0; pass < 2; ++pass)
+        {
+            if (pass)
+            {
+                std::vector<std::uint8_t> image;
+                if (!program->SaveImage(image, error)) { Check(false, "save wide functions: " + error.message); break; }
+                program.reset();
+                program = Program::LoadImage(image, error);
+                Check(bool(program), "reload wide functions: " + error.message);
+                if (!program) break;
+            }
+            const Result result = program->Call("Probe");
+            Check(result.ok() && result.value.asInt() == 40, "wide calls, function values and captures: " + result.error.message);
+        }
+    }
+}
+
 void CheckSizeLimits()
 {
     using namespace NeoCore;
@@ -488,16 +536,12 @@ void CheckSizeLimits()
         reject("\nint " + maximum + "b=1;", 2, 5, "identifier exceeds 32767 UTF-8 bytes", debug);
     }
 
-    std::string functions, globals, body;
+    std::string globals, body;
     for (int i = 0; i < 32768; ++i)
     {
-        functions += "void f" + std::to_string(i) + "(){}\n";
         globals += "int g" + std::to_string(i) + ";\n";
         body += "c+=1;\n";
     }
-    reject(functions, 32768, 6, "program exceeds 32767 functions", false);
-    functions.resize(functions.find("void f32765()"));
-    reject("struct S{int v;};\n" + functions, 32766, 6, "program exceeds 32767 functions including generated helpers", true);
     reject(globals, 32768, 5, "program exceeds 32767 global variable slots", true);
     const std::string jump = "branch exceeds the jump distance limit (-32768 to 32767 instructions)";
     reject("int c=0;\n  if(c<1){\n" + body + "}", 2, 3, jump, false);
@@ -540,6 +584,7 @@ void ConstantDiagnostics()
 int main()
 {
     CheckSizeLimits();
+    CheckWideFunctionIds();
     RuntimeErrors(false); RuntimeErrors(true); SetNulls(false); SetNulls(true); ModuleErrors(); LargeModuleErrors(); ConstantDiagnostics();
     std::printf("NeoCore error locations: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

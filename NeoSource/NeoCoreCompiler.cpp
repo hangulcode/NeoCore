@@ -2371,7 +2371,7 @@ public:
         {
             if (node->invalid) continue;
             if (node->kind == StatementKind::Function && result_.typedIR.functions.size() >= MaxScriptFunctions)
-                Fail(node->name, "program exceeds 32767 functions");
+                Fail(node->name, "program exceeds " + std::to_string(MaxScriptFunctions) + " functions");
             try
             {
                 if (node->kind == StatementKind::Enum)
@@ -2494,7 +2494,7 @@ public:
         if (total > MaxScriptFunctions)
         {
             const std::size_t generated = total - result_.functions.size();
-            const char* message = "program exceeds 32767 functions including generated helpers";
+            const std::string message = "program exceeds " + std::to_string(MaxScriptFunctions) + " functions including generated helpers";
             if (generated < MaxScriptFunctions)
                 Fail(functionDeclarations_.at(result_.functions[MaxScriptFunctions - generated].name)->name, message);
             if (!lambdas_.empty()) Fail(lambdas_.back()->token, message);

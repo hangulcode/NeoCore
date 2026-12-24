@@ -141,16 +141,19 @@ static void CollectFrameGroups(SFunctions& funs, SFunctionInfo& fi, std::vector<
 	while (arRead.GetBufferOffset() < arRead.GetBufferSize())
 	{
 		arRead.Read(&v, sizeof(v));
-		// 참조되지 않는 임시만 없앤다. 제어값이 임시 번호와 우연히 같으면 보수적으로 남긴다.
-		// 모든 명령의 세 필드를 확인하므로 새 명령을 추가해도 피연산자를 빠뜨려 지우지 않는다.
-		Use(v.n1); Use(v.n2);
-		if (v.op == NOP_ROW_LIST)
+		// CALL과 FMOV1의 n23은 함수 번호다. 두 조각을 임시 슬롯으로 세지 않는다.
+		Use(v.n1);
+		if (v.op != NOP_CALL && v.op != NOP_FMOV1)
 		{
-			const auto& access = funs._rowListAccesses.at(v.n3);
-			Use(access.row); Use(access.item);
+			Use(v.n2);
+			if (v.op == NOP_ROW_LIST)
+			{
+				const auto& access = funs._rowListAccesses.at(v.n3);
+				Use(access.row); Use(access.item);
+			}
+			else if (v.op != NOP_FMOV2) Use(v.n3);
 		}
-		else Use(v.n3);
-		const int closureId = v.op == NOP_FMOV1 ? v.n2 : v.op == NOP_FMOV2 ? v.n3 : -1;
+		const int closureId = v.op == NOP_FMOV1 ? v.n23 : v.op == NOP_FMOV2 ? v.n3 : -1;
 		const auto closure = funs._funIDs.find(closureId);
 		if (closure != funs._funIDs.end())
 			for (const SClosureCapture& capture : closure->second->_captures) Use(capture._sourceSlot);
@@ -263,13 +266,13 @@ struct STempDebug
 	std::vector< debug_info>			debugInfo;
 };
 
-std::string GetFunctionName(SFunctions& funs, short nID)
+std::string GetFunctionName(SFunctions& funs, int nID)
 {
 	auto it = funs._funIDs.find(nID);
 	if(it == funs._funIDs.end())
 		return "Error";
 
-	return (*it).second->GetFullName();
+	return it->second->GetFullName() + " arg:" + std::to_string(it->second->ArgumentCount());
 }
 
 #include "NeoStorageCompiler.inl"
@@ -471,7 +474,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			break;
 
 		case NOP_CALL:
-			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
+			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
 			break;
 		case NOP_PTRCALL:
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
@@ -482,7 +485,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
 			break;
 		case NOP_RETURN:
-			v.n2 = CompileShort("return frame layout", fi._funID);
+			v.n2 = 0; // 반환 시 현재 프레임이 함수 배치를 가리킨다.
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
 			if((argFlag & NEOS_ARG_N1_LOCAL) && v.n1 == 0)
 				argFlag |= NEOS_OP_CALL_NORESULT;
@@ -599,7 +602,14 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
         for (unsigned n = 0; n < 3; ++n)
             if ((argFlag & locationsFlags[n]) || (rowOp && n == 2)) stackSlotCount = (std::max)(stackSlotCount, static_cast<int>(locations[n]) + 1);
         int outgoing = -1;
-        if (v.op == NOP_CALL || v.op == NOP_NATIVECALL) outgoing = v.n2;
+        if (v.op == NOP_CALL)
+        {
+            const auto* callee = funs.FindFun(v.n23);
+            if (!callee || !activeCall || activeCall->types.size() != callee->ArgumentCount())
+                throw CompileLimitError("inconsistent direct call signature");
+            outgoing = static_cast<int>(callee->ArgumentCount());
+        }
+        else if (v.op == NOP_NATIVECALL) outgoing = v.n2;
         else if (v.op == NOP_PTRCALL) outgoing = v.n3;
         if (outgoing >= 0) stackSlotCount = (std::max)(stackSlotCount, curFunStatkSize + outgoing + 1);
         PackArithmeticUpdate(v);
@@ -1067,7 +1077,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 			{
 				SVMOperation op;
 				memcpy(&op, code + offset, sizeof(op));
-				if (op.Code() == NOP_FMOV1) parents[op.n2] = fi;
+				if (op.Code() == NOP_FMOV1) parents[op.n23] = fi;
 				else if (op.Code() == NOP_FMOV2) parents[op.n3] = fi;
 			}
 		for (SFunctionInfo* fi : funs._funSequence)

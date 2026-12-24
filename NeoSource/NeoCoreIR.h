@@ -79,7 +79,7 @@ struct IROutput
 enum
 {
     MaxEncodedBytes = 32767,
-    MaxScriptFunctions = 32767, // 0번은 전역 초기화 함수
+    MaxScriptFunctions = INT32_MAX - 1, // 이미지의 32비트 함수 개수에 0번 전역 초기화 함수도 포함된다.
     MaxGlobalSlots = 32767,
     MaxCallArguments = 2766,
     MaxBackendDepth = 128

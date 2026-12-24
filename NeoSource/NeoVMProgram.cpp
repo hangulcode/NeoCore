@@ -428,10 +428,10 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		SetLoadError(err, "Invalid code size");
 		return false;
 	}
-	if (header._iFunctionCount < 0 || header._iStaticVarCount < 0 ||
+	if (header._iFunctionCount <= 0 || header._iStaticVarCount < 0 ||
 		header._iGlobalVarCount < 0 || header._iGlobalVarCount > 32767 || header._iExportVarCount < 0 ||
 		header._iStaticVarCount > INT_MAX - header._iGlobalVarCount - 1 ||
-		header._iFunctionCount > SHRT_MAX + 1 || header.m_iDebugCount < 0)
+		header._iFunctionCount > header._iCodeSize / static_cast<int>(sizeof(SVMOperation)) || header.m_iDebugCount < 0)
 	{
 		SetLoadError(err, "Invalid script image counts");
 		return false;
@@ -560,7 +560,14 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		switch (op.Code())
 		{
 		case NOP_CALL:
-		case NOP_CALL_L: outgoing = op.n2; break;
+		case NOP_CALL_L:
+			if (op.n23 < 0 || op.n23 >= header._iFunctionCount)
+			{
+				SetLoadError(err, "Invalid call target");
+				return false;
+			}
+			outgoing = functions[op.n23]._argsCount;
+			break;
 		case NOP_PTRCALL: outgoing = op.n3; break;
 		case NOP_NATIVECALL: outgoing = op.n2; break;
 		case NOP_APICALL: outgoing = op.n3; break;
@@ -614,7 +621,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	{
 		const SVMOperation& op = code[opIndex];
 		int functionID = -1;
-		if (op.Code() == NOP_FMOV1) functionID = op.n2;
+		if (op.Code() == NOP_FMOV1) functionID = op.n23;
 		else if (op.Code() == NOP_FMOV2) functionID = op.n3;
 		else continue;
 		if (functionID < 0 || functionID >= (int)functions.size() || codeOwners[opIndex] < 0)
@@ -1220,15 +1227,15 @@ static VAR_TYPE RowArgumentType(const CNeoVMProgram& program, const std::vector<
         if (nextCall == program.code.size() || owners[nextCall] != owners[i]) return VAR_NONE;
     }
     const SVMOperation& call = program.code[nextCall];
-    const int count = call.op == NOP_PTRCALL ? call.n3 : call.n2;
+    // 아직 검증하지 않은 명령이다. 함수 번호 범위를 확인한 다음 인자 수와 슬롯 타입을 읽는다.
+    if (call.op == NOP_CALL && (call.n23 < 0 || static_cast<std::size_t>(call.n23) >= program.functions.size()))
+        return VAR_NONE;
+    const SFunctionTable* callee = call.op == NOP_CALL ? &program.functions[call.n23] : nullptr;
+    const int count = callee ? callee->_argsCount : (call.op == NOP_PTRCALL ? call.n3 : call.n2);
     if (argument <= 0 || argument > count) return VAR_NONE;
     if (prepared && prepared->types.size() != static_cast<std::size_t>(count + 1)) return VAR_NONE;
-    if (call.op != NOP_CALL) return prepared ? prepared->types[argument] : VAR_NONE;
-    // 다음 명령들은 아직 검증 전이다. 잘못된 함수 번호나 인자 수로 슬롯 표를 읽지 않는다.
-    if (call.n1 < 0 || static_cast<std::size_t>(call.n1) >= program.functions.size()) return VAR_NONE;
-    const SFunctionTable& callee = program.functions[call.n1];
-    if (count != callee._argsCount) return VAR_NONE;
-    const VAR_TYPE type = callee.Declaration(argument);
+    if (!callee) return prepared ? prepared->types[argument] : VAR_NONE;
+    const VAR_TYPE type = callee->Declaration(argument);
     return prepared && prepared->types[argument] != type ? VAR_NONE : type;
 }
 
@@ -1500,13 +1507,17 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
         case NOP_TOINT:
         case NOP_TOFLOAT: slots = 3; writes = 1; break;
         case NOP_SLEEP: slots = 2; break;
-        case NOP_FMOV1: slots = writes = 1; break;
+        case NOP_FMOV1:
+            if (op.argFlag & ~L1) return reject("Invalid function reference flags");
+            slots = writes = 1; break;
         case NOP_FMOV2: slots = 3; writes = 1; break;
         case NOP_CALL:
-            slots = writes = noResult ? 0 : 4;
-            argumentCount = op.n2;
-            if (op.n1 < 0 || op.n1 >= (int)functions.size() || argumentCount != functions[op.n1]._argsCount)
-                return reject("Invalid call target or argument count");
+            if (op.argFlag & ~(L1 | NEOS_OP_CALL_NORESULT)) return reject("Invalid direct call flags");
+            slots = writes = noResult ? 0 : 1;
+            if (op.n23 < 0 || op.n23 >= (int)functions.size()) return reject("Invalid call target");
+            argumentCount = functions[op.n23]._argsCount;
+            if (prepared && prepared->types.size() != static_cast<std::size_t>(argumentCount + 1))
+                return reject("Invalid call plan argument count");
             break;
         case NOP_PTRCALL:
             slots = ((op.argFlag & L2) || op.n2 != -1) ? 3 : 1;
@@ -1518,7 +1529,7 @@ bool CNeoVMProgram::VerifyCode(const std::vector<int>& owners, const std::vector
             slots = noResult ? 1 : 5; writes = noResult ? 0 : 4; argumentCount = op.n2; break;
         case NOP_RETURN:
         {
-            if (op.n2 != owners[i]) return reject("Invalid return frame layout");
+            if (op.n2 != 0) return reject("Invalid reserved return operand");
             // 이미지의 빠른 반환 비트는 모든 슬롯이 한 칸인 경우에만 허용한다.
             const auto& info = policies[owners[i]];
             const StoragePolicy result = fun.resultPolicy;
@@ -2235,7 +2246,7 @@ bool CNeoVMProgram::PatchLocalOps(const std::vector<int>& owners, std::string* e
 		switch (op.Code())
 		{
 		case NOP_TOINT:        if ((f & (L1|L2)) == (L1|L2)) to = NOP_TOINT_L;      break;
-		case NOP_CALL:         if (!noResult && (f & L3)) to = NOP_CALL_L;           break;
+		case NOP_CALL:         if (!noResult && (f & L1)) to = NOP_CALL_L;           break;
 		case NOP_RETURN:       if (!noResult && (f & L1)) to = NOP_RETURN_L;         break;
 		default:
 			break;
@@ -2525,24 +2536,19 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		outAssembly = FormatAsm("Sleep %s", context.operand(2).c_str());
 		break;
 	case NOP_FMOV1:
-		byteCount = OpFlagByteChars + 2 * 2;
-		outAssembly = FormatAsm("MOV  %s = &%s", context.operand(1).c_str(), context.functionShort(v.n2).c_str());
+		byteCount = OpFlagByteChars + 2 * 3;
+		outAssembly = FormatAsm("MOV  %s = &%s", context.operand(1).c_str(), context.functionShort(v.n23).c_str());
 		break;
 	case NOP_FMOV2:
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("MOV  %s.%s = &%s", context.operand(1).c_str(), context.operand(2).c_str(), context.functionShort(v.n3).c_str());
 		break;
 	case NOP_CALL:
-		if(v.argFlag & NEOS_OP_CALL_NORESULT)
-		{
-			byteCount = OpFlagByteChars + 2 * 2;
-			outAssembly = FormatAsm("CALL %s arg:%d", context.functionFull(v.n1).c_str(), v.n2);
-		}
+		byteCount = OpFlagByteChars + 2 * 3;
+		if (v.argFlag & NEOS_OP_CALL_NORESULT)
+			outAssembly = FormatAsm("CALL %s", context.functionFull(v.n23).c_str());
 		else
-		{
-			byteCount = OpFlagByteChars + 2 * 3;
-			outAssembly = FormatAsm("CALL %s = %s arg:%d", context.operand(3).c_str(), context.functionFull(v.n1).c_str(), v.n2);
-		}
+			outAssembly = FormatAsm("CALL %s = %s", context.operand(1).c_str(), context.functionFull(v.n23).c_str());
 		break;
 	case NOP_PTRCALL:
 		byteCount = OpFlagByteChars + 2 * 3;

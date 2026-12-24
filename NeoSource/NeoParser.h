@@ -35,7 +35,8 @@ inline bool IsCompileConstant(int index)
 //#define COMPILE_VAR_NULL				(32766)
 #define STACK_POS_RETURN				(32767)
 static_assert(NeoCore::MaxCallArguments == COMPILE_MAX_ARGUMENTS, "call argument window");
-static_assert(NeoCore::MaxScriptFunctions == SHRT_MAX && NeoCore::MaxEncodedBytes == SHRT_MAX, "signed word limits");
+static_assert(NeoCore::MaxScriptFunctions == INT_MAX - 1, "32-bit function count includes global initialization");
+static_assert(NeoCore::MaxEncodedBytes == SHRT_MAX, "signed word limit");
 #define COMPILE_VAR_MAX					(32768)
 
 #define COMPILE_GLOBAL_VAR_BEGIN		(-2)	// -2 ~ -32768 (32767 globals)
@@ -773,19 +774,18 @@ struct SFunctionInfo
         _calls.push_back(plan);
         if (emit) Push_OP(ar, NOP_PREPARE_CALL, CompileShort("call storage plan", static_cast<int>(_calls.size()) - 1), 0, 0, line);
     }
-	void	Push_Call(CArchiveRdWC& ar, OperationCode op, int fun, int args, int res, int iDebugLine = -1)
+	// 직접 호출의 인자 수는 피호출자 선언에서 정해진다. n1만 슬롯이고 n23은 함수 번호다.
+	void	Push_Call(CArchiveRdWC& ar, int fun, int res, int iDebugLine = -1)
 	{
-        assert(!_calls.empty());
-        _calls.back().result = res; _calls.back().function = fun;
+		assert(!_calls.empty());
+		_calls.back().result = res;
+		_calls.back().function = fun;
 		AddDebugData(ar, iDebugLine);
 		_iLastOPOffset = _code->GetBufferOffset();
 		++_callOpEmitCount;
-
-		OpType optype = PrimaryOperation(op);
+		OpType optype = PrimaryOperation(NOP_CALL);
 		_code->Write(&optype, sizeof(optype));
-		//_code->Write(&fun, sizeof(fun));
-		//_code->Write(&args, sizeof(args));
-		Push_Flag(OperationSubCode(op), fun, args, res);
+		Push_NoFlag(res, fun);
 	}
 	void	Push_CallPtr(CArchiveRdWC& ar, int table, int index, int args, bool isRet = false, int iDebugLine = -1)
 	{
@@ -866,7 +866,8 @@ struct SFunctionInfo
 		//_code->Write(&r, sizeof(r));
 		//_code->Write(&s, sizeof(s));
 
-		Push_Flag(OperationSubCode(op), r, s, 0);
+		if (op == NOP_FMOV1) Push_NoFlag(r, s);
+		else Push_Flag(OperationSubCode(op), r, s, 0);
 	}
 	// 즉값 저장은 NOP_MOV의 세부 코드로 낸다. n23이 즉값이다.
 	void    Push_Immediate(unsigned sub, int a1, int a23)
@@ -1308,15 +1309,15 @@ struct SFunctions
 
 	int GetFunCountAll()
 	{
-		int cnt = 0;
+		int64_t cnt = 0;
 		for (int i = (int)_funLayers.size() - 1; i >= 0; i--)
 		{
 			SFunctionLayer* pFLayer = _funLayers[i];
 			if(pFLayer->_blBuiltInModule)
 				continue;
-			cnt += (int)pFLayer->_funs.size();
+			cnt += static_cast<int64_t>(pFLayer->_funs.size());
 		}
-		return cnt;
+		return static_cast<int>(CheckCompileRange("function count", cnt, 0, INT_MAX));
 	}
 
 	SFunctionLayer* NewLayer()

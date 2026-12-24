@@ -336,15 +336,15 @@ class StorageCompiler
             Copy(function, op.n2, op.n3); break;
         case NOP_CALL:
         {
-            SFunctionInfo* target = functions_.FindFun(op.n1);
-            if (target) Bind(function, op.n3, target->_returnStorage);
+            SFunctionInfo* target = functions_.FindFun(op.n23);
+            if (target) Bind(function, op.n1, target->_returnStorage);
             break;
         }
         case NOP_FMOV1:
         case NOP_FMOV2:
         {
             if (op.op == NOP_FMOV1) Bind(function, op.n1, Physical(SlotKind::Function));
-            SFunctionInfo* target = functions_.FindFun(op.op == NOP_FMOV1 ? op.n2 : op.n3);
+            SFunctionInfo* target = functions_.FindFun(op.op == NOP_FMOV1 ? op.n23 : op.n3);
             if (target)
                 for (const SClosureCapture& capture : target->_captures)
                 {

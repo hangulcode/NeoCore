@@ -18,6 +18,13 @@ layout normally reserves bits 0-3 for an opcode-specific sub-operation, bit 4 fo
 opcode-specific modifier, and bits 7/6/5 for the local-storage selection of
 operands n1/n2/n3. Sub-operation values are independent between opcode families.
 
+Direct script calls (CALL) use n1 for the return destination and n23 for the
+signed 32-bit function ID. The compiler checks the argument count against the
+declaration. The loader reads it from the target function table when sizing the
+call window. Indirect and native calls still carry their argument count.
+FMOV1 uses the same destination and ID layout. RETURN uses the active frame,
+reserves n2 as zero and retains the result policy in n3.
+
 Array construction and writes that return a value each use one primary opcode.
 Bits 0-2 select the element type. Array reads and plain scalar stores retain
 their dedicated opcodes. Lists, integer-keyed maps and string-keyed maps each
@@ -69,7 +76,7 @@ They are the same with and without debug information.
 | One string literal | 32,767 UTF-8 bytes after decoding escapes | Opening quote |
 | One identifier | 32,767 UTF-8 bytes | Identifier token |
 | Distinct source files | 65,536 including the entry file | First import of an additional file |
-| Function slots | 32,767 in addition to the global initializer | Function declaration or source of generated code |
+| Function slots | Signed 32-bit count including the global initializer, generated helpers and lambda bodies | Function declaration or source of generated code |
 | Global variable slots | 32,767, including native globals | First declaration over the limit |
 | Function parameters (including `fn` types), lambda captures or struct fields | 2,766 per list | First excess parameter, type, capture or field |
 | Relative branch | −32,768 to +32,767 VM instructions from the next instruction | Enclosing control statement |
@@ -343,7 +350,7 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0181` only. Each backend image
+The compiler and loader use backend image version `0182` only. Each backend image
 includes the fixed list, record, map, array and set layouts needed for standalone execution.
 The outer container accepts only version 7. Recompile images from earlier
 versions even when their backend bytecode matches. Ordinary images keep the
@@ -1312,7 +1319,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0181`. Existing `map.get` calls must be
+backend version `0182`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.
@@ -1551,6 +1558,10 @@ generic arguments such as `list<alias.Type>` and `map<string, alias.Type>`, func
 types and constructor calls. All importers share one type identity. `export struct`
 and `const struct` are rejected. A private struct may still appear in a public
 signature. Importers can use such values but cannot name their type.
+
+Function IDs and source file IDs have separate limits. Function ID 0 belongs
+to the global initializer. The image's signed 32-bit code size in bytes and
+available memory can limit the program before it exhausts function IDs.
 
 The entry file has file ID 0. Imports can add up to 65,535 distinct source
 files per compilation, with or without debug information. The loader's

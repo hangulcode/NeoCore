@@ -198,7 +198,7 @@ NEOS_FORCEINLINE void set_script_function_value(VarInfo* dst, int functionIndex)
 }
 
 NEOS_NOINLINE bool handle_FMOV1(const SVMOperation& OP) {
-    set_script_function_value(GetVarRawF1(OP), OP.n2);
+    set_script_function_value(GetVarRawF1(OP), OP.n23);
     return false;
 }
 
@@ -217,22 +217,22 @@ NEOS_FORCEINLINE int GetCallReturnValueIndex(const SVMOperation& OP) {
     // -1(창 0번에 남김)은 네이티브·호스트가 결과 슬롯을 직접 읽는 호출만 쓴다.
     if (OP.argFlag & NEOS_OP_CALL_NORESULT)
         return RETURN_DISCARD;
-    if (OP.argFlag & NEOS_ARG_N3_LOCAL)
-        return _iSP_Vars + OP.n3;
+    if (OP.argFlag & NEOS_ARG_N1_LOCAL)
+        return _iSP_Vars + OP.n1;
     // 전역 목적지는 opcode와 같은 음수 오프셋을 저장한다. 기준점은 상수 0이다.
-    return OP.n3;
+    return OP.n1;
 }
 
 template<bool CHECK_PROFILE>
 NEOS_FORCEINLINE bool handle_CALL(const SVMOperation& OP, bool profileEnabled) {
-    Call<CHECK_PROFILE>(OP.n1, OP.n2, GetCallReturnValueIndex(OP), profileEnabled);
+    CallScript<CHECK_PROFILE>(OP.n23, GetCallReturnValueIndex(OP), profileEnabled);
     return false;
 }
 
 template<bool CHECK_PROFILE>
 NEOS_FORCEINLINE bool handle_CALL_L(const SVMOperation& OP, bool profileEnabled) {
     // NORESULT 면 반환 슬롯 자체를 안 뽑으므로 PatchLocalOps 가 _L 로 바꾸지 않는다.
-    Call<CHECK_PROFILE>(OP.n1, OP.n2, _iSP_Vars + OP.n3, profileEnabled);
+    CallScript<CHECK_PROFILE>(OP.n23, _iSP_Vars + OP.n1, profileEnabled);
     return false;
 }
 
@@ -308,10 +308,8 @@ NEOS_FORCEINLINE void StoreReturnValue(VarInfo* destination, VarInfo* source, bo
 
 // 본문 공용. pSrc = 반환값 슬롯(NORESULT 면 nullptr). 결과를 먼저 옮긴 뒤 프레임의 소유 슬롯을 해제한다.
 template <bool PayloadFrame, bool CHECK_PROFILE>
-NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, int functionIndex, u16 control, bool profileEnabled) {
-    // 반환 명령의 함수 번호는 현재 프레임과 같다. 함수 표를 다시 찾지 않고 프레임 기록을 쓴다.
-    assert(functionIndex == _functionIndex);
-    (void)functionIndex;
+NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, u16 control, bool profileEnabled) {
+    // 현재 프레임이 가리키는 함수 배치로 반환값을 옮기고 소유 슬롯을 정리한다.
     const SFunctionTable& fun = *m_pFunction;
     const StoragePolicy resultPolicy = PayloadFrame ? StoragePolicy::Payload
         : static_cast<StoragePolicy>(control & SLOT_INFO_POLICY_MASK);
@@ -372,8 +370,8 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, int fu
 
 // 소유권·캡처 정리가 있는 본문은 디스패치 루프 밖에 두고 프로파일 정책별로 한 번만 생성한다.
 template<bool CHECK_PROFILE>
-NEOS_NOINLINE bool handle_RETURN_owned(VarInfo* source, bool sourceLocal, int functionIndex, u16 control, bool profileEnabled) {
-    return handle_RETURN_impl<false, CHECK_PROFILE>(source, sourceLocal, functionIndex, control, profileEnabled);
+NEOS_NOINLINE bool handle_RETURN_owned(VarInfo* source, bool sourceLocal, u16 control, bool profileEnabled) {
+    return handle_RETURN_impl<false, CHECK_PROFILE>(source, sourceLocal, control, profileEnabled);
 }
 
 template<bool CHECK_PROFILE>
@@ -381,16 +379,16 @@ NEOS_FORCEINLINE bool handle_RETURN(const SVMOperation& OP, bool profileEnabled)
     VarInfo* source = (OP.argFlag & NEOS_OP_CALL_NORESULT) ? nullptr : GetVarRawF1(OP);
     const bool sourceLocal = (OP.argFlag & NEOS_ARG_N1_LOCAL) != 0;
     if (OP.n3 & RETURN_PAYLOAD_FRAME)
-        return handle_RETURN_impl<true, CHECK_PROFILE>(source, sourceLocal, OP.n2, static_cast<u16>(OP.n3), profileEnabled);
-    return handle_RETURN_owned<CHECK_PROFILE>(source, sourceLocal, OP.n2, static_cast<u16>(OP.n3), profileEnabled);
+        return handle_RETURN_impl<true, CHECK_PROFILE>(source, sourceLocal, static_cast<u16>(OP.n3), profileEnabled);
+    return handle_RETURN_owned<CHECK_PROFILE>(source, sourceLocal, static_cast<u16>(OP.n3), profileEnabled);
 }
 
 template<bool CHECK_PROFILE>
 NEOS_FORCEINLINE bool handle_RETURN_L(const SVMOperation& OP, bool profileEnabled) {
     // NORESULT 면 슬롯을 안 뽑으므로 PatchLocalOps 가 _L 로 바꾸지 않는다.
     if (OP.n3 & RETURN_PAYLOAD_FRAME)
-        return handle_RETURN_impl<true, CHECK_PROFILE>(GetVarRaw_L(OP.n1), true, OP.n2, static_cast<u16>(OP.n3), profileEnabled);
-    return handle_RETURN_owned<CHECK_PROFILE>(GetVarRaw_L(OP.n1), true, OP.n2, static_cast<u16>(OP.n3), profileEnabled);
+        return handle_RETURN_impl<true, CHECK_PROFILE>(GetVarRaw_L(OP.n1), true, static_cast<u16>(OP.n3), profileEnabled);
+    return handle_RETURN_owned<CHECK_PROFILE>(GetVarRaw_L(OP.n1), true, static_cast<u16>(OP.n3), profileEnabled);
 }
 
 // 할당 크기와 타입은 로드 때 연결한 계획에서 함께 읽는다.
@@ -595,7 +593,7 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     if (callback.GetType() == VAR_CLOSURE)
         Call(callback._closure, 2, RETURN_DISCARD);
     else
-        Call(callback._fun_index, 2, RETURN_DISCARD);
+        CallScript(callback._fun_index, RETURN_DISCARD);
     if (m_pCallStack->size() != callStackSize + 1) return false;
     (*m_pCallStack)[callStackSize]._ReturnIP |= FLAG_ASYNCWAIT;
     // 프레임 진입 성공 후에만 문자열을 만들면 오류 정리 시에도 소유자가 항상 존재한다.

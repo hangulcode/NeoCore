@@ -135,7 +135,8 @@ struct debug_info
 // 0179: 독립 실행 이미지에도 목록·구조체·맵의 고정 원소 배치를 포함한다.
 // 0180: 중복 명령을 제거하고 목록·맵 숫자 쓰기를 통합해 명령 번호와 저장형 인코딩이 바뀐다.
 // 0181: 독립 이미지의 CLYT에 배열의 실제 저장 폭과 집합 원소형을 추가한다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('1'))
+// 0182: CALL과 FMOV1은 n23에 32비트 함수 번호를 둔다. RETURN은 현재 프레임을 사용한다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('2'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

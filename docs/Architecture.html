@@ -103,7 +103,7 @@
 <body>
 <header class="top">
   <div class="top-inner">
-    <div class="brand">NeoCore Architecture <small>dev · image 0181</small></div>
+    <div class="brand">NeoCore Architecture <small>dev · image 0182</small></div>
     <nav aria-label="Sections">
       <a href="#pipeline">Pipeline</a><a href="#frontend">Front end</a><a href="#lowering">Lowering</a><a href="#image">Image</a><a href="#vm">VM</a><a href="#values">Values</a><a href="#api">API</a><a href="#tools">Tools</a><a href="#classes">Class diagrams</a><a href="#files">Source map</a>
     </nav>
@@ -118,7 +118,7 @@
     <div class="fact"><b>8 bytes</b><span>per VM slot (<code>VarInfo</code>), untagged</span></div>
     <div class="fact"><b>8 bytes</b><span>per instruction, one-byte opcode</span></div>
     <div class="fact"><b>2 pointers</b><span>in a boundary view (<code>ValueRef</code>)</span></div>
-    <div class="fact"><b>0181</b><span>current image version (<code>NEO_VER</code>)</span></div>
+    <div class="fact"><b>0182</b><span>current image version (<code>NEO_VER</code>)</span></div>
   </div>
 </div>
 
@@ -205,7 +205,7 @@
 
 <section id="image">
 <h2><span class="no">04</span>Image format and loader</h2>
-<p>The loader requires container version 7 and backend bytecode <code>0181</code> (<code>NEO_VER</code> in <code>NeoConfig.h</code>). Recompile all earlier images from source. Ordinary images save the source file list. Debug images include symbols and line mappings. The loader restores the storage of exported globals from the declared type and bytecode slot layout in both modes. The separate <a href="HeadlessHost.md">host schema JSON format</a> uses version 5 for native inheritance. A saved program also preserves the optional <code>target</code> type. <code>CNeoVMProgram::Create</code> runs three passes:</p>
+<p>The loader requires container version 7 and backend bytecode <code>0182</code> (<code>NEO_VER</code> in <code>NeoConfig.h</code>). Recompile all earlier images from source. Ordinary images save the source file list. Debug images include symbols and line mappings. The loader restores the storage of exported globals from the declared type and bytecode slot layout in both modes. The separate <a href="HeadlessHost.md">host schema JSON format</a> uses version 5 for native inheritance. A saved program also preserves the optional <code>target</code> type. <code>CNeoVMProgram::Create</code> runs three passes:</p>
 <ol>
 <li><strong>Load</strong> reads the chunks into <code>SFunctionTable</code> records, <code>CallStoragePlan</code>s, switch tables, range descriptors, constants and the collection layouts. The loader validates global and local declarations before dropping private slot types in release programs.</li>
 <li><strong>VerifyCode</strong> checks every instruction: operand ranges against the frame, policy bytes against declared kinds, jump targets, plan indices and call signatures.</li>

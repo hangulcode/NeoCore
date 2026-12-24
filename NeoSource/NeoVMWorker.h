@@ -583,8 +583,8 @@ private:
 	// pReturnValue: 결과를 받을 슬롯. nullptr이고 keepResult면 뒤따르는 MOV가 창 0번에서 가져간다.
 	void Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue = nullptr, bool keepResult = true);
 	template<bool CHECK_PROFILE>
-	void Call(int n1, int n2, int returnValueIndex = -1, bool profileEnabled = false);
-	void Call(int n1, int n2, int returnValueIndex = -1);
+	void CallScript(int functionIndex, int returnValueIndex, bool profileEnabled);
+	void CallScript(int functionIndex, int returnValueIndex);
 	void CallFunctionValue(int functionIndex, int argumentCount, int returnValueIndex = -1);
 	void Call(ClosureInfo* closure, int n2, int returnValueIndex = -1);
 	// 실행 중에는 프레임 슬롯이 최신이다. 호출·전환 직전에 보관함에 게시하고, 복귀하면 다시 읽는다.

@@ -34,10 +34,9 @@ NEOS_FORCEINLINE void CNeoVMWorker::MoveTake(ValueRef v1, ValueRef v2)
 // (bench_call.ns: 프레임 6.80ns / 반환 0.40ns / 인자 1.50ns) 인라인 대상으로 옮겼다.
 // Move 와 같은 이유로 .cpp 가 아니라 헤더에서 보이는 .inl 에 둔다.
 template<bool CHECK_PROFILE>
-NEOS_FORCEINLINE void CNeoVMWorker::Call(int n1, int n2, int returnValueIndex, bool profileEnabled)
+NEOS_FORCEINLINE void CNeoVMWorker::CallScript(int functionIndex, int returnValueIndex, bool profileEnabled)
 {
-	const SFunctionTable& fun = Functions()[n1];
-	// n2 is Arg Count not use
+	const SFunctionTable& fun = Functions()[functionIndex];
 	// 호출 스택을 push하거나 현재 프레임을 변경하기 전에 새 프레임 전체를 검증한다.
 	if (!EnsureStackRange(_iSP_VarsMax, fun._stackSlotCount - 1))
 		return;
@@ -68,7 +67,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::Call(int n1, int n2, int returnValueIndex, b
 	_iSP_Vars = _iSP_VarsMax;
 	SetStackPointer(_iSP_Vars);
 	// 인자는 호출자가 창에 넣었고 이제 피호출자 프레임의 것이다. 창 계획은 소비됐다.
-	EnterFrame<CHECK_PROFILE>(n1, fun, _iSP_Vars, profileEnabled);
+	EnterFrame<CHECK_PROFILE>(functionIndex, fun, _iSP_Vars, profileEnabled);
 	_activePlan = nullptr;
 	_iSP_VarsMax = _iSP_Vars + fun.frameCells;
 	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
@@ -76,7 +75,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::Call(int n1, int n2, int returnValueIndex, b
 }
 
 // 함수값 등 공용 호출 경계. 직접 CALL은 루프 진입 시 읽은 설정을 전달한다.
-NEOS_FORCEINLINE void CNeoVMWorker::Call(int n1, int n2, int returnValueIndex)
+NEOS_FORCEINLINE void CNeoVMWorker::CallScript(int functionIndex, int returnValueIndex)
 {
-	Call<true>(n1, n2, returnValueIndex, IsProfilingEnabled());
+	CallScript<true>(functionIndex, returnValueIndex, IsProfilingEnabled());
 }

@@ -207,10 +207,10 @@ enum eNOperation : OpType
 	NOP_TOFLOAT,
 	NOP_SLEEP, // arg1 unuse
 
-	NOP_FMOV1, // Function Info Load
-	NOP_FMOV2, // Function Info Load
+	NOP_FMOV1, // n1: 목적지, n23: 함수 번호
+	NOP_FMOV2, // n1: 컬렉션, n2: 키, n3: 짧은 함수 번호
 
-	NOP_CALL,
+	NOP_CALL, // n1: 반환 목적지, n23: 함수 번호. 인자 수는 함수 표에서 읽는다.
 	NOP_CALL_L,
 	NOP_PTRCALL,	// Multiple Call
 	NOP_NATIVECALL,	// 함수형 내장 API. n1은 이미지에서 이름 상수, 연결 후 본체 번호다. n2=인자 수, n3=결과.

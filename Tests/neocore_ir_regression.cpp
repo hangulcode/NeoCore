@@ -551,7 +551,15 @@ void ScalarRowArguments(IRuntime& runtime, bool debug)
     {
         std::memcpy(ops, bytes.data() + sizeof(header) + offset, sizeof(ops));
         if (ops[0].op != NOP_ROW_LOAD || ops[1].op != NOP_ROW_LOAD || ops[2].op != NOP_ROW_BOOL ||
-            ops[3].op != NOP_CALL || ops[3].n2 != 3) continue;
+            ops[3].op != NOP_CALL) continue;
+        Check(ops[3].n23 > 0 && ops[3].n23 < header._iFunctionCount, "row call carries a function ID");
+        SVMOperation badCall = ops[3];
+        badCall.n23 = header._iFunctionCount;
+        std::vector<uint8_t> invalidCall = bytes;
+        std::memcpy(invalidCall.data() + sizeof(header) + offset + 3 * sizeof(badCall), &badCall, sizeof(badCall));
+        ProgramHandle badTarget = runtime.LoadProgram(invalidCall, &error);
+        Check(!badTarget && error.message.find("Invalid call target") != std::string::npos, "reject unknown direct target");
+        if (badTarget) runtime.DestroyProgram(badTarget);
         const int first = ops[0].n1;
         Check(ops[1].n1 == first + 1 && ops[2].n1 == first + 2, "consecutive row argument slots");
         const auto reject = [&](int index, int slot, const char* label) {
@@ -1177,7 +1185,7 @@ void DirectDestinationStructure(IRuntime& runtime, bool debug)
         {
             const auto& operation=program->code[static_cast<std::size_t>(offset)/sizeof(SVMOperation)];
             if(std::strcmp(test.name,"Call")==0 && (operation.op==NOP_CALL || operation.op==NOP_CALL_L))
-                Check(debug?operation.n3!=1:operation.n3==1,"script return uses the argument destination only outside debug mode");
+                Check(debug?operation.n1!=1:operation.n1==1,"script return uses the argument destination only outside debug mode");
             if(std::strcmp(test.name,"Store")==0)
                 Check(operation.op!=NOP_MOV || IsImmediateMove(operation),"pure list store has no snapshot MOV");
         }
@@ -1235,7 +1243,7 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180" })
+        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180", "0181" })
         {
             header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));
@@ -1287,25 +1295,33 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     const int fib = program->FindFunction("Fib");
     const int wide = program->FindFunction("Wide");
     const int wideResult = program->FindFunction("WideResult");
+    // RETURN에 함수 번호가 없으므로 함수 표의 시작 위치로 소유 프레임을 찾는다.
+    std::vector<int> owners(program->code.size(), -1);
+    for (std::size_t id = 0; id < program->functions.size(); ++id)
+        owners[program->functions[id]._codePtr / sizeof(SVMOperation)] = static_cast<int>(id);
+    for (std::size_t i = 2; i < owners.size(); ++i)
+        if (owners[i] < 0) owners[i] = owners[i - 1];
     bool wideReturn = false, scalarReturn = false;
     for (std::size_t i = 2; i < program->code.size(); ++i)
     {
         const SVMOperation& op = program->code[i];
         if (op.op != NOP_RETURN && op.op != NOP_RETURN_L) continue;
-        const SFunctionTable& frame = program->functions[op.n2];
-        if (op.n2 == emptyFunction)
+        Check(op.n2 == 0, "return leaves the reserved operand clear");
+        const int owner = owners[i];
+        const SFunctionTable& frame = program->functions[owner];
+        if (owner == emptyFunction)
             Check((op.n3 & RETURN_PAYLOAD_FRAME) != 0, "void result does not force an owning return path");
-        if (op.n2 == wide)
+        if (owner == wide)
         {
             Check((op.n3 & RETURN_PAYLOAD_FRAME) == 0, "wide results require a two-slot copy");
             wideReturn |= frame.resultPolicy == StoragePolicy::Vec;
         }
-        if (op.n2 == wideResult)
+        if (owner == wideResult)
         {
             Check((op.n3 & RETURN_PAYLOAD_FRAME) != 0, "vector locals need no cleanup for a scalar return");
             scalarReturn |= frame.resultPolicy == StoragePolicy::Payload;
         }
-        if (op.n2 == fib)
+        if (owner == fib)
         {
             Check(frame._localAddCount == 5, "recursive frame holds only argument, result and three used temporaries");
             sawCompact = true;
@@ -1344,7 +1360,7 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
         SVMOperation op;
         std::memcpy(&op, bytes.data() + sizeof(header) + offset, sizeof(op));
         if (op.op != NOP_RETURN) continue;
-        if (op.n2 == wideResult)
+        if (owners[offset / sizeof(SVMOperation)] == wideResult)
         {
             Check((op.n3 & RETURN_PAYLOAD_FRAME) == 0, "saved vector frame retains the original return flag");
             checkedWideFrame = true;

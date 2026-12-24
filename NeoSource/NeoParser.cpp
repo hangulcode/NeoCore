@@ -564,10 +564,10 @@ static bool TryStoreCallResult(CArchiveRdWC& ar, SFunctions& funs, int dest, SOp
         fun._jumpTargetOffsets.count(end) != 0)
         return false;
     SVMOperation* call = fun.GetOPPointer(fun._iLastOPOffset);
-    if (call->n3 != source._iVar || (call->argFlag & NEOS_OP_CALL_NORESULT))
+    if (call->n1 != source._iVar || (call->argFlag & NEOS_OP_CALL_NORESULT))
         return false;
     // RET가 실제로 실행될 때만 대입한다. 오류·일시 정지 중에는 목적지 값을 바꾸지 않는다.
-    call->n3 = CompileShort("call destination", dest);
+    call->n1 = CompileShort("call destination", dest);
     return true;
 }
 
@@ -1775,8 +1775,8 @@ void ClearTempVars(SFunctions& funs)
 	}
 	else if(opLast == NOP_CALL || opLast == NOP_NATIVECALL)
 	{
-		SVMOperation* op = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset); // 3rd
-		if (IsTempVar(op->n3))
+		SVMOperation* op = funs._cur->GetOPPointer(funs._cur->_iLastOPOffset);
+		if (IsTempVar(opLast == NOP_CALL ? op->n1 : op->n3))
 		{
 			op->argFlag |= NEOS_OP_CALL_NORESULT;
 		}
@@ -2077,7 +2077,7 @@ static bool CollectFunctionDeclarations(CArchiveRdWC& ar, SFunctions& funs)
 				break;
 			}
 			const int id = funs.GetFunCountAll();
-			CheckCompileRange("function id", id, 0, SHRT_MAX);
+			CheckCompileRange("function id", id, 0, NeoCore::MaxScriptFunctions);
 			SFunctionInfo* info = funs.NewFun(name, funs._cur->_code, funs._cur->_pDebugData);
 			info->_funID = id;
 			info->_moduleName = ar.m_sModuleName;
@@ -2524,7 +2524,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 				}
 
 				iResultStack = funs._cur->AllocLocalTempVar(ScriptCallResultStorage(ar, pFun, tkTypePre));
-				funs._cur->Push_Call(ar, NOP_CALL, pFun->_funID, iParamCount, iResultStack._iVar, iCallLine);
+				funs._cur->Push_Call(ar, pFun->_funID, iResultStack._iVar, iCallLine);
 			}
 			if (tkTypePre == TK_MINUS)
 				funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), iResultStack._iVar, iResultStack._iVar, false);
@@ -4186,7 +4186,7 @@ static bool EmitCoreIRCall(const NeoCore::IRNode& node, const std::string& name,
     const bool direct = !ar._debug && destination != INVALID_ERROR_PARSEJOB &&
         ((destination > 0 && destination < COMPILE_LOCALTMP_VAR_BEGIN) || destination <= COMPILE_GLOBAL_VAR_BEGIN);
     result = SOperand(direct ? destination : funs._cur->AllocLocalTempVar(CoreCallResultStorage(ar.m_coreTypedIR->types, node.typeId)));
-    funs._cur->Push_Call(ar, NOP_CALL, function->_funID, static_cast<int>(count), result._iVar, node.source.line);
+    funs._cur->Push_Call(ar, function->_funID, result._iVar, node.source.line);
     return true;
 }
 
@@ -4568,7 +4568,7 @@ static bool EmitCoreIRApiCall(const NeoCore::IRNode& node, SOperand& result,
             funs._cur->PrepareCall(ar, sources, node.source.line, SFunctionInfo::CallWindowNeedsPrepare(clone, 1));
             funs._cur->Push_OP2(ar, NOP_MOV, COMPILE_CALLARG_VAR_BEGIN + 1, values[i], false, node.source.line);
             stored = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(types, output.typeId)));
-            funs._cur->Push_Call(ar, NOP_CALL, clone->_funID, 1, stored._iVar, node.source.line);
+            funs._cur->Push_Call(ar, clone->_funID, stored._iVar, node.source.line);
         }
         SOperand target;
         if (!ResolveCoreIRStorage(output.storage, node.source.line, target, ar, funs, vars)) return false;
@@ -5610,7 +5610,8 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 		}
 		if (op < NOP_VAR_CLEAR)
 		{
-			if (b.IsFun() && op == NOP_MOV)
+			// FMOV2는 컬렉션과 키도 필요하다. 큰 함수 번호는 아래 일반 대입 경로에서 FMOV1로 먼저 읽는다.
+			if (b.IsFun() && op == NOP_MOV && (!a.IsArray() || b._iVar <= SHRT_MAX))
 			{
 				if (a.IsArray())
 					WriteElement(a, NOP_FMOV2, b._iVar, false, ar, funs);
@@ -8702,7 +8703,7 @@ bool ParseFunction(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string&
         if (ar.m_coreTypedIR && funType != FUNT_ANONYMOUS)
         { SetCompileError(ar, "missing typed function declaration for '%s'", fname.c_str()); return false; }
 		int funID = funs.GetFunCountAll();
-		CheckCompileRange("function id", funID, 0, SHRT_MAX);
+		CheckCompileRange("function id", funID, 0, NeoCore::MaxScriptFunctions);
 
 		if (funType == FUNT_ANONYMOUS)
 		{
@@ -8888,7 +8889,7 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
         for (const auto& signature : ir.functions)
         {
             const int id = funs.GetFunCountAll();
-            CheckCompileRange("function id", id, 0, SHRT_MAX);
+            CheckCompileRange("function id", id, 0, NeoCore::MaxScriptFunctions);
             auto* info = funs.NewFun(signature.backendName, funs._cur->_code, funs._cur->_pDebugData);
             if (!info) { SetParserCompileError(ar, PCE_DUPLICATE_FUNCTION, signature.backendName.c_str()); return false; }
             info->_funID = id;

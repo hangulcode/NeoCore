@@ -477,6 +477,11 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
+- Version 0182 stores the 32-bit script function ID in n23 of CALL and
+  FMOV1. Their destination is n1. The callee signature supplies the direct
+  call's argument count. RETURN uses the active frame and reserves n2 as
+  zero. FMOV2 retains a collection, key and short function ID. Larger IDs
+  use FMOV1 followed by a collection write. Recompile cached 0181 images.
 - Version 0181 records array formats and set keys once per declared type.
   The loader distinguishes 32-bit and 64-bit buffers even when their values
   occupy identical VM slots. The opcode numbers and outer container version
