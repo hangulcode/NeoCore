@@ -93,6 +93,24 @@ def check_incomplete_return(client, uri):
     assert errors() == [(1, "expected an expression")]
 
 
+def check_unicode_escapes(client, uri):
+    def errors():
+        message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                              m["params"]["uri"] == uri)
+        return [(d["range"]["start"], d["message"]) for d in message["params"]["diagnostics"]]
+
+    source = 'fn()->string f = fn()->string {\n  return "ab\\u12";\n};\nprint(f());'
+    open_source(client, uri, source)
+    assert errors() == [({"line": 1, "character": 9}, "incomplete Unicode escape in string literal")]
+    change_source(client, uri, source.replace("\\u12", "\\u1234"))
+    assert errors() == []
+    change_source(client, uri, 'void Run(){\n    string x="\\u0000";\n    print(x);\n    print(missing);\n}')
+    assert errors() == [
+        ({"line": 1, "character": 13}, "NUL escape in string literal"),
+        ({"line": 3, "character": 10}, "unknown variable 'missing'"),
+    ]
+
+
 def check_discarded_branches(client, uri):
     # 버린 if 문에 이어진 else 가지는 새 문장으로 읽지 않는다. 한계를 넘은 연쇄 하나에 진단 하나만 나오고,
     # 그 뒤 문장의 진단과 선언 조회는 그대로다.
@@ -619,6 +637,7 @@ def main(exe):
             check_scopes(client, (root / "scopes.nc").as_uri())
             check_unfinished_scope(client, (root / "scopes.nc").as_uri())
             check_incomplete_return(client, (root / "return.nc").as_uri())
+            check_unicode_escapes(client, (root / "escapes.nc").as_uri())
             check_discarded_branches(client, (root / "branches.nc").as_uri())
             check_unknown_types(client, (root / "unknown.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())

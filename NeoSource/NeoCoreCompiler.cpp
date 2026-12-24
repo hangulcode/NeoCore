@@ -1137,6 +1137,15 @@ private:
         recovery_->Add(error);
     }
 
+    // 람다 본문을 옮기거나 지역 이름을 바꾸기 전에 원본 문자열 위치에서 검사한다.
+    // 따옴표는 이미 닫혔으므로 오류가 있어도 문장을 유지해 뒤의 진단을 계속한다.
+    void CheckUnicodeEscapes(const Token& token) const
+    {
+        if (token.text.str().find("\\u") == std::string::npos) return;
+        try { DecodeStringLiteral(token); }
+        catch (const Diagnostic& error) { ReportParseError(error); }
+    }
+
     // 실패한 문장은 균형이 맞는 문장 끝 또는 블록 끝까지 버린다. 중간 AST는 실행에 사용하지 않는다.
     std::unique_ptr<Statement> ReadStatement(bool topLevel)
     {
@@ -1888,6 +1897,7 @@ private:
         }
         else if (token.kind == TokenKind::Integer || token.kind == TokenKind::Float || token.kind == TokenKind::String || At("true") || At("false") || At("null"))
         {
+            if (token.kind == TokenKind::String) CheckUnicodeEscapes(token);
             Take(); result.reset(new (arena_) Expr(ExprKind::Literal, token));
         }
         else if (At("array") || At("array32") || At("set"))

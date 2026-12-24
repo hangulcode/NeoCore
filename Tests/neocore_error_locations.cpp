@@ -574,12 +574,18 @@ void CheckSizeLimits()
 void UnicodeEscapeDiagnostics()
 {
     using namespace NeoCore;
-    const struct Case { const char* escape; int column; const char* reason; } cases[] = {
-        {"\\u0000", 14, "NUL or unpaired low surrogate"},
-        {"\\uDC00", 14, "NUL or unpaired low surrogate"},
-        {"\\uD800", 15, "missing low surrogate"},
-        {"\\uD800\\u0041", 20, "expected low surrogate"},
-        {"\\uGGxx", 11, "expected four hex digits"}
+    const struct Case { const char* escape; const char* reason; } cases[] = {
+        {"\\u0000", "NUL escape"},
+        {"\\uDC00", "unpaired low surrogate"},
+        {"\\uD800", "missing low surrogate"},
+        {"\\uD800\\u0041", "invalid low surrogate"},
+        {"\\uGGxx", "invalid Unicode escape"},
+        {"ab\\u12", "incomplete Unicode escape"}
+    };
+    const struct Form { const char* before; const char* after; int column; } forms[] = {
+        {"\nprint(", ");", 7},
+        {"void Run(){\n    string x=", ";\n}", 14},
+        {"fn()->string f = fn()->string {\n  return ", ";\n};\nprint(f());", 10}
     };
     std::string source;
     CompileOptions options;
@@ -589,20 +595,38 @@ void UnicodeEscapeDiagnostics()
         return true;
     };
     for (const auto& test : cases)
+    for (const auto& form : forms)
     {
-        source = std::string("\nprint(\"") + test.escape + "\");";
-        const std::string reason = std::string("invalid Unicode escape (") + test.reason + ")";
+        source = std::string(form.before) + "\"" + test.escape + "\"" + form.after;
+        const std::string reason = std::string(test.reason) + " in string literal";
+        StaticCompileResult checked;
+        const bool accepted = CompileStaticSource(source, checked);
+        Check(!accepted && checked.diagnostics.size() == 1 && checked.errorLine == 2 &&
+            checked.errorColumn == form.column && checked.errorMessage == reason,
+            "frontend locates the original string in " + source + ": " + checked.errorMessage);
         for (bool debug : {false, true})
         {
             Error error;
             const auto program = Program::Compile(source, error, "main.nc", debug);
-            Check(!program && error.sourceName == "main.nc" && error.line == 2 && error.column == test.column &&
-                error.message == reason, "Unicode escape location is separate from the message: " + error.message);
+            Check(!program && error.sourceName == "main.nc" && error.line == 2 && error.column == form.column &&
+                error.message == reason, "Unicode escape location in " + source + ": " + error.message);
             std::vector<std::uint8_t> image;
             const bool ok = Program::CompileImage("\n\nimport escapes;", image, error, "main.nc", debug, options);
-            Check(!ok && image.empty() && error.sourceName == "escapes.nc" && error.line == 2 && error.column == test.column &&
-                error.message == reason, "Unicode escape keeps the module location: " + error.message);
+            Check(!ok && image.empty() && error.sourceName == "escapes.nc" && error.line == 2 && error.column == form.column &&
+                error.message == reason, "Unicode escape in imported " + source + ": " + error.message);
         }
+    }
+    // 이스케이프한 역슬래시 다음의 u는 문자 그대로 남고 올바른 서로게이트 쌍은 한 글자가 된다.
+    const char* valid = R"(fn()->string f=fn()->string{return "\\u12\uD83D\uDE80";};
+        export int Probe(){string text=f();return text.len()==5 ? text.codepoint(4) : 0;})";
+    Error error;
+    const auto program = Program::Compile(valid, error, "valid.nc");
+    Check(bool(program), "compile escaped backslash and valid Unicode pair in a lambda: " + error.message);
+    if (program)
+    {
+        const Result value = program->Call("Probe");
+        Check(value.ok() && value.value.kind() == Scalar::Kind::Int && value.value.asInt() == 0x1f680,
+            "escaped backslash and valid Unicode pair retain their values: " + value.error.message);
     }
 }
 
