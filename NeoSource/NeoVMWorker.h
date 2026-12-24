@@ -24,27 +24,6 @@ namespace NeoScript
 {
 extern std::string GetDataType(VAR_TYPE t);
 
-//struct SNeoFunLib
-//{
-//	std::string pName;
-//	FunctionPtrNative fn;
-//};
-
-struct SVarWrapper
-{
-	ValueRef _var;
-	CNeoVMWorker*	_vmw;
-	inline SVarWrapper(CNeoVMWorker* p, ValueRef var) { _var = var; _vmw = p; }
-
-	void SetNone();
-	void SetInt(int v);
-	void SetFloat(NS_FLOAT v);
-	void SetBool(bool v);
-	void SetString(const char* str);
-//	void SetTableFun(FunctionPtrNative fun);
-};
-
-
 // NEOS_OP_CALL_NORESULT 는 NeoVMInternal.h 의 argFlag 비트 정의로 이동
 // JMP_FOREACH 전용: foreach(var k, v in ...) 2변수 형태. 대상이 list 인지는 런타임에만 알 수
 // 있으므로, 컴파일러가 이 플래그만 실어 보내고 미지원 판정/에러는 ForEach 런타임에서 한다.
@@ -77,7 +56,6 @@ class CNeoVM;
 class CNeoVMWorker : public INeoVMWorker, public AllocBase, public CoroutineBase
 {
 	friend		CNeoVM;
-	friend		SVarWrapper;
 	friend		MapInfo;
 	friend		neo_libs;
 private:
@@ -342,7 +320,6 @@ private:
 		if (_functionIndex >= 0) SelectFunction(_functionIndex);
 		else m_pFunction = nullptr;
 	}
-	NEOS_FORCEINLINE const SFunctionTable& CurrentFunction() const { return *m_pFunction; }
 
 	// 둘이 어긋나면 스택 범위 검사가 조용히 틀리므로 항상 함께 바꾼다.
 	NEOS_FORCEINLINE void SetVarStackBase(ValueStack* p)
@@ -564,8 +541,6 @@ public:
 		Move(v1, v2);
 	}
 	void Move(ValueRef v1, ValueRef v2);
-	void MoveTake(ValueRef v1, ValueRef v2);
-	void MoveI(VarInfo* v1, int v);
 	void MoveF(VarInfo* v1, int bits);
 
 
@@ -591,8 +566,6 @@ private:
 	// string/set 순회와 미지원 타입. 본문이 커서 디스패치 루프 밖으로 뺀다.
 	bool ForEachRare(ForEachPath path, VarInfo* collection, VarInfo* key, bool pair);
 	int Sleep(int iTimeout, const VarInfo* v1, ConvertPath path);
-	// pReturnValue: 결과를 받을 슬롯. nullptr이고 keepResult면 뒤따르는 MOV가 창 0번에서 가져간다.
-	void Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue = nullptr, bool keepResult = true);
 	template<bool CHECK_PROFILE>
 	void PushScriptFrame(int functionIndex, const SFunctionTable& fun, int returnValueIndex, bool profileEnabled);
 	template<bool CHECK_PROFILE>
@@ -627,13 +600,6 @@ private:
 	void ConvertToFloatSlow(VarInfo* dst, const StringInfo* src);
 
 	void SetArrayAssignError(ArrayInfo* array, ValueRef value);
-	bool ChangeNumber(ValueRef p);
-
-
-	//void ClearArgs()
-	//{
-	//	_args.clear();
-	//}
 
 public:
 	// 네이티브·호스트가 보는 반환·인자 슬롯. 타입은 호출 계획(네이티브) 또는 현재 함수의 반환 타입(최상위)이 준다.
@@ -659,14 +625,6 @@ public:
         return ValueRef(m_pVarStack_Pointer + idx, idx == 0 ? ReturnSlotType() : VAR_NONE);
     }
     NEOS_FORCEINLINE VarInfo* GetStackFromBase(int idx) { return m_pVarStackData + idx; }
-
-	template<typename T>
-	T read(int idx) { T r; _read(GetStack(idx), r); return r; }
-
-
-
-
-
 
 	virtual ValueRef GetVar(const std::string& name) override
 	{
@@ -723,50 +681,11 @@ public:
 	// int(text)·float(text)가 거부한 문자열을 진단에 싣는다.
 	void SetNumberTextError(bool outOfRange, const std::string& text, const char* target);
 public:
-	CNeoVMWorker(CNeoVM* pVM, u32 id, int iStackSize);
+	CNeoVMWorker(CNeoVM* pVM, u32 id);
 	virtual ~CNeoVMWorker();
 
 	// pProgram 은 호출측이 소유권 지분을 넘기지 않는다. 성공 시 워커가 AddRef 한다.
-	bool Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, int iStackSize);
-
-	NEOS_FORCEINLINE static void Var_AddRef(ValueRef d)
-	{
-		switch (d.GetType())
-		{
-		case VAR_STRING:
-			++d->_str->_refCount;
-			break;
-		case VAR_FP_NATIVE:
-			++d->_fpNative->_refCount;
-			break;
-		case VAR_ARRAY:
-			++d->_array->_refCount;
-			break;
-		case VAR_MAP:
-			++d->_tbl->_refCount;
-			break;
-		case VAR_LIST:
-			++d->_lst->_refCount;
-			break;
-		case VAR_SET:
-			++d->_set->_refCount;
-			break;
-		case VAR_COROUTINE:
-			++d->_cor->_refCount;
-			break;
-		case VAR_MODULE:
-			++((CNeoVMWorker*)(d->_module))->_refCount;
-			break;
-		case VAR_ASYNC:
-			++d->_async->_refCount;
-			break;
-		case VAR_CLOSURE:
-			++d->_closure->_refCount;
-			break;
-		default:
-			break;
-		}
-	}
+	bool Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram);
 
 #include "NeoVMWorker_Handlers.inl"
 #include "NeoVMWorker_Typed.inl"

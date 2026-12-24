@@ -65,18 +65,6 @@ struct Registry
             return static_cast<std::uint32_t>(registry.nodes.size() - 1);
         }
 
-        // 자식은 연속으로 놓여야 하므로 먼저 따로 모은 뒤 한꺼번에 붙인다.
-        std::uint32_t Composite(ApiTypeKind kind, const std::string& name, const std::vector<ApiTypeNode>& children)
-        {
-            ApiTypeNode node;
-            node.kind = kind;
-            node.name = name;
-            node.first = static_cast<std::uint32_t>(registry.nodes.size());
-            node.count = static_cast<std::uint32_t>(children.size());
-            for (const ApiTypeNode& child : children) registry.nodes.push_back(child);
-            return Add(node);
-        }
-
         ApiTypeNode Type()
         {
             const std::size_t begin = at;

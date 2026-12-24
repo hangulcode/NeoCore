@@ -236,12 +236,6 @@ const NeoScript::CollectionLayout& ValueDomain::Layout(const NeoCore::TypeRegist
     return *layout;
 }
 
-const std::string* BorrowString(const ValuePtr& owner)
-{
-    if (!owner || owner->value.GetType() != NeoScript::VAR_STRING) return nullptr;
-    return &owner->value._str->_str;
-}
-
 bool ReadValue(const ValuePtr& owner, ValueData& data)
 {
     using namespace NeoScript;

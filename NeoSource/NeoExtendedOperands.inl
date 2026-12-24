@@ -132,13 +132,10 @@ public:
         };
         for (int i = 0; i < count; ++i)
         {
-            const int first = i;
             positions[i] = output.Count();
             operands.clear();
             stores.clear();
             SCompileOperation op = input[i];
-            const bool pair = op.op == NOP_CLT_WRITE_REF;
-            SCompileOperation tail = {};
             if (op.op == NOP_MOV && !op.wide && IsCompileConstant(op.n2) && !constants.empty())
             {
                 const int index = constants.at(StaticPoolIndex(op.n2));
@@ -167,27 +164,13 @@ public:
                     rewrite(access.row, false, true);
                     rewrite(access.item, false, true);
                 }
-                else if (op.op != NOP_FMOV2) rewrite(op.n3, (writes & 4) != 0, true);
-            }
-            if (pair)
-            {
-                // 연결 쓰기의 두 명령 사이에는 다른 명령을 끼울 수 없다.
-                tail = input[i + 1];
-                tail.n1 = op.n3;
-                rewrite(tail.n2, false, true);
-                rewrite(tail.n3, false, true);
+                else rewrite(op.n3, (writes & 4) != 0, true);
             }
             instruction[i] = output.Count();
             output.Emit(op);
-            if (pair)
-            {
-                ++i;
-                positions[i] = instruction[i] = output.Count();
-                output.Emit(tail);
-            }
             for (const auto& store : stores) output.Emit(store);
             if (!fun.bodyLines.empty())
-                lines.insert(lines.end(), output.Count() - positions[first], fun.bodyLines.at(first));
+                lines.insert(lines.end(), output.Count() - positions[i], fun.bodyLines.at(i));
         }
         positions[count] = output.Count();
         auto* code = output.Data();

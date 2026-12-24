@@ -31,15 +31,6 @@ public:
         queue_.pop_front();
     }
 
-    bool TryPop(T& value) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        if (queue_.empty())
-            return false;
-        value = queue_.front();
-        queue_.pop_front();
-        return true;
-    }
-
     bool Empty() const {
         std::lock_guard<std::mutex> lock(mutex_);
         return queue_.empty();

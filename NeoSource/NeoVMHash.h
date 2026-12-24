@@ -103,17 +103,6 @@ public:
 		}
 		return new_capa;
 	}
-	NEOS_FORCEINLINE void push_back(T& t)
-	{
-		if(_cnt >= _capa)
-		{
-			if(_capa >= 128)
-				Alloc(_capa + 128);
-			else
-				Alloc(_capa > 0 ? (_capa << 1) : 1); // * 2
-		}
-		_buffer[_cnt++] = t;
-	}
 	NEOS_FORCEINLINE T& push_back()
 	{
 		if (_cnt >= _capa)
@@ -129,24 +118,8 @@ public:
 	{
 		return _buffer[--_cnt];
 	}
-	void RemoveIndex(int idx)
-	{
-		if(idx < 0 || idx >= _cnt) return;
-		for(int i = idx + 1; i < _cnt; i++)
-		{
-			_buffer[i - 1] = _buffer[i];
-		}
-		--_cnt;
-	}
 	NEOS_FORCEINLINE int size() { return _cnt; }
 	NEOS_FORCEINLINE int capacity() const { return _capa; }
-	NEOS_FORCEINLINE void resize(int cnt)
-	{ 
-		if(cnt < 0) cnt = 0;
-		if(cnt > _capa)
-			Alloc(calc_capa(cnt));
-		_cnt = cnt;
-	}
 	NEOS_FORCEINLINE T& operator[](const int idx)
 	{
 		return _buffer[idx];
@@ -161,143 +134,4 @@ public:
 	}
 };
 
-template <typename T, int iBlkSize = 256>
-class VMHash
-{
-	struct HNode
-	{
-		std::string	key;
-		T			value;
-
-		u32		hash;
-	};
-
-	SimpleVector<HNode>* _bucket = nullptr;
-	int _cnt = 0;
-	int _capa = 0;
-	int _version = 1;
-public:
-	VMHash()
-	{
-		_capa = iBlkSize;
-		_bucket = new SimpleVector<HNode>[_capa];
-	}
-	~VMHash()
-	{
-		if (_bucket)
-			delete[] _bucket;
-		_bucket = nullptr;
-		_capa = 0;
-		_cnt = 0;
-	}
-
-	NEOS_FORCEINLINE void clear(int newCapa = iBlkSize)
-	{
-		if (newCapa <= 0)
-			newCapa = iBlkSize;
-		_cnt = 0;
-		++_version;
-		for(int i = 0; i < _capa; i++)
-			_bucket[i].clear();
-		if(newCapa != _capa)
-		{
-			if (_bucket)
-				delete[] _bucket;
-
-			_capa = newCapa;
-			_bucket = new SimpleVector<HNode>[_capa];
-		}
-	}
-	NEOS_FORCEINLINE bool empty() { return _cnt == 0; }
-
-	void Add(const std::string& key, T d)
-	{
-		Remove(key);
-
-		u32 hkey = GetHashCode(key);
-		u32 bkIndex = hkey % _capa;
-		HNode n;
-		n.hash = hkey;
-		n.key = key;
-		n.value = d;
-		_bucket[bkIndex].push_back(n);
-		++_cnt;
-		++_version;
-	}
-	bool TryGetValue(const std::string& key, T* d)
-	{
-		u32 hkey = GetHashCode(key);
-		u32 bkIndex = hkey % _capa;
-		SimpleVector<HNode>& bk = _bucket[bkIndex];
-		for (int idx = bk.size() - 1; idx >= 0; --idx)
-		{
-			HNode& n = bk[idx];
-			if (n.hash == hkey)
-			{
-				if (n.key == key)
-				{
-					*d = n.value;
-					return true;
-				}
-			}
-		}
-		return false;
-	}
-	NEOS_FORCEINLINE bool TryGetValue(const VMString* pStr, T* d)
-	{
-		const u32 hkey = pStr->GetHash();
-		SimpleVector<HNode>& bk = _bucket[hkey % _capa];
-		for (int idx = bk.size() - 1; idx >= 0; --idx)
-		{
-			HNode& n = bk[idx];
-			if (n.hash == hkey && pStr->_str == n.key)
-			{
-				*d = n.value;
-				return true;
-			}
-		}
-		return false;
-	}
-	bool IsKey(const std::string& key)
-	{
-		T d;
-		return TryGetValue(key, &d);
-	}
-
-	// 등록된 모든 (key, value) 를 순회한다 (자동완성/리플렉션용, 순서 미보장).
-	template<typename FN>
-	void Enumerate(FN fn)
-	{
-		for (int b = 0; b < _capa; b++)
-		{
-			SimpleVector<HNode>& bk = _bucket[b];
-			for (int i = 0; i < bk.size(); i++)
-				fn(bk[i].key, bk[i].value);
-		}
-	}
-	bool Remove(const std::string& key)
-	{
-		u32 hkey = GetHashCode(key);
-		u32 bkIndex = hkey % _capa;
-		SimpleVector<HNode>& bk = _bucket[bkIndex];
-		for(int idx = bk.size() - 1; idx >= 0; --idx)
-		{
-			HNode& n = bk[idx];
-			if(n.hash == hkey)
-			{
-				if(n.key == key)
-				{
-					bk.RemoveIndex(idx);
-					--_cnt;
-					++_version;
-					return true;
-				}
-			}
-		}
-		return false;
-	}
 };
-
-
-};
-

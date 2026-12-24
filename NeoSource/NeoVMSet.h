@@ -25,12 +25,6 @@ inline bool IsSetNodeUsed(const SetNode& node)
 	return node.next != SET_NODE_EMPTY;
 }
 
-struct SetSortInfo
-{
-	CNeoVMWorker*	_pN;
-	int				_compareFunction;
-};
-
 class CNeoVM;
 class CNeoVMWorker;
 struct SetInfo : AllocBase
@@ -72,7 +66,6 @@ struct SetInfo : AllocBase
 	CollectionIterator FirstNode();
 	bool NextNode(CollectionIterator&);
 
-	bool ToList(std::vector<ValueRef>& lst);
 	inline int		GetCount() { return _itemCount; }
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크.

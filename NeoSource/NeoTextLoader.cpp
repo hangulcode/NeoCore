@@ -140,7 +140,6 @@ bool		ToArchiveRdWC(const char* pBuffer, int iBufferSize, CArchiveRdWC& ar)
 
 
 
-#define white_space(c) ((c) == ' ' || (c) == '\t')
 #define valid_digit(c) ((c) >= '0' && (c) <= '9')
 
 bool StringToDoubleLow(double& r, const char *p)
@@ -163,74 +162,6 @@ bool StringToDoubleLow(double& r, const char *p)
 	r = f2;
 	return true;
 }
-
-#if false
-
-bool StringToDouble(double& r, const char *p) 
-{
-	while (white_space(*p))
-		p += 1;
-
-	r = 0.0;
-	int c = 0;
-
-	bool neg = false;
-	if (*p == '-')
-	{
-		neg = true;
-		++p;
-	}
-	else if (*p == '+')
-	{
-		neg = false;
-		++p;
-	}
-
-	double scale = 0.1;
-
-	const char *pSave = p;
-	while (valid_digit(*p))
-	{
-		scale *= 10.0;
-		++p; 
-		++c;
-	}
-
-	if (c == 0)
-		return false;
-
-
-	p = pSave;
-	double f1 = 0.0;
-	while (valid_digit(*p))
-	{
-		f1 += scale * (double)(*p - '0');
-		scale /= 10.0;
-		++p;
-	}
-
-	if (*p == '.')
-	{
-		++p;
-
-		double f2 = 0;
-		if (false == StringToDoubleLow(f2, p))
-			return false;
-
-		r = f1 + f2;
-	}
-	else
-		r = f1;
-
-
-	if (neg) 
-		r = -r; 
-
-	return true;
-}
-#else
-//#include <cmath>
-//#include <cctype>
 
 // 헥사 숫자 판단 및 값을 얻기 위한 헬퍼 함수들
 bool isHexDigit(char c) {
@@ -324,7 +255,6 @@ bool StringToDouble(double& r, const char* p) {
 	return ParseDecimalLiteral(r, original);
 }
 
-#endif
 
 // 정수와 실수를 구분하고 정수는 double을 거치지 않아 64비트 전체를 정확히 보존한다.
 // 16진수는 64비트 비트패턴으로 해석하므로 0xffffffffffffffff는 -1이다.

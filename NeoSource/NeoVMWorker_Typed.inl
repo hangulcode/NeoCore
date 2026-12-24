@@ -572,12 +572,6 @@ NEOS_FORCEINLINE static bool CompareStep(Number a, Number b)
     }
     return false;
 }
-NEOS_FORCEINLINE static bool IntegerStepCanFail(ArithmeticOp sub)
-{
-    return sub == ArithmeticOp::Div || sub == ArithmeticOp::Mod ||
-        sub == ArithmeticOp::ShiftLeft || sub == ArithmeticOp::ShiftRight;
-}
-
 // 런타임 opcode 핸들러. 피연산자를 읽어 한 단계를 실행한다. 제자리 형식은 n1이 왼쪽 입력이고 n2가 오른쪽이다.
 // 쓰는 피연산자가 모두 지역이면 프레임 기준 하나로 읽는다. 피연산자마다 위치 비트를 보고 지역·전역 기준을
 // 다시 읽는 일반 경로보다 명령이 짧다. 루프 상수는 hoisting으로 지역이 되므로 반복 안의 연산 대부분이 여기로 온다.

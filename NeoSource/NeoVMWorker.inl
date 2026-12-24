@@ -15,11 +15,6 @@ NEOS_FORCEINLINE bool CNeoVMWorker::EnsureStackRange(int base, int lastOffset)
 
 
 // 즉값은 숫자 슬롯에만 쓴다(로더가 검증). payload만 쓴다.
-NEOS_FORCEINLINE void CNeoVMWorker::MoveI(VarInfo* v1, int v)
-{
-	v1->_int = v;
-}
-
 NEOS_FORCEINLINE void CNeoVMWorker::MoveF(VarInfo* v1, int bits)
 {
 	float immediate;

@@ -2480,8 +2480,6 @@ struct neo_libs
 			pN->SetErrorFormat(RTE_SET_UNSUPPORTED, GetDataType(pArg1.GetType()).c_str());
 			return false;
 		}
-		pN->ReturnValue();
-		return false;
 	}
 };
 

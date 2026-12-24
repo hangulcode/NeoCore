@@ -43,7 +43,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_EXPECTED_MEMBER_NAME, "Error (%d, %d): expected a member name after '.'") \
 	X(PCE_GLOBAL_CALL_NOT_ALLOWED, "Error (%d, %d): function calls are not allowed in global variable initializers") \
 	X(PCE_INVALID_FUNCTION_CALL, "Error (%d, %d): invalid function call") \
-	X(PCE_EXPECTED_LOGIC_NOT_OPERAND, "Error (%d, %d): expected an expression after '!'") \
 	X(PCE_EXPECTED_TYPE_LEFT_PAREN, "Error (%d, %d): expected '(' after type conversion") \
 	X(PCE_EXPECTED_TYPE_RIGHT_PAREN, "Error (%d, %d): expected ')' after type conversion") \
 	X(PCE_UNEXPECTED_FUNCTION_END, "Error (%d, %d): unexpected end of function '%s'") \
@@ -56,7 +55,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_EXPECTED_BREAK_SEMICOLON, "Error (%d, %d): expected ';' after 'break'") \
 	X(PCE_EXPECTED_CONTINUE_SEMICOLON, "Error (%d, %d): expected ';' after 'continue'") \
 	X(PCE_TEMP_VAR_UNSUPPORTED, "Error (%d, %d): temporary variables do not support '%s'") \
-	X(PCE_TABLE_VAR_UNSUPPORTED, "Error (%d, %d): table values do not support '%s'") \
 	X(PCE_INVALID_INCREMENT_TARGET, "Error (%d, %d): invalid target for '++' or '--': '%s'") \
 	X(PCE_INVALID_OPERATOR, "Error (%d, %d): invalid operator near '%s'") \
 	X(PCE_SYNTAX_ERROR, "Error (%d, %d): syntax error near '%s'") \
@@ -109,10 +107,6 @@ static void SetParserCompileError(CArchiveRdWC& ar, EParserCompileError error)
 	SetCompileError(ar, g_sParserCompileErrors[error], ar.CurLine(), ar.CurCol());
 }
 
-#if 0
-inline bool	IsShort(int v) { return (-32768 <= v && v <= 32767) ? true : false; }
-#endif
-
 
 template<class T>
 static void RemoveAt(std::vector<T>& array, int index)
@@ -132,12 +126,7 @@ enum OperandType
 {
 	Data_None,
 	Data_Fun,
-	Data_NR,	// None + [ref]
-	Data_NS,	// None + Short
-	Data_TR,	// Table + [ref]
-	Data_TS,	// Table + Short
-	Increment_Prefix,
-	Increment_Postfix,
+	Data_Value,
 };
 
 // 숫자 리터럴은 슬롯과 구분해 저장하고 명령을 낼 때 즉값 사용 여부를 정한다.
@@ -166,9 +155,6 @@ struct SOperand
 	bool _readOnly = false;
 	// 이 피연산자를 보존한 MOV만 추적한다. 다른 값을 만드는 임시는 되돌리지 않는다.
 	int _snapshotOffset = -1;
-    // A completed indexed assignment is still an lvalue, but its next value
-    // consumer uses the captured component rather than rereading the owner.
-    bool _assignedResult = false;
     // A selector path is resolved by its consuming read/write. Plain variable
     // roots and keys retain their slots; computed expressions retain their values.
     int _pathRoot = INVALID_ERROR_PARSEJOB;
@@ -176,28 +162,18 @@ struct SOperand
     std::vector<int> _pathOwners;
     bool _pathResolved = false;
 
-	// Compile-time address of the immediate container, e.g. (list, i) for
-	// list[i][component]. Keep the address until a consumer chooses read/write.
-	// Parentheses never decide that choice, and no future tokens are inspected.
-	struct ContainerAccess
-	{
-		int owner = INVALID_ERROR_PARSEJOB;
-		int key = INVALID_ERROR_PARSEJOB;
-		bool loaded = false;
-	} _container;
-
 	SOperand()
 	{
 		Reset();
 	}
-	SOperand(int iVar, int iArrayIndex = INVALID_ERROR_PARSEJOB, OperandType operandType = Data_NR)
+	SOperand(int iVar, int iArrayIndex = INVALID_ERROR_PARSEJOB, OperandType operandType = Data_Value)
 	{
 		_iVar = iVar;
 		_iArrayIndex = iArrayIndex;
 		_literalKind = Literal_None;
 		_floatLiteral = 0;
 		_intLiteral = 0;
-		if(iVar == INVALID_ERROR_PARSEJOB && iArrayIndex == INVALID_ERROR_PARSEJOB)
+		if (iVar == INVALID_ERROR_PARSEJOB && iArrayIndex == INVALID_ERROR_PARSEJOB)
 			_operandType = Data_None;
 		else
 			_operandType = operandType;
@@ -208,12 +184,10 @@ struct SOperand
 		_storage = SlotType();
 		_readOnly = false;
 		_snapshotOffset = -1;
-        _assignedResult = false;
         _pathRoot = INVALID_ERROR_PARSEJOB;
         _pathKeys.clear(); _pathOwners.clear(); _pathResolved = false;
-		_container = ContainerAccess();
 		_iVar = _iArrayIndex = INVALID_ERROR_PARSEJOB;
-		_operandType = Data_NR;
+		_operandType = Data_Value;
 		_literalKind = Literal_None;
 		_floatLiteral = 0;
 		_intLiteral = 0;
@@ -225,7 +199,7 @@ struct SOperand
 		_iVar = INVALID_ERROR_PARSEJOB;
 		_readOnly = true;
 		_iArrayIndex = INVALID_ERROR_PARSEJOB;
-		_operandType = Data_NR;
+		_operandType = Data_Value;
 		_literalKind = Literal_Int;
 		_intLiteral = value;
 		_floatLiteral = 0;
@@ -237,7 +211,7 @@ struct SOperand
 		_iVar = INVALID_ERROR_PARSEJOB;
 		_readOnly = true;
 		_iArrayIndex = INVALID_ERROR_PARSEJOB;
-		_operandType = Data_NR;
+		_operandType = Data_Value;
 		_literalKind = Literal_Float;
 		_floatLiteral = value;
 		_intLiteral = 0;
@@ -261,13 +235,10 @@ struct SOperand
 		if (IsFloatLiteral()) return funs.AddStaticNum(_floatLiteral);
 		return _iVar;
 	}
-	inline bool IsInvalidValue() { return !IsNumericLiteral() && !IsNullLiteral() && !IsHaveShort() && _iVar == INVALID_ERROR_PARSEJOB; }
+	inline bool IsInvalidValue() { return !IsNumericLiteral() && !IsNullLiteral() && _iVar == INVALID_ERROR_PARSEJOB; }
 
 	inline bool IsArray() const { return _iArrayIndex != INVALID_ERROR_PARSEJOB; }
-	inline bool IsShort() const { return _operandType == Data_NS; }
-	inline bool IsConst() { return _operandType == Data_NS; }
 	inline bool IsNone() { return _operandType == Data_None; }
-	inline bool IsHaveShort() { return (_operandType == Data_NS || _operandType == Data_TS); }
 	inline bool IsFun() const { return _operandType == Data_Fun; }
 	inline bool IsFloatLiteral() const { return _literalKind == Literal_Float; }
 	inline bool IsIntLiteral() const { return _literalKind == Literal_Int; }
@@ -285,40 +256,20 @@ static void PushSlotOperands(CArchiveRdWC& ar, SFunctions& funs, OperationCode o
 // Resolve the container at the consuming operation. Assignment calls this
 // after its RHS, just as a single-level indexed assignment does. R-value
 // boundaries resolve it before later arguments/operands can have side effects.
-static void PrepareContainerPath(SOperand& operand, CArchiveRdWC& ar, SFunctions& funs)
+static void ResolveContainer(SOperand& operand, CArchiveRdWC& ar, SFunctions& funs)
 {
-    if (operand._assignedResult || operand._pathResolved || operand._pathKeys.empty()) return;
+    if (operand._pathResolved || operand._pathKeys.empty()) return;
     int owner = operand._pathRoot;
-    for (size_t i = 0; i + 2 < operand._pathKeys.size(); ++i)
+    for (size_t i = 0; i < operand._pathOwners.size(); ++i)
     {
         const int next = operand._pathOwners[i];
-        funs._cur->Push_TableRead(ar, owner, operand._pathKeys[i], next, false);
+        funs._cur->Push_OP(ar, NOP_CLT_READ, owner, operand._pathKeys[i], next);
         owner = next;
     }
-    operand._container = SOperand::ContainerAccess();
-    if (operand._pathKeys.size() > 1)
-    {
-        operand._container.owner = owner;
-        operand._container.key = operand._pathKeys[operand._pathKeys.size() - 2];
-        operand._iVar = operand._pathOwners.back();
-    }
-    else operand._iVar = owner;
+    operand._iVar = owner;
     operand._iArrayIndex = operand._pathKeys.back();
     operand._pathResolved = true;
 }
-
-static void ResolveContainer(SOperand& operand, CArchiveRdWC& ar, SFunctions& funs)
-{
-    if (operand._assignedResult) return;
-    PrepareContainerPath(operand, ar, funs);
-	auto& access = operand._container;
-	if (access.owner != INVALID_ERROR_PARSEJOB && !access.loaded)
-	{
-		funs._cur->Push_TableRead(ar, access.owner, access.key, operand._iVar, false);
-		access.loaded = true;
-	}
-}
-
 static void ReadElement(SOperand& operand, int dest, CArchiveRdWC& ar, SFunctions& funs)
 {
     if (!operand.IsArray())
@@ -327,8 +278,7 @@ static void ReadElement(SOperand& operand, int dest, CArchiveRdWC& ar, SFunction
         return;
     }
     ResolveContainer(operand, ar, funs);
-    funs._cur->Push_TableRead(ar, operand._iVar, operand._iArrayIndex, dest,
-        operand.IsHaveShort(), NOP_CLT_READ);
+    funs._cur->Push_OP(ar, NOP_CLT_READ, operand._iVar, operand._iArrayIndex, dest);
 }
 
 
@@ -340,27 +290,11 @@ static OperationCode RejectLegacyArithmetic(CArchiveRdWC& ar)
 
 
 
-static void WriteElement(SOperand& operand, OperationCode op, int value, bool immediate,
+static void WriteElement(SOperand& operand, OperationCode op, int value,
 	CArchiveRdWC& ar, SFunctions& funs)
 {
-    PrepareContainerPath(operand, ar, funs);
-	const auto access = operand._container;
-    if (access.owner != INVALID_ERROR_PARSEJOB && op == NOP_MOV)
-    {
-        const int temp = operand._iVar;
-        funs._cur->Push_TableWriteRef(ar, access.owner, access.key, temp,
-            operand._iArrayIndex, value, access.loaded);
-        operand._assignedResult = true;
-        operand._container.loaded = false;
-        return;
-    }
-    if (operand._assignedResult) {
-        operand._assignedResult = false;
-        operand._container.loaded = false;
-    }
 	ResolveContainer(operand, ar, funs);
-	funs._cur->Push_Table_MASMDP(ar, op, operand._iVar, operand._iArrayIndex,
-		value, false, operand.IsHaveShort(), immediate);
+	funs._cur->Push_OP(ar, op == NOP_MOV ? NOP_CLT_MOV : op, operand._iVar, operand._iArrayIndex, value);
 }
 
 // 슬롯에 이미 기록된 저장형: 변수는 선언에서, 임시는 요청하거나 값을 낸 노드에서 받은 것이다.
@@ -448,7 +382,7 @@ static SlotType ElementStorage(CArchiveRdWC& ar, SFunctions& funs, SOperand& ope
     if (type.kind == NeoCore::TypeKind::Map) element = type.value;
     if (type.kind == NeoCore::TypeKind::Struct)
     {
-        if (operand.IsHaveShort() || !IsCompileConstant(operand._iArrayIndex)) return SlotType();
+        if (!IsCompileConstant(operand._iArrayIndex)) return SlotType();
         const BoundaryValue& index = funs._staticVars[StaticPoolIndex(operand._iArrayIndex)];
         if (index.GetType() != VAR_INT || index._int < 0 || index._int >= static_cast<NS_INT>(type.fields.size())) return SlotType();
         element = type.fields[static_cast<std::size_t>(index._int)].type;
@@ -494,7 +428,7 @@ static void SnapshotValue(SOperand& operand, CArchiveRdWC& ar, SFunctions& funs)
     if (!operand.IsNumericLiteral() && !operand.IsInvalidValue() && !IsTempVar(operand._iVar) && !IsCompileConstant(operand._iVar))
     {
         const int value = funs._cur->AllocLocalTempVar(CopyTempStorage(funs, operand));
-        funs._cur->Push_OP2(ar, NOP_MOV, value, operand._iVar, operand.IsShort());
+        funs._cur->Push_OP2(ar, NOP_MOV, value, operand._iVar, false);
         operand = SOperand(value, operand._storage);
 		operand._snapshotOffset = funs._cur->_iLastOPOffset;
     }
@@ -606,7 +540,7 @@ static void StageCallArgument(CArchiveRdWC& ar, SFunctions& funs, const SOperand
     {
         const int source = value.ReadSlot(funs);
         plan.sources[index] = source;
-        funs._cur->Push_OP2(ar, NOP_MOV, slot, source, value.IsShort(), line);
+        funs._cur->Push_OP2(ar, NOP_MOV, slot, source, false, line);
     }
 }
 
@@ -762,7 +696,9 @@ static std::size_t g_keywordLongest = 0;
 
 #define TOKEN_STR3(key, str, pri, op) g_sTokenToString[key] = STokenValue(str, pri, op); g_sStringToToken[str] = key
 
-TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool bAllowVarDef = false, TK_TYPE tkEnd1 = TK_SEMICOLON, TK_TYPE tkEnd2 = TK_COMMA, TK_TYPE tkEnd3 = TK_R_SMALL, TK_TYPE tkEnd4 = TK_R_ARRAY, std::vector<SJumpValue>* pContinueJumps = NULL, TK_TYPE tkEnd5 = TK_UNUSED, TK_TYPE tkEnd6 = TK_UNUSED);
+static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars,
+	TK_TYPE tkEnd1 = TK_SEMICOLON, TK_TYPE tkEnd2 = TK_COMMA, TK_TYPE tkEnd3 = TK_R_SMALL,
+	TK_TYPE tkEnd4 = TK_R_ARRAY, TK_TYPE tkEnd5 = TK_UNUSED, TK_TYPE tkEnd6 = TK_UNUSED);
 // ParseJob 과 동일한 계약(종결 토큰 반환, 에러 시 TK_NONE)의 단락 평가 래퍼.
 // 값을 소비하는 모든 식 진입점은 ParseJob 대신 이 함수를 거쳐야 한다.
 // pOutFalseJumps != NULL 이면 "분기 컨텍스트" 모드로 동작한다(if 등 조건식 전용).
@@ -770,7 +706,6 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 // 조건이 거짓일 때 뛸 점프 목록만 돌려준다 → 호출자가 자기 위치로 패치한다.
 // 논리 연산자가 없으면 목록은 비어 있고 기존 경로(값 반환)와 동일하다.
 TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, TK_TYPE tkEnd1 = TK_SEMICOLON, TK_TYPE tkEnd2 = TK_COMMA, TK_TYPE tkEnd3 = TK_R_SMALL, TK_TYPE tkEnd4 = TK_R_ARRAY, std::vector<SJumpValue>* pOutFalseJumps = NULL);
-bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport, bool blPublic);
 // bStopAtCase: switch 본문 파싱용. case/default/'}' 를 만나면 소비하지 않고(PushToken) 종료한다.
 static bool ParseSingleStatement(std::vector<SJumpValue>* breaks, CArchiveRdWC& ar,
     SFunctions& funs, SVars& vars, bool* returns, std::vector<SJumpValue>* continues);
@@ -2147,52 +2082,24 @@ static NS_INT NegateParsedInteger(NS_INT value)
 	return value == NS_INT_MIN ? value : -value;
 }
 
-// This Function No Error Because Try Only
-// return TK_NONE : error
-TK_TYPE Try_ParseIntNum(int& iResultInt, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, TK_TYPE tkTypeEnd1 = TK_UNUSED, TK_TYPE tkTypeEnd2 = TK_UNUSED, TK_TYPE tkTypeEnd3 = TK_UNUSED)
+static TK_TYPE Try_ParseIntNum(int& value, CArchiveRdWC& ar, TK_TYPE end1, TK_TYPE end2 = TK_UNUSED)
 {
-	std::string tk1, tk2;
-	TK_TYPE tkType1, tkType2, tkTypePre = TK_PLUS;
-
-	ParsedNumber num;
-
-	tkType1 = GetToken(ar, tk1);
-
-	if (true == StringToNumber(num, tk1.c_str()))
+	std::string token;
+	const TK_TYPE type = GetToken(ar, token);
+	ParsedNumber number;
+	if (StringToNumber(number, token.c_str()) && ar.GetData(false) != '.' &&
+		number.type != ParsedNumber::Type::Float && number.intValue >= INT32_MIN && number.intValue <= INT32_MAX)
 	{
-		u16 c = ar.GetData(false);
-		if (c == '.' || num.type == ParsedNumber::Type::Float || num.intValue < INT32_MIN || num.intValue > INT32_MAX)
+		std::string next;
+		const TK_TYPE end = GetToken(ar, next);
+		if (end == end1 || end == end2)
 		{
-			ar.PushToken(tkType1, tk1);
-			return TK_NONE; // float or double is not int
+			value = static_cast<int>(number.intValue);
+			return end;
 		}
-		else
-		{
-			NS_INT inum = num.intValue;   // 정수 리터럴의 64비트 값을 보존한다.
-			if (tkTypePre == TK_MINUS)
-				inum = NegateParsedInteger(inum);
-#if 0
-			if (IsShort(inum))
-			{
-				iResultInt = static_cast<int>(inum);
-				tkType2 = GetToken(ar, tk2);
-				if (tkType2 == tkTypeEnd1 || tkType2 == tkTypeEnd2 || tkType2 == tkTypeEnd3)
-					return tkType2;
-				ar.PushToken(tkType2, tk2);
-				ar.PushToken(tkType1, tk1);
-				return tkType2;
-			}
-#endif
-			iResultInt = static_cast<int>(inum);
-			tkType2 = GetToken(ar, tk2);
-			if (tkType2 == tkTypeEnd1 || tkType2 == tkTypeEnd2 || tkType2 == tkTypeEnd3)
-				return tkType2;
-			ar.PushToken(tkType2, tk2);
-			ar.PushToken(tkType1, tk1);
-			return TK_NONE;
-		}
+		ar.PushToken(end, next);
 	}
-	ar.PushToken(tkType1, tk1);
+	ar.PushToken(type, token);
 	return TK_NONE;
 }
 
@@ -2221,8 +2128,7 @@ static bool NeedsSnapshot(const SFunctions& funs, const SOperand& operand, int e
 {
     if (effects == 0)
         return false;
-    if (operand.IsArray() || !operand._pathKeys.empty() ||
-        (operand._container.owner != INVALID_ERROR_PARSEJOB && !operand._container.loaded))
+    if (operand.IsArray())
         return true;
     const int slot = operand._iVar;
     if (slot == INVALID_ERROR_PARSEJOB || IsTempVar(slot) || IsCompileConstant(slot))
@@ -2347,13 +2253,6 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 
 			ar.PushToken(tkType2, tk2);
 
-			//int iTryValue = -1;
-			//tkType3 = Try_ParseIntNum(iTryValue, ar, funs, vars, TK_COMMA, TK_R_SMALL);
-			//if (tkType3 != TK_NONE)
-			//{
-			//	funs._cur->Push_MOV(ar, NOP_MOV, COMPILE_CALLARG_VAR_BEGIN + 1 + iParamCount, iTryValue, true);
-			//}
-			//else
 			{
                 // 이 인자 뒤의 인자들이 가진 부작용. 인자 창(CALLARG) 을 다시 쓰는 것은 호출뿐이다 —
                 // 호스트 getter 는 PropertyNative 가 프레임을 _iSP_Vars_Max2 위에 잡으므로 창을 건드리지 않는다.
@@ -2602,34 +2501,7 @@ bool ParseNum(SOperand& iResultStack, TK_TYPE tkTypePre, std::string& tk1, CArch
 	return true;
 }
 
-bool ParseStringOrNum(SOperand& iResultStack, TK_TYPE tkTypePre, std::string& tkPre, CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
-{
-	if (tkTypePre == TK_QUOTE2 || tkTypePre == TK_QUOTE1)
-	{
-		std::string str;
-		if (false == GetQuotationString(ar, str, tkTypePre == TK_QUOTE2 ? '"' : '\''))
-		{
-			SetParserCompileError(ar, PCE_UNTERMINATED_STRING);
-			return false;
-		}
-		iResultStack = funs.AddStaticString(str);
-		return true;
-	}
-	else if (tkTypePre == TK_STRING_LITERAL) // define/const 치환으로 완성된 문자열
-	{
-		iResultStack = funs.AddStaticString(tkPre);
-		return true;
-	}
-	else if (tkTypePre == TK_STRING)
-	{
-		if (false == ParseNum(iResultStack, TK_NONE, tkPre, ar, funs, vars))
-			return false;
-		return true;
-	}
-	return false;
-}
-
-TK_TYPE ParseListDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int iTableDeep = 0)
+TK_TYPE ParseListDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
 	std::string tk1;
 	TK_TYPE tkType1;
@@ -2669,22 +2541,10 @@ TK_TYPE ParseListDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs,
 			SetParserCompileError(ar, PCE_EXPECTED_EXPRESSION);
 			return TK_NONE;
 		}
-#if 0
-		if (IsShort(iItemCount))
-			funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, iResultStack._iVar, iItemCount, iTempOffsetValue.ReadSlot(funs), false, true, iTempOffsetValue.IsShort());
-		else
-#endif
-		{
-			MaterializeValue(iTempOffsetValue, ar, funs);
-
-			int iTempOffsetKey = funs.AddStaticInt(iItemCount);
-			funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, iResultStack._iVar, iTempOffsetKey, iTempOffsetValue.ReadSlot(funs), false, false, iTempOffsetValue.IsShort());
-		}
+		MaterializeValue(iTempOffsetValue, ar, funs);
+		const int key = funs.AddStaticInt(iItemCount);
+		funs._cur->Push_OP(ar, NOP_CLT_MOV, iResultStack._iVar, key, iTempOffsetValue.ReadSlot(funs));
 		iItemCount++;
-
-		if (iTempOffsetValue.IsNone() == false)
-		{
-		}
 
 		if (tkType1 == TK_R_ARRAY)
 			break;
@@ -2695,18 +2555,11 @@ TK_TYPE ParseListDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs,
 	tkType1 = GetToken(ar, tk1);
 	ar.PushToken(tkType1, tk1);
 	if (iItemCount > 0)
-	{
-	//	iStaticString = funs.AddStaticString("resize");
 		funs._cur->GetOPPointer(off_cnt)->n2 = iItemCount;
-	}
-	else
-	{
-//		funs._cur->ClearLastOP();
-	}
 	return tkType1;
 }
 
-TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int iTableDeep = 0)
+TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
 	std::string tk1, tk2;
 	TK_TYPE tkType1, tkType2;
@@ -2770,7 +2623,7 @@ TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs
 			}
 			MaterializeValue(iTempOffsetValue, ar, funs);
 			const int key = iTempOffsetKey.ReadSlot(funs);
-			funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, iResultStack._iVar, key, iTempOffsetValue.ReadSlot(funs), false, iTempOffsetKey.IsShort(), iTempOffsetValue.IsShort());
+			funs._cur->Push_OP(ar, NOP_CLT_MOV, iResultStack._iVar, key, iTempOffsetValue.ReadSlot(funs));
 			tkType1 = tkType2;
 			iItemCount++;
 		}
@@ -2778,21 +2631,9 @@ TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs
 		{
 			iTempOffsetValue = iTempOffsetKey;
 			MaterializeValue(iTempOffsetValue, ar, funs);
-			++iCurArrayOffset;
-#if 0
-			if(IsShort(iCurArrayOffset))
-				funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, iResultStack._iVar, iCurArrayOffset, iTempOffsetValue.ReadSlot(funs), false, true, iTempOffsetValue.IsShort());
-			else
-#endif
-			{
-				iTempOffsetKey = funs.AddStaticInt(iCurArrayOffset);
-				funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, iResultStack._iVar, iTempOffsetKey._iVar, iTempOffsetValue.ReadSlot(funs), false, false, iTempOffsetValue.IsShort());
-			}
+			const int key = funs.AddStaticInt(++iCurArrayOffset);
+			funs._cur->Push_OP(ar, NOP_CLT_MOV, iResultStack._iVar, key, iTempOffsetValue.ReadSlot(funs));
 			iItemCount++;
-		}
-
-		if (iTempOffsetKey.IsNone() == false)
-		{
 		}
 
 		if (tkType1 == TK_R_MIDDLE)
@@ -2803,14 +2644,7 @@ TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs
 	tkType1 = GetToken(ar, tk1);
 	ar.PushToken(tkType1, tk1);
 	if (iItemCount > 0)
-	{
-		//iStaticString = funs.AddStaticString("reserve");
 		funs._cur->GetOPPointer(off_cnt)->n2 = iItemCount;
-	}
-	else
-	{
-		//funs._cur->ClearLastOP();
-	}
 	return tkType1;
 }
 
@@ -2826,13 +2660,7 @@ TK_TYPE ParseTable(SOperand& operand, CArchiveRdWC& ar, SFunctions& funs, SVars&
 		return TK_NONE;
 	}
 
-	/*if (op.IsArray())
-	{
-		operand = funs._cur->AllocLocalTempVar();
-		funs._cur->Push_TableRead(ar, op._iVar, op._iArrayIndex, operand._iVar);
-	}
-	else*/
-		operand = op;
+	operand = op;
 	return r;
 }
 
@@ -2928,35 +2756,20 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
         if (funs._cur->_code->Count() != keyCodeStart) SnapshotValue(key, ar, funs);
         else MaterializeValue(key, ar, funs);
         const int keySlot = key.ReadSlot(funs);
-        if (operand._assignedResult || (operand.IsArray() && operand._pathKeys.empty()))
+        if (!operand.IsArray())
         {
-            ResolveContainer(operand, ar, funs);
-            // 이 임시는 지금까지 고른 값(다음 선택자의 소유자)을 담는다. 그 저장형은 앞 선택자가 정해 두었다.
-            SOperand child(funs._cur->AllocLocalTempVar(operand._storage));
-            child._container.owner = operand._iVar;
-            child._container.key = operand._iArrayIndex;
-            if (operand._assignedResult)
-            {
-                ReadElement(operand, child._iVar, ar, funs);
-                child._container.loaded = true;
-            }
-            operand = child;
-            operand._iArrayIndex = keySlot;
+            MaterializeValue(operand, ar, funs);
+            operand._pathRoot = operand._iVar;
         }
         else
         {
-            if (!operand.IsArray())
-            {
-                MaterializeValue(operand, ar, funs);
-                operand._pathRoot = operand._iVar;
-            }
-            else operand._pathOwners.push_back(funs._cur->AllocLocalTempVar(operand._storage));
-            operand._pathKeys.push_back(keySlot);
-            operand._pathResolved = false;
-            operand._iArrayIndex = keySlot;
-            if (!operand._pathOwners.empty()) operand._iVar = operand._pathOwners.back();
+            operand._pathOwners.push_back(funs._cur->AllocLocalTempVar(operand._storage));
+            operand._iVar = operand._pathOwners.back();
         }
-        operand._operandType = key.IsShort() ? Data_TS : Data_TR;
+        operand._pathKeys.push_back(keySlot);
+        operand._pathResolved = false;
+        operand._iArrayIndex = keySlot;
+        operand._operandType = Data_Value;
 		operand._storage = selectedStorage;
 		lastSelectorWasDot = type == TK_DOT;
 	}
@@ -4420,7 +4233,6 @@ static bool EmitCoreLegacySource(const NeoCore::IRNode& node, SOperand& result,
     { SetCompileError(ar, "invalid typed IR fragment encoding"); return false; }
     fragment._allowGlobalInitLogic = ar._allowGlobalInitLogic;
     fragment._debug = ar._debug;
-    fragment._iTableDeep = ar._iTableDeep;
     fragment._parserDepth = ar._parserDepth;
     fragment.m_sSourceName = ar.m_sSourceName;
     fragment.m_sModuleName = ar.m_sModuleName;
@@ -4624,7 +4436,7 @@ static bool EmitCoreIRListLiteral(const NeoCore::IRNode& node, SOperand& result,
         if (!EmitCoreIRNode(node.inputs[i], value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
         const int indexSlot = funs.AddStaticInt(i);
-        funs._cur->Push_Table_MASMDP(ar, NOP_CLT_MOV, result._iVar, indexSlot, value.ReadSlot(funs), false, false, value.IsShort());
+        funs._cur->Push_OP(ar, NOP_CLT_MOV, result._iVar, indexSlot, value.ReadSlot(funs));
         funs._cur->RestoreTemps(savedTemps);
     }
     return true;
@@ -4668,7 +4480,7 @@ static bool EmitCoreIRConditional(const NeoCore::IRNode& node, SOperand& result,
         MaterializeValue(value, ar, funs);
         // 가지의 값이 목적지 변수 자신이면(`x = c ? y : x`) 옮길 것이 없다.
         if ((value.IsArray() || value._iVar != selected) && !TryPushImmediate(ar, funs, selected, value, node.source.line))
-            funs._cur->Push_OP2(ar, NOP_MOV, selected, value.ReadSlot(funs), value.IsShort(), node.source.line);
+            funs._cur->Push_OP2(ar, NOP_MOV, selected, value.ReadSlot(funs), false, node.source.line);
         // 이 가지에서 결과 임시에 쓰는 마지막 명령. 방금 낸 복사·즉값이거나 목적지가 접힌 생산 명령이다.
         writers[branch - 1] = -1;
         if (funs._cur->_iLastOPOffset >= 0 &&
@@ -4911,13 +4723,13 @@ static bool ParseCoreIRReturn(const std::string& name, CArchiveRdWC& ar, SFuncti
     if (GetToken(ar, token) != TK_SEMICOLON)
     { SetParserCompileError(ar, PCE_INVALID_RETURN_STATEMENT); return false; }
     if (statement.valueIndex == static_cast<std::size_t>(-1))
-        funs._cur->Push_RETURN(ar, 0, true, statement.source.line);
+        funs._cur->Push_RETURN(ar, 0, statement.source.line);
     else
     {
         SOperand value;
         if (!EmitCoreIRNode(statement.valueIndex, value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
-        funs._cur->Push_RETURN(ar, value.ReadSlot(funs), value.IsShort(), statement.source.line);
+        funs._cur->Push_RETURN(ar, value.ReadSlot(funs), statement.source.line);
     }
     return true;
 }
@@ -5075,7 +4887,7 @@ static bool ParseUnaryOperand(SOperand& operand, TK_TYPE prefix, CArchiveRdWC& a
             return false;
         }
         if (operand.IsArray())
-            WriteElement(operand, RejectLegacyArithmetic(ar), funs.AddStaticInt(1), false, ar, funs);
+            WriteElement(operand, RejectLegacyArithmetic(ar), funs.AddStaticInt(1), ar, funs);
         else funs._cur->Push_OP1(ar, RejectLegacyArithmetic(ar), operand._iVar);
     }
     else if (type == TK_L_SMALL)
@@ -5125,7 +4937,7 @@ static bool ParseUnaryOperand(SOperand& operand, TK_TYPE prefix, CArchiveRdWC& a
         const int old = funs._cur->AllocLocalTempVar();
         ReadElement(operand, old, ar, funs);
         if (operand.IsArray())
-            WriteElement(operand, RejectLegacyArithmetic(ar), funs.AddStaticInt(1), false, ar, funs);
+            WriteElement(operand, RejectLegacyArithmetic(ar), funs.AddStaticInt(1), ar, funs);
         else
             funs._cur->Push_OP1(ar, RejectLegacyArithmetic(ar), operand._iVar);
         operand = SOperand(old);
@@ -5500,15 +5312,14 @@ static bool ScanCallArguments(CArchiveRdWC& ar, std::vector<int>& argEffects)
     if (!scan.complete) { argEffects.clear(); return false; }
     return true;
 }
-TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool bAllowVarDef,
-	TK_TYPE tkEnd1, TK_TYPE tkEnd2, TK_TYPE tkEnd3, TK_TYPE tkEnd4, std::vector<SJumpValue>* pContinueJumps, TK_TYPE tkEnd5, TK_TYPE tkEnd6)
+static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars,
+	TK_TYPE tkEnd1, TK_TYPE tkEnd2, TK_TYPE tkEnd3, TK_TYPE tkEnd4, TK_TYPE tkEnd5, TK_TYPE tkEnd6)
 {
 	ParserDepthGuard depth(ar);
 	std::string tk1, tk2;
 	TK_TYPE tkType1, tkType2;
 	TK_TYPE r = TK_NONE;
 
-	SOperand iCurrentStack = INVALID_ERROR_PARSEJOB;
 	SOperand iTempOffset;
 
 	std::vector<SOperand> operands;
@@ -5568,14 +5379,8 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 		}
 		if (op < NOP_VAR_CLEAR)
 		{
-			// FMOV2는 컬렉션과 키도 필요하다. 큰 함수 번호는 아래 일반 대입 경로에서 FMOV1로 먼저 읽는다.
-			if (b.IsFun() && op == NOP_MOV && (!a.IsArray() || b._iVar <= SHRT_MAX))
-			{
-				if (a.IsArray())
-					WriteElement(a, NOP_FMOV2, b._iVar, false, ar, funs);
-				else
-					funs._cur->Push_OP2(ar, NOP_FMOV1, a._iVar, b._iVar, false);
-			}
+			if (b.IsFun() && op == NOP_MOV && !a.IsArray())
+				funs._cur->Push_OP2(ar, NOP_FMOV1, a._iVar, b._iVar, false);
 			else if (op == NOP_MOV && !a.IsArray() && b.IsArray())
 				ReadElement(b, a._iVar, ar, funs); // retain READ-to-destination fusion
 			else if (op == NOP_MOV && !a.IsArray() && b.IsNullLiteral())
@@ -5584,10 +5389,10 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 			{
 				MaterializeValue(b, ar, funs); // complete the RHS before resolving the destination
 				if (a.IsArray())
-					WriteElement(a, op, b.ReadSlot(funs), b.IsShort(), ar, funs);
+					WriteElement(a, op, b.ReadSlot(funs), ar, funs);
 				else if (op != NOP_MOV || (!funs._cur->RetargetConditional(a._iVar, b._iVar) &&
 					!TryStoreCallResult(ar, funs, a._iVar, b) && !TryPushImmediate(ar, funs, a._iVar, b)))
-					funs._cur->Push_OP2(ar, op, a._iVar, b.ReadSlot(funs), b.IsShort());
+					funs._cur->Push_OP2(ar, op, a._iVar, b.ReadSlot(funs), false);
 			}
 		}
 		else
@@ -5605,7 +5410,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 			}
 			const int iTempOffset2 = funs._cur->AllocLocalTempVar(LegacyResultStorage(ar, op));
 			const int leftSlot = a.ReadSlot(funs);
-			funs._cur->Push_OP(ar, op, iTempOffset2, leftSlot, b.ReadSlot(funs), a.IsShort(), b.IsShort());
+			funs._cur->Push_OP(ar, op, iTempOffset2, leftSlot, b.ReadSlot(funs));
 			operands[iFindOffset] = iTempOffset2;
 		}
 		RemoveAt<SOperand>(operands, iFindOffset + 1);
@@ -5660,10 +5465,10 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 			if(iTempOffset.IsInvalidValue() == false)
 			{
 				MaterializeValue(iTempOffset, ar, funs);
-				funs._cur->Push_RETURN(ar, iTempOffset.ReadSlot(funs), iTempOffset.IsShort());
+				funs._cur->Push_RETURN(ar, iTempOffset.ReadSlot(funs));
 			}
 			else 
-				funs._cur->Push_RETURN(ar, 0, true);
+				funs._cur->Push_RETURN(ar, 0);
 			r = TK_SEMICOLON;
 			blEnd = true;
 			break;
@@ -5814,41 +5619,17 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 			break;
 		}
 		case TK_VAR:
-			if (bAllowVarDef)
-			{
-				if (false == ParseVarDef(ar, funs, vars, false, false))
-					return TK_NONE;
-				return TK_SEMICOLON; // ㅡㅡ;
-			}
-			else
-			{
-				SetParserCompileError(ar, PCE_VAR_DECLARATION_NOT_ALLOWED);
-				return TK_NONE;
-			}
-			break;
+			SetParserCompileError(ar, PCE_VAR_DECLARATION_NOT_ALLOWED);
+			return TK_NONE;
 		case TK_BREAK:
-			if(pJumps == NULL)
-			{
-				SetParserCompileError(ar, PCE_BREAK_OUTSIDE_LOOP);
-				return TK_NONE;
-			}
-			funs._cur->Push_JMP(ar, 0);
-			pJumps->push_back(SJumpValue(funs._cur->_code->Count()));
-			break;
+			SetParserCompileError(ar, PCE_BREAK_OUTSIDE_LOOP);
+			return TK_NONE;
 		case TK_CONTINUE:
-			if (pContinueJumps == NULL)
-			{
-				SetParserCompileError(ar, PCE_CONTINUE_OUTSIDE_LOOP);
-				return TK_NONE;
-			}
-			funs._cur->Push_JMP(ar, 0);
-			pContinueJumps->push_back(SJumpValue(funs._cur->_code->Count()));
-			break;
+			SetParserCompileError(ar, PCE_CONTINUE_OUTSIDE_LOOP);
+			return TK_NONE;
 		case TK_L_MIDDLE:
 			iTempOffset.Reset();
-			ar._iTableDeep++;
 			r = ParseTableDef(iTempOffset, ar, funs, vars);
-			ar._iTableDeep--;
 			// 실패를 무시하고 계속 진행하면 사유 없는 컴파일 실패로 이어진다.
 			if (r == TK_NONE)
 				return TK_NONE;
@@ -5858,9 +5639,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 			break;
 		case TK_L_ARRAY:
 			iTempOffset.Reset();
-			ar._iTableDeep++;
 			r = ParseListDef(iTempOffset, ar, funs, vars);
-			ar._iTableDeep--;
 			if (r == TK_NONE)
 				return TK_NONE;
 			if (!ParsePostfixSelectors(iTempOffset, ar, funs, vars)) return TK_NONE;
@@ -5932,14 +5711,13 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 				if (a.IsArray())
 				{
 					const int one = funs.AddStaticInt(1);
-					WriteElement(a, RejectLegacyArithmetic(ar), one, false, ar, funs);
+					WriteElement(a, RejectLegacyArithmetic(ar), one, ar, funs);
 					const int value = funs._cur->AllocLocalTempVar();
 					ReadElement(a, value, ar, funs);
 					a = SOperand(value);
 				}
 				else
 				{
-					a._operandType = Increment_Prefix;
 					funs._cur->Push_OP1(ar, RejectLegacyArithmetic(ar), a._iVar);
 				}
 
@@ -5954,8 +5732,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 					SetParserCompileError(ar, PCE_TEMP_VAR_UNSUPPORTED, tk1.c_str());
 					return TK_NONE;
 				}
-				if (a.IsConst() ||
-					(IsCompileConstant(a._iVar)))
+				if (IsCompileConstant(a._iVar))
 				{	// 상수 풀(리터럴/const) 증감 불가
 					SetParserCompileError(ar, PCE_INVALID_INCREMENT_TARGET, tk1.c_str());
 					return TK_NONE;
@@ -5969,7 +5746,7 @@ TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, std::vector<SJumpValue
 						ReadElement(a, iTempOffset2, ar, funs);
 					}
 					const int one = funs.AddStaticInt(1);
-					WriteElement(a, RejectLegacyArithmetic(ar), one, false, ar, funs);
+					WriteElement(a, RejectLegacyArithmetic(ar), one, ar, funs);
 				}
 				else
 				{
@@ -6293,8 +6070,8 @@ TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchive
 	for (;;)
 	{
 		operand.Reset();
-		endToken = ParseJob(bReqReturn, operand, NULL, ar, funs, vars, false,
-			tkEnd1, tkEnd2, tkEnd3, tkEnd4, NULL, TK_AND2, TK_OR2);
+		endToken = ParseJob(bReqReturn, operand, ar, funs, vars,
+			tkEnd1, tkEnd2, tkEnd3, tkEnd4, TK_AND2, TK_OR2);
 		if (endToken == TK_NONE)
 			return TK_NONE; // 에러는 ParseJob 이 설정 (TK_NONE 을 종결로 쓰는 곳도 EOF=오류 상황)
 
@@ -6545,14 +6322,9 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 
 	int iTryValue = -1;
-	if (Try_ParseIntNum(iTryValue, ar, funs, vars, TK_COMMA) != TK_NONE)
+	if (Try_ParseIntNum(iTryValue, ar, TK_COMMA) != TK_NONE)
 	{
-#if 0
-		if (IsShort(iTryValue))
-			funs._cur->Push_OP2(ar, NOP_MOV, i_Begin, iTryValue, true);
-		else
-#endif
-			funs._cur->Push_MOVI(ar, i_Begin, iTryValue);
+		funs._cur->Push_MOVI(ar, i_Begin, iTryValue);
 	}
 	else
 	{
@@ -6571,15 +6343,10 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	// end 값. 여기서 ')' 로 끝나면 step 이 생략된 형태다: for (var i in a, b)
 	TK_TYPE tkEndTerm;
 	iTryValue = -1;
-	tkEndTerm = Try_ParseIntNum(iTryValue, ar, funs, vars, TK_COMMA, TK_R_SMALL);
+	tkEndTerm = Try_ParseIntNum(iTryValue, ar, TK_COMMA, TK_R_SMALL);
 	if (tkEndTerm != TK_NONE)
 	{
-#if 0
-		if(IsShort(iTryValue))
-			funs._cur->Push_OP2(ar, NOP_MOV, i_End, iTryValue, true);
-		else
-#endif
-			funs._cur->Push_MOVI(ar, i_End, iTryValue);
+		funs._cur->Push_MOVI(ar, i_End, iTryValue);
 	}
 	else
 	{
@@ -6604,14 +6371,9 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	else
 	{
 		iTryValue = -1;
-		if (Try_ParseIntNum(iTryValue, ar, funs, vars, TK_COMMA, TK_R_SMALL) != TK_NONE)
+		if (Try_ParseIntNum(iTryValue, ar, TK_COMMA, TK_R_SMALL) != TK_NONE)
 		{
-#if 0
-			if (IsShort(iTryValue))
-				funs._cur->Push_OP2(ar, NOP_MOV, i_Step, iTryValue, true);
-			else
-#endif
-				funs._cur->Push_MOVI(ar, i_Step, iTryValue);
+			funs._cur->Push_MOVI(ar, i_Step, iTryValue);
 		}
 		else
 		{
@@ -6625,9 +6387,6 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			PushRangeBound(ar, funs, i_Step, iTempVar);
 		}
 	}
-
-
-	//funs._cur->Push_OP2(ar, NOP_MOV, iIterator1, i_Begin, false); // Cur_inter = Begin
 
 	funs._cur->Push_JMP(ar, 0); // for Check 위치로 JMP(일단은 위치만 확보)
 	SJumpValue jmp1(funs._cur->_code->Count());
@@ -6948,10 +6707,7 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		SetParserCompileError(ar, PCE_EXPECTED_EXPRESSION);
 		return false;
 	}
-	// 조건이 컨테이너 읽기(a[i]) 하나뿐이면 값을 꺼내야 한다. 그대로 점프에
-	// 넘기면 배열 객체 자체를 검사하게 되는데, VAR_ARRAY 는 IsTrue 가 늘 거짓이라
-	// while (bools[i]) 가 한 번도 참이 되지 않는다. 이 명령은 조건 코드 구간
-	// (Pos1~Pos2) 안에 들어가야 루프마다 다시 읽는다.
+	// 원소 하나가 조건이면 루프를 돌 때마다 컨테이너에서 값을 다시 읽는다.
 	MaterializeValue(iTempOffset, ar, funs);
 	// 마지막 명령과 합류점 정보가 유효할 때 비교나 부정을 분기와 합친다.
 	// 분기까지 조건과 함께 옮기고, 본문 길이가 정해지면 돌아갈 거리를 채운다.
@@ -7056,11 +6812,7 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 			return false;
 		}
 
-		// 조건이 컨테이너 읽기(a[i]) 하나뿐이면 값을 꺼내야 한다. 여기까지 오는
-		// 피연산자는 베이스 슬롯과 키를 따로 들고 있어서, 그대로 점프에 넘기면
-		// 배열 객체 자체를 검사하게 된다 - VAR_ARRAY 는 IsTrue 가 늘 거짓이라
-		// if (bools[i]) 가 한 번도 참이 되지 않았다. &&/|| 가 있는 조건은
-		// ParseShortCircuitLogic 안에서 이미 같은 처리를 한다.
+		// 단독 첨자 조건도 컨테이너가 아닌 원소 값을 검사한다.
 		MaterializeValue(iTempOffset, ar, funs);
 		SJumpValue jmp1;
 		SJumpValue jmp2;
@@ -7259,7 +7011,7 @@ bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport,
         ReadElement(value, slot, ar, funs);
     else if (!funs._cur->RetargetConditional(slot, value._iVar) &&
         !TryStoreCallResult(ar, funs, slot, value) && !TryPushImmediate(ar, funs, slot, value))
-        funs._cur->Push_OP2(ar, NOP_MOV, slot, value.ReadSlot(funs), value.IsShort());
+        funs._cur->Push_OP2(ar, NOP_MOV, slot, value.ReadSlot(funs), false);
     if (funs._cur->_debugBlock) funs._cur->_debugBlock->Declare(slot);
     return true;
 }
@@ -7611,15 +7363,8 @@ bool ParseSleep(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		return false;
 	}
 
-	if (operand.IsShort())
-		funs._cur->Push_OP2(ar, NOP_SLEEP, 0, operand.ReadSlot(funs), true);
-	else
-	{
-		// sleep(delays[0]) : 읽은 값을 넘겨야 한다. 컨테이너를 그대로 넘기면 런타임에
-		// invalid sleep value 로 죽는다.
-		MaterializeValue(operand, ar, funs);
-		funs._cur->Push_OP2(ar, NOP_SLEEP, 0, operand.ReadSlot(funs), false);
-	}
+	MaterializeValue(operand, ar, funs);
+	funs._cur->Push_OP2(ar, NOP_SLEEP, 0, operand.ReadSlot(funs), false);
 	return true;
 }
 
@@ -7891,7 +7636,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 			ar.PushToken(tkType1, tk1);
 
 			iTempOffset = INVALID_ERROR_PARSEJOB;
-			r = ParseJob(false, iTempOffset, NULL, ar, funs, vars);
+			r = ParseJob(false, iTempOffset, ar, funs, vars);
 			if (TK_SEMICOLON != r)
 			{
 				SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "';' after 'return'", tk1.c_str());
@@ -8011,10 +7756,9 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 		case TK_STRING_LITERAL:
 			ar.PushToken(tkType1, tk1);
 			iTempOffset = INVALID_ERROR_PARSEJOB;
-			r = ParseJob(false, iTempOffset, NULL, ar, funs, vars);
+			r = ParseJob(false, iTempOffset, ar, funs, vars);
 			if (TK_NONE == r)
 			{
-				//SetCompileError(ar, "Error (%d, %d): ", ar.CurLine(), ar.CurCol());
 				return false;
 			}
 			break;
@@ -8059,7 +7803,6 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 		default:
 			SetParserCompileError(ar, PCE_UNEXPECTED_TOKEN, tk1.c_str(), funs.GetCurFunName().c_str());
 			return false;
-			break;
 		}
 
 		// 모든 경로가 반환한 뒤의 도달 불가능한 문장은 반환 판정을 취소하지 않는다.
@@ -8394,7 +8137,7 @@ bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool add
 	if (addOPFunEnd && (!bodyAlwaysReturns || !endsWithReturn || funs._cur->_jumpTargetOffsets.count(bodyEnd) != 0))
 	{
 		// 전역 코드 뒤에는 람다 도우미가 올 수 있어 파일 끝의 줄은 전역 반환 위치가 아니다.
-		funs._cur->Push_RETURN(ar, 0, true, global ? 0 : -1);
+		funs._cur->Push_RETURN(ar, 0, global ? 0 : -1);
 		// 닫는 중괄호의 암묵적 반환은 본문 블록이 끝난 뒤에 생성된다. 디버거가 그 명령에 멈췄을 때도
 		// 본문에서 선언한 지역 변수가 보이도록, 본문 블록 끝에서 닫힌 범위를 반환 명령 뒤까지 늘린다.
 		// 안쪽 블록의 변수는 깊이가 달라 늘어나지 않는다.
@@ -8734,52 +8477,4 @@ bool	NeoVMSystem::Shutdown()
 	return true;
 }
 
-CNeoVM* NeoVMSystem::CompileAndLoadVM(const NeoCompilerParam& param, const NeoLoadVMParam* vparam)
-{
-	if (vparam == nullptr || vparam->execPool == nullptr)
-	{
-		if (param.err != nullptr)
-			*param.err = "NeoExecContextPool is required.\n";
-		if (param.putASM && param.err != nullptr)
-			printf("%s", (ANSI_COLOR_RED + *(param.err) + ANSI_RESET_ALL).c_str());
-		return NULL;
-	}
-
-	CNArchive arCode;
-
-	if (false == Compile(arCode, param))
-	{
-		if(param.putASM && param.err != nullptr)
-			printf("%s", (ANSI_COLOR_RED + *(param.err) + ANSI_RESET_ALL).c_str());
-		return NULL;
-	}
-
-	//if(putASM)
-	//	SetCompileError(ar, "Comile Success. Code : %d bytes !!\n\n", arCode.GetBufferOffset());
-
-	CNeoVM* pVM = NeoVMSystem::CreateVM();
-	// (실행 스택은 더 이상 워커가 소유하지 않으므로 iStackSize 로 크기를 주지 않는다.)
-	if (pVM->LoadVM(vparam, arCode.GetData(), arCode.GetBufferOffset()) == NULL)
-	{
-		NeoVMSystem::ReleaseVM(pVM);
-		return NULL;
-	}
-
-	if(param.putASM)
-		printf(ANSI_COLOR_GREEN "Compile Success. Code : %d bytes !!" ANSI_RESET_ALL "\n", pVM->GetBytesSize());
-
-	return pVM;
-}
-CNeoVM* NeoVMSystem::CompileAndLoadRunVM(const NeoCompilerParam& param, const NeoLoadVMParam* vparam)
-{
-	auto pVM = CompileAndLoadVM(param, vparam);
-
-	if(pVM == nullptr)
-		return nullptr;
-
-	std::vector<BoundaryValue> args;
-	static_cast<INeoVMWorker*>(pVM->GetMainWorker())->ExecuteTop(0, args);
-
-	return pVM;
-}
 };

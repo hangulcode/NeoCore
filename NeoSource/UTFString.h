@@ -1,4 +1,4 @@
-#pragma once
+﻿#pragma once
 
 #include "NeoArchive.h"
 
@@ -349,36 +349,6 @@ public:
 		if (!DecodeUTF8CodePoint(bytes, length, iIndex, codePoint))
 			iIndex = start + 1;
 		return utf8Str.substr(static_cast<size_t>(start), static_cast<size_t>(iIndex - start));
-	}
-
-	static int ASCII_UNICODE(const char* ascii, int length, std::u16string& str)
-	{
-		if (ascii == nullptr)
-			return length == 0 ? 0 : -1;
-		if (length < 0)
-			length = static_cast<int>(strlen(ascii));
-
-		str.clear();
-		for (int i = 0; i < length; ++i)
-			str.push_back(static_cast<char16_t>(static_cast<u8>(ascii[i])));
-		return static_cast<int>(str.size());
-	}
-
-	static int UNICODE_ASCII(const char16_t* utf16, int length, std::string& str)
-	{
-		if (utf16 == nullptr)
-			return length == 0 ? 0 : -1;
-		if (length < 0)
-			length = static_cast<int>(std::char_traits<char16_t>::length(utf16));
-
-		str.clear();
-		for (int i = 0; i < length; ++i)
-		{
-			const u16 value = static_cast<u16>(utf16[i]);
-			if (value <= 0xFF)
-				str.push_back(static_cast<char>(value));
-		}
-		return static_cast<int>(str.size());
 	}
 };
 

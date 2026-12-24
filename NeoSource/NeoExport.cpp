@@ -16,7 +16,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 enum EExportCompileError
 {
 	ECE_INVALID_OPCODE,
-	ECE_INVALID_YIELD_SUBTYPE,
 	ECE_FUNCTION_COUNT_MISMATCH,
 	ECE_INVALID_VARIABLE_TYPE,
 	ECE_COUNT,
@@ -25,7 +24,6 @@ enum EExportCompileError
 static const char* g_sExportCompileErrors[ECE_COUNT] =
 {
 	"Invalid opcode while writing bytecode (%d)",
-	"Invalid yield subtype while disassembling bytecode (%d)",
 	"Function count mismatch while writing bytecode",
 	"Invalid variable type while writing bytecode (%d)",
 };
@@ -121,12 +119,14 @@ static void CollectFrameGroups(SFunctions& funs, SFunctionInfo& fi, std::vector<
 				const auto& access = funs._rowListAccesses.at(v.n3);
 				Use(access.row); Use(access.item);
 			}
-			else if (v.op != NOP_FMOV2) Use(v.n3);
+			else Use(v.n3);
 		}
-		const int closureId = v.op == NOP_FMOV1 ? v.n2 : v.op == NOP_FMOV2 ? v.n3 : -1;
-		const auto closure = funs._funIDs.find(closureId);
-		if (closure != funs._funIDs.end())
-			for (const SClosureCapture& capture : closure->second->_captures) Use(capture._sourceSlot);
+		if (v.op == NOP_FMOV1)
+		{
+			const auto closure = funs._funIDs.find(v.n2);
+			if (closure != funs._funIDs.end())
+				for (const SClosureCapture& capture : closure->second->_captures) Use(capture._sourceSlot);
+		}
 		if (v.op == NOP_JMP_FOR)
 		{
 			if (v.n2 > 0 && v.n2 < COMPILE_LOCALTMP_VAR_BEGIN) AddGroup(v.n2, 4);
@@ -274,10 +274,6 @@ static SlotType ConstantStorage(const BoundaryValue& value)
 #include "NeoStorageCompiler.inl"
 #include "NeoExtendedOperands.inl"
 
-// 내보내기가 종류를 정하지 못해 범용 복사를 남긴 명령 수. 테스트와 진단이 읽는다.
-static int g_exportGenericCopies = 0;
-int ExportGenericCopyCount() { return g_exportGenericCopies; }
-
 void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionInfo& fi, SVars& vars, std::map<int, SFunctionTableForWriter>& funPos, const FrameLayout& layout)
 {
 
@@ -366,8 +362,7 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 		u8 argFlag = v.argFlag;
 		while (nextCall < callOrder.size() && fi._calls[callOrder[nextCall]].prepareOffset <= opOffset) activeCall = &fi._calls[callOrder[nextCall++]];
 		// 종류는 명령 번호를 바꾸기 전의 컴파일 번호로 찾는다.
-		const bool immediateMove = IsImmediateMove(v);
-		const bool slotMove = v.op == NOP_MOV && !immediateMove;
+		const bool slotMove = v.op == NOP_MOV && !IsImmediateMove(v);
 		const SlotKind destinationKind = KindOf(v.n1);
 		const SlotKind sourceKind = slotMove ? KindOf(v.n2) : SlotKind::Boxed;
 		// 호출 창에서 꺼내는 MOV 는 결과(0번)이거나 Out 인자다. 런타임이 그 슬롯을 놓지 않으므로 소유권째 가져온다.
@@ -439,9 +434,8 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			break;
 
 		case NOP_FMOV1:
-		case NOP_FMOV2:
 		{
-			const int id = v.op == NOP_FMOV1 ? v.n2 : v.n3;
+			const int id = v.n2;
 			const SFunctionInfo* child = funs.FindFun(id);
 			if (child && !child->_captures.empty())
 			{
@@ -450,8 +444,6 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 					saved[i].first = static_cast<short>(PermuteFrameSlot(&layout, child->_captures[i]._sourceSlot));
 			}
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-			if (v.op == NOP_FMOV2)
-				argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			break;
 		}
 
@@ -520,11 +512,6 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 			argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
 			break;
 		}
-		case NOP_CLT_WRITE_REF:
-            argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 1, &layout);
-            argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 2, &layout);
-            argFlag |= ChangeIndex(staticCount, localCount, curFunStatkSize, v, 3, &layout);
-            break;
 		case NOP_ROW_LOAD:
 		case NOP_ROW_STORE:
 		case NOP_ROW_UPDATE:
@@ -560,9 +547,6 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
             }
             v.n1 = plan.first->second;
         }
-			break;
-		case NOP_NONE:
-			// 피연산자가 없는 빈 명령. 파서는 내지 않지만 로더와 디스어셈블러가 받아들이므로 그대로 쓴다.
 			break;
 		case NOP_ERROR:
 			break;
@@ -610,18 +594,10 @@ void WriteFun(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SFunctionIn
 				if (sourceIsCallResult && PolicyOwns(destinationPolicy)) v.argFlag |= NEOS_OP_MODIFIER;
 			}
 			else
-			{
 				v.argFlag = static_cast<u8>((v.argFlag & ~NEOS_OP_SUB_MASK) | MOV_SUB_BOXED);
-				++g_exportGenericCopies;
-			}
-		}
-		else if (immediateMove)
-		{
-			if (destinationPolicy != StoragePolicy::Payload) ++g_exportGenericCopies;
 		}
 		else if (v.op == NOP_LOADK || v.op == NOP_LOADG || v.op == NOP_STOREG || v.op == NOP_VAR_CLEAR)
 		{
-			if (destinationPolicy == StoragePolicy::Boxed) ++g_exportGenericCopies;
 			v.argFlag = static_cast<u8>((v.argFlag & ~NEOS_OP_SUB_MASK) | static_cast<u8>(destinationPolicy));
 		}
 		ar << v.Encode();
@@ -782,7 +758,7 @@ std::string JumpMark(std::map<int, int>& sJumpMark, int opIndex)
 }
 
 
-void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFunctionInfo& fi, SVars& vars,
+void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFunctionInfo& fi,
 	const SNeoVMHeader& header, STempDebug& td)
 {
 	OutAsm("\n");
@@ -930,7 +906,7 @@ static void WriteRangeJumps(CNArchive& ar, const SFunctions& funs)
 	}
 }
 
-static void WriteDebugVarNames(CNArchive& ar, SFunctions& funs, SVars& vars, int staticVarCount)
+static void WriteDebugVarNames(CNArchive& ar, SFunctions& funs, SVars& vars)
 {
 	const u32 magic = 0x4E445642; // NDVB
 	ar << magic;
@@ -1152,7 +1128,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 			std::vector<debug_info>().swap(fi->bodyLines);
 		}
 		header.m_iDebugCount += 2;
-		WriteDebugVarNames(ar, funs, vars, header._iStaticVarCount);
+		WriteDebugVarNames(ar, funs, vars);
 	}
 	WriteFunctionNames(ar, funs, header.m_iDebugCount != 0);
 
@@ -1388,12 +1364,11 @@ bool WriteLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SVars& var
 		td._globalVars.push_back((*it2).second);
 	}
 	// Main 함수 코드 저장
-	//WriteFunLog(arText, arw, funs, funs._cur, vars);
 	// Sub 함수 코드 저장
 	for (auto it = funs._funSequence.begin(); it != funs._funSequence.end(); it++)
 	{
 		SFunctionInfo& fi = *(*it);
-		WriteFunLog(arText, arw, funs, fi, vars, header, td);
+		WriteFunLog(arText, arw, funs, fi, header, td);
 	}
 
 	//// 함수 포인터 저장

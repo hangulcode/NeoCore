@@ -13,13 +13,6 @@ namespace NeoScript
 
 struct NeoGlobalSymbolTable;
 
-#define FILE_UNICODE_HEADER_LE	u16(0xFEFF)
-#define FILE_UNICODE_HEADER_BE	u16(0xFFFE)
-#define FILE_UTF8_HEADER		u16(0xBBEF)
-
-#define FILE_UTF8_SUB			(u8)(0xBF)
-
-
 enum TK_TYPE
 {
 	TK_UNUSED,
@@ -153,7 +146,6 @@ public:
 	bool	_allowGlobalInitLogic = true;
 	bool	_debug = false;
 
-	int		_iTableDeep = 0;
 	int _parserDepth = 0;
 	// 한도 예외가 발생한 식 또는 문장의 시작 위치를 보존한다.
 	std::size_t m_expressionIndex = static_cast<std::size_t>(-1);

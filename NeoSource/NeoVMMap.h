@@ -42,12 +42,6 @@ inline bool IsMapNodeUsed(const MapNode& node)
 	return node.next != MAP_NODE_EMPTY;
 }
 
-struct MapSortInfo
-{
-	CNeoVMWorker*	_pN;
-	int				_compareFunction;
-};
-
 struct AllocBase
 {
 	int _refCount;

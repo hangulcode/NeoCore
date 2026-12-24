@@ -334,10 +334,9 @@ class StorageCompiler
             break;
         }
         case NOP_FMOV1:
-        case NOP_FMOV2:
         {
-            if (op.op == NOP_FMOV1) Bind(function, op.n1, Physical(SlotKind::Function));
-            SFunctionInfo* target = functions_.FindFun(op.op == NOP_FMOV1 ? op.n2 : op.n3);
+            Bind(function, op.n1, Physical(SlotKind::Function));
+            SFunctionInfo* target = functions_.FindFun(op.n2);
             if (target)
                 for (const SClosureCapture& capture : target->_captures)
                 {

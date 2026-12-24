@@ -44,8 +44,8 @@ Arithmetic and comparison families retain their statically checked input types.
 Arithmetic sub-operations select addition, subtraction, multiplication, division,
 remainder, bitwise operations, shifts or negation. Comparison sub-operations select
 equality, inequality and ordered relations; the modifier can negate the result
-without changing unordered floating-point behavior. Calls, chained writes and
-foreach reuse the modifier only within their own opcode contracts.
+without changing unordered floating-point behavior. Calls and foreach reuse the modifier within their own
+opcode contracts.
 
 For binary `I64_ARITH` and `F64_ARITH`, bit 4 selects an in-place update:
 `n1 op= n2`, with `n3` and its local flag zero. The arithmetic sub-operation is
@@ -389,8 +389,8 @@ helper failures to the user callsite. Enum type entries store member names
 and signed 64-bit codes. The five generic `NOP_TABLE_*` arithmetic-write
 instructions, their handlers and
 unused table-update helpers have been removed. Compound writes to collection elements
-emit a read, arithmetic operation and ordinary write. WREF pairs only with
-`CLT_MOV`. Vector compound RHS values round to float32 on storage, not before arithmetic.
+emit a read, arithmetic operation and ordinary write. Vector component writes use the typed vector operation and store the updated
+vector back into its owner. Vector compound RHS values round to float32 on storage, not before arithmetic.
 Out-of-range compound writes fail at the initial read and report a read-index
 error; the destination remains unchanged.
 The unused `NOP_AND3`, `NOP_OR3`, and `NOP_VERIFY_TYPE` instructions were also removed; active bitwise operators and range-loop conversions

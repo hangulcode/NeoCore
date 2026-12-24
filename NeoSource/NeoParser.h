@@ -745,15 +745,6 @@ struct SFunctionInfo
 		OpType optype = PrimaryOperation(op);
 		Emit(optype, OperationSubCode(op), r, a1, a2);
 	}
-	void	Push_OP(CArchiveRdWC& ar, OperationCode op, int r, int a1, int a2, bool b2, bool b3)
-	{
-		AddDebugData(ar);
-		_iLastOPOffset = _code->Count();
-
-		OpType optype = PrimaryOperation(op);
-
-		Emit(optype, OperationSubCode(op), r, a1, a2);
-	}
     // 숫자 payload만 오가는 직접 스크립트 호출은 창을 비울 필요도, 실행 중에 계획을 고를 필요도 없다.
     // 피호출자가 내장·익명 함수이거나 캡처가 있거나 인자·반환 종류가 payload가 아니면 PREPARE_CALL을 낸다.
     static bool CallWindowNeedsPrepare(const SFunctionInfo* callee, std::size_t argumentCount)
@@ -809,11 +800,11 @@ struct SFunctionInfo
 		OpType optype = PrimaryOperation(NOP_NATIVECALL);
 		Emit(optype, 0, index, args, res);
 	}
-	void	Push_OP2(CArchiveRdWC& ar, OperationCode op, int r, int s, bool b2, int iDebugLine = -1)
+	void	Push_OP2(CArchiveRdWC& ar, OperationCode op, int r, int s, bool keepSource, int iDebugLine = -1)
 	{
 		if (op == NOP_MOV)
 		{
-			if (b2 == false && IsTempVar(s))
+			if (!keepSource && IsTempVar(s))
 			{
 				if (IsRetargetableProducerOP(GetLastOP()))
 				{
@@ -878,50 +869,30 @@ struct SFunctionInfo
 		OpType optype = PrimaryOperation(op);
 		Emit(optype, OperationSubCode(op), r, 0, 0);
 	}
-	void	Push_OP0(CArchiveRdWC& ar, OperationCode op)
+	void	Push_RETURN(CArchiveRdWC& ar, int r, int debugLine = -1)
 	{
-		AddDebugData(ar);
-		_iLastOPOffset = _code->Count();
-
-		OpType optype = PrimaryOperation(op);
-		Emit(optype, OperationSubCode(op), 0, 0, 0);
-	}
-	void	Push_RETURN(CArchiveRdWC& ar, int r, bool b1, int debugLine = -1)
-	{
-		OpType optype = PrimaryOperation(NOP_RETURN);
-		if(b1 == false)
+		if (IsTempVar(r) && GetLastOP() == NOP_MOV)
 		{
-			OperationCode preOP = GetLastOP();
-			switch (preOP)
+			SCompileOperation* move = GetOPPointer(_iLastOPOffset);
+			// 점프 도착 지점의 MOV를 RET로 바꾸면 반환을 건너뛴다.
+			// 관찰 가능한 변수 대입도 남겨 두고 임시 슬롯만 합친다.
+			const bool isControlFlowJoin =
+				_jumpTargetOffsets.find(_code->Count()) != _jumpTargetOffsets.end();
+			if (move->n1 == r && !isControlFlowJoin)
 			{
-			case NOP_MOV:
-			{
-				SCompileOperation* move = GetOPPointer(_iLastOPOffset);
-				// 점프 도착 지점의 MOV를 RET로 바꾸면 반환을 건너뛴다.
-				// 관찰 가능한 변수 대입도 남겨 두고 임시 슬롯만 합친다.
-				const bool isControlFlowJoin =
-					_jumpTargetOffsets.find(_code->Count()) != _jumpTargetOffsets.end();
-				if (move->n1 == r && IsTempVar(r) && isControlFlowJoin == false)
-				{
-                    move->op = NOP_RETURN;
-                    move->n1 = move->n2;
-                    move->n2 = 0;
-                    move->argFlag = 0;
-                    if (ar._debug && debugLine != -1)
-                        (*_pDebugData)[_iLastOPOffset] = DebugRecord(ar, debugLine);
-					return;
-				}
-				break;
-			}
-			default:
-				break;
+				move->op = NOP_RETURN;
+				move->n1 = move->n2;
+				move->n2 = 0;
+				move->argFlag = 0;
+				if (ar._debug && debugLine != -1)
+					(*_pDebugData)[_iLastOPOffset] = DebugRecord(ar, debugLine);
+				return;
 			}
 		}
 		AddDebugData(ar, debugLine);
 		_iLastOPOffset = _code->Count();
 
-
-		Emit(optype, 0, r, 0, 0);
+		Emit(NOP_RETURN, 0, r, 0, 0);
 	}
 	static int JumpDistance(int distance)
 	{
@@ -1032,37 +1003,6 @@ struct SFunctionInfo
 		alloc.n2 = count;
 		alloc.wide = true;
 		_code->Emit(alloc);
-	}
-	void	Push_Table_MASMDP(CArchiveRdWC& ar, OperationCode op, int nTable, int nArray, int nValue, bool b1, bool b2, bool b3)
-	{
-		// null 대입을 REMOVE로 바꾸지 않는다. 대상은 런타임에 목록일 수도 있다.
-		// CltInsert가 목록의 길이/인덱스를 보존하고, 표에 대해서만 키를 삭제한다.
-		AddDebugData(ar);
-		_iLastOPOffset = _code->Count();
-
-		OpType optype = PrimaryOperation(op == NOP_MOV ? NOP_CLT_MOV : op);
-		Emit(optype, OperationSubCode(op), nTable, nArray, nValue);
-	}
-	void Push_TableWriteRef(CArchiveRdWC& ar, int owner, int key,
-        int temp, int component, int value, bool loaded)
-    {
-        AddDebugData(ar);
-        _iLastOPOffset = _code->Count();
-        OpType type = PrimaryOperation(NOP_CLT_WRITE_REF);
-        Emit(type, loaded ? NEOS_OP_REF_LOADED : 0, owner, key, temp);
-        AddDebugData(ar);
-        _iLastOPOffset = _code->Count();
-        type = PrimaryOperation(NOP_CLT_MOV);
-        Emit(type, NEOS_OP_REF_WRITE, temp, component, value);
-    }
-	void	Push_TableRead(CArchiveRdWC& ar, int nTable, int nArray, int nValue, bool b2, OperationCode op = NOP_CLT_READ) // value = table[nArray]
-	{
-		AddDebugData(ar);
-		_iLastOPOffset = _code->Count();
-
-		OpType optype = PrimaryOperation(op);
-
-		Emit(optype, OperationSubCode(op), nTable, nArray, nValue);
 	}
 	void	Push_ToType(CArchiveRdWC& ar, OperationCode op, int r, int s, int line = -1)
 	{
@@ -1341,36 +1281,10 @@ struct SFunctions
 		cached = (int)_staticVars.size() - 1;
 		return idx;
 	}
-	int	AddStaticFunction(int iIndex)
-	{
-		for (int i = (int)_staticVars.size() - 1; i >= 0; i--)
-		{
-			BoundaryValue& v2 = _staticVars[i];
-			if (VAR_FUN == v2.GetType())
-			{
-				//if (b == v2._bl)
-				//	return StaticCompileIndex(i);
-			}
-		}
-		const int idx = NextStaticIndex();
-		BoundaryValue v;
-		v.SetType(VAR_FUN);
-		v._fun_index = iIndex;
-
-		_staticVars.push_back(v);
-		return idx;
-	}
 };
 
 #define ANSI_RESET_ALL          "\x1b[0m"
 
-#define ANSI_COLOR_BLACK        "\x1b[30m"
-#define ANSI_COLOR_RED          "\x1b[31m"
-#define ANSI_COLOR_GREEN        "\x1b[32m"
 #define ANSI_COLOR_YELLOW       "\x1b[33m"
-#define ANSI_COLOR_BLUE         "\x1b[34m"
-#define ANSI_COLOR_MAGENTA      "\x1b[35m"
-#define ANSI_COLOR_CYAN         "\x1b[36m"
-#define ANSI_COLOR_WHITE        "\x1b[37m"
 
 };

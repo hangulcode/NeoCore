@@ -8,12 +8,6 @@
 // (MSVC 는 LTCG 가 TU 경계를 넘어 찾아줘서 가려졌고, g++/ld 에서 undefined reference 로 드러났다)
 // 그래서 이 파일은 NeoVMWorker.h 끝에서 include 한다.
 
-NEOS_FORCEINLINE float& INeoVMWorker::WritableVectorComponent(ValueRef d, int index)
-{
-    assert(index >= 0 && index < d.VectorComponentCount());
-    return d.Data()[index / 2]._vecXY[index % 2];
-}
-
 // 모든 성분을 값 인자로 받은 뒤 쓰므로 목적지와 입력이 같아도 안전하다.
 NEOS_FORCEINLINE void INeoVMWorker::StoreVector(ValueRef d, int count, float x, float y, float z, float w)
 {
@@ -65,8 +59,7 @@ NEOS_FORCEINLINE bool INeoVMWorker::Var_ReleaseArrayFast(ValueRef d)
 	return true;
 }
 
-// 호출자가 alloc 여부로 이미 분기한 자리용. Move/MoveTake/MoveI/MoveF 는 IsAllocType 이
-// 참인 가지에서만 해제하므로, Var_Release 로 들어가면 같은 비교를 한 번 더 한다.
+// 호출자가 할당 타입임을 확인한 경우에는 Var_Release의 타입 검사를 반복하지 않는다.
 NEOS_FORCEINLINE void INeoVMWorker::Var_ReleaseAlloc(ValueRef d)
 {
 	const VAR_TYPE type = d.GetType();
@@ -106,17 +99,6 @@ NEOS_FORCEINLINE void INeoVMWorker::Var_SetFloat(ValueRef d, NS_FLOAT v)
 	d.SetType(VAR_FLOAT);
 	d->_float = v;
 }
-NEOS_FORCEINLINE void INeoVMWorker::Var_SetNone(ValueRef d)
-{
-	if (d.GetType() != VAR_NONE)
-	{
-		if (d.IsAllocType())
-			Var_Release(d);
-
-		d.ClearType();
-	}
-}
-
 NEOS_FORCEINLINE void INeoVMWorker::Var_SetBool(ValueRef d, bool v)
 {
 	if (d.IsAllocType())
@@ -124,13 +106,6 @@ NEOS_FORCEINLINE void INeoVMWorker::Var_SetBool(ValueRef d, bool v)
 
 	d.SetType(VAR_BOOL);
 	d->_bl = v;
-}
-NEOS_FORCEINLINE void INeoVMWorker::Var_SetFun(ValueRef d, int fun_index)
-{
-	if (d.IsAllocType())
-		Var_Release(d);
-
-	d.SetFunctionIndex(fun_index);
 }
 inline void INeoVMWorker::Var_SetCoroutine(ValueRef d, CoroutineInfo* p)
 {
@@ -201,64 +176,3 @@ inline void INeoVMWorker::Var_SetAsync(ValueRef d, AsyncInfo* p)
 	d->_async = p;
 	++p->_refCount;
 }
-
-inline bool INeoVMWorker::GetArg_StlString(int idx, std::string& r)
-{
-	ValueRef p = GetStackVar(idx);
-	if (p == nullptr) return false;
-	switch (p.GetType())
-	{
-	case VAR_STRING:
-		r = p->_str->_str;
-		return true;
-	default:
-		break;
-	}
-	return false;
-}
-inline bool INeoVMWorker::GetArg_Int(int idx, NS_INT& r)
-{
-	ValueRef p = GetStackVar(idx);
-	if (p == nullptr) return false;
-	switch (p.GetType())
-	{
-	case VAR_INT:
-		r = p->_int;
-		return true;
-	case VAR_FLOAT:
-		r = (int)p->_float;
-		return true;
-	default:
-		break;
-	}
-	return false;
-}
-inline bool INeoVMWorker::GetArg_Float(int idx, NS_FLOAT& r)
-{
-	ValueRef p = GetStackVar(idx);
-	if (p == nullptr) return false;
-	switch (p.GetType())
-	{
-	case VAR_INT:
-		r = (NS_FLOAT)p->_int;
-		return true;
-	case VAR_FLOAT:
-		r = (NS_FLOAT)p->_float;
-		return true;
-	default:
-		break;
-	}
-	return false;
-}
-inline bool INeoVMWorker::GetArg_Bool(int idx, bool& r)
-{
-	ValueRef p = GetStackVar(idx);
-	if (p == nullptr) return false;
-	if (p.GetType() == VAR_BOOL)
-	{
-		r = p->_bl;
-		return true;
-	}
-	return false;
-}
-

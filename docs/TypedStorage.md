@@ -473,13 +473,16 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   bodies: as join points their fast paths picked up register reloads for the
   worst incoming path.
 - Keep the final three entries of `eNOperation` in the order `NOP_NONE`,
-  `NOP_ERROR`, `NOP_MAX`. The first two are image instructions. The last
-  denotes the count and is never dispatched. Only the half-open interval
+  `NOP_ERROR`, `NOP_MAX`. `NOP_NONE` marks the absence of an operation.
+  Only `NOP_ERROR` is an image instruction. `NOP_MAX` bounds the table.
+  The half-open interval
   `[NOP_RT_BEGIN, NOP_NONE)` is reserved for runtime specializations.
   Add image operations before this interval and runtime variants inside it.
   Keep switch cases in numeric order after macro expansion, with
-  `default` last. Moving either image instruction changes its encoded byte,
-  so update the image version when changing the runtime opcode count too.
+  `default` last. Moving `NOP_ERROR` changes its encoded byte, so update
+  the image version when changing the runtime opcode count too.
+  Opcode numbers 21 and 35 remain reserved in 0183. The loader rejects these
+  numbers, executable `NOP_NONE` and the obsolete collection write modifier.
 - Version 0183 adds extended global access, records global types in slot
   order and lets repeated calls share a 16-bit preparation plan index.
   The code length and byte positions use unsigned 32-bit fields. VM call
@@ -488,8 +491,8 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
 - Version 0182 stores the 32-bit script function ID in n23 of CALL and
   FMOV1. Their destination is n1. The callee signature supplies the direct
   call's argument count. RETURN uses the active frame and reserves n2 as
-  zero. FMOV2 retains a collection, key and short function ID. Larger IDs
-  use FMOV1 followed by a collection write. Recompile cached 0181 images.
+  zero. Function values stored in a collection use FMOV1 followed by a
+  collection write. Recompile cached 0181 images.
 - Version 0181 records array formats and set keys once per declared type.
   The loader distinguishes 32-bit and 64-bit buffers even when their values
   occupy identical VM slots. The opcode numbers and outer container version

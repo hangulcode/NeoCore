@@ -211,7 +211,7 @@ bool IsRuntimeCall(OperationCode op)
 
 bool IsGenericAggregate(OperationCode op)
 {
-    return op == NOP_CLT_READ || op == NOP_CLT_MOV || op == NOP_CLT_WRITE_REF;
+    return op == NOP_CLT_READ || op == NOP_CLT_MOV;
 }
 
 // 원본 이미지의 다른 명령·슬롯 배치를 유지한 채 검증할 명령 하나만 바꾼다.
@@ -1078,6 +1078,13 @@ void Values(IRuntime& runtime, bool debug)
     Compare(runtime, "map<int,Quaternion> m={1:Quaternion(1,2,3,4)};export bool Probe(){float old=m[1].y++;"
         "float now=--m[1].x;return old==3&&now==1&&m[1].w==1&&m[1].y==4&&m[1].z==4;}",
         Bool(true), debug, "integer map quaternion component prefix and postfix");
+    Compare(runtime,
+        "int Named(){return 42;}"
+        "struct Record{fn()->int f;Vector3 v;};"
+        "export bool Probe(){list<Record> a=[Record(null,Vector3(1,2,3))];"
+        "a[0].f=Named;float result=(a[0].v.y=7.0);"
+        "return a[0].f()==42&&result==7.0&&a[0].v.y==7.0&&a[0].v.z==3.0;}",
+        Bool(true), debug, "function and vector writes preserve sibling fields of an indexed record");
     const char* copies =
         "Vector3 copy=positions[0];float stored=(positions[0].z=9.0);"
         "return stored==9&&alias[0].x==1&&alias[0].y==2&&alias[0].z==9"

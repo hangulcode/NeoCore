@@ -41,12 +41,6 @@ void		NeoVMSystem::ReleaseVM(CNeoVM* pVM)
 	delete pVM;
 }
 
-FunctionPtrNative NeoVMSystem::RegisterNative(Neo_NativeFunction func)
-{
-	FunctionPtrNative fun;
-	CNeoVMWorker::neo_pushcclosureNative(&fun, func);
-	return fun;
-}
 bool	NeoVMSystem::RegisterTableCallBack(ValueRef p, void* pUserData, Neo_NativeFunction func, Neo_NativeProperty property,
 	const void* identityType, const void* identityObject, const std::shared_ptr<void>& payloadOwner)
 {
@@ -64,56 +58,6 @@ bool	NeoVMSystem::RegisterTableCallBack(ValueRef p, void* pUserData, Neo_NativeF
 	return true;
 }
 
-//void NeoVMSystem::Var_AddRef(ValueRef d)
-//{
-//	switch (d.GetType())
-//	{
-//	case VAR_STRING:
-//		++d->_str->_refCount;
-//		break;
-//	case VAR_MAP:
-//		++d->_tbl->_refCount;
-//		break;
-//	case VAR_LIST:
-//		++d->_lst->_refCount;
-//		break;
-//	case VAR_SET:
-//		++d->_set->_refCount;
-//		break;
-//	case VAR_COROUTINE:
-//		++d->_cor->_refCount;
-//		break;
-//	case VAR_MODULE:
-//		++((CNeoVMWorker*)(d->_module))->_refCount;
-//		break;
-//	case VAR_ASYNC:
-//		++d->_async->_refCount;
-//		break;
-//	default:
-//		break;
-//	}
-//}
-//
-//void NeoVMSystem::Move_DestNoRelease(ValueRef v1, ValueRef v2)
-//{
-//	v1.SetType(v2.GetType());
-//	switch (v2.GetType())
-//	{
-//	case VAR_INT: v1->_int = v2->_int; break;
-//	case VAR_FLOAT: v1->_float = v2->_float; break;
-//	case VAR_BOOL: v1->_bl = v2->_bl; break;
-//	case VAR_NONE: break;
-//	case VAR_FUN: v1->_fun_index = v2->_fun_index; break;
-//	case VAR_FUN_NATIVE: v1->_funPtr = v2->_funPtr; break;
-//	case VAR_STRING: v1->_str = v2->_str; ++v1->_str->_refCount; break;
-//	case VAR_MAP: v1->_tbl = v2->_tbl; ++v1->_tbl->_refCount; break;
-//	case VAR_LIST: v1->_lst = v2->_lst; ++v1->_lst->_refCount; break;
-//	case VAR_SET: v1->_set = v2->_set; ++v1->_set->_refCount; break;
-//	case VAR_COROUTINE: v1->_cor = v2->_cor; ++v1->_cor->_refCount; break;
-//	case VAR_MODULE: v1->_module = v2->_module; ++((CNeoVMWorker*)(v1->_module))->_refCount; break;
-//	case VAR_ASYNC: v1->_async = v2->_async; ++v1->_async->_refCount; break;
-//	default: break;
-//	}
 //}
 void CNeoVM::Var_ReleaseInternal(ValueRef d)
 {
@@ -191,49 +135,10 @@ void CNeoVM::Var_ReleaseInternal(ValueRef d)
 	}
 	d.ClearType();
 }
-/// <summary>
-/// INeoVMWorker 
-/// </summary>
-/// <param name="d"></param>
-
-
-void INeoVMWorker::PushString(const char* p)
-{
-	std::string s(p);
-	BoundaryValue d;
-	d.SetType(VAR_STRING);
-	d._str = _pVM->StringAlloc(s);
-	++d._str->_refCount;
-	_args->push_back(d);
-}
-void INeoVMWorker::PushNeoFunction(NeoFunction v)
-{
-	BoundaryValue d;
-	if (v._fun_index >= 0 && v._pWorker == this)
-	{
-		d.SetType(VAR_FUN);
-		d._fun_index = v._fun_index;
-	}
-	else if (v._fun._func)
-	{
-		d.SetType(VAR_FUN_NATIVE);
-		d._funPtr = _pVM->FunctionPtrAlloc(&v._fun);
-	}
-	else
-		d.ClearType();
-	_args->push_back(d);
-}
 const char* INeoVMWorker::PopString(ValueRef V)
 {
 	if (V.GetType() == VAR_STRING)
 		return V->_str->_str.c_str();
-
-	return nullptr;
-}
-const std::string* INeoVMWorker::PopStlString(ValueRef V)
-{
-	if (V.GetType() == VAR_STRING)
-		return &V->_str->_str;
 
 	return nullptr;
 }
@@ -243,45 +148,11 @@ bool BoundaryValue::MapInsertFloat(const std::string& pKey, NS_FLOAT value)
 	if(_type != VAR_MAP) return false;
 	return _tbl->Insert(pKey, value);
 }
-bool BoundaryValue::MapFindFloat(const std::string& pKey, NS_FLOAT& value)
-{
-	if (_type != VAR_MAP) return false;
-	ValueRef p = _tbl->Find(pKey);
-	if (p == nullptr) return false;
-	if (p.GetType() == VAR_FLOAT) { value = p->_float; return true; }
-	if (p.GetType() == VAR_INT) { value = (NS_FLOAT)p->_int; return true; }
-	return false;
-}
-
 bool BoundaryValue::ListInsertFloat(int idx, NS_FLOAT value)
 {
 	if (_type != VAR_LIST) return false;
 	return _lst->SetValue(idx, value);
 }
-bool BoundaryValue::ListFindFloat(int idx, NS_FLOAT& value)
-{
-	if (_type != VAR_LIST) return false;
-	ValueRef p = _lst->GetValue(idx);
-	if(p == nullptr) return false;
-	if (p.GetType() == VAR_INT)
-	{
-		value = (NS_FLOAT)p->_int;
-		return true;
-	}
-	else if (p.GetType() == VAR_FLOAT)
-	{
-		value = p->_float;
-		return true;
-	}
-	return false;
-}
-bool BoundaryValue::SetListIndexer(VMHash<int>* pIndexer)
-{
-	if (_type != VAR_LIST) return false;
-	_lst->_pIndexer = pIndexer;
-	return true;
-}
-
 // ---- 벡터 값타입 Get/Set ----
 // Get: 벡터 값타입(VAR_VEC*) 전용. 리스트 폴백 없음 — 벡터 인자는 값타입이어야 한다.
 // 성공/실패 모두 요청한 성분까지만 쓴다 — 남는 레인은 호출자 몫이다.
@@ -639,7 +510,7 @@ void CNeoVM::Var_SetTable(ValueRef d, MapInfo* p)
 }
 
 
-CNeoVMWorker* CNeoVM::WorkerAlloc(int iStackSize)
+CNeoVMWorker* CNeoVM::WorkerAlloc()
 {
 	while (true)
 	{
@@ -652,7 +523,7 @@ CNeoVMWorker* CNeoVM::WorkerAlloc(int iStackSize)
 		}
 	}
 
-	std::unique_ptr<CNeoVMWorker> worker(new CNeoVMWorker(this, _dwLastIDVMWorker, iStackSize));
+	std::unique_ptr<CNeoVMWorker> worker(new CNeoVMWorker(this, _dwLastIDVMWorker));
 	CNeoVMWorker* p = worker.get();
 	_sVMWorkers.emplace(_dwLastIDVMWorker, p);
 	p->_refCount = 0;
@@ -678,15 +549,6 @@ void CNeoVM::FreeWorker(CNeoVMWorker *d)
 	++_objectStats.modules.destroyed;
 	delete d;
 }
-CNeoVMWorker* CNeoVM::FindWorker(int iModule)
-{
-	auto it = _sVMWorkers.find(iModule);
-	if (it == _sVMWorkers.end())
-		return nullptr;
-
-	return (*it).second;
-}
-
 void FrameProgramRelease::operator()(CNeoVMProgram* program) const
 {
 	program->Release();
@@ -1119,7 +981,6 @@ ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
 	pList->_layout = layout;
-	pList->_pIndexer = nullptr;
 	pList->InitInlineBucket();
 
 	try
@@ -2435,19 +2296,6 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 	return processedTotal ? processedTotal : 1;
 }
 
-FunctionPtr* CNeoVM::FunctionPtrAlloc(FunctionPtr* pOld)
-{
-	auto it = m_sCache_FunPtr.find(pOld->_func);
-	if (it != m_sCache_FunPtr.end())
-		return (*it).second;
-
-	FunctionPtr* pNew = new FunctionPtr();
-	*pNew = *pOld;
-	m_sCache_FunPtr[pNew->_func] = pNew;
-	return pNew;
-}
-
-
 static void threadFunction(CNeoVM* p)
 {
 	p->ThreadFunction();
@@ -2643,11 +2491,6 @@ CNeoVM::CNeoVM()
 //	InitLib();
 }
 
-u32 CNeoVM::GetBytesSize() const
-{
-	return _pMainWorker != nullptr ? _pMainWorker->GetBytesSize() : 0;
-}
-
 CNeoVM::~CNeoVM()
 {
 	// 이후의 Var_Release 는 VM 종료를 위한 부수 정리일 뿐이다. refcount가
@@ -2715,9 +2558,6 @@ CNeoVM::~CNeoVM()
 	// 남긴 intrusive 링크를 풀기 위해 한 번 더 비운다.
 	ClearCycleCandidates();
 
-	for (auto it = m_sCache_FunPtr.begin(); it != m_sCache_FunPtr.end(); it++)
-		delete (*it).second;
-	m_sCache_FunPtr.clear();
 	PublishAllocStats();
 	// 풀 페이지는 곧 멤버 소멸자가 free 한다. 지금 빼두지 않으면 이 VM 몫이 전역 집계에 영원히 남는다.
 	PublishNeoVMAllocStatValue(g_iNeoVMPoolBytes, m_sPublishedAllocStats.poolBytes, 0);
@@ -2744,23 +2584,7 @@ void CNeoVM::SetError(const char* msg, size_t size)
 	}
 }
 
-// 바이트 이미지 직접 로드 — 이 워커 전용 프로그램을 1회 만들고 소유권을 넘긴다.
-// 같은 스크립트를 여러 워커에 붙일 때는 CNeoVMProgram 을 캐시해 아래 오버로드를 쓴다.
-INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, void* pBuffer, int iSize, bool blMainWorker, bool init, int iStackSize)
-{
-	std::string err;
-	CNeoVMProgram* pProgram = CNeoVMProgram::Create(pBuffer, iSize, &err);
-	if (pProgram == nullptr)
-	{
-		SetError(err.data(), err.size());
-		return nullptr;
-	}
-
-	std::unique_ptr<CNeoVMProgram, FrameProgramRelease> program(pProgram);
-	return LoadVM(vparam, program.get(), blMainWorker, init, iStackSize);
-}
-
-INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool blMainWorker, bool init, int iStackSize)
+INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init)
 {
 	if (pProgram == nullptr)
 	{
@@ -2775,15 +2599,14 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgr
 		return nullptr;
 	}
 
-	CNeoVMWorker* pWorker = WorkerAlloc(iStackSize);
+	CNeoVMWorker* pWorker = WorkerAlloc();
 	try
 	{
-		if (!pWorker->Init(vparam, pProgram, iStackSize))
+		if (!pWorker->Init(vparam, pProgram))
 		{
 			FreeWorker(pWorker);
 			return nullptr;
 		}
-		if (blMainWorker && !_pMainWorker) _pMainWorker = pWorker;
 		if (init)
 		{
 			std::vector<BoundaryValue> args;
@@ -2807,10 +2630,7 @@ bool CNeoVM::ReleaseWorker(INeoVMWorker* worker)
 	auto it = _sVMWorkers.find(pWorker->GetWorkerID());
 	if (it == _sVMWorkers.end() || it->second != pWorker)
 		return false;
-	const bool isMainWorker = (pWorker == _pMainWorker);
 	FreeWorker(pWorker);
-	if (isMainWorker)
-		_pMainWorker = nullptr;
 	PublishAllocStats();
 	return true;
 }

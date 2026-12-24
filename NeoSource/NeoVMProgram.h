@@ -428,7 +428,6 @@ public:
 	std::map<int, std::string>	debugGlobalNames;                // 전역 슬롯 → 이름
 	std::map<int, std::string>	debugFunctionNames;              // 함수 ID → 이름
 
-	u32							byteSize = 0;      // 원본 이미지 바이트 수
 
 	// 실패 시 nullptr. err 이 있으면 사유를 담는다. 반환된 프로그램의 refCount 는 1.
 	static CNeoVMProgram* Create(const void* pBuffer, std::size_t iSize, std::string* err = nullptr);
@@ -452,7 +451,6 @@ public:
 	{ return slot <= -2 && slot >= -header._iGlobalVarCount - 1; }
 	NEOS_FORCEINLINE bool IsGlobalOperand(int slot) const
 	{ return IsGlobalVariable(slot) || (slot >= 0 && slot < header._iStaticVarCount); }
-	NEOS_FORCEINLINE int GetGlobalSlotCount() const { return header._iStaticVarCount + header._iGlobalVarCount + 1; }
 
 	int FunctionIndexAt(int opIndex) const;
 	int FindFunction(const std::string& name) const
@@ -531,7 +529,7 @@ struct DebugInstructionFormatContext
 	// 함수 ID -> 이름. 컴파일 타임이 두 가지 표기를 쓰고 있어(전체이름 vs 짧은 이름)
 	// 출력을 그대로 보존하려고 둘로 나눠 둔다. 런타임은 같은 것을 넣어도 된다.
 	std::function<std::string(int)> functionFull;    // NOP_CALL 용
-	std::function<std::string(int)> functionShort;   // NOP_FMOV1/FMOV2 용
+	std::function<std::string(int)> functionShort;   // NOP_FMOV1 용
 	// 점프 대상 op 인덱스 -> " 'go_3'" 같은 라벨. 라벨이 없으면 빈 문자열.
 	std::function<std::string(int)> jumpLabel;
 };

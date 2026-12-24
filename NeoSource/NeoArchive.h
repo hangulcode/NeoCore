@@ -54,13 +54,6 @@ public:
         if (length >= 0 && static_cast<u32>(length) <= m_iSize - m_iOffset)
             m_iOffset += static_cast<u32>(length);
     }
-    u32 SetPointer(int64_t distance, int method)
-    {
-        const int64_t base = method == SEEK_CUR ? m_iOffset : method == SEEK_END ? m_iSize : 0;
-        SetBufferOffset(distance >= m_iSize - base ? m_iSize : base + distance);
-        return m_iOffset;
-    }
-
 	template<class T>
 	CNArchive& operator<<(const T& t)
 	{

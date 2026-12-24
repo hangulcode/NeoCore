@@ -65,7 +65,6 @@ ValuePtr MakeArray(NeoScript::IRuntime& runtime, ArrayStorage storage, const std
 ValuePtr MakeTypedCollection(NeoScript::IRuntime& runtime, ValueKind kind, const std::shared_ptr<ValueDomain>& domain,
     const NeoCore::TypeRegistry& types, std::uint32_t type);
 bool ReadValue(const ValuePtr& value, ValueData& data);
-const std::string* BorrowString(const ValuePtr& value);
 std::size_t ValueSize(const ValuePtr& value);
 ValuePtr ValueAt(const ValuePtr& value, std::size_t index);
 ValuePtr ValueKeyAt(const ValuePtr& value, std::size_t index);

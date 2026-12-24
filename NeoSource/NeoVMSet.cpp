@@ -67,7 +67,6 @@ u32 GetHashCode(ValueRef p)
 	case VAR_BOOL:       return p->_bl;
 	case VAR_NONE:       return 0;
 	case VAR_FUN:        return (u32)p.FunctionIndex();
-	case VAR_FUN_NATIVE: return (u32)(uintptr_t)p->_funPtr;
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:       return GetVectorHashCode(p);
@@ -488,18 +487,6 @@ bool SetInfo::Find(std::string& key)
 			return true;
 	}
 	return false;
-}
-
-bool SetInfo::ToList(std::vector<ValueRef>& lst)
-{
-	lst.resize(_itemCount);
-	int count = 0;
-	for (int i = 0; i < _BucketCapa; ++i)
-	{
-		if (IsSetNodeUsed(_Bucket[i]))
-			lst[count++] = Key(_Bucket[i].data);
-	}
-	return count == _itemCount;
 }
 
 };

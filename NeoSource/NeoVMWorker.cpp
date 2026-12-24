@@ -116,13 +116,6 @@ public:
 
 #include "NeoVMWorker_Profile.inl"
 
-void SVarWrapper::SetNone() { _vmw->Var_SetNone(_var); }
-void SVarWrapper::SetInt(int v) { _vmw->Var_SetInt(_var, v); }
-void SVarWrapper::SetFloat(NS_FLOAT v) { _vmw->Var_SetFloat(_var, v); }
-void SVarWrapper::SetBool(bool v) { _vmw->Var_SetBool(_var, v); }
-void SVarWrapper::SetString(const char* str) { _vmw->Var_SetString(_var, str); }
-//void SVarWrapper::SetTableFun(FunctionPtrNative fun) { _vmw->Var_SetTableFun(_var, fun); }
-
 #include "NeoVMWorker.inl"
 
 // 벡터 세터 (native 호출 내부에서만 쓰이므로 non-inline. NeoLib.cpp 에서 링크됨)
@@ -149,7 +142,7 @@ int& GetModuleRefCount(ValueRef p)
 	return ((CNeoVMWorker*)(p->_module))->_refCount;
 }
 
-CNeoVMWorker::CNeoVMWorker(CNeoVM* pVM, u32 id, int iStackSize)
+CNeoVMWorker::CNeoVMWorker(CNeoVM* pVM, u32 id)
 {
 	_pVM = pVM;
 	_idWorker = id;
@@ -168,7 +161,6 @@ CNeoVMWorker::CNeoVMWorker(CNeoVM* pVM, u32 id, int iStackSize)
 	ClearSP();
 
 	_funA3.SetType(VAR_FUN);
-	(void)iStackSize;
 }
 CNeoVMWorker::~CNeoVMWorker()
 {
@@ -279,7 +271,6 @@ std::string CNeoVMWorker::ToString(ValueRef v1)
 	case VAR_NONE:
 		return "null";
 	case VAR_FUN:
-	case VAR_FUN_NATIVE:
 		return "function";
 	case VAR_VEC:
 	case VAR_VEC3:
@@ -337,53 +328,7 @@ void CNeoVMWorker::SetNumberTextError(bool outOfRange, const std::string& text, 
 	const std::string shown = cut ? text.substr(0, DiagnosticPrefix(text.c_str(), shownLimit)) + "..." : text;
 	SetErrorFormat(outOfRange ? RTE_CONVERT_TEXT_RANGE : RTE_CONVERT_TEXT, shown.c_str(), target);
 }
-void CNeoVMWorker::Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue, bool keepResult)
-{
-	if (!EnsureStackRange(_iSP_VarsMax, n2))
-		return;
-
-	if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n2))
-		_iSP_Vars_Max2 = _iSP_VarsMax + (1 + n2);
-
-	if (fun->_func == nullptr)
-	{	// Error
-		SetError(RTE_CALL_NULL);
-		return;
-	}
-	NativeFrameScope frame(*this);
-	const CallStoragePlan* plan = _activePlan;
-
-	_iSP_Vars = _iSP_VarsMax;
-	SetStackPointer(_iSP_Vars);
-	VarInfo* window = m_pVarStack_Pointer;
-
-	if ((*fun->_fn)(this, fun, n2) < 0)
-	{
-		// SetError 는 오류 opcode로 점프시키므로 코드 포인터는 복구하지 않는다.
-		// 다만 native 호출 프레임으로 옮긴 스택 레지스터는 부모 프레임으로 되돌려야 한다.
-		frame.Restore();
-		if (GetVM()->IsLastErrorMsg())
-			SetOpIndex(0);
-		else
-			SetError(RTE_CALL_ARG_COUNT);
-		return;
-	}
-	if (!frame.IsCurrent())
-		return;
-	// 창은 호출이 끝나면 비어 있어야 한다. 결과는 소유권째 옮기고 인자는 계획의 정책으로 놓는다.
-	// 결과를 뒤따르는 MOV가 가져가는 호출은 창 0번만 남긴다.
-	if (plan != nullptr)
-	{
-		if (pReturnValue != nullptr) TakeByPolicy(pReturnValue, window, static_cast<StoragePolicy>(plan->policies[0]));
-		ReleaseCallWindow(*plan, window, pReturnValue == nullptr && !keepResult);
-	}
-	frame.Restore();
-	_activePlan = nullptr;
-}
-
-// CNeoVMWorker::CallScript는 NeoVMWorker_Move.inl 로 옮겼다(핫패스 인라인 실험).
-
-bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, int iStackSize)
+bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram)
 {
 	if (pProgram == nullptr)
 		return false;
@@ -396,7 +341,6 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, i
 
 	pProgram->AddRef();
 	_pProgram = pProgram;
-	_BytesSize = pProgram->byteSize;
 
 	// 코드는 프로그램 소유(패치 완료, 불변). 워커는 IP 만 갖는다.
 	_pCodeBegin = pProgram->GetCodeBegin();
@@ -1782,10 +1726,6 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 		out.type = "iterator";
 		out.value = "iterator";
 		break;
-	case VAR_FUN_NATIVE:
-		out.type = "native_function";
-		out.value = "native_function";
-		break;
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:
@@ -2339,7 +2279,6 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_TOFLOAT:       handle_TOFLOAT(OP); break;
 	case NOP_SLEEP:         return handle_SLEEP(OP);
 	case NOP_FMOV1:         handle_FMOV1(OP); break;
-	case NOP_FMOV2:         handle_FMOV2(OP); break;
 	case NOP_PTRCALL:       handle_PTRCALL(OP); break;
 	case NOP_CLT_ALLOC:     handle_CLT_ALLOC(OP); break;
 	case NOP_CLT_READ:      handle_CLT_READ(OP); break;
@@ -2351,7 +2290,6 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 		if (OP.Code() == OP_JMP_RANGE_INSIDE ? IsRangeInside<true>(OP) : !IsRangeInside(OP))
 			SetComparisonJump(OP.n1);
 		break;
-	case NOP_CLT_WRITE_REF: handle_CLT_WRITE_REF(OP); break;
 	case NOP_V2: DispatchVector<2>(OP); break;
 	case NOP_V3: DispatchVector<3>(OP); break;
 	case NOP_V4: DispatchVector<4>(OP); break;
@@ -2769,7 +2707,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			I64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
 			pairedOp = GetOP();
 			goto array_i64_store_loop;
-		case NOP_NONE: handle_NONE(OP); break;
 		case NOP_ERROR:
 			handle_ERROR(OP);
 			return false;
@@ -3457,23 +3394,6 @@ bool CNeoVMWorker::FinishPropertyTransfer(int argSP_Vars)
 	return true;
 }
 
-bool CNeoVMWorker::ChangeNumber(ValueRef p)
-{
-	switch(p.GetType())
-	{
-		case VAR_INT:
-			return true;
-		case VAR_FLOAT:
-			p.SetType(VAR_INT);
-			p->_int = NeoFloatToInt(p->_float);
-			return true;
-		default:
-			break;
-	}
-	SetErrorFormat("ChangeNumber (%s != number)", GetDataType(p.GetType()).c_str());
-	return false;
-}
-
 
 void CNeoVMWorker::SetArrayAssignError(ArrayInfo* array, ValueRef value)
 {
@@ -3497,8 +3417,6 @@ std::string GetDataType(VAR_TYPE t)
 		return "fun";
 	case VAR_ITERATOR:
 		return "iterator";
-	case VAR_FUN_NATIVE:
-		return "fun";
 	case VAR_VEC:
 	case VAR_VEC3:
 	case VAR_VEC4:

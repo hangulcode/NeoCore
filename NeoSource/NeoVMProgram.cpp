@@ -342,7 +342,6 @@ CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, std::size_t iSize, std
 		CNArchive ar(const_cast<void*>(pBuffer), iSize);
 		auto release = [](CNeoVMProgram* program) { if (program) program->Release(); };
 		std::unique_ptr<CNeoVMProgram, decltype(release)> p(new CNeoVMProgram(), release);
-		p->byteSize = static_cast<u32>(iSize);
 		if (!p->Load(ar, err)) return nullptr;
 		return p.release();
 	}
@@ -432,9 +431,9 @@ bool CNeoVMProgram::PrepareFunctionCode(SFunctionTable& fun, std::string* err)
 			fun._stackSlotCount = (std::max)(fun._stackSlotCount, fun._localAddCount + outgoing + 1);
 
 		// 캡처 원본은 함수를 생성한 프레임의 지역 슬롯이다.
-		if (op.Code() == NOP_FMOV1 || op.Code() == NOP_FMOV2)
+		if (op.Code() == NOP_FMOV1)
 		{
-			const int id = op.Code() == NOP_FMOV1 ? op.n23 : op.n3;
+			const int id = op.n23;
 			if (id < 0 || id >= static_cast<int>(functions.size()))
 			{
 				SetLoadError(err, "Invalid closure function reference");
@@ -448,40 +447,6 @@ bool CNeoVMProgram::PrepareFunctionCode(SFunctionTable& fun, std::string* err)
 					return false;
 				}
 			}
-		}
-
-		// 연결된 두 쓰기 명령은 같은 함수 안에서 이어져야 한다.
-		if (op.Code() == NOP_CLT_MOV && (op.argFlag & NEOS_OP_REF_WRITE) &&
-			(i == fun._entryOp || code[i - 1].Code() != NOP_CLT_WRITE_REF))
-		{
-			SetLoadError(err, "Orphan chained write");
-			return false;
-		}
-		if (op.Code() != NOP_CLT_WRITE_REF) continue;
-		if (i + 1 >= fun._endOp)
-		{
-			SetLoadError(err, "Incomplete chained write");
-			return false;
-		}
-		const SVMOperation& write = code[i + 1];
-		const u8 locals = NEOS_ARG_N1_LOCAL | NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL;
-		auto ValidSlot = [&](short slot, bool local, bool writable) {
-			return local ? slot >= 0 && slot < fun._localAddCount :
-				(writable ? IsGlobalVariable(LogicalSlot(slot)) : IsGlobalOperand(LogicalSlot(slot)));
-		};
-		if (write.Code() != NOP_CLT_MOV || !(write.argFlag & NEOS_OP_REF_WRITE) ||
-			(op.argFlag & ~(locals | NEOS_OP_REF_LOADED)) ||
-			(write.argFlag & ~(locals | NEOS_OP_REF_WRITE)) ||
-			write.n1 != op.n3 ||
-			((write.argFlag & NEOS_ARG_N1_LOCAL) != 0) != ((op.argFlag & NEOS_ARG_N3_LOCAL) != 0) ||
-			!ValidSlot(op.n1, op.argFlag & NEOS_ARG_N1_LOCAL, false) ||
-			!ValidSlot(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL, false) ||
-			!ValidSlot(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL, true) ||
-			!ValidSlot(write.n2, write.argFlag & NEOS_ARG_N2_LOCAL, false) ||
-			!ValidSlot(write.n3, write.argFlag & NEOS_ARG_N3_LOCAL, false))
-		{
-			SetLoadError(err, "Invalid chained write operands");
-			return false;
 		}
 	}
 	return true;
@@ -1499,7 +1464,6 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
         case NOP_FMOV1:
             if (op.argFlag & ~L1) return reject("Invalid function reference flags");
             slots = writes = 1; break;
-        case NOP_FMOV2: slots = 3; writes = 1; break;
         case NOP_CALL:
             if (op.argFlag & ~(L1 | NEOS_OP_CALL_NORESULT)) return reject("Invalid direct call flags");
             slots = writes = noResult ? 0 : 1;
@@ -1543,7 +1507,9 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
             if (op.n23 < 0) return reject("Invalid collection allocation count");
             slots = writes = 1; break;
         case NOP_CLT_READ: slots = 7; writes = 4; break;
-        case NOP_CLT_MOV: slots = 7; writes = 1; break;
+        case NOP_CLT_MOV:
+            if (op.argFlag & NEOS_OP_MODIFIER) return reject("Invalid collection write flags");
+            slots = 7; writes = 1; break;
         case NOP_YIELD: break;
         case NOP_JMP_RANGE:
         {
@@ -1560,7 +1526,6 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
                 return reject("Invalid range jump operand");
             slots = 2; jump = true; break;
         }
-        case NOP_CLT_WRITE_REF: slots = 7; writes = 5; break;
         case NOP_ROW_LOAD:
         case NOP_ROW_STORE:
         case NOP_ROW_UPDATE:
@@ -1578,7 +1543,6 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
                 return reject("Invalid call preparation");
             prepared = &fun._calls[op.TableIndex()];
             break;
-        case NOP_NONE: break;
         case NOP_ERROR: terminal = true; break;
         default:
         {
@@ -1665,6 +1629,13 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
             if (local && slot >= fun._localAddCount) return true;
             return (local ? fun.Declaration(slot) : GlobalDeclaration(LogicalSlot(slot))) == expected;
         };
+        if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV)
+        {
+            const bool local = (op.argFlag & L1) != 0;
+            if ((!local || op.n1 < fun._localAddCount) && matches(op.n1, local, VAR_LIST) &&
+                !matches(op.n2, (op.argFlag & L2) != 0, VAR_INT))
+                return reject("Invalid list index type");
+        }
         if (op.op == NOP_JMP_FOREACH && !BindForEach(*this, fun, code[i]))
             return reject("Invalid foreach storage layout");
         if (op.op == NOP_NUM_COMPARE || op.op == NOP_JMP_NUM_COMPARE)
@@ -1820,10 +1791,7 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
         }
         auto validJump = [&](int offset) {
             const int64_t target = (int64_t)i + 1 + offset;
-            if (target < fun._entryOp || target >= fun._endOp) return false;
-            const auto targetOp = code[(size_t)target].Code();
-            const bool writeTail = targetOp == NOP_CLT_MOV;
-            return !(writeTail && (code[(size_t)target].argFlag & NEOS_OP_REF_WRITE));
+            return target >= fun._entryOp && target < fun._endOp;
         };
         if (jump && !validJump(op.n1)) return reject("Invalid branch target");
         if (op.Code() == NOP_SWITCH)
@@ -2103,13 +2071,11 @@ void CNeoVMProgram::PatchStorageOps(const SFunctionTable& fun)
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;
         }
-        if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV ||
-            op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2)
+        if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV)
         {
             const VAR_TYPE owner = SlotTypeOf(op.n1, (f & L1) != 0);
             AccessPath path = AccessPath::List;
-            if (owner == VAR_LIST && SlotTypeOf(op.n2, (f & L2) != 0) == VAR_STRING) path = AccessPath::Fields;
-            else if (owner == VAR_LIST)
+            if (owner == VAR_LIST)
             {
                 const auto& storage = (f & L1) ? fun._storage : globalStorage;
                 const SlotLayout* slot = FindSlotLayout(storage, LogicalSlot(op.n1, (f & L1) != 0));
@@ -2123,8 +2089,7 @@ void CNeoVMProgram::PatchStorageOps(const SFunctionTable& fun)
                             layout.elementPolicy == StoragePolicy::Vec ? AccessPath::SequenceWide : AccessPath::SequenceOwned;
                     }
                     // 상수 필드는 원래 키를 보관하고 실제 슬롯과 소유 정책을 한 번만 연결한다.
-                    // FMOV2의 세 번째 피연산자는 슬롯 대신 함수 번호다.
-                    else if (layout.record && op.op != NOP_FMOV2 && !(f & L2) &&
+                    else if (layout.record && !(f & L2) &&
                         static_cast<size_t>(LogicalSlot(op.n2)) < staticValues.size() && staticValues[LogicalSlot(op.n2)]._type == VAR_INT)
                     {
                         const NS_UINT index = static_cast<NS_UINT>(staticValues[LogicalSlot(op.n2)]._int);
@@ -2571,10 +2536,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		byteCount = OpFlagByteChars + 2 * 3;
 		outAssembly = FormatAsm("MOV  %s = &%s", context.operand(1).c_str(), context.functionShort(v.n23).c_str());
 		break;
-	case NOP_FMOV2:
-		byteCount = OpFlagByteChars + 2 * 3;
-		outAssembly = FormatAsm("MOV  %s.%s = &%s", context.operand(1).c_str(), context.operand(2).c_str(), context.functionShort(v.n3).c_str());
-		break;
 	case NOP_CALL:
 		byteCount = OpFlagByteChars + 2 * 3;
 		if (v.argFlag & NEOS_OP_CALL_NORESULT)
@@ -2644,10 +2605,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		outAssembly = FormatAsm("JRIN %d%s,  %s in range[%u]", v.n1,
 			context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), context.operand(2).c_str(), (unsigned)(u16)v.n3);
 		break;
-	case NOP_CLT_WRITE_REF:
-        byteCount = OpFlagByteChars + 2 * 3;
-        outAssembly = FormatAsm("WREF %s.%s -> %s", context.operand(1).c_str(), context.operand(2).c_str(), context.operand(3).c_str());
-        break;
     case NOP_ROW_LOAD:
     case NOP_ROW_STORE:
         byteCount = 8;
@@ -2676,9 +2633,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
     case NOP_PREPARE_CALL:
         byteCount = OpFlagByteChars + 2;
         outAssembly = FormatAsm("PREPARE_CALL plan[%d]", v.TableIndex()); break;
-    case NOP_NONE:
-        byteCount = OpFlagByteChars;
-        outAssembly = FormatAsm("NONE"); break;
 	case NOP_ERROR:
 		outAssembly = FormatAsm("Begin");
 		break;
@@ -2807,12 +2761,6 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 	return known;
 }
 
-void NeoVMSystem::ProgramAddRef(CNeoVMProgram* pProgram)
-{
-	if (pProgram != nullptr)
-		pProgram->AddRef();
-}
-
 void NeoVMSystem::ProgramRelease(CNeoVMProgram* pProgram)
 {
 	if (pProgram != nullptr)
@@ -2825,7 +2773,6 @@ CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param)
 	if (NeoVMSystem::Compile(ar, param) == false)
 		return nullptr;
 
-	// 옛 CompileAndLoadVM 과 동일: putASM(진단) 시 컴파일 성공 + 코드 용량 출력.
 	// (ANSI 색상 리터럴 인라인 — NeoParser.h 의존 회피, "\x1b[32m"=green, "\x1b[0m"=reset)
 	if (param.putASM)
 		printf("\x1b[32m" "Compile Success. Code : %u bytes !!" "\x1b[0m" "\n", ar.GetBufferOffset());

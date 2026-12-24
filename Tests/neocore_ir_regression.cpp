@@ -1288,9 +1288,10 @@ void FunctionRanges(IRuntime& runtime, bool debug)
     if (id >= 0)
     {
         const auto& fun = program->functions[id];
-        auto reject = [&](int pc, OperationCode code, short offset, const char* reason) {
+        auto reject = [&](int pc, OperationCode code, short offset, u8 flags, const char* reason) {
             SVMOperation op = {};
             op.SetCode(code);
+            op.argFlag |= flags;
             op.n1 = offset;
             std::vector<uint8_t> invalid = bytes;
             std::memcpy(invalid.data() + sizeof(SNeoVMHeader) + pc * sizeof(op), &op, sizeof(op));
@@ -1299,10 +1300,14 @@ void FunctionRanges(IRuntime& runtime, bool debug)
             Check(!result && error.message.find(reason) != std::string::npos, std::string(reason) + ": " + error.message);
             if (result) runtime.DestroyProgram(result);
         };
-        reject(fun._entryOp, NOP_JMP, -2, "Invalid branch target");
-        reject(fun._endOp - 1, NOP_JMP, 0, "Invalid branch target");
-        reject(fun._endOp - 1, NOP_NONE, 0, "falls through function boundary");
-        reject(fun._endOp - 1, NOP_CLT_WRITE_REF, 0, "Incomplete chained write");
+        reject(fun._entryOp, NOP_JMP, -2, 0, "Invalid branch target");
+        reject(fun._endOp - 1, NOP_JMP, 0, 0, "Invalid branch target");
+        reject(fun._endOp - 1, NOP_YIELD, 0, 0, "falls through function boundary");
+        static_assert(sizeof(SVMOperation) == 8 && NOP_CALL == 22 && NOP_I64_ARITH == 36 && NOP_ERROR == 164,
+            "keep the 0183 instruction layout and opcode numbers");
+        for (OperationCode retired : {OperationCode(21), OperationCode(35), OperationCode(NOP_NONE)})
+            reject(fun._entryOp, retired, 0, 0, "Invalid saved instruction opcode");
+        reject(fun._entryOp, NOP_CLT_MOV, 0, NEOS_OP_MODIFIER, "Invalid collection write flags");
     }
     program->Release();
 }

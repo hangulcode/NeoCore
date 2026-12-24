@@ -498,8 +498,7 @@ static ValueType VarTypeToValueType(ValueRef v)
     case VAR_FLOAT:  return ValueType::Float;
     case VAR_BOOL:   return ValueType::Bool;
     case VAR_NONE:   return ValueType::None;
-    case VAR_FUN:
-    case VAR_FUN_NATIVE: return ValueType::Function;
+    case VAR_FUN: return ValueType::Function;
     case VAR_VEC: return ValueType::Vec2;
     case VAR_VEC3: return ValueType::Vec3;
     case VAR_VEC4: return ValueType::Vec4; // Quaternion도 네 성분으로 전달한다.
@@ -541,7 +540,6 @@ struct NeoScriptInternal
         return f.runtimeId == runtimeId && f.programId == p.id && f.programGeneration == p.generation;
     }
     // ObjectType 은 불투명 void*(RegisteredObject*) — 구성/해석은 여기서만(공개 API 에 노출 안 함).
-    static ObjectType  objType(void* i)     { ObjectType t; t.m_impl = i; return t; }
     static void*       objImpl(ObjectType t) { return t.m_impl; }
     // CallResult 저장(invokeR 이 스칼라 반환을 값으로 스냅샷).
     static void setResult(CallResult& r, ValueType t, int64_t i, ValueRef vector, StringView s, double scalar = 0)
@@ -978,7 +976,7 @@ bool RuntimeImpl::LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program)
     vparam.param = inst;
     try
     {
-        if (m_vm->LoadVM(&vparam, program, false, inst->runGlobalInit))
+        if (m_vm->LoadVM(&vparam, program, inst->runGlobalInit))
         {
             // ShimGlobalInterface가 워커와 역조회 핸들을 모두 등록했다.
             inst->lifecycleBusy = false;

@@ -18,18 +18,6 @@ NEOS_FORCEINLINE void CNeoVMWorker::Move(ValueRef v1, ValueRef v2)
 		Move_DestNoRelease(v1, v2);
 }
 
-// source가 들고 있던 값을 destination으로 넘긴다. source는 release하지 않고
-// none으로만 만들어, 호출 프레임 종료 뒤에도 소유권이 closure 보관함 하나에만 남는다.
-NEOS_FORCEINLINE void CNeoVMWorker::MoveTake(ValueRef v1, ValueRef v2)
-{
-	if (v1 == v2)
-		return;
-	if (v1.IsAllocType())
-		Var_ReleaseAlloc(v1);
-	*v1 = *v2;
-	v2.ClearType();
-}
-
 // 일반 호출과 클로저 호출이 같은 복귀 오프셋과 호출자 상태를 기록한다.
 template<bool CHECK_PROFILE>
 NEOS_FORCEINLINE void CNeoVMWorker::PushScriptFrame(int functionIndex, const SFunctionTable& fun, int returnValueIndex, bool profileEnabled)

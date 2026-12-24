@@ -71,14 +71,11 @@ inline bool operator==(const InternedText& a, const char* b) { return a.str() ==
 inline bool operator!=(const InternedText& a, const char* b) { return a.str() != b; }
 inline bool operator==(const InternedText& a, const std::string& b) { return a.str() == b; }
 inline bool operator!=(const InternedText& a, const std::string& b) { return a.str() != b; }
-inline bool operator==(const std::string& a, const InternedText& b) { return a == b.str(); }
 inline bool operator!=(const std::string& a, const InternedText& b) { return a != b.str(); }
 inline bool operator==(const InternedText& a, const InternedText& b) { return a.str() == b.str(); }
-inline bool operator!=(const InternedText& a, const InternedText& b) { return a.str() != b.str(); }
 inline std::string operator+(const char* a, const InternedText& b) { return a + b.str(); }
 inline std::string operator+(const std::string& a, const InternedText& b) { return a + b.str(); }
 inline std::string operator+(const InternedText& a, const char* b) { return a.str() + b; }
-inline std::string operator+(const InternedText& a, const std::string& b) { return a.str() + b; }
 
 // 토큰 글자 표. 같은 글자는 한 번만 저장한다. 저장한 문자열의 주소는 표가 사는 동안 바뀌지 않는다(deque).
 // 표가 사라지면 그 글자를 가리키던 토큰도 쓸 수 없으므로, 토큰과 AST보다 오래 사는 자리에 둔다.

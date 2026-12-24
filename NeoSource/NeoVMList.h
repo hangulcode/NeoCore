@@ -79,13 +79,10 @@ struct ListInfo : AllocBase
 		if (IsWideVector(_layout.element)) CopyWide(DataAt(i), value.Data());
 		else _Bucket[i] = *value.Data();
 	}
-	ValueRef CellValue() { assert(IsCell() && _itemCount == 1); return At(0); }
 
 	int _BucketCapa;
 	// 분할 해제가 배치표를 놓은 뒤에도 반환 시점까지 분류를 유지한다.
 	bool _plainRecord = false;
-
-	VMHash<int>* _pIndexer;
 
 	// 살아있는 객체 추적용 intrusive 이중연결 리스트 (std::map 레지스트리 대체)
 	ListInfo* _liveNext;

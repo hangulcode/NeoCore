@@ -20,7 +20,6 @@ struct INeoVMWorker;
 class CNeoVM;
 class CNeoVMWorker;
 class CNeoVMProgram;
-struct FunctionPtr;
 struct VarInfo;
 struct BoundaryValue;
 class ValueRef;
@@ -100,18 +99,10 @@ struct INeoLoader
 };
 
 
-typedef int(*Neo_CFunction) (INeoVMWorker* N, FunctionPtr* pFun, short args);
 typedef bool(*Neo_NativeFunction) (INeoVMWorker* N, void* pUserData, const VMString* pStr, short args);
 typedef bool(*Neo_NativeProperty) (INeoVMWorker* N, void* pUserData, const VMString* pStr, ValueRef p, bool get);
 
 #define NEO_DEFAULT_CHECKOP		(500)
-
-struct FunctionPtr
-{
-	u8							_argCount;
-	Neo_CFunction				_fn;
-	void* _func;
-};
 
 #pragma pack(1)
 struct FunctionPtrNative
@@ -120,15 +111,6 @@ struct FunctionPtrNative
 	Neo_NativeProperty			_property;
 };
 #pragma pack()
-struct NeoFunction
-{
-	// Script Function
-	INeoVMWorker* _pWorker;
-	int			_fun_index;
-
-	// C Function
-	FunctionPtr _fun;
-};
 enum VAR_TYPE : u8
 {
 	VAR_INT,
@@ -138,11 +120,9 @@ enum VAR_TYPE : u8
 	VAR_FUN,
 
 	VAR_ITERATOR,
-	VAR_FUN_NATIVE,
-	// Non-owning temporary, confined to the atomic chained-write handler.
-	VAR_REF,
+	// 기존 이미지와 타입 번호를 맞추기 위해 6과 7은 비워 둔다.
 	// 벡터는 모두 비할당 값이다. Vector2는 한 슬롯, 나머지는 연속 두 슬롯을 쓴다.
-	VAR_VEC,
+	VAR_VEC = 8,
 	VAR_VEC3,
 	VAR_VEC4,
 
@@ -348,7 +328,6 @@ struct VarInfo
 		MapInfo* _tbl;
 		ListInfo* _lst;
 		SetInfo* _set;
-		FunctionPtr* _funPtr; // C Native
 		FunctionPropertyInfo* _fpNative; // VAR_FP_NATIVE
 		NS_INT			_int;
 		NS_FLOAT	_float;
@@ -360,7 +339,6 @@ struct VarInfo
 
 		float _vecXY[2]; // 2성분 벡터는 값 영역 안에 직접 보관한다.
 		ArrayInfo*	_array; // VAR_ARRAY 밀집 원시 배열
-		VarInfo* _ref; // VAR_REF: never stored in script values
 	};
 
     VarInfo() : _int(0) {}
@@ -428,12 +406,6 @@ public:
 	{
 		return ((_type >= VAR_MAP));
 	}
-	NEOS_FORCEINLINE bool IsTrue()
-	{
-		if (VAR_BOOL == _type)
-			return _bl;
-		return false;
-	}
 	NEOS_FORCEINLINE bool IsNumber()
 	{
 		return (VAR_INT == _type || VAR_FLOAT == _type);
@@ -459,11 +431,8 @@ public:
 	}
 
 	bool MapInsertFloat(const std::string& pKey, NS_FLOAT value);
-	bool MapFindFloat(const std::string& pKey, NS_FLOAT& value);
 
 	bool ListInsertFloat(int idx, NS_FLOAT value);
-	bool ListFindFloat(int idx, NS_FLOAT& value);
-	bool SetListIndexer(VMHash<int>* pIndexer);
 
 	// 벡터 Get (호스트/엔진용). VAR_VEC* 전용 — 리스트 폴백 없음.
 	// Quaternion 은 엔진 컨벤션대로 wxyz 순서, Vector4 는 xyzw.
@@ -551,9 +520,9 @@ public:
     NEOS_FORCEINLINE VAR_TYPE GetType() const
     {
         const VAR_TYPE type = DeclaredType();
-        if (type < VAR_FUN_NATIVE) return type;
+        if (!IsOwnedType(type)) return type;
         if (type >= ObjectIdStorageType()) return StorageIdentityType(type);
-        if (!IsBoundary() && (IsOwnedType(type) || type == VAR_FUN_NATIVE) && value_->_int == 0) return VAR_NONE;
+        if (!IsBoundary() && value_->_int == 0) return VAR_NONE;
         return type;
     }
     // 함수 슬롯은 같은 정적 함수 타입 안에서 이름 함수 ID와 캡처 포인터를 표현하고, 객체 ID 슬롯은 0을 null로 본다.
@@ -585,7 +554,6 @@ public:
     NEOS_FORCEINLINE bool IsContainerType() const { return GetType() >= VAR_MAP; }
     NEOS_FORCEINLINE bool IsNumber() const { return GetType() == VAR_INT || GetType() == VAR_FLOAT; }
     bool IsVector() const { return IsVectorType(GetType()); }
-    NEOS_FORCEINLINE bool IsTrue() const { return GetType() == VAR_BOOL && value_->_bl; }
     int VectorComponentCount() const { return VectorDimensionOf(GetType()); }
     NS_FLOAT GetFloatNumber() const { return GetType() == VAR_INT ? static_cast<NS_FLOAT>(value_->_int) : GetType() == VAR_FLOAT ? value_->_float : 0; }
     float VectorComponent(int index) const;
@@ -596,10 +564,7 @@ public:
     bool GetVec4(float out[4]) const;
     bool GetQuat(float out[4]) const;
     bool MapInsertFloat(const std::string& key, NS_FLOAT v) const;
-    bool MapFindFloat(const std::string& key, NS_FLOAT& v) const;
     bool ListInsertFloat(int index, NS_FLOAT v) const;
-    bool ListFindFloat(int index, NS_FLOAT& v) const;
-    bool SetListIndexer(VMHash<int>* indexer) const;
     void CopyPayload(ValueRef source) const
     {
         // 원본 타입은 한 번만 읽는다. SetType의 태그 쓰기 뒤에 다시 읽으면 로드가 되풀이된다.
@@ -637,10 +602,7 @@ inline bool ValueRef::GetVec3(float out[3]) const { BoundaryValue v(*this); retu
 inline bool ValueRef::GetVec4(float out[4]) const { BoundaryValue v(*this); return v.GetVec4(out); }
 inline bool ValueRef::GetQuat(float out[4]) const { BoundaryValue v(*this); return v.GetQuat(out); }
 inline bool ValueRef::MapInsertFloat(const std::string& key, NS_FLOAT v) const { BoundaryValue b(*this); return b.MapInsertFloat(key,v); }
-inline bool ValueRef::MapFindFloat(const std::string& key, NS_FLOAT& v) const { BoundaryValue b(*this); return b.MapFindFloat(key,v); }
 inline bool ValueRef::ListInsertFloat(int index, NS_FLOAT v) const { BoundaryValue b(*this); return b.ListInsertFloat(index,v); }
-inline bool ValueRef::ListFindFloat(int index, NS_FLOAT& v) const { BoundaryValue b(*this); return b.ListFindFloat(index,v); }
-inline bool ValueRef::SetListIndexer(VMHash<int>* indexer) const { BoundaryValue b(*this); return b.SetListIndexer(indexer); }
 
 // 복사·해제 정책. 언어 타입이 아니라 VM이 슬롯 payload를 다루는 방식이다.
 // argFlag 하위 4비트(NEOS_OP_SUB_MASK)에 실리므로 16개 안에 들어야 한다.
@@ -734,15 +696,11 @@ struct INeoVMDebugListener
 struct INeoVMWorker
 {
 protected:
-	std::vector<BoundaryValue>* _args = nullptr;
 	CNeoVM* _pVM;
 
 	u32						_idWorker;
-	u32	_BytesSize = 0;
 public:
-	inline void* GetVMPointer() { return _pVM; }
 	inline u32 GetWorkerID() { return _idWorker; }
-	inline u32 GetBytesSize() { return _BytesSize; }
 
 	virtual void GC() =0;
 	virtual ValueRef GetReturnVar() =0;
@@ -769,15 +727,9 @@ public:
 	{
 		pOut->_property = property;
 	}
-	static void neo_pushcclosure(FunctionPtr* pOut, Neo_CFunction fn, void* pFun)
-	{
-		pOut->_fn = fn;
-		pOut->_func = pFun;
-	}
 	void Var_Release(ValueRef d);
 	// alloc 여부를 이미 확인한 호출자용 — 재검사를 건너뛴다.
 	void Var_ReleaseAlloc(ValueRef d);
-	void Var_SetNone(ValueRef d);
 
 protected:
 	// 공유 중인 리프/비순환 list는 full release dispatcher를 거치지 않고
@@ -790,31 +742,6 @@ protected:
 public:
 
 	virtual void Var_Move(ValueRef v1, ValueRef v2) =0;
-
-
-	void PushInt(NS_INT v)
-	{
-		BoundaryValue d;
-		d.SetType(VAR_INT);
-		d._int = v;
-		_args->push_back(d);
-	}
-	void PushFloat(NS_FLOAT v)
-	{
-		BoundaryValue d;
-		d.SetType(VAR_FLOAT);
-		d._float = v;
-		_args->push_back(d);
-	}
-	void PushString(const char* p);
-	void PushBool(bool b)
-	{
-		BoundaryValue d;
-		d.SetType(VAR_BOOL);
-		d._bl = b;
-		_args->push_back(d);
-	}
-	void PushNeoFunction(NeoFunction v);
 
 	NS_INT PopInt(ValueRef V)
 	{
@@ -843,7 +770,6 @@ public:
 		return -1;
 	}
 	const char* PopString(ValueRef V);
-	const std::string* PopStlString(ValueRef V);
 	bool PopBool(ValueRef V)
 	{
 		if (V.GetType() == VAR_BOOL)
@@ -851,74 +777,12 @@ public:
 
 		return false;
 	}
-	NeoFunction PopNeoFunction(ValueRef V)
-	{
-		NeoFunction r;
-		if (V.GetType() == VAR_FUN)
-		{
-			r._pWorker = this;
-			r._fun_index = V.FunctionIndex();
-		}
-		else
-		{
-			r._pWorker = nullptr;
-			r._fun_index = -1;
-		}
-		return r;
-	}
-
-	bool GetArg_StlString(int idx, std::string &r);
-	bool GetArg_Int(int idx, NS_INT& r);
-	bool GetArg_Float(int idx, NS_FLOAT& r);
-	bool GetArg_Bool(int idx, bool &r);
-
-	inline void push(char ret) { PushInt(ret); }
-	inline void push(unsigned char ret) { PushInt(ret); }
-	inline void push(short ret) { PushInt(ret); }
-	inline void push(unsigned short ret) { PushInt(ret); }
-	inline void push(long ret) { PushInt(ret); }
-	inline void push(unsigned long ret) { PushInt(ret); }
-	inline void push(int ret) { PushInt(ret); }
-	inline void push(unsigned int ret) { PushInt(ret); }
-	inline void push(NS_FLOAT ret) { PushFloat(ret); }
-	inline void push(char* ret) { PushString(ret); }
-	inline void push(const char* ret) { PushString(ret); }
-	inline void push(bool ret) { PushBool(ret); }
-	inline void push(long long ret) { PushInt((NS_INT)ret); }
-	inline void push(unsigned long long ret) { PushInt((NS_INT)ret); }
-	inline void push(NeoFunction ret) { PushNeoFunction(ret); }
-
-	inline void		_read(ValueRef V, std::string*& r) { r = (std::string*)PopStlString(V); }
-	inline void		_read(ValueRef V, char*& r) { r = (char*)PopString(V); }
-	inline void		_read(ValueRef V, const char*& r) { r = PopString(V); }
-	inline void		_read(ValueRef V, char& r) { r = (char)PopInt(V); }
-	inline void		_read(ValueRef V, unsigned char& r) { r = (unsigned char)PopInt(V); }
-	inline void		_read(ValueRef V, short& r) { r = (short)PopInt(V); }
-	inline void		_read(ValueRef V, unsigned short& r) { r = (unsigned short)PopInt(V); }
-	inline void		_read(ValueRef V, long& r) {
-		const NS_INT value = PopInt(V);
-		r = value > (std::numeric_limits<long>::max)() ? (std::numeric_limits<long>::max)() :
-			value < (std::numeric_limits<long>::min)() ? (std::numeric_limits<long>::min)() : static_cast<long>(value);
-	}
-	inline void		_read(ValueRef V, unsigned long& r) { r = (unsigned long)PopInt(V); }
-	inline void		_read(ValueRef V, int& r) { r = NeoNarrowInt(PopInt(V)); }
-	inline void		_read(ValueRef V, unsigned int& r) { r = (unsigned int)PopInt(V); }
-	inline void		_read(ValueRef V, NS_FLOAT& r) { r = (NS_FLOAT)PopFloat(V); }
-	inline void		_read(ValueRef V, float& r) { r = NeoNarrowFloat32(PopFloat(V)); }
-	inline void		_read(ValueRef V, bool& r) { r = PopBool(V); }
-	inline void		_read(ValueRef V) {}
-	inline void		_read(ValueRef V, long long& r) { r = (long long)PopInt(V); }
-	inline void		_read(ValueRef V, unsigned long long& r) { r = (unsigned long long)PopInt(V); }
-	inline void		_read(ValueRef V, ValueRef& r) { r = V; }
-	inline void		_read(ValueRef V, NeoFunction& r) { r = PopNeoFunction(V); }
-
 	void Var_SetInt(ValueRef d, NS_INT v);
 	void Var_SetFloat(ValueRef d, NS_FLOAT v);
 	void Var_SetBool(ValueRef d, bool v);
 	// 3·4성분 저장소는 단독 소유일 때 재사용한다. 2성분은 StoreVector가 직접 저장한다.
 
 	void StoreVector(ValueRef d, int count, float x, float y, float z, float w);
-	float&	WritableVectorComponent(ValueRef d, int index);
 	// 외부 setter의 인자 수와 벡터 성분 수는 기존과 같다.
 	void Var_SetVec2(ValueRef d, float x, float y);
 	void Var_SetVec3(ValueRef d, float x, float y, float z);
@@ -931,7 +795,6 @@ public:
 	void Var_SetList(ValueRef d, ListInfo* p);
 	void Var_SetArray(ValueRef d, ArrayInfo* p);
 	void Var_SetSet(ValueRef d, SetInfo* p);
-	void Var_SetFun(ValueRef d, int fun_index);
 	void Var_SetAsync(ValueRef d, AsyncInfo* p);
 
 	inline void	ReturnValue() { Var_Release(GetReturnVar()); }
@@ -953,32 +816,10 @@ public:
 	inline void	ReturnValue(CoroutineInfo* p) { Var_SetCoroutine(GetReturnVar(), p); }
 	inline void	ReturnValue(AsyncInfo* p) { Var_SetAsync(GetReturnVar(), p); }
 
-	inline void PushArgs() { }
-	template<typename  T, typename ... Types>
-	inline void PushArgs(T arg1, Types ... args)
-	{
-		push(arg1);
-		PushArgs(args...);
-	}
 	inline void ReleaseArgs(std::vector<BoundaryValue>& args)
 	{
 		for (BoundaryValue& arg : args)
 			Var_Release(&arg);
-	}
-
-	// 최상위 실행(엔진 이벤트 진입). 풀에서 컨텍스트를 대여해 iFID 를 실행한다.
-	// 반환: NeoExecStatus. SUSPENDED 면 컨텍스트를 retain 하고, 다음엔 ResumeTop() 으로 이어가야 한다.
-	template<typename ... Types>
-	int ExecuteN(int iFID, Types ... args)
-	{
-		std::vector<BoundaryValue> args_;
-		_args = &args_;
-		PushArgs(args...);
-		_args = nullptr;
-
-		int st = ExecuteTop(iFID, args_);
-		ReleaseArgs(args_);
-		return st;
 	}
 
 	virtual int FindFunction(const std::string& name) = 0;
@@ -1052,7 +893,6 @@ struct NeoCompilerParam
 	bool putASM = false;
 	bool debug = false;
 	bool allowGlobalInitLogic = true;
-	int iStackSize = 50 * 1024;
 
 	const NeoGlobalSymbolTable* globalSymbols = nullptr;
 	const char* debugSourcePath = nullptr;
@@ -1087,8 +927,6 @@ struct NeoLoadVMParam
 // 실행 상태와 메모리 풀은 CNeoVM 하나가 소유한다.
 struct NeoVMSystem
 {
-	static FunctionPtrNative RegisterNative(Neo_NativeFunction func);
-
 	// 프로세스 전역 print/error 훅. 최초 초기화(1회) 때만 설정한다(VM 생성마다 X).
 	// io_print / 에러 리포트가 이걸 통해 호스트로 출력. null 이면 std::cout 로 fallback.
 	typedef void(*IO_Print)(const char* pMsg);
@@ -1108,15 +946,11 @@ struct NeoVMSystem
 	static CNeoVMProgram* CreateProgram(const void* pBuffer, std::size_t iSize, std::string* err = nullptr);
 	// Compile + CreateProgram 을 한 번에.
 	static CNeoVMProgram* CompileToProgram(const NeoCompilerParam& param);
-	// 호스트가 내부 헤더를 포함하지 않고 프로그램 수명을 다루기 위한 접근자. nullptr 안전.
-	static void ProgramAddRef(CNeoVMProgram* pProgram);
+	// 호스트가 보유한 프로그램 참조를 반납한다.
 	static void ProgramRelease(CNeoVMProgram* pProgram);
 
 	static bool		Initialize(INeoLoader* loader = nullptr);
 	static bool		Shutdown();
-
-	static CNeoVM*	CompileAndLoadVM(const NeoCompilerParam& param, const NeoLoadVMParam* vparam = nullptr);
-	static CNeoVM*  CompileAndLoadRunVM(const NeoCompilerParam& param, const NeoLoadVMParam* vparam = nullptr);
 
 	static bool		IsSinglePrecision() 
 	{

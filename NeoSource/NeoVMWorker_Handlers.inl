@@ -168,7 +168,6 @@ NEOS_NOINLINE bool handle_SLEEP(const SVMOperation& OP) {
 }
 
 // 캡처 closure 생성(할당 + 캡처 복사 루프)은 함수값 대입에서만 실행되는 드문 경로다.
-// FORCEINLINE으로 두면 FMOV1/FMOV2 두 곳에 전개돼 디스패치 루프의 인라인 크기만 키우므로
 // 드문 경로의 본문은 별도 헬퍼로 분리하여 RunInternal의 크기를 줄인다.
 NEOS_NOINLINE void set_script_closure_value(VarInfo* dst, int functionIndex) {
     const SFunctionTable& fun = Functions()[functionIndex];
@@ -199,14 +198,6 @@ NEOS_FORCEINLINE void set_script_function_value(VarInfo* dst, int functionIndex)
 
 NEOS_NOINLINE bool handle_FMOV1(const SVMOperation& OP) {
     set_script_function_value(GetVarRawF1(OP), OP.n23);
-    return false;
-}
-
-NEOS_NOINLINE bool handle_FMOV2(const SVMOperation& OP) {
-    VarInfo fun;
-    set_script_function_value(&fun, OP.n3);
-    CollectionAccess<true>(OP, &fun);
-    ReleaseByPolicy(&fun, StoragePolicy::Callable);
     return false;
 }
 
@@ -408,14 +399,14 @@ NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
 
 // 프로퍼티에만 C++ 경계 서명이 필요하다. 나머지는 실제 값 주소와 로더가 정한 연산으로 처리한다.
 template<bool Write>
-NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = nullptr)
+NEOS_NOINLINE void CollectionAccess(const SVMOperation& op)
 {
     const auto path = static_cast<AccessPath>(op.argFlag & NEOS_OP_SUB_MASK);
     VarInfo* owner = GetVarRawF1(op);
     if (path == AccessPath::Property || path == AccessPath::Record)
     {
         const auto& binding = _pProgram->properties[op.n23];
-        VarInfo* target = supplied ? supplied : (op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarRaw_L(binding.target) : GetVarRaw_G(binding.target);
+        VarInfo* target = (op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarRaw_L(binding.target) : GetVarRaw_G(binding.target);
         if (path == AccessPath::Record)
         {
             ListInfo* list = owner->_lst;
@@ -439,7 +430,7 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
         return;
     }
     VarInfo* key = GetVarRaw2(op);
-    VarInfo* value = supplied ? supplied : GetVarRaw3(op);
+    VarInfo* value = GetVarRaw3(op);
     if (path >= AccessPath::XY && path <= AccessPath::XYZWInt)
     {
         const bool integer = path >= AccessPath::XYInt;
@@ -451,7 +442,6 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
         else
         {
             component = NeoNarrowFloat32(integer ? static_cast<NS_FLOAT>(value->_int) : value->_float);
-            if (op.argFlag & NEOS_OP_REF_WRITE) CollectionAccess<true>(_pCodeCurrent[-2], owner);
         }
         return;
     }
@@ -494,18 +484,9 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
         return;
     }
     ListInfo* list = owner->_lst;
-    int index;
-    if (path == AccessPath::Fields)
-    {
-        if (!list->_pIndexer || !list->_pIndexer->TryGetValue(key->_str, &index))
-        { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "list"); return; }
-    }
-    else
-    {
-        if (static_cast<NS_UINT>(key->_int) >= static_cast<unsigned>(list->_itemCount))
-        { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
-        index = static_cast<int>(key->_int);
-    }
+    if (static_cast<NS_UINT>(key->_int) >= static_cast<unsigned>(list->_itemCount))
+    { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
+    const int index = static_cast<int>(key->_int);
     if (path == AccessPath::SequenceWide)
     {
         VarInfo* item = list->_Bucket + static_cast<size_t>(index) * 2;
@@ -535,11 +516,6 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op, VarInfo* supplied = 
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& op) { CollectionAccess<false>(op); return false; }
 NEOS_FORCEINLINE bool handle_CLT_MOV(const SVMOperation& op) { CollectionAccess<true>(op); return false; }
-
-NEOS_NOINLINE void handle_CLT_WRITE_REF(const SVMOperation& op) {
-    // 다음 명령의 성분 쓰기가 끝나면 원래 소유자에 반영한다. 이미 읽은 값은 다시 조회하지 않는다.
-    if (!(op.argFlag & NEOS_OP_REF_LOADED)) CollectionAccess<false>(op);
-}
 
 NEOS_NOINLINE bool handle_YIELD(const SVMOperation& OP) {
 	if (m_iNativeScriptCallDepth > 0) {
@@ -610,11 +586,6 @@ NEOS_NOINLINE bool handle_SWITCH(const SVMOperation& OP) {
         return false;
     }
     SetCodeIncPtr(jumpOffset);
-    return false;
-}
-
-NEOS_FORCEINLINE bool handle_NONE(const SVMOperation& OP) {
-    // No operation
     return false;
 }
 

@@ -10,19 +10,15 @@ namespace NeoScript
 #define VM_RUNTIME_ERROR_LIST(X) \
 	/* 연산 */ \
 	X(RTE_INVALID_OPERATOR,        "invalid operator '%s' for %s") \
-	X(RTE_INVALID_COMPARE,         "cannot compare %s with '%s'") \
 	/* 컨테이너 접근 */ \
 	X(RTE_INDEX_READ,              "cannot read by index from %s") \
 	X(RTE_INDEX_WRITE,             "cannot assign by index to %s") \
-	X(RTE_NATIVE_PROPERTY_KEY,     "native object property name must be a string") \
 	X(RTE_LIST_INDEX_READ,         "list index out of range on read") \
 	X(RTE_LIST_INDEX_WRITE,        "list index out of range on assign") \
 	X(RTE_LIST_APPEND_INDEX,       "list append index out of range") \
 	X(RTE_LIST_INSERT_INDEX,       "list insert index out of range") \
-	X(RTE_KEY_NOT_FOUND,           "key not found in map") \
 	X(RTE_VECTOR_INDEX_READ,       "vector index out of range on read") \
 	X(RTE_VECTOR_INDEX_WRITE,      "vector index out of range on assign") \
-	X(RTE_ARRAY_INDEX_TYPE,        "array index must be an int") \
 	X(RTE_ARRAY_INDEX_READ,        "array index out of range on read") \
 	X(RTE_ARRAY_INDEX_WRITE,       "array index out of range on assign") \
 	X(RTE_ARRAY_VALUE_TYPE,        "cannot assign %s to %s array") \
@@ -41,13 +37,10 @@ namespace NeoScript
 	X(RTE_CALL_NAMED,              "invalid function call '%s'") \
 	X(RTE_PROPERTY_NAMED,          "cannot %s property '%s'") \
 	X(RTE_CALL_VALUE,              "cannot call a value of type '%s'") \
-	X(RTE_CALL_NULL,               "cannot call a null function") \
 	X(RTE_CALL_NULL_RECEIVER,      "cannot call '%s' on a null value") \
 	X(RTE_CALL_NULL_ARGUMENT,      "%s: argument '%s' cannot be null") \
-	X(RTE_LENGTH_NULL,             "cannot read the length of null") \
 	X(RTE_CALL_ARG_COUNT,          "function call argument count mismatch") \
 	X(RTE_CALL_ARG_TYPE,           "function call argument type mismatch") \
-	X(RTE_FUNCTION_NOT_FOUND,      "function not found") \
 	X(RTE_CALL_STACK_OVERFLOW,     "call stack overflow") \
 	/* 코루틴 / async */ \
 	X(RTE_COROUTINE_INVALID,       "invalid coroutine operation") \

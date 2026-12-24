@@ -48,7 +48,6 @@ inline bool ReferenceEquals(ValueRef a, ValueRef b)
 	switch (a.GetType())
 	{
 	case VAR_FUN:        return a.FunctionIndex() == b.FunctionIndex();
-	case VAR_FUN_NATIVE: return a->_funPtr == b->_funPtr;
 	case VAR_FP_NATIVE:
 	{
 		const FunctionPropertyInfo* x = a->_fpNative;
@@ -127,8 +126,6 @@ typedef u8	ArgFlag;
 // 제어 비트는 명령마다 의미가 다르며 서로 다른 의미를 동시에 쓰지 않는다.
 #define NEOS_OP_CALL_NORESULT    NEOS_OP_MODIFIER
 #define NEOS_OP_COMPARE_INVERT   NEOS_OP_MODIFIER
-#define NEOS_OP_REF_LOADED       NEOS_OP_MODIFIER
-#define NEOS_OP_REF_WRITE        NEOS_OP_MODIFIER
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER
 // 검증한 뒤 로더가 foreach 하위 비트에 넣는다. 저장 이미지의 하위 비트는 0이다.
 enum class ForEachPath : u8
@@ -155,7 +152,7 @@ enum class EqualityPath : u8 { Bool = 6, Bits, Text, Native, XY, XYZ, XYZW, IntF
 enum class ConvertPath : u8 { Text, Integer, Real, Boolean };
 enum class ReceiverPath : u8 { Text, Array, Map, List, Set, Native, Coroutine, Async, XY, XYZ, XYZW, Id, Integer, Real, Boolean, SetContains };
 enum class ConcatPath : u8 { Strings, AppendInt, AppendReal, AppendBool, PrependInt, PrependReal, PrependBool };
-enum class AccessPath : u8 { List, Fields, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property, Sequence, SequenceWide, SequenceOwned, Record };
+enum class AccessPath : u8 { List, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property, Sequence, SequenceWide, SequenceOwned, Record };
 enum class SwitchPath : u8 { Other, Integer, Text };
 
 // NOP_JMP_RANGE descriptor 전용 플래그. opcode의 argFlag와 분리해
@@ -210,16 +207,14 @@ enum eNOperation : OpType
 	NOP_SLEEP, // arg1 unuse
 
 	NOP_FMOV1, // n1: 목적지, n23: 함수 번호
-	NOP_FMOV2, // n1: 컬렉션, n2: 키, n3: 짧은 함수 번호
-
-	NOP_CALL, // n1: 반환 목적지, n23: 함수 번호. 인자 수는 함수 표에서 읽는다.
+	// 0183 이미지의 기존 명령 번호를 유지한다. 21과 35는 사용하지 않는다.
+	NOP_CALL = 22, // n1: 반환 목적지, n23: 함수 번호. 인자 수는 함수 표에서 읽는다.
 	NOP_CALL_L,
 	NOP_PTRCALL,	// Multiple Call
 	NOP_NATIVECALL,	// 함수형 내장 API. n1은 이미지에서 이름 상수, 연결 후 본체 번호다. n2=인자 수, n3=결과.
 	NOP_APICALL,	// 메서드형 내장 API. 로드가 PTRCALL 의 연결 이름을 본체 번호로 바꾼 것(n1=수신자, n2=번호, n3=인자 수)
 	NOP_RETURN,
 	NOP_RETURN_L,
-	//	NOP_FUNEND,
 
 	NOP_CLT_ALLOC,	// n1=목적지, n23=크기. 세부 코드로 맵과 목록을 구분한다.
 	NOP_CLT_READ,
@@ -229,11 +224,7 @@ enum eNOperation : OpType
 	NOP_IDLE,
 
 	NOP_JMP_RANGE,	// n1=상대 점프, n2=검사 값, n3=범위 정보 번호. 세부 코드로 안쪽과 바깥쪽을 구분한다.
-	// WREF owner/key/temp, followed by an ordinary collection write marked REF_WRITE.
-	// Stored vectors consume both atomically. Other values use normal dispatch;
-	// a native vector getter may suspend before the write and its setter.
-	NOP_CLT_WRITE_REF,
-    NOP_I64_ARITH,
+    NOP_I64_ARITH = 36,
     NOP_F64_ARITH,
     NOP_NUM_CONVERT,
     NOP_NUM_COMPARE,
@@ -312,7 +303,7 @@ enum eNOperation : OpType
 	NEOCORE_RUNTIME_CHAINS(NEOCORE_RT_ENUM_CHAIN)
 #undef NEOCORE_RT_ENUM_CHAIN
 
-	// 이 둘은 이미지에도 기록한다. 새 실행 전용 명령은 항상 NOP_NONE 앞에 넣는다.
+	// NOP_NONE은 내부 표시값이자 실행 전용 구간의 끝이다. 이미지에는 NOP_ERROR만 기록한다.
 	NOP_NONE,
 	NOP_ERROR,
 	NOP_MAX,
@@ -688,8 +679,7 @@ bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program);
 
 inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = nullptr)
 {
-    if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV ||
-        op.op == NOP_CLT_WRITE_REF || op.op == NOP_FMOV2) &&
+    if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV) &&
         ((op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Property) ||
          (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Record)))
         return RestoreProperty(op, program);
@@ -708,8 +698,8 @@ inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = 
         return true;
     }
     if ((op.op == NOP_SWITCH || op.op == NOP_SLEEP || op.op == NOP_TOINT || op.op == NOP_TOFLOAT ||
-        op.op == NOP_TOSTRING || op.op == NOP_STR_ADD || op.op == NOP_APICALL || op.op == NOP_FMOV2 ||
-        op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV || op.op == NOP_CLT_WRITE_REF) && (op.argFlag & NEOS_OP_SUB_MASK))
+        op.op == NOP_TOSTRING || op.op == NOP_STR_ADD || op.op == NOP_APICALL ||
+        op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV) && (op.argFlag & NEOS_OP_SUB_MASK))
     {
         op.SetCode(op.op);
         return true;
@@ -880,9 +870,7 @@ inline void PackArithmeticUpdate(Op& op)
 
 
 struct BoundaryValue;
-struct SVarWrapper;
 class CNeoVMWorker;
-struct FunctionPtr;
 
 
 
@@ -1307,7 +1295,6 @@ NEOS_FORCEINLINE void Move_DestNoRelease(ValueRef v1, ValueRef v2)
 	// 고정 슬롯의 null은 payload 0이다. 태그만 지우면 이전 포인터가 남는다.
 	case VAR_NONE: v1->_int = 0; break;
 	case VAR_FUN: v1.SetFunctionIndex(v2.FunctionIndex()); break;
-	case VAR_FUN_NATIVE: v1->_funPtr = v2->_funPtr; break;
 	case VAR_VEC:
 		// 인라인 벡터는 참조 조정 없이 슬롯 전체를 값으로 복사한다. 자기 대입도 허용한다.
 		*v1 = *v2; break;
@@ -1406,7 +1393,6 @@ class CNeoVM final
 private:
 	// VM 인스턴스 자체가 실행 상태와 마지막 오류를 소유한다. 별도 기반 클래스를 두지
 	// 않아 수명과 소유자가 한 곳에 모인다.
-	INeoVMWorker* _pMainWorker = nullptr;
 	bool _bError = false;
 
 
@@ -1555,10 +1541,8 @@ public:
 			|| m_sPool_Closure.HasEmptyPages();
 	}
 	void SetEmptyPageHoldSeconds(float sec) { m_iEmptyPageHoldMs = (sec <= 0.0f) ? 0 : (int)(sec * 1000.0f); }
-	float GetEmptyPageHoldSeconds() const { return m_iEmptyPageHoldMs / 1000.0f; }
 	// 한 번의 CollectEmptyPages(false) 가 해제할 페이지 수 상한. 0 이하 = 상한 없음.
 	void SetTrimPagesPerCall(int pages) { m_iTrimPagesPerCall = pages; }
-	int GetTrimPagesPerCall() const { return m_iTrimPagesPerCall; }
 
 	long long PoolBytes() const;   // 이 VM 의 오브젝트 풀이 확보한 총 바이트
 	// 유휴 문자열 노드가 붙들고 있는 문자 버퍼 합계(풀 페이지 밖의 힙).
@@ -1574,9 +1558,8 @@ public:
 	void Var_SetTable(ValueRef d, MapInfo* p);
 
 
-	CNeoVMWorker* WorkerAlloc(int iStackSize);
+	CNeoVMWorker* WorkerAlloc();
 	void FreeWorker(CNeoVMWorker *d);
-	CNeoVMWorker* FindWorker(int iModule);
 
 	NeoExecContextPool* _pExecPool = nullptr;             // 이 VM 의 실행 컨텍스트 풀(로드 시 주입)
 	NeoExecContextPool* GetExecPool() { return _pExecPool; }
@@ -1629,8 +1612,6 @@ public:
 	void FreeAsync(ValueRef d);
 	ClosureInfo* ClosureAlloc(int functionIndex, const std::shared_ptr<const ClosureCaptureLayout>& layout);
 	void FreeClosure(ClosureInfo* closure);
-
-	FunctionPtr* FunctionPtrAlloc(FunctionPtr* pOld);
 
 	void ThreadFunction();
 	void AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p);
@@ -1742,15 +1723,8 @@ public:
 	int m_iTrimPoolCursor = 0;
 	static const int kTrimPoolCount = 11;
 	size_t CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, int& pageBudget);
-	// 코루틴 컨텍스트는 공유 실행 컨텍스트 풀(_pExecPool)로 통합됨 → per-VM 풀 제거.
-
-	std::map<void*, FunctionPtr*> m_sCache_FunPtr;
 
 public:
-	NEOS_FORCEINLINE CNeoVMWorker* GetMainWorker() { return (CNeoVMWorker*)_pMainWorker; }
-	u32 GetBytesSize() const;
-	bool IsLocalErrorMsg() const { return _bError; }
-
 	std::string _sErrorMsgDetail;
 	std::string _pErrorMsg;
 
@@ -1777,8 +1751,7 @@ public:
 	void ClearLastErrorMsg() { _bError = false; _sErrorMsgDetail.clear(); _pErrorMsg.clear(); }
 	void Var_ReleaseInternal(ValueRef d);
 
-	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, void* pBuffer, int iSize, bool blMainWorker = true, bool init = false, int iStackSize = 50 * 1024); // 0 is error
-	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool blMainWorker = true, bool init = false, int iStackSize = 50 * 1024);
+	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init);
 };
 
 // 삽입 도중 예외가 발생해도 이번에 새로 인턴한 키가 풀에 남지 않는다.
