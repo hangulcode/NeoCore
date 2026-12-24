@@ -575,6 +575,8 @@ int main()
         Expect("int Old(){return 4;}int New(){return 9;}list<fn()->int> xs=[Old];int Key(){xs=[New];return 0;}"
             "export int Probe(){fn()->int f=xs[Key()];return f();}",
             4, "function list receiver survives index evaluation", debug, true);
+        Expect("int\vStep(int\fx){\vreturn\fx+1;}\nexport\fint\vProbe(){list<int> xs=[1,2];return\vStep\f(xs.\vlen());}",
+            3, "vertical tab and form feed separate tokens", debug, true);
         // `x += c[k];` 문장은 읽기와 제자리 덧셈을 합친 명령 하나가 된다. 결과·오류·감싸기는 두 명령일 때와 같아야 한다.
         Expect("int total=0;export int Probe(){map<string,int> m={\"a\":1,\"b\":2};list<int> l=[3,4];map<int,int> mi={7:5};int s=0;"
             "for(int i in 0,3){s+=m[\"a\"];s+=m[\"b\"];s+=l[1];s+=mi[7];total+=m[\"b\"];}return s*10+total;}",

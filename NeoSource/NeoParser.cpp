@@ -1211,17 +1211,15 @@ static inline bool IsDotChar(u16 c)
 
 	return false;
 }
+static bool IsTokenSpace(u16 c)
+{
+	return c == ' ' || (c >= '\t' && c <= '\r');
+}
 void SkipSpace(CArchiveRdWC& ar)
 {
-	while (true)
+	while (IsTokenSpace(ar.GetData(false)))
 	{
-		u16 c1 = ar.GetData(false);
-		if (c1 == ' ' || c1 == '\t')
-		{
-			ar.GetData(true);
-			continue;
-		}
-		return;
+		if (ar.GetData(true) == '\n') ar.AddLine();
 	}
 }
 bool GetDotString(CArchiveRdWC& ar, std::string& str)
@@ -1346,24 +1344,17 @@ TK_TYPE GetToken(CArchiveRdWC& ar, std::string& tk)
 	while (blEnd == false)
 	{
 		u16 c1 = ar.GetData(false);
+		if (IsTokenSpace(c1))
+		{
+			if (!tk.empty())
+				return ApplyCompileDefine(ar, CalcStringToken(tk), tk);
+			SkipSpace(ar);
+			continue;
+		}
 		switch (c1)
 		{
 		case 0:
 			return CalcToken(TK_NONE, ar, tk);
-
-		case '\n':
-			if (false == tk.empty())
-				return ApplyCompileDefine(ar, CalcStringToken(tk), tk);
-			ar.GetData(true);
-			ar.AddLine();
-			break;
-		case ' ':
-		case '\r':
-		case '\t':
-			if (false == tk.empty())
-				return ApplyCompileDefine(ar, CalcStringToken(tk), tk);
-			ar.GetData(true);
-			break;
 
 		case '+':
 			return CalcToken(TK_PLUS, ar, tk);
@@ -2270,7 +2261,7 @@ static bool CallNeedsPrepare(const SFunctionInfo* callee, std::size_t argumentCo
 static bool PeekLoneNull(CArchiveRdWC& ar)
 {
     int k = 0;
-    auto Skip = [&]() { for (;;) { const u16 c = ar.PeekData(k); if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return; ++k; } };
+    auto Skip = [&]() { while (IsTokenSpace(ar.PeekData(k))) ++k; };
     if (ar.m_sTokenQueue.size() == 1)
     {
         if (ar.m_sTokenQueue.front()._type != TK_NULL) return false;
@@ -2296,7 +2287,7 @@ static bool PeekStatementEnd(CArchiveRdWC& ar)
     for (int k = 0;; ++k)
     {
         const u16 c = ar.PeekData(k);
-        if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return c == ';';
+        if (!IsTokenSpace(c)) return c == ';';
     }
 }
 
@@ -2309,7 +2300,7 @@ static bool PeekLoneCoreIRReference(CArchiveRdWC& ar)
     for (std::size_t i = prefix.size(); i < queued._tk.size(); ++i)
         if (queued._tk[i] < '0' || queued._tk[i] > '9') return false;
     int k = 0;
-    auto Skip = [&]() { for (;;) { const u16 c = ar.PeekData(k); if (c != ' ' && c != '\t' && c != '\r' && c != '\n') return; ++k; } };
+    auto Skip = [&]() { while (IsTokenSpace(ar.PeekData(k))) ++k; };
     Skip(); if (ar.PeekData(k) != '(') return false; ++k;
     Skip(); if (ar.PeekData(k) != ')') return false; ++k;
     Skip();
@@ -5402,7 +5393,7 @@ struct EffectScanner
             if (AllKnown()) return true;
             if (AtEnd()) return true;   // complete=false (EOF)
             const u16 c = Peek();
-            if (c == ' ' || c == '\t' || c == '\r' || c == '\n') { ++k; continue; }
+            if (IsTokenSpace(c)) { ++k; continue; }
             if (c == '/')
             {
                 const u16 n = Peek(1);
