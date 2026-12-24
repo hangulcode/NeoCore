@@ -2889,6 +2889,15 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
 			return true;
 		}
 
+        // 첨자 계산이 목록 변수를 바꿀 수 있으면 원래 참조를 먼저 읽는다.
+        // 숫자 원소의 IR 경로와 같이 첨자 자체의 부작용만 고려한다.
+        if (type == TK_L_ARRAY && ar.m_coreTypedIR && CopyTempStorage(funs, operand).kind == SlotKind::List)
+        {
+            const int effects = ScanExpressionEffects(ar, TK_R_ARRAY, TK_UNUSED, TK_UNUSED, TK_UNUSED, TK_UNUSED, TK_UNUSED);
+            if (NeedsSnapshot(funs, operand, effects)) SnapshotValue(operand, ar, funs);
+            funs._presetExprEffects = effects;
+            funs._presetExprOffset = ar.GetBufferOffset();
+        }
 		SOperand key;
         const int keyCodeStart = funs._cur->_code->Count();
 		if (type == TK_L_ARRAY)

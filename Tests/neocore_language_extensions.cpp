@@ -220,6 +220,20 @@ static void CheckReentrantOperands(bool debug)
             (type + " load keeps receiver across reentry in index").c_str(), debug, true);
     }
 
+    Expect(R"(
+        fn(int)->int callback;
+        int Reenter() { return callback(1); }
+        fn(int)->int Make(list<string> xs) {
+            return fn(int mode)->int {
+                if (mode == 1) { xs = ["new"]; return 0; }
+                string s = xs[Reenter()];
+                if (s == "old" && xs[0] == "new") return 1;
+                return 0;
+            };
+        }
+        export int Probe() { callback = Make(["old"]); return callback(0); }
+    )", 1, "string list load keeps captured receiver across reentry", debug, true);
+
     // 우변과 수신자를 모두 보존한다. 우변의 캡처는 out 인자로만 변경한다.
     Expect(R"(
         fn(int)->int callback;
@@ -543,6 +557,24 @@ int main()
         Expect("int calls=0;bool Step(){calls+=1;return calls>=3;}"
             "export int Probe(){while(!Step()){}bool done=false;while(!done){done=true;calls+=1;}return calls;}",
             4, "negated while conditions with empty and nonempty bodies", debug, true);
+        Expect("list<string> xs=[\"old\"];int calls=0;int Key(){calls+=1;xs=[\"new\"];return 0;}"
+            "export int Probe(){string s=xs[Key()];if(s==\"old\"&&xs[0]==\"new\")return calls;return -1;}",
+            1, "string list receiver is read before the index call", debug, true);
+        Expect("struct Row{int n;};list<Row> xs=[Row(4)];int Key(){xs[0].n=5;xs=[Row(9)];return 0;}"
+            "export int Probe(){Row saved=xs[Key()];return saved.n;}",
+            5, "index call can mutate the original list before replacing it", debug, true);
+        Expect("list<Vector3> xs=[Vector3(0,4,0)];int Key(){xs=[Vector3(0,9,0)];return 0;}"
+            "export int Probe(){Vector3 v=xs[Key()];return int(v.y);}",
+            4, "vector list receiver survives index evaluation", debug, true);
+        Expect("list<list<int>> xs=[[4]];int Key(){xs=[[9]];return 0;}"
+            "export int Probe(){list<int> saved=xs[Key()];return saved[0];}",
+            4, "nested list receiver survives index evaluation", debug, true);
+        Expect("list<list<string>> xs=[[\"old\"]];int Key(){xs[0]=[\"new\"];return 0;}"
+            "export int Probe(){if(xs[0][Key()]==\"old\")return 1;return 0;}",
+            1, "a chained read resolves the inner list before the second index", debug, true);
+        Expect("int Old(){return 4;}int New(){return 9;}list<fn()->int> xs=[Old];int Key(){xs=[New];return 0;}"
+            "export int Probe(){fn()->int f=xs[Key()];return f();}",
+            4, "function list receiver survives index evaluation", debug, true);
         // `x += c[k];` 문장은 읽기와 제자리 덧셈을 합친 명령 하나가 된다. 결과·오류·감싸기는 두 명령일 때와 같아야 한다.
         Expect("int total=0;export int Probe(){map<string,int> m={\"a\":1,\"b\":2};list<int> l=[3,4];map<int,int> mi={7:5};int s=0;"
             "for(int i in 0,3){s+=m[\"a\"];s+=m[\"b\"];s+=l[1];s+=mi[7];total+=m[\"b\"];}return s*10+total;}",
