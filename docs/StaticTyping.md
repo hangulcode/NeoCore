@@ -63,13 +63,26 @@ are unchanged. This is an encoding/execution change, not a measured speed claim.
 
 The old per-operand immediate flags are removed. MOVI and MOVF retain their
 opcode-defined immediate payloads, and LOADK retains its constant-pool index.
-A compiled program holds at most 15,000 constant-pool entries (numeric and string
-literals that do not fit an immediate, member and API names) so that every
-constant fits a direct operand. A larger program fails to compile with
-`constant count limit exceeded`.
+The compiler keeps all three operands as 32-bit integers through optimization.
+It counts instructions by index, so the width of an intermediate instruction
+does not limit the size of the executable code. The exporter narrows direct
+operands when it writes the final eight-byte instructions.
 
-The following limits apply to a whole compiled program, including its imports.
-They are the same with and without debug information.
+Constants and global cells share 65,535 direct operand values. The remaining
+value is reserved for a missing operand. If the total fits, every entry is
+direct. Otherwise constants get 32,768 places and globals get 32,767, with
+unused places going to the other side. For example, 10,000 constants and
+90,000 one-cell globals use 10,000 direct constants, 55,535 direct globals
+and 34,465 globals accessed through extended instructions. A wide vector
+occupies two adjacent cells and must fit entirely to use direct access.
+
+The compiler keeps native link names in the direct pool. It uses a 32-bit
+index in `n23` for `LOADK`, `LOADG` and `STOREG` where needed. Expansion
+updates branch targets, switch cases, call positions and debug scopes. The
+compiler checks the resulting branch distances before encoding.
+
+The following limits apply across all imports in either debug mode. The
+image size, available address space and memory may impose smaller limits.
 
 | Item | Limit | Where the error points |
 | --- | --- | --- |
@@ -77,14 +90,27 @@ They are the same with and without debug information.
 | One identifier | 32,767 UTF-8 bytes | Identifier token |
 | Distinct source files | 65,536 including the entry file | First import of an additional file |
 | Function slots | Signed 32-bit count including the global initializer, generated helpers and lambda bodies | Function declaration or source of generated code |
-| Global variable slots | 32,767, including native globals | First declaration over the limit |
-| Function parameters (including `fn` types), lambda captures or struct fields | 2,766 per list | First excess parameter, type, capture or field |
+| Global variables | 858,993,459 including native globals, before other image data | Global declaration or image size check |
+| Constant pool | 1,073,676,288 entries before other image constraints | Addition of a distinct constant or image size check |
+| Function parameters and call arguments | 1,024 per list | First excess parameter or argument |
+| Function type parameters | 1,024 per type | First excess parameter |
+| Captures | 4,096 per lambda | First excess capture |
+| Struct fields | 1,024 per struct | First excess field |
+| Complete program image | 4,294,967,295 bytes including the container, code, tables and debug data | Image generation |
 | Relative branch | −32,768 to +32,767 VM instructions from the next instruction | Enclosing control statement |
 
 A literal containing only three-byte Hangul syllables fits up to 10,922 of
 them. Split longer text into literals joined with `..` or load the text at
 runtime. Each literal has its own budget. The byte limit also applies to
 names after module rewriting, including any generated prefix.
+
+A global declaration needs at least five bytes of storage metadata. The
+constant count follows from the compiler slot range [65536, 1073741824).
+The counts are independent ceilings and cannot all be reached together.
+The VM stores a return instruction index in the low 30 bits of a call frame
+word and uses the high two bits for closure and asynchronous state. This
+covers every instruction in a 32-bit image. Only the available bytes after
+headers and tables can be used for code.
 
 Generated functions occupy the same slots as named functions. A struct
 needs construction and copy helpers and can also have a default initializer.
@@ -350,7 +376,7 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0182` only. Each backend image
+The compiler and loader use backend image version `0183` only. Each backend image
 includes the fixed list, record, map, array and set layouts needed for standalone execution.
 The outer container accepts only version 7. Recompile images from earlier
 versions even when their backend bytecode matches. Ordinary images keep the
@@ -860,18 +886,13 @@ compiles scripts on its own thread should give that thread at least 1 MiB.
 
 ## Slot and call limits
 
-Instruction operands are 16-bit slot numbers. While it compiles one function,
-the backend has 9,999 local slots, 5,000 temporary slots and 32,768 call
-plans. File-scope statements form one function.
+A function has up to 32,767 logical slots including its result, parameters,
+locals and live temporaries. Its frame and largest outgoing call window
+together can use up to 32,768 physical cells. Two-cell values consume both
+cells. The compiler checks these counts after it compacts the frame.
+File-scope statements form one function.
 
-| Limit | Value | Diagnostic |
-| --- | --- | --- |
-| Local slots of one function | 9,999 | `local variable slot limit exceeded` |
-| Temporary slots of one function | 5,000 | `temporary variable slot limit exceeded` |
-| Calls in one function | 32,768 | `call storage plan limit exceeded` |
-
-Slots are reused, so the first two limits do not bound the number of
-statements:
+Slots are reused across statements and blocks.
 
 - A temporary is free when its statement ends. A later temporary of the same
   storage type takes it, and so does a window of call or constructor operands
@@ -898,7 +919,7 @@ each takes a new slot:
 - the unused result of a call through a function value that returns nothing
   (`g();`).
 
-One function can hold fewer than 5,000 of these.
+These temporaries consume the same frame budget as ordinary slots.
 
 `null` takes no slot of its own where a variable or a call argument receives
 it: the compiler clears the receiving slot directly. Where an instruction needs
@@ -906,10 +927,12 @@ a value operand (a comparison, an element or field store, a `return`), the
 `null` temporary has the type of the value it is compared with or stored into
 and is reused like any other temporary.
 
-Each call of a script function, a built-in method or a host function takes a
-call plan, and plans are not reused. Generated code that holds more than
-32,768 calls should be split into several functions; data tables with tens of
-thousands of `append` lines need the same split.
+A function can reference 65,536 distinct call preparation plans. Each plan
+describes the result and argument storage kinds and which arguments carry
+output values. Calls with the same layout share a plan. Direct calls that
+need no preparation instruction consume no entry in this table. A host
+method can declare output values in the first 31 parameter positions because
+the receiver occupies the first bit of its 32-bit output mask.
 
 ## Current host-call boundary
 
@@ -1319,7 +1342,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0182`. Existing `map.get` calls must be
+backend version `0183`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

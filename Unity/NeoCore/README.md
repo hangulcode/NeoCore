@@ -85,7 +85,7 @@ teardown. Do not abandon an owning worker thread with queued releases.
 | Exported globals | ReadGlobal/WriteGlobal, including exported Vector3 values |
 | Imports | Copied .nc sources through SetModuleLoader |
 | Compile-time definitions | DefineInt/Float/Bool/String/Null/Identifier, checked token replacements |
-| Bytecode images | SaveImage/LoadImage with descriptors and schema validation |
+| Bytecode images | NcCompileImage from source and NcLoadImage with descriptors and schema validation |
 | Sleep, time slicing, timeout | CallLimited, Resume, IsSuspended, Cancel, Reset |
 | HTTP/HTTPS | Explicit host transport; HttpClientTransport helper |
 | JSON | Declared-type ParseJson and ToJson with named struct fields |
@@ -125,6 +125,14 @@ objects or the VM. The VM cannot forcibly terminate arbitrary host code.
 
 The original NeoScript repository retains its dynamic bridge and Unity package.
 This checkout contains the typed NeoCore integration only.
+
+## Program images in ABI 6
+
+Generate an image from source with `NcCompileImage`. Release its `NcBytes`
+handle when finished. Keep the bytes for future loads. Program handles
+no longer retain or export a serialized image. Managed users can select
+`Program.CompileImageToStream` and `Program.LoadImageFromStream` for large
+images. See [Unity setup](../../docs/Unity.md).
 
 ## Scheduling VM collection with ABI 5
 

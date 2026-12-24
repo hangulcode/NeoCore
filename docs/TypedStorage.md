@@ -34,9 +34,12 @@ using the logical types, then rewrites slot operands to physical offsets
 before reordering comparisons or combining instructions. Jump distances,
 field indices, immediate values and argument counts keep their original
 units. The return value starts at offset zero. Its width determines the
-offset of the first argument. Global offsets stay negative and static
-constant indices stay unchanged. The loader rejects expanded layouts that
-exceed the signed 16-bit addressing range.
+offset of the first argument. Global cells and constants share a direct
+window of 65,535 places. The loader shifts the base pointer once and
+converts the encoded numbers into signed 16-bit distances. The ordinary
+access path then adds a distance to that pointer. Extended instructions
+use a 32-bit index relative to the original base. See
+[operand distribution](StaticTyping.md#instruction-encoding).
 
 For a component write to a named wide vector, the compiler keeps the
 destination as a slot when the variable has no captures. It evaluates the
@@ -477,6 +480,11 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving either image instruction changes its encoded byte,
   so update the image version when changing the runtime opcode count too.
+- Version 0183 adds extended global access, records global types in slot
+  order and lets repeated calls share a 16-bit preparation plan index.
+  The code length and byte positions use unsigned 32-bit fields. VM call
+  frames and debug locations refer to instruction indices. Regenerate
+  cached 0182 images from source.
 - Version 0182 stores the 32-bit script function ID in n23 of CALL and
   FMOV1. Their destination is n1. The callee signature supplies the direct
   call's argument count. RETURN uses the active frame and reserves n2 as

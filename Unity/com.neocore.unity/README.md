@@ -40,7 +40,9 @@ are disposed until their final native owner is released.
 Calls support scalars, vectors, native handles, typed collections, structs, and fn
 callbacks. Declare schema structs with Struct/DefineFields; construct values with
 program.CreateValue(typeName, fields). CallLimited/Resume expose budgets and
-timeouts. SaveImage/LoadImage preserve checked code. SetModuleLoader supplies .nc
+timeouts. ABI 6 uses `Program.CompileImage` to generate checked code from
+source and `Program.LoadImage` to load it. The corresponding stream methods
+are `CompileImageToStream` and `LoadImageFromStream`. SetModuleLoader supplies .nc
 imports; SetHttpTransport supplies HTTP/HTTPS.
 
 ## Values and cleanup

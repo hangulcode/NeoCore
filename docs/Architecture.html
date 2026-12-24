@@ -103,7 +103,7 @@
 <body>
 <header class="top">
   <div class="top-inner">
-    <div class="brand">NeoCore Architecture <small>dev · image 0182</small></div>
+    <div class="brand">NeoCore Architecture <small>dev · image 0183</small></div>
     <nav aria-label="Sections">
       <a href="#pipeline">Pipeline</a><a href="#frontend">Front end</a><a href="#lowering">Lowering</a><a href="#image">Image</a><a href="#vm">VM</a><a href="#values">Values</a><a href="#api">API</a><a href="#tools">Tools</a><a href="#classes">Class diagrams</a><a href="#files">Source map</a>
     </nav>
@@ -118,7 +118,7 @@
     <div class="fact"><b>8 bytes</b><span>per VM slot (<code>VarInfo</code>), untagged</span></div>
     <div class="fact"><b>8 bytes</b><span>per instruction, one-byte opcode</span></div>
     <div class="fact"><b>2 pointers</b><span>in a boundary view (<code>ValueRef</code>)</span></div>
-    <div class="fact"><b>0182</b><span>current image version (<code>NEO_VER</code>)</span></div>
+    <div class="fact"><b>0183</b><span>current image version (<code>NEO_VER</code>)</span></div>
   </div>
 </div>
 
@@ -192,6 +192,7 @@
 <li><strong>Call plans.</strong> Each call site records a <code>CompileCallStorage</code> plan with its argument sources, result slot and the code position at which the plan becomes active. A direct call whose window holds only payload values emits no <code>PREPARE_CALL</code>, and the last computed argument writes straight into the window slot.</li>
 <li><strong>Getter folding.</strong> A function whose whole body returns one global is remembered when it is finalized; later argument-less calls to it become a copy of that global.</li>
 <li><strong>Storage inference.</strong> <code>NeoStorageCompiler.inl</code> walks the emitted instructions and the call plans until no slot kind changes, binding every local, temporary, global and window slot to a <code>SlotKind</code>. A conflict is a compile error that names the slot and both kinds.</li>
+<li><strong>Operand expansion.</strong> <code>NeoExtendedOperands.inl</code> inserts <code>LOADK</code>, <code>LOADG</code> and <code>STOREG</code> outside the shared direct range. The compiler adjusts jumps and debug locations in instruction units before encoding 16-bit operands.</li>
 <li><strong>Export.</strong> <code>NeoExport.cpp</code> permutes each frame so owned slots form one block after the arguments, stamps the copy or release policy on every <code>MOV</code>, <code>LOADK</code> and <code>VAR_CLEAR</code>, renumbers operands to frame slots and writes the image chunks.</li>
 </ul>
 
@@ -205,7 +206,7 @@
 
 <section id="image">
 <h2><span class="no">04</span>Image format and loader</h2>
-<p>The loader requires container version 7 and backend bytecode <code>0182</code> (<code>NEO_VER</code> in <code>NeoConfig.h</code>). Recompile all earlier images from source. Ordinary images save the source file list. Debug images include symbols and line mappings. The loader restores the storage of exported globals from the declared type and bytecode slot layout in both modes. The separate <a href="HeadlessHost.md">host schema JSON format</a> uses version 5 for native inheritance. A saved program also preserves the optional <code>target</code> type. <code>CNeoVMProgram::Create</code> runs three passes:</p>
+<p>The loader requires container version 7 and backend bytecode <code>0183</code> (<code>NEO_VER</code> in <code>NeoConfig.h</code>). Recompile all earlier images from source. <code>CompileImage</code> creates the container from source. An executable program retains no serialized copy. A 32-bit unsigned length covers the entire image. The loader converts function byte positions to instruction indices. The VM saves the return index in 30 bits and keeps two flag bits in the same word. Ordinary images save the source file list. Debug images include symbols and line mappings. The loader restores the storage of exported globals from the declared type and bytecode slot layout in both modes. The separate <a href="HeadlessHost.md">host schema JSON format</a> uses version 5 for native inheritance. A saved program also preserves the optional <code>target</code> type. <code>CNeoVMProgram::Create</code> runs three passes:</p>
 <ol>
 <li><strong>Load</strong> reads the chunks into <code>SFunctionTable</code> records, <code>CallStoragePlan</code>s, switch tables, range descriptors, constants and the collection layouts. The loader validates global and local declarations before dropping private slot types in release programs.</li>
 <li><strong>VerifyCode</strong> checks every instruction: operand ranges against the frame, policy bytes against declared kinds, jump targets, plan indices and call signatures.</li>
@@ -310,7 +311,7 @@
 <tr><th>Area</th><th>Files</th><th>Responsibility</th></tr>
 <tr><td>Public API</td><td><code>NeoCore.h/.cpp</code>, <code>NeoCoreHost*.h/.cpp</code>, <code>NeoCoreInstanceContext.h</code>, <code>NeoCoreValueBoundary.h/.inl</code>, <code>NeoCoreValues.inl</code>, <code>NeoCoreDebugger.h/.inl</code>, <code>NeoCoreDebugAccess.h</code>, <code>NeoCoreConsoleAccess.h</code>, <code>NeoCoreOptions.h</code></td><td>Runtime, Program, Instance, host bindings and schema, value conversion at the boundary, debugger, console and debug access points.</td></tr>
 <tr><td>Front end</td><td><code>NeoCoreCompiler.h/.cpp</code>, <code>NeoCoreTypes.h/.cpp</code>, <code>NeoCoreIR.h</code>, <code>NeoCoreApi.h/.cpp</code>, <code>NeoCoreApiTable.inc</code>, <code>NeoCoreDiagnostics.h</code>, <code>NeoCompileLimits.h</code>, <code>NeoCoreModules.h/.cpp</code>, <code>NeoCoreImage.h/.cpp</code>, <code>NeoCoreTextFile.h</code>, <code>NeoCoreScriptHost.h</code></td><td>Static language, type registry, typed IR, builtin surface, limits, module bundling, image container.</td></tr>
-<tr><td>Lowering and export</td><td><code>NeoParser.h/.cpp</code>, <code>NeoTextLoader.h/.cpp</code>, <code>NeoExport.h/.cpp</code>, <code>NeoStorageCompiler.inl</code>, <code>NeoNumberLiteral.h</code>, <code>NeoArchive.h</code></td><td>Instruction emission from the typed IR, storage inference, frame layout, image writing.</td></tr>
+<tr><td>Lowering and export</td><td><code>NeoParser.h/.cpp</code>, <code>NeoTextLoader.h/.cpp</code>, <code>NeoExport.h/.cpp</code>, <code>NeoStorageCompiler.inl</code>, <code>NeoExtendedOperands.inl</code>, <code>NeoNumberLiteral.h</code>, <code>NeoArchive.h</code></td><td>Instruction emission from the typed IR, storage inference, frame layout, image writing.</td></tr>
 <tr><td>Program and VM</td><td><code>NeoVM.h/.cpp</code>, <code>NeoVMInternal.h</code>, <code>NeoVMProgram.h/.cpp</code>, <code>NeoVMWorker.h/.cpp/.inl</code>, <code>NeoVMWorker_Handlers.inl</code>, <code>NeoVMWorker_Typed.inl</code>, <code>NeoVMWorker_Move.inl</code>, <code>NeoVMWorker_Var.inl</code>, <code>NeoVMTypedOps.h</code>, <code>NeoVMError.h</code>, <code>NeoConfig.h</code>, <code>NeoNumeric.h</code></td><td>Loader and validation, dispatch loop and handlers, calls and frames, errors, opcode tables, image version.</td></tr>
 <tr><td>Heap objects</td><td><code>NeoVMList.h/.cpp</code>, <code>NeoVMMap.h/.cpp</code>, <code>NeoVMSet.h/.cpp</code>, <code>NeoVMArray.h</code>, <code>NeoVMVector.h</code>, <code>NeoVMHash.h</code>, <code>NeoVMMemoryPool.h</code>, <code>NeoQueue.h</code>, <code>UTFString.h</code>, <code>NeoStringLimits.h</code></td><td>Collections, typed arrays, vector storage, hashing, pools and string utilities.</td></tr>
 <tr><td>Libraries</td><td><code>NeoLib.cpp</code>, <code>NeoJson.h/.cpp</code>, <code>NeoJsonVendor.cpp</code>, <code>NeoTime.h/.cpp</code>, <code>NeoHttp.h</code>, <code>NeoRegex.h/.cpp</code></td><td>Builtin natives, JSON, time, HTTP transport interface, regular expressions.</td></tr>

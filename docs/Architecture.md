@@ -13,7 +13,7 @@ overview was first written against the `dev` branch on 2026-11-08. The styled
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0182` |
+| Image version (`NEO_VER`) | `0183` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·
@@ -82,6 +82,10 @@ signatures, ordered arguments and explicit value copies. Per-function state live
   the call plans until no slot kind changes, binding every local, temporary, global
   and window slot to a `SlotKind`. A conflict is a compile error that names the slot
   and both kinds.
+- **Operand expansion.** `NeoExtendedOperands.inl` inserts `LOADK`, `LOADG`
+  and `STOREG` for values outside the shared direct range. The compiler
+  tracks instruction indices through optimization and expansion. It adjusts
+  jumps and debug locations before encoding 16-bit operands.
 - **Export.** `NeoExport.cpp` permutes each frame so owned slots form one block after
   the arguments, stamps the copy or release policy on every `MOV`, `LOADK` and
   `VAR_CLEAR`, renumbers operands to frame slots and writes the image chunks.
@@ -94,9 +98,13 @@ and `NOP_RT_TO_FOR`.*
 
 ## 4. Image format and loader
 
-The loader requires container version 7 and backend bytecode `0182`
+The loader requires container version 7 and backend bytecode `0183`
 (`NEO_VER` in `NeoConfig.h`). Recompile all earlier images from source.
-Ordinary images save the source file list. Debug images include symbols and
+`CompileImage` creates the container from source. An executable program
+retains no serialized copy. A 32-bit unsigned length covers the entire
+image. The loader converts function byte positions to instruction indices.
+The VM saves the return index in 30 bits and keeps two flag bits in the
+same word. Ordinary images save the source file list. Debug images include symbols and
 line mappings. The loader restores the storage of exported globals from the
 declared type and bytecode slot layout in both modes.
 The separate [host schema JSON format](HeadlessHost.md) uses version 5 for
@@ -256,7 +264,7 @@ typed opcode once for lowering, validation, disassembly and execution.*
 | --- | --- | --- |
 | Public API | `NeoCore.h/.cpp`, `NeoCoreHost*.h/.cpp`, `NeoCoreInstanceContext.h`, `NeoCoreValueBoundary.h/.inl`, `NeoCoreValues.inl`, `NeoCoreDebugger.h/.inl`, `NeoCoreDebugAccess.h`, `NeoCoreConsoleAccess.h`, `NeoCoreOptions.h` | Runtime, Program, Instance, host bindings and schema, value conversion at the boundary, debugger, console and debug access points. |
 | Front end | `NeoCoreCompiler.h/.cpp`, `NeoCoreTypes.h/.cpp`, `NeoCoreIR.h`, `NeoCoreApi.h/.cpp`, `NeoCoreApiTable.inc`, `NeoCoreDiagnostics.h`, `NeoCompileLimits.h`, `NeoCoreModules.h/.cpp`, `NeoCoreImage.h/.cpp`, `NeoCoreTextFile.h`, `NeoCoreScriptHost.h` | Static language, type registry, typed IR, builtin surface, limits, module bundling, image container. |
-| Lowering and export | `NeoParser.h/.cpp`, `NeoTextLoader.h/.cpp`, `NeoExport.h/.cpp`, `NeoStorageCompiler.inl`, `NeoNumberLiteral.h`, `NeoArchive.h` | Instruction emission from the typed IR, storage inference, frame layout, image writing. |
+| Lowering and export | `NeoParser.h/.cpp`, `NeoTextLoader.h/.cpp`, `NeoExport.h/.cpp`, `NeoStorageCompiler.inl`, `NeoExtendedOperands.inl`, `NeoNumberLiteral.h`, `NeoArchive.h` | Instruction emission from the typed IR, storage inference, frame layout, image writing. |
 | Program and VM | `NeoVM.h/.cpp`, `NeoVMInternal.h`, `NeoVMProgram.h/.cpp`, `NeoVMWorker.h/.cpp/.inl`, `NeoVMWorker_Handlers.inl`, `NeoVMWorker_Typed.inl`, `NeoVMWorker_Move.inl`, `NeoVMWorker_Var.inl`, `NeoVMTypedOps.h`, `NeoVMError.h`, `NeoConfig.h`, `NeoNumeric.h` | Loader and validation, dispatch loop and handlers, calls and frames, errors, opcode tables, image version. |
 | Heap objects | `NeoVMList.h/.cpp`, `NeoVMMap.h/.cpp`, `NeoVMSet.h/.cpp`, `NeoVMArray.h`, `NeoVMVector.h`, `NeoVMHash.h`, `NeoVMMemoryPool.h`, `NeoQueue.h`, `UTFString.h`, `NeoStringLimits.h` | Collections, typed arrays, vector storage, hashing, pools and string utilities. |
 | Libraries | `NeoLib.cpp`, `NeoJson.h/.cpp`, `NeoJsonVendor.cpp`, `NeoTime.h/.cpp`, `NeoHttp.h`, `NeoRegex.h/.cpp` | Builtin natives, JSON, time, HTTP transport interface, regular expressions. |
