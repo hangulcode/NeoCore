@@ -1584,7 +1584,7 @@ and `const struct` are rejected. A private struct may still appear in a public
 signature. Importers can use such values but cannot name their type.
 
 Function IDs and source file IDs have separate limits. Function ID 0 belongs
-to the global initializer. The image's signed 32-bit code size in bytes and
+to the global initializer. The image's unsigned 32-bit code size in bytes and
 available memory can limit the program before it exhausts function IDs.
 
 The entry file has file ID 0. Imports can add up to 65,535 distinct source

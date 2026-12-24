@@ -531,6 +531,15 @@ int main()
         Expect("float Gap(float a,float b){return a-b;}int notes=0;void Note(string s){notes+=s.len();}"
             "export int Probe(){int t=0;float x=10.0;while(t<20&&Gap(x,1.0)>2.0){Note(\"fly\");x-=1.0;t++;}return t*100+notes;}",
             721, "relocated while condition keeps its own call plan", debug);
+        // 본문이 비면 옮긴 조건의 마지막 명령을 본문의 것으로 잘못 지우기 쉽다. 호출 결과로 끝나는 조건도 반복마다 한 번만 부른다.
+        Expect("int calls=0;bool Step(int limit){calls+=1;return calls<limit;}"
+            "int Direct(){calls=0;while(Step(3)){}return calls;}"
+            "int Value(){calls=0;fn(int)->bool f=Step;while(f(4)){}return calls;}"
+            "int Closure(){int n=0;fn(int)->bool f=fn(int limit)->bool{n+=1;return n<limit;};while(f(5)){}calls=0;while(f(8)){calls+=1;}return calls;}"
+            "int Method(){list<int> xs=[1,2];while(xs.contains(9)){}return xs.len();}"
+            "int Nested(){int total=0;for(int i in 0,2){calls=0;fn(int)->bool f=Step;while(f(3)){}total+=calls;}return total;}"
+            "export int Probe(){return Direct()*10000+Value()*1000+Closure()*100+Method()*10+Nested();}",
+            34226, "empty while bodies call the condition once per iteration", debug, true);
         // `x += c[k];` 문장은 읽기와 제자리 덧셈을 합친 명령 하나가 된다. 결과·오류·감싸기는 두 명령일 때와 같아야 한다.
         Expect("int total=0;export int Probe(){map<string,int> m={\"a\":1,\"b\":2};list<int> l=[3,4];map<int,int> mi={7:5};int s=0;"
             "for(int i in 0,3){s+=m[\"a\"];s+=m[\"b\"];s+=l[1];s+=mi[7];total+=m[\"b\"];}return s*10+total;}",

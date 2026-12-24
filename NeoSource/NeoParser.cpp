@@ -6537,6 +6537,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 	const int iCheckCodeSize = Pos2 - Pos1;
 	auto byTempCheck = funs._cur->_code->TakeTail(Pos1);
+	funs._cur->ClearLastOP();    // 마지막 OP 는 방금 잘라낸 조건에 있었다
 	if (ar._debug)
 		DebugCheck.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
 
@@ -6552,6 +6553,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	Pos2 = funs._cur->_code->Count();
 	const int iIncCodeSize = Pos2 - Pos1;
 	auto byTempInc = funs._cur->_code->TakeTail(Pos1);
+	funs._cur->ClearLastOP();
 	if (ar._debug)
 		DebugInc.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
 	const std::size_t incPlansEnd = funs._cur->_calls.size();
@@ -7139,6 +7141,7 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 	}
 	const int iCheckCodeSize = Pos2 - Pos1;
 	auto byTempCheck = funs._cur->_code->TakeTail(Pos1);
+	funs._cur->ClearLastOP();    // 마지막 OP 는 방금 잘라낸 조건에 있었다
 	if (ar._debug)
 		DebugCheck.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
 

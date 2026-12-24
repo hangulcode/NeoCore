@@ -1735,6 +1735,41 @@ void CallErrors(IRuntime& runtime, bool debug)
                 runtime.DestroyProgram(program);
             }
 }
+
+// 본문이 빈 while 은 조건만 남는다. 잘라낸 조건의 길이만큼 의미 없는 명령이 본문에 채워지면 안 된다.
+void EmptyLoopStructure(IRuntime& runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "int calls=0;bool Step(int limit){calls+=1;return calls<limit;}"
+        "export void Direct(){while(Step(3)){}}"
+        "export void Value(){fn(int)->bool f=Step;while(f(4)){}}"
+        "export void Method(list<int> xs){while(xs.contains(9)){}}",checked),
+        "empty loop shape frontend: "+checked.errorMessage);
+    if(!checked.success) return;
+    std::vector<uint8_t> bytes;
+    const Error compiled=runtime.CompileToBytecode(Description(checked,debug),bytes);
+    Check(compiled.ok(),"empty loop shape image: "+compiled.message);
+    if(!compiled.ok()) return;
+    std::string message;
+    CNeoVMProgram* program=CNeoVMProgram::Create(bytes.data(),static_cast<int>(bytes.size()),&message);
+    Check(program!=nullptr,"empty loop shape load: "+message);
+    if(!program) return;
+    for(const char* name:{"Direct","Value","Method"})
+    {
+        const int function=program->FindFunction(name);
+        Check(function>=0,"empty loop function exists");
+        if(function<0) continue;
+        const SFunctionTable& frame=program->functions[function];
+        // 루프 입구의 JMP 는 본문을 건너 조건으로 간다. 본문이 비었으면 바로 다음 명령이 조건이다.
+        int entry=frame._entryOp;
+        while(entry<frame._endOp && program->code[entry].op!=NOP_JMP) ++entry;
+        Check(entry<frame._endOp,std::string(name)+" enters its loop through a jump");
+        if(entry<frame._endOp)
+            Check(program->code[entry].n1==0,std::string(name)+" has no instructions in an empty loop body: "+std::to_string(program->code[entry].n1));
+    }
+    program->Release();
+}
 }
 
 int main()
@@ -1774,6 +1809,7 @@ int main()
         ScalarWriteErrors(*runtime, debug);
         DiscardedWrites(*runtime, debug);
         DirectDestinationStructure(*runtime, debug);
+        EmptyLoopStructure(*runtime, debug);
         FunctionRanges(*runtime, debug);
         CompactFrameStructure(*runtime, debug);
         CaptureWriteLayout(*runtime, debug);
