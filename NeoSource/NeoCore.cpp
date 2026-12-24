@@ -410,7 +410,6 @@ void Program::Impl::FinishSourceMappings()
 bool Program::Impl::BuildDebugSources(std::vector<NeoScript::DebugSourceLine>* sourceLines,
     std::vector<CompileDiagnostic>* lineWarnings, Error& error)
 {
-    const std::size_t limit = std::numeric_limits<std::uint16_t>::max();
     std::vector<bool> warned;
     bundle.sourceFiles.assign(1, sourceName);
     std::unordered_map<std::string, std::uint16_t> files;
@@ -427,10 +426,10 @@ bool Program::Impl::BuildDebugSources(std::vector<NeoScript::DebugSourceLine>* s
             const auto added = files.emplace(source.sourceName.str(), static_cast<std::uint16_t>(bundle.sourceFiles.size()));
             if (added.second)
             {
-                if (bundle.sourceFiles.size() > limit)
+                if (bundle.sourceFiles.size() >= MaxModuleSourceFiles)
                 {
                     error.sourceName = source.sourceName; error.line = source.line; error.column = 1;
-                    error.message = "debug information supports at most 65536 source files";
+                    error.message = "debug information supports at most " + std::to_string(MaxModuleSourceFiles) + " source files";
                     return false;
                 }
                 bundle.sourceFiles.push_back(source.sourceName);

@@ -1,9 +1,11 @@
 ﻿#include "NeoCore.h"
 #include "NeoCoreCompiler.h"
+#include "NeoCoreDebugger.h"
 #include "NeoCoreModules.h"
 #include "NeoCoreHost.h"
 #include "NeoCoreConsoleAccess.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <map>
 #include <string>
@@ -395,6 +397,87 @@ void CheckModuleTypeDiagnostics()
     }
 }
 
+void CheckLargeModuleGraphs()
+{
+    Sources modules;
+    NeoCore::CompileOptions options;
+    options.moduleLoader = Loader(modules);
+    NeoCore::Error error;
+    const int width = 1200;
+    std::string root = "int total=0;\n";
+    for (int i = 0; i < width; ++i)
+    {
+        const std::string id = std::to_string(i);
+        modules["part" + id] = "public int value=" + id + ";";
+        root += "import part" + id + " as p" + id + "; total+=p" + id + ".value;\n";
+    }
+    root += "export int Probe(){return total;}";
+    auto program = NeoCore::Program::Compile(root, error, "wide.nc", false, options);
+    Check(program != nullptr, "wide graph compiles without debug information: " + error.message);
+    if (program)
+    {
+        const auto result = program->Call("Probe");
+        Check(result.ok() && result.value.asInt() == width * (width - 1) / 2, "all wide graph aliases resolve");
+    }
+
+    modules["shared"] = "public struct Item{int id;};";
+    const std::string last = std::to_string(width - 1);
+    modules["part" + last] += "import shared as types;public types.Item Get(){return types.Item(1);}";
+    root += "import shared as first;import shared as second;";
+    NeoCore::ModuleBundle bundle;
+    NeoCore::ModuleEnumHints hints;
+    hints.sourceName = "wide.nc";
+    const bool bundled = NeoCore::BundleModules(root, hints.sourceName, options.moduleLoader, bundle, error,
+        {}, nullptr, 100, nullptr, {}, &hints);
+    Check(bundled && hints.globals.size() == width && hints.functionResults["p" + last + ".Get"] == "first.Item",
+        "editor resolves the first visible alias of a shared type: " + error.message);
+}
+
+void CheckModuleCountLimit()
+{
+    // 모든 파일이 디버그 줄 표에 나타나도록 실행 코드가 없는 모듈에도 주석 한 줄을 둔다.
+    NeoCore::CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, NeoCore::ModuleSource& file, NeoCore::Error&) {
+        file.sourceName = name + ".nc";
+        file.source = name == "part65535" ? "public int Crash(int n){\nreturn 1/n;\n}" : "// module\n";
+        return true;
+    };
+    std::string root;
+    for (int i = 1; i <= 65535; ++i)
+    {
+        root += "import part" + std::to_string(i) + ";";
+        if (i % 32 == 0) root += '\n';
+    }
+    root += "\nimport part65535 as last;\nexport int Probe(){return last.Crash(0);}\n";
+    NeoCore::Error error;
+    std::vector<std::uint8_t> image;
+    const bool compiled = NeoCore::Program::CompileImage(root, image, error, "root.nc", true, options);
+    Check(compiled, "65536 distinct files including entry and a repeated import: " + error.message);
+    if (compiled)
+    {
+        auto runtime = NeoCore::Runtime::Create(error);
+        auto program = runtime ? runtime->LoadImage(image, error) : nullptr;
+        Check(program != nullptr, "load image with all 16-bit file IDs: " + error.message);
+        if (program)
+        {
+            std::vector<std::string> files;
+            Check(runtime->GetDebugger()->GetSourceFiles(*program, files) && files.size() == 65536 &&
+                files.front() == "root.nc" && files.back() == "part65535.nc", "debugger lists all 65536 files once");
+            const auto result = program->Call("Probe");
+            Check(!result.ok() && result.error.sourceName == "part65535.nc" && result.error.line == 2,
+                "last debug file ID survives image reload: " + result.error.message);
+        }
+    }
+
+    NeoCore::ModuleBundle bundle;
+    const int extraLine = 1 + static_cast<int>(std::count(root.begin(), root.end(), '\n'));
+    const bool bundled = NeoCore::BundleModules(root + "  import extra;", "root.nc", options.moduleLoader, bundle, error);
+    Check(!bundled && error.message.find("module count exceeds compiler limit") != std::string::npos &&
+        error.sourceName == "root.nc" && error.line == extraLine && error.column == 3 &&
+        bundle.source.empty() && bundle.lines.empty(),
+        "65537th distinct file fails at the excess import: " + error.message);
+}
+
 void CheckImportCache()
 {
     Sources modules;
@@ -639,6 +722,8 @@ int main()
     CheckImportedDiagnostics();
     CheckRejections();
     CheckModuleTypeDiagnostics();
+    CheckLargeModuleGraphs();
+    CheckModuleCountLimit();
     CheckImportCache();
     CheckNewlines();
     CheckLocations();

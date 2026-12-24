@@ -68,6 +68,7 @@ They are the same with and without debug information.
 | --- | --- | --- |
 | One string literal | 32,767 UTF-8 bytes after decoding escapes | Opening quote |
 | One identifier | 32,767 UTF-8 bytes | Identifier token |
+| Distinct source files | 65,536 including the entry file | First import of an additional file |
 | Function slots | 32,767 in addition to the global initializer | Function declaration or source of generated code |
 | Global variable slots | 32,767, including native globals | First declaration over the limit |
 | Function parameters (including `fn` types), lambda captures or struct fields | 2,766 per list | First excess parameter, type, capture or field |
@@ -1550,6 +1551,13 @@ generic arguments such as `list<alias.Type>` and `map<string, alias.Type>`, func
 types and constructor calls. All importers share one type identity. `export struct`
 and `const struct` are rejected. A private struct may still appear in a public
 signature. Importers can use such values but cannot name their type.
+
+The entry file has file ID 0. Imports can add up to 65,535 distinct source
+files per compilation, with or without debug information. The loader's
+`sourceName` identifies each file. Repeated imports and aliases of the same
+file share one ID. Built-in modules use no file IDs. Import nesting remains
+limited to 128 levels below the entry file. The program-wide limits on constants,
+functions and globals still apply across all files.
 
 Only `public` may modify an enum declaration. Both `const enum` and `export enum`
 are compile errors. `public enum` exposes every member.

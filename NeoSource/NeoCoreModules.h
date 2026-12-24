@@ -11,6 +11,9 @@
 namespace NeoCore
 {
 
+// 디버그 파일 번호는 16비트이며 진입 파일이 0번이다.
+const std::size_t MaxModuleSourceFiles = 1u << 16;
+
 struct ModuleSourceColumn
 {
     int generatedColumn = 1;

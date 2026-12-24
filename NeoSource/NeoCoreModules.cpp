@@ -39,7 +39,6 @@ struct Token
         const std::size_t length = std::strlen(word);
         return length == size && std::memcmp(text, word, length) == 0;
     }
-    bool Is(const std::string& word) const { return word.size() == size && std::memcmp(text, word.data(), size) == 0; }
     std::string Text() const { return std::string(text, size); }
 };
 
@@ -51,12 +50,13 @@ class ModuleTokens
     std::size_t size_ = 0;
 
 public:
-    void push_back(const Token& value)
+    void push_back(const Token& value, std::size_t sourceBytes)
     {
         if (size_ % Block == 0)
         {
             blocks_.emplace_back();
-            blocks_.back().reserve(Block);
+            // 작은 파일의 첫 블록은 원본 바이트 수까지만 미리 잡는다. define으로 늘어난 토큰은 필요할 때 추가한다.
+            blocks_.back().reserve(size_ ? Block : std::min<std::size_t>(Block, sourceBytes));
         }
         blocks_.back().push_back(value);
         ++size_;
@@ -246,13 +246,13 @@ static void Tokenize(const std::string& source, const std::string& name, ModuleT
                         const auto* target = symbols->table->Find(value.text, value.size);
                         if (target && target->enumeration) symbols->UseEnum(target->enumeration, name, token);
                     }
-                    tokens.push_back(value);
+                    tokens.push_back(value, size);
                 }
                 continue;
             }
             if (entry && (tokens.empty() || !tokens.back().Is("."))) symbols->UseEnum(entry->enumeration, name, token);
         }
-        tokens.push_back(token);
+        tokens.push_back(token, size);
     }
 }
 
@@ -292,7 +292,7 @@ struct Unit
     ModuleSourceName lineName;
     // 줄 찾기의 시작 위치. 한 모듈의 내보내기는 앞에서 뒤로 가므로 직전 줄부터 찾는다.
     mutable std::size_t lineCursor = 0;
-    bool visiting = false, visited = false, emitted = false;
+    bool visiting = false, emitted = false;
     // 내장 모듈을 가져오지 않은 채 그 모듈의 이름(모듈 이름, 가져올 때 선언되는 타입 이름)을 자기 이름으로 쓰는
     // 자리. 이름마다 처음 나온 토큰 번호 하나를 적는다. 이 파일에서 그 이름은 보통 식별자다.
     std::vector<std::size_t> ownNames;
@@ -380,7 +380,6 @@ static bool SkipType(const ModuleTokens& tokens, std::size_t& index, unsigned de
 
 static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
 {
-    // 토큰은 고정 크기 블록을 필요할 때 추가해 기존 토큰을 옮기지 않는다.
     Tokenize(NormalizeScriptNewlines(unit.input.source, unit.normalizedSource), unit.input.sourceName, unit.tokens,
         symbols.table ? &symbols : nullptr);
 }
@@ -394,7 +393,7 @@ static void Analyze(Unit& unit, bool collectPublic)
     const ModuleTokens& tokens = unit.tokens;
     int braces = 0, parentheses = 0, brackets = 0;
     bool enumBody = false;
-    std::set<std::string> aliases;
+    std::unordered_set<NameRef, NameHash, NameEqual> aliases;
     // 여는 괄호 글자와 그 토큰 위치.
     std::vector<std::pair<char, std::size_t>> delimiters;
     for (std::size_t i = 0; i < tokens.size(); ++i)
@@ -409,7 +408,7 @@ static void Analyze(Unit& unit, bool collectPublic)
                 import.first = i;
                 if (i + 2 >= tokens.size() || !tokens[i + 1].identifier)
                     Fail(unit.input.sourceName, tokens[i], "expected a module name after import");
-                import.name = import.alias = tokens[i + 1].Text();
+                import.name = tokens[i + 1].Text();
                 std::size_t end = i + 2;
                 if (At(tokens, end, "as"))
                 {
@@ -418,6 +417,7 @@ static void Analyze(Unit& unit, bool collectPublic)
                     import.alias = tokens[end + 1].Text();
                     end += 2;
                 }
+                else import.alias = import.name;
                 if (!At(tokens, end, ";")) Fail(unit.input.sourceName, tokens[i], "expected ';' after import");
                 import.last = end;
                 import.builtin = IsCoreApiModule(import.name);
@@ -427,9 +427,10 @@ static void Analyze(Unit& unit, bool collectPublic)
                     Fail(unit.input.sourceName, tokens[end - 1], "'" + import.alias + "' is reserved and cannot be used as a module alias");
                 if (import.builtin && end != i + 2)
                     Fail(unit.input.sourceName, tokens[i], "built-in module aliases are not supported");
-                if (!aliases.insert(import.alias).second && !import.builtin)
+                const Token& alias = tokens[end - 1];
+                if (!aliases.insert(NameRef{alias.text, alias.size}).second && !import.builtin)
                     Fail(unit.input.sourceName, tokens[i], "duplicate module alias: " + import.alias);
-                unit.imports.push_back(import);
+                unit.imports.push_back(std::move(import));
                 i = end;
                 continue;
             }
@@ -712,9 +713,14 @@ public:
             {
                 const Unit& current = *units_[owner->second];
                 CollectEditorHints(current, "", *enumHints);
+                // 같은 파일을 여러 별칭으로 가져오면 처음 보이는 별칭을 사용한다.
+                VisibleAliases visible;
                 for (const Import& import : current.imports)
                     if (!import.builtin && import.target < units_.size())
-                        CollectEditorHints(*units_[import.target], import.alias + ".", *enumHints, &current, import.name);
+                        visible.emplace(import.target, &import.alias);
+                for (const Import& import : current.imports)
+                    if (!import.builtin && import.target < units_.size())
+                        CollectEditorHints(*units_[import.target], import.alias + ".", *enumHints, &visible, import.name);
                 if (current.editorError) throw *current.editorError;
             }
         }
@@ -788,6 +794,7 @@ private:
 
     // 다른 파일의 별칭을 현재 범위의 별칭으로 잘못 해석하지 않는다.
     typedef std::map<std::string, std::string> EditorAliases;
+    typedef std::unordered_map<std::size_t, const std::string*> VisibleAliases;
     static std::string EditorType(const Unit& unit, const std::string& prefix, const EditorAliases& aliases,
         std::size_t begin, std::size_t end)
     {
@@ -841,18 +848,15 @@ private:
     }
 
     static void CollectEditorHints(const Unit& unit, const std::string& prefix, ModuleEnumHints& hints,
-        const Unit* current = nullptr, const std::string& moduleName = {})
+        const VisibleAliases* visible = nullptr, const std::string& moduleName = {})
     {
         EditorAliases aliases;
-        if (current)
+        if (visible)
             for (const auto& local : unit.imports)
-                if (!local.builtin && local.target != std::string::npos)
-                    for (const auto& visible : current->imports)
-                        if (!visible.builtin && visible.target == local.target)
-                        {
-                            aliases.emplace(local.alias, visible.alias);
-                            break;
-                        }
+            {
+                const auto found = visible->find(local.target);
+                if (found != visible->end()) aliases.emplace(local.alias, *found->second);
+            }
         for (const auto& d : unit.publicDeclarations)
         {
             const auto type = EditorType(unit, prefix, aliases, d.first, d.second);
@@ -862,7 +866,7 @@ private:
             else
             {
                 hints.functionResults[name] = type;
-                if (current && hints.collectFunctionLocations)
+                if (visible && hints.collectFunctionLocations)
                 {
                     auto first = d.first;
                     while (first && (At(unit.tokens, first - 1, "public") || At(unit.tokens, first - 1, "export"))) --first;
@@ -948,7 +952,9 @@ private:
                     if (!key.empty()) resolvedImports_.emplace(key, import.target);
                     continue;
                 }
-                if (units_.size() >= 1024) Fail(unit.input.sourceName, token, "module count exceeds compiler limit");
+                if (units_.size() >= MaxModuleSourceFiles)
+                    Fail(unit.input.sourceName, token, "module count exceeds compiler limit (" +
+                        std::to_string(MaxModuleSourceFiles) + " source files including the entry file)");
                 std::unique_ptr<Unit> loaded(new Unit);
                 loaded->diagnosticName = import.name;
                 loaded->input = std::move(input);
@@ -978,9 +984,10 @@ private:
             while (n < token.size && token.text[n] == 'x') ++n;
             prefixSuffix_ = std::max(prefixSuffix_, n - (sizeof(prefix) - 1) + 1);
         }
-        if (index && !enumHints) unit.tokens.clear();
+        // 편집기도 공개 선언과 타입이 없는 의존 파일에서는 힌트를 읽지 않는다.
+        if (index && (!enumHints || (unit.input.sourceName != enumHints->sourceName &&
+            unit.typeNames.empty() && unit.publicDeclarations.empty()))) unit.tokens.clear();
         unit.visiting = false;
-        unit.visited = true;
     }
 
     void Rewrite(std::size_t index)
@@ -988,32 +995,33 @@ private:
         Unit& unit = *units_[index];
         // 호스트 구현을 합친 실행용 루트가 아니라 원래 지정한 시험 파일 하나에만 적용한다.
         const bool entryAccess = !privateEntrySource_.empty() && unit.input.sourceName == privateEntrySource_;
-        // 같은 별칭이 여럿이면 앞선 import를 쓴다. import 수가 적어 차례로 찾는다.
-        std::vector<const Import*> aliases;
-        std::vector<char> importTokens(unit.tokens.size(), 0);
+        // 별칭 문자열은 import 목록이 소유한다. 같은 내장 모듈을 다시 가져와도 첫 위치를 보존한다.
+        std::unordered_map<NameRef, const Import*, NameHash, NameEqual> aliases;
+        if (!unit.imports.empty()) aliases.reserve(unit.imports.size());
         for (const Import& import : unit.imports)
         {
             if (!import.builtin && Preserved(import.alias))
                 Fail(unit.input.sourceName, unit.tokens[import.last - 1], "module alias conflicts with a built-in or host name: " + import.alias);
-            bool known = false;
-            for (const Import* previous : aliases) if (previous->alias == import.alias) { known = true; break; }
-            if (!known) aliases.push_back(&import);
-            for (std::size_t i = import.first; i <= import.last; ++i)
-            {
-                importTokens[i] = 1;
-                if (!import.builtin) unit.actions[i] = DropToken;
-            }
+            aliases.emplace(NameRef{import.alias.data(), import.alias.size()}, &import);
         }
+        std::size_t nextImport = 0;
         for (std::size_t i = 0; i < unit.tokens.size(); ++i)
         {
-            const Token& token = unit.tokens[i];
-            if (importTokens[i] || !token.identifier || unit.fieldNames.count(i) || (i && At(unit.tokens, i - 1, ".")) ||
-                IsCoroutineType(unit.tokens, i)) { ResetAction(unit, i); continue; }
-            const Import* imported = nullptr;
-            for (const Import* candidate : aliases) if (token.Is(candidate->alias)) { imported = candidate; break; }
-            if (imported)
+            if (nextImport < unit.imports.size() && unit.imports[nextImport].first == i)
             {
-                const Import& import = *imported;
+                const Import& import = unit.imports[nextImport++];
+                std::fill(unit.actions.begin() + i, unit.actions.begin() + import.last + 1,
+                    import.builtin ? KeepToken : DropToken);
+                i = import.last;
+                continue;
+            }
+            const Token& token = unit.tokens[i];
+            if (!token.identifier || unit.fieldNames.count(i) || (i && At(unit.tokens, i - 1, ".")) ||
+                IsCoroutineType(unit.tokens, i)) { ResetAction(unit, i); continue; }
+            const auto imported = aliases.empty() ? aliases.end() : aliases.find(NameRef{token.text, token.size});
+            if (imported != aliases.end())
+            {
+                const Import& import = *imported->second;
                 if (i < import.last) Fail(unit.input.sourceName, token, "module must be imported before use: " + token.Text());
                 if (!At(unit.tokens, i + 1, ".") || i + 2 >= unit.tokens.size() || !unit.tokens[i + 2].identifier)
                     Fail(unit.input.sourceName, token, "a module alias cannot be hidden or used as a value: " + token.Text());
@@ -1122,8 +1130,6 @@ private:
         unit.emitted = true;
         PrepareUnit(index);
         // import 문의 첫 토큰 자리에 그 모듈을 넣는다. 토큰 순서대로 훑으므로 다음 import만 기억한다.
-        std::vector<const Import*> imports;
-        for (const Import& import : unit.imports) if (!import.builtin) imports.push_back(&import);
         std::size_t nextImport = 0;
         const std::string& source = unit.Source();
         std::size_t offset = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
@@ -1132,14 +1138,17 @@ private:
         {
             const Token& token = unit.tokens[i];
             writer.Append(source.data() + offset, token.begin - offset, unit, offset);
-            if (nextImport < imports.size() && imports[nextImport]->first == i)
+            if (nextImport < unit.imports.size() && unit.imports[nextImport].first == i)
             {
-                const Import& import = *imports[nextImport++];
-                writer.Newline(unit, token.begin);
-                writer.Append("{}\n", 3, unit, token.begin, true);
-                Emit(import.target, writer);
-                writer.Newline(unit, token.begin);
-                writer.Append("{}\n", 3, unit, token.begin, true);
+                const Import& import = unit.imports[nextImport++];
+                if (!import.builtin)
+                {
+                    writer.Newline(unit, token.begin);
+                    writer.Append("{}\n", 3, unit, token.begin, true);
+                    Emit(import.target, writer);
+                    writer.Newline(unit, token.begin);
+                    writer.Append("{}\n", 3, unit, token.begin, true);
+                }
             }
             switch (unit.actions[i])
             {
@@ -1163,6 +1172,7 @@ private:
         writer.Newline(unit, source.size());
         unit.tokens.clear();
         std::vector<unsigned char>().swap(unit.actions);
+        unit.memberNames.clear();
     }
 };
 
