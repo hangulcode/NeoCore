@@ -557,6 +557,8 @@ int main()
         Expect("int calls=0;bool Step(){calls+=1;return calls>=3;}"
             "export int Probe(){while(!Step()){}bool done=false;while(!done){done=true;calls+=1;}return calls;}",
             4, "negated while conditions with empty and nonempty bodies", debug, true);
+        Expect("export int Probe(){int s=0;for(int i in 7,0,-2){if(i==5)continue;if(i==1)break;s=s*10+i;}return s;}",
+            73, "descending range keeps the step across continue and stops at break", debug, true);
         Expect("list<string> xs=[\"old\"];int calls=0;int Key(){calls+=1;xs=[\"new\"];return 0;}"
             "export int Probe(){string s=xs[Key()];if(s==\"old\"&&xs[0]==\"new\")return calls;return -1;}",
             1, "string list receiver is read before the index call", debug, true);
@@ -800,6 +802,7 @@ int main()
     Reject("import coroutine;void F(int x){}coroutine<fn(int)->void> c=coroutine.create(F);coroutine.resume(c,\"wrong\");", "coroutine argument type");
     Reject("import coroutine;int F(){return 1;}coroutine.create(F);", "coroutine return signature");
     Reject("import system;AsyncRequest a=system.async_create();a.get(1,\"url\",fn(int x,string s)->void{});", "http callback signature");
+    Reject("void Run(){for(int i=0;i<3;++i){}}", "three-clause for is not a range loop");
     Reject("int F(){return later;}fn()->int f=F;int later=1;", "function reference initialization order");
     std::printf("NeoCore language extensions: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

@@ -13,8 +13,6 @@
 namespace NeoScript
 {
 
-//#define CSTYLE_FOR
-
 void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 
 #define PARSER_COMPILE_ERROR_LIST(X) \
@@ -65,9 +63,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_EXPECTED_LVALUE, "Error (%d, %d): assignment target must be writable") \
 	X(PCE_LOGIC_NOT_ALLOWED_GLOBAL, "Error (%d, %d): '%s' is not allowed in global initialization") \
 	X(PCE_EXPECTED_TOKEN, "Error (%d, %d): expected %s, but found '%s'") \
-	X(PCE_INVALID_FOR_INIT, "Error (%d, %d): invalid for-loop initializer") \
-	X(PCE_INVALID_FOR_CONDITION, "Error (%d, %d): invalid for-loop condition") \
-	X(PCE_INVALID_FOR_INCREMENT, "Error (%d, %d): invalid for-loop increment expression") \
 	X(PCE_INVALID_LOOP_VARIABLE_LAYOUT, "Error (%d, %d): internal loop variable layout error") \
 	X(PCE_INVALID_STATEMENT_END, "Error (%d, %d): expected ';' at the end of the statement") \
 	X(PCE_INVALID_FUNCTION_NAME, "Error (%d, %d): invalid function name '%s'") \
@@ -6453,160 +6448,6 @@ OperationCode ConvertCheckOPToOptimizeInv(OperationCode n)
 }
 
 
-
-#ifdef CSTYLE_FOR
-//	for Init
-//	for {} Process
-//	for Increase
-//	for Check
-bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
-{
-    ParserDepthGuard depth(ar);
-	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && false == ar._allowGlobalInitLogic)
-	{
-		SetParserCompileError(ar, PCE_LOGIC_NOT_ALLOWED_GLOBAL, "for");
-		return false;
-	}
-
-	std::string tk1;
-	TK_TYPE tkType1;
-	TK_TYPE r;
-
-	SOperand iTempOffset;
-	std::vector<debug_info> DebugCheck, DebugInc;
-
-	// "for (var i = 0; i < 789; i++)" 로직 처리
-	tkType1 = GetToken(ar, tk1);
-	if (tkType1 != TK_L_SMALL) // (
-	{
-		SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "'(' after 'for'", tk1.c_str());
-		return false;
-	}
-
-	AddLocalVar(vars.GetCurrentLayer());
-
-	//==> for Init
-	iTempOffset.Reset();
-	r = ParseJob(false, iTempOffset, NULL, ar, funs, vars, true);
-	if (TK_SEMICOLON != r) // 초기화
-	{
-		SetParserCompileError(ar, PCE_INVALID_FOR_INIT);
-		return false;
-	}
-
-	funs._cur->Push_JMP(ar, 0); // for Check 위치로 JMP(일단은 위치만 확보)
-	SJumpValue jmp1(funs._cur->_code->Count());
-
-	int PosLoopTop = funs._cur->_code->Count(); // Loop 의 맨위
-
-	// For Check
-	int Pos1 = PosLoopTop;
-	const std::size_t checkPlansBegin = funs._cur->_calls.size();
-	iTempOffset.Reset();
-	r = ParseShortCircuitLogic(true, iTempOffset, ar, funs, vars, TK_SEMICOLON, TK_COMMA, TK_R_SMALL, TK_R_ARRAY);
-	if (TK_SEMICOLON != r)
-	{
-		SetParserCompileError(ar, PCE_INVALID_FOR_CONDITION);
-		return false;
-	}
-	MaterializeValue(iTempOffset, ar, funs);
-	int iStackCheckVar = iTempOffset.ReadSlot(funs);
-	int Pos2 = funs._cur->_code->Count();
-	OperationCode opCheck = funs._cur->GetLastOP();
-	bool isCheckOPOpt = false;
-	OperationCode opOpz = NOP_NONE;
-	if (IsTempVar(iStackCheckVar))
-	{
-		opOpz = ConvertCheckOPToOptimize(opCheck);
-		if (opOpz != NOP_NONE)
-		{
-			isCheckOPOpt = true;
-		}
-	}
-	const int iCheckCodeSize = Pos2 - Pos1;
-	auto byTempCheck = funs._cur->_code->TakeTail(Pos1);
-	funs._cur->ClearLastOP();    // 마지막 OP 는 방금 잘라낸 조건에 있었다
-	if (ar._debug)
-		DebugCheck.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
-
-	// For Increase
-	const std::size_t incPlansBegin = funs._cur->_calls.size();
-	iTempOffset = INVALID_ERROR_PARSEJOB;
-	r = ParseJob(false, iTempOffset, NULL, ar, funs, vars); // 증감
-	if (TK_R_SMALL != r)
-	{
-		SetParserCompileError(ar, PCE_INVALID_FOR_INCREMENT);
-		return false;
-	}
-	Pos2 = funs._cur->_code->Count();
-	const int iIncCodeSize = Pos2 - Pos1;
-	auto byTempInc = funs._cur->_code->TakeTail(Pos1);
-	funs._cur->ClearLastOP();
-	if (ar._debug)
-		DebugInc.assign(funs._cur->_pDebugData->begin() + Pos1, funs._cur->_pDebugData->begin() + Pos2);
-	const std::size_t incPlansEnd = funs._cur->_calls.size();
-
-	//	for {} Process
-	std::vector<SJumpValue> sJumps;
-	std::vector<SJumpValue> sContinueJumps;
-	tkType1 = GetToken(ar, tk1);
-	if (tkType1 != TK_L_MIDDLE) // {
-	{
-        ar.PushToken(tkType1, tk1);
-        if (!ParseSingleStatement(&sJumps, ar, funs, vars, NULL, &sContinueJumps)) return false;
-        ClearTempVars(funs);
-    }
-	else
-	{
-		if (false == ParseMiddleArea(&sJumps, ar, funs, vars, NULL, &sContinueJumps))
-			return false;
-	}
-
-	// Write Inc Code
-	int continuePos = funs._cur->_code->Count();
-	for (int i = 0; i < (int)sContinueJumps.size(); i++)
-	{
-		funs._cur->Set_JumpOffet(sContinueJumps[i], continuePos);
-	}
-	funs._cur->_code->Append(byTempInc.data(), iIncCodeSize);
-	// 조건·증감식은 본문 뒤로 옮겨졌다. 그 안의 호출 계획 활성 위치도 같은 거리만큼 옮긴다.
-	funs._cur->ShiftCallPlans(incPlansBegin, incPlansEnd, continuePos - Pos1);
-	funs._cur->ShiftCallPlans(checkPlansBegin, incPlansBegin, continuePos + iIncCodeSize - Pos1);
-
-	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->Count());
-	// Write Check Code
-	funs._cur->_code->Append(byTempCheck.data(), iCheckCodeSize);
-	if(false == isCheckOPOpt)
-		funs._cur->Push_JMPTrue(ar, iStackCheckVar, PosLoopTop);
-	else
-	{
-        const int end = funs._cur->_code->Count();
-        funs._cur->GetOPPointer(end - 1)->SetCode(opOpz);
-        funs._cur->Set_JumpOffet(SJumpValue(end), PosLoopTop);
-	}
-	funs._cur->ClearLastOP();
-
-
-	int forEndPos = funs._cur->_code->Count();
-
-	for (int i = 0; i < (int)sJumps.size(); i++)
-	{
-		funs._cur->Set_JumpOffet(sJumps[i], forEndPos);
-	}
-
-	DelLocalVar(vars.GetCurrentLayer());
-
-	if (ar._debug)
-	{
-		auto& debug = *funs._cur->_pDebugData;
-		debug.resize(forEndPos);
-		std::copy(DebugInc.begin(), DebugInc.end(), debug.begin() + continuePos);
-		std::copy(DebugCheck.begin(), DebugCheck.end(), debug.begin() + continuePos + iIncCodeSize);
-	}
-
-	return true;
-}
-#else
 // .nc의 시작·끝·증분은 이미 int다. 타입 IR 없이 백엔드를 직접 쓸 때만
 // 원본 슬롯의 타입을 유지한 채 기존 int 변환 명령으로 반복 슬롯에 쓴다.
 static void PushRangeBound(CArchiveRdWC& ar, SFunctions& funs, int slot, SOperand& value)
@@ -6836,7 +6677,6 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 
 	return true;
 }
-#endif
 
 bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
