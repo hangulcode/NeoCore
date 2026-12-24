@@ -84,7 +84,7 @@ public:
 		{
 			SNativeFrame& record = _context->m_sNativeFrames.push_back();
 			record._iSP_Vars = _sp;
-			record._callOpIndex = worker.GetCodeptr() / sizeof(SVMOperation) - 1;
+			record._callOpIndex = worker.CurrentOpIndex() - 1;
 			record._functionIndex = _function;
 			record._window = _max;
 			record._plan = _plan;
@@ -363,7 +363,7 @@ void CNeoVMWorker::Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue, bool ke
 		// 다만 native 호출 프레임으로 옮긴 스택 레지스터는 부모 프레임으로 되돌려야 한다.
 		frame.Restore();
 		if (GetVM()->IsLastErrorMsg())
-			SetCodePtr(0);
+			SetOpIndex(0);
 		else
 			SetError(RTE_CALL_ARG_COUNT);
 		return;
@@ -400,7 +400,7 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, i
 
 	// 코드는 프로그램 소유(패치 완료, 불변). 워커는 IP 만 갖는다.
 	_pCodeBegin = pProgram->GetCodeBegin();
-	_pCodeCurrent = (const SVMOperation*)_pCodeBegin;
+	_pCodeCurrent = _pCodeBegin;
 
 	// 전역 슬롯 = [역순 전역 변수 | -1 예약 | static 상수]. 기준 포인터는 상수 0.
 	// 전역은 음수, 작은 상수는 양수 16-bit offset으로 분기 없이 접근한다.
@@ -447,26 +447,21 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, i
 }
 int CNeoVMWorker::GetDebugLine(int iOPIndex)
 {
-//	int idx = int((u8*)_pCodeCurrent - _pCodeBegin - 1) / sizeof(SVMOperation);
 	const std::vector<debug_info>& dbg = DebugData();
 	if ((int)dbg.size() <= iOPIndex || iOPIndex < 0) return -1;
 	return dbg[iOPIndex]._lineseq;
 }
-int CNeoVMWorker::GetFunctionIndexFromCodeOffset(int codeOffset)
+int CNeoVMWorker::GetFunctionIndexFromOp(int opIndex)
 {
-	int iFind = -1;
-	int iFindCodePtr = -1;
+	int found = -1;
 	const std::vector<SFunctionTable>& funs = Functions();
 	for (int i = 0; i < (int)funs.size(); ++i)
 	{
-		int codePtr = funs[i]._codePtr;
-		if (codePtr <= codeOffset && codePtr >= iFindCodePtr)
-		{
-			iFind = i;
-			iFindCodePtr = codePtr;
-		}
+		const int start = funs[i]._entryOp;
+		if (start <= opIndex && (found < 0 || start >= funs[found]._entryOp))
+			found = i;
 	}
-	return iFind;
+	return found;
 }
 void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity])
 {
@@ -500,7 +495,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	auto appendFrame = [&](int opIndex, int stackBase) -> bool
 	{
 		// 보이지 않는 도우미 프레임은 자리가 없어도 생략으로 치지 않는다.
-		const int functionId = GetFunctionIndexFromCodeOffset(opIndex * (int)sizeof(SVMOperation));
+		const int functionId = GetFunctionIndexFromOp(opIndex);
 		if (IsGeneratedHelperOp(opIndex, functionId)) return true;
 		if (used >= sizeof(trace) - sizeof("\n  #")) { appendCut(); return false; }
 		// 남은 공간 안에서만 한 줄을 조립한다. 끝까지 못 쓰면 앞서 완성된 줄을 그대로 남긴다.
@@ -564,7 +559,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 		for (int i = callFrameCount - 1; i >= 0; --i)
 		{
 			SCallStack& cs = (*m_pCallStack)[i];
-			int opIndex = (int)(cs._ReturnIP & IP_MASK) / (int)sizeof(SVMOperation);
+			int opIndex = (int)(cs._ReturnIP & IP_MASK);
 			if (opIndex > 0)
 				--opIndex;
 			if (!appendFrame(opIndex, cs._iSP_Vars)) return;
@@ -575,7 +570,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	for (int i = callFrameCount - 1; i >= callFrameCount - headCallFrameCount; --i)
 	{
 		SCallStack& cs = (*m_pCallStack)[i];
-		int opIndex = (int)(cs._ReturnIP & IP_MASK) / (int)sizeof(SVMOperation);
+		int opIndex = (int)(cs._ReturnIP & IP_MASK);
 		if (opIndex > 0)
 			--opIndex;
 		if (!appendFrame(opIndex, cs._iSP_Vars)) return;
@@ -590,7 +585,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	for (int i = kTailFrames - 1; i >= 0; --i)
 	{
 		SCallStack& cs = (*m_pCallStack)[i];
-		int opIndex = (int)(cs._ReturnIP & IP_MASK) / (int)sizeof(SVMOperation);
+		int opIndex = (int)(cs._ReturnIP & IP_MASK);
 		if (opIndex > 0)
 			--opIndex;
 		if (!appendFrame(opIndex, cs._iSP_Vars)) return;
@@ -699,9 +694,9 @@ const char* g_sNeoRuntimeErrors[RTE_COUNT] =
 void CNeoVMWorker::SetError(const char* pErrMsg)
 {
 	// 중첩 콜백이 취소되면 네이티브 호출도 실패를 돌려준다. 이를 스크립트 오류로 기록하지 않는다.
-	if (m_jobCancelled) { SetCodePtr(0); return; }
+	if (m_jobCancelled) { SetOpIndex(0); return; }
 	RememberErrorLocation();
-	SetCodePtr(0); // Jump To Error
+	SetOpIndex(0); // Jump To Error
 	GetVM()->SetError(pErrMsg);
 }
 void CNeoVMWorker::RememberErrorLocation()
@@ -713,7 +708,7 @@ void CNeoVMWorker::RememberErrorLocation()
 		return;
 	}
 	if (_isErrorOPIndex == 0 && _pCodeBegin != nullptr && _pCodeCurrent != nullptr)
-		_isErrorOPIndex = int((const u8*)_pCodeCurrent - _pCodeBegin - 1) / sizeof(SVMOperation);
+		_isErrorOPIndex = CurrentOpIndex() - 1;
 	m_iLastErrorOPIndex = _isErrorOPIndex;
 	m_iLastErrorSourceOPIndex = UserErrorOpIndex(_isErrorOPIndex);
 	CaptureErrorStack();
@@ -752,7 +747,7 @@ void CNeoVMWorker::CaptureErrorStack()
     std::map<int, std::pair<int, int>> frames;
     for (int i = 0; i < callers; ++i) {
         const SCallStack& caller = (*m_pCallStack)[i];
-        const int opIndex = static_cast<int>(caller._ReturnIP & IP_MASK) / sizeof(SVMOperation) - 1;
+        const int opIndex = static_cast<int>(caller._ReturnIP & IP_MASK) - 1;
         frames[caller._iSP_Vars] = std::make_pair(opIndex, caller._functionIndex);
     }
     int currentBase = _iSP_Vars;
@@ -827,7 +822,7 @@ int CNeoVMWorker::UserErrorOpIndex(int opIndex) const
 	for (int i = (int)m_pCallStack->size() - 1; i >= 0; --i)
 	{
 		const SCallStack& frame = (*m_pCallStack)[i];
-		const int caller = (int)(frame._ReturnIP & IP_MASK) / (int)sizeof(SVMOperation) - 1;
+		const int caller = (int)(frame._ReturnIP & IP_MASK) - 1;
 		if (caller >= 0 && !IsGeneratedHelperOp(caller, frame._functionIndex)) return caller;
 	}
 	return opIndex;
@@ -1419,7 +1414,7 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			SetErrorFormat(RTE_NESTED_NOT_ALLOWED, "limited execution");
 			return NEOEXEC_ERROR;
 		}
-		const int returnCodePtr = isNestedScriptCall ? GetCodeptr() : 0;
+		const int returnOpIndex = isNestedScriptCall ? CurrentOpIndex() : 0;
 		const int nativeBase = _iSP_Vars;
 		const int nativeMax = _iSP_VarsMax;
 		const int nativeHighWater = _iSP_Vars_Max2;
@@ -1483,7 +1478,7 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			SetStackPointer(nativeBase);
 			if (nativeFunction >= 0) SelectFunction(nativeFunction);
 			_activePlan = nativePlan;
-			SetCodePtr(returnCodePtr);
+			SetOpIndex(returnOpIndex);
 		}
 		// sleep/debugger로 정지한 closure는 실행 컨텍스트와 함께 active 환경도
 		// 보존해야 ResumeTop의 RET/ERROR가 변경분을 동기화하고 실행 보유분을 반납한다.
@@ -1493,7 +1488,7 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			// 오류 opcode와 달리 C++ 예외는 자식 클로저가 아직 활성 상태일 수 있다.
 			// 호스트가 임시 슬롯을 정리하기 전에 현재 자식 프레임에서 캡처를 보존한다.
 			UnwindActiveClosures();
-			SetCodePtr(0);
+			SetOpIndex(0);
 		}
 		else if (!suspended)
 		{
@@ -1536,7 +1531,7 @@ bool	CNeoVMWorker::Setup(int iFunctionID, std::vector<BoundaryValue>& _args)
 	EnterFrame(iFunctionID, _iSP_Vars);
 	_activePlan = nullptr;
 
-	SetCodePtr(fun._codePtr);
+	SetOpIndex(fun._entryOp);
 
 //	_iSP_Vars = 0;// _header._iStaticVarCount;
 	SetStackPointer(_iSP_Vars);
@@ -2019,20 +2014,17 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 		return;
 	}
 
-	int codeOffset = DebugIsPaused() ? m_sDebugLocation.opIndex * (int)sizeof(SVMOperation) : GetCodeptr();
-	if (codeOffset < 0)
-		codeOffset = 0;
-
 	NeoDebugStackFrame cur;
 	cur.frameId = 0;
-	cur.functionId = GetFunctionIndexFromCodeOffset(codeOffset);
+	cur.opIndex = DebugIsPaused() ? m_sDebugLocation.opIndex : CurrentOpIndex();
+	if (cur.opIndex < 0) cur.opIndex = 0;
+	cur.functionId = GetFunctionIndexFromOp(cur.opIndex);
 	if (cur.functionId >= 0)
 	{
 		auto itName = _pProgram->debugFunctionNames.find(cur.functionId);
 		if (itName != _pProgram->debugFunctionNames.end())
 			cur.functionName = itName->second;
 	}
-	cur.opIndex = codeOffset / (int)sizeof(SVMOperation);
 	if (DebugIsPaused())
 	{
 		cur.file = m_sDebugLocation.file;
@@ -2056,10 +2048,9 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 		NeoDebugStackFrame frame;
 		frame.frameId = (int)frames.size();
 		frame.stackBase = cs._iSP_Vars;
-		const int returnIP = (int)(cs._ReturnIP & IP_MASK);
-		frame.opIndex = returnIP / (int)sizeof(SVMOperation);
+		frame.opIndex = static_cast<int>(cs._ReturnIP & IP_MASK);
 		if (frame.opIndex > 0) --frame.opIndex;
-		frame.functionId = GetFunctionIndexFromCodeOffset(frame.opIndex * (int)sizeof(SVMOperation));
+		frame.functionId = GetFunctionIndexFromOp(frame.opIndex);
 		if (frame.functionId >= 0)
 		{
 			auto itName = _pProgram->debugFunctionNames.find(frame.functionId);
@@ -2136,7 +2127,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
 	if (scopes != _pProgram->debugLocalScopes.end())
 	{
 		// 정지한 프레임은 현재 명령, 그 호출자는 호출 명령의 위치를 사용한다.
-		const int op = frame.opIndex - layout->_codePtr / static_cast<int>(sizeof(SVMOperation));
+		const int op = frame.opIndex - layout->_entryOp;
 		for (const DebugLocalScope& scope : scopes->second)
 		{
 			if (budget.nodes <= 0) break;
@@ -2306,17 +2297,17 @@ void CNeoVMWorker::JumpAsyncMsg()
 		return;
 	}
 
-	const int resumeCodePtr = GetCodeptr();
-	if (resumeCodePtr < int(2 * sizeof(SVMOperation))) // 0 : Error, 1 : Idle(Already?)
+	const int resumeOpIndex = CurrentOpIndex();
+	if (resumeOpIndex < 2) // 0 : Error, 1 : Idle(Already?)
 		return;
 
 	// NOP_IDLE의 jump operand를 변경하지 않는다. 중첩 async.wait는 현재
 	// 실행 컨텍스트의 resume stack으로 분리되어 LIFO 순서로 복귀한다.
 	AsyncResumeInfo resume;
-	resume.codePtr = resumeCodePtr;
+	resume.opIndex = resumeOpIndex;
 	resume.pReturnValue = GetReturnVar();
 	m_pCur->m_sAsyncResumeCodePtrs.push_back(resume);
-	SetCodePtr(sizeof(SVMOperation));
+	SetOpIndex(1);
 }
 // 자주 쓰는 읽기와 결과를 버리는 쓰기는 전용 명령을 유지한다. 생성과 값 반환 쓰기는 루프 밖에서 원소형을 고른다.
 #define NEOCORE_ARRAY_ACCESS_DISPATCH(NAME, ELEMENT) \
@@ -2463,7 +2454,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 
 		if (MODE == RunMode::Debug)
 		{
-			int iOPIndex = int((u8*)_pCodeCurrent - _pCodeBegin) / sizeof(SVMOperation);
+			int iOPIndex = CurrentOpIndex();
 			if (CheckDebugStop(iOPIndex))
 				// 동기 콜백의 예외 정지는 바깥 루프에서도 재개할 수 없는 실패다.
 				return !m_bDebugFaulted;
@@ -2970,7 +2961,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 				CopyByPolicy(&m_pCur->m_sVarStack[fun.cells[1 + i]],
 					&pPre->m_sVarStack[argSP_Vars + resumePlan->cells[i + 2]],
 					static_cast<StoragePolicy>(resumePlan->policies[i + 2]));
-			SetCodePtr(fun._codePtr);
+			SetOpIndex(fun._entryOp);
 			_iSP_Vars = 0;// iSP_VarsMax;
 			_iSP_VarsMax = _iSP_Vars + fun.frameCells;
 			_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
@@ -3072,14 +3063,14 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, in
 // 부모 레지스터는 호출별 보관함에 둔다. 자식의 중첩 testCall이 바깥 호출의 복원 상태를 덮지 않는다.
 bool CNeoVMWorker::BeginTestCall(const SFunctionTable& fun, int functionIndex, int base, const BoundaryValue* args, int argc, STestCallParent& parent)
 {
-	parent._code = GetCodeptr();
+	parent._code = CurrentOpIndex();
 	parent._iSP_Vars = _iSP_Vars;
 	parent._iSP_VarsMax = _iSP_VarsMax;
 	parent._iSP_Vars_Max2 = _iSP_Vars_Max2;
 	parent._functionIndex = _functionIndex;
 	parent._plan = _activePlan;
 
-	SetCodePtr(fun._codePtr);
+	SetOpIndex(fun._entryOp);
 	_iSP_Vars = base;
 	SetStackPointer(_iSP_Vars);
 	memset((m_pVarStackData + (base)), 0, sizeof(VarInfo) * fun.frameCells);
@@ -3110,7 +3101,7 @@ ValueRef CNeoVMWorker::FinishTestCall(const SFunctionTable& fun, int base, bool 
 		slot->_int = 0;
 	}
 	// 실패한 자식 호출의 오류 트랩은 호스트가 실패를 삼켜도 유지한다.
-	SetCodePtr(ok ? parent._code : 0);
+	SetOpIndex(ok ? parent._code : 0);
 	_iSP_Vars = parent._iSP_Vars;
 	_iSP_VarsMax = parent._iSP_VarsMax;
 	_iSP_Vars_Max2 = parent._iSP_Vars_Max2;
@@ -3158,40 +3149,7 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 		return;
 	}
 
-	// 저장되는 프레임은 호출자다. 오류 정리와 디버거가 _functionIndex로 배치를 찾는다.
-#if _DEBUG
-	SCallStack callStack;
-	callStack._ReturnIP = (u32)GetCodeptr();
-	callStack._iSP_Vars = _iSP_Vars;
-	callStack._iReturnValueIndex = returnValueIndex;
-	callStack._functionIndex = _functionIndex;
-	if (m_pActiveClosure != nullptr)
-		callStack._ReturnIP |= FLAG_CLOSURE;
-	m_pCallStack->push_back(callStack);
-#else
-	SCallStack& callStack = m_pCallStack->push_back();
-	callStack._ReturnIP = (u32)GetCodeptr();
-	callStack._iSP_Vars = _iSP_Vars;
-	callStack._iReturnValueIndex = returnValueIndex;
-	callStack._functionIndex = _functionIndex;
-	if (m_pActiveClosure != nullptr)
-		callStack._ReturnIP |= FLAG_CLOSURE;
-#endif
-	// 캡처 함수 안에서 다른 캡처 함수를 호출한 경우에도 부모 프레임은
-	// 일반 Call과 같은 보조 스택으로 복원한다.
-	if (callStack._ReturnIP & FLAG_CLOSURE)
-		SaveCallerClosure();
-
-	SetCodePtr(fun._codePtr);
-	_iSP_Vars = _iSP_VarsMax;
-	SetStackPointer(_iSP_Vars);
-	// 인자는 호출자가 창에 넣었고 이제 피호출자 프레임의 것이다. 창 계획은 소비됐다.
-	EnterFrame(closure->_funIndex, _iSP_Vars);
-	_activePlan = nullptr;
-	_iSP_VarsMax = _iSP_Vars + fun.frameCells;
-	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
-		_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
-
+	PushScriptFrame<true>(closure->_funIndex, fun, returnValueIndex, m_profile != nullptr);
 	LoadClosureCaptures(closure, _iSP_Vars);
 
 	// 호출 중 콜백 값이 컨테이너에서 제거돼도 현재 실행 프레임은 살아 있어야 한다.
@@ -3333,7 +3291,7 @@ bool CNeoVMWorker::CallNative(FunctionPtrNative functionPtrNative, void* pUserDa
 	{
 		frame.Restore();
 		if (GetVM()->IsLastErrorMsg())
-			SetCodePtr(0);
+			SetOpIndex(0);
 		else
 			SetErrorFormat(RTE_CALL_NAMED, pStr ? pStr->_str.c_str() : "<unknown>");
 		return false;
@@ -3406,7 +3364,7 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	{
 		frame.Restore();
 		if (GetVM()->IsLastErrorMsg())
-			SetCodePtr(0);
+			SetOpIndex(0);
 		else
 			SetErrorFormat(RTE_CALL_NAMED, CNeoVM::ApiName(index));
 		return false;
@@ -3470,7 +3428,7 @@ bool CNeoVMWorker::PropertyNative(FunctionPtrNative functionPtrNative, void* pUs
 	if (nativeResult == false)
 	{
 		if (GetVM()->IsLastErrorMsg())
-			SetCodePtr(0);
+			SetOpIndex(0);
 		else
 			SetErrorFormat(RTE_PROPERTY_NAMED, get ? "read" : "write", pStr ? pStr->_str.c_str() : "<unknown>");
 		return false;

@@ -85,7 +85,7 @@ private:
 	class NativeCallerClosure;
 	// 컴파일 이미지(코드/함수테이블/디버그정보/상수)는 프로그램이 소유하고 워커들이 공유한다.
 	CNeoVMProgram*			_pProgram = nullptr;
-	const u8 *				_pCodeBegin = nullptr;   // = _pProgram->GetCodeBegin()
+	const SVMOperation*		_pCodeBegin = nullptr;   // = _pProgram->GetCodeBegin()
 
 	int					_isErrorOPIndex = 0;
 	// 오류 핸들러가 IP와 스택을 비운 뒤에도 호출 결과에 가장 안쪽 원인 위치를 전달한다.
@@ -184,13 +184,14 @@ private:
     }
     void StopDebug(int iOPIndex, NeoDebugStopReason reason, const debug_info& info);
 	void ResetFaultStateForNewExecution();
-    int GetFunctionIndexFromCodeOffset(int codeOffset);
+    int GetFunctionIndexFromOp(int opIndex);
 	void FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity]);
-	NEOS_FORCEINLINE int GetCodeptr() { return (int)((const u8*)_pCodeCurrent - _pCodeBegin); }
-	NEOS_FORCEINLINE void SetCodePtr(int off) { _pCodeCurrent = (const SVMOperation*)(_pCodeBegin + off); }
-	// 점프 offset 은 op(SVMOperation) 단위. SVMOperation* 포인터 산술로 op 수만큼 이동.
+
+	NEOS_FORCEINLINE int CurrentOpIndex() const { return static_cast<int>(_pCodeCurrent - _pCodeBegin); }
+	NEOS_FORCEINLINE void SetOpIndex(int index) { _pCodeCurrent = _pCodeBegin + index; }
+
 	NEOS_FORCEINLINE void SetCodeIncPtr(int opOff) { _pCodeCurrent += opOff; }
-	NEOS_FORCEINLINE bool IsErrorTrap() const { return (const u8*)_pCodeCurrent == _pCodeBegin; }
+	NEOS_FORCEINLINE bool IsErrorTrap() const { return _pCodeCurrent == _pCodeBegin; }
 	NEOS_FORCEINLINE void SetComparisonJump(int opOff)
 	{
 		// A failed comparison has already selected the error opcode.
@@ -582,6 +583,8 @@ private:
 	int Sleep(int iTimeout, const VarInfo* v1, ConvertPath path);
 	// pReturnValue: 결과를 받을 슬롯. nullptr이고 keepResult면 뒤따르는 MOV가 창 0번에서 가져간다.
 	void Call(FunctionPtr* fun, int n2, VarInfo* pReturnValue = nullptr, bool keepResult = true);
+	template<bool CHECK_PROFILE>
+	void PushScriptFrame(int functionIndex, const SFunctionTable& fun, int returnValueIndex, bool profileEnabled);
 	template<bool CHECK_PROFILE>
 	void CallScript(int functionIndex, int returnValueIndex, bool profileEnabled);
 	void CallScript(int functionIndex, int returnValueIndex);

@@ -617,7 +617,7 @@ void IndexedFieldMetadata(IRuntime& runtime, bool debug)
         Check(function >= 0, access.name);
         if (function < 0) continue;
         int owners = 0, reads = 0, stores = 0;
-        for (std::size_t pc = program->functions[function]._codePtr / sizeof(SVMOperation); pc < program->code.size(); ++pc)
+        for (std::size_t pc = program->functions[function]._entryOp; pc < program->code.size(); ++pc)
         {
             const auto& op = program->code[pc];
             if (op.op == NOP_RETURN || op.op == NOP_RETURN_L) break;
@@ -1178,12 +1178,12 @@ void DirectDestinationStructure(IRuntime& runtime, bool debug)
         if(function<0) continue;
         const SFunctionTable& frame=program->functions[function];
         Check(frame._localTempMax==test.temps,std::string(test.name)+" only allocates live temporaries: "+std::to_string(frame._localTempMax));
-        int end=program->GetCodeSize();
+        int end=static_cast<int>(program->code.size());
         for(const auto& other:program->functions)
-            if(other._codePtr>frame._codePtr && other._codePtr<end) end=other._codePtr;
-        for(int offset=frame._codePtr;offset<end;offset+=sizeof(SVMOperation))
+            if(other._entryOp>frame._entryOp && other._entryOp<end) end=other._entryOp;
+        for(int offset=frame._entryOp;offset<end;++offset)
         {
-            const auto& operation=program->code[static_cast<std::size_t>(offset)/sizeof(SVMOperation)];
+            const auto& operation=program->code[offset];
             if(std::strcmp(test.name,"Call")==0 && (operation.op==NOP_CALL || operation.op==NOP_CALL_L))
                 Check(debug?operation.n1!=1:operation.n1==1,"script return uses the argument destination only outside debug mode");
             if(std::strcmp(test.name,"Store")==0)
@@ -1298,7 +1298,7 @@ void CompactFrameStructure(IRuntime& runtime, bool debug)
     // RETURN에 함수 번호가 없으므로 함수 표의 시작 위치로 소유 프레임을 찾는다.
     std::vector<int> owners(program->code.size(), -1);
     for (std::size_t id = 0; id < program->functions.size(); ++id)
-        owners[program->functions[id]._codePtr / sizeof(SVMOperation)] = static_cast<int>(id);
+        owners[program->functions[id]._entryOp] = static_cast<int>(id);
     for (std::size_t i = 2; i < owners.size(); ++i)
         if (owners[i] < 0) owners[i] = owners[i - 1];
     bool wideReturn = false, scalarReturn = false;

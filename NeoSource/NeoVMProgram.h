@@ -193,7 +193,7 @@ struct OwnedCell
 // 호출·반환이 읽는 멤버를 앞에 모은다. 벡터 뒤에 두면 캐시 라인을 하나 더 건드린다.
 struct SFunctionTable
 {
-	int					_codePtr;
+	int					_entryOp;
 	short				_argsCount;
 	short				_localTempMax;
 	int					_localVarCount;
@@ -415,8 +415,8 @@ public:
 	}
 
 	NEOS_FORCEINLINE bool IsDebugInfo() const { return (header._dwFlag & NEO_HEADER_FLAG_DEBUG) != 0; }
-	NEOS_FORCEINLINE const u8* GetCodeBegin() const { return (const u8*)code.data(); }
-	NEOS_FORCEINLINE int GetCodeSize() const { return (int)(code.size() * sizeof(SVMOperation)); }
+	NEOS_FORCEINLINE const SVMOperation* GetCodeBegin() const { return code.data(); }
+
 	// The pointer between globals and constants is the origin for signed slots.
 	NEOS_FORCEINLINE int ConstantBase() const { return header._iGlobalVarCount + 1; }
 	NEOS_FORCEINLINE bool IsGlobalVariable(int slot) const

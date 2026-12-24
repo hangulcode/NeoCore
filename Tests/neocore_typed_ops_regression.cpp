@@ -718,7 +718,7 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
             const int function = program->FindFunction(f.name);
             Check(function >= 0, label + " export");
             if (function < 0) continue;
-            std::size_t pc = program->functions[function]._codePtr / sizeof(SVMOperation);
+            std::size_t pc = program->functions[function]._entryOp;
             while (pc < stored.size() && stored[pc].op != f.first && stored[pc].op != NOP_RETURN) ++pc;
             Check(pc + 1 < program->code.size() && program->code[pc].op == (debug ? f.first : f.pair),
                 label + " array read opcode");
@@ -831,7 +831,7 @@ static void RowPairs(IRuntime* runtime, bool debug)
             const int function = program->FindFunction(c.name);
             Check(function >= 0, label + " export");
             if (function < 0) continue;
-            std::size_t pc = program->functions[function]._codePtr / sizeof(SVMOperation);
+            std::size_t pc = program->functions[function]._entryOp;
             while (pc < stored.size() && !IsRowOperation(stored[pc].op) && stored[pc].op != NOP_RETURN) ++pc;
             if (pc + 2 >= stored.size() || !IsRowOperation(stored[pc].op))
             {

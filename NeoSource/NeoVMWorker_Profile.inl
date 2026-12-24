@@ -64,7 +64,7 @@
         if (name == program.debugFunctionNames.end())
             for (const auto& exported : program.exportFunctions)
                 if (exported.second == index) { entry.name = exported.first; break; }
-        const int op = program.functions[index]._codePtr / sizeof(SVMOperation);
+        const int op = program.functions[index]._entryOp;
         if (op >= 0 && op < static_cast<int>(program.debugData.size())) entry.line = program.debugData[op]._lineseq;
         return functions[index] = AddEntry(std::move(entry));
     }
@@ -88,7 +88,7 @@ bool CNeoVMWorker::ConfigureProfile(bool enabled, bool reset) {
 }
 int CNeoVMWorker::GetFunctionDebugFile(int functionIndex) const {
     if (_pProgram == nullptr || functionIndex < 0 || functionIndex >= static_cast<int>(_pProgram->functions.size())) return -1;
-    const int op = _pProgram->functions[functionIndex]._codePtr / static_cast<int>(sizeof(SVMOperation));
+    const int op = _pProgram->functions[functionIndex]._entryOp;
     return op >= 0 && op < static_cast<int>(_pProgram->debugData.size()) ? _pProgram->debugData[op]._fileseq : -1;
 }
 NeoCore::ProfileSnapshot CNeoVMWorker::ReadProfile() const {

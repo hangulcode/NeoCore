@@ -30,6 +30,32 @@ NEOS_FORCEINLINE void CNeoVMWorker::MoveTake(ValueRef v1, ValueRef v2)
 	v2.ClearType();
 }
 
+// 일반 호출과 클로저 호출이 같은 복귀 인덱스와 호출자 상태를 기록한다.
+template<bool CHECK_PROFILE>
+NEOS_FORCEINLINE void CNeoVMWorker::PushScriptFrame(int functionIndex, const SFunctionTable& fun, int returnValueIndex, bool profileEnabled)
+{
+	SCallStack& callStack = m_pCallStack->push_back();
+	callStack._ReturnIP = static_cast<u32>(CurrentOpIndex());
+	callStack._iSP_Vars = _iSP_Vars;
+	callStack._iReturnValueIndex = returnValueIndex;
+	callStack._functionIndex = _functionIndex;
+	if (m_pActiveClosure != nullptr)
+	{
+		callStack._ReturnIP |= FLAG_CLOSURE;
+		SaveCallerClosure();
+	}
+
+	SetOpIndex(fun._entryOp);
+	_iSP_Vars = _iSP_VarsMax;
+	SetStackPointer(_iSP_Vars);
+	// 인자는 호출자가 창에 넣었고 이제 피호출자 프레임의 것이다. 창 계획은 소비됐다.
+	EnterFrame<CHECK_PROFILE>(functionIndex, fun, _iSP_Vars, profileEnabled);
+	_activePlan = nullptr;
+	_iSP_VarsMax = _iSP_Vars + fun.frameCells;
+	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
+		_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
+}
+
 // [핫패스] 스크립트 함수 호출. 측정상 호출 비용의 78%가 이 프레임 push/pop 에 있어
 // (bench_call.ns: 프레임 6.80ns / 반환 0.40ns / 인자 1.50ns) 인라인 대상으로 옮겼다.
 // Move 와 같은 이유로 .cpp 가 아니라 헤더에서 보이는 .inl 에 둔다.
@@ -40,38 +66,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::CallScript(int functionIndex, int returnValu
 	// 호출 스택을 push하거나 현재 프레임을 변경하기 전에 새 프레임 전체를 검증한다.
 	if (!EnsureStackRange(_iSP_VarsMax, fun._stackSlotCount - 1))
 		return;
-	// 저장되는 프레임은 호출자다. 오류 정리와 디버거가 _functionIndex로 배치를 찾는다.
-#if _DEBUG
-	SCallStack callStack;
-	callStack._ReturnIP = (u32)GetCodeptr();
-	callStack._iSP_Vars = _iSP_Vars;
-	callStack._iReturnValueIndex = returnValueIndex;
-	callStack._functionIndex = _functionIndex;
-	if (m_pActiveClosure != nullptr)
-		callStack._ReturnIP |= FLAG_CLOSURE;
-	m_pCallStack->push_back(callStack);
-#else
-	SCallStack& callStack = m_pCallStack->push_back();
-	callStack._ReturnIP = (u32)GetCodeptr();
-	callStack._iSP_Vars = _iSP_Vars;
-	callStack._iReturnValueIndex = returnValueIndex;
-	callStack._functionIndex = _functionIndex;
-	if (m_pActiveClosure != nullptr)
-		callStack._ReturnIP |= FLAG_CLOSURE;
-#endif
-	// 캡처 함수가 일반 함수를 호출할 때만 부모 closure를 보조 스택에 넣는다.
-	if (callStack._ReturnIP & FLAG_CLOSURE)
-		SaveCallerClosure();
-
-	SetCodePtr(fun._codePtr);
-	_iSP_Vars = _iSP_VarsMax;
-	SetStackPointer(_iSP_Vars);
-	// 인자는 호출자가 창에 넣었고 이제 피호출자 프레임의 것이다. 창 계획은 소비됐다.
-	EnterFrame<CHECK_PROFILE>(functionIndex, fun, _iSP_Vars, profileEnabled);
-	_activePlan = nullptr;
-	_iSP_VarsMax = _iSP_Vars + fun.frameCells;
-	if (_iSP_Vars_Max2 < _iSP_Vars + fun._stackSlotCount)
-		_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
+	PushScriptFrame<CHECK_PROFILE>(functionIndex, fun, returnValueIndex, profileEnabled);
 }
 
 // 함수값 등 공용 호출 경계. 직접 CALL은 루프 진입 시 읽은 설정을 전달한다.

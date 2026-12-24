@@ -371,7 +371,7 @@ void CNeoVMProgram::ReadDebugLocalScopes(CNArchive& ar, const std::vector<int>& 
             throw ImageLoadError{"Invalid debug scope table"};
         RequireImageCount(ar, count, 4 * sizeof(int) + sizeof(short), "Truncated debug scope table");
         const SFunctionTable& function = functions[id];
-        const int firstOp = function._codePtr / static_cast<int>(sizeof(SVMOperation));
+        const int firstOp = function._entryOp;
         auto& scopes = debugLocalScopes[id];
         scopes.reserve(count);
         // 범위마다 이름을 가진다. 닫힌 블록의 슬롯을 다음 선언이 다시 쓰므로 같은 슬롯이 여러 번 나올 수 있다.
@@ -459,7 +459,15 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 			SetLoadError(err, "Truncated script image (function table)");
 			return false;
 		}
-		ReadRequired(ar, fun._codePtr); ReadRequired(ar, fun._argsCount);
+		u32 codeOffset;
+		ReadRequired(ar, codeOffset);
+		if (codeOffset < 2 * sizeof(SVMOperation) || codeOffset >= header._iCodeSize || codeOffset % sizeof(SVMOperation) != 0)
+		{
+			SetLoadError(err, "Invalid function code offset");
+			return false;
+		}
+		fun._entryOp = static_cast<int>(codeOffset / sizeof(SVMOperation));
+		ReadRequired(ar, fun._argsCount);
 		ReadRequired(ar, fun._localTempMax); ReadRequired(ar, fun._localVarCount); ReadRequired(ar, fun._funType);
 		if (fun._argsCount < 0 || fun._localTempMax < 0 || fun._localVarCount < 0 || fun._funType > FUNT_BUILT_IN ||
 			(int64_t)fun._argsCount + fun._localTempMax + fun._localVarCount + 1 > SHRT_MAX)
@@ -524,16 +532,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	std::vector<std::pair<int, int>> functionStarts;
 	functionStarts.reserve(functions.size());
 	for (int i = 0; i < (int)functions.size(); ++i)
-	{
-		const int codePtr = functions[i]._codePtr;
-		if (codePtr < 2 * (int)sizeof(SVMOperation) || codePtr >= header._iCodeSize ||
-			(codePtr % (int)sizeof(SVMOperation)) != 0)
-		{
-			SetLoadError(err, "Invalid function code offset");
-			return false;
-		}
-		functionStarts.push_back(std::make_pair(codePtr / (int)sizeof(SVMOperation), i));
-	}
+		functionStarts.emplace_back(functions[i]._entryOp, i);
 	std::sort(functionStarts.begin(), functionStarts.end());
 	std::vector<int> codeOwners(code.size(), -1);
 	for (size_t i = 0; i < functionStarts.size(); ++i)
@@ -2837,7 +2836,7 @@ struct ProgramSymbolCache
 		}
 		funStarts.reserve(p.functions.size());
 		for (int i = 0; i < (int)p.functions.size(); ++i)
-			funStarts.push_back(std::make_pair(p.functions[i]._codePtr / (int)sizeof(SVMOperation), i));
+			funStarts.push_back(std::make_pair(p.functions[i]._entryOp, i));
 		std::sort(funStarts.begin(), funStarts.end());
 	}
 

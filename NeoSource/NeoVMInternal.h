@@ -884,7 +884,7 @@ struct FunctionPtr;
 struct SCallStack
 {
 	int		_iSP_Vars;
-	u32		_ReturnIP;
+	u32		_ReturnIP;  // 하위 30비트는 다음 명령의 인덱스
 	// >= 0: 절대 실행 스택 인덱스, -1: 명시적 목적지 없음(기본 반환 임시 슬롯 사용),
 	// <= -2: opcode와 같은 전역 음수 오프셋. 상수 0 포인터에 그대로 더해 복원한다.
 	// RETURN_DISCARD: 결과를 쓰지 않는다(함수값 호출문). 피호출자가 정리한다.
@@ -899,7 +899,8 @@ static const u16 RETURN_PAYLOAD_FRAME = 1u << 4;
 
 static constexpr u32 FLAG_CLOSURE = 1u << 31;  // 호출자가 closure였음 → 보조스택에서 복원
 static constexpr u32 FLAG_ASYNCWAIT = 1u << 30; // 콜백 반환 시 wait()의 다음 완료 건을 처리한다.
-static constexpr u32 IP_MASK = 0x3fffffffu;
+static constexpr u32 IP_MASK = ~(FLAG_CLOSURE | FLAG_ASYNCWAIT);
+static_assert(UINT32_MAX / sizeof(SVMOperation) <= IP_MASK, "return index must cover the entire image");
 
 // 일반 호출 프레임에는 closure 포인터를 넣지 않는다. 캡처 함수가 다른 함수를
 // 호출할 때만 이 보조 스택에 부모 프레임을 보관한다.
@@ -978,7 +979,7 @@ struct AsyncResumeInfo
 {
 	// 첫 디스패치에서 확정한 완료 순번. 중첩 wait가 가져간 항목은 다시 호출하지 않는다.
 	std::uint64_t through = 0;
-	int		codePtr = 0;
+	int		opIndex = 0;
 	ValueRef	pReturnValue = nullptr;
 	bool		returnValue = false;
 };

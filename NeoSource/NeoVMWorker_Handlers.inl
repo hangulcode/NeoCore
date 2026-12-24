@@ -359,7 +359,7 @@ NEOS_FORCEINLINE bool handle_RETURN_impl(VarInfo* pSrc, bool sourceLocal, u16 co
     if (!PayloadFrame) LeaveFrame(fun, _iSP_Vars);
 
 	// 디버거용 원래 복귀 주소는 프레임에 유지하고 콜백 반환만 완료 처리기로 돌린다.
-	SetCodePtr((returnIP & FLAG_ASYNCWAIT) ? (int)sizeof(SVMOperation) : (int)(returnIP & IP_MASK));
+	SetOpIndex((returnIP & FLAG_ASYNCWAIT) ? 1 : static_cast<int>(returnIP & IP_MASK));
 	// 끝나는 프레임의 기준이 호출자의 프레임 끝이다(호출 기록에 따로 두지 않는다).
 	_iSP_VarsMax = _iSP_Vars;
 	_iSP_Vars = callStack._iSP_Vars;
@@ -572,7 +572,7 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
         assert(resume.pReturnValue.GetType() == VAR_BOOL);
         resume.returnValue = resume.pReturnValue->_bl;
     }
-    SetCodePtr(resume.codePtr);
+    SetOpIndex(resume.opIndex);
     AsyncInfo* p = GetVM()->Pop_AsyncInfo(this, resume.through);
     if (p == nullptr)
     {
