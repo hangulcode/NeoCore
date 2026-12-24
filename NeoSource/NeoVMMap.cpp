@@ -356,23 +356,6 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 	return Value(node.data);
 }
 
-bool MapInfo::Insert(const std::string& key, ValueRef value)
-{
-	if (_layout.key != VAR_STRING || !ValueRef::AcceptsStorage(_layout.value, value.GetType()))
-		return false;
-	BoundaryValue var(VAR_STRING);
-	var._str = _pVM->StringIntern(key);
-	PendingInternedKey pending(_pVM, var);
-	return Insert(&var, value);
-}
-
-bool MapInfo::Insert(const std::string& key, NS_FLOAT value)
-{
-	BoundaryValue item(VAR_FLOAT);
-	item._float = value;
-	return Insert(key, &item);
-}
-
 bool MapInfo::Insert(ValueRef pKey, ValueRef pValue)
 {
 	if (!ValueRef::AcceptsStorage(_layout.value, pValue.GetType())) return false;
@@ -381,28 +364,6 @@ bool MapInfo::Insert(ValueRef pKey, ValueRef pValue)
 	if (pValue.IsContainerType()) MarkContainerChild();
 	_pVM->Move(dest, pValue);
 	return true;
-}
-
-void MapInfo::Insert(ValueRef pKey, NS_INT v)
-{
-	BoundaryValue item(v);
-	Insert(pKey, &item);
-}
-
-void MapInfo::Insert(NS_INT Key, ValueRef pValue)
-{
-	BoundaryValue var;
-	var.SetType(VAR_INT);
-	var._int = Key;
-	Insert(&var, pValue);
-}
-
-void MapInfo::Insert(NS_INT Key, NS_INT v)
-{
-	BoundaryValue var;
-	var.SetType(VAR_INT);
-	var._int = Key;
-	Insert(&var, v);
 }
 
 void MapInfo::Remove(ValueRef pKey)
@@ -454,12 +415,6 @@ ValueRef MapInfo::Find(ValueRef pKey)
 
 	const int index = FindNodeIndex(pKey, GetMapKeyHash(pKey));
 	return index == MAP_NODE_END ? nullptr : Value(_Bucket[index].data);
-}
-
-ValueRef MapInfo::Find(const std::string& key)
-{
-	StringInfo* pKey = _pVM->StringFind(key);
-	return pKey ? FindString(pKey) : nullptr;
 }
 
 bool MapInfo::ToListKeys(std::vector<ValueRef>& lst)

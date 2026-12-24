@@ -733,9 +733,6 @@ bool CNeoVMWorker::TryReportNullCollectionOperand(bool right)
 	case CollectionHelper::MapValues:
 		SetError("cannot call 'map.values' on a null map");
 		return true;
-	case CollectionHelper::SetUnion: operation = "set operator '|'"; break;
-	case CollectionHelper::SetIntersection: operation = "set operator '&'"; break;
-	case CollectionHelper::SetDifference: operation = "set operator '-'"; break;
 	default: return false;
 	}
 	SetErrorFormat("%s operand of %s is null", right ? "right" : "left", operation);
@@ -935,7 +932,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::ReleaseKnownStorage(CNeoVM* vm, VarInfo* val
     switch (Type)
     {
     case VAR_STRING: if (value->_str && --value->_str->_refCount <= 0) vm->FreeString(ValueRef(value, Type)); break;
-    case VAR_FP_NATIVE: if (value->_fpNative && --value->_fpNative->_refCount <= 0) vm->FreeFunctionProperty(value->_fpNative); break;
+    case VAR_FP_NATIVE: if (value->_fpNative && --value->_fpNative->_refCount <= 0) vm->FreeNativeObject(value->_fpNative); break;
     case VAR_ARRAY: if (value->_array && --value->_array->_refCount <= 0) vm->FreeArray(value->_array); break;
     case VAR_MAP: ReleaseStorageContainer<Type>(vm, value->_tbl, value); break;
     case VAR_LIST: ReleaseStorageContainer<Type>(vm, value->_lst, value); break;
@@ -3195,9 +3192,8 @@ void CNeoVMWorker::StoreReturningClosureCaptures(ClosureInfo* closure, int stack
 	++closure->_boxVersion;
 }
 
-bool CNeoVMWorker::CallNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo* pStr, int n3, VarInfo* pRet, bool keepResult)
+bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringInfo* pStr, int n3, VarInfo* pRet, bool keepResult)
 {
-	Neo_NativeFunction func = functionPtrNative._func;
 	if (func == nullptr)
 	{
 		SetErrorFormat(RTE_CALL_NAMED, pStr ? pStr->_str.c_str() : "<unknown>");
@@ -3273,8 +3269,7 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	{
 		const std::string name = CNeoVM::ApiName(index);
 		// 생성 도우미의 내부 호출보다 스크립트에서 사용한 메서드와 연산자를 우선한다.
-		if ((name == "list.len" || name == "list.clone" || name == "set.clone" || name == "set.contains") &&
-			TryReportNullCollectionOperand(name == "set.contains")) return false;
+		if ((name == "list.len" || name == "list.clone") && TryReportNullCollectionOperand(false)) return false;
 		SetErrorFormat("cannot call '%s' on a null %s", name.c_str(), name.substr(0, name.find('.')).c_str());
 		return false;
 	}
@@ -3326,75 +3321,6 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	}
 	return true;
 }
-bool CNeoVMWorker::PropertyNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo* pStr, ValueRef pRet, bool get, int* deferredTransferFrame)
-{
-	Neo_NativeProperty func = functionPtrNative._property;
-	if (func == nullptr)
-	{
-		SetErrorFormat(RTE_PROPERTY_NAMED, get ? "read" : "write", pStr ? pStr->_str.c_str() : "<unknown>");
-		return false;
-	}
-	// 호스트 getter/setter 의 프레임을 현재 프레임이 쓰는 모든 슬롯 위(_iSP_Vars_Max2)에 둔다.
-	// 함수 진입 시 _iSP_Vars_Max2 는 _stackSlotCount(대기 중인 호출 인자 창 포함)까지 올라가 있으므로,
-	// 여기서 시작하면 평가 중인 인자가 덮이지 않는다 → 컴파일러가 선택자 읽기를 인자 창 충돌로 보지 않아도 된다.
-	const int hostBase = _iSP_Vars_Max2;
-	if (!EnsureStackRange(hostBase, 0))
-		return false;
-	NativeFrameScope frame(*this);
-	_iSP_Vars = hostBase;
-	_iSP_VarsMax = hostBase;
-	SetStackPointer(_iSP_Vars);
-	if (_iSP_Vars_Max2 < hostBase + 1)
-		_iSP_Vars_Max2 = hostBase + 1;
-
-	bool nativeResult = (func)(this, pUserData, pStr, pRet, get);
-	if (!frame.IsCurrent())
-		return false;
-	int argSP_Vars = _iSP_Vars;
-	// 반환값은 호출자의 pRet에 있다. 호스트 프레임은 소유 슬롯을 남기지 않으므로 상한만 되돌린다.
-	_iSP_Vars_Max2 = hostBase;
-	frame.Restore();
-	if (nativeResult == false)
-	{
-		if (GetVM()->IsLastErrorMsg())
-			SetOpIndex(0);
-		else
-			SetErrorFormat(RTE_PROPERTY_NAMED, get ? "read" : "write", pStr ? pStr->_str.c_str() : "<unknown>");
-		return false;
-	}
-
-    if (deferredTransferFrame != nullptr)
-    {
-        // READ_* 융합 명령은 산술·저장까지 끝낸 뒤에 getter 가 요청한 코루틴 전환을 처리한다.
-        *deferredTransferFrame = argSP_Vars;
-        return true;
-    }
-    return FinishPropertyTransfer(argSP_Vars);
-}
-
-bool CNeoVMWorker::FinishPropertyTransfer(int argSP_Vars)
-{
-	if (m_pRegisterActive != nullptr)
-	{
-		switch (m_pRegisterActive->_sub_state)
-		{
-		case COROUTINE_SUB_START:
-			if (!StartCoroutione(argSP_Vars, 0))
-				return false;
-			break;
-		case COROUTINE_SUB_CLOSE:
-			CloseRegisteredCoroutine();
-			break;
-		default:
-			SetError(RTE_COROUTINE_INVALID);
-			break;
-		}
-	}
-
-	return true;
-}
-
-
 void CNeoVMWorker::SetArrayAssignError(ArrayInfo* array, ValueRef value)
 {
 	if (array->Int32OutOfRange(value)) SetError("int32 array value out of range");

@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreCompiler.h"
+#include "NeoCore.h"
 #include "NeoScript.h"
 #include "NeoVMProgram.h"
 
@@ -138,16 +139,20 @@ static std::string DescribeOperations(const std::vector<SVMOperation>& operation
     return result;
 }
 
-static Outcome RunBackend(IRuntime* runtime, const std::string& source,
-    const std::string& prefix, bool debug, bool image, const std::string& label,
-    const NeoCore::TypedIR* ir = nullptr)
+static Outcome RunChecked(IRuntime* runtime, const std::string& source,
+    bool debug, bool image, const std::string& label)
 {
+    NeoCore::StaticCompileResult checked;
+    const bool accepted = NeoCore::CompileStaticSource(source, checked);
+    Check(accepted, label + " frontend: " + checked.errorMessage);
+    if (!accepted) return Outcome();
+    Check(!checked.backendIntrinsicPrefix.empty(), label + " typed backend is required");
     CompileDesc desc;
-    desc.source = source;
+    desc.source = checked.loweredSource;
     desc.sourceName = "typed-ops.nc";
     desc.includeDebugInfo = debug;
-    desc.coreIntrinsicPrefix = prefix;
-    desc.coreTypedIR = ir;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
     Error error;
     ProgramHandle program;
     if (image)
@@ -178,18 +183,6 @@ static Outcome RunBackend(IRuntime* runtime, const std::string& source,
     }
     runtime->DestroyProgram(program);
     return result;
-}
-
-static Outcome RunChecked(IRuntime* runtime, const std::string& source,
-    bool debug, bool image, const std::string& label)
-{
-    NeoCore::StaticCompileResult checked;
-    const bool accepted = NeoCore::CompileStaticSource(source, checked);
-    Check(accepted, label + " frontend: " + checked.errorMessage);
-    if (!accepted) return Outcome();
-    Check(!checked.backendIntrinsicPrefix.empty(), label + " typed backend is required");
-    return RunBackend(runtime, checked.loweredSource, checked.backendIntrinsicPrefix,
-        debug, image, label, &checked.typedIR);
 }
 
 static void Compare(IRuntime* runtime, const std::string& source, const Outcome& expected,
@@ -1128,51 +1121,63 @@ static void ComparisonShapes(IRuntime* runtime, bool debug)
 // 숫자·참조는 고정 슬롯을 따로 쓴다. 타입을 바꾸는 백엔드 입력은 실행 전에 거부한다.
 static void ReferenceCleanup(IRuntime* runtime, bool debug)
 {
-    // 타입 IR이 없는 백엔드 입력은 실수 경계를 정수 반복 슬롯으로 옮기면서 한 번만 변환한다.
     for (bool image : {false, true})
     {
-        const std::string source = "export fun Probe(){var a=1.5;var b=6.8;var c=2.1;var last=0;"
-            "for(var i in a,b,c){last=i;}return last;}export fun Recovery(){return 29;}";
-        Check(Same(RunBackend(runtime, source, "__range_", debug, image, "raw range bounds"), Int(5)),
-            "raw range converts variable begin, end and step");
+        const std::string source = "export int Probe(){float a=1.5;float b=6.8;float c=2.1;int last=0;"
+            "for(int i in int(a),int(b),int(c)){last=i;}return last;}export int Recovery(){return 29;}";
+        Check(Same(RunChecked(runtime, source, debug, image, "typed range bounds"), Int(5)),
+            "explicit range bounds convert variable begin, end and step");
     }
+    Compare(runtime, "int g=0x7F;export int Probe(){return g;}", Int(127), nullptr, 0, debug, "hexadecimal global initializer");
 
+    // 타입 정보는 유지한 채 잘못된 숫자 쓰기를 넣어 저장형 검사를 확인한다.
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource("export int Probe(){list<int> cell=[3];return cell[0];}", checked),
+        "slot conflict fixture");
+    std::string conflicting = checked.loweredSource;
+    const auto at = conflicting.find("return ");
+    const auto declaration = conflicting.find("var ");
+    const auto assignment = conflicting.find('=', declaration);
+    if (at == std::string::npos || declaration == std::string::npos || assignment >= at)
+    {
+        Check(false, "slot conflict fixture markers");
+        return;
+    }
+    const std::string cell = conflicting.substr(declaration + 4, assignment - declaration - 4);
+    conflicting.insert(at, cell + "=" + checked.backendIntrinsicPrefix + "iadd_L1(7,2);");
     CompileDesc invalid;
-    invalid.source = "export fun Probe(){var cell=[3];cell=__invalid_iadd_L1(7,2);return cell;}";
-    invalid.coreIntrinsicPrefix = "__invalid_";
+    invalid.source = conflicting;
+    invalid.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    invalid.coreTypedIR = &checked.typedIR;
     invalid.includeDebugInfo = debug;
     std::vector<uint8_t> rejected;
     const Error invalidError = runtime->CompileToBytecode(invalid, rejected);
     Check(!invalidError.ok() && invalidError.message.find("conflicting compiler slot types") != std::string::npos,
-        "reference-to-numeric slot reuse is rejected before execution");
+        "reference-to-numeric slot reuse is rejected before execution: " + invalidError.message);
 
-    struct Cleanup { const char* suffix; const char* a; const char* b; Outcome expected; };
+    struct Cleanup { const char* label; const char* declarations; const char* expression; Outcome expected; };
     const Cleanup cases[] = {
-        {"iadd", "7", "2", Int(12)}, {"isub", "7", "2", Int(8)},
-        {"imul", "7", "2", Int(17)}, {"idiv", "7", "2", Int(6)},
-        {"fadd", "7.0", "2.0", Float(12.0)}, {"fsub", "7.0", "2.0", Float(8.0)},
-        {"fmul", "7.0", "2.0", Float(17.0)}, {"fdiv", "7.0", "2.0", Float(6.5)},
-        {"ineg", "7", nullptr, Int(-4)}, {"fneg", "7.0", nullptr, Float(-4.0)},
-        {"itof", "7", nullptr, Float(10.0)}, {"ftoi", "7.9", nullptr, Int(10)}
+        {"iadd", "int a=7;int b=2;", "a+b", Int(12)}, {"isub", "int a=7;int b=2;", "a-b", Int(8)},
+        {"imul", "int a=7;int b=2;", "a*b", Int(17)}, {"idiv", "int a=7;int b=2;", "a/b", Int(6)},
+        {"fadd", "float a=7;float b=2;", "a+b", Float(12.0)}, {"fsub", "float a=7;float b=2;", "a-b", Float(8.0)},
+        {"fmul", "float a=7;float b=2;", "a*b", Float(17.0)}, {"fdiv", "float a=7;float b=2;", "a/b", Float(6.5)},
+        {"ineg", "int a=7;", "-a", Int(-4)}, {"fneg", "float a=7;", "-a", Float(-4.0)},
+        {"itof", "int a=7;", "float(a)", Float(10.0)}, {"ftoi", "float a=7.9;", "int(a)", Int(10)}
     };
-    const std::string prefix = "__typed_cleanup_";
     for (const auto& item : cases)
     {
-        const std::string arguments = std::string("a") + (item.b ? ",b" : "");
-        const std::string source = "export fun Probe(){var a=" + std::string(item.a) +
-            ";var b=" + (item.b ? item.b : "0") + ";var cell=[3];var witness=cell;var value=" +
-            (item.expected.type == ValueType::Float ? "0.0;" : "0;") +
-            "for(var i in 0,32){cell=[i];value=" + prefix + item.suffix + "_L1(" + arguments +
-            ");}return " + prefix + (item.expected.type == ValueType::Float ? "fadd" : "iadd")
-            + "_L1(value," + (item.expected.type == ValueType::Float ? prefix + "itof_L1(witness[0])" : "witness[0]")
-            + ");}export fun Recovery(){return 29;}";
-        AllocStats before; GetAllocStats(before);
-        const Outcome result = RunBackend(runtime, source, prefix, debug, true, item.suffix);
-        AllocStats after; GetAllocStats(after);
-        Check(Same(result, item.expected), std::string(item.suffix) + " fixed numeric destination and retained alias");
+        const std::string type = item.expected.type == ValueType::Float ? "float" : "int";
+        const std::string source = "export " + type + " Probe(){" + item.declarations +
+            "list<int> cell=[3];list<int> witness=cell;" + type + " value=0;"
+            "for(int i in 0,32){cell=[i];value=" + item.expression +
+            ";}return value+witness[0];}export int Recovery(){return 29;}";
+        const auto before = NeoCore::GetAllocationStats();
+        const Outcome result = RunChecked(runtime, source, debug, true, item.label);
+        const auto after = NeoCore::GetAllocationStats();
+        Check(Same(result, item.expected), std::string(item.label) + " fixed numeric destination and retained alias");
         Check(before.lists == after.lists && before.maps == after.maps && before.arrays == after.arrays &&
-            before.closures == after.closures && before.vectors == after.vectors,
-            std::string(item.suffix) + " overwritten references are released");
+            before.closures == after.closures,
+            std::string(item.label) + " overwritten references are released");
     }
 
     struct CompareCleanup { const char* suffix; bool expected; };
@@ -1182,14 +1187,16 @@ static void ReferenceCleanup(IRuntime* runtime, bool debug)
     };
     for (const auto& item : comparisons)
     {
-        const bool integer = item.suffix[0] == 'i';
-        const std::string source = "var witness=[3];export fun Probe(){var a=" +
-            std::string(integer ? "3" : "3.0") + ";var b=" + (integer ? "2" : "2.0") +
-            ";var cell=[3];witness=cell;var value=false;for(var i in 0,32){cell=[i];value=" + prefix + item.suffix +
-            "_L1(a,b);}return value;}export fun Recovery(){return " + prefix + "iadd_L1(witness[0],26);}";
-        AllocStats before; GetAllocStats(before);
-        const Outcome result = RunBackend(runtime, source, prefix, debug, true, item.suffix);
-        AllocStats after; GetAllocStats(after);
+        const std::string type = item.suffix[0] == 'i' ? "int" : "float";
+        const std::string op(item.suffix + 1);
+        const std::string compare = op == "eq" ? "==" : op == "ne" ? "!=" : op == "lt" ? "<" :
+            op == "le" ? "<=" : op == "gt" ? ">" : ">=";
+        const std::string source = "list<int> witness=[3];export bool Probe(){" + type + " a=3;" + type + " b=2;"
+            "list<int> cell=[3];witness=cell;bool value=false;for(int i in 0,32){cell=[i];value=a" +
+            compare + "b;}return value;}export int Recovery(){return witness[0]+26;}";
+        const auto before = NeoCore::GetAllocationStats();
+        const Outcome result = RunChecked(runtime, source, debug, true, item.suffix);
+        const auto after = NeoCore::GetAllocationStats();
         Check(Same(result, Bool(item.expected)), std::string(item.suffix) + " stores bool separately from references");
         Check(before.lists == after.lists, std::string(item.suffix) + " comparison releases overwritten references");
     }
@@ -1199,12 +1206,12 @@ static void ReferenceCleanup(IRuntime* runtime, bool debug)
     {
         const std::string a = overflow ? "-9223372036854775808" : "7";
         const std::string b = overflow ? "-1" : "0";
-        const std::string source = "var witness=[29];var value=29;export fun Probe(){var cell=witness;var a=" + a +
-            ";var b=" + b + ";value=" + prefix + "idiv_L1(a,b);return 0;}" +
-            "export fun Recovery(){if(value!=29)return 0;return witness[0];}";
-        AllocStats before; GetAllocStats(before);
-        const Outcome result = RunBackend(runtime, source, prefix, debug, true, "division preserves destination");
-        AllocStats after; GetAllocStats(after);
+        const std::string source = "list<int> witness=[29];int value=29;export int Probe(){list<int> cell=witness;int a=" + a +
+            ";int b=" + b + ";value=a/b;return 0;}"
+            "export int Recovery(){if(value!=29)return 0;return witness[0];}";
+        const auto before = NeoCore::GetAllocationStats();
+        const Outcome result = RunChecked(runtime, source, debug, true, "division preserves destination");
+        const auto after = NeoCore::GetAllocationStats();
         const char* reason = overflow ? "integer division overflow" : "integer division by zero";
         Check(result.valid && result.status == RunStatus::Failed && result.text.find(reason) == 0,
             "failed typed division preserves numeric destination");
@@ -1340,7 +1347,7 @@ static void StaticProfile(IRuntime* runtime)
     dynamic.source = "export fun Probe(var x){return x+1;}";
     const CompileResult rejected = runtime->Compile(dynamic);
     Check(!rejected.program && !rejected.error.ok() &&
-        rejected.error.message.find("numeric expressions require typed IR") != std::string::npos,
+        rejected.error.message.find("backend compilation requires typed IR") != std::string::npos,
         "static backend rejects dynamic arithmetic instead of emitting a generic opcode");
     if (rejected.program) runtime->DestroyProgram(rejected.program);
 

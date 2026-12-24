@@ -28,8 +28,10 @@ struct CollectionTestAccess
 
 // 이 실행 파일에서 지정한 한 번의 할당만 실패시킨다.
 static thread_local int failAfter = -1;
+static thread_local bool failWorker = false;
 void* operator new(std::size_t bytes)
 {
+    if (failWorker && bytes == sizeof(CNeoVMWorker)) { failWorker = false; throw std::bad_alloc(); }
     if (failAfter == 0) { failAfter = -1; throw std::bad_alloc(); }
     if (failAfter > 0) --failAfter;
     if (void* p = std::malloc(bytes ? bytes : 1)) return p;
@@ -62,6 +64,73 @@ long long Lists(CNeoVM& vm)
 {
     vm.CollectEmptyPages(true);
     return NeoCore::GetAllocationStats().lists;
+}
+
+void StringPoolAccounting()
+{
+    const auto idle = [] { return NeoCore::GetAllocationStats().stringIdleBytes; };
+    const long long initial = idle();
+    {
+        CNeoVM vm;
+        BoundaryValue text;
+        vm.Var_SetStringA(&text, "abc");
+        vm.Var_Release(&text);
+        vm.CollectEmptyPages(true);
+        Check(idle() == initial, "inline strings and unused pool nodes have no heap buffer");
+
+        // 짧은 문자열의 저장 공간은 표준 라이브러리마다 다르다.
+        const std::string payload(23, 'x');
+        vm.Var_SetStringA(&text, payload);
+        const size_t capacity = text._str->_str.capacity();
+        const long long retained = capacity > std::string().capacity() && capacity < 32
+            ? static_cast<long long>(capacity) : 0;
+        vm.Var_Release(&text);
+        vm.PublishAllocStats();
+        Check(idle() == initial + retained, "return publishes idle buffer before trimming");
+        const std::string large(4096, 'y');
+        bool failed = false;
+        failAfter = 0;
+        try { vm.Var_SetStringA(&text, large); }
+        catch (const std::bad_alloc&) { failed = true; }
+        failAfter = -1;
+        vm.PublishAllocStats();
+        Check(failed && idle() == initial + retained, "failed allocation returns the original idle buffer");
+
+        text = BoundaryValue(VAR_STRING);
+        text._str = vm.StringConcatAlloc(payload.data(), 10, 10, payload.data() + 10, 13, 13);
+        ++text._str->_refCount;
+        vm.PublishAllocStats();
+        Check(idle() == initial, "concatenation reuses the idle node");
+        vm.Var_Release(&text);
+        vm.Var_SetStringA(&text, std::string(1024, 'x'));
+        vm.Var_Release(&text);
+        vm.PublishAllocStats();
+        Check(idle() == initial, "discarded large buffer is not counted");
+
+        long long afterForce = 0;
+        {
+            CNeoVM peer;
+            peer.Var_SetStringA(&text, payload);
+            peer.Var_Release(&text);
+            peer.PublishAllocStats();
+            const int page = vm.m_sPool_String.m_iBlkSize;
+            std::vector<BoundaryValue> values(3 * page);
+            for (auto& value : values) vm.Var_SetStringA(&value, payload);
+            for (auto& value : values) vm.Var_Release(&value);
+            vm.PublishAllocStats();
+            Check(idle() == initial + (3 * page + 1) * retained, "idle buffers add across runtimes");
+            vm.SetEmptyPageHoldSeconds(0);
+            vm.SetTrimPagesPerCall(1);
+            Check(vm.CollectEmptyPages(false) > 0, "trim one empty string page");
+            Check(idle() == initial + (2 * page + 1) * retained, "incremental trim drops only one page");
+            vm.CollectEmptyPages(true);
+            afterForce = idle();
+            Check(afterForce >= initial + retained && afterForce <= initial + (page + 1) * retained,
+                "forced trim keeps peer buffers and a partial page");
+        }
+        Check(idle() == afterForce - retained, "destroying one runtime preserves other idle buffers");
+    }
+    Check(idle() == initial, "destroying runtimes removes their idle bytes");
 }
 
 void CloseWaitingAncestor()
@@ -125,48 +194,43 @@ void CheckOwners(NeoCore::Runtime& runtime, const NeoCore::AllocationStats& expe
         live.bufferBytes == expected.bufferBytes, label);
 }
 
-void FailedInstanceBinding()
+void FailedInstanceInitialization()
 {
-    struct Binding { bool fail; InstanceHandle latest; } binding = {true, {}};
-    RuntimeDesc options;
-    options.onInstanceBind = [](IRuntime*, InstanceHandle handle, void* data) {
-        Binding& state = *static_cast<Binding*>(data);
-        state.latest = handle;
-        if (state.fail) throw std::runtime_error("binding failed");
-    };
-    std::unique_ptr<IRuntime, decltype(&DestroyRuntime)> runtime(CreateRuntime(options), DestroyRuntime);
-    Check(!!runtime, "binding runtime");
+    std::unique_ptr<IRuntime, decltype(&DestroyRuntime)> runtime(CreateRuntime(), DestroyRuntime);
+    Check(!!runtime, "initialize runtime");
     NeoCore::StaticCompileResult checked;
     Check(NeoCore::CompileStaticSource("list<string> names=[\"global\"];export string Read(){return names[0];}", checked),
-        "compile binding fixture");
+        "compile initialization fixture");
     CompileDesc desc;
     desc.source = checked.loweredSource;
     desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
     desc.coreTypedIR = &checked.typedIR;
     const auto program = runtime->Compile(desc);
-    Check(!!program.program, "load binding fixture");
+    Check(!!program.program, "load initialization fixture");
     runtime->CollectGarbage(true);
     const auto baseline = NeoCore::GetAllocationStats();
-    InstanceDesc instance;
-    instance.userData = &binding;
     for (bool reset : {false, true}) {
-        binding.fail = !reset;
+        InstanceHandle handle;
+        if (reset) {
+            handle = runtime->CreateInstance(program.program);
+            Check(!!handle, "create before failed reset");
+        }
+        // 핸들을 등록한 뒤 워커를 만들지 못해도 인스턴스가 남지 않아야 한다.
+        failWorker = true;
         bool threw = false;
         try {
-            const auto handle = runtime->CreateInstance(program.program, instance);
-            Check(reset && handle, "bind before failed reset");
-            binding.fail = true;
-            runtime->ResetInstance(handle);
-        } catch (const std::runtime_error&) { threw = true; }
-        Check(threw && binding.latest && !runtime->ResetInstance(binding.latest), "failed bind invalidates instance");
+            if (reset) runtime->ResetInstance(handle);
+            else runtime->CreateInstance(program.program);
+        } catch (const std::bad_alloc&) { threw = true; }
+        failWorker = false;
+        Check(threw && (!reset || !runtime->ResetInstance(handle)), "failed initialization invalidates instance");
         runtime->CollectGarbage(true);
         const auto live = NeoCore::GetAllocationStats();
         Check(live.modules == baseline.modules && live.strings == baseline.strings && live.lists == baseline.lists,
-            "failed bind releases worker and initialized globals");
+            "failed initialization releases worker and initialized globals");
     }
-    binding.fail = false;
-    const auto valid = runtime->CreateInstance(program.program, instance);
-    Check(valid && runtime->ResetInstance(valid), "reuse instance handle after binding failure");
+    const auto valid = runtime->CreateInstance(program.program);
+    Check(valid && runtime->ResetInstance(valid), "reuse instance handle after initialization failure");
     runtime->DestroyInstance(valid);
     runtime->DestroyProgram(program.program);
 }
@@ -1198,7 +1262,8 @@ void Destroy()
 }
 int main()
 {
-    FailedInstanceBinding();
+    StringPoolAccounting();
+    FailedInstanceInitialization();
     FailedInternGrowth();
     FrameOwnership();
     DiscardedResults();

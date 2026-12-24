@@ -4,11 +4,9 @@ class StorageCompiler
 {
     SFunctions& functions_;
     SVars& variables_;
-    NeoCore::TypeRegistry* inferred_;
     bool changed_ = false;
     SFunctionInfo* activeFunction_ = nullptr;
     CompileCallStorage* activeCall_ = nullptr;
-    std::map<const SFunctionInfo*, std::map<int, SlotType>> legacyLocals_;
     std::map<int, const NeoCore::IRFunction*> nativeByReceiver_;
     bool nativeIndexed_ = false;
     // 내장 API 서명의 저장형. (본체 번호, 수신자 타입)마다 한 번만 구한다. 0번이 결과, 뒤가 매개변수다.
@@ -63,7 +61,7 @@ class StorageCompiler
 
     SlotType Primitive(NeoCore::TypeKind kind) const
     {
-        return CoreStorageType(inferred_ ? *inferred_ : functions_._typedIR->types, static_cast<NeoCore::TypeId>(kind));
+        return CoreStorageType(functions_._typedIR.types, static_cast<NeoCore::TypeId>(kind));
     }
     SlotType Physical(SlotKind kind) const { SlotType type; type.kind = kind; return type; }
     SlotType Get(SFunctionInfo& function, int slot) const
@@ -82,17 +80,8 @@ class StorageCompiler
             if (index < 0 || index >= static_cast<int>(functions_._staticVars.size())) return SlotType();
             return ConstantStorage(functions_._staticVars[index]);
         }
-        if (functions_._typedIR)
-        {
-            const SlotType* const known = FindSlot(function, slot, false);
-            return known ? *known : SlotType();
-        }
-        const auto* locals = &function._storage;
-        const auto legacy = legacyLocals_.find(&function);
-        if (!functions_._typedIR && legacy != legacyLocals_.end()) locals = &legacy->second;
-        const auto& slots = slot < 0 ? variables_._globalStorage : *locals;
-        const auto found = slots.find(slot);
-        return found != slots.end() ? found->second : SlotType();
+        const SlotType* const known = FindSlot(function, slot, false);
+        return known ? *known : SlotType();
     }
     void Bind(SFunctionInfo& function, int slot, SlotType type)
     {
@@ -108,8 +97,7 @@ class StorageCompiler
             return;
         }
         if (slot >= COMPILE_STATIC_VAR_BEGIN) return;
-        SlotType& current = functions_._typedIR ? *FindSlot(function, slot, true)
-            : (slot < 0 ? variables_._globalStorage : legacyLocals_[&function])[slot];
+        SlotType& current = *FindSlot(function, slot, true);
         if (current.kind != SlotKind::Boxed && current.kind != type.kind)
         {
             // 어느 슬롯이 어떤 종류끼리 부딪혔는지 남긴다. 호출 창 슬롯이면 활성 계획 번호도 적는다.
@@ -135,7 +123,7 @@ class StorageCompiler
     }
     SlotType Element(SFunctionInfo& function, int owner, int key) const
     {
-        const auto& types = inferred_ ? *inferred_ : functions_._typedIR->types;
+        const auto& types = functions_._typedIR.types;
         const NeoCore::TypeDesc& type = types.Get(Get(function, owner).typeId);
         NeoCore::TypeId element = type.element;
         if (type.kind == NeoCore::TypeKind::Map) element = type.value;
@@ -160,7 +148,7 @@ class StorageCompiler
         if (!nativeIndexed_)
         {
             nativeIndexed_ = true;
-            for (const NeoCore::IRFunction& signature : functions_._typedIR->nativeCalls)
+            for (const NeoCore::IRFunction& signature : functions_._typedIR.nativeCalls)
             {
                 const int slot = variables_.FindVar(signature.backendName);
                 if (slot != -1) nativeByReceiver_.insert(std::make_pair(slot, &signature));
@@ -177,7 +165,7 @@ class StorageCompiler
         const std::pair<int, NeoCore::TypeId> key(index, receiver);
         const auto found = apiStorage_.find(key);
         if (found != apiStorage_.end()) return found->second;
-        NeoCore::TypeRegistry& types = const_cast<NeoCore::TypeRegistry&>(functions_._typedIR->types);
+        NeoCore::TypeRegistry& types = const_cast<NeoCore::TypeRegistry&>(functions_._typedIR.types);
         const NeoCore::ApiDeclaration& declaration = NeoCore::CoreApi()[static_cast<std::size_t>(index)];
         std::vector<SlotType> storage;
         const NeoCore::TypeId result = NeoCore::ResolveApiType(types, declaration.result, receiver);
@@ -190,8 +178,7 @@ class StorageCompiler
     }
     void BindNativeCall(SFunctionInfo& function, CompileCallStorage& call)
     {
-        if (!functions_._typedIR) return;
-        const auto& ir = *functions_._typedIR;
+        const auto& ir = functions_._typedIR;
         SlotType result;
         if (call.receiver != -1)
         {
@@ -310,14 +297,11 @@ class StorageCompiler
         case NOP_JMP_FOREACH:
         {
             const SlotType source = Get(function, op.n2);
-            if (functions_._typedIR)
-            {
-                const auto& types = functions_._typedIR->types;
-                const auto& owner = types.Get(source.typeId);
-                Bind(function, op.n3, owner.kind == TypeKind::Map ? CoreStorageType(types, owner.key) :
-                    owner.kind == TypeKind::String ? Primitive(TypeKind::String) : Element(function, op.n2, -1));
-                if (owner.kind == TypeKind::Map) Bind(function, op.n3 + 1, CoreStorageType(types, owner.value));
-            }
+            const auto& types = functions_._typedIR.types;
+            const auto& owner = types.Get(source.typeId);
+            Bind(function, op.n3, owner.kind == TypeKind::Map ? CoreStorageType(types, owner.key) :
+                owner.kind == TypeKind::String ? Primitive(TypeKind::String) : Element(function, op.n2, -1));
+            if (owner.kind == TypeKind::Map) Bind(function, op.n3 + 1, CoreStorageType(types, owner.value));
             Bind(function, op.n3 + 2, Physical(SlotKind::Iterator));
             Bind(function, op.n3 + 3, integer);
             break;
@@ -350,19 +334,9 @@ class StorageCompiler
         case NOP_CLT_READ: Bind(function, op.n3, Element(function, op.n1, op.n2)); break;
         case NOP_CLT_MOV:
             // 독립 백엔드의 동종 목록도 초기화 식으로 원소 선언을 컴파일 때 확정한다.
-            if (inferred_ && Get(function, op.n1).kind == SlotKind::List)
-            {
-                const auto value = Get(function, op.n3);
-                if (value.typeId) Bind(function, op.n1, CoreStorageType(*inferred_, inferred_->ListOf(value.typeId)));
-            }
             Bind(function, op.n3, Element(function, op.n1, op.n2));
             break;
         case NOP_RETURN:
-            if (!functions_._typedIR && function._returnStorage.kind == SlotKind::Boxed)
-            {
-                const SlotType result = Get(function, op.n1);
-                if (result.kind != SlotKind::Boxed) { function._returnStorage = result; changed_ = true; }
-            }
             Bind(function, op.n1, function._returnStorage); break;
         case NOP_TOINT: Bind(function, op.n1, integer); break;
         case NOP_TOFLOAT: Bind(function, op.n1, number); break;
@@ -371,8 +345,8 @@ class StorageCompiler
         }
     }
 public:
-    StorageCompiler(SFunctions& functions, SVars& variables, NeoCore::TypeRegistry* inferred)
-        : functions_(functions), variables_(variables), inferred_(inferred) {}
+    StorageCompiler(SFunctions& functions, SVars& variables)
+        : functions_(functions), variables_(variables) {}
     void Run()
     {
         integer_ = Primitive(NeoCore::TypeKind::Int);
@@ -398,9 +372,5 @@ public:
                 }
             }
         } while (changed_);
-        if (!functions_._typedIR)
-            for (SFunctionInfo* function : functions_._funSequence)
-                for (const auto& slot : legacyLocals_[function])
-                    function->SetStorage(slot.first, slot.second);
     }
 };

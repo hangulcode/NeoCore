@@ -54,14 +54,11 @@ struct SetInfo : AllocBase
 
 	void Reserve(int sz);
 	bool Insert(ValueRef pKey);
-	void Insert(std::string& pKey);
-	void Insert(NS_INT Key);
 	void Remove(ValueRef pKey);
 
 	// 키가 원소와 같은 저장 타입임을 호출자가 보장한다. null 문자열은 어떤 원소와도 같지 않다.
 	bool Contains(const VarInfo* key) const;
 	bool Find(ValueRef pKey);
-	bool Find(std::string& key);
 
 	CollectionIterator FirstNode();
 	bool NextNode(CollectionIterator&);

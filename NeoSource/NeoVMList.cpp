@@ -99,14 +99,6 @@ void ListInfo::Reserve(int capa)
 	_Bucket = values.release();
 	_BucketCapa = capa;
 }
-bool ListInfo::GetValue(int idx, ValueRef pValue)
-{
-	if (idx < 0 || idx >= _itemCount)
-		return false;
-	_pVM->Move(pValue, At(idx));
-	return true;
-}
-
 ValueRef ListInfo::GetValue(int idx)
 {
 	if (idx < 0 || idx >= _itemCount)
@@ -128,27 +120,6 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 	_pVM->Move(At(idx), pValue);
 	return true;
 }
-bool ListInfo::SetValue(int idx, NS_INT v)
-{
-	if (idx < 0 || idx >= _itemCount || !Accepts(idx, VAR_INT))
-		return false;
-	if (At(idx).IsAllocType())
-		_pVM->Var_Release(At(idx));
-	At(idx).SetType(VAR_INT);
-	DataAt(idx)->_int = v;
-	return true;
-}
-bool ListInfo::SetValue(int idx, NS_FLOAT v)
-{
-	if (idx < 0 || idx >= _itemCount || !Accepts(idx, VAR_FLOAT))
-		return false;
-	if (At(idx).IsAllocType())
-		_pVM->Var_Release(At(idx));
-	At(idx).SetType(VAR_FLOAT);
-	DataAt(idx)->_float = v;
-	return true;
-}
-
 bool ListInfo::Insert(int idx, ValueRef pValue)
 {
 	if (idx < 0 || idx > _itemCount)

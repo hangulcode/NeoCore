@@ -16,7 +16,7 @@ namespace NeoCore
 inline const char* InternalSymbolPrefix() { return "$neocore_"; }
 
 // 연산 도우미의 이름은 디버그 정보가 없어도 null 피연산자 오류를 원래 연산에 연결한다.
-enum class CollectionHelper { None, ListConcat, ListClone, ListResize, MapClone, MapValues, SetUnion, SetIntersection, SetDifference };
+enum class CollectionHelper { None, ListConcat, ListClone, ListResize, MapClone, MapValues };
 
 inline CollectionHelper IdentifyCollectionHelper(const std::string& name)
 {
@@ -30,9 +30,6 @@ inline CollectionHelper IdentifyCollectionHelper(const std::string& name)
     if (matches("resize_")) return CollectionHelper::ListResize;
     if (matches("clonemap_")) return CollectionHelper::MapClone;
     if (matches("mapvalues_")) return CollectionHelper::MapValues;
-    if (matches("union_")) return CollectionHelper::SetUnion;
-    if (matches("intersection_")) return CollectionHelper::SetIntersection;
-    if (matches("difference_")) return CollectionHelper::SetDifference;
     return CollectionHelper::None;
 }
 
@@ -46,7 +43,7 @@ enum class IROp
     LoadStorage, Assign, AddAssign, SubtractAssign, MultiplyAssign, DivideAssign,
     RemainderAssign, BitAndAssign, BitOrAssign, BitXorAssign, ShiftLeftAssign, ShiftRightAssign,
     PreIncrement, PreDecrement, PostIncrement, PostDecrement,
-    ScriptCall, NullableConvert, CopyStruct, MapRead, StringLiteral, Conditional, CollectionRead, CollectionWrite,
+    ScriptCall, NullableConvert, CopyStruct, StringLiteral, Conditional, CollectionRead, CollectionWrite,
     // Out 인자가 있는 API 호출. 호출은 legacySource 의 표기로 컴파일하고, 끝난 뒤 outputs 의 대상에 값을 되돌려 쓴다.
     ApiCall, NullLiteral, ListLiteral, BuiltinCall, ToString, Concat, HostCall,
     // int와 enum 사이의 명시적 변환은 타입 검증만 하고 같은 64비트 값을 사용한다.

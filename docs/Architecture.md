@@ -217,9 +217,10 @@ to call script functions with `Scalar` arguments and `Result` values. Hosts neve
   The resolver checks live IDs against the requested type. Borrowed pointers
   cannot survive reentry or external deletion. The rules are in
   [HostBindings.md](HostBindings.md).
-- **Backend shim.** `NeoScriptShim.cpp` implements the backend-facing `IRuntime` over
-  `NeoVMSystem`, `CNeoVM` and the workers, keeping handle tables for programs,
-  instances and registered objects so the public API never exposes engine pointers.
+- **Backend shim.** `NeoScript.h` and `NeoScriptShim.cpp` are internal. Hosts use
+  `NeoCore.h`. The backend accepts lowered source with checked typed IR after
+  the frontend resolves script imports and lowers host properties to getter and
+  setter calls. The shim manages program and instance handles and native bindings.
 - **Debugger.** `Debugger` attaches to an instance, implements `INeoVMDebugListener`
   and exposes breakpoints, stepping, stack frames and variables. The DAP server in
   the console sits on top of it.

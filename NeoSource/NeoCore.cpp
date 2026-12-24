@@ -89,27 +89,6 @@ const std::string& Scalar::asString() const
     return string_;
 }
 
-AllocationStats GetAllocationStats()
-{
-    NeoScript::AllocStats backend;
-    NeoScript::GetAllocStats(backend);
-    AllocationStats result;
-    result.strings = backend.strings;
-    result.maps = backend.maps;
-    result.lists = backend.lists;
-    result.sets = backend.sets;
-    result.coroutines = backend.coroutines;
-    result.modules = backend.modules;
-    result.asyncs = backend.asyncs;
-    result.vectors = backend.vectors;
-    result.arrays = backend.arrays;
-    result.closures = backend.closures;
-    result.bufferBytes = backend.bufferBytes;
-    result.poolBytes = backend.poolBytes;
-    result.stringIdleBytes = backend.stringIdleBytes;
-    return result;
-}
-
 static Error TranslateError(const NeoScript::Error& backend, const std::string& name);
 static bool RegisterJsonFunctions(NeoScript::IRuntime& runtime, std::string& error);
 
@@ -1055,15 +1034,12 @@ static bool RegisterJsonFunctions(NeoScript::IRuntime& runtime, std::string& err
     NeoScript::NativeObjectDesc encode;
     encode.name = "$neocore_json_encode";
     encode.method = &DispatchJsonEncode;
-    encode.declareGlobal = false;
     NeoScript::NativeObjectDesc decode;
     decode.name = "$neocore_json_decode";
     decode.method = &DispatchJsonDecode;
-    decode.declareGlobal = false;
     NeoScript::NativeObjectDesc lastError;
     lastError.name = "$neocore_json_error";
     lastError.method = &DispatchJsonError;
-    lastError.declareGlobal = false;
     if (runtime.RegisterObject(encode) && runtime.RegisterObject(decode) && runtime.RegisterObject(lastError)) return true;
     error = "could not register typed JSON functions";
     return false;

@@ -298,7 +298,7 @@ void DirectCallsAndConcat(IRuntime& runtime, bool debug)
 
 void InternalNameBoundary(IRuntime& runtime, bool debug)
 {
-    const char* sources[] = {"var $neocore_user=1;", "fun $neocore_test(){}"};
+    const char* sources[] = {"var $neocore_user=1;", "fun $neocore_test(){}", "const A=1+2;", "print(1);"};
     for (const char* source : sources)
         for (bool prefixOnly : {false, true})
         {
@@ -309,54 +309,24 @@ void InternalNameBoundary(IRuntime& runtime, bool debug)
             if (prefixOnly) desc.coreIntrinsicPrefix = "$neocore_op_";
             const std::string label = std::string(source) + (prefixOnly ? " with intrinsic prefix only" : " without IR");
             const CompileResult direct = runtime.Compile(desc);
-            Check(!direct.program && !direct.error.ok(), label + " rejects private identifiers");
+            Check(!direct.program && !direct.error.ok(), label + " rejects untyped backend input");
             if (direct.program) runtime.DestroyProgram(direct.program);
             std::vector<uint8_t> bytes;
             const Error error = runtime.CompileToBytecode(desc, bytes);
             Check(!error.ok() && bytes.empty(), label + " cannot produce an image");
         }
 
-    class PrivateModuleLoader : public ILoader
-    {
-    public:
-        std::string source;
-        unsigned loads = 0;
-        bool Load(StringView path, std::vector<uint8_t>& output) override
-        {
-            if (path.str() != "modules/private_names.ns") return false;
-            ++loads;
-            output.assign(source.begin(), source.end());
-            return true;
-        }
-        StringView LibPath() const override { return "modules/"; }
-    };
     NeoCore::StaticCompileResult checked;
-    Check(NeoCore::CompileStaticSource("export int Probe(){int value=1;return value;}", checked),
-        "private identifier import fixture frontend");
+    Check(NeoCore::CompileStaticSource("export int Probe(){return 1;}", checked), "module boundary fixture");
     if (!checked.success) return;
     const std::string root = "import private_names;\n" + checked.loweredSource;
-    const char* modules[] = {"public var value=1;", "var $neocore_user=1;", "fun $neocore_test(){}"};
-    for (unsigned index = 0; index < sizeof(modules) / sizeof(modules[0]); ++index)
-    {
-        PrivateModuleLoader loader;
-        loader.source = modules[index];
-        RuntimeDesc settings;
-        settings.loader = &loader;
-        IRuntime* imported = CreateRuntime(settings);
-        Check(imported != nullptr, "private identifier import runtime");
-        if (!imported) continue;
-        imported->FreezeBindings();
-        CompileDesc desc = Description(checked, debug);
-        desc.source = root;
-        const CompileResult result = imported->Compile(desc);
-        Check(loader.loads > 0, "private identifier fixture actually loads its imported source");
-        if (index == 0)
-            Check(result.program && result.error.ok(), "checked root may import ordinary backend identifiers: " + result.error.message);
-        else
-            Check(!result.program && !result.error.ok(), "imported source does not inherit private identifier privileges");
-        if (result.program) imported->DestroyProgram(result.program);
-        DestroyRuntime(imported);
-    }
+    CompileDesc desc = Description(checked, debug);
+    desc.source = root;
+    const CompileResult result = runtime.Compile(desc);
+    Check(!result.program && !result.error.ok(), "backend rejects an unbundled file import");
+    if (result.program) runtime.DestroyProgram(result.program);
+    std::vector<uint8_t> bytes;
+    Check(!runtime.CompileToBytecode(desc, bytes).ok() && bytes.empty(), "unbundled file cannot produce an image");
 }
 
 void InvalidMetadata(IRuntime& runtime, bool debug)

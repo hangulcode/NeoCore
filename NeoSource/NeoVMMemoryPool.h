@@ -399,10 +399,15 @@ class CNVMInstPool
 	// 소멸자가 돌아 노드 안 std::string 등도 같이 해제된다.
 	// 페이지당 노드 수만큼 소멸자가 돌기 때문에, 이 호출을 프레임당 몇 장으로 제한하는
 	// 것이 증분 회수의 핵심이다(Collect 의 pageBudget).
-	void ReleasePageData(STPool& page)
+	template<class Release>
+	void ReleasePageData(STPool& page, Release release)
 	{
 		for (int i = 0; i < m_iBlkSize; ++i)
-			GetData(&page.pData[i])->~T();
+		{
+			T* value = GetData(&page.pData[i]);
+			release(*value);
+			value->~T();
+		}
 		delete [] page.pData;
 	}
 
@@ -463,7 +468,7 @@ class CNVMInstPool
 	{
 		for (auto it = m_sPages.begin(); it != m_sPages.end(); ++it)
 			if ((*it).pData != NULL)
-				ReleasePageData(*it);
+				ReleasePageData(*it, [](const T&) {});
 		m_sPages.clear();
 		m_sPageSlots.clear();
 		m_sFreeSlots.clear();
@@ -606,6 +611,13 @@ public:
 	// pageBudget 은 해제한 만큼 줄어든다. 반환값 = 돌려준 바이트.
 	size_t Collect(NeoPoolClock::time_point now, int holdMs, int& pageBudget)
 	{
+		return Collect(now, holdMs, pageBudget, [](const T&) {});
+	}
+
+	// 빈 페이지에 남은 부속 자원만 소멸자와 함께 집계한다. 콜백은 예외를 던지지 않는다.
+	template<class Release>
+	size_t Collect(NeoPoolClock::time_point now, int holdMs, int& pageBudget, Release release)
+	{
 		if (m_pEmptyHead == NULL || pageBudget <= 0)
 			return 0;
 
@@ -630,7 +642,7 @@ public:
 			m_sFreeSlots.push_back(page->slot);
 			UnlinkEmpty(page);
 			UnlinkAvail(page);
-			ReleasePageData(*page);
+			ReleasePageData(*page, release);
 			page->pData = NULL;
 			page->pFreeHead = NULL;
 			freed += sizeof(SNodePool) * (size_t)m_iBlkSize;
@@ -642,17 +654,6 @@ public:
 
 	inline size_t ReservedBytes() const { return m_nReservedBytes; }
 
-	// 반납되어 free 리스트에 올라와 있는 노드를 훑는다.
-	// StringInfo 처럼 노드가 std::string 같은 부속 힙을 들고 있는 타입에서,
-	// "지금 놀고 있는 노드가 얼마나 붙들고 있는가" 를 재는 데 쓴다.
-	// 데이터가 해제된 헤더는 pFreeHead 가 NULL 이라 자연히 건너뛴다.
-	template <typename F>
-	void ForEachFree(F fn)
-	{
-		for (auto it = m_sPages.begin(); it != m_sPages.end(); ++it)
-			for (SNodePool* n = (*it).pFreeHead; n != NULL; n = n->m_pNext)
-				fn(*GetData(n));
-	}
 };
 
 

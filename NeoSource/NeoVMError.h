@@ -35,7 +35,6 @@ namespace NeoScript
 	/* 호출 */ \
 	X(RTE_CALL_INVALID,            "invalid function call") \
 	X(RTE_CALL_NAMED,              "invalid function call '%s'") \
-	X(RTE_PROPERTY_NAMED,          "cannot %s property '%s'") \
 	X(RTE_CALL_VALUE,              "cannot call a value of type '%s'") \
 	X(RTE_CALL_NULL_RECEIVER,      "cannot call '%s' on a null value") \
 	X(RTE_CALL_NULL_ARGUMENT,      "%s: argument '%s' cannot be null") \

@@ -544,7 +544,6 @@ public:
 	void MoveF(VarInfo* v1, int bits);
 
 
-	void Swap(ValueRef v1, ValueRef v2);
 private:
 
 	// 숫자 저장. 컴파일러가 목적지를 숫자 슬롯으로 확정했으므로 payload만 쓴다.
@@ -585,16 +584,12 @@ private:
 
 	// pRet: 결과를 받을 슬롯(정책은 호출 계획의 반환 정책). nullptr이고 keepResult면 뒤따르는 MOV가
 	// 창 0번에서 가져가고, 둘 다 아니면 결과도 창과 함께 놓는다.
-	bool CallNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo *pStr, int n3, VarInfo* pRet = nullptr, bool keepResult = true);
+	bool CallNative(Neo_NativeFunction func, void* pUserData, StringInfo *pStr, int n3, VarInfo* pRet = nullptr, bool keepResult = true);
 	// 내장 API를 본체 번호로 부른다. receiver는 호출 창 밖의 수신자 슬롯을 가리키며, 수신자가 없으면 nullptr이다.
 	// pRet 이 있으면 결과를 그 슬롯으로 옮기고, 없으면 keepResult 일 때 창 0번에 남긴다(뒤따르는 MOV 가 가져간다).
 	bool CallApi(int index, const ValueRef* receiver, int argc, VarInfo* pRet, bool keepResult);
 	void CallBorrowedMath(const SVMOperation* copies, const SVMOperation& call);
 	bool TryMathCall(int index, short args, VarInfo* window);
-	bool PropertyNative(FunctionPtrNative functionPtrNative, void* pUserData, StringInfo* pStr, ValueRef pRet, bool get,
-        int* deferredTransferFrame = nullptr);
-    bool FinishPropertyTransfer(int argSP_Vars);
-
 	static std::string ToString(ValueRef v1);
 	void ConvertToIntSlow(VarInfo* dst, const StringInfo* src);
 	void ConvertToFloatSlow(VarInfo* dst, const StringInfo* src);

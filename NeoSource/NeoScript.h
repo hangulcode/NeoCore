@@ -1,37 +1,8 @@
 ﻿#pragma once
-#include "NeoJson.h"
 #include "NeoHttp.h"
 #include "NeoCoreDiagnostics.h"
 namespace NeoCore { struct TypedIR; class Runtime; class Program; }
-//==============================================================================
-// NeoScript 공개 API v2 — Runtime / Program / Instance 3-개념 파사드
-//------------------------------------------------------------------------------
-// 목표: 외부에는 Runtime·Program·Instance 만 노출. Worker/ExecContext/코드포인터/
-//       스택풀/refcount 는 전부 내부 구현으로 은닉.
-//
-// 실제 구현은 내부 CNeoVM/CNeoVMProgram/INeoVMWorker 위에 얹고, 외부에는 아래 세
-// 개념만 노출한다:
-//     Runtime  ≈ NeoVMSystem + CNeoVM           — 컴파일 전역 상태와 인스턴스 상태를 분리
-//     Program  ≈ CNeoVMProgram                 — 이미 refcount 공유 불변 이미지
-//     Instance ≈ INeoVMWorker — 핸들 모델 반쯤 존재
-//
-// 리뷰 피드백 반영 사항:
-//   1) C++11 최저공배수 (std::span/std::string_view/std::byte/지정초기화 미사용 →
-//      자체 Span/StringView, uint8_t 바이트코드) — 구형 cocos 클라이언트(C++11)까지 커버
-//   2) 네이티브 디스패처가 CallContext& 를 받음 (인스턴스 컨텍스트 유지: 반환 컬렉션 빌드,
-//      스크립트 재호출(nested), 에러 보고, zero-copy 인자 읽기)
-//   3) Value 는 스칼라+문자열+벡터의 "경계 마샬링 타입"만. 컬렉션은 인스턴스 스코프
-//      Builder/Reader 로만 다룸(GC/스레드 안전성 때문에 Value 를 컨테이너로 만들지 않음)
-//   4) 디버거는 IDebugger 로 분리(Runtime->GetDebugger()) — NeoEditor 만 링크
-//   5) 빌트인 리플렉션·Call 타임아웃/예산·프로그램 직렬화(캐시) 복원
-//   6) 호출은 Call(RunStatus, 저비용)/CallR(CallResult)/CallReadMap·List·Array 3갈래 —
-//      프레임당 수천 번 도는 void Update 가 반환 마샬링 비용을 안 내게 함
-//   7) 네이티브 객체 바인딩(RegisterObject + BindObject): 메서드 디스패처 하나로 GameObject.*/
-//      Services.* 처럼 수백 메서드 노출. userData 는 인스턴스별(BindObject). 내부
-//      RegisterTableCallBack + NeoGlobalInterface 에 매핑 — Neo3D 통합의 실제 형태.
-//   * 네이티브 비동기(beginAsync/CompleteAsync)와 단독 전역 함수 등록은 제외 — VM 실행 모델이
-//     지원하지 않거나(전자) 객체 바인딩으로 대체 가능(후자)해서, 쓰이지 않는 API 만 남던 것을 걷어냄
-//==============================================================================
+// NeoCore 전용 내부 인터페이스. 컴파일 입력은 타입 검사와 모듈 결합을 마친 소스다.
 
 #include <cstddef>
 #include <cstdint>
@@ -117,27 +88,15 @@ class FunctionHandle
 {
 public:
     FunctionHandle() noexcept = default;
-    FunctionHandle(const FunctionHandle& other);
-    FunctionHandle(FunctionHandle&& other) noexcept;
-    FunctionHandle& operator=(const FunctionHandle& other);
-    FunctionHandle& operator=(FunctionHandle&& other) noexcept;
-    ~FunctionHandle();
-    explicit operator bool() const noexcept;
+    explicit operator bool() const noexcept { return index != UINT32_MAX; }
 
 private:
-    // Runtime만 유효한 함수 인덱스와 Program 소유권을 함께 발급한다. 임의의 정수
-    // 인덱스로 다른 Program/Instance를 호출하는 레거시 우회는 v2에서 지원하지 않는다.
     FunctionHandle(uint32_t i, uint32_t program, uint32_t generation, uint64_t runtime) noexcept
         : index(i), programId(program), programGeneration(generation), runtimeId(runtime) {}
     uint32_t index = UINT32_MAX;
     uint32_t programId = 0;
     uint32_t programGeneration = 0;
     uint64_t runtimeId = 0;
-    // 캡처 람다일 때만 내부 참조 카운트 객체를 가리킨다. 따라서 FunctionHandle은
-    // 더 이상 POD가 아니다: memcpy/union/raw serialization 대신 정상 복사·이동·소멸을
-    // 사용해야 한다. 일반 함수는 nullptr 이므로 기존의 정수 함수 호출 비용은 유지된다.
-    void* m_impl = nullptr;
-    friend class CallContext;
     friend struct NeoScriptInternal;
 };
 
@@ -163,25 +122,12 @@ enum class ValueType : uint8_t
     Vec2,
     Vec3,
     Vec4,
-    Map,      // 경계 Value 로는 직접 못 담음 — Reader/Builder 로만 접근
+    Map,
     List,
     Array,
     Set,
     Function,
     Object,
-};
-
-// system.array 의 원소 형식. ArrayView 의 raw pointer 는 이 값에 맞는 접근자에서만 얻는다.
-enum class ArrayElementType : uint8_t
-{
-    Bool,
-    Int,
-    Float,
-    Vector2,
-    Vector3,
-    Vector4,
-    Int32,
-    Float32,
 };
 
 struct Error
@@ -200,215 +146,15 @@ struct Error
     bool ok() const noexcept { return code == 0; }
 };
 
-//------------------------------------------------------------------------------
-// 규칙 통일: 경계 타입은 전부 "살아있는 VM 객체 위 핸들"이다(zero-copy, 호출 스코프 내
-// 유효). owning 값타입(구 Value)은 없다 — 호스트는 자기 C++ 타입(int/float/StringView)으로
-// in-place 로 읽고 쓴다. 컬렉션은 Builder(쓰기)/Reader(읽기) 핸들.
-//------------------------------------------------------------------------------
-class MapBuilder;
-class ListBuilder;
-class MapReader;
-class ListReader;
-class ArrayView;
-class CallContext;
-class Invocation;
-
-// RegisterObject 로 등록한 네이티브 객체 타입의 핸들. 반환 맵/리스트에 바인딩된 객체를
-// 중첩할 때(setObject/pushObject) 쓴다. 매 호출 문자열 조회를 피하려 GetObjectType 로
-// 1회 해석해 재사용(핫패스: 물리 쿼리 히트마다 반복). 유효하지 않으면 falsy.
-struct ObjectType
-{
-    explicit operator bool() const noexcept { return m_impl != nullptr; }
-private:
-    // 내부 디스패처(RegisteredObject*)를 담는 불투명 포인터. 구성/해석은 Runtime 내부(NeoScriptInternal)만.
-    // → 소비자가 임의 포인터를 만들거나 읽지 못하게 은닉(raw void* 그대로라 핫패스 비용은 0).
-    friend struct NeoScriptInternal;
-    void* m_impl = nullptr;
-};
-
-class ListBuilder
-{
-public:
-    void reserve(int count);
-    void resize(int count);
-    int  count() const;
-    void pushInt(int64_t v);
-    void pushFloat(double v);
-    void pushBool(bool v);
-    void pushNull();
-    void pushString(StringView v);
-    void pushVec2(float x, float y);
-    void pushVec3(float x, float y, float z);
-    void pushVec4(float x, float y, float z, float w);
-    bool pushVec(const float* components, int dimension);
-    bool pushQuat(const float wxyz[4]) { return pushVec(wxyz, 4); }
-    bool setVec(int index, const float* components, int dimension);
-    bool setQuat(int index, const float wxyz[4]) { return setVec(index, wxyz, 4); }
-    void setInt(int index, int64_t v);
-    void setFloat(int index, double v);
-    void setString(int index, StringView v);
-    MapBuilder  pushMap(ValueType element);       // 중첩 map 원소
-    ListBuilder pushList(ValueType element);      // 중첩 list 원소
-    // 바인딩된 네이티브 객체를 원소로 추가. type=RegisterObject 타입(공유 디스패처),
-    // userData=이 인스턴스 포인터(스크립트가 그 객체 메서드/프로퍼티 호출 시 전달).
-    void        pushObject(ObjectType type, void* userData);
-
-private:
-    friend class CallContext; friend class Invocation; friend struct NeoScriptInternal; friend class MapBuilder;
-    void* m_impl = nullptr;
-};
-
-class MapBuilder
-{
-public:
-    void setInt(StringView key, int64_t v);
-    void setFloat(StringView key, double v);
-    void setBool(StringView key, bool v);
-    void setString(StringView key, StringView v);
-    void setVec2(StringView key, float x, float y);
-    void setVec3(StringView key, float x, float y, float z);
-    void setVec4(StringView key, float x, float y, float z, float w);
-    bool setVec(StringView key, const float* components, int dimension);
-    bool setQuat(StringView key, const float wxyz[4]) { return setVec(key, wxyz, 4); }
-    MapBuilder  setMap(StringView key, ValueType element);   // 중첩 map
-    ListBuilder setList(StringView key, ValueType element);  // 중첩 list
-    // 바인딩된 네이티브 객체를 값으로. type=RegisterObject 타입(공유 디스패처),
-    // userData=이 인스턴스 포인터. (예: 물리 Raycast 반환 맵의 "Object" = 해당 GameObject)
-    void        setObject(StringView key, ObjectType type, void* userData);
-
-private:
-    friend class CallContext; friend class Invocation; friend struct NeoScriptInternal; friend class ListBuilder;
-    void* m_impl = nullptr;
-};
-
-class MapReader
-{
-public:
-    // 문자열 키를 호출 스코프의 뷰로 열거한다. 다른 키가 있으면 그 타입과 함께 실패한다.
-    bool stringKeys(std::vector<StringView>& out, ValueType* unsupportedKeyType = nullptr) const;
-    bool sameStorage(const MapReader& other) const;
-    bool has(StringView key) const;
-    ValueType type(StringView key) const;
-    // 실제 null과 네이티브 객체를 VM 타입으로 판별한다. 없는 키는 둘 다 false다.
-    bool isNull(StringView key) const;
-    bool isNativeObject(StringView key) const;
-    bool getInt(StringView key, int64_t& out) const;
-    bool getInt(StringView key, int32_t& out) const { int64_t v; if (!getInt(key, v) || v < INT32_MIN || v > INT32_MAX) return false; out = static_cast<int32_t>(v); return true; }
-    bool getFloat(StringView key, double& out) const;
-    bool getFloat(StringView key, float& out) const { double value; if (!getFloat(key, value)) return false; out = static_cast<float>(value); return true; }
-    bool getBool(StringView key, bool& out) const;
-    bool getString(StringView key, StringView& out) const;  // zero-copy VM 문자열 뷰
-    bool getVec(StringView key, float out[4]) const;   // 항상 4개를 채운다(Vec2 면 out[2..3]=0)
-    bool getVec(StringView key, float* out, int dimension) const;
-    bool getQuat(StringView key, float out[4]) const { return getVec(key, out, 4); }
-    bool getMap(StringView key, MapReader& out) const;
-    bool getList(StringView key, ListReader& out) const;
-    bool getArray(StringView key, ArrayView& out) const;
-
-private:
-    friend class CallContext; friend class Invocation; friend struct NeoScriptInternal;
-    const void* m_impl = nullptr;
-};
-
-class ListReader
-{
-public:
-    bool sameStorage(const ListReader& other) const;
-    int count() const;
-    ValueType type(int index) const;
-    // 실제 null과 네이티브 객체를 VM 타입으로 판별한다. 없는 원소는 둘 다 false다.
-    bool isNull(int index) const;
-    bool isNativeObject(int index) const;
-    bool getInt(int index, int64_t& out) const;
-    bool getInt(int index, int32_t& out) const { int64_t v; if (!getInt(index, v) || v < INT32_MIN || v > INT32_MAX) return false; out = static_cast<int32_t>(v); return true; }
-    bool getFloat(int index, double& out) const;
-    bool getFloat(int index, float& out) const { double value; if (!getFloat(index, value)) return false; out = static_cast<float>(value); return true; }
-    bool getBool(int index, bool& out) const;
-    bool getString(int index, StringView& out) const;
-    bool getVec(int index, float out[4]) const;
-    bool getVec(int index, float* out, int dimension) const;
-    bool getQuat(int index, float out[4]) const { return getVec(index, out, 4); }
-    bool getMap(int index, MapReader& out) const;
-    bool getList(int index, ListReader& out) const;
-    bool getArray(int index, ArrayView& out) const;
-
-private:
-    friend class CallContext; friend class Invocation; friend struct NeoScriptInternal;
-    const void* m_impl = nullptr;
-};
-
-// Dense bool/int/float/Vector2/3/4 storage exposed without copying. The backing
-// storage cannot resize, but the view and every pointer returned from it are
-// borrowed: they are valid only during the native callback that supplied it,
-// or during Invocation's documented return-view lifetime.
-//
-// Bool data is packed least-significant-bit first: bit i is
-// (boolBits()[i >> 3] >> (i & 7)) & 1.  Callers must not retain the view or
-// raw pointer after that scope and must not access it from another thread.
-class ArrayView
-{
-public:
-    ArrayElementType elementType() const;
-    int count() const;
-    uint8_t* boolBits() const;  // nullptr unless elementType()==Bool
-    int64_t* ints() const;      // nullptr unless elementType()==Int
-    double* floats() const;      // nullptr unless elementType()==Float
-    int32_t* ints32() const; // Int32 배열만 반환한다.
-    float* floats32() const; // Float32 배열만 반환한다.
-    int vectorDimension() const; // 2/3/4 for vector arrays; 0 otherwise
-    bool getVec(int index, float out[4]) const; // copies one value, unused components are zero
-    bool getVec(int index, float* out, int dimension) const;
-    bool getQuat(int index, float out[4]) const { return getVec(index, out, 4); }
-    bool setVec(int index, const float* components, int dimension) const; // 고정 배열 차원과 정확히 일치해야 한다.
-    bool setQuat(int index, const float wxyz[4]) const { return setVec(index, wxyz, 4); }
-
-private:
-    friend class CallContext; friend class Invocation; friend struct NeoScriptInternal;
-    const void* m_impl = nullptr;
-};
-
-//------------------------------------------------------------------------------
-// CallContext — 네이티브 함수/메서드가 받는 컨텍스트. 인자/반환 전부 타입드 zero-copy.
-//------------------------------------------------------------------------------
-class IRuntime;
-
 class CallContext
 {
 public:
-    // 소속 / userData
-    void* userData() const;          // 이 호출의 바인딩 userData(BindObject 로 준 인스턴스별 값,
-                                     // 없으면 NativeObjectDesc.userData)
+    void* userData() const;
     void* instanceUserData() const;  // InstanceDesc.userData (인스턴스 일반 데이터)
-    IRuntime* runtime() const;
-    InstanceHandle instance() const;
-    // (raw INeoVMWorker*/ValueRef 는 공개 API 에 노출되지 않는다 — 전부 shim 내부.)
-
     // 인자 읽기 (zero-copy, VM 슬롯 직접)
     std::size_t argCount() const;
     ValueType   argType(std::size_t i) const;
-    // userData가 null이어도 기존 네이티브 객체 타입이면 true다.
-    bool        argIsNativeObject(std::size_t i) const;
-    int64_t     argInt(std::size_t i) const;
-    double       argFloat(std::size_t i) const;
-    bool        argBool(std::size_t i) const;
     StringView  argString(std::size_t i) const;   // VM 문자열 뷰(호출 중 유효)
-    void        argVec(std::size_t i, float out[4]) const;
-    // 요청한 2~4개만 읽는다. 부족한 차원·잘못된 타입·포인터면 false이며 출력은 그대로다.
-    bool        argVec(std::size_t i, float* out, int dimension) const;
-    bool        argQuat(std::size_t i, float wxyz[4]) const { return argVec(i, wxyz, 4); }
-    bool        argAsMap(std::size_t i, MapReader& out) const;
-    bool        argAsList(std::size_t i, ListReader& out) const;
-    bool        argAsArray(std::size_t i, ArrayView& out) const;
-    // [콜백] 스크립트 함수 또는 캡처 람다 인자를 보관 가능한 FunctionHandle 로 얻는다.
-    // 람다는 생성 시점의 지역값 보관함을 핸들이 소유한다. 호출마다 보관함을 람다 프레임에
-    // 복사하고 종료 시 다시 저장한다. FunctionHandle 자체를 보관해야 하며
-    // index만 따로 저장하면 캡처 환경이 사라진다. 핸들은 원본 Instance 전용이며 그 Instance
-    // 가 Destroy/Reset되면 자동으로 무효가 된다(엔진 보관분도 즉시 버릴 것).
-    FunctionHandle argFunction(std::size_t i) const;
-    // 바인딩된 네이티브 객체 인자에서 그 객체의 userData 를 얻는다(setObject/BindObject 로 준 값).
-    // 예: 스크립트가 넘긴 GameObject 인자 → 그 eventID. 객체가 아니면 nullptr.
-    void*       argObjectUserData(std::size_t i) const;
-
     // Out 인자 쓰기. 0 이상이면 뒤따르는 ret* 가 반환 슬롯 대신 그 인자의 창 슬롯에 쓴다. -1 로 되돌린다.
     // 호출 뒤에도 남는 슬롯은 컴파일러가 Out 으로 표시한 인자뿐이므로 그 인자에만 쓴다.
     void        selectOutput(int argument);
@@ -422,68 +168,25 @@ public:
     void        retVec2(float x, float y);
     void        retVec3(float x, float y, float z);
     void        retVec4(float x, float y, float z, float w);
-    // [전이용] 다른 인스턴스의 export 전역변수를 현재 반환값으로(임의 타입). 구 GetExport 의 크로스워커
-    // ReturnValue(otherWorker->GetVar(name)) 재현. 미존재면 None. GameObject.GetExport 전용.
-    void        retInstanceGlobal(InstanceHandle instance, StringView name);
-    MapBuilder  retMap(ValueType element);    // 반환 슬롯에 map 조립
-    ListBuilder retList(ValueType element);   // 반환 슬롯에 list 조립
-    // 반환 슬롯(프로퍼티 get 이면 그 슬롯)에 바인딩된 네이티브 객체를 넣는다.
-    // 예: Scene.Find 가 GameObject 를 반환. userData=그 객체의 eventID.
-    void        retObject(ObjectType type, void* userData);
-    bool        argToJson(std::size_t index, std::string& text, JsonResult& result, bool sortKeys = false) const;
-    bool        retJson(StringView text, JsonResult& result, bool strictIntegers = true, bool requireMap = false);
-
-    void        retNull();   // 반환/프로퍼티 슬롯을 None 으로(예: 못 찾은 객체 반환)
-
-    // 이 네이티브 호출의 실패 사유를 남긴다. **호출 후 디스패처는 반드시 false 를 반환해야 한다**
-    // (fail 자체가 실행을 끊지는 않는다). 남긴 메시지는 스크립트 IP/라인/스택트레이스와 함께
-    // 조립되어 Invocation::error() / TakeLastError() 로 나온다. fail 없이 false 만 반환하면
-    // "invalid call" 로 뭉개지므로 실패 경로에서는 되도록 사유를 남길 것.
-    // code 는 호스트 정의값으로 Error.code 에 실린다(0 이면 일반 런타임 에러 = 1).
-    // 한 호출에서 여러 번 불러도 첫 번째만 유효(가장 안쪽 원인 보존).
+    void        retNull();   // 반환 슬롯을 None 으로(예: 못 찾은 객체 반환)
     void        fail(int32_t code, StringView message);
 
 private:
-    friend class IRuntime;
     friend struct NeoScriptInternal;
     void* m_impl = nullptr;
 };
 
-//------------------------------------------------------------------------------
-// 네이티브 객체 바인딩 — 호스트 객체를 스크립트 전역으로 노출(GameObject.*, Services.*).
-// 메서드 디스패처 하나가 이름으로 분기 → 수백 메서드를 함수 하나로 바인딩.
-// (내부 RegisterTableCallBack + NeoGlobalInterface 모델에 매핑)
-//
-// userData 는 "바인딩별"이다: 이 디스패처가 불릴 때 ctx.userData() 로 받는다.
-//  · RegisterObject 의 userData = 기본값(전역 공유 객체, 예: Services)
-//------------------------------------------------------------------------------
 using NativeMethod   = bool (*)(CallContext& ctx, StringView method);
-// get: 네이티브가 ctx.retX() 로 값 제공. set: ctx.argX(0) 로 들어온 값 읽음.
-using NativeProperty = bool (*)(CallContext& ctx, StringView name, bool isGet);
-
 struct NativeObjectDesc
 {
     StringView     name;                 // 스크립트 전역명 ("GameObject","Services")
     NativeMethod   method   = nullptr;   // obj.method(args) 디스패처
-    NativeProperty property = nullptr;   // obj.field get/set (선택)
     void*          userData = nullptr;   // 기본 userData(인스턴스별 미지정 시)
-    // true: 호스트가 전역 심볼을 선언(GameObject/Services 스타일). false: 스크립트가
-    // `export var name` 로 직접 선언하고 호스트는 바인딩만(중복 선언 방지).
-    bool           declareGlobal = true;
 };
 
 //------------------------------------------------------------------------------
 // 컴파일 / 인스턴스 / 호출 디스크립터
 //------------------------------------------------------------------------------
-// 컴파일 타임 define (구 NeoCompileDefines). text 는 값의 텍스트 표현.
-enum class DefineKind : uint8_t { Identifier, Int, Float, String, Bool, Null };
-struct CompileDefine
-{
-    StringView name;
-    DefineKind kind = DefineKind::Int;
-    StringView text;   // "37" / "1.5" / "hi"(따옴표 없이) / "true" 등. Null 은 text 무시.
-};
-
 // 컴파일하는 소스의 줄 하나가 디버그 정보에 남길 위치. file 은 호출자가 정한 소스 파일 번호, line 은 그 파일 안의
 // 줄이다. line 이 0 이면 원본 소스에 없는 생성 코드다.
 struct DebugSourceLine
@@ -501,13 +204,7 @@ struct CompileDesc
     bool emitAsm = false;   // true 면 컴파일 시 디스어셈블(ASM)을 stdout 으로 덤프(진단용)
     // NeoCore가 타입 검사한 내부 표현식에만 쓰는 컴파일 전용 접두사. 일반 소스는 비워 둔다.
     StringView coreIntrinsicPrefix;
-    // 컴파일 동안만 빌려 쓰는 타입 검증 IR. 일반 NeoScript 소스에서는 nullptr이다.
     const NeoCore::TypedIR* coreTypedIR = nullptr;
-    Span<const CompileDefine> defines;
-    // 디버그 다중 소스 매핑(선택, includeDebugInfo=true 일 때): 메인 소스 경로 +
-    // import 로 끌려온 소스 파일 경로 목록(out). 파일 인덱스는 이 목록 순서.
-    StringView                debugSourcePath;
-    std::vector<std::string>* debugSourceFiles = nullptr;
     // 여러 파일을 합친 소스의 디버그 위치(선택). [n] 은 소스의 n+1 번째 줄이며, 표 밖의 줄은 생성 코드로 본다.
     // 주면 명령마다 소스의 줄 대신 이 표의 (파일, 줄)을 적으므로 줄 한계가 합친 소스가 아니라 파일마다 적용된다.
     Span<const DebugSourceLine> debugSourceLines;
@@ -531,45 +228,7 @@ struct ResumeDesc
     float deltaTime = 0.0f;
 };
 
-//------------------------------------------------------------------------------
-// Invocation — 호스트→스크립트 호출 핸들. 인자를 VM 슬롯에 직접 쓰고(zero-copy), 실행 후
-// 반환을 in-place 로 읽는다. 반환/리더는 이 핸들이 살아있는 동안만 유효(컨텍스트 보유).
-//   int x = 0;
-//   {
-//       Invocation call = rt->Call(inst, "compute");   // 인스턴스의 실행 컨텍스트를 빌림
-//       if (call.argInt(10).argInt(20).invoke() == RunStatus::Completed)
-//           x = call.retInt();
-//   }                                                   // 여기서 컨텍스트 반납(EndHostCall)
-//
-// [수명 규칙] Invocation 은 자기 인스턴스보다 **먼저** 소멸해야 한다. 인스턴스의 실행
-// 컨텍스트를 소멸 시점까지 빌리고 있으므로, DestroyInstance 이후까지 살아있으면 파괴된
-// 인스턴스를 건드린다(UB). → 반드시 좁은 스코프 `{ }` 안에서 쓰거나 임시객체로 즉시 소진할 것.
-// 이동 전용(컨텍스트 보유). 소멸 시 EndHostCall.
-//------------------------------------------------------------------------------
-// invokeR() 결과 — 스칼라/벡터/문자열 반환을 값으로 소유한다. Invocation 수명이나 이후 다른 Call 과
-// 무관하게 안전(여러 결과를 동시에 들고 있어도 됨). 컬렉션(map/list/array)은 값 복사가 비싸/부적합하므로
-// 여기 담지 않는다 → invokeReadMap/invokeReadList/invokeReadArray 로 "살아있는 스코프 안에서" 읽을 것.
-struct CallResult
-{
-    RunStatus status = RunStatus::Failed;
-    bool       ok()       const noexcept { return status == RunStatus::Completed; }
-    ValueType  type()     const noexcept { return m_type; }
-    int64_t    asInt()    const noexcept { return m_i; }
-    double      asFloat()  const noexcept { return m_scalar; }
-    bool       asBool()   const noexcept { return m_i != 0; }
-    StringView asString() const noexcept { return StringView(m_s.c_str(), m_s.size()); } // CallResult 살아있는 동안 유효
-    bool       asVec(float* out, int dimension) const noexcept;
-    bool       asQuat(float out[4]) const noexcept { return asVec(out, 4); }
-    void       asVec(float out[4]) const noexcept { out[0]=m_f[0]; out[1]=m_f[1]; out[2]=m_f[2]; out[3]=m_f[3]; }
-private:
-    friend struct NeoScriptInternal;
-    ValueType   m_type = ValueType::None;
-    int64_t     m_i = 0;
-    double      m_scalar = 0;
-    float       m_f[4] = { 0, 0, 0, 0 };
-    std::string m_s;
-};
-
+// 호출이 끝난 뒤 반환 슬롯은 이 객체의 수명 안에서만 읽는다.
 class Invocation
 {
 public:
@@ -586,60 +245,25 @@ public:
     Invocation& argFloat(double v);
     Invocation& argBool(bool v);
     Invocation& argString(StringView v);
-    Invocation& argVec2(float x, float y);
-    Invocation& argVec3(float x, float y, float z);
-    Invocation& argVec4(float x, float y, float z, float w);
     bool argVec(const float* components, int dimension);
-    bool argQuat(const float wxyz[4]) { return argVec(wxyz, 4); }
-    // 바인딩된 네이티브 객체(GameObject 등)를 인자로 전달. type=RegisterObject 타입, userData=인스턴스(eventID 등).
-    // 스크립트 콜백에 GameObject 를 넘길 때 사용(구 neo_globalinterface2 로 arg 바인딩하던 것의 v2 대체).
-    Invocation& argObject(ObjectType type, void* userData);
     Invocation& timeout(int32_t ms);
     Invocation& budget(uint32_t ops);
 
     RunStatus invoke();
-    RunStatus status() const;
-    // 직전 invoke/invokeR/invokeRead* 의 실패 사유. 성공이면 ok()==true 인 빈 Error.
+    // 직전 호출이 실패하면 이 객체에 진단이 남는다.
     // message = VM 이 조립한 상세("사유 : IP(n), Line(l)" + 스택트레이스), code 는 Error 참고.
     // 이 Invocation 이 소유한 스냅샷이라 TakeLastError() 처럼 소비되지 않고, 다른 인스턴스의
     // 에러와 섞이지도 않는다. (line/column 은 채우지 않는다 — 위치는 message 안에 있다.)
     const Error& error() const;
-
-    //--- 안전 반환(권장) — Invocation 수명/다음 Call 과 무관 ---
-    // 스칼라(int/float/bool/string/vec) 반환을 값으로 스냅샷해 돌려준다. 실행 후 컨텍스트는 즉시 반납되므로
-    // 여러 CallResult 를 동시에 보관하거나, 이후 같은 인스턴스를 다시 Call 해도 안전하다.
-    //   CallResult r = rt->Call(inst,"GetScore").argInt(id).invokeR();  if (r.ok()) int s = r.asInt();
-    CallResult invokeR();
-    // 컬렉션(map/list/array) 반환을 "컨텍스트 살아있는 스코프(콜백) 안에서만" 읽는다. 리더/뷰를 fn 밖으로
-    // 들고 나가면 안 된다(그 시점엔 이미 반납). 필요한 값은 fn 안에서 호스트 변수로 복사할 것.
-    //   rt->Call(inst,"GetInv").invokeReadMap([&](MapReader m){ m.getInt("gold", gold); });
-    template<class Fn> RunStatus invokeReadMap (Fn&& fn) { return invokeReadMapImpl (&fn, &ReadTramp<MapReader,  Fn>); }
-    template<class Fn> RunStatus invokeReadList(Fn&& fn) { return invokeReadListImpl(&fn, &ReadTramp<ListReader, Fn>); }
-    template<class Fn> RunStatus invokeReadArray(Fn&& fn) { return invokeReadArrayImpl(&fn, &ReadTramp<ArrayView, Fn>); }
-
-    //--- 저수준 반환 읽기 (invoke 후, 핸들 소멸/다음 Call 전까지만 유효) ---
-    // ⚠️ 이 뷰들은 인스턴스의 공유 반환 컨텍스트를 라이브로 읽는다. 같은 인스턴스에 다시 Call 하면
-    //    무효화된다. 값을 나중에 쓰거나 여러 개를 동시에 보관하려면 위 invokeR/invokeReadMap 을 쓸 것.
     ValueType  retType() const;
     int64_t    retInt() const;
     double      retFloat() const;
     bool       retBool() const;
     StringView retString() const;   // zero-copy VM 문자열 뷰
     bool       retVec(float* out, int dimension) const;
-    bool       retQuat(float wxyz[4]) const { return retVec(wxyz, 4); }
-    void       retVec(float out[4]) const;   // 항상 4개를 채운다(Vec2 면 out[2..3]=0, 벡터가 아니면 전부 0)
-    bool       retMap(MapReader& out) const;
-    bool       retList(ListReader& out) const;
-    bool       retArray(ArrayView& out) const;
-
 private:
-    friend class IRuntime;
     friend struct NeoScriptInternal;
     // 콜백 트램폴린(zero-alloc): void* 로 넘긴 람다 주소를 원래 타입으로 되돌려 호출.
-    template<class R, class Fn> static void ReadTramp(void* p, R r) { (*static_cast<typename std::remove_reference<Fn>::type*>(p))(r); }
-    RunStatus invokeReadMapImpl (void* ctx, void(*cb)(void*, MapReader));
-    RunStatus invokeReadListImpl(void* ctx, void(*cb)(void*, ListReader));
-    RunStatus invokeReadArrayImpl(void* ctx, void(*cb)(void*, ArrayView));
     void* m_impl = nullptr;   // InstanceRec* (인스턴스별 호출 스크래치)
     uint64_t m_seq = 0;       // 이 Invocation 의 호출 시퀀스(소유권 토큰). Call 이 부여, 소멸자가 소유 확인에 사용.
 };
@@ -723,33 +347,12 @@ public:
 //------------------------------------------------------------------------------
 // Runtime 생성 / 인터페이스
 //------------------------------------------------------------------------------
-struct ILoader
-{
-    virtual ~ILoader() = default;
-    virtual bool Load(StringView path, std::vector<uint8_t>& out) = 0;
-    virtual StringView LibPath() const = 0;
-};
-
 struct RuntimeDesc
 {
     // 전송은 VM 작업 스레드에서 호출된다. 런타임 종료까지 공유 소유한다.
     std::shared_ptr<IHttpTransport> httpTransport;
     // 정규식 패턴의 UTF-8 바이트 상한이다. 0이면 빈 패턴만 허용한다.
     size_t maxRegexPatternBytes = 16 * 1024;
-    ILoader* loader = nullptr;                    // import 해석(선택, Runtime별). nativeLoader 가 있으면 그쪽 우선.
-    // [프로세스-전역] print/error 는 내부 VM 의 단일 전역 훅이다 — Runtime별이 아니다.
-    // 최초 생성된 Runtime 의 printFn/errorFn 이 프로세스 전체에 적용된다(이후 Runtime 값은 무시).
-    // SetLogHandler() 도 같은 전역 훅을 덮어쓴다(마지막 호출자 우선). 로그를 갈아끼우려면 그쪽을 쓸 것.
-    void (*printFn)(StringView) = nullptr;  // 스크립트 print (프로세스-전역, 최초 Runtime 값)
-    void (*errorFn)(StringView) = nullptr;  // 스크립트 error (프로세스-전역, 최초 Runtime 값)
-    // 이미 내부 로더(INeoLoader)를 가진 호스트용 직접 전달(interop). 있으면 loader 대신 사용.
-    void* nativeLoader = nullptr;
-    // 인스턴스 로드 시 호출되는 바인딩 훅. 호스트(Neo3D)가 전역 심볼(GameObject/Services)에
-    // 네이티브 객체를 등록하는 곳. runtime=이 인스턴스를 만든 Runtime(다중 Runtime 대응),
-    // instance=이 인스턴스 핸들, userData=InstanceDesc.userData.
-    // 훅 안에서는 runtime->BindGlobalObject/BindGlobalMapObject 로 인스턴스 전역에 바인딩한다.
-    void (*onInstanceBind)(IRuntime* runtime, InstanceHandle instance, void* instanceUserData) = nullptr;
-    // 실행 컨텍스트 풀은 내부에서 스레드별로 관리(은닉).
 };
 
 class IRuntime
@@ -758,9 +361,6 @@ public:
     virtual ~IRuntime() = default;
 
     //--- 초기 설정 (FreezeBindings 이후 등록 불가) ---
-    // 네이티브 바인딩은 RegisterObject(객체 + 메서드/프로퍼티 디스패처) 하나로 통일한다.
-    // 단독 전역 함수 등록 API 는 없다 — 전역 함수가 필요하면 Services.Foo() 처럼 객체 메서드로 낼 것.
-    // 네이티브 객체를 전역 심볼로 선언 + 디스패처 등록(컴파일이 전역명을 알아야 하므로 Freeze/Compile 전).
     virtual bool RegisterObject(const NativeObjectDesc& desc) = 0;
     virtual void FreezeBindings() = 0;
 
@@ -784,9 +384,7 @@ public:
     virtual bool CanDestroy() const = 0;
     // 인스턴스를 **핸들을 유지한 채** 갓 생성된 상태로 되돌린다(전역변수 초기화 + 바인딩 재구성 +
     // CreateInstance 때의 runGlobalInit 재실행). FindFunction으로 얻은 일반 FunctionHandle은
-    // 그대로 유효하다. argFunction으로 얻은 캡처 람다 핸들은 이전 실행 프레임을 가리키므로
-    // Reset 뒤에는 자동으로 무효다.
-    // 살아있는 Invocation 이 있으면 실패(false). 실패 시 인스턴스는 파괴되고 핸들이 무효화된다.
+    // 그대로 유효하다. 호출 중에는 초기화를 거부한다.
     virtual bool ResetInstance(InstanceHandle instance) = 0;
     // CreateInstance(runGlobalInit=false) 로 만든 인스턴스의 최상위(전역 초기화) 코드를 실행.
     // 디버거로 전역 코드에 BP 를 걸려면: CreateInstance(false) → SetBreakpoints → RunGlobalInit.
@@ -847,66 +445,6 @@ IRuntime* CreateRuntime(const RuntimeDesc& desc = {});
 void      DestroyRuntime(IRuntime* runtime);
 
 // 전역 로그 싱크 — 모든 스크립트 print/error(런타임 무관, 컴파일 진단 포함)를 가로챈다.
-// RuntimeDesc.printFn/errorFn 과 **같은** 프로세스-전역 훅을 설정한다(마지막 호출자 우선) — 둘을
-// 함께 쓰면 나중에 설정한 쪽이 이긴다. 로그 인프라 정합을 위해 원시 C 문자열 콜백(널 종료 보장)을
-// 받는다. 호스트 전역 로깅(에디터 로그 패널 등)에 사용. nullptr 로 해제.
 void SetLogHandler(void (*print)(const char* msg), void (*error)(const char* msg));
 
-// VM 전역 메모리 진단 — 살아있는 스크립트 객체 수(디버그 오버레이/누수 추적용, 모든 런타임 합산).
-struct AllocStats
-{
-    int32_t strings = 0;
-    int32_t maps = 0;
-    int32_t lists = 0;
-    int32_t sets = 0;
-    int32_t coroutines = 0;
-    int32_t modules = 0;
-    int32_t asyncs = 0;
-    int32_t vectors = 0;   // 이전 호스트와의 호환용. 인라인 벡터는 항상 0이다.
-    int32_t arrays = 0;    // system.array bool/int/float/vector 저장소(ArrayInfo)
-    // VM이 풀 밖에서 직접 보유하는 가변 buffer 할당 바이트 합계. 현재는 array의
-    // 실제 capacity payload가 기여하며, 이후 같은 종류의 저장소도 이 카운터에 합산한다.
-    int64_t bufferBytes = 0;
-    // VM 메모리풀이 확보해 들고 있는 총 바이트(사용중 + 여유). 풀은 반납해도 페이지를 OS 에
-    // 돌려주지 않으므로 이 값이 곧 실제 점유량이다. 모든 런타임의 오브젝트 풀 + 스레드별
-    // 실행 컨텍스트 풀(var 스택 포함) 합계.
-    // 주의: 컬렉션이 따로 잡는 힙(list/map 의 버킷 배열, 문자열 본문, array 원소 저장 영역)은
-    // poolBytes에 포함되지 않는다.
-    int64_t poolBytes = 0;
-    // 반납되어 놀고 있는 문자열 노드가 아직 들고 있는 문자 버퍼 합계(poolBytes 밖의 힙).
-    int64_t stringIdleBytes = 0;
-    int32_t closures = 0;  // 캡처 람다 보관함(ClosureInfo)
-};
-void GetAllocStats(AllocStats& out);
-
-
 } // namespace NeoScript
-
-//==============================================================================
-// 사용 예시 (C++11)
-//==============================================================================
-#if 0
-// 반환 컬렉션 빌드 (기존 _tbl->Insert 대체) — 전부 타입드 in-place, owning Value 없음.
-static bool NativeRaycast(NeoScript::CallContext& ctx)
-{
-    NeoScript::MapBuilder m = ctx.retMap(NeoScript::ValueType::Float);
-    m.setFloat("Distance", 12.5f);
-    return true;
-}
-
-void Sample(NeoScript::IRuntime* rt, NeoScript::InstanceHandle a, float deltaTime)
-{
-    // 호스트→스크립트: 인자를 VM 슬롯에 직접 쓰고 실행 → 반환 in-place 읽기(zero-copy)
-    NeoScript::Invocation call = rt->Call(a, "Update");
-    if (call.argFloat(deltaTime).timeout(50).invoke() == NeoScript::RunStatus::Completed)
-    {
-        int score = call.retInt();       // 스칼라 즉시
-        (void)score;
-        NeoScript::MapReader info;
-        if (call.retMap(info))           // 구조화 반환은 리더(핸들 살아있는 동안 유효)
-        {
-            int hp = 0; info.getInt("hp", hp);
-        }
-    }
-}
-#endif

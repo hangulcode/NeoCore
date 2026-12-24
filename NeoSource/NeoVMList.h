@@ -116,12 +116,8 @@ struct ListInfo : AllocBase
 	inline int		GetCount() { return _itemCount; }
 	// 비워지기 전까지 컨테이너 자식이 있을 수 있다.
 	NEOS_FORCEINLINE void MarkContainerChild() { _cycleState._mayContainContainerChild = true; }
-	bool GetValue(int idx, ValueRef pValue);
 	ValueRef GetValue(int idx);
 	bool SetValue(int idx, ValueRef pValue);
-	bool SetValue(int idx, NS_INT v);
-	bool SetValue(int idx, int v) { return SetValue(idx, NS_INT(v)); }
-	bool SetValue(int idx, NS_FLOAT v);
 
 	bool Insert(int idx, ValueRef pValue);
 	bool Remove(int idx);

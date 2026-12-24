@@ -99,7 +99,6 @@ struct ArrayInfo : AllocBase
 	VAR_TYPE VectorType() const { return VectorDimension() == 2 ? VAR_VEC : VectorDimension() == 3 ? VAR_VEC3 : VAR_VEC4; }
 	ValueRef VectorAt(int index) const { return ValueRef(const_cast<VarInfo*>(VectorValues()) + static_cast<size_t>(index) * VectorStride(), VectorType()); }
 	void ReadVector(int index, ValueRef out);
-	bool SetVectorComponents(int index, const float* components, int dimension);
 
 	NEOS_FORCEINLINE bool GetBool(int index) const
 	{

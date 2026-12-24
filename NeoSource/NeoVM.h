@@ -66,51 +66,10 @@ enum class NeoHostCallBegin : u8
 	OutOfMemory,
 };
 
-enum NeoCompileDefineTokenType
-{
-	NEO_DEFINE_TOKEN_IDENTIFIER,
-	NEO_DEFINE_TOKEN_INT,
-	NEO_DEFINE_TOKEN_FLOAT,
-	NEO_DEFINE_TOKEN_STRING,
-	NEO_DEFINE_TOKEN_TRUE,
-	NEO_DEFINE_TOKEN_FALSE,
-	NEO_DEFINE_TOKEN_NULL,
-};
-
-struct NeoCompileDefineToken
-{
-	NeoCompileDefineTokenType type = NEO_DEFINE_TOKEN_IDENTIFIER;
-	std::string text;
-};
-
-struct NeoCompileDefines
-{
-	std::unordered_map<std::string, NeoCompileDefineToken> values;
-
-	void clear() { values.clear(); }
-	bool empty() const { return values.empty(); }
-};
-
-struct INeoLoader
-{
-	virtual bool Load(const char* pFileName, void*& pBuffer, int& iLen) = 0;
-	virtual void Unload(const char* pFileName, void* pBuffer, int iLen) = 0;
-	virtual const char* GetLibPath() = 0;
-};
-
-
 typedef bool(*Neo_NativeFunction) (INeoVMWorker* N, void* pUserData, const VMString* pStr, short args);
-typedef bool(*Neo_NativeProperty) (INeoVMWorker* N, void* pUserData, const VMString* pStr, ValueRef p, bool get);
 
 #define NEO_DEFAULT_CHECKOP		(500)
 
-#pragma pack(1)
-struct FunctionPtrNative
-{
-	Neo_NativeFunction			_func;
-	Neo_NativeProperty			_property;
-};
-#pragma pack()
 enum VAR_TYPE : u8
 {
 	VAR_INT,
@@ -141,7 +100,7 @@ enum VAR_TYPE : u8
 	// 순환 참조의 당사자가 될 수 없고, 해제가 다른 객체로 내려가지 않는다.
 	VAR_STRING,
 
-	// 네이티브 Function/Property 객체. map 저장소를 갖지 않는 독립 alloc 타입이다.
+	// 네이티브 메서드 객체. map 저장소를 갖지 않는 독립 alloc 타입이다.
 	// _pUserData 는 호스트 소유의 불투명 포인터라 VM 관점에서는 리프다.
 	VAR_FP_NATIVE,
 
@@ -207,7 +166,6 @@ struct SNeoVMAllocStats
 };
 
 void GetNeoVMAllocStats(SNeoVMAllocStats& outStats);
-bool GetNeoVMAllocStats(CNeoVM* pVM, SNeoVMAllocStats& outStats);
 
 struct CoroutineInfo;
 struct StringInfo;
@@ -263,15 +221,15 @@ struct CycleState
 	}
 };
 
-// 네이티브 객체의 Function/Property와 사용자 데이터. MapInfo와 의도적으로
+// 네이티브 객체의 메서드와 사용자 데이터. MapInfo와 의도적으로
 // 분리되어 일반 map/set 탐색과 네이티브 객체가 서로의 메모리 비용을 만들지 않는다.
-struct FunctionPropertyInfo
+struct NativeObjectInfo
 {
 	int				_refCount;
-	FunctionPtrNative	_fun;
+	Neo_NativeFunction _fun;
 	void*				_pUserData;
 	// 호출 컨텍스트와 별개인 호스트 객체 식별자. 반환 래퍼/스크립트 인스턴스가
-	// 달라도 (등록 타입, 호스트 핸들)이 같으면 동일한 객체다. null 타입은 구 API다.
+	// 달라도 (등록 타입, 호스트 핸들)이 같으면 동일한 객체다.
 	const void*		_identityType;
 	const void*		_identityObject;
 	std::shared_ptr<void> _payloadOwner; // 네이티브 값의 별칭들이 선택적으로 바인딩 수명을 공유한다.
@@ -328,7 +286,7 @@ struct VarInfo
 		MapInfo* _tbl;
 		ListInfo* _lst;
 		SetInfo* _set;
-		FunctionPropertyInfo* _fpNative; // VAR_FP_NATIVE
+		NativeObjectInfo* _fpNative; // VAR_FP_NATIVE
 		NS_INT			_int;
 		NS_FLOAT	_float;
 		int			_fun_index;
@@ -429,20 +387,6 @@ public:
 		if (VAR_FLOAT == _type) return (NS_FLOAT)_float;
 		return 0;
 	}
-
-	bool MapInsertFloat(const std::string& pKey, NS_FLOAT value);
-
-	bool ListInsertFloat(int idx, NS_FLOAT value);
-
-	// 벡터 Get (호스트/엔진용). VAR_VEC* 전용 — 리스트 폴백 없음.
-	// Quaternion 은 엔진 컨벤션대로 wxyz 순서, Vector4 는 xyzw.
-	// Set 은 이전 값 해제와 4성분 저장소 할당을 위해 VM을 경유한다.
-	// 세팅은 INeoVMWorker::Var_SetVec2/3/4/Quat 를 쓴다.
-	// 성공/실패 모두 해당 성분 수만 쓴다. 남는 레인은 호출자 몫이다.
-	bool GetVec2(float out[2]);
-	bool GetVec3(float out[3]);
-	bool GetVec4(float out[4]); // xyzw
-	bool GetQuat(float out[4]); // wxyz
 };
 
 
@@ -559,12 +503,6 @@ public:
     float VectorComponent(int index) const;
     void CopyVectorComponents(float* out) const;
     template<int Dimension> void CopyVectorComponents(float* out) const;
-    bool GetVec2(float out[2]) const;
-    bool GetVec3(float out[3]) const;
-    bool GetVec4(float out[4]) const;
-    bool GetQuat(float out[4]) const;
-    bool MapInsertFloat(const std::string& key, NS_FLOAT v) const;
-    bool ListInsertFloat(int index, NS_FLOAT v) const;
     void CopyPayload(ValueRef source) const
     {
         // 원본 타입은 한 번만 읽는다. SetType의 태그 쓰기 뒤에 다시 읽으면 로드가 되풀이된다.
@@ -597,12 +535,6 @@ inline BoundaryValue BoundaryFromSlot(const VarInfo* slot, VAR_TYPE declared)
 { return BoundaryValue(ValueRef(const_cast<VarInfo*>(slot), declared)); }
 inline ValueRef BoundaryValue::operator&() { return ValueRef(this); }
 inline ValueRef BoundaryValue::operator&() const { return ValueRef(this); }
-inline bool ValueRef::GetVec2(float out[2]) const { BoundaryValue v(*this); return v.GetVec2(out); }
-inline bool ValueRef::GetVec3(float out[3]) const { BoundaryValue v(*this); return v.GetVec3(out); }
-inline bool ValueRef::GetVec4(float out[4]) const { BoundaryValue v(*this); return v.GetVec4(out); }
-inline bool ValueRef::GetQuat(float out[4]) const { BoundaryValue v(*this); return v.GetQuat(out); }
-inline bool ValueRef::MapInsertFloat(const std::string& key, NS_FLOAT v) const { BoundaryValue b(*this); return b.MapInsertFloat(key,v); }
-inline bool ValueRef::ListInsertFloat(int index, NS_FLOAT v) const { BoundaryValue b(*this); return b.ListInsertFloat(index,v); }
 
 // 복사·해제 정책. 언어 타입이 아니라 VM이 슬롯 payload를 다루는 방식이다.
 // argFlag 하위 4비트(NEOS_OP_SUB_MASK)에 실리므로 16개 안에 들어야 한다.
@@ -719,14 +651,6 @@ public:
 	virtual void DebugGetFrameVariables(int frameId, std::vector<NeoDebugVariable>& vars) = 0;
 	virtual void DebugGetExecutableLocations(std::vector<NeoDebugLocation>& locations) = 0;
 
-	static void neo_pushcclosureNative(FunctionPtrNative* pOut, Neo_NativeFunction pFun)
-	{
-		pOut->_func = pFun;
-	}
-	static void neo_pushcclosureNative(FunctionPtrNative* pOut, Neo_NativeProperty property)
-	{
-		pOut->_property = property;
-	}
 	void Var_Release(ValueRef d);
 	// alloc 여부를 이미 확인한 호출자용 — 재검사를 건너뛴다.
 	void Var_ReleaseAlloc(ValueRef d);
@@ -858,20 +782,6 @@ public:
 
 // 호스트(게임 엔진)가 컴파일러에 넘기는 네이티브 전역 심볼 하나.
 // 소스 텍스트(preCompileHeader) 주입 대신 구조화 테이블로 전역 변수를 사전 선언한다.
-struct NeoGlobalSymbol
-{
-	constexpr NeoGlobalSymbol(const char* value = nullptr, bool isExported = true)
-		: name(value), exported(isExported) {}
-	const char* name;
-	bool        exported = true;   // true 면 GetVar 로 호스트가 바인딩 가능
-};
-struct NeoGlobalSymbolTable
-{
-	constexpr NeoGlobalSymbolTable(const NeoGlobalSymbol* values = nullptr, int size = 0)
-		: symbols(values), count(size) {}
-	const NeoGlobalSymbol* symbols = nullptr;
-	int                    count = 0;
-};
 
 struct NeoCompileDiagnostic
 {
@@ -892,16 +802,9 @@ struct NeoCompilerParam
 	NeoCompileDiagnostic* diagnostic = nullptr;
 	bool putASM = false;
 	bool debug = false;
-	bool allowGlobalInitLogic = true;
-
-	const NeoGlobalSymbolTable* globalSymbols = nullptr;
-	const char* debugSourcePath = nullptr;
-	std::vector<std::string>* debugSourceFiles = nullptr;
 	// 합친 소스의 줄(1부터)마다 디버그 정보에 적을 (파일, 줄). 없으면 소스의 줄을 그대로 적는다.
 	const debug_info* debugLines = nullptr;
 	int debugLineCount = 0;
-	const NeoCompileDefines* defines = nullptr;
-	INeoLoader* loader = nullptr;              // import 모듈 해석용 loader(이 Runtime 것). 전역 대신 컴파일마다 주입.
 
 	NeoCompilerParam(const void* pSrc, int SrcLen)
 	{
@@ -933,9 +836,9 @@ struct NeoVMSystem
 	static IO_Print m_pFunPrint;
 	static IO_Print m_pFunError;
 
-	static bool	RegisterTableCallBack(ValueRef p, void* pUserData, Neo_NativeFunction func, Neo_NativeProperty property,
-		const void* identityType = nullptr, const void* identityObject = nullptr,
-		const std::shared_ptr<void>& payloadOwner = {});
+	static bool	BindNativeObject(ValueRef p, void* pUserData, Neo_NativeFunction func,
+		const void* identityType, const void* identityObject,
+		const std::shared_ptr<void>& payloadOwner);
 
 	static CNeoVM* 	CreateVM(const std::shared_ptr<IHttpTransport>& transport = {}, size_t maxRegexPatternBytes = 16 * 1024);
 	static void		ReleaseVM(CNeoVM* pVM);
@@ -949,7 +852,7 @@ struct NeoVMSystem
 	// 호스트가 보유한 프로그램 참조를 반납한다.
 	static void ProgramRelease(CNeoVMProgram* pProgram);
 
-	static bool		Initialize(INeoLoader* loader = nullptr);
+	static bool		Initialize();
 	static bool		Shutdown();
 
 	static bool		IsSinglePrecision() 

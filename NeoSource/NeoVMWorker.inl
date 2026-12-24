@@ -29,7 +29,7 @@ bool CNeoVMWorker::ResetVarType(ValueRef p, VAR_TYPE type, int capa)
 	{
 		if (p.IsAllocType())
 			Var_Release(p);
-		FunctionPropertyInfo* fp = GetVM()->FunctionPropertyAlloc();
+		NativeObjectInfo* fp = GetVM()->NativeObjectAlloc();
 		p.SetType(VAR_FP_NATIVE);
 		p->_fpNative = fp;
 		++fp->_refCount;
@@ -42,15 +42,6 @@ bool CNeoVMWorker::ResetVarType(ValueRef p, VAR_TYPE type, int capa)
 	}
 	return false;
 }
-
-
-NEOS_FORCEINLINE void CNeoVMWorker::Swap(ValueRef v1, ValueRef v2)
-{
-	ValueRef p = v1;
-	v1 = v2;
-	v2 = p;
-}
-
 
 
 NEOS_FORCEINLINE bool CNeoVMWorker::CheckIntegerDivision(NS_INT dividend, NS_INT divisor)

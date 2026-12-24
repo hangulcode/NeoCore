@@ -648,8 +648,6 @@ bool HostRuntimeAccess::Link(State& state, NeoScript::IRuntime& runtime, const s
         }
         NeoScript::NativeObjectDesc desc;
         desc.name = name;
-        // 호출하는 프로그램만 이 객체에 전역 슬롯을 배정한다.
-        desc.declareGlobal = false;
         desc.method = &Dispatch;
         desc.userData = &entry;
         if (!runtime.RegisterObject(desc)) { error = "could not link host binding: " + name; return false; }

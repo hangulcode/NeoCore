@@ -76,15 +76,9 @@ struct MapInfo : AllocBase
 
 	void Reserve(int sz);
 	ValueRef Insert(ValueRef pKey);
-	bool Insert(const std::string& pKey, ValueRef pValue);
-	bool Insert(const std::string& pKey, NS_FLOAT value);
 	bool Insert(ValueRef pKey, ValueRef pValue);
-	void Insert(ValueRef pKey, NS_INT v);
-	void Insert(NS_INT Key, ValueRef pValue);
-	void Insert(NS_INT Key, NS_INT v);
 	void Remove(ValueRef pKey);
 	ValueRef Find(ValueRef pKey);
-	ValueRef Find(const std::string& key);
 	ValueRef FindString(StringInfo* pKeyStr); // 문자열 키 전용 fast path (NeoVMInternal.h 에 인라인 정의)
 	// 정규화된(인터닝된) 키 전용. 뷰 없이 값 노드 포인터를 돌려주고 없으면 nullptr다(NeoVMInternal.h 에 인라인 정의).
 	VarInfo* FindInternedString(StringInfo* pKeyStr);

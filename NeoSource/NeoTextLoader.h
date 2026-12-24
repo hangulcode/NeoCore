@@ -2,7 +2,8 @@
 
 #include "NeoConfig.h"
 #include "NeoCompileLimits.h"
-#include "NeoVM.h" // NeoCompileDefines (스크립트 const 테이블 소유용)
+#include "NeoVM.h"
+#include <unordered_map>
 #include <cstdint>
 #include <string>
 #include <utility>
@@ -11,7 +12,22 @@
 namespace NeoScript
 {
 
-struct NeoGlobalSymbolTable;
+
+enum NeoCompileDefineTokenType
+{
+	NEO_DEFINE_TOKEN_INT,
+	NEO_DEFINE_TOKEN_FLOAT,
+	NEO_DEFINE_TOKEN_STRING,
+	NEO_DEFINE_TOKEN_TRUE,
+	NEO_DEFINE_TOKEN_FALSE,
+	NEO_DEFINE_TOKEN_NULL,
+};
+
+struct NeoCompileDefineToken
+{
+	NeoCompileDefineTokenType type = NEO_DEFINE_TOKEN_NULL;
+	std::string text;
+};
 
 enum TK_TYPE
 {
@@ -143,7 +159,6 @@ private:
 	int		m_iCurLine;
 	int		m_iCurCol;
 public:
-	bool	_allowGlobalInitLogic = true;
 	bool	_debug = false;
 
 	int _parserDepth = 0;
@@ -167,7 +182,7 @@ public:
 	std::string m_sErrorString;
 	std::string m_sSourceName;
 	std::string m_coreIntrinsicPrefix; // 현재 소스에만 허용하며 import로 전파하지 않는다.
-	const NeoCore::TypedIR* m_coreTypedIR = nullptr;
+	const NeoCore::TypedIR& m_coreTypedIR;
     u32 m_coreExpectedType = 0;
     // 조각 전체가 호출식 하나다. 그 호출의 결과 타입이 m_coreExpectedType이다.
     bool m_coreFragmentCall = false;
@@ -175,22 +190,16 @@ public:
     bool m_coreFragmentMap = false;
 	const std::vector<unsigned char>* m_coreIREffects = nullptr;
 	NeoCompileDiagnostic m_errorLocation;
-//	std::set<std::string> m_sImports; // Document Load State
-	std::string	m_sModuleName;
 	u16 m_iFileSeq = 0;
-	std::vector<std::string>* m_pDebugSourceFiles = nullptr;
 	// 이 소스의 줄(1부터)마다 디버그 정보에 적을 (파일, 줄). import 한 다른 파일에는 전달하지 않는다.
 	const debug_info* m_pDebugLines = nullptr;
 	int m_iDebugLineCount = 0;
-	const NeoCompileDefines* m_pDefines = nullptr;
-	NeoCompileDefines m_sScriptDefines;      // 스크립트 내부 const 선언 (모듈-로컬, import 시 전파 안 함)
-	// 동기적으로 파싱하는 표현식 조각만 부모를 빌린다. import에는 전달하지 않는다.
+	std::unordered_map<std::string, NeoCompileDefineToken> m_sScriptDefines;
+	// 동기적으로 파싱하는 표현식 조각만 부모의 상수 표를 빌린다.
 	const CArchiveRdWC* m_pScriptDefineParent = nullptr;
 	bool m_bSuppressDefines = false;         // const 이름 토큰을 raw 로 읽기 위한 치환 억제 플래그
-	const NeoGlobalSymbolTable* m_pGlobalSymbols = nullptr;
-	INeoLoader* m_pLoader = nullptr;          // import 해석 loader: param→top archive 세팅, 중첩 모듈로 전파
 
-	CArchiveRdWC()
+	explicit CArchiveRdWC(const NeoCore::TypedIR& ir) : m_coreTypedIR(ir)
 	{
 		m_iOffset = 0;
 		m_iSize = 0;
@@ -202,9 +211,9 @@ public:
 		for (const CArchiveRdWC* scope = this; scope; scope = scope->m_pScriptDefineParent)
 		{
 			// 조각 파서처럼 define 이 없는 범위는 이름을 해시하지 않고 지나간다.
-			if (scope->m_sScriptDefines.values.empty()) continue;
-			const auto it = scope->m_sScriptDefines.values.find(name);
-			if (it != scope->m_sScriptDefines.values.end()) return &it->second;
+			if (scope->m_sScriptDefines.empty()) continue;
+			const auto it = scope->m_sScriptDefines.find(name);
+			if (it != scope->m_sScriptDefines.end()) return &it->second;
 		}
 		return nullptr;
 	}

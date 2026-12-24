@@ -55,7 +55,6 @@ enum FUNCTION_TYPE : u8
 	FUNT_NORMAL = 0,
 	FUNT_EXPORT,
 	FUNT_ANONYMOUS,
-	FUNT_BUILT_IN,
 };
 
 // 컴파일러가 정한 저장 계약. typeId는 정확한 언어 타입, kind는 실행 시 저장·정리 방식이다.
@@ -371,8 +370,8 @@ public:
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;
-    // C++ 프로퍼티와 고정 구조체 필드의 원래 피연산자 및 저장 계약이다.
-    struct PropertyBinding
+    // 고정 구조체 필드의 원래 피연산자 및 저장 계약이다.
+    struct RecordBinding
     {
         int pc;
         short key, target;
@@ -380,7 +379,7 @@ public:
         StoragePolicy policy;
         u16 offset;
     };
-    std::vector<PropertyBinding> properties;
+    std::vector<RecordBinding> recordBindings;
     std::vector<CollectionAllocation> allocations;
     // 호출 복귀부터 마지막 소유권 이동까지. 중단한 경우에만 다음 명령 번호로 찾는다.
     struct PendingWindow { int first, last; const CallStoragePlan* plan; };

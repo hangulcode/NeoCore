@@ -1,6 +1,5 @@
 ﻿#include "NeoCore.h"
 #include "NeoCoreCompiler.h"
-#include "NeoScript.h"
 #include <cstdio>
 #include <limits>
 #include <string>
@@ -167,8 +166,7 @@ static void CheckEnumErrors()
 static void CheckStringConcatenation(bool debug)
 {
     using namespace NeoCore;
-    NeoScript::AllocStats before;
-    NeoScript::GetAllocStats(before);
+    const auto before = NeoCore::GetAllocationStats();
     Error error;
     const std::string imageSource = "string saved;\n"
         "export string Pair(string a,string b){return a..b;}\n"
@@ -302,8 +300,7 @@ static void CheckStringConcatenation(bool debug)
         Check(nullable.ok() && nullable.value.asString() == "null1|2null", "nullable strings retain their spelling beside scalars");
     }
     program.reset();
-    NeoScript::AllocStats after;
-    NeoScript::GetAllocStats(after);
+    const auto after = NeoCore::GetAllocationStats();
     Check(before.strings == after.strings, "concatenation releases all owned strings");
 }
 

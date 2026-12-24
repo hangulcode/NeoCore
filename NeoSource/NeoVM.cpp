@@ -41,19 +41,18 @@ void		NeoVMSystem::ReleaseVM(CNeoVM* pVM)
 	delete pVM;
 }
 
-bool	NeoVMSystem::RegisterTableCallBack(ValueRef p, void* pUserData, Neo_NativeFunction func, Neo_NativeProperty property,
+bool	NeoVMSystem::BindNativeObject(ValueRef p, void* pUserData, Neo_NativeFunction func,
 	const void* identityType, const void* identityObject, const std::shared_ptr<void>& payloadOwner)
 {
 	// 일반 VAR_MAP을 변환하지 않는다. VAR_FP_NATIVE를 생성한 뒤에만 바인딩한다.
-	if (p == nullptr || p.GetType() != VAR_FP_NATIVE || p->_fpNative == nullptr) return false;
-	FunctionPropertyInfo* fp = p->_fpNative;
+	if (!identityType || p == nullptr || p.GetType() != VAR_FP_NATIVE || p->_fpNative == nullptr) return false;
+	NativeObjectInfo* fp = p->_fpNative;
 
 	fp->_pUserData = pUserData;
 	fp->_identityType = identityType;
 	fp->_identityObject = identityObject;
 	fp->_payloadOwner = payloadOwner;
-	CNeoVMWorker::neo_pushcclosureNative(&fp->_fun, func);
-	CNeoVMWorker::neo_pushcclosureNative(&fp->_fun, property);
+	fp->_fun = func;
 
 	return true;
 }
@@ -73,7 +72,7 @@ void CNeoVM::Var_ReleaseInternal(ValueRef d)
 		break;
 	case VAR_FP_NATIVE:
 		if (--d->_fpNative->_refCount <= 0)
-			FreeFunctionProperty(d->_fpNative);
+			FreeNativeObject(d->_fpNative);
 		d->_fpNative = nullptr;
 		break;
 	case VAR_ARRAY:
@@ -143,48 +142,6 @@ const char* INeoVMWorker::PopString(ValueRef V)
 	return nullptr;
 }
 
-bool BoundaryValue::MapInsertFloat(const std::string& pKey, NS_FLOAT value)
-{
-	if(_type != VAR_MAP) return false;
-	return _tbl->Insert(pKey, value);
-}
-bool BoundaryValue::ListInsertFloat(int idx, NS_FLOAT value)
-{
-	if (_type != VAR_LIST) return false;
-	return _lst->SetValue(idx, value);
-}
-// ---- 벡터 값타입 Get/Set ----
-// Get: 벡터 값타입(VAR_VEC*) 전용. 리스트 폴백 없음 — 벡터 인자는 값타입이어야 한다.
-// 성공/실패 모두 요청한 성분까지만 쓴다 — 남는 레인은 호출자 몫이다.
-bool BoundaryValue::GetVec2(float out[2])
-{
-	if (IsVector() && VectorComponentCount() >= 2) { out[0] = VectorComponent(0); out[1] = VectorComponent(1); return true; }
-	out[0] = out[1] = 0.0f;
-	return false;
-}
-bool BoundaryValue::GetVec3(float out[3])
-{
-	if (IsVector() && VectorComponentCount() >= 3) { out[0] = VectorComponent(0); out[1] = VectorComponent(1); out[2] = VectorComponent(2); return true; }
-	out[0] = out[1] = out[2] = 0.0f;
-	return false;
-}
-bool BoundaryValue::GetVec4(float out[4])
-{
-	if (IsVector() && VectorComponentCount() >= 4) { out[0] = VectorComponent(0); out[1] = VectorComponent(1); out[2] = VectorComponent(2); out[3] = VectorComponent(3); return true; }
-	out[0] = out[1] = out[2] = out[3] = 0.0f;
-	return false;
-}
-bool BoundaryValue::GetQuat(float out[4])
-{
-	// wxyz 순서 (엔진 컨벤션). 저장이 v[0]=w,[1]=x,[2]=y,[3]=z 라 GetVec4 와 복사 순서는 같다.
-	if (IsVector() && VectorComponentCount() >= 4) { out[0] = VectorComponent(0); out[1] = VectorComponent(1); out[2] = VectorComponent(2); out[3] = VectorComponent(3); return true; }
-	out[0] = out[1] = out[2] = out[3] = 0.0f;
-	return false;
-}
-// Set 은 BoundaryValue 멤버에서 없앴다 — 벡터가 alloc 타입이 되면서 VM(풀)이 있어야 저장소를
-// 만들 수 있기 때문이다. 대신 INeoVMWorker::Var_SetVec2/3/4/Quat 를 쓴다.
-
-
 static std::atomic<int> g_iNeoVMAllocStrings{ 0 };
 static std::atomic<int> g_iNeoVMAllocMaps{ 0 };
 static std::atomic<int> g_iNeoVMAllocLists{ 0 };
@@ -242,14 +199,6 @@ void GetNeoVMAllocStats(SNeoVMAllocStats& outStats)
 	outStats.stringIdleBytes = g_iNeoVMStringIdleBytes.load(std::memory_order_relaxed);
 }
 
-bool GetNeoVMAllocStats(CNeoVM* pVM, SNeoVMAllocStats& outStats)
-{
-	if (pVM == nullptr)
-		return false;
-
-	pVM->GetAllocStats(outStats);
-	return true;
-}
 
 NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
 {
@@ -258,6 +207,29 @@ NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
 	result.inProgress = _pass.phase != CyclePass::Idle || _readyOrphans.load() != 0;
 	result.scratchBytes = _cycleWorkList.capacity() * sizeof(BoundaryValue);
 	return result;
+}
+
+// 빈 문자열의 내부 저장 공간은 표준 라이브러리와 대상 아키텍처에 따라 다르다.
+static const size_t kInlineStringCapacity = std::string().capacity();
+
+static long long StringBufferBytes(const StringInfo& value)
+{
+	const size_t capacity = value._str.capacity();
+	return capacity > kInlineStringCapacity ? static_cast<long long>(capacity) : 0;
+}
+
+// VM별로 합산하고 다른 할당 통계와 같은 시점에 전역에 반영한다.
+StringInfo* CNeoVM::ReceiveString()
+{
+	StringInfo* value = m_sPool_String.Receive();
+	m_sAllocStats.stringIdleBytes -= StringBufferBytes(*value);
+	return value;
+}
+
+void CNeoVM::ReturnString(StringInfo* value)
+{
+	m_sAllocStats.stringIdleBytes += StringBufferBytes(*value);
+	m_sPool_String.Confer(value);
 }
 
 long long CNeoVM::CollectEmptyPages(bool force)
@@ -290,9 +262,6 @@ long long CNeoVM::CollectEmptyPages(bool force)
 
 	if (force)
 	{
-		// 강제 정리는 맵 전환처럼 드물게 부르는 명시적 시점이다. 여기서만 유휴 문자열
-		// 버퍼를 다시 재서 전역 통계를 맞춰 둔다 — 매 프레임 경로에서는 절대 하지 않는다.
-		m_sAllocStats.stringIdleBytes = StringIdleBytes();
 		// 작은 버퍼는 재사용한다. 수집 도중에는 호스트 재진입으로도 해제하지 않는다.
 		if (!_isCollectingCycles && _pass.phase == CyclePass::Idle && _cycleWorkList.capacity() > 65536 / sizeof(BoundaryValue))
 			std::vector<BoundaryValue>().swap(_cycleWorkList);
@@ -311,14 +280,16 @@ size_t CNeoVM::CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, 
 	{
 	case 0:  return m_sPool_TableData.Collect(now, holdMs, pageBudget);
 	case 1:  return m_sPool_TableInfo.Collect(now, holdMs, pageBudget);
-	case 2:  return m_sPool_FunctionProperty.Collect(now, holdMs, pageBudget);
+	case 2:  return m_sPool_NativeObject.Collect(now, holdMs, pageBudget);
 	case 3:  return m_sPool_SetData.Collect(now, holdMs, pageBudget);
 	case 4:  return m_sPool_SetInfo.Collect(now, holdMs, pageBudget);
 	case 5:  return m_sPool_ListInfo.Collect(now, holdMs, pageBudget);
 	case 6:  return m_sPool_WideMapData.Collect(now, holdMs, pageBudget);
 	case 7:  return m_sPool_Array.Collect(now, holdMs, pageBudget);
 	case 8:  return m_sPool_Async.Collect(now, holdMs, pageBudget);
-	case 9:  return m_sPool_String.Collect(now, holdMs, pageBudget);
+	case 9:  return m_sPool_String.Collect(now, holdMs, pageBudget, [this](const StringInfo& value) {
+		m_sAllocStats.stringIdleBytes -= StringBufferBytes(value);
+	});
 	default: return m_sPool_Closure.Collect(now, holdMs, pageBudget);
 	}
 }
@@ -327,7 +298,7 @@ long long CNeoVM::PoolBytes() const
 {
 	return (long long)m_sPool_TableData.ReservedBytes()
 	     + (long long)m_sPool_TableInfo.ReservedBytes()
-	     + (long long)m_sPool_FunctionProperty.ReservedBytes()
+	     + (long long)m_sPool_NativeObject.ReservedBytes()
 	     + (long long)m_sPool_SetData.ReservedBytes()
 	     + (long long)m_sPool_SetInfo.ReservedBytes()
 	     + (long long)m_sPool_ListInfo.ReservedBytes()
@@ -339,37 +310,6 @@ long long CNeoVM::PoolBytes() const
 	// _pExecPool 은 스레드별 공유(엔진 소유)라 여기서 세면 VM 수만큼 중복된다 → 자기가 직접 publish.
 }
 
-// 반납된(놀고 있는) 문자열 노드가 아직 붙들고 있는 문자 버퍼의 합계.
-// 풀 페이지(PoolBytes)에는 안 잡히는 값이라 따로 센다. free 리스트를 훑으므로
-// 매 프레임이 아니라 통계 조회 시점에만 부른다.
-long long CNeoVM::StringIdleBytes()
-{
-	long long total = 0;
-	m_sPool_String.ForEachFree([&total](StringInfo& s)
-	{
-		const size_t capa = s._str.capacity();
-		if (capa > 15)   // SSO 범위는 힙을 안 쓴다
-			total += (long long)capa;
-	});
-	return total;
-}
-
-// 조회 시점에만 유휴 문자열 버퍼를 다시 재고 전역에 반영한다.
-void CNeoVM::GetAllocStats(SNeoVMAllocStats& outStats)
-{
-	m_sAllocStats.stringIdleBytes = StringIdleBytes();
-	PublishNeoVMAllocStatValue(g_iNeoVMStringIdleBytes,
-		m_sPublishedAllocStats.stringIdleBytes, m_sAllocStats.stringIdleBytes);
-	outStats = m_sAllocStats;
-	outStats.poolBytes = PoolBytes();
-}
-
-// 주의: 여기서 stringIdleBytes 를 다시 재지 않는다.
-// StringIdleBytes() 는 문자열 free 리스트 전수 순회라 O(유휴 노드) 인데, 이 함수는
-// 실행이 끝날 때마다 그리고 증분 회수가 도는 동안에는 매 프레임 불린다.
-// 그러면 "한 호출의 비용에 상한을 둔다" 는 증분 회수의 전제가 깨진다.
-// 갱신은 GetAllocStats(조회) 에서만 하고, 여기서는 마지막 값을 그대로 다시 publish 한다
-// (델타 0 이라 전역은 변하지 않는다).
 void CNeoVM::PublishAllocStats()
 {
 	m_sAllocStats.poolBytes = PoolBytes();
@@ -455,12 +395,6 @@ static NEOS_FORCEINLINE T* CycleList_PopFront(T*& head, T*& tail)
 	return p;
 }
 
-void CNeoVM::Var_SetString(ValueRef d, const char* str)
-{
-	CheckRuntimeStringSize(strlen(str));
-	std::string s(str);
-	Var_SetStringA(d, s);
-}
 void CNeoVM::Var_SetStringA(ValueRef d, const std::string& str)
 {
 	// Allocate first: str may alias the old value, and failure must preserve it.
@@ -477,7 +411,7 @@ StringInfo* CNeoVM::StringConcatAlloc(const char* left, size_t leftSize, int lef
 	const int chars = CheckedConcatChars(leftSize, leftChars, right, rightSize, rightChars);
 	// 입력을 복사한 임시 문자열 없이 최종 저장소를 채운다. 목적지는 완성 뒤에 해제하여
 	// 자기 자신과의 연결 및 할당 실패에서도 원래 값과 입력의 수명을 보존한다.
-	StringInfo* value = m_sPool_String.Receive();
+	StringInfo* value = ReceiveString();
 	value->_hash = 0;
 	value->_interned = false;
 	value->_refCount = 0;
@@ -491,7 +425,7 @@ StringInfo* CNeoVM::StringConcatAlloc(const char* left, size_t leftSize, int lef
 	{
 		// 큰 버퍼가 준비된 뒤 다음 할당이 실패해도 유휴 풀에 그 버퍼를 남기지 않는다.
 		std::string().swap(value->_str);
-		m_sPool_String.Confer(value);
+		ReturnString(value);
 		throw;
 	}
 	value->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(value->_str);
@@ -618,7 +552,7 @@ StringInfo* CNeoVM::StringAlloc(const std::string& str)
 	CheckRuntimeStringSize(str.size());
 	// 일반 문자열은 임시 문자열 루프를 위해 인터너와 해시 계산을 건너뛴다.
 	// 해시가 필요해지면 VMString::GetHash()가 그때 한 번 채운다.
-	StringInfo* p = m_sPool_String.Receive();// new StringInfo();
+	StringInfo* p = ReceiveString();
 	p->_hash = 0;
 	p->_interned = false;
 	p->_refCount = 0;
@@ -629,7 +563,7 @@ StringInfo* CNeoVM::StringAlloc(const std::string& str)
 	}
 	catch (...)
 	{
-		m_sPool_String.Confer(p);
+		ReturnString(p);
 		throw;
 	}
 	p->_StringLen = utf_string::UTF8_LENGTH(str);
@@ -793,7 +727,7 @@ void CNeoVM::FreeString(ValueRef d)
 		// shrink_to_fit 은 표준상 비구속 요청이라 확정적으로 놓아주려면 swap 을 쓴다.
 		std::string().swap(str);
 	}
-	m_sPool_String.Confer(p);
+	ReturnString(p);
 }
 void ArrayInfo::ReadVector(int index, ValueRef out)
 {
@@ -803,18 +737,6 @@ void ArrayInfo::ReadVector(int index, ValueRef out)
     *out = copy;
 }
 
-bool ArrayInfo::SetVectorComponents(int index, const float* components, int dimension)
-{
-	if (!components || !IsValidIndex(index) || !VectorDimension() || dimension != VectorDimension())
-		return false;
-	// 입력이 기존 원소의 일부를 가리켜도 덮어쓰기 전에 읽기를 끝낸다.
-	float copy[4] = {};
-	std::memcpy(copy, components, dimension * sizeof(float));
-	ValueRef value = VectorAt(index);
-	if (dimension == 2) value.SetInlineVec(copy[0], copy[1]);
-	else std::memcpy(static_cast<void*>(value.Data()), copy, sizeof(copy));
-	return true;
-}
 ArrayInfo* CNeoVM::ArrayAlloc(NeoArrayElementType elementType, int count, const BoundaryValue& initialValue)
 {
 	if (count < 0)
@@ -939,27 +861,25 @@ void CNeoVM::FreeTable(MapInfo* tbl)
 	--m_sAllocStats.maps;
 	++_objectStats.maps.destroyed;
 }
-FunctionPropertyInfo* CNeoVM::FunctionPropertyAlloc()
+NativeObjectInfo* CNeoVM::NativeObjectAlloc()
 {
-	FunctionPropertyInfo* fp = m_sPool_FunctionProperty.Receive();
+	NativeObjectInfo* fp = m_sPool_NativeObject.Receive();
 	fp->_refCount = 0;
-	fp->_fun._func = nullptr;
-	fp->_fun._property = nullptr;
+	fp->_fun = nullptr;
 	fp->_pUserData = nullptr;
 	fp->_identityType = nullptr;
 	fp->_identityObject = nullptr;
 	++_objectStats.nativeFunctions.created;
 	return fp;
 }
-void CNeoVM::FreeFunctionProperty(FunctionPropertyInfo* fp)
+void CNeoVM::FreeNativeObject(NativeObjectInfo* fp)
 {
-	fp->_fun._func = nullptr;
-	fp->_fun._property = nullptr;
+	fp->_fun = nullptr;
 	fp->_pUserData = nullptr;
 	fp->_identityType = nullptr;
 	fp->_identityObject = nullptr;
 	fp->_payloadOwner.reset();
-	m_sPool_FunctionProperty.Confer(fp);
+	m_sPool_NativeObject.Confer(fp);
 	++_objectStats.nativeFunctions.destroyed;
 }
 

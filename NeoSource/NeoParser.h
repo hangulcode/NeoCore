@@ -244,32 +244,14 @@ struct SLayerVar
 	}
 };
 
-struct SFunctionLayer;
 struct SVars
 {
     // 선언 처리 전에 한 번 크기를 정한다. 각 블록이 가리키는 항목의 주소는 파싱 동안 고정된다.
     std::vector<IRSlotBinding> irSlots;
 	std::vector<SLayerVar*>	_varsFunction;
 	std::vector<std::string> _varsExport;
-	// 모듈 변수의 이름만 분리한다. 실행 시에는 기존 전역 슬롯을 그대로 쓴다.
-	// 현재 import의 입력 아카이브가 소유한다. 루트 파일은 nullptr이다.
-	const std::string* _moduleName = nullptr;
 	std::set<std::string> _hostGlobals;
 	std::map<std::string, int> _exportSlots;
-	std::set<std::string> _publicVars;   // public var 의 한정 이름("모듈.이름"). 별칭으로 읽고 쓸 수 있는 변수.
-	std::string GlobalName(const std::string& name) const
-	{
-		return _moduleName == nullptr ? name : *_moduleName + "." + name;
-	}
-	std::string DeclarationName(const std::string& name) const
-	{
-		return _varsFunction.size() == 1 ? GlobalName(name) : name;
-	}
-	std::map<std::string, SFunctionLayer*> m_sImports; // Only Once Load
-	// 지금 파싱 중인 import 체인. m_sImports 는 파싱을 마친 뒤에야 채워지므로,
-	// A->B->A 같은 순환은 캐시로 막히지 않고 A 를 재진입 파싱해 이름 충돌로 죽는다
-	// (게다가 사유가 안 남아 "메시지 없는 컴파일 실패"가 된다). 진입 시 여기에 넣어 막는다.
-	std::set<std::string> m_sImporting;
 
 	~SVars()
 	{
@@ -289,9 +271,7 @@ struct SVars
 		if (outLayer) *outLayer = nullptr;
 		for (int i = (int)_varsFunction.size() - 1; i >= 0; i--)
 		{
-			int r = _varsFunction[i]->FindVar(i == 0 ? GlobalName(name) : name);
-			if (r == -1 && i == 0 && _hostGlobals.count(name) != 0)
-				r = _varsFunction[i]->FindVar(name);
+			int r = _varsFunction[i]->FindVar(name);
 			if (r != -1)
 			{
 				if (outLayer) *outLayer = _varsFunction[i];
@@ -359,13 +339,10 @@ struct SFunctionInfo
 //	int							_staticIndex;
 	std::string					_name;
 	std::set<std::string>		_args;
-	int							_built_in_arg_c;
 	FUNCTION_TYPE				_funType = FUNT_NORMAL;
-	bool _blPublic = false;   // public: 다른 모듈이 별칭으로 부를 수 있다. export(호스트)와 별개다.
 	bool _bodyParsed = false;
     // 전방 호출은 본문을 읽기 전에 등록된 서명으로 인자 수를 확인한다.
     std::size_t ArgumentCount() const { return !_bodyParsed && _args.empty() ? _parameterStorage.size() : _args.size(); }
-	std::string					_moduleName;
 	std::map<int, std::string>	_debugVarNames;
     // 선언마다 한 항목. 닫힌 블록의 번호를 다음 선언이 다시 쓰므로 같은 슬롯이 여러 번 나올 수 있다.
     std::vector<DebugLocalScope> _debugLocalScopes;
@@ -466,7 +443,7 @@ struct SFunctionInfo
 	}
 
 	int AddCapture(const std::string& name, int sourceSlot, SLayerVar* layer,
-		const SFunctionInfo& parent, const NeoCore::TypedIR* ir)
+		const SFunctionInfo& parent, const NeoCore::TypedIR& ir)
 	{
 		int existing = layer->FindCapture(name);
 		if (existing != -1)
@@ -481,12 +458,9 @@ struct SFunctionInfo
 		capture._sourceSlot = (short)sourceSlot;
 		capture._localSlot = (short)slot;
 		// 팩토리 인자는 슬롯 1부터다. 검사기 정보가 없으면 재진입 시 변경될 수 있다고 본다.
-		if (ir)
-		{
-			const auto writes = ir->lambdaCaptureWrites.find(parent._name);
-			if (writes != ir->lambdaCaptureWrites.end() && static_cast<std::size_t>(sourceSlot) <= writes->second.size())
-				capture._readOnly = !writes->second[sourceSlot - 1];
-		}
+		const auto writes = ir.lambdaCaptureWrites.find(parent._name);
+		if (writes != ir.lambdaCaptureWrites.end() && static_cast<std::size_t>(sourceSlot) <= writes->second.size())
+			capture._readOnly = !writes->second[sourceSlot - 1];
 		_captures.push_back(capture);
 		const auto source = parent._storage.find(sourceSlot);
 		if (source != parent._storage.end() && source->second.kind != SlotKind::Boxed)
@@ -502,7 +476,6 @@ struct SFunctionInfo
 		return capture != _captures.end() && capture->_localSlot == slot && !capture->_readOnly;
 	}
 
-	std::string	GetFullName() { if(_moduleName.empty() == true) return _name; return _moduleName + "." + _name; }
 
 
 	// 함수 전체에서 사는 숨은 지역(캡처, 루프 상수). 번호를 돌려주지 않는다.
@@ -749,7 +722,7 @@ struct SFunctionInfo
     // 피호출자가 내장·익명 함수이거나 캡처가 있거나 인자·반환 종류가 payload가 아니면 PREPARE_CALL을 낸다.
     static bool CallWindowNeedsPrepare(const SFunctionInfo* callee, std::size_t argumentCount)
     {
-        if (callee == nullptr || callee->_funType == FUNT_BUILT_IN || callee->_funType == FUNT_ANONYMOUS) return true;
+        if (callee == nullptr || callee->_funType == FUNT_ANONYMOUS) return true;
         if (!callee->_captures.empty() || callee->_parameterStorage.size() != argumentCount) return true;
         for (const SlotType& parameter : callee->_parameterStorage)
             if (parameter.kind == SlotKind::Boxed || PolicyOf(parameter.kind) != StoragePolicy::Payload) return true;
@@ -1015,16 +988,6 @@ struct SFunctionInfo
 };
 
 
-struct SFunctionLayer
-{
-	bool _blBuiltInModule = false;
-	// import 한 파일 이름. 이 모듈의 최상위 변수는 전역 층에 "_moduleName.이름" 으로 있어
-	// 별칭으로 public var 를 찾을 때 한정 이름을 만드는 데 쓴다. 루트와 내장 모듈은 비어 있다.
-	std::string _moduleName;
-	std::map<std::string, SFunctionInfo*>	_funs;
-	std::map< std::string, SFunctionLayer*> _defModules;
-	NeoCompileDefines _exportedConsts; // public const. Compile-time values only; never runtime globals.
-};
 
 // 컴파일 타임 switch case 1개. Program 의 ProgramSwitchKey 와 같은 값 모델.
 struct SSwitchCaseCompile
@@ -1061,7 +1024,8 @@ struct DeclaredStorage
 struct SFunctions
 {
 	std::set<std::string> _exportNames;
-    const NeoCore::TypedIR* _typedIR = nullptr;
+    explicit SFunctions(const NeoCore::TypedIR& ir) : _typedIR(ir) {}
+    const NeoCore::TypedIR& _typedIR;
     // 전역 변수의 선언 저장형(SVars 소유). 값을 임시로 옮길 때 임시의 저장형을 여기서 얻는다.
     const std::map<int, SlotType>* _globalStorage = nullptr;
     SlotType _nullStorage;
@@ -1079,7 +1043,7 @@ struct SFunctions
     {
         if (_helperOwner != _cur)
         {
-            const auto function = _helperStorage.find(_cur->GetFullName());
+            const auto function = _helperStorage.find(_cur->_name);
             _helperLocals = function != _helperStorage.end() ? &function->second : nullptr;
             _helperOwner = _cur;
         }
@@ -1093,7 +1057,7 @@ struct SFunctions
     }
     // 검사한 서명(TypedIR::functions)과 같은 순서의 함수 정보. 스크립트 호출이 이름 대신 번호로 찾는다.
     std::vector<SFunctionInfo*> _irFunctions;
-	std::vector<SFunctionLayer*>			_funLayers;
+	std::map<std::string, std::unique_ptr<SFunctionInfo>> _funs;
 	std::map<int, SFunctionInfo*>			_funIDs;
 	std::list<SFunctionInfo*>				_funSequence;
 
@@ -1117,26 +1081,12 @@ struct SFunctions
 	int codeCount = 0;
 	CompileCode		_codeTemp;
 
-	SFunctionLayer*			_curModule = nullptr;
-	int				_lastModuleIndex = -1;
 
 	int directConstants = 32768;
 	std::vector<debug_info> m_sDebugTemp;
 
 	~SFunctions()
 	{
-		for(int i = (int)_funLayers.size() - 1; i >= 0; i--)
-		{
-			SFunctionLayer* pFLayer = _funLayers[i];
-			for(auto it = pFLayer->_funs.begin(); it != pFLayer->_funs.end(); it++)
-			{
-				SFunctionInfo* f = (*it).second;
-				delete f;
-			}
-			pFLayer->_funs.clear();
-			delete pFLayer;
-		}
-		_funLayers.clear();
 		for (int i = (int)_staticVars.size() - 1; i >= 0; i--)
 		{
 			BoundaryValue& v2 = _staticVars[i];
@@ -1152,23 +1102,7 @@ struct SFunctions
 
 	int GetFunCountAll()
 	{
-		int64_t cnt = 0;
-		for (int i = (int)_funLayers.size() - 1; i >= 0; i--)
-		{
-			SFunctionLayer* pFLayer = _funLayers[i];
-			if(pFLayer->_blBuiltInModule)
-				continue;
-			cnt += static_cast<int64_t>(pFLayer->_funs.size());
-		}
-		return static_cast<int>(CheckCompileRange("function count", cnt, 0, INT_MAX));
-	}
-
-	SFunctionLayer* NewLayer()
-	{
-		SFunctionLayer* pFLayer = new SFunctionLayer();
-		++_lastModuleIndex;
-		_funLayers.push_back(pFLayer);
-		return pFLayer;
+		return static_cast<int>(CheckCompileRange("function count", _funs.size(), 0, INT_MAX));
 	}
 
 	SFunctionInfo* NewFun(const std::string& name, CompileCode* code, std::vector<debug_info>* pDebugData)
@@ -1176,29 +1110,21 @@ struct SFunctions
 		SFunctionInfo* p = FindFun(name);
 		if(p != nullptr)
 			return nullptr;
-		p = new SFunctionInfo();
+		std::unique_ptr<SFunctionInfo> owned(new SFunctionInfo());
+		p = owned.get();
 		p->Clear();
 		p->_name = name;
 
 		p->_code = code;
 		p->_pDebugData = pDebugData;
-		_curModule->_funs[name] = p;
+		_funs.emplace(name, std::move(owned));
 		return p;
 	}
 
 	SFunctionInfo*	FindFun(const std::string& name)
 	{
-		auto it = _curModule->_funs.find(name);
-		if (it == _curModule->_funs.end())
-			return NULL;
-		return (*it).second;
-	}
-	SFunctionInfo* FindFun(const std::string& name, SFunctionLayer* pLayer)
-	{
-		auto it = pLayer->_funs.find(name);
-		if (it == pLayer->_funs.end())
-			return NULL;
-		return (*it).second;
+		auto it = _funs.find(name);
+		return it == _funs.end() ? nullptr : it->second.get();
 	}
 	SFunctionInfo*	FindFun(int ifun)
 	{

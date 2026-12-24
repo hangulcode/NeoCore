@@ -136,7 +136,7 @@ bool Open(CNeoVMWorker* w, ValueRef, short)
         auto pool = w->jobFactory->Open(Name(w->GetStack(1)), w->GetStack(2)->_int);
         auto result = w->GetReturnVar();
         w->ResetVarType(result, VAR_FP_NATIVE, 0);
-        if (!NeoVMSystem::RegisterTableCallBack(result, pool.get(), NoMethod, nullptr, &poolType, pool.get(), pool))
+        if (!NeoVMSystem::BindNativeObject(result, pool.get(), NoMethod, &poolType, pool.get(), pool))
             throw std::runtime_error("cannot create JobPool handle");
     });
 }

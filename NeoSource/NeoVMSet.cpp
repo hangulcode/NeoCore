@@ -82,22 +82,13 @@ u32 GetHashCode(ValueRef p)
 	//   - refCount 가 같은 서로 다른 객체가 전부 같은 버킷으로 몰림
 	case VAR_FP_NATIVE:
 	{
-		const FunctionPropertyInfo* fp = p->_fpNative;
+		const NativeObjectInfo* fp = p->_fpNative;
 		if (!fp) return 0;
 		// 래퍼 주소는 제외한다. 동일 객체의 새 반환값도 같은 버킷으로 가야 한다.
 		size_t h = 0;
 		auto mix = [&h](size_t v) { h ^= v + size_t(0x9e3779b9u) + (h << 6) + (h >> 2); };
-		if (fp->_identityType)
-		{
-			mix(std::hash<const void*>{}(fp->_identityType));
-			mix(std::hash<const void*>{}(fp->_identityObject));
-		}
-		else
-		{
-			mix(std::hash<Neo_NativeFunction>{}(fp->_fun._func));
-			mix(std::hash<Neo_NativeProperty>{}(fp->_fun._property));
-			mix(std::hash<void*>{}(fp->_pUserData));
-		}
+		mix(std::hash<const void*>{}(fp->_identityType));
+		mix(std::hash<const void*>{}(fp->_identityObject));
 		return static_cast<u32>(h);
 	}
 	case VAR_ARRAY:      return GetHashCode((u8*)&p->_array, sizeof(p->_array));
@@ -394,23 +385,6 @@ bool SetInfo::Insert(ValueRef pKey)
 	return true;
 }
 
-void SetInfo::Insert(std::string& key)
-{
-	BoundaryValue var;
-	var.SetType(VAR_STRING);
-	var._str = _pVM->StringIntern(key);
-	PendingInternedKey pending(_pVM, var);
-	Insert(&var);
-}
-
-void SetInfo::Insert(NS_INT key)
-{
-	BoundaryValue var;
-	var.SetType(VAR_INT);
-	var._int = key;
-	Insert(&var);
-}
-
 void SetInfo::Remove(ValueRef pKey)
 {
 	if (_BucketCapa <= 0 || _element != pKey.GetType())
@@ -465,28 +439,6 @@ bool SetInfo::Contains(const VarInfo* key) const
 bool SetInfo::Find(ValueRef pKey)
 {
 	return _element == pKey.GetType() && Contains(pKey.Data());
-}
-
-bool SetInfo::Find(std::string& key)
-{
-	if (_BucketCapa <= 0)
-		return false;
-
-	StringInfo* pKey = _pVM->StringFind(key);
-	if (pKey == nullptr)
-		return false;
-
-	const u32 hash = pKey->GetHash();
-	const int main = (int)(hash & _HashBase);
-	if (!IsSetNodeUsed(_Bucket[main]))
-		return false;
-	for (int index = main; index != SET_NODE_END; index = _Bucket[index].next)
-	{
-		SetNode& node = _Bucket[index];
-		if (node.hash == hash && Key(node.data).GetType() == VAR_STRING && node.data->key._str == pKey)
-			return true;
-	}
-	return false;
 }
 
 };

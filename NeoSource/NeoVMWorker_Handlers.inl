@@ -230,7 +230,7 @@ NEOS_FORCEINLINE bool handle_CALL_L(const SVMOperation& OP, bool profileEnabled)
 // 함수값 호출(n2=-1)에는 이름 슬롯이 없다. 호스트 멤버 호출에서만 이름을 읽는다.
 NEOS_NOINLINE bool handle_PTRCALL_native(const SVMOperation& op) {
     StringInfo* name = ((op.argFlag & NEOS_ARG_N2_LOCAL) ? GetVarRaw_L(op.n2) : ConstantOrigin() + static_cast<u16>(op.n2))->_str;
-    FunctionPropertyInfo* receiver = GetVarRawF1(op)->_fpNative;
+    NativeObjectInfo* receiver = GetVarRawF1(op)->_fpNative;
     if (!name) SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], ValueRef(GetVarRawF1(op), VAR_FP_NATIVE));
     else if (!receiver) SetErrorFormat(RTE_CALL_NULL_RECEIVER, name->_str.c_str());
     else CallNative(receiver->_fun, receiver->_pUserData, name, op.n3, nullptr, !(op.argFlag & NEOS_OP_CALL_NORESULT));
@@ -397,36 +397,28 @@ NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
     }
 }
 
-// 프로퍼티에만 C++ 경계 서명이 필요하다. 나머지는 실제 값 주소와 로더가 정한 연산으로 처리한다.
+// 저장 타입에 따라 로더가 선택한 경로로 읽고 쓴다.
 template<bool Write>
 NEOS_NOINLINE void CollectionAccess(const SVMOperation& op)
 {
     const auto path = static_cast<AccessPath>(op.argFlag & NEOS_OP_SUB_MASK);
     VarInfo* owner = GetVarRawF1(op);
-    if (path == AccessPath::Property || path == AccessPath::Record)
+    if (path == AccessPath::Record)
     {
-        const auto& binding = _pProgram->properties[op.n23];
+        const auto& binding = _pProgram->recordBindings[op.n23];
         VarInfo* target = (op.argFlag & NEOS_ARG_N3_LOCAL) ? GetVarRaw_L(binding.target) : GetVarRaw_G(binding.target);
-        if (path == AccessPath::Record)
-        {
-            ListInfo* list = owner->_lst;
-            if (!list) { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "null"); return; }
-            const auto& record = list->_layout.record;
-            if (!record || binding.offset + SlotWidth(binding.value) > record->cells)
-            { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
-            if (Write && ValueRef::MayStoreContainer(binding.value)) list->MarkContainerChild();
-            VarInfo* item = list->_Bucket + binding.offset;
-            VarInfo* dst = Write ? item : target;
-            VarInfo* src = Write ? target : item;
-            if (binding.policy == StoragePolicy::Vec) CopyWide(dst, src);
-            else if (binding.policy == StoragePolicy::Payload) *dst = *src;
-            else CopyByPolicy(dst, src, binding.policy);
-            return;
-        }
-        FunctionPropertyInfo* property = owner->_fpNative;
-        if (!property) { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "null"); return; }
-        StringInfo* key = ((op.argFlag & NEOS_ARG_N2_LOCAL) ? GetVarRaw_L(binding.key) : GetVarRaw_G(binding.key))->_str;
-        PropertyNative(property->_fun, property->_pUserData, key, ValueRef(target, binding.value), !Write);
+        ListInfo* list = owner->_lst;
+        if (!list) { SetErrorFormat(Write ? RTE_INDEX_WRITE : RTE_INDEX_READ, "null"); return; }
+        const auto& record = list->_layout.record;
+        if (!record || binding.offset + SlotWidth(binding.value) > record->cells)
+        { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
+        if (Write && ValueRef::MayStoreContainer(binding.value)) list->MarkContainerChild();
+        VarInfo* item = list->_Bucket + binding.offset;
+        VarInfo* dst = Write ? item : target;
+        VarInfo* src = Write ? target : item;
+        if (binding.policy == StoragePolicy::Vec) CopyWide(dst, src);
+        else if (binding.policy == StoragePolicy::Payload) *dst = *src;
+        else CopyByPolicy(dst, src, binding.policy);
         return;
     }
     VarInfo* key = GetVarRaw2(op);

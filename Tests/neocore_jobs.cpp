@@ -1,5 +1,4 @@
 ﻿#include "NeoCore.h"
-#include "NeoScript.h"
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -327,8 +326,7 @@ export int Close() { p.close(); p.close(); return p.pending(); }
         if (name != "worker") return false;
         out.source = workerSource; out.sourceName = "worker.nc"; return true;
     };
-    NeoScript::AllocStats before, after;
-    NeoScript::GetAllocStats(before);
+    const auto before = NeoCore::GetAllocationStats();
     auto main = Program::Compile(owner, error, "close.nc", false, options);
     Check(bool(main), error.message);
     {
@@ -355,7 +353,7 @@ export int Close() { p.close(); p.close(); return p.pending(); }
         std::lock_guard<std::mutex> lock(mutex);
         Check(!unexpected, "a queued job ran, a cancelled callback resumed, or cancellation logged a script error");
     }
-    NeoScript::GetAllocStats(after);
+    const auto after = NeoCore::GetAllocationStats();
     Check(after.lists == before.lists && after.arrays == before.arrays && after.strings == before.strings
         && after.closures == before.closures && after.coroutines == before.coroutines && after.bufferBytes == before.bufferBytes,
         "worker allocations remained after close");

@@ -70,7 +70,7 @@ bool ReturnObject(CNeoVMWorker* worker, const std::shared_ptr<T>& owner,
 {
     ValueRef result = worker->GetReturnVar();
     worker->ResetVarType(result, VAR_FP_NATIVE, 0);
-    return NeoVMSystem::RegisterTableCallBack(result, owner.get(), method, nullptr,
+    return NeoVMSystem::BindNativeObject(result, owner.get(), method,
         type, owner.get(), owner);
 }
 

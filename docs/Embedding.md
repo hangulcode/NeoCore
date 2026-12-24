@@ -169,7 +169,10 @@ unfinished object work and `GetCollectionStats().lastTrimmedBytes` for bytes
 of pool pages returned by the latest call. `GetObjectStats()` reports created,
 destroyed and pending objects by kind for the shared VM. Typed records with
 no owned fields return synchronously on their last release even in deferred
-mode. `GetAllocationStats()` reports process-wide totals.
+mode. `GetAllocationStats()` reports process-wide totals. The `stringIdleBytes` field
+counts heap buffer capacity retained by idle string nodes at the last statistics
+update for each runtime. It excludes inline storage and pool pages. Reusing a
+node or releasing its page removes its contribution.
 See the [object counters](GarbageCollection.md#object-counts-by-kind) and
 [migration and scheduling guide](GarbageCollection.md).
 

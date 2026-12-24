@@ -50,15 +50,11 @@ inline bool ReferenceEquals(ValueRef a, ValueRef b)
 	case VAR_FUN:        return a.FunctionIndex() == b.FunctionIndex();
 	case VAR_FP_NATIVE:
 	{
-		const FunctionPropertyInfo* x = a->_fpNative;
-		const FunctionPropertyInfo* y = b->_fpNative;
+		const NativeObjectInfo* x = a->_fpNative;
+		const NativeObjectInfo* y = b->_fpNative;
 		if (x == y) return true;
 		if (!x || !y) return false;
-		if (x->_identityType || y->_identityType)
-			return x->_identityType == y->_identityType && x->_identityObject == y->_identityObject;
-		// 구 API에는 등록 타입이 없으므로 디스패처 쌍과 사용자 데이터로 식별한다.
-		return x->_fun._func == y->_fun._func && x->_fun._property == y->_fun._property
-			&& x->_pUserData == y->_pUserData;
+		return x->_identityType == y->_identityType && x->_identityObject == y->_identityObject;
 	}
 	case VAR_ARRAY:      return a->_array == b->_array;
 	case VAR_MAP:        return a->_tbl == b->_tbl;
@@ -152,7 +148,7 @@ enum class EqualityPath : u8 { Bool = 6, Bits, Text, Native, XY, XYZ, XYZW, IntF
 enum class ConvertPath : u8 { Text, Integer, Real, Boolean };
 enum class ReceiverPath : u8 { Text, Array, Map, List, Set, Native, Coroutine, Async, XY, XYZ, XYZW, Id, Integer, Real, Boolean, SetContains };
 enum class ConcatPath : u8 { Strings, AppendInt, AppendReal, AppendBool, PrependInt, PrependReal, PrependBool };
-enum class AccessPath : u8 { List, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Property, Sequence, SequenceWide, SequenceOwned, Record };
+enum class AccessPath : u8 { List, Map, Array, XY, XYZ, XYZW, XYInt, XYZInt, XYZWInt, Sequence, SequenceWide, SequenceOwned, Record };
 enum class SwitchPath : u8 { Other, Integer, Text };
 
 // NOP_JMP_RANGE descriptor 전용 플래그. opcode의 argFlag와 분리해
@@ -674,15 +670,14 @@ inline eNOperation PairFirstRuntimeOpcode(const SVMOperation& op)
     }
 }
 
-bool RestoreProperty(SVMOperation& op, const CNeoVMProgram* program);
+bool RestoreRecordAccess(SVMOperation& op, const CNeoVMProgram* program);
 bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program);
 
 inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = nullptr)
 {
     if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV) &&
-        ((op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Property) ||
-         (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Record)))
-        return RestoreProperty(op, program);
+        (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Record))
+        return RestoreRecordAccess(op, program);
     if (op.op == NOP_CLT_ALLOC && op.n23 < 0) return RestoreAllocation(op, program);
     if ((op.op == NOP_COMPARE || op.op == NOP_JMP_COMPARE) &&
         (op.argFlag & NEOS_OP_SUB_MASK) >= static_cast<unsigned>(EqualityPath::Bool))
@@ -950,7 +945,7 @@ enum ASYNC_COMMAND
 struct CallStoragePlan;
 // 네이티브가 실행되는 동안 네이티브를 부른 스크립트 프레임과 그 호출 창은 콜스택에 없다.
 // 네이티브 호출 범위가 이 기록을 남겨, 중첩 스크립트 호출의 오류 정리가 그 프레임의 소유 슬롯과
-// 창을 찾을 수 있게 한다. 프로퍼티 접근에서는 대기 중인 호출 창(있다면)을 가리킨다.
+// 창을 찾을 수 있게 한다.
 struct SNativeFrame
 {
 	int _callOpIndex = -1;
@@ -1502,6 +1497,8 @@ private:
 	AsyncCompletionQueue _orphanCompletions;
 	std::atomic<size_t> _readyOrphans{0};
 	bool _preferOrphans = true;
+	StringInfo* ReceiveString();
+	void ReturnString(StringInfo* value);
 	SNeoVMAllocStats m_sAllocStats;
 	SNeoVMAllocStats m_sPublishedAllocStats;
 	// VM-local weak string interner. Open-addressed slots own pointers only:
@@ -1532,7 +1529,7 @@ public:
 	bool AnyEmptyPages() const
 	{
 		return m_sPool_TableData.HasEmptyPages() || m_sPool_WideMapData.HasEmptyPages() || m_sPool_TableInfo.HasEmptyPages()
-			|| m_sPool_FunctionProperty.HasEmptyPages()
+			|| m_sPool_NativeObject.HasEmptyPages()
 			|| m_sPool_SetData.HasEmptyPages()
 			|| m_sPool_SetInfo.HasEmptyPages()
 			|| m_sPool_ListInfo.HasEmptyPages()
@@ -1545,12 +1542,6 @@ public:
 	void SetTrimPagesPerCall(int pages) { m_iTrimPagesPerCall = pages; }
 
 	long long PoolBytes() const;   // 이 VM 의 오브젝트 풀이 확보한 총 바이트
-	// 유휴 문자열 노드가 붙들고 있는 문자 버퍼 합계(풀 페이지 밖의 힙).
-	// free 리스트를 훑으므로 통계 조회 시점에만 부른다.
-	long long StringIdleBytes();
-	// 조회 시점. 여기서만 stringIdleBytes 를 새로 재고 전역에도 반영한다.
-	void GetAllocStats(SNeoVMAllocStats& outStats);
-	void Var_SetString(ValueRef d, const char* str);
 	void Var_SetStringA(ValueRef d, const std::string& str);
 	// 완성한 뒤 호출자가 이전 값을 놓는다. 두 조각 중 어느 쪽이든 이전 버퍼를 빌릴 수 있다.
 	StringInfo* StringConcatAlloc(const char* left, size_t leftSize, int leftChars,
@@ -1579,8 +1570,8 @@ public:
 
 	MapInfo* TableAlloc(int cnt, MapLayout layout);
 	void FreeTable(MapInfo* tbl);
-	FunctionPropertyInfo* FunctionPropertyAlloc();
-	void FreeFunctionProperty(FunctionPropertyInfo* fp);
+	NativeObjectInfo* NativeObjectAlloc();
+	void FreeNativeObject(NativeObjectInfo* fp);
 
 	ListInfo* ListAlloc(int cnt, const ListLayout& layout);
 	void FreeList(ListInfo* tbl);
@@ -1702,7 +1693,7 @@ public:
 	// MapNode/SetNode 자체는 컬렉션별 연속 배열에 있고, key/value는 안정 주소의 별도 풀에 둔다.
 	CNVMAllocPool < MapData, 256> m_sPool_TableData;
 	CNVMAllocPool< MapInfo, 64> m_sPool_TableInfo;
-	CNVMInstPool< FunctionPropertyInfo, 64> m_sPool_FunctionProperty;
+	CNVMInstPool< NativeObjectInfo, 64> m_sPool_NativeObject;
 	CNVMAllocPool < SetData, 256> m_sPool_SetData;
 	CNVMAllocPool< SetInfo, 32> m_sPool_SetInfo;
 	CNVMAllocPool< ListInfo, 64> m_sPool_ListInfo;

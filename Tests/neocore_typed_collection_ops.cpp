@@ -4,6 +4,7 @@
 #include "NeoCoreApi.h"
 #include "NeoCoreCompiler.h"
 #include "NeoCoreHostBridge.h"
+#include "NeoCore.h"
 #include "NeoScript.h"
 #include "NeoVMProgram.h"
 
@@ -216,13 +217,14 @@ bool IsGenericAggregate(OperationCode op)
 
 // 원본 이미지의 다른 명령·슬롯 배치를 유지한 채 검증할 명령 하나만 바꾼다.
 void RejectInstruction(IRuntime& runtime, const std::vector<uint8_t>& bytes, std::size_t index,
-    const SVMOperation& changed, const std::string& label)
+    const SVMOperation& changed, const std::string& label, const char* reason = nullptr)
 {
     std::vector<uint8_t> malformed = bytes;
     std::memcpy(malformed.data() + sizeof(SNeoVMHeader) + index * sizeof(changed), &changed, sizeof(changed));
     Error error;
     ProgramHandle rejected = runtime.LoadProgram(malformed, &error);
-    Check(!rejected && !error.ok(), label);
+    Check(!rejected && !error.ok() && (!reason || error.message.find(reason) != std::string::npos),
+        label + ": " + error.message);
     if (rejected) runtime.DestroyProgram(rejected);
 }
 
@@ -428,6 +430,31 @@ void CheckNativeCallShape(IRuntime& runtime, bool debug)
     program->Release();
 }
 
+// 네이티브 속성은 타입 검사한 호출로만 접근한다. 컬렉션의 소유자를 첫 인자로 바꿔 읽기와 쓰기를 확인한다.
+void CheckNativeAccess(IRuntime& runtime, bool debug)
+{
+    const char* source =
+        "import system;export string Probe(TimeSpan span,list<string> items){items[0]=\"ok\";return items[0];}";
+    std::vector<uint8_t> bytes;
+    NeoCore::StaticCompileResult checked;
+    if (!CompileImage(runtime, source, debug, bytes, checked)) return;
+    const auto ops = Operations(bytes);
+    bool read = false, write = false;
+    for (std::size_t i = 0; i < ops.size(); ++i)
+    {
+        SVMOperation op = ops[i];
+        if (op.op != NOP_CLT_READ && op.op != NOP_CLT_MOV) continue;
+        if (op.op == NOP_CLT_READ) read = true;
+        else write = true;
+        op.argFlag |= NEOS_ARG_N1_LOCAL;
+        op.n1 = 1;
+        RejectInstruction(runtime, bytes, i, op,
+            op.op == NOP_CLT_READ ? "native owner rejected for read" : "native owner rejected for write",
+            "Invalid native collection access");
+    }
+    Check(read && write, "native access fixture covers collection reads and writes");
+}
+
 // 할당 종류는 목적 슬롯과 일치해야 하고, 숫자 범위만 로드할 때 전용 명령으로 펼친다.
 void CheckAllocationAndRangeShapes(IRuntime& runtime, bool debug)
 {
@@ -508,14 +535,17 @@ static void CheckFixedWrites()
     a._lst = vm.ListAlloc(1, ListLayout(ListRole::Sequence, VAR_INT));
     m._tbl = vm.TableAlloc(0, MapLayout(VAR_STRING, VAR_INT));
     n._tbl = vm.TableAlloc(0, MapLayout(VAR_INT, VAR_FLOAT));
-    a._lst->SetValue(0, 7);
-    Check(!a.ListInsertFloat(0, 1.5) && !a._lst->InsertLast(&f) && a._lst->At(0)->_int == 7
+    BoundaryValue seven(static_cast<NS_INT>(7)), key;
+    vm.Var_SetStringA(&key, "k");
+    Check(a._lst->SetValue(0, &seven) && !a._lst->SetValue(0, &f) && !a._lst->InsertLast(&f) && a._lst->At(0)->_int == 7
         && a._lst->GetCount() == 1, "fixed list rejects incompatible writes");
     BoundaryValue v(static_cast<NS_INT>(8));
-    Check(m._tbl->Insert("k", &v) && !m.MapInsertFloat("k", 1.5) && m._tbl->Find("k")->_int == 8,
+    Check(m._tbl->Insert(&key, &v) && !m._tbl->Insert(&key, &f) && m._tbl->Find(&key)->_int == 8,
         "wrong map value preserves the old entry");
-    Check(!n.MapInsertFloat("bad", 1.5) && n._tbl->GetCount() == 0 && vm.StringFind("bad") == nullptr,
+    vm.Var_SetStringA(&key, "bad");
+    Check(!n._tbl->Insert(&key, &f) && n._tbl->GetCount() == 0 && vm.StringFind("bad") == nullptr,
         "wrong key never reaches interning");
+    vm.Var_Release(&key);
     vm.FreeList(a._lst);
     vm.FreeTable(m._tbl);
     vm.FreeTable(n._tbl);
@@ -595,8 +625,8 @@ static void CheckHashOwnership()
     for (NS_INT i = 1; i <= 65535 && keys.size() < 24; ++i)
     {
         if ((HashIntegerKey(i) & (map->_HashBase | set->_HashBase)) != 0) continue;
-        map->Insert(i, i);
-        set->Insert(i);
+        BoundaryValue field(i);
+        Check(map->Insert(&field, &field) && set->Insert(&field), "insert colliding keys");
         keys.push_back(i);
     }
     Check(keys.size() == 24, "form a long chain of fixed keys");
@@ -928,6 +958,7 @@ static void ListLayouts(IRuntime& runtime, bool debug)
 void Shapes(IRuntime& runtime, bool debug)
 {
     CheckNativeCallShape(runtime, debug);
+    CheckNativeAccess(runtime, debug);
     CheckAllocationAndRangeShapes(runtime, debug);
     CheckApiShape(runtime, "export bool Probe(set<int> s,int key){bool a=s.add(key);bool b=s.contains(key);bool c=s.remove(key);return a&&b&&c;}",
         {"set.add","set.contains","set.remove"}, debug, "integer set operations are API calls");
@@ -1448,11 +1479,11 @@ void Cleanup(IRuntime& runtime, bool debug)
         "a.append(v);a.resize(2);a[1].w+=1;v.w=5;}"
         "return witness[1].w;}\nexport int Recovery(){return 29;}";
     {
-        AllocStats before; GetAllocStats(before);
+        const auto before = NeoCore::GetAllocationStats();
         const Outcome result = Run(runtime, source, debug, true, "aggregate reference cleanup");
-        AllocStats after; GetAllocStats(after);
+        const auto after = NeoCore::GetAllocationStats();
         Check(SameValue(result, Float(68)), "repeated vector array updates preserve witness");
-        Check(before.lists == after.lists && before.arrays == after.arrays && before.vectors == after.vectors &&
+        Check(before.lists == after.lists && before.arrays == after.arrays &&
             before.bufferBytes == after.bufferBytes, "vector and array storage released after repeated overwrites");
     }
 }

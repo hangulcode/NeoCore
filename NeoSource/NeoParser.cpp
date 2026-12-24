@@ -23,9 +23,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_DUPLICATE_VISIBILITY, "Error (%d, %d): duplicate '%s'") \
 	X(PCE_EXPECTED_DECLARATION, "Error (%d, %d): expected 'var', 'const' or 'fun' after '%s', but found '%s'") \
 	X(PCE_IMPORT_FAILED, "Error (%d, %d): failed to import module '%s'") \
-	X(PCE_IMPORT_CYCLE, "Error (%d, %d): circular import of module '%s'") \
-	X(PCE_MODULE_MEMBER, "Error (%d, %d): module '%s' has no public member '%s' (only public functions, public consts and public vars are accessible)") \
-	X(PCE_MODULE_CONST, "Error (%d, %d): module '%s' has no public const '%s'") \
 	X(PCE_DUPLICATE_FUNCTION_ARGUMENT, "Error (%d, %d): duplicate function argument '%s'") \
 	X(PCE_DUPLICATE_FUNCTION, "Error (%d, %d): duplicate function definition '%s'") \
 	X(PCE_FUNCTION_PROTOTYPE, "Error (%d, %d): function forward declarations are no longer supported; remove this declaration and keep the function body") \
@@ -41,7 +38,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_UNKNOWN_IDENTIFIER, "Error (%d, %d): unknown identifier '%s'") \
 	X(PCE_UNTERMINATED_STRING, "Error (%d, %d): unterminated string literal") \
 	X(PCE_EXPECTED_MEMBER_NAME, "Error (%d, %d): expected a member name after '.'") \
-	X(PCE_GLOBAL_CALL_NOT_ALLOWED, "Error (%d, %d): function calls are not allowed in global variable initializers") \
 	X(PCE_INVALID_FUNCTION_CALL, "Error (%d, %d): invalid function call") \
 	X(PCE_EXPECTED_TYPE_LEFT_PAREN, "Error (%d, %d): expected '(' after type conversion") \
 	X(PCE_EXPECTED_TYPE_RIGHT_PAREN, "Error (%d, %d): expected ')' after type conversion") \
@@ -54,12 +50,9 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_CONTINUE_OUTSIDE_LOOP, "Error (%d, %d): 'continue' can only be used inside a loop") \
 	X(PCE_EXPECTED_BREAK_SEMICOLON, "Error (%d, %d): expected ';' after 'break'") \
 	X(PCE_EXPECTED_CONTINUE_SEMICOLON, "Error (%d, %d): expected ';' after 'continue'") \
-	X(PCE_TEMP_VAR_UNSUPPORTED, "Error (%d, %d): temporary variables do not support '%s'") \
-	X(PCE_INVALID_INCREMENT_TARGET, "Error (%d, %d): invalid target for '++' or '--': '%s'") \
 	X(PCE_INVALID_OPERATOR, "Error (%d, %d): invalid operator near '%s'") \
 	X(PCE_SYNTAX_ERROR, "Error (%d, %d): syntax error near '%s'") \
 	X(PCE_EXPECTED_LVALUE, "Error (%d, %d): assignment target must be writable") \
-	X(PCE_LOGIC_NOT_ALLOWED_GLOBAL, "Error (%d, %d): '%s' is not allowed in global initialization") \
 	X(PCE_EXPECTED_TOKEN, "Error (%d, %d): expected %s, but found '%s'") \
 	X(PCE_INVALID_LOOP_VARIABLE_LAYOUT, "Error (%d, %d): internal loop variable layout error") \
 	X(PCE_INVALID_STATEMENT_END, "Error (%d, %d): expected ';' at the end of the statement") \
@@ -67,10 +60,6 @@ void	SetCompileError(CArchiveRdWC& ar, const char*	lpszString, ...);
 	X(PCE_UNEXPECTED_TOKEN, "Error (%d, %d): unexpected token '%s' in function '%s'") \
 	X(PCE_CONST_DUPLICATE, "Error (%d, %d): const name '%s' is already defined (const, define, variable or function)") \
 	X(PCE_CONST_INVALID_VALUE, "Error (%d, %d): const expression must be a compile-time constant, near '%s'") \
-	X(PCE_CONST_INVALID_OP, "Error (%d, %d): invalid operation in const expression near '%s'") \
-	X(PCE_CONST_DIV_ZERO, "Error (%d, %d): division by zero in const expression") \
-	X(PCE_CONST_DIV_OVERFLOW, "Error (%d, %d): integer division overflow in const expression") \
-	X(PCE_CONST_SHIFT_RANGE, "Error (%d, %d): shift count must be between 0 and 63 in const expression") \
 	X(PCE_CASE_OUTSIDE_SWITCH, "Error (%d, %d): 'case' / 'default' can only be used inside a switch") \
 	X(PCE_SWITCH_DUPLICATE_CASE, "Error (%d, %d): duplicate case value in switch") \
 	X(PCE_SWITCH_DUPLICATE_DEFAULT, "Error (%d, %d): 'default' appears more than once in switch") \
@@ -282,14 +271,6 @@ static void ReadElement(SOperand& operand, int dest, CArchiveRdWC& ar, SFunction
 }
 
 
-static OperationCode RejectLegacyArithmetic(CArchiveRdWC& ar)
-{
-    SetCompileError(ar, "numeric expressions require typed IR");
-    return NOP_ERROR;
-}
-
-
-
 static void WriteElement(SOperand& operand, OperationCode op, int value,
 	CArchiveRdWC& ar, SFunctions& funs)
 {
@@ -316,27 +297,26 @@ static SlotType CopyTempStorage(SFunctions& funs, const SOperand& operand)
 {
     return operand._storage.kind != SlotKind::Boxed ? operand._storage : DeclaredSlotStorage(funs, operand._iVar);
 }
-// 토큰 파서가 만드는 기본 타입 임시의 저장형. 타입 IR 없이 컴파일할 때는 정하지 않는다.
-static SlotType LegacyPrimitiveStorage(CArchiveRdWC& ar, NeoCore::TypeKind kind)
+// 토큰 파서가 만드는 기본 타입 임시의 저장형.
+static SlotType PrimitiveStorage(CArchiveRdWC& ar, NeoCore::TypeKind kind)
 {
-    return ar.m_coreTypedIR ? CoreStorageType(ar.m_coreTypedIR->types, static_cast<NeoCore::TypeId>(kind)) : SlotType();
+    return CoreStorageType(ar.m_coreTypedIR.types, static_cast<NeoCore::TypeId>(kind));
 }
 // 결과 종류가 명령으로 정해지는 연산의 결과 저장형. 저장소 추론이 그 명령에 매기는 종류와 같다.
-static SlotType LegacyResultStorage(CArchiveRdWC& ar, OperationCode op)
+static SlotType OperationResultStorage(CArchiveRdWC& ar, OperationCode op)
 {
     switch (PrimaryOperation(op))
     {
-    case NOP_COMPARE: return LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Bool);
-    case NOP_STR_ADD: case NOP_TOSTRING: return LegacyPrimitiveStorage(ar, NeoCore::TypeKind::String);
-    case NOP_TOINT: return LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Int);
-    case NOP_TOFLOAT: return LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Float);
+    case NOP_COMPARE: return PrimitiveStorage(ar, NeoCore::TypeKind::Bool);
+    case NOP_STR_ADD: case NOP_TOSTRING: return PrimitiveStorage(ar, NeoCore::TypeKind::String);
+    case NOP_TOINT: return PrimitiveStorage(ar, NeoCore::TypeKind::Int);
+    case NOP_TOFLOAT: return PrimitiveStorage(ar, NeoCore::TypeKind::Float);
     default: return SlotType();
     }
 }
 // 스크립트 함수 호출 결과의 저장형. 서명의 반환 타입이고, 반환값이 없으면 쓰이지 않는 결과 슬롯이다.
-static SlotType ScriptCallResultStorage(CArchiveRdWC& ar, const SFunctionInfo* function, TK_TYPE prefix)
+static SlotType ScriptCallResultStorage(const SFunctionInfo* function)
 {
-    if (!ar.m_coreTypedIR || function == nullptr || prefix == TK_MINUS) return SlotType();
     const SlotType& result = function->_returnStorage;
     if (result.kind == SlotKind::Boxed && result.typeId == static_cast<u32>(NeoCore::TypeKind::Void)) return CoreUnusedResultStorage();
     return result;
@@ -344,27 +324,27 @@ static SlotType ScriptCallResultStorage(CArchiveRdWC& ar, const SFunctionInfo* f
 TK_TYPE GetToken(CArchiveRdWC& ar, std::string& tk);
 // 조각 전체가 호출식 하나일 때 그 호출 결과의 저장형은 IR 노드의 타입이다. 호출 뒤에 조각이 끝날 때만 쓴다:
 // 인자 안에 다른 호출이 남아 있더라도 그 호출은 조각의 끝이 아니므로 해당하지 않는다.
-static SlotType FragmentCallResultStorage(CArchiveRdWC& ar, TK_TYPE prefix)
+static SlotType FragmentCallResultStorage(CArchiveRdWC& ar)
 {
-    if (!ar.m_coreTypedIR || !ar.m_coreFragmentCall || prefix == TK_MINUS) return SlotType();
+    if (!ar.m_coreFragmentCall) return SlotType();
     std::string token;
     const TK_TYPE next = GetToken(ar, token);
     ar.PushToken(next, token);
     if (next != TK_SEMICOLON) return SlotType();
-    return CoreCallResultStorage(ar.m_coreTypedIR->types, ar.m_coreExpectedType);
+    return CoreCallResultStorage(ar.m_coreTypedIR.types, ar.m_coreExpectedType);
 }
 
 // 이름으로 부르는 내장 API 호출 결과의 저장형. 조각 전체가 그 호출이면 IR 노드의 타입이다. 낮춘 소스에 문장으로
 // 남은 호출은 반환값이 없는 API만 정한다: 저장소 추론도 등록부의 서명으로 그 결과 슬롯을 정수 payload로 둔다.
 // 값이 있는 호출의 결과는 그 값을 쓰는 쪽이 종류를 정하므로 여기서 정하지 않는다.
-static SlotType NativeCallResultStorage(CArchiveRdWC& ar, SFunctions& funs, int member, TK_TYPE prefix)
+static SlotType NativeCallResultStorage(CArchiveRdWC& ar, SFunctions& funs, int member)
 {
-    const SlotType fragment = FragmentCallResultStorage(ar, prefix);
-    if (fragment.kind != SlotKind::Boxed || !ar.m_coreTypedIR || prefix == TK_MINUS || !IsCompileConstant(member)) return fragment;
+    const SlotType fragment = FragmentCallResultStorage(ar);
+    if (fragment.kind != SlotKind::Boxed || !IsCompileConstant(member)) return fragment;
     const BoundaryValue& key = funs._staticVars[StaticPoolIndex(member)];
     const int index = key.GetType() == VAR_STRING ? NeoCore::FindCoreApiIndex(key._str->_str) : -1;
     if (index < 0) return SlotType();
-    NeoCore::TypeRegistry& types = const_cast<NeoCore::TypeRegistry&>(ar.m_coreTypedIR->types);
+    NeoCore::TypeRegistry& types = const_cast<NeoCore::TypeRegistry&>(ar.m_coreTypedIR.types);
     const NeoCore::TypeId result = NeoCore::ResolveApiType(types, NeoCore::CoreApi()[static_cast<std::size_t>(index)].result, NeoCore::InvalidType);
     return result == types.Void() ? CoreUnusedResultStorage() : SlotType();
 }
@@ -373,10 +353,9 @@ static SlotType NativeCallResultStorage(CArchiveRdWC& ar, SFunctions& funs, int 
 // 소유자 타입의 원소·값·필드 타입이고, 소유자 타입을 모르거나 구조체 필드 번호가 상수가 아니면 정하지 않는다.
 static SlotType ElementStorage(CArchiveRdWC& ar, SFunctions& funs, SOperand& operand)
 {
-    if (!ar.m_coreTypedIR) return SlotType();
     const SlotType owner = DeclaredSlotStorage(funs, operand._iVar);
     if (owner.kind == SlotKind::Boxed) return SlotType();
-    const auto& types = ar.m_coreTypedIR->types;
+    const auto& types = ar.m_coreTypedIR.types;
     const NeoCore::TypeDesc& type = types.Get(owner.typeId);
     NeoCore::TypeId element = type.element;
     if (type.kind == NeoCore::TypeKind::Map) element = type.value;
@@ -550,21 +529,6 @@ enum class ScalarBinaryOp
     Invalid, Add, Subtract, Multiply, Divide, Remainder,
     ShiftLeft, ShiftRight, BitXor, BitAnd, BitOr
 };
-
-static ScalarBinaryOp TokenBinaryOp(TK_TYPE token)
-{
-    if (token == TK_PLUS) return ScalarBinaryOp::Add;
-    if (token == TK_MINUS) return ScalarBinaryOp::Subtract;
-    if (token == TK_MUL) return ScalarBinaryOp::Multiply;
-    if (token == TK_DIV) return ScalarBinaryOp::Divide;
-    if (token == TK_PERCENT) return ScalarBinaryOp::Remainder;
-    if (token == TK_LSHIFT) return ScalarBinaryOp::ShiftLeft;
-    if (token == TK_RSHIFT) return ScalarBinaryOp::ShiftRight;
-    if (token == TK_XOR) return ScalarBinaryOp::BitXor;
-    if (token == TK_AND) return ScalarBinaryOp::BitAnd;
-    if (token == TK_OR) return ScalarBinaryOp::BitOr;
-    return ScalarBinaryOp::Invalid;
-}
 
 static ScalarBinaryOp TypedBinaryOp(OperationCode op)
 {
@@ -825,7 +789,6 @@ int InitDefaultTokenString()
 	return 1;
 }
 static bool g_bInitVM = false;
-// (구 전역 g_NeoLoader 제거) import loader 는 이제 NeoCompilerParam.loader → CArchiveRdWC::m_pLoader 로 전달.
 
 std::string GetTokenString(TK_TYPE tk)
 {
@@ -836,7 +799,6 @@ std::string GetTokenString(TK_TYPE tk)
 
 #define GLOBAL_INIT_FUN_NAME	"##_global"
 int ParseFunctionBase(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string fname, FUNCTION_TYPE funType); // -1 : error
-static bool CollectFunctionDeclarations(CArchiveRdWC& ar, SFunctions& funs);
 
 
 void SkipCurrentLine(CArchiveRdWC& ar)
@@ -914,20 +876,16 @@ static TK_TYPE CompileDefineTokenToToken(const NeoCompileDefineToken& defineToke
 	tk = defineToken.text;
 	switch (defineToken.type)
 	{
-	case NEO_DEFINE_TOKEN_IDENTIFIER:
 	case NEO_DEFINE_TOKEN_INT:
 	case NEO_DEFINE_TOKEN_FLOAT:
 		return TK_STRING;
 	case NEO_DEFINE_TOKEN_STRING:
 		return TK_STRING_LITERAL; // 완성된 문자열 리터럴 (따옴표 재파싱 없이 tk 가 곧 내용)
 	case NEO_DEFINE_TOKEN_TRUE:
-//		if (tk.empty()) tk = "true"; // 이렇게 하는것 보다 Define 을 전달하는 곳에서 잘하면 됨.
 		return TK_TRUE;
 	case NEO_DEFINE_TOKEN_FALSE:
-//		if (tk.empty()) tk = "false";
 		return TK_FALSE;
 	case NEO_DEFINE_TOKEN_NULL:
-//		if (tk.empty()) tk = "null";
 		return TK_NULL;
 	default:
 		return TK_STRING;
@@ -939,20 +897,8 @@ static TK_TYPE ApplyCompileDefine(CArchiveRdWC& ar, TK_TYPE tkType, std::string&
 	if (tkType != TK_STRING || ar.m_bSuppressDefines)
 		return tkType;
 
-	// 스크립트 const (모듈-로컬) 우선 조회 — 호스트 define 과의 충돌은 선언 시점에 에러 처리됨
-	const NeoCompileDefineToken* scriptDefine = ar.FindScriptDefine(tk);
-	if (scriptDefine)
-		return CompileDefineTokenToToken(*scriptDefine, tk);
-
-	if (ar.m_pDefines == nullptr)
-		return tkType;
-
-	auto it = ar.m_pDefines->values.find(tk);
-	if (it == ar.m_pDefines->values.end())
-		return tkType;
-
-	const NeoCompileDefineToken& f = (*it).second;
-	return CompileDefineTokenToToken(f, tk);
+	const NeoCompileDefineToken* constant = ar.FindScriptDefine(tk);
+	return constant ? CompileDefineTokenToToken(*constant, tk) : tkType;
 }
 
 
@@ -1004,7 +950,7 @@ OperationCode TokenToOP(TK_TYPE tk, int& iPriority)
 		iPriority = 20;
 		return NOP_NONE;
 	}
-	
+
 	STokenValue& tv = g_sTokenToString[tk];
 
 	iPriority = tv._iPriority;
@@ -1193,11 +1139,9 @@ bool AbleName(const std::string& str)
 	return true;
 }
 
-static bool AbleBackendName(const CArchiveRdWC& ar, const std::string& name)
+static bool AbleBackendName(const std::string& name)
 {
 	if (AbleName(name)) return true;
-	// 검사된 NeoCore 골격에서만 내부 식별자를 허용한다. import에는 이 권한을 넘기지 않는다.
-	if (!ar.m_coreTypedIR) return false;
 	const char* prefix = NeoCore::InternalSymbolPrefix();
 	const std::size_t length = std::strlen(prefix);
 	return name.size() > length && name.compare(0, length, prefix) == 0 && AbleName(name.substr(1));
@@ -1380,25 +1324,22 @@ TK_TYPE GetToken(CArchiveRdWC& ar, std::string& tk)
 
 static void ReportLimit(CArchiveRdWC& ar, const CompileLimitError& error)
 {
-    if (ar.m_coreTypedIR)
+    const auto& ir = ar.m_coreTypedIR;
+    if (ar.m_expressionIndex < ir.NodeCount())
     {
-        const auto& ir = *ar.m_coreTypedIR;
-        if (ar.m_expressionIndex < ir.NodeCount())
-        {
-            const auto& source = ir.Node(ar.m_expressionIndex).source;
-            SetCompileErrorAt(ar, error.what(), source.line, source.column);
-            return;
-        }
-        // 제어문 끝에서 패치하는 점프도 문장을 시작한 키워드에 연결한다.
-        const auto end = ar.StatementByteOffset();
-        auto it = std::lower_bound(ir.statements.begin(), ir.statements.end(), end,
-            [](const NeoCore::IRStatementLocation& statement, std::size_t offset) { return statement.offset < offset; });
-        if (it != ir.statements.begin())
-        {
-            --it;
-            SetCompileErrorAt(ar, error.what(), it->line, it->column);
-            return;
-        }
+        const auto& source = ir.Node(ar.m_expressionIndex).source;
+        SetCompileErrorAt(ar, error.what(), source.line, source.column);
+        return;
+    }
+    // 제어문 끝에서 패치하는 점프도 문장을 시작한 키워드에 연결한다.
+    const auto end = ar.StatementByteOffset();
+    auto it = std::lower_bound(ir.statements.begin(), ir.statements.end(), end,
+        [](const NeoCore::IRStatementLocation& statement, std::size_t offset) { return statement.offset < offset; });
+    if (it != ir.statements.begin())
+    {
+        --it;
+        SetCompileErrorAt(ar, error.what(), it->line, it->column);
+        return;
     }
     SetCompileErrorAt(ar, error.what(), ar.CurLine(), ar.CurCol());
 }
@@ -1417,7 +1358,7 @@ struct ParserDepthGuard
 
 bool UseableName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const std::string& name, bool checkName)
 {
-	if (checkName && false == AbleBackendName(ar, name))
+	if (checkName && false == AbleBackendName(name))
 	{
 		SetParserCompileError(ar, PCE_INVALID_LOCAL_NAME, funs.GetCurFunName().c_str(), name.c_str());
 		return false;
@@ -1429,7 +1370,7 @@ bool UseableName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const std::str
 		return false;
 	}
 
-	if (pCurLayer->FindVarOnlyCurrentBlock(vars.DeclarationName(name)) != -1 ||
+	if (pCurLayer->FindVarOnlyCurrentBlock(name) != -1 ||
 		(vars._varsFunction.size() == 1 && pCurLayer->_varsLayer.size() == 1 &&
 			vars._hostGlobals.count(name) != 0))
 	{
@@ -1502,7 +1443,7 @@ int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExp
 	else
 		iLocalVar = funs._cur->AllocScopedLocal(storage); // 0 번은 리턴 저장용
 	SLayerVar* pCurLayer = vars.GetCurrentLayer();
-	pCurLayer->AddLocalVar(vars.DeclarationName(name), iLocalVar);
+	pCurLayer->AddLocalVar(name, iLocalVar);
 	pCurLayer->BindIRSlot(declared.symbolId, iLocalVar);
 	if (storage.kind != SlotKind::Boxed)
 	{
@@ -1534,7 +1475,6 @@ int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExp
 			SetParserCompileError(ar, PCE_NOT_FILE_SCOPE, "public");
 			return -1;
 		}
-		vars._publicVars.insert(vars.DeclarationName(name));
 	}
 	return iLocalVar;
 }
@@ -1543,19 +1483,6 @@ int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExp
 // 물리 스택 슬롯을 본문에 박지 않는다. 람다 생성 시 그 슬롯의 VarInfo를
 // ClosureRecord에 복사하고, 호출 시 이 함수의 숨은 지역 슬롯으로 주입한다.
 // 전역(음수 compile 슬롯)은 기존처럼 런타임 전역 조회로 둔다.
-// 다른 모듈의 public var 를 전역 슬롯으로 푼다. 모듈 변수는 전역 층에 "모듈.이름" 으로 있으므로
-// 컴파일 때 슬롯이 정해지고, 같은 모듈 안의 전역 접근과 같은 명령이 나와 실행 비용이 없다.
-// public 이 아닌 변수(export var 포함)와 호스트 전역은 돌려주지 않는다.
-static int FindPublicModuleVar(SVars& vars, const SFunctionLayer* module, const std::string& name)
-{
-	if (module->_moduleName.empty() || vars._varsFunction.empty())
-		return -1;
-	const std::string qualified = module->_moduleName + "." + name;
-	if (vars._publicVars.count(qualified) == 0)
-		return -1;
-	return vars._varsFunction[0]->FindVar(qualified);
-}
-
 // 파일 최상위(전역 초기화 함수의 바깥 블록)인가. import · const · public · export 는 여기서만 허용한다.
 // 블록 안에 두면 블록이 끝나며 선언은 사라지는데 공개 이름 · 모듈 등록은 남아 뒤 선언에 번진다.
 static bool AtFileTopLevel(SFunctions& funs, SVars& vars)
@@ -1630,7 +1557,7 @@ int  AddLocalVar(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const SlotType
 	char name[256];
 	snprintf(name, _countof(name), "^_#@_temp_%d", vars._iTempVarNameIndex++);
 
-	if (pCurLayer->FindVarOnlyCurrentBlock(vars.DeclarationName(name)) != -1)
+	if (pCurLayer->FindVarOnlyCurrentBlock(name) != -1)
 	{
 		SetParserCompileError(ar, PCE_DUPLICATE_LOCAL_NAME, name, funs.GetCurFunName().c_str());
 		return -1;
@@ -1643,7 +1570,7 @@ int  AddLocalVar(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const SlotType
 	}
 	else
 		iLocalVar = funs._cur->AllocScopedLocal(storage); // 0 번은 리턴 저장용
-	pCurLayer->AddLocalVar(vars.DeclarationName(name), iLocalVar);
+	pCurLayer->AddLocalVar(name, iLocalVar);
 	return iLocalVar;
 }
 // 반복문의 연속 4칸을 잡아 둔다. 파일 최상위의 반복문은 전역 번호를 쓰므로 해당하지 않는다.
@@ -1726,7 +1653,7 @@ static bool CoreApiFunctionKey(const std::string& name, std::string& key)
     key = declaration->key;
     return true;
 }
-bool ParseImport(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+static bool ParseImport(CArchiveRdWC& ar, SFunctions& funs)
 {
 	std::string fileName, tk2;
 	TK_TYPE tkType1, tkType2;
@@ -1762,114 +1689,12 @@ bool ParseImport(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		return false;
 	}
 
-
-
-	auto it = vars.m_sImports.find(fileName);
-	if (it != vars.m_sImports.end())
-	{
-		funs._curModule->_defModules[defName] = (*it).second;
-		return true;
-	}
-
-	// 순환 import 차단. m_sImports 는 파싱을 끝낸 뒤에 채워지므로 위 캐시로는 못 막는다.
-	// 막지 않으면 같은 모듈을 재진입 파싱해 이름 충돌로 죽는데, 그 실패가 사유 없이
-	// 사라져 "메시지 없는 컴파일 실패"가 된다(자기 자신 import 도 마찬가지).
-	if (vars.m_sImporting.count(fileName) != 0)
-	{
-		SetParserCompileError(ar, PCE_IMPORT_CYCLE, fileName.c_str());
-		return false;
-	}
-
-	std::string fullFileName;
-	void* pFileBuffer = NULL;
-	int iFileLen = 0;
-	if (ar.m_pLoader)
-	{
-		const char* libPath = ar.m_pLoader->GetLibPath();
-		if(libPath != nullptr)
-		{
-			fullFileName = libPath;
-			//fullFileName = "../../Lib/";
-			fullFileName += fileName + ".ns";
-
-			if(false == ar.m_pLoader->Load(fullFileName.c_str(), pFileBuffer, iFileLen))
-			{
-				//SetCompileError(ar, "Error (%d, %d): Import Error (%s)", ar.CurLine(), ar.CurCol(), tk2.c_str());
-				//return false;
-			}
-		}
-	}
-	if(pFileBuffer == nullptr)
-	{
-		// 내장 모듈의 함수는 프런트엔드가 서명으로 검사해 API 호출 표기로 바꿔 넘긴다. 여기서는 이름만 받는다.
-		if (NeoCore::IsCoreApiModule(fileName))
-			return true;
-		SetParserCompileError(ar, PCE_IMPORT_FAILED, fileName.c_str());
-		return false;
-	}
-
-	CArchiveRdWC ar2;
-	ar2.m_sSourceName = fullFileName;
-	const bool decoded = ToArchiveRdWC((const char*)pFileBuffer, iFileLen, ar2);
-	if (ar.m_pLoader)
-		ar.m_pLoader->Unload(fullFileName.c_str(), pFileBuffer, iFileLen);
-	if (!decoded)
-	{
-		SetCompileError(ar2, "Invalid script source encoding (expected UTF-8 or BOM-marked UTF-16)");
-		ar.CopyErrorFrom(ar2);
-		return false;
-	}
-	ar2._allowGlobalInitLogic = ar._allowGlobalInitLogic;
-	ar2._debug = ar._debug;
-	ar2._parserDepth = ar._parserDepth;
-	ar2.m_pDefines = ar.m_pDefines;
-	ar2.m_pLoader = ar.m_pLoader;                 // 중첩 import 도 같은 loader 로 해석
-	ar2.m_sModuleName = fileName;
-	ar2.m_pDebugSourceFiles = ar.m_pDebugSourceFiles;
-	if (ar2.m_pDebugSourceFiles != nullptr)
-	{
-		size_t fileSeq = ar2.m_pDebugSourceFiles->size();
-		CheckCompileRange("debug source file index", (int64_t)fileSeq, 0, USHRT_MAX);
-		if (fileSeq <= 0xffff)
-		{
-			ar2.m_iFileSeq = (u16)fileSeq;
-			ar2.m_pDebugSourceFiles->push_back(fullFileName);
-		}
-	}
-
-	SFunctionLayer* pLayerBackup = funs._curModule;
-	funs._curModule = funs.NewLayer();
-	funs._curModule->_moduleName = fileName;   // 별칭으로 public var 를 찾을 때의 한정 이름
-	/////////////////////////////////
-	vars.m_sImporting.insert(fileName);      // 이 모듈을 파싱하는 동안 재진입 금지
-	bool r;
-	{
-		// ar2가 살아 있는 동안만 빌려 쓴다. 중첩 import와 예외에서도
-		// ar2 소멸 전에 상위 모듈 포인터를 복원해 수명을 넘겨 참조하지 않는다.
-		struct ModuleNameRestore
-		{
-			const std::string*& current;
-			const std::string* previous;
-			~ModuleNameRestore() { current = previous; }
-		} restore{vars._moduleName, vars._moduleName};
-		vars._moduleName = &ar2.m_sModuleName;
-		r = CollectFunctionDeclarations(ar2, funs) && ParseFunctionBody(ar2, funs, vars, false);
-	}
-	vars.m_sImporting.erase(fileName);
-	/////////////////////////////////
-	vars.m_sImports[fileName] = funs._curModule;
-	pLayerBackup->_defModules[defName] = funs._curModule;
-	funs._curModule = pLayerBackup;
-
-	// 하위 모듈에서 난 에러를 덮어쓰지 않는다(SetCompileError 는 first-wins 라
-	// 여기서 빈 문자열로 밀면 순환 감지 메시지까지 사라진다).
-	ar.CopyErrorFrom(ar2);
-	return r;
-//#else
-//	SetCompileError(ar, "Error (%d, %d): Import Not Defined)", ar.CurLine(), ar.CurCol());
-//	return false;
-//#endif
+	// 사용자 모듈은 프런트엔드가 이미 합쳤다. 여기에는 내장 모듈 선언만 남는다.
+	if (NeoCore::IsCoreApiModule(fileName)) return true;
+	SetParserCompileError(ar, PCE_IMPORT_FAILED, fileName.c_str());
+	return false;
 }
+
 bool ParseFunctionArg(CArchiveRdWC& ar, SFunctions& funs, SLayerVar* pCurLayer)
 {
 	std::string tk1, tk2;
@@ -1932,91 +1757,6 @@ bool ParseFunctionArg(CArchiveRdWC& ar, SFunctions& funs, SLayerVar* pCurLayer)
 		}
 	}
 	return true;
-}
-
-// Collect names and arity without compiling bodies, evaluating initializers or
-// loading imports. The real pass retains variable/const scope and import order.
-// Named functions already belong to their module (including nested definitions);
-// anonymous functions are still created at their expression in the real pass.
-static bool CollectFunctionDeclarations(CArchiveRdWC& ar, SFunctions& funs)
-{
-	CArchiveRdWC scan = ar;
-	scan.m_bSuppressDefines = true;
-	try
-	{
-		std::string token;
-		for (TK_TYPE type = GetToken(scan, token); type != TK_NONE; type = GetToken(scan, token))
-		{
-			if (type == TK_QUOTE2 || type == TK_QUOTE1)
-			{
-				if (!GetQuotationString(scan, token, type == TK_QUOTE2 ? '"' : '\''))
-				{
-					SetParserCompileError(scan, PCE_UNTERMINATED_STRING);
-					break;
-				}
-				continue;
-			}
-			if (type == TK_DOT)
-			{
-				// The real parser reads a raw member name after '.', so t.fun is
-				// not a declaration. Consume it the same way here; leave missing
-				// or invalid selectors for the real pass to diagnose.
-				GetDotString(scan, token);
-				continue;
-			}
-			if (type != TK_FUN) continue;
-			type = GetToken(scan, token);
-			if (type == TK_L_SMALL) continue; // anonymous fun (...)
-			if (type != TK_STRING || !AbleBackendName(scan, token))
-			{
-				SetParserCompileError(scan, PCE_INVALID_FUNCTION_NAME, token.c_str());
-				break;
-			}
-			const std::string name = token;
-			if (funs.FindFun(name))
-			{
-				SetParserCompileError(scan, PCE_DUPLICATE_FUNCTION, name.c_str());
-				break;
-			}
-			if (GetToken(scan, token) != TK_L_SMALL)
-			{
-				SetParserCompileError(scan, PCE_EXPECTED_TOKEN, "'(' after function name", token.c_str());
-				break;
-			}
-			const int id = funs.GetFunCountAll();
-			CheckCompileRange("function id", id, 0, NeoCore::MaxScriptFunctions);
-			SFunctionInfo* info = funs.NewFun(name, funs._cur->_code, funs._cur->_pDebugData);
-			info->_funID = id;
-			info->_moduleName = ar.m_sModuleName;
-			funs._funIDs[id] = info;
-			{
-				struct RestoreCurrent
-				{
-					SFunctions& functions;
-					SFunctionInfo* saved;
-					~RestoreCurrent() { functions._cur = saved; }
-				} restore{funs, funs._cur};
-				funs._cur = info;
-				SLayerVar arguments;
-				if (!ParseFunctionArg(scan, funs, &arguments)) break;
-			}
-			type = GetToken(scan, token);
-			if (type == TK_SEMICOLON)
-			{
-				SetParserCompileError(scan, PCE_FUNCTION_PROTOTYPE);
-				break;
-			}
-			if (type != TK_L_MIDDLE)
-			{
-				SetParserCompileError(scan, PCE_EXPECTED_TOKEN, "'{' to start function body", token.c_str());
-				break;
-			}
-		}
-	}
-	catch (const CompileLimitError& e)
-	{ SetCompileError(scan, "Error (%d, %d): %s", scan.CurLine(), scan.CurCol(), e.what()); }
-	ar.CopyErrorFrom(scan);
-	return scan.m_sErrorString.empty();
 }
 
 void AddLocalVar(SLayerVar* pCurLayer)
@@ -2182,9 +1922,9 @@ static bool PeekStatementEnd(CArchiveRdWC& ar)
 
 static bool PeekLoneCoreIRReference(CArchiveRdWC& ar)
 {
-    if (ar.m_coreTypedIR == nullptr || ar.m_coreTypedIR->prefix.empty() || ar.m_sTokenQueue.size() != 1) return false;
+    if (ar.m_coreTypedIR.prefix.empty() || ar.m_sTokenQueue.size() != 1) return false;
     const SToken& queued = ar.m_sTokenQueue.front();
-    const std::string& prefix = ar.m_coreTypedIR->prefix;
+    const std::string& prefix = ar.m_coreTypedIR.prefix;
     if (queued._type != TK_STRING || queued._tk.size() <= prefix.size() || queued._tk.compare(0, prefix.size(), prefix) != 0) return false;
     for (std::size_t i = prefix.size(); i < queued._tk.size(); ++i)
         if (queued._tk[i] < '0' || queued._tk[i] > '9') return false;
@@ -2207,7 +1947,7 @@ static bool StaticBoolOperand(SFunctions& funs, SOperand& operand, bool& value)
     return true;
 }
 
-bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun, CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+bool ParseFunCall(SOperand& iResultStack, SFunctionInfo* pFun, CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
 	std::string tk1, tk2;
 	TK_TYPE tkType1, tkType2, tkType3;
@@ -2255,7 +1995,6 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 
 			{
                 // 이 인자 뒤의 인자들이 가진 부작용. 인자 창(CALLARG) 을 다시 쓰는 것은 호출뿐이다 —
-                // 호스트 getter 는 PropertyNative 가 프레임을 _iSP_Vars_Max2 위에 잡으므로 창을 건드리지 않는다.
                 const int thisArgEffects = (argsScanned && iParamCount < (int)argEffects.size()) ? argEffects[iParamCount] : EXPR_EFFECT_ALL;
                 int laterArgEffects = argsScanned ? 0 : EXPR_EFFECT_ALL;
                 for (size_t later = (size_t)iParamCount + 1; later < argEffects.size(); ++later) laterArgEffects |= argEffects[later];
@@ -2273,7 +2012,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 				iTempVar.Reset();
 				const int slot = COMPILE_CALLARG_VAR_BEGIN + 1 + iParamCount;
 				// 스크립트 함수에 넘기는 null 인자는 그 매개변수의 저장형이다.
-				const SlotType* parameter = ar.m_coreTypedIR && pFun != NULL && pFun->_funType != FUNT_BUILT_IN &&
+				const SlotType* parameter = pFun != NULL &&
 					static_cast<std::size_t>(iParamCount) < pFun->_parameterStorage.size() &&
 					pFun->_parameterStorage[iParamCount].kind != SlotKind::Boxed ? &pFun->_parameterStorage[iParamCount] : nullptr;
 				if (direct && PeekLoneCoreIRReference(ar))
@@ -2281,7 +2020,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 					// 인자가 IR 뿌리 하나면 그 계산(숫자 연산·컨테이너 읽기)이 창 슬롯을 목적지로 받는다.
 					std::size_t irIndex = 0;
 					if (GetToken(ar, tk2) != TK_STRING ||
-						!ParseCoreIRIndex(tk2, ar.m_coreTypedIR->prefix, ar.m_coreTypedIR->NodeCount(), irIndex, ar))
+						!ParseCoreIRIndex(tk2, ar.m_coreTypedIR.prefix, ar.m_coreTypedIR.NodeCount(), irIndex, ar))
 						return false;
 					// null 인자는 코드를 내지 않고 두었다가 창 슬롯을 직접 비운다.
 					SlotType nullStorage;
@@ -2297,7 +2036,7 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 					funs._presetExprEffects = thisArgEffects;
 					funs._presetExprOffset = ar.GetBufferOffset();
 					// 인자가 null 하나면 토큰 파서는 null 피연산자만 돌려주고, 아래에서 창 슬롯을 직접 비운다.
-					if (ar.m_coreTypedIR && PeekLoneNull(ar))
+					if (PeekLoneNull(ar))
 					{
 						funs._nullStorage = parameter ? *parameter : SlotType();
 						funs._nullDeferred = true;
@@ -2350,12 +2089,10 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
 
         // 몸통이 전역 RETURN 하나인 함수의 인자 없는 호출은 호출 창 없이 그 전역을 임시로 복사한다.
         // 복사 시점이 호출 시점과 같아 뒤의 식이 원본을 바꿔도 평가 순서가 같다.
-        if (pFun != NULL && pFun->_funType != FUNT_BUILT_IN && pFun->_globalGetterSlot != 0 && iParamCount == 0)
+        if (pFun != NULL && pFun->_globalGetterSlot != 0 && iParamCount == 0)
         {
-            iResultStack = funs._cur->AllocLocalTempVar(tkTypePre == TK_MINUS ? SlotType() : DeclaredSlotStorage(funs, pFun->_globalGetterSlot));
+            iResultStack = funs._cur->AllocLocalTempVar(DeclaredSlotStorage(funs, pFun->_globalGetterSlot));
             funs._cur->Push_OP2(ar, NOP_MOV, iResultStack._iVar, pFun->_globalGetterSlot, false, iCallLine);
-            if (tkTypePre == TK_MINUS)
-                funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), iResultStack._iVar, iResultStack._iVar, false);
             return true;
         }
         // 직접 쓰기가 없었으면 호출 창은 모든 인자 평가가 끝난 뒤에만 선택한다. 다른 호출의 참조와 겹치지 않는다.
@@ -2367,63 +2104,26 @@ bool ParseFunCall(SOperand& iResultStack, TK_TYPE tkTypePre, SFunctionInfo* pFun
         }
 		if (pFun != NULL)
 		{
-			if(pFun->_funType == FUNT_BUILT_IN)
+			if (pFun->ArgumentCount() != iParamCount)
 			{
-				if(pFun->_built_in_arg_c != -1)
-				{
-					if (pFun->_built_in_arg_c != iParamCount)
-					{
-						SetParserCompileError(ar, PCE_ARGUMENT_COUNT_MISMATCH, pFun->_built_in_arg_c, iParamCount);
-						return false;
-					}
-				}
-				//SetCompileError(ar, "Error (%d, %d):  Built-In", ar.CurLine(), ar.CurCol());
-				int iArrayIndex = funs.AddStaticString(pFun->_name);
-				iResultStack = funs._cur->AllocLocalTempVar(NativeCallResultStorage(ar, funs, iArrayIndex, tkTypePre));
-				funs._cur->Push_NativeCall(ar, iArrayIndex, iParamCount, iResultStack._iVar, iCallLine);
-				//funs._cur->Push_OP2(ar, tkTypePre != TK_MINUS ? NOP_MOV : RejectLegacyArithmetic(ar), iResultStack._iVar, STACK_POS_RETURN, false);
-				if (tkTypePre == TK_MINUS)
-					funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), iResultStack._iVar, iResultStack._iVar, false);
-				return true;
+				SetParserCompileError(ar, PCE_ARGUMENT_COUNT_MISMATCH, (int)pFun->ArgumentCount(), iParamCount);
+				return false;
 			}
-			else
-			{
-				if ((int)pFun->ArgumentCount() != iParamCount)
-				{
-					SetParserCompileError(ar, PCE_ARGUMENT_COUNT_MISMATCH, (int)pFun->ArgumentCount(), iParamCount);
-					return false;
-				}
-
-				iResultStack = funs._cur->AllocLocalTempVar(ScriptCallResultStorage(ar, pFun, tkTypePre));
-				funs._cur->Push_Call(ar, pFun->_funID, iResultStack._iVar, iCallLine);
-			}
-			if (tkTypePre == TK_MINUS)
-				funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), iResultStack._iVar, iResultStack._iVar, false);
+			iResultStack = funs._cur->AllocLocalTempVar(ScriptCallResultStorage(pFun));
+			funs._cur->Push_Call(ar, pFun->_funID, iResultStack._iVar, iCallLine);
 			return true;
 		}
 		else if(iResultStack._iVar != -1)
 		{
-			if(iResultStack._iArrayIndex != -1)
-			{
-				funs._cur->Push_CallPtr(ar, iResultStack._iVar, iResultStack._iArrayIndex, iParamCount, false, iCallLine);
-				iResultStack = funs._cur->AllocLocalTempVar(FragmentCallResultStorage(ar, tkTypePre));
-				funs._cur->Push_OP2(ar, tkTypePre != TK_MINUS ? NOP_MOV : RejectLegacyArithmetic(ar), iResultStack._iVar, STACK_POS_RETURN, false);
-			}
-			else
-			{	// TODO
-				funs._cur->Push_CallPtr(ar, iResultStack._iVar, iResultStack._iArrayIndex, iParamCount, false, iCallLine);
-				iResultStack = funs._cur->AllocLocalTempVar(FragmentCallResultStorage(ar, tkTypePre));
-				funs._cur->Push_OP2(ar, tkTypePre != TK_MINUS ? NOP_MOV : RejectLegacyArithmetic(ar), iResultStack._iVar, STACK_POS_RETURN, false);
-			}
+			funs._cur->Push_CallPtr(ar, iResultStack._iVar, iResultStack._iArrayIndex, iParamCount, false, iCallLine);
+			iResultStack = funs._cur->AllocLocalTempVar(FragmentCallResultStorage(ar));
+			funs._cur->Push_OP2(ar, NOP_MOV, iResultStack._iVar, STACK_POS_RETURN, false);
 		}
 		else
 		{
 			int iArrayIndex = iResultStack._iArrayIndex;
-			iResultStack = funs._cur->AllocLocalTempVar(NativeCallResultStorage(ar, funs, iArrayIndex, tkTypePre));
+			iResultStack = funs._cur->AllocLocalTempVar(NativeCallResultStorage(ar, funs, iArrayIndex));
 			funs._cur->Push_NativeCall(ar, iArrayIndex, iParamCount, iResultStack._iVar, iCallLine);
-//			funs._cur->Push_OP2(ar, tkTypePre != TK_MINUS ? NOP_MOV : RejectLegacyArithmetic(ar), iResultStack._iVar, STACK_POS_RETURN, false);
-			if (tkTypePre == TK_MINUS)
-				funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), iResultStack._iVar, iResultStack._iVar, false);
 		}
 	}
 	else if (tkType1 == TK_SEMICOLON)
@@ -2567,9 +2267,9 @@ TK_TYPE ParseTableDef(SOperand& iResultStack, CArchiveRdWC& ar, SFunctions& funs
 	// Table alloc
 	// 조각 전체가 이 리터럴이면 결과 임시의 저장형은 IR 노드의 타입이다. 조각을 다 컴파일한 뒤 결과 슬롯에 기록하는 저장형과 같다.
 	SlotType literalStorage;
-	if (ar.m_coreFragmentMap && ar.m_coreTypedIR &&
-		ar.m_coreTypedIR->types.Get(ar.m_coreExpectedType).kind == NeoCore::TypeKind::Map)
-		literalStorage = CoreStorageType(ar.m_coreTypedIR->types, ar.m_coreExpectedType);
+	if (ar.m_coreFragmentMap &&
+		ar.m_coreTypedIR.types.Get(ar.m_coreExpectedType).kind == NeoCore::TypeKind::Map)
+		literalStorage = CoreStorageType(ar.m_coreTypedIR.types, ar.m_coreExpectedType);
 	ar.m_coreFragmentMap = false;
 	iResultStack = funs._cur->AllocLocalTempVar(literalStorage);
 	funs._cur->Push_CollectionAlloc(ar, OP_TABLE_ALLOC, iResultStack._iVar);
@@ -2679,7 +2379,7 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
 			// 점 뒤의 호출은 컨테이너 메서드이고, 인덱스 뒤의 호출은 읽어 낸 함수값이다.
 			if (!lastSelectorWasDot)
 				MaterializeValue(operand, ar, funs);
-			if (!ParseFunCall(operand, TK_NONE, NULL, ar, funs, vars))
+			if (!ParseFunCall(operand, NULL, ar, funs, vars))
 				return false;
 			// 호출 결과는 새 값이다. 이전 점 선택자의 메서드 문맥을 이어받지 않는다.
 			lastSelectorWasDot = false;
@@ -2693,7 +2393,7 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
 
         // 첨자 계산이 목록 변수를 바꿀 수 있으면 원래 참조를 먼저 읽는다.
         // 숫자 원소의 IR 경로와 같이 첨자 자체의 부작용만 고려한다.
-        if (type == TK_L_ARRAY && ar.m_coreTypedIR && CopyTempStorage(funs, operand).kind == SlotKind::List)
+        if (type == TK_L_ARRAY && CopyTempStorage(funs, operand).kind == SlotKind::List)
         {
             const int effects = ScanExpressionEffects(ar, TK_R_ARRAY, TK_UNUSED, TK_UNUSED, TK_UNUSED, TK_UNUSED, TK_UNUSED);
             if (NeedsSnapshot(funs, operand, effects)) SnapshotValue(operand, ar, funs);
@@ -2726,9 +2426,9 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
 
         // 선택자의 값 타입은 소유 컨테이너 타입과 다르다. 다음 읽기의 임시 슬롯에도 구분해서 전달한다.
         SlotType selectedStorage;
-        if (ar.m_coreTypedIR && operand._storage.typeId != 0)
+        if (operand._storage.typeId != 0)
         {
-            const auto& types = ar.m_coreTypedIR->types;
+            const auto& types = ar.m_coreTypedIR.types;
             const auto& owner = types.Get(operand._storage.typeId);
             NeoCore::TypeId selected = NeoCore::InvalidType;
             switch (owner.kind)
@@ -2775,64 +2475,6 @@ static bool ParsePostfixSelectors(SOperand& operand, CArchiveRdWC& ar, SFunction
 	}
 }
 
-// Read a member in its module's namespace, without substituting a same-named
-// const or host define from the importing file.
-static bool ReadModuleMember(CArchiveRdWC& ar, std::string& member)
-{
-	if (GetToken(ar, member) != TK_DOT)
-	{
-		SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "'.' after module name", member.c_str());
-		return false;
-	}
-	if (GetRawToken(ar, member) != TK_STRING || !AbleName(member))
-	{
-		SetParserCompileError(ar, PCE_EXPECTED_MEMBER_NAME);
-		return false;
-	}
-	return true;
-}
-
-static bool MakeConstOperand(const NeoCompileDefineToken& constant, SOperand& value,
-	CArchiveRdWC& ar, SFunctions& funs)
-{
-	switch (constant.type)
-	{
-	case NEO_DEFINE_TOKEN_INT:
-	case NEO_DEFINE_TOKEN_FLOAT:
-	{
-		ParsedNumber number;
-		if (!StringToNumber(number, constant.text.c_str()))
-		{
-			SetParserCompileError(ar, PCE_INVALID_NUMBER_LITERAL);
-			return false;
-		}
-		if (constant.type == NEO_DEFINE_TOKEN_INT)
-			value.SetIntLiteral(number.intValue);
-		else
-			value.SetFloatLiteral((NS_FLOAT)number.floatValue);
-		break;
-	}
-	case NEO_DEFINE_TOKEN_STRING:
-		value = SOperand(funs.AddStaticString(constant.text));
-		break;
-	case NEO_DEFINE_TOKEN_TRUE:
-	case NEO_DEFINE_TOKEN_FALSE:
-		value = SOperand(funs.AddStaticBool(constant.type == NEO_DEFINE_TOKEN_TRUE));
-		break;
-	case NEO_DEFINE_TOKEN_NULL:
-		value = SOperand(funs._cur->AllocLocalTempVar());
-		funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, value._iVar);
-		break;
-	default:
-		SetParserCompileError(ar, PCE_CONST_INVALID_VALUE, constant.text.c_str());
-		return false;
-	}
-	// null is materialized in a temporary, so a pool-slot check alone does not
-	// protect every constant from assignment and prefix/postfix increment.
-	value._readOnly = true;
-	return true;
-}
-
 // 이름에 붙은 제어값은 컴파일 때만 읽는다. 실행 명령에는 검증된 작은 정수만 남긴다.
 static bool ParseCoreControl(std::string& operation, const char* marker, int& value)
 {
@@ -2867,8 +2509,8 @@ static const AggregateOpInfo* FindCoreAggregate(const std::string& suffix)
 // 그대로 얻으므로 추론이 정하는 종류와 같다. 벡터 명령이 아니면 정하지 않는다(Boxed).
 static void CoreVectorStorage(const AggregateOpInfo& info, CArchiveRdWC& ar, SlotType& result, SlotType* window)
 {
-    if (!ar.m_coreTypedIR || !IsVectorOperation(PrimaryOperation(info.op))) return;
-    const auto& types = ar.m_coreTypedIR->types;
+    if (!IsVectorOperation(PrimaryOperation(info.op))) return;
+    const auto& types = ar.m_coreTypedIR.types;
     // 가짜 피연산자: 결과 1, 창·둘째 입력 8.., 셋째 입력 16. 번호로 어느 자리인지 구분한다.
     SCompileOperation op;
     memset(&op, 0, sizeof(op));
@@ -2900,7 +2542,7 @@ static SOperand EmitCoreAggregate(const AggregateOpInfo& info, const SOperand* a
 {
     SlotType resultType, windowTypes[4];
     CoreVectorStorage(info, ar, resultType, windowTypes);
-    if (ar.m_coreTypedIR && resultType.kind == SlotKind::Boxed)
+    if (resultType.kind == SlotKind::Boxed)
     {
         // 벡터 명령이 아닌 집계 명령의 결과. 저장소 추론의 규칙과 같다: 셀 쓰기의 결과는 저장한 값이고,
         // 셀 읽기의 결과는 셀(값 하나짜리 목록)의 원소 타입, 맵 읽기의 결과는 맵의 값 타입이다.
@@ -2920,7 +2562,7 @@ static SOperand EmitCoreAggregate(const AggregateOpInfo& info, const SOperand* a
             {
                 resultType = windowTypes[0] = element;
                 windowTypes[1] = CopyTempStorage(funs, arguments[1]);
-                windowTypes[2] = LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Int);
+                windowTypes[2] = PrimitiveStorage(ar, NeoCore::TypeKind::Int);
             }
         }
     }
@@ -2951,8 +2593,8 @@ static SlotType CoreFamilyStorage(CArchiveRdWC& ar, const std::string& family)
 {
     using NeoCore::TypeKind;
     if (family[0] == 'v')
-        return LegacyPrimitiveStorage(ar, family[1] == '2' ? TypeKind::Vector2 : family[1] == '3' ? TypeKind::Vector3 : TypeKind::Vector4);
-    return LegacyPrimitiveStorage(ar, family[0] == 'i' ? TypeKind::Int : TypeKind::Float);
+        return PrimitiveStorage(ar, family[1] == '2' ? TypeKind::Vector2 : family[1] == '3' ? TypeKind::Vector3 : TypeKind::Vector4);
+    return PrimitiveStorage(ar, family[0] == 'i' ? TypeKind::Int : TypeKind::Float);
 }
 
 static SOperand EmitCoreNumber(OperationCode op, const SOperand& left, const SOperand& right,
@@ -3217,7 +2859,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
         const std::string operation = aggregate->suffix;
         if (operation[0] == 'a' && operation.find("new") != std::string::npos)
         {
-            created = FragmentCallResultStorage(ar, TK_NONE);
+            created = FragmentCallResultStorage(ar);
             if (created.kind != SlotKind::Array) created = SlotType();
         }
         result = EmitCoreAggregate(*aggregate, arguments, component < 0 ? 0 : component, ar, funs, sourceLine,
@@ -3246,7 +2888,7 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
         const NeoCore::TypeKind kind = info->comparison ? NeoCore::TypeKind::Bool :
             info->op == OP_I64_TO_F64 ? NeoCore::TypeKind::Float : info->op == OP_F64_TO_I64 ? NeoCore::TypeKind::Int :
             PrimaryOperation(info->op) == NOP_F64_ARITH ? NeoCore::TypeKind::Float : NeoCore::TypeKind::Int;
-        result = SOperand(funs._cur->AllocLocalTempVar(LegacyPrimitiveStorage(ar, kind)));
+        result = SOperand(funs._cur->AllocLocalTempVar(PrimitiveStorage(ar, kind)));
     }
     if (swapOperands) std::swap(arguments[0], arguments[1]);
     if (info->arity == 1)
@@ -3275,7 +2917,7 @@ class CoreIRValidator
     bool ValidSymbol(std::size_t id, const std::string& name) const
     {
         return id > 0 && id <= ir_.storageSymbols.size() && ir_.storageSymbols[id - 1].backendName == name
-            && AbleBackendName(ar_, name);
+            && AbleBackendName(name);
     }
     bool ValidSpan(const NeoCore::IRSourceSpan& source) const
     { return source.line >= 1 && source.column >= 1 && source.begin <= source.end; }
@@ -3337,7 +2979,6 @@ class CoreIRValidator
             if (node.functionIndex >= ir_.functions.size()) return Fail(index, "function index is out of range");
             arity = ir_.functions[node.functionIndex].parameterTypes.size(); break;
         case IROp::NullableConvert: case IROp::CopyStruct: arity = 1; break;
-        case IROp::MapRead: arity = 2; break;
         case IROp::StringLiteral: case IROp::NullLiteral: arity = 0; break;
         case IROp::ToString: arity = 1; break;
         case IROp::Concat:
@@ -3393,7 +3034,7 @@ class CoreIRValidator
             if ((target.kind != NeoCore::IRStorageKind::Variable && target.kind != NeoCore::IRStorageKind::Cell) ||
                 !target.fields.empty() || !ValidSymbol(target.symbolId, target.backendName) ||
                 output.parameter >= 32u || !ir_.types.IsStorable(output.typeId) ||
-                (!output.cloneHelper.empty() && !AbleBackendName(ar_, output.cloneHelper)) ||
+                (!output.cloneHelper.empty() && !AbleBackendName(output.cloneHelper)) ||
                 (ir_.types.Get(output.typeId).kind == NeoCore::TypeKind::Struct) == output.cloneHelper.empty())
                 return Fail(index, "invalid output argument");
         }
@@ -3488,16 +3129,7 @@ class CoreIRValidator
                 (inputType == ir_.types.Null() || inputType == node.typeId || ir_.types.IsNativeSubtype(inputType, node.typeId)); break;
         case IROp::CopyStruct:
             valid = ir_.types.Get(node.typeId).kind == NeoCore::TypeKind::Struct &&
-                node.typeId == inputType && AbleBackendName(ar_, node.backendName); break;
-        case IROp::MapRead:
-        {
-            const NeoCore::TypeDesc& map = ir_.types.Get(inputType);
-            valid = map.kind == NeoCore::TypeKind::Map && map.value == node.typeId &&
-                (node.type == IRValueType::Int || node.type == IRValueType::Float) &&
-                (ir_.types.IsIntegerStorage(map.key) || map.key == ir_.types.String()) &&
-                map.key == ir_.Node(node.inputs[1]).typeId;
-            break;
-        }
+                node.typeId == inputType && AbleBackendName(node.backendName); break;
         case IROp::ListLiteral:
         {
             const NeoCore::TypeDesc& list = ir_.types.Get(node.typeId);
@@ -3523,7 +3155,7 @@ class CoreIRValidator
         case IROp::HostCall:
         {
             const auto& signature = ir_.nativeCalls[node.functionIndex];
-            valid = signature.returnType == node.typeId && AbleBackendName(ar_, signature.backendName);
+            valid = signature.returnType == node.typeId && AbleBackendName(signature.backendName);
             for (std::size_t i = 0; valid && i < arity; ++i)
                 valid = signature.parameterTypes[i] == ir_.Node(node.inputs[i]).typeId;
             break;
@@ -3589,14 +3221,14 @@ public:
     { effects_.assign(ir.NodeCount(), 0); }
     bool Validate()
     {
-        if (ir_.NodeCount() && (ir_.prefix.empty() || !AbleBackendName(ar_, ir_.prefix)))
+        if (ir_.NodeCount() && (ir_.prefix.empty() || !AbleBackendName(ir_.prefix)))
         { SetCompileError(ar_, "invalid typed IR marker prefix"); return false; }
-        if (!ir_.returns.empty() && (ir_.returnPrefix.empty() || !AbleBackendName(ar_, ir_.returnPrefix) || ir_.returnPrefix == ir_.prefix))
+        if (!ir_.returns.empty() && (ir_.returnPrefix.empty() || !AbleBackendName(ir_.returnPrefix) || ir_.returnPrefix == ir_.prefix))
         { SetCompileError(ar_, "invalid typed IR return marker prefix"); return false; }
         std::set<std::string> names;
         for (const NeoCore::IRFunction& function : ir_.functions)
         {
-            bool valid = AbleBackendName(ar_, function.backendName) && names.insert(function.backendName).second &&
+            bool valid = AbleBackendName(function.backendName) && names.insert(function.backendName).second &&
                 (function.returnType == ir_.types.Void() || ir_.types.IsStorable(function.returnType)) &&
                 function.parameterTypes.size() <= COMPILE_MAX_ARGUMENTS;
             for (NeoCore::TypeId parameter : function.parameterTypes)
@@ -3688,15 +3320,15 @@ static void ResolveCoreFieldOwner(const NeoCore::IRStorageTarget& storage, int l
 {
     // 구조체는 평면 값 목록이다. 우변이 끝난 뒤 마지막 필드를 소유한 목록까지 다시 찾는다.
     // 중간 소유자는 앞 구조체의 필드이므로 저장형을 그 필드 타입으로 정한다. 저장소 추론이 상수 필드 번호로 정하는 것과 같다.
-    SlotType owner = ar.m_coreTypedIR ? DeclaredSlotStorage(funs, target._iVar) : SlotType();
+    SlotType owner = DeclaredSlotStorage(funs, target._iVar);
     for (std::size_t i = 0; i + 1 < storage.fields.size(); ++i)
     {
         SlotType field;
         if (owner.kind != SlotKind::Boxed)
         {
-            const NeoCore::TypeDesc& type = ar.m_coreTypedIR->types.Get(owner.typeId);
+            const NeoCore::TypeDesc& type = ar.m_coreTypedIR.types.Get(owner.typeId);
             if (type.kind == NeoCore::TypeKind::Struct && static_cast<std::size_t>(storage.fields[i]) < type.fields.size())
-                field = CoreStorageType(ar.m_coreTypedIR->types, type.fields[static_cast<std::size_t>(storage.fields[i])].type);
+                field = CoreStorageType(ar.m_coreTypedIR.types, type.fields[static_cast<std::size_t>(storage.fields[i])].type);
         }
         const int value = funs._cur->AllocLocalTempVar(field);
         funs._cur->Push_OP(ar, NOP_CLT_READ, target._iVar,
@@ -3725,7 +3357,7 @@ static SOperand ReadCoreIRStorage(const NeoCore::IRNode& node, const SOperand& t
     if (!node.storage.fields.empty())
     {
         // 읽는 값은 이 노드의 값이다. 아래 명령 선택도 같은 타입을 쓴다.
-        const int value = funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
+        const int value = funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR.types, node.typeId));
         const int key = funs.AddStaticInt(static_cast<NS_INT>(node.storage.fields.back()));
         const OperationCode op = node.type == NeoCore::IRValueType::Int ? OP_LIST_I64_LOAD :
             node.type == NeoCore::IRValueType::Float ? OP_LIST_F64_LOAD :
@@ -3736,7 +3368,7 @@ static SOperand ReadCoreIRStorage(const NeoCore::IRNode& node, const SOperand& t
     }
     if (node.storage.kind != NeoCore::IRStorageKind::Cell) return target;
     // 셀에서 꺼낸 값이 이 노드의 값이다.
-    const SlotType cellValue = CoreStorageType(ar.m_coreTypedIR->types, node.typeId);
+    const SlotType cellValue = CoreStorageType(ar.m_coreTypedIR.types, node.typeId);
     return EmitCoreAggregate("cellget", &target, 0, ar, funs, node.source.line, &cellValue);
 }
 
@@ -3779,7 +3411,7 @@ static bool TryEmitScalarRow(const NeoCore::IRNode& node, const SOperand& receiv
     using NeoCore::IRValueType;
     if (node.storage.fields.size() != 1 || key.IsNumericLiteral() ||
         key._iVar <= 0 || key._iVar >= COMPILE_STATIC_VAR_BEGIN) return false;
-    const auto& ir = *ar.m_coreTypedIR;
+    const auto& ir = ar.m_coreTypedIR;
     const auto listType = ir.Node(node.inputs[node.inputs.size() - 2]).typeId;
     const auto& list = ir.types.Get(listType);
     if (list.kind != NeoCore::TypeKind::List || ir.types.Get(list.element).kind != NeoCore::TypeKind::Struct)
@@ -3830,7 +3462,7 @@ static bool TryEmitScalarRow(const NeoCore::IRNode& node, const SOperand& receiv
 static void ResolveIndexedOwner(const NeoCore::IRNode& node, const SOperand& receiver, const SOperand& key,
     SOperand& target, CArchiveRdWC& ar, SFunctions& funs)
 {
-    const auto& ir = *ar.m_coreTypedIR;
+    const auto& ir = ar.m_coreTypedIR;
     const auto& container = ir.types.Get(ir.Node(node.inputs[node.inputs.size() - 2]).typeId);
     const bool map = container.kind == NeoCore::TypeKind::Map;
     target = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, map ? container.value : container.element)));
@@ -3855,12 +3487,12 @@ static bool IsCoreNullLiteral(const NeoCore::IRNode& node)
 // 저장형을 모르므로 Boxed 이고, 받는 슬롯이나 호출 계획이 정한다.
 static bool CoreNullInput(CArchiveRdWC& ar, std::size_t input, SlotType& storage)
 {
-    const NeoCore::IRNode* node = &ar.m_coreTypedIR->Node(input);
+    const NeoCore::IRNode* node = &ar.m_coreTypedIR.Node(input);
     storage = SlotType();
     if (node->op == NeoCore::IROp::NullableConvert && node->inputs.size() == 1)
     {
-        storage = CoreStorageType(ar.m_coreTypedIR->types, node->typeId);
-        node = &ar.m_coreTypedIR->Node(node->inputs[0]);
+        storage = CoreStorageType(ar.m_coreTypedIR.types, node->typeId);
+        node = &ar.m_coreTypedIR.Node(node->inputs[0]);
     }
     return IsCoreNullLiteral(*node);
 }
@@ -3937,10 +3569,8 @@ static bool EmitCoreIRCall(const NeoCore::IRNode& node, const std::string& name,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int destination = INVALID_ERROR_PARSEJOB,
     SFunctionInfo* known = nullptr)
 {
-    if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && !ar._allowGlobalInitLogic)
-    { SetParserCompileError(ar, PCE_GLOBAL_CALL_NOT_ALLOWED); return false; }
     SFunctionInfo* function = known ? known : funs.FindFun(name);
-    if (!function || function->_funType == FUNT_BUILT_IN || function->ArgumentCount() != node.inputs.size())
+    if (!function || function->ArgumentCount() != node.inputs.size())
     { SetCompileError(ar, "unresolved or inconsistent typed IR function '%s'", name.c_str()); return false; }
     const std::size_t count = node.inputs.size();
     // 몸통이 전역 RETURN 하나인 함수의 인자 없는 호출은 호출 창 없이 그 전역을 복사한다.
@@ -3948,7 +3578,7 @@ static bool EmitCoreIRCall(const NeoCore::IRNode& node, const std::string& name,
     {
         const bool directCopy = !ar._debug && destination != INVALID_ERROR_PARSEJOB &&
             ((destination > 0 && destination < COMPILE_LOCALTMP_VAR_BEGIN) || destination <= COMPILE_GLOBAL_VAR_BEGIN);
-        result = SOperand(directCopy ? destination : funs._cur->AllocLocalTempVar(CoreCallResultStorage(ar.m_coreTypedIR->types, node.typeId)));
+        result = SOperand(directCopy ? destination : funs._cur->AllocLocalTempVar(CoreCallResultStorage(ar.m_coreTypedIR.types, node.typeId)));
         funs._cur->Push_OP2(ar, NOP_MOV, result._iVar, function->_globalGetterSlot, false, node.source.line);
         return true;
     }
@@ -3956,7 +3586,7 @@ static bool EmitCoreIRCall(const NeoCore::IRNode& node, const std::string& name,
     // 일반 변수의 최종 대입만 직접 반환한다. 디버그에서는 복귀와 대입 사이의 중단 위치를 유지한다.
     const bool direct = !ar._debug && destination != INVALID_ERROR_PARSEJOB &&
         ((destination > 0 && destination < COMPILE_LOCALTMP_VAR_BEGIN) || destination <= COMPILE_GLOBAL_VAR_BEGIN);
-    result = SOperand(direct ? destination : funs._cur->AllocLocalTempVar(CoreCallResultStorage(ar.m_coreTypedIR->types, node.typeId)));
+    result = SOperand(direct ? destination : funs._cur->AllocLocalTempVar(CoreCallResultStorage(ar.m_coreTypedIR.types, node.typeId)));
     funs._cur->Push_Call(ar, function->_funID, result._iVar, node.source.line);
     return true;
 }
@@ -3987,7 +3617,7 @@ static bool CanFuseRowList(const NeoCore::IRNode& node, const NeoCore::IRNode& f
     const CArchiveRdWC& ar, const SFunctions& funs)
 {
     using NeoCore::IROp;
-    const auto& ir = *ar.m_coreTypedIR;
+    const auto& ir = ar.m_coreTypedIR;
     if (field.op != IROp::LoadStorage || field.storage.kind != NeoCore::IRStorageKind::IndexedElement ||
         field.storage.fields.size() != 1 || field.storage.fields[0] > UCHAR_MAX || !ir.types.IsNumeric(node.typeId) ||
         (ar._debug && field.source.line != node.source.line) || funs._rowListAccesses.size() > SHRT_MAX)
@@ -4006,7 +3636,7 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
     using NeoCore::IROp;
     const bool write = node.op == IROp::CollectionWrite;
     const std::size_t receiverIndex = write ? 1 : 0;
-    const NeoCore::TypeDesc& owner = ar.m_coreTypedIR->types.Get(ar.m_coreTypedIR->Node(node.inputs[receiverIndex]).typeId);
+    const NeoCore::TypeDesc& owner = ar.m_coreTypedIR.types.Get(ar.m_coreTypedIR.Node(node.inputs[receiverIndex]).typeId);
     SOperand value, receiver, key;
     if (write)
     {
@@ -4015,7 +3645,7 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
         const int effects = (*ar.m_coreIREffects)[node.inputs[1]] | (*ar.m_coreIREffects)[node.inputs[2]];
         if (NeedsSnapshot(funs, value, effects)) SnapshotValue(value, ar, funs);
     }
-    const auto& ir = *ar.m_coreTypedIR;
+    const auto& ir = ar.m_coreTypedIR;
     const auto& field = ir.Node(node.inputs[receiverIndex]);
     if (owner.kind == NeoCore::TypeKind::List && CanFuseRowList(node, field, ir.Node(node.inputs.back()), ar, funs))
     {
@@ -4044,13 +3674,13 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
     const OperationCode read = CoreIRCollectionOp(owner, node.type, false);
     if (!write)
     {
-        const int target = destination != INVALID_ERROR_PARSEJOB ? destination : funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
+        const int target = destination != INVALID_ERROR_PARSEJOB ? destination : funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR.types, node.typeId));
         funs._cur->Push_OP(ar, read, target, receiver._iVar, key.ReadSlot(funs), node.source.line);
         result = SOperand(target); return true;
     }
     if (node.text != "=")
     {
-        const int old = funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
+        const int old = funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR.types, node.typeId));
         funs._cur->Push_OP(ar, read, old, receiver._iVar, key.ReadSlot(funs), node.source.line);
         IROp operation = node.text == "+=" ? IROp::Add : node.text == "-=" ? IROp::Subtract :
             node.text == "*=" ? IROp::Multiply : node.text == "/=" ? IROp::Divide : node.text == "%=" ? IROp::Remainder :
@@ -4063,7 +3693,7 @@ static bool EmitCoreIRCollection(const NeoCore::IRNode& node, SOperand& result,
     PushSlotOperands(ar, funs, CoreIRCollectionOp(owner, node.type, true), receiver._iVar, key, value, node.source.line);
     if (!node.discardResult && owner.kind == NeoCore::TypeKind::Array32 && node.type == NeoCore::IRValueType::Float)
     {
-        const int stored = funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
+        const int stored = funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR.types, node.typeId));
         funs._cur->Push_OP(ar, read, stored, receiver._iVar, key.ReadSlot(funs), node.source.line);
         value = SOperand(stored);
     }
@@ -4226,28 +3856,21 @@ static bool EmitCoreLegacySource(const NeoCore::IRNode& node, SOperand& result,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
     // 아직 이관하지 않은 호출·선택자는 이 잎의 차례에서만 실행 코드를 만든다. 인자를 먼저 모으면 오류 순서가 바뀐다.
-    CArchiveRdWC fragment;
+    CArchiveRdWC fragment(ar.m_coreTypedIR);
     const std::string source = node.legacySource + ";";
     CheckCompileRange("typed IR fragment bytes", static_cast<int64_t>(source.size()), 0, INT_MAX - 1);
     if (!ToArchiveRdWC(source.data(), static_cast<int>(source.size()), fragment))
     { SetCompileError(ar, "invalid typed IR fragment encoding"); return false; }
-    fragment._allowGlobalInitLogic = ar._allowGlobalInitLogic;
     fragment._debug = ar._debug;
     fragment._parserDepth = ar._parserDepth;
     fragment.m_sSourceName = ar.m_sSourceName;
-    fragment.m_sModuleName = ar.m_sModuleName;
     fragment.m_iFileSeq = ar.m_iFileSeq;
-    fragment.m_pDebugSourceFiles = ar.m_pDebugSourceFiles;
     // 조각의 줄은 부모 소스의 줄이다(아래에서 커서를 옮긴다). 같은 줄 표를 쓴다.
     fragment.m_pDebugLines = ar.m_pDebugLines;
     fragment.m_iDebugLineCount = ar.m_iDebugLineCount;
-    fragment.m_pDefines = ar.m_pDefines;
     // 부모는 이 조각의 파싱이 끝날 때까지 살아 있고 상수 표도 변경되지 않는다.
     fragment.m_pScriptDefineParent = &ar;
-    fragment.m_pGlobalSymbols = ar.m_pGlobalSymbols;
-    fragment.m_pLoader = ar.m_pLoader;
     fragment.m_coreIntrinsicPrefix = ar.m_coreIntrinsicPrefix;
-    fragment.m_coreTypedIR = ar.m_coreTypedIR;
     fragment.m_coreExpectedType = node.typeId;
     fragment.m_coreFragmentCall = node.legacyCall;
     fragment.m_coreFragmentMap = node.legacyMap;
@@ -4272,7 +3895,7 @@ static bool EmitCoreLegacySource(const NeoCore::IRNode& node, SOperand& result,
         GetToken(fragment, trailing) == TK_NONE && fragment.m_sErrorString.empty();
     // 반환이 없는 API 호출문은 결과 슬롯을 값으로 쓰지 않는다.
     if (valid && node.type != NeoCore::IRValueType::Void)
-    { result._storage = CoreStorageType(ar.m_coreTypedIR->types, node.typeId); MaterializeValue(result, fragment, funs); }
+    { result._storage = CoreStorageType(ar.m_coreTypedIR.types, node.typeId); MaterializeValue(result, fragment, funs); }
     ar.CopyErrorFrom(fragment);
     if (!valid && ar.m_sErrorString.empty()) SetCompileError(ar, "invalid typed IR expression fragment");
     return valid;
@@ -4303,7 +3926,7 @@ static bool EmitCoreIRApiCall(const NeoCore::IRNode& node, SOperand& result,
 {
     // 호출은 프런트엔드가 서명으로 검사한 표기 그대로 컴파일한다. 인자 평가·호출 창·결과 처리는 다른 API 호출과 같다.
     if (!EmitCoreLegacySource(node, result, ar, funs, vars)) return false;
-    const auto& types = ar.m_coreTypedIR->types;
+    const auto& types = ar.m_coreTypedIR.types;
     // 방금 낸 호출의 계획에 Out 슬롯을 표시한다. 중첩 호출의 계획은 인자 평가 중에 먼저 만들어지므로
     // 마지막 계획이 이 호출의 것이다. 내장 API 와 호스트 API 가 같은 표시를 쓴다.
     if (funs._cur->_calls.empty()) { SetCompileError(ar, "API call with output arguments has no call plan"); return false; }
@@ -4355,7 +3978,7 @@ static bool EmitCoreIRApiCall(const NeoCore::IRNode& node, SOperand& result,
 static bool EmitCoreIRHostCall(const NeoCore::IRNode& node, SOperand& result,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
-    const auto& ir = *ar.m_coreTypedIR;
+    const auto& ir = ar.m_coreTypedIR;
     const auto& signature = ir.nativeCalls[node.functionIndex];
     SOperand target(FindReadableVar(funs, vars, signature.backendName));
     if (target.IsInvalidValue() || target.IsNone())
@@ -4384,7 +4007,7 @@ static bool EmitCoreIRBuiltinCall(const NeoCore::IRNode& node, SOperand& result,
     }
     if (!EmitCoreCallArguments(node, method ? 1 : 0, nullptr, ar, funs, vars)) return false;
     const int key = funs.AddStaticString(api.key);
-    result = SOperand(funs._cur->AllocLocalTempVar(CoreCallResultStorage(ar.m_coreTypedIR->types, node.typeId)));
+    result = SOperand(funs._cur->AllocLocalTempVar(CoreCallResultStorage(ar.m_coreTypedIR.types, node.typeId)));
     if (method)
     {
         funs._cur->Push_CallPtr(ar, receiver._iVar, key, static_cast<int>(node.inputs.size() - 1), false, node.source.line);
@@ -4398,7 +4021,7 @@ static bool EmitCoreIRConcat(const NeoCore::IRNode& node, SOperand& result,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
     using NeoCore::IROp;
-    const auto& ir = *ar.m_coreTypedIR;
+    const auto& ir = ar.m_coreTypedIR;
     // 앞의 연결을 끝낸 뒤 다음 항을 평가한다. 뒤 항의 호출·대입이 앞 문자열을 바꾸어도 처음 값을 쓴다.
     for (std::size_t i = 0; i < node.inputs.size(); ++i)
     {
@@ -4427,7 +4050,7 @@ static bool EmitCoreIRListLiteral(const NeoCore::IRNode& node, SOperand& result,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
     // 원소 식이 대입 목적지를 다시 읽을 수 있다. 별도 목록에 왼쪽부터 저장한 뒤 결과를 넘긴다.
-    result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId)));
+    result = SOperand(funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR.types, node.typeId)));
     funs._cur->Push_CollectionAlloc(ar, OP_LIST_ALLOC, result._iVar, static_cast<int>(node.inputs.size()), node.source.line);
     for (std::size_t i = 0; i < node.inputs.size(); ++i)
     {
@@ -4469,7 +4092,7 @@ static bool EmitCoreIRConditional(const NeoCore::IRNode& node, SOperand& result,
     // 호출자가 준 목적지가 있으면 결과를 거기에 바로 둔다. 가지의 값은 자기 임시에서 다 계산한 뒤 마지막에
     // 옮기고 실행되는 가지는 하나뿐이므로, 가지가 목적지의 옛 값을 읽어도 순서가 바뀌지 않는다. 없으면 새 임시를 쓴다.
     const int selected = destination != INVALID_ERROR_PARSEJOB ? destination
-        : funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR->types, node.typeId));
+        : funs._cur->AllocLocalTempVar(CoreStorageType(ar.m_coreTypedIR.types, node.typeId));
     SJumpValue endJump;
     int writers[2] = { -1, -1 };
     for (std::size_t branch = 1; branch < 3; ++branch)
@@ -4517,7 +4140,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
 {
     using NeoCore::IROp;
     ParserDepthGuard depth(ar);
-    const NeoCore::IRNode& node = ar.m_coreTypedIR->Node(index);
+    const NeoCore::IRNode& node = ar.m_coreTypedIR.Node(index);
     if (node.op >= IROp::LoadStorage && node.op <= IROp::PostDecrement)
         return EmitCoreIRStorage(node, result, ar, funs, vars, destination);
     switch (node.op)
@@ -4534,12 +4157,12 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         SetCompileError(ar, "unresolved typed IR symbol '%s'", node.backendName.c_str()); return false;
     case IROp::LegacyExpression:
         if (IsCoreNullLiteral(node))
-            return EmitCoreNull(destination, node.source.line, CoreStorageType(ar.m_coreTypedIR->types, node.typeId), result, ar, funs);
+            return EmitCoreNull(destination, node.source.line, CoreStorageType(ar.m_coreTypedIR.types, node.typeId), result, ar, funs);
         return EmitCoreLegacySource(node, result, ar, funs, vars);
     case IROp::ApiCall:
         return EmitCoreIRApiCall(node, result, ar, funs, vars);
     case IROp::ScriptCall:
-        return EmitCoreIRCall(node, ar.m_coreTypedIR->functions[node.functionIndex].backendName, result, ar, funs, vars, destination,
+        return EmitCoreIRCall(node, ar.m_coreTypedIR.functions[node.functionIndex].backendName, result, ar, funs, vars, destination,
             node.functionIndex < funs._irFunctions.size() ? funs._irFunctions[node.functionIndex] : nullptr);
     case IROp::NullableConvert:
     {
@@ -4553,14 +4176,6 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         return EmitCoreIRNode(node.inputs[0], result, ar, funs, vars, destination);
     case IROp::CopyStruct:
         return EmitCoreIRCall(node, node.backendName, result, ar, funs, vars);
-    case IROp::MapRead:
-    {
-        SOperand arguments[2];
-        if (!EmitCoreIRIndexedInputs(node, 0, arguments[0], arguments[1], ar, funs, vars)) return false;
-        const bool stringKey = ar.m_coreTypedIR->Node(node.inputs[1]).type == NeoCore::IRValueType::String;
-        result = EmitCoreAggregate(stringKey ? "msread" : "miread", arguments, 0, ar, funs, node.source.line);
-        return true;
-    }
     case IROp::HostCall:
         return EmitCoreIRHostCall(node, result, ar, funs, vars);
     case IROp::BuiltinCall:
@@ -4571,7 +4186,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     case IROp::ListLiteral:
         return EmitCoreIRListLiteral(node, result, ar, funs, vars);
     case IROp::NullLiteral:
-        return EmitCoreNull(destination, node.source.line, CoreStorageType(ar.m_coreTypedIR->types, node.typeId), result, ar, funs);
+        return EmitCoreNull(destination, node.source.line, CoreStorageType(ar.m_coreTypedIR.types, node.typeId), result, ar, funs);
     case IROp::StringLiteral:
         result = SOperand(funs.AddStaticString(node.text)); return true;
     case IROp::Conditional:
@@ -4582,7 +4197,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
     }
 
     SOperand operands[2];
-    const auto& ir = *ar.m_coreTypedIR;
+    const auto& ir = ar.m_coreTypedIR;
     const bool equality = node.op == IROp::Equal || node.op == IROp::NotEqual;
     if (equality && IsCoreNullLiteral(ir.Node(node.inputs[0])) && IsCoreNullLiteral(ir.Node(node.inputs[1])))
     {
@@ -4645,7 +4260,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         funs._cur->Push_OP2(ar, NOP_LOG_NOT, result._iVar, operands[0].ReadSlot(funs), false, node.source.line);
         return true;
     }
-    const auto inputType = ar.m_coreTypedIR->Node(node.inputs[0]).type;
+    const auto inputType = ar.m_coreTypedIR.Node(node.inputs[0]).type;
     if ((node.op == IROp::Equal || node.op == IROp::NotEqual) &&
         inputType != NeoCore::IRValueType::Int && inputType != NeoCore::IRValueType::Float)
     {
@@ -4678,8 +4293,8 @@ static bool EmitCoreIRNode(std::size_t index, SOperand& result,
     ar.m_expressionIndex = index;
     if (!EmitCoreIRNodeImpl(index, result, ar, funs, vars, destination)) return false;
     ar.m_expressionIndex = parent;
-    result._storage = CoreStorageType(ar.m_coreTypedIR->types,
-        ar.m_coreTypedIR->Node(index).typeId);
+    result._storage = CoreStorageType(ar.m_coreTypedIR.types,
+        ar.m_coreTypedIR.Node(index).typeId);
     if (IsTempVar(result._iVar)) funs._cur->SetStorage(result._iVar, result._storage);
     return true;
 }
@@ -4705,7 +4320,7 @@ static bool ParseCoreIRIndex(const std::string& name, const std::string& prefix,
 static bool ParseCoreIR(SOperand& result, const std::string& name,
     CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
-    const NeoCore::TypedIR& ir = *ar.m_coreTypedIR;
+    const NeoCore::TypedIR& ir = ar.m_coreTypedIR;
     std::size_t index;
     return ParseCoreIRIndex(name, ir.prefix, ir.NodeCount(), index, ar) &&
         EmitCoreIRNode(index, result, ar, funs, vars);
@@ -4713,7 +4328,7 @@ static bool ParseCoreIR(SOperand& result, const std::string& name,
 
 static bool ParseCoreIRReturn(const std::string& name, CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
-    const NeoCore::TypedIR& ir = *ar.m_coreTypedIR;
+    const NeoCore::TypedIR& ir = ar.m_coreTypedIR;
     std::size_t index;
     if (!ParseCoreIRIndex(name, ir.returnPrefix, ir.returns.size(), index, ar)) return false;
     const NeoCore::IRReturn& statement = ir.returns[index];
@@ -4746,87 +4361,50 @@ bool ParseString(SOperand& operand, TK_TYPE tkTypePre, CArchiveRdWC& ar, SFuncti
 		return false;
 	}
 
-	// 타입 IR·내장 식 표식은 아래에서 변수 조회 결과와 무관하게 표식으로 처리된다. 표식마다 모든 스코프와
-	// 모듈 표를 찾지 않도록 먼저 가려낸다.
+	// 타입 IR과 내장 식 표식은 변수 스코프를 검색하지 않는다.
 	const bool coreMarker =
-		(ar.m_coreTypedIR && ((!ar.m_coreTypedIR->prefix.empty() &&
-			tk1.compare(0, ar.m_coreTypedIR->prefix.size(), ar.m_coreTypedIR->prefix) == 0) ||
-			(!ar.m_coreTypedIR->returnPrefix.empty() &&
-			tk1.compare(0, ar.m_coreTypedIR->returnPrefix.size(), ar.m_coreTypedIR->returnPrefix) == 0))) ||
+		(!ar.m_coreTypedIR.prefix.empty() &&
+			tk1.compare(0, ar.m_coreTypedIR.prefix.size(), ar.m_coreTypedIR.prefix) == 0) ||
+		(!ar.m_coreTypedIR.returnPrefix.empty() &&
+			tk1.compare(0, ar.m_coreTypedIR.returnPrefix.size(), ar.m_coreTypedIR.returnPrefix) == 0) ||
 		(!ar.m_coreIntrinsicPrefix.empty() &&
 			tk1.compare(0, ar.m_coreIntrinsicPrefix.size(), ar.m_coreIntrinsicPrefix) == 0);
 	const int lexicalSlot = coreMarker ? -1 : FindReadableVar(funs, vars, tk1);
-	SFunctionLayer* pOtherModule = nullptr;
-	std::string moduleName;
-	auto it = coreMarker ? funs._curModule->_defModules.end() : funs._curModule->_defModules.find(tk1);
-	if (lexicalSlot == -1 && it != funs._curModule->_defModules.end())
-	{
-		moduleName = tk1;
-		if (!ReadModuleMember(ar, tk2))
-			return false;
-		tk1 = tk2;
-		pOtherModule = (*it).second;
-	}
-
 	SOperand value;
 	std::string coreApiKey;
-	if (pOtherModule == nullptr)
-		value._iVar = lexicalSlot;
-	else
-	{
-		const auto constant = pOtherModule->_exportedConsts.values.find(tk1);
-		if (constant != pOtherModule->_exportedConsts.values.end()
-			&& !MakeConstOperand(constant->second, value, ar, funs))
-			return false;
-		// public var 는 전역 슬롯 그대로라 뒤의 선택자 · 대입 · 증감이 자기 모듈 변수와 똑같이 붙는다.
-		if (value.IsInvalidValue())
-			value._iVar = FindPublicModuleVar(vars, pOtherModule, tk1);
-	}
-    if (pOtherModule == nullptr && ar.m_coreTypedIR && !ar.m_coreTypedIR->returnPrefix.empty() &&
-        tk1.compare(0, ar.m_coreTypedIR->returnPrefix.size(), ar.m_coreTypedIR->returnPrefix) == 0)
+	value._iVar = lexicalSlot;
+    if (!ar.m_coreTypedIR.returnPrefix.empty() &&
+        tk1.compare(0, ar.m_coreTypedIR.returnPrefix.size(), ar.m_coreTypedIR.returnPrefix) == 0)
     { SetCompileError(ar, "typed IR return marker is only valid in a return statement"); return false; }
-	if (pOtherModule == nullptr && ar.m_coreTypedIR && !ar.m_coreTypedIR->prefix.empty() &&
-        tk1.compare(0, ar.m_coreTypedIR->prefix.size(), ar.m_coreTypedIR->prefix) == 0)
+	if (!ar.m_coreTypedIR.prefix.empty() &&
+        tk1.compare(0, ar.m_coreTypedIR.prefix.size(), ar.m_coreTypedIR.prefix) == 0)
     {
         if (!ParseCoreIR(value, tk1, ar, funs, vars)) return false;
     }
-    else if (pOtherModule == nullptr && !ar.m_coreIntrinsicPrefix.empty() &&
+    else if (!ar.m_coreIntrinsicPrefix.empty() &&
         tk1.compare(0, ar.m_coreIntrinsicPrefix.size(), ar.m_coreIntrinsicPrefix) == 0)
 	{
         if (!ParseCoreTypedIntrinsic(value, tk1, ar, funs, vars)) return false;
 	}
 	else if (value.IsInvalidValue())
 	{
-		SFunctionInfo* pFun = pOtherModule == nullptr ? funs.FindFun(tk1) : funs.FindFun(tk1, pOtherModule);
-		// 다른 모듈의 함수는 public 인 것만 보인다(내장 모듈은 전부). export 는 호스트용이라 모듈에는 안 보인다.
-		if (pFun != NULL && pOtherModule != nullptr && !pOtherModule->_blBuiltInModule && !pFun->_blPublic)
-			pFun = NULL;
+		SFunctionInfo* pFun = funs.FindFun(tk1);
 		if (pFun != NULL)
 		{
-			if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && false == ar._allowGlobalInitLogic)
-			{
-				SetParserCompileError(ar, PCE_GLOBAL_CALL_NOT_ALLOWED);
-				return false;
-			}
 			tkType2 = GetToken(ar, tk2);
 			ar.PushToken(tkType2, tk2);
 			if (tkType2 == TK_L_SMALL)
 			{
-				if (!ParseFunCall(value, TK_NONE, pFun, ar, funs, vars))
+				if (!ParseFunCall(value, pFun, ar, funs, vars))
 					return false;
 			}
 			else
 			{
 				// 호출하지 않은 함수 이름은 컴파일 전용 함수 참조로 유지한다.
-                if (pOtherModule != nullptr && pOtherModule->_blBuiltInModule)
-                {
-                    SetCompileError(ar, "native function '%s.%s' must be called directly", moduleName.c_str(), tk1.c_str());
-                    return false;
-                }
 				value = SOperand(pFun->_funID, INVALID_ERROR_PARSEJOB, Data_Fun);
 			}
 		}
-		else if (pOtherModule == nullptr && CoreApiFunctionKey(tk1, coreApiKey))
+		else if (CoreApiFunctionKey(tk1, coreApiKey))
 		{
 			tkType2 = GetToken(ar, tk2);
 			if (tkType2 != TK_L_SMALL)
@@ -4836,16 +4414,11 @@ bool ParseString(SOperand& operand, TK_TYPE tkTypePre, CArchiveRdWC& ar, SFuncti
 			}
 			value = SOperand(-1, funs.AddStaticString(coreApiKey));
 			ar.PushToken(tkType2, tk2);
-			if (!ParseFunCall(value, TK_NONE, NULL, ar, funs, vars))
+			if (!ParseFunCall(value, NULL, ar, funs, vars))
 				return false;
 		}
 		else
 		{
-			if (pOtherModule != nullptr)
-			{
-				SetParserCompileError(ar, PCE_MODULE_MEMBER, moduleName.c_str(), tk1.c_str());
-				return false;
-			}
 			// 숫자 리터럴의 부호와 즉값 최적화는 기존 숫자 파서에서 처리한다.
 			return ParseNum(operand, tkTypePre, tk1, ar, funs, vars);
 		}
@@ -4855,11 +4428,8 @@ bool ParseString(SOperand& operand, TK_TYPE tkTypePre, CArchiveRdWC& ar, SFuncti
 		return false;
 	if (tkTypePre == TK_MINUS)
 	{
-		// -L()[i], -S().len() 의 부호는 호출 결과가 아니라 최종 선택자 결과에 한 번만 적용한다.
-		MaterializeValue(value, ar, funs);
-		const int negated = IsTempVar(value._iVar) ? value._iVar : funs._cur->AllocLocalTempVar();
-		funs._cur->Push_OP2(ar, RejectLegacyArithmetic(ar), negated, value._iVar, false);
-		value = SOperand(negated);
+		SetCompileError(ar, "numeric expressions require typed IR");
+		return false;
 	}
 	operand = value;
 	return true;
@@ -4876,19 +4446,6 @@ static bool ParseUnaryOperand(SOperand& operand, TK_TYPE prefix, CArchiveRdWC& a
     if (type == TK_PLUS || type == TK_MINUS || type == TK_NOT || type == TK_LOGIC_NOT)
     {
         if (!ParseUnaryOperand(operand, type, ar, funs, vars)) return false;
-    }
-    else if (type == TK_PLUS2 || type == TK_MINUS2)
-    {
-        if (!ParseUnaryOperand(operand, TK_PLUS, ar, funs, vars)) return false;
-        if (operand.IsFun() || operand._readOnly || (!operand.IsArray() &&
-            (IsTempVar(operand._iVar) || IsCompileConstant(operand._iVar))))
-        {
-            SetParserCompileError(ar, PCE_INVALID_INCREMENT_TARGET, token.c_str());
-            return false;
-        }
-        if (operand.IsArray())
-            WriteElement(operand, RejectLegacyArithmetic(ar), funs.AddStaticInt(1), ar, funs);
-        else funs._cur->Push_OP1(ar, RejectLegacyArithmetic(ar), operand._iVar);
     }
     else if (type == TK_L_SMALL)
     {
@@ -4924,25 +4481,6 @@ static bool ParseUnaryOperand(SOperand& operand, TK_TYPE prefix, CArchiveRdWC& a
         appliedSign = prefix == TK_MINUS && type == TK_STRING && !token.empty() && token[0] >= '0' && token[0] <= '9';
         if (!ParseString(operand, appliedSign ? TK_MINUS : TK_NONE, ar, funs, vars)) return false;
     }
-    // Postfix mutation binds more tightly than the leading unary operator.
-    const TK_TYPE next = GetToken(ar, token);
-    if (next == TK_PLUS2 || next == TK_MINUS2)
-    {
-        if (operand.IsFun() || operand._readOnly || (!operand.IsArray() &&
-            (IsTempVar(operand._iVar) || IsCompileConstant(operand._iVar))))
-        {
-            SetParserCompileError(ar, PCE_INVALID_INCREMENT_TARGET, token.c_str());
-            return false;
-        }
-        const int old = funs._cur->AllocLocalTempVar();
-        ReadElement(operand, old, ar, funs);
-        if (operand.IsArray())
-            WriteElement(operand, RejectLegacyArithmetic(ar), funs.AddStaticInt(1), ar, funs);
-        else
-            funs._cur->Push_OP1(ar, RejectLegacyArithmetic(ar), operand._iVar);
-        operand = SOperand(old);
-    }
-    else ar.PushToken(next, token);
     if (operand.IsInvalidValue())
     {
         SetParserCompileError(ar, PCE_EXPECTED_EXPRESSION);
@@ -4966,14 +4504,13 @@ static bool ParseUnaryOperand(SOperand& operand, TK_TYPE prefix, CArchiveRdWC& a
             }
         }
     }
-    const int result = funs._cur->AllocLocalTempVar();
-    if (prefix == TK_NOT)
+    if (prefix != TK_LOGIC_NOT)
     {
-        SetCompileError(ar, "bitwise expressions require typed IR");
+        SetCompileError(ar, "numeric expressions require typed IR");
         return false;
     }
-    else
-        funs._cur->Push_OP2(ar, prefix == TK_MINUS ? RejectLegacyArithmetic(ar) : NOP_LOG_NOT, result, operand.ReadSlot(funs), false);
+    const int result = funs._cur->AllocLocalTempVar();
+    funs._cur->Push_OP2(ar, NOP_LOG_NOT, result, operand.ReadSlot(funs), false);
     operand = SOperand(result);
     return true;
 }
@@ -5003,7 +4540,7 @@ bool ParseToType(int& iResultStack, TK_TYPE tkTypePre, CArchiveRdWC& ar, SFuncti
 
 	int iPriority = 0;
 	const OperationCode conversion = TokenToOP(tkTypePre, iPriority);
-	int iTempOffset3 = funs._cur->AllocLocalTempVar(LegacyResultStorage(ar, conversion));
+	int iTempOffset3 = funs._cur->AllocLocalTempVar(OperationResultStorage(ar, conversion));
 	funs._cur->Push_ToType(ar, conversion, iTempOffset3, operand.ReadSlot(funs));
 	iResultStack = iTempOffset3;
 	return true;
@@ -5108,10 +4645,10 @@ struct EffectScanner
             {
             case TK_STRING:
                 // IR 표식 뒤에는 원문에서 보이지 않는 대입이나 호스트 호출이 있을 수 있다.
-                if (ar.m_coreTypedIR && !ar.m_coreTypedIR->prefix.empty() &&
-                    st._tk.compare(0, ar.m_coreTypedIR->prefix.size(), ar.m_coreTypedIR->prefix) == 0)
+                if (!ar.m_coreTypedIR.prefix.empty() &&
+                    st._tk.compare(0, ar.m_coreTypedIR.prefix.size(), ar.m_coreTypedIR.prefix) == 0)
                 {
-                    Add(CoreIRReferenceEffects(ar, st._tk.substr(ar.m_coreTypedIR->prefix.size())));
+                    Add(CoreIRReferenceEffects(ar, st._tk.substr(ar.m_coreTypedIR.prefix.size())));
                     prev = EP_IRREF; continue;
                 }
                 prev = EP_IDENT; continue;
@@ -5218,12 +4755,12 @@ struct EffectScanner
                 prev = EP_NONE; continue;
             }
             if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' || c >= 0x80 ||
-                (c == '$' && ar.m_coreTypedIR))
+                c == '$')
             {
                 bool irReference = false;
-                if (ar.m_coreTypedIR && !ar.m_coreTypedIR->prefix.empty())
+                if (!ar.m_coreTypedIR.prefix.empty())
                 {
-                    const std::string& prefix = ar.m_coreTypedIR->prefix;
+                    const std::string& prefix = ar.m_coreTypedIR.prefix;
                     bool matches = true;
                     for (std::size_t i = 0; i < prefix.size(); ++i)
                         if (Peek(static_cast<int>(i)) != static_cast<unsigned char>(prefix[i])) { matches = false; break; }
@@ -5355,16 +4892,6 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 
 		SOperand& a = operands[iFindOffset];
 		auto b = operands[iFindOffset + 1];
-
-		// 양쪽이 숫자 리터럴이면 여기서 계산해 버린다(런타임 연산이 통째로 사라진다).
-		// 결과 리터럴이 다시 피연산자가 되므로 (2 + 3) * 4 처럼 중첩된 식도 끝까지 접힌다.
-		if (TryFoldLiteralBinOp(a, TokenBinaryOp(operatorToken), b))
-		{
-			operands[iFindOffset] = a;
-			RemoveAt<SOperand>(operands, iFindOffset + 1);
-			continue;
-		}
-
         if (op == NOP_NONE)
         {
             SetCompileError(ar, "numeric expressions require typed IR");
@@ -5408,7 +4935,7 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 				RemoveAt<SOperand>(operands, iFindOffset + 1);
 				continue;
 			}
-			const int iTempOffset2 = funs._cur->AllocLocalTempVar(LegacyResultStorage(ar, op));
+			const int iTempOffset2 = funs._cur->AllocLocalTempVar(OperationResultStorage(ar, op));
 			const int leftSlot = a.ReadSlot(funs);
 			funs._cur->Push_OP(ar, op, iTempOffset2, leftSlot, b.ReadSlot(funs));
 			operands[iFindOffset] = iTempOffset2;
@@ -5444,10 +4971,10 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 				SetParserCompileError(ar, PCE_UNEXPECTED_GLOBAL_BLOCK_END);
 				return TK_NONE;
 			}
-            if (ar.m_coreTypedIR && !ar.m_coreTypedIR->returnPrefix.empty())
+            if (!ar.m_coreTypedIR.returnPrefix.empty())
             {
                 tkType2 = GetToken(ar, tk2);
-                if (tkType2 == TK_STRING && tk2.compare(0, ar.m_coreTypedIR->returnPrefix.size(), ar.m_coreTypedIR->returnPrefix) == 0)
+                if (tkType2 == TK_STRING && tk2.compare(0, ar.m_coreTypedIR.returnPrefix.size(), ar.m_coreTypedIR.returnPrefix) == 0)
                 {
                     if (!ParseCoreIRReturn(tk2, ar, funs, vars)) return TK_NONE;
                     r = TK_SEMICOLON;
@@ -5467,7 +4994,7 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 				MaterializeValue(iTempOffset, ar, funs);
 				funs._cur->Push_RETURN(ar, iTempOffset.ReadSlot(funs));
 			}
-			else 
+			else
 				funs._cur->Push_RETURN(ar, 0);
 			r = TK_SEMICOLON;
 			blEnd = true;
@@ -5597,7 +5124,7 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 		{
 			SOperand iTempVar;
 			// `x = null`은 null 피연산자로 받아 대입 대상을 직접 비운다. 대상이 원소이면 대상의 저장형으로 임시를 만든다.
-			if (ar.m_coreTypedIR && tkType1 == TK_EQUAL && !operands.empty() && !operands.back().IsFun() && PeekLoneNull(ar))
+			if (tkType1 == TK_EQUAL && !operands.empty() && !operands.back().IsFun() && PeekLoneNull(ar))
 			{
 				funs._nullStorage = operands.back().IsArray() ? operands.back()._storage : CopyTempStorage(funs, operands.back());
 				funs._nullDeferred = true;
@@ -5651,7 +5178,7 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 			// 값을 받는 쪽이 자기 슬롯을 직접 비운다. 임시도 명령도 만들지 않는다. 값을 버리는 문장 `null;`(스크립트
 			// 호스트 구현 등록문이 이 형태로 온다)도 낼 코드가 없다.
 			if (funs._nullDeferred ||
-				(ar.m_coreTypedIR && !bReqReturn && operands.empty() && operators.empty() && PeekStatementEnd(ar)))
+				(!bReqReturn && operands.empty() && operators.empty() && PeekStatementEnd(ar)))
 			{
 				if (!funs._nullDeferred) funs._nullStorage = SlotType();
 				funs._nullDeferred = false;
@@ -5665,7 +5192,7 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 				// `x == null`의 null 임시는 비교하는 값과 같은 저장형이다. 비교 연산자를 쌓을 때 우선순위가 높은 앞 연산을
 				// 이미 끝냈으므로 마지막 피연산자가 곧 비교의 왼쪽 값이고, 저장소 추론도 두 피연산자를 같은 종류로 둔다.
 				SlotType nullStorage;
-				if (ar.m_coreTypedIR && !operators.empty() && !operands.empty() &&
+				if (!operators.empty() && !operands.empty() &&
 					(operators.back() == TK_EQUAL_EQ || operators.back() == TK_EQUAL_NOT) && !operands.back().IsFun())
 					nullStorage = operands.back().IsArray() ? operands.back()._storage : CopyTempStorage(funs, operands.back());
 				iTempOffset._iVar = funs._cur->AllocLocalTempVar(nullStorage);
@@ -5694,74 +5221,10 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 			operands.push_back(iTempOffset);
 			blApperOperator = true;
 			break;
-		case TK_PLUS2: // ++
-		case TK_MINUS2: // --
-			if (blApperOperator == false)
-			{	// 전위
-				SOperand a;
-				if (false == ParseString(a, TK_NONE, ar, funs, vars))
-				{
-					return TK_NONE;
-				}
-				if (a.IsFun() || a._readOnly || IsCompileConstant(a._iVar))
-				{	// 상수 풀(리터럴/const) 증감 불가
-					SetParserCompileError(ar, PCE_INVALID_INCREMENT_TARGET, tk1.c_str());
-					return TK_NONE;
-				}
-				if (a.IsArray())
-				{
-					const int one = funs.AddStaticInt(1);
-					WriteElement(a, RejectLegacyArithmetic(ar), one, ar, funs);
-					const int value = funs._cur->AllocLocalTempVar();
-					ReadElement(a, value, ar, funs);
-					a = SOperand(value);
-				}
-				else
-				{
-					funs._cur->Push_OP1(ar, RejectLegacyArithmetic(ar), a._iVar);
-				}
-
-				operands.push_back(a);
-				blApperOperator = true;
-			}
-			else
-			{	// 후위
-				SOperand& a = operands[operands.size() - 1];
-				if (a.IsFun() || a._readOnly || (a.IsArray() == false && IsTempVar(a._iVar)))
-				{
-					SetParserCompileError(ar, PCE_TEMP_VAR_UNSUPPORTED, tk1.c_str());
-					return TK_NONE;
-				}
-				if (IsCompileConstant(a._iVar))
-				{	// 상수 풀(리터럴/const) 증감 불가
-					SetParserCompileError(ar, PCE_INVALID_INCREMENT_TARGET, tk1.c_str());
-					return TK_NONE;
-				}
-				int iTempOffset2;
-				if (a.IsArray())
-				{
-					if (bReqReturn)
-					{
-						iTempOffset2 = funs._cur->AllocLocalTempVar();
-						ReadElement(a, iTempOffset2, ar, funs);
-					}
-					const int one = funs.AddStaticInt(1);
-					WriteElement(a, RejectLegacyArithmetic(ar), one, ar, funs);
-				}
-				else
-				{
-					if (bReqReturn)
-					{
-						iTempOffset2 = funs._cur->AllocLocalTempVar();
-						funs._cur->Push_OP2(ar, NOP_MOV, iTempOffset2, a._iVar, false);
-					}
-					funs._cur->Push_OP1(ar, RejectLegacyArithmetic(ar), a._iVar);
-				}
-
-				if (bReqReturn)
-					a = SOperand(iTempOffset2);
-			}
-			break;
+		case TK_PLUS2:
+		case TK_MINUS2:
+			SetCompileError(ar, "increment and decrement require typed IR");
+			return TK_NONE;
 		case TK_FUN: // FUNT_ANONYMOUS ?
 		{
 			int r = ParseFunctionBase(ar, funs, vars, "", FUNT_ANONYMOUS);
@@ -5774,7 +5237,7 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 			blApperOperator = true;
 			break;
 		}
-		case TK_YIELD: // 
+		case TK_YIELD: //
 		{
 			if(operands.empty() == false || operators.empty() == false)
 			{
@@ -6157,7 +5620,7 @@ TK_TYPE ParseShortCircuitLogic(bool bReqReturn, SOperand& sResultStack, CArchive
 		return endToken;
 	}
 
-	const int result = funs._cur->AllocLocalTempVar(LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Bool));
+	const int result = funs._cur->AllocLocalTempVar(PrimitiveStorage(ar, NeoCore::TypeKind::Bool));
 	const int trueValue = funs.AddStaticBool(true);
 	const int falseValue = funs.AddStaticBool(false);
 	const int truePos = funs._cur->_code->Count();
@@ -6225,16 +5688,9 @@ OperationCode ConvertCheckOPToOptimizeInv(OperationCode n)
 }
 
 
-// .nc의 시작·끝·증분은 이미 int다. 타입 IR 없이 백엔드를 직접 쓸 때만
-// 원본 슬롯의 타입을 유지한 채 기존 int 변환 명령으로 반복 슬롯에 쓴다.
+// 시작값과 끝값, 증분은 이미 int로 확인했다.
 static void PushRangeBound(CArchiveRdWC& ar, SFunctions& funs, int slot, SOperand& value)
 {
-	if (!ar.m_coreTypedIR)
-	{
-		MaterializeValue(value, ar, funs);
-		funs._cur->Push_OP2(ar, NOP_TOINT, slot, value.ReadSlot(funs), false);
-		return;
-	}
 	if (value.IsFun()) MaterializeValue(value, ar, funs);
 	if (value._iArrayIndex == INVALID_ERROR_PARSEJOB)
 		funs._cur->Push_OP2(ar, NOP_MOV, slot, value.ReadSlot(funs), false);
@@ -6244,11 +5700,6 @@ static void PushRangeBound(CArchiveRdWC& ar, SFunctions& funs, int slot, SOperan
 bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
     ParserDepthGuard depth(ar);
-	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && false == ar._allowGlobalInitLogic)
-	{
-		SetParserCompileError(ar, PCE_LOGIC_NOT_ALLOWED_GLOBAL, "for");
-		return false;
-	}
 
 	std::string tk1;
 	TK_TYPE tkType1;
@@ -6286,7 +5737,7 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		run.count = 4;
 		run.form = SFunctionInfo::LocalRun::For;
 		run.types[0] = funs.FindDeclaredStorage(tk1).type;
-		run.types[1] = run.types[2] = run.types[3] = LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Int);
+		run.types[1] = run.types[2] = run.types[3] = PrimitiveStorage(ar, NeoCore::TypeKind::Int);
 		ReserveLoopLocals(funs, run, run.types[0].kind != SlotKind::Boxed && run.types[1].kind != SlotKind::Boxed);
 	}
 	int iKey = AddLocalVarName(ar, funs, vars, false, false, tk1);
@@ -6440,11 +5891,6 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
     ParserDepthGuard depth(ar);
-	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && false == ar._allowGlobalInitLogic)
-	{
-		SetParserCompileError(ar, PCE_LOGIC_NOT_ALLOWED_GLOBAL, "foreach");
-		return false;
-	}
 
 	std::string tk1;
 	TK_TYPE tkType1;
@@ -6554,7 +6000,7 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		run.types[0] = funs.FindDeclaredStorage(keyName).type;
 		if (bTwoVar) run.types[1] = funs.FindDeclaredStorage(valueName).type;
 		run.types[2].kind = SlotKind::Iterator;
-		run.types[3] = LegacyPrimitiveStorage(ar, NeoCore::TypeKind::Int);
+		run.types[3] = PrimitiveStorage(ar, NeoCore::TypeKind::Int);
 		run.source = source;
 		ReserveLoopLocals(funs, run, source.kind != SlotKind::Boxed && run.types[0].kind != SlotKind::Boxed &&
 			(!bTwoVar || run.types[1].kind != SlotKind::Boxed) && run.types[3].kind != SlotKind::Boxed);
@@ -6665,11 +6111,6 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
     ParserDepthGuard depth(ar);
-	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && false == ar._allowGlobalInitLogic)
-	{
-		SetParserCompileError(ar, PCE_LOGIC_NOT_ALLOWED_GLOBAL, "while");
-		return false;
-	}
 
 	std::string tk1;
 	TK_TYPE tkType1;
@@ -6770,11 +6211,6 @@ bool ParseWhile(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysReturns, std::vector<SJumpValue>* pContinueJumps = NULL)
 {
     ParserDepthGuard depth(ar);
-	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && false == ar._allowGlobalInitLogic)
-	{
-		SetParserCompileError(ar, PCE_LOGIC_NOT_ALLOWED_GLOBAL, "if");
-		return false;
-	}
 	if(alwaysReturns) *alwaysReturns = false;
 
 	std::string tk1;
@@ -6989,7 +6425,7 @@ bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport,
     }
     SOperand value;
     // `var x = null;`은 null 피연산자로 받아 선언하는 변수를 직접 비운다.
-    if (ar.m_coreTypedIR && PeekLoneNull(ar))
+    if (PeekLoneNull(ar))
     {
         funs._nullStorage = funs.FindDeclaredStorage(name).type;
         funs._nullDeferred = true;
@@ -7017,8 +6453,7 @@ bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport,
 }
 
 // ---------------- 스크립트 const (컴파일타임 상수 선언) ----------------
-// const NAME = <상수 표현식>;  →  모듈-로컬 define 으로 등록되어 이후 토큰 치환.
-// 표현식은 컴파일 타임에 평가 (리터럴, 기존 define/const, 산술/비트 연산, 괄호).
+// 상수식은 프런트엔드가 평가한다. 여기서는 출력된 리터럴과 부호만 읽는다.
 struct SConstValue
 {
 	NeoCompileDefineTokenType type = NEO_DEFINE_TOKEN_NULL;
@@ -7026,32 +6461,20 @@ struct SConstValue
 	double f = 0;
 	std::string s;
 
-	bool IsNum() const { return type == NEO_DEFINE_TOKEN_INT || type == NEO_DEFINE_TOKEN_FLOAT; }
-	double Num() const { return type == NEO_DEFINE_TOKEN_INT ? (double)i : f; }
 };
 
-static bool ParseConstExpr(SConstValue& out, int minPrec, CArchiveRdWC& ar, SFunctions& funs);
-
-static bool ParseConstPrimary(SConstValue& out, CArchiveRdWC& ar, SFunctions& funs, bool allowMinMagnitude = false)
+static bool ParseConstantLiteral(SConstValue& out, CArchiveRdWC& ar)
 {
-	ParserDepthGuard depth(ar);
 	std::string tk;
 	TK_TYPE tkType = GetToken(ar, tk);
-	if (tkType == TK_STRING)
+	const bool negative = tkType == TK_MINUS;
+	if (negative)
 	{
-		const auto module = funs._curModule->_defModules.find(tk);
-		if (module != funs._curModule->_defModules.end())
+		tkType = GetToken(ar, tk);
+		if (tkType != TK_STRING)
 		{
-			const std::string alias = tk;
-			if (!ReadModuleMember(ar, tk)) return false;
-			const auto& values = module->second->_exportedConsts.values;
-			const auto constant = values.find(tk);
-			if (constant == values.end())
-			{
-				SetParserCompileError(ar, PCE_MODULE_CONST, alias.c_str(), tk.c_str());
-				return false;
-			}
-			tkType = CompileDefineTokenToToken(constant->second, tk);
+			SetParserCompileError(ar, PCE_CONST_INVALID_VALUE, tk.c_str());
+			return false;
 		}
 	}
 
@@ -7060,7 +6483,7 @@ static bool ParseConstPrimary(SConstValue& out, CArchiveRdWC& ar, SFunctions& fu
 	case TK_STRING:
 	{
 		ParsedNumber num;
-		if (false == StringToNumber(num, tk.c_str(), allowMinMagnitude))
+		if (false == StringToNumber(num, tk.c_str(), negative))
 		{
 			// define/const 로 치환되지 않은 식별자 → 컴파일 타임 상수가 아님
 			if (!tk.empty() && tk[0] >= '0' && tk[0] <= '9')
@@ -7086,49 +6509,13 @@ static bool ParseConstPrimary(SConstValue& out, CArchiveRdWC& ar, SFunctions& fu
 			fval += num2;
 			isFloat = true;
 		}
-		if (isFloat) { out.type = NEO_DEFINE_TOKEN_FLOAT; out.f = fval; }
-		else         { out.type = NEO_DEFINE_TOKEN_INT;   out.i = num.intValue; } // 정수 리터럴의 64비트 값을 보존한다.
+		if (isFloat) { out.type = NEO_DEFINE_TOKEN_FLOAT; out.f = negative ? -fval : fval; }
+		else         { out.type = NEO_DEFINE_TOKEN_INT;   out.i = negative ? NegateParsedInteger(num.intValue) : num.intValue; } // 정수 리터럴의 64비트 값을 보존한다.
 		return true;
 	}
 	case TK_TRUE:  out.type = NEO_DEFINE_TOKEN_TRUE;  return true;
 	case TK_FALSE: out.type = NEO_DEFINE_TOKEN_FALSE; return true;
 	case TK_NULL:  out.type = NEO_DEFINE_TOKEN_NULL;  return true;
-	case TK_PLUS:
-		if (false == ParseConstPrimary(out, ar, funs))
-			return false;
-		if (false == out.IsNum())
-		{
-			SetParserCompileError(ar, PCE_CONST_INVALID_OP, "+");
-			return false;
-		}
-		return true;
-	case TK_MINUS:
-		if (false == ParseConstPrimary(out, ar, funs, true))
-			return false;
-		if (out.type == NEO_DEFINE_TOKEN_INT) { out.i = NegateParsedInteger(out.i); return true; }
-		if (out.type == NEO_DEFINE_TOKEN_FLOAT) { out.f = -out.f; return true; }
-		SetParserCompileError(ar, PCE_CONST_INVALID_OP, "-");
-		return false;
-	case TK_NOT: // ~
-		if (false == ParseConstPrimary(out, ar, funs))
-			return false;
-		if (out.type != NEO_DEFINE_TOKEN_INT)
-		{
-			SetParserCompileError(ar, PCE_CONST_INVALID_OP, "~");
-			return false;
-		}
-		out.i = ~out.i;
-		return true;
-	case TK_L_SMALL:
-		if (false == ParseConstExpr(out, 0, ar, funs))
-			return false;
-		tkType = GetToken(ar, tk);
-		if (tkType != TK_R_SMALL)
-		{
-			SetParserCompileError(ar, PCE_EXPECTED_RIGHT_PAREN);
-			return false;
-		}
-		return true;
 	case TK_QUOTE2:
 	case TK_QUOTE1:
 		if (false == GetQuotationString(ar, out.s, tkType == TK_QUOTE2 ? '"' : '\''))
@@ -7148,135 +6535,21 @@ static bool ParseConstPrimary(SConstValue& out, CArchiveRdWC& ar, SFunctions& fu
 	}
 }
 
-static int ConstBinOpPrec(TK_TYPE t)
-{
-	switch (t)
-	{
-	case TK_PLUS: case TK_MINUS: return 5;
-	case TK_MUL: case TK_DIV: case TK_PERCENT: return 6;
-	case TK_XOR: return 2;
-	case TK_LSHIFT: case TK_RSHIFT: return 4;
-	case TK_AND: return 3;
-	case TK_OR: return 1;
-	default: return 0;
-	}
-}
-
-static bool EvalConstBinOp(SConstValue& a, TK_TYPE op, const SConstValue& b, CArchiveRdWC& ar)
-{
-	if (false == a.IsNum() || false == b.IsNum())
-	{
-		SetParserCompileError(ar, PCE_CONST_INVALID_OP, GetTokenString(op).c_str());
-		return false;
-	}
-	bool bothInt = (a.type == NEO_DEFINE_TOKEN_INT && b.type == NEO_DEFINE_TOKEN_INT);
-	switch (op)
-	{
-	case TK_PLUS:
-	case TK_MINUS:
-	case TK_MUL:
-		if (bothInt)
-			a.i = (op == TK_PLUS) ? (NeoIntAdd(a.i, b.i)) : (op == TK_MINUS) ? (NeoIntSub(a.i, b.i)) : (NeoIntMul(a.i, b.i));
-		else
-		{
-			double x = a.Num(), y = b.Num();
-			a.type = NEO_DEFINE_TOKEN_FLOAT;
-			a.f = (op == TK_PLUS) ? (x + y) : (op == TK_MINUS) ? (x - y) : (x * y);
-		}
-		return true;
-	case TK_DIV:
-	case TK_PERCENT:
-		if (op == TK_PERCENT && !bothInt)
-		{
-			SetParserCompileError(ar, PCE_CONST_INVALID_OP, GetTokenString(op).c_str());
-			return false;
-		}
-		if ((bothInt && b.i == 0) || (false == bothInt && b.Num() == 0))
-		{
-			SetParserCompileError(ar, PCE_CONST_DIV_ZERO);
-			return false;
-		}
-		if (bothInt)
-		{
-			if (a.i == NS_INT_MIN && b.i == -1)
-			{
-				SetParserCompileError(ar, PCE_CONST_DIV_OVERFLOW);
-				return false;
-			}
-			a.i = (op == TK_DIV) ? (a.i / b.i) : (a.i % b.i);
-		}
-		else
-		{
-			double x = a.Num(), y = b.Num();
-			a.type = NEO_DEFINE_TOKEN_FLOAT;
-			a.f = x / y;
-		}
-		return true;
-	case TK_XOR: case TK_LSHIFT: case TK_RSHIFT: case TK_AND: case TK_OR:
-		if (false == bothInt)
-		{
-			SetParserCompileError(ar, PCE_CONST_INVALID_OP, GetTokenString(op).c_str());
-			return false;
-		}
-		if ((op == TK_LSHIFT || op == TK_RSHIFT) && static_cast<NS_UINT>(b.i) >= 64)
-		{
-			SetParserCompileError(ar, PCE_CONST_SHIFT_RANGE);
-			return false;
-		}
-		switch (op)
-		{
-		case TK_XOR:    a.i ^= b.i;  break;
-		case TK_LSHIFT: a.i = NeoShiftLeft(a.i, b.i); break;
-		case TK_RSHIFT: a.i = NeoShiftRight(a.i, b.i); break;
-		case TK_AND:    a.i &= b.i;  break;
-		default:        a.i |= b.i;  break;
-		}
-		return true;
-	default:
-		SetParserCompileError(ar, PCE_CONST_INVALID_OP, GetTokenString(op).c_str());
-		return false;
-	}
-}
-
-static bool ParseConstExpr(SConstValue& out, int minPrec, CArchiveRdWC& ar, SFunctions& funs)
-{
-	if (false == ParseConstPrimary(out, ar, funs))
-		return false;
-
-	while (true)
-	{
-		std::string tk;
-		TK_TYPE tkType = GetToken(ar, tk);
-		int prec = ConstBinOpPrec(tkType);
-		if (prec == 0 || prec < minPrec)
-		{
-			ar.PushToken(tkType, tk); // 종결자(';', ')')는 호출자가 소비
-			return true;
-		}
-		SConstValue rhs;
-		if (false == ParseConstExpr(rhs, prec + 1, ar, funs))
-			return false;
-		if (false == EvalConstBinOp(out, tkType, rhs, ar))
-			return false;
-	}
-}
-
-bool ParseConstDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool exported /* public const: 다른 모듈에 보임 */)
+static bool ParseConstDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
 	std::string name, tk;
 	TK_TYPE tkType;
 
 	tkType = GetRawToken(ar, name); // Keep the declaration name for duplicate checks.
 
-	if (tkType != TK_STRING || false == AbleBackendName(ar, name))
+	if (tkType != TK_STRING || false == AbleBackendName(name))
 	{
 		SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "const name", name.c_str());
 		return false;
 	}
 	if (ar.FindScriptDefine(name) != nullptr ||
-		(ar.m_pDefines != nullptr && ar.m_pDefines->values.find(name) != ar.m_pDefines->values.end()) ||
 		vars.FindVar(name) != -1 ||
-		funs.FindFun(name) != NULL || funs._curModule->_defModules.count(name) != 0)
+		funs.FindFun(name) != NULL)
 	{
 		SetParserCompileError(ar, PCE_CONST_DUPLICATE, name.c_str());
 		return false;
@@ -7290,7 +6563,7 @@ bool ParseConstDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool exporte
 	}
 
 	SConstValue v;
-	if (false == ParseConstExpr(v, 0, ar, funs))
+	if (false == ParseConstantLiteral(v, ar))
 		return false;
 
 	tkType = GetToken(ar, tk);
@@ -7332,8 +6605,7 @@ bool ParseConstDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool exporte
 	case NEO_DEFINE_TOKEN_FALSE: d.type = NEO_DEFINE_TOKEN_FALSE; d.text = "false"; break;
 	default:                     d.type = NEO_DEFINE_TOKEN_NULL;  d.text = "null";  break;
 	}
-	ar.m_sScriptDefines.values[name] = d;
-	if (exported) funs._curModule->_exportedConsts.values[name] = d;
+	ar.m_sScriptDefines[name] = d;
 	return true;
 }
 bool ParseSleep(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
@@ -7449,7 +6721,7 @@ bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysRe
 			while (true)   // <const> [, <const>]* ':'
 			{
 				SConstValue cv;
-				if (false == ParseConstExpr(cv, 0, ar, funs))
+				if (false == ParseConstantLiteral(cv, ar))
 					return false;
 
 				SSwitchCaseCompile kc;
@@ -7655,7 +6927,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 				SetParserCompileError(ar, PCE_EXPORT_CONST);
 				return false;
 			}
-			if (false == ParseConstDef(ar, funs, vars, blPublic))
+			if (false == ParseConstDef(ar, funs, vars))
 				return false;
 			break;
 		case TK_BREAK:
@@ -7689,7 +6961,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 			}
 			break;
 		case TK_IMPORT:
-			if (ParseImport(ar, funs, vars) == false)
+			if (ParseImport(ar, funs) == false)
 				return false;
 			break;
 		case TK_EXPORT:
@@ -7710,7 +6982,7 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 			break;
 		case TK_FUN:
 			tkType2 = GetToken(ar, tk2);
-			if (false == AbleBackendName(ar, tk2))
+			if (false == AbleBackendName(tk2))
 			{
 				SetParserCompileError(ar, PCE_INVALID_FUNCTION_NAME, tk2.c_str());
 				return false;
@@ -7719,11 +6991,6 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 			{
 				if (-1 == ParseFunctionBase(ar, funs, vars, tk2, funType))
 					return false;
-				if (blPublic)
-				{
-					SFunctionInfo* pPublic = funs.FindFun(tk2);
-					if (pPublic != NULL) pPublic->_blPublic = true;
-				}
 			}
 			else
 			{
@@ -8163,7 +7430,7 @@ bool ParseFunction(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string&
 	SFunctionInfo* pF = funs.FindFun(fname);
 	if(pF == nullptr)
 	{
-        if (ar.m_coreTypedIR && funType != FUNT_ANONYMOUS)
+        if (funType != FUNT_ANONYMOUS)
         { SetCompileError(ar, "missing typed function declaration for '%s'", fname.c_str()); return false; }
 		int funID = funs.GetFunCountAll();
 		CheckCompileRange("function id", funID, 0, NeoCore::MaxScriptFunctions);
@@ -8177,7 +7444,6 @@ bool ParseFunction(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string&
 
 		pF = funs.NewFun(fname, funs._cur->_code, funs._cur->_pDebugData);
 		pF->_funType = funType;
-		pF->_moduleName = ar.m_sModuleName;
 
 		pF->_funID = funID;
 		funs._funIDs[pF->_funID] = pF;
@@ -8191,14 +7457,14 @@ bool ParseFunction(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string&
 		}
 		pF->_args.clear();
 	}
-    if (funType == FUNT_ANONYMOUS && ar.m_coreTypedIR && funs._cur)
+    if (funType == FUNT_ANONYMOUS && funs._cur)
     {
-        const NeoCore::TypeDesc& signature = ar.m_coreTypedIR->types.Get(funs._cur->_returnStorage.typeId);
+        const NeoCore::TypeDesc& signature = ar.m_coreTypedIR.types.Get(funs._cur->_returnStorage.typeId);
         if (signature.kind == NeoCore::TypeKind::Function)
         {
-            pF->_returnStorage = CoreStorageType(ar.m_coreTypedIR->types, signature.returnType);
+            pF->_returnStorage = CoreStorageType(ar.m_coreTypedIR.types, signature.returnType);
             for (NeoCore::TypeId parameter : signature.parameters)
-                pF->_parameterStorage.push_back(CoreStorageType(ar.m_coreTypedIR->types, parameter));
+                pF->_parameterStorage.push_back(CoreStorageType(ar.m_coreTypedIR.types, parameter));
         }
     }
 	pF->_bodyParsed = true;
@@ -8212,7 +7478,7 @@ bool ParseFunction(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string&
 	pCurLayer->_function = pF;
 	if (false == ParseFunctionArg(ar, funs, pCurLayer))
 		return false;
-    if (ar.m_coreTypedIR && funType != FUNT_ANONYMOUS && pF->_args.size() != pF->_parameterStorage.size())
+    if (funType != FUNT_ANONYMOUS && pF->_args.size() != pF->_parameterStorage.size())
     { SetCompileError(ar, "argument count differs from typed signature for '%s'", fname.c_str()); return false; }
 
 	tkType1 = GetToken(ar, tk1);
@@ -8281,74 +7547,41 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 		SetCompileError(ar, g_sParserCompileErrors[PCE_VM_NOT_INITIALIZED]);
 		return false;
 	}
-//	ar.m_sTokenQueue.clear();
 
 	SVars	vars;
-	SFunctions funs;
-	funs._typedIR = ar.m_coreTypedIR;
+	SFunctions funs(ar.m_coreTypedIR);
 	funs._globalStorage = &vars._globalStorage;
-	if (ar.m_coreTypedIR)
 	{
-        for (const std::string& name : ar.m_coreTypedIR->nativeGlobals)
+        for (const std::string& name : ar.m_coreTypedIR.nativeGlobals)
         {
             SlotType native; native.kind = SlotKind::Native;
             funs._declaredStorage.emplace(name, native);
         }
-        const auto& symbols = ar.m_coreTypedIR->storageSymbols;
+        const auto& symbols = ar.m_coreTypedIR.storageSymbols;
         vars.irSlots.resize(symbols.size() + 1);
         for (std::size_t i = 0; i < symbols.size(); ++i)
         {
             const auto& symbol = symbols[i];
-			SlotType storage = CoreStorageType(ar.m_coreTypedIR->types, symbol.type);
+			SlotType storage = CoreStorageType(ar.m_coreTypedIR.types, symbol.type);
 			if (symbol.boxed) storage.kind = symbol.parameter ? SlotKind::Boxed : SlotKind::List;
 			if (symbol.ownerFunction.empty()) funs._declaredStorage.emplace(symbol.backendName, DeclaredStorage(storage, i + 1));
 			else funs._helperStorage[symbol.ownerFunction].emplace(symbol.backendName, storage);
 		}
 	}
 
-	funs._curModule = funs.NewLayer();
-
 	funs._cur = funs.NewFun(GLOBAL_INIT_FUN_NAME, &funs._codeTemp, ar._debug ? &funs.m_sDebugTemp : nullptr);
-/*	funs._cur->_funID = 0;
-	funs._cur->_name = GLOBAL_INIT_FUN_NAME;
-	funs._cur->_code = &funs._codeTemp;
-	if (ar._debug)
-		funs._cur->_pDebugData = &funs.m_sDebugTemp;
-	else
-		funs._cur->_pDebugData = NULL;
-	funs._cur->Clear();*/
-
 	SLayerVar* pCurLayer = AddVarsFunction(vars);
 	pCurLayer->_function = funs._cur;
 
-//	funs.AddStaticString("system");
-
-	// 호스트가 넘긴 네이티브 전역 심볼을 본문 파싱 전에 사전 선언한다.
-	// (기존 preCompileHeader "export var X;" 텍스트 주입을 구조화 테이블로 대체)
-	if (ar.m_pGlobalSymbols && ar.m_pGlobalSymbols->symbols)
+	for (const auto& name : ar.m_coreTypedIR.nativeGlobals)
 	{
-		for (int i = 0; i < ar.m_pGlobalSymbols->count; i++)
-		{
-			const NeoGlobalSymbol& sym = ar.m_pGlobalSymbols->symbols[i];
-			if (sym.name == nullptr || sym.name[0] == 0)
-				continue;
-            // 이 테이블의 선언은 런타임에 등록한 네이티브 호출 객체다.
-            if (funs.FindDeclaredStorage(sym.name).type.kind == SlotKind::Boxed)
-            {
-                SlotType native; native.kind = SlotKind::Native;
-                funs._declaredStorage.emplace(sym.name, native);
-            }
-			if (-1 == AddLocalVarName(ar, funs, vars, sym.exported, false, sym.name, true))
-				return false; // 중복/예약어 등은 AddLocalVarName 이 에러 세팅
-			vars._hostGlobals.insert(sym.name);
-		}
+		if (AddLocalVarName(ar, funs, vars, true, false, name, true) == -1) return false;
+		vars._hostGlobals.insert(name);
 	}
 
-    bool r = true;
-    if (ar.m_coreTypedIR)
     {
         // 사용자 함수와 생성 도우미는 낮춘 소스와 같은 순서다. 익명 함수는 본문에서 번호를 받는다.
-        const auto& ir = *ar.m_coreTypedIR;
+        const auto& ir = ar.m_coreTypedIR;
         for (const auto& signature : ir.functions)
         {
             const int id = funs.GetFunCountAll();
@@ -8356,7 +7589,6 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
             auto* info = funs.NewFun(signature.backendName, funs._cur->_code, funs._cur->_pDebugData);
             if (!info) { SetParserCompileError(ar, PCE_DUPLICATE_FUNCTION, signature.backendName.c_str()); return false; }
             info->_funID = id;
-            info->_moduleName = ar.m_sModuleName;
             info->_returnStorage = CoreStorageType(ir.types, signature.returnType);
             for (auto type : signature.parameterTypes)
                 info->_parameterStorage.push_back(CoreStorageType(ir.types, type));
@@ -8364,17 +7596,16 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
             funs._irFunctions.push_back(info);
         }
     }
-    else r = CollectFunctionDeclarations(ar, funs);
-    r = r && ParseFunctionBody(ar, funs, vars);
-    if (r && ar.m_coreTypedIR)
-        for (const auto& signature : ar.m_coreTypedIR->functions)
+    const bool r = ParseFunctionBody(ar, funs, vars);
+    if (r)
+        for (const auto& signature : ar.m_coreTypedIR.functions)
             if (!funs.FindFun(signature.backendName)->_bodyParsed)
             { SetCompileError(ar, "missing body for typed function '%s'", signature.backendName.c_str()); return false; }
 	if (true == r)
 	{
 		funs._cur->_iCode_Size = funs._cur->_code->Count();
 
-        if (ar.m_coreTypedIR && ar.m_coreTypedIR->stream) ar.m_coreTypedIR->stream->Finish();
+        if (ar.m_coreTypedIR.stream) ar.m_coreTypedIR.stream->Finish();
 		FinalizeFunction(funs);
 		funs._codeTemp.Release();
 		std::vector<debug_info>().swap(funs.m_sDebugTemp);
@@ -8399,25 +7630,19 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 
 bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 {
-	//CNeoVM::InitLib();
+	if (!param.coreTypedIR)
+	{
+		arw.SetBufferOffset(0);
+		if (param.err) *param.err = "backend compilation requires typed IR";
+		if (param.diagnostic) *param.diagnostic = NeoCompileDiagnostic{};
+		return false;
+	}
 
-	CArchiveRdWC ar2;
-	ar2._allowGlobalInitLogic = param.allowGlobalInitLogic;
+	CArchiveRdWC ar2(*param.coreTypedIR);
 	ar2.m_coreIntrinsicPrefix = param.coreIntrinsicPrefix;
-	ar2.m_coreTypedIR = param.coreTypedIR;
-	ar2.m_sSourceName = !param.sourceName.empty() ? param.sourceName
-		: (param.debugSourcePath != nullptr ? param.debugSourcePath : "<script>");
+	ar2.m_sSourceName = param.sourceName.empty() ? "<script>" : param.sourceName;
 	if (param.diagnostic) *param.diagnostic = NeoCompileDiagnostic{};
 	ar2._debug = param.debug;
-	ar2.m_pDefines = param.defines;
-	ar2.m_pGlobalSymbols = param.globalSymbols;
-	ar2.m_pLoader = param.loader;                 // import 해석 loader(전역 g_NeoLoader 대체)
-	if (param.debugSourceFiles != nullptr)
-	{
-		param.debugSourceFiles->clear();
-		param.debugSourceFiles->push_back(param.debugSourcePath != nullptr ? param.debugSourcePath : "");
-		ar2.m_pDebugSourceFiles = param.debugSourceFiles;
-	}
 	ar2.m_pDebugLines = param.debugLines;
 	ar2.m_iDebugLineCount = param.debugLineCount;
 
@@ -8425,25 +7650,22 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 	try
 	{
 		std::vector<unsigned char> irEffects;
-		if (ar2.m_coreTypedIR)
+		CheckCompileRange("typed IR node count", static_cast<int64_t>(ar2.m_coreTypedIR.NodeCount()), 0, INT_MAX);
+		if (!CoreIRValidator(ar2, ar2.m_coreTypedIR, irEffects).Validate())
 		{
-			CheckCompileRange("typed IR node count", static_cast<int64_t>(ar2.m_coreTypedIR->NodeCount()), 0, INT_MAX);
-			if (!CoreIRValidator(ar2, *ar2.m_coreTypedIR, irEffects).Validate())
-			{
-				arw.SetBufferOffset(0);
-				if (param.err) *param.err = ar2.m_sErrorString;
-				if (param.diagnostic) *param.diagnostic = ar2.m_errorLocation;
-				return false;
-			}
-			ar2.m_coreIREffects = &irEffects;
+			arw.SetBufferOffset(0);
+			if (param.err) *param.err = ar2.m_sErrorString;
+			if (param.diagnostic) *param.diagnostic = ar2.m_errorLocation;
+			return false;
 		}
+		ar2.m_coreIREffects = &irEffects;
 		CheckCompileRange("source bytes", param.iLenSrc, 0, INT_MAX - 1);
 		if (!ToArchiveRdWC((const char*)param.pBufferSrc, param.iLenSrc, ar2))
 			SetCompileError(ar2, "Invalid script source encoding (expected UTF-8 or BOM-marked UTF-16)");
 		else
 		{
-			if (ar2.m_coreTypedIR && ar2.m_coreTypedIR->stream)
-				std::string().swap(ar2.m_coreTypedIR->stream->text);
+			if (ar2.m_coreTypedIR.stream)
+				std::string().swap(ar2.m_coreTypedIR.stream->text);
 			b = Parse(ar2, arw, param.putASM);
 		}
 	}
@@ -8463,9 +7685,8 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 
 	return b;
 }
-bool NeoVMSystem::Initialize(INeoLoader* loader)
+bool NeoVMSystem::Initialize()
 {
-	(void)loader;   // import loader 는 컴파일마다 NeoCompilerParam.loader 로 전달(전역 아님)
 	InitDefaultTokenString();
 	CNeoVM::InitLib();
 	g_bInitVM = true;

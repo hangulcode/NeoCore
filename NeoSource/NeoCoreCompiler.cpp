@@ -5495,13 +5495,6 @@ private:
             node.inputs.push_back(BuildValueIR(*expression.children[0]));
             node.inputs.push_back(BuildValueIR(*expression.children[1]));
         }
-        else if (expression.checkedMapRead && types_.IsNumeric(expression.type))
-        {
-            // 숫자 맵 읽기는 수신 맵·키·결과의 정적 타입과 원래 평가 순서를 IR에 남긴다.
-            node.op = IROp::MapRead;
-            node.inputs.push_back(BuildValueIR(*expression.children[0]));
-            node.inputs.push_back(BuildValueIR(*expression.children[1]));
-        }
         else if (ScalarIROp(expression, node.op))
         {
             const std::size_t first = expression.kind == ExprKind::Call ? 1 : 0;
@@ -5842,21 +5835,6 @@ private:
         return text;
     }
 
-    std::string RenderList(const Expr& expression) const
-    {
-        std::string text;
-        text = Lines(expression.begin, expression.token.begin) + "[";
-        std::size_t previous = expression.token.end;
-        for (std::size_t i = 0; i < expression.children.size(); ++i)
-        {
-            if (i) text += ",";
-            text += Lines(previous, expression.children[i]->begin) + RenderExpr(*expression.children[i]);
-            previous = expression.children[i]->end;
-        }
-        text += Lines(previous, expression.end) + "]";
-        return text;
-    }
-
     std::string RenderMap(const Expr& expression) const
     {
         std::string text;
@@ -5922,11 +5900,11 @@ private:
         case ExprKind::Call: text = RenderCall(expression); break;
         case ExprKind::Member: text = RenderMember(expression); break;
         case ExprKind::Index: text = RenderIndex(expression); break;
-        case ExprKind::List: text = RenderList(expression); break;
         case ExprKind::Map: text = RenderMap(expression); break;
         case ExprKind::Lambda: text = RenderLambda(expression); break;
+        case ExprKind::List:
         case ExprKind::Conditional:
-            // 삼항식은 분기 IR에서만 방출한다. 이전 식 잎에서 재진입해도 두 가지를 먼저 계산하지 않는다.
+            // 목록과 삼항식은 다른 식 안에서도 타입 IR로만 방출한다.
             text = result_.typedIR.prefix + std::to_string(BuildValueIR(expression)) + "()" + Lines(expression.begin, expression.end);
             return text;
         case ExprKind::DefaultArgument:
@@ -6655,43 +6633,6 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     return false;
 }
 
-void CollectEditorTokens(const std::string& input, std::vector<std::string>& words)
-{
-    words.clear();
-    std::string normalized;
-    const std::string& source = NormalizeScriptNewlines(input, normalized);
-    TokenTexts texts;
-    Lexer lexer(source, texts);
-    Token token;
-    try
-    {
-        while (lexer.Next(token, false))
-        {
-            if (token.kind == TokenKind::Identifier || token.kind == TokenKind::Symbol)
-                words.push_back(source.substr(token.begin, token.end - token.begin));
-            else words.emplace_back();
-        }
-    }
-    catch (const Diagnostic&) {} // 편집 중인 마지막 토큰이 미완성이어도 열린 호출은 남는다.
-}
-
-bool IsStaticIdentifierAt(const std::string& input, std::size_t offset)
-{
-    std::string normalized;
-    const std::string& source = NormalizeScriptNewlines(input, normalized);
-    TokenTexts texts;
-    Lexer lexer(source, texts);
-    Token token;
-    try
-    {
-        while (lexer.Next(token, false))
-            if (token.end > offset)
-                return token.begin == offset && token.kind == TokenKind::Identifier;
-    }
-    catch (const Diagnostic&) {}
-    return false;
-}
-
 static TypeId ReadEditorType(TypeRegistry& types, const std::string& text)
 {
     TokenTexts texts;
@@ -7311,12 +7252,5 @@ bool StaticEditorDocument::Analyze(std::size_t cursor, bool signatureHelp, Stati
     return true;
 }
 
-std::string FindStaticVariableType(const std::string& input, std::size_t cursor, const std::string& name)
-{
-    StaticEditorContext context;
-    if (!AnalyzeStaticEditor(input, cursor, {}, false, context)) return "";
-    const auto found = context.variables.find(name);
-    return found == context.variables.end() ? "" : found->second.type;
-}
 
 }

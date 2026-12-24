@@ -181,10 +181,10 @@ unsigned CNeoVMProgram::LogicalRowField(int pc, unsigned field) const
     return it != rowBindings.end() && it->pc == pc ? it->field : field;
 }
 
-bool RestoreProperty(SVMOperation& op, const CNeoVMProgram* program)
+bool RestoreRecordAccess(SVMOperation& op, const CNeoVMProgram* program)
 {
-    if (!program || static_cast<size_t>(op.n23) >= program->properties.size()) return false;
-    const auto& binding = program->properties[op.n23];
+    if (!program || static_cast<size_t>(op.n23) >= program->recordBindings.size()) return false;
+    const auto& binding = program->recordBindings[op.n23];
     op.n2 = binding.key;
     op.n3 = binding.target;
     op.SetCode(op.op);
@@ -526,7 +526,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		fun._entryOp = static_cast<int>(codeOffset / sizeof(SVMOperation));
 		ReadRequired(ar, fun._argsCount);
 		ReadRequired(ar, fun._localTempMax); ReadRequired(ar, fun._localVarCount); ReadRequired(ar, fun._funType);
-		if (fun._argsCount < 0 || fun._argsCount > NeoCore::MaxBackendArguments || fun._localTempMax < 0 || fun._localVarCount < 0 || fun._funType > FUNT_BUILT_IN ||
+		if (fun._argsCount < 0 || fun._argsCount > NeoCore::MaxBackendArguments || fun._localTempMax < 0 || fun._localVarCount < 0 || fun._funType > FUNT_ANONYMOUS ||
 			(int64_t)fun._argsCount + fun._localTempMax + fun._localVarCount + 1 > NeoCore::MaxFrameSlots)
 		{
 			SetLoadError(err, "Invalid function local counts");
@@ -1632,6 +1632,8 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
         if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV)
         {
             const bool local = (op.argFlag & L1) != 0;
+            if ((!local || op.n1 < fun._localAddCount) && matches(op.n1, local, VAR_FP_NATIVE))
+                return reject("Invalid native collection access");
             if ((!local || op.n1 < fun._localAddCount) && matches(op.n1, local, VAR_LIST) &&
                 !matches(op.n2, (op.argFlag & L2) != 0, VAR_INT))
                 return reject("Invalid list index type");
@@ -1827,9 +1829,9 @@ bool CNeoVMProgram::VerifyCode(const std::vector<std::vector<u8>>& policies, std
         for (const CallStoragePlan& plan : fun._calls) outgoing = (std::max)(outgoing, plan.cells.Size());
         fun._stackSlotCount = fun.frameCells + outgoing;
     }
-    for (std::size_t index = 0; index < properties.size(); ++index)
+    for (std::size_t index = 0; index < recordBindings.size(); ++index)
     {
-        PropertyBinding& binding = properties[index];
+        RecordBinding& binding = recordBindings[index];
         SVMOperation& op = code[binding.pc];
         binding.key = op.n2;
         binding.target = op.n3;
@@ -2100,7 +2102,7 @@ void CNeoVMProgram::PatchStorageOps(const SFunctionTable& fun)
                             if (offset <= USHRT_MAX)
                             {
                                 const auto type = record.fields[index];
-                                properties.push_back({i, op.n2, op.n3, type, PolicyOfType(type), static_cast<u16>(offset)});
+                                recordBindings.push_back({i, op.n2, op.n3, type, PolicyOfType(type), static_cast<u16>(offset)});
                                 path = AccessPath::Record;
                             }
                         }
@@ -2113,11 +2115,6 @@ void CNeoVMProgram::PatchStorageOps(const SFunctionTable& fun)
             {
                 const bool integer = op.op == NOP_CLT_MOV && SlotTypeOf(op.n3, (f & L3) != 0) == VAR_INT;
                 path = static_cast<AccessPath>(static_cast<unsigned>(integer ? AccessPath::XYInt : AccessPath::XY) + owner - VAR_VEC);
-            }
-            else if (owner == VAR_FP_NATIVE)
-            {
-                path = AccessPath::Property;
-                properties.push_back({i, op.n2, op.n3, SlotTypeOf(op.n3, (f & L3) != 0), StoragePolicy::Boxed, 0});
             }
             op.SetCode(MakeOperation(op.op, static_cast<unsigned>(path)));
             continue;

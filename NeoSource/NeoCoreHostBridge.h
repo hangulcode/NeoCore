@@ -1,5 +1,6 @@
 ﻿#pragma once
 #include "NeoCoreGC.h"
+#include "NeoCoreTypes.h"
 
 #include <atomic>
 #include <cstddef>

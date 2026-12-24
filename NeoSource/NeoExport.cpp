@@ -254,7 +254,7 @@ std::string GetFunctionName(SFunctions& funs, int nID)
 	if(it == funs._funIDs.end())
 		return "Error";
 
-	return it->second->GetFullName() + " arg:" + std::to_string(it->second->ArgumentCount());
+	return it->second->_name + " arg:" + std::to_string(it->second->ArgumentCount());
 }
 
 static SlotType ConstantStorage(const BoundaryValue& value)
@@ -762,7 +762,7 @@ void WriteFunLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SFuncti
 	const SNeoVMHeader& header, STempDebug& td)
 {
 	OutAsm("\n");
-	OutAsm(ANSI_COLOR_YELLOW "Fun - %s [T:%d ID:%d] arg:%d var:%d varTemp:%d" ANSI_RESET_ALL "\n", fi.GetFullName().c_str(), fi._funType, fi._funID, (int)fi._args.size(), fi._localVarCount, fi._localTempMax);
+	OutAsm(ANSI_COLOR_YELLOW "Fun - %s [T:%d ID:%d] arg:%d var:%d varTemp:%d" ANSI_RESET_ALL "\n", fi._name.c_str(), fi._funType, fi._funID, (int)fi._args.size(), fi._localVarCount, fi._localTempMax);
 
 	//if (fi._funType == FUNT_IMPORT)
 	//	return;
@@ -971,7 +971,7 @@ static void WriteFunctionNames(CNArchive& ar, SFunctions& funs, bool debug)
 	for (SFunctionInfo* fun : names)
 	{
 		ar << fun->_funID;
-		WriteString(ar, fun->GetFullName());
+		WriteString(ar, fun->_name);
 	}
 }
 
@@ -1002,8 +1002,6 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 	ar << op;
 	op.SetCode(NOP_IDLE);
 	ar << op;
-    std::unique_ptr<NeoCore::TypeRegistry> inferred;
-    if (!arText.m_coreTypedIR) inferred.reset(new NeoCore::TypeRegistry());
     // 변환 전에도 확실한 크기 초과는 먼저 거부한다. 확장한 뒤에는 증가분까지 포함한다.
     const int64_t fixedBytes = sizeof(SNeoVMHeader) + 2 * sizeof(SVMOperation) +
         int64_t(vars._globalVarCount) * NeoCore::GlobalLayoutBytes + int64_t(funs._staticVars.size()) * 2;
@@ -1014,7 +1012,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
     checkSize();
     try
     {
-        StorageCompiler(funs, vars, inferred.get()).Run();
+        StorageCompiler(funs, vars).Run();
         ExtendedOperands extended(funs, vars);
         extended.Prepare();
         // 부모와 자식 중 어느 쪽이 먼저 기록되어도 캡처의 반대쪽 슬롯을 보존한다.
@@ -1162,7 +1160,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 
     // 독립 실행에도 필요한 배치만 타입별로 한 번 저장한다. 변수나 원소별 태그는 저장하지 않는다.
     std::set<u32> containers;
-    const auto& types = inferred ? *inferred : arText.m_coreTypedIR->types;
+    const auto& types = arText.m_coreTypedIR.types;
     auto collect = [&](u32 id)
     {
         const auto& type = types.Get(id);
@@ -1220,7 +1218,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         for (const auto id : funs._rowTypes)
         {
             ScalarRowLayout layout;
-            if (!layout.Describe(funs._typedIR->types, id)) throw std::logic_error("invalid row storage type");
+            if (!layout.Describe(funs._typedIR.types, id)) throw std::logic_error("invalid row storage type");
             ar << layout.listType;
             ar.Write(layout.fields.data(), static_cast<int>(layout.fields.size()));
         }
@@ -1272,7 +1270,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
                 }
             }
         }
-        if (arText.m_coreTypedIR) WriteDebugGlobalDeclarations(ar, *arText.m_coreTypedIR, vars);
+        WriteDebugGlobalDeclarations(ar, arText.m_coreTypedIR, vars);
         u32 headers = 0;
         for (const SFunctionInfo* function : funs._funSequence)
             headers += static_cast<u32>(function->_debugSwitchHeaders.size());
@@ -1318,7 +1316,7 @@ bool WriteLog(CArchiveRdWC& arText, CNArchive& arw, SFunctions& funs, SVars& var
 	{
 		//auto it2 = funs._funs.find((*it));
 		SFunctionInfo& fi = *(*it).second;
-		mapFun[fi._funID] = fi.GetFullName();
+		mapFun[fi._funID] = fi._name;
 
 		//OutAsm("Fun [%d] %s\n", fi._funID, fi._name.c_str());
 	}
