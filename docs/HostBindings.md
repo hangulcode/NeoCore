@@ -401,6 +401,11 @@ to report a failure to A explicitly.
 `HostCall::CallScript` reenters A itself. Its first failure propagates to the
 outer call even when the host ignores the result and returns success.
 
+To limit top-level execution, complete [`Run(limits)`](Embedding.md#suspension-and-lifetime)
+before dispatching events. The limits passed to `Call` apply only to the
+requested function. Creation and reset always finish variable initialization
+without suspension.
+
 One instance owns one pending execution. Calling a new exported function while it
 is suspended fails without replacing the pending call. Queue such events in the
 host until the instance is idle. If top-level execution suspends during the first
@@ -445,13 +450,13 @@ Use `HostCall::CallScript(name, arguments)` for a synchronous nested call. It us
 the checked `Instance::Call` boundary of the invoking instance. Typed native,
 null and aggregate arguments follow their registered signatures. A shared service callback
 therefore reenters its caller's instance. Reentry while that instance's top-level
-initialization is incomplete is rejected. It invalidates the host call's cached object
+code is running is rejected. It invalidates the host call's cached object
 pointers before and after execution. Reacquire them through `Receiver`/`Object`
 after a successful nested call. A nested failure is sticky: ignoring its `Result`
 and returning `true` cannot turn the outer host call into success.
 
-Ordinary script calls during top-level initialization are checked separately:
-the compiler rejects a call that can reach a read or write of a file variable
+Ordinary script calls during top-level execution are checked separately.
+The compiler rejects a call that can reach a read or write of a file variable
 before its initializer completes, including through recursive/transitive calls.
 Variable preparation at creation and reset makes no host calls. Bind host
 objects before `Run` or the first `Call`. Dynamic initializers can use them,

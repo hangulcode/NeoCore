@@ -138,7 +138,7 @@ struct InstanceRec
     uint64_t bindingGeneration = 1;
     size_t invocationCount = 0;
     uint64_t debugSliceBudget = 0;
-    bool  runGlobalInit = true;        // CreateInstance 때의 설정(ResetInstance 가 그대로 재현)
+    bool  runTopLevel = true;        // CreateInstance 때의 설정(ResetInstance 가 그대로 재현)
     // Invocation이 결과를 읽는 동안 바깥 호출의 반환 슬롯 또는 중첩 호출의 복사본을 보존한다.
     bool             hostCallPending = false;
     NeoHostCallBegin pendingBegin = NeoHostCallBegin::Acquired;
@@ -306,7 +306,7 @@ public:
     bool CanDestroyInstance(InstanceHandle instance) const override;
     bool CanDestroy() const override;
     bool ResetInstance(InstanceHandle instance, std::string* loadError) override;
-    RunStatus RunGlobalInit(InstanceHandle instance) override;
+    RunStatus RunTopLevel(InstanceHandle instance, int32_t timeoutMs, uint32_t instructionBudget) override;
 
     //--- 호출 ---
     FunctionHandle FindFunction(ProgramHandle program, StringView name) const override;
@@ -552,10 +552,10 @@ InstanceHandle RuntimeImpl::CreateInstance(ProgramHandle programHandle, const In
     inst->program = programHandle;
     inst->sourceNames = prog->sourceNames;
     inst->instanceUserData = desc.userData;
-    inst->runGlobalInit = desc.runGlobalInit;
+    inst->runTopLevel = desc.runTopLevel;
     inst->lifecycleBusy = true;
 
-    // 전역 초기화 중에도 콜백에서 인스턴스를 찾을 수 있어야 한다.
+    // 전역 코드 실행 중에도 콜백에서 인스턴스를 찾을 수 있어야 한다.
     uint32_t id = m_instances.add(inst);
     InstanceHandle h{ id, m_instances.generationOf(id) };
     inst->handle = h;
@@ -573,7 +573,7 @@ bool RuntimeImpl::LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program, 
     vparam.param = inst;
     try
     {
-        if (m_vm->LoadVM(&vparam, program, inst->runGlobalInit, loadError))
+        if (m_vm->LoadVM(&vparam, program, inst->runTopLevel, loadError))
         {
             // ShimGlobalInterface가 워커와 역조회 핸들을 모두 등록했다.
             inst->lifecycleBusy = false;
@@ -699,14 +699,15 @@ bool RuntimeImpl::ResetInstance(InstanceHandle h, std::string* loadError)
     return LoadInstanceWorker(inst, prog->program, loadError);
 }
 
-RunStatus RuntimeImpl::RunGlobalInit(InstanceHandle h)
+RunStatus RuntimeImpl::RunTopLevel(InstanceHandle h, int32_t timeoutMs, uint32_t instructionBudget)
 {
     InstanceRec* inst = resolveInstance(h);
     if (!inst || inst->lifecycleBusy || inst->armedSeq || inst->worker->IsInterpreterRunning()) return RunStatus::Failed;
     FlushPendingCall(inst);
     if (inst->worker->GetExecutionState() != NeoExecutionState::Idle) return RunStatus::Failed;
-    inst->worker->SetTimeout(-1, NEO_DEFAULT_CHECKOP);
-    inst->SetExecutionBudget(0);
+    // LoadVM에서 변수 초기화(FUNT_INIT)는 이미 끝났다. 이 제한은 0번 함수 및 그 안의 스크립트 호출에만 적용한다.
+    inst->worker->SetTimeout(timeoutMs, NEO_DEFAULT_CHECKOP);
+    inst->SetExecutionBudget(instructionBudget);
     BeginCallError(inst);
     std::vector<BoundaryValue> args;
     const RunStatus status = mapExecStatus(inst->worker->ExecuteTop(0, args));
@@ -802,7 +803,7 @@ static RunStatus ResumeInstanceExecution(InstanceRec* inst)
             inst->suspendedSeq = 0;
         }
     }
-    // Invocation 없이 시작한 전역 초기화도 재개 실패의 위치와 메시지를 보존한다.
+    // Invocation 없이 시작한 전역 코드도 재개 실패의 위치와 메시지를 보존한다.
     else if (status == RunStatus::Failed)
         inst->runtime->CaptureCallError(inst, status);
     return status;

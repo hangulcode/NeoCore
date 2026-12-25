@@ -29,6 +29,26 @@ namespace NeoCore.Tests
             }
         }
 
+        [UnityTest] public IEnumerator TopLevelExecutionContinuesAcrossFrames()
+        {
+            const string script = "export int n=3;for(int i in 0,100){n++;}export int Read(){return n;}";
+            using (var program = CoreProgram.Compile(script, "entry.nc"))
+            using (var instance = program.CreateInstance())
+            {
+                Assert.AreEqual(3, instance.ReadGlobal("n").AsInt());
+                Result result = instance.RunLimited(-1, 64);
+                Assert.AreEqual(ExecutionStatus.Suspended, result.Status);
+                Assert.AreEqual(ExecutionStatus.Failed, instance.Call("Read").Status);
+                for (int frame = 0; result.Status == ExecutionStatus.Suspended && frame < 100; ++frame)
+                {
+                    yield return null;
+                    result = instance.Resume(0, 64);
+                }
+                Assert.AreEqual(ExecutionStatus.Completed, result.Status);
+                Assert.AreEqual(103, instance.Call("Read").RequireCompleted().AsInt());
+            }
+        }
+
         [UnityTest] public IEnumerator InstructionSlicesContinueAcrossFrames()
         {
             using(var program=CoreProgram.Compile("export int Count(){int total=0;for(int i in 0,1000)total+=1;return total;}","budget.nc"))

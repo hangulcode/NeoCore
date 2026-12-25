@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
@@ -233,7 +233,15 @@ namespace NeoCore.Unity
             if (!IsAlive) throw new ObjectDisposedException(nameof(Instance));
         }
 
+        // CreateInstance와 Reset은 전역 변수 초기화를 끝낸다. Run과 RunLimited는 전역 코드만 시작한다.
         public Result Run() { RequireAlive(); return Result.Take(Native.NcRun(handle)); }
+        // 첫 CallLimited는 함수만 제한한다. 전역 코드도 제한하려면 먼저 RunLimited를 호출하고
+        // Suspended인 동안 Resume으로 이어 간다. 시간 제한은 유지되며 명령 수 예산은 매번 지정한다.
+        public Result RunLimited(int timeoutMs, uint instructionBudget)
+        {
+            RequireAlive();
+            return Result.Take(Native.NcRunLimited(handle, timeoutMs, instructionBudget));
+        }
         public Result Resume(double deltaTime = 0, uint instructionBudget = 0) { RequireAlive(); return Result.Take(Native.NcResumeBudget(handle, deltaTime, instructionBudget)); }
         public Result Call(string name, params Scalar[] values)
         {

@@ -986,7 +986,8 @@ owns its script globals, host-global IDs, and pending invocation while retaining
 the shared code. `Program::Call` and the other convenience methods delegate to one
 default instance. Instances sharing a program execute serially on the host thread.
 Reference-typed parameters and results accept null; value types reject it.
-`CreateInstance` and `Reset` prepare each script global before returning.
+`CreateInstance` and `Reset` initialize every script global in one uninterrupted
+step before returning success. Execution limits never split this step.
 A successfully evaluated constant declaration uses the same evaluator as `const`.
 Other declarations receive their type default, including struct field defaults,
 zero vectors, identity quaternions and null references. A dynamic initializer
@@ -996,8 +997,12 @@ in preparation. Later assignments always execute with the surrounding code.
 
 `ReadGlobal` and `WriteGlobal` access exported variables without starting the
 script. `Run` or the first `Call` executes the top-level code at most once per
-reset. It rejects host reentry while running. Failure is retained for subsequent
-`Run`/`Call` requests. See [host examples](Embedding.md#setting-globals-before-the-first-run).
+reset. `Run(limits)` can suspend this code inside a dynamic initializer, a
+statement or a script function it calls. `Call` limits only the requested
+function, so use `Run(limits)` first to bound the top-level work. Host reentry
+is rejected during top-level execution. Failure is retained for subsequent
+`Run`/`Call` requests. See [host examples](Embedding.md#setting-globals-before-the-first-run)
+and [suspension rules](Embedding.md#suspension-and-lifetime).
 
 An instance can suspend through `sleep(int)` and resume through `Resume(deltaTime)`.
 `Result::status` distinguishes `Completed`, `Suspended`, and `Failed`; successful

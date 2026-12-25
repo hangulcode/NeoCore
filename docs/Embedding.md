@@ -143,9 +143,12 @@ callbacks before reset, script replacement or destruction. See
 
 ### Setting globals before the first run
 
-`CreateInstance` and `Reset` prepare constants and type defaults without
-running user functions, host calls or top-level statements. Set instance
-inputs before `Run` or the first `Call`. For example, given this script
+`CreateInstance` and `Reset` finish global **variable initialization** in one
+step before returning success. This step cannot suspend. It stores folded
+constant values and type defaults, including defaults for variables whose
+initializers call functions. No user function, host call or top-level statement
+runs in this step. Set instance inputs before `Run` or the first `Call`.
+For example, given this script
 
 ```nc
 export int input = 7;
@@ -184,14 +187,57 @@ See the [C++ hierarchy and resolver](HostBindings.md#native-inheritance-and-scri
 
 ## Suspension and lifetime
 
-Calls return Completed, Suspended or Failed. `ok()` alone does not mean completion;
-check `suspended()` before reading a final result. `ExecutionLimits` supplies a
-cooperative time slice and instruction budget. Native callbacks must return before
-the VM can act on a slice boundary. The first `Call` runs pending top-level
-code before invoking the requested function. If that code suspends, `Resume`
-retains the request and its arguments. A failed or cancelled top-level run
-leaves globals accessible once execution stops. `Run` and `Call` keep reporting
-the failure until `Reset`.
+**Top-level execution** is separate from [variable initialization](#setting-globals-before-the-first-run).
+It runs dynamic initializers, ordinary statements and the script functions
+they call in source order. In the example above, the call to `Load()` and the
+assignment to `result` belong to this phase.
+
+| Host operation | Scope of the host limits |
+| --- | --- |
+| `CreateInstance()` or `Reset()` | Variable initialization always finishes before success. |
+| `Run()` | Starts pending top-level code without a host limit. |
+| `Run(limits)` | Limits top-level code, including script calls made by that code. |
+| `Call(name, args, limits)` or `Call(fn, args, limits)` | Limits the requested function only. A first call starts any pending top-level code without a host limit. |
+| `Resume(0, budget)` | Continues the suspended execution with a new instruction budget and the original time slice. |
+
+To limit both top-level code and the exported function, finish `Run(limits)`
+before calling the export with its own limits. `Program::Run` uses the default instance.
+For a frame-driven host, start once and keep the result between frames.
+
+```cpp
+NeoCore::ExecutionLimits limits;
+limits.instructionBudget = 1000;
+limits.timeoutMs = 2;
+auto entry = instance->Run(limits);
+
+// Call this once per later frame until entry finishes or fails.
+auto advanceEntry = [&]() {
+    if (entry.suspended())
+        entry = instance->Resume(0, limits.instructionBudget);
+    if (!entry.ok()) throw std::runtime_error(entry.error.message);
+    return !entry.suspended();
+};
+```
+
+- `timeoutMs` is a cooperative duration per slice. `-1` disables it, `0` yields
+  at the first time check, and values below `-1` fail before execution.
+  The VM checks time periodically and waits for native callbacks to return.
+- `instructionBudget` counts VM instructions. Zero means no host instruction
+  limit. Pass a budget on **each** `Resume` to keep limiting instructions.
+  `Resume()` clears the previous instruction budget. The time interval starts
+  again on each resume.
+- The first limit reached yields `Suspended`, which still has `ok() == true`.
+  Sleep and debugger stops can suspend execution independently. Calling `Run`
+  again while top-level code is suspended returns its status without advancing it.
+  Use `Resume` to continue. A successful top-level run never repeats until reset.
+- A suspended instance rejects `ReadGlobal` and `WriteGlobal` until it stops.
+  A new `Call` fails without being queued. Another
+  instance can run while the first is suspended. If a first `Call` started
+  top-level execution and it suspended, the original function, arguments and
+  function limits are retained. `Resume` starts that function once top-level
+  execution succeeds. An explicit `Run` has no such pending function.
+- A failed or cancelled top-level run leaves globals accessible once execution
+  stops. `Run` and `Call` keep reporting the failure until `Reset`.
 
 Instances that share a runtime can take turns. If B fails while A is
 suspended, `A.Resume()` can still finish normally. If A fails, its result

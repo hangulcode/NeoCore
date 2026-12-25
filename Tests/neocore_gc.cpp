@@ -337,7 +337,7 @@ void FailedWorkerLoadError()
     InstanceDesc options;
     Check(!runtime->CreateInstance(program.program, options, &message) &&
         message.find("division by zero") != std::string::npos, "preserve worker error on failed creation");
-    options.runGlobalInit = false;
+    options.runTopLevel = false;
     const auto instance = runtime->CreateInstance(program.program, options, &message);
     Check(instance && message.empty(), "later creation has no stale load error");
     runtime->DestroyInstance(instance);

@@ -43,7 +43,7 @@ typedef void (*NcHttpTransport)(void* userData, const NcHttpRequest* request, Nc
 
 enum NcStatus { NC_COMPLETED = 0, NC_SUSPENDED = 1, NC_FAILED = 2 };
 enum NcDefineKind { NC_DEFINE_IDENTIFIER=0, NC_DEFINE_INT=1, NC_DEFINE_FLOAT=2, NC_DEFINE_STRING=3, NC_DEFINE_BOOL=4, NC_DEFINE_NULL=5 };
-#define NEOCORE_C_ABI_VERSION 7
+#define NEOCORE_C_ABI_VERSION 8
 NC_API uint32_t NcGetAbiVersion(void);
 enum NcKind { NC_VOID = 0, NC_INT = 1, NC_FLOAT = 2, NC_BOOL = 3, NC_STRING = 4, NC_NULL = 5,
     NC_VECTOR2 = 6, NC_VECTOR3 = 7, NC_VECTOR4 = 8, NC_QUATERNION = 9, NC_OBJECT = 10,
@@ -69,10 +69,14 @@ NC_API void NcProgramSetTrimPagesPerCall(NcProgram* program, int32_t pages);
 NC_API NcInstance* NcInstanceCreate(NcProgram* program, NcResult** result);
 NC_API void NcInstanceDestroy(NcInstance* instance);
 NC_API int32_t NcInstanceTryDestroy(NcInstance* instance);
+// NcInstanceCreate와 NcReset은 전역 변수 초기화를 끝내고 반환한다. 아래 함수는 전역 코드만 시작한다.
 NC_API NcResult* NcRun(NcInstance* instance);
+// timeoutMs는 -1, instructionBudget은 0이면 각각 무제한이다. NC_SUSPENDED이면 NcResumeBudget으로 재개한다.
+NC_API NcResult* NcRunLimited(NcInstance* instance, int32_t timeoutMs, uint32_t instructionBudget);
 NC_API NcResult* NcCall(NcInstance* instance, const char* name, uint32_t nameLength,
     const NcArguments* arguments);
 NC_API NcResult* NcResume(NcInstance* instance, double deltaTime);
+// 첫 호출이 자동 실행하는 전역 코드는 제한하지 않는다. 전역 코드도 제한하려면 먼저 NcRunLimited를 완료한다.
 NC_API NcResult* NcCallLimited(NcInstance* instance, const char* name, uint32_t nameLength,
     const NcArguments* arguments, int32_t timeoutMs, uint32_t instructionBudget);
 NC_API NcResult* NcResumeBudget(NcInstance* instance, double deltaTime, uint32_t instructionBudget);

@@ -1274,7 +1274,7 @@ void FunctionKinds(IRuntime& runtime, bool debug)
 
 void FunctionRanges(IRuntime& runtime, bool debug)
 {
-    // 전역 초기화 함수는 ID가 0이지만 마지막에 배치된다.
+    // 전역 코드는 함수 ID가 0이지만 마지막에 배치된다. 변수 초기화 전용 FUNT_INIT과 구분한다.
     std::string source = "int seed=1;";
     for (int i = 0; i < 129; ++i)
         source += "export int F" + std::to_string(i) + "(int x){if(x>0)return x;return seed;}";

@@ -123,6 +123,25 @@ internal static class ManagedSmoke
         }
     }
 
+    private static void CheckLimitedRun()
+    {
+        const string script = "export int n=3;for(int i in 0,2000){n++;}export int Read(){return n;}";
+        using (var program = Program.Compile(script))
+        using (var instance = program.CreateInstance())
+        {
+            Require(instance.ReadGlobal("n").AsInt() == 3, "prepared value before limited Run");
+            Require(instance.RunLimited(-1, 16).Status == ExecutionStatus.Suspended, "limited top-level execution");
+            Require(instance.Call("Read").Status == ExecutionStatus.Failed, "call during suspended Run");
+            Require(instance.Resume(0, 16).Status == ExecutionStatus.Suspended, "limited top-level resume");
+            instance.Resume().RequireCompleted();
+            Require(instance.Call("Read").RequireCompleted().AsInt() == 2003, "complete top-level loop once");
+            instance.Reset();
+            Require(instance.RunLimited(0, 0).Status == ExecutionStatus.Suspended, "top-level time slice");
+            instance.Reset();
+            Require(!instance.IsSuspended && instance.ReadGlobal("n").AsInt() == 3, "reset a suspended Run");
+        }
+    }
+
     private static void CheckCollectionKeys()
     {
         using (var options = new CompileOptions())
@@ -506,6 +525,7 @@ internal static class ManagedSmoke
             Require(rejected, "typed frontend rejection and diagnostics");
             CheckCompileText();
             CheckPreparedGlobals();
+            CheckLimitedRun();
             CheckCollectionKeys();
             CheckMigratedBoundaries();
             CheckHostEvents();

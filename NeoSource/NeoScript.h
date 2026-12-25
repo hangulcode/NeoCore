@@ -219,7 +219,7 @@ struct CompileResult
 struct InstanceDesc
 {
     void* userData = nullptr;
-    bool runGlobalInit = true;   // 생성 시 스크립트 최상위(전역 초기화) 실행
+    bool runTopLevel = true;   // 변수 초기화가 끝난 직후 전역 코드(0번 함수)까지 실행할지 지정한다.
 };
 
 struct ResumeDesc
@@ -383,14 +383,11 @@ public:
     // Invocation 또는 실행 중인 코드가 인스턴스를 쓰는 동안 파괴와 초기화를 거부한다.
     virtual bool CanDestroyInstance(InstanceHandle instance) const = 0;
     virtual bool CanDestroy() const = 0;
-    // 인스턴스를 **핸들을 유지한 채** 갓 생성된 상태로 되돌린다(전역변수 초기화 + 바인딩 재구성 +
-    // CreateInstance 때의 runGlobalInit 재실행). FindFunction으로 얻은 일반 FunctionHandle은
-    // 그대로 유효하다. 호출 중에는 초기화를 거부한다.
+    // 핸들을 유지한 채 전역 변수 초기화와 바인딩 재구성을 끝낸다. runTopLevel이 참이면 전역 코드도 실행한다.
+    // FindFunction으로 얻은 일반 FunctionHandle은 그대로 유효하다. 호출 중에는 초기화를 거부한다.
     virtual bool ResetInstance(InstanceHandle instance, std::string* loadError = nullptr) = 0;
-    // CreateInstance(runGlobalInit=false) 로 만든 인스턴스의 최상위(전역 초기화) 코드를 실행.
-    // 디버거로 전역 코드에 BP 를 걸려면: CreateInstance(false) → SetBreakpoints → RunGlobalInit.
-    // 반환 Completed=완료, Suspended=디버거/sleep 로 정지(Continue/Resume 필요).
-    virtual RunStatus RunGlobalInit(InstanceHandle instance) = 0;
+    // runTopLevel=false로 미룬 전역 코드만 시작한다. 제한·sleep·디버거로 중단된 실행은 Resume으로 재개한다.
+    virtual RunStatus RunTopLevel(InstanceHandle instance, int32_t timeoutMs = -1, uint32_t instructionBudget = 0) = 0;
 
     //--- 함수 조회/호출 ---
     virtual FunctionHandle FindFunction(ProgramHandle program, StringView name) const = 0;

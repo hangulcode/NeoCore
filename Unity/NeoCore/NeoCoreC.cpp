@@ -337,11 +337,17 @@ int32_t NcInstanceTryDestroy(NcInstance* instance)
 { if (instance && instance->value->IsExecuting()) return 0; delete instance; return 1; }
 
 NcResult* NcRun(NcInstance* instance)
+{ return NcRunLimited(instance, -1, 0); }
+
+NcResult* NcRunLimited(NcInstance* instance, int32_t timeoutMs, uint32_t instructionBudget)
 {
     try
     {
         if (!instance) return Failure("instance is null");
-        return CopyResult(instance->value->Run());
+        NeoCore::ExecutionLimits limits;
+        limits.timeoutMs = timeoutMs;
+        limits.instructionBudget = instructionBudget;
+        return CopyResult(instance->value->Run(limits));
     }
     catch (const std::exception& error) { return Failure(error.what()); }
     catch (...) { return Failure("unexpected native execution failure"); }

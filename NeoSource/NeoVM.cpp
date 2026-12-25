@@ -2626,7 +2626,8 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgr
 	CNeoVMWorker* pWorker = WorkerAlloc();
 	try
 	{
-		// 생성과 Reset 모두 변수 준비를 먼저 끝낸다. 일반 호스트는 최상위 문장을 Run에서 실행한다.
+		// 생성과 Reset은 전역 변수 초기화(FUNT_INIT)가 중단 없이 완료되어야만 성공한다.
+		// init은 그 뒤에 전역 코드(0번 함수)도 실행할지 결정한다. NeoCore는 이 코드를 Run 또는 첫 Call까지 미룬다.
 		std::vector<BoundaryValue> args;
 		if (!pWorker->Init(vparam, pProgram) ||
 			(pProgram->globalInitializer >= 0 &&

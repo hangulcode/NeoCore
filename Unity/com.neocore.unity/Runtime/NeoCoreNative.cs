@@ -17,6 +17,7 @@ namespace NeoCore.Unity
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcInstanceCreate(IntPtr program, out IntPtr result);
         [DllImport(Library, CallingConvention = Convention)] internal static extern void NcInstanceDestroy(IntPtr instance);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcRun(IntPtr instance);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcRunLimited(IntPtr instance, int timeoutMs, uint instructionBudget);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcCall(IntPtr instance, byte[] name, uint nameLength, IntPtr arguments);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcResume(IntPtr instance, double deltaTime);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcArgumentsCreate();

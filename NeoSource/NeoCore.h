@@ -209,10 +209,10 @@ public:
     // 파일)을 알린다. 이미지에서 읽은 프로그램은 비어 있다.
     const std::vector<CompileDiagnostic>& CompileWarnings() const;
 
-    // 편의 함수는 프로그램의 기본 인스턴스에 위임한다.
-    // 최상위 코드는 한 번만 실행한다. 실패 후 재실행도 하지 않는다.
+    // 기본 인스턴스에 위임한다. 전역 코드는 생성·Reset 후 한 번만 실행하며 중단되면 Resume으로 이어 간다.
     Result Run();
-    // export의 정적 서명을 검사한다. limits는 함수 본문에 적용하며 선행 전역 초기화에는 적용하지 않는다.
+    Result Run(const ExecutionLimits& limits);
+    // Call의 제한은 요청한 함수에만 적용한다. 선행 전역 코드도 제한하려면 먼저 Run(limits)를 완료한다.
     Result Call(const std::string& name, const std::vector<Scalar>& arguments = {},
         const ExecutionLimits& limits = ExecutionLimits());
     Result Resume(double deltaTime = 0.0, std::uint32_t instructionBudget = 0);
@@ -271,9 +271,16 @@ public:
     ~Instance();
     Instance(const Instance&) = delete;
     Instance& operator=(const Instance&) = delete;
+    // CreateInstance와 Reset은 전역 변수 초기화를 중단 없이 끝낸다. int a=3은 3, int b=F()는 0으로 준비된다.
+    // Run은 전역 코드(위 예의 F() 호출과 b 대입 포함)를 실행한다. 인자 없는 Run은 호스트 제한이 없다.
+    // 제한에 도달하면 Suspended를 반환한다. Run을 다시 호출해도 재개하지 않으며 완료한 코드를 반복하지 않는다.
     Result Run();
+    Result Run(const ExecutionLimits& limits);
+    // 첫 Call이 대신 실행하는 전역 코드에는 호스트 제한이 없다. limits는 요청한 함수에만 적용한다.
+    // 전역 코드가 중단되면 그 첫 요청만 보관한다. 중단 중 새 Call은 대기열에 넣지 않고 거부한다.
     Result Call(const std::string& name, const std::vector<Scalar>& arguments = {},
         const ExecutionLimits& limits = ExecutionLimits());
+    // Run 또는 Call이 중단된 지점부터 재개한다. 시간 제한은 유지하고 명령 수 예산은 새로 지정한다.
     // sleep은 실제 경과 시간을 사용한다. deltaTime은 예약된 프레임 시간이며 현재 타이머를 앞당기지 않는다.
     Result Resume(double deltaTime = 0.0, std::uint32_t instructionBudget = 0);
     bool IsSuspended() const;

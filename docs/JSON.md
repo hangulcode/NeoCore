@@ -229,7 +229,7 @@ The target type must exist in the compiled program's type registry.
 A synchronous resource binding can return JSON through
 `HostCall::ReturnJson(text, strictIntegers = true)`. Its target is the binding's
 declared return type. It creates the result in the actual calling instance's
-program, including calls during global initialization. It does not parse through
+program, including calls from top-level code. It does not parse through
 the program's default instance. Return its bool result from the binding callback:
 
 ```cpp

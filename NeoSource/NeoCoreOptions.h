@@ -71,9 +71,13 @@ struct CompileOptions
     PredefinedSymbols symbols;
 };
 
+// Run은 전역 코드에, Call은 요청한 함수에 적용한다. 생성·Reset의 전역 변수 초기화는 분할하지 않는다.
+// 두 제한 중 먼저 도달한 쪽에서 Suspended를 반환한다. 네이티브 코드 실행 중에는 중단하지 않는다.
 struct ExecutionLimits
 {
+    // -1은 무제한, 0은 첫 시간 검사에서 양보한다. Resume마다 같은 시간 제한으로 다시 측정한다.
     std::int32_t timeoutMs = -1;
+    // 0은 호스트 명령 수 제한 없음. Resume은 이전 값을 이어받지 않고 새 예산을 받는다.
     std::uint32_t instructionBudget = 0;
 };
 }

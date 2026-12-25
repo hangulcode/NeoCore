@@ -2936,7 +2936,7 @@ private:
 
     void CheckGlobalInitializationCalls()
     {
-        // 전역 초기화가 호출하는 함수도 미완성 전역을 읽거나 쓰면 정적 타입 증거가 깨진다.
+        // 전역 코드가 호출한 함수에서도 아직 선언을 마치지 않은 전역 변수의 읽기와 쓰기를 막는다.
         // 재귀를 포함한 호출 그래프에 필요한 초기화 완료 위치를 역방향으로 전파한다.
         std::deque<std::string> pending;
         for (const auto& function : requiredGlobalEnd_) pending.push_back(function.first);

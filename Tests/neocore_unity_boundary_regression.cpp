@@ -169,7 +169,7 @@ void SuspendedOwnership(bool debug)
     Arguments args(NcArgumentsCreate(), &NcArgumentsDestroy);
     Require(NcArgumentsInt(args.get(), 7) != 0, "deferred argument");
     Result start = Call(first.get(), "Wait", args.get());
-    Status(start.get(), NC_SUSPENDED, "global initialization suspension");
+    Status(start.get(), NC_SUSPENDED, "top-level suspension");
     args.reset();
     program.reset();
     Result busy = Call(first.get(), "Read");
@@ -181,7 +181,7 @@ void SuspendedOwnership(bool debug)
     Result finish(NcResume(first.get(), 0.0), &NcResultDestroy);
     Int(finish.get(), 17, "deferred arguments survive caller destruction");
     Result secondStart = Call(second.get(), "Read");
-    Status(secondStart.get(), NC_SUSPENDED, "other instance owns separate initialization");
+    Status(secondStart.get(), NC_SUSPENDED, "other instance runs separate top-level code");
     Result secondFinish(NcResume(second.get(), 0.0), &NcResultDestroy);
     Int(secondFinish.get(), 10, "other instance globals remain independent");
     Arguments text(NcArgumentsCreate(), &NcArgumentsDestroy);
@@ -281,6 +281,29 @@ void Vectors(bool debug)
         output[0] == 5 && output[1] == 6 && output[2] == 7, "owned vector survives disposed runtime");
 }
 
+void TopLevelLimits(bool debug)
+{
+    Program program = Compile("export int n=3; for(int i in 0,2000){n++;} export int Read(){return n;}", debug);
+    Instance instance = Create(program.get());
+    Result step(NcRunLimited(instance.get(), -2, 0), &NcResultDestroy);
+    Reject(step.get(), "invalid top-level timeout");
+    step.reset(NcReadGlobal(instance.get(), "n", 1));
+    Int(step.get(), 3, "prepared value before execution");
+    step.reset(NcRunLimited(instance.get(), -1, 16));
+    Status(step.get(), NC_SUSPENDED, "limited top-level loop");
+    Result busy = Call(instance.get(), "Read");
+    Reject(busy.get(), "no second call during suspended top-level code");
+    step.reset(NcResumeBudget(instance.get(), 0.0, 16));
+    Status(step.get(), NC_SUSPENDED, "limited top-level resume");
+    step.reset(NcResume(instance.get(), 0.0));
+    Status(step.get(), NC_COMPLETED, "finish top-level loop");
+    Int(Call(instance.get(), "Read").get(), 2003, "resumed loop runs exactly once");
+    step.reset(NcReset(instance.get()));
+    Status(step.get(), NC_COMPLETED, "reset before top-level timeout");
+    step.reset(NcRunLimited(instance.get(), 0, 0));
+    Status(step.get(), NC_SUSPENDED, "time-limited top-level loop");
+}
+
 void ExecutionControls(bool debug)
 {
     Program program = Compile(
@@ -358,6 +381,7 @@ int main()
             RejectBeforeExecution(debug);
             SuspendedOwnership(debug);
             Vectors(debug);
+            TopLevelLimits(debug);
             ExecutionControls(debug);
         }
         InvalidBoundary();

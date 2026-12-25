@@ -506,9 +506,11 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   and type defaults on instance creation and reset. Zeroed slots already
   represent the defaults of dynamic scalars, vectors and nullable references.
   Quaternion identity, struct fields and boxed vectors require explicit
-  preparation. The loader checks the entry and its helper calls. Function 0
-  keeps all dynamic initializers and ordinary statements in order. The
-  instruction size is still eight bytes. Recompile 0184 images from source.
+  preparation. The loader checks the entry and its helper calls. Creation
+  and reset require `FUNT_INIT` to complete without suspension. Function 0
+  keeps all dynamic initializers and ordinary statements in order. Only
+  this second phase receives [top-level execution limits](Embedding.md#suspension-and-lifetime).
+  The instruction size is still eight bytes. Recompile 0184 images from source.
 - Version 0184 adds `FUNT_INTERNAL` for compiler-generated helpers. The function
   kind still occupies one byte. Only `FUNT_EXPORT` records serialize a public
   name. Instructions remain eight bytes and keep their opcode numbers. Recompile

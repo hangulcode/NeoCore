@@ -99,9 +99,9 @@ void Verify(bool debug)
             "closure collection preserves creator");
     }
     NeoScript::InstanceDesc peerDesc;
-    peerDesc.runGlobalInit = false;
+    peerDesc.runTopLevel = false;
     NeoScript::InstanceHandle peer = runtime->CreateInstance(image, peerDesc);
-    Check(bool(peer) && runtime->RunGlobalInit(peer) == NeoScript::RunStatus::Completed, "peer instance");
+    Check(bool(peer) && runtime->RunTopLevel(peer) == NeoScript::RunStatus::Completed, "peer instance");
     Check(!CallFunction(*runtime, peer, callback), "cross-instance closure call rejected");
     {
         NeoScript::Invocation call = runtime->Call(peer, "Use");

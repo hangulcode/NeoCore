@@ -462,14 +462,15 @@ void CheckReentry(bool debug)
         });
         std::unique_ptr<NeoCore::Program> program = Compile(fixture,
             "string text=Object.ReenterText(\"initial\");export void Nested(){Object.EchoText(text);}"
-            "export int Probe(){Object.Touch();return 1;}", "global initialization rejects reentry", debug);
+            "export int Probe(){Object.Touch();return 1;}", "top-level execution rejects reentry", debug);
         if (program)
         {
-            ExpectError(program->Call("Probe"), "nested call cannot read not-yet-initialized typed globals", "initialization");
+            const char* reentry = "reentry is not allowed before top-level execution completes";
+            ExpectError(program->Call("Probe"), "nested call cannot observe a pending dynamic assignment", reentry);
             Check(!fixture.nestedSucceeded && fixture.calls == 1 && fixture.trace.empty(),
-                "incomplete initialization never enters nested callback or exported body");
-            ExpectError(program->Run(), "failed initialization remains failed", "initialization");
-            Check(fixture.calls == 1, "failed initialization is not replayed");
+                "top-level reentry never enters nested callback or exported body");
+            ExpectError(program->Run(), "failed top-level execution stays failed", reentry);
+            Check(fixture.calls == 1, "failed top-level code is not replayed");
         }
     }
     {

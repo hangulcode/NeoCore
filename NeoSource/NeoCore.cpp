@@ -750,7 +750,8 @@ std::unique_ptr<Instance> Program::CreateInstance(Error& error)
     std::unique_ptr<Instance> result(new Instance(std::move(state)));
     if (impl_->host) result->impl_->host = impl_->host->CreateInstance(*result);
     NeoScript::InstanceDesc desc;
-    desc.runGlobalInit = false;
+    // 전역 변수 초기화는 항상 여기서 완료한다. 0번 전역 코드만 Run 또는 첫 Call까지 미룬다.
+    desc.runTopLevel = false;
     result->impl_->backendContext.owner = result.get();
     result->impl_->backendContext.host = result->impl_->host ? result->impl_->host->UserData() : nullptr;
     desc.userData = &result->impl_->backendContext;
@@ -785,6 +786,7 @@ std::unique_ptr<Program> InstanceJobs::LoadWorker(const std::vector<std::uint8_t
 }
 
 Result Program::Run() { return defaultInstance_->Run(); }
+Result Program::Run(const ExecutionLimits& limits) { return defaultInstance_->Run(limits); }
 Result Program::Call(const std::string& name, const std::vector<Scalar>& arguments, const ExecutionLimits& limits)
 {
     return defaultInstance_->Call(name, arguments, limits);
@@ -874,14 +876,17 @@ bool Instance::Reset(Error& error)
     return true;
 }
 
-Result Instance::Run()
+Result Instance::Run() { return Run(ExecutionLimits()); }
+
+Result Instance::Run(const ExecutionLimits& limits)
 {
+    if (limits.timeoutMs < -1) return Failure("run timeout must be -1 or nonnegative", impl_->sourceName);
     if (impl_->module->runtimeState->debugNotifications)
         return Failure("cannot execute from a debugger stop notification", impl_->sourceName);
     if (impl_->topLevel == Impl::TopLevel::Running)
     {
         if (impl_->suspended) return impl_->topLevelResult;
-        return Failure("script reentry is not allowed before top-level initialization completes", impl_->sourceName);
+        return Failure("script reentry is not allowed before top-level execution completes", impl_->sourceName);
     }
     if (impl_->suspended) return Failure("instance has a suspended call; resume it before starting another call", impl_->sourceName);
     if (impl_->topLevel == Impl::TopLevel::Finished) return impl_->topLevelResult;
@@ -892,7 +897,8 @@ Result Instance::Run()
     if (impl_->module->runtimeState->debugger) impl_->module->runtimeState->debugger->ClearStop(*this);
     impl_->topLevel = Impl::TopLevel::Running;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing);
-    const NeoScript::RunStatus status = impl_->runtime->RunGlobalInit(impl_->instance);
+    const NeoScript::RunStatus status = impl_->runtime->RunTopLevel(
+        impl_->instance, limits.timeoutMs, limits.instructionBudget);
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
         impl_->suspended = true;
@@ -1251,7 +1257,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
         hostKind != TypeKind::Set && hostKind != TypeKind::Function && hostKind != TypeKind::Struct &&
         hostKind != TypeKind::Enum)
     {
-        // 호스트 경계로 전달할 수 없는 반환형이면 전역 초기화나 함수 본문도 실행하지 않는다.
+        // 호스트 경계로 전달할 수 없는 반환형이면 전역 코드나 함수 본문도 실행하지 않는다.
         result.error.message = "host API does not support return type " + types.DisplayName(signature->returnType);
         return result;
     }
@@ -1268,6 +1274,8 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
             return result;
         }
     }
+    // Call의 예산은 요청한 함수가 시작할 때부터 적용한다. 전역 코드에 별도 제한이 필요하면
+    // 호스트가 Call 전에 Run(limits)와 필요한 Resume을 끝낸다.
     Result startup = Run();
     if (!startup.ok()) return startup;
     if (startup.suspended())

@@ -4,6 +4,13 @@
 independent-instance runtime to C and C#. It uses opaque owned handles and an
 ABI version handshake. The backend remains C++11; the consumer header is C99.
 
+C ABI 8 adds `NcRunLimited(instance, timeoutMs, instructionBudget)`.
+`NcInstanceCreate` and `NcReset` finish variable initialization without
+suspension. To bound top-level code, call `NcRunLimited` once and continue
+`NC_SUSPENDED` results with `NcResumeBudget`. The time slice renews on each
+resume. Pass the instruction budget each time. `NcCallLimited` limits only
+the requested function. See [execution limits](../../docs/Unity.md#limiting-top-level-execution).
+
 ## Builds and verification
 
 | Platform | Command | Package output |
@@ -62,7 +69,7 @@ collections. Cross-program value transfer is rejected.
 Use all instances/values of one program sequentially on one owning thread.
 Dispose managed Program, Instance, CompileOptions and owned Scalar results.
 Managed Scalar copies share one handle. Disposing one invalidates the copies.
-With ABI 7, use `Retain()` / `NcValueRetain` for a separate handle to the same
+Since ABI 7, use `Retain()` / `NcValueRetain` for a separate handle to the same
 collection. Use `Clone()` / `NcValueClone` for an independent outer collection.
 Both operations copy structs by value and share nested collections. Release each
 returned native handle with `NcValueDestroy`. Rebuild the plugin and wrapper
@@ -90,7 +97,7 @@ teardown. Do not abandon an owning worker thread with queued releases.
 | Imports | Copied .nc sources through SetModuleLoader |
 | Compile-time definitions | DefineInt/Float/Bool/String/Null/Identifier, checked token replacements |
 | Bytecode images | NcCompileImage from source and NcLoadImage with descriptors and schema validation |
-| Sleep, time slicing, timeout | CallLimited, Resume, IsSuspended, Cancel, Reset |
+| Sleep, time slicing, timeout | RunLimited, CallLimited, Resume, IsSuspended, Cancel, Reset |
 | HTTP/HTTPS | Explicit host transport; HttpClientTransport helper |
 | JSON | Declared-type ParseJson and ToJson with named struct fields |
 | GC, pools, diagnostics | CollectGarbage, CollectGarbageForFrame, SetDeferredDestruction, HasPendingCollection, pool settings, AllocationStat |

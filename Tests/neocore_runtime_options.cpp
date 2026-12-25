@@ -80,6 +80,83 @@ void CheckBudgets(bool debug)
     Require(!program->Resume().ok(), "completed call cannot be resumed again");
 }
 
+void CheckTopLevelLimits(bool debug, bool image)
+{
+    const std::string source = R"(
+export int seed = 7;
+export int n = 0;
+export int calls = 0;
+int Load() {
+    for (int i in 0, 2000) { n++; }
+    return seed + n;
+}
+export int result = Load();
+for (int j in 0, 2000) { n++; }
+export int tail = 3;
+export int Read() { calls++; return result; }
+)";
+    NeoCore::Error error;
+    std::unique_ptr<NeoCore::Program> program;
+    if (image)
+    {
+        std::vector<std::uint8_t> bytes;
+        Require(NeoCore::Program::CompileImage(source, bytes, error, "top.nc", debug), error.message);
+        program = NeoCore::Program::LoadImage(bytes, error);
+    }
+    else program = Compile(source, debug);
+    Require(bool(program), error.message);
+    auto instance = program->CreateInstance(error);
+    Require(bool(instance), error.message);
+    const auto prepared = [&]() {
+        Require(!instance->IsSuspended(), "variable initialization must finish synchronously");
+        CompleteInt(instance->ReadGlobal("seed"), 7, "constant before the dynamic declaration");
+        CompleteInt(instance->ReadGlobal("tail"), 3, "constant after the top-level loop");
+        CompleteInt(instance->ReadGlobal("result"), 0, "dynamic declaration starts at its type default");
+        CompleteInt(instance->ReadGlobal("n"), 0, "no user code during variable initialization");
+    };
+    prepared();
+    NeoCore::ExecutionLimits limits;
+    limits.timeoutMs = -2;
+    Require(!instance->Run(limits).ok(), "invalid Run timeout");
+    prepared();
+    Require(instance->WriteGlobal("seed", NeoCore::Scalar::Int(42)).ok(), "override prepared seed");
+
+    limits.timeoutMs = -1;
+    limits.instructionBudget = 64;
+    Suspended(instance->Run(limits), "slice the function called by a dynamic declaration");
+    Suspended(instance->Run(), "another Run cannot resume a suspended entry");
+    Require(!instance->Call("Read").ok() && instance->IsSuspended(), "busy Call rejected");
+    // 같은 프로그램의 다른 인스턴스는 독립적이다. 첫 Call의 예산은 함수에만 적용한다.
+    CompleteInt(program->Call("Read", {}, limits), 2007, "implicit entry has no host limit");
+    Suspended(instance->Resume(0, 1), "explicit next budget");
+    auto done = instance->Resume();
+    Require(done.ok() && !done.suspended(), "default Resume clears the instruction budget");
+    Require(instance->Run(limits).status == NeoCore::ExecutionStatus::Completed, "completed entry stays complete");
+    CompleteInt(instance->ReadGlobal("n"), 4000, "entry executed once");
+    CompleteInt(instance->ReadGlobal("calls"), 0, "rejected Call was not queued");
+    CompleteInt(instance->Call("Read"), 2042, "dynamic declaration used the host override");
+
+    Require(instance->Reset(error), error.message);
+    prepared();
+    Suspended(instance->Run(limits), "limited entry after reset");
+    Require(instance->Cancel(error), error.message);
+    const auto partial = instance->ReadGlobal("n");
+    Require(partial.ok() && partial.value.asInt() > 0 && partial.value.asInt() < 2000,
+        "cancel retains partial effects inside Load");
+    CompleteInt(instance->ReadGlobal("result"), 0, "cancelled initializer never assigned");
+    Require(!instance->Call("Read").ok(), "cancelled entry needs reset");
+
+    // 시간 0은 첫 주기 검사에서 양보한다. 실제 경과 시간이나 CPU 속도에 의존하지 않는다.
+    limits.instructionBudget = 0;
+    limits.timeoutMs = 0;
+    Require(program->Reset(error), error.message);
+    Suspended(program->Run(limits), "program Run time slice");
+    Suspended(program->Resume(), "time limit persists on resume");
+    Require(program->Reset(error), error.message);
+    Require(program->Run().status == NeoCore::ExecutionStatus::Completed, "reset removes prior timeout");
+    CompleteInt(program->Call("Read"), 2007, "unlimited Run after reset");
+}
+
 void CheckDeferredLimits(bool debug)
 {
     std::unique_ptr<NeoCore::Program> program = Compile(
@@ -94,13 +171,13 @@ void CheckDeferredLimits(bool debug)
     NeoCore::ExecutionLimits limits;
     limits.instructionBudget = 7;
     std::vector<NeoCore::Scalar> arguments(1, NeoCore::Scalar::Int(100));
-    Suspended(program->Call("Work", arguments, limits), "top-level initialization suspends before deferred call");
+    Suspended(program->Call("Work", arguments, limits), "top-level code suspends before deferred call");
     arguments[0] = NeoCore::Scalar::Int(2);
     limits.instructionBudget = 0;
     Suspended(program->Resume(), "deferred call retains its original instruction budget");
-    CompleteInt(program->Resume(), 1014950, "deferred arguments and entry effects survive initialization");
+    CompleteInt(program->Resume(), 1014950, "deferred arguments and entry effects survive suspension");
     CompleteInt(program->Call("Work", {NeoCore::Scalar::Int(2)}), 1020001,
-        "completed initialization is not replayed and later call is unlimited");
+        "completed top-level code is not replayed and later call is unlimited");
 }
 
 void CheckTimeouts(bool debug)
@@ -128,9 +205,9 @@ void CheckTimeouts(bool debug)
     Require(unlimited.ok() && !unlimited.suspended(), "later unlimited Call does not inherit timeout");
 
     program = Compile("sleep(0); export int Spin() { int i = 0; while (i < 20000) { i += 1; } return i; }", debug);
-    Suspended(program->Call("Spin", {}, limits), "timeout-bearing deferred call yields in initialization");
+    Suspended(program->Call("Spin", {}, limits), "timeout-bearing deferred call yields in top-level code");
     NeoCore::Result deferredTimeout = program->Resume();
-    Suspended(deferredTimeout, "deferred call retains timeout across initialization");
+    Suspended(deferredTimeout, "deferred call retains timeout after top-level code");
     slices = 0;
     do { deferredTimeout = program->Resume(); ++slices; }
     while (deferredTimeout.ok() && deferredTimeout.suspended() && slices < 10000);
@@ -548,6 +625,8 @@ int main()
         for (bool debug : {false, true})
         {
             CheckBudgets(debug);
+            CheckTopLevelLimits(debug, false);
+            CheckTopLevelLimits(debug, true);
             CheckDeferredLimits(debug);
             CheckTimeouts(debug);
             CheckHttp(debug);

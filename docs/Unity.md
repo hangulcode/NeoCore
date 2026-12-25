@@ -55,6 +55,36 @@ A retained list from before reset keeps its own contents. The next execution
 creates a new list. See the [execution rules](Embedding.md#setting-globals-before-the-first-run).
 Regenerate cached bytecode with the matching 0185 native plugin.
 
+## Limiting top-level execution
+
+A successful `CreateInstance()` or `Reset()` finishes global variable
+initialization without suspension. To spread top-level statements and
+dynamic initializers across frames, start `RunLimited` once. In a Unity
+coroutine, yield a frame between slices.
+
+```csharp
+Result entry = instance.RunLimited(2, 1000);
+while (entry.Status == ExecutionStatus.Suspended)
+{
+    yield return null;
+    entry = instance.Resume(0, 1000);
+}
+entry.RequireCompleted();
+// The instance can now accept calls from the host.
+```
+
+`RunLimited(timeoutMs, instructionBudget)` uses the same cooperative
+[limits](Embedding.md#suspension-and-lifetime) as `CallLimited`. A timeout
+of `-1` disables the time limit. Zero yields at the first time check.
+The time slice renews on each resume. Supply the instruction budget on
+every `Resume` because zero, the default, removes the host instruction limit.
+
+`CallLimited` limits only the requested function. If it is the first call,
+any pending top-level code runs without a host limit. To limit that work,
+complete `RunLimited` first. A new call during suspension fails without
+being queued. When a first call itself suspends in top-level code, `Resume`
+starts the retained function after that code completes. Do not retry it.
+
 ## Surface and setup
 
 The C++ [host schema](HostBindings.md#native-inheritance-and-script-targets)
@@ -63,8 +93,10 @@ and managed `CompileOptions.Object(name)` register root types only. Their
 signatures have no parent parameter. The C ABI version, schema JSON version,
 saved image container and backend bytecode are separate compatibility checks.
 
-C ABI 7 adds `NcValueRetain` and changes `NcValueClone` to copy the outer
-collection. Rebuild the native plugin and managed package together.
+C ABI 8 adds `NcRunLimited` for top-level execution. C hosts resume with
+`NcResumeBudget`. Rebuild the native plugin and managed package together.
+ABI 7 introduced `NcValueRetain` and changed `NcValueClone` to copy the outer
+collection.
 The image APIs remain `NcCompileImage` and `NcLoadImage`.
 Generate bytes from source with the static
 `Program.CompileImage` method. To avoid the managed array length limit, use

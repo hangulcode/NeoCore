@@ -6,7 +6,7 @@ namespace NeoCore.Unity
     internal static partial class Native
     {
         internal static void CheckVersion()
-        { if(NcGetAbiVersion()!=7) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
+        { if(NcGetAbiVersion()!=8) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
         [StructLayout(LayoutKind.Sequential)] internal struct Field { internal IntPtr Name; internal uint Length; internal uint Type; }
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint NcGetAbiVersion();
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcFindFunction(IntPtr program, byte[] name, uint length);

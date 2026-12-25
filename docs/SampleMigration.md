@@ -234,11 +234,13 @@ that launch only. Hosts can provide a virtual or application-specific loader.
 With debug information enabled, structured runtime errors report locations
 in the originating module.
 
-`Call(name, arguments, ExecutionLimits)` applies a cooperative time-slice duration and/or instruction
-budget to the exported function. Its preliminary top-level initialization retains
-the existing unlimited execution policy. `Resume(deltaTime, instructionBudget)`
-sets the next slice's instruction budget; zero means unlimited. Expiring a time
-slice suspends execution rather than raising a deadline error. Cooperative sleep
+`CreateInstance` and `Reset` complete global variable initialization without
+suspending. Use [`Run(limits)`](Embedding.md#suspension-and-lifetime) to limit
+top-level statements and dynamic initializers. `Call(name, arguments, limits)`
+limits the exported function only. Any pending top-level code that it starts
+runs without a host limit. `Resume(deltaTime, instructionBudget)` sets the next
+slice's instruction budget. Zero means unlimited. The time slice renews on
+resume and expiration returns `Suspended`. Cooperative sleep
 uses wall-clock time. A suspended result must be resumed before another call begins.
 These adapters keep the existing shared program, instance workers and context pool.
 
