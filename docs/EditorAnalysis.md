@@ -53,7 +53,10 @@ optional imported function results still work.
 - Incomplete calls, indexing and field chains use the types that can be
   established at the cursor. An unknown inner call hides the outer signature.
   Comments suppress results. Strings suppress completion while preserving
-  the enclosing call for signature help.
+  the enclosing call for signature help. An unfinished quote ends at the
+  line break for editor queries. An unknown character or malformed numeric
+  token has no inferred type and scanning continues. An unclosed block
+  comment still covers everything through the end of the document.
 - For an indexed expression, the editor uses the element type of `array`,
   `array32` or `list`, or the value type of `map`. This rule applies to
   reads and assignment targets. Other types, including sets, coroutines
@@ -138,6 +141,16 @@ buffers before reading disk. Rebuild the hints after changes to imports or
 dependencies. A partially edited source may have usable hints even when
 bundling reports a diagnostic. Supply external enum member lists separately
 through `inputs.predefinedEnums`.
+
+When an imported file has an unterminated string or mismatched delimiters,
+the editor retries declaration analysis on that file's current text. It
+skips function bodies and can resume at a later `public` or `import`
+declaration if a closing brace is missing. This keeps readable public
+signatures and fields available even on the first edit. Renames appear
+without waiting for the file to compile. A broken declaration can still
+prevent recovery of later names. The original diagnostic keeps its file,
+line and column. Bundling still fails and the compiler never uses the
+recovered tokens to generate code.
 
 For `import labels as p`, completion on `p.` exposes public functions,
 variables, constants, structures and enums. The editor preserves parameter

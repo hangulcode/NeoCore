@@ -390,6 +390,70 @@ static void Host()
     Check(!Detail(c, "Reset").empty(), "schema invalidation");
 }
 
+static void EditorLexicalRecovery()
+{
+    const std::string header = "void A(){\n";
+    const std::string tail = "\n}\nvoid F(list<string> items){items[0].upper().find(\"x\");}";
+    for (const std::string broken : {"string s=\"open;", "string s='open;", "string s=\"abc\\", "float x=1e+;",
+        "int x=0x;", "int x=1 # 2;", "$x;", "int x=\xEF\xBC\x9B;", "int x=2\xC2\xA0;", "@; 1e; 0x;"})
+    {
+        const auto source = header + broken + tail;
+        StaticCompileResult result;
+        Check(!CompileStaticSource(source, result) && result.errorLine == 2, "strict lexical diagnostic: " + broken);
+        StaticEditorContext c;
+        const auto dot = source.find(".find") + 1;
+        Check(AnalyzeStaticEditor(source, dot, {}, false, c) && !Detail(c, "find").empty(), "after error: " + broken);
+        Check(AnalyzeStaticEditor(source, dot + 2, {}, false, c) && !c.hover.empty(), "hover after error: " + broken);
+        Check(AnalyzeStaticEditor(source, dot + 5, {}, true, c) && c.signature.name == "find", "call after error: " + broken);
+    }
+
+    const std::string start = "void F(list<string> items){\nitems[0].find(\"items[0].";
+    const auto source = start + "\nitems[0].find('second\nitems[0].";
+    StaticEditorContext c;
+    Check(!AnalyzeStaticEditor(source, start.size(), {}, false, c), "no completion inside a broken string");
+    Check(AnalyzeStaticEditor(source, start.size(), {}, true, c) && c.signature.name == "find",
+        "keep enclosing signature in a broken string");
+    Check(!Detail(Query(source), "trim").empty(), "two broken strings in the same block");
+    const std::string comment = "/*\nstring s;s.";
+    Check(!AnalyzeStaticEditor(comment, comment.size(), {}, false, c), "an open block comment covers the rest");
+    Check(!Detail(Query("void A(){string s=\"x;}\nvoid F(string t){t.upper()."), "find").empty(),
+        "function after a quote that hid the closing brace");
+    StaticEditorDocument doc;
+    doc.Open(source, 1);
+    Check(doc.Analyze(source.size(), false, c) && !Detail(c, "trim").empty(), "recover in cached document");
+    Check(doc.Change(start.size(), start.size(), "\");", 2) &&
+        doc.Analyze(doc.Text().size(), false, c) && !Detail(c, "trim").empty(), "repair one string and reparse");
+}
+
+static void ImportedBodyRecovery()
+{
+    ModuleEnumHints hints;
+    hints.sourceName = "main.nc";
+    hints.collectFunctionLocations = true;
+    const std::string entry = "import labels as p;";
+    const std::string before = "public struct Row{int id;}; public int First(int n){return n;}\nvoid Work(){\n";
+    const std::string after = "\n}\nint Private(){return 0;}\npublic string Last(string s){return s;}\n"
+        "public const int Size=1; public enum Kind{A,B};";
+    for (const std::string body : {"int n=(1;", "int n=a[0;", "if(true { }", "int n=0; }", "{ int n;",
+        "string s=\"unfinished;", "string s='abc\\", "int n=];", "if(true){int n=(2;}"})
+    {
+        const auto source = before + body + after;
+        const auto loader = [&](const std::string&, const std::string&, ModuleSource& file, Error&) {
+            file.sourceName = "labels.nc"; file.source = source; return true;
+        };
+        ModuleBundle bundle;
+        Error strict, error;
+        Check(!BundleModules(entry, hints.sourceName, loader, bundle, strict), "reject broken module: " + body);
+        Check(!BundleModules(entry, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints)
+            && error.sourceName == "labels.nc" && error.message == strict.message && error.line == strict.line &&
+            error.column == strict.column && bundle.source.empty(), "keep module diagnostic: " + body);
+        Check(hints.functionResults.size() == 2 && hints.functionParameters.at("p.First").size() == 1 &&
+            hints.functionLocations.at("p.Last").second == source.find("public string Last") &&
+            hints.structures.at("p.Row").count("id") && hints.members.at("p.Kind").size() == 2 &&
+            hints.globals.count("p.Size"), "recover only public declarations: " + body);
+    }
+}
+
 static void Modules()
 {
     ModuleEnumHints hints;
@@ -749,7 +813,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteConditionals(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); EditorLexicalRecovery(); ImportedBodyRecovery(); Modules(); UnresolvedMembers(); IncompleteConditionals(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

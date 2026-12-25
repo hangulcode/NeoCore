@@ -124,7 +124,7 @@ struct ModuleSymbols
 };
 
 static void Tokenize(const std::string& source, const std::string& name, ModuleTokens& tokens,
-    ModuleSymbols* symbols)
+    ModuleSymbols* symbols, bool recoverStrings)
 {
     std::size_t at = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
     int line = 1, column = 1;
@@ -176,16 +176,18 @@ static void Tokenize(const std::string& source, const std::string& name, ModuleT
             while (at < source.size())
             {
                 const char next = source[at];
-                if (next == '\n' || next == '\r') Fail(name, token, "a string literal cannot contain a raw newline");
+                if (next == '\n' || next == '\r') break;
                 advance();
                 if (next == quote) { closed = true; break; }
                 if (next == '\\' && at < source.size())
                 {
-                    if (source[at] == '\n' || source[at] == '\r') Fail(name, token, "a string literal cannot contain a raw newline");
+                    if (source[at] == '\n' || source[at] == '\r') break;
                     advance();
                 }
             }
-            if (!closed) Fail(name, token, "unterminated string literal");
+            // 원래 진단을 보존한 편집기 재시도에서만 줄 끝을 임시 문자열 경계로 사용한다.
+            if (!closed && !recoverStrings)
+                Fail(name, token, at == size ? "unterminated string literal" : "a string literal cannot contain a raw newline");
         }
         else if (std::isdigit(first) || (first == '.' && at + 1 < source.size() && std::isdigit(static_cast<unsigned char>(source[at + 1]))))
         {
@@ -374,7 +376,7 @@ static bool SkipType(const ModuleTokens& tokens, std::size_t& index, unsigned de
 static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
 {
     Tokenize(NormalizeScriptNewlines(unit.input.source, unit.normalizedSource), unit.input.sourceName, unit.tokens,
-        symbols.table ? &symbols : nullptr);
+        symbols.table ? &symbols : nullptr, unit.editorError != nullptr);
 }
 
 static void Analyze(Unit& unit, bool collectPublic)
@@ -393,9 +395,30 @@ static void Analyze(Unit& unit, bool collectPublic)
     {
         if (!braces && !parentheses && !brackets)
         {
+            bool resumed = false;
+            if (unit.editorError)
+            {
+                // 선언만 복구할 때는 함수 본문의 소괄호·대괄호 오류가 다음 선언의 범위를 바꾸지 않게 한다.
+                // 중괄호도 덜 닫혔다면 파일 범위에서만 허용하는 다음 public 또는 import에서 다시 시작한다.
+                if (i && tokens[i].Is("{") && tokens[i - 1].Is(")"))
+                {
+                    int depth = 1;
+                    while (++i < tokens.size())
+                    {
+                        if (tokens[i].Is("{")) ++depth;
+                        else if (tokens[i].Is("}") && --depth == 0) break;
+                        else if (tokens[i].Is("public") || tokens[i].Is("import")) break;
+                    }
+                    if (i == tokens.size()) break;
+                    if (!depth) continue;
+                    // 마지막 줄의 미완성 문자열에 닫는 중괄호까지 들어갔을 수 있다.
+                    resumed = true;
+                }
+                if (tokens[i].Is("}") || tokens[i].Is(")") || tokens[i].Is("]")) continue;
+            }
             if (tokens[i].Is("import"))
             {
-                if (i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
+                if (!resumed && i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
                     Fail(unit.input.sourceName, tokens[i], "import is only allowed at file scope");
                 Import import;
                 import.first = i;
@@ -441,7 +464,7 @@ static void Analyze(Unit& unit, bool collectPublic)
                 if (isExport) exports.push_back(name);
                 ++name;
             }
-            if ((publicSymbol || exported || constant) && i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
+            if (!resumed && (publicSymbol || exported || constant) && i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
                 Fail(unit.input.sourceName, tokens[i], "public, export and const are only allowed at file scope");
             const std::size_t typeBegin = name;
             if (exported && constant) Fail(unit.input.sourceName, tokens[i], "export const is not supported");
@@ -530,21 +553,29 @@ static void ReadUnit(Unit& unit, ModuleSymbols& symbols, const ModuleEnumHints* 
     Token at;
     if (const char* error = ScriptEncodingError(unit.input.source, at.line, at.column))
         Fail(unit.input.sourceName, at, error);
-    // 현재 편집 중인 파일만 오류 앞까지의 토큰과 선언을 보존한다.
-    // 별칭을 포함한 힌트를 수집한 뒤 원래 진단을 그대로 돌려준다.
-    const bool editing = hints && hints->sourceName == unit.input.sourceName;
+    const bool collectPublic = hints && hints->sourceName != unit.input.sourceName;
+    try
+    {
+        TokenizeUnit(unit, symbols);
+        Analyze(unit, collectPublic);
+        return;
+    }
+    catch (const Diagnostic& failure)
+    {
+        if (!hints) throw;
+        // 실패한 순회의 필드와 토큰 번호를 섞지 않는다. 토큰이 원본 버퍼를 가리키므로
+        // 소스를 최종 위치로 옮긴 뒤 다시 읽는다. 오류가 없는 모듈은 재시도하지 않는다.
+        Unit retry;
+        retry.editorError.reset(new Diagnostic(failure));
+        retry.input = std::move(unit.input);
+        retry.diagnosticName = std::move(unit.diagnosticName);
+        unit = std::move(retry);
+    }
+    // 주석이나 선언 자체가 끝나지 않으면 거기까지 읽은 정보만 쓴다. 진단은 최초 오류 그대로다.
     try { TokenizeUnit(unit, symbols); }
-    catch (const Diagnostic& failure)
-    {
-        if (!editing) throw;
-        unit.editorError.reset(new Diagnostic(failure));
-    }
-    try { Analyze(unit, hints && !editing); }
-    catch (const Diagnostic& failure)
-    {
-        if (!editing) throw;
-        if (!unit.editorError) unit.editorError.reset(new Diagnostic(failure));
-    }
+    catch (const Diagnostic&) {}
+    try { Analyze(unit, collectPublic); }
+    catch (const Diagnostic&) {}
 }
 
 class Writer
@@ -897,9 +928,19 @@ private:
         return preserved_.count(key) != 0 || (symbols_.table && symbols_.table->Find(key.data, key.size));
     }
 
+    void RecordDiagnostic(const Diagnostic& failure)
+    {
+        CompileDiagnostic item; item.message=failure.error.message; item.sourceName=failure.error.sourceName;
+        item.line=failure.error.line; item.column=failure.error.column; diagnostics_.push_back(item);
+    }
+
     void Visit(std::size_t index, unsigned depth, const ModuleEnumHints* enumHints)
     {
         Unit& unit = *units_[index];
+        // 오류가 있는 의존 모듈도 별칭과 연결해 공개 선언을 전달한다. 진단이 있으므로
+        // 복구한 토큰은 병합·컴파일에 사용되지 않는다. 현재 문서의 오류는 힌트 수집 직후 보고한다.
+        if (unit.editorError && unit.input.sourceName != enumHints->sourceName)
+            RecordDiagnostic(*unit.editorError);
         if (depth > 128) Fail(unit.input.sourceName, Token(), "module import nesting exceeds compiler limit");
         unit.visiting = true;
         // 반복 중에 units_ 가 늘어도 Unit 자체는 옮겨지지 않는다(unique_ptr).
@@ -960,8 +1001,7 @@ private:
             catch (const Diagnostic& failure)
             {
                 import.target = std::string::npos;
-                CompileDiagnostic item; item.message=failure.error.message; item.sourceName=failure.error.sourceName;
-                item.line=failure.error.line; item.column=failure.error.column; diagnostics_.push_back(item);
+                RecordDiagnostic(failure);
             }
         }
         // 1차 순회는 이름 충돌과 선언 정보만 남긴다. 모듈 본문은 실제 출력 순서로 한 번씩 다시 읽는다.

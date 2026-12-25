@@ -719,6 +719,50 @@ def check_editor_api(client, root):
     assert query(prefix + "r.Make(q.Label()).") == {"text": "string text"}
 
 
+def check_error_recovery(client, root):
+    local = (root / "localerror.nc").as_uri()
+    head = 'void A(){\nstring s="unfinished;'
+    tail = '\n}\nvoid F(string t){print(t.upper().find("x"));}'
+    open_source(client, local, head + tail)
+    for line in (head, "void A(){\nint n=0x;", "void A(){\n$x;", "void A(){\nfloat n=1e+;"):
+        source = line + tail
+        change_source(client, local, source)
+        labels = {item["label"] for item in after(client, local, "completion", source, "t.upper().")["items"]}
+        assert "find" in labels, line
+        assert "string.find" in at(client, local, "hover", source, ".find", "find")["contents"]["value"]
+        assert after(client, local, "signatureHelp", source, ".find(")["activeParameter"] == 0
+
+    lib = (root / "damaged.nc").as_uri()
+    main = (root / "usingdamage.nc").as_uri()
+    source = "import damaged as d; d.Pt p; print(d.First(1)); print(p.hp); print(d.Last());"
+    def module(body, name="Last"):
+        return ('public struct Pt{int hp;}; public int First(int n){return n;}\n'
+                'void Work(){' + body + '}\npublic string ' + name + '(){return "ok";}')
+    open_source(client, lib, module("if(true { }"))
+    open_source(client, main, source)
+    first = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                        and m["params"]["uri"] == lib and m["params"]["diagnostics"])
+    assert "delimiter" in first["params"]["diagnostics"][0]["message"], first
+    broken = ("if(true { }", "int x=(1;", "}", "{", 'string s="abc;', "string s='abc;")
+    for body in broken:
+        change_source(client, lib, module(body))
+        names = {item["label"] for item in after(client, main, "completion", source, "print(d.")["items"]}
+        assert names == {"Pt", "First", "Last"}, (body, names)
+        assert "hp" in {item["label"] for item in after(client, main, "completion", source, "p.")["items"]}
+        assert "int n" in after(client, main, "signatureHelp", source, "d.First(")["signatures"][0]["label"]
+        assert "string" in at(client, main, "hover", source, "d.Last", "Last")["contents"]["value"]
+
+    # 유효한 이전 버전이 없어도 동작하고, 오류가 남아 있는 동안 바뀐 공개 이름을 바로 반영한다.
+    change_source(client, lib, module("int n=(1;", "Renamed"))
+    names = {item["label"] for item in after(client, main, "completion", source, "print(d.")["items"]}
+    assert "Renamed" in names and "Last" not in names, names
+    change_source(client, lib, module("int n=1;"))
+    assert "Last" in {item["label"] for item in after(client, main, "completion", source, "print(d.")["items"]}
+    final = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                        and m["params"]["uri"] == lib and not m["params"]["diagnostics"])
+    assert final["params"]["version"] == 1 + len(broken) + 2, final
+
+
 def check_diagnostic_queue(client, root):
     uri = (root / "queued.nc").as_uri()
     source = 'int n=0;\nstring s="hi";print(s.len());'
@@ -903,6 +947,7 @@ def main(exe):
         client = Session(exe, "--lsp", root)
         try:
             request(client, "initialize", {"capabilities": {}})
+            check_error_recovery(client, root)
             check_diagnostic_queue(client, root)
             check_watched_imports(client, root)
             check_editor_api(client, root)

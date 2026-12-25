@@ -110,9 +110,13 @@ schema. This does not configure DAP execution. See
   outside the watch scope.
 - While a delimiter is open or an import is unresolved, the editor still offers
   local enum members and public enums from other resolved direct imports.
-  Earlier declarations also survive a later unterminated string or block
-  comment and an unmatched closing delimiter. Compiler diagnostics remain visible. Completion skips comments and strings.
-  Signature help stays available while you type a string argument.
+  When a string is missing its closing quote, editor queries resume on the
+  next line. Unknown characters and malformed numbers also allow later
+  queries. Comments suppress suggestions through the closing delimiter or
+  the end of the file. Signature help stays available inside string arguments.
+- An error inside an imported function body can leave its public signature
+  and other declarations available. The server reads the current text,
+  including unsaved renames. Compiler diagnostics remain visible.
 - Completion uses declarations and known return types. Arbitrary expression
   inference, cross-module navigation, definition, and rename remain unsupported.
   The compiler determines whether a call is valid.

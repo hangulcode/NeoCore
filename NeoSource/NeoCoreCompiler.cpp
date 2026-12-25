@@ -64,7 +64,7 @@ const std::string& NormalizeScriptNewlines(const std::string& source, std::strin
 namespace
 {
 
-enum class TokenKind { End, Identifier, Integer, Float, String, Symbol };
+enum class TokenKind { End, Identifier, Integer, Float, String, Symbol, Invalid, OpenString };
 
 // 토큰 글자. 문자열 표(TokenTexts)나 그보다 오래 사는 문자열을 가리키고 소유하지 않는다. 같은 글자의 토큰은 한
 // 문자열을 나눠 쓰므로 토큰과 그것을 담는 AST 노드를 복사해도 문자열을 새로 만들지 않는다. const std::string&처럼
@@ -272,6 +272,33 @@ public:
             const bool more = Next(token, true);
             tokens.push_back(token);
             if (!more) return tokens;
+        }
+    }
+
+    // 편집기만 실패한 토큰 한 개를 대체한다. 일반 컴파일은 Next의 원래 진단을 받는다.
+    // 문자열과 숫자는 이미 오류 위치까지 읽었다. 줄바꿈이나 다음 구분자는 다음 호출에 남겨 둔다.
+    bool NextEditor(Token& token)
+    {
+        try { return Next(token, true); }
+        catch (const Diagnostic& failure)
+        {
+            token = failure.token;
+            if (token.kind == TokenKind::End)
+            {
+                // 닫히지 않은 블록 주석은 파일 끝까지 주석이다.
+                comments_->emplace_back(token.begin + 2, offset_ + 1);
+                token.begin = token.end = offset_;
+                return false;
+            }
+            if (token.begin == offset_)
+            {
+                // 알 수 없는 문자는 아직 소비하지 않았다. UTF-8 연속 바이트까지 한 번에 넘긴다.
+                Advance();
+                while (offset_ < source_.size() && (source_[offset_] & 0xc0) == 0x80) Advance();
+            }
+            token.end = offset_;
+            token.kind = token.kind == TokenKind::String ? TokenKind::OpenString : TokenKind::Invalid;
+            return true;
         }
     }
 
@@ -763,6 +790,7 @@ TypeId LiteralType(const TypeRegistry& types, const Expr& expression)
     if (expression.token.kind == TokenKind::Integer) return types.Int();
     if (expression.token.kind == TokenKind::Float) return types.Float();
     if (expression.token.kind == TokenKind::String) return types.String();
+    if (expression.token.kind == TokenKind::Invalid || expression.token.kind == TokenKind::OpenString) return InvalidType;
     return expression.op == "null" ? types.Null() : types.Bool();
 }
 
@@ -1351,6 +1379,18 @@ private:
         return name < tokens_.size() && tokens_[name].kind == TokenKind::Identifier && !IsReserved(tokens_[name].text);
     }
 
+    // 한 줄 함수에서 따옴표를 닫지 않으면 그 줄의 닫는 중괄호도 문자열 안에 남는다.
+    // 다음 줄에서 파일 범위 선언이 명확할 때만 함수 본문을 끝낸다. 일반 호출은 본문에 둔다.
+    bool EditorDeclarationAfterString() const
+    {
+        if (mode_ != Mode::Editor || !position_ || tokens_[position_ - 1].kind != TokenKind::OpenString) return false;
+        if (At("public") || At("export") || At("import")) return true;
+        if (Peek().kind != TokenKind::Identifier || At("return")) return false;
+        std::size_t name = position_;
+        return ScanEditorType(tokens_, name, [](const std::string&, bool) { return true; }) &&
+            name + 1 < tokens_.size() && tokens_[name].kind == TokenKind::Identifier && tokens_[name + 1].text == "(";
+    }
+
     // 편집 중인 식과 문장이 닫히지 않아도 바깥 블록과 람다의 범위를 보존한다.
     bool EditorBoundary() const
     {
@@ -1364,6 +1404,7 @@ private:
         if (Peek().kind != TokenKind::Identifier && !At("{") && !At("++") && !At("--")) return false;
         const Token& last = tokens_[position_ - 1];
         if (last.line >= Peek().line) return false;
+        if (last.kind == TokenKind::OpenString || last.kind == TokenKind::Invalid) return true;
         // Name()이 거부할 예약어를 다음 줄에서 멤버 이름으로 읽으면 앞의 수신자까지 사라진다.
         if (last.text == ".")
             return Peek().kind != TokenKind::Identifier || IsReserved(Peek().text) || EditorDeclarationAhead();
@@ -1702,6 +1743,7 @@ private:
                     if (mode_ == Mode::Editor) { s->end = Peek().begin + 1; return s; }
                     Fail(Peek(), "expected '}'");
                 }
+                if (EditorDeclarationAfterString()) { s->end = Peek().begin; return s; }
                 s->children.push_back(ReadStatement(false));
             }
             s->end = Take().end;
@@ -2044,7 +2086,8 @@ private:
             result->treeDepth = function.height + 1;
             CheckTreeDepth(*result);
         }
-        else if (token.kind == TokenKind::Integer || token.kind == TokenKind::Float || token.kind == TokenKind::String || At("true") || At("false") || At("null"))
+        else if (token.kind == TokenKind::Integer || token.kind == TokenKind::Float || token.kind == TokenKind::String ||
+            token.kind == TokenKind::Invalid || token.kind == TokenKind::OpenString || At("true") || At("false") || At("null"))
         {
             if (token.kind == TokenKind::String) CheckUnicodeEscapes(token);
             Take(); result.reset(new (arena_) Expr(ExprKind::Literal, token));
@@ -7257,8 +7300,6 @@ struct EditorSnapshot
     std::vector<std::unique_ptr<Statement>> statements;
     std::map<std::string, const Statement*> functions;
     std::vector<const Statement*> globals;
-    std::size_t error = std::string::npos;
-    bool unfinishedString = false;
 
     EditorSnapshot(const std::string& input, const StaticEditorInputs& inputs,
         const std::set<std::string>& predefinedTypes, const std::map<std::string, std::string>& results)
@@ -7268,17 +7309,7 @@ struct EditorSnapshot
         Lexer lexer(source, texts, &comments);
         tokens.reserve(source.size() / 7 + 16);
         Token token;
-        try
-        {
-            while (lexer.Next(token, true)) tokens.push_back(token);
-        }
-        catch (const Diagnostic& failure)
-        {
-            error = failure.token.begin;
-            unfinishedString = failure.token.kind == TokenKind::String;
-            token = Token();
-            token.begin = token.end = source.size();
-        }
+        while (lexer.NextEditor(token)) tokens.push_back(token);
         tokens.push_back(token);
         PrepareEditorTypes(types, inputs, predefinedTypes, results, imported);
         std::set<std::string> known = predefinedTypes;
@@ -7298,7 +7329,7 @@ struct EditorSnapshot
     bool Query(const std::string& source, std::size_t cursor, bool signatureHelp, StaticEditorContext& context,
         const StaticEditorInputs& inputs, std::size_t* memberBegin = nullptr)
     {
-        if (cursor > source.size() || (cursor > error && !(signatureHelp && unfinishedString))) return false;
+        if (cursor > source.size()) return false;
         const auto comment = std::upper_bound(comments.begin(), comments.end(), cursor,
             [](std::size_t pos, const std::pair<std::size_t, std::size_t>& range) { return pos < range.first; });
         if (comment != comments.begin() && cursor < (comment - 1)->second) return false;
@@ -7309,7 +7340,9 @@ struct EditorSnapshot
         std::size_t end = static_cast<std::size_t>(next - tokens.begin());
         if (!signatureHelp)
         {
-            if (next->kind == TokenKind::String && next->begin < cursor) return false;
+            if ((next->kind == TokenKind::String || next->kind == TokenKind::OpenString) && next->begin < cursor) return false;
+            // 닫는 따옴표가 없으면 마지막 글자 뒤의 삽입 위치도 문자열 안이다.
+            if (end && tokens[end - 1].kind == TokenKind::OpenString && tokens[end - 1].end == cursor) return false;
             if (end && tokens[end - 1].end == cursor && tokens[end - 1].kind == TokenKind::Identifier) --end;
             const Token& at = tokens[end];
             if (at.kind == TokenKind::Identifier && at.begin <= cursor)
