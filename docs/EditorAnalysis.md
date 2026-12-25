@@ -114,6 +114,16 @@ host object, VM, getter or binding callback. While recovering
 from a conflicting declaration, the editor prefers the local type. The
 compiler still rejects declarations that hide host globals.
 
+For [event registration](HostBindings.md#typed-event-registration), signature
+help and hover use the receiver type, registration method and first string
+literal to look up the callback. For example, if `OnText` accepts a string,
+`button.AddEvent("OnText", ` shows `fn(string) -> void callback`, regardless
+of the order in which events were registered. The editor decodes escapes
+and checks inherited events with the same rules as the compiler. Until the
+name resolves, the second parameter is simply `callback`. The completion
+list contains one entry per registration method with no event binding ID
+until a specific event is known.
+
 For an import-aware query, set `ModuleEnumHints::sourceName` to the edited
 file's canonical name. Pass the hints to [BundleModules](../NeoSource/NeoCoreModules.h)
 and set `inputs.modules` to the resulting object. Resolve imports from open

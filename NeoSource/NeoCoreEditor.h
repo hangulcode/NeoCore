@@ -4,8 +4,15 @@
 
 namespace NeoCore
 {
-// 분석 중의 타입 번호는 이 호출 안에서만 쓰고 결과에는 표시할 문자열만 남긴다.
-void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, TypeId>& receivers,
+struct HostBinding;
+// 같은 수신자라도 호출마다 이벤트가 다르다. 스키마 포인터는 이번 분석에서만 사용한다.
+struct EditorReceiver
+{
+    TypeId type = InvalidType;
+    const HostBinding* event = nullptr;
+};
+
+void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, EditorReceiver>& receivers,
     const std::map<std::string, TypeId>& variables, const std::map<std::size_t, TypeId>& constructors,
     std::size_t firstWord, const StaticEditorInputs& inputs, bool signatureHelp, StaticEditorContext& context);
 }

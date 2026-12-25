@@ -449,6 +449,9 @@ Headless.Bind("Services.Log",Log);
                              "returnType": ids["GameObject"],
                              "parameters": [ids["string"]],
                              "parameterNames": ["name"]})
+    click = next(m for m in scene["members"] if m.get("event") == "OnClick")
+    scene["types"].append(dict(scene["types"][click["parameters"][1]], parameters=[ids["string"]]))
+    scene["members"].append(dict(click, event="OnText", parameters=[ids["string"], len(scene["types"]) - 1]))
     scene_schema.write_text(json.dumps(scene), encoding="utf-8")
     for text, name in (("Services.", "Scene"), ("Services.Scene.", "Find"),
                        ('Services.Scene.Find("Tree").', "Name"), ('Services.Scene.Find("Tree").Name.', "trim"),
@@ -458,6 +461,16 @@ Headless.Bind("Services.Log",Log);
     text = "Services.Scene.Find("
     _, info = lsp(scene_schema, plain, text, query=("signatureHelp", len(text)))
     require(info and info["signatures"][0]["label"] == "GameObject Services.Scene.Find(string name)", "host signature")
+    for event, kind in (("OnText", "string"), ("OnClick", "int")):
+        start = f'this.AddEvent("{event}", '
+        label = f"void this.AddEvent(string eventName, fn({kind}) -> void callback)"
+        _, info = lsp(scene_schema, plain, start, query=("signatureHelp", len(start)))
+        require(info and info["activeParameter"] == 1 and info["signatures"][0]["label"] == label,
+                f"event signature for {event}: {info}")
+        source = start + f"fn({kind} value)->void{{}});"
+        diagnostics, hover = lsp(scene_schema, plain, source, query=("hover", source.index("AddEvent") + 1))
+        require(not diagnostics and hover and label in hover["contents"]["value"],
+                f"event hover agrees with compiler for {event}: {diagnostics} {hover}")
     enum_schema = root / "enum.json"
     document = json.loads(schema.read_text(encoding="utf-8-sig"))
     document["version"] = max(3, document["version"])

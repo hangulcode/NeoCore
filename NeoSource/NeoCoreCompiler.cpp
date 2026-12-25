@@ -6883,7 +6883,7 @@ public:
         const StaticEditorInputs& environment, const std::map<std::string, const Statement*>& declaredFunctions)
         : source(text), cursor(offset), types(registry), editor(context), firstWord(first),
           importedResults(results), inputs(environment), functions(declaredFunctions) {}
-    std::map<std::size_t, TypeId> receiverTypes;
+    std::map<std::size_t, EditorReceiver> receivers;
     const std::map<std::string, TypeId>& Variables() const { return variables; }
     void AddCallableSignatures() const
     {
@@ -7090,6 +7090,17 @@ private:
         default: return InvalidType;
         }
     }
+    const HostBinding* EventBinding(TypeId type, const Expr& member, const Expr& call) const
+    {
+        if (!inputs.host || types.Get(type).kind != TypeKind::Native || call.children.size() < 2) return nullptr;
+        const auto& name = *call.children[1];
+        if (name.kind != ExprKind::Literal || name.token.kind != TokenKind::String) return nullptr;
+        const auto* method = inputs.host->FindMethod(type, member.op);
+        if (!method || method->eventName.empty()) return nullptr;
+        // 컴파일러와 같은 리터럴 해석과 상속 규칙을 쓴다. 잘못된 이스케이프는 진단에 맡긴다.
+        try { return inputs.host->FindEvent(type, member.op, DecodeStringLiteral(name.token)); }
+        catch (const Diagnostic&) { return nullptr; }
+    }
     void Visit(const Expr& expression)
     {
         // 입력 중인 이름의 마지막 글자 바로 뒤도 해당 멤버의 완성 위치다.
@@ -7106,7 +7117,10 @@ private:
                     const TypeId type = ReceiverType(*member.children[0]);
                     if (type != InvalidType)
                     {
-                        receiverTypes[end] = type;
+                        auto& receiver = receivers[end];
+                        receiver.type = type;
+                        if (expression.kind == ExprKind::Call)
+                            receiver.event = EventBinding(type, member, expression);
                         Describe(editor.receivers[end], type);
                     }
                 }
@@ -7318,7 +7332,7 @@ struct EditorSnapshot
         if (memberBegin && *memberBegin != std::string::npos) prefix.swap(context.prefix);
         auto visible = inputs;
         if (!visible.modules && !localSymbols.members.empty()) visible.modules = &localSymbols;
-        BuildEditorResults(types, lookup.receiverTypes, lookup.Variables(), constructors, first, visible, signatureHelp, context);
+        BuildEditorResults(types, lookup.receivers, lookup.Variables(), constructors, first, visible, signatureHelp, context);
         if (memberBegin && *memberBegin != std::string::npos) prefix.swap(context.prefix);
         return true;
     }

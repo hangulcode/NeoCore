@@ -303,7 +303,10 @@ static void Host()
     Check(schema.AddMethod(scene, "Find", node, {types.String()}, {"name"}) &&
         schema.AddProperty(node, "Name", types.String()), "members");
     Check(schema.AddMethod(node, "Get", types.Bool(), {types.Int()}, {"v"}, {ApiParameterMode::Out}) != 0, "host out");
-    Check(schema.AddEvent(node, "OnReady", types.FunctionOf(types.Void(), {})) != 0, "host event");
+    const auto ready = schema.AddEvent(node, "OnReady", types.FunctionOf(types.Void(), {}));
+    const auto text = schema.AddEvent(node, "OnText", types.FunctionOf(types.Void(), {types.String()}));
+    Check(ready && text && schema.AddEvent(node, "OnText", types.FunctionOf(types.Void(), {types.Int()}), "On"),
+        "host events");
     const auto player = schema.AddObject("Player", node);
     Check(schema.AddProperty(player, "Score", types.Int()), "derived property");
     StaticEditorInputs inputs;
@@ -336,9 +339,37 @@ static void Host()
         Check(!Detail(c, "Name").empty() && Detail(c, "Score").empty() &&
             c.receivers.at(c.words.size()).type == "GameObject", "conditional host type: " + expr);
     }
-    const auto event = Query("Services.Scene.Find(\"Tree\").AddEvent(", true, inputs);
-    Check(event.signature.parameters == std::vector<std::string>{"string eventName", "fn() -> void callback"},
-        "event argument names");
+    const auto methods = Query("Player p;p.Add", false, inputs);
+    Check(methods.candidates.size() == 1 && methods.candidates.front().hostBinding == InvalidHostBinding &&
+        Detail(methods, "AddEvent") == "void p.AddEvent(string eventName, callback)", "unresolved event completion");
+    const std::string registration = "Services.Scene.Find(\"Tree\").AddEvent(";
+    for (const std::string arg : {"", "\"OnT", "\"Missing\", ", "name, ", "\"On\"..\"Text\", ", "\"\\u12\", "})
+    {
+        const auto help = Query(registration + arg, true, inputs);
+        Check(help.signature.parameters == std::vector<std::string>{"string eventName", "callback"},
+            "unknown event must not guess the callback: " + arg);
+    }
+    Check(Query(registration + "\"OnReady\", ", true, inputs).signature.parameters.at(1) == "fn() -> void callback",
+        "first event");
+    const auto event = Query(registration + "(\"On\\u0054ext\"), ", true, inputs);
+    Check(event.activeParameter == 1 &&
+        event.signature.parameters == std::vector<std::string>{"string eventName", "fn(string) -> void callback"},
+        "decoded event name on a method result");
+    Check(Query("Player p;p.On(\"OnText\", ", true, inputs).signature.parameters.at(1) == "fn(int) -> void callback",
+        "inherited event under a different registration method");
+    StaticEditorDocument events;
+    const std::string call = "Player p;p.AddEvent(\"OnText\", );";
+    events.Open(call, 1);
+    StaticEditorContext help;
+    const auto at = call.find("AddEvent");
+    Check(events.Analyze(at, false, help, inputs) && events.Analyze(at + 2, false, help, inputs) &&
+        help.hover == "void p.AddEvent(string eventName, fn(string) -> void callback)" &&
+        help.candidates.size() == 1 && help.candidates.front().hostBinding == text, "cached event hover and binding");
+    const auto name = call.find("OnText");
+    Check(events.Change(name, name + 6, "OnReady", 2) && events.Analyze(at + 2, false, help, inputs) &&
+        help.hover == "void p.AddEvent(string eventName, fn() -> void callback)" &&
+        help.candidates.size() == 1 && help.candidates.front().hostBinding == ready, "changing the event refreshes hover");
+
     Check(Detail(Query("Services.Scene.", false, inputs), "Find") == "GameObject Services.Scene.Find(string name)", "Find");
     Check(Query("Services.Scene.Find(", true, inputs).signature.parameters.at(0) == "string name", "Find argument");
     const std::string path = "Services.Scene.Find(\"Tree\").";

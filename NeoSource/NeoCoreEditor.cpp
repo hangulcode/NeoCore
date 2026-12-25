@@ -265,7 +265,7 @@ struct Results
             item->declarationStart = location->second.second;
         }
     }
-    void HostMembers(const HostSchema& schema, TypeId id, const std::string& path)
+    void HostMembers(const HostSchema& schema, TypeId id, const std::string& path, const HostBinding* event)
     {
         const auto& types = schema.Types();
         const auto owner = path.empty() ? TypeName(types, id) : path;
@@ -278,6 +278,16 @@ struct Results
                 if (auto* item = Add(Item::Property, method.name, detail)) item->hostBinding = method.id;
             }
             if (method.kind != HostBindingKind::Method) continue;
+            if (!method.eventName.empty())
+            {
+                // 같은 등록 메서드는 한 번만 표시한다. 이름을 모르면 첫 이벤트의 타입이나 ID를 빌리지 않는다.
+                if (!event || event->name != method.name)
+                {
+                    if (!seen.count(method.name)) Function(owner, method.name, "void", {"string eventName", "callback"});
+                    continue;
+                }
+                if (&method != event) continue;
+            }
             std::vector<std::string> parameters;
             const auto first = method.parameters.size() - method.parameterDefaults.size();
             for (std::size_t i = 0; i < method.parameters.size(); ++i)
@@ -346,7 +356,7 @@ struct Results
 };
 }
 
-void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, TypeId>& receivers,
+void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, EditorReceiver>& receivers,
     const std::map<std::string, TypeId>& variables, const std::map<std::size_t, TypeId>& constructors,
     std::size_t firstWord, const StaticEditorInputs& inputs, bool signatureHelp, StaticEditorContext& context)
 {
@@ -370,7 +380,7 @@ void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, TypeId>
     const auto variable = context.variables.find(owner);
     if (receiver != receivers.end() || (member && variable != context.variables.end()))
     {
-        const auto id = receiver == receivers.end() ? variables.at(owner) : receiver->second;
+        const auto id = receiver == receivers.end() ? variables.at(owner) : receiver->second.type;
         // 구문 복구 중 변수에서 직접 찾은 타입도 전체 분석과 같은 형식으로 접두사 캐시에 남긴다.
         if (receiver == receivers.end())
         {
@@ -381,7 +391,7 @@ void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, TypeId>
         const auto& v = context.receivers.at(end);
         if (!v.methodOwner.empty()) results.Builtins(types, v.methodOwner, id, v.excludedApiFlags);
         if (inputs.host && types.Get(id).kind == TypeKind::Native)
-            results.HostMembers(*inputs.host, id, owner);
+            results.HostMembers(*inputs.host, id, owner, receiver == receivers.end() ? nullptr : receiver->second.event);
         for (const auto& field : types.Get(id).fields)
             results.Add(Item::Field, field.name, TypeName(types, field.type) + " " + field.name);
         return;
