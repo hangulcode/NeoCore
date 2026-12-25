@@ -283,6 +283,18 @@ void RegexUnicode()
         {"negated categories", u8"한글", R"(\P{N}+\P{Z})", false, true},
         {"first property excludes a number", u8"1글", R"(\P{N}+\P{Z})", false, false},
         {"last property excludes a separator", u8"한 ", R"(\P{N}+\P{Z})", false, false},
+        {"overlap requires a second character", "a", R"(\p{Xan}+\P{L&})", false, false},
+        {"cased letter cannot end the match", "ab", R"(\p{Xan}+\P{L&})", false, false},
+        {"CRLF stays a single newline", "\r\n", R"(\R+\s)", false, false},
+        {"explicit possessive repeat", "a1", R"(\p{Xan}++\P{L&})", false, false},
+        {"explicit atomic group", "a1", R"((?>\p{Xan}+)\P{L&})", false, false},
+        {"case folding with a property", "Aa1", R"(a\p{Xan}+\P{L&})", true, true},
+        {"quote in a comment before properties", "a1", R"((?#\Q)\p{Xan}+\P{L&})", false, true},
+        // 일반 패턴에서 자동 소유 반복을 끄면 a+가 실패할 때마다 되돌아가 한도를 넘는다.
+        {"ASCII repeat stays optimized", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b$)", false, false},
+        {"escaped property stays literal", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b\\p$)", false, false},
+        {"quoted property stays literal", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b\Q\p\E$)", false, false},
+        {"commented property stays ignored", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b(?#\p)$)", false, false},
         {"word class stays ASCII", han, "\\w", false, false},
         {"word class with UCP", han, "(*UCP)\\w", false, true},
         {"BMP escape", han, "\\uD55C", false, true},
@@ -321,6 +333,29 @@ void RegexUnicode()
         auto value = program->Call("Match", {Scalar::String(c.input), Scalar::String(c.pattern), Scalar::Bool(c.fold)});
         Check(value.ok() && value.value.asBool() == c.expected, std::string("regex unicode match: ") + c.name);
     }
+    // 두 클래스에 모두 속하는 마지막 문자를 뒤쪽에 넘겨야 한다. 같은 패턴을 세 API에서
+    // 차례로 호출해 캐시된 정규식과 \uHHHH를 바꾼 정규식도 동일하게 동작하는지 확인한다.
+    const struct { const char* name; std::string text, pattern; } overlaps[] = {
+        {"alphanumeric and uncased", "a1", R"(\p{Xan}+\P{L&})"},
+        {"shared script extensions", u8"\u3001\u3001", R"(\p{Hangul}+\p{Common})"},
+        {"horizontal space", u8"\u00a0\u00a0", R"(\S+\h)"},
+        {"vertical space in reverse order", u8"\u2028\u2028", R"(\v+\S)"},
+        {"Unicode newline", u8"\u0085\u0085", R"(\S+\R)"},
+        {"newlines and ASCII space", "\r\n\n", R"(\R+\s)"},
+        {"Unicode word and mark", u8"e\u0301", R"((*UCP)\w+\p{M})"},
+        {"Unicode word and literal mark", u8"e\u0301", R"((*UTF)(*UCP)\w+\u0301)"},
+        {"word and connector", u8"x\u203f", R"(\p{Xwd}+\p{Pc})"}
+    };
+    for (const auto& c : overlaps)
+    {
+        const Scalar input = Scalar::String(c.text), pattern = Scalar::String(c.pattern);
+        const auto match = program->Call("Match", {input, pattern, Scalar::Bool(false)});
+        Check(match.ok() && match.value.asBool(), std::string("regex overlap match: ") + c.name);
+        const auto found = program->Call("Search", {input, pattern});
+        Check(found.ok() && found.value.asString() == c.text, std::string("regex overlap search: ") + c.name);
+        const auto replaced = program->Call("Replace", {input, pattern, Scalar::String("#"), Scalar::Bool(false)});
+        Check(replaced.ok() && replaced.value.asString() == "#", std::string("regex overlap replacement: ") + c.name);
+    }
     const auto search = program->Call("Search", {Scalar::String(u8"1한글 "), Scalar::String(R"(\P{N}+\P{Z})")});
     Check(search.ok() && search.value.asString() == u8"한글", "regex search backtracks across negated properties");
     auto capture = program->Call("Capture", {Scalar::String(acute + "a"), Scalar::String("(.)a")});
@@ -342,6 +377,8 @@ void RegexUnicode()
     }
     struct ErrorCase { const char* name; std::string input, pattern; const char* message; };
     const ErrorCase errors[] = {
+        {"explicit backtracking limit", std::string(200, 'a') + "bc",
+            R"((*NO_AUTO_POSSESS)(*LIMIT_MATCH=10)^a+b$)", "backtracking limit"},
         {"byte escape", acute, "\\C", "invalid regular expression"},
         {"empty code point", "x{}", "\\x{}", "invalid regular expression"},
         {"invalid hex", "x{zz}", "\\x{zz}", "invalid regular expression"},

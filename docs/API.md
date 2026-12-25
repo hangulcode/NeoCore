@@ -162,6 +162,13 @@ For example, `"é".regex_match("^.$")` is true, `[가-힣]` is a character range
 Both characters in `한글` satisfy both conditions, so the first part can
 give up the last character to let the second part match.
 
+Greedy repeats can also give back characters when a Unicode property
+overlaps another class. In `\p{Xan}+\P{L&}`, the first class accepts letters
+and numbers. The second accepts any character other than a cased letter.
+On `a1` the first class takes both characters, then gives back `1`.
+An explicit possessive repeat such as `++` keeps both characters.
+Matching, searching and replacing all follow this rule.
+
 Use `\x{...}` for a hexadecimal Unicode code point. The short `\x` form takes
 one or two hex digits. NeoCore also accepts `\uHHHH` with exactly four hex
 digits. An incomplete `\u` escape is an error. Double the backslash in a
@@ -169,6 +176,9 @@ script string to pass it to the regular expression engine.
 
 ```nc
 "한글".regex_match("\\P{N}+\\P{Z}");            // true
+"a1".regex_match("\\p{Xan}+\\P{L&}");          // true
+"a1".regex_match("\\p{Xan}++\\P{L&}");         // false
+"a1".regex_replace("\\p{Xan}+\\P{L&}", "#");   // "#"
 "한😀".regex_match("\\uD55C\\x{1F600}");        // true
 "한a글".regex_replace("[\\x{AC00}-\\x{D7A3}]", "#");  // "#a#"
 "xxx".regex_search("\\x{3}");                  // null

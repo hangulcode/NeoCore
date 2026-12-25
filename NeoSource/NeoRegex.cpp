@@ -43,8 +43,9 @@ bool ReadInlineOptions(const std::string& pattern, size_t& pos, bool& comments)
     return false;
 }
 
-// 확장 모드의 # 주석은 패턴 앞에서 지정한 줄바꿈까지 이어진다. 기본값은 LF다.
-uint32_t PatternNewline(const std::string& pattern)
+// 패턴 앞의 지시문만 읽는다. (*UCP)는 문자 클래스의 뜻을 바꾸고, 줄바꿈 설정은
+// 확장 모드의 # 주석이 끝나는 위치를 정한다. 인용 구간에 적힌 지시문은 무시한다.
+uint32_t ReadPatternDirectives(const std::string& pattern, bool& unicodeProperties)
 {
     uint32_t newline = PCRE2_NEWLINE_LF;
     for (size_t i = 0; pattern.compare(i, 2, "(*") == 0; )
@@ -52,7 +53,8 @@ uint32_t PatternNewline(const std::string& pattern)
         const size_t end = pattern.find(')', i + 2);
         if (end == std::string::npos) break;
         const size_t length = end - i - 2;
-        if (pattern.compare(i + 2, length, "CR") == 0) newline = PCRE2_NEWLINE_CR;
+        if (pattern.compare(i + 2, length, "UCP") == 0) unicodeProperties = true;
+        else if (pattern.compare(i + 2, length, "CR") == 0) newline = PCRE2_NEWLINE_CR;
         else if (pattern.compare(i + 2, length, "LF") == 0) newline = PCRE2_NEWLINE_LF;
         else if (pattern.compare(i + 2, length, "CRLF") == 0) newline = PCRE2_NEWLINE_CRLF;
         else if (pattern.compare(i + 2, length, "ANY") == 0) newline = PCRE2_NEWLINE_ANY;
@@ -83,13 +85,14 @@ size_t CommentEnd(const std::string& pattern, size_t pos, uint32_t newline)
 
 // PCRE2 기본 문법의 \x{...}와 기존 \uHHHH를 한 패턴에서 함께 쓴다.
 // 바꿀 이스케이프가 없으면 원본을 그대로 컴파일하며, 인용한 구간과 이스케이프된 역슬래시는 건드리지 않는다.
-std::string ExpandUnicodeEscapes(const std::string& pattern)
+std::string PreparePattern(const std::string& pattern, bool& disableAutoPossess)
 {
     std::string expanded;
-    if (pattern.find("\\u") == std::string::npos) return expanded;
+    if (pattern.find('\\') == std::string::npos) return expanded;
     // 주석 안의 \Q는 인용을 시작하지 않는다. (?x) 옵션은 그룹을 나가면 이전 값으로 돌아간다.
-    const bool hasComments = pattern.find('#') != std::string::npos && pattern.find("\\Q") != std::string::npos;
-    const uint32_t newline = hasComments ? PatternNewline(pattern) : PCRE2_NEWLINE_LF;
+    const bool hasComments = pattern.find('#') != std::string::npos;
+    bool unicodeProperties = false, asciiSpaceClass = false, unicodeSpaceClass = false;
+    const uint32_t newline = ReadPatternDirectives(pattern, unicodeProperties);
     std::vector<bool> extended;
     bool comments = false;
     size_t classStart = std::string::npos;
@@ -144,6 +147,9 @@ std::string ExpandUnicodeEscapes(const std::string& pattern)
             i = end + 2;
             continue;
         }
+        if (escape == 'p' || escape == 'P') unicodeProperties = true;
+        if (escape == 's' || escape == 'S') asciiSpaceClass = true;
+        if (escape == 'h' || escape == 'v' || escape == 'R') unicodeSpaceClass = true;
         if (escape == 'u' && pattern.size() - i >= 6 &&
             std::all_of(pattern.begin() + i + 2, pattern.begin() + i + 6,
                 [](unsigned char c) { return std::isxdigit(c) != 0; }))
@@ -156,6 +162,10 @@ std::string ExpandUnicodeEscapes(const std::string& pattern)
         // \c 다음 문자는 역슬래시여도 제어 문자 표기의 일부다.
         else i += escape == 'c' ? 3 : 2;
     }
+    // PCRE2 10.50은 겹치는 유니코드 속성이나 ASCII 기준 \s·\S와 \h·\v·\R을 서로
+    // 배타적이라고 볼 수 있다. 해당 패턴만 자동 소유 반복을 막아 뒤 항목에 문자를
+    // 돌려줄 수 있게 한다. 직접 지정한 ++ 등의 소유 반복은 그대로 적용된다.
+    disableAutoPossess = unicodeProperties || (asciiSpaceClass && unicodeSpaceClass);
     if (copied) expanded.append(pattern, copied, std::string::npos);
     return expanded;
 }
@@ -299,12 +309,14 @@ struct RegexEngine::Impl {
         // (*COMMIT)·(*SKIP) 같은 제어 구문은 시작 최적화가 시도를 건너뛰면 의미가 달라진다.
         // 그런 패턴만 최적화를 끄고, 일반 패턴은 첫 문자·필수 문자·최소 길이 최적화를 그대로 쓴다.
         const bool controlVerbs = pattern.find("(*") != std::string::npos;
+        bool disableAutoPossess = false;
+        pending.expanded = PreparePattern(pattern, disableAutoPossess);
         // 패턴과 대상은 UTF-8 코드 포인트 단위로 해석한다. \C 는 코드 포인트를 바이트로 쪼갤 수 있어 막는다.
         // \d·\w·\s·\b 는 ASCII 기준이며, 패턴 앞의 (*UCP) 로만 유니코드 속성 기준으로 바꾼다.
         const uint32_t options = PCRE2_MATCH_UNSET_BACKREF | PCRE2_DOLLAR_ENDONLY |
             PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C | PCRE2_AUTO_CALLOUT |
+            (disableAutoPossess ? PCRE2_NO_AUTO_POSSESS : 0) |
             (controlVerbs ? PCRE2_NO_START_OPTIMIZE : 0) | (ignoreCase ? PCRE2_CASELESS : 0);
-        pending.expanded = ExpandUnicodeEscapes(pattern);
         const std::string& source = pending.Source(pattern);
         pending.code.reset(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(source.data()), source.size(), options,
             &error, &offset, context.get()));
