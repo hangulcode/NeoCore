@@ -99,7 +99,7 @@ async function run(executable) {
   await checkLanguageServerShutdown();
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), "neocore-extension-"));
   const sourcePath = path.join(directory, "sample.nc");
-  const source = "import math;\nfloat value=1.0;\nprint(math.sqrt(value));\n";
+  const source = "import math;\nfloat value=1.0;\nprint(math.sqrt(value));\nstruct Row {int id;};\n";
   fs.writeFileSync(sourcePath, source);
   const uri = (text) => ({ fsPath: fileURLToPath(text), toString: () => text });
   const document = { languageId: "neocore", uri: uri(pathToFileURL(sourcePath).toString()), version: 1, getText: () => source };
@@ -151,7 +151,9 @@ async function run(executable) {
       },
       registerCompletionItemProvider: (_, provider) => { providers.completion = provider; return noop(); },
       registerSignatureHelpProvider: (_, provider) => { providers.signature = provider; return noop(); },
-      registerHoverProvider: (_, provider) => { providers.hover = provider; return noop(); }
+      registerHoverProvider: (_, provider) => { providers.hover = provider; return noop(); },
+      registerDefinitionProvider: (_, provider) => { providers.definition = provider; return noop(); },
+      registerDocumentSymbolProvider: (_, provider) => { providers.symbols = provider; return noop(); }
     },
     debug: {
       registerDebugConfigurationProvider: (_, provider) => { providers.debug = provider; return noop(); },
@@ -163,6 +165,12 @@ async function run(executable) {
     CompletionItemKind: { Text: 0 }, DiagnosticSeverity: { Error: 0 },
     CompletionItem: class { constructor(label, kind) { this.label = label; this.kind = kind; } },
     Range: class { constructor(...args) { this.args = args; } },
+    Location: class { constructor(uri, range) { Object.assign(this, { uri, range }); } },
+    DocumentSymbol: class {
+      constructor(name, detail, kind, range, selectionRange) {
+        Object.assign(this, { name, detail, kind, range, selectionRange, children: [] });
+      }
+    },
     Diagnostic: class { constructor(range, message, severity) { Object.assign(this, { range, message, severity }); } },
     SignatureHelp: class {},
     SignatureInformation: class { constructor(label) { this.label = label; } },
@@ -195,9 +203,26 @@ async function run(executable) {
     assert(help && help.signatures[0].label.includes("float math.sqrt"));
     const hover = await providers.hover.provideHover(document, { line: 2, character: 13 });
     assert(hover && hover.contents.value.includes("float math.sqrt"));
+    const definition = () => providers.definition.provideDefinition(document, { line: 2, character: 18 });
+    const symbols = () => providers.symbols.provideDocumentSymbols(document);
+    const target = await definition();
+    assert.strictEqual(target.uri.toString(), document.uri.toString());
+    assert.deepStrictEqual(target.range.args, [1, 6, 1, 11]);
+    assert.strictEqual(await providers.definition.provideDefinition(document, { line: 2, character: 13 }), undefined);
+    const outline = await symbols();
+    assert.strictEqual(outline.length, 2);
+    assert.strictEqual(outline[0].name, "value");
+    assert.strictEqual(outline[0].kind, 12);
+    assert.deepStrictEqual(outline[0].selectionRange.args, target.range.args);
+    assert.strictEqual(outline[1].kind, 22);
+    assert.strictEqual(outline[1].children[0].name, "id");
+    assert.strictEqual(outline[1].children[0].kind, 7);
+    assert.deepStrictEqual(outline[1].children[0].selectionRange.args, [3, 16, 3, 18]);
     const onSave = providers.hover.provideHover(document, { line: 2, character: 13 });
     providers.changed(document.uri);
     assert((await onSave).contents.value.includes("float math.sqrt"));
+    const oldDefinition = definition();
+    const oldSymbols = symbols();
     const obsolete = providers.hover.provideHover(document, { line: 2, character: 13 });
     function replaceMethod(text, oldLength) {
       ++document.version;
@@ -207,6 +232,8 @@ async function run(executable) {
     }
     replaceMethod("sin", 4);
     assert.strictEqual(await obsolete, undefined);
+    assert.strictEqual(await oldDefinition, undefined);
+    assert.strictEqual((await oldSymbols).length, 0);
     const updated = await providers.hover.provideHover(document, { line: 2, character: 12 });
     assert(updated && updated.contents.value.includes("math.sin("));
     replaceMethod("sqrt", 3);
@@ -221,6 +248,9 @@ async function run(executable) {
     fs.writeFileSync(library, 'public string Get(){return "a";}');
     providers.created(libraryUri);
     assert((await members()).some(item => item.label === "trim"));
+    const imported = await providers.definition.provideDefinition(main, { line: 0, character: text.indexOf("Get") });
+    assert.strictEqual(path.relative(library, imported.uri.fsPath), "");
+    assert.deepStrictEqual(imported.range.args, [0, 14, 0, 17]);
     const stale = members();
     fs.writeFileSync(library, "public list<int> Get(){return [1];}");
     providers.changed(libraryUri);

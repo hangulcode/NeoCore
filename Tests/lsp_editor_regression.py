@@ -36,6 +36,111 @@ def at_offset(client, uri, method, source, offset):
     return request(client, "textDocument/" + method, {"textDocument": {"uri": uri}, "position": position})
 
 
+def check_navigation(exe, root):
+    uri = (root / "outline.nc").as_uri()
+    module = root / "shapes.nc"
+    source = """import shapes as s;
+/* 한😀 */ public struct Row {int id; string name;};
+enum Color {Red, Blue};
+const int Limit=4;
+int id=5;
+Row row;
+int Read(Row input){
+  int id=input.id;
+  return id+Limit;
+}
+print(Read(row));
+print(Color.Blue);
+print(s.Make().id);
+print(s.Shade.Dark);
+print(s.Total);
+s.Row result;
+print(result.id);
+print("Read"); // Read
+""".replace("\n", "\r\n")
+    library = ('public struct Row {string id;};\rpublic enum Shade {Light,Dark};\r'
+               '/* 😀 */ public Row Make(){return Row();}\rpublic int Total=1;\rint Hidden;')
+    module.write_bytes(library.encode("utf-8-sig"))
+
+    def position(text, offset):
+        lines = text[:offset].replace("\r\n", "\n").replace("\r", "\n").split("\n")
+        return {"line": len(lines) - 1, "character": len(lines[-1].encode("utf-16-le")) // 2}
+
+    def check(marker, name, declaration, origin=source):
+        result = at(client, uri, "definition", source, marker, name)
+        start = origin.index(declaration) + declaration.rindex(name)
+        assert result and result["uri"].endswith("/outline.nc" if origin == source else "/shapes.nc"), result
+        assert result["range"] == {"start": position(origin, start), "end": position(origin, start + len(name))}, (marker, result)
+        return result
+
+    def symbols(version=1):
+        return request(client, "textDocument/documentSymbol", {"textDocument": {"uri": uri, "version": version}})
+
+    client = Session(exe, "--lsp", root)
+    try:
+        caps = request(client, "initialize", {"capabilities": {"textDocument": {
+            "documentSymbol": {"hierarchicalDocumentSymbolSupport": True}}}})["capabilities"]
+        assert caps["definitionProvider"] and caps["documentSymbolProvider"]
+        assert not caps.get("referencesProvider") and not caps.get("renameProvider")
+        open_source(client, uri, source)
+        outline = symbols()
+        assert [(s["name"], s["kind"]) for s in outline] == [
+            ("Row", 23), ("Color", 10), ("Limit", 14), ("id", 13), ("row", 13), ("Read", 12), ("result", 13)], outline
+        assert [(s["name"], s["kind"]) for s in outline[0]["children"]] == [("id", 8), ("name", 8)]
+        assert [s["kind"] for s in outline[1]["children"]] == [22, 22]
+        assert outline[0]["range"]["start"] == position(source, source.index("public struct"))
+        assert outline[5]["range"]["end"] == position(source, source.index("\r\nprint(Read"))
+        assert outline[0]["selectionRange"] == check("Row input", "Row", "struct Row")["range"]
+        assert outline[0]["children"][0]["selectionRange"] == check("input.id", "id", "Row {int id")["range"]
+        assert outline[1]["children"][1]["selectionRange"] == check("Color.Blue", "Blue", "Red, Blue")["range"]
+        check("print(Read", "Read", "int Read")
+        check("return id", "id", "int id=input")
+        check("id+Limit", "Limit", "int Limit")
+        alias = at(client, uri, "definition", source, "s.Make", "s")
+        assert alias["uri"].endswith("/shapes.nc") and alias["range"] == {"start": position(library, 0), "end": position(library, 0)}
+        check("s.Make", "Make", "Row Make", library)
+        check("s.Make().id", "id", "string id", library)
+        check("s.Shade.Dark", "Dark", "Light,Dark", library)
+        check("s.Total", "Total", "int Total", library)
+        check("s.Row", "Row", "struct Row", library)
+        check("result.id", "id", "string id", library)
+        for marker, word in (('"Read"', "Read"), ("// Read", "Read"), ("print(Read", "print")):
+            assert at(client, uri, "definition", source, marker, word) is None
+        assert not symbols(version=0)
+        assert request(client, "textDocument/definition", {"textDocument": {"uri": uri, "version": 0},
+                       "position": position(source, source.index("Read"))}) is None
+
+        # 공개 서명이 같아도 열린 문서에서 위치만 달라질 수 있다. 닫으면 BOM이 있는 디스크 원본을 다시 읽는다.
+        overlay = "// unsaved\n" + library
+        open_source(client, module.as_uri(), overlay)
+        assert check("s.Make", "Make", "Row Make", overlay)["uri"] == module.as_uri()
+        overlay = "\n\n" + overlay
+        change_source(client, module.as_uri(), overlay)
+        check("result.id", "id", "string id", overlay)
+        client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": module.as_uri()}}})
+        check("s.Make", "Make", "Row Make", library)
+        invalid = source + "print(s.Hidden); print(unknown.id); print(row.Read); print(s.Row.id);"
+        change_source(client, uri, invalid)
+        for marker, word in (("s.Hidden", "Hidden"), ("unknown.id", "id"), ("row.Read", "Read"), ("s.Row.id", "id")):
+            assert at(client, uri, "definition", invalid, marker, word) is None, marker
+        change_source(client, uri, "")
+        assert symbols(3) == []
+        request(client, "shutdown", {})
+        client.raw({"jsonrpc": "2.0", "method": "exit"})
+        client.exit_cleanly()
+    finally:
+        client.close()
+
+
+def check_flat_symbols(client, root):
+    uri = (root / "flat.nc").as_uri()
+    open_source(client, uri, "struct S{int x;};\rint y;")
+    result = request(client, "textDocument/documentSymbol", {"textDocument": {"uri": uri}})
+    assert [s["name"] for s in result] == ["S", "x", "y"], result
+    assert result[1]["containerName"] == "S" and result[1]["location"]["uri"] == uri
+    assert result[2]["location"]["range"]["start"] == {"line": 1, "character": 4}
+
+
 def check_scopes(client, uri):
     source = """int item=1;
 void First(bool param){
@@ -985,9 +1090,11 @@ def main(exe):
     with tempfile.TemporaryDirectory() as directory:
         root = Path(directory)
         check_hover_formats(exe, root)
+        check_navigation(exe, root)
         client = Session(exe, "--lsp", root)
         try:
             request(client, "initialize", {"capabilities": {}})
+            check_flat_symbols(client, root)
             check_error_recovery(client, root)
             check_diagnostic_queue(client, root)
             check_watched_imports(client, root)

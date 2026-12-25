@@ -230,7 +230,12 @@ class NeoCoreLanguageClient {
     child.stdin.on("error", () => this.onPipeError(child));
     child.on("exit", () => this.onExit(child));
     child.on("error", () => this.onExit(child));
-    this.request("initialize", { processId: process.pid, rootUri: null, capabilities: { textDocument: { hover: { contentFormat: ["markdown", "plaintext"] } } } })
+    this.request("initialize", { processId: process.pid, rootUri: null, capabilities: {
+      textDocument: {
+        hover: { contentFormat: ["markdown", "plaintext"] },
+        documentSymbol: { hierarchicalDocumentSymbolSupport: true }
+      }
+    } })
       .then((result) => {
         if (!result || this.process !== child || this.stopping) return;
         this.incremental = result.capabilities?.textDocumentSync === 2;
@@ -392,7 +397,7 @@ class NeoCoreLanguageClient {
     const epoch = this.documentEpoch;
     const result = await this.request("textDocument/" + method, {
       textDocument: { uri: document.uri.toString(), version },
-      position: { line: position.line, character: position.character }
+      position: position && { line: position.line, character: position.character }
     });
     return epoch === this.documentEpoch && document.version === version && !document.isClosed ? result : undefined;
   }
@@ -533,6 +538,17 @@ function setCompileDiagnostic(body) {
   debugDiagnostics.set(uri, [diagnostic]);
 }
 
+function toRange({ start, end }) {
+  return new vscode.Range(start.line, start.character, end.line, end.character);
+}
+
+function toDocumentSymbol(item) {
+  // LSP의 SymbolKind 번호는 1부터, VS Code의 번호는 0부터 시작한다.
+  const symbol = new vscode.DocumentSymbol(item.name, "", item.kind - 1, toRange(item.range), toRange(item.selectionRange));
+  if (item.children) symbol.children = item.children.map(toDocumentSymbol);
+  return symbol;
+}
+
 function activate(context) {
   if (!vscode.workspace.isTrusted) return;
   lspDiagnostics = vscode.languages.createDiagnosticCollection("neocore");
@@ -589,6 +605,24 @@ function activate(context) {
         if (!client) return undefined;
         const result = await client.query("hover", document, position);
         return result?.contents?.value ? new vscode.Hover(new vscode.MarkdownString(result.contents.value)) : undefined;
+      }
+    })
+  );
+  context.subscriptions.push(
+    vscode.languages.registerDefinitionProvider("neocore", {
+      async provideDefinition(document, position) {
+        const client = startLanguageClient(context);
+        if (!client) return undefined;
+        const result = await client.query("definition", document, position);
+        return result ? new vscode.Location(vscode.Uri.parse(result.uri), toRange(result.range)) : undefined;
+      }
+    }),
+    vscode.languages.registerDocumentSymbolProvider("neocore", {
+      async provideDocumentSymbols(document) {
+        const client = startLanguageClient(context);
+        if (!client) return [];
+        const result = await client.query("documentSymbol", document);
+        return Array.isArray(result) ? result.map(toDocumentSymbol) : [];
       }
     })
   );

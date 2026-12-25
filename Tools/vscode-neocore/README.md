@@ -119,9 +119,17 @@ schema. This does not configure DAP execution. See
 - An error inside an imported function body can leave its public signature
   and other declarations available. The server reads the current text,
   including unsaved renames. Compiler diagnostics remain visible.
-- Completion uses declarations and known return types. Arbitrary expression
-  inference, cross-module navigation, definition, and rename remain unsupported.
-  The compiler determines whether a call is valid.
+- Use **Go to Definition** (F12) on a script name to open its declaration.
+  In `player.stats.health`, selecting `health` opens the field of the resolved
+  struct. Imported declarations open in their original files. Selecting an
+  import alias opens the module. Built-in and host APIs have no script location.
+- Use **Go to Symbol in Editor** (Ctrl+Shift+O on Windows and Linux,
+  Cmd+Shift+O on macOS) or the **Outline** view to browse functions, globals,
+  constants, structs and enums in the current document. Expand a struct or
+  enum to see its fields or members.
+- Completion uses declarations and known return types. The compiler determines
+  whether a call is valid. Find References and Rename remain unsupported.
+  See [editor analysis](../../docs/EditorAnalysis.md#go-to-definition-and-document-symbols).
 
 ## Debugging
 

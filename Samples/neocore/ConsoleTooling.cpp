@@ -1130,6 +1130,68 @@ static int Utf16Column(const std::string& source, int line, int column)
     return units;
 }
 
+// 선언과 자식을 원문 순서로 방문한다. 심볼마다 첫 줄부터 다시 세지 않고 UTF-16 위치를 한 번에 구한다.
+class LspPositions
+{
+    const std::string& text;
+    std::size_t offset = 0, line = 0, character = 0;
+public:
+    explicit LspPositions(const std::string& source, bool disk = false) : text(source)
+    {
+        if (disk && text.compare(0, 3, "\xef\xbb\xbf") == 0) offset = 3;
+    }
+
+    std::string At(std::size_t end)
+    {
+        while (offset < end && offset < text.size())
+        {
+            const unsigned char c = static_cast<unsigned char>(text[offset++]);
+            if (c == '\r' || c == '\n')
+            {
+                if (c == '\r' && offset < text.size() && text[offset] == '\n') ++offset;
+                ++line;
+                character = 0;
+            }
+            else if ((c & 0xc0) != 0x80) character += c >= 0xf0 ? 2 : 1;
+        }
+        return "{\"line\":" + std::to_string(line) + ",\"character\":" + std::to_string(character) + "}";
+    }
+};
+
+static std::string LspRange(const std::string& start, const std::string& end)
+{
+    return "{\"start\":" + start + ",\"end\":" + end + "}";
+}
+
+static void AppendSymbols(std::string& output, LspPositions& positions,
+    const std::vector<NeoCore::StaticEditorSymbol>& symbols, const std::string& uri,
+    bool hierarchical, const std::string& parent = "")
+{
+    for (const auto& symbol : symbols)
+    {
+        const auto begin = positions.At(symbol.begin);
+        const auto name = positions.At(symbol.nameBegin);
+        const auto selection = LspRange(name, positions.At(symbol.nameBegin + symbol.name.size()));
+        if (output.back() != '[') output += ',';
+        output += "{\"name\":\"" + JsonEscape(symbol.name) + "\",\"kind\":" + std::to_string(symbol.kind);
+        if (!hierarchical)
+        {
+            if (!parent.empty()) output += ",\"containerName\":\"" + JsonEscape(parent) + "\"";
+            output += ",\"location\":{\"uri\":\"" + JsonEscape(uri) + "\",\"range\":" + selection + "}}";
+            AppendSymbols(output, positions, symbol.children, uri, false, symbol.name);
+            continue;
+        }
+        output += ",\"selectionRange\":" + selection;
+        if (!symbol.children.empty())
+        {
+            output += ",\"children\":[";
+            AppendSymbols(output, positions, symbol.children, uri, true);
+            output += ']';
+        }
+        output += ",\"range\":" + LspRange(begin, positions.At(symbol.end)) + "}";
+    }
+}
+
 class NeoLspSession
 {
 public:
@@ -1149,6 +1211,7 @@ public:
     std::map<std::string, PendingCheck> deferred;
 	bool terminated = false;
     bool markdownHover = true;
+    bool hierarchicalSymbols = false;
     enum class Phase { BeforeInitialize, Running, Shutdown };
     Phase phase = Phase::BeforeInitialize;
     int exitCode = 0;
@@ -1349,6 +1412,7 @@ public:
         // 호스트 구현을 합친 임시 진입점 대신 실제로 편집 중인 파일의 공개 범위와 별칭을 사용한다.
         NeoCore::ModuleEnumHints enums;
         enums.sourceName = path;
+        enums.collectDefinitions = true;
         if (error.ok())
             NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
                 external, nullptr, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums, symbols.get());
@@ -1360,6 +1424,33 @@ public:
             current->second.Invalidate();
         previousHints = std::move(enums);
         return prepared;
+    }
+
+    std::string DefinitionResult(const std::string& uri, const NeoCore::StaticEditorLocation& location) const
+    {
+        std::string target = uri, disk;
+        const std::string* source = &documents.at(uri).Text();
+        if (!location.sourceName.empty())
+        {
+            source = nullptr;
+            for (const auto& document : documents)
+                if (ConsoleModuleSourceName(UriPath(document.first)) == location.sourceName)
+                {
+                    target = document.first;
+                    source = &document.second.Text();
+                    break;
+                }
+            if (!source)
+            {
+                if (!ReadSource(location.sourceName, disk)) return "null";
+                target = PathUri(location.sourceName);
+                source = &disk;
+            }
+        }
+        if (location.end > source->size()) return "null";
+        LspPositions positions(*source, source == &disk);
+        const auto begin = positions.At(location.begin);
+        return "{\"uri\":\"" + JsonEscape(target) + "\",\"range\":" + LspRange(begin, positions.At(location.end)) + "}";
     }
 
     void PublishDiagnostics(const std::string& uri)
@@ -1507,6 +1598,7 @@ public:
             if (!request) return;
             phase = Phase::Running;
             yyjson_val* textDocument = JsonMember(JsonMember(params, "capabilities"), "textDocument");
+            hierarchicalSymbols = JsonBool(JsonMember(textDocument, "documentSymbol"), "hierarchicalDocumentSymbolSupport");
             yyjson_val* formats = JsonMember(JsonMember(textDocument, "hover"), "contentFormat");
             if (yyjson_is_arr(formats))
             {
@@ -1520,7 +1612,7 @@ public:
                     if (std::string(format) == "plaintext") break;
                 }
             }
-            SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"hoverProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
+            SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
         }
         else if (method == "textDocument/didOpen")
         {
@@ -1552,13 +1644,15 @@ public:
             Schedule({ConsoleModuleSourceName(UriPath(uri))});
             for (const auto& target : previous) PublishDiagnosticTarget(target.first);
         }
-        else if (method == "textDocument/completion" || method == "textDocument/signatureHelp" || method == "textDocument/hover")
+        else if (method == "textDocument/completion" || method == "textDocument/signatureHelp" || method == "textDocument/hover" ||
+            method == "textDocument/definition" || method == "textDocument/documentSymbol")
         {
             if (!request) return;
             const bool completion = method == "textDocument/completion";
             const bool signature = method == "textDocument/signatureHelp";
             const auto current = documents.find(uri);
-            const std::size_t cursor = current == documents.end() ? std::string::npos :
+            const bool symbolsRequest = method == "textDocument/documentSymbol";
+            const std::size_t cursor = current == documents.end() ? std::string::npos : symbolsRequest ? 0 :
                 LspCursor(current->second.Text(), JsonInt(position, "line", -1), JsonInt(position, "character", -1));
             NeoCore::StaticEditorContext context;
             NeoCore::StaticEditorInputs inputs;
@@ -1567,7 +1661,22 @@ public:
             if (valid) inputs.modules = &EnumHints(uri);
             inputs.predefinedEnums = &hostEnums.members;
             inputs.host = host ? &host->Schema() : nullptr;
-            if (!valid || !current->second.Analyze(cursor, signature, context, inputs))
+            if (symbolsRequest)
+            {
+                std::string result = "[";
+                if (valid)
+                {
+                    LspPositions positions(current->second.Text());
+                    AppendSymbols(result, positions, current->second.DocumentSymbols(inputs), uri, hierarchicalSymbols);
+                }
+                SendResponse(id, result + "]");
+            }
+            else if (method == "textDocument/definition")
+            {
+                NeoCore::StaticEditorLocation location;
+                SendResponse(id, valid && current->second.Definition(cursor, location, inputs) ? DefinitionResult(uri, location) : "null");
+            }
+            else if (!valid || !current->second.Analyze(cursor, signature, context, inputs))
                 SendResponse(id, completion ? "{\"isIncomplete\":false,\"items\":[]}" : "null");
             else if (completion) SendResponse(id, BuildCompletionResult(context));
             else if (signature) SendResponse(id, BuildSignatureHelpResult(context));

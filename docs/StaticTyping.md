@@ -7,8 +7,9 @@ syntax and APIs are not evidence that a feature is accepted by the NeoCore front
 
 **`.nc` is the canonical NeoCore source extension.** Dynamic `.ns` samples and their
 tools belong to the [NeoScript repository](https://github.com/hangulcode/NeoScript).
-The typed VS Code extension provides completion, hover, signature help, diagnostics
-and DAP debugging; see [the extension guide](../Tools/vscode-neocore/README.md).
+The [VS Code extension](../Tools/vscode-neocore/README.md) provides completion,
+hover, signature help, Go to Definition, a document outline, diagnostics and DAP
+debugging.
 
 ## Source encoding
 

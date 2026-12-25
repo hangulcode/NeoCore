@@ -6956,10 +6956,12 @@ class EditorVariableLookup
 public:
     EditorVariableLookup(const std::string& text, std::size_t offset, TypeRegistry& registry,
         StaticEditorContext& context, std::size_t first, const std::map<std::string, TypeId>& results,
-        const StaticEditorInputs& environment, const std::map<std::string, const Statement*>& declaredFunctions)
+        const StaticEditorInputs& environment, const std::map<std::string, const Statement*>& declaredFunctions,
+        bool definition)
         : source(text), cursor(offset), types(registry), editor(context), firstWord(first),
-          importedResults(results), inputs(environment), functions(declaredFunctions) {}
+          importedResults(results), inputs(environment), functions(declaredFunctions), locating(definition) {}
     std::map<std::size_t, EditorReceiver> receivers;
+    const Token* selected = nullptr;
     const std::map<std::string, TypeId>& Variables() const { return variables; }
     void AddCallableSignatures() const
     {
@@ -6991,8 +6993,15 @@ public:
             if (self && types.IsNativeSubtype(target, self->type)) variables["this"] = target;
         }
         if (statement.kind == StatementKind::Import) imports.insert(statement.name.text);
-        // 열거형 항목은 매개변수와 저장 구조만 공유하며 이름만으로 변수를 조회할 수 없다.
-        if (!inside || statement.kind == StatementKind::Enum) return;
+        if (!inside) return;
+        // 열거형 항목은 선언 자체에서만 이름으로 선택한다. 같은 이름의 전역 변수를 가리지 않는다.
+        if (statement.kind == StatementKind::Enum)
+        {
+            if (locating)
+                for (const auto& item : statement.parameters)
+                    if (OnName(item.name)) { selected = &item.name; break; }
+            return;
+        }
         const bool inBody = !statement.children.empty() && cursor >= statement.children.front()->token.begin;
         if (statement.kind == StatementKind::For && (inBody || OnName(statement.name)))
             Select(statement.name, statement.declared);
@@ -7013,6 +7022,7 @@ private:
     const std::map<std::string, TypeId>& importedResults;
     const StaticEditorInputs& inputs;
     const std::map<std::string, const Statement*>& functions;
+    const bool locating;
     std::map<std::string, TypeId> variables;
     std::set<std::string> imports;
     bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
@@ -7026,6 +7036,11 @@ private:
     void Select(const Token& token, const TypeSyntax& type)
     {
         variables[token.text] = type.type;
+        if (locating)
+        {
+            if (token.text == editor.identifier) selected = &token;
+            return;
+        }
         StaticEditorVariable& variable = editor.variables[token.text];
         variable.type = source.substr(type.first.begin, type.end - type.first.begin);
         Describe(variable, type.type);
@@ -7197,9 +7212,12 @@ private:
                     {
                         auto& receiver = receivers[end];
                         receiver.type = type;
-                        if (expression.kind == ExprKind::Call)
-                            receiver.event = EventBinding(type, member, expression);
-                        Describe(editor.receivers[end], type);
+                        if (!locating)
+                        {
+                            if (expression.kind == ExprKind::Call)
+                                receiver.event = EventBinding(type, member, expression);
+                            Describe(editor.receivers[end], type);
+                        }
                     }
                 }
             }
@@ -7297,6 +7315,55 @@ void CollectStaticDeclarations(const std::string& input, std::vector<StaticDecla
 
 namespace
 {
+// 문서 목록과 정의 이동은 같은 구문 트리의 선언을 사용한다. 지역 이름은 위치에 따라 달라지므로
+// 이 표에 넣지 않고 EditorVariableLookup이 현재 범위에서 마지막으로 선택한 선언을 쓴다.
+struct EditorNavigation
+{
+    std::vector<StaticEditorSymbol> symbols;
+    std::map<std::string, std::size_t> definitions;
+
+    EditorNavigation(const std::vector<std::unique_ptr<Statement>>& statements, std::size_t length)
+    {
+        for (const auto& s : statements)
+        {
+            StaticEditorSymbol symbol;
+            switch (s->kind)
+            {
+            case StatementKind::Declaration:
+                symbol.kind = s->isConst ? StaticEditorSymbol::Constant : StaticEditorSymbol::Variable;
+                break;
+            case StatementKind::Function: symbol.kind = StaticEditorSymbol::Function; break;
+            case StatementKind::Struct: symbol.kind = StaticEditorSymbol::Struct; break;
+            case StatementKind::Enum: symbol.kind = StaticEditorSymbol::Enum; break;
+            default: continue;
+            }
+            symbol.name = s->name.text;
+            symbol.begin = s->token.begin;
+            symbol.nameBegin = s->name.begin;
+            // 닫는 중괄호를 아직 입력하지 않은 블록의 복원 위치는 파일 끝을 한 바이트 넘는다.
+            const auto end = s->children.empty() ? s->end : s->children.back()->end;
+            symbol.end = (std::min)(length, (std::max)(s->name.end, end));
+            if (s->kind != StatementKind::Declaration) definitions.emplace(symbol.name, symbol.nameBegin);
+            if (s->kind == StatementKind::Struct || s->kind == StatementKind::Enum)
+            {
+                for (const auto& p : s->parameters)
+                {
+                    StaticEditorSymbol child;
+                    const bool field = s->kind == StatementKind::Struct;
+                    child.kind = field ? StaticEditorSymbol::Field : StaticEditorSymbol::EnumMember;
+                    child.name = p.name.text;
+                    child.begin = field ? p.type.first.begin : p.name.begin;
+                    child.nameBegin = p.name.begin;
+                    child.end = p.initializer ? p.initializer->end : p.name.end;
+                    definitions.emplace(symbol.name + "." + child.name, child.nameBegin);
+                    symbol.children.push_back(std::move(child));
+                }
+            }
+            symbols.push_back(std::move(symbol));
+        }
+    }
+};
+
 // 토큰의 글자와 구문 트리가 빌린 저장소는 트리보다 나중에 소멸해야 한다.
 struct EditorSnapshot
 {
@@ -7338,8 +7405,74 @@ struct EditorSnapshot
         }
     }
 
+    std::unique_ptr<EditorNavigation> navigation;
+    const EditorNavigation& Navigation(std::size_t length)
+    {
+        if (!navigation) navigation.reset(new EditorNavigation(statements, length));
+        return *navigation;
+    }
+
+    bool ResolveDefinition(std::size_t index, const EditorVariableLookup& lookup,
+        const StaticEditorContext& context, const ModuleEnumHints* modules, StaticEditorLocation& result,
+        std::size_t length)
+    {
+        const auto& name = context.identifier;
+        std::string key = name;
+        if (index && tokens[index - 1].text == ".")
+        {
+            const auto receiver = lookup.receivers.find(context.words.size());
+            if (receiver != lookup.receivers.end())
+            {
+                // 표시용 타입 이름은 간접 import 사이에서 중복될 수 있다. 타입 표의 원래 키로 찾는다.
+                const auto& type = types.Get(receiver->second.type);
+                if (type.kind != TypeKind::Struct) return false;
+                key = type.name + "." + name;
+            }
+            else
+            {
+                // 수신자가 값이 아닌 경우에는 모듈.선언, 열거형.항목, 모듈.열거형.항목만 허용한다.
+                if (index < 2 || tokens[index - 2].kind != TokenKind::Identifier) return false;
+                std::size_t first = index - 2;
+                std::string owner = tokens[first].text;
+                if (first >= 2 && tokens[first - 1].text == "." && tokens[first - 2].kind == TokenKind::Identifier)
+                {
+                    first -= 2;
+                    owner = tokens[first].text + "." + owner;
+                }
+                if ((first && tokens[first - 1].text == ".") || lookup.Variables().count(tokens[first].text)) return false;
+                if (types.Get(types.LookupNamed(owner)).kind != TypeKind::Enum &&
+                    (!modules || !modules->definitions.count(owner) || first != index - 2)) return false;
+                key = owner + "." + name;
+            }
+        }
+        else if (lookup.selected)
+        {
+            result.begin = lookup.selected->begin;
+            result.end = lookup.selected->end;
+            return true;
+        }
+        else if (index && tokens[index - 1].text == "import" && index + 2 < tokens.size() && tokens[index + 1].text == "as")
+            key = tokens[index + 2].text;
+
+        const auto& local = Navigation(length).definitions;
+        const auto found = local.find(key);
+        if (found != local.end()) result.begin = found->second;
+        else
+        {
+            if (!modules) return false;
+            const auto imported = modules->definitions.find(key);
+            if (imported == modules->definitions.end()) return false;
+            result.sourceName = imported->second.first.str();
+            result.begin = imported->second.second;
+            // import 파일명과 별칭은 해당 파일의 시작으로 이동한다.
+            if (key.find('.') == std::string::npos) return true;
+        }
+        result.end = result.begin + name.size();
+        return true;
+    }
+
     bool Query(const std::string& source, std::size_t cursor, bool signatureHelp, StaticEditorContext& context,
-        const StaticEditorInputs& inputs, std::size_t* memberBegin = nullptr)
+        const StaticEditorInputs& inputs, std::size_t* memberBegin = nullptr, StaticEditorLocation* definition = nullptr)
     {
         if (cursor > source.size()) return false;
         const auto comment = std::upper_bound(comments.begin(), comments.end(), cursor,
@@ -7362,6 +7495,11 @@ struct EditorSnapshot
                 context.identifier = at.text;
                 context.prefix = source.substr(at.begin, cursor - at.begin);
             }
+        }
+        if (definition)
+        {
+            if (context.identifier.empty()) return false;
+            cursor = tokens[end].begin;
         }
         const auto after = std::upper_bound(statements.begin(), statements.end(), cursor,
             [](std::size_t pos, const std::unique_ptr<Statement>& s) { return pos < s->token.begin; });
@@ -7386,14 +7524,15 @@ struct EditorSnapshot
                 context.words.push_back(tokens[i].text);
             else context.words.emplace_back();
         }
-        context.declarations = declarations;
-        EditorVariableLookup lookup(source, cursor, types, context, first, imported, inputs, functions);
+        if (!definition) context.declarations = declarations;
+        EditorVariableLookup lookup(source, cursor, types, context, first, imported, inputs, functions, definition != nullptr);
         for (const auto* s : globals)
         {
             if (s->token.begin > cursor) break;
             if (s != active) lookup.Visit(*s);
         }
         if (active) lookup.Visit(*active);
+        if (definition) return ResolveDefinition(end, lookup, context, inputs.modules, *definition, source.size());
         if (signatureHelp) lookup.AddCallableSignatures();
         // 문서 캐시는 이름을 지웠다가 다시 입력하는 경우에도 쓸 수 있도록 전체 후보를 받는다.
         std::string prefix;
@@ -7441,6 +7580,16 @@ struct StaticEditorDocument::State
             hostBindings = bindings;
             hostGlobals = globals;
         }
+    }
+    EditorSnapshot& Snapshot(const StaticEditorInputs& inputs)
+    {
+        if (tree) ++stats.treeReuses;
+        else
+        {
+            tree.reset(new EditorSnapshot(source, inputs, {}, {}));
+            ++stats.fullParses;
+        }
+        return *tree;
     }
     void Filter(StaticEditorContext& context) const
     {
@@ -7509,6 +7658,22 @@ bool StaticEditorDocument::Change(std::size_t begin, std::size_t end, const std:
     return true;
 }
 
+bool StaticEditorDocument::Definition(std::size_t cursor, StaticEditorLocation& result, const StaticEditorInputs& inputs)
+{
+    State& s = *state_;
+    result = StaticEditorLocation();
+    if (cursor > s.source.size()) return false;
+    s.CheckEnvironment(inputs);
+    StaticEditorContext context;
+    return s.Snapshot(inputs).Query(s.source, cursor, false, context, inputs, nullptr, &result);
+}
+
+const std::vector<StaticEditorSymbol>& StaticEditorDocument::DocumentSymbols(const StaticEditorInputs& inputs)
+{
+    state_->CheckEnvironment(inputs);
+    return state_->Snapshot(inputs).Navigation(state_->source.size()).symbols;
+}
+
 bool StaticEditorDocument::Analyze(std::size_t cursor, bool signatureHelp, StaticEditorContext& context,
     const StaticEditorInputs& inputs)
 {
@@ -7525,14 +7690,8 @@ bool StaticEditorDocument::Analyze(std::size_t cursor, bool signatureHelp, Stati
         ++s.stats.prefixReuses;
         return true;
     }
-    if (s.tree) ++s.stats.treeReuses;
-    else
-    {
-        s.tree.reset(new EditorSnapshot(s.source, inputs, {}, {}));
-        ++s.stats.fullParses;
-    }
     std::size_t begin = std::string::npos;
-    if (!s.tree->Query(s.source, cursor, signatureHelp, context, inputs, &begin)) return false;
+    if (!s.Snapshot(inputs).Query(s.source, cursor, signatureHelp, context, inputs, &begin)) return false;
     if (begin != std::string::npos && !context.candidates.empty())
     {
         s.begin = begin;

@@ -1198,7 +1198,7 @@ def run_tests(exe):
             lsp = start("--lsp")
             lsp.raw({"jsonrpc": "2.0", "id": "문자-ID", "method": "initialize", "params": {}}, "content-length")
             assert lsp.wait(lambda m: m.get("id") == "문자-ID")["result"]["capabilities"]["positionEncoding"] == "utf-16"
-            lsp.raw({"jsonrpc": "2.0", "id": "unknown", "method": "textDocument/definition", "params": {}})
+            lsp.raw({"jsonrpc": "2.0", "id": "unknown", "method": "textDocument/unknownTestMethod", "params": {}})
             assert lsp.wait(lambda m: m.get("id") == "unknown")["error"]["code"] == -32601
             source = 'string s = "한글😀"; math.sq'
             uri = "file:///document.nc"

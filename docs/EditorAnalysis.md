@@ -1,9 +1,10 @@
 ﻿# Editor analysis
 
 The [frontend API](../NeoSource/NeoCoreCompiler.h) supplies completion items,
-hover text and call signatures for embedded editors and the console language
-server. [NeoCoreEditor.cpp](../NeoSource/NeoCoreEditor.cpp) resolves candidates
-from the same declarations used for type checking. The server handles transport,
+hover text, call signatures, definitions and document symbols for embedded
+editors and the console language server.
+[NeoCoreEditor.cpp](../NeoSource/NeoCoreEditor.cpp) resolves candidates from
+the same declarations used for type checking. The server handles transport,
 file overlays, position conversion and presentation. The four
 [feature requests](editor-analysis-requests.md) share this implementation.
 
@@ -112,6 +113,49 @@ optional imported function results still work.
   as the body when the closing `)` is missing. Without that delimiter or
   an explicit block, the next statement stays in the surrounding scope.
 
+## Go to Definition and document symbols
+
+`StaticEditorDocument::Definition(cursor, location, inputs)` looks up the
+identifier under the cursor or immediately before it. A successful lookup
+returns the half-open byte range of the declared name. An empty
+`location.sourceName` means the current document. The lookup uses the same
+scope and receiver types as completion. In this example, each occurrence of
+`id` in the return expression has a different destination.
+
+```c
+struct Row { int id; };
+int Read(Row row) {
+    int id = 1;
+    return row.id + id;
+}
+```
+
+The first name leads to the field in `Row`. The second leads to the local
+declaration in `Read`. Function parameters, lambda parameters, loop variables,
+constants, globals, functions, types and enum members also have source
+locations. Comments, strings, built-ins and unresolved names produce no
+location. A missing member never falls back to a global of the same name.
+
+For imported symbols, set `ModuleEnumHints::collectDefinitions` before
+`BundleModules` and pass the hints in `inputs.modules`. Public declarations
+retain their original file and offset. An import name or alias leads to the
+start of its module. A field reached through an imported return type leads
+to its declaring module even when the current file imports it indirectly.
+
+`DocumentSymbols(inputs)` returns a reference to the document's cached list
+in source order. Read it before changing the document or its environment.
+The outline contains functions, global variables, constants, structs and
+enums. Fields and enum members are children of their types. Each symbol has
+a declaration range `[begin, end)` and a name at `nameBegin`.
+
+The console advertises `textDocument/definition` and
+`textDocument/documentSymbol`. It converts the ranges to UTF-16, uses open
+buffers before disk files and returns `null` or an empty list for stale
+document versions. Clients that advertise `hierarchicalDocumentSymbolSupport`
+receive nested `DocumentSymbol` objects. Other clients receive a flat
+`SymbolInformation` list with container names. Find References and Rename
+are still pending.
+
 ## Host and module inputs
 
 Set `inputs.host` to a read-only [HostSchema](HostBindings.md). The analyzer
@@ -211,8 +255,8 @@ analysis state and counters.
    cached result retains the same `receivers` entry as a fresh analysis,
    even when recovery uses the variable declaration to find the type.
    The optional `memberEdit` output reports this path. Moving outside the
-   edited name or asking for a signature after the edit rebuilds the tree
-   on demand. Uncertain edits, changed declarations and dependency
+   edited name or requesting a signature, definition or outline after the
+   edit rebuilds the tree on demand. Uncertain edits, changed declarations and dependency
    invalidation discard cached results.
 4. `Stats()` reports full parses, tree reuses and candidate list reuses.
    Asynchronous callers should discard results when the source version or
@@ -247,8 +291,8 @@ and restarts the session on workspace folder or NeoCore configuration changes.
 ## Verification
 
 The `neocore_editor` CTest compares full and cached analysis, including cursor
-moves, prefix edits, types, signatures and active parameters. The LSP,
-headless host and VS Code regressions cover protocol behavior, overlays,
+moves, prefix edits, types, signatures, active parameters and navigation.
+The LSP, headless host and VS Code regressions cover protocol behavior, overlays,
 schema traversal, UTF-16 ranges, edit bursts, external changes and late responses.
 
 ### Long-document measurement

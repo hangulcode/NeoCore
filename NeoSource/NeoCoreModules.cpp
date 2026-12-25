@@ -796,7 +796,12 @@ class EditorHintCollector
         return true;
     }
 
-    void Fields(std::size_t module, std::size_t index, std::map<std::string, std::string>& fields)
+    void Definition(const Unit& unit, const std::string& name, std::size_t offset)
+    {
+        if (hints.collectDefinitions) hints.definitions.emplace(name, std::make_pair(unit.lineName, offset));
+    }
+
+    void Fields(std::size_t module, std::size_t index, const std::string& owner, std::map<std::string, std::string>& fields)
     {
         const Unit& unit = *units_[module];
         const auto found = unit.publicFields.find(index);
@@ -804,7 +809,10 @@ class EditorHintCollector
         for (const auto& field : found->second)
         {
             const auto type = Type(module, field.first, field.second);
-            if (!type.empty()) fields[unit.tokens[field.second].Text()] = type;
+            if (type.empty()) continue;
+            const auto& token = unit.tokens[field.second];
+            fields[token.Text()] = type;
+            if (hints.collectDefinitions) Definition(unit, owner + "." + token.Text(), token.begin);
         }
     }
 
@@ -816,6 +824,7 @@ class EditorHintCollector
             const auto type = Type(module, d.first, d.second);
             if (type.empty()) continue;
             const auto name = prefix + unit.tokens[d.second].Text();
+            if (!prefix.empty()) Definition(unit, name, unit.tokens[d.second].begin);
             if (!At(unit.tokens, d.second + 1, "(")) hints.globals[name] = type;
             else
             {
@@ -835,18 +844,24 @@ class EditorHintCollector
         {
             const std::string name = unit.tokens[index].Text();
             if (!prefix.empty() && !unit.symbols.at(name)) continue;
+            if (!prefix.empty()) Definition(unit, prefix + name, unit.tokens[index].begin);
             if (!prefix.empty() && prefix != visible_.at(module))
                 hints.typeAliases.emplace(prefix + name, visible_.at(module) + name);
             if (unit.tokens[index - 1].Is("enum"))
             {
                 auto& members = hints.members[prefix + name];
                 for (std::size_t i = index + 2; i < unit.tokens.size() && !unit.tokens[i].Is("}"); ++i)
-                    if (unit.fieldNames.count(i)) members.push_back(unit.tokens[i].Text());
+                {
+                    if (!unit.fieldNames.count(i)) continue;
+                    members.push_back(unit.tokens[i].Text());
+                    if (hints.collectDefinitions && !prefix.empty())
+                        Definition(unit, prefix + name + "." + members.back(), unit.tokens[i].begin);
+                }
             }
             else if (!prefix.empty())
             {
                 auto& fields = hints.structures[prefix + name];
-                if (prefix == visible_.at(module)) Fields(module, index, fields);
+                if (prefix == visible_.at(module)) Fields(module, index, prefix + name, fields);
             }
         }
     }
@@ -865,6 +880,7 @@ public:
             {
                 visible_.emplace(import.target, import.alias + ".");
                 aliases_.insert(import.alias);
+                Definition(*units_[import.target], import.alias, 0);
             }
         Direct(owner, "", "");
         for (const Import& import : current.imports)
@@ -875,7 +891,7 @@ public:
         {
             const auto item = pending_[i];
             const auto key = Key(item.first, units_[item.first]->tokens[item.second].Text());
-            Fields(item.first, item.second, hints.indirectStructures[key]);
+            Fields(item.first, item.second, key, hints.indirectStructures[key]);
         }
     }
 };
@@ -926,6 +942,7 @@ public:
         const std::string prefix = "__ncmodule_" + std::string(prefixSuffix_, 'x');
         // 서로 다른 소스가 같은 모듈 이름을 쓰면 진단에서 원본 경로로 구분한다.
         for (std::size_t i = 1; i < units_.size(); ++i) ++moduleNameCounts_[units_[i]->diagnosticName];
+        for (std::size_t i = 0; i < units_.size(); ++i) units_[i]->lineName = ModuleSourceName(units_[i]->input.sourceName);
         // 일부 import가 실패해도 현재 파일과 해결된 별칭의 선언은 편집기에 전달한다.
         if (enumHints)
         {
@@ -982,7 +999,6 @@ public:
             lineCount += units_[i]->lineStarts.size() + units_[i]->imports.size() * 4 + 4;
         output.lines.reserve(lineCount);
         if (units_.size() > 1) output.columns.reserve(lineCount * 10);
-        for (std::size_t i = 0; i < units_.size(); ++i) units_[i]->lineName = ModuleSourceName(units_[i]->input.sourceName);
         Writer writer(output);
         Emit(0, writer);
         writer.Finish(*units_[0]);

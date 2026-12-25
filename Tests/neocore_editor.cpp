@@ -470,7 +470,7 @@ static void Modules()
         return true;
     };
     Check(BundleModules(prefix, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints), error.message);
-    Check(hints.functionLocations.empty(), "no locations by default");
+    Check(hints.functionLocations.empty() && hints.definitions.empty(), "no locations by default");
     hints.collectFunctionLocations = true;
     Check(BundleModules(prefix, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints), error.message);
     Check(hints.functionLocations.size() == 1 && hints.functionLocations.at("p.IDs").first == "labels",
@@ -534,7 +534,14 @@ static void IndirectModuleTypes()
         Check(BundleModules(source, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints), error.message);
     };
     const std::string start = "import hero as h; ";
+    hints.collectDefinitions = true;
     prepare(start);
+    StaticEditorDocument doc;
+    StaticEditorLocation point;
+    doc.Open(start + "print(h.Get().row.label);", 1);
+    Check(doc.Definition(doc.Text().find("label"), point, inputs) && point.sourceName == "detail.nc" &&
+        point.begin == std::string("public enum Kind{A,B}; public struct Row{string ").size(), "indirect field definition");
+    Check(!hints.definitions.count("h.Secret"), "indirect module names stay private");
     Check(hints.indirectNames.size() == 3 && hints.indirectStructures.size() == 2,
         "only reachable public types including recursive fields");
     const auto ask = [&](const std::string& expr) { return Query(start + expr, false, inputs); };
@@ -798,6 +805,58 @@ static void MemberBeforeStatement()
     }
 }
 
+static void Navigation()
+{
+    const std::string source =
+        "int value = 3; void Run(int n){"
+        "int copy=value; {int value=value; print(value);} print(value);"
+        "for(int i in 0,n){print(i);} foreach(int j in [n]){print(j);}"
+        "fn(int)->int f=fn(int x)->int{return x+copy;}; print(f(n));}"
+        "void Later(){Run(value);}";
+    StaticEditorDocument doc;
+    doc.Open(source, 1);
+    StaticEditorLocation point;
+    const auto expect = [&](const char* use, const char* declaration, const std::string& word) {
+        const auto cursor = source.find(use) + std::string(use).rfind(word);
+        const auto target = source.find(declaration) + std::string(declaration).rfind(word);
+        Check(doc.Definition(cursor, point) && point.sourceName.empty() && point.begin == target &&
+            point.end == target + word.size(), use);
+    };
+    expect("copy=value", "int value", "value");
+    expect("int value=value", "int value", "value");
+    expect("value; print(value)", "{int value", "value");
+    expect("} print(value)", "int value", "value");
+    expect("print(i)", "int i", "i");
+    expect("print(j)", "int j", "j");
+    expect("return x", "int x", "x");
+    expect("x+copy", "int copy", "copy");
+    expect("print(f", "int f", "f");
+    expect("print(f(n", "int n", "n");
+    expect("Later(){Run", "void Run", "Run");
+    Check(doc.DocumentSymbols().size() == 3 && doc.Stats().fullParses == 1, "shared navigation tree");
+    Check(!doc.Definition(source.size() + 1, point) && !doc.Definition(source.find("print"), point), "no script definition");
+
+    doc.Open("int Red; enum Color{Red,Blue}; print(Color.Red); print(Red);", 1);
+    const auto member = doc.Text().find("{Red") + 1;
+    Check(doc.Definition(member, point) && point.begin == member &&
+        doc.Definition(doc.Text().find(".Red") + 1, point) && point.begin == member &&
+        doc.Definition(doc.Text().rfind("Red"), point) && point.begin == doc.Text().find("Red"),
+        "enum declaration and qualified member never select a same-named global");
+
+    doc.Open("struct S{int a; int ab;}; S s; print(s.a); int tail; print(tail);", 2);
+    const auto field = doc.Text().find(".a") + 2;
+    StaticEditorContext context;
+    Check(doc.Analyze(field, false, context), "member candidates");
+    bool memberEdit = false;
+    Check(doc.Change(field, field, "b", 3, &memberEdit) && memberEdit, "prefix edit");
+    Check(doc.Definition(field + 1, point) && point.begin == doc.Text().find("ab"), "new field after prefix edit");
+    Check(doc.Definition(doc.Text().rfind("tail"), point) && point.begin == doc.Text().find("tail") &&
+        doc.DocumentSymbols().back().nameBegin == point.begin && doc.Stats().fullParses == 2, "shifted outline and definition");
+    doc.Open("int First(){return Second();} int Second(){return 1;", 4);
+    Check(doc.Definition(doc.Text().find("Second"), point) && point.begin == doc.Text().rfind("Second") &&
+        doc.DocumentSymbols().back().end == doc.Text().size(), "forward call and unfinished function");
+}
+
 static void Incremental()
 {
     StaticEditorDocument doc;
@@ -885,7 +944,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); EditorLexicalRecovery(); ImportedBodyRecovery(); Modules(); IndirectModuleTypes(); UnresolvedMembers(); IncompleteConditionals(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); EditorLexicalRecovery(); ImportedBodyRecovery(); Modules(); IndirectModuleTypes(); UnresolvedMembers(); IncompleteConditionals(); IncompleteControlHeaders(); MemberBeforeStatement(); Navigation(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

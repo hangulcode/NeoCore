@@ -94,6 +94,9 @@ struct ModuleEnumHints
     // 편집기가 요청한 경우에만 공개 함수의 모듈 이름과 선언 위치를 기록한다.
     bool collectFunctionLocations = false;
     std::map<std::string, std::pair<std::string, std::size_t>> functionLocations;
+    // 정의 이동용 위치는 병합·이름 치환 전 원본의 이름 토큰을 가리킨다. 파일 이름은 선언마다 복사하지 않는다.
+    bool collectDefinitions = false;
+    std::map<std::string, std::pair<ModuleSourceName, std::size_t>> definitions;
     std::map<std::string, std::vector<std::string>> functionParameters;
     std::map<std::string, std::map<std::string, std::string>> structures;
     std::map<std::string, std::string> globals;
@@ -103,7 +106,7 @@ struct ModuleEnumHints
     std::map<std::string, std::map<std::string, std::string>> indirectStructures;
     void Clear()
     {
-        members.clear(); functionResults.clear(); functionParameters.clear(); functionLocations.clear();
+        members.clear(); functionResults.clear(); functionParameters.clear(); functionLocations.clear(); definitions.clear();
         structures.clear(); globals.clear(); typeAliases.clear(); indirectNames.clear(); indirectStructures.clear();
     }
 };

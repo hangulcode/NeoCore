@@ -112,6 +112,23 @@ bool AnalyzeStaticEditor(const std::string& source, std::size_t cursor, const st
     bool signatureHelp, StaticEditorContext& context,
     const std::map<std::string, std::string>& importedResults = {}, const StaticEditorInputs& inputs = {});
 
+// 위치는 원본 UTF-8 바이트 단위의 반열린 구간이다. 빈 파일 이름은 요청한 문서다.
+struct StaticEditorLocation
+{
+    std::string sourceName;
+    std::size_t begin = 0, end = 0;
+};
+
+// 종류 값은 LSP SymbolKind와 같다. 이름은 nameBegin에서 시작하고 begin과 end는 선언 전체를 감싼다.
+struct StaticEditorSymbol
+{
+    enum Kind { Field = 8, Enum = 10, Function = 12, Variable = 13, Constant = 14, EnumMember = 22, Struct = 23 };
+    Kind kind = Variable;
+    std::string name;
+    std::size_t begin = 0, nameBegin = 0, end = 0;
+    std::vector<StaticEditorSymbol> children;
+};
+
 struct StaticEditorStats
 {
     std::size_t fullParses = 0, treeReuses = 0, prefixReuses = 0;
@@ -128,6 +145,9 @@ public:
         bool* memberEdit = nullptr);
     bool Analyze(std::size_t cursor, bool signatureHelp, StaticEditorContext& context,
         const StaticEditorInputs& inputs = {});
+    bool Definition(std::size_t cursor, StaticEditorLocation& result, const StaticEditorInputs& inputs = {});
+    // 반환한 목록은 문서나 분석 환경이 바뀌기 전까지만 유효하다.
+    const std::vector<StaticEditorSymbol>& DocumentSymbols(const StaticEditorInputs& inputs = {});
     void Invalidate();
     const std::string& Text() const;
     std::int64_t Version() const;
