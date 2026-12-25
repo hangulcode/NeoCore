@@ -86,6 +86,38 @@ incompatible handles produce `false` and `null` respectively. A successful cast
 does not extend object lifetime. Mutable collections and callback signatures
 keep their declared types.
 
+### Passing native handles from C++
+
+`Scalar::Object(typeName, id)` carries the native type and a nonzero ID.
+Use the registered type of the handle, including when the destination
+declares one of its ancestors. For example, with the hierarchy above,
+a script can export the following function and global.
+
+```nc
+export int ReadId(Entity value) { return value.Id; }
+export list<GameObject> objects = [];
+```
+
+After the instance has run its top-level code, a C++ host can pass the
+same live `Mover` to both destinations.
+
+```cpp
+const auto mover = NeoCore::Scalar::Object("Mover", id);
+const auto result = instance->Call("ReadId", {mover});
+instance->ReadGlobal("objects").value.Append(mover);
+```
+
+The receiving program checks the supplied name against its registered
+native hierarchy. This also applies to handles returned by script calls,
+writes to exported globals, map values and struct fields. An upcast keeps
+the ID. Reading the list element back gives a handle labeled `GameObject`,
+the element's declared type. Use a checked `as` cast in script to narrow it.
+
+Unknown types, sibling types and implicit downcasts are rejected. A
+`list<Mover>` cannot replace a `list<GameObject>`. The check on an individual
+handle does not change the types of collections or callbacks. The resolver
+still validates the live object when script code accesses its members.
+
 ## `out` parameters
 
 The schema rejects [reserved identifiers](StaticTyping.md#declarations-and-functions)

@@ -1078,6 +1078,11 @@ Set instance-specific IDs before `Run` when global initializers use those object
 `Program::SetHostObject` changes only the default instance.
 For an exported function with a native parameter, C++ can supply a typed
 handle such as `Scalar::Object("GameObject", id)` to `Instance::Call`.
+The [C++ boundary](HostBindings.md#passing-native-handles-from-c) accepts
+the declared native type or a registered descendant, including through
+multiple levels of inheritance. The same rule applies to individual object
+values assigned to exported globals, list elements, map values and struct
+fields. The declared type of a collection or callback must still match.
 See the [mini game](../Samples/neocore/minigame/main.cpp) for a base-class
 argument passed to `IsMover` and `MoverId`.
 

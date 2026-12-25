@@ -26,7 +26,13 @@ bool BoundaryAccess::Accepts(const TypeRegistry& types, TypeId type, const Scala
     type = Underlying(types, type);
     if (value.bound_) return value.bound_->types->DisplayName(value.bound_->type) == types.DisplayName(type);
     if (value.kind() == Scalar::Kind::Object)
-        return types.Get(type).kind == TypeKind::Native && value.objectType() == types.Get(type).name;
+    {
+        // 같은 타입은 이름만 비교하고, 다르면 받는 프로그램에 등록된 파생 타입인지 확인한다.
+        // 이 검사는 선언 타입만 다룬다. 실제 객체의 생존 여부와 타입은 사용 시 호스트가 검증한다.
+        const TypeDesc& target = types.Get(type);
+        return target.kind == TypeKind::Native && (value.objectType() == target.name ||
+            types.IsNativeSubtype(types.LookupNamed(value.objectType()), type));
+    }
     return types.CanAssign(type, ScalarType(types, value.kind()));
 }
 

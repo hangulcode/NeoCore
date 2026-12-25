@@ -722,6 +722,60 @@ void CheckSchemaStructures(bool debug)
     if (program) ExpectInt(program->Call("Probe"), 440, "host structs preserve method/property value copies");
 }
 
+void CheckObjectUpcasts(NeoCore::Instance& instance, int count)
+{
+    using namespace NeoCore;
+    const Scalar gem = Scalar::Object("Gem", 1);
+    const auto fromScript = instance.Call("CurrentGem");
+    Check(fromScript.ok() && fromScript.value.kind() == Scalar::Kind::Object &&
+        fromScript.value.objectType() == "Gem" && fromScript.value.asObject() == 1, "script returns a typed Gem");
+    ExpectInt(instance.Call("ReadItem", {gem}), count, "direct native upcast");
+    const auto echo = instance.Call("EchoEntity", {fromScript.value});
+    const auto isEntity = [](const Scalar& value) {
+        return value.kind() == Scalar::Kind::Object && value.objectType() == "Entity" && value.asObject() == 1;
+    };
+    Check(echo.ok() && isEntity(echo.value), "transitive upcast keeps the ID and returns the declared type");
+    const auto none = instance.Call("EchoEntity", {Scalar::Null()});
+    Check(none.ok() && none.value.kind() == Scalar::Kind::Null, "null native argument");
+    Check(instance.WriteGlobal("saved", gem).ok() && isEntity(instance.ReadGlobal("saved").value),
+        "native upcast into an exported global");
+
+    // 실제 ID가 Gem으로 해석되더라도 선언된 타입을 좁히거나 다른 계층으로 바꿀 수 없다.
+    for (const char* type : {"Entity", "Rock", "Unknown", "int"})
+        ExpectError(instance.Call("ReadItem", {Scalar::Object(type, 1)}), "invalid native conversion", "requires Item");
+    ExpectError(instance.WriteGlobal("saved", Scalar::Object("Unknown", 1)), "unregistered native global", "requires Entity");
+    Check(isEntity(instance.ReadGlobal("saved").value), "rejected write preserves the global");
+    const auto list = instance.ReadGlobal("entities").value;
+    const auto map = instance.ReadGlobal("byId").value;
+    const auto box = instance.ReadGlobal("box").value;
+    const auto key = Scalar::Int(3);
+    try
+    {
+        list.Append(gem);
+        Check(isEntity(list.At(0)), "upcast on list append");
+        list.Set(0, Scalar::Null());
+        list.Set(0, fromScript.value);
+        map.Put(key, gem);
+        box.Set(0, gem);
+        Check(isEntity(list.At(0)) && isEntity(map.Get(key)) && isEntity(box.At(0)),
+            "upcast on list, map and struct writes");
+    }
+    catch (const std::exception& e) { Check(false, std::string("native value writes: ") + e.what()); }
+
+    bool rejected = false;
+    try { map.Put(key, Scalar::Object("Unknown", 1)); }
+    catch (const std::invalid_argument&) { rejected = true; }
+    Check(rejected && map.Contains(key) && isEntity(map.Get(key)), "invalid object preserves the map entry");
+
+    // 원소 하나를 상위 타입으로 전달해도 컬렉션 자체와 함수 서명의 타입은 달라지지 않는다.
+    ExpectError(instance.WriteGlobal("entities", instance.ReadGlobal("gems").value),
+        "list of derived objects stays invariant", "requires list<Entity>");
+    ExpectError(instance.WriteGlobal("entitySink", instance.ReadGlobal("gemSink").value),
+        "function parameter stays invariant", "requires");
+    ExpectError(instance.Call("ReadItem", {Scalar::Object("Gem", 99)}),
+        "upcast does not bypass the live object resolver", "no longer valid");
+}
+
 void CheckInheritance(bool debug)
 {
     using namespace NeoCore;
@@ -763,6 +817,11 @@ void CheckInheritance(bool debug)
         ++state.events; return call.Receiver() != nullptr;
     }), "bind inherited event");
     const char* source = "target Gem;\n"
+        "struct Box{Entity value;}; export Box box; export Entity saved;\n"
+        "export list<Entity> entities=[]; export map<int,Entity> byId={}; export list<Gem> gems=[];\n"
+        "export fn(Entity)->void entitySink; export fn(Gem)->void gemSink=fn(Gem g)->void{};\n"
+        "export Gem CurrentGem(){return this;} export Entity EchoEntity(Entity e){return e;}\n"
+        "export int ReadItem(Item obj){return obj.Count;}\n"
         "Entity Up(Entity e){return e;}\n"
         "export int Probe(){Entity e=Up(this);Entity none=null;"
         "if(!(e is Item) || e is Rock || none is Gem)return -1;"
@@ -789,6 +848,7 @@ void CheckInheritance(bool debug)
         state.events = 0;
         ExpectInt(instance->Call("Probe"), 17, "inheritance and checked cast preserve receiver identity");
         Check(state.events == 1, "inherited event binds once");
+        CheckObjectUpcasts(*instance, state.count);
     }
     for (const char* invalid : {"Item value=this;", "target Rock;int x=this.Read(this);",
         "target Gem;target Rock;", "target Missing;", "target Item;Rock r=this;"})

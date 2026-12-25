@@ -78,6 +78,11 @@ Their types, function indices and captured execution state remain program-local.
 Transfer plain values or reconstruct a destination-typed collection explicitly
 when implementing a cross-program host API.
 
+For [native handles](HostBindings.md#passing-native-handles-from-c), pass
+`Scalar::Object("Mover", id)` directly when a function, exported global or
+individual element or field expects a registered base of `Mover`. Reading
+the value back preserves the ID and reports the destination's declared type.
+
 Script [enums](StaticTyping.md#enums) cross the C++ scalar boundary as
 `NeoCore::Scalar::Int(code)`. For example, pass `NeoCore::Scalar::Int(10)`
 to an exported function with a `State` parameter. The script receives `State(10)`.
