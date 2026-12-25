@@ -1261,8 +1261,10 @@ Map keys and set elements can be `int`, `string` or an enum. Enum keys use their
 integer codes for hashing and retain the declared enum type during iteration.
 Nested collections and collection fields in structs are supported. Collections
 default to null. Reference-typed list elements and map values may hold null.
-Value-typed elements cannot. Map keys and set elements must never be null. Insertion and set
-construction reject null at runtime before storing it, including nullable strings.
+Value-typed elements cannot. Assigning null to a nullable list element preserves
+its index and the list length. Use `items.remove(index)` to remove the element
+and shift later elements down. A null map key or set element is invalid even
+when its declared type is `string`. Insertion and set construction reject it at runtime.
 Language element references remain unsupported. Mutable collection types are invariant.
 
 The compiler rejects `==` and `!=` between two collections, including variables
@@ -1319,19 +1321,21 @@ the conservative snapshot rules. A simple `values[i] = value` needs no snapshot
 Maps accept `{}` or typed key/value literals, and gain entries through `m[key] = value`. Direct
 `m[key]` reads have type `V`. An absent key always raises a runtime error
 ("map key not found"), including reference-valued maps. A present key may hold null
-when V permits null; this is distinct from absence. Use `m.try_get(key, out value)`
-for an optional read with one lookup, or `m.contains(key)` for membership alone.
+when `V` permits null. Both a literal like `{"name": null}` and an indexed write
+like `m["name"] = null` create or update the entry. For repeated keys in a
+literal, the last value wins, including null. A present null makes
+`m.contains(key)` return true and `m.try_get(key, out value)` return true
+with a null output. Use `m.remove(key)` to delete the entry.
 Writing a field of a stored struct (for example, `m[key].hp = 1` or `m[key].hp++`)
-looks up the existing entry and raises the same error if it is missing. The inherited `m[key] = null` behavior still removes that entry;
-JSON and host insertion can preserve a present null value. `contains` tests key
-existence without copying the value. `map.get` and its
+looks up the existing entry and raises the same error if it is missing.
+`contains` tests key existence without copying the value. `try_get` performs
+one lookup for an optional read. `map.get` and its
 fallback argument have been removed. Indexed reads lower to typed VM operations
 selected by the key type. `contains`, `try_get` and the other map methods are
 built-in API calls checked against their registered signatures. Receiver and key
 are each evaluated once, in that order, before lookup. Compound
 assignment and increments on a map element (`m[key] += 1`) are rejected; read, compute
-and assign instead. `m.remove(key)` explicitly removes an entry and returns whether
-it existed.
+and assign instead. `m.remove(key)` returns whether the key existed.
 
 Lists support `len`, `resize`, `reserve`, `append(value[, index])`,
 `insert(index, value)`, `remove(index)`, `remove_swap(index)`, `pop`, `find`,
@@ -1389,6 +1393,7 @@ and element expressions evaluate once, left to right. Rebinding the receiver in
 the element expression does not redirect the operation to the replacement set.
 The existing storage, string normalization, mutation tracking and shared identity
 rules are preserved.
+Sets have no indexed assignment. Use `s.remove(value)` to remove a member.
 All sets reject null elements, including `set<string>`. This applies to construction,
 `add`, C++/Unity APIs and JSON decoding. A set variable itself may still be null;
 `contains(null)` and `remove(null)` on a non-null string set return false.

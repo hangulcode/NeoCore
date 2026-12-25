@@ -107,6 +107,24 @@ for (int i in 0, values.len()) values[i] += 1;
 foreach (int value in values) print(value);
 ```
 
+For nullable values, assigning `null` keeps the list slot or map key. If an
+older script uses `m[key] = null` to delete a key, replace that line with
+`m.remove(key)`. Sets have no indexed assignment and reject `add(null)`.
+
+```nc
+import system;
+list<string> names = ["Alice", "Bob", "Carol"];
+names[1] = null;               // Length stays 3. Carol is still at index 2.
+names.remove(1);               // Carol moves to index 1.
+
+map<string, string> labels = {"one": "first", "two": null};
+labels["one"] = null;          // Both keys are present.
+labels.remove("one");          // Only "two" remains.
+
+set<string> tags = set<string>(["red", "blue"]);
+tags.remove("red");            // Remove a member by value.
+```
+
 Combine collections with methods. Each call creates a new collection, so
 assign the result if you want to replace the original. The corresponding
 binary and compound assignment operators are compile errors.
@@ -143,7 +161,7 @@ always fails at runtime, including reference-valued maps. Guard optional reads w
 The output must be a writable local/parameter or script global of exactly the value
 type, not a field, element, or host property. **`out` belongs to registered API
 parameters only; using it in user-defined function declarations or calls is a
-compile-time error.** The fallback method `map.get` has been removed. Removal is explicit.
+compile-time error.** The fallback method `map.get` has been removed.
 An ordinary `array<float>` stores binary64 and `array<int>` stores int64.
 Compact storage remains a separate array type; it does not introduce public
 32-bit scalar declarations.

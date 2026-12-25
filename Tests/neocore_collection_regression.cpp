@@ -268,6 +268,7 @@ static void CheckRejections(bool debug)
         {"list<int> a=[1];list<float> b=a;", "lists are invariant"},
         {"list<int> a=[1];int& r=a[0];", "list element reference is not implemented"},
         {"void Set(int& r){}list<int> a=[1];Set(a[0]);", "list element reference argument is not implemented"},
+        {"import system;set<string> s=set<string>([\"x\"]);s[\"x\"]=null;", "sets do not support indexed assignment"},
         {"map<string,int> m={};m[1]=2;", "map write key type"},
         {"map<int,int> m={};m[\"x\"]=2;", "integer map key does not accept string"},
         {"map<string,int> m={};m[\"x\"]=2.5;", "map write narrowing"},
@@ -556,6 +557,7 @@ export int Probe(){
 static void CheckAssignmentOrder(bool debug)
 {
     const char* source = R"NC(
+import system;
 int trace=0;
 int F(){trace=trace*10+1;return 0;}
 int G(){trace=trace*10+2;return 10;}
@@ -577,7 +579,49 @@ int Named(){return 7;}
 export int Functions(){list<fn()->int> a=[null];map<string,fn()->int> m={};a[0]=Named;m["f"]=Named;return a[0]()*10+m["f"]();}
 struct Copy {int n;};
 export int StructCopy(){Copy value=Copy(1);list<Copy> a=[Copy(0)];Copy result=(a[0]=value);value.n=2;result.n=3;return a[0].n;}
-export int NullValues(){list<string> a=["old"];map<string,string> m={"null":"old"};string result=(a[0]=null);m["null"]=null;if(result==null&&a[0]==null&&!m.contains("null"))return 1;return 0;}
+export int NullListSlot(){
+    list<string> a=["first","old","last"];
+    string result=(a[1]=null);
+    if(result!=null || a.len()!=3 || a[0]!="first" || a[1]!=null || a[2]!="last")return -1;
+    if(a.remove(1)!=null)return -2;
+    return a.len()==2 && a[1]=="last" ? 1 : 0;
+}
+export int NullMapSlot(){
+    map<string,string> m={"null":"old"};
+    m["null"]=null;
+    if(m.len()!=1 || !m.contains("null") || m["null"]!=null)return -1;
+    string value="old";
+    if(!m.try_get("null",out value) || value!=null)return -2;
+    if(!m.remove("null") || m.contains("null") || m.remove("null"))return -3;
+    m["new"]=value;
+    return m.len()==1 && m.contains("new") && m["new"]==null ? 1 : 0;
+}
+struct Labels {map<string,string> names;};
+string Missing(){return null;}
+export int NullLiteral(){
+    string n=null;
+    Labels row=Labels({"a":"x","b":null,"c":n,"d":Missing()});
+    map<string,string> m=row.names;
+    if(m.len()!=4 || m["a"]!="x" || m["b"]!=null || m["c"]!=null || m["d"]!=null)return -1;
+    map<int,string> repeated={1:"old",1:null,2:null,2:"new"};
+    return repeated.len()==2 && repeated[1]==null && repeated[2]=="new" ? 1 : 0;
+}
+export int NullReferenceValues(){
+    map<int,list<int>> lists={1:null,2:[7]};
+    map<int,fn()->int> handlers={1:null,2:Named};
+    lists[2]=null;
+    handlers[2]=null;
+    if(lists.len()!=2 || lists[1]!=null || lists[2]!=null)return -1;
+    if(handlers.len()!=2 || handlers[1]!=null || handlers[2]!=null)return -2;
+    handlers[1]=Named;
+    return handlers[1]();
+}
+export int CopyNullEntries(){
+    map<string,string> src=system.jsonDecode<map<string,string>>("{\"a\":\"x\",\"b\":null}");
+    map<string,string> dst={};
+    foreach(string key,string value in src)dst[key]=value;
+    return dst.len()==2 && dst["a"]=="x" && dst.contains("b") && dst["b"]==null ? 1 : 0;
+}
 export int LocalSnapshot(){list<int> a=[0];int value=7;a[(value=0)]=value;return a[0]*10+value;}
 int shared=5;
 int Change(){shared=9;return 3;}
@@ -598,7 +642,8 @@ export int ConsumedLocalSnapshot(){list<int> a=[0];int value=5;int result=(a[0]=
         const struct Case { const char* name; std::int64_t expected; } cases[]={
             {"List",12120},{"Array",12120},{"Compact",12120},{"Map",12120},
             {"Rebind",41},{"Snapshot",781},{"Results",53},{"Nested",2120},{"StringMap",212},
-            {"Functions",77},{"StructCopy",1},{"NullValues",1},
+            {"Functions",77},{"StructCopy",1},{"NullListSlot",1},{"NullMapSlot",1},
+            {"NullLiteral",1},{"NullReferenceValues",7},{"CopyNullEntries",1},
             {"LocalSnapshot",70},{"ConsumedSnapshot",859},{"ConsumedLocalSnapshot",1459}
         };
         for(const auto& test:cases)
@@ -793,7 +838,8 @@ export int Probe(){
         if(names.contains(i)!=keys.contains(i))return -2;
     }
     names[43]=null;
-    return names.len()==63&&!names.contains(43)&&keys.len()==64?1:0;
+    if(names.len()!=64 || !names.contains(43) || names[43]!=null || copy[43]!="43")return -3;
+    return names.remove(43)&&names.len()==63&&!names.contains(43)&&keys.len()==64?1:0;
 }
 )", 1, "map and set compact storage survives growth, clone, erase and null", debug);
         ExpectInt(R"(

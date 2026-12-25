@@ -9,7 +9,8 @@ children[6] = child;
 numbers[5] = 3;
 labels["c3"] = "Hello NeoCore...";
 labels["c4"] = "system";
-labels.remove("c4");
+labels["c4"] = null;  // 값만 비우고 키는 유지한다.
+labels.remove("c4");  // 키와 값을 함께 삭제한다.
 for (int i in 0, 10)
 {
     if (i % 2 == 0)

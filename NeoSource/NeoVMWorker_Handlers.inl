@@ -445,8 +445,7 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op)
         if (Write)
         {
             if (!key->_int && IsOwnedType(map->_layout.key)) { SetError("map key cannot be null"); return; }
-            if (!value->_int && IsOwnedType(map->_layout.value)) map->Remove(k);
-            else map->Insert(k, ValueRef(value, map->_layout.value));
+            map->Insert(k, ValueRef(value, map->_layout.value));
         }
         else
         {

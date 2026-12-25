@@ -602,8 +602,10 @@ or Quaternion. A typed set entry holds one slot.
 Bucket arrays, collision links and pool bookkeeping have separate costs.
 Entry addresses remain stable across rehashes. The VM counts and trims the entry pools. Iteration,
 reference cleanup and cycle traversal read entries through the owning
-collection. Script assignment of null removes an entry. JSON decoding can
-retain an explicit null for a nullable map value.
+collection. Map literals, indexed writes, host insertion and JSON decoding
+all retain a null value when the map value type permits it. Replacing a
+reference with null releases the old reference and keeps the entry linked.
+`remove(key)` unlinks the entry.
 
 ### Generic writes and allocation failure
 

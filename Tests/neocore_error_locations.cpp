@@ -132,7 +132,7 @@ void RuntimeErrors(bool debug)
         "export void Insert(){\n"
         "numbers[key]=7;\n"
         "}\n"
-        "export void Remove(){\n"
+        "export void StoreNull(){\n"
         "texts[key]=null;\n"
         "}\n"
         "export void Literal(){\n"
@@ -183,7 +183,7 @@ void RuntimeErrors(bool debug)
         if (debug) { debugger->SetListener(&listener); Check(debugger->Attach(*instance, error), "attach error debugger"); }
         const struct Case { const char* name; const char* message; int line; } cases[] = {
             {"Insert", "map key cannot be null", 5},
-            {"Remove", "map key cannot be null", 8},
+            {"StoreNull", "map key cannot be null", 8},
             {"Literal", "map key cannot be null", 11},
             {"Missing", "map key not found", 14},
             {"Other", "map key not found", 17},
@@ -235,7 +235,7 @@ void SetNulls(bool debug)
     using namespace NeoCore;
     Error error;
     const std::string imageSource = "import system;\n"
-        "set<string> names=set<string>();\n"
+        "set<string> names=set<string>([\"keep\"]);\n"
         "string key=null;\n"
         "export void Add(){\n"
         "names.add(key);\n"
@@ -249,7 +249,7 @@ void SetNulls(bool debug)
         "export void Literal(){\n"
         "names.add(null);\n"
         "}\n"
-        "export int Count(){return names.len();}\n"
+        "export int Count(){return names.contains(\"keep\") ? names.len() : -1;}\n"
         "export set<string> Decode(string text){return system.jsonDecode<set<string>>(text);}\n";
     auto program = Program::Compile(
         imageSource,
@@ -269,7 +269,7 @@ void SetNulls(bool debug)
             if (debug) Check(result.error.line == test.line, std::string(test.name) + " retains insertion line");
         }
         const Result count = program->Call("Count");
-        Check(count.ok() && count.value.asInt() == 0, "failed set insertion leaves the set unchanged");
+        Check(count.ok() && count.value.asInt() == 1, "failed null insertion preserves the existing set element");
         const Result decoded = program->Call("Decode", {Scalar::String("[\"x\",null]")});
         Check(!decoded.ok() && decoded.error.message.find("$[1]: set element cannot be null") != std::string::npos,
             "script JSON set decoding reports null element path");

@@ -273,9 +273,15 @@ Arrays provide `dst.copy_from(source, sourceStart, destinationStart, count)` to 
 elements from the same array type. Both ranges are checked before writing and may
 overlap. For example, `packet.copy_from(samples, 0, 12, samples.len())` keeps
 the first twelve elements of an already sized packet.
-Maps provide `contains(key)`, `try_get(key, out value)`, `remove`, `clear` and typed keys/
-values. Reading `map[key]` always fails if the key is absent; a present null value
-remains valid for reference-valued maps. `map.get` and its fallback were removed.
+
+Maps provide `contains(key)`, `try_get(key, out value)`, `remove(key)`, `clear` and
+typed keys and values. Reading `m[key]` fails if the key is absent. For a
+nullable value type, a literal entry with a null value or `m[key] = null`
+keeps the key present. Both `contains` and `try_get` then return true.
+Use `m.remove(key)` to delete the entry. Likewise, writing null to a nullable
+list element keeps the slot until an operation such as `items.remove(index)`
+removes it. `map.get` and its fallback were removed.
+
 The following methods create a new collection of the same type. Both inputs
 must be non-null, even for an empty collection. A null receiver or argument
 raises a runtime error.
