@@ -3,6 +3,7 @@
 #define PCRE2_CODE_UNIT_WIDTH 8
 #include "../ThirdParty/pcre2/pcre2.h"
 #include <algorithm>
+#include <cctype>
 #include <cstdint>
 #include <list>
 #include <stdexcept>
@@ -19,6 +20,145 @@ struct CompileFree { void operator()(pcre2_compile_context* p) const { pcre2_com
 struct MatchFree { void operator()(pcre2_match_context* p) const { pcre2_match_context_free(p); } };
 struct DataFree { void operator()(pcre2_match_data* p) const { pcre2_match_data_free(p); } };
 typedef std::unique_ptr<pcre2_code, CodeFree> Code;
+
+// 인라인 옵션 중 줄 주석에 영향을 주는 x만 추적한다. (?x)는 현재 그룹을 바꾸고 (?x:...)는 새 그룹이다.
+bool ReadInlineOptions(const std::string& pattern, size_t& pos, bool& comments)
+{
+    if (pos == pattern.size() || pattern[pos] != '?') return false;
+    bool set = true, enabled = comments;
+    for (size_t i = pos + 1; i < pattern.size(); ++i)
+    {
+        const char flag = pattern[i];
+        if (flag == ':' || flag == ')')
+        {
+            comments = enabled;
+            pos = i + 1;
+            return flag == ')';
+        }
+        if (flag == '^') enabled = false;
+        else if (flag == '-') set = false;
+        else if (flag == 'x') enabled = set;
+        else if (!std::isalpha(static_cast<unsigned char>(flag))) break;
+    }
+    return false;
+}
+
+// 확장 모드의 # 주석은 패턴 앞에서 지정한 줄바꿈까지 이어진다. 기본값은 LF다.
+uint32_t PatternNewline(const std::string& pattern)
+{
+    uint32_t newline = PCRE2_NEWLINE_LF;
+    for (size_t i = 0; pattern.compare(i, 2, "(*") == 0; )
+    {
+        const size_t end = pattern.find(')', i + 2);
+        if (end == std::string::npos) break;
+        const size_t length = end - i - 2;
+        if (pattern.compare(i + 2, length, "CR") == 0) newline = PCRE2_NEWLINE_CR;
+        else if (pattern.compare(i + 2, length, "LF") == 0) newline = PCRE2_NEWLINE_LF;
+        else if (pattern.compare(i + 2, length, "CRLF") == 0) newline = PCRE2_NEWLINE_CRLF;
+        else if (pattern.compare(i + 2, length, "ANY") == 0) newline = PCRE2_NEWLINE_ANY;
+        else if (pattern.compare(i + 2, length, "ANYCRLF") == 0) newline = PCRE2_NEWLINE_ANYCRLF;
+        else if (pattern.compare(i + 2, length, "NUL") == 0) newline = PCRE2_NEWLINE_NUL;
+        i = end + 1;
+    }
+    return newline;
+}
+
+size_t CommentEnd(const std::string& pattern, size_t pos, uint32_t newline)
+{
+    switch (newline)
+    {
+    case PCRE2_NEWLINE_CR: return pattern.find('\r', pos);
+    case PCRE2_NEWLINE_LF: return pattern.find('\n', pos);
+    case PCRE2_NEWLINE_CRLF: return pattern.find("\r\n", pos);
+    case PCRE2_NEWLINE_ANY:
+        for (size_t i = pos; i < pattern.size(); ++i)
+            if ((pattern[i] >= '\n' && pattern[i] <= '\r') || pattern.compare(i, 2, "\xC2\x85") == 0 ||
+                pattern.compare(i, 3, "\xE2\x80\xA8") == 0 || pattern.compare(i, 3, "\xE2\x80\xA9") == 0)
+                return i;
+        return std::string::npos;
+    case PCRE2_NEWLINE_ANYCRLF: return pattern.find_first_of("\r\n", pos);
+    default: return pattern.find('\0', pos);
+    }
+}
+
+// PCRE2 기본 문법의 \x{...}와 기존 \uHHHH를 한 패턴에서 함께 쓴다.
+// 바꿀 이스케이프가 없으면 원본을 그대로 컴파일하며, 인용한 구간과 이스케이프된 역슬래시는 건드리지 않는다.
+std::string ExpandUnicodeEscapes(const std::string& pattern)
+{
+    std::string expanded;
+    if (pattern.find("\\u") == std::string::npos) return expanded;
+    // 주석 안의 \Q는 인용을 시작하지 않는다. (?x) 옵션은 그룹을 나가면 이전 값으로 돌아간다.
+    const bool hasComments = pattern.find('#') != std::string::npos && pattern.find("\\Q") != std::string::npos;
+    const uint32_t newline = hasComments ? PatternNewline(pattern) : PCRE2_NEWLINE_LF;
+    std::vector<bool> extended;
+    bool comments = false;
+    size_t classStart = std::string::npos;
+    size_t copied = 0;
+    for (size_t i = 0; i < pattern.size(); )
+    {
+        if (!hasComments)
+        {
+            i = pattern.find('\\', i);
+            if (i == std::string::npos) break;
+        }
+        else if (pattern[i] != '\\')
+        {
+            const char c = pattern[i++];
+            if (classStart != std::string::npos)
+            {
+                // [[:alpha:]#]에서 안쪽 ]는 문자 클래스 전체를 닫지 않는다.
+                if (c == '[' && i < pattern.size() && pattern[i] == ':')
+                {
+                    size_t end = i + 1;
+                    if (end < pattern.size() && pattern[end] == '^') ++end;
+                    while (end < pattern.size() && std::isalpha(static_cast<unsigned char>(pattern[end]))) ++end;
+                    if (pattern.compare(end, 2, ":]") == 0) i = end + 2;
+                }
+                else if (c == ']' && i - 1 > classStart) classStart = std::string::npos;
+            }
+            else if (c == '[') classStart = i + (i < pattern.size() && pattern[i] == '^' ? 1 : 0);
+            else if (c == '#' && comments) i = CommentEnd(pattern, i, newline);
+            else if (c == '(' && pattern.compare(i, 2, "?#") == 0)
+            {
+                i = pattern.find(')', i + 2);
+                if (i != std::string::npos) ++i;
+            }
+            else if (c == '(')
+            {
+                const bool outer = comments;
+                if (!ReadInlineOptions(pattern, i, comments)) extended.push_back(outer);
+            }
+            else if (c == ')' && !extended.empty())
+            {
+                comments = extended.back();
+                extended.pop_back();
+            }
+            continue;
+        }
+        if (i + 1 == pattern.size()) break;
+        const char escape = pattern[i + 1];
+        if (escape == 'Q')
+        {
+            const size_t end = pattern.find("\\E", i + 2);
+            if (end == std::string::npos) break;
+            i = end + 2;
+            continue;
+        }
+        if (escape == 'u' && pattern.size() - i >= 6 &&
+            std::all_of(pattern.begin() + i + 2, pattern.begin() + i + 6,
+                [](unsigned char c) { return std::isxdigit(c) != 0; }))
+        {
+            expanded.append(pattern, copied, i - copied);
+            expanded.append("\\x{").append(pattern, i + 2, 4).push_back('}');
+            i += 6;
+            copied = i;
+        }
+        // \c 다음 문자는 역슬래시여도 제어 문자 표기의 일부다.
+        else i += escape == 'c' ? 3 : 2;
+    }
+    if (copied) expanded.append(pattern, copied, std::string::npos);
+    return expanded;
+}
 
 // 매칭 예산. 콜아웃마다 1단위, 직전 콜아웃 위치에서 전진한 입력 바이트마다 1단위를 쓴다.
 // 소유·탐욕 반복은 콜아웃 없이 입력을 삼키므로 전진량을 다음 콜아웃에서 과금한다.
@@ -125,25 +265,30 @@ void Replace(std::string& output, const std::string& format, const std::string& 
 }
 
 struct RegexEngine::Impl {
+    struct Compiled {
+        Code code;
+        std::string expanded;
+        const std::string& Source(const std::string& original) const
+        {
+            return expanded.empty() ? original : expanded;
+        }
+    };
     struct Entry {
         std::string pattern;
         bool ignoreCase;
-        Code code;
+        Compiled compiled;
         size_t bytes;
-        Entry(const std::string& p, bool i, Code c, size_t b)
-            : pattern(p), ignoreCase(i), code(std::move(c)), bytes(b) {}
     };
     std::list<Entry> cache;
-    Code uncached;
     size_t bytes = 0;
 
-    pcre2_code* Compile(const std::string& pattern, bool ignoreCase)
+    const Compiled& Compile(const std::string& pattern, bool ignoreCase, Compiled& pending)
     {
         for (auto i = cache.begin(); i != cache.end(); ++i)
             if (i->ignoreCase == ignoreCase && i->pattern == pattern)
             {
                 cache.splice(cache.begin(), cache, i);
-                return cache.front().code.get();
+                return cache.front().compiled;
             }
         std::unique_ptr<pcre2_compile_context, CompileFree> context(pcre2_compile_context_create(nullptr));
         if (!context) throw std::bad_alloc();
@@ -156,12 +301,14 @@ struct RegexEngine::Impl {
         const bool controlVerbs = pattern.find("(*") != std::string::npos;
         // 패턴과 대상은 UTF-8 코드 포인트 단위로 해석한다. \C 는 코드 포인트를 바이트로 쪼갤 수 있어 막는다.
         // \d·\w·\s·\b 는 ASCII 기준이며, 패턴 앞의 (*UCP) 로만 유니코드 속성 기준으로 바꾼다.
-        const uint32_t options = PCRE2_ALT_BSUX | PCRE2_MATCH_UNSET_BACKREF | PCRE2_DOLLAR_ENDONLY |
+        const uint32_t options = PCRE2_MATCH_UNSET_BACKREF | PCRE2_DOLLAR_ENDONLY |
             PCRE2_UTF | PCRE2_NEVER_BACKSLASH_C | PCRE2_AUTO_CALLOUT |
             (controlVerbs ? PCRE2_NO_START_OPTIMIZE : 0) | (ignoreCase ? PCRE2_CASELESS : 0);
-        Code code(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(pattern.data()), pattern.size(), options,
+        pending.expanded = ExpandUnicodeEscapes(pattern);
+        const std::string& source = pending.Source(pattern);
+        pending.code.reset(pcre2_compile(reinterpret_cast<PCRE2_SPTR>(source.data()), source.size(), options,
             &error, &offset, context.get()));
-        if (!code)
+        if (!pending.code)
         {
             PCRE2_UCHAR message[256] = {};
             pcre2_get_error_message(error, message, sizeof(message));
@@ -169,17 +316,17 @@ struct RegexEngine::Impl {
                 reinterpret_cast<const char*>(message));
         }
         PCRE2_SIZE compiledBytes = 0;
-        pcre2_pattern_info(code.get(), PCRE2_INFO_SIZE, &compiledBytes);
-        const size_t retained = compiledBytes + pattern.size();
-        if (retained > CacheLimit) { uncached = std::move(code); return uncached.get(); }
+        pcre2_pattern_info(pending.code.get(), PCRE2_INFO_SIZE, &compiledBytes);
+        const size_t retained = compiledBytes + pattern.size() + pending.expanded.size();
+        if (retained > CacheLimit) return pending;
         while (!cache.empty() && (cache.size() >= 16 || bytes + retained > CacheLimit))
         {
             bytes -= cache.back().bytes;
             cache.pop_back();
         }
-        cache.emplace_front(pattern, ignoreCase, std::move(code), retained);
+        cache.push_front(Entry{pattern, ignoreCase, std::move(pending), retained});
         bytes += retained;
-        return cache.front().code.get();
+        return cache.front().compiled;
     }
 };
 
@@ -192,12 +339,15 @@ RegexResult RegexEngine::Run(const std::string& subject, const std::string& patt
     if (subject.size() > TextLimit || replacement.size() > TextLimit)
         throw std::runtime_error("regular expression input exceeds limit");
     if (!_impl) _impl.reset(new Impl());
-    pcre2_code* code = _impl->Compile(pattern, ignoreCase);
+    Impl::Compiled pending;
+    const auto& compiled = _impl->Compile(pattern, ignoreCase, pending);
+    pcre2_code* code = compiled.code.get();
     std::unique_ptr<pcre2_match_context, MatchFree> context(pcre2_match_context_create(nullptr));
     std::unique_ptr<pcre2_match_data, DataFree> data(pcre2_match_data_create_from_pattern(code, nullptr));
     if (!context || !data) throw std::bad_alloc();
-    // 콜아웃은 예산 계산에만 쓴다. 시작 최적화 여부는 Compile 에서 패턴별로 정한다.
-    WorkBudget budget = { WorkLimit + WorkPerByte * static_cast<uint64_t>(subject.size()), static_cast<PCRE2_SIZE>(-1), 0, &pattern };
+    // PCRE2가 돌려주는 역참조 위치는 이스케이프를 바꾼 뒤의 패턴 기준이다.
+    WorkBudget budget = { WorkLimit + WorkPerByte * static_cast<uint64_t>(subject.size()),
+        static_cast<PCRE2_SIZE>(-1), 0, &compiled.Source(pattern) };
     pcre2_set_callout(context.get(), CountWork, &budget);
     pcre2_set_match_limit(context.get(), WorkLimit);
     // 매칭 프레임은 힙에 쌓이므로 깊이는 힙 한도가 묶는다. 고정 깊이 한도는 반복 그룹의

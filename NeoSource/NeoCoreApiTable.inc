@@ -25,7 +25,7 @@ NEOCORE_API("string", "string rtrim()", ApiNone, &neo_libs::Str_rtrim, "Removes 
 NEOCORE_API("string", "string replace(string from, string to)", ApiNone, &neo_libs::Str_replace, "Replaces the first literal occurrence and returns the resulting string.")
 NEOCORE_API("string", "string replaceAll(string from, string to)", ApiNone, &neo_libs::Str_replaceAll, "Replaces every literal occurrence and returns the resulting string.")
 NEOCORE_API("string", "list<string> split(string separator)", ApiNone, &neo_libs::Str_split, "Splits the string at each occurrence of a nonempty literal separator.")
-NEOCORE_API("string", "bool regex_match(string pattern, bool ignoreCase = false)", ApiNone, &neo_libs::Str_regex_match, "Tests whether the PCRE2 pattern matches the entire string.\nSet ignoreCase to true for case-insensitive matching.")
+NEOCORE_API("string", "bool regex_match(string pattern, bool ignoreCase = false)", ApiNone, &neo_libs::Str_regex_match, "Tests whether the PCRE2 pattern matches the entire string. Patterns accept \\x{...} and \\uHHHH code points.\nSet ignoreCase to true for case-insensitive matching.")
 NEOCORE_API("string", "list<string> regex_search(string pattern, bool ignoreCase = false)", ApiNone, &neo_libs::Str_regex_search, "Finds the first PCRE2 match. Element 0 holds the match, followed by captures.\nReturns null if no match is found.")
 NEOCORE_API("string", "string regex_replace(string pattern, string replacement, bool ignoreCase = false)", ApiNone, &neo_libs::Str_regex_replace, "Replaces PCRE2 matches and returns the resulting text.\nSet ignoreCase to true for case-insensitive matching.")
 

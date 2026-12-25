@@ -22,3 +22,4 @@ print("empty match: " .. "ab".regex_replace("", "-"));
 print("literal UTF-8: " .. string("한글".regex_match("한글")));
 print("one character: " .. string("한".regex_match("^.$")));
 print("character range: " .. "가a나".regex_replace("[가-힣]", "#"));
+print("Unicode escapes: " .. string("한😀".regex_match("\\uD55C\\x{1F600}")));

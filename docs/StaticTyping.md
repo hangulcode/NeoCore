@@ -1548,7 +1548,10 @@ search includes the complete match at index zero followed by captured groups;
 no match returns null, so compare the result with `null` before indexing it. Patterns and
 subjects are UTF-8 and match by Unicode code point: `.`, a character class member and an
 empty match each cover a whole character, case-insensitive matching folds letters beyond
-ASCII, and `\p{...}` properties are available. `\d`, `\w`, `\s` and `\b` stay ASCII unless the
+ASCII, and `\p{...}` properties are available. Patterns can combine `\x{...}` code
+points, `\xHH` and `\uHHHH`. In a script string, write `"\\x{1F600}"` to pass the
+escape to the regex engine. See [string methods](API.md#strings) for literal
+quoting, anchors and backreferences. `\d`, `\w`, `\s` and `\b` stay ASCII unless the
 pattern starts with `(*UCP)`. `\C` is rejected, and a subject or pattern that is not valid
 UTF-8 is a runtime error, so results on valid text are valid UTF-8.
 

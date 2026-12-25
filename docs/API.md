@@ -135,15 +135,30 @@ int second = "ABC".codepoint(1); // 66
 Regular expressions use `regex_match(pattern, ignoreCase?)`,
 `regex_search(pattern, ignoreCase?)` and
 `regex_replace(pattern, replacement, ignoreCase?)`. Search returns a
-`list<string>` containing the match/captures, or null when nothing matched. PCRE2 enforces the backend's bounded
-pattern, work and memory policies; errors remain runtime errors. This is PCRE2
-syntax, not a promise of JavaScript RegExp compatibility. Matching is by Unicode
-code point: `"é".regex_match("^.$")` is true, `[가-힣]` is a range of characters,
-`ignoreCase` folds letters beyond ASCII, and `\p{L}` style properties work. `\d`,
-`\w`, `\s` and `\b` remain ASCII unless the pattern begins with `(*UCP)`. The byte
-escape `\C` is rejected. A subject or pattern that is not valid UTF-8 raises a
-runtime error. See
-[regex.nc](../Samples/neocore/scripts/regex.nc) for checked examples.
+`list<string>` with the complete match followed by captures, or null when
+nothing matched. Patterns use PCRE2 syntax and match UTF-8 text by Unicode code point.
+For example, `"é".regex_match("^.$")` is true, `[가-힣]` is a character range,
+`ignoreCase` folds letters beyond ASCII and `\p{L}` matches letters. The classes
+`\d`, `\w`, `\s` and boundary `\b` use ASCII rules unless the pattern begins with `(*UCP)`.
+
+Use `\x{...}` for a hexadecimal Unicode code point. The short `\x` form takes
+one or two hex digits. NeoCore also accepts `\uHHHH` with exactly four hex
+digits. An incomplete `\u` escape is an error. Double the backslash in a
+script string to pass it to the regular expression engine.
+
+```nc
+"한😀".regex_match("\\uD55C\\x{1F600}");        // true
+"한a글".regex_replace("[\\x{AC00}-\\x{D7A3}]", "#");  // "#a#"
+"xxx".regex_search("\\x{3}");                  // null
+```
+
+The pattern `\x{3}` names U+0003. Use `x{3}` for three copies of `x`.
+Escaped backslashes and text inside `\Q...\E` stay literal. Outside multiline
+mode, `$` matches only the end of the subject, including when it ends in a
+newline. A backreference to a group that did not participate matches the empty
+string. Invalid code points, the byte escape `\C`, invalid UTF-8 and exceeded
+pattern, work or memory limits raise runtime errors. See the
+[regex sample](../Samples/neocore/scripts/regex.nc).
 
 ## Mathematics and vectors
 

@@ -243,7 +243,8 @@ void RegexUnicode()
     auto program = NeoCore::Program::Compile(
         "export string Replace(string s,string pattern,string to,bool fold){return s.regex_replace(pattern,to,fold);}\n"
         "export bool Match(string s,string pattern,bool fold){return s.regex_match(pattern,fold);}\n"
-        "export string Capture(string s,string pattern){return s.regex_search(pattern)[1];}", error);
+        "export string Capture(string s,string pattern){return s.regex_search(pattern)[1];}\n"
+        R"NC(export bool End(){return "abc\n".regex_search("c$")==null;})NC", error);
     Check(bool(program), "compile regex unicode: " + error.message);
     if (!program) return;
     using NeoCore::Scalar;
@@ -259,6 +260,7 @@ void RegexUnicode()
         {"newline convention with characters", han + "\r\n" + han, "(*CRLF)(?:)", "-", false, "-" + han + "-\r\n-" + han + "-"},
         {"case folding beyond ASCII", upperAcute, acute, "x", true, "x"},
         {"case kept without folding", upperAcute, acute, "x", false, upperAcute},
+        {"mixed escapes with captures", han + emoji, "(\\uD55C)(\\x{1F600})", "$2$1", false, emoji + han},
         {"group reference", han + "=" + emoji, "(.+)=(.+)", "$2=$1", false, emoji + "=" + han}
     };
     for (const auto& c : replaces)
@@ -276,6 +278,33 @@ void RegexUnicode()
         {"word class stays ASCII", han, "\\w", false, false},
         {"word class with UCP", han, "(*UCP)\\w", false, true},
         {"BMP escape", han, "\\uD55C", false, true},
+        {"hex byte", "A", "\\x41", false, true},
+        {"braced BMP", han, "\\x{d55c}", false, true},
+        {"braced supplementary", emoji, "\\x{1F600}", false, true},
+        {"braced range", han, "[\\x{AC00}-\\x{D7A3}]", false, true},
+        {"mixed range", han, "[\\uAC00-\\x{D7A3}]", false, true},
+        {"mixed escapes", han + emoji, "\\uD55C\\x{1F600}", false, true},
+        {"numeric escape is not a repeat", "xxx", "\\x{3}", false, false},
+        {"numeric escape", std::string(1, '\x03'), "\\x{3}", false, true},
+        {"zero escape", std::string(1, '\0'), "\\u0000", false, true},
+        {"escaped dot stays literal", "a", "\\u002e", false, false},
+        {"exactly four hex digits", "Aa", "\\u0041a", false, true},
+        {"escaped slash", R"(\u0041)", R"(\\u0041)", false, true},
+        {"odd slash count", R"(\A)", R"(\\\u0041)", false, true},
+        {"quoted text", R"(\u0041\x{42}C)", R"(\Q\u0041\x{42}\E\u0043)", false, true},
+        {"unterminated quote", R"(\u0041)", R"(\Q\u0041)", false, true},
+        {"quoted class", "u", R"([\Q\u0041\E])", false, true},
+        {"quote inside comment", "A", R"((?#\Q)\u0041)", false, true},
+        {"scoped extended comment", "A#B", "(?x:#\\Q\n\\u0041)#\\u0042", false, true},
+        {"escaped hash", "#A", R"((?x)\#\u0041)", false, true},
+        {"POSIX class with hash", "BA", R"((?x)[[:alpha:]#]\u0041\Q\E)", false, true},
+        {"LF comment includes CR", "A", "(?x)#\r\\Q\n\\u0041", false, true},
+        {"any newline comment", "A", "(*ANY)(?x)#\\Q\v\\u0041", false, true},
+        {"CR comment", "A", "(*CR)(?x)#\\Q\r\\u0041", false, true},
+        {"mixed escape folding", "ab", "\\u0041\\x{42}", true, true},
+        {"case sensitive cache entry", "ab", "\\u0041\\x{42}", false, false},
+        {"backreference after expansion", "Axx", "\\u0041(x)\\1", false, true},
+        {"unmatched backreference", "", "(a)|\\1", false, true},
         {"character outside the BMP", emoji, "^.$", false, true},
         {"ASCII folding", "E", "e", true, true}
     };
@@ -286,9 +315,29 @@ void RegexUnicode()
     }
     auto capture = program->Call("Capture", {Scalar::String(acute + "a"), Scalar::String("(.)a")});
     Check(capture.ok() && capture.value.asString() == acute, "regex unicode capture is a whole character");
+    capture = program->Call("Capture", {Scalar::String(han + emoji), Scalar::String("\\uD55C(\\x{1F600})")});
+    Check(capture.ok() && capture.value.asString() == emoji, "mixed escapes in regex search");
+    const auto end = program->Call("End");
+    Check(end.ok() && end.value.asBool(), "dollar requires the end of the subject by default");
+
+    // 변환된 패턴에서 역참조의 위치가 달라져도 첫 실행과 캐시 재사용 시 같은 예산을 적용한다.
+    std::string repeated = "\\u0061(a{4096})";
+    for (int i = 0; i < 320; ++i) repeated += "(?!\\1)";
+    for (int i = 0; i < 2; ++i)
+    {
+        const auto limited = program->Call("Match", {Scalar::String(std::string(4097, 'a')),
+            Scalar::String(repeated), Scalar::Bool(false)});
+        Check(!limited.ok() && limited.error.message.find("work limit") != std::string::npos,
+            "charge backreferences after a Unicode escape");
+    }
     struct ErrorCase { const char* name; std::string input, pattern; const char* message; };
     const ErrorCase errors[] = {
         {"byte escape", acute, "\\C", "invalid regular expression"},
+        {"empty code point", "x{}", "\\x{}", "invalid regular expression"},
+        {"invalid hex", "x{zz}", "\\x{zz}", "invalid regular expression"},
+        {"out of range", "", "\\x{110000}", "invalid regular expression"},
+        {"braced surrogate", "", "\\x{D800}", "invalid regular expression"},
+        {"BMP surrogate", "", "\\uD800", "invalid regular expression"},
         {"invalid pattern bytes", "a", "\xFF", "invalid regular expression"},
         {"invalid subject bytes", "a\xFF", ".", "not valid UTF-8"},
         {"truncated subject character", han.substr(0, 2), ".", "not valid UTF-8"}
