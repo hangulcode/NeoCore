@@ -346,9 +346,12 @@ Static `Program::Compile` and `Program::LoadImage` remain isolated convenience
 entry points; use the runtime methods for engine-wide sharing.
 
 `Program::CreateInstance(error)` creates an independent set of globals, bound
-global IDs, and invocation state. Each instance initializes its globals at most
-once through `Run`; `Call` initializes them first if necessary. An initialization
-failure stays a failure rather than rerunning partially completed side effects.
+global IDs, and invocation state. Creation and `Reset` prepare constant values
+and type defaults. `ReadGlobal` and `WriteGlobal` do not execute script code.
+`Run` or the first `Call` executes top-level statements and dynamic initializers
+in source order. For example, `export list<int> values = [3,5];` reads as
+`null` until execution reaches that declaration. A failed top-level run keeps
+its error until reset. See [setting globals before the first run](Embedding.md#setting-globals-before-the-first-run).
 Instances retain the shared code even if the `Program` factory is destroyed.
 Programs and instances retain their shared runtime implementation. They do not
 allocate a separate VM per object. The public `Runtime` wrapper is the host's
@@ -386,10 +389,10 @@ sleep timer. A resume may suspend again or return the completed typed result.
 
 One instance owns one pending execution. Calling a new exported function while it
 is suspended fails without replacing the pending call. Queue such events in the
-host until the instance is idle. If automatic file initialization suspends during
-`Call`, the instance retains that original function and its owned argument values.
-`Resume` completes initialization and then starts the retained call; do not submit
-it again. This does not queue later calls made while the instance is busy.
+host until the instance is idle. If top-level execution suspends during the first
+`Call`, the instance retains the original function and its owned argument values.
+`Resume` continues top-level execution and starts the retained call once the
+file finishes. Do not submit it again. Later calls do not queue while the instance is busy.
 Destroying a suspended instance abandons its own pending execution and leaves
 other instances intact.
 

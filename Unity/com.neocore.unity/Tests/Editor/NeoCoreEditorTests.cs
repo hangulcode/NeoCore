@@ -31,18 +31,24 @@ namespace NeoCore.Tests
         {
             using(var program=CoreProgram.Compile("export list<int> values=[1,2];export fn()->int Make(){int n=4;return fn()->int{n+=1;return n;};}","owned.nc"))
             using(var instance=program.CreateInstance())
-            using(var values=instance.ReadGlobal("values"))
-            using(var alias=instance.ReadGlobal("values"))
-            using(var closure=instance.Call("Make").RequireCompleted())
             {
-                Assert.IsTrue(values.SameStorage(alias));
-                values.Set(0,Scalar.Int(7)); Assert.AreEqual(7,alias.At(0).AsInt());
-                Assert.Throws<InvalidOperationException>(()=>values.Append(Scalar.String("wrong")));
-                Assert.Throws<InvalidOperationException>(()=>values.Resize(ulong.MaxValue));
-                Assert.AreEqual(5,instance.Call(closure).RequireCompleted().AsInt());
-                Assert.AreEqual(6,instance.Call(closure).RequireCompleted().AsInt());
-                instance.Reset(); Assert.AreEqual(7,values.At(0).AsInt());
-                Assert.AreEqual(ExecutionStatus.Failed,instance.Call(closure).Status);
+                using(var prepared=instance.ReadGlobal("values")) Assert.AreEqual(ScalarKind.Null,prepared.Kind);
+                instance.Run().RequireCompleted();
+                using(var values=instance.ReadGlobal("values"))
+                using(var alias=instance.ReadGlobal("values"))
+                using(var closure=instance.Call("Make").RequireCompleted())
+                {
+                    Assert.IsTrue(values.SameStorage(alias));
+                    values.Set(0,Scalar.Int(7)); Assert.AreEqual(7,alias.At(0).AsInt());
+                    Assert.Throws<InvalidOperationException>(()=>values.Append(Scalar.String("wrong")));
+                    Assert.Throws<InvalidOperationException>(()=>values.Resize(ulong.MaxValue));
+                    Assert.AreEqual(5,instance.Call(closure).RequireCompleted().AsInt());
+                    Assert.AreEqual(6,instance.Call(closure).RequireCompleted().AsInt());
+                    instance.Reset();
+                    using(var prepared=instance.ReadGlobal("values")) Assert.AreEqual(ScalarKind.Null,prepared.Kind);
+                    Assert.AreEqual(7,values.At(0).AsInt());
+                    Assert.AreEqual(ExecutionStatus.Failed,instance.Call(closure).Status);
+                }
             }
         }
 

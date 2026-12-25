@@ -310,6 +310,11 @@ if(NEOCORE_BUILD_TESTS)
     target_link_libraries(neocore_typed_ops_regression PRIVATE neocore_runtime)
     add_test(NAME neocore_typed_ops_regression COMMAND neocore_typed_ops_regression)
     set_tests_properties(neocore_typed_ops_regression PROPERTIES TIMEOUT 60)
+    add_executable(neocore_console_execution_regression Tests/neocore_console_execution.cpp)
+    target_link_libraries(neocore_console_execution_regression PRIVATE NeoCore::Runtime)
+    add_test(NAME neocore_console_execution_regression COMMAND neocore_console_execution_regression)
+    set_tests_properties(neocore_console_execution_regression PROPERTIES TIMEOUT 30)
+
     add_test(NAME neocore_sample_hello COMMAND neocore --run hello)
     set_tests_properties(neocore_sample_hello PROPERTIES WORKING_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}" TIMEOUT 45 FAIL_REGULAR_EXPRESSION "FAIL[|]")
     foreach(library_sample math json enums)
@@ -401,12 +406,10 @@ if(NEOCORE_BUILD_UNITY_BRIDGE)
         add_test(NAME neocore_unity_integration_regression COMMAND neocore_unity_integration_regression)
         set_tests_properties(neocore_unity_integration_regression PROPERTIES TIMEOUT 30)
         if(WIN32)
-            add_custom_command(TARGET neocore_unity_boundary_regression POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:NeoCoreUnity>" "$<TARGET_FILE_DIR:neocore_unity_boundary_regression>")
-            add_custom_command(TARGET neocore_unity_integration_regression POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different
-                    "$<TARGET_FILE:NeoCoreUnity>" "$<TARGET_FILE_DIR:neocore_unity_integration_regression>")
+            # DLL만 다시 빌드되면 테스트 실행 파일의 POST_BUILD 복사가 실행되지 않는다.
+            # 테스트를 DLL 옆에 링크해서 증분 빌드에서도 현재 브리지를 직접 사용한다.
+            set_target_properties(neocore_unity_boundary_regression neocore_unity_integration_regression
+                PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<TARGET_FILE_DIR:NeoCoreUnity>")
         endif()
     endif()
 endif()

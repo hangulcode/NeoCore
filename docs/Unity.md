@@ -45,7 +45,14 @@ globals does not start execution. A constant declaration preserves a host
 override. A dynamic initializer starts with the type default and writes its
 result when execution reaches it. For example, `export int x = 7;` keeps a
 host write of 42, while `export int y = Load();` starts at zero and later
-takes the result of `Load()`. See the [execution rules](Embedding.md#setting-globals-before-the-first-run).
+takes the result of `Load()`.
+
+A list literal is a dynamic initializer. For `export list<int> values=[3,5];`,
+`instance.ReadGlobal("values").Kind` is `ScalarKind.Null` immediately after
+creation or reset. Run the top-level code with `Run()` or the first `Call()`
+and handle any suspension with `Resume()` before accessing the elements.
+A retained list from before reset keeps its own contents. The next execution
+creates a new list. See the [execution rules](Embedding.md#setting-globals-before-the-first-run).
 Regenerate cached bytecode with the matching 0185 native plugin.
 
 ## Surface and setup

@@ -89,6 +89,7 @@
     <ClInclude Include="CompilerErrors.h" />
     <ClInclude Include="Benchmarks.h" />
     <ClInclude Include="ConsoleDiagnostics.h" />
+    <ClInclude Include="ConsoleExecution.h" />
     <None Include="scripts\9_times.nc" />
     <None Include="scripts\callback.nc" />
     <None Include="scripts\contailer.nc" />

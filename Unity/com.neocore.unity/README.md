@@ -43,6 +43,11 @@ instance = program.CreateInstance();
 instance.Run().RequireCompleted();
 ```
 
+`CreateInstance()` and `Reset()` prepare constants and type defaults.
+`ReadGlobal` and `WriteGlobal` never start the script. A list declared as
+`export list<int> values=[1,2];` starts as `null`. Call `Run()` or the first
+exported function and handle any suspension before reading the populated list.
+
 The host supplies the actor dictionary and ID. Signatures are fixed before
 compilation; object liveness remains a runtime resolver check. Per-instance IDs
 can be changed with SetHostObject. Callbacks remain rooted after compile options

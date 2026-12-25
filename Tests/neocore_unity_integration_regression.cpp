@@ -110,6 +110,14 @@ void Collections(bool debug)
         "export array<Vector3> MakeVectors(){return array<Vector3>(2,Vector3(1,2,3));}\n"
         "export fn()->int Make(){int n=4;return fn()->int {n+=1;return n;};}\n", debug);
     Instance instance = Create(program.get());
+    // 목록 리터럴은 전역 코드에서 생성된다. 전역을 읽는 것만으로 실행을 시작하면 안 된다.
+    auto checkPrepared = [&] {
+        Result before(NcReadGlobal(instance.get(), "values", 6), &NcResultDestroy);
+        Status(before.get(), NC_COMPLETED, "read prepared list");
+        Check(NcResultKind(before.get()) == NC_NULL, "list is null before top-level execution");
+    };
+    checkPrepared();
+    Done(NcRun(instance.get()), "execute list initializer");
     Value values = Capture(NcReadGlobal(instance.get(), "values", 6), NC_LIST, "read exported list");
     Value alias = Capture(NcReadGlobal(instance.get(), "values", 6), NC_LIST, "read list alias");
     Check(NcValueSameStorage(values.get(), alias.get()) != 0, "list identity across results");
@@ -201,7 +209,12 @@ void Collections(bool debug)
     Rejected(Call(otherInstance.get(), "Read", args.get()), "cross-runtime collection rejected");
     Done(NcReset(instance.get()), "reset with retained collections");
     Int(NcValueAt(values.get(), 0), 9, "old values survive reset");
+    checkPrepared();
     Rejected(NcCallFunction(instance.get(), function.get(), 0, -1, 0), "reset invalidates old closure");
+    Capture(Call(instance.get(), "Make"), NC_FUNCTION, "first call after reset executes global code");
+    Value restarted = Capture(NcReadGlobal(instance.get(), "values", 6), NC_LIST, "list after first call");
+    Int(NcValueAt(restarted.get(), 0), 3, "reset creates a fresh list on first call");
+    Check(!NcValueSameStorage(values.get(), restarted.get()), "reset list does not alias the retained list");
     instance.reset(); program.reset();
     Int(NcValueAt(array.get(), 1), 9, "owned array survives program disposal");
     Int(NcValueGet(map.get(), key.get()), 9, "owned map survives program disposal");

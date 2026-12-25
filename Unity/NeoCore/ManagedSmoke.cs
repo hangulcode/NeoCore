@@ -98,20 +98,28 @@ internal static class ManagedSmoke
 
     private static void CheckPreparedGlobals()
     {
-        const string script = "export int x=7; int Load(){sleep(0);return x+1;} export int y=Load();";
+        const string script = "export int x=7; int Load(){sleep(0);return x+1;} export int y=Load();" +
+            "export list<int> values=[3,5];";
         foreach (bool image in new[] { false, true })
         using (var program = image ? Program.LoadImage(Program.CompileImage(script)) : Program.Compile(script))
         using (var instance = program.CreateInstance())
         {
+            using (var before = instance.ReadGlobal("values"))
+                Require(before.Kind == ScalarKind.Null, "list was created before Run");
             instance.WriteGlobal("x", Scalar.Int(42));
             Require(instance.ReadGlobal("x").AsInt() == 42 && instance.ReadGlobal("y").AsInt() == 0 &&
                 !instance.IsSuspended, "global access ran user code");
             Require(instance.Run().Status == ExecutionStatus.Suspended, "expected Load to suspend");
             instance.Resume().RequireCompleted();
             Require(instance.ReadGlobal("y").AsInt() == 43, "deferred initializer did not observe host input");
+            using (var values = instance.ReadGlobal("values"))
+            using (var alias = instance.ReadGlobal("values"))
+                Require(values.SameStorage(alias) && values.At(0).AsInt() == 3, "list initializer did not run on resume");
             instance.Reset();
             Require(instance.ReadGlobal("x").AsInt() == 7 && instance.ReadGlobal("y").AsInt() == 0,
                 "reset did not restore prepared globals");
+            using (var after = instance.ReadGlobal("values"))
+                Require(after.Kind == ScalarKind.Null, "reset executed the list initializer");
         }
     }
 

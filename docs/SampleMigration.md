@@ -17,6 +17,17 @@ runner and does not implicitly declare the sample's `Host` or `g_sData` objects.
 Only `callback` registers `Host.mul`, and only `map_callback` registers the
 `g_sData.Transform` getter and setter. Other samples compile without a host schema;
 their assembly listings contain no sample host-binding globals.
+
+With `--file`, the console keeps calling `Resume` while the program is
+suspended. A long `sleep` or repeated `sleep(0)` calls can span any number
+of resumes. A program that keeps suspending indefinitely needs to be stopped
+by the user or the calling process.
+
+`--run`, menu samples, `--smoke` and `--run-all` allow up to 30,000 calls
+to `Resume` per sample. A sample still suspended after the last call fails.
+The console waits one millisecond before each resume. Elapsed time varies
+with the platform and scheduler.
+
 `--check` compiles without executing the source. `--emit-backend` also resolves
 imports but its output still needs the frontend's typed IR metadata.
 

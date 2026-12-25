@@ -3,7 +3,7 @@
   <ItemGroup><Filter Include="Scripts" /><Filter Include="Benchmarks" /></ItemGroup>
   <ItemGroup><ClCompile Include="ConsoleHost.cpp" /><ClInclude Include="ConsoleHost.h" /></ItemGroup>
   <ItemGroup><ClCompile Include="ConsoleOutputRoot.cpp" /><ClInclude Include="ConsoleOutputRoot.h" /></ItemGroup>
-  <ItemGroup><ClCompile Include="main.cpp" /><ClCompile Include="ConsoleTooling.cpp" /><ClInclude Include="ConsoleTooling.h" /><ClCompile Include="SampleHost.cpp" /><ClCompile Include="HttpTransport.cpp" /><ClInclude Include="SampleHost.h" /><ClInclude Include="CompilerErrors.h" /><ClInclude Include="Benchmarks.h" /><ClInclude Include="ConsoleDiagnostics.h" /></ItemGroup>
+  <ItemGroup><ClCompile Include="main.cpp" /><ClCompile Include="ConsoleTooling.cpp" /><ClInclude Include="ConsoleTooling.h" /><ClCompile Include="SampleHost.cpp" /><ClCompile Include="HttpTransport.cpp" /><ClInclude Include="SampleHost.h" /><ClInclude Include="CompilerErrors.h" /><ClInclude Include="Benchmarks.h" /><ClInclude Include="ConsoleDiagnostics.h" /><ClInclude Include="ConsoleExecution.h" /></ItemGroup>
   <ItemGroup>
     <None Include="scripts\9_times.nc"><Filter>Scripts</Filter></None>
     <None Include="scripts\callback.nc"><Filter>Scripts</Filter></None>

@@ -9,6 +9,7 @@
 #include "CompilerErrors.h"
 #include "Benchmarks.h"
 #include "ConsoleDiagnostics.h"
+#include "ConsoleExecution.h"
 #include "ConsoleTooling.h"
 #include <chrono>
 #include <thread>
@@ -488,12 +489,9 @@ static int Execute(const std::string& mode, const std::string& argument,
             if (settings.stats) PrintObjectStats(program.GetObjectStats());
         }
     } diagnostics{*program, settings};
-    NeoCore::Result result = program->Run();
-    for (unsigned poll = 0; result.ok() && result.suspended() && poll < 30000; ++poll)
-    {
+    NeoCore::Result result = RunConsoleProgram(*program, sample, [] {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        result = program->Resume();
-    }
+    });
     if (sample && argument == "divide_by_zero")
     {
         if (!result.ok() && result.error.message.find("division by zero") != std::string::npos)
@@ -501,7 +499,7 @@ static int Execute(const std::string& mode, const std::string& argument,
         std::fprintf(stderr, "expected division-by-zero error was not observed\n"); return 1;
     }
     if (!result.ok()) { PrintRuntimeError(result.error); return 1; }
-    if (result.suspended()) { std::fprintf(stderr, "script is still suspended after the console wait limit\n"); return 1; }
+    if (result.suspended()) { std::fprintf(stderr, "sample is still suspended after 30000 resume attempts\n"); return 1; }
     if (sample)
     {
         if (!host.Verify(argument, *program, error)) { PrintError(error); return 1; }
@@ -589,6 +587,7 @@ static int Usage(int status = 2)
     std::puts("       neocore --pooltrim                      Memory-pool diagnostics");
     std::puts("       neocore --pooltrim-check                Untimed memory-pool checks");
     std::puts("       neocore --file|--check|--emit-backend <file.nc>");
+    std::puts("  --file resumes until completion or failure. Samples allow up to 30000 resumes per run.");
     std::puts("Options: --debug, --asm, --stats, --profile, --flush (before or after the command)");
     std::puts("  --flush: flush script print output immediately, including when redirected to a file or pipe");
     std::puts("  --stats: VM object counts by kind before shutdown and process allocations after shutdown");

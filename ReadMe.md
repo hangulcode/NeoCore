@@ -155,9 +155,11 @@ into one static library. Include `NeoCore.h` and do not also link the inherited
 | Release x86 | `NeoCore32.lib` | `/MT` |
 | Debug x86 | `NeoCore32-d.lib` | `/MTd` |
 
-Console modes: `--check <file>` compiles without running; `--file <file>` runs a
-checked program; `--emit-backend <file>` prints the lowered statement skeleton for
-diagnostics. Execution omits debug metadata unless `--debug` comes first, for example
+`--check <file>` compiles without running. `--file <file>` runs a checked
+program until it finishes or fails, with no limit on resumes after `sleep`.
+Sample runs allow up to 30,000 resumes per sample. `--emit-backend <file>`
+prints the lowered statement skeleton for diagnostics.
+Execution omits debug metadata unless `--debug` comes first, for example
 `neocore --debug --file source.nc`; run timed benchmarks without it. The
 [console feature matrix](docs/SampleMigration.md) lists smoke tests and remaining
 tooling limits. The [mini game host](Samples/neocore/minigame/README.md) runs one
