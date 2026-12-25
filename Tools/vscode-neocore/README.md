@@ -69,8 +69,11 @@ schema. This does not configure DAP execution. See
   Signature help uses the declared parameter types of a function variable.
   If the inner call is unknown, the outer call's signature stays hidden.
   Completion works while typing `a.concat(b).le` or `words[0].` before
-  a closing brace, the next statement or the end of the file. An unfinished
-  call such as `print(words[0].le;` also retains completion.
+  a closing brace, the next statement or the end of the file. A following
+  `if`, `return` or `print` statement preserves both the method list at
+  `words[0].` and signature help at `words[0].sub(1, `. A valid method name
+  or argument can continue on the next line. An unfinished call such as
+  `print(words[0].le;` also retains completion.
   Local scopes include switch cases and
   single-statement `foreach` loops. Enum constants appear
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.

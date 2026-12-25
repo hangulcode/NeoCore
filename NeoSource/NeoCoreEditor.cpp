@@ -362,8 +362,15 @@ void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, TypeId>
     const auto variable = context.variables.find(owner);
     if (receiver != receivers.end() || (member && variable != context.variables.end()))
     {
-        const auto& v = receiver == receivers.end() ? variable->second : context.receivers.at(end);
         const auto id = receiver == receivers.end() ? variables.at(owner) : receiver->second;
+        // 구문 복구 중 변수에서 직접 찾은 타입도 전체 분석과 같은 형식으로 접두사 캐시에 남긴다.
+        if (receiver == receivers.end())
+        {
+            auto& resolved = context.receivers[end];
+            resolved = variable->second;
+            resolved.type = types.DiagnosticName(id);
+        }
+        const auto& v = context.receivers.at(end);
         if (!v.methodOwner.empty()) results.Builtins(types, v.methodOwner, id, v.excludedApiFlags);
         if (inputs.host && types.Get(id).kind == TypeKind::Native)
             results.HostMembers(*inputs.host, id, owner);

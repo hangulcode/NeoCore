@@ -241,6 +241,57 @@ static void Compare(StaticEditorDocument& doc, std::size_t pos, bool signature =
     }
 }
 
+static void MemberBeforeStatement()
+{
+    const std::string start = "import system;\nstring Name(){return \"a\";}\nvoid F(){\n"
+        "list<string> ls=[\"a\"]; map<string,string> m={\"k\":\"a\"}; string s=\"a\";\n";
+    for (const std::string next : {"if(true){}", "while(false){}", "for(int i in 0,2){}", "foreach(string v in ls){}",
+        "switch(1){case 1: break;}", "return;", "print(s);", "sleep(0);", "Name();", "{print(1);}", "int n=1;", "// comment\nif(true){}",
+        "fn()->void cb;", "fn(int)->list<string> convert;", "array<int> a;", "array32<float> b;", "set<int> ids;"})
+    {
+        const std::string tail = "\n" + next + "\n}";
+        for (const std::string expr : {"ls[0].", "m[\"k\"].", "Name().", "(s).", "s."})
+        {
+            const std::string before = start + expr;
+            StaticEditorDocument doc;
+            doc.Open(before + tail, 1);
+            StaticEditorContext c;
+            Check(doc.Analyze(before.size(), false, c) && !Detail(c, "sub").empty() &&
+                c.receivers.count(c.words.size()) && c.receivers.at(c.words.size()).type == "string",
+                "receiver before statement: " + expr + tail);
+            Check(doc.Change(before.size(), before.size(), "s", 2), "insert member prefix");
+            Compare(doc, before.size() + 1);
+            Check(doc.Stats().prefixReuses == 1, "reuse member before " + next);
+        }
+        for (const std::string call : {"ls[0].sub(1, ", "m.keys().append("})
+        {
+            const std::string before = start + call;
+            StaticEditorContext c;
+            const bool second = call == "ls[0].sub(1, ";
+            Check(AnalyzeStaticEditor(before + tail, before.size(), {}, true, c) &&
+                c.signature.name == (second ? "sub" : "append") && c.activeParameter == (second ? 1 : 0),
+                "signature before statement: " + call + tail);
+        }
+    }
+    StaticEditorContext c;
+    const std::string declaration = start + "s.\nint n=1;\n";
+    Check(AnalyzeStaticEditor(declaration + "}", declaration.size(), {}, false, c) &&
+        c.variables.count("n") && c.variables.at("n").type == "int", "declaration after a plain receiver");
+
+    const std::string methods = "import system;\nstring Pick(map<string,int> data){return \"a\";}\n"
+        "void F(){list<string> ls=[\"a\"];\n";
+    for (const std::string expr : {"ls[0].\nsub(\nint(0),\n1).", "ls[0].sub(\narray<int>(1)[0]).",
+        "ls[0].sub(\nfn()->int{return 0;}()).", "ls[0].sub(\nset<int>().len()).", "Pick(\n{\"n\":1}).",
+        "ls[0].sub(\nfalse ? 0 : 1)."})
+    {
+        const std::string source = methods + expr + "trim();\n}";
+        StaticCompileResult result;
+        Check(CompileStaticSource(source, result), "valid multiline source: " + expr);
+        Check(AnalyzeStaticEditor(source, methods.size() + expr.size(), {}, false, c) &&
+            !Detail(c, "sub").empty(), "multiline method and arguments: " + expr);
+    }
+}
+
 static void Incremental()
 {
     StaticEditorDocument doc;
@@ -315,7 +366,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

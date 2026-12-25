@@ -50,6 +50,14 @@ optional imported function results still work.
   established at the cursor. An unknown inner call hides the outer signature.
   Comments suppress results. Strings suppress completion while preserving
   the enclosing call for signature help.
+- An unfinished member or argument list can precede another statement.
+  For example, with `list<string> words` in scope, `words[0].` still offers
+  string methods above `if (ready) { }`, `print(ready);` or a declaration.
+  At `words[0].sub(1, ` the active parameter remains `count`. A method name
+  on the next line can still complete the expression. Calls also accept
+  multiline arguments, including `out` variables, lambdas and constructors.
+  This recovery applies only to editor queries. Compilation still requires
+  a complete expression and the usual delimiters.
 
 ## Host and module inputs
 
@@ -97,10 +105,13 @@ analysis state and counters.
    offsets inside UTF-8 sequences. Supply complete text on resynchronization.
 3. A change confined to a known member name can keep the unfiltered candidate
    list. For `math.` → `math.s` → `math.si`, the next completion filters
-   this list without parsing. The optional `memberEdit` output reports this
-   path. Moving outside the edited name or asking for a signature after the
-   edit rebuilds the tree on demand. Uncertain edits, changed declarations
-   and dependency invalidation discard cached results.
+   this list without parsing. For a resolved variable such as `s.`, the
+   cached result retains the same `receivers` entry as a fresh analysis,
+   even when recovery uses the variable declaration to find the type.
+   The optional `memberEdit` output reports this path. Moving outside the
+   edited name or asking for a signature after the edit rebuilds the tree
+   on demand. Uncertain edits, changed declarations and dependency
+   invalidation discard cached results.
 4. `Stats()` reports full parses, tree reuses and candidate list reuses.
    Asynchronous callers should discard results when the source version or
    dependency revision has changed.

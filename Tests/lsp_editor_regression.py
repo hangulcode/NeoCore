@@ -392,7 +392,8 @@ def check_chained_receivers(client, uri):
     open_source(client, uri, "")
     for prefix in ('list<int> a=[]; a.concat(a).', 'list<string> words=["a"]; words[0].'):
         for partial in ("", "l", "le"):
-            for tail in ("", ";", "\n}", "\n int next=1;\n}", "\n ++n;\n}", "\n --n;\n}", "\n {print(1);}\n}"):
+            for tail in ("", ";", "\n}", "\n int next=1;\n}", "\n ++n;\n}", "\n --n;\n}", "\n {print(1);}\n}",
+                         "\n if(true){}\n}", "\n return;\n}", "\n for(int i in 0,2){}\n}", "\n print(1);\n}", "\n F();\n}"):
                 before = ("void F(){ " if tail.endswith("}") else "") + prefix + partial
                 source = before + tail
                 change_source(client, uri, source)
@@ -400,6 +401,15 @@ def check_chained_receivers(client, uri):
                 labels = {item["label"] for item in items}
                 assert "len" in labels and "int" not in labels, (source, labels)
                 assert all(label.startswith(partial) for label in labels), (source, labels)
+
+    for expr, name, index in (("words[0].sub(1, ", "string.sub(", 1), ("m.keys().append(", "list.append(", 0)):
+        before = 'void F(list<string> words, map<string,string> m){\n' + expr
+        for tail in ("\nif(true){}\n}", "\nwhile(false){}\n}", "\nreturn;\n}", "\nprint(1);\n}"):
+            source = before + tail
+            change_source(client, uri, source)
+            result = at_offset(client, uri, "signatureHelp", source, len(before))
+            assert result and name in result["signatures"][0]["label"], (source, result)
+            assert result["activeParameter"] == index, (source, result)
 
     for partial in ("", "l", "le"):
         before = 'list<string> a=[""];print(a[0].' + partial

@@ -969,6 +969,41 @@ struct TokenWindow
     }
 };
 
+// 선언 목록과 편집기 문장 경계가 같은 규칙으로 제네릭과 함수 반환 타입의 끝을 찾는다.
+// 토큰을 소비하거나 타입표에 새 이름을 등록하지 않는다.
+template<class KnownType>
+static bool ScanEditorType(const std::vector<Token>& tokens, std::size_t& last, KnownType known)
+{
+    for (;;)
+    {
+        // 다른 모듈의 열거형·구조체를 쓰는 서명도 별칭을 포함한 원본 타입 이름으로 보여 준다.
+        if (last + 2 < tokens.size() && tokens[last + 1].text == "." && tokens[last + 2].kind == TokenKind::Identifier &&
+            known(tokens[last].text, true))
+        {
+            last += 3;
+            break;
+        }
+        if (last >= tokens.size() || !known(tokens[last].text, false)) return false;
+        const bool function = tokens[last++].text == "fn";
+        if (last >= tokens.size() || (tokens[last].text != "<" && !(function && tokens[last].text == "("))) break;
+        int angles = 0, parentheses = 0;
+        do
+        {
+            const std::string& word = tokens[last++].text;
+            if (word == "<") ++angles;
+            else if (word == ">") --angles;
+            else if (word == ">>") angles -= 2;
+            else if (word == "(") ++parentheses;
+            else if (word == ")") --parentheses;
+        } while (last < tokens.size() && (angles > 0 || parentheses > 0));
+        if (angles != 0 || parentheses != 0) return false;
+        if (!function) break;
+        if (last + 1 >= tokens.size() || tokens[last].text != "->") return false;
+        ++last; // 함수의 반환 타입도 같은 규칙으로 읽는다.
+    }
+    return true;
+}
+
 class Parser
 {
 public:
@@ -1263,6 +1298,18 @@ private:
         return Take();
     }
 
+    // 편집 중인 식 다음 줄에서 선언을 찾는다. fn과 set은 멤버 이름으로도 쓸 수 있고
+    // 람다와 생성자는 인자로도 올 수 있으므로 타입 뒤에 선언할 이름까지 있는지 본다.
+    bool EditorDeclarationAhead() const
+    {
+        if (Peek(1).kind == TokenKind::Identifier) return Peek(1).text != "is" && Peek(1).text != "as";
+        if (!((At("fn") && Peek(1).text == "(") || (Peek(1).text == "<" &&
+            (At("array") || At("array32") || At("set") || At("coroutine"))) || Peek(1).text == ".")) return false;
+        std::size_t name = position_;
+        if (!ScanEditorType(tokens_, name, [](const std::string&, bool) { return true; })) return false;
+        return name < tokens_.size() && tokens_[name].kind == TokenKind::Identifier && !IsReserved(tokens_[name].text);
+    }
+
     // 편집 중인 식과 문장이 닫히지 않아도 바깥 블록과 람다의 범위를 보존한다.
     bool EditorBoundary() const
     {
@@ -1275,11 +1322,28 @@ private:
         if (Peek().kind != TokenKind::Identifier && !At("{") && !At("++") && !At("--")) return false;
         const Token& last = tokens_[position_ - 1];
         if (last.line >= Peek().line) return false;
-        // 점 다음 줄의 메서드 호출은 계속 읽되 새 선언이나 블록 앞에서는 멈춘다.
-        if (last.text == ".") return Peek().kind != TokenKind::Identifier || Peek(1).kind == TokenKind::Identifier;
-        // 인자 목록은 다음 줄로 이어질 수 있다. 새 선언이 시작될 때만 끊고 out 인자는 보존한다.
+        // Name()이 거부할 예약어를 다음 줄에서 멤버 이름으로 읽으면 앞의 수신자까지 사라진다.
+        if (last.text == ".")
+            return Peek().kind != TokenKind::Identifier || IsReserved(Peek().text) || EditorDeclarationAhead();
         if (last.text == "(" || last.text == ",")
-            return !At("out") && Peek().kind == TokenKind::Identifier && Peek(1).kind == TokenKind::Identifier;
+        {
+            // 맵 리터럴은 첫 항목의 콜론보다 먼저 문장이 끝나지 않는다. 모호하면 인자로 계속 읽는다.
+            if (At("{"))
+            {
+                for (std::size_t i = position_ + 1; i < tokens_.size(); ++i)
+                {
+                    const auto& word = tokens_[i].text;
+                    if (word == ";") return true;
+                    if (word == ":" || word == "{" || word == "}") break;
+                }
+                return false;
+            }
+            // 다음 줄에서 인자를 이어 쓸 수 있다. 예약어 중에는 리터럴, 변환, 생성자와 out만 허용한다.
+            if (Peek().kind != TokenKind::Identifier || At("out")) return false;
+            if (EditorDeclarationAhead()) return true;
+            return IsReserved(Peek().text) && !At("true") && !At("false") && !At("null") &&
+                !At("int") && !At("float") && !At("string") && !At("array") && !At("array32");
+        }
         // 세미콜론을 입력하기 전에도 완성된 호출·색인과 다음 문장을 함께 버리지 않는다.
         if ((last.text == ")" || last.text == "]") && Peek().kind == TokenKind::Identifier) return true;
         return position_ >= 2 && tokens_[position_ - 2].text == ".";
@@ -1352,7 +1416,9 @@ private:
     bool UnknownTypeDeclarationAhead() const
     {
         if (mode_ != Mode::Editor || Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) return false;
-        const std::size_t name = Peek(1).text == "." && Peek(2).kind == TokenKind::Identifier ? 3 : 1;
+        // 미완성 s. 다음 줄의 int n을 s.int 타입의 선언으로 합치지 않는다.
+        const std::size_t name = Peek(1).text == "." && Peek(2).kind == TokenKind::Identifier &&
+            !IsReserved(Peek(2).text) ? 3 : 1;
         return Peek(name).kind == TokenKind::Identifier && !IsReserved(Peek(name).text);
     }
 
@@ -6974,33 +7040,10 @@ static void ScanStaticDeclarations(const std::string& source, const std::vector<
     const auto readType = [&](std::size_t first, std::size_t& last) -> std::string
     {
         last = first;
-        for (;;)
-        {
-            // 다른 모듈의 열거형·구조체를 쓰는 서명도 별칭을 포함한 원본 타입 이름으로 보여 준다.
-            if (last + 2 < tokens.size() && tokens[last + 1].text == "." && tokens[last + 2].kind == TokenKind::Identifier &&
-                aliases.count(tokens[last].text))
-            {
-                last += 3;
-                break;
-            }
-            if (last >= tokens.size() || (!types.count(tokens[last].text) && !predefinedTypes.count(tokens[last].text))) return "";
-            const bool function = tokens[last++].text == "fn";
-            if (last >= tokens.size() || (tokens[last].text != "<" && !(function && tokens[last].text == "("))) break;
-            int angles = 0, parentheses = 0;
-            do
-            {
-                const std::string& word = tokens[last++].text;
-                if (word == "<") ++angles;
-                else if (word == ">") --angles;
-                else if (word == ">>") angles -= 2;
-                else if (word == "(") ++parentheses;
-                else if (word == ")") --parentheses;
-            } while (last < tokens.size() && (angles > 0 || parentheses > 0));
-            if (angles != 0 || parentheses != 0) return "";
-            if (!function) break;
-            if (last + 1 >= tokens.size() || tokens[last].text != "->") return "";
-            ++last; // 함수의 반환 타입도 같은 규칙으로 읽는다.
-        }
+        const auto known = [&](const std::string& name, bool alias) {
+            return alias ? aliases.count(name) != 0 : types.count(name) || predefinedTypes.count(name);
+        };
+        if (!ScanEditorType(tokens, last, known)) return "";
         return source.substr(tokens[first].begin, tokens[last - 1].end - tokens[first].begin);
     };
     for (std::size_t i = 0; i + 1 < tokens.size(); ++i)
