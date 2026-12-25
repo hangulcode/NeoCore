@@ -29,6 +29,81 @@ std::unique_ptr<NeoCore::Program> Compile(const std::string& source, bool debug)
     Require(result && error.ok(), "compile: " + error.message);
     return result;
 }
+void TestStackGrowth(bool debug)
+{
+    const auto poolBytes = [] { return NeoCore::GetAllocationStats().poolBytes; };
+    auto program = Compile(R"NC(
+        import coroutine;
+        export int Pause(int n) { sleep(0); return n; }
+        export int Walk(int n) {
+            list<int> saved = [n];
+            if (n == 0) { sleep(0); return 0; }
+            int result = Walk(n - 1);
+            return result + saved[0];
+        }
+        int total = 0;
+        void Descend(int n) {
+            list<int> saved = [n];
+            if (n == 0) yield;
+            else Descend(n - 1);
+            total += saved[0];
+        }
+        export int ResumeChild() {
+            coroutine<fn(int)->void> child = coroutine.create(Descend);
+            coroutine.resume(child, 128);
+            sleep(0);
+            coroutine.resume(child, 128);
+            return total;
+        }
+        int Depth(int n) { if (n == 0) return 0; return 1 + Depth(n - 1); }
+        export int Sort() {
+            int offset = 3;
+            list<int> values = [3, 1, 2];
+            values.sort(fn(int a, int b)->bool { return a + Depth(128) + offset < b + 131; });
+            return values[0] * 100 + values[1] * 10 + values[2];
+        }
+        export int Overflow() { return Depth(51200); }
+    )NC", debug);
+    NeoCore::Error error;
+    Require(program->Run().ok(), "initialize dynamic stack fixture");
+    program->CollectGarbage(true);
+    const auto baseline = poolBytes();
+    std::vector<std::unique_ptr<NeoCore::Instance>> peers;
+    for (int i = 0; i < 33; ++i) {
+        auto peer = program->CreateInstance(error);
+        Require(peer && error.ok(), error.message);
+        Suspended(peer->Call("Pause", {NeoCore::Scalar::Int(i)}), "many shallow sleeping instances");
+        peers.emplace_back(std::move(peer));
+    }
+    // 얕은 실행은 최대 크기의 값 스택 한 개보다도 적게 사용해야 한다.
+    const auto sleeping = poolBytes();
+    Require(sleeping > baseline && sleeping - baseline < 400 * 1024, "shallow contexts allocate small stacks");
+    for (std::size_t i = 1; i < peers.size(); ++i)
+        Require(peers[i]->Cancel(error), "return sleeping context");
+    peers.resize(1);
+    program->CollectGarbage(true);
+    Require(poolBytes() < sleeping, "release idle stacks while a peer is sleeping");
+    CompleteInt(peers[0]->Resume(), 0, "preserve peer across pool trim");
+    peers.clear();
+    program->CollectGarbage(true);
+    Require(poolBytes() == baseline, "release all unused execution stacks and pages");
+
+    Suspended(program->Call("Walk", {NeoCore::Scalar::Int(1024)}), "grow with owned locals");
+    program->CollectGarbage(true);
+    CompleteInt(program->Resume(), 524800, "restore every frame after growth and collection");
+    Suspended(program->Call("Walk", {NeoCore::Scalar::Int(256)}), "reuse grown stack");
+    Require(program->Cancel(error), "cancel recursive call");
+    program->CollectGarbage(true);
+    Suspended(program->Call("ResumeChild"), "yield inside a grown coroutine");
+    program->CollectGarbage(true);
+    CompleteInt(program->Resume(), 8256, "resume child and parent across collection");
+    program->CollectGarbage(true);
+    CompleteInt(program->Call("Sort"), 123, "grow in a captured comparator and restore native arguments");
+    const auto overflow = program->Call("Overflow");
+    Require(!overflow.ok() && overflow.error.message.find("call stack overflow") != std::string::npos,
+        "growth preserves the configured stack limit");
+    CompleteInt(program->Call("Sort"), 123, "reuse after stack overflow");
+}
 void TestInstances(bool debug)
 {
     std::unique_ptr<NeoCore::Program> program = Compile(
@@ -261,7 +336,13 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { TestInstances(debug); TestGlobalPreparation(debug); TestInitialization(debug); TestDirectCallWrites(debug); }
+        for (bool debug : {false, true}) {
+            TestInstances(debug);
+            TestGlobalPreparation(debug);
+            TestInitialization(debug);
+            TestDirectCallWrites(debug);
+            TestStackGrowth(debug);
+        }
         NeoCore::Error error;
         Require(!NeoCore::Program::Compile("export void F() { sleep(0.5); }", error), "sleep rejects float");
         Require(!NeoCore::Program::Compile("export void F() { sleep(); }", error), "sleep rejects wrong arity");

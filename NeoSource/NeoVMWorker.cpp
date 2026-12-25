@@ -832,13 +832,31 @@ void CNeoVMWorker::SetErrorFormat(const char* fmt, ...)
 }
 
 // ─── 실행 컨텍스트(풀) 기반 최상위 실행/재개 ──────────────────────────────
+// 새 프레임과 가장 넓은 호출 창을 한 번에 확보한다. 최대 슬롯 수는 기존과 같다.
+// 이 경로에서만 배열이 이동할 수 있다. 이전 슬롯 주소를 보관한 채 진입하지 않는다.
+bool CNeoVMWorker::GrowValueStack(int base, int lastOffset)
+{
+	const long long required = static_cast<long long>(base) + lastOffset + 1;
+	const int limit = m_pPool->_varStackSize;
+	if (required > limit)
+	{
+		SetError(RTE_CALL_STACK_OVERFLOW);
+		return false;
+	}
+	const long long target = (std::max)(required, 2LL * m_iVarStackSize);
+	m_pVarStack_Base->GrowSlots(static_cast<int>((std::min)(target, static_cast<long long>(limit))));
+	SetVarStackBase(m_pVarStack_Base);
+	SetStackPointer(_iSP_Vars);
+	return true;
+}
+
 void CNeoVMWorker::BindContext(CoroutineInfo* ctx)
 {
 	m_pCur = ctx;
 	SetVarStackBase(&ctx->m_sVarStack);
 	m_pCallStack = &ctx->m_sCallStack;
 	m_pClosureCallStack = &ctx->m_sClosureCallStack;
-	m_pVarStack_Pointer = (m_pVarStackData + (0));
+	SetStackPointer(0);
 }
 
 // 컨텍스트의 모든 프레임이 소유한 참조를 정책으로 해제하고 사용 구간을 0으로 채운다.
@@ -1385,10 +1403,7 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			iFunctionID < 0 || iFunctionID >= (int)Functions().size() ||
 			closureValue->_closure->CaptureCount() != Functions()[iFunctionID]._captures.size()))
 			return NEOEXEC_ERROR;
-		// Native arguments remain live throughout reentry, including while the
-		// child Invocation is alive. Child locals must not reuse that window.
 		NativeCallerClosure caller(*this);
-		if (isNestedScriptCall) _iSP_Vars = nativeHighWater;
 		if (Setup(iFunctionID, _args) == false)
 		{
 			_iSP_Vars = nativeBase;
@@ -1480,8 +1495,12 @@ bool	CNeoVMWorker::Setup(int iFunctionID, std::vector<BoundaryValue>& _args)
 	int iArgs = (int)_args.size();
 	if (iArgs != fun._argsCount)
 		return false;
-	if (!EnsureStackRange(_iSP_Vars, fun._stackSlotCount - 1))
+	// 네이티브 재진입은 인자 창 위에서 시작한다. 확장이 실패해도 정리 경로가
+	// 부모 프레임을 가리키도록 위치 변경은 확보에 성공한 다음에 한다.
+	const int base = m_iNativeScriptCallDepth > 0 ? _iSP_Vars_Max2 : _iSP_Vars;
+	if (!EnsureStackRange(base, fun._stackSlotCount - 1))
 		return false;
+	_iSP_Vars = base;
 	// 호스트 진입 프레임은 깨끗한 구간에서 시작한다. 인자 슬롯도 비운 뒤 채운다.
 	memset((m_pVarStackData + (_iSP_Vars)), 0, sizeof(VarInfo) * fun.frameCells);
 	EnterFrame(iFunctionID, _iSP_Vars);
@@ -2387,8 +2406,9 @@ void CNeoVMWorker::JumpAsyncMsg()
 	// 실행 컨텍스트의 resume stack으로 분리되어 LIFO 순서로 복귀한다.
 	AsyncResumeInfo resume;
 	resume.opIndex = resumeOpIndex;
-	resume.pReturnValue = GetReturnVar();
-	m_pCur->m_sAsyncResumeCodePtrs.push_back(resume);
+	// wait의 반환값은 네이티브 호출 창의 0번이다. 콜백이 스택을 옮길 수 있다.
+	resume.returnSlot = _iSP_Vars;
+	m_pCur->m_sAsyncResumeCodePtrs.push_back() = resume;
 	SetOpIndex(1);
 }
 // 자주 쓰는 읽기와 결과를 버리는 쓰기는 전용 명령을 유지한다. 생성과 값 반환 쓰기는 루프 밖에서 원소형을 고른다.
@@ -3043,6 +3063,10 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
                 m_pDebugStepContext == m_pCur)
                 ClearDebugStep();
             if (!m_sDebugLineSkips.empty()) PruneDebugLineSkips(m_pCur, -1);
+			// 아직 레지스터에는 부모 프레임 위치가 남아 있다. 첫 확장이나 할당 실패
+			// 시 자식의 빈 스택을 부모의 배치로 읽지 않도록 먼저 초기화한다.
+			ClearSP();
+			SetStackPointer(0);
 			int iResumeParamCount = n3 - 1;
 			const SFunctionTable& fun = Functions()[m_pCur->_fun_index];
 			if (!EnsureStackRange(0, fun._stackSlotCount - 1))
@@ -3061,11 +3085,8 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 					&pPre->m_sVarStack[argSP_Vars + resumePlan->cells[i + 2]],
 					static_cast<StoragePolicy>(resumePlan->policies[i + 2]));
 			SetOpIndex(fun._entryOp);
-			_iSP_Vars = 0;// iSP_VarsMax;
-			_iSP_VarsMax = _iSP_Vars + fun.frameCells;
-			_iSP_Vars_Max2 = _iSP_Vars + fun._stackSlotCount;
-			// 첫 재개의 캡처 슬롯도 부모가 아닌 새 코루틴 프레임을 가리켜야 한다.
-			SetStackPointer(_iSP_Vars);
+			_iSP_VarsMax = fun.frameCells;
+			_iSP_Vars_Max2 = fun._stackSlotCount;
 			if (m_pCur->_function.GetType() == VAR_CLOSURE)
 			{
 				ClosureInfo* closure = m_pCur->_function._closure;
@@ -3241,12 +3262,13 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 		SetError(RTE_CALL_ARG_COUNT);
 		return;
 	}
-	if (closure->CaptureCount() != fun._captures.size() ||
-		!EnsureStackRange(_iSP_VarsMax, fun._stackSlotCount - 1))
+	if (closure->CaptureCount() != fun._captures.size())
 	{
 		SetError(RTE_CALL_INVALID);
 		return;
 	}
+	if (!EnsureStackRange(_iSP_VarsMax, fun._stackSlotCount - 1))
+		return;
 
 	PushScriptFrame<true>(closure->_funIndex, fun, returnValueIndex, m_profile != nullptr);
 	LoadClosureCaptures(closure, _iSP_Vars);
@@ -3365,7 +3387,7 @@ void CNeoVMWorker::StoreReturningClosureCaptures(ClosureInfo* closure, int stack
 	++closure->_boxVersion;
 }
 
-bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringInfo* pStr, int n3, VarInfo* pRet, bool keepResult)
+bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringInfo* pStr, int n3, bool keepResult)
 {
 	if (func == nullptr)
 	{
@@ -3394,12 +3416,8 @@ bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringIn
 			SetErrorFormat(RTE_CALL_NAMED, pStr ? pStr->_str.c_str() : "<unknown>");
 		return false;
 	}
-	// 결과는 소유권째 목적지로 옮긴다. 결과를 쓰지 않는 호출만 창 0번도 함께 놓는다.
-	VarInfo* window = m_pVarStack_Pointer;
+	// 호스트 멤버의 결과는 호출 창의 0번에 남는다. 재진입 후 현재 주소를 사용한다.
 	const int argSP_Vars = _iSP_Vars;
-	const bool includeResult = pRet == nullptr && !keepResult;
-	if (pRet != nullptr)
-		TakeByPolicy(pRet, window, plan != nullptr ? static_cast<StoragePolicy>(plan->policies[0]) : StoragePolicy::Boxed);
 	frame.Restore();
 	if (m_pRegisterActive != nullptr)
 	{
@@ -3418,19 +3436,19 @@ bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringIn
 	// 컨텍스트가 바뀌었으면 창은 저장된 계획으로 그 컨텍스트가 놓는다.
 	if (m_pCur == context && plan != nullptr)
 	{
-		ReleaseCallWindow(*plan, window, includeResult);
+		ReleaseCallWindow(*plan, GetStackFromBase(argSP_Vars), !keepResult);
 		_activePlan = nullptr;
 	}
 	return true;
 }
-bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo* pRet, bool keepResult)
+bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, const SVMOperation& op)
 {
-	if (!EnsureStackRange(_iSP_VarsMax, n3))
-		return false;
+	const bool keepResult = !(op.argFlag & NEOS_OP_CALL_NORESULT);
 	// 실패나 재진입이 없는 수학 함수는 네이티브 복원 프레임 없이 같은 본체를 실행한다.
-	if (!receiver && _activePlan && pRet && TryMathCall(index, static_cast<short>(n3), m_pVarStackData + _iSP_VarsMax))
+	if (!receiver && _activePlan && keepResult && TryMathCall(index, static_cast<short>(n3), m_pVarStackData + _iSP_VarsMax))
 	{
 		VarInfo* window = m_pVarStackData + _iSP_VarsMax;
+		VarInfo* pRet = GetVarRaw3(op);
 		// 수학 함수의 인자와 결과는 모두 값이다. 두 슬롯인 결과도 한 번에 복사한다.
 		if (static_cast<StoragePolicy>(_activePlan->policies[0]) == StoragePolicy::Vec) CopyWide(pRet, window);
 		else *pRet = *window;
@@ -3466,12 +3484,13 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 			SetErrorFormat(RTE_CALL_NAMED, CNeoVM::ApiName(index));
 		return false;
 	}
-	// 결과는 소유권째 목적지로 옮긴다. 결과를 쓰지 않는 호출은 창 0번도 함께 놓는다.
-	VarInfo* window = m_pVarStack_Pointer;
+	// 재진입으로 값 스택이 이동했을 수 있다. 호출자 프레임 복원 후 명령의
+	// 지역·전역 구분과 오프셋으로 목적지를 다시 구한다. 메서드 결과는 창에 남긴다.
 	const int argSP_Vars = _iSP_Vars;
-	if (pRet != nullptr)
-		TakeByPolicy(pRet, window, plan != nullptr ? static_cast<StoragePolicy>(plan->policies[0]) : StoragePolicy::Boxed);
 	frame.Restore();
+	if (!receiver && keepResult)
+		TakeByPolicy(GetVarRaw3(op), GetStackFromBase(argSP_Vars),
+			plan != nullptr ? static_cast<StoragePolicy>(plan->policies[0]) : StoragePolicy::Boxed);
 	if (m_pRegisterActive != nullptr)
 	{
 		switch(m_pRegisterActive->_sub_state)
@@ -3489,7 +3508,7 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	// 컨텍스트가 바뀌었으면 창은 저장된 계획으로 그 컨텍스트가 놓는다. Out 인자의 슬롯은 뒤따르는 MOV 가 가져간다.
 	if (m_pCur == context && plan != nullptr)
 	{
-		ReleaseCallWindow(*plan, window, pRet == nullptr && !keepResult);
+		ReleaseCallWindow(*plan, GetStackFromBase(argSP_Vars), !keepResult);
 		_activePlan = nullptr;
 	}
 	return true;

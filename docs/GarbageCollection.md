@@ -181,6 +181,13 @@ the collector can retain ordinary objects and resources reachable through
 them. Keep the default release policy for resources that need immediate
 cleanup at the last reference.
 
+Ordinary collection leaves execution stacks available for reuse. Forced
+collection returns empty execution context pages and releases the stack
+buffers of idle contexts on partially occupied pages. It never trims the
+stack of a running or suspended context. `lastTrimmedBytes` counts the
+pages returned. The separately allocated stack buffers contribute to
+`GetAllocationStats().poolBytes`. See [suspension and lifetime](Embedding.md#suspension-and-lifetime).
+
 ## What a slice does
 
 1. Each candidate is a link in its own type's queue. A decrease that leaves a

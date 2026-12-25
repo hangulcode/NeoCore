@@ -237,7 +237,7 @@ NEOS_NOINLINE bool handle_PTRCALL_native(const SVMOperation& op) {
     NativeObjectInfo* receiver = GetVarRawF1(op)->_fpNative;
     if (!name) SetErrorUnsupport(g_sNeoRuntimeErrors[RTE_CALL_VALUE], ValueRef(GetVarRawF1(op), VAR_FP_NATIVE));
     else if (!receiver) SetErrorFormat(RTE_CALL_NULL_RECEIVER, name->_str.c_str());
-    else CallNative(receiver->_fun, receiver->_pUserData, name, op.n3, nullptr, !(op.argFlag & NEOS_OP_CALL_NORESULT));
+    else CallNative(receiver->_fun, receiver->_pUserData, name, op.n3, !(op.argFlag & NEOS_OP_CALL_NORESULT));
     return false;
 }
 
@@ -254,8 +254,8 @@ NEOS_FORCEINLINE bool handle_PTRCALL(const SVMOperation& op) {
 NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
     assert(OP.Code() == OP_NATIVECALL_LINKED);
     short n2 = OP.n2;
-    // 수신자가 없는 호출은 포인터만 넘긴다. 빈 뷰의 타입 주소를 디스패치 루프에 유지할 필요가 없다.
-    CallApi(OP.n1, nullptr, n2, (OP.argFlag & NEOS_OP_CALL_NORESULT) ? nullptr : GetVarRaw3(OP), false);
+    if (!EnsureStackRange(_iSP_VarsMax, n2)) return false;
+    CallApi(OP.n1, nullptr, n2, OP);
 
     if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n2))
         _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n2);
@@ -269,13 +269,14 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
     static const VAR_TYPE receivers[] = { VAR_STRING, VAR_ARRAY, VAR_MAP, VAR_LIST, VAR_SET, VAR_FP_NATIVE,
         VAR_COROUTINE, VAR_ASYNC, VAR_VEC, VAR_VEC3, VAR_VEC4, ValueRef::ObjectIdStorageType(), VAR_INT, VAR_FLOAT, VAR_BOOL, VAR_SET };
     const unsigned path = OP.argFlag & NEOS_OP_SUB_MASK;
+    // 확장으로 기준 주소가 바뀔 수 있으므로 수신자를 읽기 전에 검사한다.
+    if (!EnsureStackRange(_iSP_VarsMax, n3)) return false;
     VarInfo* owner = GetVarRawF1(OP);
     // 로더가 결과와 키의 타입까지 확인한 호출이다. 사용자 코드로 재진입하지 않으며 null은 공통 오류 처리를 거친다.
     if (path == static_cast<unsigned>(ReceiverPath::SetContains) && owner->_set)
     {
         assert(_activePlan && _activePlan->types.size() == 2 && _activePlan->types[0] == VAR_BOOL &&
             _activePlan->types[1] == owner->_set->_element);
-        if (!EnsureStackRange(_iSP_VarsMax, 1)) return false;
         VarInfo* window = m_pVarStackData + _iSP_VarsMax;
         if (_iSP_Vars_Max2 < _iSP_VarsMax + 2) _iSP_Vars_Max2 = _iSP_VarsMax + 2;
         const bool found = owner->_set->Contains(window + 1);
@@ -285,7 +286,7 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
         return false;
     }
     const ValueRef receiver(owner, receivers[path]);
-    CallApi(OP.n2, std::addressof(receiver), n3, nullptr, (OP.argFlag & NEOS_OP_CALL_NORESULT) == 0);
+    CallApi(OP.n2, std::addressof(receiver), n3, OP);
 
     if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n3))
         _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n3);
@@ -536,17 +537,14 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     }
 
     AsyncResumeInfo& resume = m_pCur->m_sAsyncResumeCodePtrs.back();
-    if (!resume.through && resume.pReturnValue != nullptr)
-    {
-        assert(resume.pReturnValue.GetType() == VAR_BOOL);
-        resume.returnValue = resume.pReturnValue->_bl;
-    }
+    if (!resume.through)
+        resume.returnValue = m_pVarStackData[resume.returnSlot]._bl;
     SetOpIndex(resume.opIndex);
     AsyncInfo* p = GetVM()->Pop_AsyncInfo(this, resume.through);
     if (p == nullptr)
     {
         // 콜백 창이 덮은 wait() 결과는 전체 묶음이 끝날 때 한 번만 복원한다.
-        if (resume.pReturnValue != nullptr) Var_SetBool(resume.pReturnValue, resume.returnValue);
+        StoreNumberBool(m_pVarStackData + resume.returnSlot, resume.returnValue);
         m_pCur->m_sAsyncResumeCodePtrs.pop_back();
         return false;
     }
@@ -555,8 +553,8 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     auto finish = [this](AsyncInfo* request) { GetVM()->FinishAsync(request); };
     std::unique_ptr<AsyncInfo, decltype(finish)> completion(p, finish);
     if (!EnsureStackRange(_iSP_VarsMax, 2)) return false;
-    VarInfo* window = GetStackFromBase(_iSP_VarsMax);
-    for (int i = 0; i < 3; ++i) window[i]._int = 0;
+    const int windowBase = _iSP_VarsMax;
+    for (int i = 0; i < 3; ++i) m_pVarStackData[windowBase + i]._int = 0;
     const BoundaryValue& callback = p->_callback;
     const int callStackSize = m_pCallStack->size();
     if (callback.GetType() == VAR_CLOSURE)
@@ -566,6 +564,8 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     if (m_pCallStack->size() != callStackSize + 1) return false;
     (*m_pCallStack)[callStackSize]._ReturnIP |= FLAG_ASYNCWAIT;
     // 프레임 진입 성공 후에만 문자열을 만들면 오류 정리 시에도 소유자가 항상 존재한다.
+    // CallScript 또는 Call이 방금 스택을 확장했을 수 있다.
+    VarInfo* window = GetStackFromBase(windowBase);
     window[1]._bl = p->_success;
     // 만료 경로는 HTTP 잠금 안에서 문자열을 할당하지 않고 콜백을 실행할 때 메시지를 만든다.
     StoreString(window + 2, p->_state == ASYNC_EXPIRED

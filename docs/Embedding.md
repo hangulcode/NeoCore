@@ -239,6 +239,19 @@ auto advanceEntry = [&]() {
 - A failed or cancelled top-level run leaves globals accessible once execution
   stops. `Run` and `Call` keep reporting the failure until `Reset`.
 
+Each active or suspended execution and each script coroutine has a value
+stack. A new stack starts with 128 eight-byte slots (1 KiB). It grows as
+needed up to 51,200 slots (400 KiB) for all frames and their argument and
+result windows together. Call records, heap objects and the host thread
+stack are separate. A call that would exceed the slot limit reports
+`call stack overflow` before entering the callee.
+
+The runtime reuses returned stacks at their current capacity. Call
+`CollectGarbage(true)` after a burst of executions to release idle buffers.
+A sleeping instance, a yielded coroutine or a debugger stop keeps its
+stack and can still resume after collection. See [execution stack
+storage](TypedStorage.md#execution-stack-growth).
+
 Instances that share a runtime can take turns. If B fails while A is
 suspended, `A.Resume()` can still finish normally. If A fails, its result
 reports A's own error and stack. The error already returned to B stays valid.
@@ -284,7 +297,9 @@ unfinished object work and `GetCollectionStats().lastTrimmedBytes` for bytes
 of pool pages returned by the latest call. `GetObjectStats()` reports created,
 destroyed and pending objects by kind for the shared VM. Typed records with
 no owned fields return synchronously on their last release even in deferred
-mode. `GetAllocationStats()` reports process-wide totals. The `stringIdleBytes` field
+mode. `GetAllocationStats()` reports process-wide totals. Its `poolBytes` includes execution context pages and
+allocated stack buffers, including idle buffers retained for reuse.
+The `stringIdleBytes` field
 counts heap buffer capacity retained by idle string nodes at the last statistics
 update for each runtime. It excludes inline storage and pool pages. Reusing a
 node or releasing its page removes its contribution.

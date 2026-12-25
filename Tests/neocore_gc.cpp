@@ -402,6 +402,42 @@ void FailedInternGrowth()
     Check(vm.GetObjectStats().strings.Outstanding() == baseline, "intern growth and shrink release all user strings");
 }
 
+void ExecutionStackPool()
+{
+    const auto bytes = [] { return NeoCore::GetAllocationStats().poolBytes; };
+    const long long initial = bytes();
+    NeoExecContextPool pool;
+    auto* first = pool.Acquire();
+    first->m_sVarStack[0]._int = 42;
+    const long long live = bytes();
+    // 두 컨텍스트가 한 페이지를 공유한다. 반납한 쪽의 버퍼만 해제해야 한다.
+    auto* second = pool.Acquire();
+    Check(second->m_sVarStack.size() == 128 && bytes() == live + 128 * sizeof(VarInfo),
+        "an unused call stack has no allocation");
+    second->m_sVarStack[127]._int = 13;
+    second->m_sVarStack.GrowSlots(1024);
+    Check(second->m_sVarStack[127]._int == 13 && second->m_sVarStack[1023]._int == 0 &&
+        bytes() == live + 1024 * sizeof(VarInfo), "move slots, zero the tail and publish only the capacity delta");
+    second->m_sVarStack[127]._int = 0;
+    second->m_sCallStack.push_back();
+    second->m_sCallStack.clear();
+    const auto grown = bytes();
+    Check(grown > live + 1024 * sizeof(VarInfo), "account for the call stack");
+    pool.Release(second);
+    auto* reused = pool.Acquire();
+    Check(reused == second && reused->m_sVarStack.size() == 1024 && bytes() == grown,
+        "reuse buffers between collections");
+    pool.Release(reused);
+    Check(pool.Trim(NeoPoolClock::now()) == 0 && bytes() == live && first->m_sVarStack[0]._int == 42,
+        "trim only idle buffers on a partially occupied page");
+    second = pool.Acquire();
+    Check(second->m_sVarStack.size() == 128, "regrow a trimmed slot on demand");
+    pool.Release(second);
+    pool.Release(first);
+    Check(pool.Trim(NeoPoolClock::now()) > 0 && bytes() == initial, "return empty execution pages");
+    Check(pool.Trim(NeoPoolClock::now()) == 0 && bytes() == initial, "repeated trim is idempotent");
+}
+
 void FrameOwnership()
 {
     NeoCore::HostSchema schema;
@@ -1408,6 +1444,7 @@ int main()
     LazyExecutionError();
     FailedWorkerLoadError();
     FailedInternGrowth();
+    ExecutionStackPool();
     FrameOwnership();
     DiscardedResults();
     CloseWaitingAncestor();

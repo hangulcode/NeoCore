@@ -620,9 +620,10 @@ void CheckHttpDispatch(bool debug)
 {
     NeoCore::CompileOptions options;
     options.httpTransport = std::make_shared<RecordingTransport>();
-    // 모든 지역값을 콜백 끝까지 사용해 호출 프레임 누적 여부를 검사한다.
+    // 첫 콜백에 초기 128슬롯보다 많은 지역값을 배치한다. wait의 반환 위치와
+    // 콜백 인자를 쓸 창이 이동해도 일치하고, 다음 콜백은 같은 깊이에서 실행돼야 한다.
     std::string locals, sum;
-    for (int i = 0; i < 48; ++i) {
+    for (int i = 0; i < 192; ++i) {
         const std::string name = "item" + std::to_string(i);
         locals += "int " + name + " = count;\n";
         sum += "total += " + name + ";\n";
@@ -644,7 +645,7 @@ void CheckHttpDispatch(bool debug)
                 last = system.async_create();
                 last.post(5000, "local", string(i), Got);
             }
-            if (!last.wait() || !last.wait() || !ordered || total != 34531200) return -1;
+            if (!last.wait() || !last.wait() || !ordered || total != 138124800) return -1;
             return count;
         }
         int trace = 0;
@@ -697,6 +698,7 @@ void CheckHttpDispatch(bool debug)
         }
     )NC", debug, options);
     Suspended(program->Call("Batch"), "pause within callback batch");
+    program->CollectGarbage(true);
     CompleteInt(program->Resume(), 1200, "FIFO dispatch with bounded stack and repeated wait");
     Suspended(program->Call("Nested"), "pause during nested wait");
     CompleteInt(program->Resume(), 123, "restore nested callback and wait result");

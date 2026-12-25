@@ -556,7 +556,8 @@ void CheckReentry(bool debug)
             return true;
         });
         const NeoCore::Result result = Invoke(fixture,
-            "string source=\"before\";export void Nested(){source=\"after\";list<string> slots=[];slots.resize(64,\"overwritten\");Object.Text=source;}"
+            "string source=\"before\";void Grow(int n){if(n>0) Grow(n-1);else source=\"after\";}"
+            "export void Nested(){Grow(256);list<string> slots=[];slots.resize(64,\"overwritten\");Object.Text=source;}"
             "export string Probe(){return Object.ReenterText(source..\"/value\");}", "argument string survives reentry", debug);
         Check(result.ok() && result.value.kind() == NeoCore::Scalar::Kind::String && result.value.asString() == "before/value"
             && fixture.nestedSucceeded && fixture.retainedString, "owned string snapshot survives VM stack and source mutation: " + result.error.message);

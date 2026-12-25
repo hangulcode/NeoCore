@@ -345,6 +345,36 @@ validator in each [headless binding](HeadlessHost.md#implement-selected-members-
 The lookup returns a non-owning host ID. Storage inference needs that signature
 even when no script expression reads the API global directly.
 
+## Execution stack growth
+
+Each execution context owns a contiguous value stack. A fresh stack starts
+at 128 slots, or the configured limit if smaller. Before entering a function
+the worker checks `base + frameCells + outgoing`. The loader counts physical
+slots for the widest outgoing call, including two-slot vectors. The check
+precedes the frame push, so instructions inside the frame can use the cached
+base pointer and fixed offsets. The configured limit defaults to 51,200
+slots and does not change with the initial allocation.
+
+When a frame does not fit, the worker requests the larger of twice the
+current size and the required slot count, capped at the limit. A request
+above the limit fails with `call stack overflow`. Growth allocates the new
+array before releasing the old one, transfers the slot bytes without
+changing reference counts, and zeroes new slots. The worker refreshes the
+stack address, size and frame pointer together. If allocation fails, the
+old storage remains available to unwind the execution.
+
+A stack pointer is valid only until the next possible growth or context
+switch. Script returns already record slot indices. An async wait saves
+the index of its boolean result, and dispatch resolves its argument window
+again after entering the callback. Native reentry restores the caller
+before resolving the destination operand of a built-in call. No instruction
+or image format changes are needed.
+
+Call, closure, native and async records allocate on first use. Each stack
+publishes capacity changes directly to the pool counters. Ordinary returns
+keep storage for reuse. [Forced collection](GarbageCollection.md#pending-work-and-page-trimming)
+releases idle buffers after frame ownership has been cleared.
+
 ## Remaining tagged boundaries
 
 `BoundaryValue` is a tagged value with room for two slots, used by host transfers,

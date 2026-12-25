@@ -263,6 +263,7 @@ long long CNeoVM::CollectEmptyPages(bool force)
 
 	if (force)
 	{
+		if (_pExecPool) freed += _pExecPool->Trim(now);
 		// 작은 버퍼는 재사용한다. 수집 도중에는 호스트 재진입으로도 해제하지 않는다.
 		if (!_isCollectingCycles && _pass.phase == CyclePass::Idle && _cycleWorkList.capacity() > 65536 / sizeof(BoundaryValue))
 			std::vector<BoundaryValue>().swap(_cycleWorkList);

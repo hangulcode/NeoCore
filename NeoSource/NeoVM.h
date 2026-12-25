@@ -31,7 +31,7 @@ struct ArrayInfo;
 NEOS_FORCEINLINE void Move_DestNoRelease(ValueRef v1, ValueRef v2);
 
 // 실행 컨텍스트 풀 팩토리. 내부 동기화가 없으므로 엔진이 스레드별(thread_local)로 하나 만들어 주입한다.
-// varStackSize: 각 컨텍스트의 var 스택 엔트리 수.
+// varStackSize: 각 컨텍스트가 동적으로 늘릴 수 있는 값 슬롯 수의 상한.
 NeoExecContextPool* NeoExecContextPool_Create(int varStackSize = 50 * 1024);
 void                NeoExecContextPool_Destroy(NeoExecContextPool* pool);
 

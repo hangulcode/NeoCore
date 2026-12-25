@@ -1,6 +1,8 @@
 ﻿#pragma once
 #include "NeoCoreGC.h"
 
+#include <climits>
+#include <type_traits>
 #include <thread>
 #include <mutex>
 #include <condition_variable>
@@ -983,23 +985,76 @@ struct AsyncResumeInfo
 	// 첫 디스패치에서 확정한 완료 순번. 중첩 wait가 가져간 항목은 다시 호출하지 않는다.
 	std::uint64_t through = 0;
 	int		opIndex = 0;
-	ValueRef	pReturnValue = nullptr;
+	int		returnSlot = -1;
 	bool		returnValue = false;
 };
 
-// 실행 스택은 태그 없는 payload 배열이다. 슬롯의 종류는 콜스택의 함수 번호와
-// 프로그램의 소유권 계획에서 찾는다.
-class ValueStack
+// 풀 페이지와 각 스택 버퍼를 따로 집계한다. 메모리를 확보하고 반환할 때만
+// 차이를 게시하므로 새 컨텍스트를 대여하거나 키울 때 다른 컨텍스트를 순회하지 않는다.
+void NeoExecPool_PublishBytes(long long delta);
+
+// 값 슬롯과 프레임 기록은 모두 연속 배열이다. 버퍼가 바뀌어도 스택 객체는
+// 컨텍스트 안에 남는다. 재진입·대기·확장을 넘겨 보관할 위치는 인덱스로 기록한다.
+template<class T>
+class ExecutionStack
 {
+	static_assert(std::is_trivially_copyable<T>::value, "stack records must relocate without ownership changes");
+	std::unique_ptr<T[]> _data;
+	int _size = 0;
+	int _capacity = 0;
+
+	NEOS_NOINLINE void GrowRecords()
+	{
+		if (_capacity > INT_MAX / 2) throw std::bad_alloc();
+		Allocate(_capacity ? _capacity * 2 : 8);
+	}
+
+	void Allocate(int count)
+	{
+		// 새 배열 확보에 실패하면 기존 주소, 크기, 소유 참조 모두 그대로 둔다.
+		// VarInfo 생성자가 새 슬롯을 0으로 채운다. 이전 슬롯은 소유권째 이동하므로
+		// 값 복사 정책이나 참조 수 증감을 적용하지 않는다.
+		std::unique_ptr<T[]> next(new T[count]);
+		if (_size) std::memcpy(next.get(), _data.get(), sizeof(T) * _size);
+		_data.swap(next);
+		NeoExecPool_PublishBytes(static_cast<long long>(sizeof(T)) * (count - _capacity));
+		_capacity = count;
+	}
 public:
-    std::vector<VarInfo> values;
-    VarInfo& operator[](std::size_t index) { return values[index]; }
-    const VarInfo& operator[](std::size_t index) const { return values[index]; }
-    VarInfo* data() { return values.data(); }
-    std::size_t size() const { return values.size(); }
-    std::size_t capacity() const { return values.capacity(); }
-    void resize(std::size_t size) { values.resize(size); }
+	~ExecutionStack() { Reset(); }
+
+	void Reset()
+	{
+		if (!_capacity) return;
+		_data.reset();
+		NeoExecPool_PublishBytes(-static_cast<long long>(sizeof(T)) * _capacity);
+		_size = _capacity = 0;
+	}
+	T* data() { return _data.get(); }
+	T& operator[](int index) { return _data[index]; }
+	const T& operator[](int index) const { return _data[index]; }
+	int size() const { return _size; }
+	bool empty() const { return !_size; }
+	void clear() { _size = 0; }
+	T& back() { return _data[_size - 1]; }
+	T& pop_back() { return _data[--_size]; }
+
+	// 호출 기록은 실제 깊이에 따라 늘어난다. 값 스택은 별도의 슬롯 상한을 적용한다.
+	NEOS_FORCEINLINE T& push_back()
+	{
+		if (_size == _capacity) GrowRecords();
+		return _data[_size++];
+	}
+	void GrowSlots(int count)
+	{
+		assert(count > _size);
+		Allocate(count);
+		_size = count;
+	}
 };
+
+// 슬롯의 종류는 콜스택의 함수 번호와 프로그램의 소유권 계획에서 찾는다.
+using ValueStack = ExecutionStack<VarInfo>;
 
 class CNeoVMProgram;
 struct FrameProgramRelease
@@ -1023,13 +1078,13 @@ struct CoroutineInfo : AllocBase
 	CoroutineBase _info;
 	// async.wait가 Idle dispatcher를 거쳐 돌아갈 원래 IP. 실행 컨텍스트마다
 	// 보관해 중첩 async 대기가 공유 바이트코드를 패치하지 않도록 한다.
-	std::vector<AsyncResumeInfo>	m_sAsyncResumeCodePtrs;
+	ExecutionStack<AsyncResumeInfo>	m_sAsyncResumeCodePtrs;
 
 	ValueStack	m_sVarStack;
-	SimpleVector<SCallStack>	m_sCallStack;
-	SimpleVector<SClosureCallState>	m_sClosureCallStack;
+	ExecutionStack<SCallStack>	m_sCallStack;
+	ExecutionStack<SClosureCallState>	m_sClosureCallStack;
 	// 실행 중인 네이티브 호출마다 하나. 네이티브가 끝나면 걷어낸다.
-	SimpleVector<SNativeFrame>	m_sNativeFrames;
+	ExecutionStack<SNativeFrame>	m_sNativeFrames;
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크. 실행 스택의 저장 경로가
 	// 여러 곳에 분산돼 있어 대여 시 _mayContainContainerChild는 보수적으로 true로 둔다.
@@ -1042,21 +1097,20 @@ typedef CoroutineInfo NeoExecContext;
 
 // 실행 컨텍스트 풀. 호스트(엔진)가 스레드별로 소유(thread_local)하고 VM 로드 시 주입한다.
 // 스레드 귀속 사용 전제라 내부 동기화가 없다. 재사용 fast path는 free-list pop/push이며, 확장은 할당할 수 있다.
-// 실행 컨텍스트 풀이 확보한 총 바이트를 전역에 반영한다(풀은 스레드별이라 각자 델타를 publish).
-void NeoExecPool_PublishBytes(long long delta);
-
 struct NeoExecContextPool
 {
-	// CoroutineInfo 132B x 16 = 2.1KB. 실행 컨텍스트는 동시 실행 수만큼만 필요해 작게 잡는다
-	// (var 스택 800KB 는 Acquire 때 resize 되므로 페이지 생성 자체는 가볍다).
 	CNVMInstPool<CoroutineInfo, 16> _pool;
-	int _varStackSize;
-	// 이 풀이 한 번이라도 대여해 준 컨텍스트들. 풀 페이지는 소멸까지 해제되지 않으므로 포인터가 안정적이다.
-	// 컨텍스트 1개의 var 스택만 50K * sizeof(BoundaryValue) 라 풀 노드 자체보다 훨씬 크다 — 따로 세야 한다.
-	std::vector<NeoExecContext*> _warmCtx;
-	long long _publishedBytes = 0;
+	const int _varStackSize;
+	long long _publishedPages = 0;
 
-	// Acquire 중 vector 확장이 실패해도 Receive한 슬롯을 되돌린다. 예외 경계는
+	void PublishPages()
+	{
+		const long long current = static_cast<long long>(_pool.ReservedBytes());
+		NeoExecPool_PublishBytes(current - _publishedPages);
+		_publishedPages = current;
+	}
+
+	// Acquire 중 초기 값 스택 할당이 실패해도 Receive한 슬롯을 되돌린다. 예외 경계는
 	// 정상 경로의 코드 배치를 키우므로, catch 대신 소멸자에서 처리한다.
 	struct AcquiredContextGuard
 	{
@@ -1084,18 +1138,18 @@ struct NeoExecContextPool
 	NeoExecContextPool(int varStackSize = 50 * 1024) : _varStackSize(varStackSize < 100 ? 100 : varStackSize) {}
 	~NeoExecContextPool()
 	{
-		NeoExecPool_PublishBytes(-_publishedBytes);
+		NeoExecPool_PublishBytes(-_publishedPages);
 	}
 
 	NeoExecContext* Acquire()
 	{
 		NeoExecContext* p = _pool.Receive();
 		AcquiredContextGuard guard(&_pool, p);
-		const bool cold = p->m_sVarStack.capacity() == 0;   // 처음 대여되는 노드 = 스택 힙이 지금 잡힌다
-		// cold 컨텍스트는 성공 시 반드시 warm 목록에도 등록돼야 한다. 용량 확보를
-		// 먼저 해 두면 아래 모든 스택 할당이 성공한 뒤 push_back은 던지지 않는다.
-		if (cold)
-			_warmCtx.reserve(_warmCtx.size() + 1);
+		if (!p->m_sVarStack.size())
+		{
+			PublishPages();
+			p->m_sVarStack.GrowSlots((std::min)(_varStackSize, 128));
+		}
 
 		// 실행 컨텍스트 풀은 VM 사이에서도 재사용된다. 이전 코루틴의 약한 순환
 		// 후보/파괴 상태가 남아 있으면 새 대여자가 stale ticket을 건드릴 수 있으므로
@@ -1107,20 +1161,10 @@ struct NeoExecContextPool
 		p->m_sAsyncResumeCodePtrs.clear();
 		p->_state = COROUTINE_STATE_RUNNING;
 		p->_sub_state = COROUTINE_SUB_NORMAL;
-		p->m_sCallStack.reserve(1000);
 		p->m_sCallStack.clear();
-		p->m_sClosureCallStack.reserve(8);
 		p->m_sClosureCallStack.clear();
-		p->m_sNativeFrames.reserve(8);
 		p->m_sNativeFrames.clear();
 		assert(!p->_frameProgram);
-		p->m_sVarStack.resize(_varStackSize);
-		if (cold)
-		{
-			// reserve를 위에서 끝냈으므로 포인터 삽입은 no-throw다.
-			_warmCtx.push_back(p);
-			PublishBytes();
-		}
 		return guard.Release();
 	}
 	// 반납 전 사용 슬롯의 BoundaryValue 참조 정리는 호출측(워커)이 수행한다(Var_Release 가 워커 멤버라서).
@@ -1130,28 +1174,27 @@ struct NeoExecContextPool
 		_pool.Confer(p);
 	}
 
-	// 풀 페이지 + 각 컨텍스트가 따로 들고 있는 스택 힙의 총 확보 용량.
-	long long ReservedBytes() const
+	// 강제 회수에서만 빈 페이지와 부분 사용 페이지의 유휴 버퍼를 돌려준다.
+	// 대기 중인 메인 실행과 코루틴은 풀에 반납되지 않으므로 방문 대상이 아니다.
+	long long Trim(NeoPoolClock::time_point now)
 	{
-		long long n = (long long)_pool.ReservedBytes();
-		for (NeoExecContext* p : _warmCtx)
+		int budget = INT_MAX;
+		// 페이지를 여러 장 돌려주다가 빈 슬롯 기록을 위한 할당이 실패해도
+		// 이미 해제된 페이지의 통계는 반영한다.
+		struct PublishOnExit
 		{
-			n += (long long)p->m_sVarStack.capacity() * sizeof(VarInfo);
-			n += (long long)p->m_sCallStack.capacity() * sizeof(SCallStack);
-			n += (long long)p->m_sClosureCallStack.capacity() * sizeof(SClosureCallState);
-			n += (long long)p->m_sNativeFrames.capacity() * sizeof(SNativeFrame);
-			n += (long long)p->m_sAsyncResumeCodePtrs.capacity() * sizeof(AsyncResumeInfo);
-		}
-		return n;
-	}
-	void PublishBytes()
-	{
-		long long cur = ReservedBytes();
-		if (cur != _publishedBytes)
-		{
-			NeoExecPool_PublishBytes(cur - _publishedBytes);
-			_publishedBytes = cur;
-		}
+			NeoExecContextPool& pool;
+			~PublishOnExit() { pool.PublishPages(); }
+		} publish{*this};
+		const long long freed = static_cast<long long>(_pool.Collect(now, 0, budget));
+		_pool.ForEachFree([](NeoExecContext& ctx) {
+			ctx.m_sVarStack.Reset();
+			ctx.m_sCallStack.Reset();
+			ctx.m_sClosureCallStack.Reset();
+			ctx.m_sNativeFrames.Reset();
+			ctx.m_sAsyncResumeCodePtrs.Reset();
+		});
+		return freed;
 	}
 };
 

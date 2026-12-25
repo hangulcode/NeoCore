@@ -614,6 +614,16 @@ public:
 		return Collect(now, holdMs, pageBudget, [](const T&) {});
 	}
 
+	// 일부 노드만 사용 중인 페이지도 반납된 노드의 부속 저장소는 비울 수 있다.
+	// 방문 중에는 노드를 대여하거나 반납하지 않는다.
+	template<class Visitor>
+	void ForEachFree(Visitor visit)
+	{
+		for (STPool* page = m_pAvailHead; page; page = page->pNextAvail)
+			for (SNodePool* node = page->pFreeHead; node; node = node->m_pNext)
+				visit(*GetData(node));
+	}
+
 	// 빈 페이지에 남은 부속 자원만 소멸자와 함께 집계한다. 콜백은 예외를 던지지 않는다.
 	template<class Release>
 	size_t Collect(NeoPoolClock::time_point now, int holdMs, int& pageBudget, Release release)

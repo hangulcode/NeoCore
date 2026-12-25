@@ -292,10 +292,8 @@ private:
 	}
 
 	ValueStack*	m_pVarStack_Base;
-	// m_pVarStack_Base->size() 를 캐시한다. EnsureStackRange 는 호출마다 도는데(프로파일상
-	// 7억 회) 매번 포인터 → 벡터 → size 로 의존 로드를 두 단 탔다. 스택은 실행 컨텍스트를
-	// 대여할 때 한 번만 resize 되고 실행 중에는 절대 커지지 않으므로(EnsureStackRange 는
-	// 넘치면 에러를 낼 뿐 늘리지 않는다) 베이스가 바뀔 때만 갱신하면 된다.
+	// 프레임 진입 검사는 캐시된 사용 가능 슬롯 수만 읽는다. 확장과 컨텍스트
+	// 전환 시 SetVarStackBase로 크기와 기준 주소를 함께 갱신한다.
 	int						m_iVarStackSize;
 	VarInfo*				m_pVarStack_Pointer;
 	// 현재 프레임 함수의 기록. SelectFunction이 _functionIndex와 함께 바꾼다.
@@ -339,13 +337,11 @@ private:
 	{
 		m_pVarStack_Base = p;
 		m_iVarStackSize = (p != nullptr) ? (int)p->size() : 0;
-		// 컨텍스트의 값 스택은 만들 때 한 번 크기가 정해지고 그 뒤 재할당되지 않는다(EnsureStackRange는 넘치면
-		// 오류다). 원소 주소를 기준 포인터에서 바로 계산해 호출·반환마다 두 단 간접 참조를 피한다.
 		m_pVarStackData = (p != nullptr) ? p->data() : nullptr;
 	}
 	VarInfo* m_pVarStackData = nullptr;
-	SimpleVector<SCallStack>* m_pCallStack;
-	SimpleVector<SClosureCallState>* m_pClosureCallStack;
+	ExecutionStack<SCallStack>* m_pCallStack;
+	ExecutionStack<SClosureCallState>* m_pClosureCallStack;
 	// 현재 실행 프레임이 어떤 값 캡처 closure에서 시작됐는지. 호출 중에는
 	// 보조 closure 스택이 부모 프레임을 보존하고, return/error에서 캡처 슬롯
 	// 변경을 동기화한 뒤 실행 보유 참조를 푼다.
@@ -526,6 +522,7 @@ private:
 	NEOS_FORCEINLINE void SetStackPointer(int n) { m_pVarStack_Pointer = m_pVarStackData + n; }
 	// base부터 lastOffset까지(반환값 슬롯은 offset 0) 접근 가능한지 확인한다.
 	bool EnsureStackRange(int base, int lastOffset);
+	NEOS_NOINLINE bool GrowValueStack(int base, int lastOffset);
 public:
 	NEOS_FORCEINLINE CNeoVM* GetVM() { return _pVM;  }
 	NeoCoreBackend::JobFactory* jobFactory = nullptr;
@@ -596,12 +593,11 @@ private:
 	NEOS_NOINLINE void FinishClosureReturn(VarInfo* keepOnStack);
 	void DrainCoroutineClosures(CoroutineInfo* pCI); // 중단 시 이미 게시한 closure의 실행 참조를 반납
 
-	// pRet: 결과를 받을 슬롯(정책은 호출 계획의 반환 정책). nullptr이고 keepResult면 뒤따르는 MOV가
-	// 창 0번에서 가져가고, 둘 다 아니면 결과도 창과 함께 놓는다.
-	bool CallNative(Neo_NativeFunction func, void* pUserData, StringInfo *pStr, int n3, VarInfo* pRet = nullptr, bool keepResult = true);
-	// 내장 API를 본체 번호로 부른다. receiver는 호출 창 밖의 수신자 슬롯을 가리키며, 수신자가 없으면 nullptr이다.
-	// pRet 이 있으면 결과를 그 슬롯으로 옮기고, 없으면 keepResult 일 때 창 0번에 남긴다(뒤따르는 MOV 가 가져간다).
-	bool CallApi(int index, const ValueRef* receiver, int argc, VarInfo* pRet, bool keepResult);
+	// 호스트 멤버가 반환한 값은 뒤따르는 MOV가 창 0번에서 가져간다.
+	bool CallNative(Neo_NativeFunction func, void* pUserData, StringInfo *pStr, int n3, bool keepResult);
+	// 수신자가 없는 내장 호출은 op의 세 번째 피연산자가 목적지다. 재진입한
+	// 스크립트가 스택을 옮길 수 있으므로 호출 전의 목적지 포인터를 넘기지 않는다.
+	bool CallApi(int index, const ValueRef* receiver, int argc, const SVMOperation& op);
 	void CallBorrowedMath(const SVMOperation* copies, const SVMOperation& call);
 	bool TryMathCall(int index, short args, VarInfo* window);
 	static std::string ToString(ValueRef v1);

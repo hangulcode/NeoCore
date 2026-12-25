@@ -1015,6 +1015,10 @@ is rejected during top-level execution. Failure is retained for subsequent
 `Run`/`Call` requests. See [host examples](Embedding.md#setting-globals-before-the-first-run)
 and [suspension rules](Embedding.md#suspension-and-lifetime).
 
+The VM grows each [execution stack](TypedStorage.md#execution-stack-growth)
+on demand. The default limit is 51,200 eight-byte slots across active frames
+and their call windows. The compiler's per-function layout limits still apply.
+
 An instance can suspend through `sleep(int)` and resume through `Resume(deltaTime)`.
 `Result::status` distinguishes `Completed`, `Suspended`, and `Failed`; successful
 suspension still has `ok() == true`. Check `suspended()` or `IsSuspended()` and let

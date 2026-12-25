@@ -2,14 +2,9 @@
 
 NEOS_FORCEINLINE bool CNeoVMWorker::EnsureStackRange(int base, int lastOffset)
 {
-	// SetVarStackBase 가 유지하는 캐시. 옛 코드는 여기서 m_pVarStack_Base->size() 를
-	// 읽어 의존 로드가 두 단이었다 — 호출 빈도가 높아 그 자체로 비용이었다.
-	const int stackSize = m_iVarStackSize;
-	if (base > stackSize - 1 - lastOffset)
-	{
-		SetError(RTE_CALL_STACK_OVERFLOW);
-		return false;
-	}
+	// lastOffset은 마지막 슬롯을 포함한다. 호출 창까지 들어가면 기존 비교 한 번으로 끝난다.
+	if (base > m_iVarStackSize - 1 - lastOffset)
+		return GrowValueStack(base, lastOffset);
 	return true;
 }
 
