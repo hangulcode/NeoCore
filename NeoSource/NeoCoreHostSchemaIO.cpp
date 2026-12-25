@@ -183,13 +183,9 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
     {
         const TypeDesc& type = descriptors[i];
         if (type.kind != TypeKind::Struct) continue;
-        Require(type.fieldsDefined && schema.DefineStruct(static_cast<TypeId>(i),type.fields), schema.LastError().empty()?"invalid host struct fields":schema.LastError());
-        for (std::size_t f=0;f<type.fields.size();++f)
-            if(type.fields[f].hasDefault)
-            {
-                std::string error;
-                Require(schema.Types().SetStructFieldDefault(static_cast<TypeId>(i),f,type.fields[f],&error),error);
-            }
+        Require(type.fieldsDefined, "invalid host struct fields");
+        if (!schema.DefineStruct(static_cast<TypeId>(i), type.fields))
+            throw std::runtime_error(schema.LastError());
     }
 }
 }

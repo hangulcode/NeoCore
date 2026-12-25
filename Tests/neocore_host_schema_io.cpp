@@ -93,6 +93,109 @@ void CheckEnumRegistration()
         restored.ToJson(again, error) && json == again, "round trip typed and legacy inputs with distinct names");
 }
 
+void CheckFieldDefaults()
+{
+    using namespace NeoCore;
+    HostSchema base;
+    TypeRegistry& types = base.Types();
+    const TypeId object = base.AddObject("Widget");
+    const TypeId nested = base.AddStruct("Nested");
+    Check(base.DefineStruct(nested, {{"id", types.Int()}}), "define nested type");
+    const TypeId settings = base.AddStruct("Settings");
+    const TypeId callback = types.FunctionOf(types.Void(), {});
+    const auto reject = [&](StructField field, const std::string& reason) {
+        field.hasDefault = true;
+        const auto explains = [&](const std::string& message) {
+            return message.find("Settings.item") != std::string::npos && message.find(reason) != std::string::npos;
+        };
+        HostSchema schema = base;
+        Check(!schema.DefineStruct(settings, {{"first", types.Int()}, field}) && explains(schema.LastError()),
+            "reject invalid default during definition: " + reason);
+        Check(!schema.Types().Get(settings).fieldsDefined && schema.Types().Get(settings).fields.empty(),
+            "failed definition leaves no fields");
+        Check(schema.DefineStruct(settings, {{"item", field.type}}), "retry without an explicit default");
+        field.name = "ignored";
+        std::string error;
+        Check(!schema.Types().SetStructFieldDefault(settings, 0, field, &error) && explains(error),
+            "reject invalid update using the declared field name: " + reason);
+        const auto* current = schema.Types().FindStructField(settings, "item");
+        Check(current && !current->hasDefault, "failed update preserves implicit default");
+    };
+    for (TypeId type : {object, nested, callback, types.CoroutineOf(callback), types.ArrayOf(types.Int()),
+            types.Array32Of(types.Float()), types.ListOf(types.Int()), types.SetOf(types.Int()),
+            types.MapOf(types.String(), types.Int())})
+        reject(StructField("item", type), "does not support");
+    StructField scalar("item", types.Float());
+    scalar.defaultNumber = std::numeric_limits<double>::quiet_NaN();
+    reject(scalar, "finite");
+    scalar.defaultNumber = -std::numeric_limits<double>::infinity();
+    reject(scalar, "finite");
+    for (TypeId type : {types.Vector2(), types.Vector3(), types.Vector4(), types.Quaternion()})
+    {
+        StructField vector("item", type);
+        const int last = type == types.Vector2() ? 1 : type == types.Vector3() ? 2 : 3;
+        vector.defaultVector[last] = std::numeric_limits<float>::infinity();
+        reject(vector, "finite");
+        vector.defaultVector[last] = 0;
+        vector.defaultVector[0] = std::numeric_limits<float>::quiet_NaN();
+        reject(vector, "finite");
+    }
+    StructField flag("item", types.Bool());
+    flag.defaultInteger = 2;
+    reject(flag, "0 or 1");
+    StructField text("item", types.String());
+    text.defaultText = std::string("a\0b", 3);
+    reject(text, "NUL");
+    text.defaultText = "x\xFF";
+    reject(text, "UTF-8");
+    text.defaultText = std::string(32765, 'a') + "\xEA\xB0\x80";
+    reject(text, "32767");
+
+    HostSchemaDocument document;
+    HostSchema& schema = document.schema;
+    const TypeId record = schema.AddStruct("Settings");
+    text.hasDefault = true;
+    text.defaultText = "text-marker";
+    scalar.name = "weight";
+    scalar.hasDefault = true;
+    scalar.defaultNumber = 1.25;
+    StructField point("point", types.Vector2());
+    point.hasDefault = true;
+    point.defaultVector[1] = 2.5f;
+    point.defaultVector[2] = std::numeric_limits<float>::infinity();
+    Check(schema.DefineStruct(record, {text, scalar, point}), "only active vector components matter");
+    std::string json, error;
+    Check(document.ToJson(json, error), "export valid field defaults");
+    HostSchemaDocument restored;
+    Check(HostSchemaDocument::FromJson(json, restored, error), "restore valid field defaults");
+    const auto invalidJson = [&](const std::string& from, const std::string& to, const std::string& field) {
+        const auto pos = json.find(from);
+        Check(pos != std::string::npos, "find JSON fixture for " + field);
+        if (pos == std::string::npos) return;
+        std::string invalid = json;
+        invalid.replace(pos, from.size(), to);
+        Check(!HostSchemaDocument::FromJson(invalid, restored, error) &&
+            error.find("Settings." + field) != std::string::npos, "reject invalid JSON default for " + field);
+        std::string after;
+        Check(restored.ToJson(after, error) && after == json, "failed import preserves the document");
+    };
+    invalidJson("3ff4000000000000", "7ff8000000000000", "weight");
+    invalidJson("1075838976", "2139095040", "point");
+    invalidJson("text-marker", "a\\u0000b", "item");
+
+    text.defaultText = std::string(32764, 'a') + "\xEA\xB0\x80";
+    Check(schema.Types().SetStructFieldDefault(record, 0, text, &error), "accept exactly 32767 UTF-8 bytes");
+    Check(schema.Prepare(error), "prepare valid defaults");
+    StructField invalid = text;
+    invalid.defaultText += "b";
+    Check(!schema.Types().SetStructFieldDefault(record, 0, invalid, &error), "reject oversized update after prepare");
+    HostBindings bindings(schema, [](void* data, TypeId, ObjectHandle) { return data; });
+    Error failure;
+    auto program = Program::Compile("export string Read(){Settings s;return s.item;}", bindings, failure);
+    Check(program && program->Call("Read").value.asString() == text.defaultText,
+        "compile with the previous default after a rejected update: " + failure.message);
+}
+
 void CheckLocaleRoundTrip()
 {
     using namespace NeoCore;
@@ -131,6 +234,7 @@ int main(int argc,char** argv)
 {
     using namespace NeoCore;
     CheckLocaleRoundTrip();
+    CheckFieldDefaults();
     CheckEnumRegistration();
     HostSchemaDocument document=Fixture(),restored;
     std::string json,error,reencoded;

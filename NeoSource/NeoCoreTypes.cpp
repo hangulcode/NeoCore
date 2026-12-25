@@ -1,8 +1,12 @@
 ﻿#include "NeoCoreTypes.h"
+#include "NeoCoreIR.h"
+#include "NeoUtf8.h"
 
+#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <set>
+#include <utility>
 
 namespace NeoCore
 {
@@ -498,6 +502,52 @@ bool TypeRegistry::DeclareJobTypes()
         {"floats", ArrayOf(Float())}, {"ints", ArrayOf(Int())}});
 }
 
+// 최초 선언과 이후 변경 모두 같은 규칙을 따른다. 오류 위치는 변경 요청의 이름 대신 등록된 필드에서 가져온다.
+static bool ValidateFieldDefault(const TypeRegistry& types, const TypeDesc& owner,
+    const StructField& field, const StructField& value, std::string* error)
+{
+    const auto fail = [&](const std::string& reason) {
+        if (error) *error = owner.name + "." + field.name + ": " + reason;
+        return false;
+    };
+    if (value.type != field.type) return fail("field default type does not match the field");
+    if (!value.hasDefault) return true;
+
+    const TypeKind kind = types.Get(field.type).kind;
+    switch (kind)
+    {
+    case TypeKind::Int:
+        return true;
+    case TypeKind::Float:
+        if (!std::isfinite(value.defaultNumber)) return fail("field default must be a finite number");
+        return true;
+    case TypeKind::Bool:
+        if (value.defaultInteger != 0 && value.defaultInteger != 1) return fail("bool default must be 0 or 1");
+        return true;
+    case TypeKind::String:
+        if (value.defaultText.size() > MaxEncodedBytes)
+            return fail("string default exceeds " + std::to_string(MaxEncodedBytes) + " UTF-8 bytes");
+        if (value.defaultText.find('\0') != std::string::npos) return fail("string default cannot contain NUL");
+        if (NeoScript::ValidUTF8Prefix(value.defaultText) != value.defaultText.size())
+            return fail("string default must be valid UTF-8");
+        return true;
+    case TypeKind::Vector2:
+    case TypeKind::Vector3:
+    case TypeKind::Vector4:
+    case TypeKind::Quaternion:
+    {
+        const int count = kind == TypeKind::Vector2 ? 2 : kind == TypeKind::Vector3 ? 3 : 4;
+        for (int i = 0; i < count; ++i)
+            if (!std::isfinite(value.defaultVector[i])) return fail("field default components must be finite");
+        return true;
+    }
+    case TypeKind::Enum:
+        return true;
+    default:
+        return fail("field type does not support an explicit default");
+    }
+}
+
 bool TypeRegistry::DefineStructFields(TypeId structure, const std::vector<StructField>& fields, std::string* error)
 {
     if (error) error->clear();
@@ -534,6 +584,7 @@ bool TypeRegistry::DefineStructFields(TypeId structure, const std::vector<Struct
             if (error) *error = "struct field '" + field.name + "' creates a recursive value type";
             return false;
         }
+        if (!ValidateFieldDefault(*this, Get(structure), field, field, error)) return false;
     }
     // 검증·복사가 모두 끝난 후 교체하여 실패한 정의가 부분적인 필드를 남기지 않게 한다.
     std::vector<StructField> complete(fields);
@@ -552,17 +603,12 @@ bool TypeRegistry::SetStructFieldDefault(TypeId structure, std::size_t index, co
         if (error) *error = "field default requires a defined struct field";
         return false;
     }
-    StructField& field = MutableType(structure).fields[index];
-    if (field.type != value.type)
-    {
-        if (error) *error = "field default type does not match the field";
-        return false;
-    }
-    field.hasDefault = value.hasDefault;
-    field.defaultInteger = value.defaultInteger;
-    field.defaultNumber = value.defaultNumber;
-    field.defaultText = value.defaultText;
-    for (int i = 0; i < 4; ++i) field.defaultVector[i] = value.defaultVector[i];
+    const StructField& field = type.fields[index];
+    if (!ValidateFieldDefault(*this, type, field, value, error)) return false;
+    // value가 공유 타입 표 안의 필드일 수 있으므로 표를 분리하기 전에 복사한다.
+    StructField updated = value;
+    updated.name = field.name;
+    MutableType(structure).fields[index] = std::move(updated);
     return true;
 }
 

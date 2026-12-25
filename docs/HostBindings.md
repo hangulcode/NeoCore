@@ -172,6 +172,27 @@ the host call.
 script runtime errors. Object results are IDs; their liveness is checked when
 they are subsequently resolved for use.
 
+## Struct field defaults
+
+Set `StructField::hasDefault` to supply a value in `HostSchema::DefineStruct`.
+Use `TypeRegistry::SetStructFieldDefault` to change it by field index. Both
+operations and JSON schema loading apply the same checks.
+
+| Field type | Default storage and constraints |
+| --- | --- |
+| `int`, enum | `defaultInteger` holds a signed 64-bit value, including unnamed enum values. |
+| `bool` | `defaultInteger` must be 0 or 1. |
+| `float` | `defaultNumber` must be finite. |
+| `string` | `defaultText` must be valid UTF-8 without NUL, at most 32,767 bytes. |
+| `Vector2`, `Vector3`, `Vector4`, `Quaternion` | The first 2, 3 or 4 entries of `defaultVector` must be finite. Quaternion order is w, x, y, z. |
+
+Leave `hasDefault` false for other types. To remove a default, pass a field
+of the declared type with `hasDefault` false. A rejected definition leaves
+the struct available for a corrected definition. A rejected update preserves
+the previous default. Check `schema.LastError()` after a failed definition
+or pass an error string to the setter. The diagnostic identifies the declared
+struct and field, for example `Settings.weight`.
+
 ## Typed event registration
 
 Use `HostSchema::AddEvent(owner, eventName, callbackType, registrationMethod)` to

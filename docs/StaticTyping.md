@@ -1094,7 +1094,11 @@ Collection, function, host-object and struct fields cannot declare defaults. The
 start as null or use their own field defaults. Declared defaults apply to
 `Position p;`, `Position()` and missing fields in lenient JSON decoding.
 The compiler evaluates defaults once and stores them in the type table and the
-image. The host boundary reuses those values.
+image. The host boundary reuses those values. [Host field defaults](HostBindings.md#struct-field-defaults)
+are checked when the host defines or updates the field and when a schema is
+loaded. Floating-point values and active vector components must be finite.
+String defaults use the same 32,767-byte limit as decoded string literals
+and must contain valid UTF-8 without NUL.
 Nonconstant field initializer expressions, methods, and `const` struct declarations
 remain deferred. Copying a struct copies its nested struct values, while its
 collection fields keep their shared-container identities.
