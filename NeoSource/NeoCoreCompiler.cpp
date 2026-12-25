@@ -7073,10 +7073,11 @@ private:
         case ExprKind::Index:
         {
             const TypeDesc& owner = types.Get(ReceiverType(*expr.children[0]));
-            if (owner.kind == TypeKind::Map) return access == Access::ReadWrite ? InvalidType : owner.value;
-            if (access != Access::Read && owner.kind != TypeKind::List &&
-                owner.kind != TypeKind::Array && owner.kind != TypeKind::Array32) return InvalidType;
-            return owner.element;
+            // element는 파생 네이티브 타입의 부모 등도 가리킨다. 첨자를 허용하는 타입만 처리한다.
+            if (owner.kind == TypeKind::Array || owner.kind == TypeKind::Array32 || owner.kind == TypeKind::List)
+                return owner.element;
+            if (owner.kind == TypeKind::Map && access != Access::ReadWrite) return owner.value;
+            return InvalidType;
         }
         case ExprKind::Lambda:
             return FunctionValueType(types, *expr.Rare().lambda);

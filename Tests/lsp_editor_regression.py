@@ -431,7 +431,20 @@ def check_chained_receivers(client, uri):
             assert at_offset(client, uri, "hover", source, len(prefix) + 1) is None, source
             assert at_offset(client, uri, "signatureHelp", source, source.index("1,2") + 2) is None, source
 
+    tags = 'import system;set<string> tags=set<string>();print('
+    for expr in ("tags[0].", "tags.clone()[0]."):
+        prefix = tags + expr
+        for tail in ("", "su", "sub(1,2));"):
+            source = prefix + tail
+            change_source(client, uri, source)
+            cursor = len(prefix) + (2 if tail == "su" else 0)
+            assert not at_offset(client, uri, "completion", source, cursor)["items"], source
+            if tail.startswith("sub("):
+                assert at_offset(client, uri, "hover", source, len(prefix) + 1) is None, source
+                assert at_offset(client, uri, "signatureHelp", source, source.index("1,2") + 2) is None, source
+
     for prefix, call, expected, present in (
+        (tags + "tags.values()[0].", 'find("x")', "string.find(string text)", "trim"),
         ('string s="";print((s="abc").', 'find("b")', "string.find(string text)", "trim"),
         ('struct P{string s;};P p=P("");print((p.s="abc").', 'find("b")', "string.find(string text)", "trim"),
         ('list<string> a=[""];print((a[0]="abc").', 'find("b")', "string.find(string text)", "trim"),

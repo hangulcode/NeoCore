@@ -56,6 +56,9 @@ static void Receivers()
     for (const auto& example : std::vector<std::pair<std::string, std::string>>{
         {"map<string,int> m; m.keys().", "list<string>"},
         {"list<list<int>> groups; groups[0].", "list<int>"},
+        {"array<float> a; a[0].", "float"},
+        {"array32<int> a; a[0].", "int"},
+        {"map<int,string> m; m[0].", "string"},
         {"array32<int> a; a.clone().", "array32<int>"},
         {"struct Row{map<string,int> data;}; Row r; r.data.", "map<string, int>"}})
     {
@@ -72,6 +75,33 @@ static void Receivers()
     Check(Detail(Query("enum Mode{A,B};Mode."), "A") == "Mode.A", "local enum");
     Check(!AnalyzeStaticEditor("// x.", 5, {}, false, c) && c.candidates.empty(), "comment");
     Check(!AnalyzeStaticEditor("\"x.\"", 3, {}, false, c), "string");
+}
+
+static void IndexedReceivers()
+{
+    // set과 코루틴에도 element 정보가 있지만 첨자로 읽을 수 있는 원소 타입은 아니다.
+    const std::string start = "import system;set<string> tags=set<string>();";
+    for (const std::string source : {start + "tags[0].", start + "tags.clone()[0].",
+        std::string("import coroutine;coroutine<fn()->void> task=null;task[0].")})
+    {
+        const auto c = Query(source);
+        Check(!c.receivers.count(c.words.size()) && c.candidates.empty(), "unsupported index: " + source);
+        Check(Query(source + "sub(1, ", true).signature.name.empty(), "unsupported index signature: " + source);
+    }
+    StaticCompileResult result;
+    Check(!CompileStaticSource(start + "print(tags[0].trim());", result) &&
+        result.errorMessage.find("indexing requires") != std::string::npos, "compiler rejects indexed set");
+    Check(CompileStaticSource(start + "print(tags.values()[0].trim());", result), "index the values list");
+
+    StaticEditorDocument doc;
+    StaticEditorContext c;
+    doc.Open(start + "tags[0].", 1);
+    Check(doc.Analyze(doc.Text().size(), false, c) && c.candidates.empty(), "initial set index");
+    const auto at = doc.Text().find('[');
+    Check(doc.Change(at, at, ".values()", 2) && doc.Analyze(doc.Text().size(), false, c) &&
+        !Detail(c, "trim").empty(), "insert values call");
+    Check(doc.Change(at, doc.Text().find('['), "", 3) && doc.Analyze(doc.Text().size(), false, c) &&
+        c.candidates.empty(), "remove values call");
 }
 
 static void AssignmentReceivers()
@@ -245,6 +275,13 @@ static void Host()
     inputs.host = &schema;
     Check(schema.AddProperty(node, "Sink", types.String(), false, true) &&
         schema.AddProperty(node, "Title", types.String(), true, false), "property access");
+    // 파생 타입의 element는 부모 타입이므로 첨자 접근에서 부모 멤버를 노출하면 안 된다.
+    const std::string indexed = "Player p;p[0].";
+    const auto invalid = Query(indexed, false, inputs);
+    Check(!invalid.receivers.count(invalid.words.size()) && invalid.candidates.empty() &&
+        Query(indexed + "Get(", true, inputs).signature.name.empty(), "native object index");
+    const auto players = Query("list<Player> ps;ps[0].", false, inputs);
+    Check(!Detail(players, "Name").empty() && !Detail(players, "Score").empty(), "indexed list of derived objects");
     const auto assigned = Query("GameObject base;Player child;(base=child).", false, inputs);
     Check(!Detail(assigned, "Name").empty() && Detail(assigned, "Score").empty() &&
         assigned.receivers.at(assigned.words.size()).type == "GameObject", "assignment preserves base type");
@@ -593,7 +630,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

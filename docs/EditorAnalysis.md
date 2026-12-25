@@ -50,6 +50,10 @@ optional imported function results still work.
   established at the cursor. An unknown inner call hides the outer signature.
   Comments suppress results. Strings suppress completion while preserving
   the enclosing call for signature help.
+- For an indexed expression, the editor uses the element type of `array`,
+  `array32` or `list`, or the value type of `map`. This rule applies to
+  reads and assignment targets. Other types, including sets, coroutines
+  and native objects, provide no receiver type after `[index]`.
 - In `Make().tag.` and `rows[0].tag.`, the editor looks up `tag` on the
   preceding value. If that field is unknown, a local variable, module or
   enum named `tag` cannot supply completion, hover text or a call signature.

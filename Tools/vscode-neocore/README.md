@@ -77,6 +77,9 @@ schema. This does not configure DAP execution. See
   Completion, hover and signature help use the destination type of an
   assignment. For example, `(s = "abc").sub(1, 1)` offers the same help
   as `s.sub(1, 1)` for a `string s`.
+  For a `set<string> tags`, `tags[0].` has no suggestions because sets
+  do not support indexing. Type `tags.values()[0].` to see string methods
+  on an element of the returned list.
   In `rows[0].tag.`, suggestions depend on the row's `tag` field. If it
   has no such field, a local `string tag` cannot supply string methods.
   Completion works while typing `a.concat(b).le` or `words[0].` before
