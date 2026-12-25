@@ -192,6 +192,11 @@ On `a1` the first class takes both characters, then gives back `1`.
 An explicit possessive repeat such as `++` keeps both characters.
 Matching, searching and replacing all follow this rule.
 
+By default, `.` and `\N` match any character except LF. They overlap with
+`\R` on CR, vertical tab, form feed, U+0085, U+2028 and U+2029. In `.+\R`
+the dot can give back a final CR. In `\R+.` on two CRs, the repeat gives
+back the second CR to the dot. A CRLF pair matched by `\R` stays together.
+
 Use `\x{...}` for a hexadecimal Unicode code point. The short `\x` form takes
 one or two hex digits. NeoCore also accepts `\uHHHH` with exactly four hex
 digits. An incomplete `\u` escape is an error. Double the backslash in a
@@ -202,6 +207,10 @@ script string to pass it to the regular expression engine.
 "a1".regex_match("\\p{Xan}+\\P{L&}");          // true
 "a1".regex_match("\\p{Xan}++\\P{L&}");         // false
 "a1".regex_replace("\\p{Xan}+\\P{L&}", "#");   // "#"
+"a\r".regex_match(".+\\R");                     // true
+"a\r".regex_match(".++\\R");                    // false
+"\r\r".regex_match("\\R+\\N");                  // true
+"one\rtwo\r".regex_replace(".*\\R", "#");       // "#"
 "한😀".regex_match("\\uD55C\\x{1F600}");        // true
 "한a글".regex_replace("[\\x{AC00}-\\x{D7A3}]", "#");  // "#a#"
 "xxx".regex_search("\\x{3}");                  // null

@@ -1618,7 +1618,9 @@ no match returns null, so compare the result with `null` before indexing it. Pat
 subjects are UTF-8 and match by Unicode code point: `.`, a character class member and an
 empty match each cover a whole character, case-insensitive matching folds letters beyond
 ASCII, and `\p{...}` properties are available. Greedy repeats can backtrack
-when Unicode classes overlap. Explicit possessive repeats and atomic groups
+when Unicode classes overlap. Under the default LF convention this also
+applies to `.` or `\N` combined with `\R` in either order, since all three
+can match a carriage return. Explicit possessive repeats and atomic groups
 keep their usual PCRE2 semantics. Patterns can combine `\x{...}` code
 points, `\xHH` and `\uHHHH`. In a script string, write `"\\x{1F600}"` to pass the
 escape to the regex engine. See [string methods](API.md#strings) for literal

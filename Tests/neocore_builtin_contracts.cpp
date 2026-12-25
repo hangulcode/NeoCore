@@ -320,6 +320,8 @@ void RegexUnicode()
         {"case folding beyond ASCII", upperAcute, acute, "x", true, "x"},
         {"case kept without folding", upperAcute, acute, "x", false, upperAcute},
         {"mixed escapes with captures", han + emoji, "(\\uD55C)(\\x{1F600})", "$2$1", false, emoji + han},
+        {"greedy dot gives back the final CR", "one\rtwo\r", R"(.*\R)", "#", false, "#"},
+        {"preserve the unmatched suffix", u8"a\u2028b", R"(\N+\R)", "#", false, "#b"},
         {"negated properties leave the separator", u8"1한글 ", R"(\P{N}+\P{Z})", "#", false, "1# "},
         {"group reference", han + "=" + emoji, "(.+)=(.+)", "$2=$1", false, emoji + "=" + han}
     };
@@ -344,6 +346,17 @@ void RegexUnicode()
         {"overlap requires a second character", "a", R"(\p{Xan}+\P{L&})", false, false},
         {"cased letter cannot end the match", "ab", R"(\p{Xan}+\P{L&})", false, false},
         {"CRLF stays a single newline", "\r\n", R"(\R+\s)", false, false},
+        {"ordinary LF", "a\n", R"(.+\R)", false, true},
+        {"ordinary CRLF", "a\r\n", R"(\N+\R)", false, true},
+        {"CRLF stays atomic before dot", "\r\n", R"(\R+.)", false, false},
+        {"explicit possessive dot", "a\r", R"(.++\R)", false, false},
+        {"atomic newline repeat", "\r\r", R"((?>\R+).)", false, false},
+        {"non-newline with bounded repeat", "a\r", R"(\N{1,3}\R)", false, true},
+        {"CR as the newline convention", "a\n", R"((*CR).+\R)", false, true},
+        {"ANY excludes CR from dot", "\r\r", R"((*ANY).+\R)", false, false},
+        {"BSR restricts newline sequences", u8"a\u2028", R"((*BSR_ANYCRLF).+\R)", false, false},
+        {"dot after a bracket class", "xa\r", R"([x].+\R)", false, true},
+        {"dot after extended comment", "a\r", "(?x)# \\Q\n.+\\R", false, true},
         {"explicit possessive repeat", "a1", R"(\p{Xan}++\P{L&})", false, false},
         {"explicit atomic group", "a1", R"((?>\p{Xan}+)\P{L&})", false, false},
         {"case folding with a property", "Aa1", R"(a\p{Xan}+\P{L&})", true, true},
@@ -353,6 +366,12 @@ void RegexUnicode()
         {"escaped property stays literal", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b\\p$)", false, false},
         {"quoted property stays literal", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b\Q\p\E$)", false, false},
         {"commented property stays ignored", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b(?#\p)$)", false, false},
+        // \R과 . 또는 \N이 겹쳐도 앞쪽 a+와 b는 배타적이다. 패턴 전체의
+        // 최적화를 끄면 마지막 항목에서 실패한 뒤 a+까지 되돌아가 한도를 넘는다.
+        {"dot before newline keeps prefix optimized", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b.+\R$)", false, false},
+        {"non-newline before newline keeps prefix optimized", std::string(200, 'a') + "bc", R"((*LIMIT_MATCH=10)^a+b\N+\R$)", false, false},
+        {"newline before dot keeps prefix optimized", std::string(200, 'a') + "b\r", R"((*LIMIT_MATCH=10)^a+b\R+.$)", false, false},
+        {"newline before non-newline keeps prefix optimized", std::string(200, 'a') + "b\r", R"((*LIMIT_MATCH=10)^a+b\R+\N$)", false, false},
         {"word class stays ASCII", han, "\\w", false, false},
         {"word class with UCP", han, "(*UCP)\\w", false, true},
         {"BMP escape", han, "\\uD55C", false, true},
@@ -404,15 +423,30 @@ void RegexUnicode()
         {"Unicode word and literal mark", u8"e\u0301", R"((*UTF)(*UCP)\w+\u0301)"},
         {"word and connector", u8"x\u203f", R"(\p{Xwd}+\p{Pc})"}
     };
-    for (const auto& c : overlaps)
+    const auto checkOverlap = [&](const std::string& name, const std::string& text, const std::string& expression)
     {
-        const Scalar input = Scalar::String(c.text), pattern = Scalar::String(c.pattern);
+        const Scalar input = Scalar::String(text), pattern = Scalar::String(expression);
         const auto match = program->Call("Match", {input, pattern, Scalar::Bool(false)});
-        Check(match.ok() && match.value.asBool(), std::string("regex overlap match: ") + c.name);
+        Check(match.ok() && match.value.asBool(), "regex overlap match: " + name);
         const auto found = program->Call("Search", {input, pattern});
-        Check(found.ok() && found.value.asString() == c.text, std::string("regex overlap search: ") + c.name);
+        Check(found.ok() && found.value.asString() == text, "regex overlap search: " + name);
         const auto replaced = program->Call("Replace", {input, pattern, Scalar::String("#"), Scalar::Bool(false)});
-        Check(replaced.ok() && replaced.value.asString() == "#", std::string("regex overlap replacement: ") + c.name);
+        Check(replaced.ok() && replaced.value.asString() == "#", "regex overlap replacement: " + name);
+    };
+    for (const auto& c : overlaps) checkOverlap(c.name, c.text, c.pattern);
+
+    // 기본 줄바꿈은 LF다. 나머지 줄바꿈은 . 또는 \N과 \R이 모두 소비할 수 있다.
+    const struct { const char* name; std::string text; } breaks[] = {
+        {"CR", "\r"}, {"VT", "\v"}, {"FF", "\f"}, {"NEL", u8"\u0085"},
+        {"LS", u8"\u2028"}, {"PS", u8"\u2029"}
+    };
+    for (const auto& br : breaks)
+    {
+        for (const std::string token : {".", "\\N"})
+        {
+            checkOverlap(token + " before " + br.name, "a" + br.text, token + "+\\R");
+            checkOverlap(token + " after " + br.name, br.text + br.text, "\\R+" + token);
+        }
     }
     const auto search = program->Call("Search", {Scalar::String(u8"1한글 "), Scalar::String(R"(\P{N}+\P{Z})")});
     Check(search.ok() && search.value.asString() == u8"한글", "regex search backtracks across negated properties");
