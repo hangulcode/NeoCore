@@ -23,6 +23,14 @@ support `void` results. Ordinary methods have one exact signature;
 event registration selects a declared callback signature by a literal event name.
 Scripts receive ordinary int-to-float widening before the call. Host methods may also declare the `out` parameters described below.
 
+`TypeRegistry::MapOf(key, value, &error)` and `SetOf(element, &error)` accept
+only `int`, an enum or `string` as a key or set element. Map values may have
+any storable type. A rejected type returns `InvalidType` without allocating a
+type ID. The optional error string receives the compiler diagnostic and is
+cleared on success. JSON schema import and image loading also reject unsupported
+keys and elements, even in unused signatures. The console reports a rejected
+schema against the JSON file, without a script line number.
+
 Host bindings and built-in APIs share one signature model: the compiler checks a
 host method call with the same routine it uses for built-in APIs. `HostBinding`
 carries `parameterNames` and `parameterModes` for that model.

@@ -3055,7 +3055,7 @@ class CoreIRValidator
             const bool map = container.kind == NeoCore::TypeKind::Map;
             const auto key = ir_.Node(node.inputs[arity + 1]).typeId;
             if ((!map && container.kind != NeoCore::TypeKind::List) ||
-                (!ir_.types.IsIntegerStorage(key) && key != ir_.types.String()) || key != (map ? container.key : ir_.types.Int()))
+                !ir_.types.IsCollectionKey(key) || key != (map ? container.key : ir_.types.Int()))
                 return Fail(index, "invalid indexed field receiver or key");
             NeoCore::TypeId fieldType = map ? container.value : container.element;
             for (std::size_t field : node.storage.fields)

@@ -215,6 +215,7 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
     if (count < builtins) throw std::runtime_error("missing NeoCore image builtin types");
     std::vector<TypeDesc> descriptors;
     descriptors.reserve(count);
+    std::string typeError;
     std::vector<unsigned> depths;
     depths.reserve(count);
     for (std::uint32_t index = 0; index < count; ++index)
@@ -275,8 +276,8 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
             case TypeKind::Array: created = types.ArrayOf(type.element); break;
             case TypeKind::Array32: created = types.Array32Of(type.element); break;
             case TypeKind::List: created = types.ListOf(type.element); break;
-            case TypeKind::Map: created = types.MapOf(type.key, type.value); break;
-            case TypeKind::Set: created = types.SetOf(type.element); break;
+            case TypeKind::Map: created = types.MapOf(type.key, type.value, &typeError); break;
+            case TypeKind::Set: created = types.SetOf(type.element, &typeError); break;
             case TypeKind::Function: created = types.FunctionOf(type.returnType, type.parameters); break;
             case TypeKind::Struct: created = types.DeclareStruct(type.name); break;
             case TypeKind::Native: created = types.DeclareNative(type.name, type.element); break;
@@ -286,6 +287,7 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
             default: break;
             }
         }
+        if (!typeError.empty()) throw std::runtime_error(typeError);
         if (created != index || (index != 0 && created == InvalidType))
             throw std::runtime_error("noncanonical NeoCore image type table");
         const TypeDesc& actual = types.Get(created);

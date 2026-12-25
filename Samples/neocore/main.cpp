@@ -397,7 +397,7 @@ static int Execute(const std::string& mode, const std::string& argument,
     {
         NeoCore::HostSchemaDocument document;
         if (!NeoCore::HostSchemaDocument::LoadFile(Canonical(settings.hostSchema), document, error.message, &options.symbols))
-        { PrintError(error); return 1; }
+        { std::fprintf(stderr, "%s\n", error.message.c_str()); return 1; }
         const std::string implementation = settings.hostImplementation.empty() ? "" : Canonical(settings.hostImplementation);
         try { consoleHost.reset(new ConsoleHost(document, implementation,
             settings.resourceRoot.empty() ? Directory(path) : Canonical(settings.resourceRoot),

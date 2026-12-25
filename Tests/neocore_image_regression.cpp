@@ -457,6 +457,20 @@ void MalformedImages()
     edited.bytecode[0] ^= 0x40;
     Require(NeoCore::Image::Write(edited, 0, rebuilt, error), "write invalid backend image fixture");
     Require(!NeoCore::Program::LoadImage(rebuilt, error), "backend bytecode validation still runs");
+    // 현재 생성 API로 만들 수 없는 옛 호스트 타입을 메타데이터에만 넣고 정상 체크섬으로 기록한다.
+    for (bool map : {true, false})
+    {
+        edited = data;
+        auto& types = edited.checked.types;
+        const auto id = map ? types.MapOf(types.Int(), types.Int()) : types.SetOf(types.Int());
+        auto& descriptor = const_cast<NeoCore::TypeDesc&>(types.Get(id));
+        if (map) descriptor.key = types.Float();
+        else descriptor.element = types.Vector2();
+        Require(NeoCore::Image::Write(edited, nullptr, rebuilt, error), "write old collection type fixture");
+        Require(!NeoCore::Program::LoadImage(rebuilt, error) &&
+            error.message == (map ? "map keys must be int, enum or string" : "set elements must be int, enum or string"),
+            "reject unsupported collection key in image");
+    }
     edited = data;
     NeoCore::TypeId deep = edited.checked.types.Int();
     for (unsigned i = 0; i < 260; ++i) deep = edited.checked.types.ListOf(deep);

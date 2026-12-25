@@ -114,6 +114,7 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
     const std::size_t count = yyjson_arr_size(Array(array)), builtins = TypeCount(schema.Types());
     Require(count >= builtins && count <= (std::numeric_limits<TypeId>::max)(), "invalid host schema type count");
     std::vector<TypeDesc> descriptors;
+    std::string typeError;
     for (std::size_t i = 0; i < count; ++i)
     {
         yyjson_val* item = yyjson_arr_get(array,i);
@@ -155,8 +156,8 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
             case TypeKind::Array: created = schema.Types().ArrayOf(type.element); break;
             case TypeKind::Array32: created = schema.Types().Array32Of(type.element); break;
             case TypeKind::List: created = schema.Types().ListOf(type.element); break;
-            case TypeKind::Map: created = schema.Types().MapOf(type.key,type.value); break;
-            case TypeKind::Set: created = schema.Types().SetOf(type.element); break;
+            case TypeKind::Map: created = schema.Types().MapOf(type.key, type.value, &typeError); break;
+            case TypeKind::Set: created = schema.Types().SetOf(type.element, &typeError); break;
             case TypeKind::Function: created = schema.Types().FunctionOf(type.returnType,type.parameters); break;
             case TypeKind::Struct: created = schema.AddStruct(type.name); break;
             case TypeKind::Native:
@@ -171,6 +172,7 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
             default: break;
             }
         }
+        if (!typeError.empty()) throw std::runtime_error(typeError);
         Require(created == i && (i==0 || created!=InvalidType), "invalid or noncanonical host schema type reference");
         const TypeDesc& actual = schema.Types().Get(created);
         Require(actual.kind==type.kind && actual.name==type.name && actual.element==type.element && actual.key==type.key &&
@@ -462,7 +464,13 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
 bool HostSchemaDocument::SaveFile(const std::string& path, std::string& error) const
 { std::string json; return ToJson(json,error) && TextFile::Write(path,json,error); }
 bool HostSchemaDocument::LoadFile(const std::string& path, HostSchemaDocument& output, std::string& error, PredefinedSymbols* symbols)
-{ std::string json; return TextFile::Read(path,json,error) && FromJson(json,output,error,symbols); }
+{
+    std::string json;
+    if (!TextFile::Read(path, json, error)) return false;
+    if (FromJson(json, output, error, symbols)) return true;
+    error = path + ": " + error;
+    return false;
+}
 std::string HostMemberPath(const HostSchema& schema, const HostBinding& binding)
 {
     std::string path = schema.Types().DisplayName(binding.ownerType) + "." + binding.name;

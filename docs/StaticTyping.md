@@ -1297,6 +1297,8 @@ The collection forms are `list<T>`, `map<K, V>`, and `set<T>`. Lists and map
 values can contain scalar, vector, struct, collection, function, or object values.
 Map keys and set elements can be `int`, `string` or an enum. Enum keys use their
 integer codes for hashing and retain the declared enum type during iteration.
+[Host type registration](HostBindings.md#schema-and-execution-connections),
+schema JSON import and bytecode image loading enforce the same key restriction.
 Nested collections and collection fields in structs are supported. Collections
 default to null. Reference-typed list elements and map values may hold null.
 Value-typed elements cannot. Assigning null to a nullable list element preserves

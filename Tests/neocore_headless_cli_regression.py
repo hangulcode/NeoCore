@@ -145,6 +145,17 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     impl.write_text(implementation, encoding="utf-8-sig")
     app = root / "main.nc"
     app.write_text(application, encoding="utf-8-sig")
+    invalid_schema = root / "bad-key.json"
+    for kind, field, message in (("Map", "key", "map keys must be int, enum or string"),
+                                 ("Set", "element", "set elements must be int, enum or string")):
+        types_document = json.loads(schema.read_text(encoding="utf-8-sig"))
+        types = types_document["types"]
+        collection = next(t for t in types if t["kind"] == kind)
+        collection[field] = next(i for i, t in enumerate(types) if t["kind"] == "Float")
+        invalid_schema.write_text(json.dumps(types_document), encoding="utf-8")
+        result = run("--host", invalid_schema, "--check", app)
+        require(result.returncode != 0 and invalid_schema.name + ": " + message in result.stderr,
+                "identify invalid collection in the schema file: " + result.stderr)
     (root / "data.json").write_text(json.dumps({"name": "테스트", "value": 7}, ensure_ascii=False), encoding="utf-8-sig")
     (root / "embedded-nul.txt").write_bytes(b"A\0B")
     (root / "other-nul.txt").write_bytes(b"A\0C")

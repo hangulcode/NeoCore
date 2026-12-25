@@ -222,19 +222,34 @@ TypeId TypeRegistry::ListOf(TypeId element)
     return Unary(TypeKind::List, element);
 }
 
-TypeId TypeRegistry::MapOf(TypeId key, TypeId value)
+TypeId TypeRegistry::MapOf(TypeId key, TypeId value, std::string* error)
 {
-    if (!IsStorable(key) || !IsStorable(value))
+    if (error) error->clear();
+    if (!IsCollectionKey(key))
+    {
+        if (error) *error = MapKeyTypeError;
         return InvalidType;
+    }
+    if (!IsStorable(value))
+    {
+        if (error) *error = MapValueTypeError;
+        return InvalidType;
+    }
     std::vector<TypeId> arguments;
     arguments.push_back(key);
     arguments.push_back(value);
     return Intern(TypeKind::Map, arguments, std::string());
 }
 
-TypeId TypeRegistry::SetOf(TypeId element)
+TypeId TypeRegistry::SetOf(TypeId element, std::string* error)
 {
-    return Unary(TypeKind::Set, element);
+    if (error) error->clear();
+    if (!IsCollectionKey(element))
+    {
+        if (error) *error = SetElementTypeError;
+        return InvalidType;
+    }
+    return Intern(TypeKind::Set, std::vector<TypeId>(1, element), std::string());
 }
 
 TypeId TypeRegistry::FunctionOf(TypeId returnType, const std::vector<TypeId>& parameters)

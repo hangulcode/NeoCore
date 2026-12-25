@@ -69,6 +69,30 @@ Instance Create(NcProgram* program)
 NcResult* Call(NcInstance* instance, const char* name, NcArguments* args = 0)
 { return NcCall(instance, name, Length(name), args); }
 
+void CollectionKeys()
+{
+    Options options(NcOptionsCreate(), &NcOptionsDestroy);
+    const auto error = [&]() {
+        uint32_t length = 0;
+        const char* message = NcOptionsError(options.get(), &length);
+        return std::string(message, length);
+    };
+    const uint32_t integer = NcTypeBuiltin(NC_INT), number = NcTypeBuiltin(NC_FLOAT);
+    Check(!NcTypeCollection(options.get(), NC_MAP, 0, number, integer) &&
+        error() == "map keys must be int, enum or string", "reject float map key");
+    Check(!NcTypeNullable(options.get(), integer) && error().empty(), "nullable error does not repeat key error");
+    Check(!NcTypeCollection(options.get(), NC_SET, NcTypeBuiltin(NC_VECTOR2), 0, 0) &&
+        error() == "set elements must be int, enum or string", "reject vector set element");
+    Check(!NcTypeFunction(options.get(), integer, nullptr, 1) && error().empty(),
+        "function error does not repeat element error");
+    Check(!NcTypeCollection(options.get(), NC_MAP, 0, integer, NcTypeBuiltin(NC_VOID)) &&
+        error() == "map values must have a value type", "reject void map value");
+    Check(NcTypeCollection(options.get(), NC_MAP, 0, integer, number) && error().empty(),
+        "float map values are valid and clear prior error");
+    Check(NcTypeCollection(options.get(), NC_SET, NcTypeBuiltin(NC_STRING), 0, 0) && error().empty(),
+        "string set is valid");
+}
+
 void Collections(bool debug)
 {
     Program program = Compile(
@@ -748,7 +772,7 @@ void OwnershipPreflight()
 
 int main()
 {
-    try { for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
+    try { CollectionKeys(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore Unity integration: %s\n", error.what()); return 1; }
     std::printf("NeoCore Unity integration: %d checks passed\n", checks); return 0;
 }

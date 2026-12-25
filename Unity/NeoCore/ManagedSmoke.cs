@@ -15,6 +15,23 @@ internal static class ManagedSmoke
         instance.Call("MakeList").RequireCompleted();
     }
 
+    private static void CheckCollectionKeys()
+    {
+        using (var options = new CompileOptions())
+        {
+            string error = null;
+            try { options.Map(ScriptTypes.Quaternion, ScriptTypes.Int); }
+            catch (InvalidOperationException exception) { error = exception.Message; }
+            Require(error == "map keys must be int, enum or string", "reject Quaternion map key");
+            error = null;
+            try { options.Set(ScriptTypes.Float); }
+            catch (InvalidOperationException exception) { error = exception.Message; }
+            Require(error == "set elements must be int, enum or string", "reject float set element");
+            options.Map(ScriptTypes.String, ScriptTypes.Quaternion);
+            options.Set(ScriptTypes.Int);
+        }
+    }
+
     private static void CheckMigratedBoundaries()
     {
         Scalar retained=default(Scalar);
@@ -379,6 +396,7 @@ internal static class ManagedSmoke
             try { using (NeoCore.Unity.Program.Compile("var dynamic = 1;", "reject.nc")) { } }
             catch (InvalidOperationException error) { rejected = error.Message.Contains("reject.nc:1:"); }
             Require(rejected, "typed frontend rejection and diagnostics");
+            CheckCollectionKeys();
             CheckMigratedBoundaries();
             CheckHostEvents();
             CheckScriptJson();

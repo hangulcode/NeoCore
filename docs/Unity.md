@@ -43,6 +43,12 @@ function values. Unity vectors marshal through float32 components. Quaternion
 host values use w,x,y,z; the Unity conversion helpers reorder to/from Unity's
 constructor layout.
 
+`CompileOptions.Map` and `CompileOptions.Set` require `int`, an enum or
+`string` for the map key or set element. An unsupported type raises
+`InvalidOperationException` when the collection type is created. In the C API,
+`NcTypeCollection` returns zero and `NcOptionsError` supplies the diagnostic.
+This restriction leaves the supported map value types unchanged.
+
 Register native object types, properties, methods and globals before compilation.
 `CompileOptions` also supplies module loading and an optional HTTP transport.
 Object resolvers validate live IDs at use; do not retain an engine pointer across

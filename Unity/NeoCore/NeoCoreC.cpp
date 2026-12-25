@@ -796,18 +796,27 @@ int32_t NcOptionsDefine(NcOptions* options, const char* name, uint32_t nameLengt
     catch(...) { return 0; }
 }
 uint32_t NcTypeNullable(NcOptions* options, uint32_t element)
-{ try { return options ? options->state.schema.Types().NullableOf(element) : 0; } catch (...) { return 0; } }
+{
+    try
+    {
+        if(!options) return 0;
+        options->error.clear();
+        return options->state.schema.Types().NullableOf(element);
+    }
+    catch(...) { return 0; }
+}
 uint32_t NcTypeCollection(NcOptions* options, int32_t kind, uint32_t element, uint32_t key, uint32_t value)
 {
     try
     {
         if(!options) return 0;
+        options->error.clear();
         NeoCore::TypeRegistry& types=options->state.schema.Types();
         switch(kind)
         {
         case NC_LIST: return types.ListOf(element);
-        case NC_MAP: return types.MapOf(key,value);
-        case NC_SET: return types.SetOf(element);
+        case NC_MAP: return types.MapOf(key, value, &options->error);
+        case NC_SET: return types.SetOf(element, &options->error);
         case NC_ARRAY: return types.ArrayOf(element);
         case NC_ARRAY32: return types.Array32Of(element);
         default: return 0;
@@ -819,7 +828,9 @@ uint32_t NcTypeFunction(NcOptions* options, uint32_t resultType, const uint32_t*
 {
     try
     {
-        if(!options || (!parameters && count)) return 0;
+        if(!options) return 0;
+        options->error.clear();
+        if(!parameters && count) return 0;
         std::vector<NeoCore::TypeId> arguments;
         if(count) arguments.assign(parameters,parameters+count);
         return options->state.schema.Types().FunctionOf(resultType,arguments);

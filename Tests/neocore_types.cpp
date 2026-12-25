@@ -76,7 +76,7 @@ int main()
     Check(types.Get(packedInt).element == types.Int() && types.Get(packedFloat).element == types.Float(),
         "array32 elements are read as the standard scalar types");
     Check(!types.CanAssign(types.ListOf(types.Float()), types.ListOf(types.Int())), "mutable lists are invariant");
-    Check(!types.CanAssign(types.SetOf(types.Float()), types.SetOf(types.Int())), "sets are invariant");
+    Check(!types.CanAssign(types.SetOf(types.String()), types.SetOf(types.Int())), "sets are invariant");
     const TypeId mapInt = types.MapOf(types.String(), types.Int());
     Check(mapInt == types.MapOf(types.String(), types.Int()), "map types are interned");
     Check(mapInt != types.MapOf(types.Int(), types.String()), "map key and value order matters");
@@ -101,6 +101,32 @@ int main()
     const TypeId position = types.DeclareStruct("geometry.Position");
     const TypeId velocity = types.DeclareStruct("geometry.Velocity");
     const TypeId object = types.DeclareNative("host.GameObject");
+    // 잘못된 키는 타입 번호를 배정하기 전에 거부한다. 값 타입에는 키 제한이 없다.
+    const TypeId unsupported[] = {InvalidType, types.Void(), types.Null(), types.Float(), types.Bool(),
+        types.Vector2(), types.Vector3(), types.Vector4(), types.Quaternion(), arrayInt, packedFloat,
+        types.ListOf(types.Int()), mapInt, types.SetOf(types.String()), position, object, unaryInt,
+        types.CoroutineOf(unaryInt), (std::numeric_limits<TypeId>::max)()};
+    const TypeId mode = types.DeclareEnum("Mode");
+    std::string keyError;
+    for (TypeId key : unsupported)
+    {
+        Check(types.MapOf(key, types.Int(), &keyError) == InvalidType &&
+            keyError == "map keys must be int, enum or string", "reject unsupported map key");
+        Check(types.SetOf(key, &keyError) == InvalidType &&
+            keyError == "set elements must be int, enum or string", "reject unsupported set element");
+    }
+    Check(types.MapOf(types.Int(), types.Void(), &keyError) == InvalidType &&
+        keyError == "map values must have a value type", "reject an invalid map value separately");
+    Check(types.DeclareStruct("AfterInvalidKeys") == mode + 1, "invalid keys do not consume type IDs");
+    for (TypeId key : {types.Int(), types.String(), mode})
+    {
+        const TypeId map = types.MapOf(key, types.Quaternion(), &keyError);
+        Check(keyError.empty(), "valid map clears earlier errors");
+        const TypeId set = types.SetOf(key, &keyError);
+        Check(map != InvalidType && types.Get(map).key == key && types.Get(map).value == types.Quaternion(),
+            "allow int, string and enum keys with a vector value");
+        Check(set != InvalidType && types.Get(set).element == key, "preserve set element identity");
+    }
     Check(position == types.DeclareStruct("geometry.Position"), "nominal declarations keep stable identity");
     Check(!types.CanAssign(position, velocity), "different named structures are not interchangeable");
     Check(!types.CanAssign(position, object), "native and structure types are distinct");

@@ -88,9 +88,38 @@ void CheckEnumRegistration()
     Check(!schema.SetMethodEnumParameter(method, 0, "Mode") && schema.LastError().find("Mode") != std::string::npos &&
         ImportHostEnum(schema, symbols, "Tint") == InvalidType, "typed import blocks a legacy input and preserves its old name");
 
+    Check(schema.AddMethod(owner, "ByMode", types.MapOf(id, types.Vector3()), {types.SetOf(id)}) != InvalidHostBinding,
+        "accept host enum map keys and set elements");
     // 서로 다른 이름은 함께 쓸 수 있다. 타입·열거형과 상수·기본값 배열도 각각 보존한다.
     Check(doc.ToJson(json, error) && HostSchemaDocument::FromJson(json, restored, error) &&
         restored.ToJson(again, error) && json == again, "round trip typed and legacy inputs with distinct names");
+}
+
+void CheckCollectionKeys()
+{
+    using namespace NeoCore;
+    HostSchemaDocument doc = Fixture(), restored;
+    std::string original, error;
+    if (!doc.ToJson(original, error) || !HostSchemaDocument::FromJson(original, restored, error))
+    {
+        Check(false, "prepare collection schema: " + error);
+        return;
+    }
+    const auto reject = [&](const char* kind, const char* slot, TypeId replacement, const char* message) {
+        std::string json = original;
+        const auto start = json.find(std::string("\"kind\": \"") + kind + "\"");
+        const auto field = json.find(std::string("\"") + slot + "\": ", start);
+        Check(field != std::string::npos && field < json.find('}', start), "locate collection type in schema");
+        if (field == std::string::npos) return;
+        const auto begin = json.find_first_of("0123456789", field);
+        json.replace(begin, json.find_first_not_of("0123456789", begin) - begin, std::to_string(replacement));
+        Check(!HostSchemaDocument::FromJson(json, restored, error) && error == message,
+            std::string("reject invalid host ") + kind + " at import");
+        std::string after;
+        Check(restored.ToJson(after, error) && after == original, "rejected collection preserves previous schema");
+    };
+    reject("Map", "key", doc.schema.Types().Quaternion(), "map keys must be int, enum or string");
+    reject("Set", "element", doc.schema.Types().Float(), "set elements must be int, enum or string");
 }
 
 void CheckFieldDefaults()
@@ -234,6 +263,7 @@ int main(int argc,char** argv)
 {
     using namespace NeoCore;
     CheckLocaleRoundTrip();
+    CheckCollectionKeys();
     CheckFieldDefaults();
     CheckEnumRegistration();
     HostSchemaDocument document=Fixture(),restored;

@@ -1410,19 +1410,16 @@ private:
             }
             else if (result.first.text == "set")
             {
-                // 집합 원소는 맵 키와 같은 규칙이다: 정수·열거형과 문자열만 허용한다.
-                if (!types_.IsIntegerStorage(first.type) && first.type != types_.String())
-                    Fail(first.first, "set elements must be int, enum or string");
                 result.type = types_.SetOf(first.type);
+                if (result.type == InvalidType) Fail(first.first, SetElementTypeError);
             }
             else
             {
-                if (!types_.IsIntegerStorage(first.type) && first.type != types_.String()) Fail(first.first, "map keys must be int, enum or string");
+                if (!types_.IsCollectionKey(first.type)) Fail(first.first, MapKeyTypeError);
                 Expect(",");
                 const TypeSyntax value = ParseType();
-                if (!types_.IsStorable(value.type))
-                    Fail(value.first, "map values must have a value type");
                 result.type = types_.MapOf(first.type, value.type);
+                if (result.type == InvalidType) Fail(value.first, MapValueTypeError);
             }
             result.end = TypeClose().end;
         }
@@ -4012,8 +4009,8 @@ private:
             if (count != 1 || types_.Get(expression.children[1]->type).kind != TypeKind::List)
                 Fail(callee.token, "system.set requires one typed list");
             const TypeId element = types_.Get(expression.children[1]->type).element;
-            if (!types_.IsIntegerStorage(element) && element != types_.String()) Fail(callee.token, "set elements must be int, enum or string");
             expression.type = types_.SetOf(element);
+            if (expression.type == InvalidType) Fail(callee.token, SetElementTypeError);
             expression.api = moduleApi->index;
             expression.callName = ApiFunctionText(*moduleApi);
             return;
@@ -6820,9 +6817,7 @@ private:
                     if (api->key == "system.set" && expr.children.size() == 2)
                     {
                         binding = ReceiverType(*expr.children[1]);
-                        const auto& list = types.Get(binding);
-                        if (list.kind != TypeKind::List ||
-                            (!types.IsIntegerStorage(list.element) && list.element != types.String())) return InvalidType;
+                        if (types.Get(binding).kind != TypeKind::List) return InvalidType;
                     }
                     return ResolveApiType(types, api->result, binding);
                 }

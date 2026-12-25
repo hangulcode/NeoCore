@@ -19,6 +19,10 @@ typedef std::uint32_t TypeId;
 static const TypeId InvalidType = 0;
 static const std::size_t InvalidFieldIndex = static_cast<std::size_t>(-1);
 
+static const char MapKeyTypeError[] = "map keys must be int, enum or string";
+static const char SetElementTypeError[] = "set elements must be int, enum or string";
+static const char MapValueTypeError[] = "map values must have a value type";
+
 // 숫자 스칼라는 int64와 float64뿐이다. 32비트 저장은 Array32와 벡터의 속성이다.
 enum class TypeKind : std::uint8_t
 {
@@ -146,6 +150,8 @@ public:
     bool IsNumeric(TypeId id) const;
     // 슬롯 표현만 공유한다. 산술과 암시적 변환의 허용 여부는 IsNumeric과 CanAssign이 정한다.
     bool IsIntegerStorage(TypeId id) const { return id == Int() || Get(id).kind == TypeKind::Enum; }
+    // 맵의 키와 집합의 원소는 같은 비교·해시 규칙을 쓴다.
+    bool IsCollectionKey(TypeId id) const { return IsIntegerStorage(id) || id == String(); }
     // JSON 경계에서 표현 가능한 타입인지 중첩 필드와 원소까지 검사한다.
     bool IsJsonType(TypeId id) const;
     // null 을 담을 수 있는 타입: 문자열, 컬렉션, 함수값, 코루틴, 호스트·내장 객체. 숫자·bool·벡터·구조체는 담을 수 없다.
@@ -163,8 +169,8 @@ public:
     TypeId ArrayOf(TypeId element);
     TypeId Array32Of(TypeId element);
     TypeId ListOf(TypeId element);
-    TypeId MapOf(TypeId key, TypeId value);
-    TypeId SetOf(TypeId element);
+    TypeId MapOf(TypeId key, TypeId value, std::string* error = nullptr);
+    TypeId SetOf(TypeId element, std::string* error = nullptr);
     TypeId FunctionOf(TypeId returnType, const std::vector<TypeId>& parameters);
     TypeId CoroutineOf(TypeId function);
 

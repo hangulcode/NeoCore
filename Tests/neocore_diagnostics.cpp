@@ -89,6 +89,20 @@ void SourceEncoding()
         error.message.find("invalid UTF-8") != std::string::npos, "reject invalid UTF-8 in define text");
 }
 
+void CollectionDiagnostics()
+{
+    const auto reject = [](const std::string& source, int line, int column, const std::string& message) {
+        NeoCore::StaticCompileResult result;
+        Check(!NeoCore::CompileStaticSource(source, result) && result.errorLine == line &&
+            result.errorColumn == column && result.errorMessage == message, "collection diagnostic: " + source);
+        CompareDiagnostics("collection diagnostic in both modes: " + source, source, 1, 100, nullptr, {line});
+    };
+    reject("map<Quaternion,int> m={};", 1, 5, "map keys must be int, enum or string");
+    reject("map<string,void> m;", 1, 12, "map values must have a value type");
+    reject("set<Vector2> s;", 1, 5, "set elements must be int, enum or string");
+    reject("import system;list<float> v=[1.5];\nsystem.set(v);", 2, 8, "set elements must be int, enum or string");
+}
+
 void StreamedDiagnostics()
 {
     const std::string defaults = "int total=missingGlobal;\nvoid Default(int step=1){}\n"
@@ -250,6 +264,7 @@ int main()
     FunctionSyntaxDiagnostics();
     LambdaDiagnostics();
     TargetDiagnostics();
+    CollectionDiagnostics();
     const std::string source="void First(){\nint a=\"wrong\";\nfloat b=false;\na+1;\n}\nvoid Second(){\nmissing();\nint c=true;\n}\n";
     StaticCompileResult result;
     Check(!CompileStaticSource(source,result),"reject invalid program");
