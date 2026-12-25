@@ -196,7 +196,10 @@ the NeoScript repository rather than maintaining a second dynamic build here.
 
 `CompileOptions::httpTransport` installs the existing cancellable transport
 interface. The core does not link an HTTP implementation. `--run http` uses an
-offline test transport and validates callback counts, data and headers.
+offline test transport and validates callback counts, data, headers and
+`status_code()`. The [loopback regression](../Tests/http_console_regression.py)
+checks status codes for successful, redirected and error responses and a
+transfer interrupted after headers.
 
 The checked-in Visual Studio console project links the existing libcurl transport.
 Its live HTTPS example is:

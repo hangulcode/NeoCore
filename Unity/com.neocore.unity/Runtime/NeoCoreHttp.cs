@@ -51,7 +51,14 @@ namespace NeoCore.Unity
         public bool Success { get; }
         public string Body { get; }
         public string Error { get; }
-        public HttpResponse(bool success, string body, string error = "") { Success = success; Body = body; Error = error; }
+        public int StatusCode { get; }
+        public HttpResponse(bool success, string body, string error = "", int statusCode = 0)
+        {
+            Success = success;
+            Body = body;
+            Error = error;
+            StatusCode = statusCode;
+        }
     }
     public sealed class HttpClientTransport : IDisposable
     {
@@ -84,7 +91,8 @@ namespace NeoCore.Unity
                         Thread.Sleep(10);
                     }
                     using (var response = pending.GetAwaiter().GetResult())
-                        return new HttpResponse(true, Encoding.UTF8.GetString(response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()));
+                        return new HttpResponse(true, Encoding.UTF8.GetString(response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()),
+                            statusCode: (int)response.StatusCode);
                 }
             }
             catch (Exception error) { return new HttpResponse(false, "", error.Message); }

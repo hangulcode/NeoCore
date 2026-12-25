@@ -93,7 +93,8 @@ and managed `CompileOptions.Object(name)` register root types only. Their
 signatures have no parent parameter. The C ABI version, schema JSON version,
 saved image container and backend bytecode are separate compatibility checks.
 
-C ABI 8 adds `NcRunLimited` for top-level execution. C hosts resume with
+C ABI 9 adds `NcHttpCompleteWithStatus`. The managed package requires version 9.
+C ABI 8 introduced `NcRunLimited` for top-level execution. C hosts resume with
 `NcResumeBudget`. Rebuild the native plugin and managed package together.
 ABI 7 introduced `NcValueRetain` and changed `NcValueClone` to copy the outer
 collection.
@@ -275,11 +276,17 @@ The HTTP adapter runs one transfer at a time per runtime off the script thread.
 `HttpRequest.TimeoutMs` and `NcHttpTimeout` give the milliseconds remaining
 after queueing, rounded up, or `-1` for an unlimited transfer. Requests that
 expire while queued skip the adapter and [report failure to the script](API.md#http-and-asynchronous-requests).
-A transport observes
-cancellation and returns an owned response; it must not call Unity main-thread
-APIs or reenter the VM from its worker callback. Script completion callbacks run
-when the instance processes completion. Install a transport explicitly; the core
-does not contain an HTTP implementation.
+A transport observes cancellation and returns an owned response. It must not
+call Unity main-thread APIs or reenter the VM from its worker callback.
+Script completion callbacks run when the instance processes completion.
+Install a transport explicitly.
+
+`HttpClientTransport` copies the server's code to `HttpResponse.StatusCode`.
+A custom transport can return `new HttpResponse(true, body, statusCode: 404)`
+for a completed transfer with a missing resource. C hosts use
+`NcHttpCompleteWithStatus` to supply a code. Omitting the managed constructor
+argument or calling `NcHttpComplete` reports zero. The script reads the
+result with [`request.status_code()`](API.md#http-and-asynchronous-requests).
 
 ## Validation limits
 

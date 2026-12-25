@@ -541,7 +541,7 @@ timestamps on Windows.
 `system.async_create()` creates an `AsyncRequest`. The legacy spelling
 `system.aysnc_create()` is also accepted. A request exposes
 `get(timeoutMs, url, callback)`, `post(timeoutMs, url, body, callback)`,
-`add_header(name, value)`, `wait()` and `close()`.
+`add_header(name, value)`, `wait()`, `status_code()` and `close()`.
 The callback type is `fn(bool, string)->void`. The host installs the transport;
 the core contains no HTTP implementation. The native console optionally links
 libcurl for HTTPS, and the managed host can install its HTTP transport.
@@ -569,6 +569,29 @@ A second `wait()` uses the original deadline. Neither a wait timeout nor
 tell you whether a server received a POST. Avoid retrying a write on this
 signal alone. The callback flag describes transport success. The supplied
 transports can return `true` with an HTTP error response such as 404.
+
+`int status_code()` reads the HTTP status supplied by the transport. It returns
+`0` before submission, while the request is queued or in flight, after queue
+expiration, or when the transport supplies no code. It never waits or runs a
+callback. The code is available inside the callback and remains available
+afterward, including through aliases and repeated waits. A transfer that fails
+after receiving headers can still have a status code. Check the callback flag
+before using the body.
+
+```c
+import system;
+AsyncRequest request = system.async_create();
+void Done(bool transferred, string text)
+{
+    int code = request.status_code();
+    if (!transferred) print("Transfer failed", text);
+    else if (code == 404) print("Item not found");
+    else if (code >= 200 && code < 300) print(text);
+    else print("HTTP status", code);
+}
+request.get(5000, "https://example.com/item", Done);
+if (request.wait()) print("Completed with status", request.status_code());
+```
 
 Waiting on a submitted request dispatches the owning instance's ready
 callbacks in completion order, one at a time. A shorter deadline can make a

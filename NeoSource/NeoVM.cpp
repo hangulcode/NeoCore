@@ -1186,6 +1186,7 @@ AsyncInfo* CNeoVM::AsyncAlloc()
 	p->_body.clear();
 	p->_resultValue.clear();
 	p->_success = false;
+	p->_statusCode = 0;
 	p->_callback.ClearType();
 	++m_sAllocStats.asyncs;
 	++_objectStats.asyncs.created;
@@ -2519,6 +2520,7 @@ void CNeoVM::ThreadFunction()
 			{
 				HttpResponse response = _httpTransport->Send(request);
 				p->_success = response.success;
+				p->_statusCode = response.statusCode;
 				p->_resultValue = response.success ? std::move(response.body) : std::move(response.error);
 			}
 		}

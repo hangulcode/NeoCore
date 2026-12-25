@@ -23,7 +23,8 @@ public:
                 response.success = header;
             }
         }
-        if (!response.success) response.error = "unexpected or cancelled sample request";
+        if (response.success) response.statusCode = 200;
+        else response.error = "unexpected or cancelled sample request";
         return response;
     }
 };

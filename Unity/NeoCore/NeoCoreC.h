@@ -43,7 +43,7 @@ typedef void (*NcHttpTransport)(void* userData, const NcHttpRequest* request, Nc
 
 enum NcStatus { NC_COMPLETED = 0, NC_SUSPENDED = 1, NC_FAILED = 2 };
 enum NcDefineKind { NC_DEFINE_IDENTIFIER=0, NC_DEFINE_INT=1, NC_DEFINE_FLOAT=2, NC_DEFINE_STRING=3, NC_DEFINE_BOOL=4, NC_DEFINE_NULL=5 };
-#define NEOCORE_C_ABI_VERSION 8
+#define NEOCORE_C_ABI_VERSION 9
 NC_API uint32_t NcGetAbiVersion(void);
 enum NcKind { NC_VOID = 0, NC_INT = 1, NC_FLOAT = 2, NC_BOOL = 3, NC_STRING = 4, NC_NULL = 5,
     NC_VECTOR2 = 6, NC_VECTOR3 = 7, NC_VECTOR4 = 8, NC_QUATERNION = 9, NC_OBJECT = 10,
@@ -242,6 +242,9 @@ NC_API const char* NcHttpHeaderValue(const NcHttpRequest* request, uint32_t inde
 // 큐 대기 시간을 뺀 전송 제한 시간(밀리초). -1은 무제한이다.
 NC_API int32_t NcHttpTimeout(const NcHttpRequest* request);
 NC_API int32_t NcHttpIsCancelled(const NcHttpRequest* request);
+// success는 전송 결과다. HTTP 응답 코드를 알면 WithStatus를 쓰고, 알 수 없으면 0을 전달한다.
+NC_API void NcHttpCompleteWithStatus(NcHttpResponse* response, int32_t success, int32_t statusCode,
+    const char* body, uint32_t length, const char* error, uint32_t errorLength);
 NC_API void NcHttpComplete(NcHttpResponse* response, int32_t success, const char* body, uint32_t length,
     const char* error, uint32_t errorLength);
 

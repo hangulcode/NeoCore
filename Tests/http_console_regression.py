@@ -15,7 +15,11 @@ class Handler(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path == "/slow":
             time.sleep(0.15)
-        self.send_response(404 if self.path == "/missing" else 200)
+        self.send_response({"/redirect": 302, "/missing": 404, "/error": 500, "/partial": 503}.get(self.path, 200))
+        if self.path == "/redirect":
+            self.send_header("Location", "/")
+        if self.path == "/partial":
+            self.send_header("Content-Length", "200")
         self.end_headers()
         try:
             self.wfile.write(b"get-response")
@@ -39,21 +43,24 @@ def main():
     threading.Thread(target=server.serve_forever, daemon=True).start()
     base = "http://127.0.0.1:" + str(server.server_port)
     cases = [
-        (f'a.get(1000,"{base}/",Done); a.wait();', 'ok && text=="get-response"'),
+        (f'a.get(1000,"{base}/{path}",Done); a.wait();', 'ok && text=="get-response"', status)
+        for path, status in (("", 200), ("redirect", 302), ("missing", 404), ("error", 500))
+    ] + [
         (f'a.add_header("X-Test","header"); a.post(1000,"{base}/","payload",Done); a.wait();',
-         'ok && text=="header:payload"'),
-        (f'a.get(1000,"{base}/missing",Done); a.wait();', 'ok && text=="get-response"'),
-        ('a.get(1000,"file:///not-http",Done); a.wait();', '!ok'),
-        (f'a.add_header("bad\\nname","x"); a.get(1000,"{base}/",Done); a.wait();', '!ok'),
-        (f'a.get(10,"{base}/slow",Done); while(!done) a.wait();', '!ok'),
+         'ok && text=="header:payload"', 200),
+        (f'a.get(1000,"{base}/partial",Done); a.wait();', '!ok', 503),
+        ('a.get(1000,"file:///not-http",Done); a.wait();', '!ok', 0),
+        (f'a.add_header("bad\\nname","x"); a.get(1000,"{base}/",Done); a.wait();', '!ok', 0),
+        (f'a.get(10,"{base}/slow",Done); while(!done) a.wait();', '!ok', 0),
     ]
     try:
         with tempfile.TemporaryDirectory(prefix="neo-http-") as folder:
-            for i, (request, expected) in enumerate(cases):
+            for i, (request, expected, status) in enumerate(cases):
                 script = pathlib.Path(folder) / f"case{i}.nc"
                 script.write_text('import system; bool passed=false; bool done=false; '
-                    f'void Done(bool ok,string text){{passed={expected}; done=true;}} '
-                    f'AsyncRequest a=system.async_create(); {request} print(passed);', encoding="utf-8")
+                    'AsyncRequest a=system.async_create(); '
+                    f'void Done(bool ok,string text){{passed=({expected}) && a.status_code()=={status}; done=true;}} '
+                    f'{request} print(passed && a.status_code()=={status});', encoding="utf-8")
                 result = subprocess.run([str(console), "--file", str(script)], cwd=root / "Samples/neocore",
                                         capture_output=True, text=True, timeout=10)
                 if result.returncode or result.stdout.strip() != "true":

@@ -28,6 +28,8 @@ struct HttpResponse
     bool success = false;
     std::string body;
     std::string error;
+    // 응답에서 받은 HTTP 상태 코드다. 호스트가 코드를 얻지 못했거나 제공하지 않으면 0이다.
+    int statusCode = 0;
 };
 
 class IHttpTransport

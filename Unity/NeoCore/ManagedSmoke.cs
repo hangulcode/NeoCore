@@ -96,6 +96,26 @@ internal static class ManagedSmoke
         }
     }
 
+    private static void CheckHttpStatus()
+    {
+        using (var options = new CompileOptions())
+        {
+            options.SetHttpTransport(request => request.Method == "GET"
+                ? new HttpResponse(true, "same", statusCode: 404)
+                : new HttpResponse(true, "same"));
+            using (var program = Program.Compile(
+                "import system; AsyncRequest r=system.async_create(); int seen=0;"+
+                "void Done(bool ok,string body){if(ok && body==\"same\") seen=r.status_code();}"+
+                "export bool Check(){"+
+                "r.get(5000,\"https://sample.invalid/missing\",Done);"+
+                "if(!r.wait() || seen!=404 || r.status_code()!=404) return false;"+
+                "r=system.async_create(); r.post(5000,\"https://sample.invalid/save\",\"\",Done);"+
+                "return r.wait() && seen==0 && r.status_code()==0;}", "http.nc", true, options))
+            using (var instance = program.CreateInstance())
+                Require(instance.Call("Check").RequireCompleted().AsBool(), "managed HTTP status and unspecified code");
+        }
+    }
+
     private static void CheckPreparedGlobals()
     {
         const string script = "export int x=7; int Load(){sleep(0);return x+1;} export int y=Load();" +
@@ -524,6 +544,7 @@ internal static class ManagedSmoke
             catch (InvalidOperationException error) { rejected = error.Message.Contains("reject.nc:1:"); }
             Require(rejected, "typed frontend rejection and diagnostics");
             CheckCompileText();
+            CheckHttpStatus();
             CheckPreparedGlobals();
             CheckLimitedRun();
             CheckCollectionKeys();

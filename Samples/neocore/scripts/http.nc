@@ -1,12 +1,12 @@
 ﻿import system;
 int completed = 0;
 bool correct = true;
+AsyncRequest request = system.async_create();
 void Got(bool ok, string response)
 {
-    correct = correct && ok && response == "typed http ok";
+    correct = correct && ok && request.status_code() == 200 && response == "typed http ok";
     completed += 1;
 }
-AsyncRequest request = system.async_create();
 request.get(5000, "https://sample.invalid/echo", Got);
 if (!request.wait()) correct = false;
 request.close();

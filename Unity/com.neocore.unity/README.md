@@ -56,14 +56,17 @@ are disposed until their final native owner is released.
 Calls support scalars, vectors, native handles, typed collections, structs, and fn
 callbacks. Declare schema structs with Struct/DefineFields; construct values with
 program.CreateValue(typeName, fields). The managed package requires native
-ABI 8. Creation and reset finish global variable initialization in one step.
+ABI 9. Creation and reset finish global variable initialization in one step.
 Use `RunLimited(timeoutMs, instructionBudget)` for top-level code before
 `CallLimited`, which limits only the requested function. For a suspended
 result call `Resume(0, instructionBudget)` on the next frame. The time
 slice renews automatically. Use `Program.CompileImage` to generate checked code from
 source and `Program.LoadImage` to load it. The corresponding stream methods
 are `CompileImageToStream` and `LoadImageFromStream`. SetModuleLoader supplies .nc
-imports; SetHttpTransport supplies HTTP/HTTPS.
+imports. `SetHttpTransport` supplies HTTP/HTTPS. Set `HttpResponse.StatusCode`
+through the optional `statusCode` constructor argument to expose the code
+through `AsyncRequest.status_code()`. The default is zero when unavailable.
+`HttpClientTransport` supplies the code automatically.
 
 ## Values and cleanup
 

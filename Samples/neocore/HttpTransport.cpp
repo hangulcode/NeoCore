@@ -104,6 +104,10 @@ public:
             }
             else if (input.method != "GET") throw std::runtime_error("Unsupported HTTP method");
             const CURLcode code = curl_easy_perform(handle.get());
+            // 헤더를 받은 뒤 본문 전송이 실패해도 서버가 이미 보낸 코드는 보존한다.
+            long statusCode = 0;
+            if (curl_easy_getinfo(handle.get(), CURLINFO_RESPONSE_CODE, &statusCode) == CURLE_OK)
+                result.statusCode = static_cast<int>(statusCode);
             if (input.IsCancelled()) throw std::runtime_error("HTTP request cancelled");
             if (code != CURLE_OK) throw std::runtime_error(error[0] ? error : curl_easy_strerror(code));
             result.success = true;

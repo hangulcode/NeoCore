@@ -2045,6 +2045,16 @@ struct neo_libs
 		pN->ReturnValue(completed);
 		return true;
 	}
+	static bool async_status_code(CNeoVMWorker* pN, ValueRef pVar, short args)
+	{
+		assert(args == 0);
+		assert(pVar.GetType() == VAR_ASYNC);
+		const AsyncInfo* request = pVar->_async;
+		// PublishHttp가 완료 상태를 공개한 뒤에만 전송 스레드가 기록한 코드를 읽는다.
+		// wait()가 기한을 넘겨도 아직 전송 중일 수 있다. 조회는 기다리거나 콜백을 실행하지 않는다.
+		pN->ReturnValue(request->_state.load(std::memory_order_acquire) == ASYNC_COMPLETED ? request->_statusCode : 0);
+		return true;
+	}
 	static bool async_close(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 0);

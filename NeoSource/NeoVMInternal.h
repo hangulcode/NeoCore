@@ -1261,6 +1261,7 @@ struct AsyncInfo : AllocBase
 	std::atomic<ASYNC_STATE> _state;
 	ASYNC_COMMAND _type;
 	bool		_success;
+	int			_statusCode;
 	std::string _resultValue;
 
 	BoundaryValue		_LockReferance;

@@ -114,8 +114,11 @@ namespace NeoCore.Tests
             int calls=0; HttpRequest borrowed=null;
             using(var options=new CompileOptions())
             {
-                options.SetHttpTransport(request=>{borrowed=request;Interlocked.Increment(ref calls);return new HttpResponse(request.Url=="https://sample.invalid/test","ok");});
-                using(var program=CoreProgram.Compile("import system;bool result=false;void Done(bool ok,string text){result=ok&&text==\"ok\";}AsyncRequest r=system.async_create();r.get(5000,\"https://sample.invalid/test\",Done);r.wait();r.close();export bool Verify(){return result;}","http.nc",true,options))
+                options.SetHttpTransport(request=>{borrowed=request;Interlocked.Increment(ref calls);return new HttpResponse(request.Url=="https://sample.invalid/test","ok",statusCode:404);});
+                using(var program=CoreProgram.Compile("import system;bool result=false;AsyncRequest r=system.async_create();"+
+                    "void Done(bool ok,string text){result=ok&&text==\"ok\"&&r.status_code()==404;}"+
+                    "r.get(5000,\"https://sample.invalid/test\",Done);r.wait();r.close();"+
+                    "export bool Verify(){return result&&r.status_code()==404;}","http.nc",true,options))
                 using(var instance=program.CreateInstance()) Assert.IsTrue(instance.Call("Verify").RequireCompleted().AsBool());
             }
             Assert.AreEqual(1,calls);

@@ -341,6 +341,64 @@ private:
     std::vector<NeoCore::HttpRequest> requests_;
 };
 
+// 결과 본문과 전송 성공 여부만으로는 HTTP 상태를 구분할 수 없다.
+void CheckHttpStatus(bool debug)
+{
+    class Transport : public NeoCore::IHttpTransport
+    {
+    public:
+        NeoCore::HttpResponse Send(const NeoCore::HttpRequest& request) override
+        {
+            if (request.url == "exception") throw std::runtime_error("no response");
+            NeoCore::HttpResponse response;
+            response.success = request.url != "partial";
+            response.body = "same";
+            response.error = "body interrupted";
+            if (request.url == "missing") response.statusCode = 404;
+            if (request.url == "partial") response.statusCode = 503;
+            if (request.method == "POST") response.statusCode = 201;
+            return response;
+        }
+    };
+    NeoCore::CompileOptions options;
+    options.httpTransport = std::make_shared<Transport>();
+    auto program = Compile(R"NC(
+        import system;
+        int calls = 0;
+        bool correct = true;
+        export int Verify() {
+            AsyncRequest first = system.async_create();
+            AsyncRequest alias = first;
+            if (first.status_code() != 0) return -1;
+            first.get(-1, "missing", fn(bool ok,string text)->void {
+                correct = correct && ok && text == "same" && alias.status_code() == 404;
+                calls++;
+            });
+            AsyncRequest second = system.async_create();
+            second.post(-1, "created", "body", fn(bool ok,string text)->void {
+                correct = correct && ok && text == "same" && second.status_code() == 201;
+                calls++;
+            });
+            if (!second.wait() || !first.wait() || !first.wait()) return -2;
+            first.close();
+            if (!correct || calls != 2 || first.status_code() != 404 || alias.status_code() != 404 ||
+                second.status_code() != 201) return -3;
+            for (int i in 0, 3) {
+                AsyncRequest r = system.async_create();
+                if (r.status_code() != 0) return -4;
+                string url = i == 0 ? "partial" : (i == 1 ? "exception" : "unspecified");
+                r.get(-1, url, fn(bool ok,string text)->void {
+                    correct = correct && (ok == (i == 2)) && r.status_code() == (i == 0 ? 503 : 0);
+                    calls++;
+                });
+                if (!r.wait() || r.status_code() != (i == 0 ? 503 : 0)) return -5;
+            }
+            return correct ? calls : -6;
+        }
+    )NC", debug, options);
+    CompleteInt(program->Call("Verify"), 5, "HTTP status in callbacks, aliases and repeated waits");
+}
+
 class GatedTransport : public NeoCore::IHttpTransport
 {
     std::mutex mutex;
@@ -360,6 +418,7 @@ public:
             cv.wait_for(lock, std::chrono::milliseconds(1));
         if (request.IsCancelled()) ++cancelled;
         response.success = open;
+        response.statusCode = 202;
         response.body = "done";
         return response;
     }
@@ -421,13 +480,13 @@ void CheckHttpQueueDeadlines(bool debug)
             expired.post(25, "never-post", "save", Record);
             last = system.async_create();
             last.get(-1, "last", Record);
-            if (expired.wait() || expired.wait()) return -1;
+            if (expired.wait() || expired.wait() || expired.status_code() != 0 || live.status_code() != 0) return -1;
             return trace;
         }
         export int Zero() {
             AsyncRequest r = system.async_create();
             r.get(0, "never-get", Record);
-            if (r.wait() || r.wait()) return -1;
+            if (r.wait() || r.wait() || r.status_code() != 0) return -1;
             return trace;
         }
         export void NoWait() {
@@ -492,20 +551,20 @@ void CheckActiveHttpDeadline(bool debug)
         import system;
         AsyncRequest active = null;
         int calls = 0;
-        void Done(bool ok, string text) { if (ok && text == "done") calls++; else calls = -100; }
+        void Done(bool ok, string text) { if (ok && text == "done" && active.status_code() == 202) calls++; else calls = -100; }
         export void Start() {
             active = system.async_create();
             active.post(250, "sending", "save", Done);
         }
         export int Pending() {
-            if (active.wait() || active.wait()) return -1;
+            if (active.status_code() != 0 || active.wait() || active.wait() || active.status_code() != 0) return -1;
             active.close();
             return calls;
         }
         export int Finish() {
             AsyncRequest fence = system.async_create();
             fence.get(-1, "fence", fn(bool ok,string text)->void {});
-            if (!fence.wait() || !active.wait() || !active.wait()) return -1;
+            if (!fence.wait() || !active.wait() || !active.wait() || active.status_code() != 202) return -1;
             return calls;
         }
     )NC", debug, options);
@@ -767,6 +826,7 @@ int main()
             CheckDeferredLimits(debug);
             CheckTimeouts(debug);
             CheckHttp(debug);
+            CheckHttpStatus(debug);
             CheckHttpDispatch(debug);
             CheckHttpQueueDeadlines(debug);
             CheckActiveHttpDeadline(debug);

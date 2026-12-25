@@ -1182,7 +1182,13 @@ int32_t NcHttpIsCancelled(const NcHttpRequest* request) { return !request || req
 void NcHttpComplete(NcHttpResponse* response, int32_t success, const char* body, uint32_t length,
     const char* error, uint32_t errorLength)
 {
+    NcHttpCompleteWithStatus(response, success, 0, body, length, error, errorLength);
+}
+void NcHttpCompleteWithStatus(NcHttpResponse* response, int32_t success, int32_t statusCode,
+    const char* body, uint32_t length, const char* error, uint32_t errorLength)
+{
     if (!response) return;
+    response->value->statusCode = statusCode;
     try
     {
         response->value->body = ReadText(body,length);

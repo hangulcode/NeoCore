@@ -309,7 +309,8 @@ namespace NeoCore.Unity
                 HttpResponse response = send(request);
                 byte[] body = Encoding.UTF8.GetBytes(response.Body ?? string.Empty);
                 byte[] error = Encoding.UTF8.GetBytes(response.Error ?? string.Empty);
-                Native.NcHttpComplete(output, response.Success ? 1 : 0, body, checked((uint)body.Length), error, checked((uint)error.Length));
+                Native.NcHttpCompleteWithStatus(output, response.Success ? 1 : 0, response.StatusCode,
+                    body, checked((uint)body.Length), error, checked((uint)error.Length));
             }
             catch (Exception error)
             {

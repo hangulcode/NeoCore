@@ -4,7 +4,12 @@
 independent-instance runtime to C and C#. It uses opaque owned handles and an
 ABI version handshake. The backend remains C++11; the consumer header is C99.
 
-C ABI 8 adds `NcRunLimited(instance, timeoutMs, instructionBudget)`.
+C ABI 9 adds `NcHttpCompleteWithStatus`. Pass the transfer flag and HTTP
+response code separately. The existing `NcHttpComplete` supplies zero when
+a transport has no code. Rebuild the native plugin and managed package together.
+See [HTTP status in scripts](../../docs/API.md#http-and-asynchronous-requests).
+
+C ABI 8 introduced `NcRunLimited(instance, timeoutMs, instructionBudget)`.
 `NcInstanceCreate` and `NcReset` finish variable initialization without
 suspension. To bound top-level code, call `NcRunLimited` once and continue
 `NC_SUSPENDED` results with `NcResumeBudget`. The time slice renews on each

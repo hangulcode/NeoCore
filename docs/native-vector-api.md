@@ -49,7 +49,7 @@ read that snapshot with `CallResult::asVec(out, dimension)`, not `Invocation::re
 Unsized `float out[4]` overloads and existing C exports preserve their previous
 four-component/padding behavior. Do not pass a two-float buffer to an unsized reader.
 New C exports use `VecN` for sized readers and a dimension argument for generic writers;
-rebuild the native plugin with the managed binding, which now requires **C ABI 8**.
+rebuild the native plugin with the managed binding, which requires [C ABI 9](Unity.md).
 Existing C structure layouts are unchanged from ABI 7.
 
 Unity `ArgVector2/3/4` and `ArgQuaternion` now reject short/non-vector arguments with an

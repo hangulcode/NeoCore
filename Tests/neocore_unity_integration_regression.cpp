@@ -473,7 +473,8 @@ void Http(void* user, const NcHttpRequest* request, NcHttpResponse* response)
     if (!valid) service.valid = false;
     ++service.sends;
     std::string body = "reply";
-    NcHttpComplete(response, valid, body.data(), static_cast<uint32_t>(body.size()), "", 0);
+    if (method == "GET") NcHttpCompleteWithStatus(response, valid, 404, body.data(), static_cast<uint32_t>(body.size()), "", 0);
+    else NcHttpComplete(response, valid, body.data(), static_cast<uint32_t>(body.size()), "", 0);
     body.assign(body.size(), 'x');
 }
 void ModulesAndHttp(bool debug)
@@ -483,8 +484,9 @@ void ModulesAndHttp(bool debug)
     Check(NcOptionsSetHttpTransport(options.get(), Http, &service, ReleaseServices) != 0, "register HTTP transport");
     Program program = Compile(
         "import system; import custom; int count=0; bool correct=true;\n"
-        "void Got(bool ok,string body){correct=correct&&ok&&body==\"reply\";count+=1;}\n"
-        "AsyncRequest r=system.async_create();r.get(5000,\"https://sample.invalid/echo\",Got);r.wait();r.close();\n"
+        "AsyncRequest r=system.async_create();\n"
+        "void Got(bool ok,string body){correct=correct&&ok&&body==\"reply\"&&r.status_code()==(count==0?404:0);count+=1;}\n"
+        "r.get(5000,\"https://sample.invalid/echo\",Got);r.wait();r.close();correct=correct&&r.status_code()==404;\n"
         "r=system.async_create();r.add_header(\"X-Check\",\"yes\");r.post(5000,\"https://sample.invalid/echo\",\"payload\",Got);r.wait();r.close();\n"
         "export int Verify(){if(correct&&count==2)return custom.Get();return 0;}\n", debug, options.get());
     Check(service.loads == 1, "module loader called once");

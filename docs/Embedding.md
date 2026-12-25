@@ -419,6 +419,15 @@ budget in milliseconds, rounded up, or `-1` for unlimited. Apply that budget
 to the transfer. A script can stop waiting before `Send` returns. See the
 [wait and callback rules](API.md#http-and-asynchronous-requests).
 
+Set `HttpResponse::success` to indicate whether the transfer succeeded.
+Set `HttpResponse::statusCode` to the HTTP code received from the server,
+or leave it at zero when unavailable. A complete 404 response carries
+`success = true`, `statusCode = 404` and the response body. A failed transfer
+can still report a code received before the failure. The VM publishes the
+code with the completed result, so `request.status_code()` is safe to call
+inside the script callback. Rebuild C++ transports against the updated
+[response type](../NeoSource/NeoHttp.h).
+
 During runtime shutdown the VM signals cancellation to the active transport
 and waits for its thread to exit.
 Implementations of `IHttpTransport::Send` should poll `request.IsCancelled()`
