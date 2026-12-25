@@ -1355,7 +1355,8 @@ private:
     bool EditorBoundary() const
     {
         if (mode_ != Mode::Editor) return false;
-        if (EditorEnd() || At("}") || At(";")) return true;
+        // 삼항식의 콜론 앞에서 덜 쓴 호출도 여기서 끝낸다. 콜론은 삼항식이 읽는다.
+        if (EditorEnd() || At("}") || At(";") || At(":")) return true;
         // 자동으로 닫힌 호출에서 쉼표 뒤의 인자를 입력하는 동안에도 호출 대상을 유지한다.
         if (At(")") && position_ && tokens_[position_ - 1].text == ",") return true;
         // 멤버를 입력하는 줄과 다음 문장의 시작을 구분한다.
@@ -1366,7 +1367,7 @@ private:
         // Name()이 거부할 예약어를 다음 줄에서 멤버 이름으로 읽으면 앞의 수신자까지 사라진다.
         if (last.text == ".")
             return Peek().kind != TokenKind::Identifier || IsReserved(Peek().text) || EditorDeclarationAhead();
-        if (last.text == "(" || last.text == ",")
+        if (last.text == "(" || last.text == "," || last.text == ":")
         {
             // 맵 리터럴은 첫 항목의 콜론보다 먼저 문장이 끝나지 않는다. 모호하면 인자로 계속 읽는다.
             if (At("{"))
@@ -1379,7 +1380,7 @@ private:
                 }
                 return false;
             }
-            // 다음 줄에서 인자를 이어 쓸 수 있다. 예약어 중에는 리터럴, 변환, 생성자와 out만 허용한다.
+            // 인자나 삼항식의 거짓 가지를 다음 줄에 이어 쓸 수 있다. 새 선언은 다음 문장에 남긴다.
             if (Peek().kind != TokenKind::Identifier || At("out")) return false;
             if (EditorDeclarationAhead()) return true;
             return IsReserved(Peek().text) && !At("true") && !At("false") && !At("null") &&
@@ -1394,6 +1395,14 @@ private:
         // 편집 중 세미콜론이나 닫는 괄호가 없어도 바깥 블록의 닫는 중괄호를 소비하지 않는다.
         if (EditorBoundary() && !At(text)) return Peek().begin + 1;
         return Expect(text).end;
+    }
+
+    // 편집 중 콜론이나 거짓 가지가 없어도 참 가지의 멤버와 인자 안내를 보존한다.
+    // 중첩된 식도 바깥 호출이나 색인의 구분자를 소비하지 않고 여기서 끝낸다.
+    bool ReadConditionalElseStart()
+    {
+        if (mode_ != Mode::Editor) { Expect(":"); return true; }
+        return Accept(":") && !EditorBoundary() && !At(")") && !At("]") && !At(",");
     }
 
     // 편집 중에는 제어문의 본문이 아직 없어도 지금까지 읽은 조건식과 범위식을 보존한다.
@@ -1941,9 +1950,8 @@ private:
                 node->children.reserve(3);
                 node->children.push_back(std::move(left));
                 node->children.push_back(ParseExpression());
-                Expect(":");
-                node->children.push_back(ParseExpression(2));
-                node->end = node->children[2]->end;
+                if (ReadConditionalElseStart()) node->children.push_back(ParseExpression(2));
+                node->end = node->children.back()->end;
                 CheckTreeDepth(*node);
                 left = std::move(node);
                 continue;
@@ -7096,6 +7104,8 @@ private:
             return FunctionValueType(types, *expr.Rare().lambda);
         case ExprKind::Conditional:
         {
+            // 참 가지만으로 삼항식 전체의 타입을 추측하지 않는다.
+            if (expr.children.size() < 3) return InvalidType;
             const auto yes = ReceiverType(*expr.children[1]);
             const auto no = ReceiverType(*expr.children[2]);
             return ConditionalType(types, yes, no);

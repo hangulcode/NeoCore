@@ -556,6 +556,27 @@ def check_control_headers(client, uri):
             assert result["activeParameter"] == 1, (source, result)
 
 
+def check_partial_conditionals(client, uri):
+    start = ('struct Pt{int hp; string s;}; Pt Mk(){return Pt(1,"");} '
+             'void F(bool b, Pt p, list<Pt> ls, string t){int n=b ? ')
+    open_source(client, uri, start)
+    for expr, label in (("ls[0].", "hp"), ("Mk().", "hp"), ("(p).", "hp"),
+                        ("p.s.", "trim"), ("t.upper().", "trim")):
+        for tail in ("", " : ", " : 0;}", "; int next=0;}"):
+            prefix = start + expr
+            source = prefix + tail
+            change_source(client, uri, source)
+            items = at_offset(client, uri, "completion", source, len(prefix))["items"]
+            assert label in {item["label"] for item in items}, (source, items)
+    for args, index in (("", 0), ('"x", ', 1)):
+        prefix = start + "t.upper().find(" + args
+        for tail in ("", ")", ") : 0;}"):
+            source = prefix + tail
+            change_source(client, uri, source)
+            info = at_offset(client, uri, "signatureHelp", source, len(prefix))
+            assert info and info["activeParameter"] == index and "string.find(" in info["signatures"][0]["label"], (source, info)
+
+
 def check_partial_bodies(client, uri):
     sources = (
         'fn(list<int>)->int f=fn(list<int> v)->int { return v.',
@@ -777,6 +798,7 @@ def main(exe):
             check_partial_enums(client, root)
             check_method_scopes(client, (root / "methods.nc").as_uri())
             check_control_headers(client, (root / "control-headers.nc").as_uri())
+            check_partial_conditionals(client, (root / "partial-conditionals.nc").as_uri())
             check_partial_bodies(client, (root / "partial-bodies.nc").as_uri())
             check_member_tokens(client, (root / "member-tokens.nc").as_uri())
             check_chained_receivers(client, (root / "chains.nc").as_uri())

@@ -76,6 +76,13 @@ optional imported function results still work.
   offer string methods, hover text and call signatures. A derived host
   object paired with its base exposes the base members. An unresolved
   branch or two incompatible types leave the receiver unknown.
+- While typing the first branch, you can request completion and signature
+  help before writing the colon or the second branch. For example, with
+  `list<string> words`, `ready ? words[0].` offers string methods and
+  `ready ? words[0].upper().find("a", ` shows the `start` parameter.
+  This works inside nested conditionals too. The editor leaves the type
+  of the whole conditional unknown until both branches can be resolved.
+  Compilation still requires the colon and both expressions.
 - An immediately invoked lambda and an indirect call through a named
   function value both expose members of the declared result. For example,
   `(fn()->string { return "abc"; })().` offers string methods. So does

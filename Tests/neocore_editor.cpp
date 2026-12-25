@@ -494,6 +494,59 @@ static void UnresolvedMembers()
         doc.Analyze(doc.Text().size(), false, c) && !Detail(c, "sub").empty(), "restore variable");
 }
 
+static void IncompleteConditionals()
+{
+    const std::string start = "void F(bool b, list<string> ls){\n";
+    StaticEditorContext c;
+    for (const std::string head : {"int n=b ? ", "int n=b ? b ? ", "int n=b ? 0 : b ? ", "return b ? ", "print(b ? "})
+    {
+        const auto before = start + head + "ls[0].";
+        for (const std::string tail : {"", ":", ": ;}", "\n}", ";\nstring later;", "\nstring later;", ":\nstring later;"})
+            Check(AnalyzeStaticEditor(before + tail, before.size(), {}, false, c) &&
+                !Detail(c, "trim").empty() && !c.variables.count("later"), "conditional member: " + head + tail);
+        const auto call = start + head + "ls[0].upper().find(\"x\", ";
+        for (const std::string tail : {"", ")", ") : ", ") : 0;}", ": 0;}", "\nstring later;"})
+            Check(AnalyzeStaticEditor(call + tail, call.size(), {}, true, c) &&
+                c.signature.name == "find" && c.activeParameter == 1, "conditional signature: " + head + tail);
+    }
+
+    // 바깥 호출의 닫는 괄호와 쉼표, 색인의 닫는 괄호는 해당 식에 남겨 둔다.
+    for (const std::string expr : {"print(b ? ls[0].);", "print(b ? ls[0]. :, 2);", "ls[b ? ls[0]. : ];",
+        "print(b ? (b ? ls[0].) : 0);", "int n=b ? ls[0]. :\nstring later=\"\";\nlater.trim();"})
+    {
+        const auto source = start + expr + "}";
+        Check(AnalyzeStaticEditor(source, source.find("].") + 2, {}, false, c) &&
+            !Detail(c, "trim").empty(), "conditional delimiter: " + expr);
+    }
+    for (const std::string tail : {"", " :"})
+    {
+        Check(!Detail(Query(start + "int n=b ? ls[0]." + tail + "\nlist<int> later;\nlater."), "append").empty(),
+            "sibling after unfinished conditional" + tail);
+        const auto partial = Query(start + "(b ? ls[0]" + tail + ").");
+        Check(!partial.receivers.count(partial.words.size()) && partial.candidates.empty(),
+            "unfinished conditional has no result type" + tail);
+        StaticCompileResult result;
+        Check(!CompileStaticSource(start + "string s=b ? ls[0]" + tail + ";}", result),
+            "compiler rejects unfinished conditional" + tail);
+    }
+    StaticEditorDocument doc;
+    const auto prefix = start + "string s=b ? ls[0].";
+    doc.Open(prefix, 1);
+    Compare(doc, prefix.size());
+    Check(doc.Change(prefix.size(), prefix.size(), "tr", 2), "type in first branch");
+    Compare(doc, prefix.size() + 2);
+    Check(doc.Stats().prefixReuses == 1, "reuse partial conditional receiver");
+    Check(doc.Change(prefix.size() + 2, prefix.size() + 2, "im() : ls[1].", 3), "start second branch");
+    Compare(doc, doc.Text().size());
+    Check(doc.Analyze(doc.Text().size(), false, c) && !Detail(c, "trim").empty(), "second branch after edit");
+
+    const auto valid = start + "int n=(b ? ls[0] :\n b ? ls[1] :\n \"\").len();}";
+    StaticCompileResult result;
+    Check(CompileStaticSource(valid, result) &&
+        AnalyzeStaticEditor(valid, valid.find(".len") + 1, {}, false, c) && !Detail(c, "trim").empty(),
+        "complete multiline conditional retains its type");
+}
+
 static void IncompleteControlHeaders()
 {
     const std::string start = "void F(list<string> ls, map<string,int> m){\n";
@@ -696,7 +749,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteConditionals(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
