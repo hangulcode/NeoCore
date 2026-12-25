@@ -1599,10 +1599,14 @@ compile errors. A nullable string variable keeps the existing `"null"` spelling.
 Only `..` applies this conversion implicitly. Use `math.fixed` for a fixed
 number of fractional digits.
 
-Strings expose `len`, `sub(start,count)`, `codepoint(index)`, `find`, `upper`,
-`lower`, `trim`, `ltrim`, `rtrim`, `replace`, `replaceAll`, and `split`.
-`split` produces `list<string>`. String lengths and substring positions count
-Unicode code points. Case conversion affects ASCII letters only. `trim`,
+Strings expose `len`, `sub(start,count)`, `codepoint(index)`, `find(text,start)`,
+`upper`, `lower`, `trim`, `ltrim`, `rtrim`, `replace`, `replaceAll`, and `split`.
+`split` produces `list<string>`. String lengths, substring positions and search
+indices count Unicode code points. The compiler supplies zero for the optional
+`int start` in `find(string text, int start = 0)`. Search starts at that
+position or zero if negative. A match returns its absolute index in the
+receiver. A missing match or a start beyond the end returns `-1`. The empty
+string matches at the end. Case conversion affects ASCII letters only. `trim`,
 `ltrim` and `rtrim` remove ASCII whitespace (U+0009 through U+000D and U+0020)
 from both ends, the start and the end, respectively. See the
 [string methods and migration note](API.md#strings).

@@ -197,73 +197,7 @@ public:
 		return result;
 	}
 
-/////////////////////////////////////////////////////////////////////////
-// UTF-8 character traversal. Invalid input is consumed one byte at a time
-// so runtime string operations cannot run past the end of a malformed value.
-/////////////////////////////////////////////////////////////////////////
-	static int UTF8_LENGTH(const std::string& utf8)
-	{
-		return UTF8_LENGTH(utf8.data(), static_cast<int>(utf8.size()));
-	}
-	// 바이트 구간의 글자 수. 연결 명령이 붙인 조각의 길이만 더할 때 쓴다.
-	static int UTF8_LENGTH(const char* data, int length)
-	{
-		const u8* bytes = reinterpret_cast<const u8*>(data);
-		int count = 0;
-		for (int offset = 0; offset < length; ++count)
-		{
-			const int start = offset;
-			u32 codePoint = 0;
-			if (!DecodeUTF8CodePoint(bytes, length, offset, codePoint))
-				offset = start + 1;
-		}
-		return count;
-	}
-
-// index : byte index
-// offset : character index
-	static int UTF8_INDEX2OFFSET(const std::string& utf8, int iFindIndex)
-	{
-		if (iFindIndex < 0)
-			return iFindIndex;
-
-		const u8* bytes = reinterpret_cast<const u8*>(utf8.data());
-		const int length = static_cast<int>(utf8.size());
-		int count = 0;
-		for (int offset = 0; offset < length; ++count)
-		{
-			if (offset >= iFindIndex)
-				return count;
-			const int start = offset;
-			u32 codePoint = 0;
-			if (!DecodeUTF8CodePoint(bytes, length, offset, codePoint))
-				offset = start + 1;
-		}
-		return count;
-	}
-
-	static int UTF8_OFFSET(const std::string& utf8, int iIndex, int wordCount)
-	{
-		const int length = static_cast<int>(utf8.size());
-		if (iIndex >= length)
-			return length;
-		if (wordCount <= 0)
-			return iIndex;
-
-		const u8* bytes = reinterpret_cast<const u8*>(utf8.data());
-		int count = 0;
-		while (iIndex < length)
-		{
-			const int start = iIndex;
-			u32 codePoint = 0;
-			if (!DecodeUTF8CodePoint(bytes, length, iIndex, codePoint))
-				iIndex = start + 1;
-			if (++count >= wordCount)
-				return iIndex;
-		}
-		return iIndex;
-	}
-
+	// foreach는 문자열의 공유 커서와 별개로 반복자마다 바이트 위치를 갖는다.
 	static std::string UTF8_ONE(std::string& utf8Str, int& iIndex)
 	{
 		const int length = static_cast<int>(utf8Str.size());

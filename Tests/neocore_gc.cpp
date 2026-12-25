@@ -72,6 +72,36 @@ long long Lists(CNeoVM& vm)
     return NeoCore::GetAllocationStats().lists;
 }
 
+// 시간 대신 커서가 가리키는 글자 번호와 바이트 경계를 확인한다. 세 연산 사이에서
+// 같은 위치를 이어 쓰며, 같은 풀 노드를 새 문자열로 쓸 때 이전 위치는 남지 않아야 한다.
+void StringPositions()
+{
+    CNeoVM vm;
+    BoundaryValue value;
+    vm.Var_SetStringA(&value, u8"가a😀,나");
+    StringInfo* text = value._str;
+    Check(text->CodePointAt(0) == 0xac00 && text->_cursorIndex == 1 && text->_cursorByte == 3,
+        "codepoint saves the next UTF-8 boundary");
+    Check(text->Find(",", 1) == 3 && text->_cursorIndex == 3 && text->_cursorByte == 8,
+        "search saves the absolute position of the match");
+    Check(text->ByteOffset(2) == 4 && text->CodePointAt(2) == 0x1f600 && text->ByteOffset(4) == 9,
+        "slice and codepoint share the search position");
+    Check(text->ByteOffset(0) == 0 && text->ByteOffset(5) == 12 && text->ByteOffset(1) == 3,
+        "seek from both ends");
+    vm.Var_Release(&value);
+    vm.Var_SetStringA(&value, u8"x가");
+    Check(value._str == text && text->_cursorIndex == 0 && text->_cursorByte == 0 &&
+        text->CodePointAt(1) == 0xac00, "reused node resets both offsets");
+    vm.Var_Release(&value);
+
+    value = BoundaryValue(VAR_STRING);
+    value._str = vm.StringConcatAlloc("a", 1, 1, u8"😀", 4, 1, true);
+    ++value._str->_refCount;
+    Check(value._str == text && text->_cursorIndex == 0 && text->_cursorByte == 0 &&
+        text->CodePointAt(1) == 0x1f600, "concatenation resets a reused node");
+    vm.Var_Release(&value);
+}
+
 void StringPoolAccounting()
 {
     const auto idle = [] { return NeoCore::GetAllocationStats().stringIdleBytes; };
@@ -103,7 +133,7 @@ void StringPoolAccounting()
         Check(failed && idle() == initial + retained, "failed allocation returns the original idle buffer");
 
         text = BoundaryValue(VAR_STRING);
-        text._str = vm.StringConcatAlloc(payload.data(), 10, 10, payload.data() + 10, 13, 13);
+        text._str = vm.StringConcatAlloc(payload.data(), 10, 10, payload.data() + 10, 13, 13, true);
         ++text._str->_refCount;
         vm.PublishAllocStats();
         Check(idle() == initial, "concatenation reuses the idle node");
@@ -1371,6 +1401,7 @@ void Destroy()
 }
 int main()
 {
+    StringPositions();
     StringPoolAccounting();
     FailedDebugScopeDeclaration();
     FailedInstanceInitialization();

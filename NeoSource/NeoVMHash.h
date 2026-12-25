@@ -36,8 +36,16 @@ inline int HashCapacityForItems(int count)
 	return capacity;
 }
 
-struct VMString
+struct AllocBase
 {
+	int _refCount;
+};
+
+// 참조 수 뒤와 플래그 뒤에 두 위치를 나누어 두면 64비트의 기존 정렬 공간에 들어간다.
+// 바이트 위치는 버퍼 주소가 아니며 문자열을 바꾸거나 풀에서 재사용할 때 함께 초기화한다.
+struct VMString : AllocBase
+{
+	int _cursorIndex;
 	std::string _str;
 	int _StringLen;
 
@@ -47,6 +55,8 @@ struct VMString
 	// 일반 문자열은 생성 비용을 줄이기 위해 인터닝하지 않는다. 프로그램 상수와
 	// Map/Set 키만 정규 문자열이며, 이 플래그가 포인터 비교의 전제다.
 	bool		_interned;
+	bool		_validUtf8;
+	int			_cursorByte;
 
 	NEOS_FORCEINLINE u32 GetHash() const
 	{

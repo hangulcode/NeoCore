@@ -1155,8 +1155,24 @@ struct NeoExecContextPool
 	}
 };
 
-struct StringInfo : AllocBase, VMString
+struct StringInfo : VMString
 {
+	// 연결로 문자가 완성될 수 있는 경우와 외부 입력은 길이와 UTF-8 유효성을 다시 센다.
+	void ResetText(int chars = -1, bool validUtf8 = false)
+	{
+		_cursorIndex = _cursorByte = 0;
+		_hash = 0;
+		if (chars < 0) MeasureText();
+		else { _StringLen = chars; _validUtf8 = validUtf8; }
+	}
+
+	int ByteOffset(int index);
+	int CodePointAt(int index);
+	int Find(const std::string& needle, NS_INT start);
+
+private:
+	void MeasureText();
+	void AdvanceTo(int index, int byte);
 };
 
 // 벡터는 값 타입이다. ==, 맵 키, set 원소가 같은 성분 수와 실수 비교 규칙을 쓴다.
@@ -1549,7 +1565,7 @@ public:
 	void Var_SetStringA(ValueRef d, const std::string& str);
 	// 완성한 뒤 호출자가 이전 값을 놓는다. 두 조각 중 어느 쪽이든 이전 버퍼를 빌릴 수 있다.
 	StringInfo* StringConcatAlloc(const char* left, size_t leftSize, int leftChars,
-		const char* right, size_t rightSize, int rightChars);
+		const char* right, size_t rightSize, int rightChars, bool validUtf8);
 	void Var_SetTable(ValueRef d, MapInfo* p);
 	bool CloneCollection(ValueRef output, ValueRef input);
 

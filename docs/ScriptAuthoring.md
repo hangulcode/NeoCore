@@ -258,6 +258,26 @@ separator is always `.`, regardless of locale or thread rounding mode. This is
 display formatting. Use `math.tostr(value)` and `float(text)` to save and read
 back a finite binary64 value exactly.
 
+### Searching a string
+
+Pass the next starting position to [`find`](API.md#strings) to keep all
+positions relative to the original string. This example prints `1` and `3`.
+Each Korean letter or emoji here counts as one code point.
+
+```nc
+string row = "가,😀,나";
+int pos = row.find(",");
+while (pos >= 0) {
+    print(pos);
+    pos = row.find(",", pos + 1);
+}
+```
+
+For a nonempty search string `part`, advance by `part.len()` to skip the
+whole match or by one to allow overlapping matches. Always advance by at
+least one when `part` can be empty. To read every character without a
+position, use `foreach (string ch in row)`.
+
 ## Conditional expressions
 
 Conditions require a `bool`. Use a conditional expression to choose an initial

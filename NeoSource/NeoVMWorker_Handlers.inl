@@ -56,19 +56,19 @@ NEOS_FORCEINLINE void StoreString(VarInfo* slot, StringInfo* text)
 }
 
 NEOS_FORCEINLINE void WriteConcat(VarInfo* result, StringInfo* own, bool append,
-    const char* left, size_t leftSize, int leftChars, const char* right, size_t rightSize, int rightChars)
+    const char* left, size_t leftSize, int leftChars, const char* right, size_t rightSize, int rightChars,
+    bool validUtf8)
 {
     if (!own || own->_refCount != 1 || own->_interned)
     {
-        StoreString(result, _pVM->StringConcatAlloc(left, leftSize, leftChars, right, rightSize, rightChars));
+        StoreString(result, _pVM->StringConcatAlloc(left, leftSize, leftChars, right, rightSize, rightChars, validUtf8));
         return;
     }
     const int chars = CheckedConcatChars(leftSize, leftChars, right, rightSize, rightChars);
     ReserveConcat(own->_str, leftSize + rightSize);
     if (!append) own->_str.assign(left, leftSize);
     own->_str.append(right, rightSize);
-    own->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(own->_str);
-    own->_hash = 0;
+    own->ResetText(chars, validUtf8);
 }
 
 NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& op) {
@@ -95,10 +95,14 @@ NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& op) {
     StringInfo* own = dst->_str;
     size_t textSize;
     int textChars;
-    const char* text = StringText(prepend ? second->_str : first->_str, textSize, textChars);
+    const StringInfo* source = prepend ? second->_str : first->_str;
+    const char* text = StringText(source, textSize, textChars);
+    // 숫자와 null 표기는 ASCII다. 문자열 두 개를 잇는 경우에만 오른쪽도 확인한다.
+    const bool validUtf8 = (!source || source->_validUtf8) &&
+        (path != ConcatPath::Strings || !second->_str || second->_str->_validUtf8);
     if ((prepend || path == ConcatPath::Strings) && second->_str == own) own = nullptr;
-    if (prepend) WriteConcat(dst, own, false, part, partSize, partChars, text, textSize, textChars);
-    else WriteConcat(dst, own, first->_str == own, text, textSize, textChars, part, partSize, partChars);
+    if (prepend) WriteConcat(dst, own, false, part, partSize, partChars, text, textSize, textChars, validUtf8);
+    else WriteConcat(dst, own, first->_str == own, text, textSize, textChars, part, partSize, partChars, validUtf8);
     return false;
 }
 

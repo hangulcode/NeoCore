@@ -218,6 +218,64 @@ void EmbeddedNulStrings(bool debug)
         "find rejects a needle differing after NUL");
 }
 
+// 같은 원문에서 탐색, 부분 문자열, 코드 포인트 읽기를 섞는다. 위치는 모두 원문 기준이다.
+void StringPositions(bool debug)
+{
+    using namespace NeoCore;
+    Error error;
+    auto program = Program::Compile(u8R"NC(
+        export int Walk(string s) {
+            int count = 0;
+            int pos = s.find(",");
+            while (pos >= 0) {
+                if (pos != count * 3 + 2 || s.sub(pos - 2, 2) != "한😀") return -1;
+                if (s.codepoint(pos - 1) != 128512 || s.codepoint(pos) != 44) return -2;
+                count++;
+                pos = s.find(",", pos + 1);
+            }
+            for (int i in 0, count) {
+                int start = s.len() - 3 * (i + 1);
+                if (s.sub(start, 1) != "한" || s.find("😀", start) != start + 1) return -3;
+            }
+            return count;
+        }
+        export bool Change() {
+            string s = "가" .. "😀나";
+            if (s.find("나") != 2) return false;
+            s = "AB" .. "다";
+            if (s.codepoint(2) != 45796 || s.sub(1) != "B다") return false;
+            s = s .. 3;
+            string alias = s;
+            s = s .. "🦊";
+            return s.find("🦊", 2) == 4 && alias.sub(2) == "다3" && alias.codepoint(4) == -1;
+        }
+        export bool Bytes(string s) {
+            return s.len() == 3 && s.sub(2) == "B" && s.find("B", 1) == 2 &&
+                s.codepoint(2) == -1 && s.codepoint(1) == -1 && s.codepoint(0) == 65;
+        }
+        export bool Joined(string left, string right) {
+            string s = left .. right;
+            return s.len() == 2 && s.codepoint() == 44032 && s.find("b", 1) == 1 && s.sub(1) == "b";
+        }
+        export int Locate(string s, string needle, int start) { return s.find(needle, start); }
+    )NC", error, "positions.nc", debug);
+    Check(bool(program), "compile string positions: " + error.message);
+    if (!program) return;
+    std::string text;
+    for (int i = 0; i < 1024; ++i) text += u8"한😀,";
+    const auto walk = program->Call("Walk", {Scalar::String(text)});
+    Check(walk.ok() && walk.value.asInt() == 1024, "alternate indexed operations in both directions");
+    const auto changed = program->Call("Change");
+    Check(changed.ok() && changed.value.asBool(), "overwrite, append and alias a previously searched string");
+    const auto bad = program->Call("Bytes", {Scalar::String("A\xff" "B")});
+    Check(bad.ok() && bad.value.asBool(), "equal byte and character counts do not prove valid ASCII");
+    const auto repaired = program->Call("Joined", {Scalar::String("\xea"), Scalar::String("\xb0\x80" "b")});
+    Check(repaired.ok() && repaired.value.asBool(), "recount split UTF-8 at a concatenation boundary");
+    const std::string nul(1, '\0');
+    const auto second = program->Call("Locate", {Scalar::String(nul + u8"한😀" + nul), Scalar::String(nul), Scalar::Int(1)});
+    Check(second.ok() && second.value.asInt() == 3, "search after an embedded NUL returns a code point index");
+}
+
 void RegexReplacementBoundaries()
 {
     NeoCore::Error error;
@@ -721,6 +779,7 @@ void NumericAndNullable(bool debug)
     const struct Failure { const char* statement; const char* reason; } cases[]={
         {"string s=null;s.sub(0,1);", "cannot call 'string.sub' on a null string"},
         {"string s=null;\"abc\".find(s);", "string.find: argument 'text' cannot be null"},
+        {"string s=null;\"abc\".find(s,10);", "string.find: argument 'text' cannot be null"},
         {"string s=null;\"abc\".split(s);", "string.split: argument 'separator' cannot be null"},
         {"string s=null;\"abc\".replace(s,\"x\");", "string.replace: argument 'from' cannot be null"},
         {"string s=null;\"abc\".replace(\"a\",s);", "string.replace: argument 'to' cannot be null"},
@@ -777,6 +836,8 @@ int main()
     ConcatLimits();
     EmbeddedNulStrings(false);
     EmbeddedNulStrings(true);
+    StringPositions(false);
+    StringPositions(true);
     RegexReplacementBoundaries();
     RegexUnicode();
     YieldOutsideCoroutine(false);

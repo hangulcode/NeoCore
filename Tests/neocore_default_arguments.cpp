@@ -109,6 +109,17 @@ int main()
                 u8"if(s.sub(1)!=\"나다\"||s.sub(1,1)!=\"나\"||s.sub(1)!=s.sub(1,2147483647))return 0;"
                 "if(s.sub(3)!=\"\"||s.sub(999)!=\"\"||\"\".sub(0)!=\"\"||s.sub(-2)!=s||s.sub(0,0)!=\"\")return 0;"
                 "if(s.codepoint()!=44032||s.codepoint()!=s.codepoint(0)||s.codepoint(1)!=45208||\"A\".codepoint()!=65)return 0;return 1;}", 1, debug);
+            Run(u8R"NC(export int Probe(){
+                string s = "가,😀,나";
+                int first = s.find(",");
+                if(first != 1 || first != s.find(",", 0) || s.find(",", first + 1) != 3) return 0;
+                if(s.find(",", 3) != 3 || s.find(",", 4) != -1 || s.find("😀,", 2) != 2) return 0;
+                if(s.find("", 2) != 2 || s.find("", 5) != 5 || s.find("", 6) != -1) return 0;
+                if(s.find("", 9223372036854775807) != -1 || s.find("가", -9223372036854775808) != 0) return 0;
+                if("".find("") != 0 || "".find("", 1) != -1 || "aaa".find("aa", 1) != 1) return 0;
+                if(s.sub(2, 9223372036854775807) != "😀,나" || s.codepoint(2) != 128512) return 0;
+                return 1;
+            })NC", 1, debug);
             Run("import system; export int Probe(){int day=system.utc_time_ms(2026,11,15);"
                 "if(day!=system.utc_time_ms(2026,11,15,0,0,0,0)||system.utc_format_ms(day)!=\"2026-11-15T00:00:00.000Z\")return 0;"
                 "if(system.utc_time_ms(2026,11,15,12)-day!=43200000)return 0;"
@@ -148,6 +159,7 @@ int main()
             "void F(int x=1/0){}", "void F(int x){} F();", "void F(int x=1){} F(1,2);",
             "int F(int x=1){return x;} fn(int)->int f=F; int x=f();",
             "fn(int)->int f=fn(int x=1)->int{return x;};", "void F(out int x=1){}",
+            "\"abc\".find();", "\"abc\".find(\"a\",true);", "\"abc\".find(\"a\",1.0);", "\"abc\".find(\"a\",0,1);",
             "\"abc\".sub();", "\"abc\".sub(0,1,2);", "\"abc\".sub(0,true);", "\"abc\".codepoint(0,1);", "\"abc\".codepoint(0.5);",
             "import system;system.utc_time_ms(2026,11);", "import system;system.utc_time_ms(2026,11,15,1.5);",
             "import system;system.utc_time_ms(2026,11,15,0,0,0,0,0);", "import system;system.time_span();",

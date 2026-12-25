@@ -29,7 +29,7 @@ Signatures can declare trailing constant defaults, such as `bool ignoreCase = fa
 The compiler supplies those arguments before emitting the call; native bodies receive
 the full argument list and do not implement default selection. `regex_match`,
 `regex_search`, `regex_replace`, `system.jsonEncode` and `system.jsonEncodeOrNull`
-declare their false defaults this way. `string.sub`, `string.codepoint`,
+declare their false defaults this way. `string.sub`, `string.codepoint`, `string.find`,
 `system.utc_time_ms` and `system.time_span` also declare the constant defaults listed
 below. Existing `?` parameters with omission-specific
 behavior remain separate. Host APIs use `HostSchema::SetMethodDefaults`; see
@@ -114,7 +114,7 @@ a string. The compiler rejects aggregate values and null literals. A string
 variable that contains null contributes `"null"`. Assignments and function arguments
 require explicit conversion to a string.
 
-Strings support `len`, `sub(start, count = 2147483647)`, `codepoint(index = 0)`, `find(text)`,
+Strings support `len`, `sub(start, count = 2147483647)`, `codepoint(index = 0)`, `find(text, start = 0)`,
 `upper`, `lower`, `trim`, `ltrim`, `rtrim`, `replace`, `replaceAll` and `split`.
 `split(separator)` requires a nonempty separator and returns `list<string>`.
 
@@ -136,6 +136,29 @@ slice stops at the actual end of the string. Positions and counts use Unicode co
 points, not UTF-8 bytes. `start` is required. `codepoint()` is equivalent to
 `codepoint(0)` and returns the first Unicode code point as an `int`. An embedded
 U+0000 counts as one code point. String methods preserve it and search past it.
+`codepoint(index)` returns `-1` for an index outside the string.
+
+`find(text, start = 0)` searches at or after `start`. The result is the
+zero-based code point index in the original string, or `-1` if no match
+exists. A negative start means zero. An empty search string matches at
+any position through `len()`, including the end. A start beyond `len()`
+returns `-1` even for an empty search string. A null search string raises
+a runtime error.
+
+```nc
+string row = "가,😀,나";
+int firstComma = row.find(",");                   // 1
+int secondComma = row.find(",", firstComma + 1);  // 3
+int last = row.find("", row.len());               // 5
+int overlap = "aaa".find("aa", 1);                // 1
+```
+
+Use [successive searches](ScriptAuthoring.md#searching-a-string) to
+keep the original positions without copying the remaining text. ASCII
+indices are byte offsets. For valid UTF-8, `codepoint`, `sub` and `find`
+share the last position. Walking a string in order takes linear work to
+locate the characters. Distant random accesses can still require a scan,
+and `sub` copies the requested text.
 
 `upper()` converts ASCII `a` through `z` to uppercase. `lower()` converts ASCII
 `A` through `Z` to lowercase. Both preserve all other bytes regardless of the

@@ -212,6 +212,21 @@ a statement `s = s .. a .. b ...` whose links are consecutive instructions and w
 right operands are not `s` so that every link writes `s` directly; the intermediate
 temporaries disappear and long accumulations no longer copy the growing string.
 
+Each VM string stores one code point index and the corresponding byte
+offset. [String operations](API.md#strings) share that position. Equal byte
+and character counts let `sub` and `find` use byte offsets directly. For valid
+UTF-8, `codepoint` can also return the ASCII byte directly. Otherwise the VM
+can seek from the closest of the start, saved position and end of a valid
+string. `find` counts code points only from the requested start to the match.
+Each `foreach` iterator keeps its own position.
+
+Creating a string, reusing a pool node or writing a concatenation resets
+both offsets. The length scan records UTF-8 validity. Concatenation propagates
+validity unless the join needs a recount. For malformed host text, slicing
+and searching count an invalid byte as one position. `codepoint` returns
+`-1` if decoding fails at or before the requested character. The VM stores
+no buffer pointer in the cache and allocates no per-character index.
+
 Float operands use the same [formatter](../NeoSource/NeoNumberFormat.h) as
 `print`, `string(value)` and the debugger. It decomposes binary64 into an
 integer significand and a power of two. Integer scaling retains a rounding

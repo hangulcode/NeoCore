@@ -42,11 +42,6 @@ inline bool IsMapNodeUsed(const MapNode& node)
 	return node.next != MAP_NODE_EMPTY;
 }
 
-struct AllocBase
-{
-	int _refCount;
-};
-
 struct MapInfo : AllocBase
 {
 	// Lua식 hash part: 주 버킷 자체가 연속 MapNode 배열의 슬롯이다.

@@ -415,7 +415,9 @@ def check_chained_receivers(client, uri):
                 assert "len" in labels and "int" not in labels, (source, labels)
                 assert all(label.startswith(partial) for label in labels), (source, labels)
 
-    for expr, name, index in (("words[0].sub(1, ", "string.sub(", 1), ("m.keys().append(", "list.append(", 0)):
+    for expr, name, index in (("words[0].sub(1, ", "string.sub(", 1),
+                              ('words[0].find("a", ', "string.find(", 1),
+                              ("m.keys().append(", "list.append(", 0)):
         before = 'void F(list<string> words, map<string,string> m){\n' + expr
         for tail in ("\nif(true){}\n}", "\nwhile(false){}\n}", "\nreturn;\n}", "\nprint(1);\n}"):
             source = before + tail
@@ -457,17 +459,17 @@ def check_chained_receivers(client, uri):
                 assert at_offset(client, uri, "signatureHelp", source, source.index("1,2") + 2) is None, source
 
     for prefix, call, expected, present in (
-        (tags + "tags.values()[0].", 'find("x")', "string.find(string text)", "trim"),
-        ('string s="";print((s="abc").', 'find("b")', "string.find(string text)", "trim"),
-        ('struct P{string s;};P p=P("");print((p.s="abc").', 'find("b")', "string.find(string text)", "trim"),
-        ('list<string> a=[""];print((a[0]="abc").', 'find("b")', "string.find(string text)", "trim"),
-        ('map<int,string> m={};print((m[0]="abc").', 'find("b")', "string.find(string text)", "trim"),
+        (tags + "tags.values()[0].", 'find("x")', "string.find(string text, int start = 0)", "trim"),
+        ('string s="";print((s="abc").', 'find("b")', "string.find(string text, int start = 0)", "trim"),
+        ('struct P{string s;};P p=P("");print((p.s="abc").', 'find("b")', "string.find(string text, int start = 0)", "trim"),
+        ('list<string> a=[""];print((a[0]="abc").', 'find("b")', "string.find(string text, int start = 0)", "trim"),
+        ('map<int,string> m={};print((m[0]="abc").', 'find("b")', "string.find(string text, int start = 0)", "trim"),
         ("list<int> a=[];print((a=[1]).", "contains(1)", "list.contains(int value)", "append"),
         ('map<string,int> m={};print((m={"k":1}).', 'contains("k")', "map.contains(string key)", "keys"),
-        ('string s="x";print((s.."1").', 'find("1")', "string.find(string text)", "trim"),
-        ('string s="x";print((true?s:"y").', 'find("1")', "string.find(string text)", "trim"),
-        ('string s="abc";print((true?s:null).', 'find("b")', "string.find(string text)", "sub"),
-        ('string s="abc";print((false?null:s).', 'find("b")', "string.find(string text)", "sub"),
+        ('string s="x";print((s.."1").', 'find("1")', "string.find(string text, int start = 0)", "trim"),
+        ('string s="x";print((true?s:"y").', 'find("1")', "string.find(string text, int start = 0)", "trim"),
+        ('string s="abc";print((true?s:null).', 'find("b")', "string.find(string text, int start = 0)", "sub"),
+        ('string s="abc";print((false?null:s).', 'find("b")', "string.find(string text, int start = 0)", "sub"),
         ("list<int> a=[1];print((true?a:null).", "contains(1)", "list.contains(int value)", "append"),
         ('map<string,int> m={"k":1};print((false?null:m).', 'contains("k")', "map.contains(string key)", "keys"),
         ("list<int> a=[1];print(a.concat(a).", "len()", "list.len()", "append"),
@@ -476,15 +478,15 @@ def check_chained_receivers(client, uri):
         ('map<string,list<int>> m={"k":[1]};print(m["k"].', "len()", "list.len()", "append"),
         ("struct Box{list<int> data;};Box b=Box([1]);print(b.data.", "len()", "list.len()", "append"),
         ('struct P{string tag;};P Mk(){return P("x");}list<int> tag=[];print(Mk().tag.',
-         'find("x")', "string.find(string text)", "trim"),
+         'find("x")', "string.find(string text, int start = 0)", "trim"),
         ("list<int> Make(){return [1];}print(Make().", "len()", "list.len()", "append"),
-        ('print((fn()->string{return "abc";})().', 'find("b")', "string.find(string text)", "trim"),
-        ('string Name(){return "abc";}print((true?Name:null)().', 'find("b")', "string.find(string text)", "trim"),
-        ('string Name(){return "abc";}print((true?Name:Name)().', 'find("b")', "string.find(string text)", "trim"),
+        ('print((fn()->string{return "abc";})().', 'find("b")', "string.find(string text, int start = 0)", "trim"),
+        ('string Name(){return "abc";}print((true?Name:null)().', 'find("b")', "string.find(string text, int start = 0)", "trim"),
+        ('string Name(){return "abc";}print((true?Name:Name)().', 'find("b")', "string.find(string text, int start = 0)", "trim"),
         ('print((fn()->list<int>{return [1];})().', "contains(1)", "list.contains(int value)", "append"),
         ('print((fn()->map<string,int>{return {"k":1};})().', 'contains("k")', "map.contains(string key)", "keys"),
         ("import system;set<int> a=set<int>();print(a.union(a).", "contains(1)", "set.contains(int value)", "add"),
-        ("import math;print(math.fixed(2.0,2).", 'find("1")', "string.find(string text)", "trim"),
+        ("import math;print(math.fixed(2.0,2).", 'find("1")', "string.find(string text, int start = 0)", "trim"),
         ("import system;print(system.utc_parts(0).", "len()", "map.len()", "keys"),
         ("import system;list<int> xs=[1];print(system.set(xs).", "contains(1)", "set.contains(int value)", "union"),
     ):
@@ -509,7 +511,7 @@ def check_indirect_signatures(client, root):
     for before, tail, expected in (
         ("fn(int)->int f=fn(int x)->int{return x;};print(f(", "1));", "int f(int)"),
         ("void F(fn(string,int)->int f){print(f(", '"a",1));}', "int f(string, int)"),
-        ("import labels as p;print(p.Text().find(", '"a"));', "int string.find(string text)"),
+        ("import labels as p;print(p.Text().find(", '"a"));', "int string.find(string text, int start = 0)"),
         ("import labels as p;print(p.IDs().contains(", "1));", "bool list.contains(int value)"),
         ("import labels as p;print((true?p.IDs:null)().contains(", "1));", "bool list.contains(int value)"),
         ("import labels as p;print((true?p.Private:null)().find(", '"a"));', None),

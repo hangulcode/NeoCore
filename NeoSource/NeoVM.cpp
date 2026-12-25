@@ -406,14 +406,99 @@ void CNeoVM::Var_SetStringA(ValueRef d, const std::string& str)
 	d.SetType(VAR_STRING);
 	d->_str = value;
 }
+// 잘못된 UTF-8도 한 바이트씩 세어 sub와 find의 기존 위치 규칙을 유지한다.
+// 이 경우 글자 수와 바이트 수가 같아도 codepoint에서 ASCII로 읽어서는 안 된다.
+void StringInfo::MeasureText()
+{
+	int count = 0;
+	bool valid = true;
+	const u8* bytes = reinterpret_cast<const u8*>(_str.data());
+	const int length = static_cast<int>(_str.size());
+	for (int offset = 0; offset < length; ++count)
+	{
+		u32 point;
+		if (!DecodeUTF8CodePoint(bytes, length, offset, point))
+		{
+			valid = false;
+			++offset;
+		}
+	}
+	_StringLen = count;
+	_validUtf8 = valid;
+}
+
+// 글자 번호와 바이트 위치 중 먼저 도착한 쪽에서 멈춘다. find가 바이트 검색 뒤
+// 글자 번호를 구할 때도 시작 위치까지 읽은 부분을 다시 디코딩하지 않는다.
+void StringInfo::AdvanceTo(int index, int byte)
+{
+	const u8* bytes = reinterpret_cast<const u8*>(_str.data());
+	const int length = static_cast<int>(_str.size());
+	while (_cursorIndex < index && _cursorByte < byte)
+	{
+		u32 point;
+		if (!DecodeUTF8CodePoint(bytes, length, _cursorByte, point)) ++_cursorByte;
+		++_cursorIndex;
+	}
+}
+
+int StringInfo::ByteOffset(int index)
+{
+	assert(index >= 0 && index <= _StringLen);
+	const int length = static_cast<int>(_str.size());
+	if (length == _StringLen) return index;
+	// 유효한 UTF-8은 시작·커서·끝 중 가까운 곳에서 출발한다. 역방향은 연속 바이트를
+	// 건너뛴다. 손상된 입력은 앞에서 한 바이트씩 처리한 결과와 같도록 전진만 허용한다.
+	if (index < _cursorIndex && (!_validUtf8 || index < _cursorIndex - index))
+		_cursorIndex = _cursorByte = 0;
+	else if (_validUtf8 && _StringLen - index < index - _cursorIndex)
+	{
+		_cursorIndex = _StringLen;
+		_cursorByte = length;
+	}
+	while (_cursorIndex > index)
+	{
+		do { --_cursorByte; } while ((static_cast<u8>(_str[_cursorByte]) & 0xC0) == 0x80);
+		--_cursorIndex;
+	}
+	if (_cursorIndex < index) AdvanceTo(index, length);
+	return _cursorByte;
+}
+
+int StringInfo::CodePointAt(int index)
+{
+	if (index < 0 || index >= _StringLen) return -1;
+	// 손상된 바이트를 이미 지나온 커서는 유효한 접두부를 보장하지 않는다.
+	if (!_validUtf8) return utf_string::CodePointAt(_str, index);
+	const int length = static_cast<int>(_str.size());
+	if (length == _StringLen) return static_cast<u8>(_str[index]);
+	int offset = ByteOffset(index);
+	u32 point;
+	if (!DecodeUTF8CodePoint(reinterpret_cast<const u8*>(_str.data()), length, offset, point)) return -1;
+	// 다음 글자의 시작을 기억하면 순차 호출에서 방금 읽은 문자를 다시 해석하지 않는다.
+	_cursorIndex = index + 1;
+	_cursorByte = offset;
+	return static_cast<int>(point);
+}
+
+int StringInfo::Find(const std::string& needle, NS_INT start)
+{
+	if (start > _StringLen) return -1;
+	const int index = start < 0 ? 0 : static_cast<int>(start);
+	if (needle.empty()) return index;
+	const size_t found = _str.find(needle, ByteOffset(index));
+	if (found == std::string::npos) return -1;
+	if (_str.size() == static_cast<size_t>(_StringLen)) return static_cast<int>(found);
+	AdvanceTo(_StringLen, static_cast<int>(found));
+	return _cursorIndex;
+}
+
 StringInfo* CNeoVM::StringConcatAlloc(const char* left, size_t leftSize, int leftChars,
-	const char* right, size_t rightSize, int rightChars)
+	const char* right, size_t rightSize, int rightChars, bool validUtf8)
 {
 	const int chars = CheckedConcatChars(leftSize, leftChars, right, rightSize, rightChars);
 	// 입력을 복사한 임시 문자열 없이 최종 저장소를 채운다. 목적지는 완성 뒤에 해제하여
 	// 자기 자신과의 연결 및 할당 실패에서도 원래 값과 입력의 수명을 보존한다.
 	StringInfo* value = ReceiveString();
-	value->_hash = 0;
 	value->_interned = false;
 	value->_refCount = 0;
 	try
@@ -429,7 +514,7 @@ StringInfo* CNeoVM::StringConcatAlloc(const char* left, size_t leftSize, int lef
 		ReturnString(value);
 		throw;
 	}
-	value->_StringLen = chars >= 0 ? chars : utf_string::UTF8_LENGTH(value->_str);
+	value->ResetText(chars, validUtf8);
 	++m_sAllocStats.strings;
 	++_objectStats.strings.created;
 	return value;
@@ -661,7 +746,6 @@ StringInfo* CNeoVM::StringAlloc(const std::string& str)
 	// 일반 문자열은 임시 문자열 루프를 위해 인터너와 해시 계산을 건너뛴다.
 	// 해시가 필요해지면 VMString::GetHash()가 그때 한 번 채운다.
 	StringInfo* p = ReceiveString();
-	p->_hash = 0;
 	p->_interned = false;
 	p->_refCount = 0;
 
@@ -674,7 +758,7 @@ StringInfo* CNeoVM::StringAlloc(const std::string& str)
 		ReturnString(p);
 		throw;
 	}
-	p->_StringLen = utf_string::UTF8_LENGTH(str);
+	p->ResetText();
 
 	++m_sAllocStats.strings;
 	++_objectStats.strings.created;

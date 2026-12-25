@@ -65,24 +65,19 @@ struct neo_libs
 		assert(pVar.GetType() == VAR_STRING);
 		assert(args == 2 && pN->GetStack(1).GetType() == VAR_INT && pN->GetStack(2).GetType() == VAR_INT);
 
-		int len = pVar->_str->_StringLen;
-		std::string* p = &pVar->_str->_str;
-		int p1 = NeoNarrowInt(pN->GetStack(1)->_int);
-		int p2 = NeoNarrowInt(pN->GetStack(2)->_int);
-
-		// Character offsets are clamped; empty input and non-positive counts
-		// produce an empty string without making a normal boundary an error.
-		p1 = std::max(0, std::min(p1, len));
-		if (p1 == len || p2 <= 0)
+		StringInfo& text = *pVar->_str;
+		const int start = std::max(0, std::min(NeoNarrowInt(pN->GetStack(1)->_int), text._StringLen));
+		const int count = std::min(NeoNarrowInt(pN->GetStack(2)->_int), text._StringLen - start);
+		if (count <= 0)
 		{
 			pN->ReturnValue("");
 			return true;
 		}
 
-		p1 = utf_string::UTF8_OFFSET(*p, 0, p1);
-		p2 = utf_string::UTF8_OFFSET(*p, p1, p2) - p1;
-
-		pN->Var_SetStringA(pN->GetReturnVar(), p->substr(p1, p2));
+		// 개수를 남은 글자 수로 먼저 제한해 끝 위치를 더할 때 넘치지 않게 한다.
+		const int first = text.ByteOffset(start);
+		const int end = text.ByteOffset(start + count);
+		pN->Var_SetStringA(pN->GetReturnVar(), text._str.substr(first, end - first));
 		return true;
 	}
 	static bool Str_len(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -98,21 +93,19 @@ struct neo_libs
         assert(pVar.GetType() == VAR_STRING && args == 1);
         ValueRef index = pN->GetStack(1);
         assert(index.GetType() == VAR_INT);
-        pN->ReturnValue(utf_string::CodePointAt(pVar->_str->_str, NeoNarrowInt(index->_int)));
+        pN->ReturnValue(pVar->_str->CodePointAt(NeoNarrowInt(index->_int)));
         return true;
     }
 	static bool Str_find(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(pVar.GetType() == VAR_STRING);
-		assert(args == 1);
-
-		std::string* p = &pVar->_str->_str;
+		assert(args == 1 || args == 2);
 		ValueRef needle = pN->GetStack(1);
 		assert(needle.GetType() == VAR_STRING || needle.GetType() == VAR_NONE);
 		if (needle.GetType() == VAR_NONE) return pN->NullArgumentError("string.find", "text");
-		const size_t found = p->find(needle->_str->_str);
-		int iFind = found == std::string::npos ? -1 : utf_string::UTF8_INDEX2OFFSET(*p, (int)found);
-		pN->ReturnValue((int)iFind);
+		// 기존 이미지에는 시작 인자 없이 기록된 호출이 있다. 새 소스는 기본값 0도 전달한다.
+		const NS_INT start = args == 2 ? pN->GetStack(2)->_int : 0;
+		pN->ReturnValue(pVar->_str->Find(needle->_str->_str, start));
 		return true;
 	}
 	static bool Str_upper(CNeoVMWorker* pN, ValueRef pVar, short args)

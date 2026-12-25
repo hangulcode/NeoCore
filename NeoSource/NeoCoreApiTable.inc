@@ -16,7 +16,7 @@ NEOCORE_API("", "void print(scalar value, scalar secondValue?)", ApiCustom, &neo
 NEOCORE_API("string", "int len()", ApiNone, &neo_libs::Str_len, "Counts Unicode code points, including embedded zeros.")
 NEOCORE_API("string", "string sub(int start, int count = 2147483647)", ApiNone, &neo_libs::Str_sub, "Returns up to count Unicode code points from a zero-based start.\nThe start is clamped to the string. Omit count to read to the end.")
 NEOCORE_API("string", "int codepoint(int index = 0)", ApiNone, &neo_libs::Str_codepoint, "Returns the Unicode code point at a zero-based index, or -1 if unavailable.")
-NEOCORE_API("string", "int find(string text)", ApiNone, &neo_libs::Str_find, "Returns the first zero-based character index of the text, or -1 if absent.")
+NEOCORE_API("string", "int find(string text, int start = 0)", ApiNone, &neo_libs::Str_find, "Finds text at or after start and returns its zero-based code point index in the original string, or -1.\nA negative start means zero. An empty text matches at start through the end of the string.")
 NEOCORE_API("string", "string upper()", ApiNone, &neo_libs::Str_upper, "Converts ASCII letters to uppercase and preserves all other characters.")
 NEOCORE_API("string", "string lower()", ApiNone, &neo_libs::Str_lower, "Converts ASCII letters to lowercase and preserves all other characters.")
 NEOCORE_API("string", "string trim()", ApiNone, &neo_libs::Str_trim, "Removes whitespace from both ends.")
