@@ -303,6 +303,41 @@ static void Compare(StaticEditorDocument& doc, std::size_t pos, bool signature =
     }
 }
 
+static void UnresolvedMembers()
+{
+    const std::string start = "import math; enum Mode{A,B}; struct P{string name;}; P Mk(){return P(\"p\");}"
+        "void F(){P p=Mk(); list<P> lp=[p]; string tag=\"t\"; list<int> name=[]; ";
+    // 없는 필드를 같은 이름의 지역 변수, 모듈 또는 열거형으로 해석하지 않는다.
+    for (const std::string expr : {"Mk()", "lp[0]", "(p)", "missing()", "p"})
+    {
+        const auto prefix = start + expr + ".";
+        for (const std::string field : {"tag", "math", "Mode"})
+        {
+            const auto result = Query(prefix + field + ".");
+            Check(result.candidates.empty() && !result.receivers.count(result.words.size()),
+                "unknown member: " + expr + "." + field);
+        }
+        Check(Query(prefix + "tag.sub(1, ", true).signature.name.empty(), "unknown string field: " + expr);
+        Check(Query(prefix + "math.pow(1, ", true).signature.name.empty(), "unknown module field: " + expr);
+    }
+    Check(!Detail(Query(start + "tag."), "sub").empty() && !Detail(Query(start + "math."), "pow").empty() &&
+        !Detail(Query(start + "Mode."), "A").empty(), "standalone names");
+    const auto field = Query(start + "Mk().name.");
+    Check(!Detail(field, "sub").empty() && Detail(field, "append").empty(), "field type takes precedence");
+
+    // 편집 중에 독립된 이름과 필드 사이를 오갈 때 후보를 다시 판정한다.
+    StaticEditorDocument doc;
+    StaticEditorContext c;
+    doc.Open(start + "tag.", 1);
+    Check(doc.Analyze(doc.Text().size(), false, c) && !Detail(c, "sub").empty(), "initial variable");
+    Check(doc.Change(start.size(), start.size(), "Mk().", 2) &&
+        doc.Analyze(doc.Text().size(), false, c) && c.candidates.empty(), "variable becomes a missing field");
+    Check(doc.Change(doc.Text().size(), doc.Text().size(), "su", 3), "partial name");
+    Compare(doc, doc.Text().size());
+    Check(doc.Change(start.size(), start.size() + 5, "", 4) &&
+        doc.Analyze(doc.Text().size(), false, c) && !Detail(c, "sub").empty(), "restore variable");
+}
+
 static void IncompleteControlHeaders()
 {
     const std::string start = "void F(list<string> ls, map<string,int> m){\n";
@@ -505,7 +540,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

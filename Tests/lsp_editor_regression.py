@@ -418,6 +418,19 @@ def check_chained_receivers(client, uri):
         items = at_offset(client, uri, "completion", source, len(before))["items"]
         assert "len" in {item["label"] for item in items}, (source, items)
 
+    # 필드 타입을 모를 때 앞의 호출이나 첨자를 떼고 다른 이름의 도움말을 보여 주면 안 된다.
+    start = ('import math;struct P{int hp;};P Mk(){return P(1);}'
+             'void F(){P p=Mk();list<P> lp=[p];string tag="t";print(')
+    for expr in ("Mk()", "lp[0]", "(p)", "missing()", "p"):
+        for field, method in (("tag", "sub"), ("math", "pow")):
+            prefix = start + expr + "." + field + "."
+            source = prefix + method + "(1,2));}"
+            change_source(client, uri, source)
+            for offset in (len(prefix), len(prefix) + 1):
+                assert not at_offset(client, uri, "completion", source, offset)["items"], source
+            assert at_offset(client, uri, "hover", source, len(prefix) + 1) is None, source
+            assert at_offset(client, uri, "signatureHelp", source, source.index("1,2") + 2) is None, source
+
     for prefix, call, expected, present in (
         ('string s="x";print((s.."1").', 'find("1")', "string.find(string text)", "trim"),
         ('string s="x";print((true?s:"y").', 'find("1")', "string.find(string text)", "trim"),
@@ -430,6 +443,8 @@ def check_chained_receivers(client, uri):
         ("list<list<int>> rows=[[1]];print(rows[0].", "contains(1)", "list.contains(int value)", "append"),
         ('map<string,list<int>> m={"k":[1]};print(m["k"].', "len()", "list.len()", "append"),
         ("struct Box{list<int> data;};Box b=Box([1]);print(b.data.", "len()", "list.len()", "append"),
+        ('struct P{string tag;};P Mk(){return P("x");}list<int> tag=[];print(Mk().tag.',
+         'find("x")', "string.find(string text)", "trim"),
         ("list<int> Make(){return [1];}print(Make().", "len()", "list.len()", "append"),
         ('print((fn()->string{return "abc";})().', 'find("b")', "string.find(string text)", "trim"),
         ('string Name(){return "abc";}print((true?Name:null)().', 'find("b")', "string.find(string text)", "trim"),

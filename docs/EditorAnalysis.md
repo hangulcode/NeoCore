@@ -50,6 +50,10 @@ optional imported function results still work.
   established at the cursor. An unknown inner call hides the outer signature.
   Comments suppress results. Strings suppress completion while preserving
   the enclosing call for signature help.
+- In `Make().tag.` and `rows[0].tag.`, the editor looks up `tag` on the
+  preceding value. If that field is unknown, a local variable, module or
+  enum named `tag` cannot supply completion, hover text or a call signature.
+  A known field uses its declared type even when a local shares its name.
 - When both branch types are known, a conditional receiver uses the
   [compiler's result type rules](StaticTyping.md#control-flow). With a
   `string` variable `s`, both `(ready ? s : null).` and `(ready ? null : s).`

@@ -68,6 +68,8 @@ static std::string OwnerBefore(const std::vector<std::string>& words, std::size_
 {
     std::size_t begin = end;
     while (begin >= 2 && words[begin - 1] == "." && Identifier(words[begin - 2])) begin -= 2;
+    // Mk().tag.처럼 이름 앞에 점이 남으면 tag는 앞 식의 멤버다. 독립된 이름으로 다시 찾지 않는다.
+    if (begin && words[begin - 1] == ".") return {};
     std::string owner;
     for (std::size_t i = begin; i + 1 < end; ++i) owner += words[i];
     return owner;
