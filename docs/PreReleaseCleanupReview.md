@@ -28,4 +28,4 @@ NeoCore has not been released. Scripts can be recompiled when the bytecode forma
 - Release suites pass on Windows x86/x64 and Ubuntu x64; run targeted debug regressions.
 - Document any binary-size, memory, or runtime performance change before removing optimizations.
 
-References: `docs/ScriptStabilityFindings.md` (NC-013, NC-028, NC-045, NC-048, NC-051, NC-059); commits `fd2d312`, `dd7061e`, `30aba93`, `d87e23f`.
+References: `docs/ScriptStabilityFindings.md` at revision `a0579bd` (NC-013, NC-028, NC-045, NC-048, NC-051, NC-059); commits `fd2d312`, `dd7061e`, `30aba93`, `d87e23f`.
