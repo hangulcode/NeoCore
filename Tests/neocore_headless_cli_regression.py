@@ -24,6 +24,44 @@ def run(*arguments):
     return subprocess.run([str(console), *map(str, arguments)], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
 
 
+def check_output_failure(root):
+    # Linux에서는 디스크가 가득 찬 경우를, 다른 환경에서는 쓰기가 금지된 표준 출력을 재현한다.
+    source = root / "output.nc"
+    sink = pathlib.Path("/dev/full")
+    if sink.is_char_device():
+        output = sink.open("wb", buffering=0)
+    else:
+        sink = root / "readonly.log"
+        sink.touch()
+        output = sink.open("rb")
+
+    with output:
+        def redirected(*args):
+            return subprocess.run([console, *args], stdout=output, stderr=subprocess.PIPE, timeout=20)
+
+        # 종료할 때 처음 쓰는 짧은 출력과 실행 도중 버퍼를 넘긴 긴 출력을 모두 확인한다.
+        for lines in (1, 2500):
+            source.write_text(f"for(int i in 0,{lines}){{print(i);}}", encoding="utf-8")
+            for flags in ([], ["--flush"]):
+                result = redirected("--file", source, *flags)
+                require(result.returncode == 1 and result.stderr.splitlines() == [b"cannot write standard output"],
+                        f"failed script output ({lines} lines, {flags}): {result}")
+        for args in (["--check", source], ["--list"]):
+            result = redirected(*args)
+            require(result.returncode == 1 and result.stderr.splitlines() == [b"cannot write standard output"],
+                    f"failed console output: {result}")
+
+        # 이미 실패한 명령의 종료 코드와 구체적인 원인을 보존한다.
+        result = redirected("--emit-backend", source)
+        require(result.returncode == 1 and result.stderr.splitlines() == [b"cannot write backend output"],
+                f"backend write error: {result}")
+        require(redirected("--invalid-option").returncode == 2, "preserve usage error status")
+        source.write_text('print("before");int zero=0;print(1/zero);', encoding="utf-8")
+        result = redirected("--file", source, "--flush")
+        require(result.returncode == 1 and b"division by zero" in result.stderr and
+                b"cannot write standard output" not in result.stderr, f"preserve script error: {result}")
+
+
 def lsp(schema, path, text, implementation=None, query=None):
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
@@ -138,6 +176,7 @@ print("HEADLESS_OK");
 
 with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     root = pathlib.Path(temporary)
+    check_output_failure(root)
     schema = root / "host.json"
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)

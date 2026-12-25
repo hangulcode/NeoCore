@@ -118,6 +118,13 @@ neocore --pooltrim-check
 
 `--flush` makes script `print` output visible immediately in a redirected file or pipe.
 By default the console uses normal stream buffering.
+Before reporting success, the console flushes standard output and checks
+for earlier write failures. For example, if a redirected file runs out of
+space, `--file` and `--check` report `cannot write standard output` on
+standard error and exit with code 1. The check runs when the command ends,
+even with `--flush`. A failed command keeps its own diagnostic and exit code.
+`--emit-backend` retains its specific write error. LSP and DAP handle
+their own protocol streams.
 `--asm` prints the compiled bytecode diagnostics. For `--file` and `--run`,
 `--stats` prints an `[OBJECTS]` row for each object kind created in the VM
 before teardown. Each row shows created, destroyed, pending and outstanding

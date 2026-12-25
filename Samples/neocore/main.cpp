@@ -636,6 +636,38 @@ static int RunMenu(const ConsoleSettings& settings, const std::string& sampleDir
     }
 }
 
+static int RunConsoleCommand(const std::vector<std::string>& positional,
+    const ConsoleSettings& settings, const std::string& sampleDirectory)
+{
+    if (positional.empty()) return RunMenu(settings, sampleDirectory);
+    const std::string& mode = positional[0];
+    if (positional.size() == 1)
+    {
+        if (mode == "--help" || mode == "-h") return Usage(0);
+        if (mode == "--list") { PrintSamples(); return 0; }
+        if (mode == "--smoke" || mode == "--run-all") return RunSmoke(settings, sampleDirectory);
+        if (mode == "--debug-smoke") return RunDebugSmoke(settings, sampleDirectory);
+        if (mode == "--compiler-error-regression") return RunCompilerErrorRegression(settings.debug);
+        if (mode == "--bench") return RunBenchmarks(settings.debug);
+        if (mode == "--bench-check") return RunBenchmarkChecks(settings.debug);
+        if (mode == "--pooltrim") return RunPoolTrim(settings.debug);
+        if (mode == "--pooltrim-check") return RunPoolTrimChecks(settings.debug);
+        if (mode == "--v2smoke")
+        {
+            std::fprintf(stderr, "%s is not yet ported to NeoCore; the legacy NeoScript VM/debugger/language-service checks do not validate .nc.\n", mode.c_str());
+            return 2;
+        }
+    }
+    if (positional.size() != 2 || !ValidMode(mode)) return Usage();
+    std::string argument = positional[1];
+    if (mode == "--run")
+    {
+        const SampleEntry* sample = FindSample(argument);
+        if (sample) argument = sample->name;
+    }
+    return Execute(mode, argument, settings, sampleDirectory);
+}
+
 static int ConsoleMain(const std::vector<std::string>& arguments)
 {
     ConsoleSettings settings;
@@ -695,39 +727,30 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
     { std::fprintf(stderr, "--warn-unused requires --check <file.nc>\n"); return 2; }
     // 명시한 경로가 잘못되어도 자동 탐색으로 다른 샘플을 실행하지 않는다.
     if (sampleDirectory.empty()) sampleDirectory = FindSamples(arguments[0]);
-    if (positional.empty()) return RunMenu(settings, sampleDirectory);
-    const std::string& mode = positional[0];
+    // 표준 출력을 통신에 쓰는 어댑터와 언어 서버는 각 프로토콜에서 출력을 관리한다.
     if (positional.size() == 1)
     {
-        if (mode == "--help" || mode == "-h") return Usage(0);
-        if (mode == "--list") { PrintSamples(); return 0; }
-        if (mode == "--smoke" || mode == "--run-all") return RunSmoke(settings, sampleDirectory);
-        if (mode == "--debug-smoke") return RunDebugSmoke(settings, sampleDirectory);
-        if (mode == "--compiler-error-regression") return RunCompilerErrorRegression(settings.debug);
-        if (mode == "--bench") return RunBenchmarks(settings.debug);
-        if (mode == "--bench-check") return RunBenchmarkChecks(settings.debug);
-        if (mode == "--pooltrim") return RunPoolTrim(settings.debug);
-        if (mode == "--pooltrim-check") return RunPoolTrimChecks(settings.debug);
+        const std::string& mode = positional[0];
         if (mode == "--dap")
         {
             if (!settings.hostSchema.empty()) { std::fprintf(stderr, "--host is supported by --check, --file, --emit-backend and --lsp; DAP host loading is not implemented\n"); return 2; }
             return RunNeoCoreDebugAdapter();
         }
         if (mode == "--lsp") return RunNeoCoreLanguageServer(settings.hostSchema, settings.hostImplementation, settings.resourceRoot, settings.diagnosticLimit);
-        if (mode == "--v2smoke")
-        {
-            std::fprintf(stderr, "%s is not yet ported to NeoCore; the legacy NeoScript VM/debugger/language-service checks do not validate .nc.\n", mode.c_str());
-            return 2;
-        }
     }
-    if (positional.size() != 2 || !ValidMode(mode)) return Usage();
-    std::string argument = positional[1];
-    if (mode == "--run")
+
+    const int status = RunConsoleCommand(positional, settings, sampleDirectory);
+    if (status != 0) return status;
+
+    // print는 cout, 검사 결과와 통계는 stdout에 쓴다. 마지막 버퍼를 비울 때 생기는 오류와
+    // 실행 중 이미 실패한 쓰기를 모두 확인하되 기존 명령의 오류는 덮어쓰지 않는다.
+    std::cout.flush();
+    if (std::fflush(stdout) != 0 || std::ferror(stdout) || !std::cout)
     {
-        const SampleEntry* sample = FindSample(argument);
-        if (sample) argument = sample->name;
+        std::fprintf(stderr, "cannot write standard output\n");
+        return 1;
     }
-    return Execute(mode, argument, settings, sampleDirectory);
+    return 0;
 }
 
 #ifdef _WIN32

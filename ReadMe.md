@@ -159,6 +159,8 @@ into one static library. Include `NeoCore.h` and do not also link the inherited
 program until it finishes or fails, with no limit on resumes after `sleep`.
 Sample runs allow up to 30,000 resumes per sample. `--emit-backend <file>`
 prints the lowered statement skeleton for diagnostics.
+If writing or flushing standard output fails, a successful console command
+[reports the error and exits with code 1](docs/SampleMigration.md).
 Execution omits debug metadata unless `--debug` comes first, for example
 `neocore --debug --file source.nc`; run timed benchmarks without it. The
 [console feature matrix](docs/SampleMigration.md) lists smoke tests and remaining
