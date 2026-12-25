@@ -283,7 +283,7 @@ class RuntimeImpl final : public IRuntime
     friend class DebuggerImpl;
     friend struct NeoCoreBackend::ValueAccess;
     friend bool NeoCoreBackend::BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-        const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle);
+        const NeoCore::StaticCompileResult& checked, const NeoCore::ModuleBundle& bundle);
     friend bool NeoCoreBackend::ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, NeoCore::StaticCompileResult& checked,
         std::string& error);
 public:
@@ -1493,30 +1493,41 @@ void ReadVector(const NeoScript::CallContext& context, std::size_t index, float 
     Argument(context, index).CopyVectorComponents(out);
 }
 
-// 디버거의 전역 보기는 정지한 프레임의 파일에 선언된 전역만 보여 준다. 파일 번호마다 그 파일의 전역 슬롯 목록을 만든다.
-// 선언 줄은 합친 소스의 줄이므로 묶음의 줄 표로 파일을 찾는다.
-static bool BindDebugGlobals(NeoScript::CNeoVMProgram& program, const std::vector<std::string>& sourceNames,
+// 원본에 없는 임시 슬롯은 변수 수에 포함하지 않는다. 전역은 파일별로 한 번 색인해 두면
+// 정지할 때마다 모든 전역을 순회하지 않고도 지역 변수에 가려진 수와 생략한 수를 계산할 수 있다.
+static bool BindDebugVariables(NeoScript::CNeoVMProgram& program, const NeoCore::StaticCompileResult& checked,
     const NeoCore::ModuleBundle& bundle)
 {
-    if (program.debugGlobalDeclarationLines.empty()) return true;
-    std::unique_ptr<NeoScript::DebugModuleGlobals> globals(new NeoScript::DebugModuleGlobals);
-    globals->slots.resize(sourceNames.size());
-    std::unordered_map<std::string, std::size_t> files;
-    for (std::size_t i = 0; i < sourceNames.size(); ++i) files.emplace(sourceNames[i], i);
-    for (const auto& declaration : program.debugGlobalDeclarationLines)
+    std::unique_ptr<NeoScript::DebugSourceVariables> vars(new NeoScript::DebugSourceVariables);
+    for (const auto& symbol : checked.debugSymbols)
     {
-        const int line = declaration.second;
-        if (line <= 0 || static_cast<std::size_t>(line) > bundle.lines.size()) return false;
-        const auto file = files.find(bundle.lines[line - 1].sourceName.str());
-        if (file == files.end()) return false;
-        globals->slots[file->second].push_back(declaration.first);
+        const auto original = bundle.symbolNames.find(symbol.name);
+        vars->names.emplace(symbol.backendName, original == bundle.symbolNames.end() ? symbol.name : original->second);
     }
-    program.debugModuleGlobals = std::move(globals);
+    if (!program.debugGlobalDeclarationLines.empty())
+    {
+        vars->modules.resize(bundle.sourceFiles.size());
+        std::unordered_map<std::string, std::size_t> files;
+        for (std::size_t i = 0; i < bundle.sourceFiles.size(); ++i) files.emplace(bundle.sourceFiles[i], i);
+        for (const auto& declaration : program.debugGlobalDeclarationLines)
+        {
+            const int line = declaration.second;
+            if (line <= 0 || static_cast<std::size_t>(line) > bundle.lines.size()) return false;
+            const auto file = files.find(bundle.lines[line - 1].sourceName.str());
+            if (file == files.end()) return false;
+            const auto name = vars->names.find(program.debugGlobalNames.at(declaration.first));
+            if (name == vars->names.end()) continue;
+            auto& module = vars->modules[file->second];
+            if (module.names.insert(name->second).second)
+                module.slots.push_back(declaration.first);
+        }
+    }
+    program.debugSourceVariables = std::move(vars);
     return true;
 }
 
 bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-    const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle)
+    const NeoCore::StaticCompileResult& checked, const NeoCore::ModuleBundle& bundle)
 {
     // NeoCore가 CreateRuntime으로 만든 구현에만 연결하는 내부 브리지다.
     NeoScript::RuntimeImpl& impl = static_cast<NeoScript::RuntimeImpl&>(runtime);
@@ -1528,8 +1539,8 @@ bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle pro
             inUse = true;
     });
     if (inUse) return false;
-    if (!BindDebugGlobals(*record->program, sourceNames, bundle)) return false;
-    record->sourceNames = std::make_shared<const std::vector<std::string>>(sourceNames);
+    if (!BindDebugVariables(*record->program, checked, bundle)) return false;
+    record->sourceNames = std::make_shared<const std::vector<std::string>>(bundle.sourceFiles);
     return true;
 }
 

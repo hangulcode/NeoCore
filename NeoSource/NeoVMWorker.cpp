@@ -6,6 +6,7 @@
 #include <thread>
 #include <chrono>
 #include <unordered_map>
+#include <unordered_set>
 #include "NeoVMInternal.h"
 #include "NeoVMWorker.h"
 #include "NeoArchive.h"
@@ -1639,6 +1640,7 @@ bool CNeoVMWorker::DebugIsPaused()
 {
 	return GetExecutionState() == NeoExecutionState::SuspendedDebugger;
 }
+static const int NEO_DEBUG_MAX_NODES = 1024;
 static const int NEO_DEBUG_MAX_COLLECTION_DEPTH = 4;
 static const int NEO_DEBUG_MAX_COLLECTION_ITEMS = 64;
 
@@ -1646,9 +1648,22 @@ struct NeoDebugSnapshotBudget
 {
     explicit NeoDebugSnapshotBudget(const CNeoVMProgram& owner) : program(owner) {}
     const CNeoVMProgram& program;
-    int nodes = 1024;
+    int nodes = NEO_DEBUG_MAX_NODES;
     // 이름은 선언을 찾는 키다. 값과 맵 키를 잘라도 변수와 캡처 이름은 보존한다.
     size_t bytes = 64 * 1024;
+    bool shortNodes = false, shortText = false;
+
+    // 원소 64개 제한과 프레임의 남은 칸 부족을 구분한다. 후자에만 다른 변수의 여유분을 배분한다.
+    void FinishChildren(NeoDebugVariable& out, std::size_t count, const char* unit = " items")
+    {
+        if (out.children.size() >= count) return;
+        if (out.children.size() < NEO_DEBUG_MAX_COLLECTION_ITEMS) shortNodes = true;
+        NeoDebugVariable more;
+        more.name = "...";
+        more.type = "omitted";
+        more.value = std::to_string(count - out.children.size()) + " more" + unit;
+        out.children.push_back(std::move(more));
+    }
     // 더 얕은 경로에서는 이전에 깊이 제한으로 보이지 않던 자식을 펼칠 수 있다.
     std::unordered_map<const void*, int> expandedDepth;
     // 캡처 순번은 슬롯 번호와 다르다. 이미지 로더가 복원한 함수별 지역 슬롯에서 이름을 찾는다.
@@ -1668,6 +1683,7 @@ struct NeoDebugSnapshotBudget
     }
     std::string Text(const std::string& value, bool* truncated = nullptr)
     {
+        if (bytes < std::min<size_t>(value.size(), 4096)) shortText = true;
         const size_t count = utf_string::UTF8PrefixBytes(value, std::min<size_t>(bytes, 4096));
         bytes -= count;
         std::string text(value.data(), count);
@@ -1682,6 +1698,7 @@ static void NeoDebugVector(ValueRef value, NeoDebugVariable& out, NeoDebugSnapsh
     const int count = value.VectorComponentCount();
     out.type = "Vector" + std::to_string(count);
     const bool components = expand && budget.nodes >= count;
+    if (expand && !components) budget.shortNodes = true;
     if (components)
     {
         out.children.resize(count);
@@ -1696,15 +1713,26 @@ static void NeoDebugVector(ValueRef value, NeoDebugVariable& out, NeoDebugSnapsh
     });
 }
 
+// 별칭과 깊이를 검사하기 전에 저장 셀을 벗긴다. 원소 하나인 사용자 리스트는 그대로 둔다.
+static ValueRef NeoDebugValue(ValueRef raw)
+{
+    return raw && raw.GetType() == VAR_LIST && raw->_lst && raw->_lst->IsCell()
+        ? raw->_lst->GetValue(0) : raw;
+}
+
 static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget,
     int collectionDepth = 0, bool capture = false)
 {
-    if (!raw || budget.nodes <= 0) { out.type = "unavailable"; out.value = "<snapshot limit>"; return; }
-    // 별칭과 깊이를 검사하기 전에 저장 셀을 벗긴다. 원소 하나인 사용자 리스트는 그대로 둔다.
-    ValueRef pVar = raw.GetType() == VAR_LIST && raw->_lst && raw->_lst->IsCell()
-        ? raw->_lst->GetValue(0) : raw;
+    if (!raw || budget.nodes <= 0)
+    {
+        if (raw) budget.shortNodes = true;
+        out.type = "unavailable";
+        out.value = "<snapshot limit>";
+        return;
+    }
+    ValueRef pVar = NeoDebugValue(raw);
     --budget.nodes;
-    const bool canExpand = budget.nodes > 0 && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH;
+    const bool canExpand = collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH;
     bool shared = false;
     if (pVar.GetType() == VAR_LIST || pVar.GetType() == VAR_MAP || pVar.GetType() == VAR_SET ||
         pVar.GetType() == VAR_ARRAY || pVar.GetType() == VAR_CLOSURE)
@@ -1715,7 +1743,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
             pVar.GetType() == VAR_ARRAY ? static_cast<void*>(pVar->_array) : static_cast<void*>(pVar->_closure);
         const auto previous = budget.expandedDepth.find(identity);
         shared = previous != budget.expandedDepth.end() && previous->second <= collectionDepth;
-        if (canExpand && !shared) budget.expandedDepth[identity] = collectionDepth;
+        if (canExpand && !shared && budget.nodes > 0) budget.expandedDepth[identity] = collectionDepth;
     }
     const bool expand = canExpand && !shared;
 	char buf[128];
@@ -1772,7 +1800,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 		if (array != nullptr && expand)
 		{
 			const int childCount = count < NEO_DEBUG_MAX_COLLECTION_ITEMS ? count : NEO_DEBUG_MAX_COLLECTION_ITEMS;
-			out.children.reserve(childCount + (count > childCount ? 1 : 0));
+			out.children.reserve(std::min(childCount, budget.nodes) + (count > childCount ? 1 : 0));
 			for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 			{
 				NeoDebugVariable child;
@@ -1810,14 +1838,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				}
 				out.children.push_back(std::move(child));
 			}
-			if (out.children.size() < static_cast<std::size_t>(count))
-			{
-				NeoDebugVariable more;
-				more.name = "...";
-				more.type = "omitted";
-				more.value = std::to_string(count - out.children.size()) + " more items";
-				out.children.push_back(std::move(more));
-			}
+			budget.FinishChildren(out, count);
 		}
 		break;
 	}
@@ -1830,7 +1851,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 			if (map != nullptr && expand)
 			{
 				const int childCount = count < NEO_DEBUG_MAX_COLLECTION_ITEMS ? count : NEO_DEBUG_MAX_COLLECTION_ITEMS;
-				out.children.reserve(childCount + (count > childCount ? 1 : 0));
+				out.children.reserve(std::min(childCount, budget.nodes) + (count > childCount ? 1 : 0));
 				CollectionIterator iterator = map->FirstNode();
 				for (int i = 0; i < childCount && budget.nodes > 0 && iterator._pTableNode != nullptr; ++i)
 				{
@@ -1853,14 +1874,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 					out.children.push_back(std::move(child));
 					map->NextNode(iterator);
 				}
-				if (out.children.size() < static_cast<std::size_t>(count))
-				{
-					NeoDebugVariable more;
-					more.name = "...";
-					more.type = "omitted";
-					more.value = std::to_string(count - out.children.size()) + " more items";
-					out.children.push_back(std::move(more));
-				}
+				budget.FinishChildren(out, count);
 			}
 		}
 		out.value = buf;
@@ -1877,7 +1891,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 			if (count && expand)
 			{
 				const int childCount = count < NEO_DEBUG_MAX_COLLECTION_ITEMS ? count : NEO_DEBUG_MAX_COLLECTION_ITEMS;
-				out.children.reserve(childCount + (count > childCount ? 1 : 0));
+				out.children.reserve(std::min(childCount, budget.nodes) + (count > childCount ? 1 : 0));
 				CollectionIterator iterator{};
 				if (set) iterator = set->FirstNode();
 				for (int i = 0; i < childCount && budget.nodes > 0; ++i)
@@ -1893,14 +1907,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 					NeoDebugFormatValue(pChildValue, child, budget, collectionDepth + 1);
 					out.children.push_back(std::move(child));
 				}
-				if (out.children.size() < static_cast<std::size_t>(count))
-				{
-					NeoDebugVariable more;
-					more.name = "...";
-					more.type = "omitted";
-					more.value = std::to_string(count - out.children.size()) + " more items";
-					out.children.push_back(std::move(more));
-				}
+				budget.FinishChildren(out, count);
 			}
 		}
 		out.value = buf;
@@ -1926,11 +1933,11 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 		}
 		snprintf(buf, sizeof(buf), "#%d", pVar->_closure->_funIndex);
 		out.value = buf;
-		if (!shared && collectionDepth < NEO_DEBUG_MAX_COLLECTION_DEPTH)
+		if (expand)
 		{
 			const size_t captureCount = pVar->_closure->CaptureCount();
 			const int childCount = (int)std::min<size_t>(captureCount, NEO_DEBUG_MAX_COLLECTION_ITEMS);
-			out.children.reserve(childCount + (captureCount > (size_t)childCount ? 1 : 0));
+			out.children.reserve(std::min(childCount, budget.nodes) + (captureCount > (size_t)childCount ? 1 : 0));
 			for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 			{
 				NeoDebugVariable child;
@@ -1938,14 +1945,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				NeoDebugFormatValue(pVar->_closure->DebugCapture(i), child, budget, collectionDepth + 1, true);
 				out.children.push_back(std::move(child));
 			}
-			if (out.children.size() < captureCount)
-			{
-				NeoDebugVariable more;
-				more.name = "...";
-				more.type = "omitted";
-				more.value = std::to_string(captureCount - out.children.size()) + " more captures";
-				out.children.push_back(std::move(more));
-			}
+			budget.FinishChildren(out, captureCount, " captures");
 		}
 		break;
 	default:
@@ -2039,91 +2039,188 @@ void CNeoVMWorker::DebugGetFrameVariables(int frameId, std::vector<NeoDebugVaria
 
 	ReadFrameVariables(frames[frameId], vars);
 }
+// 스냅샷을 만드는 동안에만 원본 슬롯을 참조한다. 예외로 프레임을 해제하기 전에
+// 모든 값과 자식을 복사하며 저장된 스냅샷에는 VM 포인터가 남지 않는다.
+static void NeoDebugFormatRoots(std::vector<NeoDebugVariable>& vars, const std::vector<ValueRef>& values,
+    NeoDebugSnapshotBudget& budget)
+{
+    struct Expansion
+    {
+        std::size_t index;
+        int nodes;
+        std::size_t bytes;
+        bool shortNodes, shortText;
+    };
+    std::vector<Expansion> pending;
+    for (std::size_t i = 0; i < values.size(); ++i)
+    {
+        const VAR_TYPE type = NeoDebugValue(values[i]).GetType();
+        if (type == VAR_LIST || type == VAR_MAP || type == VAR_SET || type == VAR_ARRAY ||
+            type == VAR_CLOSURE || type == VAR_VEC || type == VAR_VEC3 || type == VAR_VEC4)
+            pending.push_back({i, 0, 0, false, false});
+        else NeoDebugFormatValue(values[i], vars[i], budget);
+    }
+
+    // 루트 한 칸씩을 먼저 확보하고 나머지를 나눈다. 값 노드와 문자열 바이트는 따로 계산한다.
+    int nodes = budget.nodes - static_cast<int>(pending.size());
+    std::size_t bytes = budget.bytes;
+    int needNodes = 0, needText = 0;
+    int remaining = static_cast<int>(pending.size());
+    for (auto& entry : pending)
+    {
+        budget.nodes = entry.nodes = 1 + nodes / remaining;
+        budget.bytes = entry.bytes = bytes / remaining;
+        budget.shortNodes = budget.shortText = false;
+        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget);
+        entry.nodes -= budget.nodes;
+        entry.bytes -= budget.bytes;
+        nodes -= entry.nodes - 1;
+        bytes -= entry.bytes;
+        entry.shortNodes = budget.shortNodes;
+        entry.shortText = budget.shortText;
+        if (entry.shortNodes) ++needNodes;
+        if (entry.shortText) ++needText;
+        --remaining;
+    }
+
+    // 뒤의 작은 목록이나 별칭이 쓰지 않은 몫은 앞에서 잘린 값에 돌려준다.
+    // 같은 순서로 다시 펼쳐야 별칭과 순환 참조의 [shared] 판정도 일관된다.
+    if ((!nodes || !needNodes) && (!bytes || !needText)) return;
+    // 처음에는 노드가 먼저 부족했어도 추가로 읽는 자식에 문자열이 있을 수 있다.
+    if (nodes && needNodes)
+    {
+        for (auto& entry : pending)
+            if (entry.shortNodes && !entry.shortText) { entry.shortText = true; ++needText; }
+    }
+    budget.expandedDepth.clear();
+    for (const auto& entry : pending)
+    {
+        const int extraNodes = entry.shortNodes ? nodes / needNodes : 0;
+        const std::size_t extraBytes = entry.shortText ? bytes / needText : 0;
+        if (entry.shortNodes) --needNodes;
+        if (entry.shortText) --needText;
+        budget.nodes = entry.nodes + extraNodes;
+        budget.bytes = entry.bytes + extraBytes;
+        nodes -= extraNodes;
+        bytes -= extraBytes;
+        vars[entry.index].children.clear();
+        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget);
+        nodes += budget.nodes;
+        bytes += budget.bytes;
+    }
+}
+
 void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars)
 {
-	if (m_pVarStack_Base == nullptr) return;
-	NeoDebugSnapshotBudget budget(*_pProgram);
-	const int total = 1 + frame.argsCount + frame.localCount + frame.tempCount;
-	const SFunctionTable* layout = frame.functionId >= 0 && frame.functionId < (int)Functions().size()
-		? &Functions()[frame.functionId] : nullptr;
-	auto append = [&](int slot, const std::string& name) {
-		NeoDebugVariable var;
-		if (slot < 0)
-		{
-			if (!_pProgram->IsGlobalVariable(slot)) return;
-			var.stackIndex = slot;
-			var.scope = NeoCore::DebugVariableScope::Global;
-			var.name = name;
-			NeoDebugFormatValue(ValueRef(ConstantOrigin() + _pProgram->GlobalCell(slot), _pProgram->GlobalDeclaration(slot)), var, budget);
-		}
-		else
-		{
-			if (slot >= total) return;
-			const int index = frame.stackBase + (layout ? layout->cells[slot] : slot);
-			if (index < 0 || index >= (int)m_pVarStack_Base->size()) return;
-			var.stackIndex = index;
-			var.scope = slot > 0 && slot <= frame.argsCount ? NeoCore::DebugVariableScope::Argument : NeoCore::DebugVariableScope::Local;
-			var.name = name;
-			const VAR_TYPE type = layout ? layout->Declaration(slot) : VAR_NONE;
-			NeoDebugFormatValue(ValueRef(m_pVarStackData + index, type), var, budget);
-			if (slot == 0 && var.type == "none") return;
-		}
-		vars.push_back(std::move(var));
-	};
+    if (m_pVarStack_Base == nullptr) return;
+    NeoDebugSnapshotBudget budget(*_pProgram);
+    const DebugSourceVariables* source = _pProgram->debugSourceVariables.get();
+    const int total = 1 + frame.argsCount + frame.localCount + frame.tempCount;
+    const SFunctionTable* layout = frame.functionId >= 0 && frame.functionId < (int)Functions().size()
+        ? &Functions()[frame.functionId] : nullptr;
+    const auto names = _pProgram->debugVarNames.find(frame.functionId);
+    const auto scopes = _pProgram->debugLocalScopes.find(frame.functionId);
+    std::vector<ValueRef> values;
+    std::unordered_set<std::string> visible;
+    std::unordered_set<std::string> boxedArgs;
+    std::size_t omitted = 0;
 
-	append(0, "return");
-	const auto names = _pProgram->debugVarNames.find(frame.functionId);
-	const auto scopes = _pProgram->debugLocalScopes.find(frame.functionId);
-	if (scopes != _pProgram->debugLocalScopes.end())
-	{
-		// 정지한 프레임은 현재 명령, 그 호출자는 호출 명령의 위치를 사용한다.
-		const int op = frame.opIndex - layout->_entryOp;
-		for (const DebugLocalScope& scope : scopes->second)
-		{
-			if (budget.nodes <= 0) break;
-			if (scope.beginOp <= op && op < scope.endOp)
-				append(scope.slot, scope.name);
-		}
-	}
-	else if (names != _pProgram->debugVarNames.end())
-	{
-		// 범위 정보가 없는 이전 이미지의 지역 변수는 저장된 슬롯 이름을 사용한다.
-		for (const auto& name : names->second)
-		{
-			if (budget.nodes <= 0) break;
-			if (name.first > 0) append(name.first, name.second);
-		}
-	}
-	else
-	{
-		for (int slot = 1; slot < total && budget.nodes > 0; ++slot)
-		{
-			if (slot <= frame.argsCount) append(slot, "arg" + std::to_string(slot));
-			else if (slot <= frame.argsCount + frame.localCount) append(slot, "local" + std::to_string(slot - frame.argsCount));
-			else append(slot, "temp" + std::to_string(slot - frame.argsCount - frame.localCount));
-		}
-	}
-	// 지역 변수가 먼저다. 다른 모듈의 전역은 값이나 자식이 스냅샷 예산을 쓰기 전에 제외한다.
-	if (_pProgram->debugModuleGlobals)
-	{
-		const DebugModuleGlobals& globals = *_pProgram->debugModuleGlobals;
-		// 줄 0 은 원본 소스에 없는 생성 코드다. 어느 파일의 전역도 보이지 않는다.
-		if (frame.line > 0 && frame.file >= 0 && (size_t)frame.file < globals.slots.size())
-		{
-			for (int slot : globals.slots[frame.file])
-			{
-				if (budget.nodes <= 0) break;
-				append(slot, _pProgram->debugGlobalNames.at(slot));
-			}
-		}
-		return;
-	}
-	// 선언 모듈 정보가 없는 이전 이미지에서는 저장된 이름표를 사용한다.
-	for (const auto& global : _pProgram->debugGlobalNames)
-	{
-		if (budget.nodes <= 0) break;
-		append(global.first, global.second);
-	}
+    // 캡처된 인자는 입력 슬롯과 별개인 지역 셀에 저장된다. 내부 입력은 숨기되 인자 분류는 보존한다.
+    if (source && names != _pProgram->debugVarNames.end())
+    {
+        for (const auto& item : names->second)
+        {
+            if (item.first > frame.argsCount) break;
+            const auto& name = item.second;
+            if (name.size() > 6 && name.compare(name.size() - 6, 6, "$input") == 0)
+                boxedArgs.insert(name.substr(0, name.size() - 6));
+        }
+    }
+
+    auto append = [&](int slot, const std::string& name) {
+        if (slot < 0 && !_pProgram->IsGlobalVariable(slot)) return;
+        if (slot >= total) return;
+        const int index = slot < 0 ? slot : frame.stackBase + (layout ? layout->cells[slot] : slot);
+        if (slot >= 0 && (index < 0 || index >= (int)m_pVarStack_Base->size())) return;
+        if (source)
+        {
+            const auto symbol = source->names.find(name);
+            if (symbol == source->names.end() || !visible.insert(symbol->second).second) return;
+        }
+        if (values.size() == NEO_DEBUG_MAX_NODES) { ++omitted; return; }
+        ValueRef value = slot < 0
+            ? ValueRef(ConstantOrigin() + _pProgram->GlobalCell(slot), _pProgram->GlobalDeclaration(slot))
+            : ValueRef(m_pVarStackData + index, layout ? layout->Declaration(slot) : VAR_NONE);
+        if (slot == 0 && value.GetType() == VAR_NONE) return;
+        NeoDebugVariable var;
+        var.stackIndex = index;
+        var.name = name;
+        if (slot < 0) var.scope = NeoCore::DebugVariableScope::Global;
+        else if ((slot > 0 && slot <= frame.argsCount) || boxedArgs.count(name))
+            var.scope = NeoCore::DebugVariableScope::Argument;
+        else var.scope = NeoCore::DebugVariableScope::Local;
+        vars.push_back(std::move(var));
+        values.push_back(value);
+    };
+
+    if (!source) append(0, "return");
+    if (scopes != _pProgram->debugLocalScopes.end())
+    {
+        // 안쪽 선언부터 기록한다. 정지한 프레임은 현재 명령, 호출자는 호출 명령을 사용한다.
+        const int op = frame.opIndex - layout->_entryOp;
+        for (const DebugLocalScope& scope : scopes->second)
+            if (scope.beginOp <= op && op < scope.endOp) append(scope.slot, scope.name);
+    }
+    else if (names != _pProgram->debugVarNames.end())
+    {
+        for (const auto& name : names->second)
+            if (name.first > 0) append(name.first, name.second);
+    }
+    else if (!source)
+    {
+        for (int slot = 1; slot < total; ++slot)
+        {
+            if (slot <= frame.argsCount) append(slot, "arg" + std::to_string(slot));
+            else if (slot <= frame.argsCount + frame.localCount) append(slot, "local" + std::to_string(slot - frame.argsCount));
+            else append(slot, "temp" + std::to_string(slot - frame.argsCount - frame.localCount));
+        }
+    }
+    if (source && !source->modules.empty())
+    {
+        // 줄 0은 원본에 없는 생성 코드다. 어느 파일의 전역도 보이지 않는다.
+        if (frame.line > 0 && frame.file >= 0 && (size_t)frame.file < source->modules.size())
+        {
+            const auto& module = source->modules[frame.file];
+            std::size_t count = module.slots.size();
+            for (const auto& name : visible) count -= module.names.count(name);
+            const std::size_t before = values.size();
+            for (int slot : module.slots)
+            {
+                if (values.size() == NEO_DEBUG_MAX_NODES) break;
+                append(slot, _pProgram->debugGlobalNames.at(slot));
+            }
+            omitted += count - (values.size() - before);
+        }
+    }
+    else
+    {
+        // 선언 모듈 정보가 없는 이전 이미지에서는 저장된 이름표를 사용한다.
+        for (const auto& global : _pProgram->debugGlobalNames) append(global.first, global.second);
+    }
+    if (omitted)
+    {
+        // 정확히 1,024개면 모두 보인다. 초과한 경우에만 마지막 칸을 생략 안내로 바꾼다.
+        ++omitted;
+        values.pop_back();
+        NeoDebugVariable& more = vars.back();
+        more.name = "...";
+        more.type = "omitted";
+        more.value = std::to_string(omitted) + " more variables";
+        more.stackIndex = -1;
+        more.scope = NeoCore::DebugVariableScope::Child;
+        --budget.nodes;
+    }
+    NeoDebugFormatRoots(vars, values, budget);
 }
 NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 {

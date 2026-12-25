@@ -633,7 +633,7 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
 {
     auto impl = PrepareSource(source, error, sourceName, debug, runtime, options, privateEntrySource, unusedWarnings);
     if (!impl || !impl->CompileBackend(error, options.emitAsm, nullptr)) return {};
-    if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->bundle.sourceFiles, impl->bundle))
+    if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->checked, impl->bundle))
     {
         error.sourceName = sourceName;
         error.message = "could not configure NeoCore debug source information";
@@ -736,7 +736,7 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::uint8_t* bytes, std::
     if (!NeoCoreBackend::ValidateImageContracts(*impl->runtime, impl->program, impl->checked, error.message))
         return std::unique_ptr<Program>();
     if (impl->includeDebugInfo && (!impl->BuildDebugSources(nullptr, nullptr, error) ||
-        !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->bundle.sourceFiles, impl->bundle)))
+        !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->checked, impl->bundle)))
     { error.message = "could not restore NeoCore image source locations"; return std::unique_ptr<Program>(); }
     std::unique_ptr<Program> result(new Program(std::move(impl)));
     result->defaultInstance_ = result->CreateInstance(error);

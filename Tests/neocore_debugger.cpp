@@ -188,6 +188,65 @@ void CheckCoroutineStepOver(NeoCore::Runtime& runtime, NeoCore::Debugger& debugg
     }
 }
 
+// 생략 안내는 값 노드가 아니다. 재귀적으로 실제 값만 세어 프레임 전체의 상한을 검사한다.
+std::size_t SnapshotValues(const std::vector<NeoCore::DebugVariable>& vars)
+{
+    std::size_t count = 0;
+    for (const auto& var : vars)
+        if (var.type != "omitted") count += 1 + SnapshotValues(var.children);
+    return count;
+}
+
+void CheckSnapshotBudget(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "snapshot-budget.nc";
+    const char* source =
+        "int score=-1; string label=\"ready\";\n"
+        "void Step(int turn,string player){\n"
+        " list<list<int>> board=[]; list<list<int>> other=[];\n"
+        " for(int y in 0,16){list<int> r=[];r.resize(64,y);board.append(r);other.append(r.clone());}\n"
+        " int score=turn*2;\n"
+        " print(1/(score-18));\n"
+        "}\n"
+        "Step(9,\"unit\");\n";
+    for (bool saved : {false, true})
+    {
+        Error error;
+        auto program = DebugProgram(runtime, source, file, saved, error);
+        Check(bool(program), "compile snapshot budget: " + error.message);
+        if (!program) continue;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, 6)}, error), "arm snapshot breakpoint");
+        if (!instance) continue;
+        Result result = instance->Run();
+        // 예외 시에는 스택을 정리한 뒤에도 같은 변수와 자식 값을 볼 수 있어야 한다.
+        for (bool fault : {false, true})
+        {
+            std::vector<DebugVariable> vars;
+            Check((fault ? !result.ok() : result.suspended()) &&
+                debugger.GetFrameVariables(*instance, 0, vars), "read paused and saved fault variables");
+            int scalars = 0, boards = 0;
+            for (const auto& var : vars)
+            {
+                if (var.name == "turn" && var.value == "9" && var.scope == DebugVariableScope::Argument) ++scalars;
+                if (var.name == "player" && var.value == "\"unit\"" && var.scope == DebugVariableScope::Argument) ++scalars;
+                if (var.name == "score" && var.value == "18" && var.scope == DebugVariableScope::Local) ++scalars;
+                if (var.name == "label" && var.value == "\"ready\"" && var.scope == DebugVariableScope::Global) ++scalars;
+                if ((var.name == "board" || var.name == "other") && var.value == "list(16)" &&
+                    !var.children.empty() && var.children.back().type == "omitted" &&
+                    !var.children.front().children.empty() && var.children.front().children.front().value == "0") ++boards;
+            }
+            Check(vars.size() == 6 && scalars == 4, "visible roots precede elements and hide the shadowed global");
+            Check(boards == 2 && SnapshotValues(vars) <= 1024, "both large collections share one frame budget");
+            if (fault) break;
+            Check(debugger.Continue(*instance), "continue into snapshot fault");
+            result = instance->Resume();
+        }
+    }
+}
+
 void CheckDistantFrames(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -933,6 +992,7 @@ int main()
     }
     CheckStepLifetime(*runtime, *debugger, listener);
     CheckCoroutineStepOver(*runtime, *debugger, listener);
+    CheckSnapshotBudget(*runtime, *debugger);
     CheckDistantFrames(*runtime, *debugger);
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);

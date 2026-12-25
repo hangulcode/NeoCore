@@ -149,6 +149,12 @@ resumed it. At `yield`, **Step Over** waits for that coroutine to run again.
 To follow control back to the resumer at a `yield` in the coroutine entry
 function, use **Step Out**.
 
+Locals, Watch and hover use the same snapshot. The debugger saves visible
+variable names, scalar values and summaries before expanding collections.
+Children share the remaining space in the frame's 1,024 value nodes and
+64 KiB of string text. If more than 1,024 variables are in scope, Locals
+shows 1,023 variables and a final `...` row with the number left out.
+
 Expand a function in Locals to see its captured variables with their source
 names and declared types. Structs show named fields. Sets show up to 64
 elements in iteration order, subject to the snapshot limits. Their displayed

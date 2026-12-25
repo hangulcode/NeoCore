@@ -559,17 +559,106 @@ print(f()+a[0].len());
 
 
 def check_snapshot_names(dap, root, library):
-    source = ('int answer=42;\nlist<string> big=[];\nbig.resize(16,"' + 'a' * 4096 + '");\nprint(answer);\n')
+    source = ('int answer=42;\nstring label="ready";\nlist<string> big=[];\nbig.resize(16,"' + 'a' * 4096 + '");\nprint(answer);\n')
     variables = stopped_variables(dap, root, library, "snapshot-names", source)
     assert variables["answer"]["value"] == "42", variables.keys()
+    assert variables["label"]["value"] == '"ready"', variables["label"]
+    items = children(dap, variables["big"]["variablesReference"])
+    assert items["[15]"]["value"] == '"' + 'a' * (4096 - 5) + '..."', len(items["[15]"]["value"])
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_snapshot_roots(dap, root, library):
+    script = root / "snapshot-roots.nc"
+    script.write_text("""void Step(int turn,string player){
+ list<list<int>> board=[];
+ for(int y in 0,16){list<int> r=[];r.resize(64,y);board.append(r);}
+ int score=turn*2;
+ print(score);
+}
+Step(9,"unit");
+""", encoding="utf-8")
+    initialize(dap)
+    reply = launch(dap, script, library, [{"line": 5}])
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    variables = children(dap, 1000)
+    assert set(variables) == {"board", "score", "turn", "player"}, variables.keys()
+    assert variables["board"]["variablesReference"], variables["board"]
+    for name, expected in (("score", "18"), ("turn", "9"), ("player", '"unit"')):
+        assert variables[name]["value"] == expected, variables[name]
+        for context in ("watch", "hover"):
+            args = {"expression": name, "frameId": 0, "context": context}
+            result = dap.response(dap.request("evaluate", args))["body"]["result"]
+            assert result == expected, (context, name, result)
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_snapshot_lists(dap, root, library):
+    source = "".join(f"list<int> g{i}=[];g{i}.resize(40,{i});\n" for i in range(60))
+    variables = stopped_variables(dap, root, library, "snapshot-lists", source + "print(1);\n")
+    assert len(variables) == 60, variables.keys()
+    sizes = []
+    for i in range(60):
+        items = children(dap, variables[f"g{i}"]["variablesReference"])
+        assert items["[0]"]["value"] == str(i), items
+        sizes.append(len(items) - 1)
+        assert items["..."]["value"] == f"{40 - sizes[-1]} more items", items
+    assert sum(sizes) == 1024 - 60 and max(sizes) - min(sizes) <= 1, sizes
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_snapshot_spare(dap, root, library):
+    # 큰 목록을 먼저 만나도 뒤의 작은 목록이 쓰지 않은 칸과 문자열 바이트를 돌려받는다.
+    source = ('list<int> small=[7];\nlist<list<string>> rows=[];\n'
+              'for(int y in 0,15){list<string> r=[];r.resize(64,"' + 'a' * 60 + '");rows.append(r);}\n'
+              'print(small[0]);\n')
+    variables = stopped_variables(dap, root, library, "snapshot-spare", source)
+    rows = children(dap, variables["rows"]["variablesReference"])
+    assert len(rows) == 15 and "[14]" in rows, list(rows)
+    last = children(dap, rows["[14]"]["variablesReference"])
+    assert last["[63]"]["value"] == '"' + "a" * 60 + '"', last.get("[63]")
+    assert children(dap, variables["small"]["variablesReference"])["[0]"]["value"] == "7"
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def scalar_globals(count):
+    return "".join(f"int g{i}={i};\n" for i in range(count))
+
+
+def check_snapshot_overflow(dap, root, library):
+    # 같은 이름의 전역과 매개변수, 내부 슬롯은 생략 개수에 중복으로 포함하지 않는다.
+    source = scalar_globals(1027) + "void Step(int g0){\n print(g0);\n}\nStep(42);\n"
+    script = root / "snapshot-overflow.nc"
+    script.write_text(source, encoding="utf-8")
+    initialize(dap)
+    reply = launch(dap, script, library, [{"line": 1029}])
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    variables = children(dap, 1000)
+    assert len(variables) == 1024 and variables["g0"]["value"] == "42", len(variables)
+    assert list(variables)[-1] == "..." and variables["..."]["value"] == "4 more variables", variables.get("...")
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_snapshot_exact(dap, root, library):
+    variables = stopped_variables(dap, root, library, "snapshot-exact", scalar_globals(1024) + "print(g0);\n")
+    assert len(variables) == 1024 and "..." not in variables and "g0" in variables, len(variables)
     dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
 
 
 def check_map_snapshot_limit(dap, root, library):
     source = 'map<int,string> m={1:"hello"};\n'
-    source += "".join(f"list<int> v{i}=[];v{i}.resize(64,0);\n" for i in range(15))
-    source += "list<int> r=[];r.resize(45,0);\nprint(m.len());\n"
+    # 자식 수집 순서와 무관하게 펼칠 수 있는 값 노드를 1개만 남긴다.
+    source += scalar_globals(1022) + "print(m.len());\n"
     variables = stopped_variables(dap, root, library, "map-budget", source)
     value = children(dap, variables["m"]["variablesReference"])["[1]"]
     assert (value["type"], value["value"]) == ("unavailable", "<snapshot limit>"), value
@@ -578,8 +667,9 @@ def check_map_snapshot_limit(dap, root, library):
 
 
 def check_map_key_budget(dap, root, library):
-    source = ('map<string,int> m={"left":1,"right":2};\nlist<string> big=[];\nbig.resize(16,"'
-              + 'a' * 4096 + '");\nprint(m.len());\n')
+    source = 'map<string,int> m={"left":1,"right":2};\n'
+    source += "".join(f'string s{i}="' + 'a' * 4096 + '";\n' for i in range(16))
+    source += "print(m.len());\n"
     variables = stopped_variables(dap, root, library, "map-keys", source)
     entries = children(dap, variables["m"]["variablesReference"])
     assert set(entries) == {'["..."] #1', '["..."] #2'}, entries
@@ -614,8 +704,8 @@ def check_long_function_name(dap, root, library):
 def check_capture_budget(dap, root, library):
     source = ("fn()->int Make(int a,int b,int c,int d){return fn()->int{return a+b+c+d;};}\n"
               "fn()->int f=Make(1,2,3,4);\n")
-    source += "".join(f"list<int> v{i}=[];v{i}.resize(64,0);\n" for i in range(15))
-    source += "list<int> r=[];r.resize(44,0);\nprint(f());\n"
+    # 자식 수집 순서와 무관하게 펼칠 수 있는 값 노드를 2개만 남긴다.
+    source += scalar_globals(1021) + "print(f());\n"
     variables = stopped_variables(dap, root, library, "capture-budget", source)
     names = children(dap, variables["f"]["variablesReference"])
     assert names["..."]["value"] == "2 more captures" and len(names) == 3, names
@@ -626,8 +716,8 @@ def check_capture_budget(dap, root, library):
 def check_vector_capture_budget(dap, root, library):
     source = ("fn()->float Make(Vector2 pos){return fn()->float{return pos.x;};}\n"
               "fn()->float f=Make(Vector2(3,2));\n")
-    source += "".join(f"list<int> v{i}=[];v{i}.resize(64,0);\n" for i in range(15))
-    source += "list<int> r=[];r.resize(45,0);\nprint(f());\n"
+    # 자식 수집 순서와 무관하게 펼칠 수 있는 값 노드를 1개만 남긴다.
+    source += scalar_globals(1022) + "print(f());\n"
     variables = stopped_variables(dap, root, library, "vector-capture-budget", source)
     pos = children(dap, variables["f"]["variablesReference"])["pos"]
     assert (pos["type"], pos["value"], pos["variablesReference"]) == ("Vector2", "(3, 2)", 0), pos
@@ -1306,6 +1396,8 @@ def run_tests(exe):
                           check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
+                          check_snapshot_roots, check_snapshot_lists, check_snapshot_spare,
+                          check_snapshot_exact, check_snapshot_overflow,
                           check_map_snapshot_limit, check_map_key_budget, check_long_function_name,
                           check_nan_display, check_stack_pages):
                 check(start(), root, library)

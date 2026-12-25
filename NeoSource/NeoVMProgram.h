@@ -3,6 +3,8 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <unordered_map>
+#include <unordered_set>
 #include "NeoVMInternal.h"
 
 namespace NeoCore { class TypeRegistry; }
@@ -288,10 +290,16 @@ struct ProgramSwitchTable
 	int  Find(const VarInfo* pKey, SwitchPath path) const;           // 매칭 실패/지원 외 타입이면 defaultOffset
 };
 
-// 디버그 정보의 파일 번호마다 그 파일에 선언된 전역 슬롯 목록을 둔다.
-struct DebugModuleGlobals
+// 소스와 디버그 이미지 모두 연결 시 한 번만 구성한다. 원본 이름이 같으면 안쪽 선언이 우선한다.
+struct DebugSourceVariables
 {
-    std::vector<std::vector<int>> slots;
+    std::unordered_map<std::string, std::string> names;
+    struct Module
+    {
+        std::vector<int> slots;
+        std::unordered_set<std::string> names;
+    };
+    std::vector<Module> modules;
 };
 
 const u32 DebugSwitchHeadersMagic = 0x48575344; // DSWH
@@ -435,7 +443,7 @@ public:
 	// 디버그 정보. 디버그를 꺼도 컬렉션 연산 진단에 필요한 도우미 이름은 남긴다.
 	std::vector<debug_info>		debugData;
 	std::map<int, std::vector<DebugLocalScope>> debugLocalScopes;
-    std::unique_ptr<DebugModuleGlobals> debugModuleGlobals;
+    std::unique_ptr<DebugSourceVariables> debugSourceVariables;
     std::map<int, debug_info> debugSwitchHeaders; // 선택식 명령의 원본 위치를 유지하는 추가 중단점
     std::map<int, int> debugGlobalDeclarationLines; // 전역 슬롯 → 모듈을 합친 소스의 선언 줄
 	std::map<int, std::map<int, std::string>>	debugVarNames;   // 함수 ID → (스택 슬롯 → 이름)

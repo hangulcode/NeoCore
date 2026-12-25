@@ -115,9 +115,9 @@ std::string ReadString(const NeoScript::CallContext& context, std::size_t index)
 void ReadVector(const NeoScript::CallContext& context, std::size_t index, float out[4]);
 bool IsNull(const NeoScript::CallContext& context, std::size_t index);
 // 인스턴스 생성 전에 디버그 정보의 파일 번호가 가리키는 소스 이름과 파일별 디버그 전역을 프로그램에 연결한다.
-// sourceNames 의 순서는 컴파일할 때 넘긴 줄 표(CompileDesc::debugSourceLines)의 파일 번호와 같아야 한다.
+// 컴파일된 이름과 모듈의 원본 이름을 연결해 스냅샷을 만들기 전에 가려진 선언을 제외한다.
 bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
-    const std::vector<std::string>& sourceNames, const NeoCore::ModuleBundle& bundle);
+    const NeoCore::StaticCompileResult& checked, const NeoCore::ModuleBundle& bundle);
 // 공개 서명과 구조체 목록의 필드 배치를 검사하고 전역 셀 사용 여부를 복원한다.
 bool ValidateImageContracts(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, NeoCore::StaticCompileResult& checked,
     std::string& error);

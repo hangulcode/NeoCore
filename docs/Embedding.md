@@ -443,10 +443,22 @@ show the declared element type. A shallower reference can expand a collection
 or closure again, even when only its children reached the depth limit. References
 at the same or greater depth display `[shared]` after expansion.
 
-Each frame has a 1,024-node budget and a 64 KiB text budget for string values
-and string map keys. Variable and capture names retain their symbol identities
-when the text budget runs out. If the node or item limit cuts a capture list
-short, its final entry reports the number of omitted captures. When a map key
+Each frame allows 1,024 value nodes and 64 KiB of text for string values
+and string map keys. The debugger reserves space for visible locals, arguments,
+captures and module globals before expanding children. It reads scalar values,
+including strings, first. Collections, structs, closures and vectors share the
+remaining space. An expansion can use space left over by smaller values.
+The same rules apply to saved exception snapshots.
+
+Exactly 1,024 visible variables fit as summaries or scalar values. With more,
+the first 1,023 appear and the last entry has name `...`, type `omitted`,
+scope `Child` and no declaration ID. Its value gives the count, for example
+`4 more variables` for 1,027 variables. Hidden compiler slots and shadowed
+declarations do not count. Child omission notices do not consume value nodes.
+
+Variable and capture names retain their symbol identities when the text budget
+runs out. If the node or item limit cuts a capture list short, its final entry
+reports the number of omitted captures. When a map key
 uses the last available node, its value displays as `<snapshot limit>` with
 type `unavailable`. Truncated string keys carry an ordinal outside the quotes,
 such as `["..."] #2`, so two shortened labels remain distinct within the map.

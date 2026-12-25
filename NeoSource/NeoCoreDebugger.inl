@@ -139,20 +139,13 @@ struct Debugger::Impl : NeoScript::IDebugListener
     }
     static void Variables(const Program::Impl& program, const std::vector<NeoScript::DebugVariable>& raw, std::vector<DebugVariable>& output)
     {
-        output.clear(); std::set<std::string> names;
+        output.clear();
         for (const auto& source : raw)
         {
             DebugVariable value = Variable(source);
-            if (!DescribeSymbol(program, value, 0) || !names.insert(value.name).second) continue;
-            // 캡처된 인자는 입력 슬롯과 별개인 지역 셀에 저장되므로 원래 인자 분류를 복원한다.
-            if (value.scope == DebugVariableScope::Local && program.checked.debugSymbols[value.symbolId - 1].boxed)
-            {
-                const std::string input = source.name + "$input";
-                for (const auto& other : raw)
-                    if (other.scope == DebugVariableScope::Argument && other.name == input)
-                    { value.scope = DebugVariableScope::Argument; break; }
-            }
-            output.push_back(std::move(value));
+            // 생략 안내는 선언이 없으므로 기호 조회와 타입 변환을 거치지 않는다.
+            if (value.type == "omitted" || DescribeSymbol(program, value, 0))
+                output.push_back(std::move(value));
         }
     }
     void Capture(Target& target, const NeoScript::DebugLocation& location, bool faulted)
