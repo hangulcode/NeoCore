@@ -1380,46 +1380,38 @@ bool UseableName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const std::str
 	return true;
 }
 
-// 블록에 속한 이름을 초기화가 끝난 다음 명령부터 블록 끝 직전까지 표시한다.
-class DebugLexicalBlock
+int DebugLexicalBlock::CurrentOp() const
 {
-    SFunctionInfo& function_;
-    DebugLexicalBlock* parent_;
-    int depth_;
-    std::vector<std::size_t> locals_;
+    return function_._code->Count() - function_._iCode_Begin;
+}
 
-    int CurrentOp() const
-    {
-        return function_._code->Count() - function_._iCode_Begin;
-    }
+DebugLexicalBlock::DebugLexicalBlock(SFunctionInfo& function)
+    : function_(function), parent_(function._debugBlock), depth_(parent_ ? parent_->depth_ + 1 : FunctionBodyDepth)
+{
+    if (function_._pDebugData) function_._debugBlock = this;
+}
 
-public:
-    // 함수 본문 블록의 깊이. 인자와 캡처(깊이 0, 1) 다음이고 안쪽 블록은 여기서 하나씩 깊어진다.
-    enum { FunctionBodyDepth = 2 };
+// 정상 종료와 예외 처리에서 모두 호출된다. 이 블록이 등록한 범위만 닫고 부모 블록으로 돌아간다.
+// 중첩 블록이 같은 슬롯을 재사용하더라도 선언할 때 저장한 인덱스로 각 범위를 구별한다.
+DebugLexicalBlock::~DebugLexicalBlock()
+{
+    if (!function_._pDebugData) return;
+    for (std::size_t local : locals_) function_._debugLocalScopes[local].endOp = CurrentOp();
+    function_._debugBlock = parent_;
+}
 
-    explicit DebugLexicalBlock(SFunctionInfo& function)
-        : function_(function), parent_(function._debugBlock), depth_(parent_ ? parent_->depth_ + 1 : FunctionBodyDepth)
-    {
-        if (function_._pDebugData) function_._debugBlock = this;
-    }
+void DebugLexicalBlock::Declare(int slot)
+{
+    // 파일 전역과 이름 없는 반복 보조 슬롯은 지역 이름표에 없다.
+    const auto name = function_._debugVarNames.find(slot);
+    if (name == function_._debugVarNames.end()) return;
 
-    ~DebugLexicalBlock()
-    {
-        if (!function_._pDebugData) return;
-        for (std::size_t local : locals_) function_._debugLocalScopes[local].endOp = CurrentOp();
-        function_._debugBlock = parent_;
-    }
-
-    void Declare(int slot)
-    {
-        // 파일 전역과 이름 없는 반복 보조 슬롯은 지역 이름표에 없다.
-        const auto name = function_._debugVarNames.find(slot);
-        if (name == function_._debugVarNames.end()) return;
-        const DebugLocalScope range = {slot, CurrentOp(), 0, depth_, name->second};
-        locals_.push_back(function_._debugLocalScopes.size());
-        function_._debugLocalScopes.push_back(range);
-    }
-};
+    // 소멸자는 locals_의 모든 인덱스를 사용하므로 이름 복사와 범위 저장이 끝난 뒤에만 등록한다.
+    // 인덱스 추가 자체가 실패하면 컴파일이 중단되고, 미등록 범위는 함수 정보와 함께 폐기된다.
+    const std::size_t index = function_._debugLocalScopes.size();
+    function_._debugLocalScopes.emplace_back(slot, CurrentOp(), 0, depth_, name->second);
+    locals_.push_back(index);
+}
 
 int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport, bool blPublic, const std::string& name, bool checkName = true)
 {

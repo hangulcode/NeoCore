@@ -331,7 +331,24 @@ struct SClosureCapture
 };
 
 
-class DebugLexicalBlock;
+// 블록에 속한 이름을 초기화가 끝난 다음 명령부터 블록 끝 직전까지 표시한다.
+class DebugLexicalBlock
+{
+    SFunctionInfo& function_;
+    DebugLexicalBlock* parent_;
+    int depth_;
+    std::vector<std::size_t> locals_;
+
+    int CurrentOp() const;
+
+public:
+    // 인자와 캡처는 깊이 0과 1을 쓰고, 함수 본문은 2부터 시작한다.
+    enum { FunctionBodyDepth = 2 };
+
+    explicit DebugLexicalBlock(SFunctionInfo& function);
+    ~DebugLexicalBlock();
+    void Declare(int slot);
+};
 
 struct SFunctionInfo
 {

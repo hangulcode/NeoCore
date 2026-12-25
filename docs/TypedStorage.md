@@ -27,6 +27,12 @@ set to zero. Vector4 uses xyzw order and Quaternion uses wxyz order.
 These values copy directly, including when both components of the first
 slot are zero. They require no vector allocation, release or detachment.
 
+A lexical block tracks its local declarations by index in the function's
+debug scope table. The compiler stores the name and scope before adding
+the index to the block. On exit, including exception unwinding, the block
+sets the end instruction only for indices it registered. If adding an index
+fails, the incomplete table is discarded with the failed compilation.
+
 Images and debug metadata use logical slot numbers. At load time, `CellLayout`
 computes a prefix sum of slot widths for each frame, global block, capture
 layout and call window. The loader checks operands and selects storage paths

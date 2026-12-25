@@ -299,6 +299,17 @@ const u32 DebugGlobalDeclarationsMagic = 0x444c4744; // DGLD
 const u32 DebugLocalScopesMagic = 0x5043534c; // LSCP
 struct DebugLocalScope
 {
+    DebugLocalScope() = default;
+    DebugLocalScope(int slot, int beginOp, int endOp, int depth, const std::string& name)
+        : slot(slot), beginOp(beginOp), endOp(endOp), depth(depth), name(name) {}
+
+#if defined(_MSC_VER) && _ITERATOR_DEBUG_LEVEL != 0
+    // MSVC의 반복자 검사 모드에서는 noexcept인 문자열 이동 생성자도 추적용 메모리를 할당한다.
+    // 벡터가 커질 때 기존 범위는 복사해야 그 할당 실패가 terminate 대신 컴파일러로 전달된다.
+    DebugLocalScope(const DebugLocalScope&) = default;
+    DebugLocalScope& operator=(const DebugLocalScope&) = default;
+#endif
+
     int slot;
     int beginOp;
     int endOp;

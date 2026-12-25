@@ -320,6 +320,11 @@ stores its variable name so declarations can share a slot across disjoint
 lifetimes. Line 65,535 denotes an unknown line. Both modes translate compile
 errors and warnings before releasing the column mappings.
 
+If recording a local variable's debug scope runs out of memory, `Compile`
+and `CompileImage` discard the incomplete compilation. The compiler reports
+`compiler memory allocation failed` when it can allocate the diagnostic.
+If that allocation also fails, `std::bad_alloc` can reach the caller.
+
 The loader checks the exported globals against their storage slots and
 restores which values use a shared cell. Host reads and writes can therefore
 use the global declaration directly. Enum entries include member names and

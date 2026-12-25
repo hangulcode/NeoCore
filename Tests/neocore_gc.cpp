@@ -7,6 +7,7 @@
 #include <type_traits>
 #include <utility>
 #include "NeoVMProgram.h"
+#include "NeoParser.h"
 #include "NeoVMWorker.h"
 #include "NeoCore.h"
 #include "NeoCoreHost.h"
@@ -192,6 +193,62 @@ void CheckOwners(NeoCore::Runtime& runtime, const NeoCore::AllocationStats& expe
         live.sets == expected.sets && live.arrays == expected.arrays && live.coroutines == expected.coroutines &&
         live.closures == expected.closures && live.asyncs == expected.asyncs && live.modules == expected.modules &&
         live.bufferBytes == expected.bufferBytes, label);
+}
+
+// 변수 이름 복사, 함수의 범위 추가, 블록의 인덱스 추가에서 일어나는 할당을 차례로 실패시킨다.
+// 실제 할당 순서와 횟수는 표준 라이브러리마다 다르므로 첫 성공까지 매번 새 함수로 검사한다.
+void FailedDebugScopeDeclaration()
+{
+    for (bool nested : {false, true})
+    {
+        bool failedBeforeScope = false, failedAfterScope = false;
+        for (int fail = 0; ; ++fail)
+        {
+            SFunctionInfo function;
+            function._code = &function.body;
+            function._pDebugData = &function.bodyLines;
+            function._debugVarNames[1] = "outer";
+            function._debugVarNames[2] = std::string(80, 'x');
+            bool failed = false;
+            {
+                DebugLexicalBlock outer(function);
+                if (nested) outer.Declare(1);
+                function.body.Emit(SCompileOperation{});
+                const std::size_t first = function._debugLocalScopes.size();
+                try
+                {
+                    DebugLexicalBlock inner(function);
+                    failAfter = fail;
+                    inner.Declare(2);
+                    failAfter = -1;
+                    function.body.Emit(SCompileOperation{});
+                }
+                catch (const std::bad_alloc&) { failed = true; }
+                failAfter = -1;
+                Check(function._debugBlock == &outer, "restore the parent block during debug scope unwinding");
+                const auto& scopes = function._debugLocalScopes;
+                if (failed)
+                {
+                    if (scopes.size() == first) failedBeforeScope = true;
+                    else
+                    {
+                        // 인덱스 등록에 실패한 범위는 블록 소멸자가 닫을 대상이 아니다.
+                        Check(scopes.size() == first + 1 && scopes.back().endOp == 0, "ignore an unregistered debug scope");
+                        failedAfterScope = true;
+                    }
+                }
+                else
+                    Check(scopes.size() == first + 1 && scopes.back().beginOp == 1 && scopes.back().endOp == 2 &&
+                        scopes.back().name == function._debugVarNames[2], "close the inner scope at its last instruction");
+                function.body.Emit(SCompileOperation{});
+            }
+            Check(!function._debugBlock, "release the outer debug block");
+            if (nested)
+                Check(function._debugLocalScopes.front().endOp == function.body.Count(), "close the existing outer scope");
+            if (!failed) break;
+        }
+        Check(failedBeforeScope && failedAfterScope, "exercise both stages of debug scope registration");
+    }
 }
 
 void FailedInstanceInitialization()
@@ -1263,6 +1320,7 @@ void Destroy()
 int main()
 {
     StringPoolAccounting();
+    FailedDebugScopeDeclaration();
     FailedInstanceInitialization();
     FailedInternGrowth();
     FrameOwnership();
