@@ -284,7 +284,12 @@ sources again. Without a key, the loader is called on every import as before.
 
 `CompileOptions.httpTransport` supplies the cancellable HTTP/HTTPS implementation
 when creating the runtime. The isolated `Program::Compile`/`LoadImage` helpers
-forward that option to their private runtime.
+forward that option to their private runtime. During runtime shutdown the VM
+signals cancellation to the active transport and waits for its thread to exit.
+Implementations of `IHttpTransport::Send` should poll `request.IsCancelled()`
+during blocking work and return promptly. The VM discards queued requests and
+releases their callbacks without running them. See [request cleanup](GarbageCollection.md#http-request-cleanup).
+
 The core does not automatically link sockets or an HTTP library. The native
 console can link libcurl; other hosts explicitly install their transport.
 

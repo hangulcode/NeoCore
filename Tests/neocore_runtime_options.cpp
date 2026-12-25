@@ -270,16 +270,26 @@ class GatedTransport : public NeoCore::IHttpTransport
     std::condition_variable cv;
     bool open = false;
     int started = 0;
+    int cancelled = 0;
 public:
-    NeoCore::HttpResponse Send(const NeoCore::HttpRequest&) override
+    NeoCore::HttpResponse Send(const NeoCore::HttpRequest& request) override
     {
         std::unique_lock<std::mutex> lock(mutex);
         ++started;
         cv.notify_all();
         NeoCore::HttpResponse response;
-        response.success = cv.wait_for(lock, std::chrono::seconds(5), [&] { return open; });
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!open && !request.IsCancelled() && std::chrono::steady_clock::now() < deadline)
+            cv.wait_for(lock, std::chrono::milliseconds(1));
+        if (request.IsCancelled()) ++cancelled;
+        response.success = open;
         response.body = "done";
         return response;
+    }
+    bool CancelledOnlyFirst()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return started == 1 && cancelled == 1;
     }
     void WaitForStart(int n)
     {
@@ -355,6 +365,43 @@ void CheckOrphanedHttp(bool debug, bool captureRequest, bool late)
     runtime->CollectGarbage(true);
     after = NeoCore::GetAllocationStats();
     Require(after.asyncs == base.asyncs && after.closures == base.closures, "release mock HTTP state");
+}
+
+void CheckHttpShutdown(bool debug)
+{
+    // 다른 런타임의 살아 있는 요청까지 전역 집계에서 지우지 않는지 확인한다.
+    const auto before = NeoCore::GetAllocationStats();
+    auto peer = Compile("import system; AsyncRequest keep = system.async_create();", debug);
+    Require(peer->Run().ok(), "retain a request in another runtime");
+    const auto base = NeoCore::GetAllocationStats();
+    Require(base.asyncs == before.asyncs + 1, "count the other runtime's request");
+
+    for (int count : {1, 3, 33})
+    {
+        auto transport = std::make_shared<GatedTransport>();
+        NeoCore::CompileOptions options;
+        options.httpTransport = transport;
+        auto program = Compile(R"NC(
+            import system;
+            export void Start(int n) {
+                for (int i in 0, n) {
+                    AsyncRequest r = system.async_create();
+                    list<int> data = [i];
+                    r.get(5000, "local", fn(bool ok, string text)->void { data[0] += 1; r.close(); });
+                }
+            }
+        )NC", debug, options);
+        program->SetDeferredDestruction(count == 33);
+        Require(program->Call("Start", {NeoCore::Scalar::Int(count)}).ok(), "submit requests before teardown");
+        transport->WaitForStart(1);
+        Require(NeoCore::GetAllocationStats().asyncs == base.asyncs + count, "count active and queued requests");
+        program.reset();
+        Require(transport->CancelledOnlyFirst(), "cancel the active request without sending the rest");
+        const auto after = NeoCore::GetAllocationStats();
+        Require(after.asyncs == base.asyncs, "runtime shutdown releases active and queued requests");
+        Require(after.closures == base.closures && after.lists == base.lists && after.bufferBytes == base.bufferBytes,
+            "runtime shutdown releases request callbacks and captures");
+    }
 }
 
 void CheckHttpDispatch(bool debug)
@@ -505,6 +552,7 @@ int main()
             CheckTimeouts(debug);
             CheckHttp(debug);
             CheckHttpDispatch(debug);
+            CheckHttpShutdown(debug);
             CheckOrphanedHttp(debug, false, true);
             CheckOrphanedHttp(debug, true, true);
             CheckOrphanedHttp(debug, true, false);

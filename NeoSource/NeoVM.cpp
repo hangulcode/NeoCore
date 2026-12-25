@@ -2329,11 +2329,12 @@ static void threadFunction(CNeoVM* p)
 }
 void CNeoVM::ThreadFunction()
 {
+	AsyncInfo* p = nullptr;
 	for (;;)
 	{
-		AsyncInfo* p = nullptr;
 		_job_queue.WaitAndPop(p);
-		if (!p || _job_end.load()) break;
+		if (!p) return;
+		if (_job_end.load()) break;
 		try
 		{
 			if (!_httpTransport)
@@ -2382,6 +2383,19 @@ void CNeoVM::ThreadFunction()
 		else destination->Push(p);
 		p->_state = ASYNC_COMPLETED;
 		p->_event.set();
+	}
+
+	// 두 종료 검사 모두 이미 요청을 하나 꺼낸 상태다. 종료 표식까지 전송하지 않고
+	// 모아 두면 join 후 VM 스레드가 콜백과 큐의 보유 참조를 함께 해제한다.
+	while (p)
+	{
+		p->_destination.reset();
+		{
+			std::lock_guard<std::mutex> lock(_completionMutex);
+			_orphanCompletions.Push(p);
+			++_readyOrphans;
+		}
+		_job_queue.WaitAndPop(p);
 	}
 }
 
@@ -2546,6 +2560,7 @@ CNeoVM::~CNeoVM()
 	// 후보는 객체 자신이 들고 있는 intrusive 링크다. 실제 객체를 정리하기 전에
 	// 모두 unlink해 뒤따르는 Free*가 이미 비워진 큐를 다시 건드리지 않게 한다.
 	ClearCycleCandidates();
+	DiscardOrphanedAsync(unlimited);
 	while (_sVMWorkers.empty() == false)
 		FreeWorker(_sVMWorkers.begin()->second);
 

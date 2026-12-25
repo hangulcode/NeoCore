@@ -140,6 +140,8 @@ Rebuild C++ hosts with the updated headers and library.
 | Count roots across several calls | Subtract two C++ snapshots of `candidates` |
 | Drive collection from C | `NcProgramCollectGarbage(program, force)` in [ABI 5](../Unity/NeoCore/README.md#scheduling-vm-collection-with-abi-5) |
 
+### HTTP request cleanup
+
 HTTP completions belong to the instance that submitted them. Dropping an
 instance discards its completed requests. Later responses go to a separate
 queue for the VM thread. Each discarded response costs one collection unit.
@@ -153,6 +155,15 @@ both release the stored callback before dropping the queue's reference to
 the request. A running callback owns its closure until it returns. A retained
 completed handle still reports completion on subsequent `wait()` calls, but
 the queue no longer keeps the handle or its captures alive.
+
+At runtime shutdown the VM cancels the active transfer and skips queued
+requests, including any request already taken from the queue but awaiting
+transport registration. After joining the HTTP thread, the VM releases
+these requests and any unclaimed completions on the VM thread without
+calling script code. The process-wide `GetAllocationStats().asyncs` count
+continues to include requests belonging to other live runtimes.
+
+### Pending work and page trimming
 
 `HasPendingWork()` only covers object work. A previously emptied page can
 become eligible later when its hold time expires. Keep calling the collector
