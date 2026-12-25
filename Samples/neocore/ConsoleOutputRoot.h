@@ -2,6 +2,8 @@
 
 #include <string>
 
+bool CheckConsoleResourcePath(const std::string& path, std::string& error);
+
 class ConsoleOutputRoot
 {
 public:

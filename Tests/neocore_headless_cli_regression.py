@@ -114,7 +114,7 @@ Check(Services.UserData.GetInt("absent")==7);
 struct Data{string name;int value;};
 Data loaded=system.jsonDecode<Data>(Services.Resource.LoadText("data.json"));
 Check(loaded.name=="테스트"&&loaded.value==7);
-string nulText=Services.Resource.LoadText("nul.txt");
+string nulText=Services.Resource.LoadText("embedded-nul.txt");
 Check(nulText.len()==3&&nulText.sub(0,3).codepoint(2)==66);
 Check(nulText.find(Services.Resource.LoadText("other-nul.txt"))==-1);
 GameObject child=this.FindChildByRID("child");
@@ -146,7 +146,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     app = root / "main.nc"
     app.write_text(application, encoding="utf-8-sig")
     (root / "data.json").write_text(json.dumps({"name": "테스트", "value": 7}, ensure_ascii=False), encoding="utf-8-sig")
-    (root / "nul.txt").write_bytes(b"A\0B")
+    (root / "embedded-nul.txt").write_bytes(b"A\0B")
     (root / "other-nul.txt").write_bytes(b"A\0C")
     base = ["--host", schema, "--host-impl", impl, "--resource-root", root]
     for debug in ([], ["--debug"]):
@@ -170,6 +170,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
 
     writer = root / "writer.nc"
     writer.write_text('public bool Save(string p,string s){return Headless.WriteText(p,s);}\n'
+                      'public string Load(string p){return Headless.ReadText(p);}\n'
                       'public string ErrorText(){return Headless.LastError();}', encoding="utf-8")
     output_dir = root / "output"
     output_dir.mkdir()
@@ -205,6 +206,48 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     result = run(*write_args, "--file", script)
     valid_file = target.parent / "정상..이름.txt"
     require(result.returncode == 0 and valid_file.read_bytes() == b"ok", "accept ordinary dotted names and backslash separators")
+
+    io_args = ["--host", schema, "--host-impl", writer, "--resource-root", output_dir]
+
+    def load_call(path):
+        return "print(writer.Load(" + json.dumps(path, ensure_ascii=False) + "));print(writer.ErrorText());\n"
+
+    ordinary = ["null.txt", "COM10", "lpt1data.log", ".NUL", "save.NUL", "com¹data", "AUXiliary"]
+    if os.name == "nt":
+        null_names = ["NUL", "nested/nul", "nested/nUl.txt", r"nested\NUL.tar.gz", "nul  .txt"]
+        devices = null_names + ["Con", "pRn.dat", "AUX", "conin$", "CONOUT$.log", "NUL/info",
+                                r"nested\CoM1.txt\state.json", "nested/lpt²/save"]
+        devices += [prefix + digit for prefix in ("Com", "lpT") for digit in "0123456789¹²³"]
+        # 읽기는 출력 폴더를 지정하지 않아도 같은 규칙을 적용한다. 실제 콘솔이나 포트를 열지 않는다.
+        reads = null_names + ["NUL. ", "nested/PRN.txt/file", r"aux\state", "lpt³/data"]
+        save_source("".join(load_call(path) for path in reads) + load_call("nested/정상..이름.txt"))
+        result = run(*io_args, "--file", script)
+        lines = result.stdout.splitlines()
+        require(result.returncode == 0 and lines[::2] == ["null"] * len(reads) + ["ok"]
+                and all("reserved Windows device" in msg for msg in lines[1:-1:2]) and lines[-1] == "",
+                "device reads return null and explain the failure: " + result.stdout + result.stderr)
+        (output_dir / "path.bin").write_bytes(b"NUL\0suffix")
+        save_source('string p=writer.Load("path.bin");print(writer.Load(p));print(writer.ErrorText());'
+                    'print(writer.Save(p,"bad"));print(writer.ErrorText());')
+        result = run(*io_args, "--output-root", output_dir, "--file", script)
+        lines = result.stdout.splitlines()
+        require(result.returncode == 0 and len(lines) == 4 and lines[::2] == ["null", "false"]
+                and "NUL" in lines[1] and lines[3],
+                "a NUL byte cannot truncate a path to a device name: " + result.stdout + result.stderr)
+        before = set(output_dir.rglob("*"))
+        save_source("".join(save_call(path, "bad") for path in devices))
+        result = run(*write_args, "--file", script)
+        lines = result.stdout.splitlines()
+        require(result.returncode == 0 and lines[::2] == ["false"] * len(devices)
+                and all("reserved Windows device" in msg for msg in lines[1::2]) and set(output_dir.rglob("*")) == before,
+                "device writes fail before touching any file: " + result.stdout + result.stderr)
+    else:
+        ordinary += ["NUL", "con.txt", "LPT0", "COM².dat"]
+
+    save_source("".join(save_call(name, "data") + load_call(name) for name in ordinary))
+    result = run(*io_args, "--output-root", output_dir, "--file", script)
+    require(result.returncode == 0 and result.stdout == "true\n\ndata\n\n" * len(ordinary),
+            "ordinary names round trip through the same root: " + result.stdout + result.stderr)
 
     outside = root / "outside"
     outside.mkdir()

@@ -26,24 +26,60 @@ namespace
 {
 const char tempPrefix[] = ".neocore-tmp-";
 
-std::vector<std::string> OutputComponents(const std::string& path)
+std::string FoldName(std::string name)
 {
-    std::vector<std::string> parts;
+    for (char& ch : name) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
+    return name;
+}
+
+#ifdef _WIN32
+bool IsDeviceName(const std::string& part)
+{
+    // 첫 점 앞의 공백은 장치 이름을 바꾸지 않는다. 접두사만 같은 일반 파일은 허용한다.
+    std::string name = FoldName(part.substr(0, part.find('.')));
+    while (!name.empty() && name.back() == ' ') name.pop_back();
+    if (name == "con" || name == "prn" || name == "aux" || name == "nul" ||
+        name == "conin$" || name == "conout$") return true;
+    if (name.compare(0, 3, "com") != 0 && name.compare(0, 3, "lpt") != 0) return false;
+    // Windows는 위 첨자 1, 2, 3도 포트 번호로 취급한다.
+    const std::string digit = name.substr(3);
+    return (digit.size() == 1 && digit[0] >= '0' && digit[0] <= '9') ||
+        digit == "\xc2\xb9" || digit == "\xc2\xb2" || digit == "\xc2\xb3";
+}
+#endif
+
+// 읽기와 쓰기는 장치 이름 검사를 공유하되 출력 경로에만 추가 제한을 둔다.
+bool CheckComponents(const std::string& path, std::string& error, std::vector<std::string>* output)
+{
     std::size_t start = 0;
     for (;;)
     {
         const std::size_t end = path.find_first_of("/\\", start);
         const std::string part = path.substr(start, end - start);
-        if (part.empty() || part == "." || part == ".." || part.back() == '.' || part.back() == ' ' ||
-            part.find_first_of(":*?\"<>|") != std::string::npos ||
-            std::any_of(part.begin(), part.end(), [](unsigned char c) { return c < 32; }))
-            throw std::runtime_error("invalid relative output path");
-        std::string folded = part;
-        for (char& ch : folded) if (ch >= 'A' && ch <= 'Z') ch += 'a' - 'A';
-        if (folded.compare(0, sizeof(tempPrefix) - 1, tempPrefix) == 0)
-            throw std::runtime_error("reserved temporary output name");
-        parts.push_back(part);
-        if (end == std::string::npos) return parts;
+#ifdef _WIN32
+        if (IsDeviceName(part))
+        {
+            error = "reserved Windows device name: " + part;
+            return false;
+        }
+#endif
+        if (output)
+        {
+            if (part.empty() || part == "." || part == ".." || part.back() == '.' || part.back() == ' ' ||
+                part.find_first_of(":*?\"<>|") != std::string::npos ||
+                std::any_of(part.begin(), part.end(), [](unsigned char c) { return c < 32; }))
+            {
+                error = "invalid relative output path";
+                return false;
+            }
+            if (FoldName(part).compare(0, sizeof(tempPrefix) - 1, tempPrefix) == 0)
+            {
+                error = "reserved temporary output name";
+                return false;
+            }
+            output->push_back(part);
+        }
+        if (end == std::string::npos) return true;
         start = end + 1;
     }
 }
@@ -235,6 +271,26 @@ void WriteInDirectory(Handle dir, const std::string& leaf, const std::string& te
 #endif
 }
 
+bool CheckConsoleResourcePath(const std::string& path, std::string& error)
+{
+    if (path.empty() || path[0] == '/' || path[0] == '\\' || path.find(':') != std::string::npos)
+    {
+        error = "resource path must be relative: " + path;
+        return false;
+    }
+#ifdef _WIN32
+    // 파일 API에서 문자열이 잘리면 검사한 이름과 실제로 여는 이름이 달라진다.
+    if (path.find('\0') != std::string::npos)
+    {
+        error = "file path cannot contain NUL";
+        return false;
+    }
+    return CheckComponents(path, error, nullptr);
+#else
+    return true;
+#endif
+}
+
 ConsoleOutputRoot::ConsoleOutputRoot(const std::string& directory)
 {
 #ifdef _WIN32
@@ -255,9 +311,10 @@ ConsoleOutputRoot::~ConsoleOutputRoot() { Close(directory_); }
 
 bool ConsoleOutputRoot::WriteText(const std::string& path, const std::string& text, std::string& error) const
 {
+    std::vector<std::string> parts;
+    if (!CheckComponents(path, error, &parts)) return false;
     try
     {
-        const std::vector<std::string> parts = OutputComponents(path);
         Handle parent = directory_;
         std::vector<ScopedHandle> directories;
         directories.reserve(parts.size() - 1);

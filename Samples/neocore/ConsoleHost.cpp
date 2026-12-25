@@ -116,7 +116,7 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
         functions[read]=[this](HostCall& call){
             if(call.IsNull(0)){call.Fail("text file path cannot be null");return false;}
             std::string path=call.String(0); std::replace(path.begin(),path.end(),'\\','/');
-            if(path.empty() || path[0]=='/' || path.find(':')!=std::string::npos){fileError_="resource path must be relative: "+path;call.ReturnNull();return true;}
+            if (!CheckConsoleResourcePath(path, fileError_)) { call.ReturnNull(); return true; }
             const std::string full=resourceRoot_+(resourceRoot_.empty() || resourceRoot_.back()=='/'?"":"/")+path;
             std::string text; if(!TextFile::Read(full,text,fileError_)){call.ReturnNull();return true;}call.ReturnString(text);return true;
         };

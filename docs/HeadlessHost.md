@@ -239,6 +239,25 @@ Resource-root resolution is not a filesystem sandbox.
 Implement a schema's `Resource.LoadText` by returning `Headless.ReadText(path)`;
 large JSON data files need not become source-code literals.
 
+### Windows device names
+
+On Windows, both `Headless.ReadText` and `Headless.WriteText` check each directory
+and file name in the relative path before opening it. Both slash styles separate
+components. A reserved name makes a read return `null` and a write return `false`.
+`Headless.LastError()` identifies the rejected component. No file is created or
+replaced. Paths containing a NUL byte also fail.
+
+The check ignores ASCII case, everything from the first dot and spaces at the
+end of the remaining name. It covers [Windows device names](https://learn.microsoft.com/en-us/windows/win32/fileio/naming-a-file#naming-conventions)
+(`CON`, `PRN`, `AUX`, `NUL`, `COM1` through `COM9`, `LPT1` through `LPT9`,
+including the superscript digits `¹`, `²` and `³`). The host also reserves
+`COM0`, `LPT0` and the [console names](https://learn.microsoft.com/en-us/windows/console/console-handles)
+`CONIN$` and `CONOUT$`.
+
+For example, `save/NuL.tar.gz`, `NUL .txt` and `COM¹/state.json` fail.
+`null.txt`, `COM10` and `save.NUL` are ordinary names. Other platforms do
+not apply the Windows device-name rule.
+
 ## Write checkpoint text
 
 `bool Headless.WriteText(string relativePath, string text)` writes UTF-8 bytes,
@@ -264,6 +283,7 @@ if (!Headless.WriteText("checkpoint.json", json)) print(Headless.LastError());
   normalization, including `./abc/file` and `a/../b`. Absolute, drive-qualified
   and UNC paths are rejected. Names ending in a dot or space, names beginning
   with `.neocore-tmp-`, control characters and `:<>"|?*` are also rejected.
+  The [Windows device name rules](#windows-device-names) apply to directories and filenames.
   The writer does not follow symbolic links or
   Windows junctions below the root. The destination must be a regular file or
   a new filename.
