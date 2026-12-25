@@ -719,6 +719,129 @@ def check_editor_api(client, root):
     assert query(prefix + "r.Make(q.Label()).") == {"text": "string text"}
 
 
+def check_diagnostic_queue(client, root):
+    uri = (root / "queued.nc").as_uri()
+    source = 'int n=0;\nstring s="hi";print(s.len());'
+    open_source(client, uri, source)
+
+    def published(m):
+        return m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri
+
+    assert client.wait(published)["params"]["version"] == 1
+    begin = len(client.history)
+    # 같은 줄의 앞선 변경을 반영한 좌표다. 중간 버전은 오류이고 마지막 버전은 정상이다.
+    for version in range(2, 22):
+        edit = {"range": {"start": {"line": 0, "character": 6}, "end": {"line": 0, "character": 7}},
+                "text": "x" if version < 21 else "1"}
+        client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+            "textDocument": {"uri": uri, "version": version}, "contentChanges": [edit]}}, flush=False)
+    items = after(client, uri, "completion", source, "print(s.")["items"]
+    assert "trim" in {item["label"] for item in items}
+    assert not any(published(m) for m in client.history[begin:]), client.history[begin:]
+    last = client.wait(published)["params"]
+    assert last["version"] == 21 and not last["diagnostics"], last
+
+    # 닫은 문서의 예약 검사는 같은 URI를 다시 열어도 실행하지 않는다.
+    change_source(client, uri, "int n=unknown;")
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}})
+    open_source(client, uri, source)
+    current = client.wait(published)["params"]
+    assert current.get("version") == 1 and not current["diagnostics"], current
+
+
+def check_watched_imports(client, root):
+    folder = root / "watched scripts"
+    folder.mkdir()
+    library = folder / "api.nc"
+    uri = (folder / "entry.nc").as_uri()
+    source = 'import api; string s=api.Get(1); print(api.Get(1).len());'
+    original = 'public string Get(int id){return "ok";}'
+    changed = 'public list<int> Get(int id, int count){return [id];}'
+
+    def notify(kind, file=library):
+        client.raw({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
+                    "params": {"changes": [{"uri": file.as_uri(), "type": kind}]}})
+
+    def diagnostics():
+        msg = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                          and m["params"]["uri"] == uri)["params"]
+        assert msg["version"] == 1, msg
+        return [d["message"] for d in msg["diagnostics"]]
+
+    def members():
+        items = after(client, uri, "completion", source, "print(api.Get(1).")["items"]
+        return {item["label"] for item in items}
+
+    open_source(client, uri, source)
+    assert any("module not found" in e for e in diagnostics())
+    library.write_text(original, encoding="utf8")
+    notify(1)
+    assert "trim" in members()
+    assert not diagnostics()
+    library.write_text(changed, encoding="utf8")
+    notify(2)
+    info = after(client, uri, "signatureHelp", source, "api.Get(")
+    assert info and "int count" in info["signatures"][0]["label"], info
+    hover = at(client, uri, "hover", source, "api.Get(1)", "Get")
+    assert hover and "list<int>" in hover["contents"]["value"], hover
+    assert "append" in members() and "trim" not in members()
+    assert diagnostics()
+    library.unlink()
+    notify(3)
+    assert not members()
+    assert any("module not found" in e for e in diagnostics())
+
+    # 저장되지 않은 편집본이 디스크 변경보다 우선한다. 닫으면 다시 디스크를 본다.
+    open_source(client, library.as_uri(), original)
+    assert "trim" in members()
+    library.write_text(changed, encoding="utf8")
+    notify(1)
+    assert "trim" in members()
+    assert not diagnostics()
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose",
+                "params": {"textDocument": {"uri": library.as_uri()}}})
+    assert "append" in members()
+    assert diagnostics()
+
+    # 예약 중에 자동완성이 준비한 모듈도 추가 변경이 오면 폐기해야 한다.
+    library.write_text(original, encoding="utf8")
+    notify(2)
+    assert "trim" in members()
+    library.write_text(changed, encoding="utf8")
+    notify(2)
+    assert "append" in members()
+    assert diagnostics()
+
+    # 저장 작업이 삭제와 생성으로 나뉘어도 마지막 내용 한 번만 검사한다.
+    other = (folder / "other.nc").as_uri()
+    open_source(client, other, "int ok=1;")
+    client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == other)
+    begin = len(client.history)
+    library.write_text(original, encoding="utf8")
+    client.raw({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {
+        "changes": [{"uri": library.as_uri(), "type": kind} for kind in (3, 1, 2)]}})
+    assert not diagnostics()
+    assert "trim" in members()
+    targets = [m["params"]["uri"] for m in client.history[begin:] if m.get("method") == "textDocument/publishDiagnostics"]
+    assert targets == [uri], targets
+
+    # 직접 가져오지 않은 파일이 바뀌어도 해당 경로를 거친 루트만 다시 검사한다.
+    leaf = folder / "leaf.nc"
+    leaf.write_text('public string Text(){return "ok";}', encoding="utf8")
+    library.write_text('import leaf; public string Get(int id){return leaf.Text();}', encoding="utf8")
+    notify(2)
+    assert not diagnostics()
+    leaf.write_text('public string Text(){return undeclared;}', encoding="utf8")
+    notify(2, leaf)
+    def leaf_errors():
+        return client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                           m["params"]["uri"].lower() == leaf.as_uri().lower())["params"]["diagnostics"]
+    assert any("undeclared" in d["message"] for d in leaf_errors())
+    leaf.write_text('public string Text(){return "fixed";}', encoding="utf8")
+    notify(2, leaf)
+    assert not leaf_errors()
+
+
 def check_incremental(client, root):
     uri = (root / "incremental.nc").as_uri()
     source = 'string s="😀"; import math; math.'
@@ -780,6 +903,8 @@ def main(exe):
         client = Session(exe, "--lsp", root)
         try:
             request(client, "initialize", {"capabilities": {}})
+            check_diagnostic_queue(client, root)
+            check_watched_imports(client, root)
             check_editor_api(client, root)
             check_incremental(client, root)
             check_scopes(client, (root / "scopes.nc").as_uri())

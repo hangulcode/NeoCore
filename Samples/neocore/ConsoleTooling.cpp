@@ -212,6 +212,19 @@ class DapInput
 public:
     int Poll(std::string& body, bool block = false)
     {
+        // 입력을 읽었으면 바로 프레임을 확인한다. 이미 도착한 편집이나 조회보다
+        // 예약된 진단을 먼저 처리하거나 파이프 조각마다 잠들지 않는다.
+        for (;;)
+        {
+            const int state = Extract(body);
+            if (state) return state;
+            const int count = ReadMore(block);
+            if (count <= 0) return count;
+        }
+    }
+private:
+    int Extract(std::string& body)
+    {
         if (!expected)
         {
             size_t end = buffered.find("\r\n\r\n");
@@ -229,6 +242,11 @@ public:
             expected = 0;
             return 1;
         }
+        return 0;
+    }
+
+    int ReadMore(bool block)
+    {
 #ifdef _WIN32
         HANDLE input = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stdin)));
         DWORD available = 8192;
@@ -249,7 +267,7 @@ public:
 #endif
         if (count <= 0) return -1;
         buffered.append(bytes, static_cast<size_t>(count));
-        return 0;
+        return count;
     }
 };
 
@@ -1117,7 +1135,18 @@ class NeoLspSession
 public:
     std::map<std::string, NeoCore::StaticEditorDocument> documents;
     std::map<std::string, std::set<std::string>> dependencies;
-    std::map<std::string, std::chrono::steady_clock::time_point> deferred;
+    struct PreparedModules
+    {
+        NeoCore::ModuleBundle bundle;
+        NeoCore::Error error;
+    };
+    struct PendingCheck
+    {
+        std::chrono::steady_clock::time_point due;
+        bool refreshHints = false;
+        std::unique_ptr<PreparedModules> prepared;
+    };
+    std::map<std::string, PendingCheck> deferred;
 	bool terminated = false;
     bool markdownHover = true;
     enum class Phase { BeforeInitialize, Running, Shutdown };
@@ -1149,21 +1178,32 @@ public:
     }
 
 
-    const NeoCore::ModuleEnumHints& EnumHints(const std::string& uri) const
+    const NeoCore::ModuleEnumHints& EnumHints(const std::string& uri)
     {
-        static const NeoCore::ModuleEnumHints empty;
-        const auto found = enumHintsByRoot.find(uri);
-        return found == enumHintsByRoot.end() ? empty : found->second;
+        // 조회에는 함수 본문 검사가 필요 없다. 새 별칭·타입만 먼저 준비하고 같은
+        // 버전의 진단이 이어지면 합친 소스와 위치 정보를 다시 사용한다.
+        const auto pending = deferred.find(uri);
+        if (pending != deferred.end() && pending->second.refreshHints)
+        {
+            pending->second.prepared = PrepareModules(uri);
+            pending->second.refreshHints = false;
+        }
+        return enumHintsByRoot.at(uri);
     }
 
     void PublishDiagnosticTarget(const std::string& target)
     {
         // 여러 열린 파일이 같은 모듈을 가져와도 한 파일의 성공이 다른 진단을 지우지 않는다.
+        // 같은 모듈을 검사하던 다른 문서의 예전 오류에 새 버전 번호를 붙이지 않는다.
+        // 해당 문서의 검사가 끝나면 이전 대상도 다시 게시한다.
+        if (deferred.count(target)) return;
         std::set<std::string> diagnostics;
         for (const auto& root : diagnosticsByRoot)
         {
             const auto found = root.second.find(target);
-            if (found != root.second.end()) diagnostics.insert(found->second.begin(),found->second.end());
+            if (found == root.second.end()) continue;
+            if (deferred.count(root.first)) return;
+            diagnostics.insert(found->second.begin(),found->second.end());
         }
         std::string values;
         for (const std::string& diagnostic : diagnostics)
@@ -1177,32 +1217,56 @@ public:
             JsonEscape(target) + "\"" + version + ",\"diagnostics\":[" + values + "]}}");
     }
 
-    // 후보 경로도 저장해 디스크보다 우선하는 새 문서와 이전에 실패한 가져오기를 모두 갱신한다.
-    void Refresh(const std::string& uri)
+    // 편집은 순서대로 즉시 반영한다. 진단은 영향을 받는 문서마다 마지막 버전만 검사한다.
+    // 실패한 가져오기와 더 가까운 폴더의 후보도 LoadModule이 dependencies에 기록한다.
+    void Schedule(const std::set<std::string>& paths, const std::string& edited = {}, bool memberEdit = false)
     {
-        deferred.erase(uri);
-        const auto path = ConsoleModuleSourceName(UriPath(uri));
-        for (auto& open : documents)
+        const auto due = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+        for (const auto& open : documents)
         {
-            if (open.first != uri)
+            const bool own = open.first == edited;
+            if (!own)
             {
-                if (!dependencies[open.first].count(path)) continue;
-                open.second.Invalidate();
+                const auto& imports = dependencies.at(open.first);
+                if (std::none_of(paths.begin(), paths.end(), [&](const std::string& path) { return imports.count(path); }))
+                    continue;
             }
-            PublishDiagnostics(open.first);
+            auto& check = deferred[open.first];
+            check.due = due;
+            check.prepared.reset();
+            // 멤버 이름만 고칠 때는 기존 후보를 걸러 쓴다. 앞서 받은 모듈 변경은 취소하지 않는다.
+            if (!own || !memberEdit) check.refreshHints = true;
         }
     }
 
-    // 멤버 이름을 연속 입력하면 마지막 편집 뒤에 한 번만 컴파일 진단을 계산한다.
-    void FlushDiagnostics()
+    void WatchedFiles(yyjson_val* changes)
+    {
+        std::set<std::string> paths;
+        for (std::size_t i = 0; i < yyjson_arr_size(changes); ++i)
+        {
+            auto* change = yyjson_arr_get(changes, i);
+            const auto kind = JsonInt(change, "type");
+            if (kind < 1 || kind > 3) continue;
+            const auto path = UriPath(JsonString(change, "uri"));
+            if (HasScriptExtension(path)) paths.insert(ConsoleModuleSourceName(path));
+        }
+        // 열린 파일은 저장 여부와 관계없이 편집본이 기준이다. 닫을 때 디스크를 다시 읽는다.
+        for (const auto& open : documents) paths.erase(ConsoleModuleSourceName(UriPath(open.first)));
+        if (!paths.empty()) Schedule(paths);
+    }
+
+    // 문서 하나를 검사한 뒤에는 입력을 다시 확인해 다른 진단보다 조회가 먼저 처리되게 한다.
+    bool CheckOneDocument()
     {
         const auto now = std::chrono::steady_clock::now();
-        for (auto it = deferred.begin(); it != deferred.end(); )
+        for (const auto& check : deferred)
         {
-            if (it->second > now) { ++it; continue; }
-            const auto uri = it++->first;
-            Refresh(uri);
+            if (check.second.due > now) continue;
+            const auto uri = check.first;
+            PublishDiagnostics(uri);
+            return true;
         }
+        return false;
     }
 
     bool ChangeDocument(const std::string& uri, yyjson_val* document, yyjson_val* changes, bool& memberEdit)
@@ -1238,19 +1302,18 @@ public:
         return doc.Change(0, doc.Text().size(), edited, version);
     }
 
-    void PublishDiagnostics(const std::string& uri)
+    std::unique_ptr<PreparedModules> PrepareModules(const std::string& uri)
     {
         const auto current = documents.find(uri);
-        if (current == documents.end()) return;
+        std::unique_ptr<PreparedModules> prepared(new PreparedModules);
+        auto& bundle = prepared->bundle;
+        auto& error = prepared->error;
         std::map<std::string, const std::string*> overlays;
         for (const auto& document : documents) overlays[ConsoleModuleSourceName(UriPath(document.first))] = &document.second.Text();
         const std::string path = ConsoleModuleSourceName(UriPath(uri));
-        if (path.empty()) return;
         auto& imports = dependencies[uri];
         imports.clear();
         if (!implementationPath.empty()) imports.insert(implementationPath);
-        NeoCore::ModuleBundle bundle;
-        NeoCore::Error error;
         NeoCore::ModuleLoader loader = [&](const std::string& name, const std::string& importer, NeoCore::ModuleSource& result, NeoCore::Error& failure)
         { return LoadModule(name, importer, "", result, failure, &overlays, &imports); };
         std::vector<std::string> external;
@@ -1286,9 +1349,27 @@ public:
         // 호스트 구현을 합친 임시 진입점 대신 실제로 편집 중인 파일의 공개 범위와 별칭을 사용한다.
         NeoCore::ModuleEnumHints enums;
         enums.sourceName = path;
-        if (!error.ok()) enums.Clear();
-        if (error.ok() && NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
-            external, nullptr, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums, symbols.get()))
+        if (error.ok())
+            NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
+                external, nullptr, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums, symbols.get());
+        auto& previousHints = enumHintsByRoot[uri];
+        if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
+            previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||
+            previousHints.globals != enums.globals)
+            current->second.Invalidate();
+        previousHints = std::move(enums);
+        return prepared;
+    }
+
+    void PublishDiagnostics(const std::string& uri)
+    {
+        auto prepared = std::move(deferred[uri].prepared);
+        deferred.erase(uri);
+        if (!prepared) prepared = PrepareModules(uri);
+        auto& bundle = prepared->bundle;
+        auto& error = prepared->error;
+        const std::string path = ConsoleModuleSourceName(UriPath(uri));
+        if (error.ok())
         {
             NeoCore::StaticCompileResult checked;
             const auto config=host?host->Config():std::shared_ptr<const NeoCore::ScriptHostCompileConfig>();
@@ -1306,13 +1387,7 @@ public:
                 }
             }
         }
-        auto& previousHints = enumHintsByRoot[uri];
-        if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
-            previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||
-            previousHints.globals != enums.globals)
-            current->second.Invalidate();
-        previousHints = std::move(enums);
-        std::set<std::string> affected;
+        std::set<std::string> affected{uri};
         for (const auto& previous : diagnosticsByRoot[uri]) affected.insert(previous.first);
         diagnosticsByRoot[uri].clear();
         if (!error.ok())
@@ -1340,7 +1415,6 @@ public:
             diagnosticsByRoot[uri][target].push_back(message.str());
             }
         }
-        else affected.insert(uri);
         for (const std::string& target : affected) PublishDiagnosticTarget(target);
     }
 
@@ -1452,25 +1526,30 @@ public:
             if (HasScriptExtension(UriPath(uri)))
             {
                 documents[uri].Open(JsonString(document, "text"), JsonInt(document, "version"));
-                Refresh(uri);
+                Schedule({ConsoleModuleSourceName(UriPath(uri))}, uri);
+                PublishDiagnostics(uri);
             }
         }
         else if (method == "textDocument/didChange")
         {
             bool memberEdit = false;
             if (!ChangeDocument(uri, document, JsonMember(params, "contentChanges"), memberEdit)) return;
-            if (memberEdit) deferred[uri] = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
-            else Refresh(uri);
+            Schedule({ConsoleModuleSourceName(UriPath(uri))}, uri, memberEdit);
+        }
+        else if (method == "workspace/didChangeWatchedFiles" && !request)
+        {
+            WatchedFiles(JsonMember(params, "changes"));
         }
         else if (method == "textDocument/didClose")
         {
-            documents.erase(uri);
+            if (!documents.erase(uri)) return;
+            deferred.erase(uri);
             dependencies.erase(uri);
             enumHintsByRoot.erase(uri);
-            const auto previous = diagnosticsByRoot[uri];
+            auto previous = std::move(diagnosticsByRoot[uri]);
             diagnosticsByRoot.erase(uri);
+            Schedule({ConsoleModuleSourceName(UriPath(uri))});
             for (const auto& target : previous) PublishDiagnosticTarget(target.first);
-            Refresh(uri);
         }
         else if (method == "textDocument/completion" || method == "textDocument/signatureHelp" || method == "textDocument/hover")
         {
@@ -1482,12 +1561,12 @@ public:
                 LspCursor(current->second.Text(), JsonInt(position, "line", -1), JsonInt(position, "character", -1));
             NeoCore::StaticEditorContext context;
             NeoCore::StaticEditorInputs inputs;
-            inputs.modules = &EnumHints(uri);
+            const bool valid = cursor != std::string::npos &&
+                (!JsonMember(document, "version") || JsonInt(document, "version") == current->second.Version());
+            if (valid) inputs.modules = &EnumHints(uri);
             inputs.predefinedEnums = &hostEnums.members;
             inputs.host = host ? &host->Schema() : nullptr;
-            if (cursor == std::string::npos ||
-                (JsonMember(document, "version") && JsonInt(document, "version") != current->second.Version()) ||
-                !current->second.Analyze(cursor, signature, context, inputs))
+            if (!valid || !current->second.Analyze(cursor, signature, context, inputs))
                 SendResponse(id, completion ? "{\"isIncomplete\":false,\"items\":[]}" : "null");
             else if (completion) SendResponse(id, BuildCompletionResult(context));
             else if (signature) SendResponse(id, BuildSignatureHelpResult(context));
@@ -1515,11 +1594,10 @@ int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostI
     std::string body;
     while (!session.terminated)
     {
-        session.FlushDiagnostics();
         const int state = input.Poll(body, session.deferred.empty());
         if (state < 0) break;
         if (state > 0) session.Handle(body);
-        else if (!session.deferred.empty()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        else if (!session.CheckOneDocument()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
 	return session.exitCode;
 }

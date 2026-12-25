@@ -1288,29 +1288,33 @@ def run_tests(exe):
             lsp = start("--lsp")
             lsp.raw({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}})
             lsp.wait(lambda m: m.get("id") == 1)
-            def published_after_edits(request_id):
-                begin = len(lsp.history)
-                lsp.raw({"jsonrpc": "2.0", "id": request_id, "method": "textDocument/completion", "params": {}})
-                lsp.wait(lambda m: m.get("id") == request_id)
-                return {m["params"]["uri"]: [d["message"] for d in m["params"]["diagnostics"]]
-                        for m in lsp.history[begin:] if m.get("method") == "textDocument/publishDiagnostics"}
+            # 조회는 예약된 컴파일보다 앞서므로 자동완성 응답을 진단 완료 신호로 쓰지 않는다.
+            def published_after_edits(targets, overlay_version=None):
+                published = {}
+                while not all(uri in published for uri in targets):
+                    params = lsp.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics")["params"]
+                    if params["uri"] == overlay_uri and params.get("version") != overlay_version:
+                        continue
+                    published[params["uri"]] = [d["message"] for d in params["diagnostics"]]
+                return published
 
             for parent_uri in parent_uris:
                 lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
                     "textDocument": {"uri": parent_uri, "text": f"import {module_name} as w; int value=w.Value();"}}})
+            assert not any(published_after_edits(parent_uris).values())
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {
                 "textDocument": {"uri": overlay_uri, "text": "public int Value(){return missing;}"}}})
-            published = published_after_edits(2)
+            published = published_after_edits(parent_uris + [overlay_uri], 0)
             assert {u for u, errors in published.items() if errors} == {overlay_uri}, published
             assert "missing" in published[overlay_uri][0], published
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
                 "textDocument": {"uri": overlay_uri}, "contentChanges": [{"text": 'public string Value(){return "edited";}'}]}})
-            published = published_after_edits(3)
+            published = published_after_edits(parent_uris + [overlay_uri], 1)
             assert published[overlay_uri] == [], published
             assert {u for u, errors in published.items() if errors} == set(parent_uris), published
             assert all("cannot convert" in published[u][0] for u in parent_uris), published
             lsp.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": overlay_uri}}})
-            published = published_after_edits(4)
+            published = published_after_edits(parent_uris)
             assert all(published[u] == [] for u in parent_uris), published
             lsp.raw({"jsonrpc": "2.0", "id": "shutdown", "method": "shutdown"})
             lsp.wait(lambda m: m.get("id") == "shutdown")

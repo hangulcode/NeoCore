@@ -178,11 +178,30 @@ analysis state and counters.
    Asynchronous callers should discard results when the source version or
    dependency revision has changed.
 
-The server accepts full text and ordered UTF-16 range edits. It tracks import
-search paths, including unresolved paths, so opening, editing or closing a
-dependency refreshes affected documents. Consecutive member edits defer
-compiler diagnostics until 120 ms after the last edit. Each diagnostic pass
-still checks the affected bundle. The VS Code client discards stale responses
+## Diagnostic scheduling and file changes
+
+The server checks a document when it opens. It applies full text replacements
+and ordered UTF-16 range edits immediately. Each affected open document has
+one pending check, due 120 ms after its last change. Further edits replace
+that check. Closing a document cancels its check and restores the disk version
+for importers.
+
+The server handles queued input before starting a check and polls for input
+between documents. Completion, hover and signature help can therefore arrive
+before diagnostics for the same version. When a query needs fresh module
+declarations, the server prepares the bundle once and reuses it for the
+pending check. A subsequent change discards that bundle. A member prefix
+edit can still reuse the existing candidates. Each check compiles the full
+affected bundle on the server thread. A running check finishes before the
+server processes more requests.
+
+The VS Code extension watches `**/*.nc` in the workspace. Other clients can
+send `workspace/didChangeWatchedFiles` notifications for file creation,
+modification and deletion. The server tracks direct and transitive imports,
+including missing files and earlier candidates in the search order. It
+schedules checks for open documents that depend on a changed path. Open
+buffers take precedence over disk events. Watchers outside the workspace
+must be supplied by the client. The extension discards stale responses
 and restarts the session on workspace folder or NeoCore configuration changes.
 
 ## Verification
@@ -190,7 +209,7 @@ and restarts the session on workspace folder or NeoCore configuration changes.
 The `neocore_editor` CTest compares full and cached analysis, including cursor
 moves, prefix edits, types, signatures and active parameters. The LSP,
 headless host and VS Code regressions cover protocol behavior, overlays,
-schema traversal, UTF-16 ranges and late responses.
+schema traversal, UTF-16 ranges, edit bursts, external changes and late responses.
 
 ### Long-document measurement
 

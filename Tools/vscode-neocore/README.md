@@ -99,8 +99,15 @@ schema. This does not configure DAP execution. See
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.
 - The [shared analyzer](../../docs/EditorAnalysis.md) reuses syntax trees and
   filters existing member candidates during prefix edits. The client sends
-  UTF-16 changes to compatible servers and ignores stale responses. Member
-  edits defer compiler diagnostics for 120 ms after the last edit.
+  UTF-16 changes to compatible servers and ignores stale responses. Edits
+  take effect immediately. The server schedules one compiler check per
+  affected document 120 ms after the last change. Completion, hover and
+  signature help can use updated declarations before diagnostics arrive.
+- The extension watches `**/*.nc` in workspace folders. Creating, changing
+  or deleting a module on disk refreshes the documents that import it,
+  including indirect imports and previously missing modules. Open buffers
+  take precedence until you close them. Files outside the workspace are
+  outside the watch scope.
 - While a delimiter is open or an import is unresolved, the editor still offers
   local enum members and public enums from other resolved direct imports.
   Earlier declarations also survive a later unterminated string or block

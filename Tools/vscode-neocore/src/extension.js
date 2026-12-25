@@ -371,6 +371,15 @@ class NeoCoreLanguageClient {
     });
   }
 
+  watchedFile(uri, type) {
+    // 열린 파일의 저장 알림은 같은 편집본으로 조회 중인 응답을 무효화하지 않는다.
+    const path = uri.toString();
+    if (vscode.workspace.textDocuments.some(doc => isNeoCoreDocument(doc) && doc.uri.toString() === path)) return;
+    // 변경 전의 모듈 타입으로 계산한 응답은 현재 파일 버전이 같아도 버린다.
+    ++this.documentEpoch;
+    this.notify("workspace/didChangeWatchedFiles", { changes: [{ uri: path, type }] });
+  }
+
   closeDocument(document) {
     ++this.documentEpoch;
     this.notify("textDocument/didClose", {
@@ -582,6 +591,14 @@ function activate(context) {
         return result?.contents?.value ? new vscode.Hover(new vscode.MarkdownString(result.contents.value)) : undefined;
       }
     })
+  );
+  // 작업 폴더 감시는 한 번만 등록하고, 서버가 재시작되면 현재 연결로 알린다.
+  const scripts = vscode.workspace.createFileSystemWatcher("**/*.nc");
+  context.subscriptions.push(
+    scripts,
+    scripts.onDidCreate(uri => languageClient?.watchedFile(uri, 1)),
+    scripts.onDidChange(uri => languageClient?.watchedFile(uri, 2)),
+    scripts.onDidDelete(uri => languageClient?.watchedFile(uri, 3))
   );
   context.subscriptions.push(
     vscode.workspace.onDidOpenTextDocument((document) => {

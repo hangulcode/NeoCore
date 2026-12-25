@@ -120,7 +120,16 @@ async function run(executable) {
       textDocuments: [document, other],
       getConfiguration: () => ({ get: (key, fallback) => key.endsWith("Path") ? executable : key === "maxDiagnostics" ? 7 : fallback }),
       onDidChangeConfiguration: noop,
-      onDidOpenTextDocument: noop,
+      createFileSystemWatcher: pattern => {
+        assert.strictEqual(pattern, "**/*.nc");
+        return {
+          onDidCreate: handler => { providers.created = handler; return noop(); },
+          onDidChange: handler => { providers.changed = handler; return noop(); },
+          onDidDelete: handler => { providers.deleted = handler; return noop(); },
+          dispose() {}
+        };
+      },
+      onDidOpenTextDocument: handler => { providers.open = handler; return noop(); },
       onDidChangeTextDocument: handler => { providers.change = handler; return noop(); },
       onDidCloseTextDocument: handler => { providers.close = handler; return noop(); }
     },
@@ -186,6 +195,9 @@ async function run(executable) {
     assert(help && help.signatures[0].label.includes("float math.sqrt"));
     const hover = await providers.hover.provideHover(document, { line: 2, character: 13 });
     assert(hover && hover.contents.value.includes("float math.sqrt"));
+    const onSave = providers.hover.provideHover(document, { line: 2, character: 13 });
+    providers.changed(document.uri);
+    assert((await onSave).contents.value.includes("float math.sqrt"));
     const obsolete = providers.hover.provideHover(document, { line: 2, character: 13 });
     function replaceMethod(text, oldLength) {
       ++document.version;
@@ -198,6 +210,26 @@ async function run(executable) {
     const updated = await providers.hover.provideHover(document, { line: 2, character: 12 });
     assert(updated && updated.contents.value.includes("math.sin("));
     replaceMethod("sqrt", 3);
+
+    const library = path.join(directory, "external.nc");
+    const libraryUri = vscode.Uri.file(library);
+    const text = "import external; print(external.Get().len());";
+    const main = { ...document, uri: vscode.Uri.file(path.join(directory, "use.nc")), getText: () => text };
+    const members = () => providers.completion.provideCompletionItems(main, { line: 0, character: text.indexOf(".len") + 1 });
+    providers.open(main);
+    assert.strictEqual((await members()).length, 0);
+    fs.writeFileSync(library, 'public string Get(){return "a";}');
+    providers.created(libraryUri);
+    assert((await members()).some(item => item.label === "trim"));
+    const stale = members();
+    fs.writeFileSync(library, "public list<int> Get(){return [1];}");
+    providers.changed(libraryUri);
+    assert.strictEqual((await stale).length, 0);
+    assert((await members()).some(item => item.label === "append"));
+    fs.unlinkSync(library);
+    providers.deleted(libraryUri);
+    assert.strictEqual((await members()).length, 0);
+    providers.close(main);
     function resolveConfig(workspace, input) {
       const config = providers.debug.resolveDebugConfiguration(workspace, input);
       const values = {
