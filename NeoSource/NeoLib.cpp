@@ -1373,8 +1373,7 @@ struct neo_libs
 	static NS_FLOAT FractValue(NS_FLOAT x)
 	{
 		NS_FLOAT result = x - ::floor(x);
-		// The exact fraction is below one, but a tiny negative input can round
-		// up to one in binary32. Keep finite results inside the promised range.
+		// 아주 작은 음수에서 뺄셈 결과가 1로 반올림되면 그 바로 아래의 binary64 값으로 보정한다.
 		if (result == (NS_FLOAT)1.0) result = std::nextafter((NS_FLOAT)1.0, (NS_FLOAT)0.0);
 		return result;
 	}

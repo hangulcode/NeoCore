@@ -60,6 +60,7 @@ const FloatCase floatCases[] = {
     {"math.fmod(5, 0)", 0, 0},
     {"math.trunc(-1.8)", -1, 0},
     {"math.fract(-1.25)", 0.75, 0},
+    {"math.fract(-1.0e-43)", std::nextafter(1.0, 0.0), 0},
     {"math.sinh(0)", 0, 0},
     {"math.cosh(0)", 1, 0},
     {"math.tanh(0)", 0, 0},
@@ -212,6 +213,12 @@ bool FiniteOnly(float value)
 {
     return math.IsFinite(value) && !math.IsNaN(value) && !math.IsInfinity(value);
 }
+export bool FractionIndex()
+{
+    list<int> items = [1, 2, 3, 4];
+    float f = math.fract(-1.0e-43);
+    return f < 1.0 && items[int(f * items.len())] == 4;
+}
 export bool FiniteValues()
 {
     int n = -42;
@@ -341,7 +348,7 @@ void Verify(NeoCore::Program& program, bool debug)
     }
     Check(!program.Call("BasisAxis", {NeoCore::Scalar::Float(0)}).ok(), "zero basis axis fails");
     const char* boolTests[] = {"Vectors", "MathSlotCopies", "ShortestArc", "Colors", "Random",
-        "FiniteValues", "NaNValue", "InfiniteValues", "Format", "Fixed", "EvaluationOrder"};
+        "FractionIndex", "FiniteValues", "NaNValue", "InfiniteValues", "Format", "Fixed", "EvaluationOrder"};
     for (const char* name : boolTests)
     {
         const NeoCore::Result result = program.Call(name);

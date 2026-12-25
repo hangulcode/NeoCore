@@ -208,6 +208,11 @@ to that interval, treat NaN as zero, and truncate after multiplying by 255. The
 packed `0xAABBGGRR` result is signed 32-bit widened to `int`; `ColorRGB` uses alpha
 255.
 
+For finite inputs, `math.fract(x)` returns a value in `[0, 1)`. For example,
+`math.fract(-1.0e-43)` returns the largest binary64 value below 1. Display
+rounding can make `print` show `1`, but `f < 1.0` is true and `int(f * 4)`
+is 3 for this result.
+
 Use `string(value)` for display. To save a float and read it back, use
 `math.tostr(value)` and `float(text)`. Both use `.` as the decimal separator
 regardless of the host numeric locale. With up to 17 significant digits, finite
