@@ -72,8 +72,7 @@ function getLaunchTemplate() {
     request: "launch",
     name: "Debug NeoCore",
     program: "${file}",
-    cwd: "${workspaceFolder}",
-    libPath: "${workspaceFolder}/Lib"
+    cwd: "${workspaceFolder}"
   };
 }
 
@@ -167,7 +166,6 @@ class NeoCoreDebugConfigurationProvider {
       return undefined;
     }
 
-    config.libPath = config.libPath || path.join(config.cwd, "Lib");
     config.adapterPath = config.adapterPath || findAdapterPath(this.context, folder);
     if (!config.adapterPath || !fs.existsSync(config.adapterPath)) {
       vscode.window.showErrorMessage(

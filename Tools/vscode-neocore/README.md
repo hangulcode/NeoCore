@@ -117,12 +117,25 @@ closing a file clears its debug errors.
       "request": "launch",
       "name": "Debug NeoCore",
       "program": "${file}",
-      "cwd": "${workspaceFolder}",
-      "libPath": "${workspaceFolder}/Lib"
+      "cwd": "${workspaceFolder}"
     }
   ]
 }
 ```
+
+By default, F5 and Ctrl+F5 use the same module search order as the console
+and language server. For `import tasks;`, the search starts with `tasks.nc`
+beside the importing file, then `Lib/tasks.nc` under that directory. It
+repeats this pair in each parent directory, up to 12 levels in total.
+
+Set `"libPath": "${workspaceFolder}/shared"` in a launch configuration to search
+that directory **first**. This override applies only to that launch. It can
+select a different file from the one the editor analyzes, so breakpoints
+must be set in the file that actually runs.
+
+Older generated `launch.json` files may contain `"libPath": "${workspaceFolder}/Lib"`.
+Remove that property to restore the default order. The extension preserves
+existing entries when creating a launch configuration.
 
 The adapter supports unconditional line breakpoints, continue, pause, step into,
 step over, step out, call stacks, locals and globals, collection expansion,

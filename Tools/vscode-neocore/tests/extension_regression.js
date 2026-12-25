@@ -10,7 +10,11 @@ const { fileURLToPath, pathToFileURL } = require("url");
 const root = path.resolve(__dirname, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 assert.deepStrictEqual(manifest.contributes.languages[0].extensions, [".nc"]);
-assert.strictEqual(manifest.contributes.debuggers[0].type, "neocore");
+const debugContribution = manifest.contributes.debuggers[0];
+assert.strictEqual(debugContribution.type, "neocore");
+assert.strictEqual(debugContribution.configurationAttributes.launch.properties.libPath.default, undefined);
+for (const config of debugContribution.initialConfigurations) assert.strictEqual(config.libPath, undefined);
+for (const snippet of debugContribution.configurationSnippets) assert.strictEqual(snippet.body.libPath, undefined);
 for (const grammar of manifest.contributes.grammars) JSON.parse(fs.readFileSync(path.join(root, grammar.path), "utf8"));
 for (const snippet of manifest.contributes.snippets) JSON.parse(fs.readFileSync(path.join(root, snippet.path), "utf8"));
 
@@ -120,7 +124,10 @@ async function run(executable) {
       onDidChangeTextDocument: handler => { providers.change = handler; return noop(); },
       onDidCloseTextDocument: handler => { providers.close = handler; return noop(); }
     },
-    window: { activeTextEditor: { document }, showErrorMessage: (message) => { throw new Error(message); } },
+    window: {
+      activeTextEditor: { document }, showTextDocument: noop, showInformationMessage: noop,
+      showErrorMessage: (message) => { throw new Error(message); }
+    },
     commands: { registerCommand: (name, handler) => { commands[name] = handler; return noop(); }, executeCommand: noop },
     languages: {
       createDiagnosticCollection: () => {
@@ -226,7 +233,23 @@ async function run(executable) {
     const nested = resolveLaunch(folder, "sample.nc", "src");
     assert.strictEqual(nested.program, entry);
     assert.strictEqual(nested.cwd, src);
-    assert.strictEqual(nested.libPath, path.join(src, "Lib"));
+    assert.strictEqual(nested.libPath, undefined);
+    assert.strictEqual(resolveConfig(folder, {}).libPath, undefined);
+    assert.strictEqual(resolveConfig(undefined, {}).libPath, undefined);
+
+    // 자동 생성한 설정은 일반 검색 순서를 따르고, 기존 설정의 명시적 경로는 보존한다.
+    const launchPath = path.join(directory, ".vscode", "launch.json");
+    await commands["neoCore.createLaunchConfig"]();
+    const launch = JSON.parse(fs.readFileSync(launchPath, "utf8"));
+    assert.strictEqual(launch.configurations.length, 1);
+    assert.strictEqual(launch.configurations[0].libPath, undefined);
+    launch.configurations[0].libPath = "${workspaceFolder}/Lib";
+    fs.writeFileSync(launchPath, JSON.stringify(launch));
+    await commands["neoCore.createLaunchConfig"]();
+    const existing = JSON.parse(fs.readFileSync(launchPath, "utf8")).configurations;
+    assert.strictEqual(existing.length, 1);
+    assert.strictEqual(path.normalize(resolveConfig(folder, existing[0]).libPath), path.join(directory, "Lib"));
+    assert.strictEqual(resolveConfig(folder, { ...config, libPath: "shared" }).libPath, "shared");
     assert.strictEqual(resolveLaunch(folder, sourcePath, "src").program, sourcePath);
     assert.strictEqual(resolveLaunch(undefined, "sample.nc", src).program, entry);
     assert.strictEqual(resolveLaunch(undefined, sourcePath).cwd, directory);

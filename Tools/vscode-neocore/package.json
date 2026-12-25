@@ -119,8 +119,7 @@
               },
               "libPath": {
                 "type": "string",
-                "description": "Optional directory containing imported .nc modules. Built-in modules come from the typed compiler.",
-                "default": "${workspaceFolder}/Lib"
+                "description": "Optional directory searched first for imported .nc files during launch. Omit it to use the console and editor search order."
               }
             }
           }
@@ -131,8 +130,7 @@
             "request": "launch",
             "name": "Debug NeoCore",
             "program": "${file}",
-            "cwd": "${workspaceFolder}",
-            "libPath": "${workspaceFolder}/Lib"
+            "cwd": "${workspaceFolder}"
           }
         ]
       }

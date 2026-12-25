@@ -218,10 +218,14 @@ console-only; see [the entry-access rules](HeadlessHost.md#entry-only-private-ac
 
 `CompileOptions::moduleLoader` resolves module names to `.nc` source and a canonical
 source name. The compiler checks the complete bundle, respects `public` visibility,
-rejects cycles and preserves import-site initialization order. The console searches
-the importing directory and `Lib` directories along its ancestor chain. Hosts can
-provide a virtual or application-specific loader. Runtime structured error locations
-are mapped back to the originating module when debug information is enabled.
+rejects cycles and preserves import-site initialization order. The console, language
+server and default debugger launch search the importing file's directory and then
+its `Lib` subdirectory. They repeat this order in each parent, up to 12 levels
+including the starting directory. An explicit `libPath` in a [VS Code launch
+configuration](../Tools/vscode-neocore/README.md#debugging) takes priority for
+that launch only. Hosts can provide a virtual or application-specific loader.
+With debug information enabled, structured runtime errors report locations
+in the originating module.
 
 `Call(name, arguments, ExecutionLimits)` applies a cooperative time-slice duration and/or instruction
 budget to the exported function. Its preliminary top-level initialization retains

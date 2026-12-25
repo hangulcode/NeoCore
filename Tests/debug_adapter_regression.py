@@ -1085,6 +1085,35 @@ def check_null_case_diagnostics(exe, root, lsp):
         assert all(d["severity"] == 1 for d in diagnostics) and lsp_errors == expected, (label, diagnostics)
 
 
+def check_module_search(root, start):
+    # 같은 이름의 모듈이 있으면 명시적으로 지정한 경로만 가져오는 파일의 폴더보다 우선한다.
+    entry = root / "lookup.nc"
+    entry.write_text("import tasks;\nprint(tasks.Name());\n", encoding="utf-8")
+    local = root / "tasks.nc"
+    library = root / "Lib" / "tasks.nc"
+    for module, text in ((local, "local"), (library, "library")):
+        module.write_text(f'public string Name(){{\n return "{text}";\n}}\n', encoding="utf-8")
+
+    for options, selected, output in (({}, local, "local"), ({"libPath": str(library.parent)}, library, "library")):
+        dap = start()
+        initialize(dap)
+        reply = dap.response(dap.request("launch", {"program": str(entry), **options}))
+        assert reply["success"], reply
+        dap.wait(lambda m: m.get("event") == "initialized")
+        for module in (local, library):
+            reply = dap.response(dap.request("setBreakpoints", {
+                "source": {"path": str(module)}, "breakpoints": [{"line": 2}]}))
+            assert reply["body"]["breakpoints"][0]["verified"] == (module == selected), reply
+        dap.response(dap.request("configurationDone"))
+        dap.stop("breakpoint")
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        assert Path(frame["source"]["path"]).resolve() == selected.resolve(), frame
+        dap.response(dap.request("continue"))
+        dap.wait(lambda m: m.get("event") == "terminated")
+        assert output in [m["body"]["output"].strip() for m in dap.history if m.get("event") == "output"]
+        dap.exit_cleanly()
+
+
 def check_module_case_identity(exe, root, start):
     # 실제 파일 시스템에서 두 표기가 같은 파일인지 확인한 뒤, 같은 소스를 세 도구에 준다.
     wallet = ('public struct Box { int value; };\n'
@@ -1360,6 +1389,8 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 3
 
+            check_module_search(root, start)
+            checks += 2
             check_module_case_identity(exe, root, start)
             checks += 9
 
