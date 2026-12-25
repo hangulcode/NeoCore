@@ -25,6 +25,18 @@ def main():
             return subprocess.run([str(console), "--debug", mode, str(path), *extra],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
 
+        entry = write("encoding.nc", "import broken;print(broken.Read());")
+        for prefix in [b"", b"\xef\xbb\xbf"]:
+            (directory / "broken.nc").write_bytes(
+                prefix + b'// module\r\npublic string Read(){\r\n return "a\xffb";\r\n}')
+            for mode in ["--file", "--check", "--emit-backend"]:
+                result = run(entry, mode=mode)
+                diagnostic = result.stdout + result.stderr
+                assert result.returncode != 0 and "broken.nc:3:11:" in diagnostic, diagnostic
+                assert diagnostic.count("broken.nc") == 1 and "invalid UTF-8" in diagnostic, diagnostic
+                assert "UTF-16" not in diagnostic, diagnostic
+                checks += 1
+
         write("state.nc", "public int value=1;value+=1;")
         second_name = "STATE" if os.name == "nt" else "state"
         write("root.nc", "import state as first;first.value=7;import " + second_name + " as second;"

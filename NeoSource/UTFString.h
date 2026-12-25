@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include "NeoArchive.h"
+#include "NeoUtf8.h"
 
 namespace NeoScript
 {
@@ -51,62 +52,6 @@ private:
 		return 4;
 	}
 
-	static bool DecodeUTF8CodePoint(const u8* bytes, int length, int& offset, u32& codePoint)
-	{
-		if (offset >= length)
-			return false;
-
-		const u8 first = bytes[offset];
-		int sequenceLength = 0;
-		u32 value = 0;
-		u32 minimumValue = 0;
-		if (first <= 0x7F)
-		{
-			codePoint = first;
-			++offset;
-			return true;
-		}
-		if (first >= 0xC2 && first <= 0xDF)
-		{
-			sequenceLength = 2;
-			value = first & 0x1F;
-			minimumValue = 0x80;
-		}
-		else if (first >= 0xE0 && first <= 0xEF)
-		{
-			sequenceLength = 3;
-			value = first & 0x0F;
-			minimumValue = 0x800;
-		}
-		else if (first >= 0xF0 && first <= 0xF4)
-		{
-			sequenceLength = 4;
-			value = first & 0x07;
-			minimumValue = 0x10000;
-		}
-		else
-		{
-			return false;
-		}
-
-		if (length - offset < sequenceLength)
-			return false;
-		for (int i = 1; i < sequenceLength; ++i)
-		{
-			const u8 next = bytes[offset + i];
-			if ((next & 0xC0) != 0x80)
-				return false;
-			value = (value << 6) | (next & 0x3F);
-		}
-
-		if (value < minimumValue || value > 0x10FFFF || (value >= 0xD800 && value <= 0xDFFF))
-			return false;
-
-		codePoint = value;
-		offset += sequenceLength;
-		return true;
-	}
-
 public:
     static size_t UTF8PrefixBytes(const std::string& text, size_t limit)
     {
@@ -129,24 +74,6 @@ public:
         }
         return static_cast<int>(value);
     }
-	static bool IsValidUTF16(const std::u16string& str)
-	{
-		for (size_t i = 0; i < str.size(); ++i)
-		{
-			const u16 value = static_cast<u16>(str[i]);
-			if (IsHighSurrogate(value))
-			{
-				if (i + 1 >= str.size() || !IsLowSurrogate(static_cast<u16>(str[++i])))
-					return false;
-			}
-			else if (IsLowSurrogate(value))
-			{
-				return false;
-			}
-		}
-		return true;
-	}
-
 /////////////////////////////////////////////////////////////////////////
 // UTF-16 -> UTF-8
 /////////////////////////////////////////////////////////////////////////

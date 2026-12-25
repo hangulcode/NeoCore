@@ -5,6 +5,10 @@ names, incompatible assignments, invalid calls, and unsupported syntax before VM
 execution. See [StaticTyping.md](StaticTyping.md) for the detailed language rules
 and [API.md](API.md) for the current library surface.
 
+Save every `.nc` file as [UTF-8](StaticTyping.md#source-encoding). A leading
+UTF-8 BOM is optional. If a comment was pasted from a file in a different
+encoding, convert that file before copying its text.
+
 ## Declarations and functions
 
 ```cpp

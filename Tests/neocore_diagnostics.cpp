@@ -36,6 +36,59 @@ void CompareDiagnostics(const std::string& label, const std::string& source, std
         std::to_string(runtime.diagnostics.size())+")");
 }
 
+void SourceEncoding()
+{
+    using namespace NeoCore;
+    const std::string bom = "\xEF\xBB\xBF";
+    const std::string bad(1, char(0xFF));
+    const std::string file = "encoding.nc";
+    const auto reject = [&](const std::string& source, int line, int column, const std::string& label) {
+        StaticCompileResult checked;
+        Check(!CompileStaticSource(source, checked) && checked.diagnostics.size() == 1 &&
+            checked.errorLine == line && checked.errorColumn == column &&
+            checked.errorMessage.find("invalid UTF-8") != std::string::npos, "encoding location: " + label);
+        CompareDiagnostics("encoding in both frontend modes: " + label, source, 1);
+        Error error;
+        Check(!Program::Compile(source, error, file) && error.sourceName == file &&
+            error.line == line && error.column == column && error.message == checked.errorMessage,
+            "encoding in program: " + label);
+        std::vector<std::uint8_t> image;
+        Check(!Program::CompileImage(source, image, error, file, true) && image.empty() &&
+            error.sourceName == file && error.line == line && error.column == column &&
+            error.message == checked.errorMessage, "encoding in image: " + label);
+    };
+    reject(bom + "// " + bad, 1, 4, "BOM and line comment");
+    reject("/*\r\nx\r  " + bad + "*/", 3, 3, "block comment with mixed newlines");
+    reject("string F(){\n  return \"a" + bad + "b\";\n}", 2, 12, "return value");
+    reject("list<string> x=[\"" + bad + "\"];", 1, 18, "list element");
+    reject("map<string,int> m={\"" + bad + "\":1};", 1, 21, "map key");
+    reject(bom + "print(\"\xEA\xB0\x80" + bad + "\");", 1, 11, "UTF-8 byte column");
+    reject("//\xC0\x80", 1, 3, "overlong sequence");
+    reject("//\xED\xA0\x80", 1, 3, "surrogate");
+    reject("//\xF4\x90\x80\x80", 1, 3, "above Unicode range");
+    reject("//\xF0\x9F", 1, 3, "truncated sequence");
+    reject("//\xE2 \xA1", 1, 3, "invalid continuation");
+    reject("//\x80", 1, 3, "stray continuation");
+    reject(std::string("\xFF\xFEx\0", 4), 1, 1, "UTF-16 LE");
+    reject(std::string("\xFE\xFF\0x", 4), 1, 1, "UTF-16 BE");
+    for (bool withBom : {false, true})
+    {
+        const std::string text = "\xEA\xB0\x80\xF0\x9F\x9A\x80";
+        const std::string source = (withBom ? bom : "") + "// " + text +
+            "\nexport string Read(){return \"" + text + "\";}";
+        std::vector<std::uint8_t> image;
+        Error error;
+        Check(Program::CompileImage(source, image, error, file), "compile valid UTF-8: " + error.message);
+        auto program = Program::LoadImage(image, error);
+        Check(program && program->Call("Read").value.asString() == text, "UTF-8 survives the image round trip");
+    }
+    CompileOptions options;
+    options.defines.emplace_back("TEXT", CompileDefineKind::String, "\"" + bad + "\"");
+    Error error;
+    Check(!Program::Compile("export string Read(){return TEXT;}", error, file, false, options) &&
+        error.message.find("invalid UTF-8") != std::string::npos, "reject invalid UTF-8 in define text");
+}
+
 void StreamedDiagnostics()
 {
     const std::string defaults = "int total=missingGlobal;\nvoid Default(int step=1){}\n"
@@ -192,6 +245,7 @@ void TargetDiagnostics()
 int main()
 {
     using namespace NeoCore;
+    SourceEncoding();
     StreamedDiagnostics();
     FunctionSyntaxDiagnostics();
     LambdaDiagnostics();

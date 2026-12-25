@@ -14,77 +14,6 @@
 namespace NeoScript
 {
 
-// Source code and string literals must be UTF-8.  A few legacy scripts have
-// CP949 text in comments only; comments carry no script meaning, so discard
-// their non-ASCII bytes before the second UTF-8 decode attempt.  Invalid bytes
-// anywhere else remain a compile error.
-static bool SanitizeLegacyCommentBytes(const char* text, int length, std::string& sanitized)
-{
-	if (text == nullptr || length <= 0)
-		return false;
-
-	sanitized.assign(text, static_cast<size_t>(length));
-	enum class State { Code, SingleQuote, DoubleQuote, LineComment, BlockComment };
-	State state = State::Code;
-	bool changed = false;
-
-	for (int i = 0; i < length; ++i)
-	{
-		const char c = sanitized[i];
-		switch (state)
-		{
-		case State::Code:
-			if (c == '/' && i + 1 < length && sanitized[i + 1] == '/')
-			{
-				state = State::LineComment;
-				++i;
-			}
-			else if (c == '/' && i + 1 < length && sanitized[i + 1] == '*')
-			{
-				state = State::BlockComment;
-				++i;
-			}
-			else if (c == '\'')
-				state = State::SingleQuote;
-			else if (c == '"')
-				state = State::DoubleQuote;
-			break;
-
-		case State::SingleQuote:
-		case State::DoubleQuote:
-			if (c == '\\' && i + 1 < length)
-				++i;
-			else if ((state == State::SingleQuote && c == '\'') || (state == State::DoubleQuote && c == '"'))
-				state = State::Code;
-			break;
-
-		case State::LineComment:
-			if (c == '\r' || c == '\n')
-				state = State::Code;
-			else if (static_cast<u8>(c) >= 0x80)
-			{
-				sanitized[i] = ' ';
-				changed = true;
-			}
-			break;
-
-		case State::BlockComment:
-			if (c == '*' && i + 1 < length && sanitized[i + 1] == '/')
-			{
-				state = State::Code;
-				++i;
-			}
-			else if (static_cast<u8>(c) >= 0x80)
-			{
-				sanitized[i] = ' ';
-				changed = true;
-			}
-			break;
-		}
-	}
-	return changed;
-}
-
 bool		ToArchiveRdWC(const char* pBuffer, int iBufferSize, CArchiveRdWC& ar)
 {
 	if (iBufferSize < 0 || (pBuffer == nullptr && iBufferSize != 0))
@@ -92,46 +21,11 @@ bool		ToArchiveRdWC(const char* pBuffer, int iBufferSize, CArchiveRdWC& ar)
 
 	const u8* bytes = reinterpret_cast<const u8*>(pBuffer);
 	std::u16string source;
-
-	// Detect BOMs as bytes.  Casting an arbitrary char buffer to u16* is
-	// unaligned/aliasing-unsafe on several Linux targets.
-	if (iBufferSize >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE) // UTF-16 LE
-	{
-		const int payloadSize = iBufferSize - 2;
-		if ((payloadSize & 1) != 0)
-			return false;
-
-		source.resize(static_cast<size_t>(payloadSize / 2));
-		for (size_t i = 0; i < source.size(); ++i)
-			source[i] = static_cast<char16_t>(bytes[2 + i * 2] | (static_cast<u16>(bytes[3 + i * 2]) << 8));
-	}
-	else if (iBufferSize >= 2 && bytes[0] == 0xFE && bytes[1] == 0xFF) // UTF-16 BE
-	{
-		const int payloadSize = iBufferSize - 2;
-		if ((payloadSize & 1) != 0)
-			return false;
-
-		source.resize(static_cast<size_t>(payloadSize / 2));
-		for (size_t i = 0; i < source.size(); ++i)
-			source[i] = static_cast<char16_t>((static_cast<u16>(bytes[2 + i * 2]) << 8) | bytes[3 + i * 2]);
-	}
-	else
-	{
-		// Neo Script source is UTF-8 whether or not an editor wrote a BOM.
-		const int bomSize = (iBufferSize >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) ? 3 : 0;
-		const char* utf8 = pBuffer == nullptr ? nullptr : pBuffer + bomSize;
-		// UTF-16 코드 단위 수는 입력 바이트 수 이하이다. 긴 본문을 변환하며 두 버퍼가 겹치지 않게 한다.
-		source.reserve(static_cast<std::size_t>(iBufferSize - bomSize));
-		if (utf_string::UTF8_UNICODE(utf8, iBufferSize - bomSize, source) < 0)
-		{
-			std::string sanitized;
-			if (!SanitizeLegacyCommentBytes(utf8, iBufferSize - bomSize, sanitized) ||
-				utf_string::UTF8_UNICODE(sanitized.data(), static_cast<int>(sanitized.size()), source) < 0)
-				return false;
-		}
-	}
-
-	if (!utf_string::IsValidUTF16(source))
+	const int bomSize = (iBufferSize >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) ? 3 : 0;
+	const char* utf8 = pBuffer == nullptr ? nullptr : pBuffer + bomSize;
+	// UTF-16 코드 단위 수는 입력 바이트 수 이하이다.
+	source.reserve(static_cast<std::size_t>(iBufferSize - bomSize));
+	if (utf_string::UTF8_UNICODE(utf8, iBufferSize - bomSize, source) < 0)
 		return false;
 
 	ar.SetData(std::move(source));

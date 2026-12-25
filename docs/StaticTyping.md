@@ -10,6 +10,18 @@ tools belong to the [NeoScript repository](https://github.com/hangulcode/NeoScri
 The typed VS Code extension provides completion, hover, signature help, diagnostics
 and DAP debugging; see [the extension guide](../Tools/vscode-neocore/README.md).
 
+## Source encoding
+
+NeoCore accepts UTF-8 with or without a leading byte order mark (BOM).
+The compiler checks the entry file and each imported module before combining
+their source. This includes comments, string literals and unused declarations.
+A malformed sequence produces a diagnostic at its first byte in the original
+file. Lines and byte columns start at 1. The leading BOM consumes no column,
+and CRLF, LF and CR each count as one line break.
+
+Convert UTF-16 and legacy encodings such as CP949 to UTF-8 before compiling.
+A UTF-16 BOM does not enable automatic conversion.
+
 ## Instruction encoding
 
 The instruction remains eight bytes: one opcode byte, one flag byte, and three

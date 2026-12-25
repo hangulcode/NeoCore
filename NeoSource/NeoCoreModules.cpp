@@ -533,6 +533,10 @@ static void Analyze(Unit& unit, bool collectPublic)
 
 static void ReadUnit(Unit& unit, ModuleSymbols& symbols, const ModuleEnumHints* hints)
 {
+    // 병합 전 원본에서 한 번만 검사해야 가져온 파일의 이름과 위치가 그대로 남는다.
+    Token at;
+    if (const char* error = ScriptEncodingError(unit.input.source, at.line, at.column))
+        Fail(unit.input.sourceName, at, error);
     // 현재 편집 중인 파일만 오류 앞까지의 토큰과 선언을 보존한다.
     // 별칭을 포함한 힌트를 수집한 뒤 원래 진단을 그대로 돌려준다.
     const bool editing = hints && hints->sourceName == unit.input.sourceName;

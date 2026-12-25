@@ -17,6 +17,7 @@ namespace NeoCore
 {
 
 class HostSchema;
+struct ModuleBundle;
 struct ScriptHostCompileConfig;
 
 struct StaticFunctionSignature
@@ -54,6 +55,7 @@ struct StaticDeclaration
     std::size_t declarationStart = std::string::npos;
 };
 
+const char* ScriptEncodingError(const std::string& source, int& line, int& column);
 // 단독 CR만 LF로 바꿔 토큰과 원본의 바이트 위치를 같게 유지한다. 필요할 때만 storage를 쓴다.
 const std::string& NormalizeScriptNewlines(const std::string& source, std::string& storage);
 void CollectStaticDeclarations(const std::string& source, std::vector<StaticDeclaration>& declarations);
@@ -220,6 +222,11 @@ private:
 };
 bool ExpandStaticDefines(const std::string& source, const std::vector<CompileDefine>& defines,
     std::vector<StaticDefineReplacement>& replacements, std::string& error, int& line, int& column);
+// BundleModules에서 원본마다 검사한 입력은 병합 후 다시 검사하지 않는다.
+bool CompileBundledSource(const ModuleBundle& bundle, StaticCompileResult& result, const HostSchema* hostSchema,
+    std::size_t diagnosticLimit, const ScriptHostCompileConfig* scriptHost,
+    const std::function<bool(int)>& implementationSource, std::vector<CompileDiagnostic>* unusedWarnings = nullptr,
+    bool streamBodies = false, bool includeDebugInfo = true);
 bool CompileStaticSource(const std::string& source, StaticCompileResult& result, const HostSchema* hostSchema = nullptr,
     const std::vector<CompileDefine>* defines = nullptr, std::size_t diagnosticLimit = 100,
     const ScriptHostCompileConfig* scriptHost = nullptr,

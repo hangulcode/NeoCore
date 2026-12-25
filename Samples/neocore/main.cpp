@@ -438,8 +438,8 @@ static int Execute(const std::string& mode, const std::string& argument,
             return options.scriptHost && line > 0 && static_cast<std::size_t>(line) <= bundle.lines.size() &&
                 options.scriptHost->allowsSource(bundle.lines[static_cast<std::size_t>(line - 1)].sourceName);
         };
-        if (!NeoCore::CompileStaticSource(bundle.source, result, consoleHost ? &consoleHost->Schema() : nullptr,
-            nullptr, options.diagnosticLimit, options.scriptHost.get(), implementationSource, &bundle.symbolNames, nullptr, &bundle.usedEnums))
+        if (!NeoCore::CompileBundledSource(bundle, result, consoleHost ? &consoleHost->Schema() : nullptr,
+            options.diagnosticLimit, options.scriptHost.get(), implementationSource))
         {
             error.sourceName = path; error.message = result.errorMessage;
             error.line = result.errorLine; error.column = result.errorColumn;

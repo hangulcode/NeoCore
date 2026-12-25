@@ -7661,7 +7661,7 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 		ar2.m_coreIREffects = &irEffects;
 		CheckCompileRange("source bytes", param.iLenSrc, 0, INT_MAX - 1);
 		if (!ToArchiveRdWC((const char*)param.pBufferSrc, param.iLenSrc, ar2))
-			SetCompileError(ar2, "Invalid script source encoding (expected UTF-8 or BOM-marked UTF-16)");
+			SetCompileError(ar2, "invalid UTF-8 in script source");
 		else
 		{
 			if (ar2.m_coreTypedIR.stream)

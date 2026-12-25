@@ -1279,7 +1279,7 @@ public:
             NeoCore::StaticCompileResult checked;
             const auto config=host?host->Config():std::shared_ptr<const NeoCore::ScriptHostCompileConfig>();
             const auto allowed=[&](int line){return config && line>0 && static_cast<std::size_t>(line)<=bundle.lines.size() && config->allowsSource(bundle.lines[static_cast<std::size_t>(line-1)].sourceName);};
-            if (!NeoCore::CompileStaticSource(bundle.source, checked,host?&host->Schema():nullptr,nullptr,diagnosticLimit,config.get(),allowed,&bundle.symbolNames,nullptr,&bundle.usedEnums))
+            if (!NeoCore::CompileBundledSource(bundle, checked, host ? &host->Schema() : nullptr, diagnosticLimit, config.get(), allowed))
             {
                 error.sourceName = path; error.message = checked.errorMessage; error.line = checked.errorLine; error.column = checked.errorColumn;
                 bundle.Translate(error);

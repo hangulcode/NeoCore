@@ -240,6 +240,9 @@
     <ClInclude Include="..\NeoSource\NeoStringLimits.h">
       <Filter>Header Files</Filter>
     </ClInclude>
+    <ClInclude Include="..\NeoSource\NeoUtf8.h">
+      <Filter>Header Files</Filter>
+    </ClInclude>
     <ClInclude Include="..\NeoSource\NeoTextLoader.h">
       <Filter>Header Files</Filter>
     </ClInclude>

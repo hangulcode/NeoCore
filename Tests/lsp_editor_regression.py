@@ -93,6 +93,19 @@ def check_incomplete_return(client, uri):
     assert errors() == [(1, "expected an expression")]
 
 
+def check_module_encoding(client, root):
+    # 디스크의 모듈만 잘못된 바이트를 가진다. 앞의 한글과 이모지는 UTF-16 세 칸이다.
+    module = root / "encbad.nc"
+    module.write_bytes(b'\xef\xbb\xbf// module\r\npublic string Read(){\r\n return "' +
+                       "\uac00\U0001f680".encode("utf-8") + b'\xff";\r\n}')
+    open_source(client, (root / "encowner.nc").as_uri(), "import encbad; print(encbad.Read());")
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                          m["params"]["uri"].lower() == module.as_uri().lower() and m["params"]["diagnostics"])
+    errors = message["params"]["diagnostics"]
+    assert len(errors) == 1 and "invalid UTF-8" in errors[0]["message"], errors
+    assert errors[0]["range"]["start"] == {"line": 2, "character": 12}, errors
+
+
 def check_unicode_escapes(client, uri):
     def errors():
         message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
@@ -638,6 +651,7 @@ def main(exe):
             check_unfinished_scope(client, (root / "scopes.nc").as_uri())
             check_incomplete_return(client, (root / "return.nc").as_uri())
             check_unicode_escapes(client, (root / "escapes.nc").as_uri())
+            check_module_encoding(client, root)
             check_discarded_branches(client, (root / "branches.nc").as_uri())
             check_unknown_types(client, (root / "unknown.nc").as_uri())
             check_hover_tokens(client, (root / "tokens.nc").as_uri())

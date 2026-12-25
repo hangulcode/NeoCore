@@ -7,6 +7,7 @@
 #include "NeoCoreApi.h"
 #include "NeoCoreOptions.h"
 #include "NeoNumberLiteral.h"
+#include "NeoUtf8.h"
 
 #include <algorithm>
 #include <cassert>
@@ -27,6 +28,25 @@
 
 namespace NeoCore
 {
+const char* ScriptEncodingError(const std::string& source, int& line, int& column)
+{
+    const std::size_t invalid = NeoScript::ValidUTF8Prefix(source);
+    if (invalid == source.size()) return nullptr;
+
+    // 실패한 파일만 다시 훑는다. 열은 다른 프런트엔드 진단처럼 BOM을 제외한 1부터의 바이트 위치다.
+    std::size_t start = source.compare(0, 3, "\xef\xbb\xbf") == 0 ? 3 : 0;
+    line = 1;
+    for (std::size_t i = start; i < invalid; ++i)
+    {
+        if (source[i] != '\n' && source[i] != '\r') continue;
+        if (source[i] == '\r' && i + 1 < invalid && source[i + 1] == '\n') ++i;
+        ++line;
+        start = i + 1;
+    }
+    column = static_cast<int>(invalid - start + 1);
+    return "invalid UTF-8 in source. Save the file as UTF-8 with or without a BOM.";
+}
+
 const std::string& NormalizeScriptNewlines(const std::string& source, std::string& storage)
 {
     storage.clear();
@@ -425,6 +445,7 @@ static bool IsReserved(const std::string& name)
 static std::string DefineLiteral(const CompileDefine& define)
 {
     Token at;
+    if (const char* error = ScriptEncodingError(define.text, at.line, at.column)) Fail(at, error);
     TokenTexts texts;
     const std::vector<Token> names = Lexer(define.name, texts).Read();
     static const char* const reserved[] = {
@@ -6476,11 +6497,11 @@ bool ExpandStaticDefines(const std::string& source, const std::vector<CompileDef
     return table.Prepare(defines, error, line, column) && table.Expand(source, replacements, error, line, column);
 }
 
-bool CompileStaticSource(const std::string& input, StaticCompileResult& result, const HostSchema* hostSchema,
+static bool CompileStaticSourceImpl(const std::string& input, StaticCompileResult& result, const HostSchema* hostSchema,
     const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
     const ScriptHostCompileConfig* scriptHost, const std::function<bool(int)>& implementationSource,
     const std::map<std::string, std::string>* diagnosticNames, std::vector<CompileDiagnostic>* unusedWarnings,
-    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums, bool streamBodies, bool includeDebugInfo)
+    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums, bool streamBodies, bool includeDebugInfo, bool bundled)
 {
     if (unusedWarnings) unusedWarnings->clear();
     result = StaticCompileResult();
@@ -6507,6 +6528,11 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     bool streamed = false;
     try
     {
+        if (!bundled)
+        {
+            Token at;
+            if (const char* error = ScriptEncodingError(source, at.line, at.column)) Fail(at, error);
+        }
         if (hostSchema && !hostSchema->IsPrepared() && !hostSchema->Validate(result.errorMessage)) return false;
         prepareTypes(result.types);
         std::vector<StaticDefineReplacement> replacements;
@@ -6616,6 +6642,25 @@ bool CompileStaticSource(const std::string& input, StaticCompileResult& result, 
     }
     result.loweredSource.clear(); result.typedIR = TypedIR();
     return false;
+}
+
+bool CompileStaticSource(const std::string& input, StaticCompileResult& result, const HostSchema* hostSchema,
+    const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
+    const ScriptHostCompileConfig* scriptHost, const std::function<bool(int)>& implementationSource,
+    const std::map<std::string, std::string>* diagnosticNames, std::vector<CompileDiagnostic>* unusedWarnings,
+    const std::vector<std::shared_ptr<const PreparedEnum>>* usedEnums, bool streamBodies, bool includeDebugInfo)
+{
+    return CompileStaticSourceImpl(input, result, hostSchema, defines, diagnosticLimit, scriptHost, implementationSource,
+        diagnosticNames, unusedWarnings, usedEnums, streamBodies, includeDebugInfo, false);
+}
+
+bool CompileBundledSource(const ModuleBundle& bundle, StaticCompileResult& result, const HostSchema* hostSchema,
+    std::size_t diagnosticLimit, const ScriptHostCompileConfig* scriptHost,
+    const std::function<bool(int)>& implementationSource, std::vector<CompileDiagnostic>* unusedWarnings,
+    bool streamBodies, bool includeDebugInfo)
+{
+    return CompileStaticSourceImpl(bundle.source, result, hostSchema, nullptr, diagnosticLimit, scriptHost,
+        implementationSource, &bundle.symbolNames, unusedWarnings, &bundle.usedEnums, streamBodies, includeDebugInfo, true);
 }
 
 static TypeId ReadEditorType(TypeRegistry& types, const std::string& text)

@@ -50,9 +50,9 @@ Three decisions shape the rest of this page.
 recursive-descent parser that builds statement and expression trees, and a checker
 that resolves names, types and conversions. Its output is `StaticCompileResult`: the
 `TypedIR`, function and global signatures, debug symbols and the diagnostics list.
-Compile-time definitions and the optional host schema are inputs. Imports are
-resolved beforehand by `NeoCoreModules.cpp`, which concatenates module sources into
-a `ModuleBundle` and keeps a line map so diagnostics point at the original file.
+Compile-time definitions and the optional host schema are inputs. `NeoCoreModules.cpp`
+checks UTF-8 in each original file with `NeoUtf8.h` before merging sources into
+a `ModuleBundle`. The compiler reuses that check and a source map for diagnostics.
 
 | Class | Role |
 | --- | --- |
@@ -275,7 +275,7 @@ typed opcode once for lowering, validation, disassembly and execution.*
 | Front end | `NeoCoreCompiler.h/.cpp`, `NeoCoreTypes.h/.cpp`, `NeoCoreIR.h`, `NeoCoreApi.h/.cpp`, `NeoCoreApiTable.inc`, `NeoCoreDiagnostics.h`, `NeoCompileLimits.h`, `NeoCoreModules.h/.cpp`, `NeoCoreImage.h/.cpp`, `NeoCoreTextFile.h`, `NeoCoreScriptHost.h` | Static language, type registry, typed IR, builtin surface, limits, module bundling, image container. |
 | Lowering and export | `NeoParser.h/.cpp`, `NeoTextLoader.h/.cpp`, `NeoExport.h/.cpp`, `NeoStorageCompiler.inl`, `NeoExtendedOperands.inl`, `NeoNumberLiteral.h`, `NeoArchive.h` | Instruction emission from the typed IR, storage inference, frame layout, image writing. |
 | Program and VM | `NeoVM.h/.cpp`, `NeoVMInternal.h`, `NeoVMProgram.h/.cpp`, `NeoVMWorker.h/.cpp/.inl`, `NeoVMWorker_Handlers.inl`, `NeoVMWorker_Typed.inl`, `NeoVMWorker_Move.inl`, `NeoVMWorker_Var.inl`, `NeoVMTypedOps.h`, `NeoVMError.h`, `NeoConfig.h`, `NeoNumeric.h` | Loader and validation, dispatch loop and handlers, calls and frames, errors, opcode tables, image version. |
-| Heap objects | `NeoVMList.h/.cpp`, `NeoVMMap.h/.cpp`, `NeoVMSet.h/.cpp`, `NeoVMArray.h`, `NeoVMVector.h`, `NeoVMHash.h`, `NeoVMMemoryPool.h`, `NeoQueue.h`, `UTFString.h`, `NeoStringLimits.h` | Collections, typed arrays, vector storage, hashing, pools and string utilities. |
+| Heap objects | `NeoVMList.h/.cpp`, `NeoVMMap.h/.cpp`, `NeoVMSet.h/.cpp`, `NeoVMArray.h`, `NeoVMVector.h`, `NeoVMHash.h`, `NeoVMMemoryPool.h`, `NeoQueue.h`, `UTFString.h`, `NeoUtf8.h`, `NeoStringLimits.h` | Collections, typed arrays, vector storage, hashing, pools and string utilities. |
 | Libraries | `NeoLib.cpp`, `NeoJson.h/.cpp`, `NeoJsonVendor.cpp`, `NeoTime.h/.cpp`, `NeoHttp.h`, `NeoRegex.h/.cpp` | Builtin natives, JSON, time, HTTP transport interface, regular expressions. |
 | Backend shim | `NeoScript.h`, `NeoScriptShim.cpp` | The `IRuntime` interface and its implementation over the engine with handle tables. |
 | Hosts and tools | `Samples/neocore`, `Samples/neocore/minigame`, `Samples/bench`, `Unity/NeoCore`, `Unity/com.neocore.unity`, `Tools/vscode-neocore`, `Tests` | Console and servers, sample host, benchmarks, C ABI and Unity package, editor extension, regressions. |
