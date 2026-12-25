@@ -177,8 +177,8 @@ void Invoke(Program& program, const InvocationData& call, JobResult* result, boo
 class Pool final : public NeoCoreBackend::JobPool, public std::enable_shared_from_this<Pool>
 {
 public:
-    Pool(std::vector<std::uint8_t> image, std::shared_ptr<IJobExecutor> executor, int limit)
-        : image_(std::move(image)), executor_(std::move(executor)), limit_(limit), setup_(new Setup())
+    Pool(std::vector<std::uint8_t> image, const std::shared_ptr<IJobExecutor>& executor, int limit)
+        : image_(std::move(image)), executor_(executor), limit_(limit), setup_(new Setup())
     { idle_.reserve(limit); }
 
     int Workers() const override { return limit_; }
@@ -292,6 +292,8 @@ public:
 private:
     void StartWorkers()
     {
+        const auto executor = executor_.lock();
+        if (!executor) throw std::runtime_error("job executor is no longer available");
         std::weak_ptr<Pool> weak = shared_from_this();
         while (scheduled_ < limit_ && static_cast<size_t>(scheduled_) < active_ + queue_.size())
         {
@@ -301,7 +303,7 @@ private:
                 idle_.push_back(workers_.size() - 1);
             }
             const size_t slot = idle_.back();
-            executor_->Post([weak, slot] { if (auto pool = weak.lock()) pool->Drain(slot); });
+            executor->Post([weak, slot] { if (auto pool = weak.lock()) pool->Drain(slot); });
             idle_.pop_back();
             ++scheduled_;
         }
@@ -404,7 +406,8 @@ private:
         finished_.notify_all();
     }
     const std::vector<std::uint8_t> image_;
-    const std::shared_ptr<IJobExecutor> executor_;
+    // 워커가 풀의 마지막 참조를 놓을 때 실행기까지 파괴하면 자기 스레드를 join하게 된다.
+    const std::weak_ptr<IJobExecutor> executor_;
     const int limit_;
     mutable std::mutex mutex_;
     std::condition_variable finished_;
@@ -439,7 +442,7 @@ std::shared_ptr<NeoCoreBackend::JobPool> InstanceJobs::Open(const std::string& m
         throw std::runtime_error("cannot load worker module " + module + ": " + Describe(error));
     if (!Program::CompileImage(entry.source, image, error, entry.sourceName.empty() ? module : entry.sourceName, true, options_))
         throw std::runtime_error(Describe(error));
-    auto pool = std::make_shared<Pool>(std::move(image), std::move(executor), static_cast<int>(limit));
+    auto pool = std::make_shared<Pool>(std::move(image), executor, static_cast<int>(limit));
     pools_.erase(std::remove_if(pools_.begin(), pools_.end(),
         [](const std::weak_ptr<NeoCoreBackend::JobPool>& p) { return p.expired(); }), pools_.end());
     pools_.push_back(pool);

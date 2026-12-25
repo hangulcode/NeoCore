@@ -1,4 +1,5 @@
 ﻿#include "NeoCore.h"
+#include "NeoCoreJobs.h"
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
@@ -175,6 +176,57 @@ public:
     }
     std::vector<std::function<void()>> tasks;
 };
+
+void TestExecutorLifetime()
+{
+    CompileOptions options;
+    options.moduleLoader = [](const std::string&, const std::string&, ModuleSource& out, Error&) {
+        out.source = "export void Work(array<float> a, array<float> f, array<int> i) {}";
+        out.sourceName = "worker.nc";
+        return true;
+    };
+    const std::string owner = "owner.nc";
+    InstanceJobs jobs(options, owner);
+    auto executor = std::make_shared<DeferredExecutor>();
+    options.jobExecutor = executor;
+    std::weak_ptr<IJobExecutor> lifetime = executor;
+    auto pool = jobs.Open("worker", 1);
+    pool->Post("Work", {}, false);
+    Check(executor->tasks.size() == 1, "submitted one worker callback");
+
+    // close가 끝난 뒤에도 워커가 마지막 풀 참조를 가진 상태로 실행기를 먼저 해제한다.
+    auto task = std::move(executor->tasks.front());
+    std::mutex gate;
+    std::unique_lock<std::mutex> hold(gate);
+    bool drained = false;
+    std::thread lateWorker([pool, &gate, &task, &drained] {
+        std::lock_guard<std::mutex> lock(gate);
+        task();
+        drained = pool->Pending() == 0;
+    });
+    pool->Close();
+    pool.reset();
+    options.jobExecutor.reset();
+    executor.reset();
+    const bool released = lifetime.expired();
+    hold.unlock();
+    lateWorker.join();
+    Check(drained, "late callback leaves the closed pool empty");
+    Check(released, "worker-held pool must not keep the executor alive");
+
+    // 실행기가 먼저 사라졌다면 요청을 대기열에 남기거나 배치 완료를 기다리지 않는다.
+    options.jobExecutor = std::make_shared<DeferredExecutor>();
+    auto abandoned = jobs.Open("worker", 1);
+    options.jobExecutor.reset();
+    bool postRejected = false, runRejected = false;
+    try { abandoned->Post("Work", {}, false); }
+    catch (const std::runtime_error&) { postRejected = true; }
+    Check(postRejected && abandoned->Pending() == 0, "expired executor rejects post and rolls back");
+    try { abandoned->Run("Work", {{1.0}, {2.0}}, std::chrono::steady_clock::now() + std::chrono::seconds(2)); }
+    catch (const std::runtime_error&) { runRejected = true; }
+    Check(runRejected && abandoned->Pending() == 0, "expired executor rejects the entire batch");
+    abandoned->Close();
+}
 
 // 단일 코어 CI에서도 두 OS 스레드가 차례로 장벽에 들어갈 수 있다.
 class TwoThreadExecutor final : public IJobExecutor
@@ -443,6 +495,7 @@ export void Work(array<float> a, array<float> f, array<int> i) {
 })", "", CloseVia::Script);
     TestTimeout();
     SetLogHandler(nullptr, nullptr);
+    TestExecutorLifetime();
 }
 }
 int main()
