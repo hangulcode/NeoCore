@@ -1705,6 +1705,35 @@ def run_tests(exe):
             dap.exit_cleanly()
             checks += 2
 
+            # 중첩 호출에서 멈춘 코루틴을 버리면 뒤의 코루틴은 명시한 중단점에서만 멈춘다.
+            dropped = root / "dropped-coroutine.nc"
+            dropped.write_text(
+                "import coroutine;\n"
+                "void Nested(){\n yield;\n}\n"
+                "void A(){Nested();}\n"
+                "void B(){\n print(42);\n}\n"
+                "void Run(fn()->void task){\n"
+                " coroutine<fn()->void> c=coroutine.create(task);\n"
+                " coroutine.resume(c);\n"
+                "}\nRun(A);\nRun(B);\n", encoding="utf-8")
+            for lines in ((3,), (3, 7)):
+                dap = start()
+                initialize(dap)
+                reply = launch(dap, dropped, library, [{"line": line} for line in lines])
+                assert all(bp["verified"] for bp in reply["body"]["breakpoints"]), reply
+                dap.response(dap.request("configurationDone"))
+                dap.stop("breakpoint")
+                assert dap.response(dap.request("stepOut"))["success"]
+                if 7 in lines:
+                    dap.stop("breakpoint")
+                    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+                    assert frame["name"] == "B" and frame["line"] == 7, frame
+                    assert dap.response(dap.request("continue"))["success"]
+                finished = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
+                assert finished["event"] == "terminated", finished
+                dap.exit_cleanly()
+                checks += 1
+
             # 중단점 직후와 자동 슬라이스 뒤에도 일반 실행처럼 동기 내장 함수를 쓸 수 있다.
             sliced = root / "sliced-native.nc"
             sliced.write_text(

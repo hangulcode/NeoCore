@@ -3026,7 +3026,9 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 		{
             // yield 뒤 마지막 참조가 사라지면 복귀 없이 컨텍스트가 회수된다. 같은 주소에
             // 새로 만든 코루틴은 이전 코루틴의 단계 실행이나 같은 줄 건너뛰기를 이어받지 않는다.
-            if (m_eDebugRunMode == DBG_STEP_OVER && m_pDebugStepContext == m_pCur) ClearDebugStep();
+            if ((m_eDebugRunMode == DBG_STEP_OVER || m_eDebugRunMode == DBG_STEP_OUT) &&
+                m_pDebugStepContext == m_pCur)
+                ClearDebugStep();
             if (!m_sDebugLineSkips.empty()) PruneDebugLineSkips(m_pCur, -1);
 			int iResumeParamCount = n3 - 1;
 			const SFunctionTable& fun = Functions()[m_pCur->_fun_index];

@@ -165,7 +165,12 @@ executable line.
 At the end of a coroutine, **Step Over** stops in the code that last
 resumed it. At `yield`, **Step Over** waits for that coroutine to run again.
 To follow control back to the resumer at a `yield` in the coroutine entry
-function, use **Step Out**.
+function, use **Step Out**. Inside a nested function, **Step Out** waits for
+that function to return, even if it yields first.
+
+If the suspended coroutine is discarded, its pending **Step Over** or
+**Step Out** cannot stop a new coroutine. Breakpoints in the new coroutine
+still work.
 
 **Locals** lists local variables, arguments and captures. To see a global,
 add its name to **Watch** or hover over it while paused. The debugger checks

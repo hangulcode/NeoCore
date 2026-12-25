@@ -258,6 +258,51 @@ void CheckCoroutineStepOver(NeoCore::Runtime& runtime, NeoCore::Debugger& debugg
     }
 }
 
+// 중첩 함수가 yield한 뒤 Step Out은 원래 코루틴이 살아 있을 때만 복귀를 기다린다.
+void CheckCoroutineStepOut(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
+{
+    using namespace NeoCore;
+    const char* file = "coroutine-step-out.nc";
+    const std::string prelude =
+        "import coroutine;\n"
+        "export int count=0;\n"
+        "void Nested(){\n yield;\n count+=1;\n}\n"
+        "void A(){\n Nested();\n count+=2;\n}\n"
+        "void B(){\n count+=10;\n}\n"
+        "void Run(fn()->void task){\n"
+        " coroutine<fn()->void> c=coroutine.create(task);\n"
+        " coroutine.resume(c);\n"
+        "}\n";
+    for (bool saved : {false, true}) for (bool keep : {false, true})
+    {
+        const std::string source = prelude + (keep
+            ? "coroutine<fn()->void> a=coroutine.create(A);\ncoroutine.resume(a);\nRun(B);\ncoroutine.resume(a);\n"
+            : "Run(A);\nRun(B);\n");
+        Error error;
+        auto program = DebugProgram(runtime, source.c_str(), file, saved, error);
+        Check(bool(program), "compile or load coroutine step out: " + error.message);
+        if (!program) continue;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, 4)}, error), "break on nested yield");
+        if (!instance) continue;
+        Result result = instance->Run();
+        Check(result.suspended() && listener.reason == DebugStopReason::Breakpoint && listener.location.line == 4,
+            "stop inside Nested");
+        Check(debugger.StepOut(*instance), "step out across yield");
+        result = instance->Resume();
+        if (keep)
+        {
+            Check(result.suspended() && listener.reason == DebugStopReason::Step && listener.location.line == 9,
+                "step out waits for the original coroutine to return from Nested");
+            Check(debugger.Continue(*instance), "continue original coroutine");
+            result = instance->Resume();
+        }
+        Check(result.ok() && !result.suspended() && instance->ReadGlobal("count").value.asInt() == (keep ? 13 : 10),
+            "a new coroutine cannot inherit a discarded step out");
+    }
+}
+
 // 생략 안내는 값 노드가 아니다. 재귀적으로 실제 값만 세어 프레임 전체의 상한을 검사한다.
 std::size_t SnapshotValues(const std::vector<NeoCore::DebugVariable>& vars)
 {
@@ -1125,6 +1170,7 @@ int main()
     CheckDetachDuringStop(*runtime, *debugger, listener);
     CheckStepLifetime(*runtime, *debugger, listener);
     CheckCoroutineStepOver(*runtime, *debugger, listener);
+    CheckCoroutineStepOut(*runtime, *debugger, listener);
     CheckSnapshotBudget(*runtime, *debugger);
     CheckRequestedGlobals(*runtime, *debugger);
     CheckDistantFrames(*runtime, *debugger);

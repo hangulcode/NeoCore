@@ -526,12 +526,15 @@ budget keeps the step pending across `Resume` until the next eligible location.
 At the closing brace or explicit `return` of a coroutine entry function,
 `StepOver` stops at the next executable location in the code that last
 resumed the coroutine. At `yield`, `StepOver` waits for the same coroutine
-to resume. If the suspended coroutine is discarded, a new coroutine cannot
-inherit the pending step.
+to resume.
 
 When a coroutine entry function yields or finishes, `StepOut` returns to the
 resumer. A yield inside a nested function keeps the step pending until that
-function returns. Explicit breakpoints on the way can still interrupt a step.
+function returns, even if other coroutines run in between.
+
+If the suspended coroutine is discarded, a new coroutine cannot inherit its
+pending `StepOver` or `StepOut`. Explicit breakpoints in other coroutines
+remain active.
 
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.
