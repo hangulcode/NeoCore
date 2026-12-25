@@ -3745,7 +3745,7 @@ static_noinline void bigint_set_buf(bigint *big, u64 sig, i32 *exp,
         if (dig_len_total > F64_MAX_DEC_DIG) {
             dig_big_cut = true;
             sig_end -= dig_len_total - (F64_MAX_DEC_DIG + 1);
-            sig_end -= (dot_pos + 1 == sig_end);
+            sig_end -= (has_dot && dot_pos >= sig_end - 1);
             dig_len_total = (F64_MAX_DEC_DIG + 1);
         }
         *exp -= (i32)dig_len_total - U64_SAFE_DIG;
@@ -4110,7 +4110,7 @@ digi_frac_more:
     if (tmp < sig_cut) {
         sig_cut = NULL;
     } else {
-        sig_end = cur;
+        sig_end = tmp + 1;
     }
 
     if (char_is_exp(*cur)) goto digi_exp_more;

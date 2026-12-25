@@ -271,11 +271,11 @@ shows the original engine integration, not a completed NeoCore port.
 NeoCore is derived from NeoScript and distributed under the [MIT license](LICENSE).
 The original Copyright (c) 2018-2026 NeoScript contributors attribution is retained.
 
-JSON parsing and serialization include **[yyjson 0.13.0](https://github.com/ibireme/yyjson)**,
-Copyright (c) 2020 YaoYuan, under the **MIT license**. The unmodified source is in
-[`ThirdParty/yyjson`](ThirdParty/yyjson); see its [license](ThirdParty/yyjson/LICENSE).
+JSON and decimal input use **[yyjson 0.13.0](https://github.com/ibireme/yyjson)**,
+Copyright (c) 2020 YaoYuan, under the **[MIT license](ThirdParty/yyjson/LICENSE)**.
+The [bundled copy](ThirdParty/yyjson/README.md) includes two fixes for rounding long numbers.
 Include [`THIRD_PARTY_NOTICES.txt`](THIRD_PARTY_NOTICES.txt) with redistributed builds
-that use the bundled JSON implementation. See [JSON API and build notes](docs/JSON.md).
+that use the compiler or runtime. See [JSON API and build notes](docs/JSON.md).
 
 Redistributed copies must retain the applicable copyright and license notices.
 

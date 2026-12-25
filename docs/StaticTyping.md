@@ -677,7 +677,10 @@ runtime error, not a compile-time proof obligation.
 
 The compiler reads [numeric literals](ScriptAuthoring.md#numeric-literals)
 with a decimal point (`.`) in every host locale. It checks each decimal float
-literal before lowering. A result that rounds to infinity is a compile error
+literal before lowering. The compiler, text loader and runtime use the same
+[decimal conversion](../NeoSource/NeoNumberFormat.cpp) for literals,
+`Float` definitions and numeric text. They round directly to the nearest
+binary64 value with ties to even, using the reader shared with JSON. A result that rounds to infinity is a compile error
 at the literal, including in ordinary expressions, constants and defaults.
 Subnormal values and rounding to zero are allowed. This check applies to the
 literal itself. The rules for [constant expressions](#declarations-and-functions)

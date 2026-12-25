@@ -2,7 +2,8 @@ NeoCore third-party notices
 
 yyjson 0.13.0
 Source: https://github.com/ibireme/yyjson/releases/tag/0.13.0
-The bundled sources are unmodified. Include this notice when distributing binaries.
+NeoCore adjusts decimal rounding for long numbers in yyjson.c.
+Include this notice when distributing binaries.
 
 MIT License
 

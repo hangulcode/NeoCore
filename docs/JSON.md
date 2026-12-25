@@ -348,6 +348,11 @@ Quaternion component order is `w,x,y,z`. A `float` target accepts a JSON number
 that rounds to a finite binary64 value. For example, `10000000000000000000`,
 `10000000000000000000.0` and `1e19` decode to the same value, including inside
 collections and struct fields. Large integers can lose precision when rounded.
+The reader rounds decimal fractions to the nearest binary64 value, with ties
+to even, as do [script float literals and conversions](API.md#language-intrinsics).
+JSON still requires a digit on both sides of a decimal point and rejects
+a leading plus sign or redundant integer zeros. Write `-0.0` to preserve
+negative zero. A JSON integer token `-0` has the integer value zero.
 Vector components and `array32<float>` elements must also fit finite float32.
 Integer and enum targets require signed 64-bit integer values. Fractional JSON
 numbers cannot silently become integers. Each `array32<int>` element must also

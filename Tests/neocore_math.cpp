@@ -587,10 +587,19 @@ void FloatLiterals(const std::string& locale, std::vector<std::uint8_t>& referen
         "const float BIG=1.7976931348623157e308; float tiny=5e-324;"
         "export float Largest(){return BIG;} export float Smallest(){return tiny;}"
         "export float Rounded(){return 1.7976931348623158e308;}"
-        "export float Underflow(){return -1e-400;} export float Decimal(){return .5+1.+2.5E-1;}";
+        "export float Underflow(){return -1e-400;} export float Decimal(){return .5+1.+2.5E-1;}"
+        "const float TIE = 24703606621329.720703125;"
+        "export float Lower(){return TIE;}"
+        "export float Upper(){return 24703606621329.724609375;}"
+        "float DefaultValue(float x = 4.940721324265817578125e13){return x;}"
+        "export float DefaultTie(){return DefaultValue();}"
+        "export float DefinedTie(){return DEFINED_TIE;}"
+        "export float EmptyFraction(){return 18446744073709553665.e0;}";
     Error error;
     std::vector<std::uint8_t> image;
-    const bool built = Program::CompileImage(source, image, error, "literal.nc");
+    CompileOptions options;
+    options.defines.emplace_back("DEFINED_TIE", CompileDefineKind::Float, "-24703606621329.720703125");
+    const bool built = Program::CompileImage(source, image, error, "literal.nc", false, options);
     Check(built, "compile finite literals in " + locale + ": " + error.message);
     if (locale == "C") reference = image;
     else Check(image == reference, "same literal image in " + locale);
@@ -600,7 +609,10 @@ void FloatLiterals(const std::string& locale, std::vector<std::uint8_t>& referen
     {
         const struct { const char* name; double expected; } cases[] = {
             {"Largest", (std::numeric_limits<double>::max)()}, {"Smallest", (std::numeric_limits<double>::denorm_min)()},
-            {"Rounded", (std::numeric_limits<double>::max)()}, {"Underflow", -0.0}, {"Decimal", 1.75}
+            {"Rounded", (std::numeric_limits<double>::max)()}, {"Underflow", -0.0}, {"Decimal", 1.75},
+            {"Lower", 24703606621329.71875}, {"Upper", 24703606621329.7265625},
+            {"DefaultTie", 49407213242658.171875}, {"DefinedTie", -24703606621329.71875},
+            {"EmptyFraction", 18446744073709555712.0}
         };
         for (const auto& c : cases)
         {
@@ -635,13 +647,46 @@ void FloatLiterals(const std::string& locale, std::vector<std::uint8_t>& referen
     Check(locale == std::setlocale(LC_NUMERIC, nullptr), "literal conversion preserves host locale " + locale);
 }
 
+// 2^44와 2^45 구간에서는 인접한 binary64 값의 간격이 각각 1/256과 1/128이다.
+// 정확히 중간인 입력은 가수의 끝 비트가 0인 쪽으로, 중간을 조금 넘으면 그 위로 반올림한다.
+void DecimalRounding(NeoCore::Program& program)
+{
+    using namespace NeoCore;
+    const std::string midpoint = "1.00000000000000011102230246251565404236316680908203125";
+    // 1 바로 위의 중간값보다 작은 수의 소수점을 옮겨 정수부를 770자리로 만든다.
+    // yyjson이 긴 가수를 자를 때 소수점 위치와 뒤따르는 0의 유무를 모두 구분해야 한다.
+    const std::string below = "100000000000000011102230246251565404236316680908203124";
+    const struct { std::string text; double expected; } cases[] = {
+        {"24703606621329.720703125", 24703606621329.71875},
+        {"24703606621329.724609375", 24703606621329.7265625},
+        {"-2.4703606621329720703125e13", -24703606621329.71875},
+        {"49407213242658.17578125", 49407213242658.171875},
+        {"24703606621329.72070312500001", 24703606621329.72265625},
+        {below + std::string(770 - below.size(), '0') + ".1e-769", 1.0},
+        {midpoint, 1.0},
+        {midpoint + std::string(800, '0'), 1.0},
+        {midpoint + std::string(800, '0') + "1", std::nextafter(1.0, 2.0)}
+    };
+    for (const auto& c : cases)
+    {
+        for (const char* name : {"Read", "ReadOr", "ReadJson"})
+        {
+            const auto r = program.Call(name, {Scalar::String(c.text)});
+            Check(r.ok() && r.value.kind() == Scalar::Kind::Float && r.value.asFloat() == c.expected,
+                std::string(name) + " rounds " + c.text.substr(0, 30) + " (" + std::to_string(c.text.size()) + " bytes)");
+        }
+    }
+}
+
 void NumberTextRoundTrips()
 {
     using NeoCore::Scalar;
     NeoCore::Error error;
     auto program = NeoCore::Program::Compile(
-        "import math; export string Save(float v){return math.tostr(v);}"
-        "export float Read(string s){return float(s);}", error, "numeric-text.nc");
+        "import math; import system; export string Save(float v){return math.tostr(v);}"
+        "export float Read(string s){return float(s);}"
+        "export float ReadOr(string s){return system.floatOr(s,-1.0);}"
+        "export float ReadJson(string s){return system.jsonDecode<float>(s);}", error, "numeric-text.nc");
     Check(bool(program), "compile numeric text round-trip fixture: " + error.message);
     if (!program) return;
 
@@ -666,6 +711,7 @@ void NumberTextRoundTrips()
     {
         Check(std::setlocale(LC_NUMERIC, writer.c_str()) != nullptr, "select writer locale " + writer);
         FloatLiterals(writer, literalImage);
+        DecimalRounding(*program);
         CheckDisplayLocale();
         SignificantDigits();
         std::vector<std::string> saved;

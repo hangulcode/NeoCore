@@ -62,6 +62,14 @@ The compiler applies the same decimal point and finite range rules to
 [float literals](ScriptAuthoring.md#numeric-literals). It rejects `1e999`
 at compile time, while `float("1e999")` fails when the conversion runs.
 
+Decimal float literals, `Float` definitions, `float(text)`, `system.floatOr`
+and [JSON numbers](JSON.md) use the same binary64 rounding rule. An exact
+midpoint rounds to the neighbor whose significand ends in a zero bit.
+For example, `24703606621329.720703125` rounds to `24703606621329.71875`.
+A leading sign, extra leading zeros or an exponent do not change how a
+magnitude rounds. `float("-0")` preserves the sign of zero. JSON follows
+its own syntax and treats an integer token such as `-0` as an integer.
+
 | Conversion | Accepted text | Out of range |
 | --- | --- | --- |
 | `int(text)` | Optional `+` or `-`, then decimal digits: `42`, `-7`, `+7`, `007` | Outside signed 64-bit is an error |

@@ -513,6 +513,8 @@ void NumericTextConversions(bool debug)
     struct FloatCase { const char* text; double value; };
     const FloatCase floats[]={
         {"0",0.0},{"1.25",1.25},{"-1.25",-1.25},{"+2",2.0},{"1.",1.0},{".5",0.5},{"1e3",1000.0},{"1E3",1000.0},
+        {"18446744073709553665.",18446744073709555712.0},{"18446744073709553665.e0",18446744073709555712.0},
+        {"000123.4",123.4},{"+000.5",0.5},{"-.5",-0.5},{"1.e-2",0.01},{"000e10",0.0},{"0.e999",0.0},
         {"1.5e-3",0.0015},{"1e+2",100.0},{"12",12.0},{"1e-400",0.0},{"1.7976931348623157e+308",1.7976931348623157e308}
     };
     for (const FloatCase& item:floats)
@@ -522,8 +524,12 @@ void NumericTextConversions(bool debug)
         const auto fallback=program->Call("FloatOr",{Scalar::String(item.text),Scalar::Float(-99.0)});
         Check(fallback.ok() && fallback.value.asFloat()==item.value,std::string("system.floatOr reads '")+item.text+"'");
     }
-    const auto negativeZero=program->Call("ToFloat",{Scalar::String("-0")});
-    Check(negativeZero.ok() && std::signbit(negativeZero.value.asFloat()),"float(text) keeps negative zero");
+    for (const char* text:{"-0","-000","-00.0","-000e+1","-0.e999","-1e-400"})
+    {
+        const auto negativeZero=program->Call("ToFloat",{Scalar::String(text)});
+        Check(negativeZero.ok() && negativeZero.value.asFloat()==0.0 && std::signbit(negativeZero.value.asFloat()),
+            std::string("float(text) keeps negative zero for ")+text);
+    }
 
     const std::string nul("12\0" "3",4);
     const std::string invalidInts[]={"","abc","12abc","12.9","1e3","0x10"," 12","12 ","--7","+","-","1 2","1_000","\xEF\xBC\x91",nul};

@@ -97,6 +97,7 @@
     <ClCompile Include="..\NeoSource\NeoExport.cpp" />
     <ClCompile Include="..\NeoSource\NeoJson.cpp" />
     <ClCompile Include="..\NeoSource\NeoJsonVendor.cpp" />
+    <ClCompile Include="..\NeoSource\NeoNumberFormat.cpp" />
     <ClCompile Include="..\NeoSource\NeoRegex.cpp" />
     <ClCompile Include="..\NeoSource\NeoRegexVendor.c">
       <LanguageStandard_C>stdc11</LanguageStandard_C>

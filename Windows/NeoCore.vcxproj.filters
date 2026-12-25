@@ -76,6 +76,9 @@
     <ClCompile Include="..\NeoSource\NeoJsonVendor.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>
+    <ClCompile Include="..\NeoSource\NeoNumberFormat.cpp">
+      <Filter>Source Files</Filter>
+    </ClCompile>
     <ClCompile Include="..\NeoSource\NeoRegex.cpp">
       <Filter>Source Files</Filter>
     </ClCompile>

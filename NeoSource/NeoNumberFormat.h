@@ -4,50 +4,11 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
-#include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <new>
-#include <locale.h>
-#ifdef __APPLE__
-#include <xlocale.h>
-#endif
 
 namespace NeoScript
 {
-namespace round_trip_detail
-{
-// C 로캘은 한 번만 만들고 모든 작업 스레드에서 읽기 전용으로 공유한다.
-struct NumericLocale
-{
-#ifdef _WIN32
-    _locale_t handle = _create_locale(LC_ALL, "C");
-    ~NumericLocale() { _free_locale(handle); }
-#else
-    locale_t handle = newlocale(LC_ALL_MASK, "C", nullptr);
-    ~NumericLocale() { freelocale(handle); }
-#endif
-    NumericLocale() { if (!handle) throw std::bad_alloc(); }
-    NumericLocale(const NumericLocale&) = delete;
-    NumericLocale& operator=(const NumericLocale&) = delete;
-};
-
-inline const NumericLocale& ClassicLocale()
-{
-    static const NumericLocale locale;
-    return locale;
-}
-
-#ifndef _WIN32
-// POSIX에서 문자열을 읽을 때만 strtod에 C 로캘을 적용한다. 숫자 출력은 로캘을 사용하지 않는다.
-struct ScopedClassicLocale
-{
-    locale_t previous = uselocale(ClassicLocale().handle);
-    ~ScopedClassicLocale() { uselocale(previous); }
-};
-#endif
-}
-
 // NaN의 부호와 페이로드에 따라 C 런타임마다 다른 문자열을 내므로 출력 경로에서 표기를 통일한다.
 template<std::size_t N>
 inline bool FormatNonFiniteNumber(double value, char (&text)[N])
@@ -57,16 +18,6 @@ inline bool FormatNonFiniteNumber(double value, char (&text)[N])
     const char* spelling = std::isnan(value) ? "nan" : value < 0 ? "-inf" : "inf";
     std::memcpy(text, spelling, std::strlen(spelling) + 1);
     return true;
-}
-
-inline double ParseFloatText(const char* text)
-{
-#ifdef _WIN32
-    return _strtod_l(text, nullptr, round_trip_detail::ClassicLocale().handle);
-#else
-    const round_trip_detail::ScopedClassicLocale scope;
-    return std::strtod(text, nullptr);
-#endif
 }
 
 // 숫자 리터럴과 int(text)·float(text)의 10진 변환 결과. 문자열 전체가 문법에 맞아야 하며 공백, 16진, inf·nan 철자는 받지 않는다.
@@ -93,33 +44,8 @@ inline NumberTextStatus ParseIntTextStrict(const char* text, std::size_t size, s
     return NumberTextStatus::Ok;
 }
 
-// 문법: [+-](숫자+[.숫자*] | .숫자+)[(e|E)[+-]숫자+]. 유한한 값으로 반올림되지 않으면 OutOfRange다.
-// 컴파일러, 백엔드와 float(text)가 같은 C 로캘에서 한 번만 변환한다. 호스트의 소수점 기호와 무관하다.
-// 아주 작은 값은 비정규수나 0으로 반올림돼도 유효하므로, 언더플로에도 설정되는 ERANGE로 거부하지 않는다.
-// text[size]는 종료 문자여야 하며 성공했을 때만 value를 갱신한다.
-inline NumberTextStatus ParseFloatTextStrict(const char* text, std::size_t size, double& value)
-{
-    std::size_t at = 0, digits = 0;
-    if (at < size && (text[at] == '-' || text[at] == '+')) ++at;
-    for (; at < size && text[at] >= '0' && text[at] <= '9'; ++at) ++digits;
-    if (at < size && text[at] == '.')
-        for (++at; at < size && text[at] >= '0' && text[at] <= '9'; ++at) ++digits;
-    if (digits == 0) return NumberTextStatus::Invalid;
-    if (at < size && (text[at] == 'e' || text[at] == 'E'))
-    {
-        ++at;
-        if (at < size && (text[at] == '-' || text[at] == '+')) ++at;
-        const std::size_t exponent = at;
-        while (at < size && text[at] >= '0' && text[at] <= '9') ++at;
-        if (at == exponent) return NumberTextStatus::Invalid;
-    }
-    if (at != size) return NumberTextStatus::Invalid;
-    const double parsed = ParseFloatText(text);
-    const double largest = (std::numeric_limits<double>::max)();
-    if (parsed > largest || parsed < -largest) return NumberTextStatus::OutOfRange;
-    value = parsed;
-    return NumberTextStatus::Ok;
-}
+// 소수점은 로캘과 관계없이 '.'이다. text[size]는 종료 문자여야 하며 성공한 경우에만 value를 갱신한다.
+NumberTextStatus ParseFloatTextStrict(const char* text, std::size_t size, double& value);
 
 // binary64 최댓값의 부호·정수 309자리·점·소수 9자리·종료 문자를 모두 담는다.
 static const std::size_t FixedNumberBufferSize = 384;

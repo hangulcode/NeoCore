@@ -218,7 +218,9 @@ hexadecimal floats. A leading `+` or `-` is a unary operator. Without a point
 or exponent a decimal literal must fit the integer range even when assigned
 to a `float`.
 
-Float literals round to binary64. Both `float x = 1e999;` and
+Float literals round to the nearest binary64 value, with ties to even.
+[`float(text)` and `system.floatOr`](API.md#language-intrinsics) use the same
+rounding rule. Both `float x = 1e999;` and
 `const float X = 1e999;` fail at compile time because the result would
 be infinite. Small values may round to a subnormal number or zero.
 For example, `5e-324` rounds to the smallest positive binary64 value and

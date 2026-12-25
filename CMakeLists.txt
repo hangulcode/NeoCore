@@ -72,7 +72,6 @@ endif()
 set(NEOCORE_BACKEND_SOURCES
     NeoSource/NeoExport.cpp
     NeoSource/NeoJson.cpp
-    NeoSource/NeoJsonVendor.cpp
     NeoSource/NeoRegex.cpp
     NeoSource/NeoRegexVendor.c
     NeoSource/NeoLib.cpp
@@ -99,7 +98,14 @@ endif()
 
 # 정적 프런트엔드와 호스트 진입점을 기존 VM 백엔드에서 분리한다.
 find_package(Threads REQUIRED)
-add_library(neocore_type_model STATIC NeoSource/NeoCoreTypes.cpp NeoSource/NeoCoreHostSchema.cpp NeoSource/NeoCoreApi.cpp)
+# 컴파일러와 VM이 같은 숫자 변환기를 사용한다. 프런트엔드만 링크할 때도 백엔드는 필요 없다.
+add_library(neocore_type_model STATIC
+    NeoSource/NeoCoreTypes.cpp
+    NeoSource/NeoCoreHostSchema.cpp
+    NeoSource/NeoCoreApi.cpp
+    NeoSource/NeoNumberFormat.cpp
+    NeoSource/NeoJsonVendor.cpp
+)
 target_include_directories(neocore_type_model PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/NeoSource)
 target_compile_features(neocore_type_model PUBLIC cxx_std_11)
 add_library(neocore_frontend STATIC NeoSource/NeoCoreCompiler.cpp NeoSource/NeoCoreEditor.cpp)
@@ -420,7 +426,7 @@ if(NEOCORE_BUILD_TESTS OR NEOCORE_BUILD_EXAMPLES)
 endif()
 
 # 여러 구성으로 빌드해도 독립 호스트 결과물 옆에 라이선스를 복사한다.
-foreach(core_host neocore_backend neocore)
+foreach(core_host neocore_type_model neocore_backend neocore)
     if(TARGET ${core_host})
         add_custom_command(TARGET ${core_host} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
