@@ -1315,13 +1315,33 @@ struct neo_libs
 		pN->ReturnValue(HypotValue(dx, dy));
 		return true;
 	}
+	// float32 두 성분의 곱은 double에 정확히 들어간다. 크기가 다른 항을 더할 때는
+	// 반올림으로 잃은 작은 항을 따로 모아, 큰 항끼리 상쇄된 뒤에도 내적의 부호를 보존한다.
+	// 예를 들어 (큰 값 + 1) - 큰 값에서 1을 잃으면 최단 회전 방향까지 달라질 수 있다.
+	template<std::size_t N>
+	static double CompensatedDot(const float (&a)[N], const float (&b)[N])
+	{
+		double dot = static_cast<double>(a[0]) * b[0];
+		double correction = 0;
+		for (std::size_t i = 1; i < N; ++i)
+		{
+			const double product = static_cast<double>(a[i]) * b[i];
+			const double sum = dot + product;
+			// 무한대까지 보정하면 inf - inf가 NaN을 만들어 원래 합을 바꾼다.
+			if (std::isfinite(sum))
+				correction += std::fabs(dot) >= std::fabs(product)
+					? (dot - sum) + product : (product - sum) + dot;
+			dot = sum;
+		}
+		return correction == 0 ? dot : dot + correction;
+	}
 	static bool Math_Dot3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 2);
 		float a[3], b[3];
 		ReadVec3(pN->GetStackVar(1), a);
 		ReadVec3(pN->GetStackVar(2), b);
-		pN->ReturnValue((NS_FLOAT)(a[0] * b[0] + a[1] * b[1] + a[2] * b[2]));
+		pN->ReturnValue(CompensatedDot(a, b));
 		return true;
 	}
 	// float32 성분의 차와 제곱은 double 범위 안에 있다.
@@ -1457,18 +1477,19 @@ struct neo_libs
 		assert(pVar != nullptr && pVar.VectorComponentCount() == 4);
 		pVar.CopyVectorComponents<4>(out);
 	}
-	// q 는 wxyz. 정규화한 뒤 반환한다 (인자는 건드리지 않는다 — 호출측이 계속 쓸 수 있게).
-	static bool WriteQuat(CNeoVMWorker* pN, float w, float x, float y, float z)
+	// 기저 변환과 구면 보간은 정규화가 끝난 뒤에만 wxyz 성분을 float32로 반올림한다.
+	static bool WriteQuat(CNeoVMWorker* pN, double w, double x, double y, double z)
 	{
-		float lenSq = w * w + x * x + y * y + z * z;
-		if (lenSq < (float)0.000001)
+		const double lenSq = w * w + x * x + y * y + z * z;
+		if (lenSq < 1e-6f)
 		{
 			pN->Var_SetQuat(pN->GetReturnVar(), 1.0f, 0.0f, 0.0f, 0.0f);
 		}
 		else
 		{
-			float invLen = (float)((float)1.0 / (float)::sqrt(lenSq));
-			pN->Var_SetQuat(pN->GetReturnVar(), w * invLen, x * invLen, y * invLen, z * invLen);
+			const double invLen = 1.0 / std::sqrt(lenSq);
+			pN->Var_SetQuat(pN->GetReturnVar(), NeoNarrowFloat32(w * invLen), NeoNarrowFloat32(x * invLen),
+				NeoNarrowFloat32(y * invLen), NeoNarrowFloat32(z * invLen));
 		}
 		return true;
 	}
@@ -1477,8 +1498,12 @@ struct neo_libs
 		float a[3], b[3];
 		std::memcpy(a, from, sizeof(a));
 		std::memcpy(b, to, sizeof(b));
+		// 기존과 같이 가중치를 먼저 float32로 맞춘다. 끝점 선택 후의 보간은 double로 계산한다.
 		const float t = NeoNarrowFloat32(time);
-		worker->Var_SetVec3(result, LerpValue(a[0], b[0], t), LerpValue(a[1], b[1], t), LerpValue(a[2], b[2], t));
+		worker->Var_SetVec3(result,
+			NeoNarrowFloat32(LerpValue<double>(a[0], b[0], t)),
+			NeoNarrowFloat32(LerpValue<double>(a[1], b[1], t)),
+			NeoNarrowFloat32(LerpValue<double>(a[2], b[2], t)));
 	}
 	static bool Math_Lerp3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
@@ -1501,23 +1526,19 @@ struct neo_libs
 	{
 		assert(args == 2);
 
-		float v[3], fallback[3];
+		float v[3];
 		ReadVec3(pN->GetStackVar(1), v);
-		ReadVec3(pN->GetStackVar(2), fallback);
-		float lenSq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
-		if (lenSq < (float)0.00000001)
-			return WriteVec3(pN, fallback[0], fallback[1], fallback[2]);
-		if (std::isinf(lenSq) && std::isfinite(v[0]) && std::isfinite(v[1]) && std::isfinite(v[2]))
+		// 경계에서 기존 스크립트의 fallback 선택을 유지하도록 판정만 float32로 한다.
+		const float lenSq = v[0] * v[0] + v[1] * v[1] + v[2] * v[2];
+		if (lenSq < 1e-8f)
 		{
-			// Only finite overflow needs the wider path. Preserve the usual float
-			// calculation and its small-vector fallback threshold.
-			const double x = v[0], y = v[1], z = v[2];
-			const double invLen = 1.0 / ::sqrt(x * x + y * y + z * z);
-			return WriteVec3(pN, static_cast<float>(x * invLen), static_cast<float>(y * invLen), static_cast<float>(z * invLen));
+			float fallback[3];
+			ReadVec3(pN->GetStackVar(2), fallback);
+			return WriteVec3(pN, fallback[0], fallback[1], fallback[2]);
 		}
-
-		float invLen = (float)((float)1.0 / (float)::sqrt(lenSq));
-		return WriteVec3(pN, v[0] * invLen, v[1] * invLen, v[2] * invLen);
+		const double invLen = 1.0 / std::sqrt(SquaredLength3(v[0], v[1], v[2]));
+		return WriteVec3(pN, NeoNarrowFloat32(v[0] * invLen), NeoNarrowFloat32(v[1] * invLen),
+			NeoNarrowFloat32(v[2] * invLen));
 	}
 	static bool Math_Cross3(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
@@ -1526,10 +1547,12 @@ struct neo_libs
 		float a[3], b[3];
 		ReadVec3(pN->GetStackVar(1), a);
 		ReadVec3(pN->GetStackVar(2), b);
+		// 곱셈 전에 양쪽 곱을 모두 double로 넓힌다. 한쪽만 FMA로 결합돼도
+		// 같은 유한 벡터의 두 곱이 정확히 같으므로 뺄셈 뒤 잔차가 남지 않는다.
 		return WriteVec3(pN,
-			a[1] * b[2] - a[2] * b[1],
-			a[2] * b[0] - a[0] * b[2],
-			a[0] * b[1] - a[1] * b[0]);
+			NeoNarrowFloat32(static_cast<double>(a[1]) * b[2] - static_cast<double>(a[2]) * b[1]),
+			NeoNarrowFloat32(static_cast<double>(a[2]) * b[0] - static_cast<double>(a[0]) * b[2]),
+			NeoNarrowFloat32(static_cast<double>(a[0]) * b[1] - static_cast<double>(a[1]) * b[0]));
 	}
 	static bool Math_RotateVectorByQuat(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
@@ -1551,66 +1574,66 @@ struct neo_libs
 			NeoNarrowFloat32(y + qw * ty + (qz * tx - qx * tz)),
 			NeoNarrowFloat32(z + qw * tz + (qx * ty - qy * tx)));
 	}
-	// 기저 축은 0이 아닌 작은 벡터도 정규화한다.
-	static bool NormalizeVec3(float v[3])
+	// 기저 축은 0이 아닌 작은 벡터도 정규화한다. 단위 축을 double로 유지해
+	// 회전 행렬과 쿼터니언을 만드는 동안 중간 반올림을 피한다.
+	static bool ReadUnitAxis(ValueRef value, double axis[3])
 	{
+		float v[3];
+		ReadVec3(value, v);
 		const double lenSq = SquaredLength3(v[0], v[1], v[2]);
 		if (lenSq == 0) return false;
 		const double invLen = 1.0 / std::sqrt(lenSq);
-		for (int i = 0; i < 3; ++i) v[i] = static_cast<float>(v[i] * invLen);
+		for (int i = 0; i < 3; ++i) axis[i] = v[i] * invLen;
 		return true;
 	}
 	static bool Math_quat_from_basis(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 3);
 
-		float right[3], up[3], fwd[3];
-		ReadVec3(pN->GetStackVar(1), right);
-		ReadVec3(pN->GetStackVar(2), up);
-		ReadVec3(pN->GetStackVar(3), fwd);
-		if (NormalizeVec3(right) == false) return false;
-		if (NormalizeVec3(up) == false) return false;
-		if (NormalizeVec3(fwd) == false) return false;
+		double right[3], up[3], fwd[3];
+		if (!ReadUnitAxis(pN->GetStackVar(1), right) ||
+			!ReadUnitAxis(pN->GetStackVar(2), up) ||
+			!ReadUnitAxis(pN->GetStackVar(3), fwd)) return false;
 
-		float m00 = right[0], m01 = up[0], m02 = fwd[0];
-		float m10 = right[1], m11 = up[1], m12 = fwd[1];
-		float m20 = right[2], m21 = up[2], m22 = fwd[2];
-		float w, x, y, z;
-		float trace = m00 + m11 + m22;
-		if (trace > (float)0.0)
+		const double m00 = right[0], m01 = up[0], m02 = fwd[0];
+		const double m10 = right[1], m11 = up[1], m12 = fwd[1];
+		const double m20 = right[2], m21 = up[2], m22 = fwd[2];
+		double w, x, y, z;
+		const double trace = m00 + m11 + m22;
+		if (trace > 0.0)
 		{
-			float s = (float)::sqrt(trace + (float)1.0) * (float)2.0;
-			w = (float)0.25 * s;
+			const double s = std::sqrt(trace + 1.0) * 2.0;
+			w = 0.25 * s;
 			x = (m21 - m12) / s;
 			y = (m02 - m20) / s;
 			z = (m10 - m01) / s;
 		}
 		else if (m00 > m11 && m00 > m22)
 		{
-			float s = (float)::sqrt((float)1.0 + m00 - m11 - m22) * (float)2.0;
+			const double s = std::sqrt(1.0 + m00 - m11 - m22) * 2.0;
 			w = (m21 - m12) / s;
-			x = (float)0.25 * s;
+			x = 0.25 * s;
 			y = (m01 + m10) / s;
 			z = (m02 + m20) / s;
 		}
 		else if (m11 > m22)
 		{
-			float s = (float)::sqrt((float)1.0 + m11 - m00 - m22) * (float)2.0;
+			const double s = std::sqrt(1.0 + m11 - m00 - m22) * 2.0;
 			w = (m02 - m20) / s;
 			x = (m01 + m10) / s;
-			y = (float)0.25 * s;
+			y = 0.25 * s;
 			z = (m12 + m21) / s;
 		}
 		else
 		{
-			float s = (float)::sqrt((float)1.0 + m22 - m00 - m11) * (float)2.0;
+			const double s = std::sqrt(1.0 + m22 - m00 - m11) * 2.0;
 			w = (m10 - m01) / s;
 			x = (m02 + m20) / s;
 			y = (m12 + m21) / s;
-			z = (float)0.25 * s;
+			z = 0.25 * s;
 		}
 
-		return WriteQuat(pN, (float)w, (float)x, (float)y, (float)z);
+		return WriteQuat(pN, w, x, y, z);
 	}
 	static bool Math_quat_slerp(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
@@ -1619,18 +1642,15 @@ struct neo_libs
 		float a[4], b[4];   // wxyz
 		ReadQuat(pN->GetStackVar(1), a);
 		ReadQuat(pN->GetStackVar(2), b);
-		float t = static_cast<float>(MathClamp01Value(NeoNarrowFloat32(FloatArgument(pN, 3))));
-
-		// 곱은 double에 정확히 들어간다. 합산 중 상쇄된 작은 항까지 반영해 최단 호의 부호를 정한다.
-		double dot = 0, correction = 0;
-		for (int i = 0; i < 4; ++i)
+		const double t = MathClamp01Value(NeoNarrowFloat32(FloatArgument(pN, 3)));
+		double dot = CompensatedDot(a, b);
+		if (!std::isfinite(dot))
 		{
-			const double product = static_cast<double>(a[i]) * b[i];
-			const double sum = dot + product;
-			correction += std::fabs(dot) >= std::fabs(product) ? (dot - sum) + product : (product - sum) + dot;
-			dot = sum;
+			// 유효한 회전 호를 구할 수 없을 때는 기존처럼 모든 성분을 NaN으로 돌려준다.
+			const float invalid = std::numeric_limits<float>::quiet_NaN();
+			pN->Var_SetQuat(pN->GetReturnVar(), invalid, invalid, invalid, invalid);
+			return true;
 		}
-		dot += correction;
 		if (dot < 0)
 		{
 			dot = -dot;
@@ -1640,34 +1660,23 @@ struct neo_libs
 			b[3] = -b[3];
 		}
 
-		float scaleA;
-		float scaleB;
-		if (dot > (float)0.9995)
+		// 기존 근접 판정 기준은 유지하되 각도, 가중치와 정규화 전 합은 double로 계산한다.
+		double scaleA = 1.0 - t;
+		double scaleB = t;
+		if (dot <= 0.9995f)
 		{
-			scaleA = (float)1.0 - t;
-			scaleB = t;
-		}
-		else
-		{
-			float theta = (float)::acos(MathClampValue(dot, (float)-1.0, (float)1.0));
-			float sinTheta = (float)::sin(theta);
-			if (::fabs(sinTheta) < (float)0.000001)
-			{
-				scaleA = (float)1.0 - t;
-				scaleB = t;
-			}
-			else
-			{
-				scaleA = (float)::sin(((float)1.0 - t) * theta) / sinTheta;
-				scaleB = (float)::sin(t * theta) / sinTheta;
-			}
+			// 여기서는 0 <= dot <= 0.9995f 이므로 sin(theta)는 0.03보다 크다.
+			const double theta = std::acos(dot);
+			const double sinTheta = std::sin(theta);
+			scaleA = std::sin((1.0 - t) * theta) / sinTheta;
+			scaleB = std::sin(t * theta) / sinTheta;
 		}
 
 		return WriteQuat(pN,
-			(float)(a[0] * scaleA + b[0] * scaleB),
-			(float)(a[1] * scaleA + b[1] * scaleB),
-			(float)(a[2] * scaleA + b[2] * scaleB),
-			(float)(a[3] * scaleA + b[3] * scaleB));
+			a[0] * scaleA + b[0] * scaleB,
+			a[1] * scaleA + b[1] * scaleB,
+			a[2] * scaleA + b[2] * scaleB,
+			a[3] * scaleA + b[3] * scaleB);
 	}
 	static bool	Math_srand(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{

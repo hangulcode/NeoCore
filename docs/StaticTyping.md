@@ -1241,6 +1241,13 @@ scalar arithmetic before writing it back. Float32 zero division follows IEEE
 infinity/NaN behavior. Scalar-first multiplication still evaluates its scalar
 expression first; lowering never swaps source side effects to reuse a VM operation.
 
+The [vector and quaternion functions in `math`](API.md#vector-and-quaternion-precision)
+use binary64 intermediates and store vector results as float32 components.
+`Dot3` returns a binary64 scalar. `Lerp3` and `quat_slerp` retain their float32
+weight conversion, and `Normalize3` retains its float32 fallback test.
+These conversions leave the [slot representation](TypedStorage.md#eight-byte-representation)
+unchanged.
+
 Host vector properties additionally support whole-vector compound operations and
 component writes. The compiler first
 evaluates the right-hand side, evaluates the receiver path once to capture its ID,

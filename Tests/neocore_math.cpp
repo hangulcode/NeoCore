@@ -103,6 +103,17 @@ const FloatCase floatCases[] = {
     {"math.SmoothStep(10, 20, 15)", 0.5, 0},
     {"math.Distance2(1, 2, 4, 6)", 5, 0},
     {"math.Dot3(Vector3(1, 2, 3), Vector3(4, 5, 6))", 32, 0},
+    // 상쇄 후 남는 1은 첫 예에서 float32, 둘째 예에서 단순한 double 합산으로도 잃는다.
+    {"math.Dot3(Vector3(4096,1,4096), Vector3(4096,1,-4096))", 1, 0},
+    {"math.Dot3(Vector3(1e20,1,1e20), Vector3(1e20,1,-1e20))", 1, 0},
+    {"math.Dot3(Vector3(16777216,1,0), Vector3(1,1,0))", 16777217, 0},
+    {"math.Dot3(Vector3(1e-30,0,0), Vector3(1e-30,0,0))", static_cast<double>(1e-30f) * 1e-30f, 0},
+    {"math.Normalize3(Vector3(3,4,5), Vector3()).z", static_cast<float>(std::sqrt(0.5)), 0},
+    // 90도 회전은 w와 해당 축 성분이 모두 sqrt(1/2)다.
+    {"math.quat_from_basis(Vector3(0,1,0),Vector3(-1,0,0),Vector3(0,0,1)).z",
+        static_cast<float>(std::sqrt(0.5)), 0},
+    {"math.quat_slerp(Quaternion(1,0,0,0), Quaternion(0,1,0,0), 0.5).w",
+        static_cast<float>(std::sqrt(0.5)), 0},
     {"math.Length3(Vector3(0, 3, 4))", 5, 0},
     {"math.Distance3(Vector3(1, 2, 3), Vector3(1, 5, 7))", 5, 0},
     {"math.DistanceSquared3(Vector3(1, 2, 3), Vector3(1, 5, 7))", 25, 0}
@@ -163,6 +174,57 @@ export bool Vectors()
         && halfTurn.x == -far.x && halfTurn.y == 0 && halfTurn.z == 1
         && largeAxis.x == 1 && largeAxis.y == 0 && largeAxis.z == 0
         && a.x == 0 && b.z == 6;
+}
+export bool CrossPrecision()
+{
+    Vector3 fallback = Vector3(0,1,0);
+    for (int i in 1, 200)
+    {
+        Vector3 v = Vector3(i * 0.37, i * 1.13, i * -0.71);
+        Vector3 c = math.Cross3(v, v);
+        if (c.x != 0 || c.y != 0 || c.z != 0) return false;
+        Vector3 n = math.Normalize3(c, fallback);
+        if (n.x != 0 || n.y != 1 || n.z != 0) return false;
+    }
+    Vector3 large = Vector3(1e20, -1e20, 1e20);
+    Vector3 zero = math.Cross3(large, large);
+    Vector3 a = Vector3(4097, 4096, 0);
+    Vector3 b = Vector3(4098, 4097, 0);
+    return zero.x == 0 && zero.y == 0 && zero.z == 0
+        && math.Cross3(a,b).z == 1 && math.Cross3(b,a).z == -1;
+}
+export bool LerpPrecision()
+{
+    Vector3 a = Vector3(11184811,0,0);
+    Vector3 b = Vector3(-33554432,0,0);
+    float t = 0.25;
+    Vector3 backward = math.Lerp3(b,a,1-t);
+    a = math.Lerp3(a,b,t);
+    return a.x == 0.25 && backward.x == 0.25;
+}
+export bool VectorBoundaries()
+{
+    Vector3 axis = Vector3(0,0,1);
+    Vector3 near = math.Normalize3(Vector3(4e-8,0.00009999999,0),axis);
+    Vector3 tiny = math.Normalize3(Vector3(1e-6,0,0),axis);
+    Vector3 huge = math.Normalize3(Vector3(1e30,0,0),axis);
+    Vector3 end = math.Lerp3(Vector3(1e8,0,0),Vector3(),0.99999999);
+    Quaternion turn = math.quat_slerp(Quaternion(1,0,0,0),Quaternion(0,1,0,0),0.99999999);
+    Quaternion big = Quaternion(1e30,0,0,0);
+    Quaternion unit = math.quat_slerp(big,big,0.5);
+    return near.y > 0.99 && near.z == 0 && tiny.z == 1 && huge.x == 1 && unit.w == 1
+        && end.x == 0 && turn.w == 0 && turn.x == 1;
+}
+export bool VectorNonFinite()
+{
+    float inf = math.exp(1000);
+    Vector3 a = Vector3(inf, 1, 1);
+    Vector3 b = Vector3(1, -1, 0);
+    Quaternion invalid = math.quat_slerp(Quaternion(inf,0,0,0),Quaternion(1,0,0,0),0.5);
+    return math.IsNaN(invalid.w) && math.IsNaN(invalid.x) && math.IsNaN(invalid.y) && math.IsNaN(invalid.z)
+        && math.Dot3(a,b) == inf && math.IsNaN(math.Dot3(a,Vector3()))
+        && math.IsInfinity(math.Cross3(Vector3(1e20,0,0),Vector3(0,1e20,0)).z)
+        && math.Lerp3(Vector3(),a,0.5).x == inf;
 }
 export bool ShortestArc()
 {
@@ -349,7 +411,8 @@ void Verify(NeoCore::Program& program, bool debug)
         Check(axis.ok() && axis.value.asFloat() == 1, "small nonzero basis axis preserves orientation");
     }
     Check(!program.Call("BasisAxis", {NeoCore::Scalar::Float(0)}).ok(), "zero basis axis fails");
-    const char* boolTests[] = {"Vectors", "MathSlotCopies", "ShortestArc", "Colors", "Random",
+    const char* boolTests[] = {"Vectors", "MathSlotCopies", "CrossPrecision", "LerpPrecision",
+        "VectorBoundaries", "VectorNonFinite", "ShortestArc", "Colors", "Random",
         "FractionIndex", "FiniteValues", "NaNValue", "InfiniteValues", "Format", "Fixed", "EvaluationOrder"};
     for (const char* name : boolTests)
     {

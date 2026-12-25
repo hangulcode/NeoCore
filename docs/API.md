@@ -222,10 +222,38 @@ interpolating between a finite value and an infinity gives that infinity,
 interpolating between two infinities of the same sign gives that infinity, and
 interpolating between opposite infinities gives NaN. `Remap` applies the scalar
 rule to its output range.
-`Normalize3(value, fallback)` returns the fallback for a near-zero input;
-`quat_from_basis` requires nonzero basis vectors. Vectors retain float32 components and value
-semantics. `Length3`, `Distance3`, and `DistanceSquared3` compute their scalar
-results in float64 from those stored components. `fmod(x, 0)` returns zero.
+`fmod(x, 0)` returns zero.
+
+### Vector and quaternion precision
+
+The script type `float` is binary64. Vectors and quaternions store float32
+components. The following functions start from those stored values and use
+binary64 intermediates. A returned vector or quaternion rounds each component
+to float32 when the function stores the result.
+
+| Functions | Calculation |
+| --- | --- |
+| `Cross3` | Both products are exact for finite float32 inputs. `Cross3(v, v)` returns a zero vector for every finite `v`, even when a product exceeds the float32 range. |
+| `Dot3` | Compensated summation retains small terms when large products cancel. The result stays binary64. |
+| `Length3`, `Distance3`, `DistanceSquared3` | Differences, squares and results use binary64. |
+| `Normalize3` | The existing float32 squared-length test selects the unchanged fallback below `1e-8`. Otherwise the function recomputes the length in binary64 to normalize the vector. |
+| `Lerp3`, `quat_slerp` | The weight first rounds to float32. Interpolation uses binary64. Quaternion interpolation uses a compensated dot product to choose the shortest arc and normalizes the result before storage. |
+| `quat_from_basis`, `RotateVectorByQuat` | Basis conversion requires three nonzero axes and normalizes them in binary64. Rotation also uses binary64 intermediates. |
+
+These rules do not change [vector operators](StaticTyping.md#vectors-and-quaternions).
+A result can still overflow float32 when stored. For example, the cross
+product of `Vector3(1e20,0,0)` and `Vector3(0,1e20,0)` has an infinite z component.
+
+### Platform differences
+
+NeoCore allows fused multiply-add instructions. The last digits of floating-point
+results can vary with instruction selection and the platform math library,
+including trigonometric functions, `log10`, `hypot` and `Distance2`. Rounding to
+float32 can also affect branch decisions near a threshold. For cross-platform
+replays, test representative inputs on the target builds. The math module
+does not guarantee bitwise equality across platforms.
+
+### Random numbers, colors and formatting
 
 `srand` seeds the current execution worker; its seed is clamped to the signed
 32-bit range. `rand` returns an integer from 0 through 32767, `Rand01` includes both
