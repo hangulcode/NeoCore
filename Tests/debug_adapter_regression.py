@@ -371,6 +371,53 @@ def check_source_steps(dap, root, library, name, source, expected, non_executabl
     dap.exit_cleanly()
 
 
+def check_step_out_on_caller_line(dap, root, library):
+    script = root / "step-out.nc"
+    script.write_text(
+        "int Inner(int x){return x+1;}\n"
+        "int Outer(int x){return x*2;}\n"
+        "void Show(){print(1);}\n"
+        "int n=0;\n"
+        "n=Outer(Inner(1));\n"
+        "n=Inner(2)+Inner(3);\n"
+        "Show(); n=Outer(n);\n"
+        "Show();\n"
+        "print(n);\n", encoding="utf-8")
+    initialize(dap)
+    reply = launch(dap, script, library, [{"line": line} for line in (5, 6, 7, 8)])
+    assert all(bp["verified"] for bp in reply["body"]["breakpoints"]), reply
+
+    def stop_at(command, line, reason="step"):
+        assert dap.response(dap.request(command))["success"]
+        dap.stop(reason)
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        assert frame["line"] == line, (command, line, frame)
+        return frame["id"]
+
+    # 복귀 후 남은 호출로 들어갈 수 있어야 한다. 같은 줄의 중단점을 다시 밟지는 않는다.
+    stop_at("configurationDone", 5, "breakpoint")
+    stop_at("stepIn", 1)
+    stop_at("stepOut", 5)
+    stop_at("stepIn", 2)
+    stop_at("continue", 6, "breakpoint")
+    stop_at("stepIn", 1)
+    stop_at("stepOut", 6)
+    second = stop_at("stepIn", 1)
+    arg = dap.response(dap.request("evaluate", {"expression": "x", "frameId": second}))
+    assert arg["body"]["result"] == "3", arg
+    stop_at("continue", 7, "breakpoint")
+    stop_at("stepIn", 3)
+    stop_at("stepOut", 7)
+    stop_at("next", 8, "breakpoint")
+    stop_at("stepIn", 3)
+    caller = stop_at("stepOut", 9)
+    value = dap.response(dap.request("evaluate", {"expression": "n", "frameId": caller}))
+    assert value["body"]["result"] == "14", value
+    assert dap.response(dap.request("continue"))["success"]
+    assert dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))["event"] == "terminated"
+    dap.exit_cleanly()
+
+
 def check_lambda_end(dap, root, library):
     check_source_steps(dap, root, library, "lambda-end",
                        "int n=1;\nfn(int)->int f=fn(int v)->int {\n return v+1;\n};\n"
@@ -1244,7 +1291,7 @@ def run_tests(exe):
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
             for check in (check_concat_lines, check_boxed_capture_depth, check_vector_capture_budget,
-                          check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
+                          check_step_out_on_caller_line, check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
                           check_map_snapshot_limit, check_map_key_budget, check_long_function_name,

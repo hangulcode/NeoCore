@@ -131,6 +131,12 @@ headers. If the first selector instruction is on a separate line, you can
 also break there. Selector errors point to the failing expression. Stepping
 skips automatic case exits and the implicit end of global code.
 
+On a line such as `k = outer(inner(1));`, **Step Into** enters `inner`.
+**Step Out** returns to the same line before the call to `outer`. Use
+**Step Into** again to enter `outer`, or **Step Over** to finish the line.
+When no work remains on the calling line, **Step Out** advances to the next
+executable line.
+
 Expand a function in Locals to see its captured variables with their source
 names and declared types. Structs show named fields. Sets show up to 64
 elements in iteration order, subject to the snapshot limits. Their displayed

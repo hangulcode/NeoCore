@@ -68,6 +68,24 @@ void CheckDistantFrames(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     Check(debugger.Continue(*instance), "resume distant frames");
     result = instance->Resume();
     Check(result.ok() && result.value.asInt() == 129, "return to distant caller");
+
+    // 저장한 이미지에서도 호출 줄의 중단점을 지운 뒤 StepOut으로 같은 줄에 복귀한다.
+    Check(debugger.SetBreakpoints(*instance, {Point(file, 262)}, error), "break before nested calls");
+    result = instance->Call("Last");
+    Check(result.suspended() && debugger.SetBreakpoints(*instance, {}, error) && debugger.StepInto(*instance),
+        "clear caller breakpoint and enter first call");
+    result = instance->Resume();
+    Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 2 &&
+        frames[0].functionName == "F128", "enter inner call in saved image");
+    Check(debugger.StepOut(*instance), "step out of inner call");
+    result = instance->Resume();
+    DebugLocation location;
+    Check(result.suspended() && debugger.GetLocation(*instance, location) &&
+        location.sourceName == file && location.line == 262, "stop before outer call in saved image");
+    if (!result.suspended()) return;
+    Check(debugger.StepOver(*instance), "step over the remainder of the return expression");
+    result = instance->Resume();
+    Check(result.ok() && !result.suspended() && result.value.asInt() == 129, "finish the outer call once");
 }
 
 void CheckSavedCallerScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)

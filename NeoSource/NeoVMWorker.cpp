@@ -554,6 +554,7 @@ bool CNeoVMWorker::CheckDebugLocation(int iOPIndex, const debug_info& info)
 
     // 자식 중단점이 부모 호출 줄의 기록을 덮지 않는다. 복귀한 프레임 기록만 버린다.
     PruneDebugLineSkips(m_pCur, depth);
+    bool skipBreakpoint = false;
     for (auto it = m_sDebugLineSkips.begin(); it != m_sDebugLineSkips.end(); ++it)
     {
         if (it->context != m_pCur || it->depth != depth) continue;
@@ -563,14 +564,17 @@ bool CNeoVMWorker::CheckDebugLocation(int iOPIndex, const debug_info& info)
         if (sameLine && (originalOp || iOPIndex > it->lastOp))
         {
             it->lastOp = iOPIndex;
-            return false;
+            // 같은 줄의 중단점은 다시 걸지 않되, StepOut은 아래에서 실제 복귀 여부를 판단한다.
+            if (m_eDebugRunMode != DBG_STEP_OUT) return false;
+            skipBreakpoint = true;
+            break;
         }
         // 다른 줄이나 역방향 점프에 도달하면 다음 반복의 중단점을 다시 허용한다.
         m_sDebugLineSkips.erase(it);
         break;
     }
     // 한 단계 건너뛰기 중에도 자식 함수·코루틴의 명시적 중단점은 유효하다.
-    if (m_iDebugBreakCount > 0 && IsDebugBreakpoint(file, line))
+    if (!skipBreakpoint && m_iDebugBreakCount > 0 && IsDebugBreakpoint(file, line))
     { StopDebug(iOPIndex, NEO_DEBUG_STOP_BREAKPOINT, info); return true; }
 
     bool step = m_eDebugRunMode == DBG_STEP_INTO;

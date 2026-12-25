@@ -417,6 +417,17 @@ Recompile older images to obtain the extra stop. Dispatch does not return to
 the keyword after evaluating the selector. Generated case exits and the final
 implicit global return introduce no extra stops.
 
+`StepOut` stops at the first executable location in the caller after the
+call. If the same source line still has work, the stop reason is `Step`
+even when the debugger already stopped at a breakpoint there. For example,
+after stepping out of `inner` in `outer(inner(1))`, use `StepInto` to enter
+`outer`. A completed line advances to the next executable location.
+`Continue` and `StepOver` still skip repeated stops on the same visit to a line.
+
+When a coroutine entry function yields or finishes, `StepOut` returns to the
+resumer. A yield inside a nested function keeps the step pending until that
+function returns. Explicit breakpoints on the way can still interrupt a step.
+
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.
 During the stop notification, inspect snapshots and return to the host loop;
