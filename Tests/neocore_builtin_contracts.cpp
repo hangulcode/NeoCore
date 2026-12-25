@@ -243,6 +243,7 @@ void RegexUnicode()
     auto program = NeoCore::Program::Compile(
         "export string Replace(string s,string pattern,string to,bool fold){return s.regex_replace(pattern,to,fold);}\n"
         "export bool Match(string s,string pattern,bool fold){return s.regex_match(pattern,fold);}\n"
+        "export string Search(string s,string pattern){return s.regex_search(pattern)[0];}\n"
         "export string Capture(string s,string pattern){return s.regex_search(pattern)[1];}\n"
         R"NC(export bool End(){return "abc\n".regex_search("c$")==null;})NC", error);
     Check(bool(program), "compile regex unicode: " + error.message);
@@ -261,6 +262,7 @@ void RegexUnicode()
         {"case folding beyond ASCII", upperAcute, acute, "x", true, "x"},
         {"case kept without folding", upperAcute, acute, "x", false, upperAcute},
         {"mixed escapes with captures", han + emoji, "(\\uD55C)(\\x{1F600})", "$2$1", false, emoji + han},
+        {"negated properties leave the separator", u8"1한글 ", R"(\P{N}+\P{Z})", "#", false, "1# "},
         {"group reference", han + "=" + emoji, "(.+)=(.+)", "$2=$1", false, emoji + "=" + han}
     };
     for (const auto& c : replaces)
@@ -275,6 +277,12 @@ void RegexUnicode()
         {"character range", han, u8"[가-힣]", false, true},
         {"range excludes a neighbor block", u8"ㄱ", u8"[가-힣]", false, false},
         {"unicode property", han, "\\p{L}", false, true},
+        // 두 부정 속성에 모두 속하는 문자는 앞쪽 반복에서 뒤쪽으로 넘길 수 있어야 한다.
+        {"negated scripts", "aa", R"(\P{sc=Hiragana}+\P{sc=Katakana})", false, true},
+        {"negated script extensions", "aa", R"(\P{scx=Hiragana}+\P{scx=Katakana})", false, true},
+        {"negated categories", u8"한글", R"(\P{N}+\P{Z})", false, true},
+        {"first property excludes a number", u8"1글", R"(\P{N}+\P{Z})", false, false},
+        {"last property excludes a separator", u8"한 ", R"(\P{N}+\P{Z})", false, false},
         {"word class stays ASCII", han, "\\w", false, false},
         {"word class with UCP", han, "(*UCP)\\w", false, true},
         {"BMP escape", han, "\\uD55C", false, true},
@@ -313,6 +321,8 @@ void RegexUnicode()
         auto value = program->Call("Match", {Scalar::String(c.input), Scalar::String(c.pattern), Scalar::Bool(c.fold)});
         Check(value.ok() && value.value.asBool() == c.expected, std::string("regex unicode match: ") + c.name);
     }
+    const auto search = program->Call("Search", {Scalar::String(u8"1한글 "), Scalar::String(R"(\P{N}+\P{Z})")});
+    Check(search.ok() && search.value.asString() == u8"한글", "regex search backtracks across negated properties");
     auto capture = program->Call("Capture", {Scalar::String(acute + "a"), Scalar::String("(.)a")});
     Check(capture.ok() && capture.value.asString() == acute, "regex unicode capture is a whole character");
     capture = program->Call("Capture", {Scalar::String(han + emoji), Scalar::String("\\uD55C(\\x{1F600})")});

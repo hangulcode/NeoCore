@@ -141,10 +141,15 @@ Regular expressions use `regex_match(pattern, ignoreCase?)`,
 `regex_search(pattern, ignoreCase?)` and
 `regex_replace(pattern, replacement, ignoreCase?)`. Search returns a
 `list<string>` with the complete match followed by captures, or null when
-nothing matched. Patterns use PCRE2 syntax and match UTF-8 text by Unicode code point.
+nothing matched. Patterns use [PCRE2](../ThirdParty/pcre2/NEOSCRIPT.md) syntax and match UTF-8 text by Unicode code point.
 For example, `"é".regex_match("^.$")` is true, `[가-힣]` is a character range,
 `ignoreCase` folds letters beyond ASCII and `\p{L}` matches letters. The classes
 `\d`, `\w`, `\s` and boundary `\b` use ASCII rules unless the pattern begins with `(*UCP)`.
+
+`\P{...}` matches a character outside a Unicode property. For example,
+`\P{N}+\P{Z}` matches one or more non-numbers followed by a non-separator.
+Both characters in `한글` satisfy both conditions, so the first part can
+give up the last character to let the second part match.
 
 Use `\x{...}` for a hexadecimal Unicode code point. The short `\x` form takes
 one or two hex digits. NeoCore also accepts `\uHHHH` with exactly four hex
@@ -152,6 +157,7 @@ digits. An incomplete `\u` escape is an error. Double the backslash in a
 script string to pass it to the regular expression engine.
 
 ```nc
+"한글".regex_match("\\P{N}+\\P{Z}");            // true
 "한😀".regex_match("\\uD55C\\x{1F600}");        // true
 "한a글".regex_replace("[\\x{AC00}-\\x{D7A3}]", "#");  // "#a#"
 "xxx".regex_search("\\x{3}");                  // null

@@ -8,7 +8,16 @@
 #include "../ThirdParty/pcre2/pcre2_compile.c"
 #include "../ThirdParty/pcre2/pcre2_compile_cgroup.c"
 #include "../ThirdParty/pcre2/pcre2_compile_class.c"
+// 정식 배포판은 PCRE2_PRERELEASE가 비어 있다. C99에서 유효한 빈 매크로 인자에 대해
+// MSVC의 기존 전처리기가 내는 경고만 버전 문자열을 만드는 파일에서 끈다.
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable: 4003)
+#endif
 #include "../ThirdParty/pcre2/pcre2_config.c"
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
 #include "../ThirdParty/pcre2/pcre2_context.c"
 #include "../ThirdParty/pcre2/pcre2_convert.c"
 // 상류 DFA 구현의 size_t 축소 경고만 이 파일 포함 구간에 한정한다.
