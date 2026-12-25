@@ -233,6 +233,71 @@ void CheckVariableScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     debugger.Detach(*instance);
 }
 
+// 한 줄에 선언과 람다 본문이 함께 있으면 선언 시 한 번, 실제 호출 시 한 번 멈춘다.
+// 두 번째 정지의 호출자 줄을 확인해 선언 중에 실행되는 생성 함수와 람다 본문을 구별한다.
+void CheckLambdaStops(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "lambda-stops.nc";
+    const char* source =
+        "export int Main(int n){\n"
+        " fn()->int f=fn()->int { return 21/n; };\n"
+        " return f();\n"
+        "}\n";
+    Error error;
+    for (bool saved : {false, true})
+    {
+        std::unique_ptr<Program> program;
+        if (saved)
+        {
+            std::vector<std::uint8_t> image;
+            if (runtime.CompileImage(source, image, error, file, true)) program = runtime.LoadImage(image, error);
+        }
+        else program = runtime.Compile(source, error, file, true);
+        Check(bool(program), "compile or load lambda stops: " + error.message);
+        if (!program) return;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error), "attach for lambda stops");
+        if (!instance) return;
+
+        for (auto resume : {&Debugger::Continue, &Debugger::StepOver, &Debugger::StepInto})
+        {
+            Check(debugger.SetBreakpoints(*instance, {Point(file, 2)}, error), "break on lambda declaration and body");
+            Result result = instance->Call("Main", {Scalar::Int(3)});
+            std::vector<DebugStackFrame> frames;
+            Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 1 &&
+                frames[0].functionName == "Main" && frames[0].location.line == 2, "stop at declaration in Main");
+            if (!result.suspended()) return;
+            // StepInto만 중단점을 지워 순수한 단계 실행을 검사한다. StepOver 중에는 자식 중단점이 유효하다.
+            if (resume == &Debugger::StepInto)
+                Check(debugger.SetBreakpoints(*instance, {}, error), "clear breakpoint before stepping into lambda");
+            Check((debugger.*resume)(*instance), "resume from declaration");
+            result = instance->Resume();
+            if (resume != &Debugger::Continue)
+            {
+                Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 1 &&
+                    frames[0].location.line == 3, "step past the factory to the call in Main");
+                if (!result.suspended()) return;
+                Check((debugger.*resume)(*instance), "step at the lambda call");
+                result = instance->Resume();
+            }
+            Check(result.suspended() && debugger.GetStackTrace(*instance, frames) && frames.size() == 2 &&
+                frames[0].location.line == 2 && frames[1].functionName == "Main" && frames[1].location.line == 3,
+                "enter the user lambda only from its call");
+            if (!result.suspended()) return;
+            Check(debugger.Continue(*instance), "continue after lambda body stop");
+            result = instance->Resume();
+            Check(result.ok() && !result.suspended() && result.value.asInt() == 7, "no extra stops during lambda execution");
+            if (result.suspended()) return;
+        }
+        Check(debugger.SetBreakpoints(*instance, {}, error), "clear breakpoints before lambda error");
+        const Result failure = instance->Call("Main", {Scalar::Int(0)});
+        Check(!failure.ok() && failure.error.sourceName == file && failure.error.line == 2,
+            "keep the lambda body location for exceptions");
+        debugger.Detach(*instance);
+    }
+}
+
 void CheckSavedCaptures(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -733,6 +798,7 @@ int main()
     CheckUnknownLines(*runtime, *debugger);
     CheckSavedEnums(*runtime, *debugger);
     CheckVariableScopes(*runtime, *debugger);
+    CheckLambdaStops(*runtime, *debugger);
     CheckSavedCaptures(*runtime, *debugger);
     auto alienRuntime = Runtime::Create(error);
     auto budgetProgram = runtime->Compile(

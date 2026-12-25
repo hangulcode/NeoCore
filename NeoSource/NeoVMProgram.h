@@ -463,6 +463,7 @@ public:
 	NEOS_FORCEINLINE bool IsGlobalOperand(int slot) const
 	{ return IsGlobalVariable(slot) || (slot >= 0 && slot < header._iStaticVarCount); }
 
+	const std::vector<int>& FunctionIdsInCodeOrder() const { return functionOrder; }
 	int FunctionIndexAt(int opIndex) const;
 	int FindFunction(const std::string& name) const
 	{

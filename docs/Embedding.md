@@ -416,6 +416,13 @@ such as `["..."] #2`, so two shortened labels remain distinct within the map.
 The debugger restores original module function names before applying the
 4,096-byte display limit. A shortened name ends in `...`.
 
+Breakpoints, stepping and `GetExecutableLocations` skip compiler-generated
+helpers. A line shared by a helper and a user instruction remains executable.
+For example, a breakpoint on `fn()->int f = fn()->int { return a; };`
+stops at the declaration and again each time `f` runs. The factory that
+creates the closure adds no stop. A pause requested inside a helper waits
+for the next user instruction. Runtime errors retain their source locations.
+
 A breakpoint on `switch` stops before evaluating the selector. When the first
 selector instruction belongs to a different line, both lines accept breakpoints.
 Execution stops at the keyword first, then at the instruction. Runtime errors

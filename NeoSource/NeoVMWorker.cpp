@@ -514,6 +514,9 @@ bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
 {
     if (m_eDebugRunMode == DBG_PAUSED) return true;
     if (!IsDebugInfo() || iOPIndex < 0 || iOPIndex >= static_cast<int>(DebugData().size())) return false;
+    // 람다 생성 함수와 속성 쓰기 도우미에도 오류 진단용 원본 줄 번호가 있다.
+    // 중단 요청은 다음 사용자 명령까지 유지한다. 실제 람다 본문은 FUNT_ANONYMOUS라서 멈출 수 있다.
+    if (m_pFunction && m_pFunction->_funType == FUNT_INTERNAL) return false;
     const debug_info& info = DebugData()[iOPIndex];
     const auto& headers = _pProgram->debugSwitchHeaders;
     const auto header = headers.find(iOPIndex);
@@ -1573,14 +1576,23 @@ void CNeoVMWorker::DebugGetExecutableLocations(std::vector<NeoDebugLocation>& lo
 	};
 	const auto& headers = _pProgram->debugSwitchHeaders;
 	auto header = headers.begin();
-	for (int i = 0; i < (int)dbg.size(); ++i)
+	// 코드 순서로 함수 구간을 순회한다. 내부 함수에만 있는 줄은 제외하되 같은 줄의 사용자 명령은 남긴다.
+	// 건너뛴 구간의 switch 위치도 함께 넘겨 다음 사용자 함수의 선택식 중단점을 놓치지 않는다.
+	for (int id : _pProgram->FunctionIdsInCodeOrder())
 	{
-		if (header != headers.end() && header->first == i)
+		const SFunctionTable& fun = Functions()[id];
+		if (fun._funType == FUNT_INTERNAL) continue;
+		while (header != headers.end() && header->first < fun._entryOp) ++header;
+		const int end = (std::min)(fun._endOp, static_cast<int>(dbg.size()));
+		for (int i = fun._entryOp; i < end; ++i)
 		{
-			append(i, header->second);
-			++header;
+			if (header != headers.end() && header->first == i)
+			{
+				append(i, header->second);
+				++header;
+			}
+			append(i, dbg[i]);
 		}
-		append(i, dbg[i]);
 	}
 }
 void CNeoVMWorker::PruneDebugLineSkips(CoroutineInfo* context, int maxDepth)

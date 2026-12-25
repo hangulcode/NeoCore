@@ -424,6 +424,13 @@ def check_lambda_end(dap, root, library):
                        "n=f(n);\nn+=1;\nprint(n);\n", [1, 2, 4, 5, 6, 7])
 
 
+def check_lambda_factory(dap, root, library):
+    # return이 람다를 바로 돌려주면 닫는 중괄호에는 생성 함수의 명령만 남는다.
+    check_source_steps(dap, root, library, "lambda-factory",
+                       "fn()->int Make(){\nreturn fn()->int {\nreturn 7;\n};\n}\n"
+                       "fn()->int f=Make();\nprint(f());\n", [2, 6, 7], (4,))
+
+
 def check_switch_lines(dap, root, library):
     check_source_steps(dap, root, library, "switch-lines",
                        "int a=1;\nswitch (a)\n{\ncase 1:\n a+=1;\ndefault:\n a+=10;\n}\nprint(a);\n",
@@ -1291,7 +1298,8 @@ def run_tests(exe):
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
             for check in (check_concat_lines, check_boxed_capture_depth, check_vector_capture_budget,
-                          check_step_out_on_caller_line, check_lambda_end, check_switch_lines, check_switch_effect, check_switch_fault,
+                          check_step_out_on_caller_line, check_lambda_end, check_lambda_factory,
+                          check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
                           check_map_snapshot_limit, check_map_key_budget, check_long_function_name,

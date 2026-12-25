@@ -133,6 +133,11 @@ headers. If the first selector instruction is on a separate line, you can
 also break there. Selector errors point to the failing expression. Stepping
 skips automatic case exits and the implicit end of global code.
 
+A breakpoint on a one-line lambda can stop at its declaration and again
+when the lambda runs. **Step Into** skips the generated function that
+creates the closure. To stop only when the lambda runs, put the body on
+a separate line and set the breakpoint there.
+
 On a line such as `k = outer(inner(1));`, **Step Into** enters `inner`.
 **Step Out** returns to the same line before the call to `outer`. Use
 **Step Into** again to enter `outer`, or **Step Over** to finish the line.
