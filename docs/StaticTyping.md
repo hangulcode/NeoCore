@@ -1144,10 +1144,21 @@ final component read.
 
 Vectors copy by value through declarations, assignment, script arguments/returns,
 and struct fields. Language references, including `Vector3&`, component references,
-and host-property references, are rejected. Vector indexing
-and whole-vector equality are deferred rather than delegated to untyped operations.
-See the executable
-[vector sample](../Samples/neocore/scripts/vectors.nc).
+and host-property references, are rejected. Vector indexing is unsupported.
+
+Whole vectors and quaternions do not support `==`, `!=`, `<`, `<=`, `>` or `>=`.
+For example, `a == b` with two `Vector3` operands reports the operator and
+both types at the comparison site. Compare the components you need explicitly.
+
+```nc
+bool SamePosition(Vector3 a, Vector3 b)
+{
+    return a.x == b.x && a.y == b.y && a.z == b.z;
+}
+```
+
+Comparing a vector or quaternion with `null` using `==` or `!=` reports that
+the type cannot be null. See the [vector sample](../Samples/neocore/scripts/vectors.nc).
 
 `Vector2`, `Vector3`, and `Vector4` support addition/subtraction with the same
 vector type, unary `+`/`-`, multiplication by a numeric scalar on either side,

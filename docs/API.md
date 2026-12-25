@@ -267,7 +267,8 @@ for matching one row against another.
 On lists and arrays of vectors or quaternions, `find` and `contains` require
 each stored component to match exactly. For instance, searching for
 `Quaternion(-1,0,0,0)` will skip `Quaternion(1,0,0,0)`. Scripts cannot
-compare two vectors or two quaternions directly with `==` or `!=`.
+compare whole vectors or quaternions for equality or ordering. Use
+[component comparisons](StaticTyping.md#vectors-and-quaternions) instead.
 
 Arrays provide `dst.copy_from(source, sourceStart, destinationStart, count)` to overwrite existing
 elements from the same array type. Both ranges are checked before writing and may

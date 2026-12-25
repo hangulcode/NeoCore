@@ -3327,18 +3327,24 @@ private:
         return symbol;
     }
 
-    void RejectCollectionOperator(const Token& token, const std::string& op, TypeId left, TypeId right)
+    static bool IsOrderedComparison(const std::string& op)
+    {
+        return op == "<" || op == "<=" || op == ">" || op == ">=";
+    }
+
+    void RejectBinaryOperator(const Token& token, const std::string& op, TypeId left, TypeId right, const char* hint = "")
     {
         Fail(token, "operator '" + op + "' is not supported for '"
-            + types_.DiagnosticName(left) + "' and '" + types_.DiagnosticName(right) + "'");
+            + types_.DiagnosticName(left) + "' and '" + types_.DiagnosticName(right) + "'" + hint);
     }
 
     TypeId BinaryType(const Token& token, const std::string& op, TypeId left, TypeId right)
     {
         // 컬렉션은 null과의 비교만 허용하며 나머지 연산은 양쪽 타입을 원래 순서로 표시한다.
-        const bool nullComparison = (op == "==" || op == "!=") && (left == types_.Null() || right == types_.Null());
+        const bool equality = op == "==" || op == "!=";
+        const bool nullComparison = equality && (left == types_.Null() || right == types_.Null());
         if (!nullComparison && (IsCollection(left) || IsCollection(right)))
-            RejectCollectionOperator(token, op, left, right);
+            RejectBinaryOperator(token, op, left, right);
         if (op == "..")
         {
             const TypeId other = left == types_.String() ? right : left;
@@ -3360,6 +3366,8 @@ private:
             if (IsArithmeticVector(left) && left == right && (op == "+" || op == "-")) return left;
             if (IsArithmeticVector(left) && types_.IsNumeric(right) && (op == "*" || op == "/")) return left;
             if (types_.IsNumeric(left) && IsArithmeticVector(right) && op == "*") return right;
+            if (equality || IsOrderedComparison(op))
+                RejectBinaryOperator(token, op, left, right, ". Compare individual components instead.");
             Fail(token, "vector arithmetic requires matching Vector2/3/4 dimensions or multiplication/division by a numeric scalar; Quaternion arithmetic is not supported");
         }
         const TypeId numeric = types_.CommonNumericType(left, right);
@@ -3378,12 +3386,12 @@ private:
             if (left == types_.Bool() && right == types_.Bool()) return types_.Bool();
             Fail(token, "logical operators require bool operands");
         }
-        if (op == "<" || op == "<=" || op == ">" || op == ">=")
+        if (IsOrderedComparison(op))
         {
             if (numeric != InvalidType || (left == types_.String() && right == types_.String())) return types_.Bool();
             Fail(token, "ordered comparison requires compatible non-null operands");
         }
-        if (op == "==" || op == "!=")
+        if (equality)
         {
             if (left != types_.Void() && right != types_.Void() && (left == right || numeric != InvalidType ||
                 types_.IsNativeSubtype(left, right) || types_.IsNativeSubtype(right, left)))
@@ -4226,7 +4234,7 @@ private:
         else
         {
             if (IsCollection(target.type) || IsCollection(source.type))
-                RejectCollectionOperator(expression.token, expression.op, target.type, source.type);
+                RejectBinaryOperator(expression.token, expression.op, target.type, source.type);
             const TypeId computed = BinaryType(expression.token, expression.op.substr(0, expression.op.size() - 1), target.type, source.type);
             if (!types_.CanAssign(target.type, computed)) Fail(expression.token, "compound assignment would narrow its result");
         }

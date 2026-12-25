@@ -432,15 +432,12 @@ static void CheckRejections(bool debug)
         {"Vector3 v;v+=2;", "vector addition requires matching vector"},
         {"Vector3 v;v*=true;", "vector scaling rejects bool"},
         {"Vector3 v;Vector3 x=2/v;", "scalar divided by vector is rejected"},
-        {"Vector3 a;Vector3 b;bool equal=a==b;", "whole-vector equality remains unsupported"},
         {"Quaternion q;Quaternion r=q+q;", "quaternion addition is not vector addition"},
         {"Quaternion q;q*=2;", "quaternion scaling remains unsupported"},
         {"Quaternion q;Quaternion r=-q;", "quaternion unary arithmetic remains unsupported"},
         {"Quaternion q;Quaternion r=+q;", "quaternion unary plus remains unsupported"},
         {"Vector4 v;Quaternion q;v+=q;", "vector4 cannot consume quaternion in arithmetic"},
         {"Vector3? v=null;", "vectors cannot carry a nullable marker"},
-        {"Vector3 v=Vector3();bool b=v==null;", "vectors cannot be compared with null"},
-        {"Quaternion q=Quaternion();bool b=null!=q;", "quaternions cannot be compared with null"},
         {"Vector3 v=null;", "nonnull vector rejects null"},
         {"const Vector3 v=Vector3();", "vector const construction deferred"},
         {"float32 x=1.0;", "no float32 scalar declaration"},
@@ -481,6 +478,34 @@ static void CheckHostBoundary(bool debug)
     }
 }
 
+static void CheckComparisonDiagnostics(bool debug)
+{
+    const struct { const char* left; const char* op; const char* right; } cases[] = {
+        {"Vector3", "==", "Vector3"}, {"Quaternion", "!=", "Quaternion"},
+        {"Vector2", "<", "Vector2"}, {"Vector4", "<=", "Vector4"},
+        {"Vector2", ">", "Vector3"}, {"int", ">=", "Vector4"}
+    };
+    for (const auto& test : cases)
+    {
+        const std::string source = std::string(test.left) + " a; " + test.right + " b;\nprint(a " + test.op + " b);";
+        const std::string expected = std::string("operator '") + test.op + "' is not supported for '" +
+            test.left + "' and '" + test.right + "'. Compare individual components instead.";
+        NeoCore::Error error;
+        const auto program = NeoCore::Program::Compile(source, error, "comparison.nc", debug);
+        Check(!program && error.message == expected && error.line == 2 && error.column == 9,
+            "vector comparison at " + std::string(test.op) + ": " + error.message);
+    }
+    for (const char* source : {"Vector3 v;print(v==null);", "Quaternion q;print(null!=q);"})
+    {
+        NeoCore::Error error;
+        const auto program = NeoCore::Program::Compile(source, error, "null.nc", debug);
+        Check(!program && error.message.find("can never be null") != std::string::npos,
+            "vector null comparison keeps its own diagnostic: " + error.message);
+    }
+    ExpectBool("export bool Probe(){Vector3 a;Vector3 b;return a.x==b.x && a.y==b.y && a.z==b.z;}",
+        true, "explicit vector component comparison", debug);
+}
+
 static void CheckDiagnostics(bool debug)
 {
     NeoCore::Error error;
@@ -517,6 +542,7 @@ int main()
         CheckStorage(debug);
         CheckRejections(debug);
         CheckHostBoundary(debug);
+        CheckComparisonDiagnostics(debug);
         CheckDiagnostics(debug);
     }
     std::printf("NeoCore vector regression: %d/%d passed\n", checks - failures, checks);
