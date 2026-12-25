@@ -474,8 +474,8 @@ struct Decoder {
         case Kind::Bool: storage = NeoArrayElementType::Bool; worker.Var_SetBool(&seed.value, false); break;
         case Kind::Vector2: storage = NeoArrayElementType::Vector2; worker.Var_SetVec2(&seed.value, 0, 0); break;
         case Kind::Vector3: storage = NeoArrayElementType::Vector3; worker.Var_SetVec3(&seed.value, 0, 0, 0); break;
-        case Kind::Vector4: case Kind::Quaternion:
-            storage = NeoArrayElementType::Vector4; worker.Var_SetVec4(&seed.value, 0, 0, 0, 0); break;
+        case Kind::Vector4: storage = NeoArrayElementType::Vector4; worker.Var_SetVec4(&seed.value, 0, 0, 0, 0); break;
+        case Kind::Quaternion: storage = NeoArrayElementType::Vector4; worker.Var_SetVec4(&seed.value, 1, 0, 0, 0); break;
         default: return result.Fail(path.Text(), "unsupported typed array element");
         }
         auto* array = worker.GetVM()->ArrayAlloc(storage, static_cast<int>(yyjson_get_len(value)), seed.value);

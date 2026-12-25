@@ -82,7 +82,7 @@ void Collections(bool debug)
         "export set<int> MakeSet(){return set<int>([1]);}\n"
         "export set<string> MakeStringSet(){return set<string>();}\n"
         "export int ArrayCount(array<int> input){return input.len();}\n"
-        "export array<int> MakeArray(){return array<int>(2);}\n"
+        "export array<int> MakeArray(){return array<int>(2,17);}\n"
         "export array<Vector3> MakeVectors(){return array<Vector3>(2,Vector3(1,2,3));}\n"
         "export fn()->int Make(){int n=4;return fn()->int {n+=1;return n;};}\n", debug);
     Instance instance = Create(program.get());
@@ -145,7 +145,9 @@ void Collections(bool debug)
     Value array = Capture(Call(instance.get(), "MakeArray"), NC_ARRAY, "array result");
     Done(NcValueSet(array.get(), 1, nine.get()), "array write");
     Int(NcValueAt(array.get(), 1), 9, "array read");
-    Done(NcValueResize(array.get(), 4), "array growth"); Int(NcValueAt(array.get(), 3), 0, "array initializes new slots");
+    Done(NcValueResize(array.get(), 4), "array growth");
+    Int(NcValueAt(array.get(), 1), 9, "array retains existing slots");
+    Int(NcValueAt(array.get(), 3), 17, "array growth uses constructor fill");
     Rejected(NcValueResize(array.get(), UINT64_MAX), "wide resize rejected before allocation");
     Rejected(NcValueReserve(array.get(), UINT64_MAX), "wide reserve rejected before allocation");
     Done(NcValueReserve(array.get(), 16), "array reserve");

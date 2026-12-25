@@ -46,7 +46,7 @@ struct OwnedValue;
 struct ValueAccess;
 typedef std::shared_ptr<OwnedValue> ValuePtr;
 enum class ValueKind { Null, Int, Float, Bool, String, Vector2, Vector3, Vector4, List, Map, Set, Array, Function, Object };
-enum class ArrayStorage { Bool, Int64, Float64, Vector2, Vector3, Vector4, Int32, Float32 };
+enum class ArrayStorage { Bool, Int64, Float64, Vector2, Vector3, Vector4, Quaternion, Int32, Float32 };
 struct ValueData
 {
     ValueKind kind = ValueKind::Null;

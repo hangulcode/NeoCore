@@ -1232,7 +1232,8 @@ may equal its array's length.
 Search uses the element equality rules; floating-point searches are exact, not
 approximate. Methods taking a value check compatibility with the element type.
 Resizing reuses the saved fill value even after shrinking, clearing, or calling
-`fill`. Array indices and sizes must have type `int`.
+`fill`. This rule also applies to [host array resizing](Embedding.md#programs-instances-and-values)
+in C++, the C ABI and C#. Array indices and sizes must have type `int`.
 Bounds remain runtime checks, and sizes above `INT32_MAX` are rejected before
 narrowing. Negative constructor sizes and reserve capacities fail; negative
 resize sizes retain the inherited rule of clamping to zero.

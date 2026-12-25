@@ -53,7 +53,7 @@ internal static class ManagedSmoke
                 +"export Vector3 V(Vector3 v){return v;}\n"
                 +"export Quaternion Q(Quaternion v){return v;}\n"
                 +"export list<int> MakeList(){return [3,5];}\n"
-                +"export array<float> MakeArray(){return array<float>(3);}\n"
+                +"export array<float> MakeArray(){return array<float>(3,7.5);}\n"
                 +"export int Read(list<int> a){return a[0];}\n"
                 +"export void Save(){int base=10; Host.Save(fn(int n)->int {return base+n;});}\n"
                 +"export int Reenter(){return Host.Reenter(fn(int n)->int {return n+2;});}\n"
@@ -92,6 +92,8 @@ internal static class ManagedSmoke
                     array.CopyFrom(new[]{1.0,2.0,3.0});
                     var numbers=new double[2]; array.CopyTo(numbers,1);
                     Require(numbers[0]==2 && numbers[1]==3,"dense array bulk copy");
+                    array.Resize(4);
+                    Require(array.At(2).AsFloat()==3 && array.At(3).AsFloat()==7.5,"array growth retains original fill");
                     bool wrong=false; try { array.CopyFrom(new float[]{1,2,3}); } catch(InvalidOperationException) { wrong=true; }
                     Require(wrong,"bulk copy rejects storage width mismatch");
                 }

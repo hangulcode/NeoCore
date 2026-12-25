@@ -93,8 +93,14 @@ Invalid kinds, indices and values report failure. `Instance::ReadGlobal` and
 Use `Scalar::Clone()` to copy a list, map, set, array or compact array. As with
 script `clone()`, the outer collection is independent. Struct elements and
 nested structs copy by value. Nested collections still refer to the original
-storage. Arrays keep their element width and the constructor fill value used
-by script `resize()`.
+storage. Arrays keep their element width and constructor fill value.
+
+`Scalar::Resize(count)` and script `resize(count)` use the same saved array
+fill. Growing an `array32<int>(2, 23)` to four elements preserves the first
+two values and sets each new element to 23. Overwriting elements, shrinking or
+clearing the array leaves its saved fill intact. Arrays created with
+`CreateValue` or decoded from JSON use the element type's default for growth,
+including the identity quaternion for `array<Quaternion>`.
 
 Use `Scalar::Retain()` for an owning reference to the same collection. Migrate
 older calls to `Clone()` that relied on shared mutations to `Retain()`.

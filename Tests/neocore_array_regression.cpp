@@ -357,6 +357,75 @@ void NullReceivers(bool debug)
     }
 }
 
+void HostResize(bool debug)
+{
+    using namespace NeoCore;
+    const char* source = R"nc(
+export array32<int> Compact() {
+    array32<int> a = array32<int>(2, 23);
+    a.fill(9);
+    return a;
+}
+export array<bool> Flags() { return array<bool>(1, true); }
+export array<Vector3> Points() { return array<Vector3>(0, Vector3(1, 2, 3)); }
+export array<Quaternion> Rotations() { return array<Quaternion>(1, Quaternion(4, 3, 2, 1)); }
+export bool Defaults(array<Quaternion> q, array<Vector4> v) {
+    q.resize(2);
+    v.resize(2);
+    return q[1].w == 1 && q[1].x == 0 && v[1].x == 0;
+}
+)nc";
+    Error error;
+    auto program = Program::Compile(source, error, "host_resize.nc", debug);
+    Check(bool(program), "compile host resize inputs: " + error.message);
+    if (!program) return;
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        if (pass)
+        {
+            std::vector<std::uint8_t> bytes;
+            Check(Program::CompileImage(source, bytes, error, "host_resize.nc", debug), "compile host resize image");
+            program = Program::LoadImage(bytes, error);
+            Check(bool(program), "load host resize image: " + error.message);
+            if (!program) return;
+        }
+        const auto a = program->Call("Compact").value;
+        a.Reserve(8);
+        a.Resize(1);
+        a.Retain().Resize(3);
+        a.Resize(3);
+        Check(a.At(0).asInt() == 9 && a.At(1).asInt() == 23 && a.At(2).asInt() == 23,
+            "host regrowth preserves existing elements and ignores later fill writes");
+        const auto copy = a.Clone();
+        copy.Clear();
+        copy.Resize(1);
+        Check(copy.At(0).asInt() == 23 && a.Count() == 3, "host regrowth after clone and clear");
+        const auto flags = program->Call("Flags").value;
+        flags.Set(0, Scalar::Bool(false));
+        flags.Resize(73);
+        Check(!flags.At(0).asBool() && flags.At(1).asBool() && flags.At(72).asBool(),
+            "host growth preserves a partial byte and fills new packed bits");
+        const auto points = program->Call("Points").value;
+        points.Resize(1);
+        Check(points.At(0).asVector()[2] == 3, "empty vector array keeps its constructor fill");
+        const auto rotations = program->Call("Rotations").value;
+        rotations.Resize(2);
+        Check(rotations.At(1).asVector()[0] == 4 && rotations.At(1).asVector()[3] == 1,
+            "explicit quaternion fill survives host growth");
+        for (bool json : {false, true})
+        {
+            const auto q = json ? program->ParseJson("array<Quaternion>", "[]", error)
+                                : program->CreateValue("array<Quaternion>", error);
+            const auto v = program->CreateValue("array<Vector4>", error);
+            q.Resize(1);
+            v.Resize(1);
+            Check(q.At(0).asVector()[0] == 1 && v.At(0).asVector()[0] == 0, "host default quaternion and vector fills");
+            const auto result = program->Call("Defaults", {q, v});
+            Check(result.ok() && result.value.asBool(), "script growth uses the same quaternion and vector defaults");
+        }
+    }
+}
+
 void HostBoundary(bool debug)
 {
     NeoCore::Error error;
@@ -397,6 +466,7 @@ int main()
         NullReceivers(debug);
         Rejections(debug);
         HostBoundary(debug);
+        HostResize(debug);
     }
     std::printf("NeoCore array regression: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

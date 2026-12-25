@@ -142,6 +142,11 @@ object IDs and pending execution. Calls expose completion, suspension and failur
 cancellation/reset, exported globals, image generation and loading, collection operations,
 typed JSON and retained function calls are exposed through the typed bridge.
 
+On arrays, `Scalar.Resize` and `NcValueResize` preserve existing elements and
+use the array's saved constructor fill for new elements. For example, an
+`array<float>(3, 7.5)` resized to four elements gets 7.5 at index 3, even if
+the host overwrote the original elements with a bulk copy.
+
 Scripts can use `system.jsonEncode(value, sortKeys?)` and
 `system.jsonDecode<T>(text)` after `import system;`. Decoding names the static
 target type and checks the input shape, including nested fields and collections;

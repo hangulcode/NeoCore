@@ -339,6 +339,11 @@ control and each case in the standard session had overlapping timing ranges.
 | struct | Object with the declared fields; strict decoding requires exactly those fields, lenient decoding fills missing fields and ignores extras |
 | Vector2 / Vector3 / Vector4 / Quaternion | Array with exactly 2 / 3 / 4 / 4 numeric components |
 
+JSON stores array elements without a constructor fill value. If a decoded
+array grows, new elements use the element type's default. For example, an
+`array<Quaternion>` grows with `(1, 0, 0, 0)` and an `array<Vector4>` grows
+with `(0, 0, 0, 0)`.
+
 Quaternion component order is `w,x,y,z`. A `float` target accepts a JSON number
 that rounds to a finite binary64 value. For example, `10000000000000000000`,
 `10000000000000000000.0` and `1e19` decode to the same value, including inside

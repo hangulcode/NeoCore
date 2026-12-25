@@ -43,8 +43,8 @@ static NeoCoreBackend::ArrayStorage StorageOf(const TypeRegistry& types, TypeId 
     case TypeKind::Bool: return ArrayStorage::Bool;
     case TypeKind::Vector2: return ArrayStorage::Vector2;
     case TypeKind::Vector3: return ArrayStorage::Vector3;
-    case TypeKind::Vector4:
-    case TypeKind::Quaternion: return ArrayStorage::Vector4;
+    case TypeKind::Vector4: return ArrayStorage::Vector4;
+    case TypeKind::Quaternion: return ArrayStorage::Quaternion;
     default: throw std::invalid_argument("unsupported typed array element");
     }
 }
@@ -301,7 +301,12 @@ void Scalar::Resize(std::size_t count) const
     if(kind_!=Kind::List && kind_!=Kind::Array) throw std::logic_error("value is not resizable");
     if(count>static_cast<std::size_t>(std::numeric_limits<int>::max())) throw std::out_of_range("collection size exceeds representable limit");
     const std::size_t previous=Count();
-    if(count<=previous) { if(!NeoCoreBackend::ValueResize(bound_->value,count)) throw std::runtime_error("could not resize collection"); return; }
+    // 배열은 생성 시 저장한 채움값을 사용한다. 목록을 늘릴 때만 원소 타입의 기본값을 만든다.
+    if (kind_ == Kind::Array || count <= previous)
+    {
+        if (!NeoCoreBackend::ValueResize(bound_->value,count)) throw std::runtime_error("could not resize collection");
+        return;
+    }
     const TypeId element=bound_->types->Get(bound_->type).element;
     const Scalar initial=DefaultBoundaryValue(*bound_->runtime,*bound_->types,element,bound_->lifetime);
     if(!NeoCoreBackend::ValueReserve(bound_->value,count)) throw std::runtime_error("could not reserve collection storage");
