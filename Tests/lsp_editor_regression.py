@@ -421,6 +421,10 @@ def check_chained_receivers(client, uri):
     for prefix, call, expected, present in (
         ('string s="x";print((s.."1").', 'find("1")', "string.find(string text)", "trim"),
         ('string s="x";print((true?s:"y").', 'find("1")', "string.find(string text)", "trim"),
+        ('string s="abc";print((true?s:null).', 'find("b")', "string.find(string text)", "sub"),
+        ('string s="abc";print((false?null:s).', 'find("b")', "string.find(string text)", "sub"),
+        ("list<int> a=[1];print((true?a:null).", "contains(1)", "list.contains(int value)", "append"),
+        ('map<string,int> m={"k":1};print((false?null:m).', 'contains("k")', "map.contains(string key)", "keys"),
         ("list<int> a=[1];print(a.concat(a).", "len()", "list.len()", "append"),
         ("list<int> a=[1];print((a).", "len()", "list.len()", "append"),
         ("list<list<int>> rows=[[1]];print(rows[0].", "contains(1)", "list.contains(int value)", "append"),

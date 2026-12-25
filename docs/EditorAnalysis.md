@@ -50,6 +50,12 @@ optional imported function results still work.
   established at the cursor. An unknown inner call hides the outer signature.
   Comments suppress results. Strings suppress completion while preserving
   the enclosing call for signature help.
+- When both branch types are known, a conditional receiver uses the
+  [compiler's result type rules](StaticTyping.md#control-flow). With a
+  `string` variable `s`, both `(ready ? s : null).` and `(ready ? null : s).`
+  offer string methods, hover text and call signatures. A derived host
+  object paired with its base exposes the base members. An unresolved
+  branch or two incompatible types leave the receiver unknown.
 - An unfinished member or argument list can precede another statement.
   For example, with `list<string> words` in scope, `words[0].` still offers
   string methods above `if (ready) { }`, `print(ready);` or a declaration.

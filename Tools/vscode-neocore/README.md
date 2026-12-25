@@ -61,6 +61,9 @@ schema. This does not configure DAP execution. See
   `system.utc_parts(0).len()` and `system.set(xs).contains(1)`.
   Collection methods use concrete argument and return types. For example,
   `m.keys().append(` takes a string when `m` is a `map<string, int>`.
+  Conditional expressions keep member help when one branch is `null` and
+  the other has a type that allows it. For example, `(ready ? names : null).`
+  offers list methods when `names` is a `list<string>`.
   Host chains follow schema properties and method results without execution.
   Direct imports offer public symbols after the alias, including structure
   fields on typed values and parameter defaults on functions. A signature

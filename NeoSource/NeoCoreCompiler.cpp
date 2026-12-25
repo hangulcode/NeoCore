@@ -753,6 +753,27 @@ private:
     static const ExprExtra& EmptyRare() { static const ExprExtra empty; return empty; }
 };
 
+// 편집기에서도 리터럴의 타입을 구분한다. 명시적인 null은 아직 타입을 모르는 식과 다르다.
+TypeId LiteralType(const TypeRegistry& types, const Expr& expression)
+{
+    if (expression.token.kind == TokenKind::Integer) return types.Int();
+    if (expression.token.kind == TokenKind::Float) return types.Float();
+    if (expression.token.kind == TokenKind::String) return types.String();
+    return expression.op == "null" ? types.Null() : types.Bool();
+}
+
+// 컴파일러와 편집기가 삼항식의 두 결과에 같은 규칙을 적용한다.
+// 실제 변환과 오류 보고는 컴파일러에서만 한다. 조건이 상수여도 양쪽 타입을 모두 본다.
+TypeId ConditionalType(const TypeRegistry& types, TypeId yes, TypeId no)
+{
+    if (yes == no) return yes == types.Void() ? InvalidType : yes;
+    if (yes == types.Null() && types.AllowsNull(no)) return no;
+    if (no == types.Null() && types.AllowsNull(yes)) return yes;
+    if (types.IsNativeSubtype(yes, no)) return no;
+    if (types.IsNativeSubtype(no, yes)) return yes;
+    return types.CommonNumericType(yes, no);
+}
+
 bool IsCollectionKind(TypeKind kind)
 {
     return kind == TypeKind::Array || kind == TypeKind::Array32 || kind == TypeKind::List ||
@@ -4493,12 +4514,7 @@ private:
         CheckExpr(condition);
         Require(condition, types_.Bool(), "conditional expression condition");
         CheckExpr(yes); CheckExpr(no);
-        TypeId common = types_.CommonNumericType(yes.type, no.type);
-        if (yes.type == no.type && yes.type != types_.Void()) common = yes.type;
-        else if (types_.IsNativeSubtype(yes.type, no.type)) common = no.type;
-        else if (types_.IsNativeSubtype(no.type, yes.type)) common = yes.type;
-        else if (yes.type == types_.Null() && types_.AllowsNull(no.type)) common = no.type;
-        else if (no.type == types_.Null() && types_.AllowsNull(yes.type)) common = yes.type;
+        const TypeId common = ConditionalType(types_, yes.type, no.type);
         if (common == InvalidType)
             Fail(expression.token, "conditional branches require compatible value types, got '"
                 + types_.DiagnosticName(yes.type) + "' and '" + types_.DiagnosticName(no.type) + "'");
@@ -4525,8 +4541,7 @@ private:
             if (expression.token.kind == TokenKind::Integer) CheckInteger(expression, allowMinMagnitude);
             if (expression.token.kind == TokenKind::Float && !NeoScript::ParseDecimalLiteral(expression.floatValue, expression.token.text.c_str()))
                 Fail(expression.token, "invalid floating-point literal");
-            expression.type = expression.token.kind == TokenKind::Integer ? types_.Int() : expression.token.kind == TokenKind::Float ? types_.Float()
-                : expression.token.kind == TokenKind::String ? types_.String() : expression.op == "null" ? types_.Null() : types_.Bool();
+            expression.type = LiteralType(types_, expression);
             expression.constant = true;
             return;
         case ExprKind::Name: CheckName(expression); return;
@@ -6900,7 +6915,7 @@ private:
         switch (expr.kind)
         {
         case ExprKind::Literal:
-            return expr.token.kind == TokenKind::String ? types.String() : InvalidType;
+            return LiteralType(types, expr);
         case ExprKind::Name:
         {
             const auto variable = variables.find(expr.op);
@@ -6988,7 +7003,8 @@ private:
         case ExprKind::Conditional:
         {
             const auto yes = ReceiverType(*expr.children[1]);
-            return yes != InvalidType && yes == ReceiverType(*expr.children[2]) ? yes : InvalidType;
+            const auto no = ReceiverType(*expr.children[2]);
+            return ConditionalType(types, yes, no);
         }
         default: return InvalidType;
         }

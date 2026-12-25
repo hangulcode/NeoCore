@@ -74,6 +74,28 @@ static void Receivers()
     Check(!AnalyzeStaticEditor("\"x.\"", 3, {}, false, c), "string");
 }
 
+static void ConditionalReceivers()
+{
+    for (const auto& item : std::vector<std::pair<std::string, std::string>>{
+        {"string s=\"a\"; (true ? s : null).", "string"},
+        {"(false ? null : \"a\").", "string"},
+        {"list<int> a=[1]; (false ? (true ? null : null) : a).", "list<int>"},
+        {"map<string,int> m={}; (true ? m : null).keys().", "list<string>"},
+        {"(true ? 1 : 2.5).", "float"},
+        {"(false ? 2.5 : 1).", "float"}})
+    {
+        const auto c = Query(item.first);
+        Check(c.receivers.count(c.words.size()) && c.receivers.at(c.words.size()).type == item.second,
+            "conditional type: " + item.first);
+    }
+    for (const std::string source : {"(true ? missing : \"a\").", "(false ? null : 1).",
+        "list<int> a;list<float> b;(true ? a : b).", "void A(){}(true ? A() : A())."})
+    {
+        const auto c = Query(source);
+        Check(!c.receivers.count(c.words.size()) && c.candidates.empty(), "unknown conditional type: " + source);
+    }
+}
+
 static void CollectionConstructors()
 {
     Check(Query("array32<float> a; a.copy_from(", true).signature.parameters ==
@@ -151,8 +173,16 @@ static void Host()
         schema.AddProperty(node, "Name", types.String()), "members");
     Check(schema.AddMethod(node, "Get", types.Bool(), {types.Int()}, {"v"}, {ApiParameterMode::Out}) != 0, "host out");
     Check(schema.AddEvent(node, "OnReady", types.FunctionOf(types.Void(), {})) != 0, "host event");
+    const auto player = schema.AddObject("Player", node);
+    Check(schema.AddProperty(player, "Score", types.Int()), "derived property");
     StaticEditorInputs inputs;
     inputs.host = &schema;
+    for (const std::string expr : {"true ? base : child", "false ? child : base", "true ? base : null"})
+    {
+        const auto c = Query("GameObject base;Player child;(" + expr + ").", false, inputs);
+        Check(!Detail(c, "Name").empty() && Detail(c, "Score").empty() &&
+            c.receivers.at(c.words.size()).type == "GameObject", "conditional host type: " + expr);
+    }
     const auto event = Query("Services.Scene.Find(\"Tree\").AddEvent(", true, inputs);
     Check(event.signature.parameters == std::vector<std::string>{"string eventName", "fn() -> void callback"},
         "event argument names");
@@ -295,6 +325,13 @@ static void MemberBeforeStatement()
 static void Incremental()
 {
     StaticEditorDocument doc;
+    doc.Open("string s=\"a\";(true?s:null).", 1);
+    Compare(doc, doc.Text().size());
+    const auto dot = doc.Text().size();
+    Check(doc.Change(dot, dot, "tr", 2), "conditional prefix");
+    Compare(doc, dot + 2);
+    Check(doc.Stats().prefixReuses == 1, "conditional receiver cache");
+
     doc.Open("import math; math.", 1);
     Compare(doc, doc.Text().size());
     for (const auto* edit : {"s", "i", "n"})
@@ -366,7 +403,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); ConditionalReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

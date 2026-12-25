@@ -767,11 +767,16 @@ one result expression. Both result expressions are statically checked even when
 the condition is a literal.
 
 Matching value types are accepted, including vectors, structs, collections,
-function values and host objects. Numeric `int`/`float` branches join as `float`;
-null joins only with a type that already allows null. No dynamic union type or
-collection-element widening is introduced. Both branches must produce values:
-`void` branches are rejected. The result is not an lvalue. Existing struct/vector
-copy and collection identity rules still apply when storing or passing the result.
+function values and host objects. Mixing `int` and `float` produces `float`.
+If one host object type derives from the other, the result has the base type.
+A `null` branch preserves the other branch's type only if it allows null.
+For example, `(ready ? name : null)` has type `string` when `name` is a string.
+The selected value can still be null. Check it before calling a method.
+
+Both branches must produce values. The compiler rejects `void` branches and
+does not widen collection elements or create a dynamic union type. The result
+is not an lvalue. Existing struct/vector copy and collection identity rules
+still apply when storing or passing the result.
 Typed list and map literals in branches receive the surrounding declaration,
 argument or return context under the existing literal rules.
 

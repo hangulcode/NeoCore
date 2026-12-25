@@ -86,6 +86,8 @@ void Matrix(bool debug)
         {"const bool C=false;struct S{Vector3 p=C?Vector3(9,9,9):Vector3(1,2,3);string name=C?\"a\":\"bb\";};export int Probe(){S s;return int(s.p.z)*10+s.name.len();}",32}
     };
     for (const auto& item : cases) Value(item.source, NeoCore::Scalar::Int(item.result), debug);
+    Value("export string Probe(){string s=\"abc\";return (true?s:null).sub(1,1);}",NeoCore::Scalar::String("b"),debug);
+    Value("export bool Probe(){list<int> a=[1];return (false?null:a).contains(1);}",NeoCore::Scalar::Bool(true),debug);
     Value("export string Probe(){bool c=true;string k=c?\"b\":\"a\";return k;}",NeoCore::Scalar::String("b"),debug);
     Value("export string Probe(){string k=\"old\";k=false?k:\"new\";return k;}",NeoCore::Scalar::String("new"),debug);
     Value("export float Probe(){bool c=false;return c?7:2.5;}",NeoCore::Scalar::Float(2.5),debug);
