@@ -1,6 +1,7 @@
 ﻿#pragma once
 #include "NeoNumberFormat.h"
 #include <cstring>
+#include <memory>
 
 #include <atomic>
 #include <cassert>
@@ -65,15 +66,24 @@ private:
 	CNeoVMProgram*			_pProgram = nullptr;
 	const SVMOperation*		_pCodeBegin = nullptr;   // = _pProgram->GetCodeBegin()
 
-	int					_isErrorOPIndex = 0;
-	// 오류 핸들러가 IP와 스택을 비운 뒤에도 호출 결과에 가장 안쪽 원인 위치를 전달한다.
-	int					m_iLastErrorOPIndex = -1;
-	// 공통 도우미 안에서 실패하면 스택이 해제되기 전에 사용자 호출 위치도 따로 보관한다.
-	int					m_iLastErrorSourceOPIndex = -1;
-	std::vector<NeoDebugStackFrame> m_lastErrorFrames;
-	std::vector<std::vector<NeoDebugVariable>> m_lastErrorVariables;
-	bool m_lastErrorStackTruncated = false;
-	void CaptureErrorStack();
+public:
+	// 같은 워커로 재진입한 호출은 최초 오류를 공유한다. 다른 워커는 독립적인 오류를 가진다.
+	struct ErrorState
+	{
+		// 스택을 풀기 전에 실제 오류 명령과 내부 도우미를 호출한 사용자 명령을 함께 보존한다.
+		int opIndex = 0;
+		int sourceOpIndex = -1;
+		std::string reason;
+		std::string detail;
+		std::vector<NeoDebugStackFrame> frames;
+		std::vector<std::vector<NeoDebugVariable>> variables;
+		bool stackTruncated = false;
+	};
+private:
+	// 오류가 없는 인스턴스는 문자열과 디버거 스냅샷을 위한 공간을 할당하지 않는다.
+	std::unique_ptr<ErrorState> m_error;
+	void CaptureErrorStack(ErrorState& error);
+	const char* CaptureErrorDetail();
 	void SetDebugFrameLayout(NeoDebugStackFrame& frame);
 	void ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars,
         const std::string* requested = nullptr);
@@ -651,14 +661,14 @@ public:
 	bool StoreArgument(const SFunctionTable& fun, int base, int index, ValueRef value);
 
 	void SetError(const char* pErrMsg);
-	void RememberErrorLocation();
+	void RecordError(const char* message, size_t size);
+	const ErrorState* LastError() const { return m_error.get(); }
+	bool HasErrorDetail() const { return m_error && !m_error->detail.empty(); }
 	bool TryReportNullCollectionOperand(bool right);
 	bool IsHiddenErrorFrame(int opIndex, int functionId) const;
 	bool IsSyntheticLocation(int opIndex, int functionId) const;
 	int UserErrorOpIndex(int opIndex) const;
 	NeoDebugLocation GetLastErrorLocation() const;
-	const std::vector<NeoDebugStackFrame>& GetLastErrorStack() const { return m_lastErrorFrames; }
-	bool IsLastErrorStackTruncated() const { return m_lastErrorStackTruncated; }
 	bool ConfigureProfile(bool enabled, bool reset);
 	NeoCore::ProfileSnapshot ReadProfile() const;
 	// 함수 첫 명령의 디버그 파일 번호. 디버그 정보가 없으면 -1 이다.

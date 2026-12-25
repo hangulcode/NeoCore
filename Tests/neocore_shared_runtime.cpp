@@ -414,6 +414,68 @@ void HostInstances(bool debug)
     Integer(a->Call("Add", {NeoCore::Scalar::Int(2)}), 16, "callbacks retained after runtime and binding wrappers die");
 }
 
+void HandledPeerFailure(bool debug)
+{
+    Host host;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(runtime && error.ok(), "create runtime for nested errors");
+    auto caller = Compile(*runtime,
+        "import coroutine;\n"
+        "export int Bad(){int z=0;return 1/z;}\n"
+        "bool Less(int x,int y){return x<y;}\n"
+        "export int SortList(){list<int> a=[3,1,2];Host.Guard();a.sort(Less);return a[0];}\n"
+        "export int SortMap(){map<int,int> a={1:3,2:1,3:2};Host.Guard();a.sort(Less);return a[2];}\n"
+        "export int Bounds(){list<int> a=[1];Host.Guard();return a[7];}\n"
+        "export int Guard(){return Host.Guard();}\n"
+        "bool Compare(int x,int y){Host.Guard();return x<y;}\n"
+        "int first;void Sort(int n){list<int> a=[n,1];a.sort(Compare);first=a[0];}\n"
+        "export int Task(){coroutine<fn(int)->void> co=coroutine.create(Sort);coroutine.resume(co,3);return first;}\n",
+        debug, "caller.nc");
+    auto other = Compile(*runtime, "export int Wait(){sleep(0);int z=0;return 1/z;}", debug, "peer.nc");
+    auto init = Compile(*runtime, "int z=0;int value=1/z;", debug, "init.nc");
+    auto a = Instance(*caller);
+    auto b = Instance(*caller);
+    auto delayed = Instance(*other);
+    auto starting = Instance(*init);
+    auto division = [](const NeoCore::Result& result) {
+        Rejected(result, "nested division fails");
+        Check(result.error.message.find("division by zero") != std::string::npos &&
+            !result.error.stackTrace.empty(), "nested failure retains reason and stack");
+    };
+
+    // 호스트가 별도 인스턴스의 실패를 처리하고 정상 반환하면 A의 정렬과 오류는 독립적이다.
+    host.guarded = [&](NeoCore::HostCall& call) { division(b->Call("Bad")); call.ReturnInt(42); };
+    Integer(a->Call("SortList"), 1, "sort after handled peer call");
+    Integer(a->Call("Task"), 1, "peer call inside coroutine sort comparator");
+    const auto bounds = a->Call("Bounds");
+    Rejected(bounds, "caller bounds error");
+    Check(bounds.error.message.find("list index out of range on read") != std::string::npos &&
+        bounds.error.message.find("division by zero") == std::string::npos &&
+        !bounds.error.stackTrace.empty() && (!debug || (bounds.error.sourceName == "caller.nc" &&
+        bounds.error.line == 6 && bounds.error.stackTrace.front().functionName == "Bounds")),
+        "caller keeps its own error and stack: " + bounds.error.message);
+
+    Check(delayed->Call("Wait").suspended(), "peer ready to resume");
+    host.guarded = [&](NeoCore::HostCall& call) { division(delayed->Resume()); call.ReturnInt(42); };
+    Integer(a->Call("SortMap"), 2, "sort after handled peer resume");
+    host.guarded = [&](NeoCore::HostCall& call) { division(starting->Run()); call.ReturnInt(42); };
+    Integer(a->Call("SortList"), 1, "sort after handled peer initialization failure");
+    division(starting->Run());
+
+    host.guarded = [&](NeoCore::HostCall& call) { division(b->Call("Bad")); call.Fail("host rejected request"); };
+    const auto rejected = a->Call("Guard");
+    Rejected(rejected, "explicit host failure");
+    Check(rejected.error.message.find("host rejected request") != std::string::npos &&
+        rejected.error.message.find("division by zero") == std::string::npos, "host controls its own failure");
+
+    // 같은 인스턴스의 CallScript 실패는 호스트가 성공을 반환해도 바깥 호출에 전파한다.
+    host.guarded = [&](NeoCore::HostCall& call) { division(call.CallScript("Bad")); };
+    division(a->Call("Guard"));
+    host.guarded = [](NeoCore::HostCall& call) { call.ReturnInt(7); };
+    Integer(a->Call("SortList"), 1, "new top-level call resets only its own error");
+}
+
 void ActiveRuntimeGuards(bool debug)
 {
     Host host; NeoCore::Error error;
@@ -488,7 +550,11 @@ int main()
     try
     {
         for (bool debug : {false, true})
-        { IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug); CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug); ActiveRuntimeGuards(debug); ForeignValues(debug); }
+        {
+            IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
+            CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
+            HandledPeerFailure(debug); ActiveRuntimeGuards(debug); ForeignValues(debug);
+        }
     }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore shared runtime: %s\n", error.what()); return 1; }
     std::printf("NeoCore shared runtime: %d checks passed\n", checks);

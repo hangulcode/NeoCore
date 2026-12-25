@@ -30,9 +30,14 @@ struct CollectionTestAccess
 // 이 실행 파일에서 지정한 한 번의 할당만 실패시킨다.
 static thread_local int failAfter = -1;
 static thread_local bool failWorker = false;
+static thread_local bool failErrorState = false;
 void* operator new(std::size_t bytes)
 {
     if (failWorker && bytes == sizeof(CNeoVMWorker)) { failWorker = false; throw std::bad_alloc(); }
+    if (failErrorState && bytes == sizeof(CNeoVMWorker::ErrorState)) {
+        failErrorState = false;
+        throw std::bad_alloc();
+    }
     if (failAfter == 0) { failAfter = -1; throw std::bad_alloc(); }
     if (failAfter > 0) --failAfter;
     if (void* p = std::malloc(bytes ? bytes : 1)) return p;
@@ -289,6 +294,53 @@ void FailedInstanceInitialization()
     const auto valid = runtime->CreateInstance(program.program);
     Check(valid && runtime->ResetInstance(valid), "reuse instance handle after initialization failure");
     runtime->DestroyInstance(valid);
+    runtime->DestroyProgram(program.program);
+}
+
+void LazyExecutionError()
+{
+    // 중단 직후 오류 저장소의 첫 할당만 실패시켜 일반적인 진단 할당과 구분한다.
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(
+        "export int Fail(){int zero=0;sleep(0);return 1/zero;}"
+        "export int Good(){return 42;}", error);
+    Check(!!program, "compile error allocation fixture");
+    auto peer = program->CreateInstance(error);
+    Check(!!peer && program->Call("Fail").suspended(), "suspend before first error");
+    failErrorState = true;
+    const auto failure = program->Resume();
+    const bool injected = !failErrorState;
+    failErrorState = false;
+    Check(injected && !failure.ok() && failure.error.message.find("out of memory") != std::string::npos,
+        "cannot allocate the first error snapshot");
+    auto result = peer->Call("Good");
+    Check(result.ok() && result.value.asInt() == 42, "error allocation failure stays local");
+    Check(program->Reset(error) && program->Call("Fail").suspended(), "reset after error allocation failure");
+    const auto retried = program->Resume();
+    Check(!retried.ok() && retried.error.message.find("division by zero") != std::string::npos &&
+        !retried.error.stackTrace.empty(), "reset restores normal error capture");
+}
+
+void FailedWorkerLoadError()
+{
+    // 내부 생성 경로가 최상위 코드까지 실행하면 실패한 워커를 해제하기 전에 사유를 복사한다.
+    std::unique_ptr<IRuntime, decltype(&DestroyRuntime)> runtime(CreateRuntime(), DestroyRuntime);
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource("int z=0;int value=1/z;", checked), "compile load error fixture");
+    CompileDesc desc;
+    desc.source = checked.loweredSource;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    const auto program = runtime->Compile(desc);
+    Check(!!program.program, "load error fixture");
+    std::string message;
+    InstanceDesc options;
+    Check(!runtime->CreateInstance(program.program, options, &message) &&
+        message.find("division by zero") != std::string::npos, "preserve worker error on failed creation");
+    options.runGlobalInit = false;
+    const auto instance = runtime->CreateInstance(program.program, options, &message);
+    Check(instance && message.empty(), "later creation has no stale load error");
+    runtime->DestroyInstance(instance);
     runtime->DestroyProgram(program.program);
 }
 
@@ -1322,6 +1374,8 @@ int main()
     StringPoolAccounting();
     FailedDebugScopeDeclaration();
     FailedInstanceInitialization();
+    LazyExecutionError();
+    FailedWorkerLoadError();
     FailedInternGrowth();
     FrameOwnership();
     DiscardedResults();

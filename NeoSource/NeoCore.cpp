@@ -130,12 +130,11 @@ struct Program::Impl : NeoCoreBackend::ValueDomain
     }
     bool BuildDebugSources(std::vector<NeoScript::DebugSourceLine>* sourceLines,
         std::vector<CompileDiagnostic>* lineWarnings, Error& error);
-    Error BackendError(const std::string& fallback)
+    Error BackendError(const std::string& message)
     {
         Error error;
         error.sourceName = sourceName;
-        NeoScript::StringView text;
-        error.message = runtime->TakeLastError(text) ? text.str() : fallback;
+        error.message = message;
         return error;
     }
 };
@@ -757,11 +756,12 @@ std::unique_ptr<Instance> Program::CreateInstance(Error& error)
     desc.userData = &result->impl_->backendContext;
     if (impl_->jobOptions.moduleLoader)
         result->impl_->jobs.reset(new InstanceJobs(impl_->jobOptions, impl_->sourceName));
-    result->impl_->instance = impl_->runtime->CreateInstance(impl_->program, desc);
+    result->impl_->instance = impl_->runtime->CreateInstance(impl_->program, desc, &error.message);
     if (!result->impl_->instance ||
         !NeoCoreBackend::ConfigureInstance(*impl_->runtime, result->impl_->instance, result->impl_->jobs.get()))
     {
-        error = result->impl_->BackendError("could not create NeoCore instance");
+        if (error.message.empty()) error.message = "could not create NeoCore instance";
+        error.sourceName = impl_->sourceName;
         return std::unique_ptr<Instance>();
     }
     static std::atomic<std::uint64_t> nextId(1);
@@ -859,7 +859,12 @@ bool Instance::Reset(Error& error)
     impl_->debugLifetime.reset(new int(0));
     impl_->pending = NeoScript::Invocation();
     if (impl_->jobs) impl_->jobs->Close();
-    if (!impl_->runtime->ResetInstance(impl_->instance)) { error = impl_->BackendError("could not reset instance"); return false; }
+    if (!impl_->runtime->ResetInstance(impl_->instance, &error.message))
+    {
+        if (error.message.empty()) error.message = "could not reset instance";
+        error.sourceName = impl_->sourceName;
+        return false;
+    }
     if (!NeoCoreBackend::ConfigureInstance(*impl_->runtime, impl_->instance, impl_->jobs.get()))
     { error = impl_->BackendError("could not reset cooperative execution"); return false; }
     impl_->topLevel = Impl::TopLevel::Pending;

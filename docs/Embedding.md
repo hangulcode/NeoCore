@@ -196,6 +196,9 @@ the failure until `Reset`.
 Instances that share a runtime can take turns. If B fails while A is
 suspended, `A.Resume()` can still finish normally. If A fails, its result
 reports A's own error and stack. The error already returned to B stays valid.
+The same isolation applies when a host callback in A calls B and handles its
+failure. A nested `HostCall::CallScript` runs on A itself and its failure
+propagates to A. See [Host bindings](HostBindings.md).
 
 An attached debugger can set a default instruction slice with
 `Debugger::SetSliceBudget`. That slice lets the debugger service requests between

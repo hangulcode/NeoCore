@@ -301,11 +301,11 @@ public:
     void DestroyProgram(ProgramHandle program) override;
 
     //--- Instance ---
-    InstanceHandle CreateInstance(ProgramHandle program, const InstanceDesc& desc) override;
+    InstanceHandle CreateInstance(ProgramHandle program, const InstanceDesc& desc, std::string* loadError) override;
     void DestroyInstance(InstanceHandle instance) override;
     bool CanDestroyInstance(InstanceHandle instance) const override;
     bool CanDestroy() const override;
-    bool ResetInstance(InstanceHandle instance) override;
+    bool ResetInstance(InstanceHandle instance, std::string* loadError) override;
     RunStatus RunGlobalInit(InstanceHandle instance) override;
 
     //--- 호출 ---
@@ -316,8 +316,6 @@ public:
     //--- 재개/전역/async ---
     RunStatus Resume(InstanceHandle instance, const ResumeDesc& desc) override;
     bool Cancel(InstanceHandle instance) override;
-
-    bool TakeLastError(StringView& out) override;
 
     //--- 리플렉션/디버거 ---
     IDebugger* GetDebugger() override;
@@ -332,7 +330,7 @@ public:
     void SetTrimPagesPerCall(int pages) override;
 
     // 내부: 글로벌 인터페이스 훅에서 등록 객체를 워커 맵에 바인딩
-    bool LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program);
+    bool LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program, std::string* loadError);
     void BindRegisteredObjects(INeoVMWorker* worker, InstanceRec* inst);
     // Invocation 이 쓰는 내부 훅
     uint64_t identity() const { return m_identity; }
@@ -342,11 +340,10 @@ public:
         return it == m_workerHandle.end() ? nullptr : resolveInstance(it->second);
     }
     void FlushPendingCall(InstanceRec* inst);
-    // 호출 에러 스냅샷: 실행 전 VM 에러 상태를 비우고(스티키 에러가 새 에러를 가리는 것 방지),
-    // 실행 후 실패했으면 VM 상세 메시지 + fail() 코드를 인스턴스에 스냅샷한다.
+    // 실행 중의 오류는 워커가 소유하며 호출이 끝나면 인스턴스의 반환용 스냅샷에 복사한다.
     void BeginCallError(InstanceRec* inst);
     void CaptureCallError(InstanceRec* inst, RunStatus status);
-    // CallContext::fail 이 사용(네이티브 실패 사유를 VM 에러로 등록 + 코드 보관).
+    // 네이티브 실패 원인과 코드는 호출한 인스턴스에만 기록한다.
     void NativeFail(InstanceHandle h, int32_t code, StringView message);
 
 private:
@@ -361,7 +358,6 @@ private:
     bool m_frozen = false;
     DebuggerImpl* m_debugger = nullptr;                              // 지연 생성
     std::unordered_map<INeoVMWorker*, InstanceHandle> m_workerHandle; // worker→instance (디버거 역참조)
-    std::string m_lastError;                                          // TakeLastError 반환 뷰 소유
 
     std::deque<RegisteredObject> m_objects;              // FreezeBindings 전 등록
     mutable HandleTable<ProgramRec> m_programs;
@@ -544,8 +540,9 @@ void RuntimeImpl::DestroyProgram(ProgramHandle h)
 // 글로벌 인터페이스 훅: LoadVM 이 새 워커에 대해 호출. param 에 (Runtime,Instance) 전달.
 static void ShimGlobalInterface(INeoVMWorker* worker, void* param);
 
-InstanceHandle RuntimeImpl::CreateInstance(ProgramHandle programHandle, const InstanceDesc& desc)
+InstanceHandle RuntimeImpl::CreateInstance(ProgramHandle programHandle, const InstanceDesc& desc, std::string* loadError)
 {
+    if (loadError) loadError->clear();
     ProgramRec* prog = resolveProgram(programHandle);
     if (!prog) return {};
 
@@ -562,12 +559,12 @@ InstanceHandle RuntimeImpl::CreateInstance(ProgramHandle programHandle, const In
     uint32_t id = m_instances.add(inst);
     InstanceHandle h{ id, m_instances.generationOf(id) };
     inst->handle = h;
-    if (!LoadInstanceWorker(pending.release(), prog->program)) return {};
+    if (!LoadInstanceWorker(pending.release(), prog->program, loadError)) return {};
     return h;
 }
 
 // 생성과 리셋은 같은 훅을 거친다. 실패한 워커는 LoadVM이 정리하고 이쪽에서는 핸들을 무효화한다.
-bool RuntimeImpl::LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program)
+bool RuntimeImpl::LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program, std::string* loadError)
 {
     std::unique_ptr<InstanceRec> pending(inst);
     NeoLoadVMParam vparam;
@@ -576,7 +573,7 @@ bool RuntimeImpl::LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program)
     vparam.param = inst;
     try
     {
-        if (m_vm->LoadVM(&vparam, program, inst->runGlobalInit))
+        if (m_vm->LoadVM(&vparam, program, inst->runGlobalInit, loadError))
         {
             // ShimGlobalInterface가 워커와 역조회 핸들을 모두 등록했다.
             inst->lifecycleBusy = false;
@@ -663,8 +660,9 @@ void RuntimeImpl::DestroyInstance(InstanceHandle h)
     m_instances.remove(h.id, h.generation);
 }
 
-bool RuntimeImpl::ResetInstance(InstanceHandle h)
+bool RuntimeImpl::ResetInstance(InstanceHandle h, std::string* loadError)
 {
+    if (loadError) loadError->clear();
     InstanceRec* inst = resolveInstance(h);
     if (!inst) return false;
     // 살아있는 Invocation 이 이 인스턴스의 워커/스크래치를 붙들고 있으면 재생성이 UB → 거부.
@@ -698,7 +696,7 @@ bool RuntimeImpl::ResetInstance(InstanceHandle h)
     inst->callError = Error();
     inst->failCode = 0;
 
-    return LoadInstanceWorker(inst, prog->program);
+    return LoadInstanceWorker(inst, prog->program, loadError);
 }
 
 RunStatus RuntimeImpl::RunGlobalInit(InstanceHandle h)
@@ -709,7 +707,7 @@ RunStatus RuntimeImpl::RunGlobalInit(InstanceHandle h)
     if (inst->worker->GetExecutionState() != NeoExecutionState::Idle) return RunStatus::Failed;
     inst->worker->SetTimeout(-1, NEO_DEFAULT_CHECKOP);
     inst->SetExecutionBudget(0);
-    BeginCallError(inst); // 스티키 VM 에러 제거(이번 실행 사유만 남김)
+    BeginCallError(inst);
     std::vector<BoundaryValue> args;
     const RunStatus status = mapExecStatus(inst->worker->ExecuteTop(0, args));
     if (status == RunStatus::Failed)
@@ -842,17 +840,13 @@ void RuntimeImpl::BeginCallError(InstanceRec* inst)
 {
     inst->callError = Error();
     inst->failCode = 0;
-    // VM 에러는 ClearLastErrorMsg 전까지 sticky 다(= 새 에러가 기록되지 않고 첫 에러가 고정).
-    // 호출마다 비워야 이 호출의 실패 사유가 정확히 남는다.
-    if (m_vm) m_vm->ClearLastErrorMsg();
 }
 
 void RuntimeImpl::CaptureCallError(InstanceRec* inst, RunStatus status)
 {
     if (status == RunStatus::Completed) return;
-    // OOM은 VM 공유 오류 버퍼에 넣지 않는다. 같은 Runtime의 다른 워커가 계속
-    // 실행될 수 있어야 하므로, 실패 워커를 가진 이 인스턴스에만 기록한다.
-    if (inst && inst->worker && inst->worker->IsOutOfMemoryPoisoned())
+    // 오류 저장소 자체를 할당할 수 없는 경우에도 그 워커의 메모리 부족을 보고한다.
+    if (inst->worker && inst->worker->IsOutOfMemoryPoisoned())
     {
         inst->callError.code = 1;
         try
@@ -867,20 +861,21 @@ void RuntimeImpl::CaptureCallError(InstanceRec* inst, RunStatus status)
         }
         return;
     }
-    const char* detail = (m_vm && m_vm->IsLastErrorMsg()) ? m_vm->GetLastErrorMsg() : nullptr;
-    inst->callError.message = detail ? detail : "script call failed";
+    const auto* worker = static_cast<const CNeoVMWorker*>(inst->worker);
+    const auto* error = worker ? worker->LastError() : nullptr;
+    if (error) inst->callError.message = error->detail.empty() ? error->reason : error->detail;
+    if (inst->callError.message.empty()) inst->callError.message = "script call failed";
     inst->callError.code = (inst->failCode != 0) ? inst->failCode : 1;   // 1 = 일반 런타임 에러
-    if (status == RunStatus::Failed && inst->worker)
+    if (status == RunStatus::Failed && error)
     {
-        const NeoDebugLocation location = static_cast<CNeoVMWorker*>(inst->worker)->GetLastErrorLocation();
+        const NeoDebugLocation location = worker->GetLastErrorLocation();
         if (location.line > 0) inst->callError.line = static_cast<uint32_t>(location.line);
         const std::vector<std::string>* names = inst->sourceNames.get();
         if (names && location.file >= 0 && static_cast<std::size_t>(location.file) < names->size())
             inst->callError.sourceName = (*names)[location.file];
-        const CNeoVMWorker& worker = *static_cast<CNeoVMWorker*>(inst->worker);
         inst->callError.stackTrace.clear();
-        inst->callError.stackTruncated = worker.IsLastErrorStackTruncated();
-        for (const auto& raw : worker.GetLastErrorStack()) {
+        inst->callError.stackTruncated = error->stackTruncated;
+        for (const auto& raw : error->frames) {
             NeoCore::RuntimeStackFrame frame;
             frame.functionName = raw.functionName;
             frame.functionId = raw.functionId;
@@ -895,31 +890,13 @@ void RuntimeImpl::CaptureCallError(InstanceRec* inst, RunStatus status)
 
 void RuntimeImpl::NativeFail(InstanceHandle h, int32_t code, StringView message)
 {
-    // VM 에 사유를 남긴다. 네이티브가 이어서 false 를 반환하면 CallNative 가
-    // 에러 opcode 로 점프하고, handle_ERROR 가 이 메시지에 IP/Line/스택트레이스를 붙여 상세를 만든다.
-    // (VM 의 SetError 는 first-wins 라 중첩 실패에서도 가장 안쪽 원인이 보존된다.)
-    if (InstanceRec* instance = resolveInstance(h))
-        if (instance->worker) static_cast<CNeoVMWorker*>(instance->worker)->RememberErrorLocation();
-    if (m_vm)
-    {
-        if (message.empty()) message = "native call failed";
-        m_vm->SetError(message.data(), message.size());
-    }
-    if (code != 0)
-        if (InstanceRec* inst = resolveInstance(h))
-            if (inst->failCode == 0) inst->failCode = code;
+    InstanceRec* inst = resolveInstance(h);
+    if (!inst || !inst->worker) return;
+    if (message.empty()) message = "native call failed";
+    // 호출 창이 살아 있을 때 최초 원인을 기록한다. 실패 반환 뒤 오류 명령이 상세 메시지를 만든다.
+    static_cast<CNeoVMWorker*>(inst->worker)->RecordError(message.data(), message.size());
+    if (inst->failCode == 0) inst->failCode = code;
 }
-
-bool RuntimeImpl::TakeLastError(StringView& out)
-{
-    if (!m_vm || !m_vm->IsLastErrorMsg()) return false;
-    const char* s = m_vm->GetLastErrorMsg();
-    m_lastError = s ? s : "";
-    m_vm->ClearLastErrorMsg();
-    out = StringView(m_lastError);
-    return true;
-}
-
 
 //==============================================================================
 // 팩토리

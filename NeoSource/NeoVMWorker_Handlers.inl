@@ -582,11 +582,8 @@ NEOS_NOINLINE bool handle_SWITCH(const SVMOperation& OP) {
 
 NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     if (m_jobCancelled) return true;
-    const int actualIndex = _isErrorOPIndex;
-    char detail[DiagnosticCapacity];
-    FormatErrorDetail(actualIndex, detail);
-    if (GetVM()->_sErrorMsgDetail.empty())
-        GetVM()->_sErrorMsgDetail.assign(detail);
+    const char* detail = CaptureErrorDetail();
+    const int actualIndex = m_error->opIndex;
     if (NeoVMSystem::m_pFunError)
         NeoVMSystem::m_pFunError(detail);
 
@@ -597,7 +594,6 @@ NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
         return true;
     }
 
-    _isErrorOPIndex = 0;
 	// 오류 unwind는 정상 return을 거치지 않는다. 현재 closure의 캡처 슬롯을
 	// 먼저 동기화하고 실행 보유분을 모두 놓은 뒤, 모든 프레임의 소유 슬롯을 정책으로 해제한다.
 	UnwindActiveClosures();

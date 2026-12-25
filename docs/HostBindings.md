@@ -387,12 +387,14 @@ durations above `INT32_MAX` milliseconds fail at runtime. `Resume(deltaTime)` ac
 a finite, nonnegative duration within the float32 range, but that parameter is currently reserved and does not advance the
 sleep timer. A resume may suspend again, complete or fail.
 
-A failure in another instance of the same runtime cannot change the result of
-a suspended call. Each valid resume clears the VM's temporary error record
-before script execution continues. The first error in that execution is
-preserved through nested calls. Errors and stack traces already captured
-for other instances remain available. This applies to both top-level code
-and exported functions.
+Errors belong to the instance that ran the script. A host callback in A can
+call `B.Call`, `B.Run` or `B.Resume` on another instance of the same runtime.
+If the host handles B's failure and returns success, A can keep running or
+resume later. B's result retains its own error and stack. Use `HostCall::Fail`
+to report a failure to A explicitly.
+
+`HostCall::CallScript` reenters A itself. Its first failure propagates to the
+outer call even when the host ignores the result and returns success.
 
 One instance owns one pending execution. Calling a new exported function while it
 is suspended fails without replacing the pending call. Queue such events in the

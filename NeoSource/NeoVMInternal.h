@@ -1386,11 +1386,6 @@ class CNeoVM final
 	friend					ArrayInfo;
 	friend					neo_libs;
 private:
-	// VM 인스턴스 자체가 실행 상태와 마지막 오류를 소유한다. 별도 기반 클래스를 두지
-	// 않아 수명과 소유자가 한 곳에 모인다.
-	bool _bError = false;
-
-
 	// 살아있는 List/Map/Set/Array/Closure 를 intrusive 이중연결 리스트로 추적한다.
 	// 기존 std::map<ID,ptr> 레지스트리 대체 — 할당/해제당 트리 연산 2~3회를 O(1) 링크로 교체.
 	// String 은 CNVMInstPool(소멸자 지원)이라 별도 추적 불필요 → 레지스트리 제거.
@@ -1717,9 +1712,6 @@ public:
 	size_t CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, int& pageBudget);
 
 public:
-	std::string _sErrorMsgDetail;
-	std::string _pErrorMsg;
-
 	// 내장 API 본체 표(NeoLib.cpp). 번호는 NeoCore::CoreApi() 의 선언 순서와 같고, 이미지에는 연결 이름이 남는다.
 	static int ApiCount();
 	static bool CanBorrowMathArgs(int index, const CallStoragePlan& plan);
@@ -1728,22 +1720,13 @@ public:
 	static bool CallApi(int index, CNeoVMWorker* pWorker, ValueRef receiver, short args);
 	static const char* ApiName(int index);
 	static void InitLib();
-	void SetError(const char* msg, size_t size);
-	void SetError(const char* msg) { SetError(msg, std::strlen(msg)); }
-public:
 	CNeoVM();
 	~CNeoVM();
 
 	bool ReleaseWorker(INeoVMWorker* worker);
-
-
-	const char* GetLastErrorMsg() { return _sErrorMsgDetail.c_str();  }
-	bool IsLastErrorMsg() { return (_sErrorMsgDetail.empty() == false); }
-	// _pErrorMsg 까지 비운다: 이게 남아 있으면 SetError 가 계속 무시되어 첫 에러가 고정된다.
-	void ClearLastErrorMsg() { _bError = false; _sErrorMsgDetail.clear(); _pErrorMsg.clear(); }
 	void Var_ReleaseInternal(ValueRef d);
 
-	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init);
+	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init, std::string* loadError);
 };
 
 // 삽입 도중 예외가 발생해도 이번에 새로 인턴한 키가 풀에 남지 않는다.

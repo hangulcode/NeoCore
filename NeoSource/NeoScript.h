@@ -250,10 +250,7 @@ public:
     Invocation& budget(uint32_t ops);
 
     RunStatus invoke();
-    // 직전 호출이 실패하면 이 객체에 진단이 남는다.
-    // message = VM 이 조립한 상세("사유 : IP(n), Line(l)" + 스택트레이스), code 는 Error 참고.
-    // 이 Invocation 이 소유한 스냅샷이라 TakeLastError() 처럼 소비되지 않고, 다른 인스턴스의
-    // 에러와 섞이지도 않는다. (line/column 은 채우지 않는다 — 위치는 message 안에 있다.)
+    // 해당 인스턴스가 소유한 직전 호출의 오류 스냅샷이다. 조회해도 소비되지 않는다.
     const Error& error() const;
     ValueType  retType() const;
     int64_t    retInt() const;
@@ -380,7 +377,8 @@ public:
     virtual void DestroyProgram(ProgramHandle program) = 0;   // 인스턴스 생존 시 refcount 로 지연 해제
 
     //--- Instance (프로그램별 실행 상태 + 전역변수) ---
-    virtual InstanceHandle CreateInstance(ProgramHandle program, const InstanceDesc& desc = {}) = 0;
+    virtual InstanceHandle CreateInstance(ProgramHandle program, const InstanceDesc& desc = {},
+        std::string* loadError = nullptr) = 0;
     virtual void DestroyInstance(InstanceHandle instance) = 0;
     // Invocation 또는 실행 중인 코드가 인스턴스를 쓰는 동안 파괴와 초기화를 거부한다.
     virtual bool CanDestroyInstance(InstanceHandle instance) const = 0;
@@ -388,7 +386,7 @@ public:
     // 인스턴스를 **핸들을 유지한 채** 갓 생성된 상태로 되돌린다(전역변수 초기화 + 바인딩 재구성 +
     // CreateInstance 때의 runGlobalInit 재실행). FindFunction으로 얻은 일반 FunctionHandle은
     // 그대로 유효하다. 호출 중에는 초기화를 거부한다.
-    virtual bool ResetInstance(InstanceHandle instance) = 0;
+    virtual bool ResetInstance(InstanceHandle instance, std::string* loadError = nullptr) = 0;
     // CreateInstance(runGlobalInit=false) 로 만든 인스턴스의 최상위(전역 초기화) 코드를 실행.
     // 디버거로 전역 코드에 BP 를 걸려면: CreateInstance(false) → SetBreakpoints → RunGlobalInit.
     // 반환 Completed=완료, Suspended=디버거/sleep 로 정지(Continue/Resume 필요).
@@ -413,9 +411,6 @@ public:
     // [비동기 네이티브는 지원하지 않는다] 네이티브 호출은 항상 동기 완료다. 스크립트가 오래 걸리는
     // 작업을 기다려야 하면 (1) 스크립트 레벨 async 라이브러리(system.async + async.get/wait)를 쓰거나
     // (2) 호스트가 결과를 폴링해 스크립트 콜백을 Call 하는 형태로 설계할 것.
-
-    //--- 마지막 런타임 에러 (init/call 중 발생). 있으면 true+텍스트, 소비(clear)한다. ---
-    virtual bool TakeLastError(StringView& out) = 0;
 
     //--- 리플렉션 / 디버거 ---
     virtual IDebugger* GetDebugger() = 0;   // 디버그 빌드가 아니면 nullptr

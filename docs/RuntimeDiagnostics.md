@@ -53,9 +53,18 @@ The 64-frame limit applies after hidden frames are removed. Longer stacks keep
 the 32 innermost and 32 outermost visible frames and set `stackTruncated`.
 OOM reporting remains best effort.
 
-The original error remains first-wins across a failed host callback. A later
-independent call starts a fresh error snapshot. Returned snapshots remain valid
-after another call, reset, or destruction of the originating instance.
+Each instance's VM worker allocates an error record on its first execution
+error. It holds the reason, formatted message, instruction and source locations,
+captured frames, truncation flag and, for debugger exception stops, frame
+variables. If allocation fails, the worker reports an out-of-memory failure.
+Other instances in the runtime can continue executing.
+
+A nested `HostCall::CallScript` shares the caller's record and preserves the
+first failure. A host callback can also handle a failure from a different
+instance without changing the caller's diagnostics. Resuming a suspended
+execution preserves its own state. A new independent execution, cancellation
+or worker destruction releases the record. Each returned `Result.error` owns
+its snapshot and remains valid after another call, reset or instance destruction.
 
 With a debugger attached, an exception in a script comparator passed to
 `list.sort` or `map.sort` preserves the comparator and its script callers.

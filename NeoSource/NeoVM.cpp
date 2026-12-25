@@ -4,6 +4,7 @@
 #include <atomic>
 #include <chrono>
 #include <new>
+#include <stdexcept>
 #include "NeoVMInternal.h"
 #include "NeoVMWorker.h"
 #include "NeoArchive.h"
@@ -2525,8 +2526,7 @@ CNeoVM::CNeoVM()
 		case NDF_VEC4: Var_SetStringA(&m_sDefaultValue[i], "Vector4"); break;
 		case NDF_QUAT: Var_SetStringA(&m_sDefaultValue[i], "Quaternion"); break;
 		default:
-			SetError(g_sNeoRuntimeErrors[RTE_DEFAULT_VALUE]);
-			break;
+			throw std::logic_error(g_sNeoRuntimeErrors[RTE_DEFAULT_VALUE]);
 		}
 	}
 //	InitLib();
@@ -2608,57 +2608,41 @@ CNeoVM::~CNeoVM()
 	PublishNeoVMAllocStatValue(g_iNeoVMStringIdleBytes, m_sPublishedAllocStats.stringIdleBytes, 0);
 }
 
-void CNeoVM::SetError(const char* msg, size_t size)
-{
-	if (_bError)
-	{	// already error msg
-		return;
-	}
-	if (size)
-	{
-		AssignDiagnosticReason(_pErrorMsg, msg, size);
-		_bError = true;
-	}
-	else
-	{
-		_pErrorMsg.clear();
-		_bError = false;
-	}
-}
-
-INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init)
+INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init, std::string* loadError)
 {
 	if (pProgram == nullptr)
 	{
-		SetError(g_sNeoRuntimeErrors[RTE_PROGRAM_REQUIRED]);
+		if (loadError) *loadError = g_sNeoRuntimeErrors[RTE_PROGRAM_REQUIRED];
 		return nullptr;
 	}
 	if (vparam != nullptr && vparam->execPool != nullptr)
 		_pExecPool = vparam->execPool;   // 이후 모듈 로드 워커들이 상속할 수 있도록 VM 에 보관
 	if (_pExecPool == nullptr)
 	{
-		SetError(g_sNeoRuntimeErrors[RTE_EXEC_POOL_REQUIRED]);
+		if (loadError) *loadError = g_sNeoRuntimeErrors[RTE_EXEC_POOL_REQUIRED];
 		return nullptr;
 	}
 
 	CNeoVMWorker* pWorker = WorkerAlloc();
 	try
 	{
-		if (!pWorker->Init(vparam, pProgram))
-		{
-			FreeWorker(pWorker);
-			return nullptr;
-		}
-		// 인스턴스가 호스트에 공개되기 전에 변수 준비만 끝낸다. Reset도 이 경로를 쓴다.
-		// 사용자 최상위 문장(0번 함수)은 이후 Run에서 실행할 수 있도록 건드리지 않는다.
+		// 생성과 Reset 모두 변수 준비를 먼저 끝낸다. 일반 호스트는 최상위 문장을 Run에서 실행한다.
 		std::vector<BoundaryValue> args;
-		if (pProgram->globalInitializer >= 0 &&
-			pWorker->ExecuteTop(pProgram->globalInitializer, args) != NEOEXEC_COMPLETED)
+		if (!pWorker->Init(vparam, pProgram) ||
+			(pProgram->globalInitializer >= 0 &&
+			 pWorker->ExecuteTop(pProgram->globalInitializer, args) != NEOEXEC_COMPLETED) ||
+			(init && pWorker->ExecuteTop(0, args) == NEOEXEC_ERROR))
 		{
+			// 실패 시 워커와 인스턴스가 모두 사라지므로 호출자에게 직접 오류를 돌려준다.
+			if (loadError)
+			{
+				if (pWorker->IsOutOfMemoryPoisoned()) *loadError = "out of memory";
+				else if (const auto* error = pWorker->LastError())
+					*loadError = error->detail.empty() ? error->reason : error->detail;
+			}
 			ReleaseWorker(pWorker);
 			return nullptr;
 		}
-		if (init) pWorker->ExecuteTop(0, args);
 	}
 	catch (...)
 	{

@@ -869,7 +869,7 @@ struct neo_libs
 					{
 						BoundaryValue callArgs[2] = {snapshot.values[order[right]], snapshot.values[order[left]]};
 						ValueRef result = pN->testCall(&callback.value, callArgs, 2);
-						if (pN->GetVM()->IsLastErrorMsg()) return false;
+						if (pN->HasErrorDetail()) return false;
 						if (list->_mutationVersion != version)
 						{
 							pN->SetError("list was modified during sort");
@@ -1852,7 +1852,7 @@ struct neo_libs
 					{
 						BoundaryValue callArgs[2] = {snapshot.values[order[right]], snapshot.values[order[left]]};
 						ValueRef result = pN->testCall(&callback.value, callArgs, 2);
-						if (pN->GetVM()->IsLastErrorMsg()) return false;
+						if (pN->HasErrorDetail()) return false;
 						if (table->_mutationVersion != version)
 						{
 							pN->SetError("map was modified during sort");

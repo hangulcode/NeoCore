@@ -405,14 +405,14 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	static const int kTailFrames = DiagnosticStackFramesPerEnd;
 	static const int kMaxFrames = kHeadFrames + kTailFrames;
 
-	const int sourceIndex = m_iLastErrorSourceOPIndex >= 0 ? m_iLastErrorSourceOPIndex : currentOpIndex;
+	const int sourceIndex = m_error->sourceOpIndex >= 0 ? m_error->sourceOpIndex : currentOpIndex;
 	const int line = IsDebugInfo() ? GetDebugLine(sourceIndex) : -1;
 	// 줄을 적지 못한 구간(파일의 65,535 번째 줄 이후)은 숫자 대신 '?' 로 적는다.
 	size_t used = line == NeoCore::DebugLineUnknown
 		? AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(?)\nScript Call Stack:",
-			GetVM()->_pErrorMsg.c_str(), sourceIndex)
+			m_error->reason.c_str(), sourceIndex)
 		: AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(%d)\nScript Call Stack:",
-			GetVM()->_pErrorMsg.c_str(), sourceIndex, line);
+			m_error->reason.c_str(), sourceIndex, line);
 	int visibleFrame = 0;
 
 	// 프레임 한 줄이 들어가지 않아 스택을 끝낼 때 남기는 줄이다. 이 줄이 없으면 끝이 잘린 스택이 완전한 스택처럼 읽힌다.
@@ -610,15 +610,9 @@ void CNeoVMWorker::ResetFaultStateForNewExecution()
     ClearDebugStep();
     m_sDebugLineSkips.clear();
 	m_bDebugFaulted = false;
-	// 에러 위치는 실행 단위로 리셋해야 한다. SetError 는 _isErrorOPIndex 가 0 일 때만 기록하므로
-	// (= 가장 안쪽 원인 보존), 여기서 안 지우면 다음 실행의 에러가 이전 에러의 함수/라인/스택으로
-	// 보고된다. 이 함수는 새 실행 시작 지점(ExecuteTop/BeginHostCall)에서만 불린다.
-	_isErrorOPIndex = 0;
-	m_iLastErrorOPIndex = -1;
-	m_iLastErrorSourceOPIndex = -1;
-	m_lastErrorFrames.clear();
-	m_lastErrorVariables.clear();
-	m_lastErrorStackTruncated = false;
+	// 하나의 실행에서 첫 오류의 위치와 스택을 함께 보존한다. 새 실행을 시작할 때만
+	// 이전 기록을 놓아 중첩 호출에서 발생한 오류가 바깥쪽 호출로 전달되게 한다.
+	m_error.reset();
 }
 const char* g_sNeoRuntimeErrors[RTE_COUNT] =
 {
@@ -631,35 +625,45 @@ void CNeoVMWorker::SetError(const char* pErrMsg)
 {
 	// 중첩 콜백이 취소되면 네이티브 호출도 실패를 돌려준다. 이를 스크립트 오류로 기록하지 않는다.
 	if (m_jobCancelled) { SetOpIndex(0); return; }
-	RememberErrorLocation();
+	RecordError(pErrMsg, std::strlen(pErrMsg));
 	SetOpIndex(0); // Jump To Error
-	GetVM()->SetError(pErrMsg);
 }
-void CNeoVMWorker::RememberErrorLocation()
+void CNeoVMWorker::RecordError(const char* message, size_t size)
 {
-	if (m_iLastErrorOPIndex >= 0)
+	// 바깥 네이티브 호출이 다시 실패해도 가장 안쪽 원인과 위치를 보존한다.
+	if (m_error) return;
+	m_error.reset(new ErrorState());
+	AssignDiagnosticReason(m_error->reason, message, size);
+	if (_pCodeBegin != nullptr && _pCodeCurrent != nullptr)
+		m_error->opIndex = CurrentOpIndex() - 1;
+	m_error->sourceOpIndex = UserErrorOpIndex(m_error->opIndex);
+	CaptureErrorStack(*m_error);
+}
+const char* CNeoVMWorker::CaptureErrorDetail()
+{
+	// 중첩 호출의 스택이 풀린 뒤에는 이미 작성한 상세 메시지를 그대로 사용한다.
+	if (!m_error)
 	{
-		// 중첩 오류 뒤 바깥 native가 다시 실패해도 최초 원인 IP를 덮지 않는다.
-		if (_isErrorOPIndex == 0) _isErrorOPIndex = m_iLastErrorOPIndex;
-		return;
+		const char* reason = g_sNeoRuntimeErrors[RTE_EXCEPTION];
+		RecordError(reason, std::strlen(reason));
 	}
-	if (_isErrorOPIndex == 0 && _pCodeBegin != nullptr && _pCodeCurrent != nullptr)
-		_isErrorOPIndex = CurrentOpIndex() - 1;
-	m_iLastErrorOPIndex = _isErrorOPIndex;
-	m_iLastErrorSourceOPIndex = UserErrorOpIndex(_isErrorOPIndex);
-	CaptureErrorStack();
+	if (m_error->detail.empty())
+	{
+		char detail[DiagnosticCapacity];
+		FormatErrorDetail(m_error->opIndex, detail);
+		m_error->detail.assign(detail);
+	}
+	return m_error->detail.c_str();
 }
-void CNeoVMWorker::CaptureErrorStack()
+void CNeoVMWorker::CaptureErrorStack(ErrorState& error)
 {
-    m_lastErrorFrames.clear();
-    m_lastErrorVariables.clear();
     if (!_pProgram) return;
-    const bool inspect = DebugStopsOnError() && m_iLastErrorOPIndex >= 0 &&
-        m_iLastErrorOPIndex < static_cast<int>(DebugData().size());
+    const bool inspect = DebugStopsOnError() && error.opIndex >= 0 &&
+        error.opIndex < static_cast<int>(DebugData().size());
     const int callers = m_pCallStack ? static_cast<int>(m_pCallStack->size()) : 0;
     auto append = [&](int opIndex, int functionId, int stackBase) {
         NeoDebugStackFrame frame;
-        frame.frameId = static_cast<int>(m_lastErrorFrames.size());
+        frame.frameId = static_cast<int>(error.frames.size());
         frame.functionId = functionId;
         frame.opIndex = opIndex;
         const auto name = _pProgram->debugFunctionNames.find(functionId);
@@ -674,10 +678,10 @@ void CNeoVMWorker::CaptureErrorStack()
         if (inspect) {
             frame.stackBase = stackBase;
             SetDebugFrameLayout(frame);
-            m_lastErrorVariables.emplace_back();
-            ReadFrameVariables(frame, m_lastErrorVariables.back());
+            error.variables.emplace_back();
+            ReadFrameVariables(frame, error.variables.back());
         }
-        m_lastErrorFrames.push_back(std::move(frame));
+        error.frames.push_back(std::move(frame));
     };
     std::map<int, std::pair<int, int>> frames;
     for (int i = 0; i < callers; ++i) {
@@ -691,7 +695,7 @@ void CNeoVMWorker::CaptureErrorStack()
         frames[caller._iSP_Vars] = std::make_pair(caller._callOpIndex, caller._functionIndex);
         if (caller._window == _iSP_Vars) currentBase = caller._iSP_Vars;
     }
-    frames[currentBase] = std::make_pair(m_iLastErrorOPIndex, _functionIndex);
+    frames[currentBase] = std::make_pair(error.opIndex, _functionIndex);
     // 중첩 호출의 중복 슬롯을 정리한 뒤 사용자 프레임만 64개 제한에 포함한다.
     for (auto it = frames.begin(); it != frames.end(); )
     {
@@ -701,8 +705,8 @@ void CNeoVMWorker::CaptureErrorStack()
     std::size_t remaining = frames.size();
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
         --remaining;
-        if (m_lastErrorFrames.size() >= DiagnosticStackFramesPerEnd && remaining >= DiagnosticStackFramesPerEnd) {
-            m_lastErrorStackTruncated = true;
+        if (error.frames.size() >= DiagnosticStackFramesPerEnd && remaining >= DiagnosticStackFramesPerEnd) {
+            error.stackTruncated = true;
             continue;
         }
         append(it->second.first, it->second.second, it->first);
@@ -776,7 +780,7 @@ int CNeoVMWorker::UserErrorOpIndex(int opIndex) const
 NeoDebugLocation CNeoVMWorker::GetLastErrorLocation() const
 {
 	NeoDebugLocation location;
-	location.opIndex = m_iLastErrorSourceOPIndex;
+	location.opIndex = m_error ? m_error->sourceOpIndex : -1;
 	if (_pProgram == nullptr || location.opIndex < 0 || location.opIndex >= (int)DebugData().size())
 		return location;
 	const debug_info& info = DebugData()[location.opIndex];
@@ -1196,9 +1200,6 @@ int CNeoVMWorker::ResumeTop(bool retainCompletedResult)
 			return NEOEXEC_ERROR;
 		if (m_pMainCtx == nullptr)
 			return NEOEXEC_COMPLETED;   // 정지 상태 아님
-		// 정지 중 다른 인스턴스가 남긴 오류가 이번 실행의 첫 오류로 처리되지 않게 한다.
-		// 이미 인스턴스에 복사한 오류와 호출 스택은 유지한다.
-		GetVM()->ClearLastErrorMsg();
 		int status = RunSettle(retainCompletedResult);
 		GetVM()->PublishAllocStats();
 		return status;
@@ -1317,9 +1318,7 @@ bool CNeoVMWorker::CancelExecution()
 	m_eDebugRunMode = DBG_CONTINUE;
 	m_bDebugPauseRequested = false;
 	m_bDebugFaulted = false;
-	_isErrorOPIndex = 0;
-	m_iLastErrorOPIndex = -1;
-	m_iLastErrorSourceOPIndex = -1;
+	m_error.reset();
 	_isInitialized = false;
 	return true;
 }
@@ -1620,7 +1619,7 @@ void CNeoVMWorker::PruneDebugLineSkips(CoroutineInfo* context, int maxDepth)
 void CNeoVMWorker::PrepareDebugResume(EDebugRunMode mode)
 {
     // 오류 정지를 지우거나 디버거를 분리하면 복사해 둔 변수 트리도 함께 놓는다.
-    if (m_bDebugFaulted) m_lastErrorVariables.clear();
+    if (m_bDebugFaulted && m_error) m_error->variables.clear();
     m_bDebugPauseRequested = false;
     m_eDebugRunMode = mode;
     m_iDebugStepDepth = m_sDebugLocation.callDepth;
@@ -1970,9 +1969,9 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 {
 	frames.clear();
-	if (m_bDebugFaulted && !m_lastErrorFrames.empty())
+	if (m_bDebugFaulted && m_error && !m_error->frames.empty())
 	{
-		frames = m_lastErrorFrames;
+		frames = m_error->frames;
 		return;
 	}
 
@@ -2036,10 +2035,10 @@ void CNeoVMWorker::SetDebugFrameLayout(NeoDebugStackFrame& frame)
 void CNeoVMWorker::DebugGetFrameVariables(int frameId, std::vector<NeoDebugVariable>& vars)
 {
 	vars.clear();
-	if (m_bDebugFaulted && !m_lastErrorFrames.empty())
+	if (m_bDebugFaulted && m_error && !m_error->frames.empty())
 	{
-		if (frameId >= 0 && frameId < (int)m_lastErrorVariables.size())
-			vars = m_lastErrorVariables[frameId];
+		if (frameId >= 0 && frameId < (int)m_error->variables.size())
+			vars = m_error->variables[frameId];
 		return;
 	}
 	if (m_pVarStack_Base == nullptr) return;
@@ -2260,14 +2259,10 @@ NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 		try { throw; }
 		catch (const std::length_error& error) { SetError(error.what()); }
 		catch (...) { SetError(RTE_EXCEPTION); }
-		char detail[DiagnosticCapacity];
-		FormatErrorDetail(_isErrorOPIndex, detail);
-		GetVM()->_sErrorMsgDetail.assign(detail);
-		if (DebugStopsOnError())
-		{
-			if (_isErrorOPIndex >= 0 && _isErrorOPIndex < (int)DebugData().size())
-				StopDebug(_isErrorOPIndex, NEO_DEBUG_STOP_EXCEPTION, DebugData()[_isErrorOPIndex]);
-		}
+		CaptureErrorDetail();
+		const int opIndex = m_error->opIndex;
+		if (DebugStopsOnError() && opIndex >= 0 && opIndex < (int)DebugData().size())
+			StopDebug(opIndex, NEO_DEBUG_STOP_EXCEPTION, DebugData()[opIndex]);
 		return false;
 	}
 	catch (const std::bad_alloc&)
@@ -3378,7 +3373,7 @@ bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringIn
 	if (nativeResult == false)
 	{
 		frame.Restore();
-		if (GetVM()->IsLastErrorMsg())
+		if (HasErrorDetail())
 			SetOpIndex(0);
 		else
 			SetErrorFormat(RTE_CALL_NAMED, pStr ? pStr->_str.c_str() : "<unknown>");
@@ -3450,7 +3445,7 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, VarInfo*
 	if (nativeResult == false)
 	{
 		frame.Restore();
-		if (GetVM()->IsLastErrorMsg())
+		if (HasErrorDetail())
 			SetOpIndex(0);
 		else
 			SetErrorFormat(RTE_CALL_NAMED, CNeoVM::ApiName(index));
