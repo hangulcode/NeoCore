@@ -303,6 +303,60 @@ void CheckCoroutineStepOut(NeoCore::Runtime& runtime, NeoCore::Debugger& debugge
     }
 }
 
+// Step Out을 요청한 뒤 대기 중인 조상이 닫히면 남아 있는 가장 가까운 재개자에서 멈춘다.
+void CheckStepOutAfterClose(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
+{
+    using namespace NeoCore;
+    const char* file = "close-resumer.nc";
+    for (bool saved : {false, true}) for (int closed : {0, 1, 2})
+    for (const char* finish : {"return;", "yield;", ""})
+    {
+        const std::string source = std::string(
+            "import coroutine;\n"
+            "export int count=0;\n"
+            "coroutine<fn()->void> parent=null;\n"
+            "coroutine<fn()->void> outer=null;\n"
+            "void Child(){\n"
+            " count+=1;\n") +
+            (closed >= 1 ? " coroutine.close(parent);\n" : "\n") +
+            (closed >= 2 ? " coroutine.close(outer);\n" : "\n") +
+            " " + finish + "\n}\n"
+            "coroutine<fn()->void> child=coroutine.create(Child);\n"
+            "void Parent(){\n coroutine.resume(child);\n count+=10;\n}\n"
+            "void Outer(){\n coroutine.resume(parent);\n count+=100;\n}\n"
+            "parent=coroutine.create(Parent);\n"
+            "outer=coroutine.create(Outer);\n"
+            "coroutine.resume(outer);\n"
+            "count+=1000;\n";
+        const std::string label = std::string(saved ? "image" : "source") + " closed=" +
+            std::to_string(closed) + " exit=" + (*finish ? finish : "implicit");
+        Error error;
+        auto program = DebugProgram(runtime, source.c_str(), file, saved, error);
+        Check(bool(program), label + " compile: " + error.message);
+        if (!program) continue;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, 6)}, error), label + " attach");
+        if (!instance) continue;
+        Result result = instance->Run();
+        Check(result.suspended() && listener.reason == DebugStopReason::Breakpoint && listener.location.line == 6,
+            label + " stop in child");
+        Check(debugger.StepOut(*instance), label + " step out");
+        result = instance->Resume();
+        const int expectedLine[] = {14, 18, 23};
+        const int expectedCount[] = {1111, 1101, 1001};
+        Check(result.suspended() && listener.reason == DebugStopReason::Step &&
+            listener.location.line == expectedLine[closed], label + " stop in actual resumer");
+        if (result.suspended())
+        {
+            Check(debugger.Continue(*instance), label + " continue");
+            result = instance->Resume();
+        }
+        Check(result.ok() && !result.suspended() && instance->ReadGlobal("count").value.asInt() == expectedCount[closed],
+            label + " complete only the surviving calls");
+    }
+}
+
 // 생략 안내는 값 노드가 아니다. 재귀적으로 실제 값만 세어 프레임 전체의 상한을 검사한다.
 std::size_t SnapshotValues(const std::vector<NeoCore::DebugVariable>& vars)
 {
@@ -1171,6 +1225,7 @@ int main()
     CheckStepLifetime(*runtime, *debugger, listener);
     CheckCoroutineStepOver(*runtime, *debugger, listener);
     CheckCoroutineStepOut(*runtime, *debugger, listener);
+    CheckStepOutAfterClose(*runtime, *debugger, listener);
     CheckSnapshotBudget(*runtime, *debugger);
     CheckRequestedGlobals(*runtime, *debugger);
     CheckDistantFrames(*runtime, *debugger);

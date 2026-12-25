@@ -141,10 +141,10 @@ private:
         int stoppedOp;
     };
     std::vector<DebugLineSkip> m_sDebugLineSkips;
-    int m_iDebugStepDepth = -1;
+    // Step Over와 Step Out이 멈출 수 있는 최대 호출 깊이. 진입 함수의 Step Out은 실제 복귀 전까지 -1이다.
+    int m_iDebugStepTargetDepth = -1;
     void PruneDebugLineSkips(CoroutineInfo* context, int maxDepth);
     CoroutineInfo* m_pDebugStepContext = nullptr;
-    CoroutineInfo* m_pDebugStepReturnContext = nullptr;
     void ClearDebugStep();
     void PrepareDebugResume(EDebugRunMode mode);
     int m_iDebugSuppressCount = 0;

@@ -568,11 +568,8 @@ bool CNeoVMWorker::CheckDebugLocation(int iOPIndex, const debug_info& info)
     { StopDebug(iOPIndex, NEO_DEBUG_STOP_BREAKPOINT, info); return true; }
 
     bool step = m_eDebugRunMode == DBG_STEP_INTO;
-    if (m_eDebugRunMode == DBG_STEP_OVER) step = sameContext && depth <= m_iDebugStepDepth;
-    if (m_eDebugRunMode == DBG_STEP_OUT)
-        // 중첩 함수의 yield는 반환이 아니다. 코루틴 진입 함수에서만 재개자 복귀를 인정한다.
-        step = (sameContext && depth < m_iDebugStepDepth) ||
-            (m_iDebugStepDepth == 0 && !sameContext && m_pDebugStepReturnContext && m_pCur == m_pDebugStepReturnContext);
+    if (m_eDebugRunMode == DBG_STEP_OVER || m_eDebugRunMode == DBG_STEP_OUT)
+        step = sameContext && depth <= m_iDebugStepTargetDepth;
     if (step) { StopDebug(iOPIndex, NEO_DEBUG_STOP_STEP, info); return true; }
     return false;
 }
@@ -598,8 +595,8 @@ void CNeoVMWorker::StopDebug(int iOPIndex, NeoDebugStopReason reason, const debu
 void CNeoVMWorker::ClearDebugStep()
 {
     m_eDebugRunMode = DBG_CONTINUE;
-    m_iDebugStepDepth = -1;
-    m_pDebugStepContext = m_pDebugStepReturnContext = nullptr;
+    m_iDebugStepTargetDepth = -1;
+    m_pDebugStepContext = nullptr;
 }
 
 void CNeoVMWorker::ResetFaultStateForNewExecution()
@@ -1622,12 +1619,13 @@ void CNeoVMWorker::PrepareDebugResume(EDebugRunMode mode)
     if (m_bDebugFaulted && m_error) m_error->variables.clear();
     m_bDebugPauseRequested = false;
     m_eDebugRunMode = mode;
-    m_iDebugStepDepth = m_sDebugLocation.callDepth;
-    PruneDebugLineSkips(m_pCur, m_iDebugStepDepth - 1);
-    m_sDebugLineSkips.push_back({m_pCur, m_iDebugStepDepth, m_sDebugLocation.file,
+    const int depth = m_sDebugLocation.callDepth;
+    PruneDebugLineSkips(m_pCur, depth - 1);
+    m_sDebugLineSkips.push_back({m_pCur, depth, m_sDebugLocation.file,
         m_sDebugLocation.line, m_sDebugLocation.opIndex, m_sDebugLocation.opIndex});
     m_pDebugStepContext = m_pCur;
-    m_pDebugStepReturnContext = mode == DBG_STEP_OUT && !m_sCoroutines.empty() ? m_sCoroutines.front() : nullptr;
+    // Step Out은 한 프레임 위에서 멈춘다. 깊이 0에서는 아직 어느 재개자로 복귀할지 알 수 없다.
+    m_iDebugStepTargetDepth = mode == DBG_STEP_OUT ? depth - 1 : depth;
 }
 void CNeoVMWorker::DebugContinue() { PrepareDebugResume(DBG_CONTINUE); }
 void CNeoVMWorker::DebugStepInto() { PrepareDebugResume(DBG_STEP_INTO); }
@@ -2965,13 +2963,15 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		if (m_pActiveClosure) SyncMutableClosureCaptures<false>(m_pActiveClosure, _iSP_Vars);
 		SetStackPointer(_iSP_Vars);
 		RestoreFrameTables();
-		// Step Over 대상이 끝났을 때만 추적을 넘긴다. yield 중에는 다른 코루틴이
-		// 끝나도 원래 대상을 기다린다. 재개자가 바뀌거나 대기 중인 조상이 닫힐 수
-		// 있으므로 복귀 직후의 실제 컨텍스트와 그 스택의 깊이를 함께 사용한다.
-		if (doDead && m_eDebugRunMode == DBG_STEP_OVER && m_pDebugStepContext == stopped)
+		// 대기 중인 부모가 닫혔을 수 있으므로 실제 복귀한 컨텍스트와 호출 깊이를 함께 사용한다.
+		// Step Over는 종료할 때만, 진입 함수에서 요청한 Step Out은 yield할 때도 재개자를 따라간다.
+		// 중첩 함수의 Step Out은 yield로 끝나지 않으므로 원래 코루틴에서 함수가 반환될 때까지 기다린다.
+		if (m_pDebugStepContext == stopped &&
+			((m_eDebugRunMode == DBG_STEP_OVER && doDead) ||
+			 (m_eDebugRunMode == DBG_STEP_OUT && m_iDebugStepTargetDepth < 0)))
 		{
 			m_pDebugStepContext = m_pCur;
-			m_iDebugStepDepth = static_cast<int>(m_pCallStack->size());
+			m_iDebugStepTargetDepth = static_cast<int>(m_pCallStack->size());
 		}
 		// 레지스터와 스택을 복원하면 이전 컨텍스트를 풀에 돌려도 안전하다.
 		ReleaseCoroutineExecutionRef(stopped);

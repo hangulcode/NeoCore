@@ -1734,6 +1734,33 @@ def run_tests(exe):
                 dap.exit_cleanly()
                 checks += 1
 
+            # Step Out 요청 뒤 부모를 닫으면 자식이 실제 복귀한 함수에서 멈춘다.
+            closed = root / "closed-resumer.nc"
+            closed.write_text(
+                "import coroutine;\n"
+                "coroutine<fn()->void> parent=null;\n"
+                "void Child(){\n coroutine.close(parent);\n yield;\n}\n"
+                "coroutine<fn()->void> child=coroutine.create(Child);\n"
+                "void Parent(){coroutine.resume(child);}\n"
+                "void Caller(){\n coroutine.resume(parent);\n print(1);\n}\n"
+                "parent=coroutine.create(Parent);\nCaller();\nprint(2);\n", encoding="utf-8")
+            dap = start()
+            initialize(dap)
+            reply = launch(dap, closed, library, [{"line": 4}])
+            assert reply["body"]["breakpoints"][0]["verified"], reply
+            dap.response(dap.request("configurationDone"))
+            dap.stop("breakpoint")
+            for name, line in (("Caller", 11), ("##_global", 15)):
+                assert dap.response(dap.request("stepOut"))["success"]
+                dap.stop("step")
+                frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+                assert (frame["name"], frame["line"]) == (name, line), frame
+                checks += 1
+            assert dap.response(dap.request("continue"))["success"]
+            finished = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
+            assert finished["event"] == "terminated", finished
+            dap.exit_cleanly()
+
             # 중단점 직후와 자동 슬라이스 뒤에도 일반 실행처럼 동기 내장 함수를 쓸 수 있다.
             sliced = root / "sliced-native.nc"
             sliced.write_text(
