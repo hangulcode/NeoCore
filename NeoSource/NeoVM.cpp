@@ -444,6 +444,113 @@ void CNeoVM::Var_SetTable(ValueRef d, MapInfo* p)
 }
 
 
+// 구조체만 필드까지 복사하고 구조체 안의 일반 컬렉션은 원본과 공유한다.
+// 중첩 구조체의 깊이가 C++ 호출 스택을 늘리지 않도록 부모 위치를 보관한다.
+static bool CloneListStorage(CNeoVM& vm, ValueRef output, ListInfo* source)
+{
+	struct Frame { ListInfo* from; ListInfo* to; int next; };
+	auto start = [&vm](ValueRef slot, ListInfo* from) -> Frame {
+		BoundaryValue allocated(VAR_LIST);
+		allocated._lst = vm.ListAlloc(from->GetCount(), from->_layout);
+		vm.Move(slot, &allocated);
+		ListInfo* to = allocated._lst;
+		if (to->_plainRecord)
+			std::memcpy(to->_Bucket, from->_Bucket, sizeof(VarInfo) * to->_layout.record->cells);
+		return Frame{from, to, to->_plainRecord ? from->GetCount() : 0};
+	};
+	Frame current = start(output, source);
+	std::vector<Frame> parents;
+	for (;;)
+	{
+		if (current.next == current.from->GetCount())
+		{
+			if (parents.empty()) return true;
+			current = parents.back();
+			parents.pop_back();
+			continue;
+		}
+		const int i = current.next++;
+		ValueRef value = current.from->At(i);
+		if (value.GetType() == VAR_LIST && value->_lst->_layout.record)
+		{
+			current.to->MarkContainerChild();
+			parents.push_back(current);
+			current = start(current.to->At(i), value->_lst);
+		}
+		else if (!current.to->SetValue(i, value)) return false;
+	}
+}
+
+// 호출자가 입력을 보유한다. 새 컨테이너는 원소를 채우기 전에 출력에 연결해 실패 시에도 해제한다.
+bool CNeoVM::CloneCollection(ValueRef output, ValueRef input)
+{
+	BoundaryValue allocated(input.GetType());
+	switch (input.GetType())
+	{
+	case VAR_ARRAY:
+	{
+		ArrayInfo* source = input->_array;
+		BoundaryValue initial;
+		switch (source->_elementType)
+		{
+		case NeoArrayElementType::Bool: initial = BoundaryValue(VAR_BOOL); initial._bl = source->_initialBool; break;
+		case NeoArrayElementType::Int: initial = BoundaryValue(VAR_INT); initial._int = source->_initialInt; break;
+		case NeoArrayElementType::Float: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
+		case NeoArrayElementType::Vector2:
+		case NeoArrayElementType::Vector3:
+		case NeoArrayElementType::Vector4: initial = BoundaryValue(ValueRef(source->_initialVector, source->VectorType())); break;
+		case NeoArrayElementType::Int32: initial = BoundaryValue(VAR_INT); initial._int = source->_initialInt; break;
+		case NeoArrayElementType::Float32: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
+		}
+		ArrayInfo* dest = ArrayAlloc(source->_elementType, source->_count, initial);
+		if (dest == nullptr) return false;
+		allocated._array = dest;
+		Move(output, &allocated);
+		if (source->VectorDimension() != 0)
+		{
+			for (int i = 0; i < source->_count; ++i) dest->AssignValue(i, source->VectorAt(i));
+		}
+		else if (source->_count != 0) memcpy(dest->_data, source->_data, dest->BufferBytes());
+		break;
+	}
+	case VAR_MAP:
+	{
+		MapInfo* source = input->_tbl;
+		MapInfo* dest = allocated._tbl = TableAlloc(0, source->_layout);
+		Move(output, &allocated);
+		dest->Reserve(source->GetCount());
+		for (CollectionIterator it = source->FirstNode(); it._pTableNode; source->NextNode(it))
+		{
+			MapData* data = it._pTableNode->data;
+			ValueRef slot = dest->Insert(source->Key(data));
+			if (slot == nullptr) return false;
+			ValueRef value = source->Value(data);
+			if (value.IsContainerType()) dest->MarkContainerChild();
+			if (value.GetType() == VAR_LIST && value->_lst->_layout.record)
+			{
+				if (!CloneListStorage(*this, slot, value->_lst)) return false;
+			}
+			else Move(slot, value);
+		}
+		break;
+	}
+	case VAR_LIST:
+		return CloneListStorage(*this, output, input->_lst);
+	case VAR_SET:
+	{
+		SetInfo* source = input->_set;
+		SetInfo* dest = allocated._set = SetAlloc(source->_element);
+		Move(output, &allocated);
+		dest->Reserve(source->GetCount());
+		for (CollectionIterator it = source->FirstNode(); it._pSetNode; source->NextNode(it))
+			if (!dest->Insert(source->Key(it._pSetNode->data))) return false;
+		break;
+	}
+	default: return false;
+	}
+	return true;
+}
+
 CNeoVMWorker* CNeoVM::WorkerAlloc()
 {
 	while (true)

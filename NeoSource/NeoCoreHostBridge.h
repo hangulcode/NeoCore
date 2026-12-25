@@ -83,6 +83,7 @@ bool ValueRemoveAt(const ValuePtr& value, std::size_t index);
 bool ValueRemove(const ValuePtr& value, const ValuePtr& key);
 bool ValueContains(const ValuePtr& value, const ValuePtr& key);
 bool ValueClear(const ValuePtr& value);
+ValuePtr CloneCollection(const ValuePtr& source);
 bool ValueSameStorage(const ValuePtr& left, const ValuePtr& right);
 NeoScript::Invocation CallFunction(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const ValuePtr& value);
 ValuePtr FindFunction(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,

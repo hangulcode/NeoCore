@@ -497,6 +497,14 @@ bool ValueClear(const ValuePtr& owner)
     return ValueResize(owner, 0);
 }
 
+ValuePtr CloneCollection(const ValuePtr& source)
+{
+    if (!source) return ValuePtr();
+    ValuePtr copy(new OwnedValue(*source->runtime, source->lifetime));
+    if (!source->vm->CloneCollection(&copy->value, &source->value)) return ValuePtr();
+    return copy;
+}
+
 bool ValueSameStorage(const ValuePtr& left, const ValuePtr& right)
 {
     using namespace NeoScript;

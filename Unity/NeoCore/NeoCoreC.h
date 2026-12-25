@@ -43,7 +43,7 @@ typedef void (*NcHttpTransport)(void* userData, const NcHttpRequest* request, Nc
 
 enum NcStatus { NC_COMPLETED = 0, NC_SUSPENDED = 1, NC_FAILED = 2 };
 enum NcDefineKind { NC_DEFINE_IDENTIFIER=0, NC_DEFINE_INT=1, NC_DEFINE_FLOAT=2, NC_DEFINE_STRING=3, NC_DEFINE_BOOL=4, NC_DEFINE_NULL=5 };
-#define NEOCORE_C_ABI_VERSION 6
+#define NEOCORE_C_ABI_VERSION 7
 NC_API uint32_t NcGetAbiVersion(void);
 enum NcKind { NC_VOID = 0, NC_INT = 1, NC_FLOAT = 2, NC_BOOL = 3, NC_STRING = 4, NC_NULL = 5,
     NC_VECTOR2 = 6, NC_VECTOR3 = 7, NC_VECTOR4 = 8, NC_QUATERNION = 9, NC_OBJECT = 10,
@@ -112,6 +112,7 @@ NC_API NcValue* NcResultValue(const NcResult* result);
 NC_API NcValue* NcArgumentsValueAt(const NcArguments* arguments, uint32_t index);
 NC_API void NcValueDestroy(NcValue* value);
 NC_API NcValue* NcValueClone(const NcValue* value);
+NC_API NcValue* NcValueRetain(const NcValue* value);
 NC_API int32_t NcValueKind(const NcValue* value);
 NC_API const char* NcValueType(const NcValue* value, uint32_t* length);
 NC_API int64_t NcValueInt(const NcValue* value);

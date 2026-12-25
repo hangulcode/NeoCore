@@ -61,8 +61,12 @@ collections. Cross-program value transfer is rejected.
 
 Use all instances/values of one program sequentially on one owning thread.
 Dispose managed Program, Instance, CompileOptions and owned Scalar results.
-Managed Scalar copies share a handle; disposing one invalidates the copies.
-Clone obtains another handle, copies structs and preserves collection identity.
+Managed Scalar copies share one handle. Disposing one invalidates the copies.
+With ABI 7, use `Retain()` / `NcValueRetain` for a separate handle to the same
+collection. Use `Clone()` / `NcValueClone` for an independent outer collection.
+Both operations copy structs by value and share nested collections. Release each
+returned native handle with `NcValueDestroy`. Rebuild the plugin and wrapper
+together and migrate ABI 6 calls that shared collections to `Retain()`.
 
 Dropped managed values queue native release from their finalizer.
 Resources.Drain releases only on the creating thread, automatically before normal

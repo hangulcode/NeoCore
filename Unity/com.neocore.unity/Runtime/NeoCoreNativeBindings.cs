@@ -6,7 +6,7 @@ namespace NeoCore.Unity
     internal static partial class Native
     {
         internal static void CheckVersion()
-        { if(NcGetAbiVersion()!=6) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
+        { if(NcGetAbiVersion()!=7) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
         [StructLayout(LayoutKind.Sequential)] internal struct Field { internal IntPtr Name; internal uint Length; internal uint Type; }
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint NcGetAbiVersion();
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcFindFunction(IntPtr program, byte[] name, uint length);
@@ -70,6 +70,7 @@ namespace NeoCore.Unity
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcArgumentsValueAt(IntPtr arguments, uint index);
         [DllImport(Library, CallingConvention = Convention)] internal static extern void NcValueDestroy(IntPtr value);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcValueClone(IntPtr value);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcValueRetain(IntPtr value);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int NcValueKind(IntPtr value);
         [DllImport(Library, CallingConvention = Convention)] internal static extern long NcValueInt(IntPtr value);
         [DllImport(Library, CallingConvention = Convention)] internal static extern double NcValueFloat(IntPtr value);

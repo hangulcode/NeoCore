@@ -107,11 +107,17 @@ internal static class ManagedSmoke
                 instance.WriteGlobal("position",Scalar.Vector3(9,8,7));
                 Require(instance.ReadGlobal("position").AsVector3().x==9,"boxed vector global write");
                 using(var list=instance.Call("MakeList").RequireCompleted())
-                using(var alias=list.Clone())
+                using(var copy=list.Clone())
                 {
-                    Require(list.SameStorage(alias),"collection shared identity");
-                    alias.Set(0,Scalar.Int(99)); list.Reserve(32); list.Append(Scalar.Int(7)); list.RemoveAt(1);
+                    using(var alias=list.Retain())
+                    {
+                        Require(list.SameStorage(alias) && !list.SameStorage(copy),"retained handle and independent clone");
+                        alias.Set(0,Scalar.Int(99));
+                    }
+                    Require(list.At(0).AsInt()==99,"retained handle has independent lifetime");
+                    list.Reserve(32); list.Append(Scalar.Int(7)); list.RemoveAt(1);
                     Require(instance.Call("Read",list).RequireCompleted().AsInt()==99 && list.Count==2,"typed collection host mutations");
+                    Require(copy.At(0).AsInt()==3 && copy.Count==2,"clone preserves original values");
                     bool rejected=false; try { list.Resize(ulong.MaxValue); } catch(InvalidOperationException) { rejected=true; }
                     Require(rejected && list.Count==2,"wide count rejected before allocation");
                 }

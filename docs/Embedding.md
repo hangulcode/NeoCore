@@ -86,9 +86,28 @@ method with a [predefined enum input](HostBindings.md#predefined-enum-inputs),
 pass the matching enum directly. Use `int(state)` for an ordinary integer input.
 
 `At`, `KeyAt`, `Get`, `Set`, `Put`, `Append`, `Remove`, `Resize`, `Reserve`, `Clear`,
-`Clone` and `SameStorage` expose checked host collection operations. Invalid kinds,
-indices and values report failure rather than enabling untyped storage.
-`Instance::ReadGlobal` and `WriteGlobal` operate only on exported globals.
+`Clone`, `Retain` and `SameStorage` expose checked host collection operations.
+Invalid kinds, indices and values report failure. `Instance::ReadGlobal` and
+`WriteGlobal` operate only on exported globals.
+
+Use `Scalar::Clone()` to copy a list, map, set, array or compact array. As with
+script `clone()`, the outer collection is independent. Struct elements and
+nested structs copy by value. Nested collections still refer to the original
+storage. Arrays keep their element width and the constructor fill value used
+by script `resize()`.
+
+Use `Scalar::Retain()` for an owning reference to the same collection. Migrate
+older calls to `Clone()` that relied on shared mutations to `Retain()`.
+Both operations copy structs by value and preserve function identity. Neither
+operation extends the lifetime of a closure's instance.
+
+```cpp
+// items is a non-null list<int> returned by the script.
+auto copy = items.Clone();
+auto alias = items.Retain();
+copy.Append(NeoCore::Scalar::Int(7));   // Only copy grows.
+alias.Append(NeoCore::Scalar::Int(8));  // Both items and alias see the change.
+```
 
 `Instance::Call(functionValue, args)` invokes a retained typed function. Named
 functions belong to their program. Closures belong to their creating instance;

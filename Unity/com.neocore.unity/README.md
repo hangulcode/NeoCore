@@ -40,7 +40,7 @@ are disposed until their final native owner is released.
 Calls support scalars, vectors, native handles, typed collections, structs, and fn
 callbacks. Declare schema structs with Struct/DefineFields; construct values with
 program.CreateValue(typeName, fields). CallLimited/Resume expose budgets and
-timeouts. ABI 6 uses `Program.CompileImage` to generate checked code from
+timeouts. Use `Program.CompileImage` to generate checked code from
 source and `Program.LoadImage` to load it. The corresponding stream methods
 are `CompileImageToStream` and `LoadImageFromStream`. SetModuleLoader supplies .nc
 imports; SetHttpTransport supplies HTTP/HTTPS.
@@ -48,8 +48,11 @@ imports; SetHttpTransport supplies HTTP/HTTPS.
 ## Values and cleanup
 
 Use using/Dispose for programs, instances, options, and owned collection/struct/fn
-Scalar values. Structs and vectors copy; collections share identity. Copying a
-managed Scalar shares its handle, so dispose it once or Clone for another owner.
+Scalar values. Assigning a managed Scalar shares its handle, so dispose it once.
+With ABI 7, use `Retain()` for a separately disposable handle to the same
+collection. Update ABI 6 calls that used `Clone()` to share a collection.
+`Clone()` now copies the outer collection. Structs copy by value, including
+struct elements. Nested collections remain shared.
 Collections can outlive the program wrapper; captured closures are invalidated
 when their original instance resets or is destroyed.
 

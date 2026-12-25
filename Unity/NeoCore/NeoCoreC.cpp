@@ -543,6 +543,8 @@ NcValue* NcArgumentsValueAt(const NcArguments* arguments, uint32_t index)
 void NcValueDestroy(NcValue* value) { delete value; }
 NcValue* NcValueClone(const NcValue* value)
 { try { return value ? CopyValue(value->value.Clone()) : nullptr; } catch (...) { return nullptr; } }
+NcValue* NcValueRetain(const NcValue* value)
+{ try { return value ? CopyValue(value->value.Retain()) : nullptr; } catch (...) { return nullptr; } }
 int32_t NcValueKind(const NcValue* value) { return value ? static_cast<int32_t>(value->value.kind()) : NC_VOID; }
 const char* NcValueType(const NcValue* value, uint32_t* length)
 {

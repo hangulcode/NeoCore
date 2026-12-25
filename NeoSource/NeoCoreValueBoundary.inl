@@ -236,9 +236,9 @@ Scalar Scalar::At(std::size_t index) const
     if (!bound_ || index>=Count()) throw std::out_of_range("collection index is out of range");
     const TypeDesc& desc = bound_->types->Get(bound_->type);
     TypeId type = desc.kind==TypeKind::Struct ? desc.fields[index].type : desc.kind==TypeKind::Map ? desc.value : desc.element;
-    Scalar result=BoundaryAccess::Wrap(*bound_->runtime,*bound_->types,type,bound_->lifetime,NeoCoreBackend::ValueAt(bound_->value,index));
-    if (result.kind_==Kind::Struct)
-        return BoundaryAccess::Wrap(*bound_->runtime,*bound_->types,type,bound_->lifetime,BoundaryAccess::Copy(*bound_->runtime,*bound_->types,type,bound_->lifetime,result));
+    Scalar result = BoundaryAccess::Wrap(*bound_->runtime,*bound_->types,type,bound_->lifetime,
+        NeoCoreBackend::ValueAt(bound_->value,index));
+    if (result.kind_ == Kind::Struct) return result.Clone();
     return result;
 }
 Scalar Scalar::KeyAt(std::size_t index) const
@@ -254,7 +254,7 @@ Scalar Scalar::Get(const Scalar& key) const
     const auto storedKey=BoundaryAccess::Copy(*bound_->runtime,*bound_->types,desc.key,bound_->lifetime,key);
     const auto result=NeoCoreBackend::ValueFind(bound_->value,storedKey);
     if(!result) throw std::out_of_range("map key is not present");
-    return BoundaryAccess::Wrap(*bound_->runtime,*bound_->types,desc.value,bound_->lifetime,result).Clone();
+    return BoundaryAccess::Wrap(*bound_->runtime,*bound_->types,desc.value,bound_->lifetime,result).Retain();
 }
 bool Scalar::Contains(const Scalar& key) const
 {
@@ -346,15 +346,20 @@ bool Scalar::SameStorage(const Scalar& other) const
 }
 Scalar Scalar::Clone() const
 {
-    if(kind_!=Kind::Struct) return *this;
-    return BoundaryAccess::Wrap(*bound_->runtime,*bound_->types,bound_->type,bound_->lifetime,
-        BoundaryAccess::Copy(*bound_->runtime,*bound_->types,bound_->type,bound_->lifetime,*this));
+    if (!bound_ || kind_ == Kind::Function) return *this;
+    const auto copy = NeoCoreBackend::CloneCollection(bound_->value);
+    if (!copy) throw std::runtime_error("could not clone typed value");
+    return BoundaryAccess::Wrap(*bound_->runtime,*bound_->types,bound_->type,bound_->lifetime,copy);
+}
+Scalar Scalar::Retain() const
+{
+    return kind_ == Kind::Struct ? Clone() : *this;
 }
 
 Scalar BoundaryAccess::Capture(Instance& owner, const NeoScript::CallContext& context, std::size_t index, TypeId type)
 {
     return Wrap(*owner.impl_->runtime,owner.impl_->checked.types,type,owner.impl_->module,
-        NeoCoreBackend::CaptureArgument(context,index,owner.impl_->module)).Clone();
+        NeoCoreBackend::CaptureArgument(context,index,owner.impl_->module)).Retain();
 }
 bool BoundaryAccess::Return(Instance& owner, NeoScript::CallContext& context, TypeId type,
     const Scalar& value, std::string& error)

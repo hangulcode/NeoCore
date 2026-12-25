@@ -1547,6 +1547,7 @@ public:
 	StringInfo* StringConcatAlloc(const char* left, size_t leftSize, int leftChars,
 		const char* right, size_t rightSize, int rightChars);
 	void Var_SetTable(ValueRef d, MapInfo* p);
+	bool CloneCollection(ValueRef output, ValueRef input);
 
 
 	CNeoVMWorker* WorkerAlloc();

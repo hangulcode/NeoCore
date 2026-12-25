@@ -2770,7 +2770,7 @@ private:
     // 구조체 컬렉션 복사 호출은 원래 메서드 위치의 IR로 만들고 도우미 정의 시 함수 번호를 채운다.
     mutable std::unordered_map<std::string, std::vector<std::size_t>> pendingCollectionCalls_;
     std::set<TypeId> resizeHelpers_;
-    std::set<TypeId> structListClones_, structMapClones_, structMapValues_, structListResizes_, structListConcats_;
+    std::set<TypeId> structMapValues_, structListResizes_, structListConcats_;
     int functionDepth_ = 0;
     std::vector<Expr*> activeLambdas_;
     std::vector<Expr*> lambdas_;
@@ -3655,13 +3655,6 @@ private:
             expression.collectionCopyCall = true;
             structListConcats_.insert(element);
             expression.callName = internalPrefix_ + "concat_" + std::to_string(element);
-            return;
-        }
-        if ((list || map) && member.op == "clone" && IsStruct(element))
-        {
-            expression.collectionCopyCall = true;
-            if (list) structListClones_.insert(element); else structMapClones_.insert(receiver.type);
-            expression.callName = internalPrefix_ + (list ? "clonelist_" : "clonemap_") + std::to_string(list ? element : receiver.type);
             return;
         }
         if (map && member.op == "values" && IsStruct(type.value))
@@ -6127,22 +6120,6 @@ private:
             const std::string name = internalPrefix_ + "resize_typed_" + std::to_string(type);
             result += HelperDefinition(name, types_.Void(), {{"a", type}, {"n", types_.Int()}, {"fill", types_.Get(type).element}});
             result += "a" + ApiMethodText("list", "resize") + "(n,fill);}";
-        }
-        for (TypeId type : structListClones_)
-        {
-            const std::string name = internalPrefix_ + "clonelist_" + std::to_string(type);
-            const TypeId list = types_.ListOf(type);
-            result += HelperDefinition(name, list, {{"a", list}});
-            HelperStorage(name, "r", list); HelperStorage(name, "v", type);
-            result += "var r=[];foreach(var v in a)r" + ApiMethodText("list", "append") + "(" + Helper("clone", type) + "(v));return r;}";
-        }
-        for (TypeId type : structMapClones_)
-        {
-            const std::string name = internalPrefix_ + "clonemap_" + std::to_string(type);
-            const TypeDesc& map = types_.Get(type);
-            result += HelperDefinition(name, type, {{"a", type}});
-            HelperStorage(name, "r", type); HelperStorage(name, "k", map.key); HelperStorage(name, "v", map.value);
-            result += "var r={};foreach(var k,v in a)r[k]=" + Helper("clone", map.value) + "(v);return r;}";
         }
         for (TypeId type : structMapValues_)
         {

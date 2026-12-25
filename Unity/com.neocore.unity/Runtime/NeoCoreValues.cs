@@ -117,6 +117,7 @@ namespace NeoCore.Unity
             }
         }
         public Scalar Clone() { return owned == null ? this : Take(Native.NcValueClone(Handle)); }
+        public Scalar Retain() { return owned == null ? this : Take(Native.NcValueRetain(Handle)); }
         public bool SameStorage(Scalar other) { return owned != null && other.owned != null && Native.NcValueSameStorage(Handle, other.Handle) != 0; }
         public Scalar At(ulong index) { return Result.Take(Native.NcValueAt(Handle, index)).RequireCompleted(); }
         public Scalar KeyAt(ulong index) { return Result.Take(Native.NcValueKeyAt(Handle, index)).RequireCompleted(); }

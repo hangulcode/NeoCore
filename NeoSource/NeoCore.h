@@ -75,7 +75,9 @@ public:
     void WriteArray(const float* input, std::size_t count, std::size_t offset = 0) const;
     void Clear() const;
     bool SameStorage(const Scalar& other) const;
+    // Clone은 외부 컬렉션을 복사하고 Retain은 같은 컬렉션을 가리킨다. 구조체는 둘 다 값으로 복사한다.
     Scalar Clone() const;
+    Scalar Retain() const;
 private:
     friend struct BoundaryAccess;
     friend class Program;

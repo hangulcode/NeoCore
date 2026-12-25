@@ -13,8 +13,10 @@ and managed `CompileOptions.Object(name)` register root types only. Their
 signatures have no parent parameter. The C ABI version, schema JSON version,
 saved image container and backend bytecode are separate compatibility checks.
 
-C ABI 6 exposes `NcCompileImage` and `NcLoadImage`. Rebuild the native plugin
-and managed package together. Generate bytes from source with the static
+C ABI 7 adds `NcValueRetain` and changes `NcValueClone` to copy the outer
+collection. Rebuild the native plugin and managed package together.
+The image APIs remain `NcCompileImage` and `NcLoadImage`.
+Generate bytes from source with the static
 `Program.CompileImage` method. To avoid the managed array length limit, use
 `Program.CompileImageToStream` and `Program.LoadImageFromStream` with a
 64-bit process. The stream methods transfer chunks and still require a
@@ -160,9 +162,13 @@ value for an integer field. Script calls use strict integer parsing.
 See [JSON conversion rules](JSON.md).
 
 Dispose owned programs, instances, retained values and options explicitly.
-A copied managed Scalar containing an owned handle shares that handle; use
-`Clone()` when an independent handle is required. Dispose does not deep-destroy
-other shared collection aliases. Runtime resources are not freed from arbitrary
+Assigning a managed `Scalar` shares its handle. Dispose that handle once.
+Use `Retain()` (`NcValueRetain`) to obtain a separately disposable handle to
+the **same collection**. Replace calls that used `Clone()` for this purpose
+in ABI 6. Use `Clone()` (`NcValueClone`) for an **independent outer collection**.
+Both operations copy structs by value and keep nested collections shared.
+Dispose each returned handle separately. C callers use `NcValueDestroy`.
+Runtime resources are not freed from arbitrary
 GC finalizer threads. The editor reload guard releases tracked resources before
 a domain reload. Do not dispose/reset an executing instance inside its callback;
 the API checks active execution.

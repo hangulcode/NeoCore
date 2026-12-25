@@ -89,9 +89,17 @@ void Collections(bool debug)
     Value values = Capture(NcReadGlobal(instance.get(), "values", 6), NC_LIST, "read exported list");
     Value alias = Capture(NcReadGlobal(instance.get(), "values", 6), NC_LIST, "read list alias");
     Check(NcValueSameStorage(values.get(), alias.get()) != 0, "list identity across results");
+    Value copy(NcValueClone(values.get()), &NcValueDestroy);
+    Value retained(NcValueRetain(values.get()), &NcValueDestroy);
+    Check(copy && retained && !NcValueSameStorage(values.get(), copy.get()) &&
+        NcValueSameStorage(values.get(), retained.get()), "clone copies and retain shares the list");
+    Check(!NcValueClone(nullptr) && !NcValueRetain(nullptr), "missing value cannot be copied or retained");
     Value nine = Integer(9); Value wrong = String("bad");
     Done(NcValueSet(values.get(), 0, nine.get()), "list mutation");
     Int(NcValueAt(alias.get(), 0), 9, "list alias sees mutation");
+    Int(NcValueAt(copy.get(), 0), 3, "clone is isolated from mutation");
+    alias.reset();
+    Int(NcValueAt(retained.get(), 0), 9, "retained handle still sees shared mutations");
     Rejected(NcValueAppend(values.get(), wrong.get()), "typed append rejects wrong type");
     Check(NcValueCount(values.get()) == 2, "rejected mutation leaves list unchanged");
     Rejected(NcValueAt(values.get(), UINT64_MAX), "wide collection index rejected");
@@ -298,6 +306,7 @@ void OutParameters(bool debug)
     Program program = Compile(
         "export int Run(){int v=1;if(!Host.TryGet(1,out v))return -1;int a=v;if(Host.TryGet(2,out v))return -2;\n"
         "string s=\"x\";Host.TryText(out s);list<int> xs=[5];Host.Keep(xs);list<int> got=[];Host.TryList(out got);\n"
+        "got[0]=6;if(xs[0]!=6)return -3;got[0]=5;\n"
         "Vector3 p=Vector3(0,0,0);Host.TryVector(out p);\n"
         "return a*100+v+s.len()*1000+got[0]*10000+int(p.x+p.y+p.z)*100000;}\n"
         "export bool Bad(){return Host.WriteInput(1);}\n", debug, options.get());

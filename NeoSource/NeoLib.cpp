@@ -651,76 +651,7 @@ struct neo_libs
 		assert(args == 0);
 		// 반환 슬롯과 수신자가 겹쳐도 원본은 유지한다. 중첩 컨테이너는 얕게 공유한다.
 		HeldValue receiver(pN, pVar);
-		CNeoVM* vm = pN->GetVM();
-		switch (receiver.value.GetType())
-		{
-		case VAR_ARRAY:
-		{
-			ArrayInfo* source = receiver.value._array;
-			BoundaryValue initial;
-			switch (source->_elementType)
-			{
-			case NeoArrayElementType::Bool: initial = BoundaryValue(VAR_BOOL); initial._bl = source->_initialBool; break;
-			case NeoArrayElementType::Int: initial = BoundaryValue(VAR_INT); initial._int = source->_initialInt; break;
-			case NeoArrayElementType::Float: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
-			case NeoArrayElementType::Vector2:
-			case NeoArrayElementType::Vector3:
-			case NeoArrayElementType::Vector4: initial = BoundaryValue(ValueRef(source->_initialVector, source->VectorType())); break;
-			case NeoArrayElementType::Int32: initial = BoundaryValue(VAR_INT); initial._int = source->_initialInt; break;
-			case NeoArrayElementType::Float32: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
-			}
-			ArrayInfo* dest = vm->ArrayAlloc(source->_elementType, source->_count, initial);
-			if (dest == nullptr) return false;
-			pN->Var_SetArray(pN->GetStack(0), dest);
-			if (source->VectorDimension() != 0)
-			{
-				for (int i = 0; i < source->_count; ++i) dest->AssignValue(i, source->VectorAt(i));
-			}
-			else if (source->_count != 0) memcpy(dest->_data, source->_data, dest->BufferBytes());
-			break;
-		}
-		case VAR_MAP:
-		{
-			MapInfo* source = receiver.value._tbl;
-			MapInfo* dest = vm->TableAlloc(0, source->_layout);
-			pN->Var_SetTable(pN->GetStack(0), dest);
-			dest->Reserve(source->GetCount());
-			for (CollectionIterator it = source->FirstNode(); it._pTableNode; source->NextNode(it))
-			{
-				MapData* data = it._pTableNode->data;
-				ValueRef slot = dest->Insert(source->Key(data));
-				if (slot == nullptr) return false;
-				if (source->Value(data).IsContainerType()) dest->MarkContainerChild();
-				vm->Move(slot, source->Value(data));
-			}
-			break;
-		}
-		case VAR_LIST:
-		{
-			ListInfo* source = receiver.value._lst;
-			ListInfo* dest = vm->ListAlloc(source->GetCount(), source->_layout);
-			pN->Var_SetList(pN->GetStack(0), dest);
-			// ListAlloc은 필드 수까지 일치해야 원본 배치를 적용한다. 벡터의 두 번째 슬롯도 복사한다.
-			const RecordLayout* record = dest->_layout.record.get();
-			if (record && record->owned.empty())
-				std::memcpy(dest->_Bucket, source->_Bucket, sizeof(VarInfo) * record->cells);
-			else
-				for (int i = 0; i < source->GetCount(); ++i) dest->SetValue(i, source->GetValue(i));
-			break;
-		}
-		case VAR_SET:
-		{
-			SetInfo* source = receiver.value._set;
-			SetInfo* dest = vm->SetAlloc(source->_element);
-			pN->Var_SetSet(pN->GetStack(0), dest);
-			dest->Reserve(source->GetCount());
-			for (CollectionIterator it = source->FirstNode(); it._pSetNode; source->NextNode(it))
-				if (!dest->Insert(source->Key(it._pSetNode->data))) return false;
-			break;
-		}
-		default: return false;
-		}
-		return true;
+		return pN->GetVM()->CloneCollection(pN->GetStack(0), &receiver.value);
 	}
 	static bool List_concat(CNeoVMWorker* pN, ValueRef receiver, short args)
 	{

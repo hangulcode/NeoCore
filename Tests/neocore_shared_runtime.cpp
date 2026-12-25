@@ -128,8 +128,101 @@ void OwnedValueLifetime(bool debug)
     Check(!retained.expired() && value.At(0).asInt() == 7, "owned value retains runtime after all wrappers disappear");
     value.Append(NeoCore::Scalar::Int(9));
     Check(value.Count() == 3 && value.At(2).asInt() == 9, "retained value remains mutable");
+    auto alias = value.Retain();
+    auto copy = value.Clone();
     value = NeoCore::Scalar();
+    alias.Clear();
+    Check(copy.Count() == 3 && alias.Count() == 0, "clone and retained handle outlive the original owner");
+    alias = NeoCore::Scalar();
+    Check(!retained.expired(), "clone keeps runtime services alive");
+    copy = NeoCore::Scalar();
     Check(retained.expired(), "last owned value releases runtime services");
+}
+
+void CloneCollections(bool debug)
+{
+    using NeoCore::Scalar;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(bool(runtime), "create clone runtime");
+    auto program = Compile(*runtime, R"NC(
+import system;
+struct Inner { int n; };
+struct Row { Inner data; list<int> items; };
+export list<int> items=[7];
+export map<int,string> names={1:null,2:"two"};
+export set<int> ids=set<int>([7]);
+export array<int> ints=array<int>(1,42);
+export array32<int> compact=array32<int>(1,23);
+export array<Vector3> points=array<Vector3>(1,Vector3(1,2,3));
+export map<int,list<int>> nested={1:items};
+export list<Row> rows=[Row(Inner(4),items)];
+export map<int,Row> keyed={1:Row(Inner(5),items)};
+export int Change(list<Row> a,map<int,Row> b){
+    a[0].data.n=8;
+    b[1].data.n=9;
+    return rows[0].data.n*10+keyed[1].data.n;
+}
+export int ChangeScriptCopies(){return Change(rows.clone(),keyed.clone());}
+export int ChangeItems(list<int> a){a[0]=66;return items[0];}
+export void Grow(array32<int> a,array<Vector3> b){a.resize(2);b.resize(2);}
+)NC", debug, "clone.nc");
+    auto instance = Instance(*program);
+    Check(instance->Run().ok(), "initialize clone inputs");
+    auto read = [&](const char* name) -> Scalar {
+        const auto result = instance->ReadGlobal(name);
+        Check(result.ok(), std::string("read ") + name);
+        return result.value;
+    };
+    const Scalar one = Scalar::Int(1);
+    for (const char* name : {"items", "names", "ids", "ints", "compact", "points"})
+    {
+        const Scalar original = read(name);
+        const Scalar copy = original.Clone();
+        const auto count = original.Count();
+        Check(!copy.SameStorage(original) && copy.Count() == count && copy.typeName() == original.typeName(),
+            std::string("independent clone of ") + name);
+        copy.Clear();
+        Check(copy.Count() == 0 && read(name).Count() == count, std::string("clear clone of ") + name);
+    }
+    const auto names = read("names").Clone();
+    Check(names.Get(one).kind() == Scalar::Kind::Null && names.Get(Scalar::Int(2)).asString() == "two",
+        "cloned map keeps null entries and string values");
+    const auto ids = read("ids").Clone();
+    Check(ids.Remove(Scalar::Int(7)) && read("ids").Contains(Scalar::Int(7)), "remove from cloned set only");
+    const auto compact = read("compact").Clone();
+    const auto points = read("points").Clone();
+    Check(instance->Call("Grow", {compact, points}).ok(), "grow clones with the script constructor fill");
+    std::int32_t data[2] = {};
+    compact.ReadArray(data, 2);
+    Check(data[0] == 23 && data[1] == 23, "compact clone keeps storage width and resize fill");
+    Check(points.At(0).asVector()[2] == 3 && points.At(1).asVector()[2] == 3, "clone keeps full vector fill");
+    Integer(instance->Call("ChangeScriptCopies"), 45, "script clone also isolates nested records");
+    const auto rows = read("rows").Clone();
+    const auto keyed = read("keyed").Clone();
+    Integer(instance->Call("Change", {rows, keyed}), 45, "nested record writes stay in clones");
+    Check(rows.At(0).At(0).At(0).asInt() == 8 && keyed.Get(one).At(0).At(0).asInt() == 9,
+        "nested record writes reached both copies");
+    const auto items = read("items");
+    Check(rows.At(0).At(1).SameStorage(items) && keyed.Get(one).At(1).SameStorage(items),
+        "record collection fields keep shared storage");
+    const auto alias = items.Retain();
+    Check(alias.SameStorage(items), "retain shares original collection storage");
+    Integer(instance->Call("ChangeItems", {alias}), 66, "retained list writes reach original global");
+    const auto nested = read("nested");
+    Check(nested.Get(one).SameStorage(items) && nested.Clone().Get(one).SameStorage(items),
+        "map reads and shallow copies keep nested collection identity");
+    auto fresh = program->CreateValue("list<int>", error);
+    Check(error.ok(), "create empty collection");
+    fresh.Clone().Append(one);
+    Check(fresh.Count() == 0, "clone of host-created collection has separate storage");
+    const auto row = rows.At(0);
+    const auto retainedRow = row.Retain();
+    retainedRow.Set(0, keyed.Get(one).At(0));
+    Check(row.At(0).At(0).asInt() == 8 && retainedRow.At(0).At(0).asInt() == 9 &&
+        row.At(1).SameStorage(retainedRow.At(1)), "retained structs preserve value and reference fields");
+    Check(Scalar::Null().Clone().kind() == Scalar::Kind::Null && one.Retain().asInt() == 1,
+        "plain values need no collection backing");
 }
 
 void Images(bool debug)
@@ -347,7 +440,7 @@ int main()
     try
     {
         for (bool debug : {false, true})
-        { IndependentPrograms(debug); OwnedValueLifetime(debug); Images(debug); TransportContract(debug); HostInstances(debug); ActiveRuntimeGuards(debug); ForeignValues(debug); }
+        { IndependentPrograms(debug); OwnedValueLifetime(debug); CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug); ActiveRuntimeGuards(debug); ForeignValues(debug); }
     }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore shared runtime: %s\n", error.what()); return 1; }
     std::printf("NeoCore shared runtime: %d checks passed\n", checks);

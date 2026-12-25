@@ -623,6 +623,16 @@ Constructor arguments still follow the field type's copy rules. Named
 records, fields, indexed values and ordinary call results keep the usual
 copy step. Collection fields continue to share their referents.
 
+### Collection copies
+
+Script `clone()` and the host [`Scalar::Clone()`](Embedding.md#programs-instances-and-values)
+use the same VM operation for lists, maps, sets and arrays. It creates a new
+outer container and preserves the source layout. Arrays keep their saved fill
+value. The compiler no longer emits separate loops for cloning lists or maps
+of structs. The VM copies record fields by value, using an explicit stack for
+nested records. Collection fields keep their original storage. A host
+`Retain()` shares a collection without traversing its elements.
+
 ### Read-only row iteration
 
 The checker omits the per-iteration struct clone for list and map loops
