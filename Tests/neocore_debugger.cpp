@@ -303,12 +303,25 @@ void CheckCoroutineStepOut(NeoCore::Runtime& runtime, NeoCore::Debugger& debugge
     }
 }
 
-// Step Out을 요청한 뒤 대기 중인 조상이 닫히면 남아 있는 가장 가까운 재개자에서 멈춘다.
-void CheckStepOutAfterClose(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
+// Step Out과 Step Over는 대기 중인 조상이 닫혀도 요청한 위치를 기준으로 복귀할 곳을 찾는다.
+void CheckStepAfterClose(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
 {
     using namespace NeoCore;
     const char* file = "close-resumer.nc";
-    for (bool saved : {false, true}) for (int closed : {0, 1, 2})
+    // 자식이 대기 중인 부모나 그 위의 조상을 닫는다. 두 줄을 고정해 정지 위치를 비교한다.
+    const struct CloseCase
+    {
+        const char* closed;
+        const char* actions;
+        int afterChild, afterParent, count;
+    } cases[] = {
+        {"none", "\n\n", 14, 18, 1111},
+        {"parent", " coroutine.close(parent);\n\n", 18, 18, 1101},
+        {"outer", " coroutine.close(outer);\n\n", 14, 23, 1011},
+        {"parent+outer", " coroutine.close(parent);\n coroutine.close(outer);\n", 23, 23, 1001},
+        {"outer+parent", " coroutine.close(outer);\n coroutine.close(parent);\n", 23, 23, 1001}
+    };
+    for (bool saved : {false, true}) for (const CloseCase& test : cases)
     for (const char* finish : {"return;", "yield;", ""})
     {
         const std::string source = std::string(
@@ -317,9 +330,7 @@ void CheckStepOutAfterClose(NeoCore::Runtime& runtime, NeoCore::Debugger& debugg
             "coroutine<fn()->void> parent=null;\n"
             "coroutine<fn()->void> outer=null;\n"
             "void Child(){\n"
-            " count+=1;\n") +
-            (closed >= 1 ? " coroutine.close(parent);\n" : "\n") +
-            (closed >= 2 ? " coroutine.close(outer);\n" : "\n") +
+            " count+=1;\n") + test.actions +
             " " + finish + "\n}\n"
             "coroutine<fn()->void> child=coroutine.create(Child);\n"
             "void Parent(){\n coroutine.resume(child);\n count+=10;\n}\n"
@@ -329,31 +340,39 @@ void CheckStepOutAfterClose(NeoCore::Runtime& runtime, NeoCore::Debugger& debugg
             "coroutine.resume(outer);\n"
             "count+=1000;\n";
         const std::string label = std::string(saved ? "image" : "source") + " closed=" +
-            std::to_string(closed) + " exit=" + (*finish ? finish : "implicit");
+            test.closed + " exit=" + (*finish ? finish : "implicit");
         Error error;
         auto program = DebugProgram(runtime, source.c_str(), file, saved, error);
         Check(bool(program), label + " compile: " + error.message);
         if (!program) continue;
-        auto instance = program->CreateInstance(error);
-        Check(instance && debugger.Attach(*instance, error) &&
-            debugger.SetBreakpoints(*instance, {Point(file, 6)}, error), label + " attach");
-        if (!instance) continue;
-        Result result = instance->Run();
-        Check(result.suspended() && listener.reason == DebugStopReason::Breakpoint && listener.location.line == 6,
-            label + " stop in child");
-        Check(debugger.StepOut(*instance), label + " step out");
-        result = instance->Resume();
-        const int expectedLine[] = {14, 18, 23};
-        const int expectedCount[] = {1111, 1101, 1001};
-        Check(result.suspended() && listener.reason == DebugStopReason::Step &&
-            listener.location.line == expectedLine[closed], label + " stop in actual resumer");
-        if (result.suspended())
+        const struct Step { int line; bool over; int expected; } steps[] = {
+            {6, false, test.afterChild},
+            {13, true, test.afterChild}, {13, false, test.afterParent},
+            {17, true, test.afterParent}, {17, false, 23}
+        };
+        for (const Step& step : steps)
         {
-            Check(debugger.Continue(*instance), label + " continue");
+            const std::string where = label + (step.over ? " over " : " out ") + std::to_string(step.line);
+            auto instance = program->CreateInstance(error);
+            Check(instance && debugger.Attach(*instance, error) &&
+                debugger.SetBreakpoints(*instance, {Point(file, step.line)}, error), where + " attach");
+            if (!instance) continue;
+            Result result = instance->Run();
+            Check(result.suspended() && listener.reason == DebugStopReason::Breakpoint &&
+                listener.location.line == step.line, where + " breakpoint");
+            Check(step.over ? debugger.StepOver(*instance) : debugger.StepOut(*instance), where + " resume");
             result = instance->Resume();
+            Check(result.suspended() && listener.reason == DebugStopReason::Step &&
+                listener.location.line == step.expected, where + " expected line " + std::to_string(step.expected) +
+                (result.suspended() ? ", got " + std::to_string(listener.location.line) : ", execution ended"));
+            if (result.suspended())
+            {
+                Check(debugger.Continue(*instance), where + " continue");
+                result = instance->Resume();
+            }
+            Check(result.ok() && !result.suspended() && instance->ReadGlobal("count").value.asInt() == test.count,
+                where + " complete only the surviving calls");
         }
-        Check(result.ok() && !result.suspended() && instance->ReadGlobal("count").value.asInt() == expectedCount[closed],
-            label + " complete only the surviving calls");
     }
 }
 
@@ -1225,7 +1244,7 @@ int main()
     CheckStepLifetime(*runtime, *debugger, listener);
     CheckCoroutineStepOver(*runtime, *debugger, listener);
     CheckCoroutineStepOut(*runtime, *debugger, listener);
-    CheckStepOutAfterClose(*runtime, *debugger, listener);
+    CheckStepAfterClose(*runtime, *debugger, listener);
     CheckSnapshotBudget(*runtime, *debugger);
     CheckRequestedGlobals(*runtime, *debugger);
     CheckDistantFrames(*runtime, *debugger);

@@ -537,6 +537,14 @@ main script. Closing several waiting ancestors follows the same rule.
 A `StepOut` requested inside a nested function waits for that function to
 return, even if it yields and other coroutines run in between.
 
+If a descendant closes the waiting coroutine where `StepOut` or `StepOver`
+was requested, the debugger follows that coroutine's own caller. For example,
+if `Run` resumes `Parent` and `Parent` resumes `Child`, either command on the
+`coroutine.resume(child)` line in `Parent` stops in `Run` after
+`coroutine.resume(parent)` when `Child` closes `Parent`. If that caller is
+also closed, the step moves up to its next surviving caller. Descendants
+can still hit explicit breakpoints while they finish.
+
 If the suspended coroutine is discarded, a new coroutine cannot inherit its
 pending `StepOver` or `StepOut`. Explicit breakpoints in other coroutines
 remain active.

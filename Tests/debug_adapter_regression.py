@@ -1744,22 +1744,24 @@ def run_tests(exe):
                 "void Parent(){coroutine.resume(child);}\n"
                 "void Caller(){\n coroutine.resume(parent);\n print(1);\n}\n"
                 "parent=coroutine.create(Parent);\nCaller();\nprint(2);\n", encoding="utf-8")
-            dap = start()
-            initialize(dap)
-            reply = launch(dap, closed, library, [{"line": 4}])
-            assert reply["body"]["breakpoints"][0]["verified"], reply
-            dap.response(dap.request("configurationDone"))
-            dap.stop("breakpoint")
-            for name, line in (("Caller", 11), ("##_global", 15)):
-                assert dap.response(dap.request("stepOut"))["success"]
-                dap.stop("step")
-                frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
-                assert (frame["name"], frame["line"]) == (name, line), frame
-                checks += 1
-            assert dap.response(dap.request("continue"))["success"]
-            finished = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
-            assert finished["event"] == "terminated", finished
-            dap.exit_cleanly()
+            # 자식이 부모를 닫기 전에 부모의 resume 줄에서 요청한 단계 실행도 Caller로 이어진다.
+            for origin, command in ((4, "stepOut"), (8, "stepOut"), (8, "next")):
+                dap = start()
+                initialize(dap)
+                reply = launch(dap, closed, library, [{"line": origin}])
+                assert reply["body"]["breakpoints"][0]["verified"], reply
+                dap.response(dap.request("configurationDone"))
+                dap.stop("breakpoint")
+                for step, name, line in ((command, "Caller", 11), ("stepOut", "##_global", 15)):
+                    assert dap.response(dap.request(step))["success"]
+                    dap.stop("step")
+                    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+                    assert (frame["name"], frame["line"]) == (name, line), frame
+                    checks += 1
+                assert dap.response(dap.request("continue"))["success"]
+                finished = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
+                assert finished["event"] == "terminated", finished
+                dap.exit_cleanly()
 
             # 중단점 직후와 자동 슬라이스 뒤에도 일반 실행처럼 동기 내장 함수를 쓸 수 있다.
             sliced = root / "sliced-native.nc"

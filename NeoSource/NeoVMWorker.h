@@ -141,11 +141,12 @@ private:
         int stoppedOp;
     };
     std::vector<DebugLineSkip> m_sDebugLineSkips;
-    // Step Over와 Step Out이 멈출 수 있는 최대 호출 깊이. 진입 함수의 Step Out은 실제 복귀 전까지 -1이다.
+    // Step Over와 Step Out이 멈출 수 있는 최대 호출 깊이. 진입 함수의 Step Out은 재개자가 정해질 때까지 -1이다.
     int m_iDebugStepTargetDepth = -1;
     void PruneDebugLineSkips(CoroutineInfo* context, int maxDepth);
     CoroutineInfo* m_pDebugStepContext = nullptr;
     void ClearDebugStep();
+    void FollowDebugResumer(CoroutineInfo* resumer);
     void PrepareDebugResume(EDebugRunMode mode);
     int m_iDebugSuppressCount = 0;
     // Script A -> native API -> Script B 동기 재진입 범위에서만 증가한다.

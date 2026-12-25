@@ -182,6 +182,11 @@ waiting parent, the debugger stops in the next surviving caller. Inside a
 nested function, **Step Out** waits for that function to return, even if it
 yields first.
 
+If you use **Step Over** or **Step Out** on `coroutine.resume(child)` and
+the child closes the waiting parent, execution stops back in the code that
+resumed the parent. If several callers close, the debugger follows the step
+to the nearest surviving caller. Breakpoints in the child still work.
+
 If the suspended coroutine is discarded, its pending **Step Over** or
 **Step Out** cannot stop a new coroutine. Breakpoints in the new coroutine
 still work.

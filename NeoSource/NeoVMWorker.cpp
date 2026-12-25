@@ -599,6 +599,17 @@ void CNeoVMWorker::ClearDebugStep()
     m_pDebugStepContext = nullptr;
 }
 
+void CNeoVMWorker::FollowDebugResumer(CoroutineInfo* resumer)
+{
+    if (!resumer)
+    {
+        ClearDebugStep();
+        return;
+    }
+    m_pDebugStepContext = resumer;
+    m_iDebugStepTargetDepth = static_cast<int>(resumer->m_sCallStack.size());
+}
+
 void CNeoVMWorker::ResetFaultStateForNewExecution()
 {
     // 마지막 문장에서 단계 실행을 요청하면 다음 정지 위치에 닿기 전에 최상위 호출이 끝날 수 있다.
@@ -2912,7 +2923,12 @@ void CNeoVMWorker::CloseRegisteredCoroutine()
 		for (auto it = m_sCoroutines.begin(); it != m_sCoroutines.end(); ++it)
 		{
 			if (*it != target) continue;
-			m_sCoroutines.erase(it);
+			const auto resumer = m_sCoroutines.erase(it);
+			// 대기 중에 닫히면 StopCoroutine을 거치지 않는다. 목록 앞에는 아직 실행할 자손이
+			// 남아 있을 수 있으므로, 지운 항목 바로 뒤에 있는 호출자에게만 단계 실행을 넘긴다.
+			if (m_pDebugStepContext == target &&
+				(m_eDebugRunMode == DBG_STEP_OVER || m_eDebugRunMode == DBG_STEP_OUT))
+				FollowDebugResumer(resumer != m_sCoroutines.end() ? *resumer : nullptr);
 			DeadCoroutine(target);
 			ReleaseCoroutineExecutionRef(target);
 			return;
@@ -2969,10 +2985,7 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		if (m_pDebugStepContext == stopped &&
 			((m_eDebugRunMode == DBG_STEP_OVER && doDead) ||
 			 (m_eDebugRunMode == DBG_STEP_OUT && m_iDebugStepTargetDepth < 0)))
-		{
-			m_pDebugStepContext = m_pCur;
-			m_iDebugStepTargetDepth = static_cast<int>(m_pCallStack->size());
-		}
+			FollowDebugResumer(m_pCur);
 		// 레지스터와 스택을 복원하면 이전 컨텍스트를 풀에 돌려도 안전하다.
 		ReleaseCoroutineExecutionRef(stopped);
 		// 재개자의 호출 창은 별도로 정리한다. 닫힌 조상의 창은 이미 정리됐다.
