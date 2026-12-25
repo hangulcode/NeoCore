@@ -80,6 +80,10 @@ keep their declared types.
 
 ## `out` parameters
 
+The schema rejects [reserved identifiers](StaticTyping.md#declarations-and-functions)
+such as `is`, `as` and `out` for types, fields, members, parameter names and
+globals. An output parameter can use the name `value` and the mode `Out`.
+
 Register a method with parameter names and modes to declare outputs:
 
 ```cpp

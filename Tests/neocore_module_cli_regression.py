@@ -66,10 +66,11 @@ def main():
         reasons = {"fn": "; 'fn' introduces a function type or lambda",
                    "set": "; 'set' introduces a set type or constructor",
                    "coroutine": "; 'coroutine' introduces a coroutine type"}
+        variable_lines = ("public int @ = 1;", "const int @ = 1;", "void F(){ int @; }",
+                          "void G(int @){}", "for (int @ in 0, 2) {}",
+                          "foreach (int @ in [1]) {}", "fn(int)->int f = fn(int @)->int { return 0; };")
         for name in ("fn", "any", "set"):
-            for line in ("public int @ = 1;", "const int @ = 1;", "void F(){ int @; }",
-                         "void F(int @){}", "for (int @ in 0, 2) {}",
-                         "foreach (int @ in [1]) {}", "fn(int)->int f = fn(int @)->int { return 0; };"):
+            for line in variable_lines:
                 column = line.index("@") + 1
                 write("declarations.nc", "\n" + line.replace("@", name))
                 result = run(entry, mode="--check")
@@ -91,15 +92,34 @@ def main():
                 assert result.returncode == 1 and expected in result.stderr, result.stderr
                 checks += 1
 
-        declarations = write("declarations.nc", "\npublic struct out {int value;};")
-        for path in (declarations, entry):
-            result = run(path, mode="--check")
-            expected = "declarations.nc:2:15: out marks an output argument and cannot name a type"
-            assert result.returncode == 1 and expected in result.stderr, result.stderr
+        reserved = ("is", "as", "out")
+        lines = variable_lines + ("public struct @ {int value;};", "enum @ {A};", "int @(){return 1;}",
+                                  "struct Box{int @;};", "enum Mode{ @ };")
+        for name in reserved:
+            # 한 파일에 모아 오류 복구와 모든 선언 위치를 두 컴파일 경로에서 확인한다.
+            write("declarations.nc", "\n".join(lines).replace("@", name))
+            for mode in ("--check", "--emit-backend"):
+                for path in (declarations, entry):
+                    result = run(path, ("--max-errors", "30"), mode=mode)
+                    assert result.returncode == 1 and len(result.stderr.splitlines()) == len(lines), result.stderr
+                    for number, line in enumerate(lines, 1):
+                        expected = f"declarations.nc:{number}:{line.index('@') + 1}: '{name}' is reserved"
+                        assert expected in result.stderr, result.stderr
+                        checks += 1
+            # 같은 이름의 전역 변수가 있으면 모듈에서 반복 변수 대신 전역 변수에 쓰던 경우다.
+            for line in ("int @=9;for(int @ in 0,3){@+=1;}print(@);", "int v=@;"):
+                write("declarations.nc", line.replace("@", name))
+                for path in (declarations, entry):
+                    result = run(path)
+                    expected = f"declarations.nc:1:{line.index('@') + 1}: '{name}' is reserved"
+                    assert result.returncode == 1 and expected in result.stderr and not result.stdout, result
+                    checks += 1
+            result = run(write("bad_module.nc", "import " + name + ";"), mode="--check")
+            assert result.returncode == 1 and f"bad_module.nc:1:8: '{name}' is reserved" in result.stderr, result.stderr
             checks += 1
 
         write("helper.nc", "public int Read(){return 1;}")
-        for name in ("fn", "set"):
+        for name in ("fn", "set") + reserved:
             result = run(write("alias.nc", "\nimport helper as " + name + ";"), mode="--check")
             assert result.returncode == 1 and "alias.nc:2:18:" in result.stderr and "reserved" in result.stderr, result.stderr
             checks += 1
@@ -117,7 +137,7 @@ def main():
         assert result.returncode == 0 and result.stdout.splitlines() == ["46"], result.stdout + result.stderr
         checks += 1
 
-        for source, expected in (("int coroutine=2;int as=3;int out=4;print(coroutine+as+out);", "9"),
+        for source, expected in (("int coroutine=2;int alias=3;int output=4;print(coroutine+alias+output);", "9"),
                                  ("int coroutine(){return 13;} print(coroutine());", "13")):
             result = run(write("contextual.nc", source))
             assert result.returncode == 0 and result.stdout.splitlines() == [expected], result.stdout + result.stderr

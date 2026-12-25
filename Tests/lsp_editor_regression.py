@@ -200,6 +200,21 @@ print(Apply(fn()->list<int>{return [7];}, 0));
         assert result and result["activeParameter"] == 1 and label in result["signatures"][0]["label"], (marker, result)
 
 
+def check_reserved_names(client, uri):
+    words = ("is", "as", "out")
+    source = "".join("int " + word + "=1;\n" for word in words)
+    open_source(client, uri, source)
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)
+    errors = sorted(message["params"]["diagnostics"], key=lambda error: error["range"]["start"]["line"])
+    assert len(errors) == len(words), errors
+    for index, word in enumerate(words):
+        assert errors[index]["range"]["start"] == {"line": index, "character": 4}, errors
+        assert f"'{word}' is reserved" in errors[index]["message"], errors
+    change_source(client, uri, "int index=1; int alias=2; int output=3;")
+    cleared = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)
+    assert not cleared["params"]["diagnostics"], cleared
+
+
 def check_scalar_conversions(client, uri):
     # 옛 호출은 위치와 교체 방법을 알리고, 서명 도움말은 타입 이름만 제공한다.
     source = "print(int(1.25), float(7));\nprint(string(2));\nstring text=tostring(3);"
@@ -657,6 +672,7 @@ def main(exe):
             check_hover_tokens(client, (root / "tokens.nc").as_uri())
             check_signature_context(client, (root / "calls.nc").as_uri())
             check_indirect_signatures(client, root)
+            check_reserved_names(client, (root / "reserved.nc").as_uri())
             check_scalar_conversions(client, (root / "conversions.nc").as_uri())
             check_enum_hints(client, root)
             check_partial_enums(client, root)

@@ -126,6 +126,9 @@
     <ClInclude Include="..\NeoSource\NeoCoreModules.h">
       <Filter>NeoCore</Filter>
     </ClInclude>
+    <ClInclude Include="..\NeoSource\NeoCoreKeywords.h">
+      <Filter>NeoCore</Filter>
+    </ClInclude>
     <ClInclude Include="..\NeoSource\NeoCoreConsoleAccess.h">
       <Filter>NeoCore</Filter>
     </ClInclude>

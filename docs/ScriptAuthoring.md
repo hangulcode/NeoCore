@@ -11,6 +11,11 @@ encoding, convert that file before copying its text.
 
 ## Declarations and functions
 
+When migrating older scripts, rename identifiers spelled `is`, `as` or `out`
+in both declarations and uses. For example, change `int out = 0;` to
+`int output = 0;` and pass `out output` to `try_get`. Keep the keywords
+in `item is Mover`, `item as Mover` and `import tasks as t;`.
+
 ```cpp
 import math;
 

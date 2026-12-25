@@ -32,6 +32,8 @@ schema. This does not configure DAP execution. See
 - `.nc` syntax highlighting and snippets use explicit types, typed collections,
   structs, and `fn(...) -> T` function values. Removed `var`, `fun`, and public
   `int32`/`float32` scalar declarations are highlighted as invalid.
+  Completion and syntax highlighting recognize the reserved words `is`,
+  `as` and `out`. Use `out value` for an output argument.
   The grammar treats `set` and `fn` as identifiers in `Kind.set` and `s.fn`
   and as types in `set<int>` and `fn(int)->void`. An unfinished import leaves
   the next statement highlighted. The module name can start on the line

@@ -656,6 +656,7 @@ static void CheckNativeModuleNames()
     Sources sources;
     sources["native"] = "public int Read(){GlobalOnly copy=hostGlobal;ArgumentOnly argument=null;"
         "ReturnOnly result=null;UnusedNative unused=null;"
+        "if(!(copy is GlobalOnly)||(copy as GlobalOnly)!=hostGlobal)return -1;"
         "if(copy==hostGlobal&&argument==null&&result==null&&unused==null)return 1;return 0;}";
     NeoCore::CompileOptions options;
     options.moduleLoader = Loader(sources);

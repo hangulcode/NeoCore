@@ -2,6 +2,7 @@
 #include "NeoStringLimits.h"
 
 #include "NeoCoreCompiler.h"
+#include "NeoCoreKeywords.h"
 #include "NeoCoreApi.h"
 #include <algorithm>
 #include <cctype>
@@ -95,15 +96,7 @@ static bool IdentifierPart(unsigned char c)
 
 static bool ReservedImportName(const std::string& name)
 {
-    static const char* const reserved[] = {
-        "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any",
-        "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return",
-        "break", "continue", "import", "public", "export", "const", "struct", "enum", "class", "switch",
-        "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep",
-        "yield", "list", "map", "array", "array32", "set", "fn"
-    };
-    for (const char* word : reserved) if (name == word) return true;
-    return false;
+    return IsReserved(name) || name == "set" || name == "fn";
 }
 
 // ASCII 는 바로 가리고, 그 밖의 바이트는 C 라이브러리의 판정을 그대로 따른다.
@@ -667,16 +660,9 @@ public:
         : loader_(loader), cacheKey_(cacheKey), diagnosticLimit_(std::max<std::size_t>(1, diagnosticLimit)),
           privateEntrySource_(privateEntrySource ? *privateEntrySource : std::string())
     {
-        static const char* const words[] = {
-            "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any",
-            "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return",
-            "break", "continue", "import", "public", "export", "const", "struct", "enum", "class",
-            "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize",
-            "sleep", "yield", "list", "map", "array", "array32", "set", "fn", "Vector2", "Vector3",
-            "Vector4", "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult", "math", "system", "coroutine", "jobs"
-        };
-        // 저장소를 다 채운 뒤에 표를 만든다. 표의 열쇠가 저장소의 문자열을 가리킨다.
-        preservedNames_.assign(words, words + sizeof(words) / sizeof(words[0]));
+        // 표의 열쇠가 저장소의 문자열을 가리키므로 이름을 모두 모은 뒤 등록한다.
+        const auto& words = UnprefixedNames();
+        preservedNames_.assign(words.begin(), words.end());
         preservedNames_.insert(preservedNames_.end(), externalNames.begin(), externalNames.end());
         for (const std::string& name : preservedNames_)
         {
@@ -1083,20 +1069,9 @@ private:
             {
                 const Token& token = unit.tokens[index];
                 if (!token.identifier) continue;
-                // 모듈 접두사가 타입 검사·변환 연산자에 붙지 않도록 한다.
-                if ((token.Is("as") || token.Is("is")) && index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier)
-                    continue;
                 if (token.Is("target") && index + 2 < unit.tokens.size() && unit.tokens[index + 1].identifier &&
                     unit.tokens[index + 2].Is(";") && (index == 0 || unit.tokens[index - 1].Is(";") || unit.tokens[index - 1].Is("}")))
                     Fail(unit.input.sourceName, token, "only the entry script can declare a target");
-                // out 인자 표식과 out이라는 구조체·열거형 이름은 파서가 원래 철자로 검사한다. 일반 값 이름 out에는 접두사를 붙인다.
-                if (token.Is("out") && index > 0)
-                {
-                    const Token& previous = unit.tokens[index - 1];
-                    if (previous.Is("struct") || previous.Is("enum") || ((previous.Is("(") || previous.Is(",")) &&
-                        index + 1 < unit.tokens.size() && unit.tokens[index + 1].identifier))
-                        continue;
-                }
                 NameRef key; key.data = token.text; key.size = token.size;
                 const auto known = renamed.find(key);
                 bool rename;

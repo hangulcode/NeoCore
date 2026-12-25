@@ -30,6 +30,9 @@ static std::string Detail(const StaticEditorContext& result, const std::string& 
 
 static void Descriptions()
 {
+    const auto keywords = Query("");
+    for (const std::string name : {"is", "as", "out"})
+        Check(Detail(keywords, name) == "NeoCore keyword", "keyword completion for " + name);
     const auto builtin = Query("import math; math.ColorAR");
     Check(builtin.candidates.size() == 1 && builtin.candidates.front().description &&
         std::string(builtin.candidates.front().description).find('\n') != std::string::npos, "builtin line break");

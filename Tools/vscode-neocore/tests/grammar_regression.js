@@ -23,11 +23,15 @@ async function main() {
   }
   const controlScope = "keyword.control.neocore";
   assert.deepStrictEqual(scopedWords("public enum Mode { Idle, Moving = 3 };", controlScope), ["enum"]);
-  assert.deepStrictEqual(scopedWords("import readings /* notes */ as library; struct P {int as;}; p.as;", controlScope),
+  assert.deepStrictEqual(scopedWords("import readings /* notes */ as library; struct P {int alias;}; p.alias;", controlScope),
     ["import", "as", "struct"]);
-  assert.deepStrictEqual(scopedWords("import as as as; int as;", controlScope), ["import", "as"]);
+  assert.deepStrictEqual(scopedWords("import assets as asset; int assigned;", controlScope), ["import", "as"]);
+  assert.deepStrictEqual(scopedWords("if (item is Mover) moved = item as Mover;", "keyword.operator.neocore"),
+    ["is", "=", "as"]);
+  assert.deepStrictEqual(scopedWords("m.try_get(1, out output);", "storage.modifier.neocore"), ["out"]);
+  assert.deepStrictEqual(scopedWords('print("is as out"); // is as out', "keyword.operator.neocore"), []);
   const importHead = grammar.tokenizeLine("import readings /* split */", tm.INITIAL);
-  const importTail = grammar.tokenizeLine(" as library; p.as;", importHead.ruleStack);
+  const importTail = grammar.tokenizeLine(" as library; p.alias;", importHead.ruleStack);
   assert.deepStrictEqual(importTail.tokens.filter(token => token.scopes.includes(controlScope)).map(token => token.startIndex), [1]);
   for (const unfinished of ["import", "import math", "import math // unfinished", "import readings as", "import readings as local"]) {
     const broken = grammar.tokenizeLine(unfinished, tm.INITIAL);
@@ -48,10 +52,10 @@ async function main() {
     return words;
   }
   for (const gap of ["", "// notes", "/* notes */"]) {
-    assert.deepStrictEqual(multilineWords(["import readings", gap, "as lib; int as;"], controlScope), ["import", "as"]);
+    assert.deepStrictEqual(multilineWords(["import readings", gap, "as lib; int alias;"], controlScope), ["import", "as"]);
   }
   for (const gap of [[], [""], ["// split"], ["/* notes", " */"]]) {
-    assert.deepStrictEqual(multilineWords(["import", ...gap, " readings as lib; int as;"], controlScope), ["import", "as"]);
+    assert.deepStrictEqual(multilineWords(["import", ...gap, " readings as lib; int alias;"], controlScope), ["import", "as"]);
   }
   const typeScope = "storage.type.neocore";
   for (const gap of [["/* gap */"], ["/* gap", "*/"]]) {

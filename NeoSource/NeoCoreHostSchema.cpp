@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreHostSchema.h"
+#include "NeoCoreKeywords.h"
 #include "NeoCoreIR.h"
 
 #include <limits>
@@ -38,14 +39,8 @@ bool HostSchema::IsNameAllowed(const std::string& name) const
         if (!letter && (i == 0 || c < '0' || c > '9')) return false;
     }
     // 프런트엔드의 식별자와 내장 이름을 가리지 않도록 등록 시점에 거부한다.
-    static const char* const reserved[] = {
-        "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any",
-        "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return",
-        "break", "continue", "import", "public", "export", "const", "struct", "enum", "class",
-        "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize",
-        "sleep", "yield", "list", "map", "array", "array32", "set",
-        "math", "system", "jobs", "JobPool", "JobResult"
-    };
+    if (IsReserved(name)) return false;
+    static const char* const reserved[] = { "set", "math", "system", "jobs", "JobPool", "JobResult" };
     for (const char* value : reserved)
         if (name == value) return false;
     return types_.LookupBuiltin(name) == InvalidType;

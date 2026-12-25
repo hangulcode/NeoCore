@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreCompiler.h"
+#include "NeoCoreKeywords.h"
 #include "NeoCoreEditor.h"
 #include "NeoCoreModules.h"
 
@@ -434,31 +435,16 @@ private:
     }
 };
 
-static bool IsReserved(const std::string& name)
-{
-    static const char* const names[] = { "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any", "null", "true", "false", "if", "else", "while", "for", "foreach", "in", "return", "break", "continue", "import", "public", "export", "const", "struct", "enum", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep", "yield", "list", "map", "array", "array32" };
-    // 이름 토큰마다 목록 전체와 비교하지 않도록 한 번 만든 집합에서 찾는다.
-    static const std::unordered_set<std::string> reserved(names, names + sizeof(names) / sizeof(names[0]));
-    return reserved.count(name) != 0;
-}
-
 static std::string DefineLiteral(const CompileDefine& define)
 {
     Token at;
     if (const char* error = ScriptEncodingError(define.text, at.line, at.column)) Fail(at, error);
     TokenTexts texts;
     const std::vector<Token> names = Lexer(define.name, texts).Read();
-    static const char* const reserved[] = {
-        "var", "fun", "int", "float", "bool", "string", "void", "int32", "float32", "any", "null", "true", "false",
-        "if", "else", "while", "for", "foreach", "in", "return", "break", "continue", "import", "public", "export", "const",
-        "struct", "enum", "class", "switch", "case", "default", "print", "tostring", "toint", "tofloat", "tosize", "sleep",
-        "yield", "list", "map", "array", "array32", "set", "fn", "coroutine", "math", "system", "jobs",
-        "Vector2", "Vector3", "Vector4", "Quaternion", "TimeSpan", "Stopwatch", "AsyncRequest", "JobPool", "JobResult"
-    };
     if (names.size() != 2 || names[0].kind != TokenKind::Identifier || names[0].text != define.name)
         Fail(at, "compile define name must be one identifier");
-    for (const char* name : reserved)
-        if (define.name == name) Fail(at, "compile define cannot replace a reserved name: " + define.name);
+    if (UnprefixedNames().count(define.name))
+        Fail(at, "compile define cannot replace a reserved name: " + define.name);
     std::vector<Token> tokens = Lexer(define.text, texts).Read();
     tokens.pop_back();
     // 정수 글자로 준 float 값에 붙일 소수부. 숫자는 마지막 토큰이므로 결과 끝에 붙인다.
@@ -1320,7 +1306,8 @@ private:
 
     Token Name()
     {
-        if (Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) Fail(Peek(), "expected an identifier");
+        if (Peek().kind != TokenKind::Identifier) Fail(Peek(), "expected an identifier");
+        if (IsReserved(Peek().text)) Fail(Peek(), "'" + Peek().text + "' is reserved and cannot be used as an identifier");
         return Take();
     }
 
@@ -1340,12 +1327,11 @@ private:
         else if (typeName && name.text == "coroutine") reason = "; 'coroutine' introduces a coroutine type";
         else if (role == NameRole::Enum && IsCoreApiModule(name.text))
             Fail(name, "an enum cannot have the same name as a built-in module: " + name.text);
-        else if (typeName && name.text == "out") Fail(name, "out marks an output argument and cannot name a type");
         else if (!IsReserved(name.text)) return;
 
-        const char* kind = role == NameRole::Enum ? "enum" : role == NameRole::Structure ? "structure" :
-            role == NameRole::Function ? "function" : "variable";
-        Fail(name, "'" + name.text + "' is reserved and cannot be used as a " + kind + " name" + reason);
+        const char* kind = role == NameRole::Enum ? "an enum" : role == NameRole::Structure ? "a structure" :
+            role == NameRole::Function ? "a function" : "a variable";
+        Fail(name, "'" + name.text + "' is reserved and cannot be used as " + kind + " name" + reason);
     }
 
     Token DeclarationName(NameRole role = NameRole::Variable)
@@ -1931,6 +1917,8 @@ private:
         }
         else if (token.kind == TokenKind::Identifier)
         {
+            if (token.text == "is" || token.text == "as" || token.text == "out")
+                Fail(token, "'" + token.text + "' is reserved and cannot be used as a value");
             Take(); result.reset(new (arena_) Expr(ExprKind::Name, token));
         }
         else Fail(token, "expected an expression");
@@ -1983,9 +1971,9 @@ private:
                     {
                         if (call->children.size() > MaxCallArguments)
                             Fail(Peek(), "call exceeds " + std::to_string(MaxCallArguments) + " arguments");
-                        // out 은 예약어가 아니다. 인자 자리에서 바로 뒤에 이름이 이어질 때만 방향 표식이다.
-                        const bool output = At("out") && Peek(1).kind == TokenKind::Identifier;
-                        if (output) Take();
+                        const bool output = Accept("out");
+                        if (output && Peek().kind != TokenKind::Identifier)
+                            Fail(Peek(), "expected a variable after 'out'");
                         call->children.push_back(ParseExpression());
                         call->children.back()->outArgument = output;
                     } while (Accept(",") && !EditorBoundary());
@@ -6430,7 +6418,7 @@ bool StaticDefineTable::Prepare(const std::vector<CompileDefine>& defines, std::
             };
             static const TypeRegistry builtins;
             const std::string& name = definition.name;
-            if (!valid(name) || name == "out" || name == "fn" || name == "set" || name == "coroutine" ||
+            if (!valid(name) || name == "fn" || name == "set" || name == "coroutine" ||
                 name == "JobPool" || name == "JobResult" || IsCoreApiModule(name) || builtins.LookupNamed(name) != InvalidType)
                 Fail(Token(), "invalid predefined enum name: " + name);
             for (const auto& member : definition.members)

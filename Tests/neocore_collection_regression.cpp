@@ -693,8 +693,8 @@ static void CheckTryGet(bool debug)
         "try_get miss preserves key evaluation effects",debug);
     ExpectInt("export int Probe(){map<int,int> m={1:3};int v=8;if(false&&m.try_get(1,out v))return -1;bool b=true?m.try_get(1,out v):false;return b?v:99;}",3,
         "try_get obeys conditional and short circuit execution",debug);
-    ExpectInt("export int Probe(){map<int,int> m={1:4};int out=0;if(!m.try_get(1,out out))return -1;return out;}",4,
-        "out remains a legal variable name",debug);
+    ExpectInt("export int Probe(){map<int,int> m={1:4};int output=0;if(!m.try_get(1,out output))return -1;return output;}",4,
+        "out prefix in a variable name",debug);
     ExpectInt("export int Probe(){map<int,fn(int)->int> m={1:fn(int n)->int{return n+2;}};fn(int)->int v=null;if(!m.try_get(1,out v))return -1;return v(3);}",5,
         "try_get function values",debug);
     ExpectInt("import system;export int Probe(){list<int> items=[2];map<int,set<int>> m={1:system.set(items)};set<int> v=null;if(!m.try_get(1,out v))return -1;return v.contains(2)?1:0;}",1,
@@ -717,7 +717,9 @@ static void CheckTryGet(bool debug)
         {"map<int,int> m={};int x=0;m.contains(out x);","'map.contains' argument 1 'key' is not an out parameter"},
         {"list<int> m=[];int x=0;m.try_get(1,out x);","unknown or unsupported typed method 'try_get'"},
         {"void F(int x){}fn(int)->void f=F;int x=0;f(out x);","out is only allowed for an API parameter declared out"},
-        {"struct out{int n;};","out marks an output argument and cannot name a type"},
+        {"struct out{int n;};","'out' is reserved and cannot be used as a structure name"},
+        {"map<int,int> m={};m.try_get(1,out);","expected a variable after 'out'"},
+        {"map<int,int> m={};m.try_get(1,out out);","'out' is reserved"},
         {"map<int,int> m={};int x=0;m.try_get(out x,1);","'map.try_get' argument 1 'key' is not an out parameter"},
         {"map<int,int> m={};int x=0;m.try_get(1);","'map.try_get' requires 2 arguments, not 1"},
         {"import math;float x=0.0;float y=math.sin(out x);","'math.sin' argument 1 'radian' is not an out parameter"},
@@ -744,7 +746,7 @@ static void CheckTryGet(bool debug)
         module.source=name=="helper" ? "public int target=1;int Value(int v){return v;}public int Read(){map<int,int> m={1:7};int value=0;m.try_get(1,out value);return value+Value(2);}"
             : name=="badcall" ? "void F(int x){}public int Read(){int x=0;F(out x);return x;}"
             : name=="baddecl" ? "public void G(out int x){}"
-            : "public int Read(){map<int,int> m={1:7};int out=0;m.try_get(1,out out);return out;}";
+            : "public int Read(){map<int,int> m={1:7};int output=0;m.try_get(1,out output);return output;}";
         return true;
     };
     const std::string imageSource = "import helper as h;import vars as v;export int Probe(){map<int,int> m={1:9};m.try_get(1,out h.target);return h.Read()+v.Read()+h.target;}";

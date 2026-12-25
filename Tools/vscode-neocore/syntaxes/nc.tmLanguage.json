@@ -34,7 +34,7 @@
     },
     {
       "name": "storage.modifier.neocore",
-      "match": "\\b(public|export|const)\\b"
+      "match": "\\b(public|export|const|out)\\b"
     },
     {
       "begin": "(?:(?<!\\.)\\b(list|map|array|array32|set|coroutine)|\\b(jsonDecode(?:Lenient)?(?:Or)?))\\b(?=(?:\\s|/\\*(?:[^*]|\\*(?!/))*\\*/)*<)",
@@ -105,6 +105,10 @@
           ]
         }
       ]
+    },
+    {
+      "name": "keyword.operator.neocore",
+      "match": "\\b(is|as)\\b"
     },
     {
       "name": "keyword.control.neocore",

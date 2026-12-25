@@ -119,6 +119,7 @@
     <ClInclude Include="..\NeoSource\NeoCoreJobs.h" />
     <ClInclude Include="..\NeoSource\NeoCoreOptions.h" />
     <ClInclude Include="..\NeoSource\NeoCoreModules.h" />
+    <ClInclude Include="..\NeoSource\NeoCoreKeywords.h" />
     <ClInclude Include="..\NeoSource\NeoCoreConsoleAccess.h" />
     <ClInclude Include="..\NeoSource\NeoCoreApi.h" />
     <None Include="..\NeoSource\NeoCoreApiTable.inc" />

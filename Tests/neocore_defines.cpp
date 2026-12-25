@@ -204,6 +204,13 @@ void SharedSymbols(bool debug)
     Check(restored && restored->Call("Text").value.asString() == "EnterLIMIT", "predefined enum image round trip: " + error.message);
     Check(!PrepareSymbols({}, {{"Bad", {{"First", 1}}}}, why), "predefined enum must include zero");
     Check(!PrepareSymbols({}, {{"Bad", {{"First", 0}, {"Next", 0}}}}, why), "duplicate enum value");
+    for (const std::string name : {"is", "as", "out"})
+    {
+        Check(!PrepareSymbols({{name, CompileDefineKind::Int, "1"}}, {}, why) &&
+            why.find("reserved") != std::string::npos, "reserved define " + name);
+        Check(!PrepareSymbols({}, {{name, {{"First", 0}}}}, why), "reserved enum " + name);
+        Check(!PrepareSymbols({}, {{"Mode", {{name, 0}}}}, why), "reserved enum member " + name);
+    }
     Check(!PrepareSymbols({}, {{"Bad", {{"int", 0}}}}, why), "reserved enum member");
     Check(!PrepareSymbols({}, {{"int", {{"First", 0}}}}, why), "reserved enum name");
     Check(!PrepareSymbols({{"Limit", CompileDefineKind::Int, "7"}}, {{"Limit", {{"First", 0}}}}, why), "name collision");

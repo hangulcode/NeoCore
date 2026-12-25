@@ -71,7 +71,7 @@ static void CheckNames()
     const char* const invalidNames[] = {
         "", "two words", "Game.Object", "0object", "bad-name", "var", "fun", "int", "float",
         "bool", "string", "void", "int32", "float32", "any", "null", "true", "false", "return",
-        "import", "public", "export", "const", "struct", "if", "while", "print", "tostring",
+        "import", "public", "export", "const", "struct", "is", "as", "out", "if", "while", "print", "tostring",
         "toint", "tofloat", "list", "map", "array", "array32", "set", "math", "system",
         "Vector2", "Vector3", "Vector4", "Quaternion"
     };

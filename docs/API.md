@@ -340,8 +340,9 @@ created.
 
 **User-defined functions, function types, lambdas and their calls cannot use `out`;
 these are compile-time errors**, as is `out` on a parameter that is not declared
-`out`, or a missing `out` where one is declared. `out` is a contextual keyword: it
-remains a legal variable name but cannot name a type.
+`out`, or a missing `out` where one is declared. The word `out` is
+[reserved](StaticTyping.md#declarations-and-functions). Give the destination
+a different name, as in `scores.try_get("alpha", out score)`.
 
 `array32<int>(count, fill)` and `array32<float>(count, fill)` use four-byte elements;
 size/fill arguments are optional. Other element types are rejected. Scalar reads

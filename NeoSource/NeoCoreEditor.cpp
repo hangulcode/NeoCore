@@ -308,6 +308,9 @@ struct Results
             {"switch", nullptr}, {"case", nullptr}, {"default", nullptr}, {"while", nullptr},
             {"for", nullptr}, {"foreach", nullptr}, {"in", nullptr}, {"continue", nullptr},
             {"break", nullptr}, {"return", nullptr}, {"true", nullptr}, {"false", nullptr}, {"null", nullptr},
+            {"is", "Tests whether a live host object has the specified type."},
+            {"as", "Casts a host object or gives an imported module an alias."},
+            {"out", "Receives an API output in a writable variable."},
             {"import", nullptr}, {"public", nullptr}, {"const", nullptr}, {"yield", nullptr},
             {"sleep", "Suspends execution for the specified number of milliseconds."},
         };

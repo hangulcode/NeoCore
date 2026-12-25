@@ -530,7 +530,16 @@ The compiler reserves `fn` for function types and lambdas and `set` for set type
 and constructors. Both names are valid struct fields, so `x.fn` and `x.set`
 can be read and written. Using either name for a variable, parameter, loop
 variable, function or struct produces a diagnostic at the declaration.
-The names `any` and `enum` are also reserved. A struct cannot be named `coroutine`
+The names `any` and `enum` are also reserved.
+
+`is`, `as` and `out` are reserved in entry files and imported modules. Use
+`is` for a native type test, `as` for a native cast or an import alias, and
+`out` before an output argument. None can name a variable, parameter, function,
+type, field, enum member, module or alias. Compile definitions, predefined enums
+and host identifiers follow the same rule. Only exact lowercase spellings are
+reserved. For example, `isReady`, `alias` and `output` remain valid.
+
+A struct cannot be named `coroutine`
 because it introduces a coroutine type. A variable or function can be declared
 with it when the `coroutine` module is not imported, and the name can then be
 read, assigned and called. A member access such as `coroutine.x` always refers
