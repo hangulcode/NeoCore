@@ -74,6 +74,9 @@ schema. This does not configure DAP execution. See
   invoked lambda or a call such as `(ready ? First : Second)().trim()`
   when both functions have the same signature and return a string.
   If the inner call is unknown, the outer call's signature stays hidden.
+  Completion, hover and signature help use the destination type of an
+  assignment. For example, `(s = "abc").sub(1, 1)` offers the same help
+  as `s.sub(1, 1)` for a `string s`.
   In `rows[0].tag.`, suggestions depend on the row's `tag` field. If it
   has no such field, a local `string tag` cannot supply string methods.
   Completion works while typing `a.concat(b).le` or `words[0].` before

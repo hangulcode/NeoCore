@@ -54,6 +54,14 @@ optional imported function results still work.
   preceding value. If that field is unknown, a local variable, module or
   enum named `tag` cannot supply completion, hover text or a call signature.
   A known field uses its declared type even when a local shares its name.
+- An assignment expression has the declared type of its destination.
+  For example, `(s = "abc").` offers string methods for a `string s`,
+  and `(items = []).` keeps the element type of `items`. This also works
+  for structure fields, indexed list and map entries, and host properties.
+  Assigning a derived object to a base variable exposes the base members.
+  A write-only host property allows help on the result of `=`. Reading it
+  directly or using a compound assignment requires a getter. An unknown
+  destination stays unresolved even when the right-hand side has a known type.
 - When both branch types are known, a conditional receiver uses the
   [compiler's result type rules](StaticTyping.md#control-flow). With a
   `string` variable `s`, both `(ready ? s : null).` and `(ready ? null : s).`

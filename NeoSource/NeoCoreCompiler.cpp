@@ -6955,8 +6955,10 @@ private:
         Describe(variable, type.type);
     }
 
+    enum class Access { Read, Write, ReadWrite };
+
     // 작성 중인 인자가 불완전해도 수신자의 선언과 API 반환 타입만으로 다음 메서드를 찾는다.
-    TypeId ReceiverType(const Expr& expr) const
+    TypeId ReceiverType(const Expr& expr, Access access = Access::Read) const
     {
         switch (expr.kind)
         {
@@ -6966,6 +6968,7 @@ private:
         {
             const auto variable = variables.find(expr.op);
             if (variable != variables.end()) return variable->second;
+            if (access != Access::Read) return InvalidType;
             if (inputs.host)
                 if (const auto* global = inputs.host->FindGlobal(expr.op)) return global->type;
             const auto function = functions.find(expr.op);
@@ -6975,6 +6978,14 @@ private:
             return expr.op == "as" ? expr.constructorType : InvalidType;
         case ExprKind::Binary:
             return expr.op == ".." ? types.String() : InvalidType;
+        case ExprKind::Assignment:
+        {
+            // 대입식의 결과는 변환을 마친 저장값이다. null, 빈 컬렉션, 파생 객체도 왼쪽 선언을 따른다.
+            const Expr& target = *expr.children[0];
+            if (target.kind != ExprKind::Name && target.kind != ExprKind::Member && target.kind != ExprKind::Index)
+                return InvalidType;
+            return ReceiverType(target, expr.op == "=" ? Access::Write : Access::ReadWrite);
+        }
         case ExprKind::Call:
         {
             const Expr& callee = *expr.children[0];
@@ -7037,6 +7048,7 @@ private:
                 if (result != importedResults.end())
                 {
                     if (inputs.modules->globals.count(key)) return result->second;
+                    if (access != Access::Read) return InvalidType;
                     const auto params = inputs.modules->functionParameters.find(key);
                     if (params == inputs.modules->functionParameters.end()) return InvalidType;
                     std::vector<TypeId> parameters;
@@ -7049,14 +7061,22 @@ private:
             const auto owner = ReceiverType(object);
             if (inputs.host)
                 if (const auto* property = inputs.host->FindProperty(owner, expr.op))
-                    return property->getter ? property->type : InvalidType;
+                {
+                    // 단순 대입은 setter만 필요하다. 대상에 이르는 중간 속성은 계속 읽기로 조회한다.
+                    if (access != Access::Write && !property->getter) return InvalidType;
+                    if (access != Access::Read && !property->setter) return InvalidType;
+                    return property->type;
+                }
             const auto* field = types.FindStructField(owner, expr.op);
             return field ? field->type : InvalidType;
         }
         case ExprKind::Index:
         {
             const TypeDesc& owner = types.Get(ReceiverType(*expr.children[0]));
-            return owner.kind == TypeKind::Map ? owner.value : owner.element;
+            if (owner.kind == TypeKind::Map) return access == Access::ReadWrite ? InvalidType : owner.value;
+            if (access != Access::Read && owner.kind != TypeKind::List &&
+                owner.kind != TypeKind::Array && owner.kind != TypeKind::Array32) return InvalidType;
+            return owner.element;
         }
         case ExprKind::Lambda:
             return FunctionValueType(types, *expr.Rare().lambda);

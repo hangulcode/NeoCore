@@ -432,6 +432,12 @@ def check_chained_receivers(client, uri):
             assert at_offset(client, uri, "signatureHelp", source, source.index("1,2") + 2) is None, source
 
     for prefix, call, expected, present in (
+        ('string s="";print((s="abc").', 'find("b")', "string.find(string text)", "trim"),
+        ('struct P{string s;};P p=P("");print((p.s="abc").', 'find("b")', "string.find(string text)", "trim"),
+        ('list<string> a=[""];print((a[0]="abc").', 'find("b")', "string.find(string text)", "trim"),
+        ('map<int,string> m={};print((m[0]="abc").', 'find("b")', "string.find(string text)", "trim"),
+        ("list<int> a=[];print((a=[1]).", "contains(1)", "list.contains(int value)", "append"),
+        ('map<string,int> m={};print((m={"k":1}).', 'contains("k")', "map.contains(string key)", "keys"),
         ('string s="x";print((s.."1").', 'find("1")', "string.find(string text)", "trim"),
         ('string s="x";print((true?s:"y").', 'find("1")', "string.find(string text)", "trim"),
         ('string s="abc";print((true?s:null).', 'find("b")', "string.find(string text)", "sub"),

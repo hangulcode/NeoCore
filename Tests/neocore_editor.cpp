@@ -74,6 +74,44 @@ static void Receivers()
     Check(!AnalyzeStaticEditor("\"x.\"", 3, {}, false, c), "string");
 }
 
+static void AssignmentReceivers()
+{
+    const std::string start = "struct Row{string text;};void F(){string s=\"\"; Row r=Row(s);"
+        "list<string> words=[s]; map<int,string> labels={}; fn()->string f=null; ";
+    for (const std::string expr : {"(s=\"abc\")", "(r.text=\"abc\")", "(words[0]=\"abc\")",
+        "(labels[1]=\"abc\")", "(s=words[0]=\"abc\")", "(r=Row(\"abc\")).text",
+        "(f=fn()->string{return \"abc\";})()", "(true?(s=\"abc\"):\"b\")"})
+    {
+        const auto prefix = start + "print(" + expr + ".";
+        const auto c = Query(prefix);
+        Check(!Detail(c, "trim").empty() && c.receivers.at(c.words.size()).type == "string", expr);
+        const auto call = Query(prefix + "sub(1, ", true);
+        Check(call.signature.name == "sub" && call.activeParameter == 1, "assignment signature: " + expr);
+        StaticCompileResult result;
+        Check(CompileStaticSource(prefix + "sub(1,1));}", result), "valid assignment: " + expr);
+    }
+    // null과 빈 리터럴의 타입은 저장 대상에서 온다. 오른쪽 값만으로 없는 대상의 타입을 추측하지 않는다.
+    Check(Detail(Query("list<int> a=[];(a=null)."), "pop") == "int list.pop()", "null assignment");
+    Check(Detail(Query("list<string> a=[];(a=[])."), "pop") == "string list.pop()", "empty list assignment");
+    for (const std::string expr : {"(missing=\"x\")", "(r.missing=\"x\")", "(\"x\"=\"y\")",
+        "(Row(\"a\")=r)", "(labels[1]+=\"a\")"})
+    {
+        const auto prefix = start + expr + ".";
+        Check(Query(prefix).candidates.empty() && Query(prefix + "sub(", true).signature.name.empty(),
+            "invalid assignment target: " + expr);
+    }
+    Check(Query("import system;set<string> a=set<string>();(a[0]=\"x\").").candidates.empty(),
+        "no indexed set assignment");
+    StaticEditorDocument doc;
+    const std::string source = "string s; list<int> l; (s=null).";
+    doc.Open(source, 1);
+    StaticEditorContext c;
+    Check(doc.Analyze(source.size(), false, c) && !Detail(c, "trim").empty(), "string destination");
+    const auto target = source.find("s=null");
+    Check(doc.Change(target, target + 1, "l", 2) && doc.Analyze(source.size(), false, c) &&
+        Detail(c, "pop") == "int list.pop()" && Detail(c, "trim").empty(), "changed assignment destination");
+}
+
 static void ConditionalReceivers()
 {
     for (const auto& item : std::vector<std::pair<std::string, std::string>>{
@@ -205,6 +243,21 @@ static void Host()
     Check(schema.AddProperty(player, "Score", types.Int()), "derived property");
     StaticEditorInputs inputs;
     inputs.host = &schema;
+    Check(schema.AddProperty(node, "Sink", types.String(), false, true) &&
+        schema.AddProperty(node, "Title", types.String(), true, false), "property access");
+    const auto assigned = Query("GameObject base;Player child;(base=child).", false, inputs);
+    Check(!Detail(assigned, "Name").empty() && Detail(assigned, "Score").empty() &&
+        assigned.receivers.at(assigned.words.size()).type == "GameObject", "assignment preserves base type");
+    for (const std::string property : {"Name", "Sink"})
+    {
+        const auto prefix = "GameObject obj;print((obj." + property + "=\"abc\").";
+        Check(!Detail(Query(prefix, false, inputs), "trim").empty() &&
+            Query(prefix + "sub(", true, inputs).signature.name == "sub", "property assignment: " + property);
+        StaticCompileResult compiled;
+        Check(CompileStaticSource(prefix + "sub(1,1));", compiled, &schema), "valid property assignment: " + property);
+    }
+    for (const std::string expr : {"obj.Sink", "(obj.Title=\"abc\")", "(obj.Sink+=\"abc\")", "(Services=null)"})
+        Check(Query("GameObject obj;" + expr + ".", false, inputs).candidates.empty(), "access denied: " + expr);
     for (const std::string expr : {"true ? base : child", "false ? child : base", "true ? base : null"})
     {
         const auto c = Query("GameObject base;Player child;(" + expr + ").", false, inputs);
@@ -540,7 +593,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
