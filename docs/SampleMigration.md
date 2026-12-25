@@ -128,6 +128,8 @@ working directory unless an absolute path is supplied.
 
 `--dap` runs the typed stdio debugger adapter: breakpoints, stepping, call stacks,
 variables, evaluation and exception details use original `.nc` source locations.
+During debugging, the adapter applies breakpoint changes between execution
+slices. An empty `setBreakpoints` list clears only the requested source file.
 `--lsp` supplies typed completion, hover, signature help and diagnostics, including
 open module overlays. These services have separate protocol regressions and are
 used by the [NeoCore VS Code extension](../Tools/vscode-neocore/README.md).

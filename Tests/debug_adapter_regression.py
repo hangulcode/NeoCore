@@ -38,19 +38,20 @@ class Session:
         except BaseException as error:
             self.messages.put(error)
 
-    def raw(self, data, header_name="Content-Length"):
+    def raw(self, data, header_name="Content-Length", flush=True):
         if isinstance(data, dict):
             data = json.dumps(data, ensure_ascii=True).encode()
         elif isinstance(data, str):
             data = data.encode()
         self.process.stdin.write(f"{header_name}: {len(data)}\r\n\r\n".encode() + data)
-        self.process.stdin.flush()
+        if flush:
+            self.process.stdin.flush()
 
-    def request(self, command, arguments=None, header_name="Content-Length"):
+    def request(self, command, arguments=None, header_name="Content-Length", flush=True):
         seq = self.seq
         self.seq += 1
         # arguments를 먼저 직렬화해 "seq" 문자열이 최상위 seq를 가리지 못하는지 검사한다.
-        self.raw({"arguments": arguments or {}, "seq": seq, "type": "request", "command": command}, header_name)
+        self.raw({"arguments": arguments or {}, "seq": seq, "type": "request", "command": command}, header_name, flush)
         return seq
 
     def wait(self, predicate, timeout=5):
@@ -234,6 +235,56 @@ def check_legacy_breakpoints(dap, root, library):
         frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
         assert Path(frame["source"]["path"]).samefile(path) and frame["line"] == line, frame
         dap.response(dap.request("continue"))
+    dap.wait(lambda m: m.get("event") == "terminated")
+    dap.exit_cleanly()
+
+
+def check_add_running_breakpoint(dap, root, library):
+    entry = root / "running-add.nc"
+    entry.write_text("int n=0;\nwhile(true){\n n+=1;\n}\n", encoding="utf-8")
+    initialize(dap)
+    launch(dap, entry, library)
+    assert dap.response(dap.request("configurationDone"))["success"]
+    # sleep 없이 명령 예산만으로 실행을 나눈다. 정지 전에는 스택 조회를 계속 거절한다.
+    assert not dap.response(dap.request("stackTrace"))["success"]
+    reply = dap.response(dap.request("setBreakpoints", {
+        "source": {"path": str(entry)}, "breakpoints": [{"line": 3}, {"line": 50}]}))
+    assert reply["success"], reply
+    valid, invalid = reply["body"]["breakpoints"]
+    assert valid == {"verified": True, "line": 3} and not invalid["verified"], reply
+    dap.stop("breakpoint")
+    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+    assert Path(frame["source"]["path"]).samefile(entry) and frame["line"] == 3, frame
+    assert dap.response(dap.request("disconnect"))["success"]
+    dap.exit_cleanly()
+
+
+def check_clear_running_breakpoints(dap, root, library):
+    entry, child = root / "running-clear.nc", root / "running_child.nc"
+    entry.write_text("import running_child;\nfor(int i in 0,2){\n running_child.Tick();\n"
+                     " sleep(0); sleep(0); sleep(0);\n}\nrunning_child.Done();\n", encoding="utf-8")
+    child.write_text("public void Tick(){print(1);}\npublic void Done(){\n print(2);\n}\n", encoding="utf-8")
+    initialize(dap)
+    launch(dap, entry, library, [{"line": 3}])
+    points = dap.response(dap.request("setBreakpoints", {
+        "source": {"path": str(child)}, "breakpoints": [{"line": 3}]}))
+    assert points["body"]["breakpoints"][0]["verified"], points
+    assert dap.response(dap.request("configurationDone"))["success"]
+    dap.stop("breakpoint")
+    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+    assert Path(frame["source"]["path"]).samefile(entry) and frame["line"] == 3, frame
+
+    # 두 요청을 한 번에 전송하고 sleep(0)으로 실행 구간을 나눠 호스트 타이머에 의존하지 않는다.
+    resume = dap.request("continue", flush=False)
+    clear = dap.request("setBreakpoints", {"source": {"path": str(entry)}, "breakpoints": []})
+    assert dap.response(resume)["success"]
+    reply = dap.response(clear)
+    assert reply["success"] and reply["body"]["breakpoints"] == [], reply
+    # 두 번째 반복의 중단점은 사라지고 다른 파일의 중단점만 남는다.
+    dap.stop("breakpoint")
+    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+    assert Path(frame["source"]["path"]).samefile(child) and frame["line"] == 3, frame
+    assert dap.response(dap.request("continue"))["success"]
     dap.wait(lambda m: m.get("event") == "terminated")
     dap.exit_cleanly()
 
@@ -1433,7 +1484,8 @@ def run_tests(exe):
             check_dap_file_uris(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
-            for check in (check_concat_lines, check_boxed_capture_depth, check_vector_capture_budget,
+            for check in (check_add_running_breakpoint, check_clear_running_breakpoints,
+                          check_concat_lines, check_boxed_capture_depth, check_vector_capture_budget,
                           check_step_out_on_caller_line, check_lambda_end, check_lambda_factory,
                           check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,

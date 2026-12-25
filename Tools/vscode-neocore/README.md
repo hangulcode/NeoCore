@@ -133,6 +133,11 @@ headers. If the first selector instruction is on a separate line, you can
 also break there. Selector errors point to the failing expression. Stepping
 skips automatic case exits and the implicit end of global code.
 
+You can add or remove line breakpoints while the script runs. The adapter
+applies each change between VM slices, including while the script is waiting
+in `sleep`. A new breakpoint stops the next time execution reaches the line
+after the change takes effect. You do not need to pause or restart the script.
+
 A breakpoint on a one-line lambda can stop at its declaration and again
 when the lambda runs. **Step Into** skips the generated function that
 creates the closure. To stop only when the lambda runs, put the body on
@@ -176,10 +181,10 @@ For DAP clients, `setBreakpoints` accepts both `breakpoints` and the legacy
 Omitting `levels` or passing zero returns the rest of the snapshot.
 Frame IDs stay stable across pages and `totalFrames` counts the full snapshot.
 
-The debugger runs bounded VM slices on its request thread. Pause, disconnect,
-and input EOF are processed between slices. Native callbacks must return before
-the VM can process another request. Runtime faults retain a bounded, read-only
-snapshot; a fault cannot be resumed.
+The debugger runs bounded VM slices on its request thread. It processes
+`setBreakpoints`, pause, disconnect and input EOF between slices. Native
+callbacks must return before the VM can process another request. Runtime
+faults retain a bounded, read-only snapshot. A fault cannot be resumed.
 
 Conditional breakpoints, hit conditions, and logpoints are reported as unverified.
 Expression evaluation does not execute arbitrary code. A snapshot retains at most
@@ -199,5 +204,5 @@ python Tests/debug_adapter_regression.py Build/neocore/bin/Release/neocore.exe
 
 The protocol suite covers framing, Unicode, compiler diagnostics, signature help,
 hover, modules, struct inspection, stepping, coroutine yields, faults, output
-ordering, pause, and disconnect. NeoScript's `.ns` adapter is not a fallback for
-unsupported `.nc` programs.
+ordering, breakpoint changes during execution, pause and disconnect.
+NeoScript's `.ns` adapter is not a fallback for unsupported `.nc` programs.

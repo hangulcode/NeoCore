@@ -704,7 +704,9 @@ public:
         yyjson_val* arguments = JsonMember(root, "arguments");
         if (!yyjson_is_obj(root) || JsonString(root, "type") != "request" || command.empty())
         { SendResponse(requestSeq, command, "{}", false, "Invalid DAP request"); return; }
-        if (running && command != "pause" && command != "disconnect" && command != "threads")
+        // 요청은 VM 실행 구간 사이에 처리하므로 정지 없이 다음 구간의 중단점을 바꿀 수 있다.
+        if (running && command != "pause" && command != "disconnect" && command != "threads" &&
+            (command != "setBreakpoints" || noDebugMode))
         { SendResponse(requestSeq, command, "{}", false, "Script is running"); return; }
         if (command == "continue" || command == "stepIn" || command == "next" || command == "stepOut")
         {
