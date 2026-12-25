@@ -310,6 +310,7 @@ struct DebugVariable
     std::string value;
     std::vector<DebugVariable> children;
     NeoCore::DebugVariableScope scope = NeoCore::DebugVariableScope::Child;
+    std::size_t symbolId = 0;
 };
 
 struct IDebugListener
@@ -339,6 +340,8 @@ public:
 
     virtual void GetStackTrace(InstanceHandle instance, std::vector<DebugStackFrame>& frames) = 0;
     virtual void GetFrameVariables(InstanceHandle instance, int frameId, std::vector<DebugVariable>& vars) = 0;
+    virtual bool GetVariable(InstanceHandle instance, int frameId, const std::string& name,
+        bool localsOmitted, DebugVariable& value) = 0;
 
     // 파일별 실행가능 위치(file+line). DAP 처럼 다중 소스에서 라인을 파일로 구분할 때.
     virtual void GetExecutableLocations(ProgramHandle program, std::vector<DebugLocation>& out) = 0;

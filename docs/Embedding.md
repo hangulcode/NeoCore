@@ -401,11 +401,11 @@ code past the limit, at the first such line; it is empty for a program loaded
 from an image.
 
 `IDebugListener::OnStopped` identifies the actual instance and its stop reason.
-`GetLocation`, `GetStackTrace` and `GetFrameVariables` return owning source/type/value
-snapshots rather than exposing backend pointers or handles. Inspect these while
-the instance is paused, or inspect the saved exception snapshot after failure.
-Each root in the snapshot exposes a `DebugVariableScope` of `Argument`, `Local`
-or `Global`. Nested fields, components and elements use `Child`. For a variable
+`GetLocation`, `GetStackTrace`, `GetFrameVariables` and `GetVariable` return
+owning snapshots. `GetFrameVariables` lists only the selected frame's locals,
+arguments and captures. These use `DebugVariableScope::Local` or `Argument`.
+A global returned by `GetVariable` uses `Global`. Nested fields, components
+and elements use `Child`. For a variable
 with declaration metadata, `symbolId` identifies its declaration within the
 program. Combine it with the instance and frame when comparing stops. Zero
 means no declaration ID. Vector values retain their text and expose named
@@ -416,13 +416,30 @@ Local variables follow the lexical scope of the selected frame's instruction.
 When a block shadows a name, Watch and Locals show the inner variable after its
 initializer finishes and the outer variable again after the block ends. Locals
 declared in a function body stay visible while execution is stopped on the
-closing brace of a function that ends without an explicit `return`. If no
-local, parameter or capture has that name, Watch and Locals look for a global in
-the selected frame's source module. Selecting a caller switches to that caller's
-module globals. Blocks that are not alive together can keep their locals in the
-same slot; Watch and Locals show the variable whose scope contains the selected
-instruction. Saved debug images retain lexical scopes with their variable names
-and global declaration locations. Recompile older images to get module-specific global lookup.
+closing brace of a function that ends without an explicit `return`.
+
+To implement Watch or hover, call `GetVariable` with a single source name.
+
+```cpp
+NeoCore::DebugVariable value;
+if (debugger->GetVariable(*instance, frameId, "score", value))
+    std::cout << value.type << " " << value.value << '\n';
+```
+
+The debugger checks the selected frame's local declarations first, including
+arguments, captures and locals omitted from a full Locals list. If none match,
+it looks up the name in that frame's module. Selecting a caller changes the
+module used for lookup. A request reads one global without adding it to Locals.
+The debugger builds a per-module name index when compiling with debug information
+or loading a debug image. Ordinary stops do not enumerate or copy module globals.
+This read-only operation also works for private globals and does not run script
+code. An unknown name, an invalid frame or a running instance returns `false`.
+
+After a fault, only the locals, arguments and captures saved in the exception
+snapshot are available. `GetVariable` returns `false` for globals because the
+host may have changed them since the fault. Saved debug images retain lexical
+scopes and global declaration locations. Recompile older images that lack
+module information to enable module-specific global lookup.
 
 When a chain of struct collection calls spans several lines, the debugger
 uses the source location of each `concat`, `clone` or `values` call. A
@@ -443,14 +460,15 @@ show the declared element type. A shallower reference can expand a collection
 or closure again, even when only its children reached the depth limit. References
 at the same or greater depth display `[shared]` after expansion.
 
-Each frame allows 1,024 value nodes and 64 KiB of text for string values
-and string map keys. The debugger reserves space for visible locals, arguments,
-captures and module globals before expanding children. It reads scalar values,
+Each frame's local snapshot allows 1,024 value nodes and 64 KiB of text for
+string values and string map keys. Each requested global has its own limits
+of the same size. The debugger reserves space for visible locals, arguments
+and captures before expanding children. It reads scalar values,
 including strings, first. Collections, structs, closures and vectors share the
 remaining space. An expansion can use space left over by smaller values.
 The same rules apply to saved exception snapshots.
 
-Exactly 1,024 visible variables fit as summaries or scalar values. With more,
+Exactly 1,024 visible local declarations fit as summaries or scalar values. With more,
 the first 1,023 appear and the last entry has name `...`, type `omitted`,
 scope `Child` and no declaration ID. Its value gives the count, for example
 `4 more variables` for 1,027 variables. Hidden compiler slots and shadowed

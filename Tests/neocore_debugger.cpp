@@ -233,17 +233,71 @@ void CheckSnapshotBudget(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
                 if (var.name == "turn" && var.value == "9" && var.scope == DebugVariableScope::Argument) ++scalars;
                 if (var.name == "player" && var.value == "\"unit\"" && var.scope == DebugVariableScope::Argument) ++scalars;
                 if (var.name == "score" && var.value == "18" && var.scope == DebugVariableScope::Local) ++scalars;
-                if (var.name == "label" && var.value == "\"ready\"" && var.scope == DebugVariableScope::Global) ++scalars;
                 if ((var.name == "board" || var.name == "other") && var.value == "list(16)" &&
                     !var.children.empty() && var.children.back().type == "omitted" &&
                     !var.children.front().children.empty() && var.children.front().children.front().value == "0") ++boards;
             }
-            Check(vars.size() == 6 && scalars == 4, "visible roots precede elements and hide the shadowed global");
+            Check(vars.size() == 5 && scalars == 3, "only visible locals precede elements");
+            DebugVariable value;
+            Check(debugger.GetVariable(*instance, 0, "score", value) && value.scope == DebugVariableScope::Local &&
+                value.value == "18", "local shadows the global even after an exception");
+            const bool available = debugger.GetVariable(*instance, 0, "label", value);
+            Check(fault ? !available : available && value.scope == DebugVariableScope::Global &&
+                value.value == "\"ready\"", "read a global only while the instance is paused");
             Check(boards == 2 && SnapshotValues(vars) <= 1024, "both large collections share one frame budget");
             if (fault) break;
             Check(debugger.Continue(*instance), "continue into snapshot fault");
             result = instance->Resume();
         }
+    }
+}
+
+// 파일 전역이 지역 예산보다 많아도 정지한 인스턴스에서 요청한 슬롯 하나만 관찰한다.
+void CheckRequestedGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "requested-globals.nc";
+    std::string source =
+        "list<int> rows=[11,22]; int n=10;\n"
+        "export void Inspect(int delta){\n"
+        " int old=n;\n"
+        " n+=delta;\n"
+        " rows[0]=n;\n"
+        " print(old);\n"
+        "}\n";
+    for (int i = 0; i < 1100; ++i)
+        source += "int g" + std::to_string(i) + "=" + std::to_string(i) + ";\n";
+    for (bool saved : {false, true})
+    {
+        Error error;
+        auto program = DebugProgram(runtime, source.c_str(), file, saved, error);
+        Check(bool(program), "compile requested globals: " + error.message);
+        if (!program) continue;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, 4), Point(file, 6)}, error), "attach requested globals");
+        if (!instance) continue;
+        DebugVariable value;
+        Check(!debugger.GetVariable(*instance, 0, "n", value), "no globals before a stop");
+        Result result = instance->Call("Inspect", {Scalar::Int(7)});
+        for (int n : {10, 17})
+        {
+            std::vector<DebugVariable> vars;
+            Check(result.suspended() && debugger.GetFrameVariables(*instance, 0, vars) && vars.size() == 2,
+                "global declarations do not consume local slots");
+            Check(debugger.GetVariable(*instance, 0, "g0", value) && value.value == "0" &&
+                debugger.GetVariable(*instance, 0, "g1099", value) && value.value == "1099", "both ends of the global index");
+            Check(debugger.GetVariable(*instance, 0, "n", value) && value.value == std::to_string(n),
+                "requested global tracks the latest stop");
+            Check(debugger.GetVariable(*instance, 0, "rows", value) && value.type == "list<int>" &&
+                value.children.size() == 2 && value.children[0].value == (n == 10 ? "11" : "17"), "global children");
+            Check(!debugger.GetVariable(*instance, 99, "n", value) && value.children.empty() &&
+                !debugger.GetVariable(*instance, 0, "unknown", value), "reject missing frames and names");
+            Check(debugger.Continue(*instance) && !debugger.GetVariable(*instance, 0, "n", value),
+                "continued instance no longer exposes globals");
+            result = instance->Resume();
+        }
+        Check(result.ok() && !result.suspended(), "finish requested globals");
     }
 }
 
@@ -426,15 +480,17 @@ void CheckVariableScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     {
         if (v.name == "amount") argument = v.scope == DebugVariableScope::Argument && v.value == "3";
         if (v.name == "hp") local = v.scope == DebugVariableScope::Local && v.symbolId != 0;
-        if (v.name == "player") global = v.scope == DebugVariableScope::Global && v.children.size() == 3 &&
-            v.children[0].name == "x" && v.children[0].scope == DebugVariableScope::Child &&
-            v.children[2].name == "z" && v.children[2].value == "3";
+        if (v.name == "player") global = true;
         if (v.name == "points") element = v.children.size() == 1 && v.children[0].children.size() == 2 &&
             v.children[0].children[1].value == "5";
     }
     Check(argument, "captured parameter appears as an argument");
     Check(local, "local declaration identity");
-    Check(global, "global vector with named components");
+    DebugVariable player;
+    Check(!global && debugger.GetVariable(*instance, 0, "player", player) &&
+        player.scope == DebugVariableScope::Global && player.symbolId != 0 && player.children.size() == 3 &&
+        player.children[0].name == "x" && player.children[0].scope == DebugVariableScope::Child &&
+        player.children[2].name == "z" && player.children[2].value == "3", "request global vector with named components");
     Check(element, "array vector children");
     debugger.Detach(*instance);
 }
@@ -588,16 +644,19 @@ void CheckSavedModuleGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debug
     if (frames.empty()) return;
     std::vector<DebugVariable> vars;
     Check(debugger.GetFrameVariables(*instance, frames[0].frameId, vars), "read imported closure frame");
-    int offsets = 0, captures = 0;
-    bool hasEntryRows = false;
+    int captures = 0;
     for (const auto& var : vars)
     {
-        if (var.name == "offset") { ++offsets; Check(var.value == "300", "closure reads its module global"); }
-        if (var.name == "captured") { ++captures; Check(var.value == "7", "capture shadows its module global"); }
-        if (var.name == "entryRows") hasEntryRows = true;
+        Check(var.scope != DebugVariableScope::Global, "no global in closure locals");
+        if (var.name == "captured" && var.value == "7") ++captures;
     }
-    Check(!hasEntryRows, "entry collection is hidden in imported closure");
-    Check(offsets == 1 && captures == 1, "frame includes the global and capture once despite the large entry collection");
+    DebugVariable value;
+    const int frame = frames[0].frameId;
+    Check(captures == 1 && debugger.GetVariable(*instance, frame, "captured", value) && value.value == "7",
+        "capture shadows the module global");
+    Check(debugger.GetVariable(*instance, frame, "offset", value) && value.value == "300",
+        "imported closure reads its own module global");
+    Check(!debugger.GetVariable(*instance, frame, "entryRows", value), "foreign entry collection stays hidden");
     Check(debugger.Continue(*instance), "continue imported closure");
     result = instance->Resume();
     Check(result.ok() && !result.suspended() && result.value.asInt() == 307, "closure uses the displayed values");
@@ -673,10 +732,13 @@ void CheckModuleLocations(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger
         {
             std::vector<DebugVariable> vars;
             Check(debugger.GetFrameVariables(*instance, frames[0].frameId, vars), "read the left module frame" + label);
-            int bases = 0;
             for (const DebugVariable& var : vars)
-                if (var.name == "base") { ++bases; Check(var.value == "100", "the frame shows its own module global" + label); }
-            Check(bases == 1, "one module global named base is visible" + label);
+                Check(var.name != "base", "the module global is absent from Locals" + label);
+            DebugVariable value;
+            Check(debugger.GetVariable(*instance, frames[0].frameId, "base", value) && value.value == "100" &&
+                value.scope == DebugVariableScope::Global, "selected module global" + label);
+            Check(debugger.GetVariable(*instance, frames[1].frameId, "base", value) && value.value == "1",
+                "same global name in caller module" + label);
         }
         Check(debugger.Continue(*instance), "continue from the left module" + label);
         result = instance->Resume();
@@ -697,10 +759,10 @@ void CheckModuleLocations(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger
             if (frames.empty()) return;
             std::vector<DebugVariable> vars;
             Check(debugger.GetFrameVariables(*instance, frames[0].frameId, vars), std::string("read frame in ") + stop.file + label);
-            int bases = 0;
-            for (const DebugVariable& var : vars)
-                if (var.name == "base") { ++bases; Check(var.value == stop.base, std::string("module global in ") + stop.file + label); }
-            Check(bases == 1, std::string("one base in ") + stop.file + label);
+            DebugVariable value;
+            Check(debugger.GetVariable(*instance, frames[0].frameId, "base", value) && value.value == stop.base,
+                std::string("requested global in ") + stop.file + label);
+            for (const auto& var : vars) Check(var.name != "base", "requests never populate Locals" + label);
             Check(debugger.Continue(*instance), "continue to the next file" + label);
             result = instance->Resume();
         }
@@ -993,6 +1055,7 @@ int main()
     CheckStepLifetime(*runtime, *debugger, listener);
     CheckCoroutineStepOver(*runtime, *debugger, listener);
     CheckSnapshotBudget(*runtime, *debugger);
+    CheckRequestedGlobals(*runtime, *debugger);
     CheckDistantFrames(*runtime, *debugger);
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);

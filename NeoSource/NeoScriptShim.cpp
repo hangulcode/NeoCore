@@ -1239,15 +1239,14 @@ static DebugLocation ToPublicLoc(const NeoDebugLocation& l)
 {
     DebugLocation o; o.opIndex = l.opIndex; o.file = l.file; o.line = l.line; o.callDepth = l.callDepth; return o;
 }
-static void ToPublicVars(const std::vector<NeoDebugVariable>& src, std::vector<DebugVariable>& dst)
+static DebugVariable ToPublicVariable(const NeoDebugVariable& source)
 {
-    dst.clear(); dst.reserve(src.size());
-    for (const NeoDebugVariable& v : src)
-    {
-        DebugVariable o; o.name = v.name; o.type = v.type; o.value = v.value; o.scope = v.scope;
-        ToPublicVars(v.children, o.children);
-        dst.push_back(std::move(o));
-    }
+    DebugVariable out;
+    out.name = source.name; out.type = source.type; out.value = source.value; out.scope = source.scope;
+    out.symbolId = source.symbolId;
+    out.children.reserve(source.children.size());
+    for (const auto& child : source.children) out.children.push_back(ToPublicVariable(child));
+    return out;
 }
 
 class DebuggerImpl final : public IDebugger
@@ -1303,7 +1302,17 @@ public:
     {
         out.clear(); INeoVMWorker* w = worker(i); if (!w) return;
         std::vector<NeoDebugVariable> src; w->DebugGetFrameVariables(frameId, src);
-        ToPublicVars(src, out);
+        out.reserve(src.size());
+        for (const auto& var : src) out.push_back(ToPublicVariable(var));
+    }
+    bool GetVariable(InstanceHandle i, int frameId, const std::string& name,
+        bool localsOmitted, DebugVariable& out) override
+    {
+        INeoVMWorker* w = worker(i);
+        NeoDebugVariable value;
+        if (!w || !w->DebugGetVariable(frameId, name, localsOmitted, value)) return false;
+        out = ToPublicVariable(value);
+        return true;
     }
     void GetExecutableLocations(ProgramHandle p, std::vector<DebugLocation>& out) override
     {
@@ -1493,16 +1502,18 @@ void ReadVector(const NeoScript::CallContext& context, std::size_t index, float 
     Argument(context, index).CopyVectorComponents(out);
 }
 
-// 원본에 없는 임시 슬롯은 변수 수에 포함하지 않는다. 전역은 파일별로 한 번 색인해 두면
-// 정지할 때마다 모든 전역을 순회하지 않고도 지역 변수에 가려진 수와 생략한 수를 계산할 수 있다.
+// 원본에 없는 임시 슬롯은 숨긴다. 선언 번호와 파일별 전역 슬롯을 한 번 색인해 두면
+// 정지할 때와 Watch에서 값을 읽을 때 프로그램 전체의 선언이나 전역을 순회할 필요가 없다.
 static bool BindDebugVariables(NeoScript::CNeoVMProgram& program, const NeoCore::StaticCompileResult& checked,
     const NeoCore::ModuleBundle& bundle)
 {
     std::unique_ptr<NeoScript::DebugSourceVariables> vars(new NeoScript::DebugSourceVariables);
-    for (const auto& symbol : checked.debugSymbols)
+    for (std::size_t i = 0; i < checked.debugSymbols.size(); ++i)
     {
+        const auto& symbol = checked.debugSymbols[i];
         const auto original = bundle.symbolNames.find(symbol.name);
-        vars->names.emplace(symbol.backendName, original == bundle.symbolNames.end() ? symbol.name : original->second);
+        vars->names.emplace(symbol.backendName, NeoScript::DebugSourceVariables::Symbol{
+            original == bundle.symbolNames.end() ? symbol.name : original->second, i + 1});
     }
     if (!program.debugGlobalDeclarationLines.empty())
     {
@@ -1518,8 +1529,7 @@ static bool BindDebugVariables(NeoScript::CNeoVMProgram& program, const NeoCore:
             const auto name = vars->names.find(program.debugGlobalNames.at(declaration.first));
             if (name == vars->names.end()) continue;
             auto& module = vars->modules[file->second];
-            if (module.names.insert(name->second).second)
-                module.slots.push_back(declaration.first);
+            module.emplace(name->second.name, NeoScript::DebugSourceVariables::Global{declaration.first, name->second.id});
         }
     }
     program.debugSourceVariables = std::move(vars);

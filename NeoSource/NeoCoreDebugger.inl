@@ -4,11 +4,17 @@
 #include <map>
 #include <set>
 #include <utility>
+#include <unordered_map>
 
 namespace NeoCore
 {
 struct Debugger::Impl : NeoScript::IDebugListener
 {
+    struct FrameValues
+    {
+        std::vector<DebugVariable> locals;
+        std::unordered_map<std::string, std::size_t> byName;
+    };
     struct Target
     {
         Instance* instance = nullptr;
@@ -18,7 +24,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
         bool faulted = false;
         DebugLocation location;
         std::vector<DebugStackFrame> frames;
-        std::map<int, std::vector<DebugVariable>> variables;
+        std::map<int, FrameValues> variables;
     };
     Runtime::Impl* state;
     NeoScript::IDebugger* backend;
@@ -64,7 +70,7 @@ struct Debugger::Impl : NeoScript::IDebugListener
     {
         DebugVariable result;
         result.name = source.name; result.type = source.type; result.value = source.value;
-        result.scope = source.scope;
+        result.scope = source.scope; result.symbolId = source.symbolId;
         for (const auto& child : source.children) result.children.push_back(Variable(child));
         return result;
     }
@@ -82,12 +88,10 @@ struct Debugger::Impl : NeoScript::IDebugListener
     static bool DescribeSymbol(const Program::Impl& program, DebugVariable& value, unsigned depth)
     {
         const auto& symbols = program.checked.debugSymbols;
-        const auto found = std::find_if(symbols.begin(), symbols.end(),
-            [&](const StaticDebugSymbol& symbol) { return symbol.backendName == value.name; });
-        if (found == symbols.end()) return false;
-        value.name = Name(program, found->name);
-        value.symbolId = static_cast<std::size_t>(found - symbols.begin()) + 1;
-        Value(program, value, found->type, depth);
+        if (!value.symbolId || value.symbolId > symbols.size()) return false;
+        const auto& symbol = symbols[value.symbolId - 1];
+        value.name = Name(program, symbol.name);
+        Value(program, value, symbol.type, depth);
         return true;
     }
     static void Value(const Program::Impl& program, DebugVariable& value, TypeId id, unsigned depth = 0)
@@ -137,15 +141,19 @@ struct Debugger::Impl : NeoScript::IDebugListener
             }
         }
     }
-    static void Variables(const Program::Impl& program, const std::vector<NeoScript::DebugVariable>& raw, std::vector<DebugVariable>& output)
+    static void Variables(const Program::Impl& program, const std::vector<NeoScript::DebugVariable>& raw, FrameValues& output)
     {
-        output.clear();
+        output.locals.reserve(raw.size());
         for (const auto& source : raw)
         {
             DebugVariable value = Variable(source);
             // 생략 안내는 선언이 없으므로 기호 조회와 타입 변환을 거치지 않는다.
-            if (value.type == "omitted" || DescribeSymbol(program, value, 0))
-                output.push_back(std::move(value));
+            if (value.type != "omitted")
+            {
+                if (!DescribeSymbol(program, value, 0)) continue;
+                output.byName.emplace(value.name, output.locals.size());
+            }
+            output.locals.push_back(std::move(value));
         }
     }
     void Capture(Target& target, const NeoScript::DebugLocation& location, bool faulted)
@@ -312,7 +320,29 @@ bool Debugger::GetFrameVariables(Instance& instance, int frameId, std::vector<De
     if (!target || !target->stopped || (!target->faulted && !impl_->backend->IsPaused(target->handle))) return false;
     const auto found = target->variables.find(frameId);
     if (found == target->variables.end()) return false;
-    variables = found->second; return true;
+    variables = found->second.locals; return true;
+}
+bool Debugger::GetVariable(Instance& instance, int frameId, const std::string& name, DebugVariable& value) const
+{
+    value = DebugVariable();
+    Impl::Target* target = impl_->Find(instance);
+    if (!target || !target->stopped || name.empty() ||
+        (!target->faulted && !impl_->backend->IsPaused(target->handle))) return false;
+    const auto found = target->variables.find(frameId);
+    if (found == target->variables.end()) return false;
+    const auto& frame = found->second;
+    const auto local = frame.byName.find(name);
+    if (local != frame.byName.end())
+    {
+        value = frame.locals[local->second];
+        return true;
+    }
+    if (target->faulted) return false;
+    NeoScript::DebugVariable raw;
+    const bool omitted = !frame.locals.empty() && frame.locals.back().type == "omitted";
+    if (!impl_->backend->GetVariable(target->handle, frameId, name, omitted, raw)) return false;
+    value = Impl::Variable(raw);
+    return Impl::DescribeSymbol(*instance.impl_->module, value, 0);
 }
 bool Debugger::GetExecutableLocations(const Program& program, std::vector<DebugLocation>& locations) const
 {

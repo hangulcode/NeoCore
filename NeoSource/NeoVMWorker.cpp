@@ -1667,7 +1667,7 @@ struct NeoDebugSnapshotBudget
     // 더 얕은 경로에서는 이전에 깊이 제한으로 보이지 않던 자식을 펼칠 수 있다.
     std::unordered_map<const void*, int> expandedDepth;
     // 캡처 순번은 슬롯 번호와 다르다. 이미지 로더가 복원한 함수별 지역 슬롯에서 이름을 찾는다.
-    std::string CaptureName(int function, std::size_t index)
+    std::string CaptureName(int function, std::size_t index, std::size_t& symbolId)
     {
         const auto names = program.debugVarNames.find(function);
         if (names != program.debugVarNames.end() && function >= 0 && static_cast<std::size_t>(function) < program.functions.size())
@@ -1676,7 +1676,16 @@ struct NeoDebugSnapshotBudget
             if (index < captures.size())
             {
                 const auto name = names->second.find(captures[index].second);
-                if (name != names->second.end()) return name->second;
+                if (name != names->second.end())
+                {
+                    if (program.debugSourceVariables)
+                    {
+                        const auto& symbols = program.debugSourceVariables->names;
+                        const auto found = symbols.find(name->second);
+                        if (found != symbols.end()) symbolId = found->second.id;
+                    }
+                    return name->second;
+                }
             }
         }
         return "capture[" + std::to_string(index) + "]";
@@ -1941,7 +1950,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 			for (int i = 0; i < childCount && budget.nodes > 0; ++i)
 			{
 				NeoDebugVariable child;
-				child.name = budget.CaptureName(pVar->_closure->_funIndex, i);
+				child.name = budget.CaptureName(pVar->_closure->_funIndex, i, child.symbolId);
 				NeoDebugFormatValue(pVar->_closure->DebugCapture(i), child, budget, collectionDepth + 1, true);
 				out.children.push_back(std::move(child));
 			}
@@ -2039,6 +2048,40 @@ void CNeoVMWorker::DebugGetFrameVariables(int frameId, std::vector<NeoDebugVaria
 
 	ReadFrameVariables(frames[frameId], vars);
 }
+// 지역 스냅샷에 없는 이름만 이 경로에 들어온다. 예외가 난 실행은 이미 스택이
+// 풀렸고 호스트가 전역을 바꿀 수 있으므로 현재 값을 예외 당시의 값으로 내보내지 않는다.
+bool CNeoVMWorker::DebugGetVariable(int frameId, const std::string& name, bool localsOmitted, NeoDebugVariable& out)
+{
+    if (m_bDebugFaulted || !DebugIsPaused() || !_pProgram->debugSourceVariables || frameId < 0) return false;
+    std::vector<NeoDebugStackFrame> frames;
+    DebugGetStackTrace(frames);
+    if (static_cast<std::size_t>(frameId) >= frames.size()) return false;
+    const auto& frame = frames[frameId];
+    if (localsOmitted)
+    {
+        // 표시 한도 밖의 지역 선언도 동명의 전역을 가린다. 요청한 한 값만 다시 구성한다.
+        std::vector<NeoDebugVariable> local;
+        ReadFrameVariables(frame, local, &name);
+        if (!local.empty()) { out = std::move(local.front()); return true; }
+    }
+    const auto& modules = _pProgram->debugSourceVariables->modules;
+    if (frame.line <= 0 || frame.file < 0 || static_cast<std::size_t>(frame.file) >= modules.size()) return false;
+    const auto& module = modules[frame.file];
+    const auto found = module.find(name);
+    if (found == module.end()) return false;
+
+    // 전역 한 개의 자식과 문자열은 지역 변수 목록과 독립된 한도 안에서만 복사한다.
+    const int slot = found->second.slot;
+    NeoDebugSnapshotBudget budget(*_pProgram);
+    out.name = name;
+    out.symbolId = found->second.id;
+    out.stackIndex = slot;
+    out.scope = NeoCore::DebugVariableScope::Global;
+    NeoDebugFormatValue(ValueRef(ConstantOrigin() + _pProgram->GlobalCell(slot),
+        _pProgram->GlobalDeclaration(slot)), out, budget);
+    return true;
+}
+
 // 스냅샷을 만드는 동안에만 원본 슬롯을 참조한다. 예외로 프레임을 해제하기 전에
 // 모든 값과 자식을 복사하며 저장된 스냅샷에는 VM 포인터가 남지 않는다.
 static void NeoDebugFormatRoots(std::vector<NeoDebugVariable>& vars, const std::vector<ValueRef>& values,
@@ -2110,7 +2153,8 @@ static void NeoDebugFormatRoots(std::vector<NeoDebugVariable>& vars, const std::
     }
 }
 
-void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars)
+void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars,
+    const std::string* requested)
 {
     if (m_pVarStack_Base == nullptr) return;
     NeoDebugSnapshotBudget budget(*_pProgram);
@@ -2142,10 +2186,14 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
         if (slot >= total) return;
         const int index = slot < 0 ? slot : frame.stackBase + (layout ? layout->cells[slot] : slot);
         if (slot >= 0 && (index < 0 || index >= (int)m_pVarStack_Base->size())) return;
+        std::size_t symbolId = 0;
         if (source)
         {
             const auto symbol = source->names.find(name);
-            if (symbol == source->names.end() || !visible.insert(symbol->second).second) return;
+            if (symbol == source->names.end()) return;
+            if (requested && (*requested != symbol->second.name || !values.empty())) return;
+            if (!visible.insert(symbol->second.name).second) return;
+            symbolId = symbol->second.id;
         }
         if (values.size() == NEO_DEBUG_MAX_NODES) { ++omitted; return; }
         ValueRef value = slot < 0
@@ -2155,8 +2203,9 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
         NeoDebugVariable var;
         var.stackIndex = index;
         var.name = name;
-        if (slot < 0) var.scope = NeoCore::DebugVariableScope::Global;
-        else if ((slot > 0 && slot <= frame.argsCount) || boxedArgs.count(name))
+        var.symbolId = symbolId;
+        // 전역 코드의 블록 변수는 전역 저장 칸을 쓰지만 유효 범위는 지역 선언과 같다.
+        if ((slot > 0 && slot <= frame.argsCount) || boxedArgs.count(name))
             var.scope = NeoCore::DebugVariableScope::Argument;
         else var.scope = NeoCore::DebugVariableScope::Local;
         vars.push_back(std::move(var));
@@ -2185,28 +2234,6 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
             else append(slot, "temp" + std::to_string(slot - frame.argsCount - frame.localCount));
         }
     }
-    if (source && !source->modules.empty())
-    {
-        // 줄 0은 원본에 없는 생성 코드다. 어느 파일의 전역도 보이지 않는다.
-        if (frame.line > 0 && frame.file >= 0 && (size_t)frame.file < source->modules.size())
-        {
-            const auto& module = source->modules[frame.file];
-            std::size_t count = module.slots.size();
-            for (const auto& name : visible) count -= module.names.count(name);
-            const std::size_t before = values.size();
-            for (int slot : module.slots)
-            {
-                if (values.size() == NEO_DEBUG_MAX_NODES) break;
-                append(slot, _pProgram->debugGlobalNames.at(slot));
-            }
-            omitted += count - (values.size() - before);
-        }
-    }
-    else
-    {
-        // 선언 모듈 정보가 없는 이전 이미지에서는 저장된 이름표를 사용한다.
-        for (const auto& global : _pProgram->debugGlobalNames) append(global.first, global.second);
-    }
     if (omitted)
     {
         // 정확히 1,024개면 모두 보인다. 초과한 경우에만 마지막 칸을 생략 안내로 바꾼다.
@@ -2217,6 +2244,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
         more.type = "omitted";
         more.value = std::to_string(omitted) + " more variables";
         more.stackIndex = -1;
+        more.symbolId = 0;
         more.scope = NeoCore::DebugVariableScope::Child;
         --budget.nodes;
     }

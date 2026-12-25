@@ -61,6 +61,9 @@ public:
     bool GetLocation(Instance& instance, DebugLocation& location) const;
     bool GetStackTrace(Instance& instance, std::vector<DebugStackFrame>& frames) const;
     bool GetFrameVariables(Instance& instance, int frameId, std::vector<DebugVariable>& variables) const;
+    // 현재 프레임의 지역 선언을 우선하고 없으면 그 모듈의 전역 하나만 읽는다.
+    // 실행이 끝난 예외 스냅샷에서는 저장된 지역 값만 조회할 수 있다.
+    bool GetVariable(Instance& instance, int frameId, const std::string& name, DebugVariable& value) const;
     bool GetExecutableLocations(const Program& program, std::vector<DebugLocation>& locations) const;
     bool GetSourceFiles(const Program& program, std::vector<std::string>& files) const;
 private:

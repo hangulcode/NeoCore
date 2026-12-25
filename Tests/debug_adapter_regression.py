@@ -450,7 +450,7 @@ def check_switch_effect(dap, root, library):
         if event["event"] == "terminated":
             break
         frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
-        stops.append((frame["line"], children(dap, 1000)["a"]["value"]))
+        stops.append((frame["line"], evaluate(dap, "a")["result"]))
         assert len(stops) <= 4, stops
         assert dap.response(dap.request("next"))["success"]
     assert stops == [(2, "1"), (3, "1"), (7, "2"), (9, "12")], stops
@@ -498,15 +498,53 @@ def check_switch_fault(dap, root, library):
     dap.exit_cleanly()
 
 
-def stopped_variables(dap, root, library, name, source):
+def stopped_locals(dap, root, library, name, body, declarations=""):
+    source = declarations + "void Inspect(){\n" + body
+    line = len(source.splitlines())
     script = root / (name + ".nc")
-    script.write_text(source, encoding="utf-8")
+    script.write_text(source + "}\nInspect();\n", encoding="utf-8")
     initialize(dap)
-    reply = launch(dap, script, library, [{"line": len(source.splitlines())}])
+    reply = launch(dap, script, library, [{"line": line}])
     assert reply["body"]["breakpoints"][0]["verified"], reply
     dap.response(dap.request("configurationDone"))
     dap.stop("breakpoint")
     return children(dap, 1000)
+
+
+def evaluate(dap, name, frame=0, context="watch"):
+    reply = dap.response(dap.request("evaluate", {"expression": name, "frameId": frame, "context": context}))
+    assert reply["success"], reply
+    return reply["body"]
+
+
+def check_requested_globals(dap, root, library):
+    script = root / "requested-globals.nc"
+    # 전역 수가 지역 스냅샷 한도를 넘어도 선언 순서와 관계없이 이름으로 직접 찾는다.
+    source = "list<int> data=[7,8];\nint score=41;\n" + scalar_declarations(1400)
+    source += "void Inspect(int count){\n int local=3;\n score+=1;\n data[0]=9;\n print(local);\n}\nInspect(1);\n"
+    script.write_text(source, encoding="utf-8")
+    initialize(dap)
+    points = [{"line": source.splitlines().index(line) + 1} for line in (" score+=1;", " print(local);")]
+    reply = launch(dap, script, library, points)
+    assert all(p["verified"] for p in reply["body"]["breakpoints"]), reply
+    dap.response(dap.request("configurationDone"))
+    for score, first in (("41", "7"), ("42", "9")):
+        dap.stop("breakpoint")
+        assert set(children(dap, 1000)) == {"count", "local"}
+        assert not children(dap, 1001)
+        assert evaluate(dap, "score")["result"] == score
+        assert evaluate(dap, "score", context="repl")["result"] == "not available"
+        assert evaluate(dap, " g0 ", context="hover")["result"] == "0"
+        assert evaluate(dap, "g1399")["result"] == "1399"
+        assert evaluate(dap, "data", frame=63)["result"] == "not available"
+        assert evaluate(dap, "score+1")["result"] == "not available"
+        ref = evaluate(dap, "data")["variablesReference"]
+        assert ref and evaluate(dap, "data", context="hover")["variablesReference"] == ref
+        assert children(dap, ref)["[0]"]["value"] == first
+        assert set(children(dap, 1000)) == {"count", "local"}
+        assert dap.response(dap.request("continue"))["success"]
+    dap.wait(lambda m: m.get("event") == "terminated")
+    dap.exit_cleanly()
 
 
 def children(dap, reference):
@@ -516,14 +554,15 @@ def children(dap, reference):
 
 
 def check_shallow_aliases(dap, root, library):
-    variables = stopped_variables(dap, root, library, "depth-aliases", """import system;
+    declarations = """import system;
 fn()->int Make(int x){return fn()->int{return x;};}
-fn()->int f=Make(3);
+"""
+    variables = stopped_locals(dap, root, library, "depth-aliases", """fn()->int f=Make(3);
 set<int> a=set<int>([1,2]);
 list<list<list<list<fn()->int>>>> callbacks=[[[[f]]]];
 list<list<list<list<set<int>>>>> sets=[[[[a]]]];
 print(f()+a.len());
-""")
+""", declarations)
     for name in ("callbacks", "sets"):
         node = variables[name]
         for _ in range(4):
@@ -537,14 +576,15 @@ print(f()+a.len());
 
 
 def check_partially_expanded_aliases(dap, root, library):
-    variables = stopped_variables(dap, root, library, "partial-aliases", """import system;
+    declarations = """import system;
 fn()->int Make(list<int> x){return fn()->int{return x[0];};}
-fn()->int f=Make([42]);
-list<set<int>> a=[set<int>([11,22])];
-list<list<list<fn()->int>>> callbacks=[[[f]]];
-list<list<list<list<set<int>>>>> sets=[[[a]]];
+"""
+    variables = stopped_locals(dap, root, library, "partial-aliases", """list<list<list<fn()->int>>> callbacks=[[[Make([42])]]];
+list<list<list<list<set<int>>>>> sets=[[[[set<int>([11,22])]]]];
+fn()->int f=callbacks[0][0][0];
+list<set<int>> a=sets[0][0][0];
 print(f()+a[0].len());
-""")
+""", declarations)
     for name, child in (("callbacks", "x"), ("sets", "[0]")):
         node = variables[name]
         for _ in range(3):
@@ -559,8 +599,9 @@ print(f()+a[0].len());
 
 
 def check_snapshot_names(dap, root, library):
-    source = ('int answer=42;\nstring label="ready";\nlist<string> big=[];\nbig.resize(16,"' + 'a' * 4096 + '");\nprint(answer);\n')
-    variables = stopped_variables(dap, root, library, "snapshot-names", source)
+    source = ('list<string> big=[];\nbig.resize(16,"' + 'a' * 4096 + '");\n'
+              'int answer=42;\nstring label="ready";\nprint(answer);\n')
+    variables = stopped_locals(dap, root, library, "snapshot-names", source)
     assert variables["answer"]["value"] == "42", variables.keys()
     assert variables["label"]["value"] == '"ready"', variables["label"]
     items = children(dap, variables["big"]["variablesReference"])
@@ -599,7 +640,7 @@ Step(9,"unit");
 
 def check_snapshot_lists(dap, root, library):
     source = "".join(f"list<int> g{i}=[];g{i}.resize(40,{i});\n" for i in range(60))
-    variables = stopped_variables(dap, root, library, "snapshot-lists", source + "print(1);\n")
+    variables = stopped_locals(dap, root, library, "snapshot-lists", source + "print(1);\n")
     assert len(variables) == 60, variables.keys()
     sizes = []
     for i in range(60):
@@ -614,10 +655,10 @@ def check_snapshot_lists(dap, root, library):
 
 def check_snapshot_spare(dap, root, library):
     # 큰 목록을 먼저 만나도 뒤의 작은 목록이 쓰지 않은 칸과 문자열 바이트를 돌려받는다.
-    source = ('list<int> small=[7];\nlist<list<string>> rows=[];\n'
+    source = ('list<list<string>> rows=[];\n'
               'for(int y in 0,15){list<string> r=[];r.resize(64,"' + 'a' * 60 + '");rows.append(r);}\n'
-              'print(small[0]);\n')
-    variables = stopped_variables(dap, root, library, "snapshot-spare", source)
+              'list<int> small=[7];\nprint(small[0]);\n')
+    variables = stopped_locals(dap, root, library, "snapshot-spare", source)
     rows = children(dap, variables["rows"]["variablesReference"])
     assert len(rows) == 15 and "[14]" in rows, list(rows)
     last = children(dap, rows["[14]"]["variablesReference"])
@@ -627,29 +668,26 @@ def check_snapshot_spare(dap, root, library):
     dap.exit_cleanly()
 
 
-def scalar_globals(count):
+def scalar_declarations(count):
     return "".join(f"int g{i}={i};\n" for i in range(count))
 
 
 def check_snapshot_overflow(dap, root, library):
-    # 같은 이름의 전역과 매개변수, 내부 슬롯은 생략 개수에 중복으로 포함하지 않는다.
-    source = scalar_globals(1027) + "void Step(int g0){\n print(g0);\n}\nStep(42);\n"
-    script = root / "snapshot-overflow.nc"
-    script.write_text(source, encoding="utf-8")
-    initialize(dap)
-    reply = launch(dap, script, library, [{"line": 1029}])
-    assert reply["body"]["breakpoints"][0]["verified"], reply
-    dap.response(dap.request("configurationDone"))
-    dap.stop("breakpoint")
-    variables = children(dap, 1000)
-    assert len(variables) == 1024 and variables["g0"]["value"] == "42", len(variables)
+    # 생략된 지역 변수가 같은 이름의 전역으로 잘못 해석되면 안 된다.
+    source = scalar_declarations(1027) + " print(g0);\n"
+    variables = stopped_locals(dap, root, library, "snapshot-overflow", source,
+                               "int g1026=-1;\nint globalOnly=17;\n")
+    assert len(variables) == 1024 and variables["g0"]["value"] == "0", len(variables)
     assert list(variables)[-1] == "..." and variables["..."]["value"] == "4 more variables", variables.get("...")
+    assert "g1026" not in variables
+    assert evaluate(dap, "g1026")["result"] == "1026"
+    assert evaluate(dap, "globalOnly")["result"] == "17"
     dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
 
 
 def check_snapshot_exact(dap, root, library):
-    variables = stopped_variables(dap, root, library, "snapshot-exact", scalar_globals(1024) + "print(g0);\n")
+    variables = stopped_locals(dap, root, library, "snapshot-exact", scalar_declarations(1024) + "print(g0);\n")
     assert len(variables) == 1024 and "..." not in variables and "g0" in variables, len(variables)
     dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
@@ -658,8 +696,8 @@ def check_snapshot_exact(dap, root, library):
 def check_map_snapshot_limit(dap, root, library):
     source = 'map<int,string> m={1:"hello"};\n'
     # 자식 수집 순서와 무관하게 펼칠 수 있는 값 노드를 1개만 남긴다.
-    source += scalar_globals(1022) + "print(m.len());\n"
-    variables = stopped_variables(dap, root, library, "map-budget", source)
+    source += scalar_declarations(1022) + "print(m.len());\n"
+    variables = stopped_locals(dap, root, library, "map-budget", source)
     value = children(dap, variables["m"]["variablesReference"])["[1]"]
     assert (value["type"], value["value"]) == ("unavailable", "<snapshot limit>"), value
     dap.response(dap.request("disconnect"))
@@ -670,7 +708,7 @@ def check_map_key_budget(dap, root, library):
     source = 'map<string,int> m={"left":1,"right":2};\n'
     source += "".join(f'string s{i}="' + 'a' * 4096 + '";\n' for i in range(16))
     source += "print(m.len());\n"
-    variables = stopped_variables(dap, root, library, "map-keys", source)
+    variables = stopped_locals(dap, root, library, "map-keys", source)
     entries = children(dap, variables["m"]["variablesReference"])
     assert set(entries) == {'["..."] #1', '["..."] #2'}, entries
     assert {entry["value"] for entry in entries.values()} == {"1", "2"}
@@ -702,11 +740,11 @@ def check_long_function_name(dap, root, library):
 
 
 def check_capture_budget(dap, root, library):
-    source = ("fn()->int Make(int a,int b,int c,int d){return fn()->int{return a+b+c+d;};}\n"
-              "fn()->int f=Make(1,2,3,4);\n")
+    declarations = "fn()->int Make(int a,int b,int c,int d){return fn()->int{return a+b+c+d;};}\n"
+    source = "fn()->int f=Make(1,2,3,4);\n"
     # 자식 수집 순서와 무관하게 펼칠 수 있는 값 노드를 2개만 남긴다.
-    source += scalar_globals(1021) + "print(f());\n"
-    variables = stopped_variables(dap, root, library, "capture-budget", source)
+    source += scalar_declarations(1021) + "print(f());\n"
+    variables = stopped_locals(dap, root, library, "capture-budget", source, declarations)
     names = children(dap, variables["f"]["variablesReference"])
     assert names["..."]["value"] == "2 more captures" and len(names) == 3, names
     dap.response(dap.request("disconnect"))
@@ -714,11 +752,11 @@ def check_capture_budget(dap, root, library):
 
 
 def check_vector_capture_budget(dap, root, library):
-    source = ("fn()->float Make(Vector2 pos){return fn()->float{return pos.x;};}\n"
-              "fn()->float f=Make(Vector2(3,2));\n")
+    declarations = "fn()->float Make(Vector2 pos){return fn()->float{return pos.x;};}\n"
+    source = "fn()->float f=Make(Vector2(3,2));\n"
     # 자식 수집 순서와 무관하게 펼칠 수 있는 값 노드를 1개만 남긴다.
-    source += scalar_globals(1022) + "print(f());\n"
-    variables = stopped_variables(dap, root, library, "vector-capture-budget", source)
+    source += scalar_declarations(1022) + "print(f());\n"
+    variables = stopped_locals(dap, root, library, "vector-capture-budget", source, declarations)
     pos = children(dap, variables["f"]["variablesReference"])["pos"]
     assert (pos["type"], pos["value"], pos["variablesReference"]) == ("Vector2", "(3, 2)", 0), pos
     dap.response(dap.request("disconnect"))
@@ -726,7 +764,7 @@ def check_vector_capture_budget(dap, root, library):
 
 
 def check_boxed_capture_depth(dap, root, library):
-    variables = stopped_variables(dap, root, library, "boxed-capture", """fn()->float Make(){
+    declarations = """fn()->float Make(){
  Vector2 pos=Vector2(1,2);
  pos.x=3;
  Vector3 dir=Vector3(6,7,8);
@@ -734,11 +772,12 @@ def check_boxed_capture_depth(dap, root, library):
  list<int> tags=[9];
  return fn()->float {pos.x+=1;return pos.x+dir.y+color.w+float(tags[0]);};
 }
-fn()->float f=Make();
+"""
+    variables = stopped_locals(dap, root, library, "boxed-capture", """fn()->float f=Make();
 list<list<list<fn()->float>>> rows=[[[f]]];
 list<Vector2> one=[Vector2(4,5)];
 print(f());
-""")
+""", declarations)
     nested = variables["rows"]
     for _ in range(3):
         nested = children(dap, nested["variablesReference"])["[0]"]
@@ -760,7 +799,7 @@ print(f());
 
 
 def check_captured_values(dap, root, library):
-    variables = stopped_variables(dap, root, library, "captures", """enum Mode{Idle,Busy=3};
+    declarations = """enum Mode{Idle,Busy=3};
 struct Box{int left;int right;};
 fn()->int Make(int count){
  Mode mode=Mode.Busy;
@@ -773,9 +812,10 @@ fn()->int Make(int count){
   return 0;
  };
 }
-fn()->int f=Make(10);
+"""
+    variables = stopped_locals(dap, root, library, "captures", """fn()->int f=Make(10);
 print(f());
-""")
+""", declarations)
     captures = children(dap, variables["f"]["variablesReference"])
     assert set(captures) == {"count", "mode", "label", "missing", "box", "values"}, captures
     for name, kind, value in (("count", "int", "10"), ("mode", "Mode", "Mode.Busy (3)"),
@@ -790,9 +830,10 @@ print(f());
 
 
 def check_collection_values(dap, root, library):
-    variables = stopped_variables(dap, root, library, "collections", r'''import system;
+    declarations = r'''import system;
 enum Mode{Idle,Busy=3};
-set<int> numbers=set<int>([1,2,3]);
+'''
+    variables = stopped_locals(dap, root, library, "collections", r'''set<int> numbers=set<int>([1,2,3]);
 set<Mode> modes=set<Mode>([Mode.Idle,Mode.Busy]);
 set<string> strings=set<string>(["set","null"]);
 set<int> many=set<int>();
@@ -801,7 +842,7 @@ array<Mode> states=array<Mode>(2);
 states[1]=Mode.Busy;
 map<string,int> names={"a\"b":1,"c\\d\n":2};
 print(numbers.len());
-''')
+''', declarations)
     for name, expected in (("numbers", {"1", "2", "3"}), ("modes", {"Mode.Idle (0)", "Mode.Busy (3)"}),
                            ("strings", {'"set"', '"null"'})):
         elements = children(dap, variables[name]["variablesReference"])
@@ -817,7 +858,7 @@ print(numbers.len());
 
 
 def check_nan_display(dap, root, library):
-    variables = stopped_variables(dap, root, library, "nan-display", """float z=0.0;
+    variables = stopped_locals(dap, root, library, "nan-display", """float z=0.0;
 float n=z/z;
 Vector3 v=Vector3(n,1.0,-n);
 array<float> numbers=array<float>(1);
@@ -942,7 +983,8 @@ def check_module_frame_globals(dap, root, library):
         scopes = dap.response(dap.request("scopes", {"frameId": frame["id"]}))["body"]["scopes"]
         ref = next(s["variablesReference"] for s in scopes if s["name"] == "Locals")
         variables = dap.response(dap.request("variables", {"variablesReference": ref}))["body"]["variables"]
-        assert sorted((v["name"], v["value"]) for v in variables) == sorted(values.items()), (frame, variables)
+        local_names = {"offset"} if line == 5 else {"observed"} if "observed" in values else set()
+        assert [(v["name"], v["value"]) for v in variables] == [(n, values[n]) for n in local_names], (frame, variables)
         for name in ("offset", "entryOnly", "aOnly", "bOnly", "observed"):
             watch = dap.response(dap.request("evaluate", {"expression": name, "frameId": frame["id"], "context": "watch"}))
             assert watch["success"] and watch["body"]["result"] == values.get(name, "not available"), (frame, name, watch)
@@ -1396,7 +1438,7 @@ def run_tests(exe):
                           check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
-                          check_snapshot_roots, check_snapshot_lists, check_snapshot_spare,
+                          check_requested_globals, check_snapshot_roots, check_snapshot_lists, check_snapshot_spare,
                           check_snapshot_exact, check_snapshot_overflow,
                           check_map_snapshot_limit, check_map_key_budget, check_long_function_name,
                           check_nan_display, check_stack_pages):
@@ -1446,7 +1488,7 @@ def run_tests(exe):
                 assert value["success"] and value["body"]["result"] == expected, value
             variables = dap.response(dap.request("variables", {
                 "variablesReference": 1000 + caller["id"]}))["body"]["variables"]
-            assert any(v["name"] == "shared" and v["value"] == "42" for v in variables), variables
+            assert all(v["name"] != "shared" for v in variables), variables
             assert dap.response(dap.request("continue"))["success"]
             finished = dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))
             assert finished["event"] == "terminated", finished

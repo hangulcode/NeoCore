@@ -368,6 +368,8 @@ public:
     std::map<int, const std::vector<DebugVariable>*> variableReferences;
     std::map<const std::vector<DebugVariable>*, int> childReferences;
     std::map<int, std::vector<DebugVariable>> frameVariables;
+    // 자식 참조가 가리키는 값은 다음 재개까지 주소가 바뀌지 않아야 한다.
+    std::map<std::pair<int, std::string>, DebugVariable> evaluated;
     std::vector<DebugStackFrame> stoppedFrames;
     std::mutex sendMutex;
     bool uriPaths = false;
@@ -390,6 +392,7 @@ public:
 		variableReferences.clear();
         childReferences.clear();
         frameVariables.clear();
+        evaluated.clear();
         stoppedFrames.clear();
 		nextVariableReference = 1000000;
 	}
@@ -404,6 +407,23 @@ public:
         auto& vars = frameVariables[frame];
         dbg->GetFrameVariables(*instance, frame, vars);
         return vars;
+    }
+    const DebugVariable* Evaluate(int frame, const std::string& name, const std::string& context)
+    {
+        if (!dbg || !instance || name.empty()) return nullptr;
+        // 일부 클라이언트는 Watch와 hover에서 context를 생략한다. 다른 문맥에는 지역 목록만 제공한다.
+        if (!context.empty() && context != "watch" && context != "hover")
+        {
+            for (const auto& local : GetFrameVariables(frame))
+                if (local.name == name && local.type != "omitted") return &local;
+            return nullptr;
+        }
+        const auto key = std::make_pair(frame, name);
+        const auto cached = evaluated.find(key);
+        if (cached != evaluated.end()) return &cached->second;
+        DebugVariable value;
+        if (!dbg->GetVariable(*instance, frame, name, value)) return nullptr;
+        return &evaluated.emplace(key, std::move(value)).first->second;
     }
     int StoreVariableChildren(const std::vector<DebugVariable>& children)
     {
@@ -690,6 +710,7 @@ public:
         {
             if (!initialRunStarted || !instance || !dbg || !dbg->IsPaused(*instance) || faultStopped)
             { SendResponse(requestSeq, command, "{}", false, "No resumable paused script"); return; }
+            ClearVariableReferences();
         }
 		if (command == "initialize")
 		{
@@ -887,16 +908,7 @@ public:
 			while (!expression.empty() && isspace((unsigned char)expression.back()))
 				expression.pop_back();
 
-            const auto& vars = GetFrameVariables(frameId);
-			const DebugVariable* found = nullptr;
-			for (const DebugVariable& var : vars)
-			{
-				if (var.name == expression)
-				{
-					found = &var;
-					break;
-				}
-			}
+            const DebugVariable* found = Evaluate(frameId, expression, JsonString(arguments, "context"));
 
 			std::ostringstream os;
 			if (found)

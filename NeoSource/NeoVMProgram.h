@@ -4,7 +4,6 @@
 #include <functional>
 #include <memory>
 #include <unordered_map>
-#include <unordered_set>
 #include "NeoVMInternal.h"
 
 namespace NeoCore { class TypeRegistry; }
@@ -293,13 +292,18 @@ struct ProgramSwitchTable
 // 소스와 디버그 이미지 모두 연결 시 한 번만 구성한다. 원본 이름이 같으면 안쪽 선언이 우선한다.
 struct DebugSourceVariables
 {
-    std::unordered_map<std::string, std::string> names;
-    struct Module
+    struct Symbol
     {
-        std::vector<int> slots;
-        std::unordered_set<std::string> names;
+        std::string name;
+        std::size_t id;
     };
-    std::vector<Module> modules;
+    struct Global
+    {
+        int slot;
+        std::size_t id;
+    };
+    std::unordered_map<std::string, Symbol> names;
+    std::vector<std::unordered_map<std::string, Global>> modules;
 };
 
 const u32 DebugSwitchHeadersMagic = 0x48575344; // DSWH

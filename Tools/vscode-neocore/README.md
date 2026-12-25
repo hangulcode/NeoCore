@@ -149,11 +149,18 @@ resumed it. At `yield`, **Step Over** waits for that coroutine to run again.
 To follow control back to the resumer at a `yield` in the coroutine entry
 function, use **Step Out**.
 
-Locals, Watch and hover use the same snapshot. The debugger saves visible
-variable names, scalar values and summaries before expanding collections.
+**Locals** lists local variables, arguments and captures. To see a global,
+add its name to **Watch** or hover over it while paused. The debugger checks
+local declarations first and then looks in the selected frame's module.
+Watch and hover reuse the result for that frame until execution resumes.
+A saved exception snapshot contains only local values. Globals display
+`not available` after a fault.
+
+Locals reserves room for names and scalar values before expanding children.
 Children share the remaining space in the frame's 1,024 value nodes and
-64 KiB of string text. If more than 1,024 variables are in scope, Locals
-shows 1,023 variables and a final `...` row with the number left out.
+64 KiB of string text. With more than 1,024 local declarations, Locals shows
+1,023 and a final `...` row with the number left out. You can still inspect an
+omitted local by name while paused. Each global has a separate display budget.
 
 Expand a function in Locals to see its captured variables with their source
 names and declared types. Structs show named fields. Sets show up to 64

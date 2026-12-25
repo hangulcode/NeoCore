@@ -75,7 +75,8 @@ private:
 	bool m_lastErrorStackTruncated = false;
 	void CaptureErrorStack();
 	void SetDebugFrameLayout(NeoDebugStackFrame& frame);
-	void ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars);
+	void ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars,
+        const std::string* requested = nullptr);
 
 	bool					_isInitialized = false;
 	int						_iRemainSleep = 0;
@@ -426,6 +427,7 @@ private:
     virtual bool DebugIsPaused() override;
     virtual void DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames) override;
     virtual void DebugGetFrameVariables(int frameId, std::vector<NeoDebugVariable>& vars) override;
+    bool DebugGetVariable(int frameId, const std::string& name, bool localsOmitted, NeoDebugVariable& value) override;
     virtual void DebugGetExecutableLocations(std::vector<NeoDebugLocation>& locations) override;
 
 	bool	IsMainCoroutine(CoroutineInfo* p) { return (m_pMainCtx == p); }

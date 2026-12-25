@@ -618,6 +618,7 @@ struct NeoDebugVariable
 	int stackIndex = -1;
 	std::vector<NeoDebugVariable> children;
 	NeoCore::DebugVariableScope scope = NeoCore::DebugVariableScope::Child;
+    std::size_t symbolId = 0;
 };
 
 struct INeoVMDebugListener
@@ -649,6 +650,7 @@ public:
 	virtual bool DebugIsPaused() = 0;
 	virtual void DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames) = 0;
 	virtual void DebugGetFrameVariables(int frameId, std::vector<NeoDebugVariable>& vars) = 0;
+    virtual bool DebugGetVariable(int frameId, const std::string& name, bool localsOmitted, NeoDebugVariable& value) = 0;
 	virtual void DebugGetExecutableLocations(std::vector<NeoDebugLocation>& locations) = 0;
 
 	void Var_Release(ValueRef d);
