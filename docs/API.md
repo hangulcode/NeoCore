@@ -425,6 +425,12 @@ whose type records the entry signature. Supply the checked entry arguments on
 each `coroutine.resume(task, ...)` call. Only the initial start consumes them.
 A `yield;` returns control to the resumer. `coroutine.status(task)` reports
 `"suspended"`, `"running"` or `"dead"`. `coroutine.close(task)` ends the task.
+
+A chain can have up to 64 active `coroutine.resume` calls. A resume from the
+main script starts level 1. A yield or return frees a level, while a host
+pause such as `sleep(0)` preserves the chain. Attempting level 65 raises
+`coroutine resume depth exceeded` and leaves the target suspended. You can
+hold more than 64 coroutine handles and resume them independently.
 See the [coroutine sample](../Samples/neocore/scripts/coroutine.nc).
 
 ## Host APIs, JSON, images and tools

@@ -210,7 +210,7 @@ NEOCORE_API("system", "string jsonError()", ApiCustom | ApiExternal, nullptr, "R
 // ---- coroutine ----
 // 진입 함수의 서명이 코루틴 타입을 정하므로 검사기가 전용 규칙으로 검사한다.
 NEOCORE_API("coroutine", "coroutine<F> create(F entry)", ApiCustom, &neo_libs::coroutine_create, "Creates a suspended coroutine. Pass the entry arguments when resuming it for the first time.")
-NEOCORE_API("coroutine", "void resume(coroutine<F> task, ...)", ApiCustom | ApiVariadic, &neo_libs::coroutine_resume, "Runs a suspended coroutine until it yields or finishes. Only the first resume takes entry arguments.")
+NEOCORE_API("coroutine", "void resume(coroutine<F> task, ...)", ApiCustom | ApiVariadic, &neo_libs::coroutine_resume, "Runs a suspended coroutine until it yields or finishes. Only the first resume takes entry arguments.\nUp to 64 coroutine resumes can be nested.")
 NEOCORE_API("coroutine", "string status(coroutine<F> task)", ApiCustom, &neo_libs::coroutine_status, "Returns the coroutine state as suspended, running or dead.")
 NEOCORE_API("coroutine", "void close(coroutine<F> task)", ApiCustom, &neo_libs::coroutine_close, "Ends the coroutine so it can no longer be resumed.")
 

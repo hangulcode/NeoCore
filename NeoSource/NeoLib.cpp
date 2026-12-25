@@ -2303,6 +2303,14 @@ struct neo_libs
 			return false;
 		}
 
+		// 대기 중인 부모 수가 현재 재개 깊이다. 거절한 코루틴은 나중에 다시 재개할 수 있다.
+		static constexpr size_t kMaxResumeDepth = 64;
+		if (pN->m_sCoroutines.size() >= kMaxResumeDepth)
+		{
+			pN->SetError(RTE_COROUTINE_RESUME_DEPTH);
+			return false;
+		}
+
 		pN->m_pRegisterActive = pCI;
 		pCI->_sub_state = COROUTINE_SUB_START;
 		pN->ReturnValue();

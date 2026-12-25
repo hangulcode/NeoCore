@@ -301,6 +301,61 @@ void RegexUnicode()
     }
 }
 
+void CoroutineResumeDepth(bool debug)
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(R"NC(import coroutine;
+        int visits = 0;
+        coroutine<fn(int)->void> saved = null;
+        void Step(int left) {
+            visits += 1;
+            if (left > 1) {
+                coroutine<fn(int)->void> child = coroutine.create(Step);
+                if (visits == 64) { saved = child; sleep(0); }
+                coroutine.resume(child, left - 1);
+            }
+            yield;
+        }
+        export int Chain(int n) {
+            visits = 0;
+            coroutine<fn(int)->void> first = coroutine.create(Step);
+            coroutine.resume(first, n);
+            return visits;
+        }
+        export int Recover() {
+            if (visits != 64 || coroutine.status(saved) != "suspended") return -1;
+            coroutine.resume(saved, 1);
+            saved = null;
+            return visits;
+        }
+    )NC", error, "depth.nc", debug);
+    Check(bool(program), "compile coroutine depth test: " + error.message);
+    if (!program) return;
+    const auto baseline = NeoCore::GetAllocationStats().coroutines;
+    const auto allowed = program->Call("Chain", {NeoCore::Scalar::Int(64)});
+    Check(allowed.ok() && !allowed.suspended() && allowed.value.asInt() == 64,
+        "64 nested coroutine resumes are allowed: " + allowed.error.message);
+
+    // 65번째 핸들은 생성해 보관할 수 있다. 호스트에 잠시 복귀해도 부모 64개의 깊이는 유지된다.
+    const auto paused = program->Call("Chain", {NeoCore::Scalar::Int(65)});
+    Check(paused.suspended() && NeoCore::GetAllocationStats().coroutines == baseline + 65,
+        "hold a suspended child while 64 coroutines are active");
+    if (!paused.suspended()) return;
+    const auto rejected = program->Resume();
+    Check(!rejected.ok() && !rejected.suspended() &&
+        rejected.error.message.find("coroutine resume depth exceeded") != std::string::npos,
+        "reject the 65th resume: " + rejected.error.message);
+    if (debug) Check(rejected.error.line == 9, "depth error points to the rejected resume");
+    program->CollectGarbage(true);
+    Check(NeoCore::GetAllocationStats().coroutines == baseline + 1, "unwind the parent chain on error");
+    const auto recovered = program->Call("Recover");
+    Check(recovered.ok() && recovered.value.asInt() == 65, "resume the unmodified child after unwinding");
+    const auto again = program->Call("Chain", {NeoCore::Scalar::Int(64)});
+    Check(again.ok() && again.value.asInt() == 64, "reuse all 64 levels after error and yield");
+    program->CollectGarbage(true);
+    Check(NeoCore::GetAllocationStats().coroutines == baseline, "release all coroutine contexts");
+}
+
 // 코루틴 밖의 yield는 남은 문장을 버린 채 완료로 끝나지 않고 런타임 오류로 멈춘다.
 void YieldOutsideCoroutine(bool debug)
 {
@@ -622,6 +677,8 @@ int main()
     RegexUnicode();
     YieldOutsideCoroutine(false);
     YieldOutsideCoroutine(true);
+    CoroutineResumeDepth(false);
+    CoroutineResumeDepth(true);
     NumericTextConversions(false);
     NumericTextConversions(true);
     TrimWhitespace(false);

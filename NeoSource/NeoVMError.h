@@ -45,6 +45,7 @@ namespace NeoScript
 	X(RTE_COROUTINE_INVALID,       "invalid coroutine operation") \
 	X(RTE_COROUTINE_STATE,         "invalid coroutine state") \
 	X(RTE_COROUTINE_RESUME_DEAD,   "coroutine.resume: cannot resume a dead coroutine") \
+	X(RTE_COROUTINE_RESUME_DEPTH,  "coroutine resume depth exceeded") \
 	X(RTE_COROUTINE_NOT_SUSPENDED, "coroutine.resume: task is not suspended") \
 	X(RTE_YIELD_OUTSIDE_COROUTINE, "yield is not allowed outside a coroutine") \
 	X(RTE_ASYNC_NO_CONTEXT,        "async dispatch without an execution context") \

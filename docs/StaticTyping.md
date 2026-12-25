@@ -98,6 +98,7 @@ image size, available address space and memory may impose smaller limits.
 | Struct fields | 1,024 per struct | First excess field |
 | Complete program image | 4,294,967,295 bytes including the container, code, tables and debug data | Image generation |
 | Relative branch | −32,768 to +32,767 VM instructions from the next instruction | Enclosing control statement |
+| Nested `coroutine.resume` calls | 64 per active chain at runtime | The resume that would enter level 65 |
 
 A literal containing only three-byte Hangul syllables fits up to 10,922 of
 them. Split longer text into literals joined with `..` or load the text at
@@ -1577,7 +1578,10 @@ After `import coroutine;`, `coroutine<fn(int)->void>` describes a coroutine whos
 entry takes an int and returns void. `coroutine.create(function)` fixes that
 signature; `resume(handle,args...)` checks it on every call, `status(handle)`
 returns a string, and `close(handle)` closes the handle. Entry arguments are
-consumed at initial start; subsequent resumes supply the same checked signature.
+consumed at initial start. Subsequent resumes supply the same checked signature.
+The VM checks the [64-level resume limit](API.md#coroutines) before switching
+contexts. A rejected target stays suspended. Creating a handle and resuming
+an execution paused by the host both leave the nesting depth unchanged.
 `yield;` suspends the running coroutine and returns control to the code that
 resumed it; a function called from the coroutine can yield for it. `yield;` is
 valid only while a script coroutine is running. Outside one, including an export
