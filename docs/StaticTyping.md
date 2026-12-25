@@ -14,10 +14,14 @@ and DAP debugging; see [the extension guide](../Tools/vscode-neocore/README.md).
 
 NeoCore accepts UTF-8 with or without a leading byte order mark (BOM).
 The compiler checks the entry file and each imported module before combining
-their source. This includes comments, string literals and unused declarations.
-A malformed sequence produces a diagnostic at its first byte in the original
-file. Lines and byte columns start at 1. The leading BOM consumes no column,
-and CRLF, LF and CR each count as one line break.
+their source. A raw NUL byte (`0x00`) is forbidden everywhere, including in
+comments, string literals and unused declarations. The compiler also checks
+compile-time definition values before tokenizing them.
+
+The first malformed UTF-8 sequence or NUL byte stops compilation. A NUL produces
+`NUL character is not allowed in source`. The diagnostic points to the first
+offending byte in the original file. Lines and byte columns start at 1. The
+leading BOM consumes no column, and CRLF, LF and CR each count as one line break.
 
 Convert UTF-16 and legacy encodings such as CP949 to UTF-8 before compiling.
 A UTF-16 BOM does not enable automatic conversion.

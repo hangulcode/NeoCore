@@ -64,14 +64,19 @@ inline bool DecodeUTF8CodePoint(const unsigned char* bytes, Size length, Size& o
 	return true;
 }
 
-// 소스 전체를 UTF-16으로 복사하지 않고 검사한다. 정상 입력은 문자열 길이를 반환한다.
-inline std::size_t ValidUTF8Prefix(const std::string& text)
+// NUL은 올바른 UTF-8이지만 스크립트 원문에서는 허용하지 않는다. 첫 오류의 바이트 위치를 반환한다.
+inline std::size_t ValidUTF8Prefix(const std::string& text, bool rejectNul = false)
 {
 	const auto* bytes = reinterpret_cast<const unsigned char*>(text.data());
 	std::size_t offset = 0;
 	while (offset < text.size())
 	{
-		if (bytes[offset] < 0x80) { ++offset; continue; }
+		if (bytes[offset] < 0x80)
+		{
+			if (rejectNul && bytes[offset] == 0) break;
+			++offset;
+			continue;
+		}
 		std::uint32_t point;
 		if (!DecodeUTF8CodePoint(bytes, text.size(), offset, point)) break;
 	}

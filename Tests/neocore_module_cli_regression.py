@@ -27,15 +27,23 @@ def main():
 
         entry = write("encoding.nc", "import broken;print(broken.Read());")
         for prefix in [b"", b"\xef\xbb\xbf"]:
-            (directory / "broken.nc").write_bytes(
-                prefix + b'// module\r\npublic string Read(){\r\n return "a\xffb";\r\n}')
-            for mode in ["--file", "--check", "--emit-backend"]:
-                result = run(entry, mode=mode)
-                diagnostic = result.stdout + result.stderr
-                assert result.returncode != 0 and "broken.nc:3:11:" in diagnostic, diagnostic
-                assert diagnostic.count("broken.nc") == 1 and "invalid UTF-8" in diagnostic, diagnostic
-                assert "UTF-16" not in diagnostic, diagnostic
-                checks += 1
+            for invalid, reason in [(b"\xff", "invalid UTF-8"), (b"\0", "NUL character is not allowed in source")]:
+                (directory / "broken.nc").write_bytes(
+                    prefix + b'// module\r\npublic string Read(){\r\n return "a' + invalid + b'b";\r\n}')
+                for mode in ["--file", "--check", "--emit-backend"]:
+                    result = run(entry, mode=mode)
+                    diagnostic = result.stdout + result.stderr
+                    assert result.returncode != 0 and "broken.nc:3:11:" in diagnostic, diagnostic
+                    assert diagnostic.count("broken.nc") == 1 and reason in diagnostic, diagnostic
+                    assert "UTF-16" not in diagnostic, diagnostic
+                    checks += 1
+
+        comment = write("comment.nc", "int x=1; // a\0 x=2;\nprint(x);")
+        for mode in ["--file", "--check", "--emit-backend"]:
+            result = run(comment, mode=mode)
+            assert result.returncode != 0 and not result.stdout, result
+            assert "comment.nc:1:14: NUL character is not allowed in source" in result.stderr, result
+            checks += 1
 
         write("state.nc", "public int value=1;value+=1;")
         second_name = "STATE" if os.name == "nt" else "state"

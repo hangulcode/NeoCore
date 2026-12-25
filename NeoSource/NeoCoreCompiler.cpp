@@ -31,7 +31,7 @@ namespace NeoCore
 {
 const char* ScriptEncodingError(const std::string& source, int& line, int& column)
 {
-    const std::size_t invalid = NeoScript::ValidUTF8Prefix(source);
+    const std::size_t invalid = NeoScript::ValidUTF8Prefix(source, true);
     if (invalid == source.size()) return nullptr;
 
     // 실패한 파일만 다시 훑는다. 열은 다른 프런트엔드 진단처럼 BOM을 제외한 1부터의 바이트 위치다.
@@ -45,6 +45,7 @@ const char* ScriptEncodingError(const std::string& source, int& line, int& colum
         start = i + 1;
     }
     column = static_cast<int>(invalid - start + 1);
+    if (source[invalid] == '\0') return "NUL character is not allowed in source";
     return "invalid UTF-8 in source. Save the file as UTF-8 with or without a BOM.";
 }
 
@@ -488,7 +489,7 @@ static std::string DefineLiteral(const CompileDefine& define)
         }
         break;
     case CompileDefineKind::String:
-        valid = tokens.size() == 1 && tokens[0].kind == TokenKind::String && define.text.find('\0') == std::string::npos;
+        valid = tokens.size() == 1 && tokens[0].kind == TokenKind::String;
         if (valid)
         {
             const std::string& text = tokens[0].text;

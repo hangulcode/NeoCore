@@ -7,7 +7,9 @@ and [API.md](API.md) for the current library surface.
 
 Save every `.nc` file as [UTF-8](StaticTyping.md#source-encoding). A leading
 UTF-8 BOM is optional. If a comment was pasted from a file in a different
-encoding, convert that file before copying its text.
+encoding, convert that file before copying its text. A NUL byte (`0x00`)
+stops compilation even inside a comment or string. If the editor shows no
+character at the reported position, check the file in a hex viewer.
 
 ## Declarations and functions
 

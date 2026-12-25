@@ -273,7 +273,9 @@ definitions and explicitly rebuild their programs.
 ## Modules, HTTP and serialized programs
 
 Pass UTF-8 to the source and image compilers, including the source returned
-by a module loader. A leading UTF-8 BOM is optional. On an encoding error,
+by a module loader. A leading UTF-8 BOM is optional. Exclude the terminating
+NUL when passing a source length. A raw NUL anywhere in the supplied bytes
+stops compilation, including in comments. For NUL and malformed UTF-8 errors,
 `Error::sourceName`, `line` and `column` refer to the original input file.
 See [source encoding](StaticTyping.md#source-encoding) for the column rules.
 

@@ -95,15 +95,23 @@ def check_incomplete_return(client, uri):
 
 def check_module_encoding(client, root):
     # 디스크의 모듈만 잘못된 바이트를 가진다. 앞의 한글과 이모지는 UTF-16 세 칸이다.
-    module = root / "encbad.nc"
-    module.write_bytes(b'\xef\xbb\xbf// module\r\npublic string Read(){\r\n return "' +
-                       "\uac00\U0001f680".encode("utf-8") + b'\xff";\r\n}')
-    open_source(client, (root / "encowner.nc").as_uri(), "import encbad; print(encbad.Read());")
-    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
-                          m["params"]["uri"].lower() == module.as_uri().lower() and m["params"]["diagnostics"])
+    for name, invalid, reason in [("encbad", b"\xff", "invalid UTF-8"), ("encnul", b"\0", "NUL character")]:
+        module = root / (name + ".nc")
+        module.write_bytes(b'\xef\xbb\xbf// module\r\npublic string Read(){\r\n return "' +
+                           "\uac00\U0001f680".encode("utf-8") + invalid + b'";\r\n}')
+        open_source(client, (root / (name + "owner.nc")).as_uri(), f"import {name}; print({name}.Read());")
+        message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and
+                              m["params"]["uri"].lower() == module.as_uri().lower() and m["params"]["diagnostics"])
+        errors = message["params"]["diagnostics"]
+        assert len(errors) == 1 and reason in errors[0]["message"], errors
+        assert errors[0]["range"]["start"] == {"line": 2, "character": 12}, errors
+
+    uri = (root / "commentnul.nc").as_uri()
+    open_source(client, uri, "int x=1; // a\0 x=2;\nprint(x);")
+    message = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)
     errors = message["params"]["diagnostics"]
-    assert len(errors) == 1 and "invalid UTF-8" in errors[0]["message"], errors
-    assert errors[0]["range"]["start"] == {"line": 2, "character": 12}, errors
+    assert len(errors) == 1 and "NUL character" in errors[0]["message"], errors
+    assert errors[0]["range"]["start"] == {"line": 0, "character": 13}, errors
 
 
 def check_unicode_escapes(client, uri):

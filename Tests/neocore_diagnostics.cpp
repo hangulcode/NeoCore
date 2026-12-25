@@ -42,11 +42,11 @@ void SourceEncoding()
     const std::string bom = "\xEF\xBB\xBF";
     const std::string bad(1, char(0xFF));
     const std::string file = "encoding.nc";
-    const auto reject = [&](const std::string& source, int line, int column, const std::string& label) {
+    const auto checkError = [&](const std::string& source, int line, int column, const std::string& label, const char* reason) {
         StaticCompileResult checked;
         Check(!CompileStaticSource(source, checked) && checked.diagnostics.size() == 1 &&
             checked.errorLine == line && checked.errorColumn == column &&
-            checked.errorMessage.find("invalid UTF-8") != std::string::npos, "encoding location: " + label);
+            checked.errorMessage.find(reason) != std::string::npos, "encoding location: " + label);
         CompareDiagnostics("encoding in both frontend modes: " + label, source, 1);
         Error error;
         Check(!Program::Compile(source, error, file) && error.sourceName == file &&
@@ -56,6 +56,9 @@ void SourceEncoding()
         Check(!Program::CompileImage(source, image, error, file, true) && image.empty() &&
             error.sourceName == file && error.line == line && error.column == column &&
             error.message == checked.errorMessage, "encoding in image: " + label);
+    };
+    const auto reject = [&](const std::string& source, int line, int column, const std::string& label) {
+        checkError(source, line, column, label, "invalid UTF-8");
     };
     reject(bom + "// " + bad, 1, 4, "BOM and line comment");
     reject("/*\r\nx\r  " + bad + "*/", 3, 3, "block comment with mixed newlines");
@@ -71,6 +74,16 @@ void SourceEncoding()
     reject("//\x80", 1, 3, "stray continuation");
     reject(std::string("\xFF\xFEx\0", 4), 1, 1, "UTF-16 LE");
     reject(std::string("\xFE\xFF\0x", 4), 1, 1, "UTF-16 BE");
+    const std::string nul(1, '\0');
+    const char* nulError = "NUL character is not allowed in source";
+    checkError(nul, 1, 1, "first byte", nulError);
+    checkError(bom + "int x=1; // a" + nul + " x=2;\nprint(x);", 1, 14, "code after NUL in comment", nulError);
+    checkError("/*\r\nx\r  " + nul + "*/", 3, 3, "NUL in block comment", nulError);
+    checkError("string g() { return \"a" + nul + "b\"; }", 1, 23, "NUL in unused function", nulError);
+    checkError("print(\"a" + nul + "b\");", 1, 9, "NUL in string", nulError);
+    checkError("print(1);" + nul, 1, 10, "trailing NUL", nulError);
+    checkError(bom + "// \xEA\xB0\x80" + nul + bad, 1, 7, "NUL before malformed UTF-8", nulError);
+    reject("// " + bad + nul, 1, 4, "malformed UTF-8 before NUL");
     for (bool withBom : {false, true})
     {
         const std::string text = "\xEA\xB0\x80\xF0\x9F\x9A\x80";
@@ -87,6 +100,9 @@ void SourceEncoding()
     Error error;
     Check(!Program::Compile("export string Read(){return TEXT;}", error, file, false, options) &&
         error.message.find("invalid UTF-8") != std::string::npos, "reject invalid UTF-8 in define text");
+    options.defines[0].text = "\"a" + nul + "b\"";
+    Check(!Program::Compile("export string Read(){return TEXT;}", error, file, false, options) &&
+        error.message.find(nulError) != std::string::npos, "reject NUL in define text");
 }
 
 void CollectionDiagnostics()
