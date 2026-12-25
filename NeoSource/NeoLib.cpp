@@ -1687,13 +1687,8 @@ struct neo_libs
 		pN->ReturnValue(pN->m_sRand.rnd());
 		return true;
 	}
-	// 실수를 왕복 가능한 문자열로 만든다.
-	//
-	// 보통의 문자열 변환(".." 연결 포함)은 "%g" 라 유효숫자 6자리에서 잘린다. 화면과 로그에는
-	// 그게 읽기 좋지만, 데이터 파일로 내보내면 원래 값을 되찾을 수 없다. double 은 17자리를
-	// 적어야 정확히 왕복하므로 여기서는 "%.17g" 를 쓴다.
-	//
-	// 유한한 값은 필요할 때만 지수 표기로 넘어간다. NaN과 무한대는 JSON 숫자가 아니다.
+	// 기본 출력은 유효숫자 6자리라서 저장 후 다시 읽을 때 값이 달라질 수 있다.
+	// math.tostr는 같은 정수 변환기를 17자리로 사용해 유한한 double의 왕복에 필요한 정밀도를 확보한다.
 	static bool	Math_ToStr(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 1);

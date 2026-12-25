@@ -686,6 +686,12 @@ The frontend checks `print` and explicit scalar conversions. Each conversion
 takes one argument. `int(value)` and `float(value)` accept numbers, bools and
 strings. `int(value)` also accepts enums. `string(value)` accepts all of these
 and formats `null` as `"null"`. Use `int(value)` to convert a float to an integer.
+`print`, `string(value)` and `..` format floats with up to six significant digits
+and a decimal point (`.`). After rounding, decimal exponents outside -4 through 5
+use scientific notation. `math.tostr` uses up to 17 significant digits for
+serialization. These [formats](API.md#mathematics-and-vectors) round to nearest
+with ties to even, independently of the host locale and thread rounding mode.
+
 A string argument must be a complete decimal number: `int(text)` takes a signed
 integer in the 64-bit range and `float(text)` a finite decimal with an optional
 fraction and exponent. Any other text, including surrounding whitespace, a

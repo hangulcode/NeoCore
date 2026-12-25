@@ -206,6 +206,14 @@ a statement `s = s .. a .. b ...` whose links are consecutive instructions and w
 right operands are not `s` so that every link writes `s` directly; the intermediate
 temporaries disappear and long accumulations no longer copy the growing string.
 
+Float operands use the same [formatter](../NeoSource/NeoNumberFormat.h) as
+`print`, `string(value)` and the debugger. It decomposes binary64 into an
+integer significand and a power of two. Integer scaling retains a rounding
+digit and tracks any nonzero discarded remainder. This gives one ties-to-even
+rounding step before choosing fixed or scientific notation. The formatter
+uses bounded stack buffers, with six significant digits for display and
+17 for `math.tostr`. Neither output path queries or changes the host locale.
+
 When the destination and left operand are strings and the right operand is
 an integer, the loader sets sub-operation 1 in the low four bits of the
 executable `STR_ADD`. That path reads the payloads directly and formats the

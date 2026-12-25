@@ -51,6 +51,11 @@ Conditions require bools.
 | `string(value)` | `int`, `float`, `bool`, `string`, enum, `null` | `string(true)` returns `"true"` |
 | `E(code)` for a declared enum `E` | `int` | `int(E(999))` returns `999` |
 
+For floats, `print`, `string(value)` and `..` use up to **six significant digits**
+and a decimal point (`.`) in every locale. For example, `string(1234567.0)`
+returns `"1.23457e+06"`. See [number formatting](#mathematics-and-vectors)
+for exponent rules and exact serialization.
+
 `int(text)` and `float(text)` read the whole string and stop with a runtime
 error when it does not match the grammar below. A null string is also an error.
 
@@ -228,7 +233,16 @@ For finite inputs, `math.fract(x)` returns a value in `[0, 1)`. For example,
 rounding can make `print` show `1`, but `f < 1.0` is true and `int(f * 4)`
 is 3 for this result.
 
-Use `string(value)` for display. To save a float and read it back, use
+`print`, `string(value)`, string concatenation and debugger values share one
+float display format. It rounds to six significant digits, drops trailing
+fractional zeros and keeps the sign of `-0`. After rounding, a decimal exponent
+below -4 or at least 6 selects scientific notation. For example, `0.0001`
+displays as `0.0001`, `0.00001` as `1e-05` and `999999.5` as `1e+06`.
+The exponent has a sign and at least two digits. Display and `math.tostr`
+round to nearest with ties to even and always use `.`, regardless of the
+host locale or thread rounding mode.
+
+Display can lose precision. To save a float and read it back, use
 `math.tostr(value)` and `float(text)`. Both use `.` as the decimal separator
 regardless of the host numeric locale. With up to 17 significant digits, finite
 binary64 values round-trip exactly, including negative zero. For example,

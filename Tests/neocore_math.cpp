@@ -1,4 +1,5 @@
 ﻿#include "NeoCore.h"
+#include "NeoCoreDebugger.h"
 #include "NeoNumberFormat.h"
 
 #include <cfenv>
@@ -433,6 +434,87 @@ void Rejected()
     }
 }
 
+// 호출자가 선택한 숫자 로케일에서 직접 컴파일한 프로그램과 디버그 이미지를 각각 실행한다.
+// 소수점이 바뀌면 문자열 비교와 float 재변환도 달라지므로 출력, 비교, 변환을 모두 확인한다.
+// 디버거에서는 예외 직후 보존한 인자와 배열 원소, 벡터 성분에 같은 표기가 쓰이는지 확인한다.
+void CheckDisplayLocale()
+{
+    using namespace NeoCore;
+    Error error;
+    auto runtime = Runtime::Create(error);
+    if (!runtime) { Check(false, error.message); return; }
+    const std::string source =
+        "export string Show(float x){print(x);return string(x)..\"|\"..x;}\n"
+        "export bool Read(float x){return string(x)==\"0.5\" && float(\"\"..x)==x;}\n"
+        "export void Inspect(float x){array<float> a=array<float>(1,x); Vector2 v=Vector2(x,2.5);"
+        "int z=0;print(1/z);}\n";
+    std::vector<std::uint8_t> bytes;
+    Check(runtime->CompileImage(source, bytes, error, "display.nc", true), "display image: " + error.message);
+    for (bool image : {false, true})
+    {
+        auto program = image ? runtime->LoadImage(bytes, error) : runtime->Compile(source, error, "display.nc", false);
+        Check(bool(program), "display program: " + error.message);
+        if (!program) continue;
+        SetLogHandler(CapturePrint, nullptr);
+        printed.clear();
+        const auto result = program->Call("Show", {Scalar::Float(1234567.25)});
+        SetLogHandler(nullptr, nullptr);
+        Check(printed == "1.23457e+06" && result.ok() && result.value.kind() == Scalar::Kind::String &&
+            result.value.asString() == "1.23457e+06|1.23457e+06", "print, string and concatenation use a dot: " + printed);
+        const auto read = program->Call("Read", {Scalar::Float(0.5)});
+        Check(read.ok() && read.value.kind() == Scalar::Kind::Bool && read.value.asBool(),
+            "display text compares and parses in every locale");
+        if (!image) continue;
+        auto instance = program->CreateInstance(error);
+        auto* debugger = runtime->GetDebugger();
+        if (!instance || !debugger || !debugger->Attach(*instance, error)) { Check(false, "attach display debugger"); continue; }
+        const auto fault = instance->Call("Inspect", {Scalar::Float(0.5)});
+        std::vector<DebugStackFrame> frames;
+        std::vector<DebugVariable> vars;
+        Check(!fault.ok() && debugger->GetStackTrace(*instance, frames) && !frames.empty() &&
+            debugger->GetFrameVariables(*instance, frames[0].frameId, vars), "inspect float variables");
+        bool scalar = false, array = false, vector = false;
+        for (const auto& var : vars)
+        {
+            if (var.name == "x") scalar = var.value == "0.5";
+            if (var.name == "a") array = var.children.size() == 1 && var.children[0].value == "0.5";
+            if (var.name == "v") vector = var.value == "(0.5, 2.5)";
+        }
+        Check(scalar && array && vector, "debugger uses a dot for floats, array elements and vectors");
+    }
+}
+
+// 호스트의 반올림 모드를 바꿔도 표시와 저장 결과는 같아야 한다. 정확히 절반인 값과
+// 그 양옆의 binary64 값으로 짝수 반올림을 구별하고, 올림으로 지수 표기가 바뀌는 경계도 검사한다.
+void SignificantDigits()
+{
+    const struct Case { double value; const char* text; } cases[] = {
+        {0.0, "0"}, {-0.0, "-0"}, {0.1, "0.1"}, {-12.375, "-12.375"},
+        {0.0001, "0.0001"}, {0.00001, "1e-05"}, {0.00009999999, "0.0001"},
+        {123456.5, "123456"}, {123457.5, "123458"}, {999999.5, "1e+06"},
+        {std::nextafter(123456.5, 0.0), "123456"}, {std::nextafter(123456.5, 1e6), "123457"},
+        {99999.96, "100000"}, {1234567.25, "1.23457e+06"}, {1.25e-100, "1.25e-100"},
+        {(std::numeric_limits<double>::denorm_min)(), "4.94066e-324"},
+        {(std::numeric_limits<double>::min)(), "2.22507e-308"},
+        {-(std::numeric_limits<double>::max)(), "-1.79769e+308"}
+    };
+    const int saved = std::fegetround();
+    for (int mode : {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO})
+    {
+        if (std::fesetround(mode) != 0) continue;
+        char text[64];
+        for (const auto& sample : cases)
+        {
+            NeoScript::FormatDisplayNumber(sample.value, text);
+            Check(std::strcmp(text, sample.text) == 0, std::string("display expected ") + sample.text + ", got " + text);
+        }
+        NeoScript::FormatRoundTripNumber(0.1, text);
+        Check(std::strcmp(text, "0.10000000000000001") == 0, "17 digits ignore the host rounding mode");
+        Check(std::fegetround() == mode, "formatting leaves the host rounding mode unchanged");
+    }
+    if (saved != -1) std::fesetround(saved);
+}
+
 void NumberTextRoundTrips()
 {
     using NeoCore::Scalar;
@@ -462,6 +544,8 @@ void NumberTextRoundTrips()
     for (const auto& writer : locales)
     {
         Check(std::setlocale(LC_NUMERIC, writer.c_str()) != nullptr, "select writer locale " + writer);
+        CheckDisplayLocale();
+        SignificantDigits();
         std::vector<std::string> saved;
         for (double value : values)
         {
@@ -558,6 +642,13 @@ void FixedFormatting()
         std::string expected(reference);
         if (expected[0] == '-' && expected.find_first_of("123456789") == std::string::npos) expected.erase(0, 1);
         Check(NeoScript::FormatFixedNumber(value, decimals, actual) && actual == expected, "fixed agrees with nearest CRT formatting");
+        char general[64];
+        std::snprintf(reference, sizeof(reference), "%.6g", value);
+        NeoScript::FormatDisplayNumber(value, general);
+        Check(std::strcmp(reference, general) == 0, "display agrees with nearest C locale formatting");
+        std::snprintf(reference, sizeof(reference), "%.17g", value);
+        NeoScript::FormatRoundTripNumber(value, general);
+        Check(std::strcmp(reference, general) == 0, "round-trip text agrees with nearest C locale formatting");
     }
     char text[NeoScript::FixedNumberBufferSize];
     const double maximum = (std::numeric_limits<double>::max)();
