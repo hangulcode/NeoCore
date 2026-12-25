@@ -42,6 +42,10 @@ optional imported function results still work.
   `signature.parameters` and the zero-based `activeParameter`. An empty
   signature name means there is no known call. In `m.try_get("id", ` the
   active parameter is 1 and its label is `out int value`.
+- A comma inside a lambda return type does not advance the enclosing
+  call's active parameter. In `Apply(fn()->map<int,int>{return {0:7};}, `
+  the active parameter is `1`. Nested types such as `list<map<int,int>>`
+  follow the same rule, even while the call is incomplete.
 - Signature help also covers `array<T>`, `array32<T>` and `set<T>` constructors.
   For example, at `array<float>(16, ` the active label is `float fill = 0.0`.
   A set accepts an optional `list<T>` initializer. Closing a nested constructor

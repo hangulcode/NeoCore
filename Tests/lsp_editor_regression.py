@@ -207,6 +207,19 @@ print(Apply(fn()->list<int>{return [7];}, 0));
         result = at(client, uri, "signatureHelp", source, marker, word)
         assert result and result["activeParameter"] == 1 and label in result["signatures"][0]["label"], (marker, result)
 
+    # 반환 타입의 쉼표가 여러 개여도 다음 인자는 index이고 마지막 인자는 extra다.
+    for result_type, value in (("map<int,int>", "{0:7}"), ("list<map<int,int>>", "[{0:7}]"),
+                               ("map<int,map<int,int>>", "{0:{1:7}}")):
+        decl = f"int Apply(fn()->{result_type} cb,int index,int extra){{cb();return index+extra;}}\n"
+        call = decl + f"print(Apply(fn()->{result_type}{{return {value};}}"
+        for before, rest, expected in ((call + ", ", "0, 2));", 1), (call + ", 0, ", "2));", 2)):
+            for tail in ("", "));", rest):
+                source = before + tail
+                change_source(client, uri, source)
+                result = at_offset(client, uri, "signatureHelp", source, len(before))
+                assert result and result["activeParameter"] == expected, (source, result)
+                assert result["signatures"][0]["label"].startswith("int Apply("), result
+
 
 def check_reserved_names(client, uri):
     words = ("is", "as", "out")

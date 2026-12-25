@@ -192,6 +192,41 @@ static void FunctionValueReceivers()
         !Detail(c, "trim").empty(), "forward function values");
 }
 
+static void LambdaReturnSignatures()
+{
+    // 람다의 반환 타입과 본문에 있는 쉼표는 바깥 호출의 인자를 구분하지 않는다.
+    for (const auto& test : std::vector<std::pair<std::string, std::string>>{
+        {"map<int,int>", "{0:7,1:8}"}, {"list<map<int,int>>", "[{0:7}]"},
+        {"map<int,map<int,int>>", "{0:{1:7}}"}, {"map<int, map<int, int> >", "{0:{1:7}}"},
+        {"list<int>", "[7,8]"}})
+    {
+        const auto decl = "int Apply(fn()->" + test.first + " cb,int index,int extra){cb();return index+extra;}\n";
+        const auto prefix = decl + "print(Apply(fn()->" + test.first + "{return " + test.second + ";}";
+        const auto source = prefix + ", 1, 2));";
+        StaticCompileResult compiled;
+        Check(CompileStaticSource(source, compiled), "valid lambda: " + test.first);
+        StaticEditorDocument doc;
+        doc.Open(source, 1);
+        for (int arg = 0; arg < 3; ++arg)
+        {
+            const auto offset = prefix.size() + (arg == 0 ? 0 : arg == 1 ? 2 : 5);
+            StaticEditorContext c;
+            Check(doc.Analyze(offset, true, c) && c.signature.name == "Apply" && c.activeParameter == arg,
+                "lambda return type: " + test.first + " argument " + std::to_string(arg));
+            const auto partial = Query(source.substr(0, offset), true);
+            Check(partial.signature.name == "Apply" && partial.activeParameter == arg,
+                "unfinished call: " + test.first + " argument " + std::to_string(arg));
+        }
+    }
+    const std::string call = "int Apply(fn()->map<int,int> cb,int i){return cb()[i];} Apply(";
+    const auto partial = Query(call + "fn()->map<int,", true);
+    Check(partial.signature.name == "Apply" && partial.activeParameter == 0, "unfinished lambda return type");
+    const auto comparison = Query("void Use(bool a,int b,int c){} int n=3; Use(n < 4, n >> 1, ", true);
+    Check(comparison.signature.name == "Use" && comparison.activeParameter == 2, "comparison and shift");
+    const auto nested = Query("import system;" + call + "fn()->map<int,int>{return system.jsonDecode<map<int,int>>(", true);
+    Check(nested.signature.name == "jsonDecode" && nested.activeParameter == 0, "generic call inside lambda");
+}
+
 static void CollectionConstructors()
 {
     Check(Query("array32<float> a; a.copy_from(", true).signature.parameters ==
@@ -630,7 +665,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); UnresolvedMembers(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

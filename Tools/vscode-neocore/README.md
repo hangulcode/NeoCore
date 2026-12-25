@@ -70,6 +70,9 @@ schema. This does not configure DAP execution. See
   that depends on another module's alias requires a direct import of that
   module in the caller.
   Signature help uses the declared parameter types of a function variable.
+  When you pass a lambda directly, the comma in a return type such as
+  `map<int,int>` stays inside the type. In `Apply(fn()->map<int,int>{return {0:7};}, `
+  the editor highlights the second parameter of `Apply`.
   Completion, hover and signature help follow the result of an immediately
   invoked lambda or a call such as `(ready ? First : Second)().trim()`
   when both functions have the same signature and return a string.

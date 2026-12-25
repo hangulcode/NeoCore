@@ -95,12 +95,18 @@ static std::size_t ActiveCall(const std::vector<std::string>& words, int& parame
         else if (word == "[" || word == "{") stack.push_back({word.front(), 0, 0});
         else if (word == "<")
         {
+            // fn()->map<K,V>의 반환 타입과 그 안의 제네릭은 호출이 아니다.
+            // 타입 안의 쉼표가 바깥 호출의 인자 번호를 바꾸지 않도록 별도로 묶는다.
+            if ((i >= 2 && words[i - 2] == "->") || (!stack.empty() && stack.back().kind == '<'))
+            {
+                stack.push_back({'<', 0, 0});
+                continue;
+            }
             const auto* api = i && Identifier(words[i - 1]) ? FindCoreApi(OwnerBefore(words, i - 1), words[i - 1]) : nullptr;
             // 컬렉션 생성자는 API 테이블에 없다. 잘못된 원소 타입도 바깥 함수의 인자 안내를 가린다.
             const bool constructor = i && (i < 2 || words[i - 2] != ".") &&
                 (words[i - 1] == "array" || words[i - 1] == "array32" || words[i - 1] == "set");
             if (constructor || (api && !api->typeParameters.empty())) stack.push_back({'<', i, 0});
-            else if (!stack.empty() && stack.back().kind == '<') stack.push_back({'<', 0, 0});
         }
         else if (word == ">" || word == ">>")
         {
