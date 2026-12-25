@@ -7597,12 +7597,21 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
         }
     }
     const bool r = ParseFunctionBody(ar, funs, vars);
-    if (r)
-        for (const auto& signature : ar.m_coreTypedIR.functions)
-            if (!funs.FindFun(signature.backendName)->_bodyParsed)
-            { SetCompileError(ar, "missing body for typed function '%s'", signature.backendName.c_str()); return false; }
-	if (true == r)
+	if (r)
 	{
+        for (std::size_t i = 0; i < funs._irFunctions.size(); ++i)
+        {
+            const auto& signature = ar.m_coreTypedIR.functions[i];
+            auto* info = funs._irFunctions[i];
+            if (!info->_bodyParsed)
+            { SetCompileError(ar, "missing body for typed function '%s'", signature.backendName.c_str()); return false; }
+            if (signature.internalHelper)
+            {
+                if (info->_funType != FUNT_NORMAL)
+                { SetCompileError(ar, "invalid internal function '%s'", signature.backendName.c_str()); return false; }
+                info->_funType = FUNT_INTERNAL;
+            }
+        }
 		funs._cur->_iCode_Size = funs._cur->_code->Count();
 
         if (ar.m_coreTypedIR.stream) ar.m_coreTypedIR.stream->Finish();

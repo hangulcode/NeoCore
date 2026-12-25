@@ -486,8 +486,12 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving `NOP_ERROR` changes its encoded byte, so update
   the image version when changing the runtime opcode count too.
-  Opcode numbers 21 and 35 remain reserved in 0183. The loader rejects these
+  Opcode numbers 21 and 35 remain reserved in 0184. The loader rejects these
   numbers, executable `NOP_NONE` and the obsolete collection write modifier.
+- Version 0184 adds `FUNT_INTERNAL` for compiler-generated helpers. The function
+  kind still occupies one byte. Only `FUNT_EXPORT` records serialize a public
+  name. Instructions remain eight bytes and keep their opcode numbers. Recompile
+  cached 0183 images from source.
 - Version 0183 adds extended global access, records global types in slot
   order and lets repeated calls share a 16-bit preparation plan index.
   The code length and byte positions use unsigned 32-bit fields. VM call

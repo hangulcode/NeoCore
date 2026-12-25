@@ -1211,7 +1211,7 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180", "0181", "0182" })
+        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180", "0181", "0182", "0183" })
         {
             header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));
@@ -1222,6 +1222,47 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
             if (rejected) runtime.DestroyProgram(rejected);
         }
     }
+}
+
+void FunctionKinds(IRuntime& runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "struct R{int n;};int F(){return 3;}export int Probe(){R r=R(F());"
+        "fn()->int f=fn()->int{return r.n;};return f();}", checked), "function kind frontend");
+    if (!checked.success) return;
+    std::vector<uint8_t> bytes;
+    Check(runtime.CompileToBytecode(Description(checked, debug), bytes).ok(), "function kind image");
+    std::string message;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), bytes.size(), &message);
+    Check(program != nullptr, "function kind load: " + message);
+    if (!program) return;
+    const auto& functions = program->functions;
+    const int probe = program->FindFunction("Probe");
+    Check(program->exportFunctions.size() == 1 && probe > 0 && functions[probe]._funType == FUNT_EXPORT,
+        "only exported functions have public names");
+    int normal = 0, internal = 0, anonymous = 0;
+    for (const auto& fun : functions)
+    {
+        if (fun._funType == FUNT_NORMAL) ++normal;
+        if (fun._funType == FUNT_INTERNAL) ++internal;
+        if (fun._funType == FUNT_ANONYMOUS) ++anonymous;
+    }
+    Check(normal == 2 && functions[0]._funType == FUNT_NORMAL && anonymous == 1 && internal >= 2,
+        "initializer, named function and lambda body stay visible, record and lambda helpers are internal");
+    program->Release();
+
+    // 첫 함수의 id, 코드 위치, 인자 수, 임시 수, 지역 수 바로 다음 한 바이트가 함수 종류다.
+    static_assert(sizeof(FUNCTION_TYPE) == 1, "one-byte function kind");
+    SNeoVMHeader header;
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    const std::size_t kind = sizeof(header) + header._iCodeSize + sizeof(int) + sizeof(u32) + 2 * sizeof(short) + sizeof(int);
+    bytes.at(kind) = FUNT_INTERNAL + 1;
+    Error error;
+    ProgramHandle invalid = runtime.LoadProgram(bytes, &error);
+    Check(!invalid && error.message.find("Invalid function kind") != std::string::npos,
+        "reject unknown function kind: " + error.message);
+    if (invalid) runtime.DestroyProgram(invalid);
 }
 
 void FunctionRanges(IRuntime& runtime, bool debug)
@@ -1275,7 +1316,7 @@ void FunctionRanges(IRuntime& runtime, bool debug)
         reject(fun._endOp - 1, NOP_JMP, 0, 0, "Invalid branch target");
         reject(fun._endOp - 1, NOP_YIELD, 0, 0, "falls through function boundary");
         static_assert(sizeof(SVMOperation) == 8 && NOP_CALL == 22 && NOP_I64_ARITH == 36 && NOP_ERROR == 164,
-            "keep the 0183 instruction layout and opcode numbers");
+            "keep the 0184 instruction layout and opcode numbers");
         for (OperationCode retired : {OperationCode(21), OperationCode(35), OperationCode(NOP_NONE)})
             reject(fun._entryOp, retired, 0, 0, "Invalid saved instruction opcode");
         reject(fun._entryOp, NOP_CLT_MOV, 0, NEOS_OP_MODIFIER, "Invalid collection write flags");
@@ -1841,6 +1882,7 @@ int main()
         DiscardedWrites(*runtime, debug);
         DirectDestinationStructure(*runtime, debug);
         EmptyLoopStructure(*runtime, debug);
+        FunctionKinds(*runtime, debug);
         FunctionRanges(*runtime, debug);
         CompactFrameStructure(*runtime, debug);
         CaptureWriteLayout(*runtime, debug);

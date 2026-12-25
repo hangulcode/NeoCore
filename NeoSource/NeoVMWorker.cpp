@@ -424,11 +424,8 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 		used += sizeof(kCutMarker) - 1;
 	};
 
-	auto appendFrame = [&](int opIndex, int stackBase) -> bool
+	auto appendFrame = [&](int opIndex, int functionId, int stackBase) -> bool
 	{
-		// 보이지 않는 도우미 프레임은 자리가 없어도 생략으로 치지 않는다.
-		const int functionId = _pProgram->FunctionIndexAt(opIndex);
-		if (IsGeneratedHelperOp(opIndex, functionId)) return true;
 		if (used >= sizeof(trace) - sizeof("\n  #")) { appendCut(); return false; }
 		// 남은 공간 안에서만 한 줄을 조립한다. 끝까지 못 쓰면 앞서 완성된 줄을 그대로 남긴다.
 		char* frame = trace + used;
@@ -480,49 +477,38 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 
 	if (currentOpIndex < 0)
 		currentOpIndex = 0;
-	if (!appendFrame(currentOpIndex, _iSP_Vars) || m_pCallStack == nullptr)
-		return;
+	const int currentId = _pProgram->FunctionIndexAt(currentOpIndex);
+	if (!IsHiddenErrorFrame(currentOpIndex, currentId) && !appendFrame(currentOpIndex, currentId, _iSP_Vars)) return;
+	if (!m_pCallStack) return;
 
-	const int callFrameCount = (int)m_pCallStack->size();
-	const int totalFrameCount = callFrameCount + 1; // 현재 실행 프레임 포함
-	const int headCallFrameCount = kHeadFrames - 1;
-	if (totalFrameCount <= kMaxFrames)
+	// 도우미를 뺀 뒤 앞쪽은 바로 출력하고, 뒤쪽은 마지막 32개 호출의 인덱스만 남긴다.
+	int count = visibleFrame;
+	int tail[kTailFrames];
+	for (int i = (int)m_pCallStack->size() - 1; i >= 0; --i)
 	{
-		for (int i = callFrameCount - 1; i >= 0; --i)
+		const SCallStack& cs = (*m_pCallStack)[i];
+		const int op = cs.ReturnOpIndex() - 1;
+		if (IsHiddenErrorFrame(op, cs._functionIndex)) continue;
+		if (count < kHeadFrames)
 		{
-			SCallStack& cs = (*m_pCallStack)[i];
-			int opIndex = cs.ReturnOpIndex();
-			if (opIndex > 0)
-				--opIndex;
-			if (!appendFrame(opIndex, cs._iSP_Vars)) return;
+			if (!appendFrame(op, cs._functionIndex, cs._iSP_Vars)) return;
 		}
-		return;
+		else tail[(count - kHeadFrames) % kTailFrames] = i;
+		++count;
 	}
 
-	for (int i = callFrameCount - 1; i >= callFrameCount - headCallFrameCount; --i)
+	if (count > kMaxFrames)
 	{
-		SCallStack& cs = (*m_pCallStack)[i];
-		int opIndex = cs.ReturnOpIndex();
-		if (opIndex > 0)
-			--opIndex;
-		if (!appendFrame(opIndex, cs._iSP_Vars)) return;
+		const size_t remaining = sizeof(trace) - used;
+		const int length = std::snprintf(trace + used, remaining, "\n  ... %d frames omitted", count - kMaxFrames);
+		if (length < 0 || static_cast<size_t>(length) >= remaining) { trace[used] = '\0'; appendCut(); return; }
+		used += static_cast<size_t>(length);
 	}
-
-	const int omitted = totalFrameCount - kMaxFrames;
-	const size_t remaining = sizeof(trace) - used;
-	const int length = std::snprintf(trace + used, remaining, "\n  ... %d frames omitted", omitted);
-	if (length < 0 || static_cast<size_t>(length) >= remaining) { trace[used] = '\0'; appendCut(); return; }
-	used += static_cast<size_t>(length);
-
-	for (int i = kTailFrames - 1; i >= 0; --i)
+	for (int i = (std::max)(kHeadFrames, count - kTailFrames); i < count; ++i)
 	{
-		SCallStack& cs = (*m_pCallStack)[i];
-		int opIndex = cs.ReturnOpIndex();
-		if (opIndex > 0)
-			--opIndex;
-		if (!appendFrame(opIndex, cs._iSP_Vars)) return;
+		const SCallStack& cs = (*m_pCallStack)[tail[(i - kHeadFrames) % kTailFrames]];
+		if (!appendFrame(cs.ReturnOpIndex() - 1, cs._functionIndex, cs._iSP_Vars)) return;
 	}
-	return;
 }
 bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
 {
@@ -658,7 +644,6 @@ void CNeoVMWorker::CaptureErrorStack()
         m_iLastErrorOPIndex < static_cast<int>(DebugData().size());
     const int callers = m_pCallStack ? static_cast<int>(m_pCallStack->size()) : 0;
     auto append = [&](int opIndex, int functionId, int stackBase) {
-        if (IsGeneratedHelperOp(opIndex, functionId)) return;
         NeoDebugStackFrame frame;
         frame.frameId = static_cast<int>(m_lastErrorFrames.size());
         frame.functionId = functionId;
@@ -693,6 +678,12 @@ void CNeoVMWorker::CaptureErrorStack()
         if (caller._window == _iSP_Vars) currentBase = caller._iSP_Vars;
     }
     frames[currentBase] = std::make_pair(m_iLastErrorOPIndex, _functionIndex);
+    // 중첩 호출의 중복 슬롯을 정리한 뒤 사용자 프레임만 64개 제한에 포함한다.
+    for (auto it = frames.begin(); it != frames.end(); )
+    {
+        if (IsHiddenErrorFrame(it->second.first, it->second.second)) it = frames.erase(it);
+        else ++it;
+    }
     std::size_t remaining = frames.size();
     for (auto it = frames.rbegin(); it != frames.rend(); ++it) {
         --remaining;
@@ -743,7 +734,15 @@ bool CNeoVMWorker::TryReportNullCollectionOperand(bool right)
 	return true;
 }
 
-bool CNeoVMWorker::IsGeneratedHelperOp(int opIndex, int functionId) const
+bool CNeoVMWorker::IsHiddenErrorFrame(int opIndex, int functionId) const
+{
+	if (functionId >= 0 && functionId < (int)Functions().size() && Functions()[functionId]._funType == FUNT_INTERNAL)
+		return true;
+	return opIndex >= 0 && opIndex < (int)DebugData().size() && DebugData()[opIndex]._lineseq == 0;
+}
+
+// 속성 쓰기 도우미는 호출 스택에서 숨겨도 실제 실패 명령과 그 명령에 매핑된 소스 줄을 유지한다.
+bool CNeoVMWorker::IsSyntheticLocation(int opIndex, int functionId) const
 {
 	if (!_pProgram || opIndex < 0) return false;
 	if (opIndex < (int)DebugData().size()) return DebugData()[opIndex]._lineseq == 0;
@@ -751,12 +750,12 @@ bool CNeoVMWorker::IsGeneratedHelperOp(int opIndex, int functionId) const
 }
 int CNeoVMWorker::UserErrorOpIndex(int opIndex) const
 {
-	if (!IsGeneratedHelperOp(opIndex, _functionIndex) || m_pCallStack == nullptr) return opIndex;
+	if (!IsSyntheticLocation(opIndex, _functionIndex) || m_pCallStack == nullptr) return opIndex;
 	for (int i = (int)m_pCallStack->size() - 1; i >= 0; --i)
 	{
 		const SCallStack& frame = (*m_pCallStack)[i];
 		const int caller = frame.ReturnOpIndex() - 1;
-		if (caller >= 0 && !IsGeneratedHelperOp(caller, frame._functionIndex)) return caller;
+		if (caller >= 0 && !IsSyntheticLocation(caller, frame._functionIndex)) return caller;
 	}
 	return opIndex;
 }

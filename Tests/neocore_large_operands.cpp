@@ -247,9 +247,9 @@ void ReturnOffset(std::uint32_t extra)
             offset += extra;
             std::memcpy(data.bytecode.data() + field, &offset, sizeof(offset));
         }
-        if (kind == FUNT_EXPORT) caller = offset;
-        if (kind != FUNT_NORMAL && kind != FUNT_ANONYMOUS)
+        if (kind == FUNT_EXPORT)
         {
+            caller = offset;
             short length;
             table >> length;
             table += length;

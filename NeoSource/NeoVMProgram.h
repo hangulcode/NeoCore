@@ -55,6 +55,7 @@ enum FUNCTION_TYPE : u8
 	FUNT_NORMAL = 0,
 	FUNT_EXPORT,
 	FUNT_ANONYMOUS,
+	FUNT_INTERNAL, // 컴파일러가 생성한 도우미. 사용자 람다 본문은 FUNT_ANONYMOUS다.
 };
 
 // 컴파일러가 정한 저장 계약. typeId는 정확한 언어 타입, kind는 실행 시 저장·정리 방식이다.

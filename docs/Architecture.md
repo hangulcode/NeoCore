@@ -13,7 +13,7 @@ overview was first written against the `dev` branch on 2026-11-08. The styled
 | VM slot (`VarInfo`) | 8 bytes, untagged |
 | Instruction (`SVMOperation`) | 8 bytes, one-byte opcode |
 | Boundary view (`ValueRef`) | two pointers |
-| Image version (`NEO_VER`) | `0183` |
+| Image version (`NEO_VER`) | `0184` |
 
 Contents: [Pipeline](#1-pipeline) · [Typed front end](#2-typed-front-end) ·
 [Lowering and export](#3-lowering-storage-inference-and-export) ·
@@ -102,7 +102,7 @@ and `NOP_RT_TO_FOR`.*
 
 ## 4. Image format and loader
 
-The loader requires container version 7 and backend bytecode `0183`
+The loader requires container version 7 and backend bytecode `0184`
 (`NEO_VER` in `NeoConfig.h`). Recompile all earlier images from source.
 `CompileImage` creates the container from source. An executable program
 retains no serialized copy. A 32-bit unsigned length covers the entire

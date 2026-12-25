@@ -133,6 +133,7 @@ struct IRFunction
 {
     std::string backendName;
     TypeId returnType = InvalidType;
+    bool internalHelper = false;
     std::vector<TypeId> parameterTypes;
 };
 

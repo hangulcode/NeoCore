@@ -95,9 +95,9 @@ and some aggregate operations still use ordered transitional paths, so the typed
 finished; see the [status and roadmap](docs/StaticTyping.md) and
 [typed storage](docs/TypedStorage.md).
 
-NeoCore requires program image container version 7 and backend bytecode `0183`.
+NeoCore requires program image container version 7 and backend bytecode `0184`.
 Recompile cached images and bundled assets from source, including version 7
-containers with `0182` bytecode. The loader also rejects dynamic NeoScript images.
+containers with `0183` bytecode. The loader also rejects dynamic NeoScript images.
 Rebuild C++ hosts against matching headers. NeoScript C#/C hosts must migrate
 to the separate NeoCore C ABI.
 

@@ -15,9 +15,16 @@ value suites cover the individual contracts in more detail.
 `Result.error.stackTrace` owns an innermost-first snapshot captured at the first
 failure, before native callbacks restore frames or execution unwinds. Each entry
 contains the function name, source name, line, column, function ID and instruction
-index. Script frames across synchronous host reentry are preserved. Generated
-property helper frames with hidden debug locations are omitted. Module names and
-lines are translated back to their source files, including after image reload.
+index. Script frames across synchronous host reentry are preserved. The snapshot
+and VM log exclude compiler-generated helper functions (`FUNT_INTERNAL`) with
+or without debug information. These include host property writes, Headless
+binding wrappers, struct and collection helpers, enum conversions and lambda
+factories. User-written lambda bodies remain visible.
+
+For a failed host property write, the error retains the failing instruction
+and its source mapping, even when the innermost visible frame is the caller.
+Module names and lines are translated back to their source files, including
+after image reload.
 The formatted error message can contain up to 1,023 UTF-8 bytes, including the
 reason, instruction location and stack. It keeps the innermost frame (where the
 error occurred) whenever that whole line fits. If there is room, it also shows
@@ -42,8 +49,9 @@ Compile with `debug=true` (CLI `--debug`) for source locations and private funct
 names. Without metadata, unavailable locations are zero/empty and some names are
 `function#ID`; do not interpret these as source lines. Runtime columns are currently
 unavailable (zero); compiler diagnostics retain their existing token columns.
-The snapshot contains at most 64 frames; deep stacks retain their inner and outer
-ends and set `stackTruncated`. OOM reporting remains best effort.
+The 64-frame limit applies after hidden frames are removed. Longer stacks keep
+the 32 innermost and 32 outermost visible frames and set `stackTruncated`.
+OOM reporting remains best effort.
 
 The original error remains first-wins across a failed host callback. A later
 independent call starts a fresh error snapshot. Returned snapshots remain valid

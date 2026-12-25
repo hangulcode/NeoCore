@@ -310,7 +310,10 @@ through the parent frames. These compile-time indices do not enter the bytecode 
 The checked frontend lists named script functions and generated helpers in declaration
 order. The backend reserves their IDs and parameter layouts before emitting any bodies,
 so forward calls and recursion do not require a second token scan. Anonymous closures
-receive IDs when their bodies are emitted.
+receive IDs when their bodies are emitted. The frontend marks each compiler-generated
+helper in the typed IR. The backend writes `FUNT_INTERNAL` in the existing one-byte
+function kind field. Only `FUNT_EXPORT` entries carry a public function name.
+Lambda factories are internal and user-written lambda bodies remain `FUNT_ANONYMOUS`.
 
 Ordinary registered built-in calls and native host methods, property getters and globals
 use their checked signatures and ordered operands directly. The image still refers to
@@ -390,7 +393,7 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0183` only. Each backend image
+The compiler and loader use backend image version `0184` only. Each backend image
 includes the fixed list, record, map, array and set layouts needed for standalone execution.
 The outer container accepts only version 7. Recompile images from earlier
 versions even when their backend bytecode matches. Ordinary images keep the
@@ -1049,7 +1052,8 @@ Host argument readers are selected from the schema. Host result validation,
 null-receiver checks and lifetime resolution remain runtime work. With debug
 metadata enabled, generated property-helper locations map to the original
 property operation. The [runtime error snapshot](RuntimeDiagnostics.md#runtime-errors)
-omits property-helper frames with hidden debug locations.
+omits all internal helper frames, including those with a mapped source line,
+with or without debug metadata.
 
 ## Struct values
 
@@ -1387,7 +1391,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0183`. Existing `map.get` calls must be
+backend version `0184`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

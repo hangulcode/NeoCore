@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreHost.h"
+#include "NeoCoreDebugger.h"
 #include "NeoCoreModules.h"
 #include <cstdio>
 #include <stdexcept>
@@ -9,7 +10,7 @@ void Require(bool value, const std::string& label) {
     ++checks; if (!value) throw std::runtime_error(label);
 }
 std::string FrameLine(const NeoCore::RuntimeStackFrame& frame) {
-    return "\n  "+frame.functionName+" at "+frame.sourceName+":"+std::to_string(frame.line)+" [IP("+std::to_string(frame.instruction)+")]";
+    return "\n  "+frame.functionName+" at "+(frame.sourceName.empty() ? "<unknown>" : frame.sourceName)+":"+std::to_string(frame.line)+" [IP("+std::to_string(frame.instruction)+")]";
 }
 void Test(bool image, bool debug) {
     NeoCore::CompileOptions options;
@@ -87,6 +88,109 @@ void Host() {
         && cut>=15 && (cut-15)%3==0 && hostMessage.compare(0,cut,failure.error.message,0,cut)==0
         && failure.error.sourceName=="host.nc" && failure.error.line==8, "direct host error preserves UTF-8 and location");
 }
+void InternalFrames(bool image, bool debug)
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    const auto type = schema.AddObject("Svc");
+    Require(schema.AddProperty(type, "P", schema.Types().Int()) &&
+        schema.AddProperty(type, "Pos", schema.Types().Vector3()) &&
+        schema.AddProperty(type, "Again", schema.Types().Int()) && schema.AddGlobal("H", type), "write schema");
+    int alive = 1;
+    HostBindings bindings(schema, [](void* p, TypeId, ObjectHandle)->void* { return p; }, &alive);
+    Require(bindings.BindGlobal("H", ObjectHandle(1)), "write global");
+    const auto p = schema.FindProperty(type, "P");
+    const auto pos = schema.FindProperty(type, "Pos");
+    const auto again = schema.FindProperty(type, "Again");
+    Require(bindings.Bind(p->getter, [](HostCall& c){ c.Fail("getter failed"); return false; }) &&
+        bindings.Bind(p->setter, [](HostCall& c){ c.Fail("setter failed"); return false; }) &&
+        bindings.Bind(pos->getter, [](HostCall& c){ c.ReturnVector3(Vector3Value{}); return true; }) &&
+        bindings.Bind(pos->setter, [](HostCall& c){ c.Fail("vector setter failed"); return false; }) &&
+        bindings.Bind(again->getter, [](HostCall& c){ c.ReturnInt(0); return true; }) &&
+        bindings.Bind(again->setter, [](HostCall& c){ c.CallScript("Inner"); return false; }), "write bindings");
+    const std::string source =
+        "void G(int amount){Svc n=null;\n n.P=amount;}\n"
+        "export void Root(){G(37);}\n"
+        "export void Set(){H.P=4;}\n"
+        "export void Add(){H.P+=3;}\n"
+        "export void Inc(){H.P++;}\n"
+        "export void Component(){H.Pos.x=3.0;}\n"
+        "export int Read(){return H.P;}\n"
+        "export void Outer(){H.Again=3;}\n"
+        "export int Inner(){int z=0;return 1/z;}\n"
+        "export void Chain(int n){if(n>0)Chain(n-1);else H.P=0;}\n"
+        "export void Lambda(){fn()->void f=fn()->void{\n H.P=4;\n};f();}\n";
+    Error error;
+    auto runtime = Runtime::Create(bindings, error);
+    Require(bool(runtime), "write runtime: " + error.message);
+    std::unique_ptr<Program> program;
+    if (image)
+    {
+        std::vector<std::uint8_t> bytes;
+        Require(runtime->CompileImage(source, bytes, error, "write.nc", debug), "write image");
+        program = runtime->LoadImage(bytes, error);
+    }
+    else program = runtime->Compile(source, error, "write.nc", debug);
+    Require(bool(program), "write program: " + error.message);
+    const auto check = [&](const char* name, const char* cause, int line, const char* inner) {
+        const auto result = program->Call(name);
+        const auto& e = result.error;
+        const auto& frames = e.stackTrace;
+        Require(!result.ok() && e.message.find(cause) != std::string::npos && e.line == (debug ? line : 0) &&
+            (!debug || e.sourceName == "write.nc"), std::string(name) + " cause and location: " + e.message);
+        Require(frames.size() == (inner ? 2u : 1u) && !e.stackTruncated &&
+            e.message.find("$neocore_") == std::string::npos, std::string(name) + " user frames: " + e.message);
+        if (debug)
+        {
+            Require(frames.back().functionName == name && frames.front().line == line &&
+                (!inner || !*inner || frames.front().functionName == inner), "source frame names: " + e.message);
+        }
+        if (inner && std::string(inner) == "G")
+        {
+            const std::string caller = " : IP(" + std::to_string(frames.front().instruction) + "), Line(";
+            Require(e.message.find(" : IP(") != std::string::npos && e.message.find(caller) == std::string::npos,
+                "keep the failed property instruction distinct from its caller: " + e.message);
+        }
+        for (const auto& frame : frames)
+            Require(e.message.find(FrameLine(frame)) != std::string::npos, "formatted frame: " + e.message);
+    };
+    check("Root", "null host object", 2, "G");
+    check("Set", "setter failed", 4, nullptr);
+    check("Add", "getter failed", 5, nullptr);
+    check("Inc", "getter failed", 6, nullptr);
+    check("Component", "vector setter failed", 7, nullptr);
+    check("Read", "getter failed", 8, nullptr);
+    check("Outer", "division by zero", 10, "Inner");
+    check("Lambda", "setter failed", 13, "");
+    // 프레임을 자르기 전에 도우미를 제외해야 사용자 호출 64개가 그대로 남는다.
+    for (int count : {63, 64, 65})
+    {
+        const auto result = program->Call("Chain", {Scalar::Int(count - 1)});
+        const auto& frames = result.error.stackTrace;
+        Require(!result.ok() && frames.size() == static_cast<size_t>(count > 64 ? 64 : count) &&
+            result.error.stackTruncated == (count > 64), "visible frame count: " + std::to_string(count));
+        for (const auto& frame : frames)
+            Require(frame.functionId == frames.back().functionId, "retain repeated user frames on the same line");
+    }
+    if (debug)
+    {
+        auto instance = program->CreateInstance(error);
+        auto* debugger = runtime->GetDebugger();
+        Require(instance && debugger && debugger->Attach(*instance, error), "attach to write error");
+        const auto failure = instance->Call("Root");
+        std::vector<DebugStackFrame> frames;
+        Require(!failure.ok() && debugger->GetStackTrace(*instance, frames) && frames.size() == 2 &&
+            frames[0].functionName == "G" && frames[0].location.line == 2 && frames[1].functionName == "Root",
+            "debugger shows the same user frames on a write error");
+        std::vector<DebugVariable> variables;
+        Require(debugger->GetFrameVariables(*instance, frames[0].frameId, variables), "inspect first visible frame");
+        bool found = false;
+        for (const auto& v : variables)
+            if (v.name == "amount" && v.value == "37") found = true;
+        Require(found, "the visible frame retains the caller's argument after unwinding");
+    }
+}
+
 void Retention() {
     NeoCore::Error error;
     auto program=NeoCore::Program::Compile(
@@ -229,5 +333,5 @@ void WholeFrameLines() {
         "deep stack retains the fault and an uncounted terminal marker");
 }
 }
-int main() { try { for(bool debug:{false,true})for(bool image:{false,true})Test(image,debug);Host();Retention();SnapshotGap();WholeFrameLines();std::printf("diagnostics regression: %d checks passed\n",checks);return 0; }
+int main() { try { for(bool debug:{false,true})for(bool image:{false,true}){Test(image,debug);InternalFrames(image,debug);}Host();Retention();SnapshotGap();WholeFrameLines();std::printf("diagnostics regression: %d checks passed\n",checks);return 0; }
 catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;} }

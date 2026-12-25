@@ -188,6 +188,8 @@ Headless.Bind("Services.Log",Log);
         result = run(*bind_args, *debug, "--file", bound_app)
         require(result.returncode == 1 and "cannot access a null host object" in result.stderr,
                 "Bind alone still validates null receivers: " + result.stderr)
+        require(result.stderr.count(" [IP(") == 1 and "$neocore_" not in result.stderr,
+                "only the caller of a generated Bind wrapper is visible: " + result.stderr)
 
     progress = root / "progress.nc"
     progress.write_text('print("ready"); while (Services.Resource.LoadText("resume") == null) sleep(10); print("done");', encoding="utf-8")

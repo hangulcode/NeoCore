@@ -526,7 +526,12 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		fun._entryOp = static_cast<int>(codeOffset / sizeof(SVMOperation));
 		ReadRequired(ar, fun._argsCount);
 		ReadRequired(ar, fun._localTempMax); ReadRequired(ar, fun._localVarCount); ReadRequired(ar, fun._funType);
-		if (fun._argsCount < 0 || fun._argsCount > NeoCore::MaxBackendArguments || fun._localTempMax < 0 || fun._localVarCount < 0 || fun._funType > FUNT_ANONYMOUS ||
+		if (fun._funType > FUNT_INTERNAL)
+		{
+			SetLoadError(err, "Invalid function kind");
+			return false;
+		}
+		if (fun._argsCount < 0 || fun._argsCount > NeoCore::MaxBackendArguments || fun._localTempMax < 0 || fun._localVarCount < 0 ||
 			(int64_t)fun._argsCount + fun._localTempMax + fun._localVarCount + 1 > NeoCore::MaxFrameSlots)
 		{
 			SetLoadError(err, "Invalid function local counts");
@@ -555,7 +560,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 			SetLoadError(err, "Invalid function id");
 			return false;
 		}
-		if (fun._funType != FUNT_NORMAL && fun._funType != FUNT_ANONYMOUS)
+		if (fun._funType == FUNT_EXPORT)
 		{
 			if (false == ReadString(ar, name))
 			{

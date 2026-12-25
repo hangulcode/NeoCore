@@ -5972,6 +5972,7 @@ private:
         const std::vector<std::pair<std::string, TypeId>>& parameters)
     {
         IRFunction signature;
+        signature.internalHelper = true;
         signature.backendName = name;
         signature.returnType = result;
         std::string source = "\nfun " + name + "(";

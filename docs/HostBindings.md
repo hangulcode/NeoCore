@@ -464,9 +464,10 @@ The frontend fixes member IDs at compilation, and linking chooses typed argument
 readers plus fixed callback connections. Execution does not search the object's
 member table by name. The loader selects the access operation and fixed slot layout.
 Native values still cross a checked boundary. With debug metadata enabled, generated property-helper source
-locations map back to the original property operation. The runtime error snapshot
-omits hidden property-helper frames and preserves script callers across synchronous
-host reentry. Null-receiver checks, result validation, and lifetime
+locations map back to the original property operation. With or without debug
+metadata, the runtime error snapshot omits generated property and Headless binding
+wrappers. It retains the script functions that called them, including callers
+across synchronous host reentry. Null-receiver checks, result validation, and lifetime
 resolution remain intentional runtime checks. This milestone adds no benchmark
 claim.
 

@@ -1062,7 +1062,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
 		ar << captureCount;
 		for (const auto& capture : fun._captures)
 			ar << capture.first << capture.second;
-		if (fun._funType != FUNT_NORMAL && fun._funType != FUNT_ANONYMOUS)
+		if (fun._funType == FUNT_EXPORT)
 		{
 			WriteString(ar, fun._name);
 		}
