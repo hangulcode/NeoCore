@@ -1196,6 +1196,9 @@ int CNeoVMWorker::ResumeTop(bool retainCompletedResult)
 			return NEOEXEC_ERROR;
 		if (m_pMainCtx == nullptr)
 			return NEOEXEC_COMPLETED;   // 정지 상태 아님
+		// 정지 중 다른 인스턴스가 남긴 오류가 이번 실행의 첫 오류로 처리되지 않게 한다.
+		// 이미 인스턴스에 복사한 오류와 호출 스택은 유지한다.
+		GetVM()->ClearLastErrorMsg();
 		int status = RunSettle(retainCompletedResult);
 		GetVM()->PublishAllocStats();
 		return status;

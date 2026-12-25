@@ -106,6 +106,54 @@ void IndependentPrograms(bool debug)
     Integer(b->Call("Step"), 110, "second child keeps shared runtime alive");
 }
 
+void ResumeAfterPeerFailure(bool debug)
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(runtime && error.ok(), "create runtime for resume errors");
+    auto program = Compile(*runtime,
+        "export int Bad(){int zero=0;return 1/zero;}\n"
+        "bool Less(int x,int y){return x<y;}\n"
+        "export int SortList(){list<int> a=[3,1,2];sleep(0);a.sort(Less);return a[0];}\n"
+        "export int SortMap(){map<int,int> m={1:3,2:1,3:2};sleep(0);m.sort(Less);return m[2];}\n"
+        "export int Read(){list<int> a=[1];sleep(0);return a[7];}\n", debug, "resume.nc");
+    auto a = Instance(*program);
+    auto b = Instance(*program);
+    auto resume = [&](const char* name) {
+        Check(a->Call(name).suspended(), std::string(name) + " suspends");
+        auto peer = b->Call("Bad");
+        Rejected(peer, "peer division fails");
+        Check(peer.error.message.find("division by zero") != std::string::npos, "peer division error");
+        return a->Resume();
+    };
+    Integer(resume("SortList"), 1, "list sort after peer failure");
+    Integer(resume("SortMap"), 2, "map sort after peer failure");
+    auto failed = resume("Read");
+    Rejected(failed, "resumed read fails");
+    Check(failed.error.message.find("list index out of range on read") != std::string::npos &&
+        failed.error.message.find("division by zero") == std::string::npos &&
+        !failed.error.stackTrace.empty() &&
+        (!debug || (failed.error.sourceName == "resume.nc" && failed.error.line == 5 &&
+            failed.error.stackTrace.front().functionName == "Read")),
+        "resumed call reports its own error and stack: " + failed.error.message);
+
+    auto other = Compile(*runtime, "int zero=0;int v=1/zero;", debug, "peer.nc");
+    auto peer = Instance(*other);
+    auto top = Compile(*runtime,
+        "export list<int> data=[2,1];sleep(0);data.sort(fn(int x,int y)->bool{return x<y;});"
+        "export int First(){return data[0];}", debug, "top.nc");
+    Check(top->Call("First").suspended(), "global code suspends before the first call");
+    auto original = peer->Run();
+    Rejected(original, "peer top-level failure");
+    Integer(top->Resume(), 1, "resume global sort and deferred call across programs");
+    auto saved = peer->Run();
+    Rejected(saved, "peer retains top-level failure");
+    Check(saved.error.message.find("division by zero") != std::string::npos &&
+        saved.error.message == original.error.message && saved.error.line == original.error.line &&
+        saved.error.sourceName == original.error.sourceName &&
+        saved.error.stackTrace.size() == original.error.stackTrace.size(), "peer error survives resume");
+}
+
 struct Transport : NeoCore::IHttpTransport
 {
     NeoCore::HttpResponse Send(const NeoCore::HttpRequest&) override { return NeoCore::HttpResponse(); }
@@ -440,7 +488,7 @@ int main()
     try
     {
         for (bool debug : {false, true})
-        { IndependentPrograms(debug); OwnedValueLifetime(debug); CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug); ActiveRuntimeGuards(debug); ForeignValues(debug); }
+        { IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug); CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug); ActiveRuntimeGuards(debug); ForeignValues(debug); }
     }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore shared runtime: %s\n", error.what()); return 1; }
     std::printf("NeoCore shared runtime: %d checks passed\n", checks);

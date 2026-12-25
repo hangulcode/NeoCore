@@ -193,6 +193,10 @@ retains the request and its arguments. A failed or cancelled top-level run
 leaves globals accessible once execution stops. `Run` and `Call` keep reporting
 the failure until `Reset`.
 
+Instances that share a runtime can take turns. If B fails while A is
+suspended, `A.Resume()` can still finish normally. If A fails, its result
+reports A's own error and stack. The error already returned to B stays valid.
+
 An attached debugger can set a default instruction slice with
 `Debugger::SetSliceBudget`. That slice lets the debugger service requests between
 VM runs. Synchronous operations such as list sorting and regex matching may

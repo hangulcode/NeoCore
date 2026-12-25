@@ -385,7 +385,14 @@ than running the continuation inside the current call. Positive sleep uses elaps
 real time and takes integer milliseconds. Negative sleep durations clamp to zero;
 durations above `INT32_MAX` milliseconds fail at runtime. `Resume(deltaTime)` accepts
 a finite, nonnegative duration within the float32 range, but that parameter is currently reserved and does not advance the
-sleep timer. A resume may suspend again or return the completed typed result.
+sleep timer. A resume may suspend again, complete or fail.
+
+A failure in another instance of the same runtime cannot change the result of
+a suspended call. Each valid resume clears the VM's temporary error record
+before script execution continues. The first error in that execution is
+preserved through nested calls. Errors and stack traces already captured
+for other instances remain available. This applies to both top-level code
+and exported functions.
 
 One instance owns one pending execution. Calling a new exported function while it
 is suspended fails without replacing the pending call. Queue such events in the
