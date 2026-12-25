@@ -56,6 +56,14 @@ optional imported function results still work.
   offer string methods, hover text and call signatures. A derived host
   object paired with its base exposes the base members. An unresolved
   branch or two incompatible types leave the receiver unknown.
+- An immediately invoked lambda and an indirect call through a named
+  function value both expose members of the declared result. For example,
+  `(fn()->string { return "abc"; })().` offers string methods. So does
+  `(ready ? A : B)().` if both functions have type `fn()->string`.
+  The analyzer checks the full [function type](StaticTyping.md#function-values-and-closures)
+  before combining branches. If parameter types differ, a shared return
+  type alone is insufficient. A function value needs a call before its
+  result members are available.
 - An unfinished member or argument list can precede another statement.
   For example, with `list<string> words` in scope, `words[0].` still offers
   string methods above `if (ready) { }`, `print(ready);` or a declaration.
@@ -88,7 +96,9 @@ through `inputs.predefinedEnums`.
 For `import labels as p`, completion on `p.` exposes public functions,
 variables, constants, structures and enums. The editor preserves parameter
 names and defaults, follows `p.IDs().` through the public return type, and
-offers fields on a variable of type `p.Label`. A type from another dependency
+offers fields on a variable of type `p.Label`. When `p.IDs` is used as a
+function value, the analyzer also needs its public parameter types. Direct
+calls can use the return type alone. A type from another dependency
 uses the caller's direct alias for that same resolved module. If no such
 alias exists, the dependent signature or field is omitted. Registered APIs
 preserve `out` labels. [User-defined functions](StaticTyping.md) still reject

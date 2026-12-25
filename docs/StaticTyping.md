@@ -1516,9 +1516,23 @@ print(counter()); // 11
 print(counter()); // 12
 ```
 
-Signatures are invariant; assignment and invocation check all parameter and return
-types. Struct arguments/results keep their value-copy rules. Every non-void
+Function types are invariant. Parameter order, parameter types and the result
+type determine the signature. Parameter names and default values do not
+participate. Calls through a function value must supply all arguments.
+Struct arguments and results keep their value-copy rules. Every non-void
 anonymous function must return a compatible value on all paths.
+
+A call can use an anonymous function directly or select a function value with
+a conditional expression. The [editor](EditorAnalysis.md) uses the declared
+result type for member completion after either call.
+
+```nc
+string First() { return "abc"; }
+string Second() { return "def"; }
+bool ready = true;
+print((ready ? First : Second)().sub(1, 1));       // b
+print((fn()->string { return "abc"; })().trim());  // abc
+```
 
 Closures snapshot enclosing locals at creation. Scalars, structs, and vectors
 are independent captured values, including nested struct fields and vectors

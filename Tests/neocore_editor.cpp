@@ -96,6 +96,34 @@ static void ConditionalReceivers()
     }
 }
 
+static void FunctionValueReceivers()
+{
+    const std::string names = "string A(int x=1){return string(x);}string B(int y){return string(y);}";
+    for (const std::string expr : {"(fn(int x)->string{return string(x);})(1)", "(true ? A : B)(1)",
+        "(false ? null : A)(1)", "(true ? A : fn(int n)->string{return string(n);})(1)",
+        "(fn()->fn(int)->string{return A;})()(1)"})
+    {
+        const auto prefix = names + "print(" + expr + ".";
+        const auto c = Query(prefix);
+        Check(!Detail(c, "trim").empty() && c.receivers.at(c.words.size()).type == "string",
+            "function result: " + expr);
+        const auto signature = Query(prefix + "sub(0, ", true);
+        Check(signature.signature.name == "sub" && signature.activeParameter == 1, "result signature: " + expr);
+    }
+    for (const std::string expr : {"A", "(fn(int x)->string{return string(x);})", "(true ? A : B)",
+        "(true ? A : fn(float x)->string{return string(x);})(1)", "(true ? A : fn()->string{return \"x\";})()",
+        "(true ? A : fn(int x)->int{return x;})(1)", "(true ? A : Missing)(1)"})
+    {
+        const auto prefix = names + "print(" + expr + ".";
+        Check(Query(prefix).candidates.empty() && Query(prefix + "sub(", true).signature.name.empty(),
+            "no result members: " + expr);
+    }
+    const std::string forward = "print((true ? A : B)(1).";
+    StaticEditorContext c;
+    Check(AnalyzeStaticEditor(forward + "trim());" + names, forward.size(), {}, false, c) &&
+        !Detail(c, "trim").empty(), "forward function values");
+}
+
 static void CollectionConstructors()
 {
     Check(Query("array32<float> a; a.copy_from(", true).signature.parameters ==
@@ -231,6 +259,10 @@ static void Modules()
     Check(items.candidates.size() == 3 && Detail(items, "Private").empty() && !Detail(items, "Label").empty(), "public only");
     Check(Query(prefix + "p.IDs(", true, inputs).signature.detail == "list<int> p.IDs(int limit = 10)", "default");
     Check(Detail(Query(prefix + "p.IDs().", false, inputs), "pop") == "int list.pop()", "import result");
+    Check(Detail(Query(prefix + "list<int> Local(int n){return [n];}(true?p.IDs:Local)(1).", false, inputs),
+        "pop") == "int list.pop()", "imported function value with default argument");
+    Check(Query(prefix + "list<int> Local(string n){return [];}(true?p.IDs:Local)(1).", false, inputs).candidates.empty(),
+        "imported parameter type mismatch");
     Check(Detail(Query(prefix + "p.Label x;x.", false, inputs), "text") == "string text", "field");
     Check(Query(prefix + "p.Ink.", false, inputs).candidates.size() == 2, "enum");
     Check(Query(prefix + "array<p.Ink>(", true, inputs).signature.detail ==
@@ -325,6 +357,12 @@ static void MemberBeforeStatement()
 static void Incremental()
 {
     StaticEditorDocument doc;
+    doc.Open("string Name(){return \"a\";}print((true?Name:fn()->string{return \"b\";})().", 1);
+    Compare(doc, doc.Text().size());
+    Check(doc.Change(doc.Text().size(), doc.Text().size(), "tr", 2), "function result prefix");
+    Compare(doc, doc.Text().size());
+    Check(doc.Stats().prefixReuses == 1, "function result cache");
+
     doc.Open("string s=\"a\";(true?s:null).", 1);
     Compare(doc, doc.Text().size());
     const auto dot = doc.Text().size();
@@ -403,7 +441,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); ConditionalReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }

@@ -834,6 +834,16 @@ struct Statement
 inline ExprExtra::ExprExtra() {}
 inline ExprExtra::~ExprExtra() {}
 
+// 람다와 이름 있는 함수를 값으로 사용할 때 같은 서명을 만든다.
+// 매개변수 이름과 기본값은 함수 타입에 포함되지 않는다.
+TypeId FunctionValueType(TypeRegistry& types, const Statement& function)
+{
+    std::vector<TypeId> parameters;
+    parameters.reserve(function.parameters.size());
+    for (const Parameter& parameter : function.parameters) parameters.push_back(parameter.type.type);
+    return types.FunctionOf(function.declared.type, parameters);
+}
+
 // 선언과 본문 위치를 먼저 수집한다. 본문은 문장별로 파싱과 타입 검사를 진행한다.
 struct SourcePass
 {
@@ -1038,9 +1048,15 @@ public:
         : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode),
           editorConstructors_(editorConstructors) {}
 
-    TypeId ReadEditorType()
+    TypeId ReadEditorType(bool parameter)
     {
         const TypeId type = ParseType().type;
+        if (parameter)
+        {
+            // 가져온 공개 함수의 매개변수에는 타입 뒤에 이름과 선택적인 기본값이 붙는다.
+            Name();
+            if (At("=")) return type;
+        }
         return Peek().kind == TokenKind::End ? type : InvalidType;
     }
 
@@ -4467,9 +4483,7 @@ private:
     {
         if (checkingConstant_) Fail(expression.token, "a function value is not a constant initializer");
         Statement& function = *expression.Rare().lambda;
-        std::vector<TypeId> parameters;
-        for (const Parameter& parameter : function.parameters) parameters.push_back(parameter.type.type);
-        expression.type = types_.FunctionOf(function.declared.type, parameters);
+        expression.type = FunctionValueType(types_, function);
         if (expression.type == InvalidType) Fail(expression.token, "invalid anonymous function signature");
         expression.callName = internalPrefix_ + "lambda_" + std::to_string(lambdas_.size());
         lambdas_.push_back(&expression);
@@ -6783,12 +6797,12 @@ bool CompileBundledSource(const ModuleBundle& bundle, StaticCompileResult& resul
         implementationSource, &bundle.symbolNames, unusedWarnings, &bundle.usedEnums, streamBodies, includeDebugInfo, true);
 }
 
-static TypeId ReadEditorType(TypeRegistry& types, const std::string& text)
+static TypeId ReadEditorType(TypeRegistry& types, const std::string& text, bool parameter = false)
 {
     TokenTexts texts;
     try
     {
-        return Parser(Lexer(text, texts).Read(), types, nullptr, nullptr, Parser::Mode::Editor).ReadEditorType();
+        return Parser(Lexer(text, texts).Read(), types, nullptr, nullptr, Parser::Mode::Editor).ReadEditorType(parameter);
     }
     catch (const Diagnostic&) { return InvalidType; }
 }
@@ -6834,7 +6848,7 @@ class EditorVariableLookup
 public:
     EditorVariableLookup(const std::string& text, std::size_t offset, TypeRegistry& registry,
         StaticEditorContext& context, std::size_t first, const std::map<std::string, TypeId>& results,
-        const StaticEditorInputs& environment, const std::map<std::string, TypeId>& declaredFunctions)
+        const StaticEditorInputs& environment, const std::map<std::string, const Statement*>& declaredFunctions)
         : source(text), cursor(offset), types(registry), editor(context), firstWord(first),
           importedResults(results), inputs(environment), functions(declaredFunctions) {}
     std::map<std::size_t, TypeId> receiverTypes;
@@ -6890,7 +6904,7 @@ private:
     std::size_t firstWord;
     const std::map<std::string, TypeId>& importedResults;
     const StaticEditorInputs& inputs;
-    const std::map<std::string, TypeId>& functions;
+    const std::map<std::string, const Statement*>& functions;
     std::map<std::string, TypeId> variables;
     std::set<std::string> imports;
     bool OnName(const Token& token) const { return token.begin <= cursor && cursor < token.end; }
@@ -6922,7 +6936,8 @@ private:
             if (variable != variables.end()) return variable->second;
             if (inputs.host)
                 if (const auto* global = inputs.host->FindGlobal(expr.op)) return global->type;
-            return InvalidType;
+            const auto function = functions.find(expr.op);
+            return function == functions.end() ? InvalidType : FunctionValueType(types, *function->second);
         }
         case ExprKind::Unary:
             return expr.op == "as" ? expr.constructorType : InvalidType;
@@ -6936,7 +6951,8 @@ private:
             if (callee.kind == ExprKind::Name)
             {
                 const auto function = functions.find(callee.op);
-                if (function != functions.end()) return function->second;
+                // 직접 호출에는 반환 타입만 필요하다. 함수값으로 참조할 때만 전체 서명을 만든다.
+                if (function != functions.end()) return function->second->declared.type;
                 const auto type = types.LookupNamed(callee.op);
                 if (type != InvalidType) return type;
             }
@@ -6986,7 +7002,17 @@ private:
             {
                 const auto key = object.op + "." + expr.op;
                 const auto result = importedResults.find(key);
-                if (result != importedResults.end() && inputs.modules->globals.count(key)) return result->second;
+                if (result != importedResults.end())
+                {
+                    if (inputs.modules->globals.count(key)) return result->second;
+                    const auto params = inputs.modules->functionParameters.find(key);
+                    if (params == inputs.modules->functionParameters.end()) return InvalidType;
+                    std::vector<TypeId> parameters;
+                    parameters.reserve(params->second.size());
+                    for (const auto& parameter : params->second)
+                        parameters.push_back(ReadEditorType(types, parameter, true));
+                    return types.FunctionOf(result->second, parameters);
+                }
             }
             const auto owner = ReceiverType(object);
             if (inputs.host)
@@ -7000,6 +7026,8 @@ private:
             const TypeDesc& owner = types.Get(ReceiverType(*expr.children[0]));
             return owner.kind == TypeKind::Map ? owner.value : owner.element;
         }
+        case ExprKind::Lambda:
+            return FunctionValueType(types, *expr.Rare().lambda);
         case ExprKind::Conditional:
         {
             const auto yes = ReceiverType(*expr.children[1]);
@@ -7135,8 +7163,9 @@ struct EditorSnapshot
     std::vector<StaticDeclaration> declarations;
     ModuleEnumHints localSymbols;
     std::map<std::size_t, TypeId> constructors;
-    std::map<std::string, TypeId> imported, functions;
+    std::map<std::string, TypeId> imported;
     std::vector<std::unique_ptr<Statement>> statements;
+    std::map<std::string, const Statement*> functions;
     std::vector<const Statement*> globals;
     std::size_t error = std::string::npos;
     bool unfinishedString = false;
@@ -7169,7 +7198,7 @@ struct EditorSnapshot
         catch (const Diagnostic&) { return; }
         for (const auto& s : statements)
         {
-            if (s->kind == StatementKind::Function) functions[s->name.text] = s->declared.type;
+            if (s->kind == StatementKind::Function) functions[s->name.text] = s.get();
             if (s->kind == StatementKind::Enum && !inputs.modules)
                 for (const auto& item : s->parameters) localSymbols.members[s->name.text].push_back(item.name.text);
             if (s->kind == StatementKind::Declaration || s->kind == StatementKind::Import) globals.push_back(s.get());

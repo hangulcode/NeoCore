@@ -87,6 +87,9 @@ void Matrix(bool debug)
     };
     for (const auto& item : cases) Value(item.source, NeoCore::Scalar::Int(item.result), debug);
     Value("export string Probe(){string s=\"abc\";return (true?s:null).sub(1,1);}",NeoCore::Scalar::String("b"),debug);
+    Value("export string Probe(){string s=\"abc\";return (fn()->string{return s;})().sub(1,1);}",NeoCore::Scalar::String("b"),debug);
+    Value("string A(){return \"abc\";}export string Probe(){return (true?A:null)().sub(1,1);}",NeoCore::Scalar::String("b"),debug);
+    Value("string A(){return \"abc\";}export string Probe(){return (false?A:fn()->string{return \"xy\";})().sub(1,1);}",NeoCore::Scalar::String("y"),debug);
     Value("export bool Probe(){list<int> a=[1];return (false?null:a).contains(1);}",NeoCore::Scalar::Bool(true),debug);
     Value("export string Probe(){bool c=true;string k=c?\"b\":\"a\";return k;}",NeoCore::Scalar::String("b"),debug);
     Value("export string Probe(){string k=\"old\";k=false?k:\"new\";return k;}",NeoCore::Scalar::String("new"),debug);

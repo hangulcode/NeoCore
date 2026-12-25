@@ -70,6 +70,9 @@ schema. This does not configure DAP execution. See
   that depends on another module's alias requires a direct import of that
   module in the caller.
   Signature help uses the declared parameter types of a function variable.
+  Completion, hover and signature help follow the result of an immediately
+  invoked lambda or a call such as `(ready ? First : Second)().trim()`
+  when both functions have the same signature and return a string.
   If the inner call is unknown, the outer call's signature stays hidden.
   Completion works while typing `a.concat(b).le` or `words[0].` before
   a closing brace, the next statement or the end of the file. A following
