@@ -6918,19 +6918,31 @@ static void PrepareEditorTypes(TypeRegistry& types, const StaticEditorInputs& in
         return;
     }
     const auto& modules = *inputs.modules;
+    if (!modules.indirectNames.empty()) types.SetDiagnosticNames(modules.indirectNames);
+    for (const auto& item : modules.indirectNames)
+    {
+        if (modules.indirectStructures.count(item.first)) types.DeclareStruct(item.first);
+        else types.DeclareEnum(item.first);
+    }
     for (const auto& item : modules.members)
-        if (item.first.find('.') != std::string::npos) types.DeclareEnum(item.first);
-    for (const auto& s : modules.structures) types.DeclareStruct(s.first);
+        if (item.first.find('.') != std::string::npos && !modules.typeAliases.count(item.first)) types.DeclareEnum(item.first);
     for (const auto& s : modules.structures)
+        if (!modules.typeAliases.count(s.first)) types.DeclareStruct(s.first);
+    for (const auto& alias : modules.typeAliases)
+        types.AddEditorAlias(alias.first, types.LookupNamed(alias.second));
+    const auto defineFields = [&](const std::string& name, const std::map<std::string, std::string>& members)
     {
         std::vector<StructField> fields;
-        for (const auto& f : s.second)
+        for (const auto& f : members)
         {
             const auto id = ReadEditorType(types, f.second);
             if (id != InvalidType) fields.emplace_back(f.first, id);
         }
-        types.DefineStructFields(types.LookupNamed(s.first), fields);
-    }
+        types.DefineStructFields(types.LookupNamed(name), fields);
+    };
+    for (const auto& s : modules.structures)
+        if (!modules.typeAliases.count(s.first)) defineFields(s.first, s.second);
+    for (const auto& s : modules.indirectStructures) defineFields(s.first, s.second);
     for (const auto& d : results)
         if (!modules.functionResults.count(d.first)) imported[d.first] = ReadEditorType(types, d.second);
     for (const auto& d : modules.functionResults) imported[d.first] = ReadEditorType(types, d.second);

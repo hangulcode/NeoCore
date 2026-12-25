@@ -1355,7 +1355,8 @@ public:
         auto& previousHints = enumHintsByRoot[uri];
         if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
             previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||
-            previousHints.globals != enums.globals)
+            previousHints.globals != enums.globals || previousHints.typeAliases != enums.typeAliases ||
+            previousHints.indirectNames != enums.indirectNames || previousHints.indirectStructures != enums.indirectStructures)
             current->second.Invalidate();
         previousHints = std::move(enums);
         return prepared;

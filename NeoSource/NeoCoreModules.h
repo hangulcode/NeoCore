@@ -97,10 +97,14 @@ struct ModuleEnumHints
     std::map<std::string, std::vector<std::string>> functionParameters;
     std::map<std::string, std::map<std::string, std::string>> structures;
     std::map<std::string, std::string> globals;
+    // 직접 가져온 여러 별칭은 첫 별칭의 타입을 공유한다. 간접 타입의 키는 현재 묶음에서만 유효하고
+    // 사용자가 입력하는 모듈 이름이나 자동완성 후보로 쓰지 않는다. 필드 표가 없으면 열거형이다.
+    std::map<std::string, std::string> typeAliases, indirectNames;
+    std::map<std::string, std::map<std::string, std::string>> indirectStructures;
     void Clear()
     {
         members.clear(); functionResults.clear(); functionParameters.clear(); functionLocations.clear();
-        structures.clear(); globals.clear();
+        structures.clear(); globals.clear(); typeAliases.clear(); indirectNames.clear(); indirectStructures.clear();
     }
 };
 

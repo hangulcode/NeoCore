@@ -130,6 +130,12 @@ public:
 
     TypeId LookupBuiltin(const std::string& name) const;
     TypeId LookupNamed(const std::string& qualifiedName) const;
+    // 편집기에서 같은 파일을 다른 별칭으로 가져와도 타입 번호는 하나만 쓴다.
+    void AddEditorAlias(const std::string& name, TypeId id)
+    {
+        if (id == InvalidType || !nameIndex_.emplace(name, id).second) return;
+        names_.emplace(name, id);
+    }
     const std::map<std::string, TypeId>& NamedTypes() const { return names_; }
     const TypeDesc& Get(TypeId id) const
     {

@@ -66,9 +66,11 @@ schema. This does not configure DAP execution. See
   offers list methods when `names` is a `list<string>`.
   Host chains follow schema properties and method results without execution.
   Direct imports offer public symbols after the alias, including structure
-  fields on typed values and parameter defaults on functions. A signature
-  that depends on another module's alias requires a direct import of that
-  module in the caller.
+  fields on typed values and parameter defaults on functions. If `hero.Get()`
+  returns a public `stats.Stats`, typing `hero.Get().` offers its fields even
+  with only `import hero;`. Completion, hover and signature help use the
+  originating module name or your direct alias when available. To write
+  `stats.Stats` yourself or call a function in `stats`, import it directly.
   Signature help uses the declared parameter types of a function variable.
   When you pass a lambda directly, the comma in a return type such as
   `map<int,int>` stays inside the type. In `Apply(fn()->map<int,int>{return {0:7};}, `

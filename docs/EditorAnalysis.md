@@ -157,11 +157,38 @@ variables, constants, structures and enums. The editor preserves parameter
 names and defaults, follows `p.IDs().` through the public return type, and
 offers fields on a variable of type `p.Label`. When `p.IDs` is used as a
 function value, the analyzer also needs its public parameter types. Direct
-calls can use the return type alone. A type from another dependency
-uses the caller's direct alias for that same resolved module. If no such
-alias exists, the dependent signature or field is omitted. Registered APIs
-preserve `out` labels. [User-defined functions](StaticTyping.md) still reject
-`out` declarations.
+calls can use the return type alone. Registered APIs preserve `out` labels.
+[User-defined functions](StaticTyping.md) still reject `out` declarations.
+
+### Types from indirect imports
+
+Suppose `hero.nc` imports `stats as s`, declares a public structure `Hero`
+with a field `s.Stats data` and returns `s.Stats` from its public `Get()`
+function. A caller with only `import hero;` gets the following results.
+
+| Expression | Editor result |
+| --- | --- |
+| `hero.Hero h;` followed by `h.` | Includes `stats.Stats data` |
+| `h.data.` or `hero.Get().` | Fields of `Stats`, including `hp` |
+| `stats.` or `s.` | Neither name is in scope |
+
+The displayed name identifies the originating module. To write a type
+name or access that module's functions or enum members, import the module
+directly. With `import stats as st;` the editor displays `st.Stats`.
+Multiple aliases for one resolved file share a type identity. The first
+direct alias is used in dependent signatures. A file path distinguishes
+indirect modules with the same name or a name that conflicts with a direct
+alias.
+
+The editor follows public types referenced by fields, globals, function
+parameters and results, including nested collection and function types.
+It queues each reachable indirect structure once, even for recursive
+fields such as `list<Node>`. The resolved source file and declaration
+identify the type. `ModuleEnumHints::indirectNames` maps bundle-local keys
+to display names and `indirectStructures` supplies their fields. These
+keys are internal to one set of hints. A change to an indirect field or
+display name invalidates the document even if direct signatures are
+unchanged.
 
 ## Reuse and invalidation
 

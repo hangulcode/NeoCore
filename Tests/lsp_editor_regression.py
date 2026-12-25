@@ -719,6 +719,47 @@ def check_editor_api(client, root):
     assert query(prefix + "r.Make(q.Label()).") == {"text": "string text"}
 
 
+def check_indirect_types(client, root):
+    leaf = root / "stats.nc"
+    original = "public struct Stats{int hp;}; public int PrivateToHero(){return 7;}"
+    leaf.write_text(original, encoding="utf-8")
+    (root / "hero.nc").write_text(
+        "import stats as s; public struct Hero{int id; s.Stats data;};"
+        "public s.Stats Get(){return s.Stats(42);} public s.Stats baseStats;"
+        "public int Health(s.Stats v){return v.hp;}", encoding="utf-8")
+    uri = (root / "player.nc").as_uri()
+    source = ("import hero; hero.Hero h; h.data.hp=3; print(hero.Get().hp); "
+              "print(hero.baseStats.hp); print(hero.Health(h.data));")
+    open_source(client, uri, source)
+    clean = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
+                        and m["params"]["uri"] == uri)
+    assert not clean["params"]["diagnostics"], clean
+
+    def items(marker):
+        return {x["label"]: x["detail"] for x in after(client, uri, "completion", source, marker)["items"]}
+
+    assert items("h.") == {"id": "int id", "data": "stats.Stats data"}
+    assert set(items("hero.")) == {"Hero", "Get", "baseStats", "Health"}
+    for marker in ("h.data.", "hero.Get().", "hero.baseStats."):
+        assert items(marker) == {"hp": "int hp"}, marker
+    assert "stats.Stats data" in at(client, uri, "hover", source, "h.data", "data")["contents"]["value"]
+    assert after(client, uri, "signatureHelp", source, "hero.Health(")["signatures"][0]["label"] == \
+        "int hero.Health(stats.Stats v)"
+
+    # 간접 의존 파일만 바뀌어도 이전 필드와 표시 이름이 남지 않아야 한다.
+    open_source(client, leaf.as_uri(), original.replace("int hp", "int health"))
+    assert items("hero.Get().") == {"health": "int health"}
+    change_source(client, leaf.as_uri(), original)
+    assert items("hero.Get().") == {"hp": "int hp"}
+    source = "import stats as base; " + source
+    change_source(client, uri, source)
+    assert items("h.")["data"] == "base.Stats data"
+    assert after(client, uri, "signatureHelp", source, "hero.Health(")["signatures"][0]["label"] == \
+        "int hero.Health(base.Stats v)"
+    for path in (leaf.as_uri(), uri):
+        client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": path}}})
+
+
 def check_error_recovery(client, root):
     local = (root / "localerror.nc").as_uri()
     head = 'void A(){\nstring s="unfinished;'
@@ -951,6 +992,7 @@ def main(exe):
             check_diagnostic_queue(client, root)
             check_watched_imports(client, root)
             check_editor_api(client, root)
+            check_indirect_types(client, root)
             check_incremental(client, root)
             check_scopes(client, (root / "scopes.nc").as_uri())
             check_unfinished_scope(client, (root / "scopes.nc").as_uri())

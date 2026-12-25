@@ -243,6 +243,30 @@ struct Results
                 item->description = BuiltinDescription(api);
         }
     }
+    // 가져온 선언은 fn 표기와 매개변수 기본값을 유지한다. 타입 부분의 내부 이름만 표시 이름으로 되돌린다.
+    static std::string DisplayType(const ModuleEnumHints& symbols, const std::string& text)
+    {
+        if (symbols.indirectNames.empty() || text.find('.') == std::string::npos) return text;
+        const char* separators = " ,()<>-";
+        std::string result;
+        const auto limit = text.find(" = ");
+        std::size_t copied = 0;
+        for (auto i = text.find_first_not_of(separators); i < limit; )
+        {
+            const auto end = text.find_first_of(separators, i);
+            const auto name = symbols.indirectNames.find(text.substr(i, end - i));
+            if (name != symbols.indirectNames.end())
+            {
+                result.append(text, copied, i - copied);
+                result += name->second;
+                if (end == std::string::npos) return result;
+                copied = end;
+            }
+            if (end == std::string::npos) break;
+            i = text.find_first_not_of(separators, end);
+        }
+        return result.append(text, copied, std::string::npos);
+    }
     void Imported(const ModuleEnumHints& symbols, const std::string& owner)
     {
         const auto prefix = owner + ".";
@@ -251,13 +275,19 @@ struct Results
                 Add(Item::Struct, s.first.substr(prefix.size()), "struct " + s.first);
         for (const auto& g : symbols.globals)
             if (g.first.compare(0, prefix.size(), prefix) == 0)
-                Add(Item::Variable, g.first.substr(prefix.size()), g.second + " " + g.first);
+                Add(Item::Variable, g.first.substr(prefix.size()), DisplayType(symbols, g.second) + " " + g.first);
         for (const auto& f : symbols.functionParameters)
         {
             if (f.first.compare(0, prefix.size(), prefix) != 0) continue;
             const auto type = symbols.functionResults.find(f.first);
             if (type == symbols.functionResults.end()) continue;
-            auto* item = Function(owner, f.first.substr(prefix.size()), type->second, f.second);
+            const auto name = f.first.substr(prefix.size());
+            if (!Wants(name)) continue;
+            std::vector<std::string> parameters;
+            if (!symbols.indirectNames.empty())
+                for (const auto& parameter : f.second) parameters.push_back(DisplayType(symbols, parameter));
+            auto* item = Function(owner, name, DisplayType(symbols, type->second),
+                symbols.indirectNames.empty() ? f.second : parameters);
             if (!item || symbols.functionLocations.empty()) continue;
             const auto location = symbols.functionLocations.find(f.first);
             if (location == symbols.functionLocations.end()) continue;

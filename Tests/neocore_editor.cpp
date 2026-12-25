@@ -499,6 +499,78 @@ static void Modules()
     Check(Detail(c, "pop").empty() && !Detail(c, "trim").empty(), "new module signature");
 }
 
+static void IndirectModuleTypes()
+{
+    ModuleEnumHints hints;
+    hints.sourceName = "main.nc";
+    StaticEditorInputs inputs;
+    inputs.modules = &hints;
+    ModuleBundle bundle;
+    Error error;
+    const auto loader = [](const std::string& name, const std::string& importer, ModuleSource& file, Error&) {
+        file.sourceName = name + ".nc";
+        if (name == "hero")
+            file.source = "import stats as s; public struct Hero{int id; s.Stats data;};"
+                "public s.Stats Get(){return s.Stats();} public s.Stats baseStats;"
+                "public int Health(s.Stats v, int extra=1){return v.hp+extra;}"
+                "public map<string,list<s.Stats>> rows; public fn(s.Stats)->s.Stats update;"
+                "public fn(s.Stats)->s.Stats Wrap(fn(s.Stats)->s.Stats cb){return cb;}";
+        else if (name == "other")
+            file.source = "import stats as s; public s.Stats Get(){return s.Stats();}";
+        else if (name == "stats" && importer == "other.nc")
+        {
+            file.sourceName = "other/stats.nc";
+            file.source = "public struct Stats{string title;};";
+        }
+        else if (name == "stats")
+            file.source = "import detail as d; public struct Stats{int hp; d.Row row; list<Stats> children;};"
+                "public struct Unused{int unrelated;}; public int Secret(){return 1;}";
+        else if (name == "detail")
+            file.source = "public enum Kind{A,B}; public struct Row{string label; array<Kind> kinds;};";
+        else return false;
+        return true;
+    };
+    const auto prepare = [&](const std::string& source) {
+        Check(BundleModules(source, hints.sourceName, loader, bundle, error, {}, nullptr, 100, nullptr, {}, &hints), error.message);
+    };
+    const std::string start = "import hero as h; ";
+    prepare(start);
+    Check(hints.indirectNames.size() == 3 && hints.indirectStructures.size() == 2,
+        "only reachable public types including recursive fields");
+    const auto ask = [&](const std::string& expr) { return Query(start + expr, false, inputs); };
+    Check(Detail(ask("h.Hero v; v."), "data") == "stats.Stats data", "indirect field type");
+    Check(Detail(ask("h."), "baseStats") == "stats.Stats h.baseStats" &&
+        Detail(ask("h."), "Get") == "stats.Stats h.Get()", "indirect result and global");
+    Check(Query(start + "h.Health(", true, inputs).signature.detail ==
+        "int h.Health(stats.Stats v, int extra = 1)", "indirect parameter and default");
+    Check(Query(start + "h.Wrap(", true, inputs).signature.detail ==
+        "fn(stats.Stats)->stats.Stats h.Wrap(fn(stats.Stats)->stats.Stats cb)", "nested signature");
+    for (const std::string expr : {"h.Hero v; v.data.", "h.Get().", "h.baseStats.", "h.rows[\"x\"][0].",
+        "h.update(h.Get()).", "h.Get().children[0].", "h.Wrap(h.update)(h.Get())."})
+        Check(Detail(ask(expr), "hp") == "int hp", "indirect receiver " + expr);
+    Check(Detail(ask("h.Get().row."), "kinds") == "array<detail.Kind> kinds" &&
+        !Detail(ask("h.Get().row.label."), "trim").empty(), "nested enum and structure");
+    Check(ask("stats.").candidates.empty() && ask("s.").candidates.empty() &&
+        ask("detail.Kind.").candidates.empty() && ask("stats.Stats fake; fake.").candidates.empty(),
+        "display names and dependency aliases are not in source scope");
+    prepare(start + "import other; ");
+    const std::string both = start + "import other; ";
+    Check(Detail(Query(both + "h.Get().", false, inputs), "hp") == "int hp" &&
+        Detail(Query(both + "other.Get().", false, inputs), "title") == "string title" &&
+        Query(both + "(true?h.Get():other.Get()).", false, inputs).candidates.empty(),
+        "same import and type spelling in different files");
+    const std::string direct = both + "import stats as first; import stats as again; ";
+    prepare(direct);
+    Check(Query(direct + "h.Health(", true, inputs).signature.detail ==
+        "int h.Health(first.Stats v, int extra = 1)", "use first alias of the resolved file");
+    Check(Detail(Query(direct + "again.Stats v; (true?v:h.Get()).", false, inputs), "hp") == "int hp",
+        "multiple aliases keep one type identity");
+    Check(Detail(Query(direct + "other.Get().", false, inputs), "hp").empty(), "no matching by module spelling");
+    prepare("");
+    Check(hints.indirectNames.empty() && hints.indirectStructures.empty() && hints.typeAliases.empty() &&
+        Query("h.Get().", false, inputs).candidates.empty(), "clear after removing imports");
+}
+
 static void Compare(StaticEditorDocument& doc, std::size_t pos, bool signature = false)
 {
     StaticEditorContext full, cached;
@@ -813,7 +885,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); EditorLexicalRecovery(); ImportedBodyRecovery(); Modules(); UnresolvedMembers(); IncompleteConditionals(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); IndexedReceivers(); AssignmentReceivers(); ConditionalReceivers(); FunctionValueReceivers(); LambdaReturnSignatures(); CollectionConstructors(); IncompleteStatement(); Host(); EditorLexicalRecovery(); ImportedBodyRecovery(); Modules(); IndirectModuleTypes(); UnresolvedMembers(); IncompleteConditionals(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
