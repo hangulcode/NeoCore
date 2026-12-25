@@ -1430,6 +1430,23 @@ def run_tests(exe):
                 assert finished["event"] == "terminated", (command, finished)
                 dap.exit_cleanly()
 
+            # 코루틴 안에서 누른 next는 yield 뒤 같은 코루틴을 기다리다가 종료 시 재개자로 넘어간다.
+            dap = start()
+            initialize(dap)
+            reply = launch(dap, coroutine, library, [{"line": 5}])
+            assert reply["body"]["breakpoints"][0]["verified"], reply
+            dap.response(dap.request("configurationDone"))
+            dap.stop("breakpoint")
+            for line in (6, 7, 12):
+                assert dap.response(dap.request("next"))["success"]
+                dap.stop("step")
+                frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+                assert frame["line"] == line and ("Work" in frame["name"]) == (line != 12), frame
+                checks += 1
+            assert dap.response(dap.request("continue"))["success"]
+            assert dap.wait(lambda m: m.get("event") in ("stopped", "terminated"))["event"] == "terminated"
+            dap.exit_cleanly()
+
             # 중첩 함수의 yield는 stepOut 완료가 아니며 실제 반환 뒤 부모 문장에서 멈춘다.
             nested_coroutine = root / "nested-coroutine-step.nc"
             nested_coroutine.write_text(

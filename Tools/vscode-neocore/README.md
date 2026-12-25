@@ -144,6 +144,11 @@ On a line such as `k = outer(inner(1));`, **Step Into** enters `inner`.
 When no work remains on the calling line, **Step Out** advances to the next
 executable line.
 
+At the end of a coroutine, **Step Over** stops in the code that last
+resumed it. At `yield`, **Step Over** waits for that coroutine to run again.
+To follow control back to the resumer at a `yield` in the coroutine entry
+function, use **Step Out**.
+
 Expand a function in Locals to see its captured variables with their source
 names and declared types. Structs show named fields. Sets show up to 64
 elements in iteration order, subject to the snapshot limits. Their displayed

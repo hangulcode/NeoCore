@@ -134,6 +134,7 @@ private:
     void PruneDebugLineSkips(CoroutineInfo* context, int maxDepth);
     CoroutineInfo* m_pDebugStepContext = nullptr;
     CoroutineInfo* m_pDebugStepReturnContext = nullptr;
+    void ClearDebugStep();
     void PrepareDebugResume(EDebugRunMode mode);
     int m_iDebugSuppressCount = 0;
     // Script A -> native API -> Script B 동기 재진입 범위에서만 증가한다.

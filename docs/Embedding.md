@@ -480,6 +480,12 @@ finishes an exported function, the next host call runs normally. A breakpoint
 or an explicit `Pause` can still stop it. A suspension for an instruction
 budget keeps the step pending across `Resume` until the next eligible location.
 
+At the closing brace or explicit `return` of a coroutine entry function,
+`StepOver` stops at the next executable location in the code that last
+resumed the coroutine. At `yield`, `StepOver` waits for the same coroutine
+to resume. If the suspended coroutine is discarded, a new coroutine cannot
+inherit the pending step.
+
 When a coroutine entry function yields or finishes, `StepOut` returns to the
 resumer. A yield inside a nested function keeps the step pending until that
 function returns. Explicit breakpoints on the way can still interrupt a step.

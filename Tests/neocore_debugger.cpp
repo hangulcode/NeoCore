@@ -111,6 +111,83 @@ void CheckStepLifetime(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, c
     }
 }
 
+// 코루틴의 실행 컨텍스트마다 호출 깊이가 다르다. 마지막 문장에서 Step Over를 누르면
+// 실제로 돌아간 재개자의 다음 문장에서 멈춰야 하며, 뒤에 만든 코루틴을 따라가면 안 된다.
+void CheckCoroutineStepOver(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
+{
+    using namespace NeoCore;
+    const char* file = "coroutine-step.nc";
+    const std::string prelude =
+        "import coroutine;\n"
+        "export int count=0;\n"
+        "void A(){\n"
+        " count+=1;\n"
+        "}\n"
+        "void B(){\n"
+        " count+=10;\n"
+        " return;\n"
+        "}\n"
+        "void Run(fn()->void task){\n"
+        " coroutine<fn()->void> c=coroutine.create(task);\n"
+        " coroutine.resume(c);\n"
+        " count+=2;\n"
+        "}\n";
+    struct Case
+    {
+        const char* name;
+        const char* body;
+        std::vector<int> stops;
+        int result;
+    };
+    const Case cases[] = {
+        {"implicit return and a later coroutine", "Run(A);\nRun(B);\n", {4, 5, 13}, 15},
+        {"explicit return", "Run(B);\n", {8, 13}, 12},
+        {"nested resumers", "void Parent(){\n Run(A);\n count+=3;\n}\nRun(Parent);\n",
+            {5, 13, 14, 17, 18, 13}, 8},
+        {"yield and resume elsewhere",
+            "void Pause(){\n yield;\n count+=5;\n}\n"
+            "coroutine<fn()->void> task=coroutine.create(Pause);\n"
+            "void Finish(){\n coroutine.resume(task);\n count+=3;\n}\n"
+            "coroutine.resume(task);\nRun(B);\nFinish();\n", {16, 17, 18, 22}, 20},
+        {"closed waiting parent",
+            "coroutine<fn()->void> parent=null;\n"
+            "void Child(){\n coroutine.close(parent);\n return;\n}\n"
+            "void Parent(){Run(Child);}\nparent=coroutine.create(Parent);\n"
+            "coroutine.resume(parent);\ncount+=4;\n", {17, 18, 23}, 4},
+        {"discarded suspended coroutine",
+            "void Pause(){\n yield;\n}\n"
+            "void Drop(){coroutine<fn()->void> c=coroutine.create(Pause);coroutine.resume(c);}\n"
+            "Drop();\nRun(B);\n", {16}, 12}
+    };
+    for (bool saved : {false, true}) for (const Case& test : cases)
+    {
+        const std::string label = std::string(saved ? "image: " : "source: ") + test.name;
+        Error error;
+        auto program = DebugProgram(runtime, (prelude + test.body).c_str(), file, saved, error);
+        Check(bool(program), label + " compile: " + error.message);
+        if (!program) continue;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, test.stops.front())}, error), label + " attach");
+        if (!instance) continue;
+        Result result = instance->Run();
+        for (std::size_t i = 0; i < test.stops.size(); ++i)
+        {
+            const bool stopped = result.suspended() && debugger.IsPaused(*instance);
+            Check(stopped && listener.reason == (i ? DebugStopReason::Step : DebugStopReason::Breakpoint) &&
+                listener.location.line == test.stops[i], label + " expected line " + std::to_string(test.stops[i]) +
+                (stopped ? ", got " + std::to_string(listener.location.line) : ", execution ended"));
+            if (!stopped) break;
+            // 한 번만 실행되는 코루틴은 yield 이후 해제되어도 다음 코루틴에서 정지하면 안 된다.
+            const bool step = i + 1 < test.stops.size() || test.stops.size() == 1;
+            Check(step ? debugger.StepOver(*instance) : debugger.Continue(*instance), label + " resume");
+            result = instance->Resume();
+        }
+        Check(result.ok() && !result.suspended() && instance->ReadGlobal("count").value.asInt() == test.result,
+            label + " finish without an extra stop");
+    }
+}
+
 void CheckDistantFrames(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -855,6 +932,7 @@ int main()
         }
     }
     CheckStepLifetime(*runtime, *debugger, listener);
+    CheckCoroutineStepOver(*runtime, *debugger, listener);
     CheckDistantFrames(*runtime, *debugger);
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);

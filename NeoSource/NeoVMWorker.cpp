@@ -594,14 +594,19 @@ void CNeoVMWorker::StopDebug(int iOPIndex, NeoDebugStopReason reason, const debu
 		m_pDebugListener->OnNeoDebugStopped(this, reported, reason);
 	}
 }
+void CNeoVMWorker::ClearDebugStep()
+{
+    m_eDebugRunMode = DBG_CONTINUE;
+    m_iDebugStepDepth = -1;
+    m_pDebugStepContext = m_pDebugStepReturnContext = nullptr;
+}
+
 void CNeoVMWorker::ResetFaultStateForNewExecution()
 {
     // 마지막 문장에서 단계 실행을 요청하면 다음 정지 위치에 닿기 전에 최상위 호출이 끝날 수 있다.
     // 새 실행에만 이전 단계 정보를 지운다. 예산 소진 뒤 재개와 중첩 호출은 이 경로를 거치지 않는다.
     // 호스트가 미리 설정한 중단점과 별도의 일시 정지 요청(m_bDebugPauseRequested)은 그대로 둔다.
-    m_eDebugRunMode = DBG_CONTINUE;
-    m_iDebugStepDepth = -1;
-    m_pDebugStepContext = m_pDebugStepReturnContext = nullptr;
+    ClearDebugStep();
     m_sDebugLineSkips.clear();
 	m_bDebugFaulted = false;
 	// 에러 위치는 실행 단위로 리셋해야 한다. SetError 는 _isErrorOPIndex 가 0 일 때만 기록하므로
@@ -1619,7 +1624,7 @@ void CNeoVMWorker::PrepareDebugResume(EDebugRunMode mode)
     m_sDebugLineSkips.push_back({m_pCur, m_iDebugStepDepth, m_sDebugLocation.file,
         m_sDebugLocation.line, m_sDebugLocation.opIndex, m_sDebugLocation.opIndex});
     m_pDebugStepContext = m_pCur;
-    m_pDebugStepReturnContext = m_sCoroutines.empty() ? nullptr : m_sCoroutines.front();
+    m_pDebugStepReturnContext = mode == DBG_STEP_OUT && !m_sCoroutines.empty() ? m_sCoroutines.front() : nullptr;
 }
 void CNeoVMWorker::DebugContinue() { PrepareDebugResume(DBG_CONTINUE); }
 void CNeoVMWorker::DebugStepInto() { PrepareDebugResume(DBG_STEP_INTO); }
@@ -2837,6 +2842,14 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 		if (m_pActiveClosure) SyncMutableClosureCaptures<false>(m_pActiveClosure, _iSP_Vars);
 		SetStackPointer(_iSP_Vars);
 		RestoreFrameTables();
+		// Step Over 대상이 끝났을 때만 추적을 넘긴다. yield 중에는 다른 코루틴이
+		// 끝나도 원래 대상을 기다린다. 재개자가 바뀌거나 대기 중인 조상이 닫힐 수
+		// 있으므로 복귀 직후의 실제 컨텍스트와 그 스택의 깊이를 함께 사용한다.
+		if (doDead && m_eDebugRunMode == DBG_STEP_OVER && m_pDebugStepContext == stopped)
+		{
+			m_pDebugStepContext = m_pCur;
+			m_iDebugStepDepth = static_cast<int>(m_pCallStack->size());
+		}
 		// 레지스터와 스택을 복원하면 이전 컨텍스트를 풀에 돌려도 안전하다.
 		ReleaseCoroutineExecutionRef(stopped);
 		// 재개자의 호출 창은 별도로 정리한다. 닫힌 조상의 창은 이미 정리됐다.
@@ -2888,7 +2901,9 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 
 		if (m_pCur->_info._pCodeCurrent == nullptr) // first run
 		{
-            // 중단된 코루틴이 해제된 뒤 풀 주소가 재사용되어도 이전 기록은 이어받지 않는다.
+            // yield 뒤 마지막 참조가 사라지면 복귀 없이 컨텍스트가 회수된다. 같은 주소에
+            // 새로 만든 코루틴은 이전 코루틴의 단계 실행이나 같은 줄 건너뛰기를 이어받지 않는다.
+            if (m_eDebugRunMode == DBG_STEP_OVER && m_pDebugStepContext == m_pCur) ClearDebugStep();
             if (!m_sDebugLineSkips.empty()) PruneDebugLineSkips(m_pCur, -1);
 			int iResumeParamCount = n3 - 1;
 			const SFunctionTable& fun = Functions()[m_pCur->_fun_index];
