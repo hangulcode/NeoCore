@@ -38,12 +38,16 @@ class Session:
         except BaseException as error:
             self.messages.put(error)
 
-    def raw(self, data, header_name="Content-Length", flush=True):
+    @staticmethod
+    def frame(data, header_name="Content-Length"):
         if isinstance(data, dict):
             data = json.dumps(data, ensure_ascii=True).encode()
         elif isinstance(data, str):
             data = data.encode()
-        self.process.stdin.write(f"{header_name}: {len(data)}\r\n\r\n".encode() + data)
+        return f"{header_name}: {len(data)}\r\n\r\n".encode() + data
+
+    def raw(self, data, header_name="Content-Length", flush=True):
+        self.process.stdin.write(self.frame(data, header_name))
         if flush:
             self.process.stdin.flush()
 
@@ -1178,6 +1182,34 @@ def check_module_case_identity(exe, root, start):
         dap.exit_cleanly()
 
 
+def check_debug_input_wait(dap, root, library, eof):
+    script = root / "input_wait.nc"
+    script.write_text("int n=0;\nwhile (n<30000) { n++; }\nprint(n);\n", encoding="utf-8")
+    initialize(dap)
+    reply = launch(dap, script, library, [{"line": 3}])
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+
+    # 요청 하나와 다음 요청의 일부를 함께 보낸다. 나머지를 보내지 않아도 실행이 중단점에 닿아야 한다.
+    configured = dap.request("configurationDone", flush=False)
+    frame = dap.frame({"seq": 101, "type": "request", "command": "threads"})
+    cut = 8 if eof else len(frame) - 1
+    dap.process.stdin.write(frame[:cut])
+    dap.process.stdin.flush()
+    assert dap.response(configured)["success"]
+    dap.stop("breakpoint")
+    if eof:
+        dap.process.stdin.close()
+        dap.process.stdin = None
+    else:
+        # 정지 중에는 이전 요청의 남은 부분과 한꺼번에 도착한 다음 요청을 모두 처리한다.
+        dap.process.stdin.write(frame[cut:])
+        stack = dap.request("stackTrace")
+        assert dap.response(101)["body"]["threads"]
+        assert dap.response(stack)["body"]["stackFrames"][0]["line"] == 3
+        assert dap.response(dap.request("disconnect"))["success"]
+    dap.exit_cleanly()
+
+
 def run_tests(exe):
     checks = 0
     with tempfile.TemporaryDirectory(prefix="neo-debug-") as directory:
@@ -1795,6 +1827,10 @@ def run_tests(exe):
                 output = "".join(m["body"]["output"] for m in dap.history if m.get("event") == "output")
                 assert "native-slice-ok" in output, output
                 dap.exit_cleanly()
+                checks += 1
+
+            for eof in (False, True):
+                check_debug_input_wait(start(), root, library, eof)
                 checks += 1
 
             # 실행 중 pause와 disconnect, 입력 EOF가 같은 스레드의 슬라이스 사이에서 처리된다.

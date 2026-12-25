@@ -909,6 +909,53 @@ def check_error_recovery(client, root):
     assert final["params"]["version"] == 1 + len(broken) + 2, final
 
 
+def check_input_deadlines(exe, root):
+    # 파일명 순서와 마감 순서가 다르다. 불완전한 입력은 다음 진단을 막아서는 안 된다.
+    first, second = [(root / name).as_uri() for name in ("z_wait.nc", "a_wait.nc")]
+    for eof in (False, True):
+        client = Session(exe, "--lsp", root)
+        try:
+            def diagnostic():
+                return client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics")["params"]
+
+            request(client, "initialize", {"capabilities": {}})
+            for uri in (first, second):
+                open_source(client, uri, "int a=1;")
+                assert diagnostic()["uri"] == uri
+            # 같은 문서를 다시 편집하면 예전 예약은 사라지고 새 마감으로 맨 뒤로 이동한다.
+            for uri, version in ((second, 2), (first, 2), (second, 3)):
+                client.raw({"jsonrpc": "2.0", "method": "textDocument/didChange", "params": {
+                    "textDocument": {"uri": uri, "version": version}, "contentChanges": [{"text": "int a=missing;"}]}},
+                    flush=False)
+            frame = client.frame({"jsonrpc": "2.0", "id": 77, "method": "textDocument/hover", "params": {
+                "textDocument": {"uri": first}, "position": {"line": 0, "character": 4}}})
+            split = 8 if eof else len(frame) - 2
+            client.process.stdin.write(frame[:split])
+            client.process.stdin.flush()
+            for uri, version in ((first, 2), (second, 3)):
+                published = diagnostic()
+                assert (published["uri"], published["version"]) == (uri, version), published
+                assert "missing" in published["diagnostics"][0]["message"], published
+
+            # 마지막 진단 뒤에도 진행 중이던 읽기를 재사용한다. EOF와 요청 완성 모두 종료까지 기다린다.
+            if eof:
+                client.process.stdin.close()
+                client.process.stdin = None
+            else:
+                client.process.stdin.write(frame[split:])
+                client.process.stdin.flush()
+                hover = client.wait(lambda m: m.get("id") == 77)["result"]
+                assert "int a" in hover["contents"]["value"], hover
+                # 진단이 예약된 동안 다른 요청과 종료가 도착해도 추가 입력을 기다리지 않는다.
+                change_source(client, first, "int a=2;")
+                assert at(client, first, "hover", "int a=2;", "int a", "a")["contents"]
+                request(client, "shutdown", {})
+                client.raw({"jsonrpc": "2.0", "method": "exit"})
+            client.exit_cleanly()
+        finally:
+            client.close()
+
+
 def check_diagnostic_queue(client, root):
     uri = (root / "queued.nc").as_uri()
     source = 'int n=0;\nstring s="hi";print(s.len());'
@@ -1091,6 +1138,7 @@ def main(exe):
         root = Path(directory)
         check_hover_formats(exe, root)
         check_navigation(exe, root)
+        check_input_deadlines(exe, root)
         client = Session(exe, "--lsp", root)
         try:
             request(client, "initialize", {"capabilities": {}})

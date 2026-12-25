@@ -17,6 +17,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <list>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -28,9 +29,11 @@
 #ifdef _WIN32
 #define NOMINMAX
 #include <windows.h>
+#include <condition_variable>
 #include <fcntl.h>
 #include <io.h>
 #else
+#include <cerrno>
 #include <unistd.h>
 #include <poll.h>
 #define _dup dup
@@ -204,13 +207,88 @@ static bool ProtocolContentLength(const std::string& header, size_t& length)
     return found;
 }
 
+using InputClock = std::chrono::steady_clock;
+using InputDeadline = InputClock::time_point;
+const InputDeadline CheckInput = InputDeadline::min();
+const InputDeadline WaitForInput = InputDeadline::max();
+
+#ifdef _WIN32
+// Windows의 동기 표준 입력 파이프는 읽기 제한 시간을 지정할 수 없다. 예약된 진단이 있고
+// 파이프가 비었을 때만 보조 스레드를 만든다. 요청받은 조각 하나만 읽고 다음 요청을 기다린다.
+// 프레임 해석과 세션 처리는 모두 호출 스레드에 남겨 둔다.
+class TimedPipeRead
+{
+    enum class State { Idle, Reading, Ready, Stop };
+    State state = State::Idle;
+    std::mutex mutex;
+    std::condition_variable changed;
+    char bytes[8192];
+    int count = 0;
+    std::thread worker;
+
+    void Run()
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        for (;;)
+        {
+            changed.wait(lock, [&] { return state == State::Reading || state == State::Stop; });
+            if (state == State::Stop) return;
+            lock.unlock();
+            const int received = _read(_fileno(stdin), bytes, sizeof(bytes));
+            lock.lock();
+            count = received;
+            state = State::Ready;
+            changed.notify_one();
+        }
+    }
+public:
+    TimedPipeRead() : worker(&TimedPipeRead::Run, this) {}
+    ~TimedPipeRead()
+    {
+        // 프레임을 완성한 뒤에는 미리 읽지 않는다. exit, EOF, 프레임 오류 모두 읽기가 끝난 뒤 처리된다.
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            state = State::Stop;
+        }
+        changed.notify_one();
+        worker.join();
+    }
+
+    bool Pending()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return state != State::Idle;
+    }
+
+    int Read(std::string& buffer, InputDeadline deadline)
+    {
+        std::unique_lock<std::mutex> lock(mutex);
+        if (state == State::Idle)
+        {
+            state = State::Reading;
+            changed.notify_one();
+        }
+        const auto ready = [&] { return state == State::Ready; };
+        if (deadline == WaitForInput) changed.wait(lock, ready);
+        else if (!changed.wait_until(lock, deadline, ready)) return 0;
+        state = State::Idle;
+        if (count <= 0) return -1;
+        buffer.append(bytes, static_cast<size_t>(count));
+        return count;
+    }
+};
+#endif
+
 // VM과 디버거는 같은 스레드에서 처리하고 짧은 실행 구간 사이에 요청을 읽는다.
 class DapInput
 {
     std::string buffered;
     size_t expected = 0;
+#ifdef _WIN32
+    std::unique_ptr<TimedPipeRead> timed;
+#endif
 public:
-    int Poll(std::string& body, bool block = false)
+    int Poll(std::string& body, InputDeadline deadline)
     {
         // 입력을 읽었으면 바로 프레임을 확인한다. 이미 도착한 편집이나 조회보다
         // 예약된 진단을 먼저 처리하거나 파이프 조각마다 잠들지 않는다.
@@ -218,7 +296,8 @@ public:
         {
             const int state = Extract(body);
             if (state) return state;
-            const int count = ReadMore(block);
+            // 헤더나 본문 일부만 와도 처음 계산한 마감을 유지한다.
+            const int count = ReadMore(deadline);
             if (count <= 0) return count;
         }
     }
@@ -245,25 +324,46 @@ private:
         return 0;
     }
 
-    int ReadMore(bool block)
+    int ReadMore(InputDeadline deadline)
     {
+        char bytes[8192];
 #ifdef _WIN32
+        // 시간 초과 뒤에도 진행 중인 읽기는 하나뿐이다. 그 결과를 받기 전에 stdin을 다시 읽지 않는다.
+        if (timed && timed->Pending()) return timed->Read(buffered, deadline);
         HANDLE input = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(stdin)));
-        DWORD available = 8192;
-        if (!block && GetFileType(input) == FILE_TYPE_PIPE)
+        DWORD available = sizeof(bytes);
+        if (deadline != WaitForInput && GetFileType(input) == FILE_TYPE_PIPE)
         {
             if (!PeekNamedPipe(input, nullptr, 0, nullptr, &available, nullptr)) return -1;
-            if (!available) return 0;
+            if (!available)
+            {
+                if (deadline == CheckInput || deadline <= InputClock::now()) return 0;
+                if (!timed) timed.reset(new TimedPipeRead);
+                return timed->Read(buffered, deadline);
+            }
         }
-        char bytes[8192];
         const int count = _read(_fileno(stdin), bytes, static_cast<unsigned>(std::min<DWORD>(available, sizeof(bytes))));
 #else
         struct pollfd input = {fileno(stdin), POLLIN, 0};
-        const int state = poll(&input, 1, block ? -1 : 0);
-        if (state < 0) return -1;
-        if (!state) return 0;
-        char bytes[8192];
-        const int count = static_cast<int>(read(fileno(stdin), bytes, sizeof(bytes)));
+        int count;
+        for (;;)
+        {
+            int timeout = -1;
+            if (deadline == CheckInput) timeout = 0;
+            else if (deadline != WaitForInput)
+            {
+                const auto remaining = deadline - InputClock::now();
+                // poll은 밀리초 단위다. 마지막 1ms 미만에서 반복 조회하지 않도록 올림한다.
+                auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(remaining);
+                if (ms < remaining) ++ms;
+                timeout = ms.count() > 0 ? static_cast<int>(ms.count()) : 0;
+            }
+            const int state = poll(&input, 1, timeout);
+            if (state < 0 && errno == EINTR) continue;
+            if (state <= 0) return state;
+            count = static_cast<int>(read(fileno(stdin), bytes, sizeof(bytes)));
+            if (count >= 0 || errno != EINTR) break;
+        }
 #endif
         if (count <= 0) return -1;
         buffered.append(bytes, static_cast<size_t>(count));
@@ -996,11 +1096,11 @@ int RunDebugAdapterImpl()
     std::string body;
     while (!session.terminated)
     {
-        int state = input.Poll(body);
+        // 정지 중에는 요청을 기다리고, 실행 중에는 입력이 없어도 다음 슬라이스를 진행한다.
+        const int state = input.Poll(body, session.running ? CheckInput : WaitForInput);
         if (state < 0) break;
         if (state > 0) session.Handle(body);
         if (!session.terminated && session.running) session.RunCurrent(false);
-        else if (state == 0) std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     session.StopCapture();
     if (session.dbg) session.dbg->SetListener(nullptr);
@@ -1204,11 +1304,13 @@ public:
     };
     struct PendingCheck
     {
-        std::chrono::steady_clock::time_point due;
+        std::string uri;
+        InputDeadline due;
         bool refreshHints = false;
         std::unique_ptr<PreparedModules> prepared;
     };
-    std::map<std::string, PendingCheck> deferred;
+    std::list<PendingCheck> checks;
+    std::map<std::string, std::list<PendingCheck>::iterator> deferred;
 	bool terminated = false;
     bool markdownHover = true;
     bool hierarchicalSymbols = false;
@@ -1246,10 +1348,10 @@ public:
         // 조회에는 함수 본문 검사가 필요 없다. 새 별칭·타입만 먼저 준비하고 같은
         // 버전의 진단이 이어지면 합친 소스와 위치 정보를 다시 사용한다.
         const auto pending = deferred.find(uri);
-        if (pending != deferred.end() && pending->second.refreshHints)
+        if (pending != deferred.end() && pending->second->refreshHints)
         {
-            pending->second.prepared = PrepareModules(uri);
-            pending->second.refreshHints = false;
+            pending->second->prepared = PrepareModules(uri);
+            pending->second->refreshHints = false;
         }
         return enumHintsByRoot.at(uri);
     }
@@ -1284,7 +1386,7 @@ public:
     // 실패한 가져오기와 더 가까운 폴더의 후보도 LoadModule이 dependencies에 기록한다.
     void Schedule(const std::set<std::string>& paths, const std::string& edited = {}, bool memberEdit = false)
     {
-        const auto due = std::chrono::steady_clock::now() + std::chrono::milliseconds(120);
+        const auto due = InputClock::now() + std::chrono::milliseconds(120);
         for (const auto& open : documents)
         {
             const bool own = open.first == edited;
@@ -1294,7 +1396,17 @@ public:
                 if (std::none_of(paths.begin(), paths.end(), [&](const std::string& path) { return imports.count(path); }))
                     continue;
             }
-            auto& check = deferred[open.first];
+            // 지연 시간이 모두 같고 시계가 역행하지 않으므로 다시 예약한 문서는 항상 맨 뒤다.
+            // 각 문서의 대기 항목은 하나뿐이고 다음 마감은 전체 문서를 훑지 않고 알 수 있다.
+            const auto pending = deferred.find(open.first);
+            if (pending == deferred.end())
+            {
+                auto item = checks.emplace(checks.end());
+                item->uri = open.first;
+                deferred.emplace(open.first, item);
+            }
+            else checks.splice(checks.end(), checks, pending->second);
+            auto& check = checks.back();
             check.due = due;
             check.prepared.reset();
             // 멤버 이름만 고칠 때는 기존 후보를 걸러 쓴다. 앞서 받은 모듈 변경은 취소하지 않는다.
@@ -1318,18 +1430,15 @@ public:
         if (!paths.empty()) Schedule(paths);
     }
 
-    // 문서 하나를 검사한 뒤에는 입력을 다시 확인해 다른 진단보다 조회가 먼저 처리되게 한다.
-    bool CheckOneDocument()
+    std::unique_ptr<PreparedModules> RemoveCheck(const std::string& uri)
     {
-        const auto now = std::chrono::steady_clock::now();
-        for (const auto& check : deferred)
-        {
-            if (check.second.due > now) continue;
-            const auto uri = check.first;
-            PublishDiagnostics(uri);
-            return true;
-        }
-        return false;
+        const auto pending = deferred.find(uri);
+        if (pending == deferred.end()) return nullptr;
+        const auto item = pending->second;
+        auto prepared = std::move(item->prepared);
+        deferred.erase(pending);
+        checks.erase(item);
+        return prepared;
     }
 
     bool ChangeDocument(const std::string& uri, yyjson_val* document, yyjson_val* changes, bool& memberEdit)
@@ -1453,10 +1562,10 @@ public:
         return "{\"uri\":\"" + JsonEscape(target) + "\",\"range\":" + LspRange(begin, positions.At(location.end)) + "}";
     }
 
-    void PublishDiagnostics(const std::string& uri)
+    // 큐의 맨 앞에서 온 요청도 RemoveCheck 뒤까지 URI가 유효하도록 값으로 받는다.
+    void PublishDiagnostics(std::string uri)
     {
-        auto prepared = std::move(deferred[uri].prepared);
-        deferred.erase(uri);
+        auto prepared = RemoveCheck(uri);
         if (!prepared) prepared = PrepareModules(uri);
         auto& bundle = prepared->bundle;
         auto& error = prepared->error;
@@ -1636,7 +1745,7 @@ public:
         else if (method == "textDocument/didClose")
         {
             if (!documents.erase(uri)) return;
-            deferred.erase(uri);
+            RemoveCheck(uri);
             dependencies.erase(uri);
             enumHintsByRoot.erase(uri);
             auto previous = std::move(diagnosticsByRoot[uri]);
@@ -1685,6 +1794,7 @@ public:
         else if (method == "shutdown" && request)
         {
             deferred.clear();
+            checks.clear();
             phase = Phase::Shutdown;
             SendResponse(id, "null");
         }
@@ -1704,10 +1814,11 @@ int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostI
     std::string body;
     while (!session.terminated)
     {
-        const int state = input.Poll(body, session.deferred.empty());
+        // 입력을 우선 처리하고 진단 한 건을 게시할 때마다 예약 표와 입력을 다시 확인한다.
+        const int state = input.Poll(body, session.checks.empty() ? WaitForInput : session.checks.front().due);
         if (state < 0) break;
         if (state > 0) session.Handle(body);
-        else if (!session.CheckOneDocument()) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        else if (!session.checks.empty()) session.PublishDiagnostics(session.checks.front().uri);
     }
 	return session.exitCode;
 }

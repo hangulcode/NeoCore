@@ -270,12 +270,27 @@ one pending check, due 120 ms after its last change. Further edits replace
 that check. Closing a document cancels its check and restores the disk version
 for importers.
 
-The server handles queued input before starting a check and polls for input
-between documents. Completion, hover and signature help can therefore arrive
-before diagnostics for the same version. When a query needs fresh module
-declarations, the server prepares the bundle once and reuses it for the
-pending check. A subsequent change discards that bundle. A member prefix
-edit can still reuse the existing candidates. Each check compiles the full
+The server waits for input or the earliest pending check. With no pending
+checks it waits indefinitely for input. A new edit moves the affected
+document to the back of the queue, so the next deadline is available without
+scanning the open files. A partial request keeps its original framing state
+across checks. For example, if a client sends a header and stops halfway
+through the body, the server can publish diagnostics and finish reading the
+request later.
+
+The [stdio adapter](../Samples/neocore/ConsoleTooling.cpp) uses `poll` with a
+deadline on POSIX. On Windows it starts a helper thread on demand to read
+from an empty synchronous pipe during a timed wait. The helper handles one
+requested chunk at a time. A diagnostic deadline leaves that read pending.
+The session thread owns all message parsing, document state and responses.
+
+The server handles queued input before starting a check and checks for
+requests between documents. Completion, hover, signature help and navigation
+can therefore arrive before diagnostics for the same version.
+When a query needs fresh module declarations, the server prepares the bundle
+once and reuses it for the pending check. A subsequent change discards that
+bundle. A member prefix edit can still reuse the existing candidates.
+Each check compiles the full
 affected bundle on the server thread. A running check finishes before the
 server processes more requests.
 
@@ -294,6 +309,8 @@ The `neocore_editor` CTest compares full and cached analysis, including cursor
 moves, prefix edits, types, signatures, active parameters and navigation.
 The LSP, headless host and VS Code regressions cover protocol behavior, overlays,
 schema traversal, UTF-16 ranges, edit bursts, external changes and late responses.
+The input tests cover rescheduling, fragmented headers and bodies across
+diagnostic deadlines, and shutdown with an open or closed input pipe.
 
 ### Long-document measurement
 

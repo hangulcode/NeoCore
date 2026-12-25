@@ -250,9 +250,12 @@ For DAP clients, `setBreakpoints` accepts both `breakpoints` and the legacy
 Omitting `levels` or passing zero returns the rest of the snapshot.
 Frame IDs stay stable across pages and `totalFrames` counts the full snapshot.
 
-The debugger runs bounded VM slices on its request thread. It processes
-`setBreakpoints`, pause, disconnect and input EOF between slices. Native
-callbacks must return before the VM can process another request. Runtime
+While stopped, the debugger waits for the next request or end of input.
+During execution it checks for `setBreakpoints`, pause, disconnect and input
+EOF between bounded VM slices. An incomplete request stays buffered while
+execution continues. The language server can [answer requests while diagnostics
+are pending](../../docs/EditorAnalysis.md#diagnostic-scheduling-and-file-changes).
+Native callbacks must return before the VM can process another request. Runtime
 faults retain a bounded, read-only snapshot. A fault cannot be resumed.
 
 Conditional breakpoints, hit conditions, and logpoints are reported as unverified.
@@ -269,9 +272,11 @@ npm run test:grammar --prefix Tools/vscode-neocore
 node --check Tools/vscode-neocore/src/extension.js
 node Tools/vscode-neocore/tests/extension_regression.js Build/neocore/bin/Release/neocore.exe
 python Tests/debug_adapter_regression.py Build/neocore/bin/Release/neocore.exe
+python Tests/lsp_editor_regression.py Build/neocore/bin/Release/neocore.exe
 ```
 
 The protocol suite covers framing, Unicode, compiler diagnostics, signature help,
 hover, modules, struct inspection, stepping, coroutine yields, faults, output
-ordering, breakpoint changes during execution, pause and disconnect.
+ordering, fragmented requests, diagnostic deadlines, breakpoint changes during
+execution, pause and disconnect.
 NeoScript's `.ns` adapter is not a fallback for unsupported `.nc` programs.
