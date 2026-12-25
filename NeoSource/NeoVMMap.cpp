@@ -55,8 +55,10 @@ void MapInfo::Clear()
 	if (_itemCount == 0) return;
 	++_mutationVersion;
 	_itemCount = 0;
+	_firstProbe = 0;
 	_lastFree = _BucketCapa - 1;
 	ReleaseEntries(true);
+	if (_BucketCapa > HASH_REUSE_CAPACITY) Free();
 	_pVM->ForgetEmptyContainer(VAR_MAP, this);
 }
 
@@ -199,20 +201,16 @@ int MapInfo::InsertNewNode(u32 hash)
 	return freeIndex;
 }
 
-bool MapInfo::ReMap(int minCapacity)
+bool MapInfo::ReMap(int newCapacity)
 {
-	int newCapacity = _BucketCapa > 0 ? _BucketCapa : 2;
-	if (minCapacity <= 0)
-		minCapacity = GrowHashCapacity(newCapacity);
-	while (newCapacity < minCapacity)
-		newCapacity = GrowHashCapacity(newCapacity);
-
 	MapNode* oldBucket = _Bucket;
 	const int oldCapacity = _BucketCapa;
 	const int oldHashBase = _HashBase;
 	const int oldLastFree = _lastFree;
 
-	_Bucket = new MapNode[newCapacity];
+	auto* replacement = AllocateHashBuckets<MapNode>(oldCapacity, newCapacity);
+	if (!replacement) return false;
+	_Bucket = replacement;
 	_BucketCapa = newCapacity;
 	_HashBase = newCapacity - 1;
 	_lastFree = newCapacity - 1;
@@ -236,13 +234,12 @@ bool MapInfo::ReMap(int minCapacity)
 			_lastFree = oldLastFree;
 			return false;
 		}
-		const int next = _Bucket[target].next;
 		_Bucket[target].data = oldBucket[i].data;
 		_Bucket[target].hash = oldBucket[i].hash;
-		_Bucket[target].next = next;
 	}
 
 	delete[] oldBucket;
+	_firstProbe = 0;
 
 	// 노드가 연속 배열로 옮겨가면서 CollectionIterator 가 배열 내부 생 포인터를 들게 됐다.
 	// 재할당으로 옛 배열이 사라지므로 순회 중 여기 오면 그 포인터는 dangling 이다.
@@ -255,10 +252,11 @@ bool MapInfo::ReMap(int minCapacity)
 CollectionIterator MapInfo::FirstNode()
 {
 	CollectionIterator r;
-	for (int i = 0; i < _BucketCapa; ++i)
+	for (int i = _firstProbe; i < _BucketCapa; ++i)
 	{
 		if (IsMapNodeUsed(_Bucket[i]))
 		{
+			_firstProbe = i;
 			r._pTableNode = &_Bucket[i];
 			return r;
 		}
@@ -292,6 +290,7 @@ void MapInfo::Free()
 	_Bucket = nullptr;
 	_BucketCapa = _HashBase = 0;
 	_lastFree = -1;
+	_firstProbe = 0;
 	_itemCount = 0;
 }
 
@@ -351,6 +350,7 @@ ValueRef MapInfo::Insert(ValueRef pKey)
 	node.data = pending.release();
 	Move_DestNoRelease(Key(node.data), pKey);
 	node.hash = hash;
+	_firstProbe = 0;
 	++_itemCount;
 	++_mutationVersion;
 	return Value(node.data);
@@ -405,6 +405,9 @@ void MapInfo::Remove(ValueRef pKey)
 
 	--_itemCount;
 	_pVM->ForgetEmptyContainer(VAR_MAP, this);
+	const int target = HashCapacityAfterRemoval(_BucketCapa, _itemCount);
+	if (!target) Free();
+	else if (target < _BucketCapa && ReMap(target)) return; // 재배치가 이미 변경 버전을 올렸다.
 	++_mutationVersion;
 }
 

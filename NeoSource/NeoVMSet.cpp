@@ -121,8 +121,10 @@ void SetInfo::Clear()
 	if (_itemCount == 0) return;
 	++_mutationVersion;
 	_itemCount = 0;
+	_firstProbe = 0;
 	_lastFree = _BucketCapa - 1;
 	ReleaseEntries(true);
+	if (_BucketCapa > HASH_REUSE_CAPACITY) Free();
 	_pVM->ForgetEmptyContainer(VAR_SET, this);
 }
 
@@ -240,20 +242,16 @@ int SetInfo::InsertNewNode(u32 hash)
 	return freeIndex;
 }
 
-bool SetInfo::ReMap(int minCapacity)
+bool SetInfo::ReMap(int newCapacity)
 {
-	int newCapacity = _BucketCapa > 0 ? _BucketCapa : 2;
-	if (minCapacity <= 0)
-		minCapacity = GrowHashCapacity(newCapacity);
-	while (newCapacity < minCapacity)
-		newCapacity = GrowHashCapacity(newCapacity);
-
 	SetNode* oldBucket = _Bucket;
 	const int oldCapacity = _BucketCapa;
 	const int oldHashBase = _HashBase;
 	const int oldLastFree = _lastFree;
 
-	_Bucket = new SetNode[newCapacity];
+	auto* replacement = AllocateHashBuckets<SetNode>(oldCapacity, newCapacity);
+	if (!replacement) return false;
+	_Bucket = replacement;
 	_BucketCapa = newCapacity;
 	_HashBase = newCapacity - 1;
 	_lastFree = newCapacity - 1;
@@ -275,13 +273,12 @@ bool SetInfo::ReMap(int minCapacity)
 			_lastFree = oldLastFree;
 			return false;
 		}
-		const int next = _Bucket[target].next;
 		_Bucket[target].data = oldBucket[i].data;
 		_Bucket[target].hash = oldBucket[i].hash;
-		_Bucket[target].next = next;
 	}
 
 	delete[] oldBucket;
+	_firstProbe = 0;
 	++_mutationVersion;
 	return true;
 }
@@ -289,10 +286,11 @@ bool SetInfo::ReMap(int minCapacity)
 CollectionIterator SetInfo::FirstNode()
 {
 	CollectionIterator r;
-	for (int i = 0; i < _BucketCapa; ++i)
+	for (int i = _firstProbe; i < _BucketCapa; ++i)
 	{
 		if (IsSetNodeUsed(_Bucket[i]))
 		{
+			_firstProbe = i;
 			r._pSetNode = &_Bucket[i];
 			return r;
 		}
@@ -326,6 +324,7 @@ void SetInfo::Free()
 	_Bucket = nullptr;
 	_BucketCapa = _HashBase = 0;
 	_lastFree = -1;
+	_firstProbe = 0;
 	_itemCount = 0;
 }
 
@@ -380,6 +379,7 @@ bool SetInfo::Insert(ValueRef pKey)
 	node.data = pending.release();
 	Move_DestNoRelease(Key(node.data), pKey);
 	node.hash = hash;
+	_firstProbe = 0;
 	++_itemCount;
 	++_mutationVersion;
 	return true;
@@ -423,6 +423,9 @@ void SetInfo::Remove(ValueRef pKey)
 
 	--_itemCount;
 	_pVM->ForgetEmptyContainer(VAR_SET, this);
+	const int target = HashCapacityAfterRemoval(_BucketCapa, _itemCount);
+	if (!target) Free();
+	else if (target < _BucketCapa && ReMap(target)) return; // 재배치가 이미 변경 버전을 올렸다.
 	++_mutationVersion;
 }
 

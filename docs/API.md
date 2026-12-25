@@ -473,6 +473,26 @@ Examples: [list.nc](../Samples/neocore/scripts/list.nc),
 [map.nc](../Samples/neocore/scripts/map.nc),
 [contailer.nc](../Samples/neocore/scripts/contailer.nc).
 
+### Map and set order and capacity
+
+The order of `foreach`, `map.keys()`, `map.values()` and `set.values()`
+is unspecified. Adding or removing an entry or reserving space can
+change that order. For a stable order, sort a separate list of keys
+and use each key to look up its value.
+
+```nc
+map<int,string> labels = {7:"seven", 2:"two"};
+list<int> keys = labels.keys();
+keys.sort(fn(int a, int b)->bool { return a < b; });
+foreach (int key in keys) print(labels[key]);
+```
+
+`map.reserve(n)` makes room for `n` entries. Later removals may reduce
+capacity in both maps and sets. `clear()` releases large bucket arrays
+when clearing a nonempty collection and keeps small arrays for reuse.
+Call `reserve` after clearing a map if you know how many entries the
+next batch will contain. See the [capacity rules](TypedStorage.md#hash-table-capacity-after-deletion).
+
 ## UTC, durations and elapsed time
 
 After `import system;`:

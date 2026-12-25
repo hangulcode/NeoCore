@@ -29,6 +29,8 @@ class CNeoVM;
 class CNeoVMWorker;
 struct SetInfo : AllocBase
 {
+	// 삭제만 이어질 때 첫 원소 앞의 빈 구간을 다시 훑지 않는다. 삽입·재배치 시 처음부터 찾는다.
+	int _firstProbe = 0;
 	// Lua-style hash part: each primary bucket is a slot in this node array.
 	SetNode*	_Bucket;
 
@@ -79,7 +81,7 @@ private:
 	int FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious = nullptr) const;
 	int FindFreeNodeIndex();
 	int InsertNewNode(u32 hash);
-	bool ReMap(int minCapacity = 0);
+	bool ReMap(int newCapacity);
 };
 
 };

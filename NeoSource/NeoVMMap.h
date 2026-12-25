@@ -44,6 +44,8 @@ inline bool IsMapNodeUsed(const MapNode& node)
 
 struct MapInfo : AllocBase
 {
+	// 삭제만 이어질 때 첫 원소 앞의 빈 구간을 다시 훑지 않는다. 삽입·재배치 시 처음부터 찾는다.
+	int _firstProbe = 0;
 	// Lua식 hash part: 주 버킷 자체가 연속 MapNode 배열의 슬롯이다.
 	// 버킷당 체인 헤드 포인터를 따로 두지 않고 충돌은 next 인덱스로 연결한다.
 	MapNode*	_Bucket;
@@ -103,7 +105,7 @@ private:
 	int FindNodeIndex(ValueRef pKey, u32 hash, int* pPrevious = nullptr) const;
 	int FindFreeNodeIndex();
 	int InsertNewNode(u32 hash);
-	bool ReMap(int minCapacity = 0);
+	bool ReMap(int newCapacity);
 };
 
 };

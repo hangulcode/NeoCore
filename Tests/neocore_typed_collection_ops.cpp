@@ -563,6 +563,83 @@ static void CheckBulkResize()
     a.Free();
 }
 
+static void CheckSparseHashes()
+{
+    CNeoVM vm;
+    auto* map = vm.TableAlloc(0, MapLayout(VAR_INT, VAR_INT));
+    auto* set = vm.SetAlloc(VAR_INT);
+    const int n = 16384;
+    for (int i = 0; i < n; ++i)
+    {
+        BoundaryValue key(static_cast<NS_INT>(i));
+        Check(map->Insert(&key, &key) && set->Insert(&key), "grow both hash tables");
+    }
+    const int capacity = map->_BucketCapa;
+    Check(capacity == 2 * n && set->_BucketCapa == capacity, "large initial capacity");
+    const auto* survivor = map->FindInt(n - 1).Data();
+    for (int i = 0; i < n - 1; ++i)
+    {
+        BoundaryValue key(static_cast<NS_INT>(i));
+        const u32 mapVersion = map->_mutationVersion, setVersion = set->_mutationVersion;
+        map->Remove(&key);
+        set->Remove(&key);
+        Check(map->_mutationVersion == mapVersion + 1 && set->_mutationVersion == setVersion + 1,
+            "one mutation per removal including a shrink");
+        const int left = n - i - 1;
+        if (left == capacity / 8 + 1)
+            Check(map->_BucketCapa == capacity && set->_BucketCapa == capacity, "retain capacity above shrink threshold");
+        if (left == capacity / 8)
+        {
+            Check(map->_BucketCapa == left * 2 && set->_BucketCapa == left * 2, "shrink to half full");
+            auto* mapBuckets = map->_Bucket;
+            auto* setBuckets = set->_Bucket;
+            for (int repeat = 0; repeat < 64; ++repeat)
+            {
+                Check(map->Insert(&key, &key) && set->Insert(&key), "reinsert at the old shrink threshold");
+                map->Remove(&key);
+                set->Remove(&key);
+                Check(map->_Bucket == mapBuckets && set->_Bucket == setBuckets,
+                    "small changes after a shrink reuse both bucket arrays");
+            }
+        }
+    }
+    BoundaryValue last(static_cast<NS_INT>(n - 1)), zero(static_cast<NS_INT>(0));
+    Check(map->GetCount() == 1 && set->GetCount() == 1 && map->_BucketCapa <= 32 && set->_BucketCapa <= 32,
+        "one survivor no longer retains peak capacity");
+    Check(map->FindInt(n - 1).Data() == survivor && survivor->_int == n - 1 && set->Find(&last),
+        "rehashing preserves entry storage and membership");
+    auto mi = map->FirstNode();
+    auto si = set->FirstNode();
+    Check(mi._pTableNode && si._pSetNode && !map->NextNode(mi) && !set->NextNode(si), "one survivor in each traversal");
+    Check(map->Insert(&zero, &zero) && set->Insert(&zero) && map->FirstNode()._pTableNode == map->_Bucket &&
+        set->FirstNode()._pSetNode == set->_Bucket, "new earlier slot is visible after iteration");
+
+    map->Reserve(n);
+    set->Reserve(n);
+    BoundaryValue absent(static_cast<NS_INT>(99));
+    map->Remove(&absent);
+    set->Remove(&absent);
+    Check(map->_BucketCapa == capacity && set->_BucketCapa == capacity, "failed removal keeps reserved capacity");
+    map->Clear();
+    set->Clear();
+    Check(!map->_Bucket && !set->_Bucket && !map->_BucketCapa && !set->_BucketCapa, "clear releases large storage");
+    for (int i = 0; i < 3; ++i)
+    {
+        Check(map->Insert(&last, &last) && set->Insert(&last), "reuse after clear");
+        map->Clear();
+        set->Clear();
+        Check(map->_BucketCapa == 2 && set->_BucketCapa == 2, "clear reuses small storage");
+    }
+    map->Reserve(n);
+    set->Reserve(n);
+    Check(map->Insert(&last, &last) && set->Insert(&last), "sparse reserved table");
+    map->Remove(&last);
+    set->Remove(&last);
+    Check(!map->_Bucket && !set->_Bucket, "last removal releases oversized storage");
+    vm.FreeTable(map);
+    vm.FreeSet(set);
+}
+
 static void CheckHashOwnership()
 {
     CNeoVM vm;
@@ -1499,6 +1576,7 @@ int main()
     Check(runtime != nullptr, "runtime creation");
     if (!runtime) return 1;
     runtime->FreezeBindings();
+    CheckSparseHashes();
     for (bool debug : {false, true})
     {
         CheckFixedWrites();

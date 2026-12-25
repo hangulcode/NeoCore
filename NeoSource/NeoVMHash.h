@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <new>
 #include <stdexcept>
 
 namespace NeoScript
@@ -34,6 +35,26 @@ inline int HashCapacityForItems(int count)
 	while (static_cast<long long>(capacity) * 3 < static_cast<long long>(count) * 4)
 		capacity = GrowHashCapacity(capacity);
 	return capacity;
+}
+
+// 작은 표는 반복해서 비우고 채울 때 버킷을 재사용한다. 삭제가 끝난 뒤 사용률이 1/8 이하일 때만
+// 남은 수의 두 배 이상인 2의 거듭제곱으로 줄인다. 다시 늘리는 기준(3/4)과 간격을 둔다.
+constexpr int HASH_REUSE_CAPACITY = 32;
+inline int HashCapacityAfterRemoval(int capacity, int remaining)
+{
+	if (capacity <= HASH_REUSE_CAPACITY || remaining > capacity / 8) return capacity;
+	if (remaining == 0) return 0;
+	int target = HASH_REUSE_CAPACITY;
+	while (target < remaining * 2) target *= 2;
+	return target;
+}
+
+template<typename Node>
+inline Node* AllocateHashBuckets(int oldCapacity, int newCapacity)
+{
+	// 축소는 이미 성공한 삭제의 후처리다. 추가 메모리가 없으면 기존 표를 그대로 사용한다.
+	if (newCapacity < oldCapacity) return new (std::nothrow) Node[newCapacity];
+	return new Node[newCapacity];
 }
 
 struct AllocBase

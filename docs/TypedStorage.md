@@ -757,7 +757,35 @@ a predecessor. Bulk cleanup chooses the
 owning slots once per table. Numeric pairs and numeric sets return their nodes
 directly to their pools. Strings, closures, nested containers and other owning
 slots retain normal release handling. Clearing detaches live nodes before
-releasing references and preserves bucket capacity for reuse.
+releasing references.
+
+### Hash table capacity after deletion
+
+Maps and sets use the same policy. The VM checks capacity after unlinking a
+present key, releasing its payload and decrementing the count. A failed
+lookup leaves the table untouched. Each successful removal advances the
+mutation version once, including when it moves the bucket array.
+
+- Tables of up to 32 buckets retain their storage for reuse.
+- Above 32 buckets, a removal that leaves at most one entry per eight
+  buckets triggers a shrink. With surviving entries the new capacity is
+  the smallest power of two at least twice the remaining count, with a
+  floor of 32 buckets. Growth still requires exceeding 75% occupancy.
+  For example, deleting down to 128 entries in 1,024 buckets shrinks the
+  table to 256 buckets. It grows at 193 entries and shrinks again at 32.
+- Removing the last entry or clearing a nonempty table releases the
+  bucket array if its capacity exceeds 32. A reserve request can be
+  superseded by a later deletion. Clearing an already empty table does
+  nothing.
+- Shrinking transfers existing payload pointers. If the smaller allocation
+  fails, the deletion stands and the old array still indexes every survivor.
+
+The first iteration step remembers the first occupied bucket. Subsequent
+deletions cannot populate an earlier empty slot, so a fresh traversal can
+skip that empty prefix. Insertion, rehashing and clearing reset the search
+position. This avoids rescanning the prefix when a loop repeatedly takes
+the first key and removes it. A structural change during an active
+`foreach` still invalidates the iterator.
 
 ### Operation counts for the collection changes
 

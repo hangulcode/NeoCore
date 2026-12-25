@@ -1515,6 +1515,9 @@ bitwise operators are unchanged.
 
 `foreach (T value in collection)` iterates lists, arrays, or sets. Map iteration
 uses `foreach (K key, V value in map)`; use `map.values()` to iterate values alone.
+Map and set [iteration order](API.md#map-and-set-order-and-capacity) is
+unspecified and can change when deletion shrinks the bucket array.
+A structural change through any alias invalidates the current iterator.
 Iteration variable types must match exactly. Struct, vector and quaternion
 iteration variables are independent value copies. In a loop over a list or array
 of vectors, `v.z = 8` changes only `v`. The same rule applies to the value in

@@ -172,6 +172,33 @@ static void CheckLists(bool debug)
 
 static void CheckMaps(bool debug)
 {
+    ExpectInt(R"(
+import system;
+export int Probe(){
+    map<string,list<int>> rows={};
+    set<string> names=set<string>();
+    for(int i in 0,512){
+        string key="k"..string(i);
+        rows[key]=[i];
+        names.add(key);
+    }
+    map<string,list<int>> alias=rows;
+    set<string> other=names;
+    list<int> kept=rows["k511"];
+    for(int i in 0,511){
+        string key="k"..string(i);
+        if(!alias.remove(key)||!other.remove(key))return -1;
+    }
+    kept[0]=23;
+    if(rows.len()!=1||names.len()!=1||!names.contains("k511")||rows["k511"][0]!=23)return -2;
+    if(rows.keys()[0]!="k511"||names.values()[0]!="k511")return -3;
+    alias.clear();other.clear();
+    for(int i in 0,128){string key="a"..string(i);rows[key]=[i];names.add(key);}
+    int sum=0;
+    foreach(string key,list<int> v in alias){if(!other.contains(key))return -4;sum+=v[0];}
+    return sum+kept[0];
+}
+)", 8151, "map and set shrink preserve shared values and support regrowth", debug);
     ExpectInt("export int Probe(){map<string,int> m={};m[\"x\"]=2;m[\"x\"]=3;return m[\"x\"];}", 3,
         "map indexed insert and overwrite", debug);
     ExpectInt("export int Probe(){map<string,int> m={};m[\"x\"]=2;m[\"y\"]=4;return m.len();}", 2,
@@ -517,6 +544,10 @@ export int Probe(){
         }
     }
     const struct { const char* statement; const char* message; } direct[] = {
+        {"map<int,int> m={1:1,2:2};m.reserve(1024);foreach(int k,int v in m){m.remove(k);}",
+            "collection was modified during foreach"},
+        {"set<int> s=set<int>();for(int i in 0,49){s.add(i);}for(int i in 0,32){s.remove(i);}"
+            "foreach(int k in s){s.remove(k);}", "collection was modified during foreach"},
         {"list<int> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
         {"set<int> a=null; a.contains(1);", "cannot call 'set.contains' on a null set"},
         {"list<int> a=null; foreach(int n in a){}", "foreach does not support null"},
