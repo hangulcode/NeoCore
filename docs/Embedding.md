@@ -535,8 +535,16 @@ function returns. Explicit breakpoints on the way can still interrupt a step.
 
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.
-During the stop notification, inspect snapshots and return to the host loop;
-`Run`, `Call` and `Resume` reject reentry into that runtime from the listener.
+During `OnStopped`, inspect snapshots and return to the host loop. `Run`,
+`Call` and `Resume` reject reentry into that runtime from the listener.
+
+`Debugger::Detach` ignores requests while the target instance is executing,
+including inside `OnStopped`. The instance stays attached and the request is
+not queued. To detach at a breakpoint, wait for `Run`, `Call` or `Resume` to
+return a suspended result, then call `Detach` followed by `Instance::Resume`.
+The pending execution continues from the stop with its return value intact.
+After an exception, detach once the failed result reaches the host. There is
+no execution to resume in that case.
 
 `Continue`, `StepInto`, `StepOver`, `StepOut` and `Pause` configure the next stop
 mode. They do not execute bytecode. Keep execution in `Instance::Run`, `Call` and

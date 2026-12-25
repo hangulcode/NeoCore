@@ -47,6 +47,7 @@ public:
     Debugger(const Debugger&) = delete;
     Debugger& operator=(const Debugger&) = delete;
     bool Attach(Instance& instance, Error& error);
+    // OnStopped를 포함해 대상이 실행 중이면 무시한다. 호스트로 돌아온 뒤 분리하고 정지된 실행은 Resume으로 이어간다.
     void Detach(Instance& instance);
     void SetListener(IDebugListener* listener);
     bool SetBreakpoints(Instance& instance, const std::vector<DebugLocation>& points, Error& error);

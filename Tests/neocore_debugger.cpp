@@ -22,9 +22,11 @@ struct Listener : NeoCore::IDebugListener
     NeoCore::Instance* peer = nullptr;
     bool inspection = false;
     bool reentryRejected = false;
+    bool detachOnStop = false;
     void OnStopped(NeoCore::Instance& instance, const NeoCore::DebugLocation& at, NeoCore::DebugStopReason why) override
     {
         stopped = &instance; location = at; reason = why; ++count;
+        if (detachOnStop) debugger->Detach(instance);
         if (peer)
         {
             std::vector<NeoCore::DebugStackFrame> frames;
@@ -49,6 +51,74 @@ std::unique_ptr<NeoCore::Program> DebugProgram(NeoCore::Runtime& runtime, const 
     std::vector<std::uint8_t> image;
     if (!runtime.CompileImage(source, image, error, file, true)) return nullptr;
     return runtime.LoadImage(image, error);
+}
+
+// 정지 알림 안에서 분리해도 실행을 완료한 것으로 처리하거나 정지 정보를 지우면 안 된다.
+void CheckDetachDuringStop(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, Listener& listener)
+{
+    using namespace NeoCore;
+    const char* file = "detach.nc";
+    const char* source =
+        "export int ran=0;\n"
+        "ran+=1;\n"
+        "ran+=2;\n"
+        "export int F(int n){\n"
+        " int r=n+1;\n"
+        " r+=5;\n"
+        " sleep(0);\n"
+        " ran+=1;\n"
+        " return r;\n"
+        "}\n"
+        "export int Bad(){int zero=0;return 1/zero;}\n";
+    listener.detachOnStop = true;
+    for (bool saved : {false, true})
+    {
+        Error error;
+        auto program = DebugProgram(runtime, source, file, saved, error);
+        Check(bool(program), "compile or load detach fixture: " + error.message);
+        if (!program) continue;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) && debugger.Pause(*instance), "pause top-level code");
+        if (!instance) continue;
+        auto paused = [&](const Result& result, DebugStopReason reason, int line) {
+            DebugLocation location;
+            const bool stopped = result.ok() && result.suspended() && instance->IsSuspended() &&
+                debugger.IsPaused(*instance) && listener.reason == reason &&
+                debugger.GetLocation(*instance, location) && location.line == line;
+            Check(stopped, "detach in notification preserves stop on line " + std::to_string(line));
+            return stopped;
+        };
+        if (paused(instance->Run(), DebugStopReason::Pause, 2))
+        {
+            Check(debugger.StepOver(*instance), "step after ignored detach");
+            if (!paused(instance->Resume(), DebugStopReason::Step, 3)) continue;
+            debugger.Detach(*instance);
+            const Result done = instance->Resume();
+            Check(done.ok() && !done.suspended() && instance->ReadGlobal("ran").value.asInt() == 3,
+                "detach after notification preserves top-level statements");
+        }
+
+        Check(debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, 6), Point(file, 8)}, error), "break before and after sleep");
+        if (!paused(instance->Call("F", {Scalar::Int(3)}), DebugStopReason::Breakpoint, 6)) continue;
+        Check(debugger.Continue(*instance), "continue after ignored detach");
+        const Result waiting = instance->Resume();
+        Check(waiting.suspended() && !debugger.IsPaused(*instance), "sleep remains pending");
+        if (!paused(instance->Resume(), DebugStopReason::Breakpoint, 8)) continue;
+        debugger.Detach(*instance);
+        DebugLocation location;
+        Check(!debugger.GetLocation(*instance, location), "detach outside notification clears the snapshot");
+        const Result done = instance->Resume();
+        Check(done.ok() && !done.suspended() && done.value.asInt() == 9 && instance->ReadGlobal("ran").value.asInt() == 4,
+            "resume after detach preserves the return value and runs the rest exactly once");
+
+        Check(debugger.Attach(*instance, error), "reattach for exception");
+        const Result failed = instance->Call("Bad");
+        Check(!failed.ok() && !failed.suspended() && listener.reason == DebugStopReason::Exception &&
+            debugger.GetLocation(*instance, location) && location.line == 11, "detach in notification preserves fault snapshot");
+        debugger.Detach(*instance);
+    }
+    listener.detachOnStop = false;
 }
 
 // 마지막 줄에서 StepInto를 눌러 호출이 끝나면 다음 호스트 호출에 정지 요청이 남지 않아야 한다.
@@ -1052,6 +1122,7 @@ int main()
             }
         }
     }
+    CheckDetachDuringStop(*runtime, *debugger, listener);
     CheckStepLifetime(*runtime, *debugger, listener);
     CheckCoroutineStepOver(*runtime, *debugger, listener);
     CheckSnapshotBudget(*runtime, *debugger);

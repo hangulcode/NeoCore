@@ -244,7 +244,8 @@ bool Debugger::Attach(Instance& instance, Error& error)
 void Debugger::Detach(Instance& instance)
 {
     Impl::Target* target = impl_->Find(instance);
-    if (!target) return;
+    // 정지 알림 도중 Continue로 정지를 풀면 VM이 남은 명령을 실행하지 않고 완료로 판정한다.
+    if (!target || instance.IsExecuting()) return;
     if (impl_->backend)
     {
         impl_->backend->SetBreakpoints(target->handle, std::vector<NeoScript::DebugBreakpoint>());
