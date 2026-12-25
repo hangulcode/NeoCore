@@ -2,8 +2,24 @@
 
 Use the typed [Unity package](../Unity/com.neocore.unity) and
 [bridge build instructions](../Unity/NeoCore/README.md). Scripts use `.nc`.
-The importer, runtime wrappers and native plugin compile through the static
-NeoCore frontend; the former NeoScript plugin is a separate product.
+The [source importer](../Unity/com.neocore.unity/Editor/NeoCoreSourceImporter.cs)
+checks the original bytes before creating a `TextAsset`. The managed wrappers
+and native plugin compile the text through the static NeoCore frontend.
+The former NeoScript plugin is a separate product.
+
+## Importing scripts
+
+Save `.nc` files as UTF-8 with or without a leading UTF-8 BOM. Convert
+CP949, UTF-16 and UTF-32 files to UTF-8 before importing. The importer
+removes the leading UTF-8 BOM and preserves the rest of the text, including
+line endings and any literal U+FFFD character.
+
+An invalid UTF-8 sequence or a NUL byte stops the import before the importer
+registers an asset. The error includes the path, line and byte column of the
+first problem, following the [compiler's rules](StaticTyping.md#source-encoding).
+A comment is subject to the same checks as a string literal. Correct the
+source file and save it again to trigger a new import. Importer version 2
+asks Unity to reimport files previously processed by version 1.
 
 ## Surface and setup
 
@@ -198,6 +214,8 @@ does not contain an HTTP implementation.
 ## Validation limits
 
 C ABI smoke and managed P/Invoke tests run without a Unity Editor license.
+`Unity/NeoCore/check_managed.ps1` also runs the [importer regression](../Unity/NeoCore/SourceImporterSmoke.cs)
+with a test import context that records errors and asset registration.
 `Unity/NeoCore/check_unity.ps1` exercises the importer, PlayMode sample and domain
 reload in an installed, licensed Editor. A successful native/managed check alone
 does not certify PlayMode or every mobile device. See the bridge README for

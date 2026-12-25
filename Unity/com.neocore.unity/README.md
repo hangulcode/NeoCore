@@ -8,9 +8,14 @@ and checked native engine IDs.
 2. Add this package.json with **Package Manager > Add package from disk**.
 3. Import Basic, attach NeoCoreDemo, and assign demo.nc to Script.
 
-The .nc importer produces a TextAsset. Basic drives a Transform and reboots after
-domain reload. Build scripts also package Android plugins and an iOS static
-archive. Close Unity before replacing a loaded plugin.
+Save `.nc` files as UTF-8 with or without a UTF-8 BOM. The importer creates
+a `TextAsset` after checking the file. A malformed UTF-8 sequence or NUL byte
+stops import and reports the file, line and byte column. Convert legacy
+encodings and UTF-16 to UTF-8 before importing.
+
+Basic drives a Transform and reboots after domain reload. Build scripts also
+package Android plugins and an iOS static archive. Close Unity before
+replacing a loaded plugin.
 
 ## Host binding example
 

@@ -19,6 +19,21 @@ $sdkVersion = & dotnet --version
 if ($LASTEXITCODE -ne 0) { throw '.NET SDK is required for the managed smoke' }
 $targetFramework = 'net' + $sdkVersion.Split('.')[0] + '.0'
 New-Item -ItemType Directory -Force -Path $testDir | Out-Null
+$importDir = Join-Path $testDir 'importer'
+New-Item -ItemType Directory -Force -Path $importDir | Out-Null
+$importProject = Join-Path $importDir 'SourceImporterSmoke.csproj'
+@"
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>$targetFramework</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems><LangVersion>7.3</LangVersion></PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$packageDir/Editor/NeoCoreSourceImporter.cs" />
+    <Compile Include="$PSScriptRoot/SourceImporterSmoke.cs" />
+  </ItemGroup>
+</Project>
+"@ | Set-Content -LiteralPath $importProject -Encoding utf8
+& dotnet run --project $importProject --configuration Release
+if ($LASTEXITCODE -ne 0) { throw "Source importer smoke failed ($LASTEXITCODE)" }
+
 $project = @"
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>$targetFramework</TargetFramework><EnableDefaultCompileItems>false</EnableDefaultCompileItems><LangVersion>7.3</LangVersion><Nullable>disable</Nullable><ImplicitUsings>disable</ImplicitUsings></PropertyGroup>
