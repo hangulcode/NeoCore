@@ -164,6 +164,31 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
         result = run(*base, *debug, "--file", app)
         require(result.returncode == 0 and "HEADLESS_OK" in result.stdout, "run typed script host: " + result.stdout + result.stderr)
 
+    # 다른 Headless 호출이 전역 조회의 반환 타입을 대신 등록하지 못하도록 Bind만 사용한다.
+    bind_only = root / "bind_only.nc"
+    bind_only.write_text('''
+string stored="";
+GameObject Find(GameObject self,string rid){return self;}
+string Read(GameObject self){return stored;}
+void Write(GameObject self,string value){stored=value;}
+void Log(Services self,string value){print(value);}
+Headless.Bind("GameObject.FindChildByRID",Find);
+Headless.Bind("GameObject.Name.get",Read);
+Headless.Bind("GameObject.Name.set",Write);
+Headless.Bind("Services.Log",Log);
+''', encoding="utf-8")
+    bound_app = root / "bound.nc"
+    bind_args = ["--host", schema, "--host-impl", bind_only]
+    for debug in ([], ["--debug"]):
+        bound_app.write_text('this.Name="bound";Services.Log(this.FindChildByRID("child").Name);', encoding="utf-8")
+        result = run(*bind_args, *debug, "--file", bound_app)
+        require(result.returncode == 0 and result.stdout.strip() == "bound",
+                "Bind alone supports methods and property access: " + result.stdout + result.stderr)
+        bound_app.write_text('GameObject missing=null;print(missing.Name);', encoding="utf-8")
+        result = run(*bind_args, *debug, "--file", bound_app)
+        require(result.returncode == 1 and "cannot access a null host object" in result.stderr,
+                "Bind alone still validates null receivers: " + result.stderr)
+
     progress = root / "progress.nc"
     progress.write_text('print("ready"); while (Services.Resource.LoadText("resume") == null) sleep(10); print("done");', encoding="utf-8")
     log = root / "progress.log"

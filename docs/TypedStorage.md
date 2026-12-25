@@ -311,6 +311,11 @@ retain the new pointer before releasing the old pointer. Host object IDs have a
 separate non-owning policy and still require validation on engine access. Return
 instructions preserve results and captures before releasing local ownership.
 
+The compiler records native signatures for the API global lookup and receiver
+validator in each [headless binding](HeadlessHost.md#implement-selected-members-in-nc).
+The lookup returns a non-owning host ID. Storage inference needs that signature
+even when no script expression reads the API global directly.
+
 ## Remaining tagged boundaries
 
 `BoundaryValue` is a tagged value with room for two slots, used by host transfers,

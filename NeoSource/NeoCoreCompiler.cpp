@@ -2979,14 +2979,22 @@ private:
         }
         return index;
     }
-    std::string NativeHostCall(HostBindingId binding) const { return UseHost("b" + std::to_string(binding)) + ".call"; }
+    std::size_t HostGlobalSignature(const Symbol& global) const
+    {
+        return HostSignature("g" + std::to_string(global.hostGlobalIndex), global.type, InvalidType);
+    }
+    std::size_t HostMemberSignature(const HostBinding& binding) const
+    {
+        return HostSignature("b" + std::to_string(binding.id), binding.returnType, binding.ownerType, &binding.parameters);
+    }
     bool Implemented(HostBindingId binding) const
     {
         return (pass_ && pass_->Emitting() ? pass_->implementations : scriptImplementations_).count(binding) != 0;
     }
     std::string HostCall(HostBindingId binding) const
     {
-        return Implemented(binding) ? internalPrefix_ + "mock_" + std::to_string(binding) : NativeHostCall(binding);
+        return Implemented(binding) ? internalPrefix_ + "mock_" + std::to_string(binding)
+            : UseHost("b" + std::to_string(binding)) + ".call";
     }
 
     void HostWriteHelper(Expr& expression, Expr& target, const std::string& operation, TypeId valueType)
@@ -5364,13 +5372,13 @@ private:
         {
             node.op = IROp::HostCall;
             if (expression.kind == ExprKind::Name)
-                node.functionIndex = HostSignature("g" + std::to_string(expression.symbol->hostGlobalIndex), expression.type, InvalidType);
+                node.functionIndex = HostGlobalSignature(*expression.symbol);
             else
             {
                 const bool method = expression.kind == ExprKind::Call;
                 const HostBindingId id = method ? expression.hostBinding : expression.hostProperty->getter;
                 const auto& binding = *hostSchema_->FindBinding(id);
-                node.functionIndex = HostSignature("b" + std::to_string(id), binding.returnType, binding.ownerType, &binding.parameters);
+                node.functionIndex = HostMemberSignature(binding);
                 const Expr& receiver = method ? *expression.children[0]->children[0] : *expression.children[0];
                 const auto self = BuildValueIR(receiver);
                 node.inputs.push_back(ConvertIR(self, binding.ownerType, node.source));
@@ -5989,18 +5997,27 @@ private:
     std::string Helpers()
     {
         std::string result;
+        // Bind 선언은 실행식으로 남지 않는다. 래퍼에서만 쓰는 호출도 일반 호스트 호출과 같은 서명으로 등록한다.
+        std::string apiCall;
+        if (!scriptImplementations_.empty())
+        {
+            const Symbol* api = Lookup(scriptHost_->apiGlobal);
+            if (!api || !api->hostGlobal) throw std::logic_error("missing script host API global");
+            const auto getter = HostGlobalSignature(*api);
+            apiCall = result_.typedIR.nativeCalls[getter].backendName + ".call()";
+        }
         for (const auto& implementation : scriptImplementations_)
         {
             const HostBinding& binding = *hostSchema_->FindBinding(implementation.first);
             const auto validator = scriptHost_->validators.find(binding.ownerType);
-            if (validator == scriptHost_->validators.end()) throw std::logic_error("missing script host receiver validator");
-            std::size_t apiGlobal = 0;
-            while (apiGlobal < hostSchema_->Globals().size() && hostSchema_->Globals()[apiGlobal].name != scriptHost_->apiGlobal) ++apiGlobal;
+            const HostBinding* check = validator == scriptHost_->validators.end() ? nullptr : hostSchema_->FindBinding(validator->second);
+            if (!check) throw std::logic_error("missing script host receiver validator");
+            const auto validate = HostMemberSignature(*check);
             std::vector<std::pair<std::string, TypeId>> parameters{{"self", binding.ownerType}};
             for (std::size_t i = 0; i < binding.parameters.size(); ++i)
                 parameters.push_back(std::make_pair("a" + std::to_string(i), binding.parameters[i]));
             result += HelperDefinition(HostCall(binding.id), binding.returnType, parameters);
-            result += NativeHostCall(validator->second) + "(" + UseHost("g" + std::to_string(apiGlobal)) + ".call(),self);return " + implementation.second + "(self";
+            result += result_.typedIR.nativeCalls[validate].backendName + ".call(" + apiCall + ",self);return " + implementation.second + "(self";
             for (std::size_t i=0;i<binding.parameters.size();++i) result += ",a" + std::to_string(i);
             result += ");}";
         }

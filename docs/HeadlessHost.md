@@ -191,6 +191,18 @@ the schema. `Headless.Bind` is a file-scope declaration with a literal member pa
 and a named function. Duplicate registrations, including aliases for the same
 member, are errors. Unregistered members retain the explicit missing-member error.
 
+An implementation can use `Headless` solely for `Bind`. For example, given
+a global `root` of type `Node` with `Get(int) -> int`, this complete implementation
+makes `print(root.Get(2));` print `3`.
+
+```nc
+int Get(Node self, int value) { return value + 1; }
+Headless.Bind("Node.Get", Get);
+```
+
+The console supplies the initial `root`. Mapped methods and property accessors
+still validate the receiver before entering the implementation.
+
 Canonical paths are `OwnerType.Method`, `OwnerType.Property.get` /
 `.set`, and `OwnerType.AddEvent.EventName` (using the actual event method name).
 Paths through declared global objects and native-valued getters are also accepted,

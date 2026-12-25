@@ -3,6 +3,7 @@
 #endif
 #include "NeoCoreCompiler.h"
 #include "NeoCoreIR.h"
+#include "NeoCoreScriptHost.h"
 #include "NeoScript.h"
 #include "NeoVMProgram.h"
 
@@ -1426,6 +1427,43 @@ void BorrowedRows()
     Check(clones("s+=Read(r);"), "passing the row keeps the copy");
 }
 
+void ScriptHostSignatures()
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    auto& types = schema.Types();
+    const TypeId node = schema.AddObject("Node"), api = schema.AddObject("HeadlessApi");
+    schema.AddGlobal("root", node);
+    schema.AddGlobal("Headless", api);
+    ScriptHostCompileConfig config;
+    config.apiGlobal = "Headless";
+    config.members["Node.Get"] = schema.AddMethod(node, "Get", types.Int(), {types.Int()});
+    config.validators[node] = schema.AddMethod(api, "Validate_Node", types.Void(), {node});
+    schema.AddEvent(api, "Node.Get", types.FunctionOf(types.Int(), {node, types.Int()}), "Bind");
+
+    for (bool stream : {false, true})
+    {
+        StaticCompileResult result;
+        const bool ok = CompileStaticSource(
+            "int G(Node self,int a){return a+1;}\nHeadless.Bind(\"Node.Get\",G);\nprint(root.Get(2));",
+            result, &schema, nullptr, 100, &config, [](int line) { return line <= 2; },
+            nullptr, nullptr, nullptr, stream);
+        Check(ok, "compile Bind without other API calls: " + result.errorMessage);
+        if (!ok) continue;
+        int getters = 0, validators = 0;
+        for (const auto& call : result.typedIR.nativeCalls)
+        {
+            if (call.backendName == result.hostPrefix + "g1" && call.returnType == api && call.parameterTypes.empty())
+                ++getters;
+            if (call.backendName == result.hostPrefix + "b" + std::to_string(config.validators.at(node)) &&
+                call.returnType == types.Void() && call.parameterTypes == std::vector<TypeId>{api, node})
+                ++validators;
+        }
+        Check(getters == 1, "generated host global lookup returns the API handle");
+        Check(validators == 1, "generated validator takes the API handle and the bound receiver");
+    }
+}
+
 void CallStructure()
 {
     const char* source = "struct Box{int x;};\nBox Copy(Box value){return value;}\n"
@@ -1779,6 +1817,7 @@ int main()
     FreshRecordCopies();
     BorrowedRows();
     CallStructure();
+    ScriptHostSignatures();
     RejectReferences();
     DiscardStructure();
     for (bool debug : {false, true})
