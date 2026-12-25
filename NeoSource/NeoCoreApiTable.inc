@@ -103,10 +103,10 @@ NEOCORE_API("Stopwatch", "void restart()", ApiNone, &TimeLibrary::WatchRestart, 
 NEOCORE_API("Stopwatch", "bool is_running()", ApiNone, &TimeLibrary::WatchIsRunning, "Returns true while the stopwatch is accumulating time.")
 
 // ---- AsyncRequest ----
-NEOCORE_API("AsyncRequest", "void get(int timeoutMs, string url, fn(bool,string)->void callback)", ApiNone, &neo_libs::async_get, "Starts an HTTP GET through the host transport. The timeout is in milliseconds.\nThe callback receives a success flag and response text.")
-NEOCORE_API("AsyncRequest", "void post(int timeoutMs, string url, string body, fn(bool,string)->void callback)", ApiNone, &neo_libs::async_post, "Sends the body through the host HTTP transport. The timeout is in milliseconds.\nThe callback receives a success flag and response text.")
+NEOCORE_API("AsyncRequest", "void get(int timeoutMs, string url, fn(bool,string)->void callback)", ApiNone, &neo_libs::async_get, "Queues an HTTP GET. The timeout includes queue time in milliseconds (-1 unlimited, 0 expires immediately).\nAn expired request is skipped and the callback receives false and an error.")
+NEOCORE_API("AsyncRequest", "void post(int timeoutMs, string url, string body, fn(bool,string)->void callback)", ApiNone, &neo_libs::async_post, "Queues an HTTP POST. The timeout includes queue time in milliseconds (-1 unlimited, 0 expires immediately).\nAn expired request is skipped and the callback receives false and an error.")
 NEOCORE_API("AsyncRequest", "void add_header(string name, string value)", ApiNone, &neo_libs::async_add_header, "Adds a request header before sending the request.")
-NEOCORE_API("AsyncRequest", "bool wait()", ApiNone, &neo_libs::async_wait, "Waits up to the request timeout and dispatches completed callbacks.\nThe return value indicates completion. Check the callback for HTTP success.")
+NEOCORE_API("AsyncRequest", "bool wait()", ApiNone, &neo_libs::async_wait, "Waits until the original deadline and dispatches ready callbacks. Returns false for a queued timeout.\nA wait timeout does not cancel an active transfer. Check the callback for the transport result.")
 NEOCORE_API("AsyncRequest", "void close()", ApiNone, &neo_libs::async_close, "Reserved for closing a request. Currently has no effect and does not cancel a pending request.")
 
 // ---- math ----

@@ -1941,6 +1941,7 @@ struct neo_libs
 
 		ValueRef v1 = pN->GetStack(1);
 		assert(v1.GetType() == VAR_INT);
+		if (v1->_int < -1) { pN->SetError("HTTP timeout must be -1 or nonnegative"); return false; }
 
 		ValueRef v2 = pN->GetStack(2);
 		assert(v2.GetType() == VAR_STRING || v2.GetType() == VAR_NONE);
@@ -1951,16 +1952,13 @@ struct neo_libs
 		if (v3.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.get", "callback");
 
 		pAsync->_type = ASYNC_GET;
-		pAsync->_timeout = NeoNarrowInt(v1->_int);
 		pAsync->_request = v2->_str->_str;
 		pAsync->_fun_index = (v3.GetType() == VAR_FUN) ? v3.FunctionIndex() : v3->_closure->_funIndex;
 		pN->Move(&pAsync->_callback, v3);
 
-		pAsync->_event.reset();
-		pAsync->_state = ASYNC_PENDING;
 		if (pVar.IsContainerType() || v3.IsContainerType()) pAsync->_cycleState._mayContainContainerChild = true;
 		pN->Move(&pAsync->_LockReferance, pVar);
-		pN->GetVM()->AddHttp_Request(pN, pAsync);
+		pN->GetVM()->AddHttp_Request(pN, pAsync, NeoNarrowInt(v1->_int));
 		pN->ReturnValue();
 		return true;
 	}
@@ -1978,6 +1976,7 @@ struct neo_libs
 
 		ValueRef v1 = pN->GetStack(1);
 		assert(v1.GetType() == VAR_INT);
+		if (v1->_int < -1) { pN->SetError("HTTP timeout must be -1 or nonnegative"); return false; }
 
 		ValueRef v2 = pN->GetStack(2);
 		assert(v2.GetType() == VAR_STRING || v2.GetType() == VAR_NONE);
@@ -1992,17 +1991,14 @@ struct neo_libs
 		if (v4.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.post", "callback");
 
 		pAsync->_type = ASYNC_POST;
-		pAsync->_timeout = NeoNarrowInt(v1->_int);
 		pAsync->_request = v2->_str->_str;
 		pAsync->_body = v3->_str->_str;
 		pAsync->_fun_index = (v4.GetType() == VAR_FUN) ? v4.FunctionIndex() : v4->_closure->_funIndex;
 		pN->Move(&pAsync->_callback, v4);
 
-		pAsync->_event.reset();
-		pAsync->_state = ASYNC_PENDING;
 		if (pVar.IsContainerType() || v4.IsContainerType()) pAsync->_cycleState._mayContainContainerChild = true;
 		pN->Move(&pAsync->_LockReferance, pVar);
-		pN->GetVM()->AddHttp_Request(pN, pAsync);
+		pN->GetVM()->AddHttp_Request(pN, pAsync, NeoNarrowInt(v1->_int));
 		pN->ReturnValue();
 		return true;
 	}
@@ -2037,17 +2033,14 @@ struct neo_libs
 		assert(args == 0);
 		assert(pVar.GetType() == VAR_ASYNC);
 		AsyncInfo* pAsync = pVar->_async;
-		if (pAsync->_state != ASYNC_PENDING)
+		if (pAsync->_state == ASYNC_READY)
 		{
-			const bool completed = pAsync->_state == ASYNC_COMPLETED;
-			if (completed) pN->JumpAsyncMsg();
-			pN->ReturnValue(completed);
+			pN->ReturnValue(false);
 			return true;
 		}
-
-		bool ok = pAsync->_event.wait(pAsync->_timeout);
+		const bool completed = pN->GetVM()->WaitHttp(pAsync);
 		pN->JumpAsyncMsg();
-		pN->ReturnValue(ok);
+		pN->ReturnValue(completed);
 		return true;
 	}
 	static bool async_close(CNeoVMWorker* pN, ValueRef pVar, short args)

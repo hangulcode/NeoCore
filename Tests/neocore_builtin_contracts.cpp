@@ -693,6 +693,8 @@ void NumericAndNullable(bool debug)
         {"TimeSpan s=null;system.time_span_ms(1).add(s);", "time_span operation expects a time_span"},
         {"list<int> xs=[2,1];fn(int,int)->bool cmp=null;xs.sort(cmp);", "list.sort: argument 'comparator' cannot be null"},
         {"map<string,int> m={\"a\":1};fn(int,int)->bool cmp=null;m.sort(cmp);", "map.sort: argument 'comparator' cannot be null"},
+        {"AsyncRequest r=system.async_create();r.get(-2,\"url\",fn(bool ok,string body)->void{});", "HTTP timeout must be -1 or nonnegative"},
+        {"AsyncRequest r=system.async_create();r.post(-2,\"url\",\"x\",fn(bool ok,string body)->void{});", "HTTP timeout must be -1 or nonnegative"},
         {"AsyncRequest request=system.async_create();request.get(1,null,fn(bool ok,string body)->void{});", "AsyncRequest.get: argument 'url' cannot be null"},
         {"AsyncRequest request=system.async_create();fn(bool,string)->void cb=null;request.get(1,\"https://example.invalid\",cb);", "AsyncRequest.get: argument 'callback' cannot be null"},
         {"AsyncRequest request=system.async_create();request.add_header(null,\"x\");", "AsyncRequest.add_header: argument 'name' cannot be null"},

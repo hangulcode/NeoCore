@@ -271,7 +271,11 @@ are not dynamic coercion APIs. Retained closures cannot migrate to another
 instance or survive reset as executable callbacks. Named functions may be used
 by peer instances of the same compiled program.
 
-The HTTP adapter runs transport work off the script thread. A transport observes
+The HTTP adapter runs one transfer at a time per runtime off the script thread.
+`HttpRequest.TimeoutMs` and `NcHttpTimeout` give the milliseconds remaining
+after queueing, rounded up, or `-1` for an unlimited transfer. Requests that
+expire while queued skip the adapter and [report failure to the script](API.md#http-and-asynchronous-requests).
+A transport observes
 cancellation and returns an owned response; it must not call Unity main-thread
 APIs or reenter the VM from its worker callback. Script completion callbacks run
 when the instance processes completion. Install a transport explicitly; the core

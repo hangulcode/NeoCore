@@ -15,7 +15,8 @@ struct HttpRequest
     std::string url;
     std::string body;
     std::vector<std::pair<std::string, std::string> > headers;
-    // -1은 시간 제한 없음이다. 종료 취소는 시간 제한과 별개로 적용한다.
+    // 제출부터 송신 직전까지 쓴 시간을 뺀 잔여 밀리초다. 양수인 잔여 시간은 올림한다.
+    // -1은 무제한이다. 큐에서 만료된 요청은 Send에 오지 않는다. 종료 취소는 별도로 확인한다.
     int timeoutMs = 30000;
     std::shared_ptr<const std::atomic<bool> > cancellation;
     bool IsCancelled() const { return cancellation && cancellation->load(); }

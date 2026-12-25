@@ -563,7 +563,9 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     (*m_pCallStack)[callStackSize]._ReturnIP |= FLAG_ASYNCWAIT;
     // 프레임 진입 성공 후에만 문자열을 만들면 오류 정리 시에도 소유자가 항상 존재한다.
     window[1]._bl = p->_success;
-    StoreString(window + 2, _pVM->StringAlloc(p->_resultValue));
+    // 만료 경로는 HTTP 잠금 안에서 문자열을 할당하지 않고 콜백을 실행할 때 메시지를 만든다.
+    StoreString(window + 2, p->_state == ASYNC_EXPIRED
+        ? _pVM->StringAlloc("HTTP request timed out in queue") : _pVM->StringAlloc(p->_resultValue));
     return false;
 }
 

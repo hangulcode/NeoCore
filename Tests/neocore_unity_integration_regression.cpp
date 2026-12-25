@@ -460,7 +460,8 @@ void Http(void* user, const NcHttpRequest* request, NcHttpResponse* response)
     uint32_t length = 0; const char* text = NcHttpUrl(request, &length);
     const bool url = std::string(text, length) == "https://sample.invalid/echo";
     text = NcHttpMethod(request, &length); const std::string method(text, length);
-    bool valid = url && NcHttpTimeout(request) == 5000 && !NcHttpIsCancelled(request);
+    const int timeout = NcHttpTimeout(request);
+    bool valid = url && timeout > 0 && timeout <= 5000 && !NcHttpIsCancelled(request);
     if (method == "POST")
     {
         text = NcHttpBody(request, &length); valid = valid && std::string(text, length) == "payload";

@@ -389,8 +389,18 @@ sources again. Without a key, the loader is called on every import as before.
 
 `CompileOptions.httpTransport` supplies the cancellable HTTP/HTTPS implementation
 when creating the runtime. The isolated `Program::Compile`/`LoadImage` helpers
-forward that option to their private runtime. During runtime shutdown the VM
-signals cancellation to the active transport and waits for its thread to exit.
+forward that option to their private runtime.
+
+One HTTP thread per runtime calls `IHttpTransport::Send` serially across all
+its instances. A transport shared by separate runtimes can receive concurrent
+calls. The VM uses a monotonic clock from submission and skips requests that
+expire in the queue. `HttpRequest::timeoutMs` is the **remaining** transfer
+budget in milliseconds, rounded up, or `-1` for unlimited. Apply that budget
+to the transfer. A script can stop waiting before `Send` returns. See the
+[wait and callback rules](API.md#http-and-asynchronous-requests).
+
+During runtime shutdown the VM signals cancellation to the active transport
+and waits for its thread to exit.
 Implementations of `IHttpTransport::Send` should poll `request.IsCancelled()`
 during blocking work and return promptly. The VM discards queued requests and
 releases their callbacks without running them. See [request cleanup](GarbageCollection.md#http-request-cleanup).

@@ -346,13 +346,13 @@ class GatedTransport : public NeoCore::IHttpTransport
     std::mutex mutex;
     std::condition_variable cv;
     bool open = false;
-    int started = 0;
     int cancelled = 0;
+    std::vector<std::pair<std::string, int> > sends;
 public:
     NeoCore::HttpResponse Send(const NeoCore::HttpRequest& request) override
     {
         std::unique_lock<std::mutex> lock(mutex);
-        ++started;
+        sends.emplace_back(request.url, request.timeoutMs);
         cv.notify_all();
         NeoCore::HttpResponse response;
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
@@ -363,15 +363,20 @@ public:
         response.body = "done";
         return response;
     }
+    std::vector<std::pair<std::string, int> > Sends()
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        return sends;
+    }
     bool CancelledOnlyFirst()
     {
         std::lock_guard<std::mutex> lock(mutex);
-        return started == 1 && cancelled == 1;
+        return sends.size() == 1 && cancelled == 1;
     }
-    void WaitForStart(int n)
+    void WaitForStart(std::size_t n)
     {
         std::unique_lock<std::mutex> lock(mutex);
-        Require(cv.wait_for(lock, std::chrono::seconds(5), [&] { return started >= n; }),
+        Require(cv.wait_for(lock, std::chrono::seconds(5), [&] { return sends.size() >= n; }),
             "mock transport started");
     }
     void Open()
@@ -381,6 +386,136 @@ public:
         cv.notify_all();
     }
 };
+
+// 첫 인스턴스가 전송 스레드를 붙들고 있는 동안 다른 인스턴스의 짧은 기한부터 만료된다.
+void CheckHttpQueueDeadlines(bool debug)
+{
+    const auto base = NeoCore::GetAllocationStats();
+    auto transport = std::make_shared<GatedTransport>();
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    auto program = Compile(R"NC(
+        import system;
+        AsyncRequest slow = null;
+        AsyncRequest live = null;
+        AsyncRequest expired = null;
+        AsyncRequest last = null;
+        int trace = 0;
+        void Record(bool ok, string text) {
+            if (ok && text == "done") trace = trace * 10 + 1;
+            else if (!ok && text == "HTTP request timed out in queue") trace = trace * 10 + 2;
+            else trace = -10000;
+        }
+        export void Block() {
+            slow = system.async_create();
+            slow.get(-1, "slow", Record);
+        }
+        export void Abandon() {
+            AsyncRequest r = system.async_create();
+            r.post(5, "orphan", "save", fn(bool ok,string text)->void { r.close(); });
+        }
+        export int Queue() {
+            live = system.async_create();
+            live.get(5000, "live", Record);
+            expired = system.async_create();
+            expired.post(25, "never-post", "save", Record);
+            last = system.async_create();
+            last.get(-1, "last", Record);
+            if (expired.wait() || expired.wait()) return -1;
+            return trace;
+        }
+        export int Zero() {
+            AsyncRequest r = system.async_create();
+            r.get(0, "never-get", Record);
+            if (r.wait() || r.wait()) return -1;
+            return trace;
+        }
+        export void NoWait() {
+            AsyncRequest r = system.async_create();
+            r.get(5, "unobserved", fn(bool ok,string text)->void {
+                Record(ok, text);
+                r.close();
+            });
+            last = system.async_create();
+            last.get(-1, "fence", Record);
+        }
+        export int Drain() {
+            if (!last.wait() || !live.wait() || expired.wait()) return -1;
+            return trace;
+        }
+        export int Finish() {
+            if (!slow.wait()) return -1;
+            return trace;
+        }
+    )NC", debug, options);
+    NeoCore::Error error;
+    auto peer = program->CreateInstance(error);
+    Require(peer && error.ok(), error.message);
+    Require(program->Call("Block").ok(), "submit unlimited request");
+    transport->WaitForStart(1);
+    // 기한이 지난 요청의 소유자가 사라져도 먼저 전송 중인 요청을 기다리지 않고 회수한다.
+    auto dropped = program->CreateInstance(error);
+    Require(dropped && dropped->Call("Abandon").ok(), "submit request before dropping its owner");
+    dropped.reset();
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    program->CollectGarbage(true);
+    const auto retained = NeoCore::GetAllocationStats();
+    Require(retained.asyncs == base.asyncs + 1 && retained.closures == base.closures,
+        "collect the expired orphan while a different instance is sending");
+    CompleteInt(peer->Call("Queue"), 2, "expire queued POST once before the first transfer ends");
+    CompleteInt(peer->Call("Zero"), 22, "zero budget expires without a send or a repeated callback");
+    Require(peer->Call("NoWait").ok(), "submit unobserved request and fence");
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+    Require(transport->Sends().size() == 1, "only one transport operation can run at once");
+    transport->Open();
+    CompleteInt(peer->Call("Drain"), 222111, "dispatch expirations and live completions once");
+    CompleteInt(program->Call("Finish"), 1, "callbacks stay on their owning instance");
+    const auto sends = transport->Sends();
+    Require(sends.size() == 4 && sends[0].first == "slow" && sends[0].second == -1 &&
+        sends[1].first == "live" && sends[1].second > 0 && sends[1].second < 5000 &&
+        sends[2].first == "last" && sends[2].second == -1 && sends[3].first == "fence",
+        "skip expired sends and pass only the remaining timeout in FIFO order");
+    peer.reset();
+    program.reset();
+    const auto after = NeoCore::GetAllocationStats();
+    Require(after.asyncs == base.asyncs && after.closures == base.closures,
+        "expired requests release self-capturing callbacks");
+}
+
+// 호스트가 기한 뒤에 응답해도 이미 시작한 전송의 결과는 한 번만 전달한다.
+void CheckActiveHttpDeadline(bool debug)
+{
+    auto transport = std::make_shared<GatedTransport>();
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    auto program = Compile(R"NC(
+        import system;
+        AsyncRequest active = null;
+        int calls = 0;
+        void Done(bool ok, string text) { if (ok && text == "done") calls++; else calls = -100; }
+        export void Start() {
+            active = system.async_create();
+            active.post(250, "sending", "save", Done);
+        }
+        export int Pending() {
+            if (active.wait() || active.wait()) return -1;
+            active.close();
+            return calls;
+        }
+        export int Finish() {
+            AsyncRequest fence = system.async_create();
+            fence.get(-1, "fence", fn(bool ok,string text)->void {});
+            if (!fence.wait() || !active.wait() || !active.wait()) return -1;
+            return calls;
+        }
+    )NC", debug, options);
+    Require(program->Call("Start").ok(), "start finite transfer");
+    transport->WaitForStart(1);
+    CompleteInt(program->Call("Pending"), 0, "a wait timeout cannot complete an active transfer");
+    transport->Open();
+    CompleteInt(program->Call("Finish"), 1, "deliver a late transport result exactly once");
+    Require(transport->Sends().size() == 2, "a repeated wait never resubmits an active POST");
+}
 
 void CheckOrphanedHttp(bool debug, bool captureRequest, bool late)
 {
@@ -608,9 +743,9 @@ void CheckHttp(bool debug)
     const std::vector<NeoCore::HttpRequest> requests = transport->Requests();
     Require(requests.size() == 2, "one transport operation per script request");
     Require(requests[0].method == "GET" && requests[0].url == "https://fixture.invalid/get" &&
-        requests[0].timeoutMs == 1234 && requests[0].body.empty(), "GET request preserves typed arguments");
+        requests[0].timeoutMs > 0 && requests[0].timeoutMs <= 1234 && requests[0].body.empty(), "GET request preserves typed arguments");
     Require(requests[1].method == "POST" && requests[1].url == "https://fixture.invalid/post" &&
-        requests[1].timeoutMs == 2345 && requests[1].body == "mock reply", "POST request preserves typed arguments");
+        requests[1].timeoutMs > 0 && requests[1].timeoutMs <= 2345 && requests[1].body == "mock reply", "POST request preserves typed arguments");
     bool contentType = false;
     for (const auto& header : requests[1].headers)
         if (header.first == "Content-Type" && header.second == "text/plain") contentType = true;
@@ -631,6 +766,8 @@ int main()
             CheckTimeouts(debug);
             CheckHttp(debug);
             CheckHttpDispatch(debug);
+            CheckHttpQueueDeadlines(debug);
+            CheckActiveHttpDeadline(debug);
             CheckHttpShutdown(debug);
             CheckOrphanedHttp(debug, false, true);
             CheckOrphanedHttp(debug, true, true);

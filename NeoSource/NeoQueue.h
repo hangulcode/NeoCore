@@ -1,82 +1,30 @@
 ﻿#pragma once
 
-#include <deque>
-#include <algorithm>
-#include <mutex>
-#include <condition_variable>
+#include <chrono>
+#include <list>
+#include <map>
 
 namespace NeoScript
 {
+struct AsyncInfo;
 
-template<typename T>
-class NeoThreadSafeQueue {
-private:
-    std::deque<T> queue_;
-    mutable std::mutex mutex_;
-    std::condition_variable cond_;
-
+// 전송은 제출 순서, 만료는 기한 순서다. 앞에 무제한 요청이 있어도 만료된 항목을
+// 찾으려고 매번 전체 큐를 순회하지 않는다. 두 인덱스는 VM의 HTTP 잠금 안에서만 바꾼다.
+class HttpQueue
+{
 public:
-    NeoThreadSafeQueue() {}
+    using Clock = std::chrono::steady_clock;
+    using Time = Clock::time_point;
+    using Fifo = std::list<AsyncInfo*>;
+    using Timers = std::multimap<Time, Fifo::iterator>;
 
-    void Push(const T& value) {
-        std::lock_guard<std::mutex> lock(mutex_);
-        queue_.push_back(value);
-        cond_.notify_one();
-    }
+    bool Empty() const { return fifo_.empty(); }
+    void Push(AsyncInfo* request);
+    AsyncInfo* Pop();
+    AsyncInfo* PopExpired(Time now);
 
-    void WaitAndPop(T& value) {
-        std::unique_lock<std::mutex> lock(mutex_);
-        cond_.wait(lock, [this] { return !queue_.empty(); });
-        value = queue_.front();
-        queue_.pop_front();
-    }
-
-    bool Empty() const {
-        std::lock_guard<std::mutex> lock(mutex_);
-        return queue_.empty();
-    }
-};
-
-class NeoEvent {
-public:
-    NeoEvent() {}
-    ~NeoEvent() {}
-
-    void reset()
-    {
-        std::lock_guard<std::mutex> lock(_mutex);
-        _signaled = false;
-    }
-
-    /**
-     * Signal to event.
-     */
-    void set()
-    {
-        {
-            std::lock_guard<std::mutex> lock(_mutex);
-            _signaled = true;
-        }
-        _cv.notify_all();
-    }
-    /**
-     * Wait for signal.
-     */
-    bool wait(int ms)
-    {
-        std::unique_lock<std::mutex> lock(_mutex);
-        if (ms == -1)
-        {
-            _cv.wait(lock, [this] { return _signaled; });
-            return true;
-        }
-        return _cv.wait_for(lock, std::chrono::milliseconds(ms), [this] { return _signaled; });
-    }
 private:
-    std::condition_variable _cv;
-    std::mutex _mutex;
-    bool _signaled = false;
+    Fifo fifo_;
+    Timers timers_;
 };
-
-};
-
+}

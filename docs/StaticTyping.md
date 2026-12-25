@@ -1637,7 +1637,10 @@ and `post(timeoutMs,url,body,callback)` require `fn(bool,string)->void` callback
 The other methods are `add_header(string,string)`, `wait()->bool`, and `close()->void`.
 The host supplies a transport through `CompileOptions.httpTransport`; the library
 does not make an untyped host member available. Callbacks execute on the owning
-script worker when completions are processed. Backend reentry, suspension, and
+script worker when completions are processed. A finite timeout covers queue
+time and transfer time. Repeated waits share the deadline set by `get` or
+`post`. The [HTTP reference](API.md#http-and-asynchronous-requests) specifies
+queue expiration and late completion. Backend reentry, suspension and
 error-unwinding rules still apply.
 
 `system.jsonEncode(value, sortKeys = false)` produces a string from the expression's

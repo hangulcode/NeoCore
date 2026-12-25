@@ -1095,7 +1095,7 @@ AsyncInfo* CNeoVM::AsyncAlloc()
 	p->_state = ASYNC_READY;
 	// 풀에서 재사용된 노드는 이전 요청의 값을 그대로 들고 있다. 특히 _headers 는
 	// async_add_header 가 push_back 만 하므로, 안 비우면 이전 요청 헤더가 그대로 따라간다.
-	// (요청마다 반드시 새로 채워지는 _type/_timeout/_fun_index 는 호출부가 덮어쓴다)
+	// (요청마다 반드시 새로 채워지는 _type/_deadline/_fun_index 는 호출부가 덮어쓴다)
 	p->_headers.clear();
 	p->_request.clear();
 	p->_body.clear();
@@ -1115,7 +1115,7 @@ void CNeoVM::FreeAsync(ValueRef d)
 	p->_cycleState._destroying = true;
 	--m_sAllocStats.asyncs;
 	++_objectStats.asyncs.destroyed;
-	// AsyncInfo 는 노드가 372B 로 가장 크고, 문자열 멤버 셋에 HTTP 본문까지 담긴다
+	// AsyncInfo의 문자열 멤버에는 HTTP 본문까지 담긴다.
 	// (_resultValue 는 응답 전문이라 MB 단위도 가능). 문자열 풀과 같은 규칙으로 놓아준다.
 	ReleaseIfLarge(p->_request);
 	ReleaseIfLarge(p->_body);
@@ -2267,6 +2267,12 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 	// 완료 요청을 놓으면 중단된 탐색의 약한 참조가 무효화될 수 있다.
 	// 일반 해제와 같은 방식으로 탐색을 취소할 수 있도록 수집 플래그를 켜기 전에 처리한다.
 	size_t discarded = 0;
+	// 응답이 없는 전송 뒤에서 소유자를 잃은 요청도 수집 기회에 기한이 지나면 정리한다.
+	if (_httpThread.joinable())
+	{
+		std::lock_guard<std::mutex> lock(_httpMutex);
+		ExpireQueuedHttp(HttpQueue::Clock::now(), work);
+	}
 	if (_readyOrphans.load())
 	{
 		// 예산이 1인 경우에도 완성된 요청과 기존 수집 작업이 번갈아 진행한다.
@@ -2324,18 +2330,84 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 	return processedTotal ? processedTotal : 1;
 }
 
-static void threadFunction(CNeoVM* p)
+void HttpQueue::Push(AsyncInfo* request)
 {
-	p->ThreadFunction();
+	auto pos = fifo_.insert(fifo_.end(), request);
+	if (request->_deadline == (Time::max)()) return;
+	try { request->_timer = timers_.emplace(request->_deadline, pos); }
+	catch (...) { fifo_.erase(pos); throw; }
 }
+
+AsyncInfo* HttpQueue::Pop()
+{
+	AsyncInfo* request = fifo_.front();
+	if (request->_deadline != (Time::max)()) timers_.erase(request->_timer);
+	fifo_.pop_front();
+	return request;
+}
+
+AsyncInfo* HttpQueue::PopExpired(Time now)
+{
+	auto first = timers_.begin();
+	if (first == timers_.end() || first->first > now) return nullptr;
+	auto pos = first->second;
+	AsyncInfo* request = *pos;
+	timers_.erase(first);
+	fifo_.erase(pos);
+	return request;
+}
+
+// 완료와 만료는 같은 잠금 아래 한 번만 공개한다. 콜백과 참조 해제는 VM 스레드의 몫이다.
+void CNeoVM::PublishHttp(AsyncInfo* p, ASYNC_STATE state)
+{
+	const auto destination = std::move(p->_destination);
+	if (destination->detached)
+	{
+		_orphanCompletions.Push(p);
+		++_readyOrphans;
+	}
+	else destination->Push(p);
+	p->_state = state;
+	_httpDone.notify_one();
+}
+
+void CNeoVM::ExpireQueuedHttp(HttpQueue::Time now, size_t limit)
+{
+	while (limit)
+	{
+		AsyncInfo* p = _httpQueue.PopExpired(now);
+		if (!p) break;
+		PublishHttp(p, ASYNC_EXPIRED);
+		--limit;
+	}
+}
+
+// 호스트는 밀리초 단위만 받는다. 남은 시간이 양수면 올림하여 0을 무제한으로
+// 해석하는 전송기에 넘기지 않는다. 이미 만료된 요청에는 Send를 호출하지 않는다.
+static int RemainingHttpMs(HttpQueue::Time deadline)
+{
+	if (deadline == (HttpQueue::Time::max)()) return -1;
+	const auto left = deadline - HttpQueue::Clock::now();
+	if (left <= HttpQueue::Clock::duration::zero()) return 0;
+	const auto whole = std::chrono::duration_cast<std::chrono::milliseconds>(left);
+	return static_cast<int>(whole.count() + (whole < left));
+}
+
 void CNeoVM::ThreadFunction()
 {
-	AsyncInfo* p = nullptr;
 	for (;;)
 	{
-		_job_queue.WaitAndPop(p);
-		if (!p) return;
-		if (_job_end.load()) break;
+		AsyncInfo* p;
+		{
+			std::unique_lock<std::mutex> lock(_httpMutex);
+			_httpWork.wait(lock, [this] { return _httpStopping || !_httpQueue.Empty(); });
+			if (_httpStopping) return;
+			ExpireQueuedHttp(HttpQueue::Clock::now());
+			if (_httpQueue.Empty()) continue;
+			p = _httpQueue.Pop();
+		}
+
+		ASYNC_STATE state = ASYNC_COMPLETED;
 		try
 		{
 			if (!_httpTransport)
@@ -2345,19 +2417,25 @@ void CNeoVM::ThreadFunction()
 			request.url = p->_request;
 			request.body = p->_body;
 			request.headers = p->_headers;
-			request.timeoutMs = p->_timeout;
-			{
-				// 요청 등록과 종료 취소를 같은 잠금으로 보호해 시작 직전의 종료도 놓치지 않는다.
-				std::lock_guard<std::mutex> lock(_httpCancellationMutex);
-				if (_job_end.load()) break;
-				_httpCancellation = std::make_shared<std::atomic<bool> >(false);
-				request.cancellation = _httpCancellation;
-			}
 			if (p->_type == ASYNC_POST_JSON)
 				request.headers.push_back(std::make_pair("Content-Type", "application/json"));
-			HttpResponse response = _httpTransport->Send(request);
-			p->_success = response.success;
-			p->_resultValue = response.success ? std::move(response.body) : std::move(response.error);
+			{
+				// 송신 등록과 종료 취소를 직렬화하되 호스트 호출 중에는 잠금을 잡지 않는다.
+				std::lock_guard<std::mutex> lock(_httpMutex);
+				if (!_httpStopping)
+				{
+					_httpCancellation = std::make_shared<std::atomic<bool> >(false);
+					request.cancellation = _httpCancellation;
+				}
+			}
+			request.timeoutMs = RemainingHttpMs(p->_deadline);
+			if (!request.timeoutMs) state = ASYNC_EXPIRED;
+			else if (request.cancellation)
+			{
+				HttpResponse response = _httpTransport->Send(request);
+				p->_success = response.success;
+				p->_resultValue = response.success ? std::move(response.body) : std::move(response.error);
+			}
 		}
 		catch (const std::exception& e)
 		{
@@ -2369,34 +2447,10 @@ void CNeoVM::ThreadFunction()
 			p->_success = false;
 			p->_resultValue = "HTTP transport failed";
 		}
-		{
-			std::lock_guard<std::mutex> lock(_httpCancellationMutex);
-			_httpCancellation.reset();
-		}
-		// 전송 중에는 잠그지 않는다. 워커 분리와 완료 공개만 같은 잠금으로 직렬화한다.
-		std::lock_guard<std::mutex> lock(_completionMutex);
-		const auto destination = std::move(p->_destination);
-		if (destination->detached)
-		{
-			_orphanCompletions.Push(p);
-			++_readyOrphans;
-		}
-		else destination->Push(p);
-		p->_state = ASYNC_COMPLETED;
-		p->_event.set();
-	}
-
-	// 두 종료 검사 모두 이미 요청을 하나 꺼낸 상태다. 종료 표식까지 전송하지 않고
-	// 모아 두면 join 후 VM 스레드가 콜백과 큐의 보유 참조를 함께 해제한다.
-	while (p)
-	{
-		p->_destination.reset();
-		{
-			std::lock_guard<std::mutex> lock(_completionMutex);
-			_orphanCompletions.Push(p);
-			++_readyOrphans;
-		}
-		_job_queue.WaitAndPop(p);
+		std::lock_guard<std::mutex> lock(_httpMutex);
+		_httpCancellation.reset();
+		ExpireQueuedHttp(HttpQueue::Clock::now());
+		PublishHttp(p, state);
 	}
 }
 
@@ -2420,16 +2474,27 @@ AsyncInfo* AsyncCompletionQueue::Pop()
 	return request;
 }
 
-void CNeoVM::AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p)
+void CNeoVM::AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p, int timeoutMs)
 {
+	const auto now = HttpQueue::Clock::now();
+	p->_deadline = timeoutMs == -1 ? (HttpQueue::Time::max)() : now + std::chrono::milliseconds(timeoutMs);
 	try
 	{
 		if (!owner->_asyncCompletions)
 			owner->_asyncCompletions = std::make_shared<AsyncCompletionQueue>();
 		p->_destination = owner->_asyncCompletions;
-		if (nullptr == _job)
-			_job = new std::thread(threadFunction, this);
-		_job_queue.Push(p);
+		p->_state = ASYNC_PENDING;
+		std::lock_guard<std::mutex> lock(_httpMutex);
+		ExpireQueuedHttp(now);
+		if (!timeoutMs)
+		{
+			PublishHttp(p, ASYNC_EXPIRED);
+			return;
+		}
+		if (!_httpThread.joinable())
+			_httpThread = std::thread(&CNeoVM::ThreadFunction, this);
+		_httpQueue.Push(p);
+		_httpWork.notify_one();
 	}
 	catch (...)
 	{
@@ -2439,6 +2504,18 @@ void CNeoVM::AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p)
 		FinishAsync(p);
 		throw;
 	}
+}
+
+bool CNeoVM::WaitHttp(AsyncInfo* p)
+{
+	std::unique_lock<std::mutex> lock(_httpMutex);
+	const auto done = [p] { return p->_state != ASYNC_PENDING; };
+	if (p->_deadline == (HttpQueue::Time::max)()) _httpDone.wait(lock, done);
+	else _httpDone.wait_until(lock, p->_deadline, done);
+	// 앞 요청의 Send가 아직 반환되지 않아도 큐에 남은 요청은 여기서 만료시킨다.
+	// 이미 전송 중이면 호스트가 끝낼 때까지 결과와 콜백을 그대로 보존한다.
+	ExpireQueuedHttp(HttpQueue::Clock::now());
+	return p->_state == ASYNC_COMPLETED;
 }
 
 void CNeoVM::FinishAsync(AsyncInfo* p)
@@ -2458,7 +2535,7 @@ size_t CNeoVM::DiscardOrphanedAsync(size_t limit)
 	{
 		AsyncInfo* p;
 		{
-			std::lock_guard<std::mutex> lock(_completionMutex);
+			std::lock_guard<std::mutex> lock(_httpMutex);
 			p = _orphanCompletions.Pop();
 			--_readyOrphans;
 		}
@@ -2470,7 +2547,7 @@ size_t CNeoVM::DiscardOrphanedAsync(size_t limit)
 void CNeoVM::DiscardAsyncByWorker(AsyncCompletionQueue& queue)
 {
 	{
-		std::lock_guard<std::mutex> lock(_completionMutex);
+		std::lock_guard<std::mutex> lock(_httpMutex);
 		queue.detached = true;
 	}
 	// 분리 후 도착하는 완료 건은 고아 큐로 간다. 참조 해제는 잠금 밖에서 한다.
@@ -2482,7 +2559,7 @@ AsyncInfo* CNeoVM::Pop_AsyncInfo(CNeoVMWorker* owner, std::uint64_t& through)
 {
 	if (!owner->_asyncCompletions) return nullptr;
 	if (!through && _readyOrphans.load()) DiscardOrphanedAsync(SIZE_MAX);
-	std::lock_guard<std::mutex> lock(_completionMutex);
+	std::lock_guard<std::mutex> lock(_httpMutex);
 	AsyncCompletionQueue& queue = *owner->_asyncCompletions;
 	// 이번 묶음의 경계를 고정한다. 콜백에서 새 요청을 보내도 이 wait가 끝날 수 있다.
 	if (!through) through = queue.published;
@@ -2538,17 +2615,23 @@ CNeoVM::~CNeoVM()
 	// 남았다는 이유로 순환 후보를 만들지 말고, 아래 live registry sweep으로
 	// 모든 컨테이너를 강제 제거한다.
 	_isTearingDown = true;
-	_job_end = true;
+	if (_httpThread.joinable())
 	{
-		std::lock_guard<std::mutex> lock(_httpCancellationMutex);
-		if (_httpCancellation) _httpCancellation->store(true);
-	}
-	if(nullptr != _job)
-	{
-		_job_queue.Push(nullptr);
-		_job->join();
-		delete _job;
-		_job = nullptr;
+		{
+			std::lock_guard<std::mutex> lock(_httpMutex);
+			_httpStopping = true;
+			if (_httpCancellation) _httpCancellation->store(true);
+		}
+		_httpWork.notify_one();
+		_httpThread.join();
+		// 전송하지 않은 요청도 완료 큐와 같은 순서로 VM 스레드에서 정리한다.
+		while (!_httpQueue.Empty())
+		{
+			AsyncInfo* p = _httpQueue.Pop();
+			p->_destination.reset();
+			_orphanCompletions.Push(p);
+			++_readyOrphans;
+		}
 	}
 	// 비동기 작업이 멈춘 후, 소유 워커와 풀은 아직 살아 있을 때 정리한다.
 	// 탐색 중이면 약한 목록을 버릴 수 있지만, 내부 간선을 일부 지운 그룹은

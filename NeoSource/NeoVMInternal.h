@@ -2,6 +2,8 @@
 #include "NeoCoreGC.h"
 
 #include <thread>
+#include <mutex>
+#include <condition_variable>
 #include <atomic>
 #include <cstring>
 #include <time.h>
@@ -931,6 +933,7 @@ enum ASYNC_STATE
 	ASYNC_READY,
 	ASYNC_PENDING,
 	ASYNC_COMPLETED,
+	ASYNC_EXPIRED,
 };
 
 enum ASYNC_COMMAND
@@ -1192,7 +1195,9 @@ struct AsyncInfo : AllocBase
 	// 일반 함수와 캡처 lambda를 모두 보관한다. _fun_index는 작업 스레드가
 	// 바이트코드를 식별할 때만 쓰고, 호출 시에는 이 값으로 실제 환경을 복원한다.
 	BoundaryValue		_callback;
-	int			_timeout;
+	// 큐에 넣을 때 정한 기한은 wait를 반복해도 바뀌지 않는다. max는 무제한이다.
+	HttpQueue::Time _deadline;
+	HttpQueue::Timers::iterator _timer;
 
 	std::atomic<ASYNC_STATE> _state;
 	ASYNC_COMMAND _type;
@@ -1200,7 +1205,6 @@ struct AsyncInfo : AllocBase
 	std::string _resultValue;
 
 	BoundaryValue		_LockReferance;
-	NeoEvent	_event;
 
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크.
 	CycleState<AsyncInfo> _cycleState;
@@ -1480,18 +1484,23 @@ private:
 	// 워커는 게임 오브젝트 단위로 수천~수만 개가 살아있고 프레임당 수십~수백 개가
 	// 생성/삭제된다. std::map 은 조회마다 트리를 log n 단계 타서(=캐시 미스) 불리하다.
 	std::unordered_map<u32, CNeoVMWorker*> _sVMWorkers;
-	std::thread*	_job = nullptr;
-	NeoThreadSafeQueue<AsyncInfo*> _job_queue;
-	std::atomic<bool> _job_end{false};
+	std::thread _httpThread;
+	HttpQueue _httpQueue;
+	bool _httpStopping = false;
 	std::shared_ptr<IHttpTransport> _httpTransport;
-	std::mutex _httpCancellationMutex;
+	std::mutex _httpMutex;
+	std::condition_variable _httpWork;
+	std::condition_variable _httpDone;
 	std::shared_ptr<std::atomic<bool> > _httpCancellation;
-	size_t _maxRegexPatternBytes = 16 * 1024;
-	RegexEngine _regex;
-	std::mutex _completionMutex;
+	// 송신 등록, 대기열, 완료 큐는 같은 잠금을 쓴다. 전송과 스크립트 호출은 잠금 밖에서 한다.
+	void PublishHttp(AsyncInfo* p, ASYNC_STATE state);
+	void ExpireQueuedHttp(HttpQueue::Time now, size_t limit = SIZE_MAX);
+	void ThreadFunction();
 	AsyncCompletionQueue _orphanCompletions;
 	std::atomic<size_t> _readyOrphans{0};
 	bool _preferOrphans = true;
+	size_t _maxRegexPatternBytes = 16 * 1024;
+	RegexEngine _regex;
 	StringInfo* ReceiveString();
 	void ReturnString(StringInfo* value);
 	SNeoVMAllocStats m_sAllocStats;
@@ -1600,8 +1609,8 @@ public:
 	ClosureInfo* ClosureAlloc(int functionIndex, const std::shared_ptr<const ClosureCaptureLayout>& layout);
 	void FreeClosure(ClosureInfo* closure);
 
-	void ThreadFunction();
-	void AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p);
+	void AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p, int timeoutMs);
+	bool WaitHttp(AsyncInfo* p);
 	void FinishAsync(AsyncInfo* p);
 	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* owner, std::uint64_t& through);
 	size_t DiscardOrphanedAsync(size_t limit);

@@ -449,9 +449,32 @@ the core contains no HTTP implementation. The native console optionally links
 libcurl for HTTPS, and the managed host can install its HTTP transport.
 See [HTTP sample coverage](SampleMigration.md#http-and-https).
 
-`wait()` reports whether the target request completed before the timeout.
-The callback's boolean reports HTTP success. Each wait dispatches the owning
-instance's ready callbacks in completion order, one at a time. The batch ends
+Each runtime sends one request at a time in submission order across all
+instances. A slow request can delay the next one. Use a finite timeout for
+requests that share a runtime. Create a new `AsyncRequest` for each send.
+
+`get` and `post` start a single deadline when the VM submits the request.
+Queue time counts against the timeout. The host receives only the remaining
+milliseconds, rounded up. `-1` means unlimited, `0` expires immediately and a
+value below `-1` is a runtime error. Values above `2147483647` retain the
+existing cap of `2147483647` milliseconds.
+
+| State when `wait()` returns | Return value | Callback for this request |
+| --- | --- | --- |
+| Never submitted | `false` | None |
+| Expired before the host started sending | `false`, also on later waits | Once with `false` and `"HTTP request timed out in queue"`. The host never sends this request. |
+| Host still sending at the deadline | `false` | Pending. A later wait can dispatch the host's result. |
+| Host returned a result | `true` | Once with the transport success flag and the response body or error text |
+
+A second `wait()` uses the original deadline. Neither a wait timeout nor
+`close()` cancels an active transfer. A `false` wait result alone cannot
+tell you whether a server received a POST. Avoid retrying a write on this
+signal alone. The callback flag describes transport success. The supplied
+transports can return `true` with an HTTP error response such as 404.
+
+Waiting on a submitted request dispatches the owning instance's ready
+callbacks in completion order, one at a time. A shorter deadline can make a
+queued timeout ready before an earlier transfer completes. The batch ends
 at the last completion available when dispatch starts. Later arrivals can be
 handled by a subsequent wait, including an explicit wait inside a callback.
 Nested waits and host suspension preserve the outer wait's result. Repeating

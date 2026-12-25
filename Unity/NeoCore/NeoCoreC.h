@@ -239,6 +239,7 @@ NC_API const char* NcHttpBody(const NcHttpRequest* request, uint32_t* length);
 NC_API uint32_t NcHttpHeaderCount(const NcHttpRequest* request);
 NC_API const char* NcHttpHeaderName(const NcHttpRequest* request, uint32_t index, uint32_t* length);
 NC_API const char* NcHttpHeaderValue(const NcHttpRequest* request, uint32_t index, uint32_t* length);
+// 큐 대기 시간을 뺀 전송 제한 시간(밀리초). -1은 무제한이다.
 NC_API int32_t NcHttpTimeout(const NcHttpRequest* request);
 NC_API int32_t NcHttpIsCancelled(const NcHttpRequest* request);
 NC_API void NcHttpComplete(NcHttpResponse* response, int32_t success, const char* body, uint32_t length,
