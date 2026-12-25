@@ -1392,6 +1392,19 @@ private:
         return Expect(text).end;
     }
 
+    // 편집 중에는 제어문의 본문이 아직 없어도 지금까지 읽은 조건식과 범위식을 보존한다.
+    // 닫는 괄호나 범위식이 빠지면 명시적인 블록만 본문으로 읽는다.
+    // 다음 문장을 본문으로 읽으면 그 문장의 선언이 바깥 범위에서 사라진다.
+    bool ReadControlBodyStart(Statement& statement, bool complete = true)
+    {
+        if (mode_ != Mode::Editor) { Expect(")"); return true; }
+        const bool closed = Accept(")");
+        if (At("{")) return true;
+        if (closed && complete && statement.kind != StatementKind::Switch) return true;
+        statement.end = Peek().begin + 1;
+        return false;
+    }
+
     Token TypeClose()
     {
         if (At(">>"))
@@ -1611,7 +1624,8 @@ private:
     {
         // 레거시 switch 와 같은 문법이다. 절 본문은 다음 case/default/'}' 까지이며 fallthrough 는 없다.
         std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Switch, at));
-        Expect("("); s->expressions.push_back(ParseExpression()); Expect(")");
+        Expect("("); s->expressions.push_back(ParseExpression());
+        if (!ReadControlBodyStart(*s)) return s;
         Expect("{");
         while (!At("}") && !EditorEnd())
         {
@@ -1699,7 +1713,8 @@ private:
         if (Accept("if"))
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::If, at));
-            Expect("("); s->expressions.push_back(ParseExpression()); Expect(")");
+            Expect("("); s->expressions.push_back(ParseExpression());
+            if (!ReadControlBodyStart(*s)) return s;
             s->children.push_back(ReadStatement(false));
             // else if 연쇄는 재귀 없이 읽는다. 트리 모양은 그대로(else 가지에 다음 if)이고 파서 깊이를 쓰지 않는다.
             std::vector<Statement*> chain(1, s.get());
@@ -1714,7 +1729,13 @@ private:
                 {
                     if (chain.size() > MaxElseIfChain) Fail(Peek(), "else-if chain exceeds compiler limit");
                     std::unique_ptr<Statement> next(new (arena_) Statement(StatementKind::If, Take()));
-                    Expect("("); next->expressions.push_back(ParseExpression()); Expect(")");
+                    Expect("("); next->expressions.push_back(ParseExpression());
+                    if (!ReadControlBodyStart(*next))
+                    {
+                        MeasureStatement(*next);
+                        tail.children.push_back(std::move(next));
+                        break;
+                    }
                     next->children.push_back(ReadStatement(false));
                     chain.push_back(next.get());
                     tail.children.push_back(std::move(next));
@@ -1736,7 +1757,8 @@ private:
         if (Accept("while"))
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::While, at));
-            Expect("("); s->expressions.push_back(ParseExpression()); Expect(")");
+            Expect("("); s->expressions.push_back(ParseExpression());
+            if (!ReadControlBodyStart(*s)) return s;
             s->children.push_back(ReadStatement(false));
             s->end = s->children.back()->end;
             return s;
@@ -1745,9 +1767,18 @@ private:
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::For, at));
             Expect("("); s->declared = ParseType(); s->name = DeclarationName(); Expect("in");
-            s->expressions.push_back(ParseExpression()); Expect(","); s->expressions.push_back(ParseExpression());
-            if (Accept(",")) s->expressions.push_back(ParseExpression());
-            Expect(")"); s->children.push_back(ReadStatement(false));
+            // 하한·상한·증분 중 입력하지 않은 칸만 건너뛴다. 컴파일할 때는 첫 쉼표와
+            // 앞뒤 식이 필수이며, 두 번째 쉼표가 있으면 증분도 반드시 읽는다.
+            std::size_t bounds = 0;
+            for (; bounds < 3; ++bounds)
+            {
+                if (bounds == 1 && mode_ != Mode::Editor) Expect(",");
+                else if (bounds && !Accept(",")) break;
+                if (mode_ == Mode::Editor && (At(",") || At(")") || EditorBoundary())) continue;
+                s->expressions.push_back(ParseExpression());
+            }
+            if (!ReadControlBodyStart(*s, bounds >= 2 && s->expressions.size() == bounds)) return s;
+            s->children.push_back(ReadStatement(false));
             s->end = s->children.back()->end;
             return s;
         }
@@ -1765,7 +1796,8 @@ private:
             Expect("(");
             do { Parameter p; p.type = ParseType(); p.name = DeclarationName(); s->parameters.push_back(p); } while (Accept(","));
             if (s->parameters.size() > 2) Fail(at, "foreach accepts one value or a key and value");
-            Expect("in"); s->expressions.push_back(ParseExpression()); Expect(")");
+            Expect("in"); s->expressions.push_back(ParseExpression());
+            if (!ReadControlBodyStart(*s)) return s;
             s->children.push_back(ReadStatement(false));
             s->end = s->children.back()->end;
             return s;

@@ -486,6 +486,27 @@ def check_indirect_signatures(client, root):
     assert "append" in labels and "trim" not in labels, labels
 
 
+def check_control_headers(client, uri):
+    open_source(client, uri, "")
+    start = 'string Name(){return "a";}\nvoid F(list<string> ls, map<string,int> m){\n'
+    for header in ("if (", "if(false){} else if (", "while (", "switch (", "for(int i in ",
+                   "for(int i in 0, ", "for(int i in 0, 2, ", "foreach(string e in "):
+        for expr, expected in (("ls[0].", "trim"), ("Name().tr", "trim"), ("m.keys().", "append")):
+            before = start + header + expr
+            for tail in ("", "\n}", ")\n}"):
+                source = before + tail
+                change_source(client, uri, source)
+                items = at_offset(client, uri, "completion", source, len(before))["items"]
+                assert expected in {item["label"] for item in items}, (source, items)
+        before = start + header + "ls[0].sub(1, "
+        for tail in ("\n}", ")\n}", "))\n}"):
+            source = before + tail
+            change_source(client, uri, source)
+            result = at_offset(client, uri, "signatureHelp", source, len(before))
+            assert result and "string.sub(" in result["signatures"][0]["label"], (source, result)
+            assert result["activeParameter"] == 1, (source, result)
+
+
 def check_partial_bodies(client, uri):
     sources = (
         'fn(list<int>)->int f=fn(list<int> v)->int { return v.',
@@ -706,6 +727,7 @@ def main(exe):
             check_enum_hints(client, root)
             check_partial_enums(client, root)
             check_method_scopes(client, (root / "methods.nc").as_uri())
+            check_control_headers(client, (root / "control-headers.nc").as_uri())
             check_partial_bodies(client, (root / "partial-bodies.nc").as_uri())
             check_member_tokens(client, (root / "member-tokens.nc").as_uri())
             check_chained_receivers(client, (root / "chains.nc").as_uri())

@@ -80,6 +80,9 @@ schema. This does not configure DAP execution. See
   `words[0].` and signature help at `words[0].sub(1, `. A valid method name
   or argument can continue on the next line. An unfinished call such as
   `print(words[0].le;` also retains completion.
+  Completion and signature help also work in unfinished `if`, `else if`,
+  `while`, `for`, `foreach` and `switch` headers. For example, type
+  `if (words[0].` to see string methods before closing the condition.
   Local scopes include switch cases and
   single-statement `foreach` loops. Enum constants appear
   on the type (`Kind.A`). A variable of type `Kind` does not expose them.

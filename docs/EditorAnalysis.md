@@ -72,6 +72,15 @@ optional imported function results still work.
   multiline arguments, including `out` variables, lambdas and constructors.
   This recovery applies only to editor queries. Compilation still requires
   a complete expression and the usual delimiters.
+- While editing an `if`, `else if`, `while`, `for`, `foreach` or `switch`
+  header, completion and signature help use expressions already parsed.
+  For example, `if (words[0].` offers string methods for a `list<string>`,
+  and `while (words[0].sub(1, ` shows the second parameter. A range can
+  still lack a comma, either bound or the step, and `switch` can lack its
+  opening brace. An automatically inserted `)` also works in these cases.
+  A loop variable enters scope in the body. An explicit block still serves
+  as the body when the closing `)` is missing. Without that delimiter or
+  an explicit block, the next statement stays in the surrounding scope.
 
 ## Host and module inputs
 

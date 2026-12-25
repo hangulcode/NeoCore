@@ -303,6 +303,70 @@ static void Compare(StaticEditorDocument& doc, std::size_t pos, bool signature =
     }
 }
 
+static void IncompleteControlHeaders()
+{
+    const std::string start = "void F(list<string> ls, map<string,int> m){\n";
+    for (const std::string header : {"if (", "if(false){} else if (", "while (", "switch (",
+        "for(int i in ", "for(int i in 0, ", "for(int i in 0, 3, ", "foreach(string e in "})
+    {
+        const std::string before = start + header + "ls[0].";
+        for (const std::string tail : {"", "\n}", ")\n}", "){}\n}"})
+        {
+            StaticEditorContext c;
+            Check(AnalyzeStaticEditor(before + tail, before.size(), {}, false, c) &&
+                !Detail(c, "trim").empty() && c.receivers.at(c.words.size()).type == "string" &&
+                !c.variables.count("i") && !c.variables.count("e"), "control header: " + header + tail);
+        }
+        const std::string call = start + header + "ls[0].sub(1, ";
+        for (const std::string tail : {"", "\n}", ")\n}", "))\n}"})
+        {
+            StaticEditorContext c;
+            Check(AnalyzeStaticEditor(call + tail, call.size(), {}, true, c) && c.signature.name == "sub" &&
+                c.activeParameter == 1, "control header signature: " + header + tail);
+        }
+        const std::string next = start + header + "m.keys().\nstring later=\"x\";\nlater.";
+        const auto after = Query(next);
+        Check(!Detail(after, "trim").empty() && !after.variables.count("i") && !after.variables.count("e"),
+            "sibling after incomplete header: " + header);
+    }
+
+    for (const std::string range : {"ls[0].,", "0, ls[0].,", ",ls[0].", "ls[0].,,2", "0,,ls[0]."})
+    {
+        const auto source = start + "for(int i in " + range + ")\nstring later=\"x\";\nlater.";
+        StaticEditorContext c;
+        Check(AnalyzeStaticEditor(source, source.find("].") + 2, {}, false, c) &&
+            !Detail(c, "trim").empty(), "partial range: " + range);
+        Check(!Detail(Query(source), "trim").empty(), "sibling after partial range: " + range);
+    }
+
+    StaticEditorDocument doc;
+    const auto prefix = start + "foreach(string e in m.keys().";
+    doc.Open(prefix + "\n{e.trim();}\nls[0].trim();\n}", 1);
+    StaticEditorContext c;
+    Check(doc.Analyze(prefix.size(), false, c) && !Detail(c, "append").empty() && !c.variables.count("e"),
+        "loop variable hidden in header");
+    Check(doc.Analyze(doc.Text().find("e.trim") + 2, false, c) && !Detail(c, "trim").empty(),
+        "loop variable visible in explicit block");
+    Check(doc.Analyze(doc.Text().find("ls[0].") + 6, false, c) && !c.variables.count("e"),
+        "loop variable hidden after block");
+    Check(doc.Change(prefix.size(), prefix.size(), "a", 2), "control header prefix");
+    Compare(doc, prefix.size() + 1);
+    Check(doc.Change(prefix.size(), prefix.size() + 1, "clone())", 3), "finish control header");
+    Compare(doc, doc.Text().find("e.trim") + 2);
+
+    StaticCompileResult result;
+    for (const std::string broken : {"if(true {}", "if(true){} else if(false {}", "while(false {}",
+        "for(int i in 0){}", "for(int i in 0,){}", "for(int i in 0,1,){}", "for(int i in ,1){}",
+        "for(int i in 0,,2){}", "foreach(string e in ls {}",
+        "switch(1)", "switch(1 {}"})
+        Check(!CompileStaticSource(start + broken + "}", result), "compiler rejects incomplete header: " + broken);
+    const std::string valid = start + "for(int i in 0,\nint(2),\n1) if(ls[i].trim().len()>0) print(i);\n"
+        "foreach(string e in ls)\nprint(e);\nswitch(ls.len())\n{case 1: break;}\n}";
+    Check(CompileStaticSource(valid, result), "valid multiline headers");
+    Check(AnalyzeStaticEditor(valid, valid.find("].trim") + 2, {}, false, c) && !Detail(c, "trim").empty() &&
+        c.variables.count("i"), "multiline range with a single-statement body");
+}
+
 static void MemberBeforeStatement()
 {
     const std::string start = "import system;\nstring Name(){return \"a\";}\nvoid F(){\n"
@@ -441,7 +505,7 @@ int main(int argc, char** argv)
     {
         if (argc == 2 && std::string(argv[1]) == "--measure-full") Measure(false);
         else if (argc == 2 && std::string(argv[1]) == "--measure-cached") Measure(true);
-        else { Descriptions(); Receivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
+        else { Descriptions(); Receivers(); ConditionalReceivers(); FunctionValueReceivers(); CollectionConstructors(); IncompleteStatement(); Host(); Modules(); IncompleteControlHeaders(); MemberBeforeStatement(); Incremental(); std::puts("Editor checks passed"); }
         return 0;
     }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
