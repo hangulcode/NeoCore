@@ -1211,7 +1211,7 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180", "0181", "0182", "0183" })
+        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180", "0181", "0182", "0183", "0184" })
         {
             header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));
@@ -1228,7 +1228,7 @@ void FunctionKinds(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult checked;
     Check(NeoCore::CompileStaticSource(
-        "struct R{int n;};int F(){return 3;}export int Probe(){R r=R(F());"
+        "struct R{int n;};int prepared=3;int F(){return prepared;}export int Probe(){R r=R(F());"
         "fn()->int f=fn()->int{return r.n;};return f();}", checked), "function kind frontend");
     if (!checked.success) return;
     std::vector<uint8_t> bytes;
@@ -1249,7 +1249,9 @@ void FunctionKinds(IRuntime& runtime, bool debug)
         if (fun._funType == FUNT_ANONYMOUS) ++anonymous;
     }
     Check(normal == 2 && functions[0]._funType == FUNT_NORMAL && anonymous == 1 && internal >= 2,
-        "initializer, named function and lambda body stay visible, record and lambda helpers are internal");
+        "top-level code, named function and lambda stay visible, record and lambda helpers are internal");
+    Check(program->globalInitializer > 0 && functions[program->globalInitializer]._funType == FUNT_INIT &&
+        functions[program->globalInitializer].IsCompilerGenerated(), "distinct internal variable preparation function");
     program->Release();
 
     // 첫 함수의 id, 코드 위치, 인자 수, 임시 수, 지역 수 바로 다음 한 바이트가 함수 종류다.
@@ -1257,8 +1259,13 @@ void FunctionKinds(IRuntime& runtime, bool debug)
     SNeoVMHeader header;
     std::memcpy(&header, bytes.data(), sizeof(header));
     const std::size_t kind = sizeof(header) + header._iCodeSize + sizeof(int) + sizeof(u32) + 2 * sizeof(short) + sizeof(int);
-    bytes.at(kind) = FUNT_INTERNAL + 1;
+    bytes.at(kind) = FUNT_INIT;
     Error error;
+    ProgramHandle duplicate = runtime.LoadProgram(bytes, &error);
+    Check(!duplicate && error.message.find("Invalid global initializer") != std::string::npos,
+        "reject a second variable preparation function: " + error.message);
+    if (duplicate) runtime.DestroyProgram(duplicate);
+    bytes.at(kind) = FUNT_INIT + 1;
     ProgramHandle invalid = runtime.LoadProgram(bytes, &error);
     Check(!invalid && error.message.find("Invalid function kind") != std::string::npos,
         "reject unknown function kind: " + error.message);
@@ -1316,7 +1323,7 @@ void FunctionRanges(IRuntime& runtime, bool debug)
         reject(fun._endOp - 1, NOP_JMP, 0, 0, "Invalid branch target");
         reject(fun._endOp - 1, NOP_YIELD, 0, 0, "falls through function boundary");
         static_assert(sizeof(SVMOperation) == 8 && NOP_CALL == 22 && NOP_I64_ARITH == 36 && NOP_ERROR == 164,
-            "keep the 0184 instruction layout and opcode numbers");
+            "keep the 0185 instruction layout and opcode numbers");
         for (OperationCode retired : {OperationCode(21), OperationCode(35), OperationCode(NOP_NONE)})
             reject(fun._entryOp, retired, 0, 0, "Invalid saved instruction opcode");
         reject(fun._entryOp, NOP_CLT_MOV, 0, NEOS_OP_MODIFIER, "Invalid collection write flags");

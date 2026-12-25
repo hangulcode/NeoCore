@@ -2649,11 +2649,16 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgr
 			FreeWorker(pWorker);
 			return nullptr;
 		}
-		if (init)
+		// 인스턴스가 호스트에 공개되기 전에 변수 준비만 끝낸다. Reset도 이 경로를 쓴다.
+		// 사용자 최상위 문장(0번 함수)은 이후 Run에서 실행할 수 있도록 건드리지 않는다.
+		std::vector<BoundaryValue> args;
+		if (pProgram->globalInitializer >= 0 &&
+			pWorker->ExecuteTop(pProgram->globalInitializer, args) != NEOEXEC_COMPLETED)
 		{
-			std::vector<BoundaryValue> args;
-			pWorker->ExecuteTop(0, args);
+			ReleaseWorker(pWorker);
+			return nullptr;
 		}
+		if (init) pWorker->ExecuteTop(0, args);
 	}
 	catch (...)
 	{

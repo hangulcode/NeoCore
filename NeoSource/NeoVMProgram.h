@@ -56,6 +56,7 @@ enum FUNCTION_TYPE : u8
 	FUNT_EXPORT,
 	FUNT_ANONYMOUS,
 	FUNT_INTERNAL, // 컴파일러가 생성한 도우미. 사용자 람다 본문은 FUNT_ANONYMOUS다.
+	FUNT_INIT,     // 인스턴스 생성과 Reset 전용. 0번 최상위 함수와 별개다.
 };
 
 // 컴파일러가 정한 저장 계약. typeId는 정확한 언어 타입, kind는 실행 시 저장·정리 방식이다.
@@ -215,6 +216,7 @@ struct SFunctionTable
 	int					_localAddCount; // No Save (로드 시 계산)
 	int					_stackSlotCount; // 로드 시 계산한 쓰기 범위. 다음 호출의 인자 슬롯까지 포함한다.
 	FUNCTION_TYPE		_funType;
+    bool IsCompilerGenerated() const { return _funType == FUNT_INTERNAL || _funType == FUNT_INIT; }
     VAR_TYPE _resultType = VAR_NONE;
     // 소유 슬롯은 인자 뒤에 연속으로 놓인다. 반환 정리는 [_releaseFirst, _releaseCount)만 돈다.
     // _releaseFirst는 첫 참조 슬롯이고, 없으면 _releaseCount와 같다.
@@ -412,6 +414,7 @@ public:
     {
         return local ? operand : DecodeDirectSlot(operand, directConstants);
     }
+    int globalInitializer = -1;
     CellLayout globalCells;
     std::vector<OwnedCell> globalOwned;
     int GlobalCell(int slot) const

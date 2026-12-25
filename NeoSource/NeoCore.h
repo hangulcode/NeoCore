@@ -282,6 +282,8 @@ public:
     bool Reset(Error& error);
     Result Call(const Scalar& function, const std::vector<Scalar>& arguments = {},
         const ExecutionLimits& limits = ExecutionLimits());
+    // 생성·Reset 직후에도 접근할 수 있다. 읽기·쓰기는 최상위 코드를 실행하지 않는다.
+    // 동적 선언은 Run이 그 선언에 도달할 때 호스트가 미리 쓴 값을 덮어쓴다.
     Result ReadGlobal(const std::string& name);
     Result WriteGlobal(const std::string& name, const Scalar& value);
     bool SetHostObject(const std::string& name, ObjectHandle object, Error& error);

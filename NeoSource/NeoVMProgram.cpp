@@ -415,7 +415,7 @@ bool CNeoVMProgram::PrepareFunctionCode(SFunctionTable& fun, std::string* err)
 		{
 		case NOP_CALL:
 		case NOP_CALL_L:
-			if (op.n23 < 0 || op.n23 >= header._iFunctionCount)
+			if (op.n23 < 0 || op.n23 >= header._iFunctionCount || op.n23 == globalInitializer)
 			{
 				SetLoadError(err, "Invalid call target");
 				return false;
@@ -434,7 +434,7 @@ bool CNeoVMProgram::PrepareFunctionCode(SFunctionTable& fun, std::string* err)
 		if (op.Code() == NOP_FMOV1)
 		{
 			const int id = op.n23;
-			if (id < 0 || id >= static_cast<int>(functions.size()))
+			if (id < 0 || id >= static_cast<int>(functions.size()) || id == globalInitializer)
 			{
 				SetLoadError(err, "Invalid closure function reference");
 				return false;
@@ -526,7 +526,7 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		fun._entryOp = static_cast<int>(codeOffset / sizeof(SVMOperation));
 		ReadRequired(ar, fun._argsCount);
 		ReadRequired(ar, fun._localTempMax); ReadRequired(ar, fun._localVarCount); ReadRequired(ar, fun._funType);
-		if (fun._funType > FUNT_INTERNAL)
+		if (fun._funType > FUNT_INIT)
 		{
 			SetLoadError(err, "Invalid function kind");
 			return false;
@@ -559,6 +559,15 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 		{
 			SetLoadError(err, "Invalid function id");
 			return false;
+		}
+		if (fun._funType == FUNT_INIT)
+		{
+			if (iID == 0 || globalInitializer >= 0 || fun._argsCount || captureCount)
+			{
+				SetLoadError(err, "Invalid global initializer");
+				return false;
+			}
+			globalInitializer = iID;
 		}
 		if (fun._funType == FUNT_EXPORT)
 		{
@@ -608,6 +617,40 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 			return false;
 		}
 		if (!PrepareFunctionCode(fun, err)) return false;
+	}
+
+	// 값 준비는 호스트가 인스턴스를 받기 전에 실행된다. 구조체 기본값 생성도 중첩될 수
+	// 있으므로 직접 호출을 따라가 사용자 코드, 네이티브 호출, 양보가 끼어들지 않게 한다.
+	if (globalInitializer >= 0)
+	{
+		std::vector<int> pending(1, globalInitializer);
+		std::vector<bool> visited(functions.size());
+		while (!pending.empty())
+		{
+			const int id = pending.back();
+			pending.pop_back();
+			const auto& fn = functions[id];
+			for (int i = fn._entryOp; i < fn._endOp; ++i)
+			{
+				const auto& op = code[i];
+				if (op.op == NOP_CALL || op.op == NOP_CALL_L)
+				{
+					if (op.n23 >= 0 && op.n23 < header._iFunctionCount && functions[op.n23]._funType == FUNT_INTERNAL)
+					{
+						if (!visited[op.n23])
+						{
+							visited[op.n23] = true;
+							pending.push_back(op.n23);
+						}
+						continue;
+					}
+				}
+				else if (op.op != NOP_PTRCALL && op.op != NOP_NATIVECALL && op.op != NOP_APICALL &&
+					op.op != NOP_SLEEP && op.op != NOP_YIELD) continue;
+				SetLoadError(err, "Invalid call or suspension in global initializer");
+				return false;
+			}
+		}
 	}
 
 	RequireImageCount(ar, header._iExportVarCount, sizeof(int) + sizeof(short), "Truncated script image (export count)");

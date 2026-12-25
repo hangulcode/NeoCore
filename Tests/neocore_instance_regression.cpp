@@ -92,8 +92,92 @@ void TestInstances(bool debug)
     second.reset();
     CompleteInt(first->Call("Step"), 12, "destroying suspended peer preserves runtime");
 }
+// 생성과 재설정은 변수의 시작값만 준비한다. 함수 호출, 일반 대입과 변수 참조는
+// Run 시점에 소스 순서대로 한 번 실행되며, 그 전까지 호스트가 전역을 읽고 쓸 수 있다.
+void TestGlobalPreparation(bool debug)
+{
+    using namespace NeoCore;
+    const std::string source =
+        "const int BASE = 10; struct State { int score = 9; string name = \"init\"; };\n"
+        "export int x=7; export int calls; export int sum=BASE*3; export string text=\"abc\";\n"
+        "export Vector2 pos=Vector2(1,2); export Quaternion rotation; export State state;\n"
+        "int Load(){calls+=1;sleep(0);return x+1;} export int loaded=Load();\n"
+        "export int total=x+loaded; export list<int> items=[x,loaded];\n"
+        "int seed=1; void Add(){seed+=2;} Add(); export int after=seed;\n"
+        "export int assigned=3; assigned=10; pos.x+=1; state.score+=1;\n"
+        "State Make(){return State(x,\"after\");} export State other=Make();\n"
+        "Vector2 Pos(){return Vector2(5,6);} export Vector2 moving=Pos();moving.y+=2;\n"
+        "Quaternion Rot(){return Quaternion(2,0,0,0);} export Quaternion q=Rot();\n"
+        "export int Read(){return x;}\n";
+    Error error;
+    auto program = Compile(source, debug);
+    std::vector<std::uint8_t> image;
+    Require(Program::CompileImage(source, image, error, "globals.nc", debug), "compile two-phase image " + error.message);
+    for (int pass = 0; pass != 2; ++pass)
+    {
+        if (pass) program = Program::LoadImage(image, error);
+        Require(bool(program), "reload two-phase image " + error.message);
+        auto instance = program->CreateInstance(error);
+        Require(bool(instance), "create two-phase instance");
+        const auto checkDefaults = [&]() {
+            CompleteInt(instance->ReadGlobal("x"), 7, "read before Run does not execute Load");
+            CompleteInt(instance->ReadGlobal("sum"), 30, "folded constant available");
+            CompleteInt(instance->ReadGlobal("assigned"), 3, "ordinary assignment waits for Run");
+            CompleteInt(instance->ReadGlobal("calls"), 0, "no user calls during preparation");
+            CompleteInt(instance->ReadGlobal("loaded"), 0, "function initializer starts at zero");
+            CompleteInt(instance->ReadGlobal("total"), 0, "dependent expression starts at zero");
+            Require(instance->ReadGlobal("text").value.asString() == "abc", "prepared string");
+            Require(instance->ReadGlobal("items").value.kind() == Scalar::Kind::Null, "list allocation waits");
+            Require(instance->ReadGlobal("pos").value.asVector()[0] == 1, "prepared boxed vector");
+            Require(instance->ReadGlobal("rotation").value.asVector()[0] == 1, "identity quaternion");
+            Require(instance->ReadGlobal("state").value.At(0).asInt() == 9, "declared struct defaults");
+            Require(instance->ReadGlobal("other").value.At(1).asString() == "init", "dynamic struct starts with field defaults");
+            Require(instance->ReadGlobal("moving").value.asVector()[0] == 0, "dynamic boxed vector starts at zero");
+            Require(instance->ReadGlobal("q").value.asVector()[0] == 1, "dynamic quaternion starts at identity");
+        };
+        checkDefaults();
+        Require(instance->WriteGlobal("x", Scalar::Int(42)).ok() &&
+            instance->WriteGlobal("loaded", Scalar::Int(99)).ok() && !instance->IsSuspended(), "pre-run writes");
+        CompleteInt(instance->ReadGlobal("loaded"), 99, "host value until dynamic assignment");
+        Suspended(instance->Run(), "Load suspends in Run");
+        Require(!instance->ReadGlobal("x").ok() && !instance->WriteGlobal("x", Scalar::Int(1)).ok(), "busy checks");
+        const auto done = instance->Resume();
+        Require(done.ok() && !done.suspended(), "resume top-level code");
+        CompleteInt(instance->ReadGlobal("x"), 42, "host override survives constant declaration");
+        CompleteInt(instance->ReadGlobal("loaded"), 43, "dynamic declaration overwrites host value");
+        CompleteInt(instance->ReadGlobal("total"), 85, "dependent expression observes host input");
+        CompleteInt(instance->ReadGlobal("assigned"), 10, "ordinary assignment ran");
+        CompleteInt(instance->ReadGlobal("after"), 3, "interleaved statements preserve order");
+        Require(instance->ReadGlobal("items").value.At(1).asInt() == 43, "list populated at Run");
+        Require(instance->ReadGlobal("pos").value.asVector()[0] == 2, "boxed vector updated");
+        Require(instance->ReadGlobal("state").value.At(0).asInt() == 10, "struct updated");
+        Require(instance->ReadGlobal("other").value.At(0).asInt() == 42, "dynamic struct assignment");
+        Require(instance->ReadGlobal("moving").value.asVector()[1] == 8, "dynamic boxed vector assignment");
+        Require(instance->ReadGlobal("q").value.asVector()[0] == 2, "dynamic quaternion assignment");
+        Require(instance->Run().ok(), "repeat Run");
+        CompleteInt(instance->ReadGlobal("calls"), 1, "no replay");
+        Require(instance->Reset(error), "reset after completion");
+        checkDefaults();
+        Suspended(instance->Call("Read"), "implicit Run suspends");
+        Require(instance->Cancel(error), "cancel pending call");
+        CompleteInt(instance->ReadGlobal("x"), 7, "prepared globals survive cancellation");
+        Require(instance->Reset(error), "reset after cancellation");
+        checkDefaults();
+        Suspended(instance->Call("Read"), "deferred Call after reset");
+        CompleteInt(instance->Resume(), 7, "deferred Call completes");
+    }
+}
+
 void TestInitialization(bool debug)
 {
+    // 0으로 나누는 일반 초기화 식은 전역 실행문으로 남겨야 한다.
+    auto failed = Compile("export int ready=3; export int broken=1/0;", debug);
+    NeoCore::Error failure;
+    auto actor = failed->CreateInstance(failure);
+    Require(bool(actor), "runtime arithmetic failure must not prevent instance creation");
+    CompleteInt(actor->ReadGlobal("broken"), 0, "fallible initializer has a default");
+    Require(!actor->Run().ok(), "fallible initializer fails in Run");
+    CompleteInt(actor->ReadGlobal("ready"), 3, "globals remain accessible after a failed Run");
     std::unique_ptr<NeoCore::Program> program = Compile(
         "int count = 1; sleep(0); count += 2; sleep(0); count += 3;\n"
         "export int Add(int amount) { count += amount; return count; }\n", debug);
@@ -177,7 +261,7 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { TestInstances(debug); TestInitialization(debug); TestDirectCallWrites(debug); }
+        for (bool debug : {false, true}) { TestInstances(debug); TestGlobalPreparation(debug); TestInitialization(debug); TestDirectCallWrites(debug); }
         NeoCore::Error error;
         Require(!NeoCore::Program::Compile("export void F() { sleep(0.5); }", error), "sleep rejects float");
         Require(!NeoCore::Program::Compile("export void F() { sleep(); }", error), "sleep rejects wrong arity");

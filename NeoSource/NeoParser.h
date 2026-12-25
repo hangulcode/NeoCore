@@ -1079,6 +1079,7 @@ struct SFunctions
 	std::list<SFunctionInfo*>				_funSequence;
 
 	SFunctionInfo*						_cur = nullptr;
+	SFunctionInfo* _globalInitializer = nullptr;
 	std::vector<BoundaryValue>				_staticVars;
 	// 숫자 상수의 중복 제거 색인: NS_FLOAT 비트 / int 값 → 풀 인덱스. 선형 탐색은 리터럴 수의 제곱으로 느려졌다.
 	std::unordered_map<uint64_t, int>	_floatConstants;

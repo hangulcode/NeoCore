@@ -355,7 +355,7 @@ bool CNeoVMWorker::Init(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram)
 	m_sVarGlobal.clear();
 	m_sVarGlobal.resize(iMaxVar);
 	m_pVarGlobal_Pointer = m_sVarGlobal.data() + pProgram->globalCells.Size() + pProgram->globalBias;
-	// 전역은 모두 0(숫자 0, null 참조)에서 시작한다. 선언 초기화는 전역 초기화 함수가 한다.
+	// 전역은 모두 0(숫자 0, null 참조)에서 시작한다. 상수와 0이 아닌 기본값은 LoadVM의 변수 준비 함수가 채운다.
 
 	for (int i = 0; i < staticCount; i++)
 	{
@@ -516,7 +516,7 @@ bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
     if (!IsDebugInfo() || iOPIndex < 0 || iOPIndex >= static_cast<int>(DebugData().size())) return false;
     // 람다 생성 함수와 속성 쓰기 도우미에도 오류 진단용 원본 줄 번호가 있다.
     // 중단 요청은 다음 사용자 명령까지 유지한다. 실제 람다 본문은 FUNT_ANONYMOUS라서 멈출 수 있다.
-    if (m_pFunction && m_pFunction->_funType == FUNT_INTERNAL) return false;
+    if (m_pFunction && m_pFunction->IsCompilerGenerated()) return false;
     const debug_info& info = DebugData()[iOPIndex];
     const auto& headers = _pProgram->debugSwitchHeaders;
     const auto header = headers.find(iOPIndex);
@@ -744,7 +744,7 @@ bool CNeoVMWorker::TryReportNullCollectionOperand(bool right)
 
 bool CNeoVMWorker::IsHiddenErrorFrame(int opIndex, int functionId) const
 {
-	if (functionId >= 0 && functionId < (int)Functions().size() && Functions()[functionId]._funType == FUNT_INTERNAL)
+	if (functionId >= 0 && functionId < (int)Functions().size() && Functions()[functionId].IsCompilerGenerated())
 		return true;
 	return opIndex >= 0 && opIndex < (int)DebugData().size() && DebugData()[opIndex]._lineseq == 0;
 }
@@ -1586,7 +1586,7 @@ void CNeoVMWorker::DebugGetExecutableLocations(std::vector<NeoDebugLocation>& lo
 	for (int id : _pProgram->FunctionIdsInCodeOrder())
 	{
 		const SFunctionTable& fun = Functions()[id];
-		if (fun._funType == FUNT_INTERNAL) continue;
+		if (fun.IsCompilerGenerated()) continue;
 		while (header != headers.end() && header->first < fun._entryOp) ++header;
 		const int end = (std::min)(fun._endOp, static_cast<int>(dbg.size()));
 		for (int i = fun._entryOp; i < end; ++i)

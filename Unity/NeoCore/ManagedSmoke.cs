@@ -96,6 +96,25 @@ internal static class ManagedSmoke
         }
     }
 
+    private static void CheckPreparedGlobals()
+    {
+        const string script = "export int x=7; int Load(){sleep(0);return x+1;} export int y=Load();";
+        foreach (bool image in new[] { false, true })
+        using (var program = image ? Program.LoadImage(Program.CompileImage(script)) : Program.Compile(script))
+        using (var instance = program.CreateInstance())
+        {
+            instance.WriteGlobal("x", Scalar.Int(42));
+            Require(instance.ReadGlobal("x").AsInt() == 42 && instance.ReadGlobal("y").AsInt() == 0 &&
+                !instance.IsSuspended, "global access ran user code");
+            Require(instance.Run().Status == ExecutionStatus.Suspended, "expected Load to suspend");
+            instance.Resume().RequireCompleted();
+            Require(instance.ReadGlobal("y").AsInt() == 43, "deferred initializer did not observe host input");
+            instance.Reset();
+            Require(instance.ReadGlobal("x").AsInt() == 7 && instance.ReadGlobal("y").AsInt() == 0,
+                "reset did not restore prepared globals");
+        }
+    }
+
     private static void CheckCollectionKeys()
     {
         using (var options = new CompileOptions())
@@ -478,6 +497,7 @@ internal static class ManagedSmoke
             catch (InvalidOperationException error) { rejected = error.Message.Contains("reject.nc:1:"); }
             Require(rejected, "typed frontend rejection and diagnostics");
             CheckCompileText();
+            CheckPreparedGlobals();
             CheckCollectionKeys();
             CheckMigratedBoundaries();
             CheckHostEvents();

@@ -797,7 +797,7 @@ std::string GetTokenString(TK_TYPE tk)
 	return g_sTokenToString[tk]._str;
 }
 
-#define GLOBAL_INIT_FUN_NAME	"##_global"
+#define GLOBAL_CODE_FUN_NAME	"##_global"
 int ParseFunctionBase(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::string fname, FUNCTION_TYPE funType); // -1 : error
 
 
@@ -1427,7 +1427,7 @@ int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExp
 	const DeclaredStorage declared = funs.FindDeclaredStorage(name);
 	const SlotType storage = declared.type;
 	int iLocalVar;
-	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME)
+	if (funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME || funs._cur == funs._globalInitializer)
 	{
 		CheckCompileRange("global variable count", (int64_t)vars._globalVarCount + 1, 1, NeoCore::MaxGlobalSlots);
 		iLocalVar = COMPILE_GLOBAL_VAR_BEGIN - vars._globalVarCount++;
@@ -1475,12 +1475,12 @@ int  AddLocalVarName(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExp
 // 물리 스택 슬롯을 본문에 박지 않는다. 람다 생성 시 그 슬롯의 VarInfo를
 // ClosureRecord에 복사하고, 호출 시 이 함수의 숨은 지역 슬롯으로 주입한다.
 // 전역(음수 compile 슬롯)은 기존처럼 런타임 전역 조회로 둔다.
-// 파일 최상위(전역 초기화 함수의 바깥 블록)인가. import · const · public · export 는 여기서만 허용한다.
+// 파일 최상위(전역 실행 함수의 바깥 블록)인가. import · const · public · export 는 여기서만 허용한다.
 // 블록 안에 두면 블록이 끝나며 선언은 사라지는데 공개 이름 · 모듈 등록은 남아 뒤 선언에 번진다.
 static bool AtFileTopLevel(SFunctions& funs, SVars& vars)
 {
 	SLayerVar* pLayer = vars.GetCurrentLayer();
-	return funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME && vars._varsFunction.size() == 1 &&
+	return funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME && vars._varsFunction.size() == 1 &&
 		pLayer != nullptr && pLayer->_varsLayer.size() == 1;
 }
 
@@ -1555,7 +1555,7 @@ int  AddLocalVar(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const SlotType
 		return -1;
 	}
 	int iLocalVar;
-	if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME)
+	if (funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME)
 	{
 		CheckCompileRange("global variable count", (int64_t)vars._globalVarCount + 1, 1, NeoCore::MaxGlobalSlots);
 		iLocalVar = COMPILE_GLOBAL_VAR_BEGIN - vars._globalVarCount++;
@@ -1568,7 +1568,7 @@ int  AddLocalVar(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const SlotType
 // 반복문의 연속 4칸을 잡아 둔다. 파일 최상위의 반복문은 전역 번호를 쓰므로 해당하지 않는다.
 static void ReserveLoopLocals(SFunctions& funs, const SFunctionInfo::LocalRun& run, bool reusable)
 {
-	if (funs.GetCurFunName() != GLOBAL_INIT_FUN_NAME) funs._cur->ReserveLocalRun(run, reusable);
+	if (funs.GetCurFunName() != GLOBAL_CODE_FUN_NAME) funs._cur->ReserveLocalRun(run, reusable);
 }
 // 결과를 꺼내는 MOV 를 지우기 전에 부른다. 바로 앞의 메서드·호스트·함수값 호출에 결과를 쓰지 않는다는 표시와 결과의
 // 저장형을 남긴다. 표시가 없으면 런타임이 참조 결과를 놓지 않고, 저장형이 없으면 두 칸짜리 벡터 결과 뒤의 인자 위치가
@@ -4958,7 +4958,7 @@ static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& a
 			SetParserCompileError(ar, PCE_UNEXPECTED_FUNCTION_END, funs.GetCurFunName().c_str());
 			return TK_NONE;
 		case TK_RETURN:
-			if (funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME)
+			if (funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME)
 			{
 				SetParserCompileError(ar, PCE_UNEXPECTED_GLOBAL_BLOCK_END);
 				return TK_NONE;
@@ -6393,14 +6393,10 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 	return true;
 }
 
-bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport, bool blPublic)
+static bool ParseVariableValue(CArchiveRdWC& ar, SFunctions& funs, SVars& vars,
+    bool blExport, bool blPublic, const std::string& name)
 {
-    std::string name, token;
-    if (GetToken(ar, name) != TK_STRING || !UseableName(ar, funs, vars, name, true))
-    {
-        SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "variable name after 'var'", name.c_str());
-        return false;
-    }
+    std::string token;
     const TK_TYPE next = GetToken(ar, token);
     if (next == TK_SEMICOLON)
     {
@@ -6442,6 +6438,40 @@ bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport,
         funs._cur->Push_OP2(ar, NOP_MOV, slot, value.ReadSlot(funs), false);
     if (funs._cur->_debugBlock) funs._cur->_debugBlock->Declare(slot);
     return true;
+}
+
+// 선언 순서에 맞춰 슬롯은 기존 전역 스코프에 등록하되 상수·기본값을 쓰는 명령만
+// 별도 함수에 모은다. 전역 실행문의 점프, 임시 슬롯, 디버그 위치와 호출 계획을 섞지 않는다.
+bool ParseVarDef(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool blExport, bool blPublic)
+{
+    std::string name;
+    if (GetToken(ar, name) != TK_STRING || !UseableName(ar, funs, vars, name, true))
+    {
+        SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "variable name after 'var'", name.c_str());
+        return false;
+    }
+    const std::size_t id = AtFileTopLevel(funs, vars) ? funs.FindDeclaredStorage(name).symbolId : 0;
+    if (!id || !ar.m_coreTypedIR.storageSymbols[id - 1].prepareGlobal)
+        return ParseVariableValue(ar, funs, vars, blExport, blPublic, name);
+
+    if (!funs._globalInitializer)
+    {
+        const int index = funs.GetFunCountAll();
+        CheckCompileRange("function id", index, 1, NeoCore::MaxScriptFunctions);
+        SFunctionInfo* init = funs.NewFun("##_init", nullptr, nullptr);
+        init->_funID = index;
+        init->_funType = FUNT_INIT;
+        init->_code = &init->body;
+        if (ar._debug) init->_pDebugData = &init->bodyLines;
+        funs._funIDs[index] = init;
+        funs._globalInitializer = init;
+    }
+    SFunctionInfo* main = funs._cur;
+    funs._cur = funs._globalInitializer;
+    ClearTempVars(funs);
+    const bool ok = ParseVariableValue(ar, funs, vars, blExport, blPublic, name);
+    funs._cur = main;
+    return ok;
 }
 
 // ---------------- 스크립트 const (컴파일타임 상수 선언) ----------------
@@ -7022,39 +7052,39 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 			}
 			break;
 		case TK_IF:
-			bGlobalLocal = funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME;
-			if(bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME "IF";
+			bGlobalLocal = funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME;
+			if(bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME "IF";
 			if (false == ParseIF(pJumps, ar, funs, vars, &statementAlwaysReturns, pContinueJumps))
 				return false;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME;
 			break;
 		case TK_FOR:
-			bGlobalLocal = funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME "FOR";
+			bGlobalLocal = funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME "FOR";
 			if (false == ParseFor(ar, funs, vars))
 				return false;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME;
 			break;
 		case TK_FOREACH:
-			bGlobalLocal = funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME "FOREACH";
+			bGlobalLocal = funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME "FOREACH";
 			if (false == ParseForEach(ar, funs, vars))
 				return false;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME;
 			break;
 		case TK_WHILE:
-			bGlobalLocal = funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME "WHILE";
+			bGlobalLocal = funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME "WHILE";
 			if (false == ParseWhile(ar, funs, vars))
 				return false;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME;
 			break;
 		case TK_SWITCH:
-			bGlobalLocal = funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME "SWITCH";
+			bGlobalLocal = funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME "SWITCH";
 			if (false == ParseSwitch(ar, funs, vars, &statementAlwaysReturns, pContinueJumps))
 				return false;
-			if (bGlobalLocal) funs._cur->_name = GLOBAL_INIT_FUN_NAME;
+			if (bGlobalLocal) funs._cur->_name = GLOBAL_CODE_FUN_NAME;
 			break;
 		case TK_SEMICOLON:
 			// 빈 문장. 정적 프런트엔드가 switch 절이나 if 본문의 "동작 없음"으로 받아들이는 ';' 를 코드 없이 통과시킨다.
@@ -7370,7 +7400,7 @@ void FinalizeFunction(SFunctions& funs)
 
 bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool addOPFunEnd)
 {
-	const bool global = funs.GetCurFunName() == GLOBAL_INIT_FUN_NAME;
+	const bool global = funs.GetCurFunName() == GLOBAL_CODE_FUN_NAME;
 	bool bodyAlwaysReturns = false;
 	try
 	{
@@ -7561,7 +7591,7 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 		}
 	}
 
-	funs._cur = funs.NewFun(GLOBAL_INIT_FUN_NAME, &funs._codeTemp, ar._debug ? &funs.m_sDebugTemp : nullptr);
+	funs._cur = funs.NewFun(GLOBAL_CODE_FUN_NAME, &funs._codeTemp, ar._debug ? &funs.m_sDebugTemp : nullptr);
 	SLayerVar* pCurLayer = AddVarsFunction(vars);
 	pCurLayer->_function = funs._cur;
 
@@ -7608,6 +7638,14 @@ bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 
         if (ar.m_coreTypedIR.stream) ar.m_coreTypedIR.stream->Finish();
 		FinalizeFunction(funs);
+        if (SFunctionInfo* init = funs._globalInitializer)
+        {
+            // 본문에 직접 기록했으므로 _codeTemp에서 옮기거나 루프를 처리할 필요가 없다.
+            init->Push_RETURN(ar, 0, 0);
+            init->_iCode_Size = init->body.Count();
+            funs.codeCount = CompileCode::CheckedCount(funs.codeCount, init->_iCode_Size);
+            funs._funSequence.push_back(init);
+        }
 		funs._codeTemp.Release();
 		std::vector<debug_info>().swap(funs.m_sDebugTemp);
 

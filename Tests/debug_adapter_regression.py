@@ -421,7 +421,7 @@ def check_step_out_on_caller_line(dap, root, library):
 def check_lambda_end(dap, root, library):
     check_source_steps(dap, root, library, "lambda-end",
                        "int n=1;\nfn(int)->int f=fn(int v)->int {\n return v+1;\n};\n"
-                       "n=f(n);\nn+=1;\nprint(n);\n", [1, 2, 4, 5, 6, 7])
+                       "n=f(n);\nn+=1;\nprint(n);\n", [2, 4, 5, 6, 7], (1,))
 
 
 def check_lambda_factory(dap, root, library):
@@ -1184,9 +1184,13 @@ def run_tests(exe):
             structure.write_text("struct Point { float x; float y; };\nPoint point=Point(1.0,2.0);\nint stop=1;\nprint(stop);\n", encoding="utf-8")
             dap = start()
             initialize(dap)
-            launch(dap, structure, library, [{"line": 3}])
+            # 상수 선언은 디버거를 붙이기 전에 끝난다. 실행문에서 이미 준비된 값과 구조체를 본다.
+            reply = launch(dap, structure, library, [{"line": 3}, {"line": 4}])
+            assert [bp["verified"] for bp in reply["body"]["breakpoints"]] == [False, True], reply
             dap.response(dap.request("configurationDone"))
             dap.stop("breakpoint")
+            prepared = dap.response(dap.request("evaluate", {"expression": "stop", "frameId": 0}))
+            assert prepared["body"]["result"] == "1", prepared
             value = dap.response(dap.request("evaluate", {"expression": "point", "frameId": 0}))
             assert value["body"]["type"] == "Point", value
             fields = dap.response(dap.request("variables", {"variablesReference": value["body"]["variablesReference"]}))["body"]["variables"]
@@ -1546,7 +1550,7 @@ def run_tests(exe):
             output.write_text('print("' + text + '");\nint stop=1;\nprint(stop);\n', encoding="utf-8")
             dap = start()
             initialize(dap)
-            launch(dap, output, library, [{"line": 2}])
+            launch(dap, output, library, [{"line": 3}])
             dap.response(dap.request("configurationDone"))
             dap.stop("breakpoint")
             rendered = "".join(m.get("body", {}).get("output", "") for m in dap.history if m.get("event") == "output")

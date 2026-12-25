@@ -37,6 +37,17 @@ and escaping a `DefineString` value. Valid surrogate pairs and a literal
 U+FFFD pass through unchanged. Runtime string arguments and results keep
 their existing conversion rules.
 
+## Setting script inputs
+
+After `program.CreateInstance()` or `instance.Reset()`, use `ReadGlobal` and
+`WriteGlobal` to inspect or set exported variables before `Run()`. Accessing
+globals does not start execution. A constant declaration preserves a host
+override. A dynamic initializer starts with the type default and writes its
+result when execution reaches it. For example, `export int x = 7;` keeps a
+host write of 42, while `export int y = Load();` starts at zero and later
+takes the result of `Load()`. See the [execution rules](Embedding.md#setting-globals-before-the-first-run).
+Regenerate cached bytecode with the matching 0185 native plugin.
+
 ## Surface and setup
 
 The C++ [host schema](HostBindings.md#native-inheritance-and-script-targets)
@@ -156,8 +167,8 @@ stored function through the original live instance's `Call` overload. Queue or
 skip events while it is suspended, then resume the existing invocation. Remove
 registrations and dispose retained functions before reset, script replacement or
 instance disposal. Reset preserves the instance ID and does not remove host-owned
-registrations. Never invoke a newly registered callback before initialization
-returns. The C ABI and managed package expose registration and identity helpers,
+registrations. Never invoke a newly registered callback before top-level execution
+finishes. The C ABI and managed package expose registration and identity helpers,
 not an automatic event dispatcher or shared-runtime lookup wrapper.
 
 The Basic sample and managed smoke driver illustrate initialization, exported

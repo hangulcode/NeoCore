@@ -164,11 +164,12 @@ struct Instance::Impl
     std::shared_ptr<int> debugLifetime;
     std::uint64_t id = 0;
     void* userData = nullptr;
-    bool initialized = false;
-    bool initializing = false;
+    // 변수 값은 워커 생성 시 완성된다. 아래 상태는 0번 최상위 실행문에만 해당한다.
+    enum class TopLevel { Pending, Running, Finished };
+    TopLevel topLevel = TopLevel::Pending;
     bool suspended = false;
     unsigned executing = 0;
-    Result initialization;
+    Result topLevelResult;
     NeoScript::Invocation pending;
     // 직전 jsonDecodeOr/jsonDecodeLenientOr 의 실패 이유. 성공하면 비어 있다.
     std::string jsonError;
@@ -839,12 +840,13 @@ bool Instance::Cancel(Error& error)
     impl_->pendingName.clear();
     impl_->deferredCall = false;
     impl_->deferredArguments.clear();
+    impl_->deferredFunction = Scalar();
     impl_->deferredName.clear();
     impl_->suspended = false;
-    if (impl_->initializing)
+    if (impl_->topLevel == Impl::TopLevel::Running)
     {
-        impl_->initializing = false;
-        impl_->initialization = Failure("global initialization was cancelled; reset before use", impl_->sourceName);
+        impl_->topLevel = Impl::TopLevel::Finished;
+        impl_->topLevelResult = Failure("top-level execution was cancelled; reset before running again", impl_->sourceName);
     }
     return true;
 }
@@ -860,8 +862,9 @@ bool Instance::Reset(Error& error)
     if (!impl_->runtime->ResetInstance(impl_->instance)) { error = impl_->BackendError("could not reset instance"); return false; }
     if (!NeoCoreBackend::ConfigureInstance(*impl_->runtime, impl_->instance, impl_->jobs.get()))
     { error = impl_->BackendError("could not reset cooperative execution"); return false; }
-    impl_->initialized = impl_->initializing = impl_->suspended = false;
-    impl_->initialization = Result();
+    impl_->topLevel = Impl::TopLevel::Pending;
+    impl_->suspended = false;
+    impl_->topLevelResult = Result();
     impl_->jsonError.clear();
     return true;
 }
@@ -870,37 +873,36 @@ Result Instance::Run()
 {
     if (impl_->module->runtimeState->debugNotifications)
         return Failure("cannot execute from a debugger stop notification", impl_->sourceName);
-    if (impl_->initializing)
+    if (impl_->topLevel == Impl::TopLevel::Running)
     {
-        if (impl_->suspended) return impl_->initialization;
-        return Failure("script reentry is not allowed before global initialization completes", impl_->sourceName);
+        if (impl_->suspended) return impl_->topLevelResult;
+        return Failure("script reentry is not allowed before top-level initialization completes", impl_->sourceName);
     }
     if (impl_->suspended) return Failure("instance has a suspended call; resume it before starting another call", impl_->sourceName);
-    if (impl_->initialized) return impl_->initialization;
-    // 기본 전역 객체를 그대로 쓰는 경우에도 초기화 코드 실행 전에 부착 대상을 확인한다.
+    if (impl_->topLevel == Impl::TopLevel::Finished) return impl_->topLevelResult;
+    // 기본 전역 객체를 그대로 쓰는 경우에도 최상위 실행문에 들어가기 전에 부착 대상을 확인한다.
     const TypeId target = impl_->module->checked.hostTarget;
     if (target != InvalidType && (!impl_->host || !impl_->host->AcceptsTarget(target)))
         return Failure("missing or incompatible script target", impl_->sourceName);
     if (impl_->module->runtimeState->debugger) impl_->module->runtimeState->debugger->ClearStop(*this);
-    impl_->initialized = true;
-    impl_->initializing = true;
+    impl_->topLevel = Impl::TopLevel::Running;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing);
     const NeoScript::RunStatus status = impl_->runtime->RunGlobalInit(impl_->instance);
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
         impl_->suspended = true;
-        impl_->initialization.status = ExecutionStatus::Suspended;
+        impl_->topLevelResult.status = ExecutionStatus::Suspended;
     }
     else
     {
-        impl_->initializing = false;
+        impl_->topLevel = Impl::TopLevel::Finished;
         if (status != NeoScript::RunStatus::Completed)
         {
-            impl_->initialization.status = ExecutionStatus::Failed;
-            impl_->initialization.error = impl_->BackendError("global initialization did not complete");
+            impl_->topLevelResult.status = ExecutionStatus::Failed;
+            impl_->topLevelResult.error = impl_->BackendError("top-level execution did not complete");
         }
     }
-    return impl_->initialization;
+    return impl_->topLevelResult;
 }
 
 static TypeId ScalarType(const TypeRegistry& types, Scalar::Kind kind)
@@ -1151,13 +1153,13 @@ Result Instance::ReadGlobal(const std::string& name)
 {
     try
     {
-        if (impl_->executing || impl_->suspended) return Failure("cannot read globals while the instance is busy",impl_->sourceName);
+        if (impl_->executing || impl_->suspended || impl_->module->runtimeState->debugNotifications)
+            return Failure("cannot read globals while the instance is busy",impl_->sourceName);
         const StaticGlobalSignature* global = nullptr;
         for (const auto& candidate : impl_->checked.globals)
             if (candidate.name == name && candidate.exported) { global=&candidate; break; }
         if (!global) return Failure("exported global not found: " + name,impl_->sourceName);
-        Result result=Run();
-        if (!result.ok() || result.suspended()) return result;
+        Result result;
         auto value=NeoCoreBackend::ReadGlobal(*impl_->runtime,impl_->instance,name,impl_->module);
         if (global->boxed) value = NeoCoreBackend::ValueAt(value, 0);
         result.value=BoundaryAccess::Wrap(*impl_->runtime,impl_->checked.types,global->type,impl_->module,value);
@@ -1172,7 +1174,8 @@ Result Instance::WriteGlobal(const std::string& name, const Scalar& value)
 {
     try
     {
-        if (impl_->executing || impl_->suspended) return Failure("cannot write globals while the instance is busy",impl_->sourceName);
+        if (impl_->executing || impl_->suspended || impl_->module->runtimeState->debugNotifications)
+            return Failure("cannot write globals while the instance is busy",impl_->sourceName);
         const StaticGlobalSignature* global = nullptr;
         for (const auto& candidate : impl_->checked.globals)
             if (candidate.name == name && candidate.exported) { global=&candidate; break; }
@@ -1182,14 +1185,12 @@ Result Instance::WriteGlobal(const std::string& name, const Scalar& value)
         if(value.bound_ && (value.bound_->lifetime.get() != impl_->module.get() ||
             !NeoCoreBackend::CanPassValue(*impl_->runtime,impl_->instance,value.bound_->value)))
             return Failure("global value belongs to another program or contains an unavailable closure",impl_->sourceName);
-        Result result=Run();
-        if (!result.ok() || result.suspended()) return result;
         const auto stored=BoundaryAccess::Copy(*impl_->runtime,impl_->checked.types,global->type,impl_->module,value);
         const bool written = global->boxed ? NeoCoreBackend::ValueSet(NeoCoreBackend::ReadGlobal(*impl_->runtime,impl_->instance,name,impl_->module),0,stored)
             : NeoCoreBackend::WriteGlobal(*impl_->runtime,impl_->instance,name,stored);
         if (!written)
             return Failure("could not update exported global",impl_->sourceName);
-        return result;
+        return Result();
     }
     catch(const std::exception& failure) { return Failure(failure.what(),impl_->sourceName); }
 }
@@ -1262,17 +1263,17 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
             return result;
         }
     }
-    Result initialized = Run();
-    if (!initialized.ok()) return initialized;
-    if (initialized.suspended())
+    Result startup = Run();
+    if (!startup.ok()) return startup;
+    if (startup.suspended())
     {
-        // 초기화가 양보해도 최초 요청의 함수와 소유 인자 값을 버리지 않는다.
+        // 최상위 코드가 양보해도 최초 요청의 함수와 소유 인자 값을 버리지 않는다.
         impl_->deferredCall = true;
         impl_->deferredName = name;
         impl_->deferredArguments = arguments;
         impl_->deferredLimits = limits;
         impl_->deferredFunction = function ? *function : Scalar();
-        return initialized;
+        return startup;
     }
     if (impl_->module->runtimeState->debugger) impl_->module->runtimeState->debugger->ClearStop(*this);
     NeoScript::Invocation call = function ? NeoCoreBackend::CallFunction(*impl_->runtime,impl_->instance,function->bound_->value)
@@ -1442,10 +1443,10 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
     }
     else if (impl_->pendingSignature)
         result = impl_->ReadResult(impl_->pending, *impl_->pendingSignature, impl_->pendingName);
-    if (impl_->initializing)
+    if (impl_->topLevel == Impl::TopLevel::Running)
     {
-        impl_->initializing = false;
-        impl_->initialization = result;
+        impl_->topLevel = Impl::TopLevel::Finished;
+        impl_->topLevelResult = result;
     }
     impl_->pending = NeoScript::Invocation();
     impl_->pendingSignature = nullptr;

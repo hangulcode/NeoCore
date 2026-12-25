@@ -76,7 +76,7 @@ struct IROutput
 enum
 {
     MaxEncodedBytes = 32767,
-    MaxScriptFunctions = INT32_MAX - 1, // 이미지의 32비트 함수 개수에 0번 전역 초기화 함수도 포함된다.
+    MaxScriptFunctions = INT32_MAX - 1, // 이미지의 32비트 함수 개수에 0번 최상위 함수도 포함된다. 변수 준비 함수가 있으면 생성 도우미 수에 더한다.
     // 전역마다 SLOT 청크에 종류 1바이트와 타입 번호 4바이트가 필요하다.
     GlobalLayoutBytes = 5,
     MaxGlobalSlots = UINT32_MAX / GlobalLayoutBytes,
@@ -145,6 +145,8 @@ struct IRStorageSymbol
     TypeId type;
     bool boxed;
     bool parameter;
+    // 선언의 식이 인스턴스 생성 시 실행 가능한 값으로 낮춰졌을 때만 참이다.
+    bool prepareGlobal = false;
 };
 
 struct IRReturn

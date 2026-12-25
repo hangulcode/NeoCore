@@ -105,7 +105,7 @@ image size, available address space and memory may impose smaller limits.
 | One string literal | 32,767 UTF-8 bytes after decoding escapes | Opening quote |
 | One identifier | 32,767 UTF-8 bytes | Identifier token |
 | Distinct source files | 65,536 including the entry file | First import of an additional file |
-| Function slots | Signed 32-bit count including the global initializer, generated helpers and lambda bodies | Function declaration or source of generated code |
+| Function slots | Signed 32-bit count including top-level code, optional global preparation, generated helpers and lambda bodies | Function declaration or source of generated code |
 | Global variables | 858,993,459 including native globals, before other image data | Global declaration or image size check |
 | Constant pool | 1,073,676,288 entries before other image constraints | Addition of a distinct constant or image size check |
 | Function parameters and call arguments | 1,024 per list | First excess parameter or argument |
@@ -397,7 +397,7 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0184` only. Each backend image
+The compiler and loader use backend image version `0185` only. Each backend image
 includes the fixed list, record, map, array and set layouts needed for standalone execution.
 The outer container accepts only version 7. Recompile images from earlier
 versions even when their backend bytecode matches. Ordinary images keep the
@@ -981,9 +981,18 @@ owns its script globals, host-global IDs, and pending invocation while retaining
 the shared code. `Program::Call` and the other convenience methods delegate to one
 default instance. Instances sharing a program execute serially on the host thread.
 Reference-typed parameters and results accept null; value types reject it.
-Host-initiated script reentry is rejected while top-level initialization is still
-running. Initialization runs at most once, and a failed initialization remains a
-failure on subsequent `Run`/`Call` requests.
+`CreateInstance` and `Reset` prepare each script global before returning.
+A successfully evaluated constant declaration uses the same evaluator as `const`.
+Other declarations receive their type default, including struct field defaults,
+zero vectors, identity quaternions and null references. A dynamic initializer
+still runs at the declaration in source order. Arithmetic errors in ordinary
+initializers remain runtime errors. Only the variable declaration participates
+in preparation. Later assignments always execute with the surrounding code.
+
+`ReadGlobal` and `WriteGlobal` access exported variables without starting the
+script. `Run` or the first `Call` executes the top-level code at most once per
+reset. It rejects host reentry while running. Failure is retained for subsequent
+`Run`/`Call` requests. See [host examples](Embedding.md#setting-globals-before-the-first-run).
 
 An instance can suspend through `sleep(int)` and resume through `Resume(deltaTime)`.
 `Result::status` distinguishes `Completed`, `Suspended`, and `Failed`; successful
@@ -992,9 +1001,9 @@ the host drive subsequent frames. `sleep(0)` yields once. Positive sleep uses re
 elapsed time in integer milliseconds; negative durations clamp to zero and
 durations above `INT32_MAX` milliseconds fail at runtime. The finite, nonnegative
 `deltaTime` parameter is currently reserved and does not advance its timer. A busy
-instance rejects another call without replacing its pending execution; the host owns event queuing. If file
-initialization suspends during `Call`, the original function and argument values
-are retained. `Resume` finishes initialization and then executes that retained call
+instance rejects another call without replacing its pending execution; the host owns event queuing. If top-level
+code suspends during `Call`, the original function and argument values
+are retained. `Resume` finishes that code and then executes that retained call
 without a retry. Callback reentry remains synchronous and targets the calling instance.
 
 The owning boundary marshals declared structs, collections, native IDs and function
@@ -1035,7 +1044,7 @@ returns that same handle on success. A missing, expired or incompatible handle
 gives `false` or `null` respectively. Check the result before using members.
 A main script can narrow its host-provided `this` with one top-level
 `target Gem;` declaration. The runtime checks the target when binding `this`
-and before global initialization. Imported modules cannot declare a target.
+and before top-level code runs. Imported modules cannot declare a target.
 
 Host globals are read-only handle bindings in script code. Their writable
 properties can still be changed. `Instance::SetHostObject` replaces a global ID
@@ -1401,7 +1410,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0184`. Existing `map.get` calls must be
+backend version `0185`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.
@@ -1649,7 +1658,8 @@ and `const struct` are rejected. A private struct may still appear in a public
 signature. Importers can use such values but cannot name their type.
 
 Function IDs and source file IDs have separate limits. Function ID 0 belongs
-to the global initializer. The image's unsigned 32-bit code size in bytes and
+to top-level code. A separate optional `FUNT_INIT` function prepares globals
+when a worker is created. The image's unsigned 32-bit code size in bytes and
 available memory can limit the program before it exhausts function IDs.
 
 The entry file has file ID 0. Imports can add up to 65,535 distinct source

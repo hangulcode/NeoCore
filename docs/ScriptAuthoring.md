@@ -66,6 +66,32 @@ float Progress(float elapsed, float duration) {
 }
 ```
 
+### Global variables and top-level code
+
+An instance has its own globals before the first script statement executes.
+Declarations without an initializer start with the defaults above. A declaration
+such as `int count = 3;` or `int size = 2 * 16;` starts with the computed value.
+Earlier constants, enum members and constant vector constructors also work.
+A host can replace these values before execution.
+
+```nc
+export int count = 3;
+int Next() { return count + 1; }
+export int next = Next();
+count = 10;
+```
+
+Before `Run` the values are 3 and 0. If the host writes 42 to `count`,
+`Next` sees 42 and stores 43 in `next`. The last statement sets `count`
+to 10. An ordinary assignment always executes in source order.
+
+An initializer that reads a variable, calls user code or creates a collection
+starts with the type default. Its expression runs once at the declaration's
+original position and can overwrite a host write. A function called there
+can suspend. Imported modules keep their first-import execution order.
+Declarations still have to precede use. In the debugger, a line containing
+only a prepared declaration has no executable breakpoint location.
+
 ## Enums
 
 Declare an enum at file scope. In `tasks.nc`, for example, give saved states

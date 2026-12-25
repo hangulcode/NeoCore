@@ -436,9 +436,10 @@ and returning `true` cannot turn the outer host call into success.
 Ordinary script calls during top-level initialization are checked separately:
 the compiler rejects a call that can reach a read or write of a file variable
 before its initializer completes, including through recursive/transitive calls.
-Host globals are already bound before initialization and can be used there, but
-their callbacks cannot reenter script code until initialization finishes.
-A failed top-level initialization is remembered and is not executed again.
+Variable preparation at creation and reset makes no host calls. Bind host
+objects before `Run` or the first `Call`. Dynamic initializers can use them,
+but their callbacks cannot reenter script code until top-level execution
+finishes. A failed top-level run is remembered until reset.
 
 If another host callback or deletion path changes object lifetime without going
 through `CallScript`, use `ResolveReceiver`/`ResolveObject` to force a new lookup.

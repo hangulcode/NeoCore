@@ -590,6 +590,8 @@ bool RuntimeImpl::LoadInstanceWorker(InstanceRec* inst, CNeoVMProgram* program)
         m_instances.remove(inst->handle.id, inst->handle.generation);
         throw;
     }
+    // 변수 준비가 실패하면 이미 등록된 워커를 LoadVM이 반환했으므로 역조회도 지운다.
+    if (inst->worker) m_workerHandle.erase(inst->worker);
     m_instances.remove(inst->handle.id, inst->handle.generation);
     return false;
 }

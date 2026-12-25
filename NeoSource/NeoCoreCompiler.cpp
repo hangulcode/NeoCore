@@ -2506,7 +2506,7 @@ public:
         const std::string helpers = Helpers();
         assert(pendingCollectionCalls_.empty());
         // 생성 도우미도 함수 번호를 쓰고, 람다는 팩토리 외에 본문 번호가 하나 더 필요하다.
-        const std::size_t total = result_.typedIR.functions.size() + lambdas_.size();
+        const std::size_t total = result_.typedIR.functions.size() + lambdas_.size() + (hasGlobalPreparation_ ? 1 : 0);
         if (result_.globals.size() + result_.typedIR.nativeGlobals.size() > MaxGlobalSlots)
             Fail(program.empty() ? Token() : program.back()->token,
                 "program exceeds " + std::to_string(MaxGlobalSlots) + " global variable slots including native globals");
@@ -3198,6 +3198,21 @@ private:
         return symbol;
     }
 
+    bool hasGlobalPreparation_ = false;
+
+    // 일반 변수의 식은 const 선언과 달리 계산할 수 없어도 오류가 아니다. 예컨대 1/0은
+    // 원래 문장에 도달한 시점에 실패해야 하므로 상수 평가에 실패하면 실행 코드에 남긴다.
+    bool FoldGlobal(Expr& value) const
+    {
+        if (!value.constant && !value.vectorConstructor) return false;
+        try
+        {
+            ResolveConstant(value);
+            return true;
+        }
+        catch (const Diagnostic&) { return false; }
+    }
+
     // 벡터 성분 쓰기의 내부 저장 셀과 기본 초기값만 준비한다. 구조체 필드는 직접 저장한다.
     void FinishStorage()
     {
@@ -3242,6 +3257,19 @@ private:
                 global.exported = symbol.declaration->isExported;
                 global.boxed = symbol.boxed;
                 result_.globals.push_back(global);
+
+                // 로드 직후 VM 슬롯은 0/false/null이다. 동적 선언 중 이 비트 패턴을
+                // 쓸 수 없는 타입만 별도 기본값을 만들고 원래 위치에서 식을 한 번 대입한다.
+                // 일반 대입문은 상수라도 이동하지 않는다. 모듈·전역의 실행 순서도 그대로다.
+                const bool dynamic = !symbol.declaration->expressions.empty() &&
+                    !FoldGlobal(*symbol.declaration->expressions.front());
+                if (dynamic && (symbol.boxed || IsStruct(symbol.type) || symbol.type == types_.Quaternion()))
+                    symbol.defaultValue = DefaultValue(symbol.type);
+                if (!dynamic || !symbol.defaultValue.empty())
+                {
+                    result_.typedIR.storageSymbols[symbol.storageId - 1].prepareGlobal = true;
+                    hasGlobalPreparation_ = true;
+                }
             }
             if (symbol.backendName != symbol.name.text) edits_.push_back(Edit(symbol.name.begin, symbol.name.end,
                 boxedInput ? symbol.BoxedInputName() : symbol.backendName));
@@ -3257,7 +3285,10 @@ private:
             if (!symbol.defaultValue.empty())
             {
                 const std::string value = symbol.boxed ? Intrinsic("cellnew", symbol.name.line) + "(" + symbol.defaultValue + ")" : symbol.defaultValue;
-                edits_.push_back(Edit(symbol.name.end, symbol.name.end, "=" + value));
+                const bool assignAtRun = !declaration.expressions.empty();
+                edits_.push_back(Edit(symbol.name.end, symbol.name.end, "=" + value +
+                    (assignAtRun ? ";" + symbol.backendName : "")));
+                if (assignAtRun && symbol.boxed) declaration.expressions.front()->box = true;
             }
             else if (symbol.boxed)
             {
@@ -5882,7 +5913,11 @@ private:
     std::string RenderExpr(const Expr& expression, bool allowIR = true, bool applyWrappers = true) const
     {
         if (expression.evaluatedConstant)
-            return ConstantLiteral(*expression.evaluatedConstant) + Lines(expression.begin, expression.end);
+        {
+            std::string literal = ConstantLiteral(*expression.evaluatedConstant);
+            if (applyWrappers && expression.box) literal = Intrinsic("cellnew", BeginLine(expression)) + "(" + literal + ")";
+            return literal + Lines(expression.begin, expression.end);
+        }
         LowerDepth guard(lowerDepth_, 2, expression.token);
         std::string text;
         IROp operation;
