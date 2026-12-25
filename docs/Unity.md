@@ -21,6 +21,22 @@ A comment is subject to the same checks as a string literal. Correct the
 source file and save it again to trigger a new import. Importer version 2
 asks Unity to reimport files previously processed by version 1.
 
+### Compiling C# strings
+
+`Program.Compile`, `CompileImage` and `CompileImageToStream` reject unpaired
+UTF-16 surrogates in C# source strings, including text returned by
+`SetModuleLoader`. An `InvalidOperationException` identifies the affected
+file, one-based line and one-based UTF-8 byte column. An imported module's
+location appears in the loader error at the import site. A leading BOM
+does not count toward the column. A rejected source writes no image bytes.
+
+An unpaired surrogate in a source name, a compile-time definition name or
+value, or a `MethodDefaults` expression raises `ArgumentException`. Its
+zero-based UTF-16 index refers to the original C# string, before quoting
+and escaping a `DefineString` value. Valid surrogate pairs and a literal
+U+FFFD pass through unchanged. Runtime string arguments and results keep
+their existing conversion rules.
+
 ## Surface and setup
 
 The C++ [host schema](HostBindings.md#native-inheritance-and-script-targets)

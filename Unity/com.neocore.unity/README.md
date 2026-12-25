@@ -13,6 +13,12 @@ a `TextAsset` after checking the file. A malformed UTF-8 sequence or NUL byte
 stops import and reports the file, line and byte column. Convert legacy
 encodings and UTF-16 to UTF-8 before importing.
 
+When supplying C# strings directly, use well-formed UTF-16. The compiler
+reports unpaired surrogates in scripts and loaded modules by file, line
+and UTF-8 byte column. Source names, compile-time definitions and method
+default expressions report the zero-based UTF-16 index in the input string.
+Valid surrogate pairs and literal U+FFFD characters are preserved.
+
 Basic drives a Transform and reboots after domain reload. Build scripts also
 package Android plugins and an iOS static archive. Close Unity before
 replacing a loaded plugin.

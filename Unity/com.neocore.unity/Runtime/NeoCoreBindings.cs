@@ -84,13 +84,13 @@ namespace NeoCore.Unity
             byte[] bytes = Encoding.UTF8.GetBytes(name ?? throw new ArgumentNullException(nameof(name)));
             return CheckedType(Native.NcSchemaObject(Handle, bytes, checked((uint)bytes.Length)));
         }
-        private void Define(string name, int kind, string literal)
+        private void Define(string name, int kind, string literal, string parameter = "value", string original = null)
         {
-            byte[] key=Encoding.UTF8.GetBytes(name ?? throw new ArgumentNullException(nameof(name)));
-            byte[] text=Encoding.UTF8.GetBytes(literal ?? throw new ArgumentNullException(nameof(literal)));
+            byte[] key = CompileText.Argument(name, nameof(name));
+            byte[] text = CompileText.Argument(literal, parameter, original);
             if(Native.NcOptionsDefine(Handle,key,checked((uint)key.Length),kind,text,checked((uint)text.Length))==0) throw Error();
         }
-        public void DefineIdentifier(string name,string identifier) { Define(name,0,identifier); }
+        public void DefineIdentifier(string name,string identifier) { Define(name,0,identifier,nameof(identifier)); }
         public void DefineInt(string name,long value) { Define(name,1,value.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
         public void DefineFloat(string name,double value)
         {
@@ -118,7 +118,7 @@ namespace NeoCore.Unity
                     default: text.Append(character); break;
                 }
             }
-            text.Append('"'); Define(name,3,text.ToString());
+            text.Append('"'); Define(name,3,text.ToString(),nameof(value),value);
         }
         public ScriptType Nullable(ScriptType type) { return CheckedType(Native.NcTypeNullable(Handle, TypeId(type))); }
         public ScriptType Struct(string name)
@@ -213,7 +213,7 @@ namespace NeoCore.Unity
             {
                 for (int i = 0; i < expressions.Length; ++i)
                 {
-                    byte[] text = Encoding.UTF8.GetBytes(expressions[i] ?? throw new ArgumentNullException(nameof(expressions)));
+                    byte[] text = CompileText.Argument(expressions[i], nameof(expressions));
                     lengths[i] = checked((uint)text.Length);
                     pointers[i] = Marshal.AllocHGlobal(Math.Max(1, text.Length));
                     Marshal.Copy(text, 0, pointers[i], text.Length);
@@ -286,7 +286,8 @@ namespace NeoCore.Unity
                 var load = (Func<string, string, ModuleSource>)GCHandle.FromIntPtr(pointer).Target;
                 ModuleSource source = load(Result.ReadUtf8(name, nameLength), Result.ReadUtf8(importer, importerLength));
                 if (source == null) throw new InvalidOperationException("Module source not found");
-                byte[] text = Encoding.UTF8.GetBytes(source.Source), sourceName = Encoding.UTF8.GetBytes(source.SourceName);
+                byte[] sourceName;
+                byte[] text = CompileText.Source(source.Source, source.SourceName, out sourceName);
                 Native.NcModuleSource(output, text, checked((uint)text.Length), sourceName, checked((uint)sourceName.Length));
                 return 1;
             }

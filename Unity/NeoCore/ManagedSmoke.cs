@@ -15,6 +15,87 @@ internal static class ManagedSmoke
         instance.Call("MakeList").RequireCompleted();
     }
 
+    private static void ExpectInputError<T>(Action action, string message) where T : Exception
+    {
+        try { action(); }
+        catch (T error)
+        {
+            Require(error.Message.Contains(message), "expected " + message + ", received " + error.Message);
+            return;
+        }
+        throw new InvalidOperationException("expected rejection with " + message);
+    }
+
+    private static void CheckCompiledText(Program program, string expected)
+    {
+        using (program)
+        using (var instance = program.CreateInstance())
+            Require(instance.Call("GetText").RequireCompleted().AsString() == expected, "compiler changed valid Unicode");
+    }
+
+    private static void CheckCompileText()
+    {
+        const string valid = "\uD83D\uDE00\uFFFD";
+        const string prefix = "\uFEFF// A\r\n// B\r// C\n// \uD55C\uD83D\uDE00";
+        const string entry = "import lib;export string GetText(){return lib.Value();}";
+        const string location = ":4:11: invalid UTF-16";
+        foreach (string invalid in new[] { "\uD83D", "\uDE00", "\uDE00\uD83D" })
+        {
+            string source = prefix + invalid;
+            ExpectInputError<InvalidOperationException>(() => {
+                using (Program.Compile(source, "entry.nc")) {}
+            }, "entry.nc" + location);
+            ExpectInputError<InvalidOperationException>(() => Program.CompileImage(source, "image.nc"), "image.nc" + location);
+            using (var stream = new MemoryStream())
+            {
+                ExpectInputError<InvalidOperationException>(() =>
+                    Program.CompileImageToStream(source, stream, "stream.nc"), "stream.nc" + location);
+                Require(stream.Length == 0, "invalid source wrote a partial image");
+            }
+            using (var options = new CompileOptions())
+            {
+                options.SetModuleLoader((name, importer) => new ModuleSource(source, "lib.nc"));
+                ExpectInputError<InvalidOperationException>(() => {
+                    using (Program.Compile(entry, "entry.nc", true, options)) {}
+                }, "lib.nc" + location);
+                ExpectInputError<InvalidOperationException>(() =>
+                    Program.CompileImage(entry, "entry.nc", false, options), "lib.nc" + location);
+                ExpectInputError<ArgumentException>(() => options.DefineString("CAPTION", "a\n\"\uD83D\uDE00" + invalid), "UTF-16 index 5");
+                options.DefineString("CAPTION", valid);
+                CheckCompiledText(Program.Compile("export string GetText(){return CAPTION;}", "define.nc", true, options), valid);
+            }
+        }
+
+        ExpectInputError<InvalidOperationException>(() =>
+            Program.CompileImage("\uFEFFprint(\"\uD83D\");", "literal.nc"), "literal.nc:1:8: invalid UTF-16");
+        ExpectInputError<InvalidOperationException>(() =>
+            Program.CompileImage("//\0\uD83D", "nul.nc"), "nul.nc:1:3: NUL character");
+        ExpectInputError<ArgumentException>(() => Program.CompileImage("", "a\uDE00.nc"), "UTF-16 index 1");
+        using (var options = new CompileOptions())
+        {
+            ExpectInputError<ArgumentException>(() => options.DefineInt("A\uD83D", 1), "UTF-16 index 1");
+            ExpectInputError<ArgumentException>(() => options.DefineIdentifier("ID", "ab\uDE00"), "UTF-16 index 2");
+            ScriptType owner = options.Object("Service");
+            options.Method(owner, "Save", ScriptTypes.Void, new[] { ScriptTypes.Int, ScriptTypes.String }, call => {});
+            ExpectInputError<ArgumentException>(() =>
+                options.MethodDefaults(owner, "Save", "1", "\"\uD83D\""), "UTF-16 index 1");
+            options.MethodDefaults(owner, "Save", "1", "\"" + valid + "\"");
+        }
+        using (var options = new CompileOptions())
+        {
+            options.SetModuleLoader((name, importer) =>
+                new ModuleSource("public string Value(){return \"" + valid + "\";}", "lib.nc"));
+            CheckCompiledText(Program.LoadImage(Program.CompileImage(entry, "entry.nc", true, options)), valid);
+        }
+        string script = "\uFEFFexport string GetText(){return \"" + valid + "\";}";
+        CheckCompiledText(Program.Compile(script), valid);
+        using (var stream = new MemoryStream())
+        {
+            Program.CompileImageToStream(script, stream);
+            CheckCompiledText(Program.LoadImage(stream.ToArray()), valid);
+        }
+    }
+
     private static void CheckCollectionKeys()
     {
         using (var options = new CompileOptions())
@@ -396,6 +477,7 @@ internal static class ManagedSmoke
             try { using (NeoCore.Unity.Program.Compile("var dynamic = 1;", "reject.nc")) { } }
             catch (InvalidOperationException error) { rejected = error.Message.Contains("reject.nc:1:"); }
             Require(rejected, "typed frontend rejection and diagnostics");
+            CheckCompileText();
             CheckCollectionKeys();
             CheckMigratedBoundaries();
             CheckHostEvents();

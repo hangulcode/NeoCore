@@ -273,10 +273,8 @@ namespace NeoCore.Unity
         {
             Resources.Drain();
             Native.CheckVersion();
-            if (source == null) throw new ArgumentNullException(nameof(source));
-            if (sourceName == null) throw new ArgumentNullException(nameof(sourceName));
-            byte[] input = Encoding.UTF8.GetBytes(source);
-            byte[] name = Encoding.UTF8.GetBytes(sourceName);
+            byte[] name;
+            byte[] input = CompileText.Source(source, sourceName, out name);
             IntPtr result;
             IntPtr image = Native.NcCompileImage(input, checked((uint)input.Length), name, checked((uint)name.Length),
                 debug ? 1 : 0, options == null ? IntPtr.Zero : options.Handle, out result);
