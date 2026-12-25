@@ -438,6 +438,11 @@ after stepping out of `inner` in `outer(inner(1))`, use `StepInto` to enter
 `outer`. A completed line advances to the next executable location.
 `Continue` and `StepOver` still skip repeated stops on the same visit to a line.
 
+A step belongs to the current execution. If `StepInto` on the last statement
+finishes an exported function, the next host call runs normally. A breakpoint
+or an explicit `Pause` can still stop it. A suspension for an instruction
+budget keeps the step pending across `Resume` until the next eligible location.
+
 When a coroutine entry function yields or finishes, `StepOut` returns to the
 resumer. A yield inside a nested function keeps the step pending until that
 function returns. Explicit breakpoints on the way can still interrupt a step.

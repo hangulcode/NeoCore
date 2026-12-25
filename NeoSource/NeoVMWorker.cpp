@@ -596,6 +596,11 @@ void CNeoVMWorker::StopDebug(int iOPIndex, NeoDebugStopReason reason, const debu
 }
 void CNeoVMWorker::ResetFaultStateForNewExecution()
 {
+    // 마지막 문장에서 단계 실행을 요청하면 다음 정지 위치에 닿기 전에 최상위 호출이 끝날 수 있다.
+    // 새 실행에만 이전 단계 정보를 지운다. 예산 소진 뒤 재개와 중첩 호출은 이 경로를 거치지 않는다.
+    // 호스트가 미리 설정한 중단점과 별도의 일시 정지 요청(m_bDebugPauseRequested)은 그대로 둔다.
+    m_eDebugRunMode = DBG_CONTINUE;
+    m_iDebugStepDepth = -1;
     m_pDebugStepContext = m_pDebugStepReturnContext = nullptr;
     m_sDebugLineSkips.clear();
 	m_bDebugFaulted = false;

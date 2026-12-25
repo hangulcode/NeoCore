@@ -41,6 +41,76 @@ struct Listener : NeoCore::IDebugListener
 NeoCore::DebugLocation Point(const char* file, int line)
 { NeoCore::DebugLocation point; point.sourceName = file; point.line = line; return point; }
 
+// 같은 소스로 직접 컴파일한 프로그램과 디버그 이미지를 다시 불러온 프로그램을 각각 검사한다.
+std::unique_ptr<NeoCore::Program> DebugProgram(NeoCore::Runtime& runtime, const char* source,
+    const char* file, bool saved, NeoCore::Error& error)
+{
+    if (!saved) return runtime.Compile(source, error, file, true);
+    std::vector<std::uint8_t> image;
+    if (!runtime.CompileImage(source, image, error, file, true)) return nullptr;
+    return runtime.LoadImage(image, error);
+}
+
+// 마지막 줄에서 StepInto를 눌러 호출이 끝나면 다음 호스트 호출에 정지 요청이 남지 않아야 한다.
+// 반대로 명령 예산만 소진된 경우에는 같은 실행이 이어지므로 다음 줄에서 멈춰야 한다.
+void CheckStepLifetime(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
+{
+    using namespace NeoCore;
+    const char* file = "step-lifetime.nc";
+    const char* source =
+        "export int First(){return 1;}\n"
+        "export int Second(){\n"
+        " int n=1; n+=1;\n"
+        " return n;\n"
+        "}\n";
+    Error error;
+    for (bool saved : {false, true})
+    {
+        auto program = DebugProgram(runtime, source, file, saved, error);
+        Check(bool(program), "compile or load step lifetime: " + error.message);
+        if (!program) return;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, 1)}, error), "arm breakpoint in First");
+        if (!instance) return;
+        Result result = instance->Call("First");
+        Check(result.suspended() && listener.reason == DebugStopReason::Breakpoint && listener.location.line == 1,
+            "stop on the last statement of First");
+        if (!result.suspended()) return;
+        Check(debugger.SetBreakpoints(*instance, {}, error) && debugger.StepInto(*instance), "step off the last statement");
+        result = instance->Resume();
+        Check(result.ok() && !result.suspended() && result.value.asInt() == 1, "complete First without another step");
+        const int before = listener.count;
+        result = instance->Call("Second");
+        Check(result.ok() && !result.suspended() && result.value.asInt() == 2 && listener.count == before,
+            saved ? "image: no step leaks into Second" : "source: no step leaks into Second");
+        if (result.suspended()) continue;
+
+        // 다음 호출에 대해 호스트가 따로 요청한 일시 정지와 중단점은 유지한다.
+        Check(debugger.SetBreakpoints(*instance, {Point(file, 1)}, error) && debugger.Pause(*instance), "arm explicit pause");
+        result = instance->Call("Second");
+        Check(result.suspended() && listener.reason == DebugStopReason::Pause && listener.location.line == 3,
+            "pause at the start of the next call");
+        if (!result.suspended()) return;
+        Check(debugger.StepInto(*instance), "step across an instruction slice");
+        result = instance->Resume(0.0, 1);
+        Check(result.suspended() && !debugger.IsPaused(*instance), "slice ends before the next debug stop");
+        result = instance->Resume();
+        Check(result.suspended() && listener.reason == DebugStopReason::Step && listener.location.line == 4,
+            "pending step survives a slice");
+        if (!result.suspended()) return;
+        Check(debugger.StepInto(*instance), "step off the last statement of Second");
+        result = instance->Resume();
+        Check(result.ok() && !result.suspended() && result.value.asInt() == 2, "finish Second");
+        result = instance->Call("First");
+        Check(result.suspended() && listener.reason == DebugStopReason::Breakpoint && listener.location.line == 1,
+            "explicit breakpoint survives the previous call");
+        debugger.Detach(*instance);
+        result = instance->Resume();
+        Check(result.ok() && !result.suspended() && result.value.asInt() == 1, "finish First after detaching");
+    }
+}
+
 void CheckDistantFrames(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
     using namespace NeoCore;
@@ -247,13 +317,7 @@ void CheckLambdaStops(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     Error error;
     for (bool saved : {false, true})
     {
-        std::unique_ptr<Program> program;
-        if (saved)
-        {
-            std::vector<std::uint8_t> image;
-            if (runtime.CompileImage(source, image, error, file, true)) program = runtime.LoadImage(image, error);
-        }
-        else program = runtime.Compile(source, error, file, true);
+        auto program = DebugProgram(runtime, source, file, saved, error);
         Check(bool(program), "compile or load lambda stops: " + error.message);
         if (!program) return;
         auto instance = program->CreateInstance(error);
@@ -790,6 +854,7 @@ int main()
             }
         }
     }
+    CheckStepLifetime(*runtime, *debugger, listener);
     CheckDistantFrames(*runtime, *debugger);
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);
