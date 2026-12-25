@@ -7,7 +7,7 @@
 #include "NeoCoreScriptHost.h"
 #include "NeoCoreApi.h"
 #include "NeoCoreOptions.h"
-#include "NeoNumberLiteral.h"
+#include "NeoNumberFormat.h"
 #include "NeoUtf8.h"
 
 #include <algorithm>
@@ -483,9 +483,13 @@ static std::string DefineLiteral(const CompileDefine& define)
             (tokens[number].kind == TokenKind::Integer || tokens[number].kind == TokenKind::Float);
         if (valid)
         {
+            const std::string& text = tokens[number].text;
             double value = 0;
-            valid = NeoScript::ParseDecimalLiteral(value, tokens[number].text.c_str());
-            if (valid && tokens[number].text.find_first_of(".eE") == std::string::npos) suffix = ".0";
+            const auto status = NeoScript::ParseFloatTextStrict(text.c_str(), text.size(), value);
+            if (status == NeoScript::NumberTextStatus::OutOfRange)
+                Fail(at, "compile define float is outside the binary64 range: " + define.name);
+            valid = status == NeoScript::NumberTextStatus::Ok;
+            if (valid && text.find_first_of(".eE") == std::string::npos) suffix = ".0";
         }
         break;
     case CompileDefineKind::String:
@@ -4195,6 +4199,16 @@ private:
         Fail(callee.token, "unknown or untyped function '" + types_.DiagnosticIdentifier(name) + "'");
     }
 
+    static void CheckFloat(Expr& expression)
+    {
+        const std::string& text = expression.token.text;
+        const auto status = NeoScript::ParseFloatTextStrict(text.c_str(), text.size(), expression.floatValue);
+        if (status == NeoScript::NumberTextStatus::OutOfRange)
+            Fail(expression.token, "floating-point literal is outside the binary64 range");
+        if (status != NeoScript::NumberTextStatus::Ok)
+            Fail(expression.token, "invalid floating-point literal");
+    }
+
     void CheckInteger(Expr& expression, bool allowMinMagnitude)
     {
         const std::string& text = expression.token.text;
@@ -4585,8 +4599,7 @@ private:
         {
         case ExprKind::Literal:
             if (expression.token.kind == TokenKind::Integer) CheckInteger(expression, allowMinMagnitude);
-            if (expression.token.kind == TokenKind::Float && !NeoScript::ParseDecimalLiteral(expression.floatValue, expression.token.text.c_str()))
-                Fail(expression.token, "invalid floating-point literal");
+            else if (expression.token.kind == TokenKind::Float) CheckFloat(expression);
             expression.type = LiteralType(types_, expression);
             expression.constant = true;
             return;

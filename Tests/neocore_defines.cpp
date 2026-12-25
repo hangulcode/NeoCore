@@ -117,6 +117,13 @@ void Defines(bool debug)
         program = Program::Compile("export int Read(){return 0;}", error, "invalid.nc", debug, wrong);
         Check(!program && !error.ok(), "unused invalid define is rejected: " + define.name + "=" + define.text);
     }
+    wrong.defines.assign(1, CompileDefine("TOO_BIG", CompileDefineKind::Float, "-1.7976931348623159e308"));
+    program = Program::Compile("export int Read(){return 0;}", error, "invalid.nc", debug, wrong);
+    Check(!program && error.message.find("TOO_BIG") != std::string::npos &&
+        error.message.find("binary64 range") != std::string::npos, "reject unused overflowing float define by name");
+    std::string reason;
+    Check(!PrepareSymbols(wrong.defines, {}, reason) && reason.find("TOO_BIG") != std::string::npos &&
+        reason.find("binary64 range") != std::string::npos, "prepared symbols reject overflowing float define by name");
     wrong.defines.assign(2, CompileDefine("DUP", CompileDefineKind::Int, "1"));
     program = Program::Compile("export int Read(){return 0;}", error, "duplicate.nc", debug, wrong);
     Check(!program && error.message.find("duplicate") != std::string::npos, "duplicate defines rejected");

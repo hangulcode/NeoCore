@@ -58,6 +58,9 @@ for exponent rules and exact serialization.
 
 `int(text)` and `float(text)` read the whole string and stop with a runtime
 error when it does not match the grammar below. A null string is also an error.
+The compiler applies the same decimal point and finite range rules to
+[float literals](ScriptAuthoring.md#numeric-literals). It rejects `1e999`
+at compile time, while `float("1e999")` fails when the conversion runs.
 
 | Conversion | Accepted text | Out of range |
 | --- | --- | --- |

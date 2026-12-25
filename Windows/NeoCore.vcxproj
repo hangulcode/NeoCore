@@ -133,7 +133,6 @@
     <ClInclude Include="..\NeoSource\NeoCoreValueBoundary.inl" />
     <ClInclude Include="..\NeoSource\NeoCoreValues.inl" />
     <ClInclude Include="..\NeoSource\NeoCoreIR.h" />
-    <ClInclude Include="..\NeoSource\NeoNumberLiteral.h" />
     <ClInclude Include="..\NeoSource\NeoCoreTypes.h" />
     <ClInclude Include="..\NeoSource\NeoCoreHost.h" />
     <ClInclude Include="..\NeoSource\NeoCoreHostSchema.h" />

@@ -203,6 +203,27 @@ An ordinary `array<float>` stores binary64 and `array<int>` stores int64.
 Compact storage remains a separate array type; it does not introduce public
 32-bit scalar declarations.
 
+## Numeric literals
+
+| Form | Examples | Meaning |
+| --- | --- | --- |
+| Decimal integer | `42`, `010`, `-9223372036854775808` | Signed 64-bit value. Leading zeros keep base ten, so `010` is ten. |
+| Hexadecimal integer | `0x2a`, `0XFF`, `0xFFFFFFFFFFFFFFFF` | A 64-bit bit pattern. All bits set gives `-1`. |
+| Decimal float | `1.`, `.5`, `0.25` | At least one digit on either side of the decimal point or both. |
+| Float with exponent | `1e3`, `2.5E-1`, `1.e+2` | The exponent needs at least one decimal digit after its optional sign. |
+
+Use `.` for the decimal point in every locale. The compiler rejects digit
+separators (`1_000`), binary prefixes (`0b101`), type suffixes (`1f`) and
+hexadecimal floats. A leading `+` or `-` is a unary operator. Without a point
+or exponent a decimal literal must fit the integer range even when assigned
+to a `float`.
+
+Float literals round to binary64. Both `float x = 1e999;` and
+`const float X = 1e999;` fail at compile time because the result would
+be infinite. Small values may round to a subnormal number or zero.
+For example, `5e-324` rounds to the smallest positive binary64 value and
+`-1e-400` gives negative zero.
+
 ## Scalar conversions and strings
 
 Write the destination type followed by one argument. For example, `int(-3.75)`

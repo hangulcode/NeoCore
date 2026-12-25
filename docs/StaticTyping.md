@@ -675,6 +675,14 @@ compared with `null`. The `T?` spelling is rejected with a message that names th
 rule. Using a null reference (`s.len()`, `items[0]`, `f()`, `go.Position`) is a
 runtime error, not a compile-time proof obligation.
 
+The compiler reads [numeric literals](ScriptAuthoring.md#numeric-literals)
+with a decimal point (`.`) in every host locale. It checks each decimal float
+literal before lowering. A result that rounds to infinity is a compile error
+at the literal, including in ordinary expressions, constants and defaults.
+Subnormal values and rounding to zero are allowed. This check applies to the
+literal itself. The rules for [constant expressions](#declarations-and-functions)
+and runtime arithmetic still apply to operations on those values.
+
 The compiler may infer the type of an intermediate expression, but never changes
 the declared type of a variable after an assignment. Assigning an integer to a
 float inserts a numeric conversion, including at argument and return boundaries.

@@ -174,9 +174,6 @@
     <ClInclude Include="..\NeoSource\NeoCoreIR.h">
       <Filter>NeoCore</Filter>
     </ClInclude>
-    <ClInclude Include="..\NeoSource\NeoNumberLiteral.h">
-      <Filter>NeoCore</Filter>
-    </ClInclude>
     <ClInclude Include="..\NeoSource\NeoCoreTypes.h">
       <Filter>NeoCore</Filter>
     </ClInclude>

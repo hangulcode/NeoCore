@@ -5,11 +5,10 @@
 #include "UTFString.h"
 #include "NeoTextLoader.h"
 #include "NeoNumeric.h"
-#include "NeoNumberLiteral.h"
-#include <sstream>
-#include <locale>
-#include <clocale>
-#include <cstdlib>
+#include "NeoNumberFormat.h"
+#include <cctype>
+#include <cmath>
+#include <cstring>
 
 namespace NeoScript
 {
@@ -75,11 +74,7 @@ int hexValue(char c) {
 // 문자열에 약간의 오류라도 있으면 false를 리턴하고,
 // 올바른 경우에만 변환한 값을 r에 대입합니다.
 bool StringToDouble(double& r, const char* p) {
-    const char* original = p;
-	// 선행 공백(공백, 탭) 건너뛰기
-/*	while (*p == ' ' || *p == '\t')
-		p++;
-*/
+	const char* original = p;
 	// 부호 처리
 	bool negative = false;
 	if (*p == '-' || *p == '+') {
@@ -146,7 +141,7 @@ bool StringToDouble(double& r, const char* p) {
 		r = negative ? -value : value;
 		return true;
 	}
-	return ParseDecimalLiteral(r, original);
+	return ParseFloatTextStrict(original, std::strlen(original), r) == NumberTextStatus::Ok;
 }
 
 

@@ -298,8 +298,11 @@ Int, Float, String, Bool or Null kinds and their literal spelling. Definitions
 replace identifier tokens before module resolution and static checking; comments
 and string contents are untouched. An identifier replacement is expanded once,
 not recursively. Signed numeric definitions remain one expression. Duplicate or
-reserved names, invalid literals and out-of-range int64 literals are rejected even
-when unused. The one-off vector is validated and indexed again for each compilation.
+reserved names, invalid literals and out-of-range int64 or binary64 values are
+rejected even when unused. A `Float` definition accepts a decimal integer
+spelling such as `2` as `2.0`. It follows the [float literal rules](ScriptAuthoring.md#numeric-literals)
+in every host locale. An overflow diagnostic names the definition.
+The one-off vector is validated and indexed again for each compilation.
 All modules in the same compilation share that index. Diagnostics retain the original use location.
 String definitions must be representable as source literals; embedded NUL,
 `\0`, `\u0000` and unpaired Unicode surrogates are rejected. Runtime host strings

@@ -1,4 +1,5 @@
 ﻿#include "NeoCore.h"
+#include "NeoCoreCompiler.h"
 #include "NeoCoreDebugger.h"
 #include "NeoNumberFormat.h"
 
@@ -515,6 +516,62 @@ void SignificantDigits()
     if (saved != -1) std::fesetround(saved);
 }
 
+// 같은 소스를 소수점 기호가 다른 환경에서 컴파일해도 값, 이미지, 오류 위치가 같아야 한다.
+void FloatLiterals(const std::string& locale, std::vector<std::uint8_t>& reference)
+{
+    using namespace NeoCore;
+    const std::string source =
+        "const float BIG=1.7976931348623157e308; float tiny=5e-324;"
+        "export float Largest(){return BIG;} export float Smallest(){return tiny;}"
+        "export float Rounded(){return 1.7976931348623158e308;}"
+        "export float Underflow(){return -1e-400;} export float Decimal(){return .5+1.+2.5E-1;}";
+    Error error;
+    std::vector<std::uint8_t> image;
+    const bool built = Program::CompileImage(source, image, error, "literal.nc");
+    Check(built, "compile finite literals in " + locale + ": " + error.message);
+    if (locale == "C") reference = image;
+    else Check(image == reference, "same literal image in " + locale);
+    auto program = built ? Program::LoadImage(image, error) : nullptr;
+    Check(bool(program), "load finite literals in " + locale);
+    if (program)
+    {
+        const struct { const char* name; double expected; } cases[] = {
+            {"Largest", (std::numeric_limits<double>::max)()}, {"Smallest", (std::numeric_limits<double>::denorm_min)()},
+            {"Rounded", (std::numeric_limits<double>::max)()}, {"Underflow", -0.0}, {"Decimal", 1.75}
+        };
+        for (const auto& c : cases)
+        {
+            const auto result = program->Call(c.name);
+            const bool ok = result.ok() && result.value.kind() == Scalar::Kind::Float;
+            const double actual = ok ? result.value.asFloat() : 0.0;
+            Check(ok && std::memcmp(&actual, &c.expected, sizeof(actual)) == 0, locale + " literal " + c.name);
+        }
+    }
+
+    // 최대 유한값 바로 위의 이 입력은 기존 쉼표 로캘 경로에서 최대 유한값으로 잘못 읽혔다.
+    const char* invalid[] = {
+        "export float F(){\n  return 1.7976931348623159e308;}",
+        "const float X=1.7976931348623159e308;", "float x=-1e999;",
+        "struct S{float x=1e400;};", "void F(float x=1e400){}"
+    };
+    const std::string message = "floating-point literal is outside the binary64 range";
+    for (const char* text : invalid)
+    {
+        StaticCompileResult result;
+        const bool valid = CompileStaticSource(text, result);
+        Check(!valid && result.errorMessage.find(message) != std::string::npos,
+            locale + " reject literal in static analysis: " + text + " " + result.errorMessage);
+        const auto rejected = Program::Compile(text, error, "overflow.nc");
+        Check(!rejected && error.message.find(message) != std::string::npos &&
+            error.line == result.errorLine && error.column == result.errorColumn,
+            locale + " reject literal at the same location: " + text + " " + error.message);
+    }
+    Check(!Program::CompileImage(invalid[0], image, error, "overflow.nc") &&
+        error.sourceName == "overflow.nc" && error.line == 2 && error.column == 10,
+        "image compilation points to the overflowing literal in " + locale);
+    Check(locale == std::setlocale(LC_NUMERIC, nullptr), "literal conversion preserves host locale " + locale);
+}
+
 void NumberTextRoundTrips()
 {
     using NeoCore::Scalar;
@@ -541,9 +598,11 @@ void NumberTextRoundTrips()
         (std::numeric_limits<double>::denorm_min)(), (std::numeric_limits<double>::min)(),
         (std::numeric_limits<double>::max)()};
     std::vector<std::string> canonical;
+    std::vector<std::uint8_t> literalImage;
     for (const auto& writer : locales)
     {
         Check(std::setlocale(LC_NUMERIC, writer.c_str()) != nullptr, "select writer locale " + writer);
+        FloatLiterals(writer, literalImage);
         CheckDisplayLocale();
         SignificantDigits();
         std::vector<std::string> saved;

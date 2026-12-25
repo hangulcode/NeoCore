@@ -69,7 +69,7 @@ inline double ParseFloatText(const char* text)
 #endif
 }
 
-// int(text)·float(text)의 판정. 문자열 전체가 문법에 맞아야 하며 공백, 16진, inf·nan 철자는 받지 않는다.
+// 숫자 리터럴과 int(text)·float(text)의 10진 변환 결과. 문자열 전체가 문법에 맞아야 하며 공백, 16진, inf·nan 철자는 받지 않는다.
 enum class NumberTextStatus { Ok, Invalid, OutOfRange };
 
 // 문법: [+-]숫자+. 부호 있는 64비트 범위를 벗어나면 OutOfRange다.
@@ -94,7 +94,9 @@ inline NumberTextStatus ParseIntTextStrict(const char* text, std::size_t size, s
 }
 
 // 문법: [+-](숫자+[.숫자*] | .숫자+)[(e|E)[+-]숫자+]. 유한한 값으로 반올림되지 않으면 OutOfRange다.
-// text[size]는 종료 문자여야 한다. 0으로 반올림되는 작은 값은 받는다.
+// 컴파일러, 백엔드와 float(text)가 같은 C 로캘에서 한 번만 변환한다. 호스트의 소수점 기호와 무관하다.
+// 아주 작은 값은 비정규수나 0으로 반올림돼도 유효하므로, 언더플로에도 설정되는 ERANGE로 거부하지 않는다.
+// text[size]는 종료 문자여야 하며 성공했을 때만 value를 갱신한다.
 inline NumberTextStatus ParseFloatTextStrict(const char* text, std::size_t size, double& value)
 {
     std::size_t at = 0, digits = 0;
