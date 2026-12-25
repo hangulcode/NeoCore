@@ -310,9 +310,14 @@ with `ImportHostEnum` and verify the completed schema with `ValidateHostSymbols`
 and language service. Enums used in host signatures belong to the schema and
 image contract even if the current script omits those calls.
 
-Each module receives the same definitions. Saved images retain the resolved
-compiled values; load options do not recompile them. Source-based hosts can change
-definitions and explicitly rebuild their programs.
+The entry module and its imports share one set of definitions. `CompileImage`
+stores their resolved values. Rebuild the image to change those values.
+
+`jobs.open` compiles [worker modules and their imports](Jobs.md#worker-compile-definitions)
+separately. For a saved image, pass the worker's `moduleLoader` to `LoadImage`.
+If the worker needs definitions, pass them in `defines` or `symbols` on that
+same call. Different definitions are allowed and affect only the later worker
+compilation. A missing definition used by a worker is reported when the pool opens.
 
 ## Modules, HTTP and serialized programs
 

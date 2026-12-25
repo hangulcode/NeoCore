@@ -411,6 +411,76 @@ export int Close() { p.close(); p.close(); return p.pending(); }
         "worker allocations remained after close");
 }
 
+// 이미지의 진입 코드는 생성할 때 확정된다. 워커와 그 의존 모듈은 jobs.open에서
+// 별도로 컴파일하므로 LoadImage에 전달한 정의를 사용한다.
+void TestImageJobDefinitions()
+{
+    const char* source = R"(
+import jobs;
+export int EntryRate() { return RATE; }
+export int WorkerRate() {
+    JobPool pool = jobs.open("worker", 1);
+    list<array<float>> inputs = [array<float>(1)];
+    list<JobResult> results = pool.run("Read", inputs);
+    pool.close();
+    return results[0].ints[0];
+}
+)";
+    Error error;
+    CompileOptions options;
+    int opens = 0;
+    options.moduleLoader = [&](const std::string& name, const std::string& requester, ModuleSource& out, Error&) {
+        out.sourceName = name + ".nc";
+        if (name == "worker" && requester == "main.nc")
+        {
+            ++opens;
+            out.source = R"(
+import rates;
+export void Read(array<float> a, array<float> f, array<int> i) {
+    i.resize(1);
+    i[0] = rates.Value();
+}
+)";
+            return true;
+        }
+        if (name != "rates" || requester != "worker.nc") return false;
+        out.source = "public int Value() { return RATE; }";
+        return true;
+    };
+    options.defines.emplace_back("RATE", CompileDefineKind::Int, "3");
+    std::vector<std::uint8_t> image;
+    Check(Program::CompileImage(source, image, error, "main.nc", false, options), error.message);
+    Check(opens == 0, "image compilation opened a worker");
+
+    const auto verify = [&](int expected, const char* failure) {
+        const int before = opens;
+        auto program = Program::LoadImage(image, error, options);
+        Check(bool(program), "load entry image: " + error.message);
+        auto entry = program->Call("EntryRate");
+        Check(entry.ok() && entry.value.asInt() == 3, "entry lost its compiled rate: " + entry.error.message);
+        Check(opens == before, "worker loaded before jobs.open");
+        auto result = program->Call("WorkerRate");
+        Check(opens == before + 1, "jobs.open did not load the worker exactly once");
+        if (failure)
+            Check(!result.ok() && result.error.message.find(failure) != std::string::npos,
+                std::string("expected worker error ") + failure + ", got " + result.error.message);
+        else
+            Check(result.ok() && result.value.asInt() == expected,
+                "expected worker rate " + std::to_string(expected) + ": " + result.error.message);
+    };
+    verify(3, nullptr);
+    options.defines.front().text = "9";
+    verify(9, nullptr);
+    options.defines.front().text = "bad";
+    verify(0, "invalid literal for compile define: RATE");
+    options.defines.clear();
+    verify(0, "unknown variable 'RATE'");
+    std::string why;
+    options.symbols = PrepareSymbols({{"RATE", CompileDefineKind::Int, "7"}}, {}, why);
+    Check(bool(options.symbols), why);
+    verify(7, nullptr);
+}
+
 void Test()
 {
     Error error;
@@ -500,7 +570,7 @@ export void Work(array<float> a, array<float> f, array<int> i) {
 }
 int main()
 {
-    try { Test(); }
+    try { TestImageJobDefinitions(); Test(); }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
     std::puts("parallel jobs passed");
     return 0;

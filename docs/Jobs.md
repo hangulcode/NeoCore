@@ -56,11 +56,39 @@ An initializer exports `void Setup(array<float> input)`. A regular worker export
 
 Use a separate `array<int>(3)` for `info`. A poll returns zero when no result of that width is ready. Otherwise `info[0]` is 1 for success or 0 for failure, and `info[1]` and `info[2]` hold the required output lengths. A negative ID means the result is still queued. Resize the output arrays and retry. A positive ID consumes the result. On failure read `pool.error()` before consuming another result. Check both the ID and the success flag.
 
+## Worker compile definitions
+
+`jobs.open` compiles the worker module and its imports when the pool opens.
+For an entry program built with `Compile`, these compilations use the same
+`CompileOptions::defines` or `CompileOptions::symbols` as the entry program.
+
+For a saved entry image, pass the worker's `moduleLoader` and definitions to
+`LoadImage`. The entry code keeps the values resolved by `CompileImage`.
+The image does not supply a definition table for future workers, and
+`LoadImage` does not compare the two sets of definitions.
+
+Suppose the entry program and a module imported by the worker both use
+`RATE`. The entry image was built with `RATE = 3` and the loader can find
+the worker and its imports.
+
+| `RATE` passed to `LoadImage` | Entry value | Result when the pool opens |
+| --- | --- | --- |
+| `3` | 3 | Worker uses 3 |
+| `9` | 3 | Worker uses 9 |
+| Omitted | 3 | Worker compilation fails with an unknown variable |
+| Invalid integer literal | 3 | Worker compilation rejects the definition |
+
+In all four cases loading the entry image succeeds. Worker compilation errors
+surface at `jobs.open`, before any jobs can be submitted. To change a shared
+value for both programs, rebuild the entry image and pass the same definitions
+when loading it. Include any [predefined enums](Embedding.md#reusing-constants-and-enum-types)
+or constants used only by the worker or its imports.
+
 ## Embedding and migration
 
 The process owns the default executor. Each pool holds a weak reference and takes a strong reference only while submitting work. A callback can still be returning after `close()` releases the worker VMs. Dropping the last pool reference on a worker therefore cannot make that worker destroy its executor and join itself. If the executor is already gone, submission fails and the pool removes the new requests from its queue.
 
 1. Set `CompileOptions::moduleLoader` when compiling or loading the entry program. The callback and its captures must remain usable during later calls to `jobs.open`. It resolves the worker and imports on the calling thread. Each worker lazily loads the image in a separate runtime and runs its own global initialization. Opening the same module in a second pool compiles a second image.
 2. For headless use, the default executor shares a lazily created team of OS threads across pools. To reuse an engine scheduler, pass a shared `IJobExecutor` via `CompileOptions::jobExecutor` at `Runtime::Create`. Its `Concurrency()` returns a positive limit. Its `Post` enqueues the callback on a background thread and returns immediately. If submission fails, throw before accepting the callback. The runtime retains your executor. Keep any external scheduler it uses alive through teardown.
-3. Make worker exports self-contained. Workers receive the caller's compile-time defines and numeric data. Host bindings and a nested jobs loader are unavailable. Each worker owns its globals, including any cached initializer data. A failed job discards that worker's VM. Jobs must finish synchronously: an export that suspends through `sleep` fails with `worker export suspended`, and `yield;` outside a script coroutine fails with `yield is not allowed outside a coroutine`. If a process log hook is installed, it can be invoked concurrently from worker scripts.
+3. Make worker exports self-contained. Pass numeric data through the job arrays and supply [worker compile definitions](#worker-compile-definitions) through the program options. Host bindings and a nested jobs loader are unavailable. Each worker owns its globals, including any cached initializer data. A failed job discards that worker's VM. Jobs must finish synchronously: an export that suspends through `sleep` fails with `worker export suspended`, and `yield;` outside a script coroutine fails with `yield is not allowed outside a coroutine`. If a process log hook is installed, it can be invoked concurrently from worker scripts.
 4. When migrating from a host job service, replace the integer pool ID with a `JobPool` and call its methods on that handle. Keep the existing host service during migration. Before removing it, exercise both output widths, buffer resizing, initializer updates, failure reporting and scene teardown with jobs in flight. An engine scheduler used for other background work can remain the executor.
