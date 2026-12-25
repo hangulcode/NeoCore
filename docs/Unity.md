@@ -53,7 +53,7 @@ creation or reset. Run the top-level code with `Run()` or the first `Call()`
 and handle any suspension with `Resume()` before accessing the elements.
 A retained list from before reset keeps its own contents. The next execution
 creates a new list. See the [execution rules](Embedding.md#setting-globals-before-the-first-run).
-Regenerate cached bytecode with the matching 0185 native plugin.
+Regenerate cached bytecode with the matching 0186 native plugin.
 
 ## Limiting top-level execution
 

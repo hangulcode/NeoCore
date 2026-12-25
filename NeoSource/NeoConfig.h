@@ -139,7 +139,8 @@ struct debug_info
 // 0183: 전역 슬롯은 저장 순서로 정하며, 직접 범위를 넘는 전역은 LOADG와 STOREG를 쓴다.
 // 0184: 함수 종류에 컴파일러 생성 도우미(FUNT_INTERNAL)를 추가한다.
 // 0185: 전역 변수 준비와 최상위 실행을 별도 함수로 분리한다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('5'))
+// 0186: string.find의 시작 위치 인자를 무시하는 이전 런타임과 이미지를 구분한다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('6'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

@@ -545,8 +545,10 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving `NOP_ERROR` changes its encoded byte, so update
   the image version when changing the runtime opcode count too.
-  Opcode numbers 21 and 35 remain reserved in 0185. The loader rejects these
+  Opcode numbers 21 and 35 remain reserved in 0186. The loader rejects these
   numbers, executable `NOP_NONE` and the obsolete collection write modifier.
+- Version 0186 requires support for the optional start position in
+  `string.find`. Recompile 0185 images from source.
 - Version 0185 adds the optional `FUNT_INIT` function. It writes folded values
   and type defaults on instance creation and reset. Zeroed slots already
   represent the defaults of dynamic scalars, vectors and nullable references.

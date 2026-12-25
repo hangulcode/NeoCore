@@ -6,7 +6,7 @@ Status: image compatibility and breakpoint handling are settled. The remaining i
 NeoCore has not been released. Scripts can be recompiled when the bytecode format changes. Keep correctness, supported-platform behavior, and current DAP/LSP interoperability. Do not remove performance optimizations without benchmarks.
 
 ## Compatibility decisions
-1. **Compiled images (NC-048 follow-up).** The loader accepts backend bytecode version `0185` only. Recompile scripts cached as `0184` or earlier. Test the slot layout of mixed scalar and reference captures in a current image and rejection of the older version separately.
+1. **Compiled images (NC-048 follow-up).** The loader accepts backend bytecode version `0186` only. Recompile scripts cached as `0185` or earlier. Test the slot layout of mixed scalar and reference captures in a current image and rejection of the older version separately.
 2. **DAP breakpoints (NC-051).** Keep `setBreakpoints.lines` for clients that send line numbers. When both fields are present, `breakpoints` takes precedence, including an empty array that clears the source's breakpoints.
 
 ## Simplify only after checking semantics and test coverage
@@ -22,7 +22,7 @@ NeoCore has not been released. Scripts can be recompiled when the bytecode forma
 - Bounded error formatting and correctness fixes in math, JSON, and strings.
 
 ## Acceptance criteria for follow-up code cleanup
-- The loader rejects pre-0185 bytecode images and round-trips current 0185 images.
+- The loader rejects pre-0186 bytecode images and round-trips current 0186 images.
 - DAP requests with `breakpoints` and with `lines` both pass, and changing one source preserves other sources' breakpoints.
 - Existing closure reentrancy, coroutine, callback, and GC tests pass.
 - Release suites pass on Windows x86/x64 and Ubuntu x64; run targeted debug regressions.
