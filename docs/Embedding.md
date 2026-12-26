@@ -541,6 +541,10 @@ range as one line. `Program::CompileWarnings()` lists each source file that has
 code past the limit, at the first such line; it is empty for a program loaded
 from an image.
 
+When debug information is enabled, a function that only returns a global
+variable retains its call. Step Into can enter the function and a breakpoint
+can stop on the return statement.
+
 A host can replace breakpoints with `Debugger::SetBreakpoints` after `Run`,
 `Call` or `Resume` returns to the host, even when the instance is suspended
 by a slice budget or `sleep`. Pass the full list for that instance, including

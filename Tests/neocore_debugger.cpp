@@ -121,6 +121,42 @@ void CheckDetachDuringStop(NeoCore::Runtime& runtime, NeoCore::Debugger& debugge
     listener.detachOnStop = false;
 }
 
+void CheckGlobalGetter(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
+{
+    using namespace NeoCore;
+    const char* file = "global-getter.nc";
+    const char* source =
+        "int score=7;\nint GetScore(){\n return score;\n}\n"
+        "export int Read(){\n int n=GetScore();\n return n;\n}\n";
+    Error error;
+    for (bool saved : {false, true})
+    {
+        auto program = DebugProgram(runtime, source, file, saved, error);
+        Check(bool(program), "compile or load getter: " + error.message);
+        if (!program) continue;
+        for (bool step : {false, true})
+        {
+            auto instance = program->CreateInstance(error);
+            Check(instance && debugger.Attach(*instance, error) &&
+                debugger.SetBreakpoints(*instance, {Point(file, step ? 6 : 3)}, error), "arm getter stop");
+            if (!instance) continue;
+            Result result = instance->Call("Read");
+            if (step && result.suspended())
+            {
+                Check(listener.location.line == 6 && debugger.StepInto(*instance), "step into getter");
+                result = instance->Resume();
+            }
+            Check(result.suspended() && listener.location.line == 3 &&
+                listener.reason == (step ? DebugStopReason::Step : DebugStopReason::Breakpoint),
+                "stop at the global return statement");
+            if (!result.suspended()) continue;
+            Check(debugger.Continue(*instance), "continue from getter");
+            result = instance->Resume();
+            Check(result.ok() && !result.suspended() && result.value.asInt() == 7, "debug getter result");
+        }
+    }
+}
+
 // 마지막 줄에서 StepInto를 눌러 호출이 끝나면 다음 호스트 호출에 정지 요청이 남지 않아야 한다.
 // 반대로 명령 예산만 소진된 경우에는 같은 실행이 이어지므로 다음 줄에서 멈춰야 한다.
 void CheckStepLifetime(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
@@ -1241,6 +1277,7 @@ int main()
         }
     }
     CheckDetachDuringStop(*runtime, *debugger, listener);
+    CheckGlobalGetter(*runtime, *debugger, listener);
     CheckStepLifetime(*runtime, *debugger, listener);
     CheckCoroutineStepOver(*runtime, *debugger, listener);
     CheckCoroutineStepOut(*runtime, *debugger, listener);

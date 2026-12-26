@@ -7374,8 +7374,9 @@ void FinalizeFunction(SFunctions& funs)
 	{
 		SFunctionInfo* cur = funs._cur;
 		cur->_globalGetterSlot = 0;
-		if ((cur->_funType == FUNT_NORMAL || cur->_funType == FUNT_EXPORT) && cur->_args.empty() && cur->_captures.empty() &&
-			cur->_iCode_Size == 1)
+		// 디버그 정보가 있으면 반환문에서 중단하거나 함수 안으로 들어갈 수 있도록 호출을 남긴다.
+		if (!cur->_pDebugData && (cur->_funType == FUNT_NORMAL || cur->_funType == FUNT_EXPORT) &&
+			cur->_args.empty() && cur->_captures.empty() && cur->_iCode_Size == 1)
 		{
 			const SCompileOperation& op = cur->body.Data()[0];
 			if (op.Code() == NOP_RETURN && op.argFlag == 0 && op.n1 <= COMPILE_GLOBAL_VAR_BEGIN)
