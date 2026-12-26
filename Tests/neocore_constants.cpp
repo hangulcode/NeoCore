@@ -93,6 +93,41 @@ void Matrix(bool debug)
         NeoCore::Scalar::Int(100), debug);
 }
 
+// 생성된 함수의 인자와 지역 변수가 같은 이름의 파일 상수로 치환되면 안 된다.
+void HelperNames(bool debug)
+{
+    Value("const int n=2;struct P{int x=6;};"
+        "export int Probe(){list<P> items=[];items.resize(5);return items.len()*10+n;}",
+        NeoCore::Scalar::Int(52), debug, "resize count and file constant");
+
+    const char* body = R"(
+enum Color{Red,Blue};
+struct P{int x=6;};
+struct Row{P p;int id;};
+export int Probe(){
+    list<P> items=[];items.resize(5);items[0].x=8;
+    if(items.len()!=5||items[1].x!=6)return -1;
+    items.resize(2);items.resize(3,P(7));
+    list<P> joined=items.concat([P(9)]);
+    if(joined.len()!=4||joined[2].x!=7||joined[3].x!=9)return -2;
+    map<int,Row> rows={1:Row(P(11),12)};
+    list<Row> copies=rows.values();
+    if(copies.len()!=1||copies[0].p.x!=11||copies[0].id!=12)return -3;
+    list<int> numbers=[];numbers.resize(4);
+    if(numbers.len()!=4||numbers[3]!=0||string(Color.Blue)!="Blue")return -4;
+    return 42;
+}
+)";
+    for (bool text : {false, true})
+    {
+        std::string constants;
+        for (const char* name : {"a", "a0", "a1", "b", "fill", "i", "k", "n", "old", "r", "s", "v"})
+            constants += text ? std::string("const string ") + name + "=\"x\";" : std::string("const int ") + name + "=9;";
+        Value(constants + body, NeoCore::Scalar::Int(42), debug,
+            text ? "helper names vs string constants" : "helper names vs integer constants");
+    }
+}
+
 // 이전 파서로 남긴 식의 상수를 바이트코드 저장·재로딩 뒤에도 확인한다.
 void FragmentConstants(bool debug)
 {
@@ -176,6 +211,7 @@ void Modules(bool debug)
         if (name != "cfg") return false;
         output.sourceName = "cfg.nc";
         output.source = "public const int SIZE=1<<5;public const float HALF=1.0/2;public struct Data{int size=SIZE;float ratio=HALF;};";
+        output.source += "public int Count(){list<Data> rows=[];rows.resize(5);return rows.len();}";
         return true;
     };
     NeoCore::Error error;
@@ -185,6 +221,14 @@ void Modules(bool debug)
     if (!program) return;
     const NeoCore::Result result = program->Call("Probe");
     Check(result.ok() && result.value.asInt() == 50, "module constant uses agree");
+    program = NeoCore::Program::Compile("import cfg;const int n=9;export int Probe(){return cfg.Count();}",
+        error, "module-constants.nc", debug, options);
+    Check(bool(program), "module resize compile: " + error.message);
+    if (program)
+    {
+        const auto count = program->Call("Probe");
+        Check(count.ok() && count.value.asInt() == 5, "entry constant cannot replace module resize count");
+    }
 }
 }
 
@@ -217,7 +261,7 @@ void ConstantLimit(bool debug)
 
 int main()
 {
-    for (bool debug : {false, true}) { Matrix(debug); FragmentConstants(debug); Modules(debug); ConstantLimit(debug); }
+    for (bool debug : {false, true}) { Matrix(debug); HelperNames(debug); FragmentConstants(debug); Modules(debug); ConstantLimit(debug); }
     Rejections();
     std::printf("NeoCore constants: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;

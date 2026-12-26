@@ -286,6 +286,16 @@ void WritesAndOrder(bool debug)
         608, "compound and pre/post component values");
     Check(fixture.trace == "RTGSGSGS" && fixture.setters.size() == 3 && fixture.objects[1].position.x == 8,
         "each component update invokes one getter and one setter");
+    for (const char* constants : {
+        "const int self=9;const int input=9;const int old=9;const int value=9;const int vector=9;",
+        "const string self=\"a\";const string input=\"b\";const string old=\"c\";const string value=\"d\";const string vector=\"e\";"})
+    {
+        Fixture isolated;
+        const std::string source = std::string(constants) +
+            "export float Probe(){GameObject.Position=Vector3(1,2,3);GameObject.Position+=Vector3(2,3,4);"
+            "GameObject.Position.x+=5;float before=GameObject.Position.x++;return before*100+GameObject.Position.x;}";
+        ExpectFloat(Run(isolated, source.c_str(), debug), 809, "host write helpers ignore file constants");
+    }
     Fixture copies;
     ExpectFloat(Run(copies,
         "export float Probe(){Vector3 p=GameObject.Position;p.x=99.0;return GameObject.Position.x+p.x;}", debug),

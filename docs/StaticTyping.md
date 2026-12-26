@@ -186,6 +186,11 @@ existing bytecode VM. This is not a dynamic compatibility mode for NeoCore sourc
 Unsupported syntax and unknown types are compilation errors; they do not fall back
 to untyped compilation. Generated backend source is an implementation artifact.
 Backend helper, temporary, host-binding and IR marker names begin with `$neocore_`.
+Generated helpers also use this prefix for every parameter and local variable.
+Declarations, references and typed IR storage records share the same internal
+name. The backend can then substitute file constants without replacing a
+helper parameter or local, even in code generated for an imported module
+or a host property write.
 The `$` character is not valid in NeoCore source identifiers or host schema names;
 only the checked backend compilation accepts these internal identifiers. User names
 beginning with `__` remain valid. Literal strings and comments do not affect the

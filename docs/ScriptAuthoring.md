@@ -32,6 +32,11 @@ export int ReadCount() { return count; }
 ```
 
 `int` is signed 64-bit; `float` is binary64. Vector components use float32.
+
+File constants can use ordinary names such as `n` and `value`. For example,
+with `const int n = 2;`, `items.resize(5)` still sets the length to five, and
+`items.resize(n)` sets it to two. This also applies to lists of structs.
+
 Named functions may provide trailing constant defaults, for example
 `int Add(int a, int b = 1) { return a + b; }`. `Add(4)` compiles as `Add(4, 1)`.
 Defaults may use earlier constants, scalar literals, enum members, constant enum

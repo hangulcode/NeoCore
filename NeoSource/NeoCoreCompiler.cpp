@@ -6186,6 +6186,8 @@ private:
 
     void HelperStorage(const std::string& owner, const std::string& name, TypeId type, bool parameter = false)
     {
+        // 백엔드가 파일 상수를 치환하므로 생성한 인자와 지역 변수도 사용자 이름과 겹치면 안 된다.
+        assert(name.compare(0, internalPrefix_.size(), internalPrefix_) == 0);
         IRStorageSymbol symbol;
         symbol.ownerFunction = owner;
         symbol.backendName = name;
@@ -6225,6 +6227,10 @@ private:
     std::string Helpers()
     {
         std::string result;
+        // 선언, 본문의 참조, 타입 저장 정보에 같은 내부 이름을 사용한다.
+        const std::string self = internalPrefix_ + "self", arg = internalPrefix_ + "a";
+        const std::string input = internalPrefix_ + "input", stored = internalPrefix_ + "value";
+        const std::string previous = internalPrefix_ + "old", vector = internalPrefix_ + "vector";
         // Bind 선언은 실행식으로 남지 않는다. 래퍼에서만 쓰는 호출도 일반 호스트 호출과 같은 서명으로 등록한다.
         std::string apiCall;
         if (!scriptImplementations_.empty())
@@ -6241,12 +6247,12 @@ private:
             const HostBinding* check = validator == scriptHost_->validators.end() ? nullptr : hostSchema_->FindBinding(validator->second);
             if (!check) throw std::logic_error("missing script host receiver validator");
             const auto validate = HostMemberSignature(*check);
-            std::vector<std::pair<std::string, TypeId>> parameters{{"self", binding.ownerType}};
+            std::vector<std::pair<std::string, TypeId>> parameters{{self, binding.ownerType}};
             for (std::size_t i = 0; i < binding.parameters.size(); ++i)
-                parameters.push_back(std::make_pair("a" + std::to_string(i), binding.parameters[i]));
+                parameters.push_back(std::make_pair(arg + std::to_string(i), binding.parameters[i]));
             result += HelperDefinition(HostCall(binding.id), binding.returnType, parameters);
-            result += result_.typedIR.nativeCalls[validate].backendName + ".call(" + apiCall + ",self);return " + implementation.second + "(self";
-            for (std::size_t i=0;i<binding.parameters.size();++i) result += ",a" + std::to_string(i);
+            result += result_.typedIR.nativeCalls[validate].backendName + ".call(" + apiCall + "," + self + ");return " + implementation.second + "(" + self;
+            for (std::size_t i = 1; i < parameters.size(); ++i) result += "," + parameters[i].first;
             result += ");}";
         }
         for (const HostWrite& write : hostWrites_)
@@ -6256,45 +6262,43 @@ private:
             const TypeId storedType = write.component >= 0 ? types_.Float() : write.property->type;
             const HostBinding& setter = *hostSchema_->FindBinding(write.property->setter);
             std::vector<std::pair<std::string, TypeId>> parameters;
-            if (!increment) parameters.push_back(std::make_pair(write.operation == "=" ? "value" : "input",
+            if (!increment) parameters.push_back(std::make_pair(write.operation == "=" ? stored : input,
                 write.operation == "=" ? storedType : write.valueType));
-            parameters.push_back(std::make_pair("self", setter.ownerType));
+            parameters.push_back(std::make_pair(self, setter.ownerType));
             result += HelperDefinition(write.name, storedType, parameters);
             // 입력과 저장 결과의 타입이 다를 수 있으므로 같은 슬롯을 재사용하지 않는다.
             if (write.operation != "=")
             {
-                HelperStorage(write.name, "old", storedType);
-                HelperStorage(write.name, "value", storedType);
+                HelperStorage(write.name, previous, storedType);
+                HelperStorage(write.name, stored, storedType);
             }
             if (write.component >= 0)
             {
-                HelperStorage(write.name, "vector", write.property->type);
-            }
-            if (write.component >= 0)
-            {
+                HelperStorage(write.name, vector, write.property->type);
                 // 벡터는 값으로 가져온다. 쓰기 직전 setter가 같은 ID의 생존 여부를 다시 검사한다.
                 const std::string vectorType = "v" + std::to_string(VectorSize(write.property->type));
-                const std::string componentRead = Intrinsic(vectorType + "get_C" + std::to_string(write.component), write.line) + "(vector)";
-                result += "var vector=" + HostCall(write.property->getter) + "(self);";
+                const std::string componentRead = Intrinsic(vectorType + "get_C" + std::to_string(write.component), write.line) + "(" + vector + ")";
+                result += "var " + vector + "=" + HostCall(write.property->getter) + "(" + self + ");";
                 if (write.operation != "=")
                 {
-                    result += "var old=" + componentRead + ";";
+                    result += "var " + previous + "=" + componentRead + ";";
                     const std::string operation = increment ? (write.operation.find("++") != std::string::npos ? "+" : "-") : write.operation.substr(0, write.operation.size() - 1);
-                    std::string argument = increment ? "1.0" : "input";
+                    std::string argument = increment ? "1.0" : input;
                     if (write.valueType == types_.Int() && !increment) argument = Intrinsic("itof", write.line) + "(" + argument + ")";
-                    const std::string calculation = Intrinsic("f" + ArithmeticSuffix(operation), write.line) + "(old," + argument + ")";
-                    result += "var value=" + calculation + ";";
+                    const std::string calculation = Intrinsic("f" + ArithmeticSuffix(operation), write.line) + "(" + previous + "," + argument + ")";
+                    result += "var " + stored + "=" + calculation + ";";
                 }
-                result += "vector=" + Intrinsic(vectorType + "set_C" + std::to_string(write.component), write.line) + "(vector,value);";
-                result += HostCall(write.property->setter) + "(self,vector);";
-                result += "return " + (postfix ? "old" : write.discardResult ? "value" : componentRead) + ";}";
+                result += vector + "=" + Intrinsic(vectorType + "set_C" + std::to_string(write.component), write.line)
+                    + "(" + vector + "," + stored + ");";
+                result += HostCall(write.property->setter) + "(" + self + "," + vector + ");";
+                result += "return " + (postfix ? previous : write.discardResult ? stored : componentRead) + ";}";
                 continue;
             }
             if (write.operation != "=")
             {
-                result += "var old=" + HostCall(write.property->getter) + "(self);";
+                result += "var " + previous + "=" + HostCall(write.property->getter) + "(" + self + ");";
                 const std::string operation = increment ? (write.operation.find("++") != std::string::npos ? "+" : "-") : write.operation.substr(0, write.operation.size() - 1);
-                std::string argument = increment ? (write.property->type == types_.Float() ? "1.0" : "1") : "input";
+                std::string argument = increment ? (write.property->type == types_.Float() ? "1.0" : "1") : input;
                 std::string prefix;
                 if (types_.IsNumeric(write.property->type))
                 {
@@ -6307,18 +6311,19 @@ private:
                     if (write.valueType == types_.Int()) argument = Intrinsic("itof", write.line) + "(" + argument + ")";
                     prefix = "v" + std::to_string(VectorSize(write.property->type));
                 }
-                const std::string calculation = Intrinsic(prefix + ArithmeticSuffix(operation), write.line) + "(old," + argument + ")";
-                result += "var value=" + calculation + ";";
+                const std::string calculation = Intrinsic(prefix + ArithmeticSuffix(operation), write.line) + "(" + previous + "," + argument + ")";
+                result += "var " + stored + "=" + calculation + ";";
             }
-            result += HostCall(write.property->setter) + "(self,value);";
-            result += "return " + std::string(postfix ? "old" : "value") + ";}";
+            result += HostCall(write.property->setter) + "(" + self + "," + stored + ");";
+            result += "return " + (postfix ? previous : stored) + ";}";
         }
+        const std::string item = internalPrefix_ + "v", record = internalPrefix_ + "s";
         for (TypeId type : enumTextHelpers_)
         {
-            result += HelperDefinition(Helper("enumtext", type), types_.String(), {{"v", type}}) + "switch(v){";
+            result += HelperDefinition(Helper("enumtext", type), types_.String(), {{item, type}}) + "switch(" + item + "){";
             for (const EnumMember& member : types_.Get(type).EnumMembers())
                 result += "case " + std::to_string(member.value) + ":return " + QuotedLiteral(member.name) + ";";
-            result += "default:return string(v);}}";
+            result += "default:return string(" + item + ");}}";
         }
         for (TypeId type : structures_)
         {
@@ -6328,7 +6333,7 @@ private:
             for (std::size_t i = 0; i < description.fields.size(); ++i)
             {
                 const TypeId field = description.fields[i].type;
-                parameters.push_back(std::make_pair("a" + std::to_string(i), field));
+                parameters.push_back(std::make_pair(arg + std::to_string(i), field));
                 plain = plain && (types_.IsIntegerStorage(field) || field == types_.Float() ||
                     field == types_.Bool() || IsVector(field));
             }
@@ -6336,19 +6341,19 @@ private:
             for (std::size_t i = 0; i < description.fields.size(); ++i)
             {
                 if (i) result += ",";
-                result += "a" + std::to_string(i);
+                result += parameters[i].first;
             }
-            result += "]; }" + HelperDefinition(Helper("clone", type), type, {{"s", type}});
+            result += "]; }" + HelperDefinition(Helper("clone", type), type, {{record, type}});
             // 값 필드만 있는 구조체는 같은 배치의 독립 저장소로 한 번에 복사한다.
             if (plain)
-                result += "return s" + ApiMethodText("list", "clone") + "();}";
+                result += "return " + record + ApiMethodText("list", "clone") + "();}";
             else
             {
                 result += "return [";
                 for (std::size_t i = 0; i < description.fields.size(); ++i)
                 {
                     if (i) result += ",";
-                    std::string value = "s[" + std::to_string(i) + "]";
+                    std::string value = record + "[" + std::to_string(i) + "]";
                     if (IsStruct(description.fields[i].type)) value = Helper("clone", description.fields[i].type) + "(" + value + ")";
                     result += value;
                 }
@@ -6365,39 +6370,51 @@ private:
                 result += "];}";
             }
         }
+        const std::string count = internalPrefix_ + "n", fill = internalPrefix_ + "fill";
+        const std::string output = internalPrefix_ + "r", index = internalPrefix_ + "i";
         for (TypeId type : resizeHelpers_)
         {
             // 기본값의 저장 타입만 확정한다. 늘어난 구간은 VM이 한 번에 채운다.
             const std::string name = internalPrefix_ + "resize_typed_" + std::to_string(type);
-            result += HelperDefinition(name, types_.Void(), {{"a", type}, {"n", types_.Int()}, {"fill", types_.Get(type).element}});
-            result += "a" + ApiMethodText("list", "resize") + "(n,fill);}";
+            result += HelperDefinition(name, types_.Void(), {{arg, type}, {count, types_.Int()}, {fill, types_.Get(type).element}});
+            result += arg + ApiMethodText("list", "resize") + "(" + count + "," + fill + ");}";
         }
         for (TypeId type : structMapValues_)
         {
             const std::string name = internalPrefix_ + "mapvalues_" + std::to_string(type);
             const TypeDesc& map = types_.Get(type);
             const TypeId list = types_.ListOf(map.value);
-            result += HelperDefinition(name, list, {{"a", type}});
-            HelperStorage(name, "r", list); HelperStorage(name, "k", map.key); HelperStorage(name, "v", map.value);
-            result += "var r=[];foreach(var k,v in a)r" + ApiMethodText("list", "append") + "(" + Helper("clone", map.value) + "(v));return r;}";
+            const std::string key = internalPrefix_ + "k";
+            result += HelperDefinition(name, list, {{arg, type}});
+            HelperStorage(name, output, list);
+            HelperStorage(name, key, map.key);
+            HelperStorage(name, item, map.value);
+            result += "var " + output + "=[];foreach(var " + key + "," + item + " in " + arg + ")"
+                + output + ApiMethodText("list", "append") + "(" + Helper("clone", map.value) + "(" + item + "));return " + output + ";}";
         }
         for (TypeId type : structListResizes_)
         {
             const std::string name = internalPrefix_ + "resize_" + std::to_string(type);
-            result += HelperDefinition(name, types_.Void(), {{"a", types_.ListOf(type)}, {"n", types_.Int()}, {"fill", type}});
-            HelperStorage(name, "old", types_.Int()); HelperStorage(name, "i", types_.Int());
-            result += "if(n<0)n=0;var old=a" + ApiMethodText("list", "len") + "();a" + ApiMethodText("list", "reserve") + "(n);if(n<old)a"
-                + ApiMethodText("list", "resize") + "(n);else for(var i in old,n)a" + ApiMethodText("list", "append") + "(" + Helper("clone", type) + "(fill));}";
+            result += HelperDefinition(name, types_.Void(), {{arg, types_.ListOf(type)}, {count, types_.Int()}, {fill, type}});
+            HelperStorage(name, previous, types_.Int());
+            HelperStorage(name, index, types_.Int());
+            result += "if(" + count + "<0)" + count + "=0;var " + previous + "=" + arg + ApiMethodText("list", "len") + "();"
+                + arg + ApiMethodText("list", "reserve") + "(" + count + ");if(" + count + "<" + previous + ")"
+                + arg + ApiMethodText("list", "resize") + "(" + count + ");else for(var " + index + " in " + previous + "," + count + ")"
+                + arg + ApiMethodText("list", "append") + "(" + Helper("clone", type) + "(" + fill + "));}";
         }
         for (TypeId type : structListConcats_)
         {
             const std::string name = internalPrefix_ + "concat_" + std::to_string(type);
             const TypeId list = types_.ListOf(type);
-            result += HelperDefinition(name, list, {{"a", list}, {"b", list}});
-            HelperStorage(name, "r", list); HelperStorage(name, "i", types_.Int());
+            const std::string other = internalPrefix_ + "b";
+            result += HelperDefinition(name, list, {{arg, list}, {other, list}});
+            HelperStorage(name, output, list);
+            HelperStorage(name, index, types_.Int());
             // 새 리스트에만 구조체 복사본을 넣는다. 중첩된 참조 필드는 공유한다.
-            result += "var r=a" + ApiMethodText("list", "concat") + "(b);for(var i in 0,r"
-                + ApiMethodText("list", "len") + "())r[i]=" + Helper("clone", type) + "(r[i]);return r;}";
+            const std::string element = output + "[" + index + "]";
+            result += "var " + output + "=" + arg + ApiMethodText("list", "concat") + "(" + other + ");for(var " + index + " in 0,"
+                + output + ApiMethodText("list", "len") + "())" + element + "=" + Helper("clone", type) + "(" + element + ");return " + output + ";}";
         }
         for (const Expr* lambda : lambdas_)
         {
