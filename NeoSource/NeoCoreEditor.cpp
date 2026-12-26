@@ -338,7 +338,7 @@ struct Results
     {
         struct KeywordHelp { const char* name; const char* description; };
         static const KeywordHelp keywords[] = {
-            {"int", "Converts a value to a signed 64-bit integer. Fractional digits are truncated."},
+            {"int", "Converts to a signed 64-bit integer. Floats truncate toward zero and clamp to the range, including infinities. NaN becomes 0."},
             {"float", "Converts a value to a 64-bit floating-point number."},
             {"bool", nullptr},
             {"string", "Converts a scalar value to text."},

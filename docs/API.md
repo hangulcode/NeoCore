@@ -51,6 +51,12 @@ Conditions require bools.
 | `string(value)` | `int`, `float`, `bool`, `string`, enum, `null` | `string(true)` returns `"true"` |
 | `E(code)` for a declared enum `E` | `int` | `int(E(999))` returns `999` |
 
+When converting a float, `int(value)` truncates toward zero. Values above
+the signed 64-bit range, including positive infinity, become
+`9223372036854775807`. Values below it, including negative infinity, become
+`-9223372036854775808`. NaN becomes `0`. Text conversions follow the
+separate range checks below.
+
 For floats, `print`, `string(value)` and `..` use up to **six significant digits**
 and a decimal point (`.`) in every locale. For example, `string(1234567.0)`
 returns `"1.23457e+06"`. See [number formatting](#mathematics-and-vectors)

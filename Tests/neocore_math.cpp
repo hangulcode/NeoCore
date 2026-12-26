@@ -298,6 +298,7 @@ export bool NaNValue()
         && string(value) == "nan" && string(-value) == "nan" && ("v=" .. value) == "v=nan"
         && math.tostr(value) == "nan" && math.fixed(math.sqrt(-1.0), 2) == "nan";
 }
+export int ToInteger(float value) { return int(value); }
 export string Render(float value)
 {
     print(value);
@@ -357,6 +358,16 @@ void CheckNonFiniteText(NeoCore::Program& program)
 {
     const double infinity = std::numeric_limits<double>::infinity();
     const double nan = std::numeric_limits<double>::quiet_NaN();
+    const auto low = (std::numeric_limits<std::int64_t>::min)();
+    const auto high = (std::numeric_limits<std::int64_t>::max)();
+    const struct { double input; std::int64_t expected; } integers[] = {
+        {-3.75, -3}, {1e300, high}, {-1e300, low}, {infinity, high}, {-infinity, low}, {nan, 0}
+    };
+    for (const auto& item : integers)
+    {
+        const auto converted = program.Call("ToInteger", {NeoCore::Scalar::Float(item.input)});
+        Check(converted.ok() && converted.value.asInt() == item.expected, "float to int boundary");
+    }
     // C 런타임이 nan("42")의 인자를 무시해도 다른 페이로드를 검사한다.
     const std::uint64_t bits = 0x7ff800000000002aULL;
     double payload;
