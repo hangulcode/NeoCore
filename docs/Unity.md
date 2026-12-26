@@ -63,6 +63,21 @@ A comment is subject to the same checks as a string literal. Correct the
 source file and save it again to trigger a new import. Importer version 2
 asks Unity to reimport files previously processed by version 1.
 
+### Choosing debug information
+
+The C# methods `Program.Compile`, `CompileImage` and `CompileImageToStream`
+default to `debug: true`. This retains source locations for runtime errors
+and keeps calls visible for debugging. It can increase image size and
+execution cost. The equivalent C++ compile calls default to `false`.
+
+```csharp
+byte[] image = NeoCore.Unity.Program.CompileImage(
+    source, "scene.nc", debug: UnityEngine.Debug.isDebugBuild);
+```
+
+Pass `debug: true` explicitly to retain runtime line numbers in a release
+player. For precompiled scripts, choose the setting when creating the image.
+
 ### Compiling C# strings
 
 `Program.Compile`, `CompileImage` and `CompileImageToStream` reject unpaired
