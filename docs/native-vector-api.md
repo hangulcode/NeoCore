@@ -1,89 +1,78 @@
-# Sized native vector access
+# Vector arguments and results
 
-Scope: C++ host API, flat C ABI, and Unity bindings.
+Choose the accessor from the registered type. All components use 32-bit
+floats. A quaternion and a four-component vector have different orders.
 
-Last verified: 2026-10-29.
+| Script type | Component order | C++ host read | C kind | Unity scalar read |
+| --- | --- | --- | --- | --- |
+| `Vector2` | x, y | `call.Vector2(i)` | `NC_VECTOR2` | `AsVector2()` |
+| `Vector3` | x, y, z | `call.Vector3(i)` | `NC_VECTOR3` | `AsVector3()` |
+| `Vector4` | x, y, z, w | `call.Vector4(i)` | `NC_VECTOR4` | `AsVector4()` |
+| `Quaternion` | w, x, y, z | `call.Quaternion(i)` | `NC_QUATERNION` | `AsQuaternion()` |
 
-Verification: `ctest --test-dir .build/vector-width/build -C Release -R vector_api --output-on-failure`.
+## C++
 
-## Contract
-
-Use the sized overload when the host consumes only two or three components:
+For a [host callback](../NeoSource/NeoCoreHost.h) registered with a
+`Vector3` argument and return type, read and return a value by copy.
+Argument indices start at zero.
 
 ```cpp
-float xy[2];
-if (!ctx.argVec(0, xy, 2)) return false;
-float xyz[3];
-if (!ctx.argVec(1, xyz, 3)) return false;
-float rgba[4];
-if (!ctx.argVec(2, rgba, 4)) return false;
-float wxyz[4];
-if (!ctx.argQuat(3, wxyz)) return false;
+bool Raise(NeoCore::HostCall& call)
+{
+    auto point = call.Vector3(0);
+    point.y += 1.0f;
+    call.ReturnVector3(point);
+    return true;
+}
 ```
 
-- Requested dimension is 2, 3, or 4. A larger source supplies its prefix.
-- Missing arguments/keys, invalid indices, non-vectors, short vectors, null pointers,
-  or invalid dimensions return `false` without writing the output.
-- The caller allocates at least the requested number of floats. Pointer capacity cannot
-  be inferred by the API. Unused lanes are neither read nor written.
-- Generic writers create exactly the specified vector dimension. A rejected write does
-  not change its destination; a rejected argument/push appends nothing.
-- Fixed vector arrays require an exact dimension when writing. Sized native array reads
-  may read a prefix; existing typed Unity array reads retain their exact-type checks.
-- Quaternion is a four-component value in **w,x,y,z** order. Unity converts to/from its
-  **x,y,z,w** constructor and fields. There is no additional VM quaternion type.
-- These changes add host entry points, not instructions or a new bytecode format.
+For a script result, check `result.ok()` and the expected
+`result.value.kind()` first. `result.value.asVector()` returns a pointer
+into the [scalar](../NeoSource/NeoCore.h). Copy the components before
+replacing or destroying the scalar. For an output parameter, use the
+matching writer such as `call.OutVector3(index, point)`.
 
-Sized reads are available on `CallContext`, `Invocation`, `CallResult`, `MapReader`,
-`ListReader`, and `ArrayView`. Sized writes are available on `CallContext`, `Invocation`,
-`MapBuilder`, `ListBuilder`, and `ArrayView`; quaternion helpers select dimension four.
-Fixed `retVec2/3/4`, `argVec2/3/4`, and builder scalar-coordinate helpers remain available.
-Use the fixed helpers when individual scalar coordinates are already available.
+## C
 
-`Invocation::invoke()` keeps the return slot alive until the call scope ends.
-`invokeR()` snapshots the result and immediately returns its execution context;
-read that snapshot with `CallResult::asVec(out, dimension)`, not `Invocation::retVec`.
+The [C bridge](../Unity/NeoCore/NeoCoreC.h) takes the capacity in floats.
+Use the registered type for a callback or check `NcResultKind` or
+`NcValueKind` before interpreting the components. A successful read
+returns 1. Check the return value before using the buffer.
 
-## Compatibility
+```c
+int32_t Raise(void* userData, NcHostCall* call)
+{
+    (void)userData;
+    float point[3];
+    if (!NcHostVector(call, 0, point, 3)) return 0;
+    point[1] += 1.0f;
+    NcHostReturnVector(call, NC_VECTOR3, point);
+    return 1;
+}
+```
 
-Unsized `float out[4]` overloads and existing C exports preserve their previous
-four-component/padding behavior. Do not pass a two-float buffer to an unsized reader.
-New C exports use `VecN` for sized readers and a dimension argument for generic writers;
-rebuild the native plugin with the managed binding, which requires [C ABI 9](Unity.md).
-Existing C structure layouts are unchanged from ABI 7.
+Use `NcResultVector(result, buffer, capacity)` for a call result and
+`NcValueVector(value, buffer, capacity)` for an owned value. A buffer
+with room for four floats covers every type in the table.
 
-Unity `ArgVector2/3/4` and `ArgQuaternion` now reject short/non-vector arguments with an
-exception handled by the binding's callback boundary. Use `TryArgVector*` or
-`TryArgQuaternion` for expected failures. Map/list typed `TryGet` returns false for a
-short vector instead of silently padding it. Owned `NeoResult.AsVector*` retains its
-legacy snapshot conversion behavior. Vector2/4/quaternion invocation, collection writes,
-and reads are now exposed alongside the existing Vector3 APIs.
+## Unity
 
-## Audit and optimization decisions
+Use [HostCall.Argument](../Unity/com.neocore.unity/Runtime/NeoCoreBindings.cs)
+and the [scalar conversions](../Unity/com.neocore.unity/Runtime/NeoCoreValues.cs).
+They convert between NeoCore quaternion order and Unity's x, y, z, w order.
 
-| Surface | Change or reason to retain work |
-| --- | --- |
-| Argument and collection vector reads | Copy only requested components; no preceding zero fill |
-| Generic return/argument writers | Write actual dimensions, reuse existing vector storage through existing COW rules |
-| Vector map writes | Write into the map slot instead of allocating/copying/releasing a temporary vector |
-| Vector list replacement | Replace the existing element directly through COW-aware setters |
-| Native vector-array writes | One overlap-safe component copy instead of zeroed four-float temporary plus full copy |
-| Owned call result / C ABI result | Avoid intermediate four-float scratch; retain the four defined C ABI result lanes and snapshot defaults |
-| Unity marshaling | Exact-sized stack buffers for reads and generic writers; fixed-coordinate writers avoid scratch entirely |
-| String readers | Existing scoped `StringView` is already a view; owned results and UTF-8 transitions still require ownership/encoding work |
-| Numeric array views | Existing typed pointers/spans are direct views; narrowing double to float remains an explicit host decision |
-| JSON and callback handles | Validation, ownership, and lifetime work is necessary; it is not redundant vector padding |
+```csharp
+using (var arg = call.Argument(0))
+{
+    var point = arg.AsVector3();
+    point.y += 1.0f;
+    call.Return(NeoCore.Unity.Scalar.From(point));
+}
+```
 
-The VM's internal vector-array stride remains four floats. Its fixed-width moves and
-owned result defaults have separate storage/compatibility purposes. This change does not
-assume that replacing every 16-byte VM move with a variable-width move is faster.
-No runtime speedup percentage is claimed without a controlled benchmark.
+## Verification
 
-## Verification boundaries
-
-Native regression covers dimensions 2/3/4, quaternion order, prefix reads, exact array
-writes, short/invalid inputs, unchanged output canaries, legacy padding, snapshots,
-allocation cleanup, source compilation and bytecode loading with/without debug info.
-C ABI tests cover the same size contract. Managed regression uses the rebuilt DLL and
-Unity vector assemblies. Full Unity editor/PlayMode execution still requires a valid
-Unity Editor license; compile/standalone managed checks do not replace those tests.
+With `NEOCORE_BUILD_UNITY_BRIDGE=ON` and tests enabled, run
+`ctest -R "neocore_unity_(boundary|integration)_regression" --output-on-failure`
+in the build directory. The [managed smoke test](../Unity/NeoCore/ManagedSmoke.cs)
+also checks vector conversions.

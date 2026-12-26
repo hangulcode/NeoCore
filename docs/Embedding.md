@@ -516,8 +516,8 @@ detects corruption and provides no cryptographic authentication. The
 
 [JSON.md](JSON.md) describes typed JSON conversion.
 [Unity.md](Unity.md) describes the C ABI and managed wrappers.
-[native-vector-api.md](native-vector-api.md) describes the sized vector read
-overloads shared by the C++ API, the C ABI and the Unity bindings.
+[Vector arguments and results](native-vector-api.md) shows the C++, C and
+Unity accessors and component order for each type.
 The [mini-game host](../Samples/neocore/minigame/README.md) is the complete
 shared-program, multiple-instance example.
 
