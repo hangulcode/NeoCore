@@ -120,7 +120,7 @@ void StringPositions()
 {
     CNeoVM vm;
     BoundaryValue value;
-    vm.Var_SetStringA(&value, u8"가a😀,나");
+    vm.Var_SetStringA(&value, "가a😀,나");
     StringInfo* text = value._str;
     Check(text->CodePointAt(0) == 0xac00 && text->_cursorIndex == 1 && text->_cursorByte == 3,
         "codepoint saves the next UTF-8 boundary");
@@ -131,13 +131,13 @@ void StringPositions()
     Check(text->ByteOffset(0) == 0 && text->ByteOffset(5) == 12 && text->ByteOffset(1) == 3,
         "seek from both ends");
     vm.Var_Release(&value);
-    vm.Var_SetStringA(&value, u8"x가");
+    vm.Var_SetStringA(&value, "x가");
     Check(value._str == text && text->_cursorIndex == 0 && text->_cursorByte == 0 &&
         text->CodePointAt(1) == 0xac00, "reused node resets both offsets");
     vm.Var_Release(&value);
 
     value = BoundaryValue(VAR_STRING);
-    value._str = vm.StringConcatAlloc("a", 1, 1, u8"😀", 4, 1, true);
+    value._str = vm.StringConcatAlloc("a", 1, 1, "😀", 4, 1, true);
     ++value._str->_refCount;
     Check(value._str == text && text->_cursorIndex == 0 && text->_cursorByte == 0 &&
         text->CodePointAt(1) == 0x1f600, "concatenation resets a reused node");

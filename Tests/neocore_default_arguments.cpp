@@ -105,11 +105,11 @@ int main()
             Run("float F(float n=0.12345678901234567){return n;} export int Probe(){return F()==0.12345678901234567?1:0;}", 1, debug);
             Run("int n=0; int Next(){n+=1;return n;} int F(int a,int b=7){return a*10+b;} export int Probe(){return F(Next())+F(Next());}", 44, debug);
             Run("import system; export int Probe(){if(\"A\".regex_match(\"a\"))return 0; if(!\"A\".regex_match(\"a\",true))return 0; if(system.jsonEncode(3)!=\"3\")return 0;return 1;}", 1, debug);
-            Run(u8"export int Probe(){string s=\"가나다\";"
-                u8"if(s.sub(1)!=\"나다\"||s.sub(1,1)!=\"나\"||s.sub(1)!=s.sub(1,2147483647))return 0;"
+            Run("export int Probe(){string s=\"가나다\";"
+                "if(s.sub(1)!=\"나다\"||s.sub(1,1)!=\"나\"||s.sub(1)!=s.sub(1,2147483647))return 0;"
                 "if(s.sub(3)!=\"\"||s.sub(999)!=\"\"||\"\".sub(0)!=\"\"||s.sub(-2)!=s||s.sub(0,0)!=\"\")return 0;"
                 "if(s.codepoint()!=44032||s.codepoint()!=s.codepoint(0)||s.codepoint(1)!=45208||\"A\".codepoint()!=65)return 0;return 1;}", 1, debug);
-            Run(u8R"NC(export int Probe(){
+            Run(R"NC(export int Probe(){
                 string s = "가,😀,나";
                 int first = s.find(",");
                 if(first != 1 || first != s.find(",", 0) || s.find(",", first + 1) != 3) return 0;

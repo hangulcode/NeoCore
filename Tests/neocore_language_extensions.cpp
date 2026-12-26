@@ -631,7 +631,7 @@ int main()
         Expect("export int Probe(){string s=\"ab\";s=s..s;s=s..s;if(s!=\"abababab\")return 0;s=\"<\"..s;if(s!=\"<abababab\")return 0;return s.len();}", 9, "self and prepend concatenation", debug);
         Expect("export int Probe(){string s=\"\";for(int i in 0,3)s=s..\"a\"..string(i)..\"b\";if(s!=\"a0ba1ba2b\")return 0;return s.len();}", 9, "chain into target keeps order and content", debug);
         Expect("export int Probe(){string s=\"ab\";s=s..\"-\"..s;if(s!=\"ab-ab\")return 0;return s.len();}", 5, "chain whose right side is the target stays separate", debug);
-        Expect(u8"export int Probe(){string s=\"가\";for(int i in 0,3)s=s..\"나\"..string(i);string t=\"é\";t=t..\"x\";return s.len()*10+t.len();}", 72, "character counts after appends", debug);
+        Expect("export int Probe(){string s=\"가\";for(int i in 0,3)s=s..\"나\"..string(i);string t=\"é\";t=t..\"x\";return s.len()*10+t.len();}", 72, "character counts after appends", debug);
         Expect("export int Probe(){string s=\"hp \"..string(12)..\" / 100\";if(s!=\"hp 12 / 100\")return 0;return s.len();}", 11, "literal-led chain builds the full text", debug);
         Expect("export int Probe(){int tick=12;float dt=0.25;bool ready=true;"
             "string s=\"tick : \"..tick..\", dt : \"..dt..\", ready : \"..ready;"
@@ -693,7 +693,7 @@ int main()
         Expect("export int Probe(){map<string,list<int>> m={\"a\":[1,2]};list<int> a=m[\"a\"];if(a!=null)return a[1];return 0;}", 2, "collection map read without a nullable type", debug);
         Expect("export int Probe(){map<string,list<int>> m={};if(!m.contains(\"missing\"))return 7;return m[\"missing\"][0];}", 7, "contains guards a missing collection map key", debug);
         Expect("export int Probe(){list<int> a=[1,2,3];int total=0;if(a!=null)foreach(int value in a)total+=value;return total;}", 6, "null comparison on a collection", debug);
-        Expect(u8"export int Probe(){int count=0;foreach(string c in \"A한글\"){count+=c.len();}return count;}", 3, "foreach characters are strings", debug);
+        Expect("export int Probe(){int count=0;foreach(string c in \"A한글\"){count+=c.len();}return count;}", 3, "foreach characters are strings", debug);
         Expect("struct S{int x;};export int Probe(){list<S> values=[S(3)];foreach(S item in values)item.x=7;S original=values[0];return original.x;}", 3, "foreach struct values copy", debug);
         Expect("struct S{int x;};export int Probe(){list<S> a=[S(3)];list<S> b=a.clone();b[0].x=9;list<S> c=a.concat(b);c[0].x=8;return a[0].x*100+b[0].x*10+c[0].x;}", 398, "struct list clone and concatenation copy", debug);
         Expect("struct S{int x;};export int Probe(){list<S> a=[];S fill=S(2);a.resize(2,fill);a[0].x=9;return fill.x*100+a[0].x*10+a[1].x;}", 292, "struct resize fill copies each element", debug);

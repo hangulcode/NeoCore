@@ -46,7 +46,7 @@ jobs:
       - name: Build and test with CMake
         shell: pwsh
         run: |
-          cmake -S . -B build -A x64 -DNEOCORE_BUILD_UNITY_BRIDGE=ON
+          cmake -S . -B build -A x64 -DNEOCORE_BUILD_UNITY_BRIDGE=ON -DCMAKE_CXX_STANDARD=20
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cmake --build build --config Release --parallel
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

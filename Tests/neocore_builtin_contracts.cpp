@@ -190,9 +190,9 @@ void HttpHeaders(bool debug)
     const char* badName = "AsyncRequest.add_header: invalid HTTP header name";
     const char* badValue = "AsyncRequest.add_header: invalid HTTP header value";
     probe("", "ok", badName);
-    probe(u8"X-\uD55C", "ok", badName);
+    probe("X-\uD55C", "ok", badName);
     probe("X-Test", "", nullptr);
-    probe("X-Test", u8"one\t\uD55C two", nullptr);
+    probe("X-Test", "one\t\uD55C two", nullptr);
     const std::string token = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~";
     for (int i = 0; i <= 127; ++i)
     {
@@ -206,7 +206,7 @@ void HttpHeaders(bool debug)
 void EmbeddedNulStrings(bool debug)
 {
     const std::string nul(1, '\0');
-    const std::string first = u8"\uD55C";
+    const std::string first = "\uD55C";
     const std::string content = first + nul + "aB" + nul;
     const std::string input = " " + content + " ";
     const std::string replacement = "!" + nul;
@@ -255,7 +255,7 @@ void StringPositions(bool debug)
 {
     using namespace NeoCore;
     Error error;
-    auto program = Program::Compile(u8R"NC(
+    auto program = Program::Compile(R"NC(
         export int Walk(string s) {
             int count = 0;
             int pos = s.find(",");
@@ -294,7 +294,7 @@ void StringPositions(bool debug)
     Check(bool(program), "compile string positions: " + error.message);
     if (!program) return;
     std::string text;
-    for (int i = 0; i < 1024; ++i) text += u8"한😀,";
+    for (int i = 0; i < 1024; ++i) text += "한😀,";
     const auto walk = program->Call("Walk", {Scalar::String(text)});
     Check(walk.ok() && walk.value.asInt() == 1024, "alternate indexed operations in both directions");
     const auto changed = program->Call("Change");
@@ -304,7 +304,7 @@ void StringPositions(bool debug)
     const auto repaired = program->Call("Joined", {Scalar::String("\xea"), Scalar::String("\xb0\x80" "b")});
     Check(repaired.ok() && repaired.value.asBool(), "recount split UTF-8 at a concatenation boundary");
     const std::string nul(1, '\0');
-    const auto second = program->Call("Locate", {Scalar::String(nul + u8"한😀" + nul), Scalar::String(nul), Scalar::Int(1)});
+    const auto second = program->Call("Locate", {Scalar::String(nul + "한😀" + nul), Scalar::String(nul), Scalar::Int(1)});
     Check(second.ok() && second.value.asInt() == 3, "search after an embedded NUL returns a code point index");
 }
 
@@ -339,8 +339,8 @@ void RegexUnicode()
     Check(bool(program), "compile regex unicode: " + error.message);
     if (!program) return;
     using NeoCore::Scalar;
-    const std::string han = u8"한", acute = u8"é", grave = u8"è", upperAcute = u8"É";
-    const std::string emoji = u8"\U0001F600";
+    const std::string han = "한", acute = "é", grave = "è", upperAcute = "É";
+    const std::string emoji = "\U0001F600";
     struct ReplaceCase { const char* name; std::string input, pattern, to; bool fold; std::string expected; };
     const ReplaceCase replaces[] = {
         {"empty pattern keeps a character whole", han, "", "-", false, "-" + han + "-"},
@@ -353,8 +353,8 @@ void RegexUnicode()
         {"case kept without folding", upperAcute, acute, "x", false, upperAcute},
         {"mixed escapes with captures", han + emoji, "(\\uD55C)(\\x{1F600})", "$2$1", false, emoji + han},
         {"greedy dot gives back the final CR", "one\rtwo\r", R"(.*\R)", "#", false, "#"},
-        {"preserve the unmatched suffix", u8"a\u2028b", R"(\N+\R)", "#", false, "#b"},
-        {"negated properties leave the separator", u8"1한글 ", R"(\P{N}+\P{Z})", "#", false, "1# "},
+        {"preserve the unmatched suffix", "a\u2028b", R"(\N+\R)", "#", false, "#b"},
+        {"negated properties leave the separator", "1한글 ", R"(\P{N}+\P{Z})", "#", false, "1# "},
         {"group reference", han + "=" + emoji, "(.+)=(.+)", "$2=$1", false, emoji + "=" + han}
     };
     for (const auto& c : replaces)
@@ -366,15 +366,15 @@ void RegexUnicode()
     const MatchCase matches[] = {
         {"dot is one character", acute, "^.$", false, true},
         {"dot is not one byte", acute, "^..$", false, false},
-        {"character range", han, u8"[가-힣]", false, true},
-        {"range excludes a neighbor block", u8"ㄱ", u8"[가-힣]", false, false},
+        {"character range", han, "[가-힣]", false, true},
+        {"range excludes a neighbor block", "ㄱ", "[가-힣]", false, false},
         {"unicode property", han, "\\p{L}", false, true},
         // 두 부정 속성에 모두 속하는 문자는 앞쪽 반복에서 뒤쪽으로 넘길 수 있어야 한다.
         {"negated scripts", "aa", R"(\P{sc=Hiragana}+\P{sc=Katakana})", false, true},
         {"negated script extensions", "aa", R"(\P{scx=Hiragana}+\P{scx=Katakana})", false, true},
-        {"negated categories", u8"한글", R"(\P{N}+\P{Z})", false, true},
-        {"first property excludes a number", u8"1글", R"(\P{N}+\P{Z})", false, false},
-        {"last property excludes a separator", u8"한 ", R"(\P{N}+\P{Z})", false, false},
+        {"negated categories", "한글", R"(\P{N}+\P{Z})", false, true},
+        {"first property excludes a number", "1글", R"(\P{N}+\P{Z})", false, false},
+        {"last property excludes a separator", "한 ", R"(\P{N}+\P{Z})", false, false},
         {"overlap requires a second character", "a", R"(\p{Xan}+\P{L&})", false, false},
         {"cased letter cannot end the match", "ab", R"(\p{Xan}+\P{L&})", false, false},
         {"CRLF stays a single newline", "\r\n", R"(\R+\s)", false, false},
@@ -386,7 +386,7 @@ void RegexUnicode()
         {"non-newline with bounded repeat", "a\r", R"(\N{1,3}\R)", false, true},
         {"CR as the newline convention", "a\n", R"((*CR).+\R)", false, true},
         {"ANY excludes CR from dot", "\r\r", R"((*ANY).+\R)", false, false},
-        {"BSR restricts newline sequences", u8"a\u2028", R"((*BSR_ANYCRLF).+\R)", false, false},
+        {"BSR restricts newline sequences", "a\u2028", R"((*BSR_ANYCRLF).+\R)", false, false},
         {"dot after a bracket class", "xa\r", R"([x].+\R)", false, true},
         {"dot after extended comment", "a\r", "(?x)# \\Q\n.+\\R", false, true},
         {"explicit possessive repeat", "a1", R"(\p{Xan}++\P{L&})", false, false},
@@ -446,14 +446,14 @@ void RegexUnicode()
     // 차례로 호출해 캐시된 정규식과 \uHHHH를 바꾼 정규식도 동일하게 동작하는지 확인한다.
     const struct { const char* name; std::string text, pattern; } overlaps[] = {
         {"alphanumeric and uncased", "a1", R"(\p{Xan}+\P{L&})"},
-        {"shared script extensions", u8"\u3001\u3001", R"(\p{Hangul}+\p{Common})"},
-        {"horizontal space", u8"\u00a0\u00a0", R"(\S+\h)"},
-        {"vertical space in reverse order", u8"\u2028\u2028", R"(\v+\S)"},
-        {"Unicode newline", u8"\u0085\u0085", R"(\S+\R)"},
+        {"shared script extensions", "\u3001\u3001", R"(\p{Hangul}+\p{Common})"},
+        {"horizontal space", "\u00a0\u00a0", R"(\S+\h)"},
+        {"vertical space in reverse order", "\u2028\u2028", R"(\v+\S)"},
+        {"Unicode newline", "\u0085\u0085", R"(\S+\R)"},
         {"newlines and ASCII space", "\r\n\n", R"(\R+\s)"},
-        {"Unicode word and mark", u8"e\u0301", R"((*UCP)\w+\p{M})"},
-        {"Unicode word and literal mark", u8"e\u0301", R"((*UTF)(*UCP)\w+\u0301)"},
-        {"word and connector", u8"x\u203f", R"(\p{Xwd}+\p{Pc})"}
+        {"Unicode word and mark", "e\u0301", R"((*UCP)\w+\p{M})"},
+        {"Unicode word and literal mark", "e\u0301", R"((*UTF)(*UCP)\w+\u0301)"},
+        {"word and connector", "x\u203f", R"(\p{Xwd}+\p{Pc})"}
     };
     const auto checkOverlap = [&](const std::string& name, const std::string& text, const std::string& expression)
     {
@@ -469,8 +469,8 @@ void RegexUnicode()
 
     // 기본 줄바꿈은 LF다. 나머지 줄바꿈은 . 또는 \N과 \R이 모두 소비할 수 있다.
     const struct { const char* name; std::string text; } breaks[] = {
-        {"CR", "\r"}, {"VT", "\v"}, {"FF", "\f"}, {"NEL", u8"\u0085"},
-        {"LS", u8"\u2028"}, {"PS", u8"\u2029"}
+        {"CR", "\r"}, {"VT", "\v"}, {"FF", "\f"}, {"NEL", "\u0085"},
+        {"LS", "\u2028"}, {"PS", "\u2029"}
     };
     for (const auto& br : breaks)
     {
@@ -480,8 +480,8 @@ void RegexUnicode()
             checkOverlap(token + " after " + br.name, br.text + br.text, "\\R+" + token);
         }
     }
-    const auto search = program->Call("Search", {Scalar::String(u8"1한글 "), Scalar::String(R"(\P{N}+\P{Z})")});
-    Check(search.ok() && search.value.asString() == u8"한글", "regex search backtracks across negated properties");
+    const auto search = program->Call("Search", {Scalar::String("1한글 "), Scalar::String(R"(\P{N}+\P{Z})")});
+    Check(search.ok() && search.value.asString() == "한글", "regex search backtracks across negated properties");
     auto capture = program->Call("Capture", {Scalar::String(acute + "a"), Scalar::String("(.)a")});
     Check(capture.ok() && capture.value.asString() == acute, "regex unicode capture is a whole character");
     capture = program->Call("Capture", {Scalar::String(han + emoji), Scalar::String("\\uD55C(\\x{1F600})")});
@@ -767,7 +767,7 @@ void TrimWhitespace(bool debug)
     if (!program) return;
 
     const std::string whitespace = " \t\r\n\v\f";
-    const std::string content = u8"\u00a0\uD55C" + whitespace + u8"\uAE00\u3000";
+    const std::string content = "\u00a0\uD55C" + whitespace + "\uAE00\u3000";
     const auto verify = [&](const std::string& input, const std::string& both,
         const std::string& left, const std::string& right) {
         const auto value = Scalar::String(input);
@@ -797,7 +797,7 @@ void StringCaseLocales()
     Check(bool(program), "compile string case methods: " + error.message);
     if (!program) return;
 
-    const std::string unicode = std::string(1, '\0') + u8"\u00e9\u00df\u0130\u0131\ud55c\U0001f600";
+    const std::string unicode = std::string(1, '\0') + "\u00e9\u00df\u0130\u0131\ud55c\U0001f600";
     const auto input = NeoCore::Scalar::String("@aAzZiI[`{" + unicode + "iX");
     const std::string saved = std::setlocale(LC_CTYPE, nullptr);
     const char* locales[] = {"C",

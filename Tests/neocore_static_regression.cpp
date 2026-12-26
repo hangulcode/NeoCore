@@ -207,7 +207,7 @@ static void CheckStringConcatenation(bool debug)
     Check(Program::CompileImage(imageSource, image, error, "string-concat.nc", debug), "save string concatenation image");
     const std::string values[] = {
         "", "item", std::string(15, 'x'), std::string(16, 'y'), std::string(4096, 'z'),
-        u8"한글🙂", std::string("a\0b", 3), std::string("\xe2", 1), std::string("\x82\xac", 2)
+        "한글🙂", std::string("a\0b", 3), std::string("\xe2", 1), std::string("\x82\xac", 2)
     };
     for (int loaded = 0; loaded != 2; ++loaded)
     {
@@ -236,7 +236,7 @@ static void CheckStringConcatenation(bool debug)
         // 끝에서 잘린 UTF-8 두 조각은 연결 뒤 완전한 한 글자가 될 수 있다.
         const Result length = program->Call("Length", {Scalar::String(std::string("\xe2", 1)), Scalar::String(std::string("\x82\xac", 2))});
         Check(length.ok() && length.value.asInt() == 1, "joined UTF-8 length is recomputed");
-        const Result unicode = program->Call("Length", {Scalar::String(u8"한글"), Scalar::String(u8"🙂")});
+        const Result unicode = program->Call("Length", {Scalar::String("한글"), Scalar::String("🙂")});
         Check(unicode.ok() && unicode.value.asInt() == 3, "Unicode length counts code points");
         const Result nullLeft = program->Call("Pair", {Scalar::Null(), Scalar::String("x")});
         const Result nullRight = program->Call("Pair", {Scalar::String("x"), Scalar::Null()});

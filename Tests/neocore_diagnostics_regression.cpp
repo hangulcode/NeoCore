@@ -81,7 +81,7 @@ void Host() {
     Require(!failure.ok() && failure.error.line==8,"multiline receiver location: "+failure.error.message);
     failure=program->Call("Compound");
     Require(!failure.ok() && failure.error.line==12,"multiline compound receiver location: "+failure.error.message);
-    for (int i=0; i<1000; ++i) hostMessage += u8"\ud55c";
+    for (int i=0; i<1000; ++i) hostMessage += "\ud55c";
     failure=program->Call("Receiver");
     const auto cut=failure.error.message.find("... : IP(");
     Require(!failure.ok() && failure.error.message.size()<=1023 && cut!=std::string::npos

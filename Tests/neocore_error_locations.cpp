@@ -45,7 +45,7 @@ void FormattedDiagnostics(NeoCore::Program& program, NeoCore::Instance& instance
 {
     using namespace NeoCore;
     SetLogHandler(nullptr, CaptureError);
-    for (const std::string unit : {u8"\u00e9", u8"\ud55c", u8"\U0001f600"}) {
+    for (const std::string unit : {"\u00e9", "\ud55c", "\U0001f600"}) {
         for (std::size_t bytes : {12u, 939u, 940u, 941u, 942u, 943u, 944u, 945u, 946u, 947u,
                                   1022u, 1023u, 1024u, 1200u, 4800u}) {
             const std::size_t padding = bytes % unit.size();
@@ -83,7 +83,7 @@ void FormattedDiagnostics(NeoCore::Program& program, NeoCore::Instance& instance
         "a sibling error starts with its own JSON path");
 
     const std::string overflowReason = ": integer outside int64 range";
-    const std::string syllable = u8"\uD55C";
+    const std::string syllable = "\uD55C";
     std::string key;
     for (int i = 0; i < 500; ++i) key += syllable;
     const std::string json = "{\"" + key + "\":9223372036854775808}";

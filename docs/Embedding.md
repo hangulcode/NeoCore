@@ -7,6 +7,10 @@ Include [NeoCore.h](../NeoSource/NeoCore.h) and link `NeoCore::Runtime` in CMake
 Native Windows hosts reference `Windows/NeoCore.vcxproj`; the outputs follow
 `NeoCore32/64[-d].lib`. The library and public C++ API require C++11. Modern MSVC's
 default C++14 mode does not change that source-compatibility requirement.
+CMake keeps a newer C++ standard selected by a parent project. The desktop
+build includes regression tests by default. To omit them in an embedded
+build, set `NEOCORE_BUILD_TESTS` to `OFF` before `add_subdirectory(NeoCore)`.
+Use UTF-8 for both source and execution character sets (`/utf-8` on MSVC).
 
 Hosts can link their own yyjson and PCRE2 alongside NeoCore in either order.
 NeoCore prefixes the external symbols of its bundled copies with `neocore_`,
