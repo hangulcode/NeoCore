@@ -287,9 +287,17 @@ the last direct global reference also breaks paths through that object.
 Neither operation walks the subtree. A subsequent check follows the
 recorded parents up to a global or a broken link. Successful checks can
 reuse the result for a shared ancestor. Removing a leaf that has never
-served as a recorded parent keeps every other cached check valid. Walking
-a chain and replacing such a field at each node therefore avoids repeated
-walks back to the root.
+served as a recorded parent keeps every other cached check valid.
+
+Consider a chain of nodes below a global. Each node has a list of effects
+and each effect has children. After a read of those children, replacing
+the effects list breaks paths through the old list. The node itself
+remains reachable if its path was verified just before the change. The VM
+keeps that result and confirms more ancestors as later reads need them.
+This lets a walk that updates each node check nearby paths without going
+back to the global at every node. If the parent is stale or another change
+breaks its path, the VM follows the recorded links again. A detached
+cycle remains eligible for collection.
 
 The VM records one path per observed object. If an object has several
 owners, removing the recorded one can cause extra traversal until a read

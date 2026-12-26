@@ -1544,8 +1544,11 @@ private:
 	std::vector<GlobalPath> _globalPaths;
 	std::uint32_t _freeGlobalPath = 0;
 	std::uint32_t _pathRevision = 1;
+	// 분리한 가지의 부모에서 시작해 이번 차수에 확인한 가장 위쪽 조상의 슬롯이다.
+	mutable std::uint32_t _verifiedAncestor = 0;
 	size_t _activeGlobalPaths = 0;
 	bool EnsureGlobalPathSlot(CycleAllocBase& object);
+	void ExtendVerifiedPath() const;
 	bool ValidateGlobalPath(std::uint32_t slot) const;
 	bool HasGlobalPath(const CycleAllocBase& object) const
 	{

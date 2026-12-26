@@ -23,6 +23,12 @@ namespace NeoScript {
 struct CollectionTestAccess
 {
     static std::uint32_t PathRevision(const CNeoVM& vm) { return vm._pathRevision; }
+    // 조회 자체가 검사 결과를 바꾸므로, 멀리 있는 조상을 다시 검사했는지는 표에서 직접 확인한다.
+    static bool Verified(const CNeoVM& vm, const BoundaryValue& item)
+    {
+        const auto slot = item._lst->_globalPathSlot;
+        return slot && vm._globalPaths[slot - 1].verified == vm._pathRevision;
+    }
     static bool Reached(const CNeoVM& vm, const BoundaryValue& item)
     { return vm.HasGlobalPath(*item._lst); }
     static bool Slice(CNeoVM& vm, BoundaryValue owner, size_t& cursor, size_t work)
@@ -1832,6 +1838,49 @@ void GlobalLeafEdits()
     Check(!Lists(vm), "release chain after leaf edits");
 }
 
+// 읽은 자식이 있는 가지를 바꾼 뒤 가까운 조상을 조회해도 매번 전역까지 올라가면 안 된다.
+void GlobalBranchEdits()
+{
+    CNeoVM vm;
+    std::vector<BoundaryValue> chain(256);
+    chain[0] = List(vm);
+    chain[0]._lst->_globalOwners = 1;
+    auto append = [&](BoundaryValue& parent, BoundaryValue& child) {
+        Check(parent._lst->InsertLast(&child), "append observed branch");
+        vm.ObserveGlobalChild(*parent._lst, parent._lst->DataAt(parent._lst->GetCount() - 1), StoragePolicy::List);
+    };
+    for (size_t i = 1; i < chain.size(); ++i) {
+        chain[i] = List(vm);
+        append(chain[i - 1], chain[i]);
+    }
+
+    auto branch = List(vm), inner = List(vm);
+    Check(branch._lst->InsertLast(&inner), "add a nested item to the branch");
+    for (size_t gap : {1u, 4u, 13u}) {
+        for (size_t i = 64; i + 1 < chain.size(); ++i) {
+            append(chain[i], branch);
+            vm.ObserveGlobalChild(*branch._lst, branch._lst->DataAt(0), StoragePolicy::List);
+            Check(CollectionTestAccess::Reached(vm, inner), "observe the branch before detaching it");
+            Check(chain[i]._lst->Remove(1), "remove a non-leaf branch");
+            Check(CollectionTestAccess::Reached(vm, chain[i - gap]) &&
+                !CollectionTestAccess::Verified(vm, chain[1]), "nearby checks must not revisit the root");
+            Check(!CollectionTestAccess::Reached(vm, inner), "the detached subtree loses its path");
+        }
+    }
+
+    // 1차로 끊긴 경로의 중간 가지를 다시 제거해도 그 부모가 전역 경로를 되찾아서는 안 된다.
+    Check(chain[0]._lst->Remove(0) && chain[200]._lst->Remove(0), "cut the chain twice");
+    Check(!CollectionTestAccess::Reached(vm, chain[200]) && !CollectionTestAccess::Reached(vm, chain[190]) &&
+        !CollectionTestAccess::Reached(vm, chain.back()), "a second cut cannot restore a detached ancestor");
+    chain[0]._lst->_globalOwners = 0;
+    vm.GlobalOwnerChanged(*chain[0]._lst);
+    for (auto& item : chain) vm.Var_Release(&item);
+    vm.Var_Release(&branch);
+    vm.Var_Release(&inner);
+    vm.CollectCycles(true);
+    Check(!Lists(vm), "release split chain and nested branches");
+}
+
 // 중간 부모를 잃은 자식은 그 슬롯이 다른 전역 경로에 재사용돼도 살아나지 않는다.
 void GlobalPathReuse()
 {
@@ -2599,6 +2648,7 @@ int main()
     UnrelatedGlobalChanges();
     GlobalPathReuse();
     GlobalLeafEdits();
+    GlobalBranchEdits();
     SkipAcyclicGlobalPaths();
     TrimWorldPaths();
     DetachGlobalChildren();

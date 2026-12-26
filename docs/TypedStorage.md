@@ -466,10 +466,23 @@ Removing an observed link retires the child's slot before releasing the
 reference. Losing the last direct global owner retires its slot as well.
 A reused slot has a new generation, so a descendant cannot follow a stale
 link to a different object. A slot whose generation wraps stays retired.
-Only retiring a possible parent expires cached checks. When the check
-counter wraps, the VM clears cached results and preserves the links. A check walks parent links iteratively and caches the result
-along the successful path. Only a child without a valid path can acquire
-a new parent, so reads through cycles cannot create loops in the table.
+Only retiring a possible parent advances the check revision. When the
+revision wraps, the VM clears cached results and preserves the links.
+Only a child without a valid path can acquire a new parent, so reads
+through cycles cannot create loops in the table.
+
+Removing a child cannot invalidate its own ancestors. If the recorded
+parent still has the same generation and its path was verified in the
+previous revision, the VM carries that result into the new revision.
+One slot number per VM identifies the highest ancestor confirmed so
+far on that path. For each lookup step the VM can verify up to two
+more parent links from that slot, checking generations as it goes.
+This lets it catch up with a lookup that starts several levels higher
+on the same chain. The lookup has no depth limit. It checks each
+unverified link until it reaches a known ancestor, a direct global or
+a broken link, and caches only successful paths. The next revision
+replaces or clears the saved slot.
+
 Each reserved entry costs 16 bytes and contributes to `scratchBytes`.
 Ordinary collections retain the table for reuse. Forced trimming releases
 unused trailing slots up to the last occupied or still referenced slot,
