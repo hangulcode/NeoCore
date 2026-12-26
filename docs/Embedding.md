@@ -75,6 +75,12 @@ is `NcSetLogHandler(callback, userData, release)`. Its callback receives
 the user data, an error flag, text and a byte length. One registration
 serves the whole process. [Job workers can call it concurrently](Jobs.md#logging-from-workers).
 
+Each [`print` call](API.md#language-intrinsics) sends one message. The callback
+receives the value and any explicit suffix together, without an automatic
+newline. It receives an empty message for `print("")`. Each embedded NUL
+becomes U+FFFD so C strings retain the rest of the message. The C callback's
+byte length includes the three UTF-8 bytes of each replacement.
+
 After all scripts and workers have stopped, release the registration with
 `NeoCore::SetLogHandler(nullptr, nullptr)` or
 `NcSetLogHandler(NULL, NULL, NULL)`. Unity hosts can

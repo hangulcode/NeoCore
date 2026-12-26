@@ -2083,31 +2083,42 @@ struct neo_libs
 
 	static bool io_print(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
-		if (args == 1)
+		if (args != 1 && args != 2) return false;
+
+		std::string text = CNeoVMWorker::ToString(pN->GetStack(1));
+		if (auto print = NeoVMSystem::m_pFunPrint)
 		{
-			ValueRef pArg1 = pN->GetStack(1);
-			std::string str = CNeoVMWorker::ToString(pArg1);
-			if(NeoVMSystem::m_pFunPrint == nullptr)
-				std::cout << str.c_str() << '\n';
-			else
-				NeoVMSystem::m_pFunPrint(str.c_str());
-			pN->ReturnValue();
-			return true;
+			// 호스트에는 호출당 한 메시지를 보낸다. C 문자열에서 내용이 잘리지 않도록
+			// 메시지 안의 NUL만 U+FFFD로 바꾸고 스크립트의 원본 문자열은 그대로 둔다.
+			if (args == 2) text += CNeoVMWorker::ToString(pN->GetStack(2));
+			std::size_t nul = text.find('\0');
+			if (nul != std::string::npos)
+			{
+				std::string visible;
+				visible.reserve(text.size());
+				std::size_t start = 0;
+				do
+				{
+					visible.append(text, start, nul - start);
+					visible += "\xEF\xBF\xBD";
+					start = nul + 1;
+					nul = text.find('\0', start);
+				} while (nul != std::string::npos);
+				visible.append(text, start, std::string::npos);
+				text.swap(visible);
+			}
+			print(text.c_str());
 		}
 		else if (args == 2)
 		{
-			ValueRef pArg1 = pN->GetStack(1);
-			ValueRef pArg2 = pN->GetStack(2);
-			std::string str1 = CNeoVMWorker::ToString(pArg1);
-			std::string str2 = CNeoVMWorker::ToString(pArg2);
-			if (NeoVMSystem::m_pFunPrint == nullptr)
-				std::cout << str1.c_str() << str2.c_str();
-			else
-				NeoVMSystem::m_pFunPrint((str1 + str2).c_str());
-			pN->ReturnValue();
-			return true;
+			// 콘솔은 NUL까지 포함한 원문을 쓰며 두 번째 인자가 줄바꿈을 대신한다.
+			const std::string suffix = CNeoVMWorker::ToString(pN->GetStack(2));
+			std::cout << text << suffix;
 		}
-		return false;
+		else
+			std::cout << text << '\n';
+		pN->ReturnValue();
+		return true;
 	}
 
 	static bool sys_time(CNeoVMWorker* pN, ValueRef pVar, short args)

@@ -22,8 +22,10 @@ and matching Unity import settings.
 ## Script output
 
 To route `print` and runtime errors to the Unity Console, install one
-process-wide sink before starting the scripts. A job can invoke either
-delegate on a worker thread. This example keeps Unity calls in `Update`.
+process-wide sink before starting the scripts. Each [`print` call](Embedding.md#script-output)
+sends one message, including any explicit suffix. Embedded NUL characters
+appear as U+FFFD. A job can invoke either delegate on a worker thread.
+This example keeps Unity calls in `Update`.
 
 ```csharp
 using System.Collections.Concurrent;

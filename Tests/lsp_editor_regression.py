@@ -745,7 +745,7 @@ def check_invalid_positions(client, uri):
             result = request(client, "textDocument/" + method, params)
             assert (not result["items"] if method == "completion" else result is None), (params, method, result)
     hover = at(client, uri, "hover", source, "print(1)", "print")
-    assert "print(scalar value, scalar secondValue (optional))" in hover["contents"]["value"], hover
+    assert "print(scalar value, scalar suffix (optional))" in hover["contents"]["value"], hover
 
 
 def check_shared_module_read(client, root):

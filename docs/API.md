@@ -44,6 +44,24 @@ handle and `object as Mover` returns the same handle or null. These operators
 are specific to [native objects](ScriptAuthoring.md#native-classes-and-target).
 Conditions require bools.
 
+`print(value)` writes one scalar followed by a console newline.
+`print(value, suffix)` replaces that newline with the second scalar's
+text. It adds no separator. Use `""` to continue on the same line, or
+join several values with `..` to print a complete line.
+
+```c
+for (int i in 0, 3) print(i, " ");
+print("end");                 // 0 1 2 end
+print("HTTP status " .. 200); // HTTP status 200
+```
+
+A [host log handler](Embedding.md#script-output) receives one message per
+call, with any explicit suffix and no automatic newline. The loop above
+therefore sends three separate messages before `end`. If a runtime string
+contains NUL, the console writes the entire string including that byte.
+Log handlers receive U+FFFD for each NUL so the remaining text reaches
+the host. Printing leaves the original string unchanged.
+
 | Conversion | Accepted argument types | Example |
 | --- | --- | --- |
 | `int(value)` | `int`, `float`, `bool`, `string`, enum | `int(-3.75)` returns `-3` |
@@ -636,13 +654,13 @@ AsyncRequest request = system.async_create();
 void Done(bool transferred, string text)
 {
     int code = request.status_code();
-    if (!transferred) print("Transfer failed", text);
+    if (!transferred) print("Transfer failed " .. text);
     else if (code == 404) print("Item not found");
     else if (code >= 200 && code < 300) print(text);
-    else print("HTTP status", code);
+    else print("HTTP status " .. code);
 }
 request.get(5000, "https://example.com/item", Done);
-if (request.wait()) print("Completed with status", request.status_code());
+if (request.wait()) print("Completed with status " .. request.status_code());
 ```
 
 ### Processing responses each frame
@@ -657,8 +675,8 @@ import system;
 AsyncRequest item = system.async_create();
 void OnItem(bool ok, string text)
 {
-    if (ok) print(item.status_code(), text);
-    else print("Transfer failed", text);
+    if (ok) print(item.status_code() .. " " .. text);
+    else print("Transfer failed " .. text);
 }
 export void Start()
 {

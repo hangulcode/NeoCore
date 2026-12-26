@@ -69,6 +69,26 @@ Instance Create(NcProgram* program)
 NcResult* Call(NcInstance* instance, const char* name, NcArguments* args = 0)
 { return NcCall(instance, name, Length(name), args); }
 
+void CapturePrint(void* user, int32_t error, const char* text, uint32_t length)
+{
+    if (!error) static_cast<std::vector<std::string>*>(user)->emplace_back(text, length);
+}
+
+void PrintMessages()
+{
+    Program program = Compile(R"nc(export void Show(string s) { print(s); print("=", s); })nc", false);
+    Instance instance = Create(program.get());
+    Arguments args(NcArgumentsCreate(), &NcArgumentsDestroy);
+    Check(NcArgumentsString(args.get(), "ab\0cd", 5) != 0, "print input with NUL");
+    std::vector<std::string> lines;
+    Check(NcSetLogHandler(CapturePrint, &lines, nullptr) != 0, "install print callback");
+    Result result(Call(instance.get(), "Show", args.get()), &NcResultDestroy);
+    Check(NcSetLogHandler(nullptr, nullptr, nullptr) != 0, "clear print callback");
+    Status(result.get(), NC_COMPLETED, "call print");
+    const std::string text = "ab\xEF\xBF\xBD" "cd";
+    Check(lines == std::vector<std::string>{text, "=" + text}, "print callback gets complete UTF-8 byte lengths");
+}
+
 void CollectionKeys()
 {
     Options options(NcOptionsCreate(), &NcOptionsDestroy);
@@ -797,7 +817,7 @@ void OwnershipPreflight()
 
 int main()
 {
-    try { CollectionKeys(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
+    try { PrintMessages(); CollectionKeys(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore Unity integration: %s\n", error.what()); return 1; }
     std::printf("NeoCore Unity integration: %d checks passed\n", checks); return 0;
 }

@@ -33,6 +33,10 @@ static void Descriptions()
     const auto keywords = Query("");
     for (const std::string name : {"is", "as", "out"})
         Check(Detail(keywords, name) == "NeoCore keyword", "keyword completion for " + name);
+    const auto print = Query("prin");
+    Check(print.candidates.size() == 1 && print.candidates.front().description &&
+        std::string(print.candidates.front().description).find("replaces the console newline") != std::string::npos,
+        "print completion explains the suffix");
     const auto builtin = Query("import math; math.ColorAR");
     Check(builtin.candidates.size() == 1 && builtin.candidates.front().description &&
         std::string(builtin.candidates.front().description).find('\n') != std::string::npos, "builtin line break");

@@ -251,6 +251,10 @@ left to right. The compiler rejects two non-string operands and struct, vector,
 collection, function or host object operands. Use `string(value)` explicitly when
 assigning a number, bool or enum to a string or passing it to a string parameter.
 
+Use `print("score " .. score)` for a complete line. In `print(score, " ")`
+the space replaces the console newline. A host receives each
+[`print` call](API.md#language-intrinsics) as one message.
+
 `print`, `string(value)` and `..` display floats with up to six significant
 digits and use `.` in every locale. For example, `"score " .. 1234567.0`
 produces `"score 1.23457e+06"`. For a whole-number score, keep it as an

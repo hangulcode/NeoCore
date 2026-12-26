@@ -10,7 +10,7 @@
 // 소유자 "array" 는 array 와 array32 가 함께 쓴다.
 
 // ---- 전역 ----
-NEOCORE_API("", "void print(scalar value, scalar secondValue?)", ApiCustom, &neo_libs::io_print, "Writes one or two scalar values to the host output.")
+NEOCORE_API("", "void print(scalar value, scalar suffix?)", ApiCustom, &neo_libs::io_print, "Prints a value. An optional suffix replaces the console newline and is appended without a separator.\nHost log handlers receive one message per call.")
 
 // ---- string ----
 NEOCORE_API("string", "int len()", ApiNone, &neo_libs::Str_len, "Counts Unicode code points, including embedded zeros.")

@@ -403,12 +403,20 @@ internal static class ManagedSmoke
         }
         using(var loaded=NeoCore.Unity.Program.LoadImage(NeoCore.Unity.Program.CompileImage("export int Value(){return 42;}","image.nc")))
         using(var instance=loaded.CreateInstance()) Require(instance.Call("Value").RequireCompleted().AsInt()==42,"typed image roundtrip");
-        string printed=null;
-        Diagnostics.SetLogSink(text=>printed=text,null);
-        using(var program=NeoCore.Unity.Program.Compile("print(42);","log.nc"))
-        using(var instance=program.CreateInstance()) instance.Run().RequireCompleted();
-        Require(printed!=null && printed.Contains("42"),"managed log sink");
-        Diagnostics.ClearLogSink();
+        var printed = new System.Collections.Generic.List<string>();
+        Diagnostics.SetLogSink(printed.Add, null);
+        try
+        {
+            using (var program = Program.Compile("print(42); export void Show(string text){ print(\"\"); print(text, \"!\"); }", "log.nc"))
+            using (var instance = program.CreateInstance())
+            {
+                instance.Run().RequireCompleted();
+                instance.Call("Show", Scalar.String("ab\0cd")).RequireCompleted();
+            }
+            Require(printed.Count == 3 && printed[0] == "42" && printed[1] == "" && printed[2] == "ab\uFFFDcd!",
+                "managed log messages include empty output and text after NUL");
+        }
+        finally { Diagnostics.ClearLogSink(); }
     }
 
     private static void CheckHostEvents()
