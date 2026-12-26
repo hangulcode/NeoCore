@@ -558,9 +558,9 @@ reserved. For example, `isReady`, `alias` and `output` remain valid.
 A struct cannot be named `coroutine`
 because it introduces a coroutine type. A variable or function can be declared
 with it when the `coroutine` module is not imported, and the name can then be
-read, assigned and called. A member access such as `coroutine.x` always refers
-to the module, so it reports `coroutine must be imported before use` even when
-a variable has that name.
+read, assigned and called. With a variable named `coroutine` in scope,
+`coroutine.x` accesses that variable's member. Without a matching declaration,
+access to the module requires `import coroutine;`.
 
 ```cpp
 int count = 0;
@@ -1284,7 +1284,7 @@ vector copy is independent; mutating it does not implicitly call a host setter.
 `array<T>` uses the existing native array storage with a fixed element type.
 Supported elements are `int`, `float`, `bool`, enums, `Vector2`, `Vector3`, `Vector4`
 and `Quaternion`. Integers and enums use int64, floats use binary64 and vectors
-retain float32 components. Array variables require an initializer.
+retain float32 components. An array variable without an initializer starts as `null`.
 
 ```cpp
 array<int> counts = array<int>();
@@ -1609,6 +1609,12 @@ frames can appear in debug stacks. This is not a replacement of the complete
 backend function representation or public host callback API.
 
 ## Strings, time, HTTP, and coroutines
+
+Single and double quotes both delimit strings. For example, `'say "hi"'`
+and `"say \"hi\""` have the same value. Both forms accept `\'`, `\"`, `\\`,
+`\n`, `\r`, `\t` and `\uXXXX`. Use a surrogate pair for a code point beyond
+U+FFFF. A raw newline or a NUL escape is invalid. Other escape sequences
+keep the backslash and the following character.
 
 String concatenation with `..` requires at least one `string` operand. The other
 operand may be `string`, `int`, `float`, `bool` or an enum. Scalars use the same formatting
