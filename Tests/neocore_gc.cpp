@@ -766,6 +766,135 @@ void ReadDuringPass()
     Check(Lists(vm) == before, "late external drop keeps a ticket");
 }
 
+// GC가 원래 간선을 센 뒤 다른 곳에 목록을 옮긴다. 참조 수가 우연히 이전 집계와
+// 같아져도 새 소유자의 목록을 회수하면 안 된다. 세 가지 저장소가 같은 해제 경로를 쓴다.
+void MoveDuringPass()
+{
+    const std::string common = R"NC(
+        struct Row { int id; list<Row> kids; };
+        struct Box { list<Row> kids; };
+        Box saved = Box(null);
+        bool Intact() {
+            return saved.kids.len() == 2048 && saved.kids[0].id == 0 && saved.kids[2047].id == 2047;
+        }
+    )NC";
+    const char* cases[] = {
+        R"NC(
+            export bool Move() {
+                list<Box> boxes = [Box([])];
+                for (int i in 0,2048) boxes[0].kids.append(Row(i,null));
+                sleep(0);
+                saved.kids = boxes[0].kids;
+                boxes[0].kids = null;
+                sleep(0);
+                return Intact();
+            }
+        )NC",
+        R"NC(
+            int Count(list<list<Row>> rows) { return rows.len(); }
+            export bool Move() {
+                list<list<Row>> holder = [[]];
+                int n = Count(holder);
+                for (int i in 0,2048) holder[0].append(Row(i,null));
+                sleep(0);
+                saved.kids = holder[0];
+                holder[0] = null;
+                sleep(0);
+                return n == 1 && Intact();
+            }
+        )NC",
+        R"NC(
+            fn()->void Make() {
+                list<Row> rows = [];
+                for (int i in 0,2048) rows.append(Row(i,null));
+                return fn()->void { saved.kids = rows; rows = null; };
+            }
+            void Borrow(fn()->void move) {}
+            export bool Move() {
+                fn()->void move = Make();
+                Borrow(move);
+                sleep(0);
+                move();
+                sleep(0);
+                return Intact();
+            }
+        )NC"
+    };
+    for (const auto script : cases) {
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile(common + script, error);
+        Check(!!program, error.message.c_str());
+        Check(program->Run().ok(), "initialize saved list owner");
+        program->CollectGarbage(true);
+        Check(program->Call("Move").suspended(), "pause before changing a counted edge");
+        program->CollectGarbage();
+        const auto before = program->GetCollectionStats();
+        Check(before.inProgress, "pause while walking the old owner");
+        Check(program->Resume().suspended(), "move the list and release its previous edge");
+        for (int i = 0; i < 64 && program->GetCollectionStats().HasPendingWork(); ++i)
+            program->CollectGarbageForFrame();
+        const auto after = program->GetCollectionStats();
+        const auto result = program->Resume();
+        Check(result.ok() && result.value.asBool(), "a moved list must keep its live rows");
+        Check(after.restarts > before.restarts && !after.HasPendingWork(), "discard stale edges and finish");
+    }
+}
+
+// 매번 같은 간선을 바꿔도 작업량을 늘려 일반 탐색을 끝내야 한다.
+// 다른 순환까지 계속 쌓이면 안전 지점에서 긴급 회수가 그 잔량을 비운다.
+void RepeatedEdgeChanges()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(R"NC(
+        struct Row { int id; list<Row> kids; };
+        struct Box { list<Row> kids; };
+        fn()->int Build() {
+            list<Box> boxes = [Box([]), Box([])];
+            for (int i in 0,2048) {
+                boxes[0].kids.append(Row(i,null));
+                boxes[1].kids.append(Row(i,null));
+            }
+            return fn()->int {
+                list<Row> tmp = boxes[0].kids;
+                boxes[0].kids = boxes[1].kids;
+                boxes[1].kids = tmp;
+                return boxes[0].kids.len() + boxes[1].kids.len();
+            };
+        }
+        fn()->int swap = Build();
+        void Drop() {
+            list<fn()->int> items = [];
+            items.append(fn()->int { return items.len(); });
+        }
+        export int Frame(int n) {
+            for (int i in 0,n) Drop();
+            return swap();
+        }
+    )NC", error);
+    Check(!!program, error.message.c_str());
+    for (bool growing : {false, true}) {
+        auto instance = program->CreateInstance(error);
+        Check(instance && instance->Run().ok(), "initialize changing graph");
+        program->CollectGarbage(true);
+        const auto start = program->GetCollectionStats();
+        const auto live = program->GetObjectStats().closures.Outstanding();
+        bool finished = false;
+        for (int i = 0; i < 32; ++i) {
+            const int n = growing ? 100 : (i == 0 ? 1 : 0);
+            const auto result = instance->Call("Frame", {NeoCore::Scalar::Int(n)});
+            Check(result.ok() && result.value.asInt() == 4096, "swaps preserve both lists");
+            program->CollectGarbageForFrame();
+            const auto stats = program->GetCollectionStats();
+            if (!stats.inProgress && stats.unreachable > start.unreachable &&
+                program->GetObjectStats().closures.Outstanding() == live) finished = true;
+        }
+        const auto end = program->GetCollectionStats();
+        Check(end.restarts > start.restarts && finished, "repeated changes must not starve unrelated cycles");
+        Check((end.emergencyCollections > start.emergencyCollections) == growing,
+            "only sustained pressure needs emergency collection");
+    }
+}
+
 void ChangedGraph()
 {
     // 작은 예산으로 시작해 참조 감소와 새 외부 소유권이 서로 다른 호출에 생기게 한다.
@@ -2243,6 +2372,8 @@ int main()
     DeferredCoroutineFrames();
     FailedContinuation();
     ReadDuringPass();
+    MoveDuringPass();
+    RepeatedEdgeChanges();
     ChangedGraph();
     ClosureSlices();
     DeferredOrder();

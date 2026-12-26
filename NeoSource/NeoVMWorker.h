@@ -435,6 +435,8 @@ private:
         }
         source->_int = 0;
     }
+    template <VAR_TYPE Type, typename Container>
+    void ReleaseStorageContainer(CNeoVM* vm, Container* pointer, const VarInfo* value);
     template <VAR_TYPE Type> void ReleaseKnownStorage(CNeoVM* vm, VarInfo* value);
     template <VAR_TYPE Type> void CopyKnownStorage(CNeoVM* vm, VarInfo* target, const VarInfo* source);
 	void    UnwindActiveClosures();                    // return을 거치지 않는 error/cancel 정리

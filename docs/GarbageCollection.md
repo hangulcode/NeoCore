@@ -321,14 +321,19 @@ inspect the necessary values.
 4. Between calls, graph entries are borrowed. Before a visited object loses a
    potentially counted internal edge or its storage can return to a pool, the
    collector cancels the scan, clears marks and restores selected candidates.
-   A worker slot is external to a paused scan. Releasing an alias from that
-   slot leaves the counted edges intact. Other positive decrements are also
-   safe when no incoming edge has been counted for that object. A black object
-   losing its last external owner retains a ticket for another pass.
-   A changed version on
-   a partially scanned container invalidates the slot index after a rehash
-   or reorder. Reference counts are read again before committing the white
-   group. The same recovery path handles failed work-list growth.
+   Only a slot in the worker's globals or current execution stack qualifies
+   for the external-alias shortcut. The same instructions also write record
+   fields, list elements, closure captures and shared cells. These slots can
+   hold edges that the scan already counted. Moving a list to a different
+   owner can leave its reference count unchanged while removing such an
+   edge. The scan must discard the old count before classifying the list.
+   A decrement that leaves a positive reference count is also safe when no
+   incoming edge has been counted for that object. A black object losing
+   its last external owner retains a ticket for another pass.
+   A changed version on a partially scanned container invalidates the slot
+   index after a rehash or reorder. The collector checks reference counts
+   again before committing the white group. The same recovery path handles
+   failed work-list growth.
 5. The final check and acquisition of one temporary reference per unreachable
    object happen together. From this point the group is committed. The
    collector clears outgoing edges in slices while every member is pinned.
@@ -595,6 +600,14 @@ edge or detaching the object cancels the pass before reuse. A changed structural
 version invalidates a partially scanned container. The collector counts incoming
 edges and rechecks real counts before committing the white group. A new external
 owner can therefore keep it alive. Frequent mutation can cause restarts.
+
+If the script changes a counted edge on each frame, each unfinished walk
+has already increased the next traversal allowance. Cancelling the walk
+restores its candidates and keeps that larger allowance. This lets a
+fixed graph eventually fit in one call, which can make that call more
+expensive. Restarts alone do not trigger an [emergency collection](#emergency-collection).
+Continued growth of allocations and the same overloaded queue can still
+trigger an unlimited pass at the next safe return to the host.
 `CollectGarbage(true)` completes all pending work without a budget.
 
 For precise queue state use `GetCollectionStats().HasPendingWork()`.

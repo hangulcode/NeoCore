@@ -1003,17 +1003,28 @@ void CNeoVMWorker::CopyByPolicy(VarInfo* target, const VarInfo* source, StorageP
 
 // 태그 있는 경계 값은 GC 큐에 넣을 때만 만든다. 일반 참조 증감은 고정 타입 포인터로 끝낸다.
 template <VAR_TYPE Type, typename Container>
-static NEOS_FORCEINLINE void ReleaseStorageContainer(CNeoVM* vm, Container* pointer, const VarInfo* value)
+NEOS_FORCEINLINE void CNeoVMWorker::ReleaseStorageContainer(CNeoVM* vm, Container* pointer, const VarInfo* value)
 {
-    if (pointer == nullptr) return;
+    if (!pointer) return;
+    const bool global = IsGlobalSlot(value);
+    if (global) AdjustGlobalOwner(value, PolicyOfType(Type), -1);
     if (--pointer->_refCount <= 0) vm->QueueContainerForDestroy(BoundaryFromSlot(value, Type));
-    else if (pointer->_cycleState._mayContainContainerChild) vm->QueueContainerForCycleCheck(BoundaryFromSlot(value, Type), CNeoVM::ReleaseSource::WorkerSlot);
+    else if (pointer->_cycleState._mayContainContainerChild)
+    {
+        // 같은 복사 경로가 구조체 필드, 목록 원소, 캡처와 공유 셀도 덮어쓴다.
+        // 분할 탐색이 센 간선을 유지해도 되는 것은 전역과 현재 실행 스택의 슬롯뿐이다.
+        // 스택은 확장되거나 코루틴 전환으로 바뀔 수 있으므로 현재 범위를 사용한다.
+        const bool stack = m_pVarStackData &&
+            reinterpret_cast<std::uintptr_t>(value) - reinterpret_cast<std::uintptr_t>(m_pVarStackData)
+                < static_cast<size_t>(m_iVarStackSize) * sizeof(VarInfo);
+        const auto from = global || stack ? CNeoVM::ReleaseSource::WorkerSlot : CNeoVM::ReleaseSource::Unknown;
+        vm->QueueContainerForCycleCheck(BoundaryFromSlot(value, Type), from);
+    }
 }
 
 template <VAR_TYPE Type>
 NEOS_FORCEINLINE void CNeoVMWorker::ReleaseKnownStorage(CNeoVM* vm, VarInfo* value)
 {
-    if (Type >= VAR_MAP && IsGlobalSlot(value)) AdjustGlobalOwner(value, PolicyOfType(Type), -1);
     // Type은 템플릿 상수다. Release 빌드에서는 해당 타입의 해제 코드만 남는다.
     switch (Type)
     {
