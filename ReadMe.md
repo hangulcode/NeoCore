@@ -1,9 +1,12 @@
 # NeoCore — statically typed scripting
 
 NeoCore is an independent scripting-language project derived from
-[NeoScript](https://github.com/hangulcode/NeoScript). It keeps the NeoScript VM as
-its execution backend while adding explicit variable types, C-style function
-declarations, and compile-time checking. The static language is under active development.
+[NeoScript](https://github.com/hangulcode/NeoScript). It includes its own VM derived
+from NeoScript and adds explicit variable types, C-style function declarations,
+and compile-time checking. The static language is under active development.
+
+**Using NeoCore and NeoScript in the same process is unsupported.**
+See the [host integration rules](docs/Embedding.md#embedding-neocore).
 
 **NeoCore source files use `.nc`.** Dynamic `.ns` samples and regression fixtures
 remain in the separate NeoScript repository. NeoCore's editor protocols compile
@@ -148,8 +151,7 @@ Build\Windows\bin\x64\Release\neocore.exe --file Samples\neocore\scripts\fibonac
 ```
 
 [`Windows/NeoCore.vcxproj`](Windows/NeoCore.vcxproj) builds the frontend and backend
-into one static library. Include `NeoCore.h` and do not also link the inherited
-`NeoScript` library. The console is
+into one static library. Include `NeoCore.h` in the host. The console is
 `Build/Windows/bin/<platform>/<configuration>/neocore.exe` (`Win32` for x86).
 
 | Configuration | Library under `Build/Windows/lib` | CRT |

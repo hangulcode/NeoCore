@@ -12,6 +12,16 @@ build includes regression tests by default. To omit them in an embedded
 build, set `NEOCORE_BUILD_TESTS` to `OFF` before `add_subdirectory(NeoCore)`.
 Use UTF-8 for both source and execution character sets (`/utf-8` on MSVC).
 
+**Choose either NeoCore or NeoScript for each host process.** NeoCore ships
+its own backend. When migrating a host, exclude the separate NeoScript headers,
+sources, libraries and plugins from the NeoCore build. Use the public
+`NeoCore.h` header. The `NeoScript.h` file in this repository is internal.
+
+The two backends use overlapping C++ names for incompatible types and functions.
+Mixing them can cause redefinition errors, duplicate symbols or calls into the
+wrong runtime even when linking succeeds. Changing link order does not make
+the combination safe.
+
 Hosts can link their own yyjson and PCRE2 alongside NeoCore in either order.
 NeoCore prefixes the external symbols of its bundled copies with `neocore_`,
 including the internal PCRE2 tables. This keeps the bundled decimal rounding
