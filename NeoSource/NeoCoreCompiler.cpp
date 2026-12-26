@@ -3807,7 +3807,7 @@ private:
         expression.receiverArgument = true;
         const TypeDesc& type = types_.Get(receiver.type);
         if (type.kind == TypeKind::Map && member.op == "get")
-            Fail(member.token, "map.get was removed; use map[key] and contains(key)");
+            Fail(member.token, "map.get was removed; use try_get(key, out value) for optional reads or map[key] for an existing key");
         if (type.kind == TypeKind::Struct)
         {
             const StructField* field = types_.FindStructField(receiver.type, member.op, &member.fieldIndex);

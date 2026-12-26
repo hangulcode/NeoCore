@@ -93,9 +93,8 @@ uses `CollectGarbage()` and reads `GetCollectionStats().lastTrimmedBytes` after
 each call. The manual mode times the combined call and includes allocation
 loads and a hold-time wait. `--bench-check` exercises the same nine workload sources with
 small inputs and checks their results without measuring performance. The typed map
-workloads use `get(key, 0)` for reads that may miss. This preserves their
-calculations and expected checksums, but their typed instructions differ from the
-inherited dynamic bytecode.
+workloads read existing keys with `m[key]`. For an optional read, test the
+result of `m.try_get(key, out value)` and supply a fallback if it returns false.
 
 `--pooltrim-check` uses smaller allocations and a short hold-time wait to check
 forced, delayed, and incremental reclamation. It also drains a detached
