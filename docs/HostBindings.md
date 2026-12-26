@@ -255,6 +255,10 @@ struct and field, for example `Settings.weight`.
 
 ## Typed event registration
 
+A function variable passed to event registration can hold `null`. Check
+`callback.kind()` before storing the value. Calling a null value through
+`Instance::Call` fails with `callback is null`.
+
 Use `HostSchema::AddEvent(owner, eventName, callbackType, registrationMethod)` to
 declare an event whose callback is a function type; a script cannot register a `null` literal. The final argument
 defaults to `"AddEvent"`. Each event returns its own binding ID; connect that ID

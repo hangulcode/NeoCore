@@ -288,6 +288,8 @@ void RuntimeContracts(bool debug)
     Completed(first->Run(), "register first instance events");
     Completed(second->Run(), "register second instance events");
     Check(host.events.size() == 8, "two instances keep separate event registrations");
+    const Result nullEvent = first->Call(Scalar::Null(), {Scalar::Int(1)});
+    Check(!nullEvent.ok() && nullEvent.error.message == "callback is null", "a missing callback has no program mismatch");
     Integer(first->Call("Total"), 0, "registering does not invoke callback during initialization");
     const std::uint64_t firstId = first->Id(), secondId = second->Id();
     const Event update = host.Find(firstId, "OnUpdate");

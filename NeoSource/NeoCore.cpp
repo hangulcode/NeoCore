@@ -1231,6 +1231,8 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     StaticFunctionSignature callable;
     if (function)
     {
+        if (function->kind() == Scalar::Kind::Null)
+            return Failure("callback is null", impl_->sourceName);
         if(function->kind()!=Scalar::Kind::Function || !function->bound_ ||
             function->bound_->runtime!=impl_->runtime || function->bound_->lifetime.get()!=impl_->module.get())
             return Failure("callback does not belong to this program",impl_->sourceName);
