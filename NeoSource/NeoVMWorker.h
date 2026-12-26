@@ -400,6 +400,7 @@ private:
         if (fun._releaseFirst < fun._releaseCount) ReleaseFrameOwned(fun, base);
     }
     void ReleaseFrameOwned(const SFunctionTable& fun, int base);
+    bool ReleaseCopiedCoroutine(const CallStoragePlan& plan, VarInfo* argument);
     // 창 슬롯을 계획의 정책으로 놓는다. 네이티브 호출이 끝난 뒤와 코루틴 복귀가 쓴다.
     // 계획의 keepMask 가 선 슬롯(Out 인자)은 놓지 않는다. 호출 뒤의 MOV 가 가져간다.
     void ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* window, bool includeResult);

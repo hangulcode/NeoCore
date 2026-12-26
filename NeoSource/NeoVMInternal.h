@@ -1504,6 +1504,8 @@ private:
 	ClosureInfo* _sCycleClosureTail = nullptr;
 	size_t _cycleCandidateCount = 0;
 	int _cycleQueueRoundRobin = 0;
+	bool _preferNativeRoots = false;
+	bool _preferAsyncRoot = false;
 	// 후보 루트, graph node, black work, white set을 구간별로 재사용한다.
 	// 워밍업 뒤에는 CollectCycles가 그래프용 힙을 새로 할당하지 않는다.
 	std::vector<BoundaryValue> _cycleWorkList;
@@ -1658,11 +1660,12 @@ public:
 		p->_cycleState._mayContainContainerChild = false;
 		CancelCycleCandidate(type, p);
 	}
-	bool PopCycleCandidate(VAR_TYPE& type, void*& object, bool stopAtNative = false);
+	enum class CycleRoots { Ordinary, Native, All };
+	bool PopCycleCandidate(VAR_TYPE& type, void*& object, CycleRoots roots);
 	void ClearCycleCandidates();
 	template<typename Visitor>
 	void VisitCycleContainerChildren(BoundaryValue source, size_t& work, Visitor visitor);
-	int CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work);
+	int CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, CycleRoots roots);
 
 	AsyncInfo* AsyncAlloc();
 	void FreeAsync(ValueRef d);

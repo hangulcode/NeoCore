@@ -1008,6 +1008,141 @@ void SweepLifetime()
     Check(!NeoCore::GetAllocationStats().lists, "shutdown while paused");
 }
 
+void CoroutineCallOwners()
+{
+    for (bool debug : {false, true}) {
+        NeoCore::Error error;
+        auto runtime = NeoCore::Runtime::Create(error);
+        Check(runtime && error.ok(), "coroutine ownership runtime");
+        auto program = runtime->Compile(R"NC(
+            import coroutine;
+            struct Unit { int id; list<int> items; };
+            list<Unit> world = [];
+            for (int i in 0,2048) world.append(Unit(i,[i]));
+            int count = 0;
+            void Work() {
+                list<Unit> w = world;
+                while (true) { count += w.len(); yield; }
+            }
+            coroutine<fn()->void> job = coroutine.create(Work);
+            coroutine.resume(job);
+            export int Step() { coroutine.resume(job); return count; }
+            export bool State() { return coroutine.status(job) == "suspended"; }
+
+            void LocalWork(int value) { while (true) { count += value; yield; } }
+            export int Local() {
+                coroutine<fn(int)->void> task = coroutine.create(LocalWork);
+                coroutine.resume(task, 3);
+                sleep(0);
+                coroutine.resume(task, 3);
+                sleep(0);
+                return count;
+            }
+            coroutine<fn()->void> owner = null;
+            void ChangeOwner() {
+                coroutine<fn()->void> self = owner;
+                owner = null;
+                sleep(0);
+                yield;
+                coroutine.close(self);
+            }
+            export void Start() { owner = coroutine.create(ChangeOwner); coroutine.resume(owner); }
+        )NC", error, "owners.nc", debug);
+        Check(program && program->Run().ok(), "create retained world");
+        runtime->CollectGarbage(true);
+        const auto live = NeoCore::GetAllocationStats();
+        const auto before = runtime->GetCollectionStats();
+        for (int i = 0; i < 8; ++i) {
+            const auto state = program->Call("State");
+            Check(state.ok() && state.value.asBool(), "suspended task status");
+            runtime->CollectGarbage();
+            const auto step = program->Call("Step");
+            Check(step.ok() && step.value.asInt() == (i + 2) * 2048, "suspended task keeps its list");
+            runtime->CollectGarbage();
+        }
+        const auto after = runtime->GetCollectionStats();
+        Check(after.objects == before.objects && after.slots == before.slots && !after.HasPendingWork(),
+            "temporary resume and status references do not rescan a retained graph");
+
+        Check(program->Call("Local").suspended(), "keep a local task across suspension");
+        runtime->CollectGarbage(true);
+        const auto local = runtime->GetCollectionStats();
+        Check(program->Resume().suspended(), "resume from a local with an extra argument");
+        runtime->CollectGarbageForFrame(0);
+        Check(runtime->GetCollectionStats().objects == local.objects, "local task keeps its caller reference");
+        const auto result = program->Resume();
+        Check(result.ok() && result.value.asInt() == 9 * 2048 + 6, "local task returned");
+        Check(NeoCore::GetAllocationStats().coroutines == live.coroutines, "local owner released");
+
+        // 실행 도중 원본 전역을 지운다. 수면 중 후보를 소진해도 yield 후 자기 순환을 다시 찾아야 한다.
+        Check(program->Call("Start").suspended(), "drop original owner before returning to caller");
+        runtime->CollectGarbage(true);
+        Check(NeoCore::GetAllocationStats().coroutines == live.coroutines + 1, "running coroutine remains pinned");
+        Check(program->Resume().ok(), "yield back to caller with changed source");
+        runtime->CollectGarbage();
+        Check(NeoCore::GetAllocationStats().coroutines == live.coroutines, "collect self cycle after owner change");
+    }
+}
+
+void MixedRootProgress()
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(runtime && error.ok(), "mixed root runtime");
+    auto program = runtime->Compile(R"NC(
+        import coroutine;
+        coroutine<fn()->void> current = null;
+        void Hold() {
+            coroutine<fn()->void> self = current;
+            yield;
+            coroutine.close(self);
+        }
+        void Make() {
+            list<fn()->int> items = [];
+            items.append(fn()->int { return items.len(); });
+            current = coroutine.create(Hold);
+            coroutine.resume(current);
+            current = null;
+        }
+        export void Frame() { for (int i in 0,10) Make(); }
+    )NC", error);
+    Check(program && program->Run().ok(), "prepare mixed cyclic roots");
+    runtime->CollectGarbage(true);
+    const auto baseline = NeoCore::GetAllocationStats();
+    for (int i = 0; i < 500; ++i) {
+        Check(program->Call("Frame").ok(), "create coroutine and closure cycles");
+        runtime->CollectGarbage();
+    }
+    const auto live = NeoCore::GetAllocationStats();
+    Check(live.closures - baseline.closures < 1200 && live.coroutines - baseline.coroutines < 1200 &&
+        runtime->GetCollectionStats().pendingCandidates < 2400, "both root queues make sustained progress");
+    for (int i = 0; i < 300 && runtime->GetCollectionStats().HasPendingWork(); ++i) runtime->CollectGarbage();
+    const auto drained = NeoCore::GetAllocationStats();
+    Check(!runtime->GetCollectionStats().HasPendingWork() && drained.closures == baseline.closures &&
+        drained.coroutines == baseline.coroutines && drained.lists == baseline.lists, "drain both queues without force");
+}
+
+void AsyncRootProgress()
+{
+    CNeoVM vm;
+    for (int i = 0; i < 32; ++i) {
+        auto list = List(vm);
+        Check(list._lst->InsertLast(&list), "list self cycle beside requests");
+        vm.Var_Release(&list);
+        BoundaryValue request(VAR_ASYNC);
+        request._async = vm.AsyncAlloc();
+        ++request._async->_refCount;
+        request._async->_cycleState._mayContainContainerChild = true;
+        vm.Move(&request._async->_LockReferance, &request);
+        vm.Var_Release(&request);
+    }
+    // 요청이 대기 중이어도 일반 후보를 충분히 뽑고, 작은 요청 여러 개도 한 번에 회수한다.
+    Check(vm.GetCollectionStats().pendingCandidates == 64, "queue lists and requests");
+    for (int i = 0; i < 4; ++i) vm.CollectCycles();
+    Check(vm.GetCollectionStats().unreachable == 64 && !vm.GetCollectionStats().HasPendingWork(),
+        "collect full batches of both list and request cycles");
+}
+
 void NativeIsolation()
 {
     NeoCore::Error error;
@@ -1022,6 +1157,8 @@ void NativeIsolation()
         int count = Count(live);
         void Work() { yield; }
         coroutine<fn()->void> job = coroutine.create(Work);
+        coroutine<fn()->void> alias = job;
+        alias = null;
         coroutine.resume(job);
     )NC", error);
     Check(program && program->Run().ok(), "list with unrelated coroutine");
@@ -1458,6 +1595,9 @@ int main()
     SharedRecordRelease();
     Deferred();
     SweepLifetime();
+    CoroutineCallOwners();
+    MixedRootProgress();
+    AsyncRootProgress();
     NativeIsolation();
     DefaultSlices();
     Slices();

@@ -1647,10 +1647,14 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 	case VAR_COROUTINE:
 	{
 		CoroutineInfo* coroutine = source._cor;
-		_collectionStats.slots += 2 + coroutine->m_sClosureCallStack.size();
+		// 네이티브 그래프는 끝까지 읽되 다음 루트를 고를 때 이 슬롯도 예산에 반영한다.
+		const size_t slots = 2 + coroutine->m_sClosureCallStack.size();
+		_collectionStats.slots += slots;
+		work -= slots;
 		ForEachContextFrameSlot(coroutine, [&](VarInfo* slot, StoragePolicy policy)
 		{
 			++_collectionStats.slots;
+			--work;
 			BoundaryValue value(ValueRef(slot, OwnedStorageType(policy)));
 			if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		});
@@ -1677,6 +1681,7 @@ void CNeoVM::VisitCycleContainerChildren(BoundaryValue source, size_t& work, Vis
 	case VAR_ASYNC:
 	{
 		_collectionStats.slots += 2;
+		work -= 2;
 		BoundaryValue value = source._async->_LockReferance;
 		if (value.IsContainerType()) visitor(value.GetType(), GetContainerObject(value));
 		value = source._async->_callback;
@@ -1774,51 +1779,52 @@ void CNeoVM::CancelCycleCandidate(VAR_TYPE type, void* object)
 		--_cycleCandidateCount;
 }
 
-bool CNeoVM::PopCycleCandidate(VAR_TYPE& type, void*& object, bool stopAtNative)
+bool CNeoVM::PopCycleCandidate(VAR_TYPE& type, void*& object, CycleRoots roots)
 {
-	if (_cycleCandidateCount == 0)
-		return false;
+	if (!_cycleCandidateCount) return false;
 
-	for (int checked = 0; checked < 7; ++checked)
+	// 일반 후보를 모으다가 코루틴이나 요청 때문에 중단하지 않는다. 두 그룹의
+	// 순서를 따로 기억해야 작업량이 한 단위여도 특정 타입이 계속 밀리지 않는다.
+	if (roots != CycleRoots::Native)
 	{
-		const int queueIndex = _cycleQueueRoundRobin;
-		// 일반 후보가 이미 있으면 다음 호출이 이 네이티브 후보부터 시작하도록 둔다.
-		if (stopAtNative && ((queueIndex == 3 && _sCycleCoroutineHead) ||
-			(queueIndex == 5 && _sCycleAsyncHead))) return false;
-		_cycleQueueRoundRobin = (_cycleQueueRoundRobin + 1) % 7;
-		switch (queueIndex)
+		for (int checked = 0; checked < 5; ++checked)
 		{
-		case 0:
-			if (MapInfo* p = CycleList_PopFront(_sCycleMapHead, _sCycleMapTail)) { type = VAR_MAP; object = p; --_cycleCandidateCount; return true; }
-			break;
-		case 1:
-			if (ListInfo* p = CycleList_PopFront(_sCycleListHead, _sCycleListTail)) { type = VAR_LIST; object = p; --_cycleCandidateCount; return true; }
-			break;
-		case 2:
-			if (SetInfo* p = CycleList_PopFront(_sCycleSetHead, _sCycleSetTail)) { type = VAR_SET; object = p; --_cycleCandidateCount; return true; }
-			break;
-		case 3:
-			if (CoroutineInfo* p = CycleList_PopFront(_sCycleCoroutineHead, _sCycleCoroutineTail)) { type = VAR_COROUTINE; object = p; --_cycleCandidateCount; return true; }
-			break;
-		case 4:
-			if (CNeoVMWorker* p = CycleList_PopFront(_sCycleModuleHead, _sCycleModuleTail)) { type = VAR_MODULE; object = p; --_cycleCandidateCount; return true; }
-			break;
-		case 5:
-			if (AsyncInfo* p = CycleList_PopFront(_sCycleAsyncHead, _sCycleAsyncTail)) { type = VAR_ASYNC; object = p; --_cycleCandidateCount; return true; }
-			break;
-		case 6:
-			if (ClosureInfo* p = CycleList_PopFront(_sCycleClosureHead, _sCycleClosureTail)) { type = VAR_CLOSURE; object = p; --_cycleCandidateCount; return true; }
-			break;
+			const int queue = _cycleQueueRoundRobin;
+			_cycleQueueRoundRobin = (queue + 1) % 5;
+			switch (queue)
+			{
+			case 0: type = VAR_MAP; object = CycleList_PopFront(_sCycleMapHead, _sCycleMapTail); break;
+			case 1: type = VAR_LIST; object = CycleList_PopFront(_sCycleListHead, _sCycleListTail); break;
+			case 2: type = VAR_SET; object = CycleList_PopFront(_sCycleSetHead, _sCycleSetTail); break;
+			case 3: type = VAR_MODULE; object = CycleList_PopFront(_sCycleModuleHead, _sCycleModuleTail); break;
+			case 4: type = VAR_CLOSURE; object = CycleList_PopFront(_sCycleClosureHead, _sCycleClosureTail); break;
+			}
+			if (object) { --_cycleCandidateCount; return true; }
 		}
 	}
-	return false;
+	if (roots == CycleRoots::Ordinary) return false;
+	if (_sCycleCoroutineHead && (!_preferAsyncRoot || !_sCycleAsyncHead))
+	{
+		type = VAR_COROUTINE;
+		object = CycleList_PopFront(_sCycleCoroutineHead, _sCycleCoroutineTail);
+		_preferAsyncRoot = true;
+	}
+	else if (_sCycleAsyncHead)
+	{
+		type = VAR_ASYNC;
+		object = CycleList_PopFront(_sCycleAsyncHead, _sCycleAsyncTail);
+		_preferAsyncRoot = false;
+	}
+	else return false;
+	--_cycleCandidateCount;
+	return true;
 }
 
 void CNeoVM::ClearCycleCandidates()
 {
 	VAR_TYPE type = VAR_NONE;
 	void* object = nullptr;
-	while (PopCycleCandidate(type, object))
+	while (PopCycleCandidate(type, object, CycleRoots::All))
 	{
 	}
 }
@@ -1851,7 +1857,7 @@ static u32 TraversalVersion(const BoundaryValue& value)
 	}
 }
 
-int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
+int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, CycleRoots roots)
 {
 	// 버킷 재배치나 정렬로 중단 지점이 무효화되면 처음부터 다시 센다.
 	if (_pass.entered && TraversalVersion(_cycleWorkList[_pass.cursor]) != _pass.version)
@@ -1900,7 +1906,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 	};
 
 	// 분할 탐색은 네이티브 객체에서 멈춘다. 그 객체가 루트인 탐색만 동기 실행한다.
-	bool sliced = work != SIZE_MAX;
+	const bool sliced = roots == CycleRoots::Ordinary;
 	int processed = 0;
 	size_t touchedCount = 0, whiteBegin = 0, whiteEnd = 0;
 	BoundaryValue popped;
@@ -1914,13 +1920,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work)
 			{
 				VAR_TYPE type = VAR_NONE;
 				void* object = nullptr;
-				if (!PopCycleCandidate(type, object, sliced && _pass.roots != 0)) break;
-				if (sliced && (type == VAR_COROUTINE || type == VAR_ASYNC))
-				{
-					work = SIZE_MAX;
-					sliced = false;
-					rootBudget = 1;
-				}
+				if (!PopCycleCandidate(type, object, roots)) break;
 				popped = MakeContainerVar(type, object);
 				markGray(type, object);
 				popped.ClearType();
@@ -2404,7 +2404,28 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 			_preferGraph = false;
 			const size_t total = _cycleCandidateCount;
 			const size_t budget = force ? total : std::max<size_t>(16, (total + 49) / 50);
-			const int processed = CollectUnreachableCycleCandidates(budget, work);
+			int processed = 0;
+			const bool ordinary = _sCycleMapHead || _sCycleListHead || _sCycleSetHead || _sCycleModuleHead || _sCycleClosureHead;
+			if (force)
+				processed = CollectUnreachableCycleCandidates(budget, work, CycleRoots::All);
+			else if (_pass.phase == CyclePass::Idle && (_sCycleCoroutineHead || _sCycleAsyncHead) &&
+				(_preferNativeRoots || !ordinary))
+			{
+				_preferNativeRoots = false;
+				// 네이티브 그래프 하나는 중간에 멈출 수 없다. 끝난 뒤 사용량을 빼고,
+				// 남은 예산이 있을 때만 다음 후보를 시작해 큰 그래프 여러 개를 한꺼번에 걷지 않는다.
+				while (work && static_cast<size_t>(processed) < budget && (_sCycleCoroutineHead || _sCycleAsyncHead))
+				{
+					size_t remaining = SIZE_MAX;
+					processed += CollectUnreachableCycleCandidates(1, remaining, CycleRoots::Native);
+					work -= std::min(work, SIZE_MAX - remaining);
+				}
+			}
+			else
+			{
+				_preferNativeRoots = true;
+				processed = CollectUnreachableCycleCandidates(budget, work, CycleRoots::Ordinary);
+			}
 			_collectionStats.candidates += processed;
 			processedTotal += processed;
 		}

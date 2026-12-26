@@ -193,7 +193,15 @@ pages returned. The separately allocated stack buffers contribute to
 1. Each candidate is a link in its own type's queue. A decrease that leaves a
    positive reference count registers a possible cycle. Empty containers and
    objects that have never stored a container child skip registration.
+   A temporary copy passed to `coroutine.resume` or `coroutine.status` can
+   skip registration when the [caller still owns the same task](TypedStorage.md).
+   An existing ticket stays queued.
    The normal root limit is `max(16, ceil(pending / 50))`, capped by work left.
+   When both groups have candidates, new batches alternate between ordinary
+   containers and native roots (coroutines and asynchronous requests). Each
+   group rotates through its own queues. A pending request or coroutine
+   cannot cut short the selection of ordinary roots. A suspended pass or
+   sweep resumes before a new batch starts.
 2. Gray traversal counts incoming edges from the visited graph. It scans an
    object once and counts repeated references individually. For instance,
    two slots pointing at the same child count as two incoming edges.
@@ -244,10 +252,12 @@ of each unit.
 
 There is no strict millisecond ceiling. Final group validation, pinning and
 mark cleanup, invalidation and native cleanup can scale with the graph.
-During ordinary collection a coroutine or asynchronous root starts a separate
-synchronous pass. A sliced walk encountering a native child queues it as a
-root and treats references from that child as external. Its own pass follows
-the complete reachable graph, including any cycle crossing the boundary.
+During ordinary collection each native root starts a separate synchronous
+pass. Its traversal and sweep count against the work allowance. Another
+native root can start in the same batch only if both work and root slots
+remain. A sliced walk encountering a native child queues it as a root and
+treats references from that child as external. Its own pass follows the
+complete reachable graph, including any cycle crossing the boundary.
 Unrelated roots keep their ordinary budget. A large graph reachable from the
 native root can still cost a full synchronous walk. Allocation and
 reallocation of traversal storage can also cost more than ordinary visits.
@@ -597,6 +607,14 @@ slots. Timing only the first ordinary call gave 567.9 (531.4–582.0) before and
 32.6 (31.9–38.4) after. Offsets +48 and +32. This measures the distribution of
 work across frames. The tests also cover an asynchronous child reached from a
 list and subsequent forced collection of the child's cycle.
+
+The [GC regressions](../Tests/neocore_gc.cpp) check that repeated status
+queries and resumes of a suspended task retaining 2,048 rows visit no
+additional graph objects or slots. They also drop the original owner during
+execution and collect a self-cycle after the task yields. A mixed workload
+creates ten coroutine cycles and ten list/closure cycles per frame for
+500 frames, then drains both queues without forcing collection. A separate
+test drains 32 list cycles and 32 request cycles in four ordinary calls.
 
 ## Combined regression and benchmark results
 

@@ -309,8 +309,19 @@ execution reference per running or waiting script coroutine, independently of th
 waiting ancestor releases its window and removes the ancestor from the resume
 chain. The child retains its frame and returns to the nearest surviving caller.
 Yield and return release the execution reference after switching stacks.
+If the restored call window still owns that task, the execution reference
+can be dropped without adding a cycle candidate. When releasing the first
+argument of a native call such as `coroutine.resume` or `coroutine.status`,
+the VM checks for a direct, non-transferring copy from a caller slot outside
+the window. It reads that slot again in the restored frame. If the same
+task is still there, dropping the copy leaves its owner in place and adds
+no [cycle candidate](GarbageCollection.md#what-a-slice-does). Existing
+candidates remain queued. A changed source, an unproven copy or the loss
+of the original resume window uses the regular release path for that
+reference. No slot address is saved across a stack move or suspension.
 Cancellation and error unwinding release all such references after clearing
 the frames. A host suspension keeps those references across garbage collection.
+
 Async dispatch enters one `void(bool,string)` callback frame before assigning
 the response string to its owned argument slot. Returning from the callback
 resumes dispatch at the same stack depth. Each explicit wait retains its

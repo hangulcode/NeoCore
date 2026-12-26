@@ -879,6 +879,28 @@ void CNeoVMWorker::ReleaseContextFrames(CoroutineInfo* ctx)
 	ctx->m_sNativeFrames.clear();
 }
 
+// resume/status의 첫 인자가 호출자 슬롯의 단순 복사이고 그 슬롯이 아직 같은 코루틴을
+// 소유하면 호출 창의 사본만 사라진다. 실행 중 스택이 옮겨지거나 원본 전역이 바뀔 수
+// 있으므로 복귀한 프레임에서 다시 확인한다. 기존에 등록된 순환 후보는 취소하지 않는다.
+bool CNeoVMWorker::ReleaseCopiedCoroutine(const CallStoragePlan& plan, VarInfo* argument)
+{
+    const int count = static_cast<int>(plan.types.size()) - 1;
+    if (!argument->_cor || count < 1 || !m_pFunction || !_pCodeCurrent ||
+        CurrentOpIndex() - m_pFunction->_entryOp <= count ||
+        _pCodeCurrent[-1].op != NOP_NATIVECALL || _pCodeCurrent[-1].n2 != count) return false;
+    const SVMOperation& copy = _pCodeCurrent[-1 - count];
+    if (copy.op != NOP_MOV || (copy.argFlag & (NEOS_ARG_N1_LOCAL | NEOS_OP_MODIFIER)) != NEOS_ARG_N1_LOCAL ||
+        (copy.argFlag & NEOS_OP_SUB_MASK) != static_cast<unsigned>(StoragePolicy::Coroutine) ||
+        copy.n1 != argument - m_pVarStack_Pointer ||
+        ((copy.argFlag & NEOS_ARG_N2_LOCAL) && copy.n2 >= m_pFunction->frameCells) ||
+        GetVarRaw2(copy)->_cor != argument->_cor) return false;
+
+    assert(argument->_cor->_refCount >= 2);
+    --argument->_cor->_refCount;
+    argument->_int = 0;
+    return true;
+}
+
 void CNeoVMWorker::ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* window, bool includeResult)
 {
 	const u32 keepMask = plan.keepMask;
@@ -887,6 +909,7 @@ void CNeoVMWorker::ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* windo
 	{
 		if (keepMask != 0 && i >= 1 && i <= 32 && (keepMask & (1u << (i - 1)))) continue;
 		const StoragePolicy policy = static_cast<StoragePolicy>(plan.policies[i]);
+		if (policy == StoragePolicy::Coroutine && i == 1 && ReleaseCopiedCoroutine(plan, window + plan.cells[i])) continue;
 		if (PolicyOwns(policy)) ReleaseByPolicy(window + plan.cells[i], policy);
 	}
 }
@@ -3006,9 +3029,17 @@ bool CNeoVMWorker::StopCoroutine(bool doDead)
 			((m_eDebugRunMode == DBG_STEP_OVER && doDead) ||
 			 (m_eDebugRunMode == DBG_STEP_OUT && m_iDebugStepTargetDepth < 0)))
 			FollowDebugResumer(m_pCur);
-		// 레지스터와 스택을 복원하면 이전 컨텍스트를 풀에 돌려도 안전하다.
-		ReleaseCoroutineExecutionRef(stopped);
-		// 재개자의 호출 창은 별도로 정리한다. 닫힌 조상의 창은 이미 정리됐다.
+		// 원래 재개자의 창이 아직 이 코루틴을 잡고 있으면 실행 참조만 먼저 뺀다.
+		// 실제 소유자 검사는 바로 아래에서 창을 놓을 때 한 번만 한다. 부모가 닫혀
+		// 다른 조상으로 복귀한 경우에는 실행 참조가 마지막일 수도 있다.
+		if (_activePlan && _activePlan->policies.size() > 1 &&
+			static_cast<StoragePolicy>(_activePlan->policies[1]) == StoragePolicy::Coroutine &&
+			GetStackFromBase(_iSP_VarsMax + _activePlan->cells[1])->_cor == stopped)
+		{
+			assert(stopped->_refCount >= 2);
+			--stopped->_refCount;
+		}
+		else ReleaseCoroutineExecutionRef(stopped);
 		if (_activePlan != nullptr)
 		{
 			ReleaseCallWindow(*_activePlan, GetStackFromBase(_iSP_VarsMax), false);
