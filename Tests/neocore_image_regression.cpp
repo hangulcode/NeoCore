@@ -396,6 +396,28 @@ void RowListMismatch(bool debug)
         "row list image rejects mismatched field metadata: " + error.message);
 }
 
+void IncompleteHostStruct()
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    const TypeId stats = schema.AddStruct("Stats");
+    Error error;
+    std::vector<std::uint8_t> bytes;
+    const char* source = "export int Read(){ return 1; }";
+    const auto explains = [&]() {
+        return error.message.find("Stats") != std::string::npos &&
+               error.message.find("DefineStruct") != std::string::npos;
+    };
+    HostBindings incomplete(schema, nullptr);
+    Require(!Runtime::Create(incomplete, error) && explains(), "runtime should name the incomplete host struct");
+    Require(!Program::Compile(source, incomplete, error) && explains(), "reject missing host fields before compilation");
+    Require(!Program::CompileImage(source, incomplete, bytes, error) && explains(), "reject incomplete image schema");
+    Require(schema.DefineStruct(stats, {}), "an explicitly empty host struct is complete");
+    HostBindings complete(schema, nullptr);
+    Require(Program::CompileImage(source, complete, bytes, error), "compile explicitly empty host struct");
+    Require(bool(Program::LoadImage(bytes, complete, error)), "load explicitly empty host struct");
+}
+
 void MalformedImages()
 {
     NeoCore::Error error;
@@ -484,6 +506,7 @@ int main()
     try
     {
         for (bool debug : {false, true}) { StreamedBodies(debug); GlobalMetadata(debug); RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
+        IncompleteHostStruct();
         MalformedImages();
         std::printf("NeoCore image regression passed: %d checks\n", checks);
         return 0;

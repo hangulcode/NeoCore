@@ -477,6 +477,17 @@ bool HostSchema::AddGlobal(const std::string& name, TypeId nativeOrNullable)
 bool HostSchema::Prepare(std::string& error)
 {
     error.clear();
+    // 순방향 선언은 등록 중에만 허용한다. 필드가 없는 구조체도 명시적으로 정의해야
+    // 소스 컴파일과 이미지 로드가 같은 타입 배치를 사용한다.
+    for (const auto& named : types_.NamedTypes())
+    {
+        const TypeDesc& type = types_.Get(named.second);
+        if (type.kind == TypeKind::Struct && !type.fieldsDefined)
+        {
+            error = "incomplete host struct '" + named.first + "': call DefineStruct (NcSchemaStructFields in C)";
+            return Fail(error);
+        }
+    }
     if (index_) return true;
     if (!Validate(error)) return false;
     std::shared_ptr<MemberIndex> index(new MemberIndex);

@@ -102,6 +102,8 @@ static void CheckInvalidTypes()
     Check(schema.LastError().empty(), "successful addition clears the previous diagnostic");
     std::string error;
     Check(schema.Validate(error) && error.empty(), "registry descriptors unused by the schema are harmless");
+    Check(!schema.Prepare(error) && error.find("Record") != std::string::npos,
+        "preparation needs a complete type registry even for unused structures");
 }
 
 static void CheckNames()

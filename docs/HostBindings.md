@@ -229,6 +229,11 @@ they are subsequently resolved for use.
 
 ## Struct field defaults
 
+`AddStruct` reserves the name for forward references. Complete every declaration
+with `DefineStruct` before creating a runtime or compiling source or an image,
+even if no script uses it. Use `DefineStruct(type, {})` for an empty struct.
+The matching C calls are `NcSchemaStruct` and `NcSchemaStructFields`.
+
 Set `StructField::hasDefault` to supply a value in `HostSchema::DefineStruct`.
 Use `TypeRegistry::SetStructFieldDefault` to change it by field index. Both
 operations and JSON schema loading apply the same checks.
