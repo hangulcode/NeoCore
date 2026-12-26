@@ -1750,6 +1750,14 @@ read failure must stop loading and report that path. Never try `Lib`, a parent
 directory or any other location. The language server may use an open document
 at that exact path. Custom embedding hosts supply their own module mapping.
 
+**Project paths for editor tools.** Open the project at its actual directory
+and use that path for the workspace, launch program and any explicit `libPath`.
+Access through a directory junction or symbolic link is outside the supported
+scope of the debugger and language server. An imported source can be recorded
+under its target path while the editor uses the link path. Breakpoints may
+then be missed, Go to Definition may open a second tab and changes to nested
+imports may leave diagnostics stale. Path case settings do not reconcile aliases.
+
 `import name;` and `import name as alias;` resolve `.nc` source through the host's
 `CompileOptions.moduleLoader`. A dependency initializes at its first import site,
 after preceding importer statements and before following ones. Repeated imports

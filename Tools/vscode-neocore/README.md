@@ -203,6 +203,13 @@ closing a file clears its debug errors.
 }
 ```
 
+Open the actual project folder in VS Code. Project folders opened through
+a junction or symbolic link are [outside the supported scope](../../docs/StaticTyping.md#script-modules)
+of the debugger and language server. For example, if `D:\Link` points to
+`D:\Project`, open `D:\Project` and use it in `program` and any explicit
+`libPath`. Otherwise breakpoints in imports may be skipped, Go to Definition
+may open duplicate tabs and diagnostics may stop updating after an edit.
+
 F5, Ctrl+F5, the console and the language server resolve `import tasks;`
 only to `tasks.nc` beside the importing file. The single-path rule is fixed.
 If that file is missing or unreadable, loading fails. No automatic search of

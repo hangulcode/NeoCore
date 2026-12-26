@@ -142,9 +142,15 @@ and `--lsp`. It applies to imports and worker modules without changing the
 variables, evaluation and exception details use original `.nc` source locations.
 The adapter waits for input while stopped and applies breakpoint changes
 between execution slices. An empty `setBreakpoints` list clears only the
-requested source file. The adapter resolves breakpoint paths in the same way
-as program and module paths, including symbolic links on Unix. Stack frames
-keep the linked path supplied by the editor for that source.
+requested source file.
+
+Use the actual project directory for both `--dap` and `--lsp`. The
+[editor tools](StaticTyping.md#script-modules) do not support opening a
+project through a junction or symbolic link. Even if the program starts,
+breakpoints in imported files may be skipped and diagnostics may go stale.
+The debugger accepts `libPath` in its launch request. The console commands
+`--file` and `--check` resolve imports beside each importing file.
+
 `--lsp` supplies typed completion, hover, signature help, Go to Definition,
 document symbols and diagnostics. It reads unsaved changes in open modules
 and waits for input until the [next diagnostic deadline](EditorAnalysis.md#diagnostic-scheduling-and-file-changes).
