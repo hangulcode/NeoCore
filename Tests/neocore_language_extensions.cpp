@@ -754,6 +754,27 @@ int main()
                 return seen;
             }
         )", 4243, "capturing coroutine starts in its own frame and preserves its captures", debug);
+        Expect(R"(
+            import coroutine;
+            coroutine<fn()->void> parent=null;
+            coroutine<fn()->void> child=null;
+            int seen=0;
+            void Child(){
+                if(coroutine.status(parent)=="normal" && coroutine.status(child)=="running") seen++;
+                coroutine.close(parent);
+                coroutine.close(child);
+                seen+=10;
+            }
+            void Parent(){ coroutine.resume(child); seen+=100; }
+            export int Probe(){
+                parent=coroutine.create(Parent);
+                child=coroutine.create(Child);
+                if(coroutine.status(child)=="suspended") seen++;
+                coroutine.resume(parent);
+                if(coroutine.status(parent)=="dead" && coroutine.status(child)=="dead") seen++;
+                return seen;
+            }
+        )", 3, "waiting coroutine state and closing active tasks", debug);
         Expect("import coroutine;int total=0;void Task(int x){total+=x;yield;total+=2;yield;total+=3;}export int Probe(){coroutine<fn(int)->void> c=coroutine.create(Task);coroutine.resume(c,4);int first=total;coroutine.resume(c,4);coroutine.resume(c,4);return first*10+total;}", 49, "typed coroutine suspension", debug);
         Expect("import system;export int Probe(){TimeSpan a=system.time_span_ms(5);TimeSpan b=a.add(system.time_span_ms(7));return b.total_milliseconds();}", 12, "opaque builtin methods", debug);
         Expect("const int Idle=0;const int Moving=Idle+1;int Pick(int state){switch(state){case Idle:return 1;case Moving,2:return 2;case -1:return 3;default:return 9;}}export int Probe(){return Pick(0)*1000+Pick(2)*100+Pick(-1)*10+Pick(7);}", 1239, "int switch with const labels and default", debug);
