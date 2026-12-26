@@ -115,6 +115,26 @@ replaced by later compile/load options. Compilation, image generation and loadin
 fail while any instance in that runtime is executing; defer them until control
 has returned to the host. A suspended instance does not prevent those operations.
 
+`Runtime::Create` also fixes the Windows source path comparison policy for
+that runtime, including breakpoints in programs loaded from images. The default
+`CompileOptions.lowercasePaths = true` folds ASCII letters to lowercase.
+Use this initialization for case-sensitive Windows folders.
+
+```cpp
+NeoCore::Error error;
+NeoCore::CompileOptions options;
+options.lowercasePaths = false;
+auto runtime = NeoCore::Runtime::Create(error, options);
+```
+
+A filesystem host can use `NeoCore::NormalizeSourcePath(path, options.lowercasePaths)`
+for entry paths, module source names and cache keys. Capture the same setting by
+value in loader callbacks used by workers. On Windows the helper uses forward
+slashes and normalizes drive letters. With folding disabled it preserves the
+case of directories and filenames. On other systems it returns the input unchanged.
+The engine keeps host-supplied virtual names and cache keys as provided.
+The option does not change the filesystem or rewrite names in a saved image.
+
 One program shares compiled code and metadata across independent instances.
 Each instance owns globals, bound global object IDs and its pending execution.
 Instances retain their program implementation even if the public Program object

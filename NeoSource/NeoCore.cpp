@@ -29,6 +29,24 @@ namespace NeoCore
 void SetLogHandler(void (*print)(const char*), void (*error)(const char*))
 { NeoScript::SetLogHandler(print,error); }
 
+std::string NormalizeSourcePath(std::string path, bool lowercasePaths)
+{
+#ifdef _WIN32
+    for (char& ch : path)
+    {
+        if (ch == '\\') ch = '/';
+        else if (lowercasePaths && ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
+    }
+    // 드라이브 문자는 폴더 설정과 관계없이 대소문자를 구분하지 않는다.
+    // 편집기의 e:/와 열린 파일 핸들에서 받은 E:/가 같은 소스를 가리키게 한다.
+    if (!lowercasePaths && path.size() >= 3 && path[1] == ':' && path[2] == '/' && path[0] >= 'a' && path[0] <= 'z')
+        path[0] = static_cast<char>(path[0] - 'a' + 'A');
+#else
+    (void)lowercasePaths;
+#endif
+    return path;
+}
+
 Scalar Scalar::Int(std::int64_t value) { Scalar s; s.kind_ = Kind::Int; s.integer_ = value; return s; }
 Scalar Scalar::Float(double value) { Scalar s; s.kind_ = Kind::Float; s.number_ = value; return s; }
 Scalar Scalar::Bool(bool value) { Scalar s; s.kind_ = Kind::Bool; s.integer_ = value; return s; }
@@ -97,6 +115,7 @@ struct Runtime::Impl
     NeoScript::IRuntime* runtime = nullptr;
     std::shared_ptr<HostRuntime> host;
     std::shared_ptr<NeoScript::IHttpTransport> httpTransport;
+    bool lowercasePaths = true;
     std::unique_ptr<Debugger> debugger;
     std::unordered_map<std::uint64_t, Instance*> instances;
     unsigned executing = 0;
@@ -242,6 +261,7 @@ std::unique_ptr<Runtime> Runtime::CreateImpl(const HostBindings* bindings, Error
     error = Error();
     if (bindings && !bindings->Validate(error.message)) return std::unique_ptr<Runtime>();
     std::shared_ptr<Impl> state(new Impl());
+    state->lowercasePaths = options.lowercasePaths;
     state->jobExecutor = options.jobExecutor;
     state->httpTransport = options.httpTransport;
     NeoScript::RuntimeDesc desc;
@@ -575,6 +595,7 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
         impl->jobOptions.defines = options.defines;
         impl->jobOptions.symbols = symbols;
         impl->jobOptions.jobExecutor = runtime->jobExecutor;
+        impl->jobOptions.lowercasePaths = runtime->lowercasePaths;
     }
     return impl;
 }
@@ -726,6 +747,7 @@ std::unique_ptr<Program> Program::LoadImageImpl(const std::uint8_t* bytes, std::
         impl->jobOptions.defines = options.defines;
         impl->jobOptions.symbols = options.symbols;
         impl->jobOptions.jobExecutor = runtime->jobExecutor;
+        impl->jobOptions.lowercasePaths = runtime->lowercasePaths;
     }
     impl->bundle = std::move(data.bundle);
     impl->sourceName = std::move(data.sourceName);

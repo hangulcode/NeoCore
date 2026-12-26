@@ -12,9 +12,9 @@ import time
 
 
 class Session:
-    def __init__(self, exe, mode, cwd):
+    def __init__(self, exe, mode, cwd, extra=()):
         self.process = subprocess.Popen(
-            [str(exe), mode], cwd=cwd, stdin=subprocess.PIPE,
+            [str(exe), mode, *extra], cwd=cwd, stdin=subprocess.PIPE,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.messages = queue.Queue()
         self.history = []
@@ -1163,6 +1163,33 @@ def check_module_search(root, start):
         dap.exit_cleanly()
 
 
+def check_preserved_paths(root, start):
+    folder = root / "ExactCase"
+    folder.mkdir()
+    entry = folder / "Main.nc"
+    module = folder / "Counter.nc"
+    module.write_text("public int Step(int n){\n return n+1;\n}\n", encoding="utf-8")
+    entry.write_text("import Counter;\nprint(Counter.Step(1));\n", encoding="utf-8")
+    dap = start("--dap", ["--preserve-path-case"])
+    initialize(dap)
+    launch(dap, entry, folder)
+    # 편집기 URI의 드라이브 문자가 파일 핸들의 표기와 달라도 같은 모듈이다.
+    client_path = str(module)
+    if module.drive and module.drive.endswith(":"):
+        client_path = client_path[0].lower() + client_path[1:]
+    for path, expected in ((folder / "counter.nc", False), (client_path, True)):
+        result = dap.response(dap.request("setBreakpoints", {
+            "source": {"path": str(path)}, "breakpoints": [{"line": 2}]}))
+        assert result["body"]["breakpoints"][0]["verified"] == expected, result
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    frames = dap.response(dap.request("stackTrace"))["body"]["stackFrames"]
+    assert frames[0]["source"]["path"].replace("\\", "/").endswith("/ExactCase/Counter.nc"), frames
+    assert frames[-1]["source"]["path"].replace("\\", "/").endswith("/ExactCase/Main.nc"), frames
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_module_case_identity(exe, root, start):
     # 실제 파일 시스템에서 두 표기가 같은 파일인지 확인한 뒤, 같은 소스를 세 도구에 준다.
     wallet = ('public struct Box { int value; };\n'
@@ -1265,8 +1292,8 @@ def run_tests(exe):
         unicode_dir.mkdir()
         active = []
 
-        def start(mode="--dap"):
-            value = Session(exe, mode, root)
+        def start(mode="--dap", extra=()):
+            value = Session(exe, mode, root, extra)
             active.append(value)
             return value
 
@@ -1474,6 +1501,8 @@ def run_tests(exe):
             checks += 2
             check_module_case_identity(exe, root, start)
             checks += 9
+            check_preserved_paths(root, start)
+            checks += 1
 
             structure = root / "struct.nc"
             structure.write_text("struct Point { float x; float y; };\nPoint point=Point(1.0,2.0);\nint stop=1;\nprint(stop);\n", encoding="utf-8")

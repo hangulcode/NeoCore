@@ -236,9 +236,10 @@ class NeoCoreDebugAdapterDescriptorFactory {
     const folder = session.workspaceFolder;
     const adapterPath = session.configuration.adapterPath || findAdapterPath(this.context, folder);
     const cwd = session.configuration.cwd || folder?.uri.fsPath || path.dirname(adapterPath);
-    return new vscode.DebugAdapterExecutable(adapterPath, ["--dap"], {
-      cwd
-    });
+    const args = ["--dap"];
+    const config = vscode.workspace.getConfiguration("neoCore", folder?.uri);
+    if (!config.get("lowercasePaths", true)) args.push("--preserve-path-case");
+    return new vscode.DebugAdapterExecutable(adapterPath, args, { cwd });
   }
 }
 
@@ -563,6 +564,7 @@ function restartLanguageClient(context) {
   const cwd = folder ? folder.uri.fsPath : path.dirname(executablePath);
   const config = vscode.workspace.getConfiguration("neoCore", folder?.uri);
   const args = ["--lsp", "--max-errors", String(config.get("maxDiagnostics", 100))];
+  if (!config.get("lowercasePaths", true)) args.push("--preserve-path-case");
   for (const [setting, option] of [["hostSchema", "--host"], ["hostImplementation", "--host-impl"], ["resourceRoot", "--resource-root"]]) {
     const value = config.get(setting, "");
     if (value) args.push(option, resolveVariables(value, folder));

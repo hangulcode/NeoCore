@@ -48,22 +48,22 @@ static int _pipe(int fd[2], unsigned, int) { return pipe(fd); }
 #endif
 
 #ifdef _WIN32
-// 열린 파일의 정규 경로. 같은 파일을 대소문자만 달리 import해도 초기화는 한 번만 수행하도록 소문자로 맞춘다.
-std::string ConsoleCanonicalFromFile(FILE* file, const std::string& path)
+// 열린 파일의 정규 경로에도 진입점과 모듈 캐시가 사용하는 대소문자 규칙을 적용한다.
+std::string ConsoleCanonicalFromFile(FILE* file, const std::string& path, bool lowercasePaths)
 {
     const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
     const DWORD size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED);
     std::vector<wchar_t> wide(static_cast<std::size_t>(size) + 1);
     const DWORD count = size ? GetFinalPathNameByHandleW(handle, wide.data(), size + 1, FILE_NAME_NORMALIZED) : 0;
-    if (!count || count > size) return ConsoleModuleSourceName(path);
+    if (!count || count > size) return NeoCore::NormalizeSourcePath(path, lowercasePaths);
     const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), nullptr, 0, nullptr, nullptr);
-    if (bytes <= 0) return ConsoleModuleSourceName(path);
+    if (bytes <= 0) return NeoCore::NormalizeSourcePath(path, lowercasePaths);
     std::string result(static_cast<std::size_t>(bytes), '\0');
     WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), &result[0], bytes, nullptr, nullptr);
     for (char& ch : result) if (ch == '\\') ch = '/';
     if (result.compare(0, 8, "//?/UNC/") == 0) result = "//" + result.substr(8);
     else if (result.compare(0, 4, "//?/") == 0) result.erase(0, 4);
-    return ConsoleModuleSourceName(std::move(result));
+    return NeoCore::NormalizeSourcePath(std::move(result), lowercasePaths);
 }
 #endif
 
@@ -136,7 +136,7 @@ static FILE* OpenSource(const std::string& path, std::string& reason)
 }
 
 static bool ReadSource(const std::string& path, std::string& source, std::string& reason,
-    std::string* moduleName = nullptr)
+    std::string* moduleName, bool lowercasePaths)
 {
     const std::unique_ptr<FILE, decltype(&std::fclose)> reader(OpenSource(path, reason), &std::fclose);
     if (!reader) return false;
@@ -149,9 +149,9 @@ static bool ReadSource(const std::string& path, std::string& source, std::string
         struct stat info;
         if (fstat(fileno(file), &info) != 0) { reason = std::strerror(errno); return false; }
         if (S_ISDIR(info.st_mode)) { reason = "path is a directory"; return false; }
-        *moduleName = path;
+        *moduleName = NeoCore::NormalizeSourcePath(path, lowercasePaths);
 #else
-        *moduleName = ConsoleCanonicalFromFile(file, path);
+        *moduleName = ConsoleCanonicalFromFile(file, path, lowercasePaths);
 #endif
         // 크기를 알면 한 번에 읽고, 크기가 바뀌거나 알려지지 않은 경우 끝까지 이어 읽는다.
         if (std::fseek(file, 0, SEEK_END) == 0)
@@ -176,7 +176,7 @@ static bool ReadSource(const std::string& path, std::string& source, std::string
 static bool ReadSource(const std::string& path, std::string& source)
 {
     std::string reason;
-    return ReadSource(path, source, reason);
+    return ReadSource(path, source, reason, nullptr, false);
 }
 
 static std::string Directory(const std::string& path)
@@ -189,7 +189,7 @@ static std::string Directory(const std::string& path)
 }
 
 static bool LoadModule(const std::string& name, const std::string& importer, const std::string& library,
-    NeoCore::ModuleSource& result, NeoCore::Error& error,
+    NeoCore::ModuleSource& result, NeoCore::Error& error, bool lowercasePaths,
     const std::map<std::string, const std::string*>* overlays = nullptr, std::set<std::string>* dependencies = nullptr)
 {
     // 고정 원칙: 모듈마다 경로를 하나만 결정한다. 실패해도 상위 폴더나 Lib 등으로 재검색하지 않는다.
@@ -197,7 +197,7 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
     const std::string full = FullPathOrSelf(directory + "/" + name + ".nc");
     if (dependencies || overlays)
     {
-        const std::string identity = ConsoleModuleSourceName(full);
+        const std::string identity = NeoCore::NormalizeSourcePath(full, lowercasePaths);
         if (dependencies) dependencies->insert(identity);
         if (overlays)
         {
@@ -206,7 +206,7 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
         }
     }
     std::string reason;
-    if (ReadSource(full, result.source, reason, &result.sourceName)) return true;
+    if (ReadSource(full, result.source, reason, &result.sourceName, lowercasePaths)) return true;
     error.message = reason.empty() ? "module not found: " + name + " (" + full + ")"
         : "cannot read module file: " + full + " (" + reason + ")";
     return false;
@@ -519,9 +519,46 @@ static size_t Utf8CompletePrefix(const std::string& text)
 }
 
 
+static std::string ConsoleModuleCacheKey(const std::string& name, const std::string& importer, bool lowercasePaths)
+{
+    // 가상 진입점은 같은 폴더의 실제 파일과 다른 모듈을 제공할 수 있다.
+    static const char launcherSuffix[] = "#console-host";
+    const std::size_t length = sizeof(launcherSuffix) - 1;
+    if (importer.size() >= length && importer.compare(importer.size() - length, length, launcherSuffix) == 0) return {};
+    std::string request = Directory(importer) + "/" + name;
+#ifdef _WIN32
+    return NeoCore::NormalizeSourcePath(std::move(request), lowercasePaths);
+#else
+    if (!lowercasePaths) return request;
+    // 조회 키만 소문자로 만든다. 대문자 앞에는 '~'를 두어 Wallet.nc와 wallet.nc를 구별한다.
+    // 파일명에 들어 있는 '~'도 이스케이프하므로 서로 다른 경로가 같은 키가 되지 않는다.
+    std::string key;
+    key.reserve(request.size());
+    for (char ch : request)
+    {
+        if (ch >= 'A' && ch <= 'Z')
+        {
+            key += '~';
+            ch = static_cast<char>(ch - 'A' + 'a');
+        }
+        else if (ch == '~') key += '~';
+        key += ch;
+    }
+    return key;
+#endif
+}
+
+static NeoCore::ModuleCacheKey MakeModuleCacheKey(bool lowercasePaths)
+{
+    return [lowercasePaths](const std::string& name, const std::string& importer) {
+        return ConsoleModuleCacheKey(name, importer, lowercasePaths);
+    };
+}
+
 static bool HasScriptExtension(const std::string& path)
 {
-    return path.size() >= 3 && ConsoleModuleSourceName(path.substr(path.size() - 3)) == ".nc";
+    // Windows에서 .NC 확장자를 인식하는 규칙은 파일 이름 비교 설정과 별개다.
+    return path.size() >= 3 && NeoCore::NormalizeSourcePath(path.substr(path.size() - 3), true) == ".nc";
 }
 
 static std::string UriPath(const std::string& uri);
@@ -529,7 +566,9 @@ static std::string PathUri(std::string path);
 
 class NeoDapSession : public IDebugListener
 {
+    const bool lowercasePaths;
 public:
+    explicit NeoDapSession(bool lowercase) : lowercasePaths(lowercase) {}
 	std::string libraryPath;
     std::unique_ptr<NeoCore::Program> owner;
 
@@ -702,10 +741,10 @@ public:
 		SendEvent("output", "{\"category\":\"stderr\",\"output\":\"" + JsonEscape(output) + "\"}");
 	}
 
-	static std::string NormalizePathForCompare(std::string path)
+	std::string NormalizePathForCompare(std::string path) const
 	{
 		std::replace(path.begin(), path.end(), '\\', '/');
-		return ConsoleModuleSourceName(std::move(path));
+		return NeoCore::NormalizeSourcePath(std::move(path), lowercasePaths);
 	}
 
 	int FileIdFromSourcePath(const std::string& path) const
@@ -775,16 +814,14 @@ public:
         std::string source;
         if (!ReadSource(fullPath, source)) { err = "cannot open program: " + fullPath; return false; }
         NeoCore::CompileOptions options;
-        options.moduleCacheKey = ConsoleModuleCacheKey;
-        options.moduleLoader = [this](const std::string& name, const std::string& importer,
-            NeoCore::ModuleSource& result, NeoCore::Error& error)
-        { return LoadModule(name, importer, libraryPath, result, error); };
+        options.lowercasePaths = lowercasePaths;
+        ConfigureConsoleModules(options, libraryPath);
 #ifdef NEOCORE_CONSOLE_HTTP
         options.httpTransport = CreateConsoleHttpTransport();
 #endif
         runtime = NeoCore::Runtime::Create(compileError, options);
         if (!runtime) { err = compileError.message; return false; }
-        owner = runtime->Compile(source, compileError, ConsoleModuleSourceName(fullPath), enableDebug, options);
+        owner = runtime->Compile(source, compileError, NeoCore::NormalizeSourcePath(fullPath, lowercasePaths), enableDebug, options);
         if (!owner) { err = compileError.message; return false; }
         instance = owner->CreateInstance(compileError);
         if (!instance) { err = compileError.message; return false; }
@@ -1152,7 +1189,7 @@ public:
 	}
 };
 
-int RunDebugAdapterImpl()
+int RunDebugAdapterImpl(bool lowercasePaths)
 {
 #ifdef _WIN32
 	_setmode(_fileno(stdin), _O_BINARY);
@@ -1170,7 +1207,7 @@ int RunDebugAdapterImpl()
 	{
 		g_DapOutput = stdout;
 	}
-	NeoDapSession session;
+	NeoDapSession session(lowercasePaths);
 
     DapInput input;
     std::string body;
@@ -1374,6 +1411,11 @@ static void AppendSymbols(std::string& output, LspPositions& positions,
 
 class NeoLspSession
 {
+    const bool lowercasePaths;
+    std::string SourcePath(std::string path) const
+    {
+        return NeoCore::NormalizeSourcePath(std::move(path), lowercasePaths);
+    }
 public:
     std::map<std::string, NeoCore::StaticEditorDocument> documents;
     std::map<std::string, std::set<std::string>> dependencies;
@@ -1405,8 +1447,8 @@ public:
     std::size_t diagnosticLimit;
     std::string implementationPath;
 
-    NeoLspSession(const std::string& schemaPath, const std::string& implementation, const std::string& resourceRoot, std::size_t limit)
-        : diagnosticLimit(limit), implementationPath(implementation.empty()?"":ConsoleModuleSourceName(FullPathOrSelf(implementation)))
+    NeoLspSession(const std::string& schemaPath, const std::string& implementation, const std::string& resourceRoot, std::size_t limit, bool lowercase)
+        : lowercasePaths(lowercase), diagnosticLimit(limit), implementationPath(implementation.empty()?"":SourcePath(FullPathOrSelf(implementation)))
     {
         if (!schemaPath.empty())
         {
@@ -1418,7 +1460,7 @@ public:
                 auto& names = hostEnums.members[type.name];
                 for (auto& member : type.members) names.push_back(std::move(member.name));
             }
-            host.reset(new ConsoleHost(document,implementationPath,resourceRoot));
+            host.reset(new ConsoleHost(document,implementationPath,resourceRoot,lowercasePaths));
         }
     }
 
@@ -1463,7 +1505,7 @@ public:
     }
 
     // 편집은 순서대로 즉시 반영한다. 진단은 영향을 받는 문서마다 마지막 버전만 검사한다.
-    // 실패한 가져오기와 더 가까운 폴더의 후보도 LoadModule이 dependencies에 기록한다.
+    // 가져오기에 실패해도 LoadModule이 지정된 경로를 dependencies에 기록한다.
     void Schedule(const std::set<std::string>& paths, const std::string& edited = {}, bool memberEdit = false)
     {
         const auto due = InputClock::now() + std::chrono::milliseconds(120);
@@ -1503,10 +1545,10 @@ public:
             const auto kind = JsonInt(change, "type");
             if (kind < 1 || kind > 3) continue;
             const auto path = UriPath(JsonString(change, "uri"));
-            if (HasScriptExtension(path)) paths.insert(ConsoleModuleSourceName(path));
+            if (HasScriptExtension(path)) paths.insert(SourcePath(path));
         }
         // 열린 파일은 저장 여부와 관계없이 편집본이 기준이다. 닫을 때 디스크를 다시 읽는다.
-        for (const auto& open : documents) paths.erase(ConsoleModuleSourceName(UriPath(open.first)));
+        for (const auto& open : documents) paths.erase(SourcePath(UriPath(open.first)));
         if (!paths.empty()) Schedule(paths);
     }
 
@@ -1561,13 +1603,13 @@ public:
         auto& bundle = prepared->bundle;
         auto& error = prepared->error;
         std::map<std::string, const std::string*> overlays;
-        for (const auto& document : documents) overlays[ConsoleModuleSourceName(UriPath(document.first))] = &document.second.Text();
-        const std::string path = ConsoleModuleSourceName(UriPath(uri));
+        for (const auto& document : documents) overlays[SourcePath(UriPath(document.first))] = &document.second.Text();
+        const std::string path = SourcePath(UriPath(uri));
         auto& imports = dependencies[uri];
         imports.clear();
         if (!implementationPath.empty()) imports.insert(implementationPath);
         NeoCore::ModuleLoader loader = [&](const std::string& name, const std::string& importer, NeoCore::ModuleSource& result, NeoCore::Error& failure)
-        { return LoadModule(name, importer, "", result, failure, &overlays, &imports); };
+        { return LoadModule(name, importer, "", result, failure, lowercasePaths, &overlays, &imports); };
         std::vector<std::string> external;
         if (host)
         {
@@ -1604,7 +1646,7 @@ public:
         enums.collectDefinitions = true;
         if (error.ok())
             NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
-                external, nullptr, diagnosticLimit, nullptr, ConsoleModuleCacheKey, &enums, symbols.get());
+                external, nullptr, diagnosticLimit, nullptr, MakeModuleCacheKey(lowercasePaths), &enums, symbols.get());
         auto& previousHints = enumHintsByRoot[uri];
         if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
             previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||
@@ -1623,7 +1665,7 @@ public:
         {
             source = nullptr;
             for (const auto& document : documents)
-                if (ConsoleModuleSourceName(UriPath(document.first)) == location.sourceName)
+                if (SourcePath(UriPath(document.first)) == location.sourceName)
                 {
                     target = document.first;
                     source = &document.second.Text();
@@ -1649,7 +1691,7 @@ public:
         if (!prepared) prepared = PrepareModules(uri);
         auto& bundle = prepared->bundle;
         auto& error = prepared->error;
-        const std::string path = ConsoleModuleSourceName(UriPath(uri));
+        const std::string path = SourcePath(UriPath(uri));
         if (error.ok())
         {
             NeoCore::StaticCompileResult checked;
@@ -1683,7 +1725,7 @@ public:
             std::string target = PathUri(diagnostic.sourceName.empty() ? path : diagnostic.sourceName);
             std::string source;
             for (const auto& document : documents)
-                if (ConsoleModuleSourceName(UriPath(document.first)) == diagnostic.sourceName) { target = document.first; source = document.second.Text(); break; }
+                if (SourcePath(UriPath(document.first)) == diagnostic.sourceName) { target = document.first; source = document.second.Text(); break; }
             if (source.empty()) ReadSource(diagnostic.sourceName, source);
             if (diagnostic.sourceName == path) target = uri;
             affected.insert(target);
@@ -1808,7 +1850,7 @@ public:
             if (HasScriptExtension(UriPath(uri)))
             {
                 documents[uri].Open(JsonString(document, "text"), JsonInt(document, "version"));
-                Schedule({ConsoleModuleSourceName(UriPath(uri))}, uri);
+                Schedule({SourcePath(UriPath(uri))}, uri);
                 PublishDiagnostics(uri);
             }
         }
@@ -1816,7 +1858,7 @@ public:
         {
             bool memberEdit = false;
             if (!ChangeDocument(uri, document, JsonMember(params, "contentChanges"), memberEdit)) return;
-            Schedule({ConsoleModuleSourceName(UriPath(uri))}, uri, memberEdit);
+            Schedule({SourcePath(UriPath(uri))}, uri, memberEdit);
         }
         else if (method == "workspace/didChangeWatchedFiles" && !request)
         {
@@ -1830,7 +1872,7 @@ public:
             enumHintsByRoot.erase(uri);
             auto previous = std::move(diagnosticsByRoot[uri]);
             diagnosticsByRoot.erase(uri);
-            Schedule({ConsoleModuleSourceName(UriPath(uri))});
+            Schedule({SourcePath(UriPath(uri))});
             for (const auto& target : previous) PublishDiagnosticTarget(target.first);
         }
         else if (method == "textDocument/completion" || method == "textDocument/signatureHelp" || method == "textDocument/hover" ||
@@ -1884,13 +1926,13 @@ public:
 
 };
 
-int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostImplementation,const std::string& resourceRoot,std::size_t diagnosticLimit)
+int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostImplementation,const std::string& resourceRoot,std::size_t diagnosticLimit,bool lowercasePaths)
 {
 #ifdef _WIN32
 	_setmode(_fileno(stdin), _O_BINARY);
 	_setmode(_fileno(stdout), _O_BINARY);
 #endif
-	NeoLspSession session(hostSchema,hostImplementation,resourceRoot,diagnosticLimit);
+	NeoLspSession session(hostSchema,hostImplementation,resourceRoot,diagnosticLimit,lowercasePaths);
     DapInput input;
     std::string body;
     while (!session.terminated)
@@ -1906,56 +1948,20 @@ int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostI
 
 }
 
-bool LoadConsoleModule(const std::string& name, const std::string& importer,
-    NeoCore::ModuleSource& result, NeoCore::Error& error)
+void ConfigureConsoleModules(NeoCore::CompileOptions& options, const std::string& library)
 {
-    return LoadModule(name, importer, "", result, error);
+    // 작업 스레드가 로더를 다시 호출할 수 있으므로 세션 대신 설정값을 복사한다.
+    const bool lowercasePaths = options.lowercasePaths;
+    options.moduleCacheKey = MakeModuleCacheKey(lowercasePaths);
+    options.moduleLoader = [lowercasePaths, library](const std::string& name, const std::string& importer,
+        NeoCore::ModuleSource& result, NeoCore::Error& error) {
+        return LoadModule(name, importer, library, result, error, lowercasePaths);
+    };
 }
 
-// 소스 이름은 다음 import의 파일 경로이기도 하므로 대소문자를 구별하는 플랫폼에서는 철자를 보존한다.
-std::string ConsoleModuleSourceName(std::string path)
+int RunNeoCoreDebugAdapter(bool lowercasePaths) { return RunDebugAdapterImpl(lowercasePaths); }
+int RunNeoCoreLanguageServer(const std::string& hostSchema,const std::string& hostImplementation,const std::string& resourceRoot,std::size_t diagnosticLimit,bool lowercasePaths)
 {
-#ifdef _WIN32
-    for (char& ch : path)
-    {
-        if (ch == '\\') ch = '/';
-        else if (ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
-    }
-#endif
-    return path;
-}
-
-std::string ConsoleModuleCacheKey(const std::string& name, const std::string& importer)
-{
-    // 가상 진입점은 같은 폴더의 실제 파일과 다른 모듈을 제공할 수 있다.
-    static const char launcherSuffix[] = "#console-host";
-    const std::size_t length = sizeof(launcherSuffix) - 1;
-    if (importer.size() >= length && importer.compare(importer.size() - length, length, launcherSuffix) == 0) return {};
-    std::string request = Directory(importer) + "/" + name;
-#ifdef _WIN32
-    return ConsoleModuleSourceName(std::move(request));
-#else
-    // 조회 키만 소문자로 만든다. 대문자 앞에는 '~'를 두어 Wallet.nc와 wallet.nc를 구별한다.
-    // 파일명에 들어 있는 '~'도 이스케이프하므로 서로 다른 경로가 같은 키가 되지 않는다.
-    std::string key;
-    key.reserve(request.size());
-    for (char ch : request)
-    {
-        if (ch >= 'A' && ch <= 'Z')
-        {
-            key += '~';
-            ch = static_cast<char>(ch - 'A' + 'a');
-        }
-        else if (ch == '~') key += '~';
-        key += ch;
-    }
-    return key;
-#endif
-}
-
-int RunNeoCoreDebugAdapter() { return RunDebugAdapterImpl(); }
-int RunNeoCoreLanguageServer(const std::string& hostSchema,const std::string& hostImplementation,const std::string& resourceRoot,std::size_t diagnosticLimit)
-{
-    try { return RunLanguageServerImpl(hostSchema,hostImplementation,resourceRoot,diagnosticLimit); }
+    try { return RunLanguageServerImpl(hostSchema,hostImplementation,resourceRoot,diagnosticLimit,lowercasePaths); }
     catch(const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 2; }
 }

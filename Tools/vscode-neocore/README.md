@@ -21,6 +21,12 @@ typed executable; otherwise it uses the debugger executable.
 
 The extension starts local compiler processes only in trusted workspaces.
 
+Windows source paths default to lowercase. In a case-sensitive folder set
+`"neoCore.lowercasePaths": false` in workspace settings. The extension passes
+`--preserve-path-case` to the language server and debugger so that `Wallet.nc`
+and `wallet.nc` can refer to distinct modules. The language server restarts
+when you change the setting. Start a new debug session to use the new value.
+
 For host-aware language diagnostics, set `neoCore.hostSchema` to an exported
 HostSchema JSON file. Optional `neoCore.hostImplementation` and
 `neoCore.resourceRoot` configure a console mock; `neoCore.maxDiagnostics` limits

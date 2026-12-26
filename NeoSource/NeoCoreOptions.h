@@ -69,7 +69,13 @@ struct CompileOptions
     ModuleCacheKey moduleCacheKey;
     // 대량 컴파일용. 일회성 defines와 동시에 지정할 수 없다.
     PredefinedSymbols symbols;
+    // 런타임 생성 시 고정한다. Windows에서 소스 경로와 중단점을 비교할 때 ASCII 대문자를 소문자로 바꾼다.
+    // 대소문자를 구분하는 폴더에서는 false로 설정하고 모듈 로더와 캐시 키에도 같은 값을 사용한다.
+    bool lowercasePaths = true;
 };
+
+// 파일 경로를 쓰는 호스트용이다. 로더가 반환한 가상 소스 이름과 캐시 키는 엔진이 임의로 변경하지 않는다.
+std::string NormalizeSourcePath(std::string path, bool lowercasePaths);
 
 // Run은 전역 코드에, Call은 요청한 함수에 적용한다. 생성·Reset의 전역 변수 초기화는 분할하지 않는다.
 // 두 제한 중 먼저 도달한 쪽에서 Suspended를 반환한다. 네이티브 코드 실행 중에는 중단하지 않는다.

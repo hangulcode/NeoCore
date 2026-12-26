@@ -53,6 +53,54 @@ std::unique_ptr<NeoCore::Program> DebugProgram(NeoCore::Runtime& runtime, const 
     return runtime.LoadImage(image, error);
 }
 
+// 두 런타임을 함께 둔다. 이후 Compile이나 LoadImage에서 옵션을 생략해도 생성 시의 규칙을 유지한다.
+void CheckPathCase(NeoCore::Runtime& defaults)
+{
+    using namespace NeoCore;
+    Error error;
+    CompileOptions options;
+    Check(options.lowercasePaths, "lowercase paths by default");
+    options.lowercasePaths = false;
+    auto exact = Runtime::Create(error, options);
+    Check(bool(exact), "create case-sensitive runtime");
+    if (!exact) return;
+    options.lowercasePaths = true;
+    for (Runtime* runtime : {exact.get(), &defaults})
+    {
+        Debugger* debugger = runtime->GetDebugger();
+        Check(debugger != nullptr, "debugger for path case");
+        if (!debugger) continue;
+        const char* file = "MyGame/Step.nc";
+        const char* source = "export int Step(int n){\n return n+1;\n}\n";
+        for (bool saved : {false, true})
+        {
+            auto program = DebugProgram(*runtime, source, file, saved, error);
+            Check(bool(program), "compile mixed-case source: " + error.message);
+            if (!program) continue;
+            auto instance = program->CreateInstance(error);
+            Check(instance && debugger->Attach(*instance, error), "attach mixed-case program");
+            if (!instance) continue;
+            for (const char* name : {"mygame/step.nc", file})
+            {
+                bool match = std::string(name) == file;
+#ifdef _WIN32
+                match = match || runtime == &defaults;
+#endif
+                Check(debugger->SetBreakpoints(*instance, {Point(name, 2)}, error), "set path breakpoint");
+                Result result = instance->Call("Step", {Scalar::Int(3)});
+                Check(result.suspended() == match && debugger->IsPaused(*instance) == match, "runtime path comparison");
+                if (result.suspended())
+                {
+                    debugger->Continue(*instance);
+                    result = instance->Resume();
+                }
+                Check(result.ok() && !result.suspended() && result.value.asInt() == 4, "finish mixed-case call");
+            }
+            debugger->Detach(*instance);
+        }
+    }
+}
+
 // 정지 알림 안에서 분리해도 실행을 완료한 것으로 처리하거나 정지 정보를 지우면 안 된다.
 void CheckDetachDuringStop(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, Listener& listener)
 {
@@ -1143,6 +1191,7 @@ int main()
     Error error;
     auto runtime = Runtime::Create(error);
     Check(runtime != nullptr, "create shared runtime"); if (!runtime) return 1;
+    CheckPathCase(*runtime);
     const std::string source = "export int Step(int v){\nint value=v+1;\nreturn value+3;\n}\n";
     auto first = runtime->Compile(source, error, "first.nc", true);
     auto second = runtime->Compile(source, error, "second.nc", true);

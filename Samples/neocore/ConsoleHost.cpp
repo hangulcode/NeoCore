@@ -1,19 +1,11 @@
 ﻿#include "ConsoleHost.h"
+#include "NeoCoreOptions.h"
 #include "NeoCoreTextFile.h"
 #include <algorithm>
-#include <cctype>
 #include <stdexcept>
 
 namespace
 {
-std::string Normalize(std::string path)
-{
-    std::replace(path.begin(),path.end(),'\\','/');
-#ifdef _WIN32
-    std::transform(path.begin(),path.end(),path.begin(),[](unsigned char c){return static_cast<char>(std::tolower(c));});
-#endif
-    return path;
-}
 void Require(bool success, const std::string& message)
 { if (!success) throw std::runtime_error(message.empty()?"cannot build console host schema":message); }
 }
@@ -33,7 +25,7 @@ void* ConsoleHost::Resolve(void* context, NeoCore::TypeId type, NeoCore::ObjectH
 }
 
 ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std::string& implementationSource,
-    const std::string& resourceRoot, const std::string& outputRoot) : schema_(document.schema), resourceRoot_(resourceRoot)
+    const std::string& resourceRoot, bool lowercasePaths, const std::string& outputRoot) : schema_(document.schema), resourceRoot_(resourceRoot)
 {
     using namespace NeoCore;
     const std::vector<HostGlobal> globals = schema_.Globals();
@@ -49,8 +41,10 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
         const TypeId api = schema_.AddObject("HeadlessApi"); Require(api!=InvalidType,schema_.LastError());
         Require(schema_.AddGlobal("Headless",api),schema_.LastError());
         config_.reset(new ScriptHostCompileConfig()); config_->apiGlobal="Headless";
-        const std::string allowed=Normalize(implementationSource);
-        config_->allowsSource=[allowed](const std::string& source){return Normalize(source)==allowed;};
+        const std::string allowed = NormalizeSourcePath(implementationSource, lowercasePaths);
+        config_->allowsSource = [allowed, lowercasePaths](const std::string& source) {
+            return NormalizeSourcePath(source, lowercasePaths) == allowed;
+        };
         config_->apiType = api;
         config_->PrepareMembers(schema_);
         for (TypeId type:objects)

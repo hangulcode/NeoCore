@@ -147,6 +147,11 @@
           "default": "",
           "description": "Path to the typed neocore executable supporting --dap. Empty discovers a native or CMake NeoCore build."
         },
+        "neoCore.lowercasePaths": {
+          "type": "boolean",
+          "default": true,
+          "description": "Lowercase Windows source paths for the language server and debugger. Disable for case-sensitive folders."
+        },
         "neoCore.hostSchema": {
           "type": "string", "default": "",
           "description": "HostSchema JSON used by typed language diagnostics. Supports ${workspaceFolder}."

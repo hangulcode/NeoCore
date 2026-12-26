@@ -25,6 +25,32 @@ def main():
             return subprocess.run([str(console), "--debug", mode, str(path), *extra],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
 
+        # 진입점과 두 단계에 걸쳐 읽은 모듈 모두 같은 경로 규칙으로 진단한다.
+        (directory / "MyGame").mkdir()
+        for switches in ((), ("--preserve-path-case",)):
+            entry = write("MyGame/Main.nc", "print(missingName);")
+            result = run(entry, switches, "--check")
+            folded = os.name == "nt" and not switches
+            expected = "/mygame/main.nc" if folded else "/MyGame/Main.nc"
+            assert result.returncode == 1 and expected in result.stderr.replace("\\", "/"), result
+            entry = write("MyGame/Main.nc", "import Tools; print(Tools.Read());")
+            write("MyGame/Tools.nc", "import Values; public int Read(){return Values.Get();}")
+            write("MyGame/Values.nc", "public int Get(){return missingName;}")
+            result = run(entry, switches, "--check")
+            expected = "/mygame/values.nc" if folded else "/MyGame/Values.nc"
+            assert result.returncode == 1 and expected in result.stderr.replace("\\", "/"), result
+            write("MyGame/Values.nc", "public int Get(){return 123;}")
+            result = run(entry, switches)
+            assert result.returncode == 0 and result.stdout.strip() == "123", result
+            # 명령 앞에 옵션을 주어도 작업 모듈의 컴파일 오류까지 같은 규칙을 따른다.
+            worker = write("MyGame/WorkerTest.nc", 'import jobs; JobPool pool=jobs.open("MyWorker",1);')
+            write("MyGame/MyWorker.nc", "public int Run(){return missingName;}")
+            result = subprocess.run([str(console), *switches, "--file", str(worker)], capture_output=True,
+                                    text=True, encoding="utf-8", errors="replace", timeout=15)
+            expected = "/mygame/myworker.nc" if folded else "/MyGame/MyWorker.nc"
+            assert result.returncode == 1 and expected in result.stderr.replace("\\", "/"), result
+            checks += 4
+
         # 같은 이름의 파일이 상위 폴더와 Lib 양쪽에 있어도 선택한 경로만 읽는다.
         for other in (directory, directory / "Lib", directory / "nested" / "Lib"):
             other.mkdir(exist_ok=True)

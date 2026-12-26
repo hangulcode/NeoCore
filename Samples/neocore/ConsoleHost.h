@@ -10,7 +10,7 @@ class ConsoleHost
 {
 public:
     ConsoleHost(const NeoCore::HostSchemaDocument& document, const std::string& implementationSource,
-        const std::string& resourceRoot, const std::string& outputRoot = "");
+        const std::string& resourceRoot, bool lowercasePaths, const std::string& outputRoot = "");
     const NeoCore::HostBindings& Bindings() const { return *bindings_; }
     const NeoCore::HostSchema& Schema() const { return schema_; }
     std::shared_ptr<const NeoCore::ScriptHostCompileConfig> Config() const { return config_; }

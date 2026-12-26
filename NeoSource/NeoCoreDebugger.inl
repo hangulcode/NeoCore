@@ -1,6 +1,5 @@
 ﻿#include "NeoCoreDebugger.h"
 #include <algorithm>
-#include <cctype>
 #include <map>
 #include <set>
 #include <utility>
@@ -44,13 +43,12 @@ struct Debugger::Impl : NeoScript::IDebugListener
                 target.lifetime.lock() == instance.impl_->debugLifetime) return &target;
         return nullptr;
     }
-    static std::string Normalize(std::string path)
+    std::string Normalize(std::string path) const
     {
+#ifndef _WIN32
         std::replace(path.begin(), path.end(), '\\', '/');
-#ifdef _WIN32
-        std::transform(path.begin(), path.end(), path.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
 #endif
-        return path;
+        return NormalizeSourcePath(std::move(path), state->lowercasePaths);
     }
     // 백엔드의 위치는 (파일 번호, 그 파일 안의 줄)이다. 파일 번호를 소스 이름으로 바꾼다.
     static DebugLocation Location(const Program::Impl& program, int file, int line)
@@ -274,13 +272,13 @@ bool Debugger::SetBreakpoints(Instance& instance, const std::vector<DebugLocatio
     const std::vector<std::string>& names = instance.impl_->module->bundle.sourceFiles;
     std::vector<std::string> files;
     files.reserve(names.size());
-    for (const std::string& name : names) files.push_back(Impl::Normalize(name));
+    for (const std::string& name : names) files.push_back(impl_->Normalize(name));
     for (const DebugLocation& point : points)
     {
         if (point.line <= 0) { error.message = "breakpoint line must be positive"; return false; }
         // 줄을 적지 못한 구간(65,535 번째 줄 이후)에는 걸 수 없다. 실행 가능 위치에도 나오지 않는다.
         if (point.line >= DebugLineUnknown) continue;
-        const std::string path = Impl::Normalize(point.sourceName);
+        const std::string path = impl_->Normalize(point.sourceName);
         for (std::size_t i = 0; i < files.size(); ++i)
         {
             if (files[i] != path) continue;

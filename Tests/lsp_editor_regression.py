@@ -36,6 +36,32 @@ def at_offset(client, uri, method, source, offset):
     return request(client, "textDocument/" + method, {"textDocument": {"uri": uri}, "position": position})
 
 
+def check_preserved_paths(exe, root):
+    # 기본 NTFS에서도 편집 중인 두 모듈은 파일 시스템과 독립적으로 구분할 수 있다.
+    folder = root / "MixedCase"
+    folder.mkdir()
+    entry = (folder / "Main.nc").as_uri()
+    lower, upper = [(folder / name).as_uri() for name in ("wallet.nc", "Wallet.nc")]
+    disk = folder / "DiskModule.nc"
+    disk.write_text("public int Third(){return 3;}", encoding="utf-8")
+    source = ("import wallet as a;\nimport Wallet as b;\nimport DiskModule as d;\n"
+              "print(a.First());\nprint(b.Second());\nprint(d.Third());\n")
+    client = Session(exe, "--lsp", root, ["--preserve-path-case"])
+    try:
+        request(client, "initialize", {})
+        open_source(client, lower, "public int First(){return 1;}")
+        open_source(client, upper, "public int Second(){return 2;}")
+        open_source(client, entry, source)
+        for name, uri in (("First", lower), ("Second", upper), ("Third", disk.as_uri())):
+            location = at(client, entry, "definition", source, name, name)
+            assert location and location["uri"] == uri, (name, location, uri)
+        request(client, "shutdown", {})
+        client.raw({"jsonrpc": "2.0", "method": "exit"})
+        client.exit_cleanly()
+    finally:
+        client.close()
+
+
 def check_navigation(exe, root):
     uri = (root / "outline.nc").as_uri()
     module = root / "shapes.nc"
@@ -1153,6 +1179,7 @@ def main(exe):
         root = Path(directory)
         check_hover_formats(exe, root)
         check_navigation(exe, root)
+        check_preserved_paths(exe, root)
         check_input_deadlines(exe, root)
         client = Session(exe, "--lsp", root)
         try:

@@ -184,15 +184,16 @@ static bool Read(const std::string& path, std::string& source)
     return ok;
 }
 
-static std::string Canonical(const std::string& path)
+static std::string Canonical(const std::string& path, bool lowercasePaths)
 {
 #ifdef _WIN32
     FILE* file = Open(path);
     if (!file) return path;
-    const std::string result = ConsoleCanonicalFromFile(file, path);
+    const std::string result = ConsoleCanonicalFromFile(file, path, lowercasePaths);
     std::fclose(file);
     return result;
 #else
+    (void)lowercasePaths;
     char* resolved = realpath(path.c_str(), nullptr);
     if (!resolved) return path;
     const std::string result(resolved);
@@ -227,9 +228,9 @@ static std::string ExecutableName(const std::string& argument)
     return argument;
 }
 
-static std::string FindSamples(const std::string& executable)
+static std::string FindSamples(const std::string& executable, bool lowercasePaths)
 {
-    const std::string bases[] = {WorkingDirectory(), Directory(Canonical(ExecutableName(executable)))};
+    const std::string bases[] = {WorkingDirectory(), Directory(Canonical(ExecutableName(executable), lowercasePaths))};
     for (std::string directory : bases)
     {
         for (char& ch : directory) if (ch == '\\') ch = '/';
@@ -242,7 +243,7 @@ static std::string FindSamples(const std::string& executable)
                 if (file)
                 {
                     std::fclose(file);
-                    return Directory(Canonical(candidate + "/hello.nc"));
+                    return Directory(Canonical(candidate + "/hello.nc", lowercasePaths));
                 }
             }
             const std::string parent = Directory(directory);
@@ -278,6 +279,7 @@ struct ConsoleSettings
     bool profile = false;
     bool entryPrivateAccess = false;
     bool warnUnused = false;
+    bool lowercasePaths = NeoCore::CompileOptions().lowercasePaths;
     std::string hostSchema, hostImplementation, resourceRoot, outputRoot;
     std::size_t diagnosticLimit = 100;
     ConsoleSettings() : debug(false), emitAsm(false), stats(false) {}
@@ -305,14 +307,14 @@ static int Execute(const std::string& mode, const std::string& argument,
         { std::fprintf(stderr, "cannot locate sample scripts; pass --sample-dir <directory> or run from the repository\n"); return 1; }
         path = sampleDirectory + "/" + argument + ".nc";
     }
-    path = Canonical(path);
+    path = Canonical(path, settings.lowercasePaths);
     const std::string entrySource = path;
     std::string source;
     if (!Read(path, source)) { std::fprintf(stderr, "cannot read file: %s\n", path.c_str()); return 1; }
     NeoCore::Error error;
     NeoCore::CompileOptions options;
-    options.moduleLoader = LoadConsoleModule;
-    options.moduleCacheKey = ConsoleModuleCacheKey;
+    options.lowercasePaths = settings.lowercasePaths;
+    ConfigureConsoleModules(options);
     options.emitAsm = settings.emitAsm;
 #ifdef NEOCORE_CONSOLE_HTTP
     options.httpTransport = CreateConsoleHttpTransport();
@@ -323,12 +325,12 @@ static int Execute(const std::string& mode, const std::string& argument,
     if (!settings.hostSchema.empty())
     {
         NeoCore::HostSchemaDocument document;
-        if (!NeoCore::HostSchemaDocument::LoadFile(Canonical(settings.hostSchema), document, error.message, &options.symbols))
+        if (!NeoCore::HostSchemaDocument::LoadFile(Canonical(settings.hostSchema, settings.lowercasePaths), document, error.message, &options.symbols))
         { std::fprintf(stderr, "%s\n", error.message.c_str()); return 1; }
-        const std::string implementation = settings.hostImplementation.empty() ? "" : Canonical(settings.hostImplementation);
+        const std::string implementation = settings.hostImplementation.empty() ? "" : Canonical(settings.hostImplementation, settings.lowercasePaths);
         try { consoleHost.reset(new ConsoleHost(document, implementation,
-            settings.resourceRoot.empty() ? Directory(path) : Canonical(settings.resourceRoot),
-            (mode == "--file" || mode == "--run") ? settings.outputRoot : "")); }
+            settings.resourceRoot.empty() ? Directory(path) : Canonical(settings.resourceRoot, settings.lowercasePaths),
+            settings.lowercasePaths, (mode == "--file" || mode == "--run") ? settings.outputRoot : "")); }
         catch (const std::exception& failure) { std::fprintf(stderr, "%s\n", failure.what()); return 1; }
         options.scriptHost = consoleHost->Config();
         if (!implementation.empty())
@@ -525,6 +527,7 @@ static int Usage(int status = 2)
     std::puts("         --host <schema.json> --host-impl <implementation.nc> --resource-root <directory>");
     std::puts("         --output-root <existing directory> (enable Headless.WriteText for the host implementation)");
     std::puts("         --max-errors <count> (default 100); host implementations are console-only");
+    std::puts("         --preserve-path-case (Windows source paths default to lowercase; applies to --dap and --lsp too)");
     std::puts("       neocore --dap | --lsp                    Typed editor protocols (stdio)");
     std::puts("Not yet ported: --v2smoke, untyped --globals.");
     return status;
@@ -603,6 +606,7 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
     {
         const std::string& argument = arguments[i];
         if (argument == "--debug") settings.debug = true;
+        else if (argument == "--preserve-path-case") settings.lowercasePaths = false;
         else if (argument == "--profile") settings.profile = true;
         else if (argument == "--asm") settings.emitAsm = true;
         else if (argument == "--stats") settings.stats = true;
@@ -652,7 +656,7 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
     if (settings.warnUnused && (positional.size() != 2 || positional[0] != "--check"))
     { std::fprintf(stderr, "--warn-unused requires --check <file.nc>\n"); return 2; }
     // 명시한 경로가 잘못되어도 자동 탐색으로 다른 샘플을 실행하지 않는다.
-    if (sampleDirectory.empty()) sampleDirectory = FindSamples(arguments[0]);
+    if (sampleDirectory.empty()) sampleDirectory = FindSamples(arguments[0], settings.lowercasePaths);
     // 표준 출력을 통신에 쓰는 어댑터와 언어 서버는 각 프로토콜에서 출력을 관리한다.
     if (positional.size() == 1)
     {
@@ -660,9 +664,9 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         if (mode == "--dap")
         {
             if (!settings.hostSchema.empty()) { std::fprintf(stderr, "--host is supported by --check, --file, --emit-backend and --lsp; DAP host loading is not implemented\n"); return 2; }
-            return RunNeoCoreDebugAdapter();
+            return RunNeoCoreDebugAdapter(settings.lowercasePaths);
         }
-        if (mode == "--lsp") return RunNeoCoreLanguageServer(settings.hostSchema, settings.hostImplementation, settings.resourceRoot, settings.diagnosticLimit);
+        if (mode == "--lsp") return RunNeoCoreLanguageServer(settings.hostSchema, settings.hostImplementation, settings.resourceRoot, settings.diagnosticLimit, settings.lowercasePaths);
     }
 
     const int status = RunConsoleCommand(positional, settings, sampleDirectory);

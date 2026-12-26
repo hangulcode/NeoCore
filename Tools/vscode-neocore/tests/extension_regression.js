@@ -391,7 +391,11 @@ async function run(executable) {
     assert.strictEqual(config.program, sourcePath);
     const adapter = providers.adapter.createDebugAdapterDescriptor({ workspaceFolder: vscode.workspace.workspaceFolders[0], configuration: config });
     assert.strictEqual(adapter.command, executable);
-    assert.strictEqual(adapter.args[0], "--dap");
+    assert.deepStrictEqual(Array.from(adapter.args), ["--dap"]);
+    settings.lowercasePaths = false;
+    const exact = providers.adapter.createDebugAdapterDescriptor({ workspaceFolder: vscode.workspace.workspaceFolders[0], configuration: config });
+    assert.deepStrictEqual(Array.from(exact.args), ["--dap", "--preserve-path-case"]);
+    delete settings.lowercasePaths;
 
     const folder = vscode.workspace.workspaceFolders[0];
     const resolveLaunch = (workspace, program, cwd) => resolveConfig(workspace, {
@@ -552,7 +556,10 @@ async function run(executable) {
     ++document.version;
     providers.change({ document });
     delete settings.hostSchema;
+    settings.lowercasePaths = false;
     changed();
+    assert.deepStrictEqual(Array.from(spawned[3][1]), ["--lsp", "--max-errors", "7", "--preserve-path-case"]);
+    delete settings.lowercasePaths;
     assert((await query()).contents.value.includes("math.sqrt("));
     assert((await symbols()).some(item => item.name === "unsaved"));
     assert.strictEqual(spawned.length, 4);

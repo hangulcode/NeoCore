@@ -132,6 +132,12 @@ and sample host, the console prints process-wide `[ALLOC]` totals. Pools
 can retain capacity after returning all objects. `--file` paths remain relative to the current
 working directory unless an absolute path is supplied.
 
+On Windows the console lowercases source paths by default. Run
+`neocore --preserve-path-case --file MyGame/Main.nc` for case-sensitive
+directories. The same flag works with `--check`, `--emit-backend`, `--dap`
+and `--lsp`. It applies to imports and worker modules without changing the
+[single-path resolution rule](StaticTyping.md#script-modules).
+
 `--dap` runs the typed stdio debugger adapter: breakpoints, stepping, call stacks,
 variables, evaluation and exception details use original `.nc` source locations.
 The adapter waits for input while stopped and applies breakpoint changes

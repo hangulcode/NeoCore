@@ -1807,14 +1807,19 @@ module; rename it in the entry file`, or `names a type of the built-in module`
 for the two types. A module alias cannot be any of these names. A struct cannot
 be named `coroutine` in any file.
 
-The console, debugger and language server preserve the spelling of an import
-when looking for its file. All three build lowercase import cache keys. On
-a case-insensitive Windows filesystem, `import wallet as a;` and
-`import Wallet as b;` run the initializer once per instance. Either alias
-can name the same public struct or enum.
-On a case-sensitive Linux filesystem, the cache key also records which letters
-were uppercase. Separate `wallet.nc` and `Wallet.nc` files therefore have
-independent globals and distinct public struct and enum types.
+The console, debugger and language server use the spelling of the import
+when opening its file. On Windows they default to lowercasing ASCII letters
+in source paths and import cache keys. For example, `import wallet as a;` and
+`import Wallet as b;` share one initializer, one set of globals and the same
+public types on a typical Windows volume.
+
+For a case-sensitive Windows folder, pass `--preserve-path-case` or set
+`neoCore.lowercasePaths` to `false` in VS Code. Source paths, cache keys,
+breakpoints and open editor documents then distinguish `Wallet.nc` from
+`wallet.nc`. The drive letter still identifies the same volume in either case.
+On Unix, the tools always preserve case in source paths and distinguish the two
+import keys. The operating system determines whether both files can exist.
+Neither setting changes identifier spelling or permits a second lookup path.
 
 ## NeoCore benchmark programs
 
