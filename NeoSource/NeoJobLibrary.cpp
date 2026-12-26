@@ -142,7 +142,7 @@ bool Open(CNeoVMWorker* w, ValueRef, short)
 }
 bool Workers(CNeoVMWorker* w, ValueRef r, short) { return Checked(w, [&] { w->ReturnValue(NS_INT(Pool(r).Workers())); }); }
 bool Broadcast(CNeoVMWorker* w, ValueRef r, short) { return SubmitJob(w, r, Submit::Init); }
-// 호출 전체가 한 마감 시각을 사용한다. 오래된 이미지의 두 인자 호출도 무한 대기로 처리한다.
+// 입력 복사와 대기열에서 보내는 시간도 배치 제한에 포함한다. -1은 배치 자체의 제한만 해제한다.
 static std::chrono::steady_clock::time_point BatchDeadline(double seconds)
 {
     using Clock = std::chrono::steady_clock;
@@ -161,7 +161,7 @@ bool Run(CNeoVMWorker* w, ValueRef r, short argc)
     return Checked(w, [&] {
         auto& pool = Pool(r);
         const auto& name = Name(w->GetStack(1));
-        const auto deadline = BatchDeadline(argc == 2 ? -1.0 : w->GetStack(3)->_float);
+        const auto deadline = std::min(w->SliceDeadline(), BatchDeadline(argc == 2 ? -1.0 : w->GetStack(3)->_float));
         auto input = w->GetStack(2);
         if (input.GetType() == VAR_NONE) throw std::runtime_error("job input list must not be null");
         std::vector<std::vector<double>> batch;
@@ -169,6 +169,8 @@ bool Run(CNeoVMWorker* w, ValueRef r, short argc)
         for (int i = 0; i < input->_lst->GetCount(); ++i)
             batch.push_back(CopyInput(input->_lst->GetValue(i)));
         ReturnBatch(w, pool.Run(name, std::move(batch), deadline));
+        // 배치 기한이 먼저 끝나면 그대로 진행하고, 호스트 기한까지 지났으면 결과를 보존한 채 양보한다.
+        w->RequestTimeoutCheck();
     });
 }
 bool Post(CNeoVMWorker* w, ValueRef r, short) { return SubmitJob(w, r, Submit::Normal); }

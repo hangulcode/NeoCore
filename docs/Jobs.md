@@ -27,9 +27,23 @@ Each input array is one job for the named export. Up to the configured number of
 
 Each `JobResult` contains `bool ok`, `string error`, `array<float> floats` and `array<int> ints`. Success carries the worker outputs and an empty error string. A failed item carries the error and empty arrays. Other items still run. Batch results go directly to the caller. Asynchronous jobs posted on the same pool retain their IDs and remain available through `take` or `take32`.
 
-Pass a third argument to limit the wait for the whole batch, e.g. `pool.run("Compute", inputs, 10)` for ten seconds or `0.25` for a quarter second. Omitting it or passing `-1` waits indefinitely. Zero returns a timeout result for every input without scheduling work. Other negative values, NaN and infinity are errors.
+Pass a third argument to limit the wait for the whole batch, e.g. `pool.run("Compute", inputs, 10)` for ten seconds or `0.25` for a quarter second. Omitting it or passing `-1` removes the batch timeout. The host time limit still applies. Zero returns a timeout result for every input without scheduling work. Other negative values, NaN and infinity are errors.
 
-The deadline starts before the inputs are copied and includes queue time. Results published before the deadline keep their values or their original errors. Each unfinished input has `ok == false`, `error == "job timed out"` and empty output arrays. Queued items in that batch are removed. Active items are signalled to stop and their worker VMs are discarded before reuse. The caller receives the results without waiting for worker cleanup. A blocking native call can occupy a worker until it returns. The pool stays open and independent submissions keep running. Copying large inputs or building the result list can add time to the call.
+The batch deadline starts before the inputs are copied and includes queue time.
+When the host sets [`ExecutionLimits::timeoutMs`](Embedding.md#suspension-and-lifetime),
+`pool.run` uses the earlier of the batch deadline and the current host slice
+deadline. For example, if a 10 ms slice has used 3 ms, a batch can wait up to
+7 ms. A batch timeout of `0.002` seconds shortens that wait to 2 ms.
+An expired slice leaves no time to schedule work. With no deadline from
+either side, the wait is unbounded. An instruction budget alone sets no time
+limit.
+
+After storing the results, the VM checks the host deadline before the next
+instruction. If the slice has expired, the host receives `Suspended`.
+`Resume` continues with those results and never resubmits the batch. Use
+`post` and `take` for work that should continue across slices.
+
+Results published before the deadline keep their values or their original errors. Each unfinished input has `ok == false`, `error == "job timed out"` and empty output arrays. Queued items in that batch are removed. Active items are signalled to stop and their worker VMs are discarded before reuse. The caller receives the results without waiting for worker cleanup. A blocking native call can occupy a worker until it returns. The pool stays open and independent submissions keep running. Copying large inputs or building the result list can add time to the call.
 
 Use `run` when the next step needs the batch results. All outputs remain in memory until the batch returns. Use `post` and `take` when a frame can use partial results. For large read-only data reused across jobs, `broadcast` can initialize each worker once. Individual inputs can then contain a range or an ID.
 

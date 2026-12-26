@@ -1707,7 +1707,7 @@ violates the declared shape is a runtime error. This syntax is specific to built
 operations. Host callbacks can use `HostCall::ReturnJson` to decode against their
 declared return type in the calling program. See [JSON.md](JSON.md).
 
-After `import jobs;`, `jobs.open` returns a nullable `JobPool`. Its methods use typed numeric arrays to exchange data with separate worker runtimes. `pool.run` returns `list<JobResult>` in input order. Each result has `ok`, `error`, `floats` and `ints` fields. Worker exports are resolved by name at execution. A file that does not import `jobs` can use `jobs`, `JobPool` and `JobResult` as ordinary names; [Script modules](#script-modules) gives the rule and the entry-file restriction. See [parallel jobs](Jobs.md).
+After `import jobs;`, `jobs.open` returns a nullable `JobPool`. Its methods use typed numeric arrays to exchange data with separate worker runtimes. `pool.run` returns `list<JobResult>` in input order. Its wait ends at the earlier of the script batch deadline and the current host execution deadline. A suspended caller resumes with the results already stored. Each result has `ok`, `error`, `floats` and `ints` fields. Worker exports are resolved by name at execution. A file that does not import `jobs` can use `jobs`, `JobPool` and `JobResult` as ordinary names; [Script modules](#script-modules) gives the rule and the entry-file restriction. See [parallel jobs](Jobs.md).
 
 After `import coroutine;`, `coroutine<fn(int)->void>` describes a coroutine whose
 entry takes an int and returns void. `coroutine.create(function)` fixes that

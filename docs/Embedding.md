@@ -246,6 +246,12 @@ auto advanceEntry = [&]() {
 - `timeoutMs` is a cooperative duration per slice. `-1` disables it, `0` yields
   at the first time check, and values below `-1` fail before execution.
   The VM checks time periodically and waits for native callbacks to return.
+  [`JobPool.run`](Jobs.md) bounds the batch wait by the time left in the
+  current `Run`, `Call` or `Resume` slice, even if the script omits the
+  batch timeout. The VM checks time again after storing the batch results.
+  If it yields, `Resume` continues after the call with unfinished entries
+  marked `job timed out`. Input copying, result construction and thread
+  scheduling can still delay the return to the host.
 - `instructionBudget` counts VM instructions. Zero means no host instruction
   limit. Pass a budget on **each** `Resume` to keep limiting instructions.
   `Resume()` clears the previous instruction budget. The time interval starts

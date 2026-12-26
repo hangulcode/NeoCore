@@ -465,6 +465,82 @@ export void Timed(array<float> a, array<float> f, array<int> i) {
     Check(!queuedRan, "expired queued item ran");
 }
 
+// 풀에 도착하기 전에 호스트 시간이 소진된 경우를 만든다. 대기 시간 추정 대신
+// 실행기에 제출된 작업이 없는지 확인해 호스트 제한을 새로 시작하는 회귀도 잡는다.
+void SpendSlice(const char* message)
+{
+    if (std::strstr(message, "spend-slice")) std::this_thread::sleep_for(std::chrono::milliseconds(30));
+}
+
+void TestHostDeadline()
+{
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+        if (name != "worker") return false;
+        out.sourceName = "worker.nc";
+        out.source = R"(
+export void Spin(array<float> a, array<float> f, array<int> i) { int n=0; while(true) { n+=1; } }
+export void Quick(array<float> a, array<float> f, array<int> i) { i.resize(1); i[0]=42; }
+)";
+        return true;
+    };
+    const std::string setup = R"(
+import jobs;
+JobPool p=jobs.open("worker",1);
+list<array<float>> inputs=[array<float>(1)];
+int calls=0;
+bool TimedOut(list<JobResult> r) {
+    return r.len()==1 && !r[0].ok && r[0].error=="job timed out" && r[0].ints.len()==0;
+}
+)";
+    Error error;
+    auto main = Program::Compile(setup + R"(
+export bool Batch(float seconds) { calls+=1; return TimedOut(p.run("Spin",inputs,seconds)); }
+export bool FromResume() { sleep(0); calls+=1; return TimedOut(p.run("Spin",inputs)); }
+export int After() { return calls*100+p.run("Quick",inputs,5.0)[0].ints[0]; }
+)", error, "host-deadline.nc", false, options);
+    Check(bool(main), error.message);
+    Check(main->Run().ok(), "prepare host deadline test");
+    ExecutionLimits limits;
+    limits.timeoutMs = 20;
+    // 실행을 중단한 위치는 이미 결과가 저장된 run 다음이다. 재개해도 배치를 다시 제출하지 않는다.
+    const auto start = std::chrono::steady_clock::now();
+    auto result = main->Call("Batch", {Scalar::Float(2.0)}, limits);
+    Check(result.ok() && result.suspended() && std::chrono::steady_clock::now() - start < std::chrono::seconds(1),
+        "long batch did not yield to the host after run");
+    result = main->Resume();
+    Check(result.ok() && !result.suspended() && result.value.asBool(), "lost batch timeout result on resume");
+    result = main->Call("FromResume", {}, limits);
+    Check(result.ok() && result.suspended(), "expected sleep before batch");
+    result = main->Resume();
+    Check(result.ok() && result.suspended(), "resume must also bound a batch without an explicit timeout");
+    result = main->Resume();
+    Check(result.ok() && !result.suspended() && result.value.asBool(), "default batch timeout result");
+    limits.timeoutMs = 5000;
+    result = main->Call("Batch", {Scalar::Float(0.01)}, limits);
+    Check(result.ok() && !result.suspended() && result.value.asBool(), "shorter user timeout must win");
+    result = main->Call("After");
+    Check(result.ok() && result.value.asInt() == 342, "pool reuse or batch execution count");
+
+    auto executor = std::make_shared<DeferredExecutor>();
+    options.jobExecutor = executor;
+    auto top = Program::Compile(setup + R"(
+print("spend-slice");
+list<JobResult> batch=p.run("Quick",inputs,0.2);
+export bool CheckResult() { return TimedOut(batch); }
+)", error, "top-deadline.nc", true, options);
+    Check(bool(top), error.message);
+    limits.timeoutMs = 10;
+    SetLogHandler(SpendSlice, nullptr);
+    result = top->Run(limits);
+    SetLogHandler(nullptr, nullptr);
+    Check(result.ok() && result.suspended() && executor->tasks.empty(), "spent host time must prevent submission");
+    result = top->Resume();
+    Check(result.ok() && !result.suspended(), "top level resumes after the completed batch");
+    result = top->Call("CheckResult");
+    Check(result.ok() && result.value.asBool(), "top-level timeout result");
+}
+
 enum class CloseVia { Script, Reset, Destroy };
 
 void TestClose(const std::string& workerEntry, const char* setup, CloseVia via)
@@ -685,6 +761,7 @@ export void Work(array<float> a, array<float> f, array<int> i) {
 })", "", CloseVia::Script);
     TestTimeout();
     SetLogHandler(nullptr, nullptr);
+    TestHostDeadline();
     TestExecutorLifetime();
 }
 }

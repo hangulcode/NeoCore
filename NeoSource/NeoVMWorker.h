@@ -159,7 +159,6 @@ private:
     bool IsDebugBreakLineBit(const std::vector<u8>& bits, int line) const;
     bool IsDebugBreakpoint(int file, int line) const;
 
-//	inline void SetCheckTime() { m_op_process = 0; }
 	void JumpAsyncMsg();
 
 	NEOS_FORCEINLINE const SVMOperation*	GetOP()
@@ -546,6 +545,16 @@ public:
 	bool IsNativeScriptCallActive() const { return m_iNativeScriptCallDepth > 0; }
 	bool IsSynchronousExecutionLimited() const {
 		return m_iTimeout >= 0 || (m_instructionBudget != 0 && m_budgetRestrictsNested);
+	}
+	// Run/Call/Resume 진입 시 기록한 시작 시각을 사용한다. 같은 실행 구간에서
+	// 여러 번 대기해도 제한 시간이 다시 시작되지 않는다. 명령 수 예산은 시간으로 환산하지 않는다.
+	std::chrono::steady_clock::time_point SliceDeadline() const {
+		return m_iTimeout < 0 ? std::chrono::steady_clock::time_point::max()
+			: _preClock + std::chrono::milliseconds(m_iTimeout);
+	}
+	// 네이티브 호출의 결과를 저장한 뒤 다음 명령을 실행하기 전에 시간을 확인한다.
+	void RequestTimeoutCheck() {
+		if (m_iTimeout >= 0) m_op_process = 0;
 	}
 	virtual void SetInstructionBudget(uint64_t budget, bool restrictNested = true) override {
 		m_instructionBudget = budget;
