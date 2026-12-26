@@ -303,7 +303,7 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 		{
             CopyByPolicy(key, &node->data->key, map->_layout.keyPolicy);
             if (path == ForEachPath::MapWide) CopyWide(key + 1, &node->data->value);
-            else CopyByPolicy(key + 1, &node->data->value, map->_layout.valuePolicy);
+            else ReadChild(*map, key + 1, &node->data->value, map->_layout.valuePolicy);
 		}
 		return true;
 	}
@@ -314,6 +314,6 @@ NEOS_FORCEINLINE bool CNeoVMWorker::ForEach(const SVMOperation& op)
 	if (index < 0) return false;
 	if (path == ForEachPath::ListWide) CopyWide(key, list->_Bucket + static_cast<size_t>(index) * 2);
 	else if (path == ForEachPath::ListScalar) *key = list->_Bucket[index];
-	else CopyByPolicy(key, list->_Bucket + index, list->_layout.elementPolicy);
+	else ReadChild(*list, key, list->_Bucket + index, list->_layout.elementPolicy);
 	return true;
 }

@@ -1154,7 +1154,7 @@ struct NeoExecContextPool
 		// 실행 컨텍스트 풀은 VM 사이에서도 재사용된다. 이전 코루틴의 약한 순환
 		// 후보/파괴 상태가 남아 있으면 새 대여자가 stale ticket을 건드릴 수 있으므로
 		// 대여 경계에서 항상 초기화한다.
-		p->_globalOwners = 0;
+		p->ResetGlobalOwners();
 		p->_cycleState.Init(p);
 		p->_cycleState._mayContainContainerChild = true;
 		p->_info._pCodeCurrent = nullptr;
@@ -1440,6 +1440,25 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindInt(NS_INT key)
 }
 
 
+// 함수 슬롯 payload: 0은 null, 홀수는 이름 함수 번호, 짝수는 클로저 포인터다.
+static NEOS_FORCEINLINE ClosureInfo* CallableClosure(const VarInfo* slot)
+{
+	return slot->_int != 0 && (slot->_int & 1) == 0 ? slot->_closure : nullptr;
+}
+
+inline CycleAllocBase* CycleTarget(const VarInfo* slot, StoragePolicy policy)
+{
+	switch (policy)
+	{
+	case StoragePolicy::Map:       return slot->_tbl;
+	case StoragePolicy::List:      return slot->_lst;
+	case StoragePolicy::Coroutine: return slot->_cor;
+	case StoragePolicy::Async:     return slot->_async;
+	case StoragePolicy::Callable:  return CallableClosure(slot);
+	default: return nullptr;
+	}
+}
+
 class CNeoVM final
 {
 	friend struct NeoVMSystem;
@@ -1504,6 +1523,17 @@ private:
 	ClosureInfo* _sCycleClosureHead = nullptr;
 	ClosureInfo* _sCycleClosureTail = nullptr;
 	size_t _cycleCandidateCount = 0;
+	// 0은 표시가 없는 객체에 예약한다. 한 바퀴 돌면 간접 경로 최적화만 끈다.
+	std::uint64_t _globalPathEpoch = 1;
+	bool HasGlobalPath(const CycleAllocBase& object) const
+	{
+		return object._globalOwners || (_globalPathEpoch && object._globalPathEpoch == _globalPathEpoch);
+	}
+	template<class T> bool NeedsCycleScan(const T* object) const
+	{
+		return object->_cycleState._mayContainContainerChild && !HasGlobalPath(*object);
+	}
+	bool NeedsCycleScan(VAR_TYPE type, void* object) const;
 	int _cycleQueueRoundRobin = 0;
 	bool _preferNativeRoots = false;
 	bool _preferAsyncRoot = false;
@@ -1670,6 +1700,21 @@ public:
 
 	SetInfo* SetAlloc(VAR_TYPE element);
 	void FreeSet(SetInfo* tbl);
+	// 부모를 전역에 연결할 때 자식을 전부 순회하지 않는다. 실제 읽은 간선만
+	// 양 끝에 기록하면 다음 읽기에서 더 깊은 경로로도 상수 시간에 전파할 수 있다.
+	void ObserveGlobalChild(CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy)
+	{
+		if (policy < StoragePolicy::Map || !HasGlobalPath(parent)) return;
+		CycleAllocBase* child = CycleTarget(slot, policy);
+		if (!child) return;
+		parent._globalPathEpoch = child->_globalPathEpoch = _globalPathEpoch;
+	}
+	// 마지막 전역 또는 표시된 부모의 간선을 놓기 전에 기존 경로를 모두 무효화한다.
+	// 다른 경로도 다음 읽기에서 다시 확인한다. 이미 큐에 있는 후보는 꺼낼 때 재검사한다.
+	void InvalidateGlobalPaths(const CycleAllocBase& owner)
+	{
+		if (_globalPathEpoch && owner._globalPathEpoch == _globalPathEpoch) ++_globalPathEpoch;
+	}
 	void QueueContainerForDestroy(const BoundaryValue& value);
 	enum class ReleaseSource { Unknown, WorkerSlot };
 	void QueueContainerForCycleCheck(const BoundaryValue& value, ReleaseSource from = ReleaseSource::Unknown);

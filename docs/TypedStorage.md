@@ -445,7 +445,17 @@ Storage copies, result transfers, host writes and cleanup maintain a direct
 global owner count on each potentially cyclic object. A global slot counts
 once even after self-assignment. The count is part of the existing ownership,
 so releasing the last global can immediately destroy an object or queue it
-for cycle detection. Descendants do not inherit the count. A suspended scan
+for cycle detection.
+
+Indirect ownership uses a separate 64-bit generation on each cycle-capable
+object. A read from a directly owned or currently marked record, list or
+map stamps the parent and the referenced child with the VM generation.
+This also covers iteration, `try_get` and host reads of stored children.
+It does not increment a reference count or keep a pointer to a parent.
+The VM changes the generation before releasing a marked object's last
+global slot or detaching a child from a marked container. All previous
+marks then expire together. Reused objects start unmarked. Generation
+zero disables the shortcut if the counter ever wraps. A suspended scan
 continues to account for edges it already visited if ownership changes.
 
 Collection layouts also carry an acyclic flag computed from the complete

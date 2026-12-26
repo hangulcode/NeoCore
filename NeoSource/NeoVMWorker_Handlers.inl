@@ -403,6 +403,21 @@ NEOS_NOINLINE void handle_CLT_ALLOC(const SVMOperation& OP) {
     }
 }
 
+template<bool Write>
+NEOS_FORCEINLINE void AccessOwnedSlot(ListInfo* list, VarInfo* item, VarInfo* value, StoragePolicy policy)
+{
+    if (Write)
+    {
+        if (policy >= StoragePolicy::Map)
+        {
+            if (item->_int) GetVM()->InvalidateGlobalPaths(*list);
+            list->MarkContainerChild();
+        }
+        CopyByPolicy(item, value, policy);
+    }
+    else ReadChild(*list, value, item, policy);
+}
+
 // 저장 타입에 따라 로더가 선택한 경로로 읽고 쓴다.
 template<bool Write>
 NEOS_NOINLINE void CollectionAccess(const SVMOperation& op)
@@ -418,13 +433,12 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op)
         const auto& record = list->_layout.record;
         if (!record || binding.offset + SlotWidth(binding.value) > record->cells)
         { SetError(Write ? RTE_LIST_INDEX_WRITE : RTE_LIST_INDEX_READ); return; }
-        if (Write && ValueRef::MayStoreContainer(binding.value)) list->MarkContainerChild();
         VarInfo* item = list->_Bucket + binding.offset;
         VarInfo* dst = Write ? item : target;
         VarInfo* src = Write ? target : item;
         if (binding.policy == StoragePolicy::Vec) CopyWide(dst, src);
         else if (binding.policy == StoragePolicy::Payload) *dst = *src;
-        else CopyByPolicy(dst, src, binding.policy);
+        else AccessOwnedSlot<Write>(list, item, target, binding.policy);
         return;
     }
     VarInfo* key = GetVarRaw2(op);
@@ -457,7 +471,7 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op)
         {
             const ValueRef item = map->Find(k);
             const auto policy = map->_layout.valuePolicy;
-            if (item) CopyByPolicy(value, item.Data(), policy);
+            if (item) ReadChild(*map, value, item.Data(), policy);
             else { ReleaseByPolicy(value, policy); value->_int = 0; if (policy == StoragePolicy::Vec) value[1]._int = 0; }
         }
         return;
@@ -498,17 +512,14 @@ NEOS_NOINLINE void CollectionAccess(const SVMOperation& op)
     }
     if (path == AccessPath::SequenceOwned)
     {
-        if (Write && ValueRef::MayStoreContainer(list->_layout.element)) list->MarkContainerChild();
-        VarInfo* item = list->_Bucket + index;
-        CopyByPolicy(Write ? item : value, Write ? value : item, list->_layout.elementPolicy);
+        AccessOwnedSlot<Write>(list, list->_Bucket + index, value, list->_layout.elementPolicy);
         return;
     }
     VarInfo* item = list->DataAt(index);
     const ListLayout& layout = list->_layout;
     const VAR_TYPE storage = layout.record ? layout.record->fields[index] : layout.element;
-    if (Write && ValueRef::MayStoreContainer(storage)) list->MarkContainerChild();
     const StoragePolicy policy = layout.record ? PolicyOfType(storage) : layout.elementPolicy;
-    CopyByPolicy(Write ? item : value, Write ? value : item, policy);
+    AccessOwnedSlot<Write>(list, item, value, policy);
 }
 
 NEOS_FORCEINLINE bool handle_CLT_READ(const SVMOperation& op) { CollectionAccess<false>(op); return false; }

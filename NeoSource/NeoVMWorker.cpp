@@ -914,12 +914,6 @@ void CNeoVMWorker::ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* windo
 	}
 }
 
-// 함수 슬롯 payload: 0은 null, 홀수는 이름 함수 번호, 짝수는 클로저 포인터다.
-static NEOS_FORCEINLINE ClosureInfo* CallableClosure(const VarInfo* slot)
-{
-	return slot->_int != 0 && (slot->_int & 1) == 0 ? slot->_closure : nullptr;
-}
-
 // 로더가 실제 오프셋으로 모은 소유 슬롯만 해제한다. 이미 넘긴 참조의 payload는 0이다.
 NEOS_NOINLINE void CNeoVMWorker::ReleaseFrameOwned(const SFunctionTable& fun, int base)
 {
@@ -934,18 +928,10 @@ NEOS_NOINLINE void CNeoVMWorker::ReleaseFrameOwned(const SFunctionTable& fun, in
 // 별칭도 전역 슬롯 하나당 한 번 센다. 정수로 인코딩한 일반 함수는 소유 대상이 아니다.
 void CNeoVMWorker::AdjustGlobalOwner(const VarInfo* slot, StoragePolicy policy, int delta)
 {
-	CycleAllocBase* owner = nullptr;
-	switch (policy)
-	{
-	case StoragePolicy::Map:       owner = slot->_tbl; break;
-	case StoragePolicy::List:      owner = slot->_lst; break;
-	case StoragePolicy::Coroutine: owner = slot->_cor; break;
-	case StoragePolicy::Async:     owner = slot->_async; break;
-	case StoragePolicy::Callable:  owner = CallableClosure(slot); break;
-	default: return;
-	}
+	CycleAllocBase* owner = CycleTarget(slot, policy);
 	if (!owner) return;
 	owner->_globalOwners += delta;
+	if (!owner->_globalOwners) GetVM()->InvalidateGlobalPaths(*owner);
 	assert(owner->_globalOwners >= 0 && owner->_globalOwners <= owner->_refCount);
 }
 

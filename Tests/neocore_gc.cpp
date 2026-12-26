@@ -4,6 +4,7 @@
 #include <new>
 #include <cstdlib>
 #include <cstdio>
+#include <cstring>
 #include <type_traits>
 #include <utility>
 #include "NeoVMProgram.h"
@@ -1389,21 +1390,141 @@ void DirectGlobalOwners()
     }
 }
 
+// 전역에서 읽은 자식은 순환 가능한 타입이어도 이미 살아 있다. 시간 대신 실제 방문량을 검사한다.
+void NestedGlobalOwners()
+{
+    const char* source = R"NC(
+        struct Unit { int id; string name; int hp; fn()->int onHit; };
+        struct Game { list<Unit> units; };
+        struct Node { int id; list<Node> kids; };
+        list<Unit> Rows() {
+            list<Unit> rows = [];
+            for (int i in 0,1024) rows.append(Unit(i,"unit",100,null));
+            return rows;
+        }
+        Game game = Game(Rows());
+        list<list<Unit>> groups = [Rows()];
+        map<int,list<Unit>> byId = {1:Rows()};
+        map<string,list<Unit>> byName = {"u":Rows()};
+        map<int,list<Unit>> byIter = {2:Rows()};
+        map<int,list<Unit>> byOut = {3:Rows()};
+        Node root = Node(0,[Node(1,[Node(2,[])])]);
+        int Alive(list<Unit> rows) { return rows.len(); }
+        export int Frame() {
+            list<Unit> local = game.units;
+            int n = local.len() + Alive(game.units) + groups[0].len();
+            n += byId[1].len() + byName["u"].len();
+            foreach (int id, list<Unit> rows in byIter) n += rows.len();
+            list<Unit> found = null;
+            if (byOut.try_get(3,out found)) n += found.len();
+            foreach (Node child in root.kids) n += child.kids.len();
+            return n;
+        }
+    )NC";
+    for (bool image : {false,true}) {
+        NeoCore::Error error;
+        std::vector<std::uint8_t> bytes;
+        if (image && !NeoCore::Program::CompileImage(source, bytes, error)) Check(false, error.message.c_str());
+        auto program = image ? NeoCore::Program::LoadImage(bytes, error) : NeoCore::Program::Compile(source, error);
+        Check(program && program->Run().ok(), "initialize children of globals");
+        program->CollectGarbage(true);
+        const auto before = program->GetCollectionStats();
+        for (int i = 0; i < 8; ++i) {
+            auto value = program->Call("Frame");
+            Check(value.ok() && value.value.asInt() == 7169, "read nested lists and recursive children");
+            program->CollectGarbageForFrame();
+        }
+        const auto after = program->GetCollectionStats();
+        Check(!after.HasPendingWork() && after.objects == before.objects && after.slots == before.slots,
+            "reads through global records, maps and lists must not walk their children");
+    }
+}
+
+// 마지막 저장 경로가 사라지면 읽을 때 기록한 생존 정보보다 실제 간선의 해제가 우선한다.
+void DetachGlobalChildren()
+{
+    const char* source = R"NC(
+        struct Box { list<fn()->int> values; };
+        Box box = Box(null);
+        map<int,list<fn()->int>> table = {};
+        export list<list<fn()->int>> items = [];
+        list<fn()->int> Cycle() {
+            list<fn()->int> values = [];
+            values.append(fn()->int { return values.len(); });
+            return values;
+        }
+        export int Field() { box.values = Cycle(); return box.values[0](); }
+        export int Map() { table[1] = Cycle(); return table[1][0](); }
+        export int List() { items.append(Cycle()); return items[0][0](); }
+        export void BuildForHost() { items.append(Cycle()); }
+        export void ClearField() { box.values = null; }
+        export void ReplaceMapItem() { table[1] = null; }
+        export void RemoveKey() { table.remove(1); }
+        export void ClearMap() { table.clear(); }
+        export void ReplaceMap() { table = {}; }
+        export void ReplaceListItem() { items[0] = []; }
+        export void RemoveItem() { items.remove(0); }
+        export void Resize() { items.resize(0); }
+        export void DropList() { items = null; }
+    )NC";
+    const struct { const char* setup; const char* drop; } cases[] = {
+        {"Field","ClearField"}, {"Map","ReplaceMapItem"}, {"Map","RemoveKey"}, {"Map","ClearMap"},
+        {"Map","ReplaceMap"}, {"List","ReplaceListItem"}, {"List","RemoveItem"}, {"List","Resize"},
+        {"List","DropList"}, {"List","Host"}, {"List","Reset"}, {"List","Destroy"}
+    };
+    for (bool deferred : {false,true}) {
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile(source, error);
+        Check(!!program, error.message.c_str());
+        program->SetDeferredDestruction(deferred);
+        const auto base = program->GetObjectStats().closures.Outstanding();
+        for (const auto& test : cases) {
+            auto a = program->CreateInstance(error);
+            Check(a && a->Run().ok(), "initialize nested owners");
+            auto value = a->Call(test.setup);
+            Check(value.ok() && value.value.asInt() == 1, test.setup);
+            program->CollectGarbage(true);
+            Check(program->GetObjectStats().closures.Outstanding() == base + 1, "nested cycle stays live");
+            if (!std::strcmp(test.drop,"Host"))
+                Check(a->WriteGlobal("items", NeoCore::Scalar::Null()).ok(), "host release");
+            else if (!std::strcmp(test.drop,"Reset")) Check(a->Reset(error), "reset nested owners");
+            else if (!std::strcmp(test.drop,"Destroy")) a.reset();
+            else Check(a->Call(test.drop).ok(), test.drop);
+            program->CollectGarbage(true);
+            Check(program->GetObjectStats().closures.Outstanding() == base, test.drop);
+        }
+
+        auto instance = program->CreateInstance(error);
+        Check(instance && instance->Call("BuildForHost").ok(), "build host-owned child");
+        program->CollectGarbage(true);
+        const auto items = instance->ReadGlobal("items").value.Retain();
+        const auto before = program->GetCollectionStats();
+        Check(items.At(0).Count() == 1, "read a child through a retained global");
+        program->CollectGarbage(true);
+        Check(program->GetCollectionStats().slots == before.slots, "host read avoids traversal");
+        items.Set(0, NeoCore::Scalar::Null());
+        program->CollectGarbage(true);
+        Check(program->GetObjectStats().closures.Outstanding() == base, "host replacement detaches the cycle");
+    }
+}
+
 void OwnerChangeDuringScan()
 {
     NeoCore::Error error;
     auto program = NeoCore::Program::Compile(R"NC(
         struct Node { list<Node> links; };
-        list<list<Node>> holder = [[]];
+        list<list<Node>> holder = [];
         list<Node> pinned = null;
         export void Setup() {
-            list<Node> live = holder[0];
+            list<Node> live = [];
             for (int i in 0,4096) live.append(Node(live));
+            holder.append(live);
         }
         export void Pin() { pinned = holder[0]; holder.clear(); }
         export int Count() { return pinned[0].links.len(); }
         export void Drop() { pinned = null; }
     )NC", error);
+    // holder[0]을 처음 읽기 전 탐색을 시작하고, 탐색 도중 전역 경로와 직접 소유를 획득한다.
     Check(program && program->Call("Setup").ok(), "create indirectly held cycle");
     program->CollectGarbage();
     Check(program->GetCollectionStats().inProgress, "pause before transferring the owner");
@@ -1966,6 +2087,8 @@ int main()
     MutatingMapProgress();
     AcyclicCollections();
     DirectGlobalOwners();
+    NestedGlobalOwners();
+    DetachGlobalChildren();
     OwnerChangeDuringScan();
     EmergencyCollection();
     EmergencyAllocationFailure();

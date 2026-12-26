@@ -67,6 +67,14 @@ struct AllocBase
 struct CycleAllocBase : AllocBase
 {
 	int _globalOwners = 0;
+	// 전역에서 실제로 읽은 경로만 표시한다. 부모 주소나 추가 참조를 보관하지 않는다.
+	std::uint64_t _globalPathEpoch = 0;
+
+	void ResetGlobalOwners()
+	{
+		_globalOwners = 0;
+		_globalPathEpoch = 0;
+	}
 };
 
 // 참조 수 뒤와 플래그 뒤에 두 위치를 나누어 두면 64비트의 기존 정렬 공간에 들어간다.

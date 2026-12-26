@@ -20,7 +20,7 @@ NEOS_FORCEINLINE void TypedMapRead(const SVMOperation& op)
     VarInfo* item = ScalarContainerElement<StringKey ? 2 : 1>(receiver, key, false);
     if (item)
     {
-        CopyByPolicy(GetVarRawF1(op), item, receiver->_tbl->_layout.valuePolicy);
+        ReadChild(*receiver->_tbl, GetVarRawF1(op), item, receiver->_tbl->_layout.valuePolicy);
     }
 }
 

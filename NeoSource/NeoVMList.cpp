@@ -50,8 +50,11 @@ void ListInfo::Resize(int size)
 	{
 		if (size < _itemCount) std::fill(DataAt(size), DataAt(_itemCount), VarInfo());
 	}
-	else
+	else if (size < _itemCount)
+	{
+		_pVM->InvalidateGlobalPaths(*this);
 		for (int i = size; i < _itemCount; ++i) _pVM->Var_Release(At(i));
+	}
 	Reserve(size);
 	_itemCount = size;
 	_pVM->ForgetEmptyContainer(VAR_LIST, this);
@@ -117,7 +120,9 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 		return true;
 	}
 	if (pValue.IsContainerType()) MarkContainerChild();
-	_pVM->Move(At(idx), pValue);
+	ValueRef item = At(idx);
+	if (item.IsContainerType()) _pVM->InvalidateGlobalPaths(*this);
+	_pVM->Move(item, pValue);
 	return true;
 }
 bool ListInfo::Insert(int idx, ValueRef pValue)
@@ -140,7 +145,11 @@ bool ListInfo::Remove(int idx)
 {
 	if (FixedSize()) return false;
 	if (idx < 0 || idx >= _itemCount) return false;
-	if (!PlainElements()) _pVM->Var_Release(At(idx));
+	if (!PlainElements())
+	{
+		_pVM->InvalidateGlobalPaths(*this);
+		_pVM->Var_Release(At(idx));
+	}
 	// Transfer ownership while closing the gap. The duplicate tail does not
 	// own an extra reference and must be cleared without releasing it again.
 	const int count = _itemCount - idx - 1;

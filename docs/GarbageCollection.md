@@ -246,17 +246,32 @@ a reference cycle. The collector can skip it even inside a list or a
 record. Recursive types, functions with possible captures, coroutines
 and unknown layouts keep the conservative traversal path.
 
-The VM also counts direct global references to maps, lists, records,
-closures, coroutines and requests. A directly owned object can be skipped
-as a root or as a new child during traversal. Its outgoing references still
-keep its children alive. The count does not extend to nested objects.
-Collection does not scan global slots to discover owners. These shortcuts
-affect only cycle detection. Last-reference destruction, deferred release
-and validation of captured functions still inspect the necessary values.
+The VM counts direct global references to maps, lists, records, closures,
+coroutines and requests. It also remembers paths observed while reading a
+record field, a list element or a map value. For example, if `game` is a
+global record, `game.units.len()` establishes that the record owns the list.
+Dropping the temporary list reference does not make the collector walk all
+rows, even if a row can hold a callback. A local alias or function argument
+can carry the same list. Further reads, including `foreach` over
+`root.kids`, can extend the path to deeper children.
+
+This check is lazy. Storing a large collection in a global does not scan
+its contents. An unread child can still be visited. A known live object is
+skipped as a candidate or a previously unseen child. Its outgoing references
+still keep its children alive. Previously visited edges in a paused traversal
+retain their normal accounting.
+
+Removing the last direct owner of a marked object or breaking a marked
+container path invalidates the remembered paths across that VM before the
+reference is released. Other paths can then be learned again on the next
+read. This conservative invalidation costs constant time, even for cycles
+or shared subtrees. The marks hold no references and never delay a last
+release. Deferred destruction and validation of captured functions still
+inspect the necessary values.
 
 | Operation | Lifetime effect |
 | --- | --- |
-| `m.clear()` or `items.resize(0)` | Keep the container and release detached children. Their cycles can become candidates. |
+| `record.field = null`, `m.clear()` or `items.resize(0)` | Keep the container and release detached children. Their cycles can become candidates. |
 | `m.remove(k)` or `m[k] = null` | Release the old value. Only removal deletes the key. |
 | `m = null`, `m = {}` or `items = []` | Drop one direct owner of the old object. A replacement starts with its own ownership. |
 | A second global refers to the same object | The object remains directly owned until the last global releases it. |

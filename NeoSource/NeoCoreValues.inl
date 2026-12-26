@@ -36,6 +36,10 @@ namespace
 ValuePtr CopyOwned(const ValuePtr& owner, NeoScript::ValueRef value)
 {
     if (!owner || !value) return ValuePtr();
+    if (value.IsContainerType()) {
+        auto* parent = NeoScript::CycleTarget(std::addressof(owner->value), NeoScript::PolicyOfType(owner->value.GetType()));
+        if (parent) owner->vm->ObserveGlobalChild(*parent, value.Data(), NeoScript::PolicyOfType(value.GetType()));
+    }
     ValuePtr copy(new OwnedValue(*owner->runtime, owner->lifetime));
     copy->vm->Move(&copy->value, value);
     return copy;

@@ -625,7 +625,12 @@ struct neo_libs
 		assert(pVar.GetType() == VAR_MAP && args == 2);
 		ValueRef found = pVar->_tbl->Find(pN->GetStack(1));
 		const bool exists = found != nullptr;
-		if (exists) pN->Move(pN->GetStack(2), found);
+		if (exists)
+		{
+			MapInfo* map = pVar->_tbl;
+			pN->GetVM()->ObserveGlobalChild(*map, found.Data(), map->_layout.valuePolicy);
+			pN->Move(pN->GetStack(2), found);
+		}
 		pN->ReturnValue(exists);
 		return true;
 	}

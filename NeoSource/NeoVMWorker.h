@@ -411,9 +411,15 @@ private:
         return reinterpret_cast<std::uintptr_t>(slot) - reinterpret_cast<std::uintptr_t>(m_sVarGlobal.data())
             < m_sVarGlobal.size() * sizeof(VarInfo);
     }
-    static void AdjustGlobalOwner(const VarInfo* slot, StoragePolicy policy, int delta);
+    void AdjustGlobalOwner(const VarInfo* slot, StoragePolicy policy, int delta);
     void ReleaseByPolicy(VarInfo* slot, StoragePolicy policy);
     void CopyByPolicy(VarInfo* target, const VarInfo* source, StoragePolicy policy);
+    // 복사 중 목적지의 이전 참조를 놓으면 원본 컨테이너까지 사라질 수 있으므로 먼저 관찰한다.
+    NEOS_FORCEINLINE void ReadChild(CycleAllocBase& parent, VarInfo* target, const VarInfo* item, StoragePolicy policy)
+    {
+        GetVM()->ObserveGlobalChild(parent, item, policy);
+        CopyByPolicy(target, item, policy);
+    }
     NEOS_FORCEINLINE void TakeByPolicy(VarInfo* target, VarInfo* source, StoragePolicy policy)
     {
         // 원본은 소유권을 넘기고 비워진다. 같은 슬롯이면 할 일이 없다.

@@ -1016,7 +1016,7 @@ MapInfo* CNeoVM::TableAlloc(int cnt, MapLayout layout)
 	MapInfo* pTable = new (m_sPool_TableInfo.Receive()) MapInfo;
 	pTable->_layout = layout;
 	pTable->_pVM = this;
-	pTable->_globalOwners = 0;
+	pTable->ResetGlobalOwners();
 	pTable->_refCount = 0;
 	pTable->_cycleState.Init(pTable);
 	pTable->_itemCount = 0;
@@ -1091,7 +1091,7 @@ ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
         throw std::logic_error("fixed list layout required");
 	ListInfo* pList = new (m_sPool_ListInfo.Receive()) ListInfo;
 	pList->_pVM = this;
-	pList->_globalOwners = 0;
+	pList->ResetGlobalOwners();
 	pList->_refCount = 0;
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
@@ -1177,7 +1177,7 @@ AsyncInfo* CNeoVM::AsyncAlloc()
 {
 	AsyncInfo* p = m_sPool_Async.Receive();
 	p->_refCount = 0;
-	p->_globalOwners = 0;
+	p->ResetGlobalOwners();
 	p->_cycleState.Init(p);
 	p->_nextCompleted = nullptr;
 	p->_state = ASYNC_READY;
@@ -1221,7 +1221,7 @@ ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const
 	closure->_pVM = this;
 	closure->_funIndex = functionIndex;
 	closure->_ownerWorkerId = 0;
-	closure->_globalOwners = 0;
+	closure->ResetGlobalOwners();
 	closure->_refCount = 0;
 	closure->_cycleState.Init(closure);
 	closure->_captures.clear();
@@ -1273,16 +1273,8 @@ static void* GetContainerObject(BoundaryValue value)
 	}
 }
 
-// 전역이 직접 붙들고 있는 객체를 건너뛰면 그 자식으로 가는 참조는 외부 참조로
-// 남는다. 자식이 따로 후보가 됐을 때도 부모와 연결된 동안은 살아 있게 된다.
-// 마지막 전역을 놓을 때는 소유 횟수를 먼저 줄여 일반 참조 해제가 다시 후보를 만든다.
-template<class T>
-static bool NeedsCycleScan(const T* object)
-{
-	return !object->_globalOwners && object->_cycleState._mayContainContainerChild;
-}
-
-static bool NeedsCycleScan(VAR_TYPE type, void* object)
+// 전역에서 도달하는 객체를 제외하면 그 객체에서 나온 간선은 외부 참조로 남는다.
+bool CNeoVM::NeedsCycleScan(VAR_TYPE type, void* object) const
 {
 	switch (type)
 	{

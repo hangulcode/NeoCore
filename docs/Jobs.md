@@ -86,7 +86,7 @@ item is settled before collection starts.
   returns empty pages. This also applies if another worker, a timeout or
   `clear()` empties the queue during a collection step.
 - The worker keeps its globals and the data installed by `broadcast` across
-  collection. [Acyclic types and direct global owners](GarbageCollection.md#avoiding-unnecessary-traversal)
+  collection. [Acyclic types and known paths from globals](GarbageCollection.md#avoiding-unnecessary-traversal)
   keep a temporary reference to a shared table from triggering a complete
   walk of the table after each read. Private worker VMs use the post-result
   cleanup above, so the host frame emergency check cannot run inside a job.
