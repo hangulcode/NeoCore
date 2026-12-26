@@ -1530,8 +1530,13 @@ private:
 		std::uint32_t generation = 1;
 		std::uint32_t parent = 0; // 0은 직접 전역, 빈 슬롯에서는 다음 빈 슬롯 번호
 		std::uint32_t parentGeneration = 0;
-		mutable std::uint32_t verified = 0;
+		// 이 세대에 다른 슬롯이 부모로 기록한 적이 없다면 이 슬롯을 끊어도
+		// 다른 객체의 검사 결과가 달라질 수 없다. 별도 자식 목록은 만들지 않는다.
+		mutable std::uint32_t verified : 31;
+		std::uint32_t wasParent : 1;
+		GlobalPath() : verified(0), wasParent(0) {}
 	};
+	static_assert(sizeof(GlobalPath) == 16, "global path entry size");
 	std::vector<GlobalPath> _globalPaths;
 	std::uint32_t _freeGlobalPath = 0;
 	std::uint32_t _pathRevision = 1;

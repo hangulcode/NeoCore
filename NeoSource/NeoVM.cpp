@@ -1336,7 +1336,9 @@ void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child, Stor
 	if (!HasGlobalPath(parent) || !EnsureGlobalPathSlot(parent) || !EnsureGlobalPathSlot(child)) return;
 	auto& path = _globalPaths[child._globalPathSlot - 1];
 	path.parent = parent._globalPathSlot;
-	path.parentGeneration = _globalPaths[path.parent - 1].generation;
+	auto& source = _globalPaths[path.parent - 1];
+	source.wasParent = 1;
+	path.parentGeneration = source.generation;
 	path.verified = _pathRevision;
 }
 
@@ -1354,9 +1356,11 @@ void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
 		path.parent = _freeGlobalPath;
 		_freeGlobalPath = slot;
 	}
-	// 끊어진 간선만 지운다. 다른 경로는 다음 검사에서 연결을 확인할 수 있도록
-	// 남겨 두고, 이전 검사 결과를 바로 재사용하는 것만 막는다.
-	if (!++_pathRevision)
+	// 말단을 교체할 때마다 전역까지 재검사하면 연결 목록을 한 번 훑는 비용이
+	// 길이의 제곱에 비례한다. 실제로 하위 경로가 있을 수 있을 때만 검사를 갱신한다.
+	if (!path.wasParent) return;
+	path.wasParent = 0;
+	if (++_pathRevision > (UINT32_MAX >> 1))
 	{
 		for (auto& entry : _globalPaths) entry.verified = 0;
 		_pathRevision = 1;

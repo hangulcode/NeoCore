@@ -285,7 +285,10 @@ only for the child that lost its reference through that parent. Dropping
 the last direct global reference also breaks paths through that object.
 Neither operation walks the subtree. A subsequent check follows the
 recorded parents up to a global or a broken link. Successful checks can
-reuse the result for a shared ancestor until another link is removed.
+reuse the result for a shared ancestor. Removing a leaf that has never
+served as a recorded parent keeps every other cached check valid. Walking
+a chain and replacing such a field at each node therefore avoids repeated
+walks back to the root.
 
 The VM records one path per observed object. If an object has several
 owners, removing the recorded one can cause extra traversal until a read

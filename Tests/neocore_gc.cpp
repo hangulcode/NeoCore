@@ -22,6 +22,7 @@ namespace NeoScript {
 // 테스트만 수집의 특정 중단 지점을 선택한다. VM에 예산을 설정하거나 자동 조절 상태를 바꾸지 않는다.
 struct CollectionTestAccess
 {
+    static std::uint32_t PathRevision(const CNeoVM& vm) { return vm._pathRevision; }
     static bool Reached(const CNeoVM& vm, const BoundaryValue& item)
     { return vm.HasGlobalPath(*item._lst); }
     static bool Slice(CNeoVM& vm, BoundaryValue owner, size_t& cursor, size_t work)
@@ -1727,6 +1728,35 @@ void UnrelatedGlobalChanges()
     }
 }
 
+// 연결 목록을 한 칸씩 이동하며 말단 필드를 교체해도 앞선 경로를 매번 다시 검사하지 않는다.
+void GlobalLeafEdits()
+{
+    CNeoVM vm;
+    auto root = List(vm);
+    root._lst->_globalOwners = 1;
+    auto* parent = root._lst;
+    const auto revision = CollectionTestAccess::PathRevision(vm);
+    for (int i = 0; i < 512; ++i)
+    {
+        auto leaf = List(vm), next = List(vm);
+        Check(parent->InsertLast(&leaf) && parent->InsertLast(&next), "append path and leaf");
+        vm.ObserveGlobalChild(*parent, parent->DataAt(0), StoragePolicy::List);
+        Check(CollectionTestAccess::Reached(vm, leaf), "observe a leaf before replacement");
+        Check(parent->Remove(0) && !CollectionTestAccess::Reached(vm, leaf), "detach just the leaf");
+        vm.Var_Release(&leaf);
+        vm.ObserveGlobalChild(*parent, parent->DataAt(0), StoragePolicy::List);
+        Check(CollectionTestAccess::PathRevision(vm) == revision && CollectionTestAccess::Reached(vm, next),
+            "leaf edits must preserve checked ancestors");
+        parent = next._lst;
+        vm.Var_Release(&next);
+    }
+    root._lst->_globalOwners = 0;
+    vm.GlobalOwnerChanged(*root._lst);
+    vm.Var_Release(&root);
+    vm.CollectCycles(true);
+    Check(!Lists(vm), "release chain after leaf edits");
+}
+
 // 중간 부모를 잃은 자식은 그 슬롯이 다른 전역 경로에 재사용돼도 살아나지 않는다.
 void GlobalPathReuse()
 {
@@ -2491,6 +2521,7 @@ int main()
     NestedGlobalOwners();
     UnrelatedGlobalChanges();
     GlobalPathReuse();
+    GlobalLeafEdits();
     DetachGlobalChildren();
     OwnerChangeDuringScan();
     EmergencyCollection();

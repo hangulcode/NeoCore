@@ -452,7 +452,9 @@ This includes iteration, `try_get` and host reads of stored children.
 Each cycle-capable object has a 32-bit slot number, initially zero.
 The VM allocates a table entry only when it learns a path. Each entry
 uses four 32-bit words for its generation, parent slot, parent generation
-and last successful check. A direct global at the root has no parent.
+and last successful check. One bit of the last word records whether the
+slot has ever been a parent in its current generation. A direct global at
+the root has no parent.
 The table stores no object pointers or counted references. If allocation
 fails, the collector can still traverse the object normally.
 
@@ -460,8 +462,8 @@ Removing an observed link retires the child's slot before releasing the
 reference. Losing the last direct global owner retires its slot as well.
 A reused slot has a new generation, so a descendant cannot follow a stale
 link to a different object. A slot whose generation wraps stays retired.
-The VM also expires cached checks, keeping unrelated paths available for
-validation. A check walks parent links iteratively and caches the result
+Only retiring a possible parent expires cached checks. When the check
+counter wraps, the VM clears cached results and preserves the links. A check walks parent links iteratively and caches the result
 along the successful path. Only a child without a valid path can acquire
 a new parent, so reads through cycles cannot create loops in the table.
 Forced trimming releases an unused table. A suspended scan continues
