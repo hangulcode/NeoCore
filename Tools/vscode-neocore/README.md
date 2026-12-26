@@ -210,15 +210,18 @@ of the debugger and language server. For example, if `D:\Link` points to
 `libPath`. Otherwise breakpoints in imports may be skipped, Go to Definition
 may open duplicate tabs and diagnostics may stop updating after an edit.
 
-F5, Ctrl+F5, the console and the language server resolve `import tasks;`
-only to `tasks.nc` beside the importing file. The single-path rule is fixed.
+By default, F5, Ctrl+F5, the console and the language server resolve
+`import tasks;` only to `tasks.nc` beside the importing file. The single-path rule is fixed.
 If that file is missing or unreadable, loading fails. No automatic search of
 `Lib` or parent directories is allowed.
 
 Setting `"libPath": "${workspaceFolder}/shared"` selects that directory alone
 for all file modules in that launch. This includes nested imports and job
-workers. The editor still analyzes files beside their importers. Set
-breakpoints in the file that actually runs.
+workers. The equivalent standalone command is
+`neocore --file main.nc --lib-path shared`. The console does not read
+`launch.json`. The extension starts a separate language server that still
+analyzes files beside their importers. Set breakpoints in the file that
+actually runs.
 
 Older `launch.json` files may explicitly select `Lib`. Remove `libPath` to use
 the same directory as the editor. The extension preserves

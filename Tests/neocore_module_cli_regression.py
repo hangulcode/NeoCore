@@ -5,6 +5,62 @@ import subprocess
 import tempfile
 
 
+def check_library_path(console, directory):
+    # 실행 폴더, 진입점 옆, 지정한 폴더에 같은 이름을 두어 경로 선택과 재검색 금지를 검증한다.
+    app = directory / "App"
+    lib = directory / "Shared Lib"
+    app.mkdir()
+    lib.mkdir()
+    for base, value in ((directory, 10), (app, 20), (lib, 30)):
+        (base / "value.nc").write_text("public int Get(){return " + str(value) + ";}", encoding="utf-8")
+        (base / "relay.nc").write_text("import value; public int Read(){return value.Get();}", encoding="utf-8")
+    entry = app / "entry.nc"
+    entry.write_text("import relay; import value; print(relay.Read()+value.Get());", encoding="utf-8")
+
+    def run(*args):
+        return subprocess.run([str(console), *args], cwd=directory, capture_output=True,
+                              text=True, encoding="utf-8", errors="replace", timeout=15)
+
+    checks = 0
+    for flags, expected in (([], "40"), (["--lib-path", lib.name], "60"),
+                            (["--preserve-path-case", "--lib-path", str(lib)], "60")):
+        result = run(*flags, "--file", str(entry))
+        assert result.returncode == 0 and result.stdout.strip() == expected, result
+        checks += 1
+
+    # 반복 import는 한 번만 초기화하고, 중첩 의존성이 없으면 진입점 옆의 파일도 쓰지 않는다.
+    (lib / "value.nc").write_text('print("init"); public int Get(){return 30;}', encoding="utf-8")
+    result = run("--file", str(entry), "--lib-path", str(lib))
+    assert result.returncode == 0 and result.stdout.splitlines() == ["init", "60"], result
+    checks += 1
+    (lib / "value.nc").unlink()
+    for mode in ("--file", "--check", "--emit-backend"):
+        result = run(mode, str(entry), "--lib-path", lib.name)
+        assert result.returncode == 1 and "module not found: value" in result.stderr, result
+        assert "shared lib/value.nc" in result.stderr.replace("\\", "/").lower(), result
+        checks += 1
+
+    # 작업 모듈과 그 안에서 가져온 파일에도 같은 고정 폴더를 적용한다.
+    worker = app / "job.nc"
+    worker.write_text('import jobs; JobPool pool=jobs.open("jobworker",1); pool.close(); print("ready");', encoding="utf-8")
+    (app / "jobworker.nc").write_text("int wrong=unknown;", encoding="utf-8")
+    result = run("--file", str(worker), "--lib-path", str(lib))
+    assert result.returncode == 1 and "module not found: jobworker" in result.stderr, result
+    (lib / "jobworker.nc").write_text("import relay; export void Start(array<float> data){print(relay.Read());}", encoding="utf-8")
+    (lib / "value.nc").write_text("public int Get(){return 30;}", encoding="utf-8")
+    result = run("--file", str(worker), "--lib-path", lib.name)
+    assert result.returncode == 0 and result.stdout.strip() == "ready", result
+    checks += 2
+
+    for args in (["--lib-path"], ["--lib-path", ""], ["--lib-path", "--file", str(entry)],
+                 ["--lib-path", lib.name, "--lib-path", app.name, "--file", str(entry)],
+                 ["--dap", "--lib-path", lib.name]):
+        result = run(*args)
+        assert result.returncode == 2 and "--lib-path" in result.stderr, result
+        checks += 1
+    return checks
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--console", required=True)
@@ -15,6 +71,7 @@ def main():
         directory = Path(temporary) / "unicode-\uac80\uc99d"
         directory.mkdir()
         (directory / "nested").mkdir()
+        checks += check_library_path(console, directory)
 
         def write(name, source):
             path = directory / name

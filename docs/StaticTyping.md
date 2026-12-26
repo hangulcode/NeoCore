@@ -1740,10 +1740,12 @@ does not marshal coroutine handles.
 
 **Fixed policy — one path per file module.** Do not change this rule or
 reintroduce automatic fallback. The console, language server and debugger
-resolve `import util;` to `util.nc` beside the importing source. The rule applies
-to nested imports and `jobs.open` worker modules. An explicit debugger
-`libPath` replaces the directory for that launch. It never adds a second
-candidate. Built-in modules are resolved without file lookup.
+resolve `import util;` to `util.nc` beside the importing source by default.
+The console and standalone language server accept `--lib-path <directory>`.
+The debugger accepts `libPath` in its launch request. Either selects one fixed
+directory for every file import, including nested imports and `jobs.open`
+worker modules. The entry file keeps its own path. Built-in modules are
+resolved without file lookup.
 
 Use only the selected path. A missing file, a directory in its place or a
 read failure must stop loading and report that path. Never try `Lib`, a parent

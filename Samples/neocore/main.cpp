@@ -280,7 +280,7 @@ struct ConsoleSettings
     bool entryPrivateAccess = false;
     bool warnUnused = false;
     bool lowercasePaths = NeoCore::CompileOptions().lowercasePaths;
-    std::string hostSchema, hostImplementation, resourceRoot, outputRoot;
+    std::string hostSchema, hostImplementation, resourceRoot, outputRoot, libraryPath;
     std::size_t diagnosticLimit = 100;
     ConsoleSettings() : debug(false), emitAsm(false), stats(false) {}
 };
@@ -314,7 +314,7 @@ static int Execute(const std::string& mode, const std::string& argument,
     NeoCore::Error error;
     NeoCore::CompileOptions options;
     options.lowercasePaths = settings.lowercasePaths;
-    ConfigureConsoleModules(options);
+    ConfigureConsoleModules(options, settings.libraryPath);
     options.emitAsm = settings.emitAsm;
 #ifdef NEOCORE_CONSOLE_HTTP
     options.httpTransport = CreateConsoleHttpTransport();
@@ -522,6 +522,8 @@ static int Usage(int status = 2)
     std::puts("  --profile: function/host calls, self/inclusive time and self %, sorted by self time");
     std::puts("  Add --debug for private function names and source locations; profiling adds overhead.");
     std::puts("         --sample-dir <directory> (named samples and menu; relative to working directory)");
+    std::puts("         --lib-path <directory> (only this directory for file imports and jobs; default: beside importer)");
+    std::puts("           Relative to the working directory. Also applies to --lsp. For --dap use launch libPath.");
     std::puts("         --entry-private-access (only --file/--check; private module access for the entry source)");
     std::puts("         --warn-unused (only --check; unused file constants, globals and functions)");
     std::puts("         --host <schema.json> --host-impl <implementation.nc> --resource-root <directory>");
@@ -613,11 +615,17 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         else if (argument == "--flush") settings.flush = true;
         else if (argument == "--entry-private-access") settings.entryPrivateAccess = true;
         else if (argument == "--warn-unused") settings.warnUnused = true;
-        else if (argument == "--sample-dir")
+        else if (argument == "--sample-dir" || argument == "--lib-path")
         {
             if (i + 1 == arguments.size() || arguments[i + 1].empty() || arguments[i + 1].compare(0, 2, "--") == 0)
-            { std::fprintf(stderr, "--sample-dir needs a directory\n"); return 2; }
-            sampleDirectory = arguments[++i];
+            { std::fprintf(stderr, "%s needs a directory\n", argument.c_str()); return 2; }
+            if (argument == "--sample-dir") sampleDirectory = arguments[++i];
+            else
+            {
+                if (!settings.libraryPath.empty())
+                { std::fprintf(stderr, "--lib-path accepts only one directory\n"); return 2; }
+                settings.libraryPath = arguments[++i];
+            }
         }
         else if (argument == "--host" || argument == "--host-impl" || argument == "--resource-root" || argument == "--output-root" || argument == "--max-errors")
         {
@@ -664,9 +672,13 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         if (mode == "--dap")
         {
             if (!settings.hostSchema.empty()) { std::fprintf(stderr, "--host is supported by --check, --file, --emit-backend and --lsp; DAP host loading is not implemented\n"); return 2; }
+            if (!settings.libraryPath.empty())
+            { std::fprintf(stderr, "--dap uses libPath in the launch request instead of --lib-path\n"); return 2; }
             return RunNeoCoreDebugAdapter(settings.lowercasePaths);
         }
-        if (mode == "--lsp") return RunNeoCoreLanguageServer(settings.hostSchema, settings.hostImplementation, settings.resourceRoot, settings.diagnosticLimit, settings.lowercasePaths);
+        if (mode == "--lsp")
+            return RunNeoCoreLanguageServer(settings.hostSchema, settings.hostImplementation, settings.resourceRoot,
+                settings.diagnosticLimit, settings.lowercasePaths, settings.libraryPath);
     }
 
     const int status = RunConsoleCommand(positional, settings, sampleDirectory);

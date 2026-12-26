@@ -2,8 +2,9 @@
 
 Use `import jobs;` to run CPU work on background threads in an embedded application or the standalone console. Run the [sample](../Samples/neocore/scripts/jobs.nc) with `neocore --run jobs`. Its [worker module](../Samples/neocore/scripts/jobs_worker.nc) adds a bias to each input and returns the results in submission order. The regression test blocks inside two worker exports until both threads are present.
 
-The console loads `jobs_worker.nc` beside `jobs.nc`. The worker and its
-imports follow the [single-path rule](StaticTyping.md#script-modules).
+The console loads `jobs_worker.nc` beside `jobs.nc` by default. With
+`--lib-path Lib`, it loads the worker and all its imports from `Lib` alone
+under the [single-path rule](StaticTyping.md#script-modules).
 A missing or unreadable worker fails the call immediately.
 
 ## Logging from workers

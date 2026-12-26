@@ -132,6 +132,23 @@ and sample host, the console prints process-wide `[ALLOC]` totals. Pools
 can retain capacity after returning all objects. `--file` paths remain relative to the current
 working directory unless an absolute path is supplied.
 
+By default, each file import resolves beside the file that imports it.
+Pass `--lib-path <directory>` once to load all file modules from one directory.
+Relative paths start at the process working directory. The entry file and
+`--host-impl` keep their explicit paths. Their imports, nested imports and
+job workers all use the selected directory. If a module is missing or
+unreadable there, loading fails immediately.
+
+```powershell
+neocore --file App/main.nc --lib-path Lib
+neocore --lib-path "D:\Shared Scripts" --check App/main.nc
+neocore --lsp --lib-path Lib
+```
+
+The option also applies to `--emit-backend` and `--run`. For example, the
+first command reads `import tasks;` from `Lib/tasks.nc` even if another
+`tasks.nc` is next to `App/main.nc`.
+
 On Windows the console lowercases source paths by default. Run
 `neocore --preserve-path-case --file MyGame/Main.nc` for case-sensitive
 directories. The same flag works with `--check`, `--emit-backend`, `--dap`
@@ -148,8 +165,8 @@ Use the actual project directory for both `--dap` and `--lsp`. The
 [editor tools](StaticTyping.md#script-modules) do not support opening a
 project through a junction or symbolic link. Even if the program starts,
 breakpoints in imported files may be skipped and diagnostics may go stale.
-The debugger accepts `libPath` in its launch request. The console commands
-`--file` and `--check` resolve imports beside each importing file.
+The debugger accepts `libPath` in its launch request. Combining `--dap` with
+`--lib-path` produces a usage error.
 
 `--lsp` supplies typed completion, hover, signature help, Go to Definition,
 document symbols and diagnostics. It reads unsaved changes in open modules
@@ -248,11 +265,12 @@ console-only; see [the entry-access rules](HeadlessHost.md#entry-only-private-ac
 `CompileOptions::moduleLoader` resolves module names to `.nc` source and a canonical
 source name. The compiler checks the complete bundle, respects `public` visibility,
 rejects cycles and preserves import-site initialization order. The
-[fixed single-path rule](StaticTyping.md#script-modules) requires a file module
-beside its importer. Keep `mod1.nc`, `mod2.nc` and `dump.nc` beside `module.nc`,
-and `jobs_worker.nc` beside `jobs.nc` when packaging samples. A [VS Code launch
-configuration](../Tools/vscode-neocore/README.md#debugging) can replace the
-module directory with `libPath` for that launch only. Hosts can provide a
+[fixed single-path rule](StaticTyping.md#script-modules) selects one directory.
+With the default settings, keep `mod1.nc`, `mod2.nc` and `dump.nc` beside
+`module.nc`, and `jobs_worker.nc` beside `jobs.nc` when packaging samples.
+Use `--lib-path` in the console or `libPath` in a [VS Code launch
+configuration](../Tools/vscode-neocore/README.md#debugging) to select a
+single directory for the run. Hosts can provide a
 virtual or application-specific loader.
 With debug information enabled, structured runtime errors report locations
 in the originating module.

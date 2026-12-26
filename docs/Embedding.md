@@ -507,7 +507,9 @@ To read a shared dependency only once per compilation, also supply `moduleCacheK
 Equal nonempty keys must resolve to the same source and canonical name within that compilation.
 A loader with a single, stable search root can return `name`. Relative or virtual loaders
 must include the resolution context or return an empty key to invoke the loader for that import.
-The console uses the importing directory and module name. The
+The console keys imports by directory and module name by default. With
+`--lib-path`, one directory serves the whole compilation, so the module name
+alone identifies the request. The
 [fixed single-path rule](StaticTyping.md#script-modules) forbids retrying a
 different directory on failure. Each new compilation reads current sources again. Without a key, the loader is called on every import as before.
 

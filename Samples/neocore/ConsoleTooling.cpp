@@ -519,13 +519,15 @@ static size_t Utf8CompletePrefix(const std::string& text)
 }
 
 
-static std::string ConsoleModuleCacheKey(const std::string& name, const std::string& importer, bool lowercasePaths)
+static std::string ConsoleModuleCacheKey(const std::string& name, const std::string& importer,
+    bool lowercasePaths, bool fixedDirectory)
 {
     // 가상 진입점은 같은 폴더의 실제 파일과 다른 모듈을 제공할 수 있다.
     static const char launcherSuffix[] = "#console-host";
     const std::size_t length = sizeof(launcherSuffix) - 1;
     if (importer.size() >= length && importer.compare(importer.size() - length, length, launcherSuffix) == 0) return {};
-    std::string request = Directory(importer) + "/" + name;
+    // 고정 폴더를 지정하면 진입점과 중첩 모듈에서 같은 이름을 가져와도 파일을 한 번만 읽는다.
+    std::string request = fixedDirectory ? name : Directory(importer) + "/" + name;
 #ifdef _WIN32
     return NeoCore::NormalizeSourcePath(std::move(request), lowercasePaths);
 #else
@@ -548,10 +550,11 @@ static std::string ConsoleModuleCacheKey(const std::string& name, const std::str
 #endif
 }
 
-static NeoCore::ModuleCacheKey MakeModuleCacheKey(bool lowercasePaths)
+static NeoCore::ModuleCacheKey MakeModuleCacheKey(bool lowercasePaths, const std::string& library)
 {
-    return [lowercasePaths](const std::string& name, const std::string& importer) {
-        return ConsoleModuleCacheKey(name, importer, lowercasePaths);
+    const bool fixedDirectory = !library.empty();
+    return [lowercasePaths, fixedDirectory](const std::string& name, const std::string& importer) {
+        return ConsoleModuleCacheKey(name, importer, lowercasePaths, fixedDirectory);
     };
 }
 
@@ -1412,6 +1415,7 @@ static void AppendSymbols(std::string& output, LspPositions& positions,
 class NeoLspSession
 {
     const bool lowercasePaths;
+    const std::string libraryPath;
     std::string SourcePath(std::string path) const
     {
         return NeoCore::NormalizeSourcePath(std::move(path), lowercasePaths);
@@ -1447,8 +1451,10 @@ public:
     std::size_t diagnosticLimit;
     std::string implementationPath;
 
-    NeoLspSession(const std::string& schemaPath, const std::string& implementation, const std::string& resourceRoot, std::size_t limit, bool lowercase)
-        : lowercasePaths(lowercase), diagnosticLimit(limit), implementationPath(implementation.empty()?"":SourcePath(FullPathOrSelf(implementation)))
+    NeoLspSession(const std::string& schemaPath, const std::string& implementation, const std::string& resourceRoot,
+        std::size_t limit, bool lowercase, const std::string& library)
+        : lowercasePaths(lowercase), libraryPath(library.empty() ? "" : FullPathOrSelf(library)),
+          diagnosticLimit(limit), implementationPath(implementation.empty() ? "" : SourcePath(FullPathOrSelf(implementation)))
     {
         if (!schemaPath.empty())
         {
@@ -1609,7 +1615,7 @@ public:
         imports.clear();
         if (!implementationPath.empty()) imports.insert(implementationPath);
         NeoCore::ModuleLoader loader = [&](const std::string& name, const std::string& importer, NeoCore::ModuleSource& result, NeoCore::Error& failure)
-        { return LoadModule(name, importer, "", result, failure, lowercasePaths, &overlays, &imports); };
+        { return LoadModule(name, importer, libraryPath, result, failure, lowercasePaths, &overlays, &imports); };
         std::vector<std::string> external;
         if (host)
         {
@@ -1646,7 +1652,7 @@ public:
         enums.collectDefinitions = true;
         if (error.ok())
             NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
-                external, nullptr, diagnosticLimit, nullptr, MakeModuleCacheKey(lowercasePaths), &enums, symbols.get());
+                external, nullptr, diagnosticLimit, nullptr, MakeModuleCacheKey(lowercasePaths, libraryPath), &enums, symbols.get());
         auto& previousHints = enumHintsByRoot[uri];
         if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
             previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||
@@ -1926,13 +1932,14 @@ public:
 
 };
 
-int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostImplementation,const std::string& resourceRoot,std::size_t diagnosticLimit,bool lowercasePaths)
+int RunLanguageServerImpl(const std::string& hostSchema, const std::string& hostImplementation,
+    const std::string& resourceRoot, std::size_t diagnosticLimit, bool lowercasePaths, const std::string& libraryPath)
 {
 #ifdef _WIN32
 	_setmode(_fileno(stdin), _O_BINARY);
 	_setmode(_fileno(stdout), _O_BINARY);
 #endif
-	NeoLspSession session(hostSchema,hostImplementation,resourceRoot,diagnosticLimit,lowercasePaths);
+	NeoLspSession session(hostSchema, hostImplementation, resourceRoot, diagnosticLimit, lowercasePaths, libraryPath);
     DapInput input;
     std::string body;
     while (!session.terminated)
@@ -1952,7 +1959,7 @@ void ConfigureConsoleModules(NeoCore::CompileOptions& options, const std::string
 {
     // 작업 스레드가 로더를 다시 호출할 수 있으므로 세션 대신 설정값을 복사한다.
     const bool lowercasePaths = options.lowercasePaths;
-    options.moduleCacheKey = MakeModuleCacheKey(lowercasePaths);
+    options.moduleCacheKey = MakeModuleCacheKey(lowercasePaths, library);
     options.moduleLoader = [lowercasePaths, library](const std::string& name, const std::string& importer,
         NeoCore::ModuleSource& result, NeoCore::Error& error) {
         return LoadModule(name, importer, library, result, error, lowercasePaths);
@@ -1960,8 +1967,9 @@ void ConfigureConsoleModules(NeoCore::CompileOptions& options, const std::string
 }
 
 int RunNeoCoreDebugAdapter(bool lowercasePaths) { return RunDebugAdapterImpl(lowercasePaths); }
-int RunNeoCoreLanguageServer(const std::string& hostSchema,const std::string& hostImplementation,const std::string& resourceRoot,std::size_t diagnosticLimit,bool lowercasePaths)
+int RunNeoCoreLanguageServer(const std::string& hostSchema, const std::string& hostImplementation,
+    const std::string& resourceRoot, std::size_t diagnosticLimit, bool lowercasePaths, const std::string& libraryPath)
 {
-    try { return RunLanguageServerImpl(hostSchema,hostImplementation,resourceRoot,diagnosticLimit,lowercasePaths); }
+    try { return RunLanguageServerImpl(hostSchema, hostImplementation, resourceRoot, diagnosticLimit, lowercasePaths, libraryPath); }
     catch(const std::exception& error) { std::fprintf(stderr,"%s\n",error.what()); return 2; }
 }

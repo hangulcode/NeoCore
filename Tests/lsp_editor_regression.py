@@ -36,6 +36,34 @@ def at_offset(client, uri, method, source, offset):
     return request(client, "textDocument/" + method, {"textDocument": {"uri": uri}, "position": position})
 
 
+def check_library_path(exe, root):
+    folder = root / "Selected Lib"
+    folder.mkdir()
+    module = folder / "onlyhere.nc"
+    entry = (root / "use_lib.nc").as_uri()
+    source = "import onlyhere;\nprint(onlyhere.Read());"
+    (root / module.name).write_text("public int Wrong(){return 0;}", encoding="utf-8")
+    client = Session(exe, "--lsp", root, ["--lib-path", folder.name, "--preserve-path-case"])
+    try:
+        request(client, "initialize", {})
+        open_source(client, entry, source)
+        def diagnostics():
+            return client.wait(lambda msg: msg.get("method") == "textDocument/publishDiagnostics"
+                               and msg["params"]["uri"] == entry)["params"]["diagnostics"]
+        errors = diagnostics()
+        assert len(errors) == 1 and "module not found: onlyhere" in errors[0]["message"], errors
+        # 지정한 폴더에 아직 저장하지 않은 모듈을 열면 진단과 정의 이동에 같은 문서를 쓴다.
+        open_source(client, module.as_uri(), "public int Read(){return 42;}")
+        assert diagnostics() == []
+        result = at(client, entry, "definition", source, "onlyhere.Read", "Read")
+        assert result and result["uri"] == module.as_uri(), result
+        request(client, "shutdown", {})
+        client.raw({"jsonrpc": "2.0", "method": "exit"})
+        client.exit_cleanly()
+    finally:
+        client.close()
+
+
 def check_preserved_paths(exe, root):
     # 기본 NTFS에서도 편집 중인 두 모듈은 파일 시스템과 독립적으로 구분할 수 있다.
     folder = root / "MixedCase"
@@ -1180,6 +1208,7 @@ def main(exe):
         check_hover_formats(exe, root)
         check_navigation(exe, root)
         check_preserved_paths(exe, root)
+        check_library_path(exe, root)
         check_input_deadlines(exe, root)
         client = Session(exe, "--lsp", root)
         try:
