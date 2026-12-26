@@ -1101,6 +1101,13 @@ side before the complete target object path; compound assignments then call the
 getter, compute the result, and call the setter. The receiver is evaluated once.
 Pre/post-increments preserve their respective result values. Read-only and
 write-only restrictions are compile errors.
+
+For a [struct-valued host property](HostBindings.md#struct-valued-properties),
+`root.stats.hp = 60;` reads the struct once, changes the field and writes the
+whole value back through the setter. This rule includes nested fields and
+vector components. Assigning a new list to a field uses the setter, while
+assigning an element of an existing shared list only changes the list.
+
 Native values can be null, can be stored and passed to host parameters as null, and
 can be compared with null. The host adapter rejects a null receiver before the
 callback runs and passes null arguments through to the host callback, which decides

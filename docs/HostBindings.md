@@ -353,6 +353,34 @@ vector can use a write-only property. Host component references are not supporte
 The [vector host regression](../Tests/neocore_vector_host_regression.cpp) provides
 a complete schema, value adapters, object-ID resolver, and mutation/error cases.
 
+## Struct-valued properties
+
+Suppose `root.stats` is a readable and writable host property returning a
+`Stats` struct. Both statements update the host.
+
+```c
+root.stats.hp = 60;
+root.stats.part.pos.x += 2.0;
+```
+
+The compiler evaluates the right-hand side first and captures the receiver
+ID once. It calls the getter once, updates the requested field in the returned
+copy and passes the entire struct to the setter once. This also applies to
+nested structs, vector components, compound assignments and prefix or postfix
+updates. A postfix update returns the old field value. A failed read or
+arithmetic operation skips the setter. A setter failure reaches the caller
+at the original write expression.
+
+A field update requires both accessors. A whole-property assignment such as
+`root.stats = replacement;` only needs the setter. Replacing a collection field
+also writes the struct back. Mutating a shared collection through
+`root.stats.items[0] = 77;` updates that collection directly and skips the
+`stats` setter. Similarly, writing a property of an object stored in the
+struct invokes that object's setter.
+
+See the [native host tests](../Tests/neocore_host_regression.cpp) and
+[script binding tests](../Tests/neocore_headless_cli_regression.py).
+
 ## Object IDs and ownership
 
 `ObjectHandle` is an opaque unsigned 64-bit ID. `0` denotes null. Ordinary

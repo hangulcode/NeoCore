@@ -24,6 +24,51 @@ def run(*arguments):
     return subprocess.run([str(console), *map(str, arguments)], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
 
 
+def check_struct_property_writes(root, schema):
+    # 실제 호스트와 동일하게 스크립트 바인딩에서도 필드 대입은 구조체 전체를 한 번만 저장한다.
+    document = json.loads(schema.read_text(encoding="utf-8-sig"))
+    types = document["types"]
+    owner = next(i for i, t in enumerate(types) if t["name"] == "GameObject")
+    record = next(i for i, t in enumerate(types) if t["name"] == "HostRecord")
+    document["members"].append(dict(owner=owner, name="stats", kind="property",
+                                    type=record, readable=True, writable=True))
+    extended = root / "property.json"
+    extended.write_text(json.dumps(document), encoding="utf-8")
+    impl = root / "property_host.nc"
+    impl.write_text("""
+HostRecord saved=HostRecord();
+saved.id=100;
+HostRecord Read(GameObject self){print("get");return saved;}
+void Write(GameObject self,HostRecord value){print("set");saved=value;}
+Headless.Bind("GameObject.stats.get",Read);
+Headless.Bind("GameObject.stats.set",Write);
+Headless.SetGlobal_this(Headless.New_GameObject());
+""", encoding="utf-8")
+    app = root / "property_app.nc"
+    app.write_text("""
+GameObject Target(){print("target");return this;}
+int Amount(){print("amount");return 60;}
+Target().stats.id=Amount();
+fn()->int bump=fn()->int {return this.stats.id++;};
+print(bump());
+print(this.stats.id);
+this.stats.name=null;
+print(this.stats.name==null);
+""", encoding="utf-8")
+    args = ["--host", extended, "--host-impl", impl]
+    for flags in ([], ["--debug"]):
+        result = run(*args, *flags, "--file", app)
+        require(result.returncode == 0 and result.stdout.splitlines() == [
+            "amount", "target", "get", "set", "get", "set", "60", "get", "61", "get", "set", "get", "true"],
+            "write struct properties through script bindings: " + result.stdout + result.stderr)
+    impl.write_text(impl.read_text(encoding="utf-8").replace('Headless.Bind("GameObject.stats.set",Write);', ''),
+                    encoding="utf-8")
+    # 스키마에는 setter가 있어도 구현이 빠지면 실제 첫 쓰기에서 오류를 내야 한다.
+    result = run(*args, "--file", app)
+    require(result.returncode == 1 and "no host implementation: GameObject.stats.set" in result.stderr,
+            "require the setter of a script-bound struct: " + result.stderr)
+
+
 def check_output_failure(root):
     # Linux에서는 디스크가 가득 찬 경우를, 다른 환경에서는 쓰기가 금지된 표준 출력을 재현한다.
     source = root / "output.nc"
@@ -180,6 +225,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     schema = root / "host.json"
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)
+    check_struct_property_writes(root, schema)
     impl = root / "fake.nc"
     impl.write_text(implementation, encoding="utf-8-sig")
     app = root / "main.nc"

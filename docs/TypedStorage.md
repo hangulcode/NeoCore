@@ -801,6 +801,17 @@ values and preserve references to nested collections. Typed JSON decoding writes
 Encoding reads the original typed storage directly. Arrays keep their dedicated
 element storage.
 
+### Writes through host struct properties
+
+The compiler records the field indices from the assignment target to the
+nearest owning host property. A generated write helper holds the getter
+result in a typed local, updates the nested field using its declared type
+and passes the updated record to the setter. A vector component uses the
+width of its containing vector. The expression returns the field result or
+the previous value for a postfix update. An indexed collection element or
+another host property ends the field path. Such writes leave the enclosing
+record alone. See [struct-valued properties](HostBindings.md#struct-valued-properties).
+
 ### Hash table lookup and cleanup
 
 Fixed integer and interned string keys select the comparison before traversing

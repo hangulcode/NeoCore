@@ -687,6 +687,110 @@ void CheckErrorLocations(bool debug)
     }
 }
 
+// 구조체 속성의 필드를 쓰면 getter의 값 복사본을 바꾼 다음 같은 객체의 setter에 한 번 전달해야 한다.
+void CheckStructPropertyWrites(bool debug)
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    auto& types = schema.Types();
+    const TypeId owner = schema.AddObject("Unit");
+    const TypeId part = schema.AddStruct("Part");
+    const TypeId stats = schema.AddStruct("Stats");
+    Check(types.DefineStructFields(part, {{"hp", types.Int()}, {"pos", types.Vector3()}}) &&
+        types.DefineStructFields(stats, {{"count", types.Int()}, {"part", part}, {"name", types.String()},
+            {"items", types.ListOf(types.Int())}, {"speed", types.Float()}}), "define nested host records");
+    Check(schema.AddProperty(owner, "stats", stats) && schema.AddProperty(owner, "readOnly", stats, true, false) &&
+        schema.AddProperty(owner, "writeOnly", stats, false, true) && schema.AddGlobal("root", owner), "declare record properties");
+    int object = 0;
+    Scalar saved;
+    std::string calls;
+    bool failRead = false, failWrite = false;
+    HostBindings bindings(schema,
+        [](void* data, TypeId, ObjectHandle id) -> void* { return id.value == 1 ? data : nullptr; }, &object);
+    const auto get = [&](HostCall& call) {
+        calls += 'G';
+        if (failRead) { call.Fail("stats getter failed"); return false; }
+        call.ReturnValue(saved);
+        return true;
+    };
+    const auto set = [&](HostCall& call) {
+        calls += 'S';
+        if (failWrite) { call.Fail("stats setter failed"); return false; }
+        saved = call.Argument(0);
+        return true;
+    };
+    Check(bindings.Bind(schema.FindProperty(owner, "stats")->getter, get) &&
+        bindings.Bind(schema.FindProperty(owner, "stats")->setter, set) &&
+        bindings.Bind(schema.FindProperty(owner, "readOnly")->getter, get) &&
+        bindings.Bind(schema.FindProperty(owner, "writeOnly")->setter, set) &&
+        bindings.BindGlobal("root", ObjectHandle(1)), "bind record properties");
+    const char* source =
+        "int order=0;\n"
+        "int Value(){order=order*10+1;return 60;}\n"
+        "Unit Receiver(){order=order*10+2;return root;}\n"
+        "export int Seed(){root.writeOnly=Stats(9,Part(100,Vector3(1,2,3)),\"old\",[3,4],1.5);return 1;}\n"
+        "export int Direct(){Receiver().stats.count=Value();return order;}\n"
+        "export int Nested(){Unit u=root;return u.stats.part.hp-=40;}\n"
+        "export int Post(){return root.stats.part.hp++;}\n"
+        "export int Pre(){return --root.stats.part.hp;}\n"
+        "export int Bits(){return root.stats.count>>=2;}\n"
+        "export int Vector(){root.stats.part.pos+=Vector3(1,2,3);return int(root.stats.part.pos.x++);}\n"
+        "export int More(){root.stats.speed+=2;root.stats.name=\"new\";return int(root.stats.speed*10);}\n"
+        "export int Replace(){root.stats.items=[11,12];return root.stats.items[0];}\n"
+        "export int Element(){root.stats.items[0]=77;return root.stats.items[0];}\n"
+        "export int CheckAll(){Stats s=root.stats;if(s.name!=\"new\"||s.part.pos.y!=4||s.part.pos.z!=6)return -1;"
+        "if(s.count!=15||s.part.hp!=60||s.part.pos.x!=3||s.items[0]!=77)return -2;return 1;}\n"
+        "export int Divide(){root.stats.part.hp/=0;return 1;}\n"
+        "export int Assign(){root.stats.part.hp=42;return 1;}\n"
+        "export int Copy(){Part p=Part(19,Vector3(1,2,3));root.stats.part=p;p.hp=20;return root.stats.part.hp;}\n"
+        "export int Change(){root.stats.count=(root.stats.part.hp+=3);return root.stats.count+root.stats.part.hp;}\n";
+    Error error;
+    auto program = Program::Compile(source, bindings, error, "record_writes.nc", debug);
+    Check(bool(program), "compile record writes: " + error.message);
+    if (!program) return;
+    const auto run = [&](const char* name, int expected, const char* trace) {
+        calls.clear();
+        ExpectInt(program->Call(name), expected, name);
+        Check(calls == trace, std::string(name) + " callback order: " + calls);
+    };
+    run("Seed", 1, "S");
+    run("Direct", 12, "GS");
+    run("Nested", 60, "GS");
+    run("Post", 60, "GS");
+    run("Pre", 60, "GS");
+    run("Bits", 15, "GS");
+    run("Vector", 2, "GSGS");
+    run("More", 35, "GSGSG");
+    run("Replace", 11, "GSG");
+    run("Element", 77, "GG");
+    run("CheckAll", 1, "G");
+    calls.clear();
+    ExpectError(program->Call("Divide"), "division before writeback", "zero");
+    Check(calls == "G", "arithmetic failure skips setter");
+    calls.clear();
+    failRead = true;
+    ExpectError(program->Call("Assign"), "field read failure", "stats getter failed");
+    Check(calls == "G", "getter failure skips setter");
+    failRead = false;
+    failWrite = true;
+    calls.clear();
+    const auto failure = program->Call("Assign");
+    ExpectError(failure, "field write failure", "stats setter failed");
+    Check(calls == "GS", "setter fails once");
+    if (debug) Check(failure.error.line == 16 && failure.error.sourceName == "record_writes.nc", "field write error location");
+    failWrite = false;
+    run("CheckAll", 1, "G");
+    run("Copy", 19, "GSG");
+    run("Change", 44, "GSGSGG");
+    for (const char* property : {"readOnly", "writeOnly"})
+    {
+        const std::string bad = std::string("root.") + property + ".part.hp=3;";
+        const char* message = std::string(property) == "readOnly" ? "read-only" : "write-only";
+        Check(!Program::Compile(bad, bindings, error, "access.nc", debug) && error.message.find(message) != std::string::npos,
+            "field update requires both accessors: " + error.message);
+    }
+}
+
 void CheckSchemaStructures(bool debug)
 {
     NeoCore::HostSchema schema;
@@ -945,6 +1049,7 @@ int main()
         CheckReturnContracts(debug);
         CheckErrorLocations(debug);
         CheckSchemaStructures(debug);
+        CheckStructPropertyWrites(debug);
         CheckInheritance(debug);
         CheckRejectedSource(debug);
     }

@@ -2977,6 +2977,8 @@ private:
     {
         std::string name;
         const HostProperty* property;
+        TypeId fieldType;
+        std::vector<std::size_t> fields;
         std::string operation;
         TypeId valueType;
         int line;
@@ -3189,16 +3191,27 @@ private:
             : UseHost("b" + std::to_string(binding)) + ".call";
     }
 
+    // 값으로 복사되는 필드만 거슬러 올라간다. 인덱스나 다른 네이티브 속성을 만나면
+    // 그곳이 실제 저장 대상이다. 예를 들어 stats.items[0]은 stats 자체를 다시 쓰지 않는다.
+    static const Expr& WriteRoot(const Expr& target)
+    {
+        const Expr* root = &target;
+        while (root->kind == ExprKind::Member && !root->hostProperty)
+            root = root->children[0].get();
+        return *root;
+    }
+
     void HostWriteHelper(Expr& expression, Expr& target, const std::string& operation, TypeId valueType)
     {
         Expr& property = target.vectorComponent ? *target.children[0] : target;
+        const Expr& root = hostSchema_ ? WriteRoot(property) : property;
         const bool vectorCompound = IsArithmeticVector(target.type) && operation != "=";
         const bool indexed = property.kind == ExprKind::Index;
         const bool arrayElement = indexed && IsArray(property.children[0]->type);
         const bool listElement = indexed && types_.Get(property.children[0]->type).kind == TypeKind::List
             && (target.vectorComponent || (types_.IsNumeric(target.type) && operation != "="));
-        if (!property.hostProperty && !target.vectorComponent && !vectorCompound && !arrayElement && !listElement) return;
-        if (!property.hostProperty && !indexed)
+        if (!root.hostProperty && !target.vectorComponent && !vectorCompound && !arrayElement && !listElement) return;
+        if (!root.hostProperty && !indexed)
         {
             // 두 슬롯 벡터는 이름으로 직접 쓸 수 있다. 캡처가 있으면 기존 셀의 공유 규칙을 유지한다.
             Symbol* symbol = Writable(property);
@@ -3209,7 +3222,7 @@ private:
                 property.cellStorage = true;
             }
         }
-        if (!property.hostProperty)
+        if (!root.hostProperty)
         {
             int mode = 0;
             if (operation == "+=" || operation == "++") mode = 1;
@@ -3246,23 +3259,24 @@ private:
             expression.MutableRare().typedWriteIntrinsic = Intrinsic(name, expression.token.line);
             return;
         }
-        RecordHostUse(expression.token, property.hostProperty->setter);
+        RecordHostUse(expression.token, root.hostProperty->setter);
         HostWrite write;
         write.name = internalPrefix_ + "hostwrite_" + std::to_string(hostWrites_.size());
-        write.property = property.hostProperty;
+        write.property = root.hostProperty;
+        write.fieldType = property.type;
+        // 벡터 성분은 마지막에 별도로 처리한다. 구조체 경로에는 선언 순서의 필드 번호만 남긴다.
+        for (const Expr* field = &property; field != &root; field = field->children[0].get())
+        {
+            if (write.fields.size() >= MaxBackendDepth) Fail(target.token, "field access exceeds 128 levels");
+            write.fields.push_back(field->fieldIndex);
+        }
         write.operation = operation;
         write.valueType = valueType;
         write.line = expression.token.line;
         if (target.vectorComponent) write.component = static_cast<int>(target.fieldIndex);
         write.discardResult = expression.discardResult;
         expression.MutableRare().hostWriteHelper = write.name;
-        hostWrites_.push_back(write);
-    }
-
-    const Expr& WriteReceiver(const Expr& target) const
-    {
-        const Expr& property = target.vectorComponent ? *target.children[0] : target;
-        return !property.hostProperty ? property : *property.children[0];
+        hostWrites_.push_back(std::move(write));
     }
 
     std::string WriteReceiverArguments(const Expr& target) const
@@ -3271,7 +3285,7 @@ private:
         if (!property.hostProperty && property.kind == ExprKind::Member)
             return RenderExpr(*property.children[0]) + "," + std::to_string(property.fieldIndex);
         if (property.kind != ExprKind::Index || !IsCollection(property.children[0]->type))
-            return RenderExpr(WriteReceiver(target));
+            return RenderExpr(property);
         // 컬렉션 저장소와 인덱스는 우변 뒤에 한 번씩 확정한다. 원소 포인터는 호출 밖으로 보관하지 않는다.
         const Expr& element = target.vectorComponent ? *target.children[0] : target;
         const Expr& owner = *element.children[0];
@@ -3547,6 +3561,8 @@ private:
         if (expression.hostProperty)
         {
             if (!expression.hostProperty->setter) Fail(expression.token, "host property is read-only");
+            // 필드 쓰기와 증감도 호스트 구현의 호출 관계에 setter를 포함한다.
+            expression.assignmentTarget = true;
             return nullptr;
         }
         if (expression.kind == ExprKind::Member) return Writable(*expression.children[0]);
@@ -5935,8 +5951,8 @@ private:
         }
         if (!expression.Rare().hostWriteHelper.empty())
         {
-            const Expr& receiver = WriteReceiver(value);
-            text = expression.Rare().hostWriteHelper + "(" + Lines(expression.begin, receiver.begin) + WriteReceiverArguments(value) + Lines(receiver.end, expression.end) + ")";
+            const Expr& receiver = *WriteRoot(value).children[0];
+            text = expression.Rare().hostWriteHelper + "(" + Lines(expression.begin, receiver.begin) + RenderExpr(receiver) + Lines(receiver.end, expression.end) + ")";
             return text;
         }
         if (expression.op == "post++" || expression.op == "post--")
@@ -5995,7 +6011,7 @@ private:
         else if (!expression.Rare().hostWriteHelper.empty())
         {
             // 우변을 먼저 확정한 뒤 전체 수신 객체 경로를 한 번만 계산한다.
-            std::string receiver = WriteReceiverArguments(target);
+            std::string receiver = RenderExpr(*WriteRoot(target).children[0]);
             receiver.erase(std::remove(receiver.begin(), receiver.end(), '\n'), receiver.end());
             text = expression.Rare().hostWriteHelper + "(" + Lines(expression.begin, value.begin) + RenderExpr(value) + "," + receiver + Lines(value.end, expression.end) + ")";
         }
@@ -6251,6 +6267,7 @@ private:
         const std::string self = internalPrefix_ + "self", arg = internalPrefix_ + "a";
         const std::string input = internalPrefix_ + "input", stored = internalPrefix_ + "value";
         const std::string previous = internalPrefix_ + "old", vector = internalPrefix_ + "vector";
+        const std::string record = internalPrefix_ + "s";
         // Bind 선언은 실행식으로 남지 않는다. 래퍼에서만 쓰는 호출도 일반 호스트 호출과 같은 서명으로 등록한다.
         std::string apiCall;
         if (!scriptImplementations_.empty())
@@ -6279,7 +6296,7 @@ private:
         {
             const bool increment = write.operation == "++" || write.operation == "--" || write.operation == "post++" || write.operation == "post--";
             const bool postfix = write.operation == "post++" || write.operation == "post--";
-            const TypeId storedType = write.component >= 0 ? types_.Float() : write.property->type;
+            const TypeId storedType = write.component >= 0 ? types_.Float() : write.fieldType;
             const HostBinding& setter = *hostSchema_->FindBinding(write.property->setter);
             std::vector<std::pair<std::string, TypeId>> parameters;
             if (!increment) parameters.push_back(std::make_pair(write.operation == "=" ? stored : input,
@@ -6292,52 +6309,52 @@ private:
                 HelperStorage(write.name, previous, storedType);
                 HelperStorage(write.name, stored, storedType);
             }
+            // 구조체 속성은 getter에서 독립된 값을 받는다. 중첩 필드를 같은 복사본에서
+            // 바꾸고 최상위 구조체를 setter에 한 번만 넘긴다. 컬렉션 필드의 참조는 공유된다.
+            std::string field;
+            if (!write.fields.empty())
+            {
+                HelperStorage(write.name, record, write.property->type);
+                result += "var " + record + "=" + HostCall(write.property->getter) + "(" + self + ");";
+                field = record;
+                for (auto it = write.fields.rbegin(); it != write.fields.rend(); ++it)
+                    field += "[" + std::to_string(*it) + "]";
+            }
+            std::string read = field;
+            if (read.empty() && (write.component >= 0 || write.operation != "="))
+                read = HostCall(write.property->getter) + "(" + self + ")";
             if (write.component >= 0)
             {
-                HelperStorage(write.name, vector, write.property->type);
-                // 벡터는 값으로 가져온다. 쓰기 직전 setter가 같은 ID의 생존 여부를 다시 검사한다.
-                const std::string vectorType = "v" + std::to_string(VectorSize(write.property->type));
-                const std::string componentRead = Intrinsic(vectorType + "get_C" + std::to_string(write.component), write.line) + "(" + vector + ")";
-                result += "var " + vector + "=" + HostCall(write.property->getter) + "(" + self + ");";
-                if (write.operation != "=")
-                {
-                    result += "var " + previous + "=" + componentRead + ";";
-                    const std::string operation = increment ? (write.operation.find("++") != std::string::npos ? "+" : "-") : write.operation.substr(0, write.operation.size() - 1);
-                    std::string argument = increment ? "1.0" : input;
-                    if (write.valueType == types_.Int() && !increment) argument = Intrinsic("itof", write.line) + "(" + argument + ")";
-                    const std::string calculation = Intrinsic("f" + ArithmeticSuffix(operation), write.line) + "(" + previous + "," + argument + ")";
-                    result += "var " + stored + "=" + calculation + ";";
-                }
-                result += vector + "=" + Intrinsic(vectorType + "set_C" + std::to_string(write.component), write.line)
-                    + "(" + vector + "," + stored + ");";
-                result += HostCall(write.property->setter) + "(" + self + "," + vector + ");";
-                result += "return " + (postfix ? previous : write.discardResult ? stored : componentRead) + ";}";
-                continue;
+                HelperStorage(write.name, vector, write.fieldType);
+                result += "var " + vector + "=" + read + ";";
+                read = Intrinsic("v" + std::to_string(VectorSize(write.fieldType)) + "get_C" + std::to_string(write.component), write.line)
+                    + "(" + vector + ")";
             }
             if (write.operation != "=")
             {
-                result += "var " + previous + "=" + HostCall(write.property->getter) + "(" + self + ");";
+                result += "var " + previous + "=" + read + ";";
                 const std::string operation = increment ? (write.operation.find("++") != std::string::npos ? "+" : "-") : write.operation.substr(0, write.operation.size() - 1);
-                std::string argument = increment ? (write.property->type == types_.Float() ? "1.0" : "1") : input;
-                std::string prefix;
-                if (types_.IsNumeric(write.property->type))
-                {
-                    const bool floating = write.property->type == types_.Float();
-                    if (floating && write.valueType == types_.Int() && !increment) argument = Intrinsic("itof", write.line) + "(" + argument + ")";
-                    prefix = floating ? "f" : "i";
-                }
-                else
-                {
-                    if (write.valueType == types_.Int()) argument = Intrinsic("itof", write.line) + "(" + argument + ")";
-                    prefix = "v" + std::to_string(VectorSize(write.property->type));
-                }
+                std::string argument = increment ? (storedType == types_.Float() ? "1.0" : "1") : input;
+                if (!increment && write.valueType == types_.Int() && storedType != types_.Int())
+                    argument = Intrinsic("itof", write.line) + "(" + argument + ")";
+                const std::string prefix = storedType == types_.Int() ? "i" : storedType == types_.Float() ? "f"
+                    : "v" + std::to_string(VectorSize(storedType));
                 const std::string calculation = Intrinsic(prefix + ArithmeticSuffix(operation), write.line) + "(" + previous + "," + argument + ")";
                 result += "var " + stored + "=" + calculation + ";";
             }
-            result += HostCall(write.property->setter) + "(" + self + "," + stored + ");";
-            result += "return " + (postfix ? previous : stored) + ";}";
+            if (write.component >= 0)
+            {
+                result += vector + "=" + Intrinsic("v" + std::to_string(VectorSize(write.fieldType)) + "set_C" + std::to_string(write.component), write.line)
+                    + "(" + vector + "," + stored + ");";
+            }
+            const std::string& updated = write.component >= 0 ? vector : stored;
+            if (!field.empty()) result += field + "=" + updated + ";";
+            result += HostCall(write.property->setter) + "(" + self + "," + (field.empty() ? updated : record) + ");";
+            // 후위 증감은 변경 전 값, 벡터 성분은 실제 저장 폭으로 반올림된 값을 돌려준다.
+            const bool readComponent = write.component >= 0 && !write.discardResult;
+            result += "return " + (postfix ? previous : readComponent ? read : stored) + ";}";
         }
-        const std::string item = internalPrefix_ + "v", record = internalPrefix_ + "s";
+        const std::string item = internalPrefix_ + "v";
         for (TypeId type : enumTextHelpers_)
         {
             result += HelperDefinition(Helper("enumtext", type), types_.String(), {{item, type}}) + "switch(" + item + "){";
