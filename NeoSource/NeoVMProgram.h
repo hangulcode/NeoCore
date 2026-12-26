@@ -352,7 +352,7 @@ struct CollectionLayout
     bool isArray = false;
     NeoArrayElementType arrayElement = NeoArrayElementType::Bool;
 };
-CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId);
+CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId, std::vector<u8>* cycleTypes = nullptr);
 
 struct CollectionAllocation
 {
@@ -411,7 +411,8 @@ public:
     struct PendingWindow { int first, last; const CallStoragePlan* plan; };
     std::vector<PendingWindow> pendingWindows;
     const CallStoragePlan* PendingPlan(const SVMOperation* next) const;
-    bool ValidateCollectionLayouts(const NeoCore::TypeRegistry& types) const;
+    bool ValidateCollectionLayouts(const NeoCore::TypeRegistry& types);
+    void BindCycleLayouts(const NeoCore::TypeRegistry& types);
     bool LinkCollectionLayouts(std::string* error);
     const CollectionAllocation& Allocation(const SVMOperation& op) const { return allocations[~op.n23]; }
     std::vector<RowListAccess> rowListAccesses;
@@ -456,7 +457,8 @@ public:
 
 
 	// 실패 시 nullptr. err 이 있으면 사유를 담는다. 반환된 프로그램의 refCount 는 1.
-	static CNeoVMProgram* Create(const void* pBuffer, std::size_t iSize, std::string* err = nullptr);
+	static CNeoVMProgram* Create(const void* pBuffer, std::size_t iSize, std::string* err = nullptr,
+		const NeoCore::TypeRegistry* types = nullptr);
 
 	void AddRef()
 	{

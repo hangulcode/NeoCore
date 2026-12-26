@@ -11,6 +11,7 @@ struct MapLayout
 {
 	VAR_TYPE key, value;
 	StoragePolicy keyPolicy, valuePolicy;
+	bool acyclic = false; // 값의 중첩 타입까지 검사한 결과다.
 	MapLayout(VAR_TYPE k = VAR_NONE, VAR_TYPE v = VAR_NONE)
 		: key(k), value(v), keyPolicy(PolicyOfType(k)), valuePolicy(PolicyOfType(v)) {}
 	bool Fixed() const { return key != VAR_NONE && value != VAR_NONE; }
@@ -42,7 +43,7 @@ inline bool IsMapNodeUsed(const MapNode& node)
 	return node.next != MAP_NODE_EMPTY;
 }
 
-struct MapInfo : AllocBase
+struct MapInfo : CycleAllocBase
 {
 	// 삭제만 이어질 때 첫 원소 앞의 빈 구간을 다시 훑지 않는다. 삽입·재배치 시 처음부터 찾는다.
 	int _firstProbe = 0;

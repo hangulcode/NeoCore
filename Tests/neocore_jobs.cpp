@@ -185,6 +185,36 @@ void CollectionLog(const char* message)
     if (std::strstr(message, "worker-gc-probe")) beforeLastJob = GetAllocationStats();
 }
 
+// 같은 이미지 로더와 작업 후 정리 경로에서 큰 전역 테이블을 읽기만 해도
+// 각 작업이 전체 표를 다시 순회하던 문제를 실행 시간 대신 실제 방문 수로 확인한다.
+void TestWorkerTable()
+{
+    std::vector<std::uint8_t> image;
+    Error error;
+    Check(Program::CompileImage(R"(
+        struct Row { int id; string name; list<int> bag; };
+        list<Row> rows = [];
+        export void Setup() {
+            for (int i in 0,4096) rows.append(Row(i,"row",[i]));
+        }
+        int Find(list<Row> input, int id) { return input[id].id; }
+        export int Read(int id) { return Find(rows, id); }
+    )", image, error, "table.nc", true), "compile worker table");
+    std::atomic<bool> stop(false);
+    auto program = InstanceJobs::LoadWorker(image, stop, error);
+    Check(program && program->Run().ok() && program->Call("Setup").ok(), "prepare worker table");
+    auto backlog = InstanceJobs::CollectWorker(*program, true, 0);
+    const auto start = program->GetCollectionStats();
+    for (int i = 0; i < 64; ++i) {
+        const auto result = program->Call("Read", {Scalar::Int(i)});
+        Check(result.ok() && result.value.asInt() == i, "read worker table");
+        backlog = InstanceJobs::CollectWorker(*program, i == 63, backlog);
+    }
+    const auto end = program->GetCollectionStats();
+    Check(!backlog && !end.HasPendingWork() && end.objects == start.objects && end.slots == start.slots,
+        "busy and idle workers must not traverse the retained table");
+}
+
 void TestWorkerCollection()
 {
     CompileOptions options;
@@ -660,7 +690,7 @@ export void Work(array<float> a, array<float> f, array<int> i) {
 }
 int main()
 {
-    try { TestImageJobDefinitions(); TestWorkerCollection(); Test(); }
+    try { TestImageJobDefinitions(); TestWorkerTable(); TestWorkerCollection(); Test(); }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
     std::puts("parallel jobs passed");
     return 0;

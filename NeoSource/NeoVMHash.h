@@ -62,6 +62,13 @@ struct AllocBase
 	int _refCount;
 };
 
+// 직접 가리키는 전역 슬롯의 수만 센다. 참조 수에 이미 포함된 소유권이므로
+// 이 값 자체는 수명을 늘리지 않는다. 문자열이나 숫자 배열에는 필요 없다.
+struct CycleAllocBase : AllocBase
+{
+	int _globalOwners = 0;
+};
+
 // 참조 수 뒤와 플래그 뒤에 두 위치를 나누어 두면 64비트의 기존 정렬 공간에 들어간다.
 // 바이트 위치는 버퍼 주소가 아니며 문자열을 바꾸거나 풀에서 재사용할 때 함께 초기화한다.
 struct VMString : AllocBase

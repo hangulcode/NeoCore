@@ -116,6 +116,7 @@ class TypeRegistry
 {
 public:
     TypeRegistry();
+    std::size_t TypeCount() const { return types_.size() + (prefix_ ? prefix_->size() : 0); }
 
     TypeId Void() const { return static_cast<TypeId>(TypeKind::Void); }
     TypeId Int() const { return static_cast<TypeId>(TypeKind::Int); }
@@ -212,7 +213,6 @@ private:
     // 호스트에서 이미 완성한 타입은 공유하고, 스크립트가 추가하는 타입만 따로 소유한다.
     std::shared_ptr<const std::deque<TypeDesc>> prefix_;
     std::deque<TypeDesc> types_;
-    std::size_t TypeCount() const { return types_.size() + (prefix_ ? prefix_->size() : 0); }
     void ShareTypes();
     TypeDesc& MutableType(TypeId id);
     bool hasEnums_ = false;

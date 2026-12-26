@@ -53,7 +53,7 @@ struct CollectionStats
     // 아래 값은 조회 시점의 크기다. 대기 중인 후보 수가 0이어도 탐색이 남을 수 있다.
     std::uint64_t pendingCandidates = 0;
     std::uint64_t scratchBytes = 0;
-    // 가장 최근 CollectGarbage 호출이 반환한 빈 풀 페이지의 바이트 수다.
+    // 긴급 회수를 포함해 가장 최근 정리에서 반환한 빈 풀 페이지의 바이트 수다.
     // 반환할 페이지가 없으면 0이다. 순환 탐색 버퍼나 객체 자체의 크기는 제외한다.
     std::int64_t lastTrimmedBytes = 0;
     // 취소한 탐색 횟수와 파괴 경로를 지난 객체 수는 VM 생성 이후 누적값이다.
@@ -63,6 +63,8 @@ struct CollectionStats
     std::uint64_t pendingDestruction = 0;
     // 진행 중인 그래프 탐색과 소유자 없이 완료되어 회수를 기다리는 HTTP 요청을 포함한다.
     bool inProgress = false;
+    // 연속 순증을 확인하고 최외곽 스크립트 호출이 끝난 뒤 완료한 전체 회수 횟수다.
+    std::uint64_t emergencyCollections = 0;
     bool HasPendingWork() const { return inProgress || pendingCandidates != 0 || pendingDestruction != 0; }
 };
 }

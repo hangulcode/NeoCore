@@ -405,6 +405,14 @@ private:
     // 계획의 keepMask 가 선 슬롯(Out 인자)은 놓지 않는다. 호출 뒤의 MOV 가 가져간다.
     void ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* window, bool includeResult);
     // 정책 기반 소유 전달. 태그를 읽지 않고 명령·배치표가 준 정책만 쓴다.
+    // 전역 슬롯은 워커 수명 동안 움직이지 않는다. 다른 할당의 포인터끼리
+    // 빼지 않고 바이트 주소의 부호 없는 차이로 한 번에 범위를 검사한다.
+    NEOS_FORCEINLINE bool IsGlobalSlot(const VarInfo* slot) const
+    {
+        return reinterpret_cast<std::uintptr_t>(slot) - reinterpret_cast<std::uintptr_t>(m_sVarGlobal.data())
+            < m_sVarGlobal.size() * sizeof(VarInfo);
+    }
+    static void AdjustGlobalOwner(const VarInfo* slot, StoragePolicy policy, int delta);
     void ReleaseByPolicy(VarInfo* slot, StoragePolicy policy);
     void CopyByPolicy(VarInfo* target, const VarInfo* source, StoragePolicy policy);
     NEOS_FORCEINLINE void TakeByPolicy(VarInfo* target, VarInfo* source, StoragePolicy policy)
@@ -414,6 +422,12 @@ private:
         if (policy == StoragePolicy::Vec) { CopyWide(target, source); return; }
         if (PolicyOwns(policy)) ReleaseByPolicy(target, policy);
         *target = *source;
+        if (policy >= StoragePolicy::Map)
+        {
+            // 호출 창, 지역 반환값, 캡처 슬롯의 소유권만 옮긴다. 전역 원본은 복사한다.
+            assert(!IsGlobalSlot(source));
+            if (IsGlobalSlot(target)) AdjustGlobalOwner(target, policy, 1);
+        }
         source->_int = 0;
     }
     template <VAR_TYPE Type> void ReleaseKnownStorage(CNeoVM* vm, VarInfo* value);
@@ -632,6 +646,7 @@ public:
     }
     NEOS_FORCEINLINE VarInfo* GetStackFromBase(int idx) { return m_pVarStackData + idx; }
 
+    void WriteGlobal(ValueRef destination, ValueRef source);
 	virtual ValueRef GetVar(const std::string& name) override
 	{
 		int idx = _pProgram->FindGlobalVar(name);

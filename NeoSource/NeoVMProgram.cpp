@@ -77,7 +77,75 @@ static ListLayout RecordStorage(const std::vector<SlotKind>& kinds)
     return ListLayout(std::move(fields));
 }
 
-CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId)
+// 순환을 만들 수 없는 타입만 탐색에서 제외한다. 타입 그래프의 각 간선은 한 번만
+// 확인하고 재귀 타입, 함수 캡처, 코루틴, 알려지지 않은 타입은 기존 검사를 유지한다.
+// 깊은 구조체도 C++ 호출 스택을 늘리지 않도록 방문 위치를 직접 보관한다.
+static bool IsAcyclic(const NeoCore::TypeRegistry& types, u32 root, std::vector<u8>& state)
+{
+    using NeoCore::TypeKind;
+    enum : u8 { Unknown, Visiting, Trace, Acyclic };
+    if (root >= types.TypeCount()) return false;
+    if (state.size() < types.TypeCount()) state.resize(types.TypeCount(), Unknown);
+    if (state[root] != Unknown) return state[root] == Acyclic;
+    struct Frame { u32 id; size_t field; };
+    std::vector<Frame> stack(1, Frame{root, 0});
+    while (!stack.empty())
+    {
+        Frame& current = stack.back();
+        u8& result = state[current.id];
+        result = Visiting;
+        const auto& type = types.Get(current.id);
+        u32 child = NeoCore::InvalidType;
+        switch (type.kind)
+        {
+        case TypeKind::Int: case TypeKind::Float: case TypeKind::Bool: case TypeKind::String:
+        case TypeKind::Vector2: case TypeKind::Vector3: case TypeKind::Vector4: case TypeKind::Quaternion:
+        case TypeKind::Array: case TypeKind::Array32: case TypeKind::Set: case TypeKind::Enum:
+            result = Acyclic;
+            break;
+        case TypeKind::List: child = type.element; break;
+        case TypeKind::Map:
+            if (types.IsCollectionKey(type.key)) child = type.value;
+            break;
+        case TypeKind::Struct:
+            if (!type.fieldsDefined) break;
+            if (current.field == type.fields.size()) result = Acyclic;
+            else child = type.fields[current.field].type;
+            break;
+        default: break;
+        }
+        if (result == Visiting)
+        {
+            if (child < state.size() && state[child] == Unknown)
+            {
+                stack.push_back(Frame{child, 0});
+                continue;
+            }
+            if (child < state.size() && state[child] == Acyclic)
+            {
+                if (type.kind == TypeKind::Struct) { ++current.field; continue; }
+                result = Acyclic;
+            }
+            else result = Trace;
+        }
+        stack.pop_back();
+    }
+    return state[root] == Acyclic;
+}
+
+static void SetCycleLayout(CollectionLayout& layout, const NeoCore::TypeRegistry& types, u32 id, std::vector<u8>& state)
+{
+    if (layout.map.Fixed()) layout.map.acyclic = IsAcyclic(types, id, state);
+    else if (layout.list.role != ListRole::Unbound) layout.list.acyclic = IsAcyclic(types, id, state);
+}
+
+void CNeoVMProgram::BindCycleLayouts(const NeoCore::TypeRegistry& types)
+{
+    std::vector<u8> state;
+    for (auto& entry : collectionLayouts) SetCycleLayout(entry.second, types, entry.first, state);
+}
+
+CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 typeId, std::vector<u8>* cycleTypes)
 {
     CollectionLayout layout;
     const auto& type = types.Get(typeId);
@@ -122,11 +190,12 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
         if (kind != SlotKind::Boxed)
             layout.list = ListLayout(ListRole::Sequence, StorageValueType(kind));
     }
+    if (cycleTypes) SetCycleLayout(layout, types, typeId, *cycleTypes);
     return layout;
 }
 
 // 연결이 끝난 프로그램은 불변이다. 같은 타입의 명령은 주소가 고정된 배치표를 공유한다.
-bool CNeoVMProgram::ValidateCollectionLayouts(const NeoCore::TypeRegistry& types) const
+bool CNeoVMProgram::ValidateCollectionLayouts(const NeoCore::TypeRegistry& types)
 {
     for (const auto& entry : collectionLayouts)
     {
@@ -139,6 +208,8 @@ bool CNeoVMProgram::ValidateCollectionLayouts(const NeoCore::TypeRegistry& types
             actual.list.element != expected.list.element || (actual.list.record &&
             actual.list.record->fields != expected.list.record->fields)) return false;
     }
+    // 이미지에는 판정값을 저장하지 않는다. 타입과 실제 저장 형식의 대조가 끝난 뒤 계산한다.
+    BindCycleLayouts(types);
     return true;
 }
 
@@ -328,7 +399,8 @@ static void SetLoadError(std::string* err, const char* msg)
 	}
 }
 
-CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, std::size_t iSize, std::string* err)
+CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, std::size_t iSize, std::string* err,
+	const NeoCore::TypeRegistry* types)
 {
 	if (pBuffer == nullptr || iSize <= sizeof(SNeoVMHeader) || iSize > UINT32_MAX)
 	{
@@ -343,6 +415,7 @@ CNeoVMProgram* CNeoVMProgram::Create(const void* pBuffer, std::size_t iSize, std
 		auto release = [](CNeoVMProgram* program) { if (program) program->Release(); };
 		std::unique_ptr<CNeoVMProgram, decltype(release)> p(new CNeoVMProgram(), release);
 		if (!p->Load(ar, err)) return nullptr;
+		if (types) p->BindCycleLayouts(*types);
 		return p.release();
 	}
 	catch (const ImageLoadError& error) { SetLoadError(err, error.message); }
@@ -2822,8 +2895,8 @@ CNeoVMProgram* NeoVMSystem::CompileToProgram(const NeoCompilerParam& param)
 	if (param.putASM)
 		printf("\x1b[32m" "Compile Success. Code : %u bytes !!" "\x1b[0m" "\n", ar.GetBufferOffset());
 
-	CNeoVMProgram* program = CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err);
-	return program;
+	return CNeoVMProgram::Create(ar.GetData(), ar.GetBufferOffset(), param.err,
+		param.coreTypedIR ? &param.coreTypedIR->types : nullptr);
 }
 
 

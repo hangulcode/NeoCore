@@ -237,7 +237,7 @@ const NeoScript::CollectionLayout& ValueDomain::Layout(const NeoCore::TypeRegist
 {
     if (layouts.size() <= type) layouts.resize(static_cast<size_t>(type) + 1);
     auto& layout = layouts[type];
-    if (!layout) layout = std::make_shared<NeoScript::CollectionLayout>(NeoScript::DescribeCollection(types, type));
+    if (!layout) layout = std::make_shared<NeoScript::CollectionLayout>(NeoScript::DescribeCollection(types, type, &cycleTypes));
     return *layout;
 }
 
@@ -567,7 +567,7 @@ bool WriteGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instanc
     if (!record || !record->worker || !UsableFunction(value, record->worker)) return false;
     NeoScript::ValueRef destination = record->worker->GetVar(name);
     if (!destination) return false;
-    value->vm->Move(destination, &value->value);
+    static_cast<NeoScript::CNeoVMWorker*>(record->worker)->WriteGlobal(destination, &value->value);
     return true;
 }
 

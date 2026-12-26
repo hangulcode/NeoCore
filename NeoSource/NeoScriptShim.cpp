@@ -322,6 +322,10 @@ public:
     void SetDeferredDestruction(bool enabled) { if (m_vm) m_vm->SetDeferredDestruction(enabled); }
     NeoCore::FrameCollectionStats CollectForFrame(std::uint32_t availableMicros)
     { return m_vm ? m_vm->CollectForFrame(availableMicros) : NeoCore::FrameCollectionStats(); }
+    // 작업 워커의 안전 지점은 실행 복귀가 아니라 결과 게시 뒤다. 그쪽은
+    // InstanceJobs::CollectWorker가 작업 사이의 적체와 유휴 전환을 처리한다.
+    void UseJobCollection() { m_jobCollection = true; }
+    void CollectAtSafePoint() noexcept { if (m_vm && !m_jobCollection) m_vm->CollectAtSafePoint(); }
     NeoCore::CollectionStats CollectionStats() const
     { return m_vm ? m_vm->GetCollectionStats() : NeoCore::CollectionStats(); }
     NeoCore::ObjectStats ObjectStats() const
@@ -356,6 +360,7 @@ private:
     CNeoVM* m_vm = nullptr;
     NeoExecContextPool* m_pool = nullptr;
     bool m_frozen = false;
+    bool m_jobCollection = false;
     DebuggerImpl* m_debugger = nullptr;                              // 지연 생성
     std::unordered_map<INeoVMWorker*, InstanceHandle> m_workerHandle; // worker→instance (디버거 역참조)
 
@@ -1396,6 +1401,10 @@ NeoCore::FrameCollectionStats CollectForFrame(NeoScript::IRuntime& runtime, std:
 {
     return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectForFrame(availableMicros);
 }
+void CollectAtSafePoint(NeoScript::IRuntime& runtime) noexcept
+{
+    static_cast<NeoScript::RuntimeImpl&>(runtime).CollectAtSafePoint();
+}
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime)
 {
     return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectionStats();
@@ -1599,6 +1608,7 @@ bool ConfigureInstance(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle i
     worker->EnableCooperativeSleep();
     worker->jobFactory = jobs;
     worker->jobStop = jobStop;
+    if (jobStop) impl.UseJobCollection();
     return true;
 }
 

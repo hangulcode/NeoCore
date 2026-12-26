@@ -28,6 +28,7 @@ struct ListLayout
 	VAR_TYPE element;
 	// 논리 인덱스와 슬롯 번호가 같은지 배치를 만들 때 한 번만 결정한다.
 	bool direct;
+	bool acyclic = false; // 타입 전체가 순환을 만들 수 없다고 증명된 경우에만 설정한다.
 	StoragePolicy elementPolicy; // 구조체는 실행 중 선택한 필드의 정책을 사용한다.
 	int rowSlots = 0;
 	std::shared_ptr<const RecordLayout> record;
@@ -42,7 +43,7 @@ struct ListLayout
 // 게임 벡터 리터럴 [x,y,z](3), [u,v](2), 쿼터니언 [qw,qx,qy,qz](4) 를 모두 커버.
 #define NEOS_LIST_INLINE_CAP 4
 
-struct ListInfo : AllocBase
+struct ListInfo : CycleAllocBase
 {
 	VarInfo* _Bucket;
 

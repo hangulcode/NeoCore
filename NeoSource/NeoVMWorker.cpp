@@ -931,6 +931,33 @@ NEOS_NOINLINE void CNeoVMWorker::ReleaseFrameOwned(const SFunctionTable& fun, in
 	}
 }
 
+// 별칭도 전역 슬롯 하나당 한 번 센다. 정수로 인코딩한 일반 함수는 소유 대상이 아니다.
+void CNeoVMWorker::AdjustGlobalOwner(const VarInfo* slot, StoragePolicy policy, int delta)
+{
+	CycleAllocBase* owner = nullptr;
+	switch (policy)
+	{
+	case StoragePolicy::Map:       owner = slot->_tbl; break;
+	case StoragePolicy::List:      owner = slot->_lst; break;
+	case StoragePolicy::Coroutine: owner = slot->_cor; break;
+	case StoragePolicy::Async:     owner = slot->_async; break;
+	case StoragePolicy::Callable:  owner = CallableClosure(slot); break;
+	default: return;
+	}
+	if (!owner) return;
+	owner->_globalOwners += delta;
+	assert(owner->_globalOwners >= 0 && owner->_globalOwners <= owner->_refCount);
+}
+
+void CNeoVMWorker::WriteGlobal(ValueRef destination, ValueRef source)
+{
+	assert(IsGlobalSlot(destination.Data()));
+	const StoragePolicy policy = PolicyOfType(destination.DeclaredType());
+	AdjustGlobalOwner(destination.Data(), policy, -1);
+	GetVM()->Move(destination, source);
+	AdjustGlobalOwner(destination.Data(), policy, 1);
+}
+
 void CNeoVMWorker::ReleaseByPolicy(VarInfo* slot, StoragePolicy policy)
 {
 	CNeoVM* vm = GetVM();
@@ -949,6 +976,7 @@ void CNeoVMWorker::ReleaseByPolicy(VarInfo* slot, StoragePolicy policy)
 	case StoragePolicy::Async: ReleaseKnownStorage<VAR_ASYNC>(vm, slot); return;
 	case StoragePolicy::Module: Var_Release(ValueRef(slot, VAR_MODULE)); return;
 	case StoragePolicy::Callable:
+		if (IsGlobalSlot(slot)) AdjustGlobalOwner(slot, policy, -1);
 		if (CallableClosure(slot) != nullptr) Var_Release(ValueRef(slot, VAR_CLOSURE));
 		slot->_int = 0;
 		return;
@@ -981,6 +1009,7 @@ void CNeoVMWorker::CopyByPolicy(VarInfo* target, const VarInfo* source, StorageP
 		if (closure != nullptr) ++closure->_refCount;
 		ReleaseByPolicy(target, StoragePolicy::Callable);
 		*target = copy;
+		if (IsGlobalSlot(target)) AdjustGlobalOwner(target, policy, 1);
 		return;
 	}
 	}
@@ -998,6 +1027,7 @@ static NEOS_FORCEINLINE void ReleaseStorageContainer(CNeoVM* vm, Container* poin
 template <VAR_TYPE Type>
 NEOS_FORCEINLINE void CNeoVMWorker::ReleaseKnownStorage(CNeoVM* vm, VarInfo* value)
 {
+    if (Type >= VAR_MAP && IsGlobalSlot(value)) AdjustGlobalOwner(value, PolicyOfType(Type), -1);
     // Type은 템플릿 상수다. Release 빌드에서는 해당 타입의 해제 코드만 남는다.
     switch (Type)
     {
@@ -1033,6 +1063,7 @@ NEOS_FORCEINLINE void CNeoVMWorker::CopyKnownStorage(CNeoVM* vm, VarInfo* target
     }
     ReleaseKnownStorage<Type>(vm, target);
     *target = copy;
+    if (Type >= VAR_MAP && IsGlobalSlot(target)) AdjustGlobalOwner(target, PolicyOfType(Type), 1);
 }
 
 // 호스트가 준 태그 있는 값을 피호출자의 인자 슬롯에 넣는다. 선언 타입과 다른 값은 거부한다.

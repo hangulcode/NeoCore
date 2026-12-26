@@ -708,17 +708,18 @@ void ReadDuringPass()
     auto runtime = NeoCore::Runtime::Create(error);
     Check(runtime && error.ok(), "read runtime");
     auto program = runtime->Compile(R"NC(
-        struct Row { int id; };
+        struct Row { int id; list<Row> children; };
         struct Node { int id; list<Node> links; };
-        list<Row> live = [];
+        list<list<Row>> groups = [[]];
         export int Setup() {
-            for (int i in 0,2048) live.append(Row(i));
+            list<Row> live = groups[0];
+            for (int i in 0,2048) live.append(Row(i,null));
             list<Node> dead = [];
             dead.append(Node(0,dead));
             return live.len();
         }
         int Count(list<Row> rows) { return rows.len(); }
-        export int Read() { return Count(live); }
+        export int Read() { return Count(groups[0]); }
     )NC", error);
     Check(program && program->Run().ok() && program->Call("Setup").ok(), "setup read graph");
     for (int i = 0; i < 100; ++i) {
@@ -727,7 +728,8 @@ void ReadDuringPass()
         runtime->CollectGarbage();
     }
     const auto stats = runtime->GetCollectionStats();
-    Check(!stats.restarts && stats.unreachable == 2, "read aliases allow unrelated cycle to finish");
+    Check(stats.slots > 2048 && !stats.restarts && stats.unreachable == 2,
+        "read aliases allow unrelated cycle to finish during a real scan");
 
     CNeoVM vm;
     const auto before = Lists(vm);
@@ -1169,18 +1171,24 @@ void NativeIsolation()
     Check(runtime && error.ok(), "native runtime");
     auto program = runtime->Compile(R"NC(
         import coroutine;
-        struct Row { int x; };
-        list<Row> live = [];
-        for (int i in 0,2048) live.append(Row(i));
+        struct Row { int x; list<Row> children; };
         int Count(list<Row> xs) { return xs.len(); }
-        int count = Count(live);
         void Work() { yield; }
-        coroutine<fn()->void> job = coroutine.create(Work);
-        coroutine<fn()->void> alias = job;
-        alias = null;
-        coroutine.resume(job);
+        export int Prepare() {
+            list<Row> live = [];
+            for (int i in 0,2048) live.append(Row(i, null));
+            int count = Count(live);
+            coroutine<fn()->void> job = coroutine.create(Work);
+            coroutine<fn()->void> alias = job;
+            alias = null;
+            coroutine.resume(job);
+            sleep(0);
+            coroutine.close(job);
+            return count + live.len();
+        }
     )NC", error);
-    Check(program && program->Run().ok(), "list with unrelated coroutine");
+    // 직접 전역이나 비순환 타입은 이제 후보가 아니다. 중단된 지역에 실제 탐색 대상 두 종류를 둔다.
+    Check(program && program->Run().ok() && program->Call("Prepare").suspended(), "list with unrelated coroutine");
     Check(runtime->GetCollectionStats().pendingCandidates >= 2, "mixed roots");
     int calls = 0;
     while (runtime->GetCollectionStats().HasPendingWork()) {
@@ -1190,6 +1198,8 @@ void NativeIsolation()
         Check(++calls < 200, "ordinary and native batches finish");
     }
     Check(calls > 1, "ordinary graph stayed sliced");
+    const auto resumed = program->Resume();
+    Check(resumed.ok() && resumed.value.asInt() == 4096, "live locals survive both batches");
 
     CNeoVM vm;
     BoundaryValue parent(VAR_LIST), request(VAR_ASYNC);
@@ -1217,16 +1227,17 @@ void MutatingMapProgress()
 {
     NeoCore::Error error;
     auto program = NeoCore::Program::Compile(R"NC(
-        struct Unit { int id; list<int> items; };
-        map<int,Unit> world = {};
-        for (int i in 0,1000) world[i] = Unit(i,[i]);
+        struct Unit { int id; list<int> items; list<Unit> links; };
+        list<map<int,Unit>> groups = [{}];
+        for (int i in 0,1000) groups[0][i] = Unit(i,[i],null);
         int next = 1000;
         void Make(int i) {
             list<fn()->int> items = [];
             items.append(fn()->int { return items.len() + i; });
         }
         export int Frame() {
-            world[next] = Unit(next,[next]);
+            map<int,Unit> world = groups[0];
+            world[next] = Unit(next,[next],null);
             world.remove(next - 1000);
             next++;
             for (int i in 0,5) Make(i);
@@ -1248,6 +1259,272 @@ void MutatingMapProgress()
         program->CollectGarbage();
     Check(!program->GetCollectionStats().HasPendingWork() &&
         program->GetObjectStats().closures.Outstanding() == base, "mutable world drains without force");
+}
+
+// 직접 전역에서 한 단계 떨어진 맵도 타입만으로 제외해야 한다. 같은 프로그램에서
+// 재귀 타입과 함수 캡처로 만든 실제 순환은 여전히 찾아야 한다.
+void AcyclicCollections()
+{
+    const char* source = R"NC(
+        struct Unit { int id; list<int> items; };
+        struct World { map<int,Unit> rows; };
+        World world = World({});
+        list<list<Unit>> groups = [[]];
+        for (int i in 0,1000) {
+            world.rows[i] = Unit(i,[i]);
+            groups[0].append(Unit(i,[i]));
+        }
+        int First(list<Unit> rows) {
+            foreach (Unit u in rows) return u.id;
+            return -1;
+        }
+        export int Frame() {
+            map<int,Unit> rows = world.rows;
+            list<Unit> units = groups[0];
+            rows.remove(0);
+            rows[0] = Unit(0,[7]);
+            units.remove_swap(0);
+            units.append(Unit(0,[8]));
+            list<Unit> values = rows.values();
+            if (First(values) < 0) return -1;
+            return rows[0].items[0] + units.len();
+        }
+        export int Read(list<list<int>> values) { return values[0][0]; }
+        struct Node { list<Node> next; };
+        export void Cycles() {
+            list<Node> nodes = [];
+            nodes.append(Node(nodes));
+            map<int,fn()->int> m = {};
+            m[0] = fn()->int { return m.len(); };
+        }
+    )NC";
+    for (bool image : {false,true}) {
+        NeoCore::Error error;
+        std::vector<std::uint8_t> bytes;
+        if (image) Check(NeoCore::Program::CompileImage(source, bytes, error), "compile collection layouts");
+        auto program = image ? NeoCore::Program::LoadImage(bytes, error) : NeoCore::Program::Compile(source, error);
+        Check(program && program->Run().ok(), "initialize nested collections");
+        auto input = program->ParseJson("list<list<int>>", "[[5]]", error);
+        Check(error.ok(), "parse nested collection");
+        program->CollectGarbage(true);
+        const auto before = program->GetCollectionStats();
+        for (int i = 0; i < 4; ++i) {
+            auto result = program->Call("Frame");
+            Check(result.ok() && result.value.asInt() == 1007, "edit nested collections");
+            auto read = program->Call("Read", {input});
+            Check(read.ok() && read.value.asInt() == 5, "read host collection");
+            program->CollectGarbage();
+        }
+        const auto after = program->GetCollectionStats();
+        Check(!after.HasPendingWork() && after.slots == before.slots && after.objects == before.objects,
+            "nested acyclic containers require no graph traversal");
+        Check(program->Call("Cycles").ok(), "create recursive collections");
+        program->CollectGarbage(true);
+        Check(program->GetCollectionStats().unreachable >= after.unreachable + 4,
+            "recursive fields and closures stay traceable");
+    }
+}
+
+void DirectGlobalOwners()
+{
+    const char* source = R"NC(
+        export map<int,fn()->int> table = null;
+        export map<int,fn()->int> alias = null;
+        export list<fn()->int> items = null;
+        export void Build() {
+            table = {};
+            items = [];
+            map<int,fn()->int> m = table;
+            list<fn()->int> l = items;
+            fn()->int f = fn()->int { return m.len() + l.len(); };
+            for (int i in 0,1024) { m[i] = f; l.append(f); }
+        }
+        export void Share() { table = table; alias = table; }
+        export void Drop() { items = null; table = null; }
+        export void Replace() { table = {}; items = []; }
+        export void Clear() { table.clear(); items.clear(); }
+        export int Read() { return alias[0](); }
+    )NC";
+    for (bool deferred : {false,true}) {
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile(source, error);
+        Check(!!program, "compile ownership cases");
+        auto a = program->CreateInstance(error);
+        Check(a && a->Run().ok(), "initialize ownership cases");
+        program->SetDeferredDestruction(deferred);
+        const auto base = program->GetObjectStats();
+        auto check = [&](int closures) {
+            program->CollectGarbage(true);
+            Check(program->GetObjectStats().closures.Outstanding() == base.closures.Outstanding() + closures,
+                "last direct owner releases captured containers");
+        };
+        for (auto op : {"Clear", "Replace", "Drop"}) {
+            Check(a->Call("Build").ok(), "publish captured map and list");
+            const auto before = program->GetCollectionStats();
+            check(1);
+            Check(program->GetCollectionStats().slots - before.slots < 32, "skip both directly held containers");
+            Check(a->Call(op).ok(), "detach captured references");
+            check(0);
+        }
+        Check(a->Call("Build").ok() && a->Call("Share").ok() && a->Call("Drop").ok(), "retain second global");
+        check(1);
+        const auto read = a->Call("Read");
+        Check(read.ok() && read.value.asInt() == 2048, "alias keeps the cycle live");
+        Check(!a->WriteGlobal("alias", NeoCore::Scalar::Int(1)).ok(), "failed host assignment");
+        {
+            auto held = a->ReadGlobal("alias").value.Retain();
+            Check(a->WriteGlobal("alias", NeoCore::Scalar::Null()).ok(), "host unpins last global");
+            check(1);
+            Check(a->WriteGlobal("table", held).ok(), "host restores a retained global");
+        }
+        check(1);
+        Check(a->Reset(error), "reset clears direct owners");
+        check(0);
+        Check(a->Call("Build").ok(), "republish after reset");
+        a.reset();
+        check(0);
+        const auto end = program->GetObjectStats();
+        Check(end.maps.Outstanding() == base.maps.Outstanding() && end.lists.Outstanding() == base.lists.Outstanding(),
+            "no global counts remain after instance destruction");
+    }
+}
+
+void OwnerChangeDuringScan()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(R"NC(
+        struct Node { list<Node> links; };
+        list<list<Node>> holder = [[]];
+        list<Node> pinned = null;
+        export void Setup() {
+            list<Node> live = holder[0];
+            for (int i in 0,4096) live.append(Node(live));
+        }
+        export void Pin() { pinned = holder[0]; holder.clear(); }
+        export int Count() { return pinned[0].links.len(); }
+        export void Drop() { pinned = null; }
+    )NC", error);
+    Check(program && program->Call("Setup").ok(), "create indirectly held cycle");
+    program->CollectGarbage();
+    Check(program->GetCollectionStats().inProgress, "pause before transferring the owner");
+    Check(program->Call("Pin").ok(), "move the cycle into a global during traversal");
+    program->CollectGarbage(true);
+    const auto count = program->Call("Count");
+    Check(count.ok() && count.value.asInt() == 4096, "new global protects the partially visited cycle");
+    const auto before = program->GetCollectionStats();
+    Check(program->Call("Drop").ok(), "drop the last global after traversal");
+    program->CollectGarbage(true);
+    Check(program->GetCollectionStats().unreachable - before.unreachable == 4097,
+        "global release rearms previously visited children");
+}
+
+void EmergencyCollection()
+{
+    NeoCore::Error error;
+    NeoCore::HostSchema schema;
+    const auto trigger = schema.AddObject("Trigger");
+    Check(schema.AddGlobal("trigger", trigger), "add pressure callback");
+    const auto enter = schema.AddMethod(trigger, "Enter", schema.Types().Int(), {});
+    NeoCore::Instance* peer = nullptr;
+    NeoCore::Runtime* shared = nullptr;
+    NeoCore::HostBindings bindings(schema,
+        [](void* data, NeoCore::TypeId, NeoCore::ObjectHandle) -> void* { return data; }, &peer);
+    Check(bindings.BindGlobal("trigger", NeoCore::ObjectHandle(1)), "bind pressure callback");
+    Check(bindings.Bind(enter, [&](NeoCore::HostCall& call) -> bool {
+        Check(peer->Call("Wave").ok(), "allocate in reentrant call");
+        Check(!shared->GetCollectionStats().emergencyCollections, "no collection inside a native callback");
+        call.ReturnInt(12);
+        return true;
+    }), "bind reentry");
+    auto runtime = NeoCore::Runtime::Create(bindings, error);
+    Check(!!runtime, "pressure runtime");
+    shared = runtime.get();
+    auto program = runtime->Compile(R"NC(
+        void Make() {
+            list<fn()->int> items = [];
+            items.append(fn()->int { return items.len(); });
+        }
+        export void Wave() { for (int i in 0,4000) Make(); }
+        export int NoChange() { return 42; }
+        export list<int> Nested() { return [trigger.Enter()]; }
+        export void Deferred() { list<string> names = []; names.resize(12000); }
+        export int Pause() { sleep(0); Deferred(); return 17; }
+    )NC", error);
+    Check(program && program->Run().ok(), "initialize pressure script");
+    auto other = program->CreateInstance(error);
+    Check(other && other->Run().ok(), "initialize second producer");
+    peer = other.get();
+    runtime->CollectGarbage(true);
+    const auto baseline = runtime->GetObjectStats();
+    Check(program->Call("Wave").ok(), "first surge");
+    runtime->CollectGarbage();
+    Check(other->Call("Wave").ok() && !runtime->GetCollectionStats().emergencyCollections,
+        "a single pressure sample does not trigger emergency collection");
+    program->CollectGarbageForFrame();
+    Check(program->Call("NoChange").ok() && !runtime->GetCollectionStats().emergencyCollections,
+        "a large queue alone does not trigger emergency collection");
+    const auto before = runtime->GetCollectionStats();
+    {
+        const auto result = program->Call("Nested");
+        Check(result.ok() && result.value.Count() == 1, "returned list survives emergency collection");
+        const auto done = runtime->GetCollectionStats();
+        Check(done.emergencyCollections == 1 && !done.HasPendingWork() &&
+            done.unreachable - before.unreachable > 8192 &&
+            runtime->GetObjectStats().closures.Outstanding() == baseline.closures.Outstanding(),
+            "outermost return drains all graph work without a fixed limit");
+    }
+    Check(other->Call("Wave").ok() && program->Call("Wave").ok() &&
+        runtime->GetCollectionStats().emergencyCollections == 1, "one emergency per shared runtime per frame");
+    program->CollectGarbage(true);
+
+    runtime->SetDeferredDestruction(true);
+    Check(program->Call("Pause").suspended(), "suspend before pressure");
+    for (int i = 0; i < 2; ++i) {
+        Check(other->Call("Deferred").ok(), "grow the deferred queue");
+        runtime->CollectGarbage();
+    }
+    const auto resumed = program->Resume();
+    const auto end = runtime->GetCollectionStats();
+    Check(resumed.ok() && resumed.value.asInt() == 17 && end.emergencyCollections == 2 &&
+        !end.HasPendingWork() && runtime->GetObjectStats().lists.Outstanding() == baseline.lists.Outstanding(),
+        "resume drains all deferred work");
+    const auto frame = program->CollectGarbageForFrame();
+    Check(frame.budget > 1024 && !frame.processedUnits, "emergency preserves the learned ordinary budget");
+    runtime->SetDeferredDestruction(false);
+    runtime->CollectGarbage(true);
+    const auto warm = end.emergencyCollections;
+    for (int i = 0; i < 100; ++i) {
+        Check(program->Call("Wave").ok(), "sustained script allocation");
+        runtime->CollectGarbage();
+    }
+    const auto steady = runtime->GetCollectionStats().emergencyCollections;
+    Check(steady > warm && steady - warm < 20, "ordinary work learns from emergency frames");
+    for (int i = 0; i < 30; ++i) {
+        Check(program->Call("Wave").ok(), "steady script allocation");
+        runtime->CollectGarbage();
+    }
+    Check(runtime->GetCollectionStats().emergencyCollections == steady, "steady input needs no further emergency");
+}
+
+void EmergencyAllocationFailure()
+{
+    CNeoVM vm;
+    for (int batch = 0; batch < 3; ++batch) {
+        for (int i = 0; i < 512; ++i) {
+            auto item = List(vm);
+            Check(item._lst->InsertLast(&item), "queue cycles before emergency allocation failure");
+            vm.Var_Release(&item);
+        }
+        if (batch < 2) vm.CollectCycles();
+    }
+    failAfter = 0;
+    vm.CollectAtSafePoint();
+    const bool failed = failAfter == -1;
+    failAfter = -1;
+    Check(failed && !vm.GetCollectionStats().emergencyCollections && vm.GetCollectionStats().HasPendingWork(),
+        "failed emergency preserves pending candidates");
+    vm.CollectCycles(true);
+    Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "retry after failed emergency");
 }
 
 void GraphPressure()
@@ -1687,6 +1964,11 @@ int main()
     AsyncRootProgress();
     NativeIsolation();
     MutatingMapProgress();
+    AcyclicCollections();
+    DirectGlobalOwners();
+    OwnerChangeDuringScan();
+    EmergencyCollection();
+    EmergencyAllocationFailure();
     GraphPressure();
     DefaultSlices();
     Slices();

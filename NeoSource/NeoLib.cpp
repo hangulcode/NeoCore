@@ -1914,7 +1914,9 @@ struct neo_libs
 		if (false == pVar->_tbl->ToListValues(lst)) return false;
 
 		ValueRef pRet = pN->GetStack(0);
-		ListInfo* pR = pN->GetVM()->ListAlloc(0, ListLayout(ListRole::Sequence, pVar->_tbl->_layout.value));
+		ListLayout values(ListRole::Sequence, pVar->_tbl->_layout.value);
+		values.acyclic = pVar->_tbl->_layout.acyclic;
+		ListInfo* pR = pN->GetVM()->ListAlloc(0, values);
 		pN->Var_SetList(pRet, pR); // return value
 		pR->Resize((int)lst.size());
 

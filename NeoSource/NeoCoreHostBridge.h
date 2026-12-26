@@ -32,6 +32,7 @@ namespace NeoCoreBackend
 {
 void SetDeferredDestruction(NeoScript::IRuntime& runtime, bool enabled);
 NeoCore::FrameCollectionStats CollectForFrame(NeoScript::IRuntime& runtime, std::uint32_t availableMicros);
+void CollectAtSafePoint(NeoScript::IRuntime& runtime) noexcept;
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime);
 NeoCore::ObjectStats ReadObjectStats(NeoScript::IRuntime& runtime);
 // 호스트가 보관하는 값은 프로그램 수명을 붙들며 VM 참조를 독립적으로 소유한다.
@@ -40,6 +41,7 @@ NeoCore::ObjectStats ReadObjectStats(NeoScript::IRuntime& runtime);
 struct ValueDomain
 {
     std::vector<std::shared_ptr<const NeoScript::CollectionLayout>> layouts;
+    std::vector<std::uint8_t> cycleTypes;
     const NeoScript::CollectionLayout& Layout(const NeoCore::TypeRegistry& types, std::uint32_t type);
 };
 struct OwnedValue;

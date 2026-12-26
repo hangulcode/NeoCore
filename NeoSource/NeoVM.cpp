@@ -1016,6 +1016,7 @@ MapInfo* CNeoVM::TableAlloc(int cnt, MapLayout layout)
 	MapInfo* pTable = new (m_sPool_TableInfo.Receive()) MapInfo;
 	pTable->_layout = layout;
 	pTable->_pVM = this;
+	pTable->_globalOwners = 0;
 	pTable->_refCount = 0;
 	pTable->_cycleState.Init(pTable);
 	pTable->_itemCount = 0;
@@ -1090,6 +1091,7 @@ ListInfo* CNeoVM::ListAlloc(int cnt, const ListLayout& layout)
         throw std::logic_error("fixed list layout required");
 	ListInfo* pList = new (m_sPool_ListInfo.Receive()) ListInfo;
 	pList->_pVM = this;
+	pList->_globalOwners = 0;
 	pList->_refCount = 0;
 	pList->_cycleState.Init(pList);
 	pList->_mutationVersion = 0;
@@ -1175,6 +1177,7 @@ AsyncInfo* CNeoVM::AsyncAlloc()
 {
 	AsyncInfo* p = m_sPool_Async.Receive();
 	p->_refCount = 0;
+	p->_globalOwners = 0;
 	p->_cycleState.Init(p);
 	p->_nextCompleted = nullptr;
 	p->_state = ASYNC_READY;
@@ -1218,6 +1221,7 @@ ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const
 	closure->_pVM = this;
 	closure->_funIndex = functionIndex;
 	closure->_ownerWorkerId = 0;
+	closure->_globalOwners = 0;
 	closure->_refCount = 0;
 	closure->_cycleState.Init(closure);
 	closure->_captures.clear();
@@ -1269,17 +1273,31 @@ static void* GetContainerObject(BoundaryValue value)
 	}
 }
 
-static bool MayContainContainerChild(VAR_TYPE type, void* object)
+// 전역이 직접 붙들고 있는 객체를 건너뛰면 그 자식으로 가는 참조는 외부 참조로
+// 남는다. 자식이 따로 후보가 됐을 때도 부모와 연결된 동안은 살아 있게 된다.
+// 마지막 전역을 놓을 때는 소유 횟수를 먼저 줄여 일반 참조 해제가 다시 후보를 만든다.
+template<class T>
+static bool NeedsCycleScan(const T* object)
+{
+	return !object->_globalOwners && object->_cycleState._mayContainContainerChild;
+}
+
+static bool NeedsCycleScan(VAR_TYPE type, void* object)
 {
 	switch (type)
 	{
-	case VAR_MAP:       return ((MapInfo*)object)->_cycleState._mayContainContainerChild;
-	case VAR_LIST:      return ((ListInfo*)object)->_cycleState._mayContainContainerChild;
-	case VAR_SET:       return ((SetInfo*)object)->_cycleState._mayContainContainerChild;
-	case VAR_COROUTINE: return ((CoroutineInfo*)object)->_cycleState._mayContainContainerChild;
-	case VAR_MODULE:    return ((CNeoVMWorker*)object)->_cycleState._mayContainContainerChild;
-	case VAR_ASYNC:     return ((AsyncInfo*)object)->_cycleState._mayContainContainerChild;
-	case VAR_CLOSURE:   return ((ClosureInfo*)object)->_cycleState._mayContainContainerChild;
+	case VAR_MAP: {
+		const auto* map = static_cast<MapInfo*>(object);
+		return !map->_layout.acyclic && NeedsCycleScan(map);
+	}
+	case VAR_LIST: {
+		const auto* list = static_cast<ListInfo*>(object);
+		return !list->_layout.acyclic && NeedsCycleScan(list);
+	}
+	case VAR_SET:       return static_cast<SetInfo*>(object)->_cycleState._mayContainContainerChild;
+	case VAR_COROUTINE: return NeedsCycleScan(static_cast<CoroutineInfo*>(object));
+	case VAR_ASYNC:     return NeedsCycleScan(static_cast<AsyncInfo*>(object));
+	case VAR_CLOSURE:   return NeedsCycleScan(static_cast<ClosureInfo*>(object));
 	default:             return false;
 	}
 }
@@ -1739,7 +1757,7 @@ void CNeoVM::QueueContainerForCycleCheck(const BoundaryValue& source, ReleaseSou
 	// 수집기가 회수할 대상이 아니며, FreeWorker가 유일한 정리 경로다.
 	if (type == VAR_MODULE)
 		return;
-	if (MayContainContainerChild(type, object) == false)
+	if (!NeedsCycleScan(type, object))
 		return;
 	bool appended = false;
 	switch (type)
@@ -1916,17 +1934,19 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 		{
 			_cycleWorkList.clear();
 			_pass.phase = CyclePass::Gray;
-			while (_cycleCandidateCount && _pass.roots < rootBudget && work)
+			while (_cycleCandidateCount && static_cast<size_t>(processed) < rootBudget && work)
 			{
 				VAR_TYPE type = VAR_NONE;
 				void* object = nullptr;
 				if (!PopCycleCandidate(type, object, roots)) break;
+				++processed;
+				--work;
+				// 후보 등록 뒤 전역이 소유할 수도 있다. 건너뛴 후보는 취소 시 복원할 루트가 아니다.
+				if (!NeedsCycleScan(type, object)) continue;
 				popped = MakeContainerVar(type, object);
 				markGray(type, object);
 				popped.ClearType();
 				++_pass.roots;
-				++processed;
-				--work;
 			}
 		}
 
@@ -1957,7 +1977,9 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 					if (!object) return;
 					if (gray)
 					{
-						if (!MayContainContainerChild(type, object)) return;
+						// 분할 탐색 도중 전역에 대입된 기존 회색 객체는 이미 센 간선을 유지한다.
+						const bool unseen = GetCycleColorState(type, object) == CYCLE_COLOR_NONE;
+						if (unseen && !NeedsCycleScan(type, object)) return;
 						if (sliced && (type == VAR_COROUTINE || type == VAR_ASYNC))
 						{
 							// 이 객체에서 돌아오는 간선은 외부 참조로 남겨 둔다. 양쪽을
@@ -1965,7 +1987,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 							QueueContainerForCycleCheck(MakeContainerVar(type, object));
 							return;
 						}
-						if (GetCycleColorState(type, object) == CYCLE_COLOR_NONE) markGray(type, object);
+						if (unseen) markGray(type, object);
 						// 한 객체를 여러 번 가리키면 간선 수만큼 센다.
 						++GetCycleScratchRefCount(type, object);
 					}
@@ -2348,6 +2370,9 @@ int CNeoVM::CollectCycles(bool force)
 		const int result = CollectStep(true, SIZE_MAX, nullptr);
 		_releasePolicy = ReleasePolicy();
 		_graphPolicy = GraphPolicy();
+		_emergencyRoots = 0;
+		_emergencyUnits = 0;
+		_pressure = SamplePressure();
 		return result;
 	}
 	NeoCore::FrameCollectionStats frame;
@@ -2365,7 +2390,8 @@ NeoCore::FrameCollectionStats CNeoVM::CollectForFrame(std::uint32_t availableMic
 int CNeoVM::CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t availableMicros, MicroClock clock)
 {
 	frame.budget = _releasePolicy.budget;
-	const size_t before = _cycleCandidateCount + _pass.roots;
+	const size_t waiting = _cycleCandidateCount + _pass.roots;
+	const size_t before = waiting + std::min(_emergencyRoots, SIZE_MAX - waiting);
 	const auto restarts = _collectionStats.restarts;
 	size_t spent = 0;
 	const int result = CollectStep(false, _graphPolicy.budget, &frame, availableMicros,
@@ -2373,10 +2399,58 @@ int CNeoVM::CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t 
 	_graphPolicy.Observe(before, _cycleCandidateCount + _pass.roots, spent,
 		_pass.phase != CyclePass::Idle || _collectionStats.restarts != restarts);
 	frame.pendingUnits = _pendingUnits;
-	_releasePolicy.Observe(_pendingUnits, frame.processedUnits);
+	_releasePolicy.Observe(_pendingUnits, frame.processedUnits + _emergencyUnits);
+	_emergencyRoots = 0;
+	_emergencyUnits = 0;
 	frame.nextBudget = _releasePolicy.budget;
 	frame.ceiling = _releasePolicy.ceiling;
+	// 매 프레임의 일반 회수가 끝난 뒤 실제로 쌓인 잔량만 비교한다. 일시적인
+	// 대량 할당이나 줄고 있는 대기열만으로는 전체 회수를 예약하지 않는다.
+	auto current = SamplePressure();
+	current.armed = current.growing && _pressure.growing;
+	_pressure = current;
 	return result;
+}
+
+CNeoVM::CollectionPressure CNeoVM::SamplePressure() const
+{
+	CollectionPressure sample;
+	// 프로세스 전체 풀 용량 대신 이 VM에서 아직 반환하지 않은 객체를 센다.
+	// 풀에서 꺼내 재사용한 것도 포함하고 같은 수만큼 해제한 경우는 제외한다.
+	const auto& live = m_sAllocStats;
+	sample.objects = std::uint64_t(live.lists) + live.maps + live.sets + live.closures +
+		live.coroutines + live.asyncs + live.arrays + live.strings;
+	sample.roots = _cycleCandidateCount + _pass.roots;
+	sample.deferred = _pendingUnits;
+	sample.growing = sample.objects > _pressure.objects &&
+		(sample.roots > _pressure.roots || sample.deferred > _pressure.deferred);
+	return sample;
+}
+
+// 실행 중인 명령이나 네이티브 재진입 사이에는 수집하지 않는다. 두 번 연속
+// 일반 회수 뒤에도 순증했고 다음 실행에서도 더 쌓인 경우만 한도 없이 비운다.
+// 호출 횟수가 많은 프레임에도 다음 일반 회수 전에는 다시 발동하지 않는다.
+void CNeoVM::CollectAtSafePoint() noexcept
+{
+	if (!_pressure.armed || _isTearingDown || _isCollectingCycles || _bDrainingDestroyQueue) return;
+	const auto current = SamplePressure();
+	if (!current.growing) return;
+	_pressure.armed = false;
+	try
+	{
+		CollectStep(true, SIZE_MAX, nullptr);
+		CollectEmptyPages(true);
+		++_collectionStats.emergencyCollections;
+		// 긴급 회수 직후에 일반 회수가 와도 이번 프레임을 유입이 없었던 것으로
+		// 오해하지 않는다. 유입을 과소평가하면 같은 부하에서 긴급 회수를 반복한다.
+		_emergencyRoots = current.roots;
+		_emergencyUnits = current.deferred;
+		_pressure = SamplePressure();
+	}
+	catch (const std::bad_alloc&) {}
+	catch (const std::length_error&) {}
+	// 탐색 버퍼를 늘리지 못한 경우 취소 경로가 후보를 복구한다. 이미 완료된
+	// 스크립트의 반환값은 보존하고 나머지는 다음 일반 회수에서 다시 시도한다.
 }
 
 int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* frame,

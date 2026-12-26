@@ -208,10 +208,17 @@ struct Instance::Impl
 // 재진입 호출은 허용하되 실행 중인 인스턴스를 Resume으로 다시 진행하지 않는다.
 struct ExecutionScope
 {
-    ExecutionScope(unsigned& count, unsigned& runtimeCount) : count_(count), runtimeCount_(runtimeCount) { ++count_; ++runtimeCount_; }
-    ~ExecutionScope() { --runtimeCount_; --count_; }
+    ExecutionScope(unsigned& count, unsigned& runtimeCount, NeoScript::IRuntime& runtime)
+        : count_(count), runtimeCount_(runtimeCount), runtime_(runtime) { ++count_; ++runtimeCount_; }
+    ~ExecutionScope()
+    {
+        --count_;
+        // 다른 인스턴스로 재진입한 호출도 모두 복귀하고 반환값이 보호된 뒤에만 확인한다.
+        if (!--runtimeCount_) NeoCoreBackend::CollectAtSafePoint(runtime_);
+    }
     unsigned& count_;
     unsigned& runtimeCount_;
+    NeoScript::IRuntime& runtime_;
 };
 Runtime::Runtime(std::shared_ptr<Impl> impl) : impl_(std::move(impl)) {}
 Runtime::~Runtime() = default;
@@ -850,6 +857,7 @@ bool Instance::Cancel(Error& error)
         impl_->topLevel = Impl::TopLevel::Finished;
         impl_->topLevelResult = Failure("top-level execution was cancelled; reset before running again", impl_->sourceName);
     }
+    if (!impl_->module->runtimeState->executing) NeoCoreBackend::CollectAtSafePoint(*impl_->runtime);
     return true;
 }
 bool Instance::Reset(Error& error)
@@ -896,7 +904,7 @@ Result Instance::Run(const ExecutionLimits& limits)
         return Failure("missing or incompatible script target", impl_->sourceName);
     if (impl_->module->runtimeState->debugger) impl_->module->runtimeState->debugger->ClearStop(*this);
     impl_->topLevel = Impl::TopLevel::Running;
-    ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing);
+    ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
     const NeoScript::RunStatus status = impl_->runtime->RunTopLevel(
         impl_->instance, limits.timeoutMs, limits.instructionBudget);
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
@@ -1340,7 +1348,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
             break;
         }
     }
-    ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing);
+    ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
     const NeoScript::RunStatus status = call.timeout(limits.timeoutMs).budget(limits.instructionBudget).invoke();
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
@@ -1438,7 +1446,7 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
     NeoScript::ResumeDesc desc;
     desc.deltaTime = static_cast<float>(deltaTime);
     desc.instructionBudget = instructionBudget;
-    ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing);
+    ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
     impl_->suspended = false;
     const NeoScript::RunStatus status = impl_->runtime->Resume(impl_->instance, desc);
     Result result;

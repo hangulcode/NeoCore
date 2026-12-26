@@ -18,7 +18,8 @@ A call runs synchronously on the VM owner thread. First it advances cyclic
 reference collection and deferred destruction. Then it returns eligible empty
 pool pages, including pages emptied by the first phase. It checks the pools
 even when there are no candidate objects. Large graphs resume on subsequent
-calls. A suspended pass does no work between calls.
+calls. Under sustained allocation pressure, the VM can also finish pending
+work at an [execution boundary](#emergency-collection).
 
 The C++ example uses a [shared runtime](../Samples/neocore/minigame/main.cpp).
 A standalone `Program` exposes the same methods. Choose a single place after
@@ -103,7 +104,47 @@ In C++, `CollectGarbageForFrame()` returns `FrameCollectionStats`. Read
 counts the remaining deferred work. Graph visits and page returns have
 their own counters in `GetCollectionStats()`.
 
-### Two sample frame loops
+## Emergency collection
+
+Continue to call one ordinary collector per shared runtime per frame. The VM
+samples the trend after each call, including calls on idle frames. An increase
+requires both of the following changes since the preceding sample.
+
+- More objects remain allocated on this VM. The count includes lists,
+  records, cells, maps, sets, closures, coroutines, requests, arrays and
+  strings, including objects awaiting release. Pool capacity and objects in
+  other runtimes do not count.
+- More cycle roots remain outstanding (including roots held by a paused
+  walk), or the estimated deferred work has increased.
+
+After two consecutive increases, the VM checks for continued growth when
+the outermost script execution returns to the host. This includes suspension,
+resume and cancellation. Calls nested inside a native callback must unwind
+first, even when they run a different instance. A large queue by itself,
+allocations balanced by releases, and a script call that adds no pressure
+do not trigger a full collection.
+
+If growth continues, one synchronous **unlimited** pass drains all pending
+cycle work and deferred destruction, including work created during cleanup.
+It also returns eligible empty storage using the forced trim path. Live
+references and requests still owned by their transport remain valid.
+The frame time hint and ordinary page count do not limit this pass. A long
+script defers the check until it returns or suspends. The extra work can
+lengthen that call. There is no background thread or collection inside an
+allocation. Omitting frame calls also stops trend sampling.
+
+Private [job runtimes](Jobs.md#worker-memory-and-collection) schedule their
+own cleanup after publishing results.
+
+An emergency can happen at most once between ordinary frame calls across
+the whole runtime. It preserves the learned allowances. The next ordinary
+sample includes the queues drained early so the controller can learn the
+actual arrival rate. Its frame report counts only work done by that call.
+An explicit `CollectGarbage(true)` resets the history. If the traversal
+buffer cannot grow, the collector restores the candidates for a later
+attempt and preserves the script result.
+
+## Two sample frame loops
 
 [Basic mode](../Samples/neocore/minigame/main.cpp) calls `CollectGarbage()`
 once after updating or resuming all three instances. [Motion mode](../Samples/neocore/minigame/replay.cpp)
@@ -195,6 +236,31 @@ buffers of idle contexts on partially occupied pages. It never trims the
 stack of a running or suspended context. `lastTrimmedBytes` counts the
 pages returned. The separately allocated stack buffers contribute to
 `GetAllocationStats().poolBytes`. See [suspension and lifetime](Embedding.md#suspension-and-lifetime).
+
+## Avoiding unnecessary traversal
+
+Source compilation and validated image loading derive the same acyclic
+classification from the type registry. Host-created values and JSON use
+the same rule. A map of records containing lists of numbers cannot form
+a reference cycle. The collector can skip it even inside a list or a
+record. Recursive types, functions with possible captures, coroutines
+and unknown layouts keep the conservative traversal path.
+
+The VM also counts direct global references to maps, lists, records,
+closures, coroutines and requests. A directly owned object can be skipped
+as a root or as a new child during traversal. Its outgoing references still
+keep its children alive. The count does not extend to nested objects.
+Collection does not scan global slots to discover owners. These shortcuts
+affect only cycle detection. Last-reference destruction, deferred release
+and validation of captured functions still inspect the necessary values.
+
+| Operation | Lifetime effect |
+| --- | --- |
+| `m.clear()` or `items.resize(0)` | Keep the container and release detached children. Their cycles can become candidates. |
+| `m.remove(k)` or `m[k] = null` | Release the old value. Only removal deletes the key. |
+| `m = null`, `m = {}` or `items = []` | Drop one direct owner of the old object. A replacement starts with its own ownership. |
+| A second global refers to the same object | The object remains directly owned until the last global releases it. |
+| Host write, reset or instance destruction | Account for each affected slot. Other instances and retained host values keep their references. |
 
 ## What a slice does
 
@@ -293,7 +359,8 @@ across a frame. The process-wide allocation totals have a different scope.
 | `pendingCandidates` | Roots currently waiting in the intrusive queues. |
 | `inProgress` | An unfinished graph pass or completed requests awaiting disposal after their owner was dropped. |
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
-| `lastTrimmedBytes` | Bytes of empty pool pages returned by the latest call, zero on an idle call. Excludes object payloads and traversal storage. |
+| `emergencyCollections` | Completed automatic full collections since VM creation. Explicit forced calls do not increment it. |
+| `lastTrimmedBytes` | Empty pool page bytes returned by the latest trim, including an emergency trim. Zero on an idle trim. Excludes object payloads and traversal storage. |
 | `scratchBytes` | Current traversal vector capacity in bytes, separate from the pool counters. |
 
 ### Object counts by kind
@@ -481,8 +548,8 @@ two quantities independently of deferred release and page trimming.
   Completing a pass preserves the learned allowance. When no roots or pass
   remain and at least 20% was unused, reduce it by 10% toward 1,024.
 
-A forced collection resets both estimates. Ordinary collection still runs
-only when called. It makes no guarantee about the duration of a frame.
+An explicit forced collection resets both estimates. An emergency preserves
+them. Neither scheduling path guarantees the duration of a frame.
 
 A suspended pass owns no raw object lifetimes. Removing a potentially counted
 edge or detaching the object cancels the pass before reuse. A changed structural

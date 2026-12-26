@@ -174,7 +174,10 @@ The VM adjusts release work using recent arrivals and changes in queued work.
 If the host has a reliable estimate of the time left for collection, it can
 call `program.CollectGarbageForFrame(availableMicros)` instead. This hint
 allows extra releases when the base work finishes early. It does not enforce a
-hard deadline. The sample also opts into deferred destruction. The default
+hard deadline. If outstanding allocations and GC work continue to grow,
+the native VM can also perform one [unlimited emergency collection](GarbageCollection.md#emergency-collection)
+between frame calls when control returns from script execution. This can
+lengthen that frame. The sample also opts into deferred destruction. The default
 keeps the previous synchronous release of ordinary collections. Deferred mode
 can keep referenced native resources alive longer. Set it only when the host
 continues to call the collector between script updates. For an existing build,

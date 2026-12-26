@@ -1061,7 +1061,7 @@ struct FrameProgramRelease
 {
 	void operator()(CNeoVMProgram* program) const;
 };
-struct CoroutineInfo : AllocBase
+struct CoroutineInfo : CycleAllocBase
 {
 	//	int	_CoroutineID;
 	int	_fun_index;
@@ -1154,6 +1154,7 @@ struct NeoExecContextPool
 		// 실행 컨텍스트 풀은 VM 사이에서도 재사용된다. 이전 코루틴의 약한 순환
 		// 후보/파괴 상태가 남아 있으면 새 대여자가 stale ticket을 건드릴 수 있으므로
 		// 대여 경계에서 항상 초기화한다.
+		p->_globalOwners = 0;
 		p->_cycleState.Init(p);
 		p->_cycleState._mayContainContainerChild = true;
 		p->_info._pCodeCurrent = nullptr;
@@ -1242,7 +1243,7 @@ struct AsyncCompletionQueue
 	AsyncInfo* Pop();
 };
 
-struct AsyncInfo : AllocBase
+struct AsyncInfo : CycleAllocBase
 {
 	std::shared_ptr<AsyncCompletionQueue> _destination;
 	AsyncInfo* _nextCompleted = nullptr;
@@ -1305,7 +1306,7 @@ struct ClosureCaptureLayout
 // 값 캡처 익명 함수 인스턴스. _captures는 람다 생성 시 부모의 지역 VarInfo를
 // 정식 AddRef 복사한 값이며, 호출 종료 시 람다 프레임의 capture 슬롯에서 다시
 // 갱신된다. alloc 타입의 자식을 들 수 있어 순환 수집 대상이다.
-struct ClosureInfo : AllocBase
+struct ClosureInfo : CycleAllocBase
 {
 	CNeoVM*	_pVM = nullptr;
 	int			_funIndex = -1;
@@ -1529,6 +1530,18 @@ private:
 		void Observe(size_t before, size_t pending, size_t spent, bool interrupted);
 	};
 	GraphPolicy _graphPolicy;
+	// 같은 런타임을 쓰는 인스턴스가 여러 개여도 프레임당 한 번만 긴급 회수를 허용한다.
+	struct CollectionPressure
+	{
+		std::uint64_t objects = 0, deferred = 0;
+		size_t roots = 0;
+		bool growing = false, armed = false;
+	};
+	CollectionPressure _pressure;
+	// 긴급 회수가 일반 회수 직전에 비운 양은 같은 프레임의 유입 추정에 한 번 더한다.
+	size_t _emergencyRoots = 0;
+	std::uint64_t _emergencyUnits = 0;
+	CollectionPressure SamplePressure() const;
 	typedef std::uint64_t (*MicroClock)();
 	int CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t availableMicros, MicroClock clock);
 	int CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* frame,
@@ -1594,6 +1607,7 @@ public:
 	// 일반 호출은 후보 수와 탐색 작업량을 나누며 진행한 호출은 최소 1을 반환한다.
 	// 강제 호출은 중단된 탐색과 남은 후보를 모두 처리한다.
 	int CollectCycles(bool force = false);
+	void CollectAtSafePoint() noexcept;
 	NeoCore::FrameCollectionStats CollectForFrame(std::uint32_t availableMicros, MicroClock clock = nullptr);
 	NeoCore::CollectionStats GetCollectionStats() const;
 	NeoCore::ObjectStats GetObjectStats() const { return _objectStats; }

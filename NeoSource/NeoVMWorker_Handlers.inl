@@ -188,6 +188,7 @@ NEOS_NOINLINE void set_script_closure_value(VarInfo* dst, int functionIndex) {
     ReleaseByPolicy(dst, StoragePolicy::Callable);
     dst->_closure = closure;
     ++closure->_refCount;
+    if (IsGlobalSlot(dst)) AdjustGlobalOwner(dst, StoragePolicy::Callable, 1);
 }
 
 // 캡처 없는 함수값 대입(대부분의 FMOV)만 인라인에 남긴다.

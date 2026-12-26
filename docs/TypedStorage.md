@@ -441,6 +441,19 @@ and destruction release all instance-owned global references. Returning from a
 function, sleeping, or cancelling a call does not reset globals. Program-owned
 constants and other instances' globals are not part of instance cleanup.
 
+Storage copies, result transfers, host writes and cleanup maintain a direct
+global owner count on each potentially cyclic object. A global slot counts
+once even after self-assignment. The count is part of the existing ownership,
+so releasing the last global can immediately destroy an object or queue it
+for cycle detection. Descendants do not inherit the count. A suspended scan
+continues to account for edges it already visited if ownership changes.
+
+Collection layouts also carry an acyclic flag computed from the complete
+type graph after compilation or image validation. It is independent of the
+runtime flag for stored container children, which host checks still need.
+Neither the bytecode format nor the slot width changes. See
+[avoiding unnecessary traversal](GarbageCollection.md#avoiding-unnecessary-traversal).
+
 ## Current migration status (2026-11-07)
 
 The eight-byte payload, compiler-owned frame/call layouts, the owned-slot prefix,
