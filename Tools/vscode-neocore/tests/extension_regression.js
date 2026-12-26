@@ -3,6 +3,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const vm = require("vm");
+const jsonc = require("jsonc-parser");
 const { EventEmitter } = require("events");
 const { PassThrough } = require("stream");
 const { fileURLToPath, pathToFileURL } = require("url");
@@ -128,6 +129,71 @@ async function checkLanguageServerShutdown() {
     await stopped;
     assert(child.killed);
     assert.strictEqual(timers.size, 0);
+  }
+}
+
+async function checkLaunchEdits(create, launchPath, vscode, template) {
+  const save = text => fs.writeFileSync(launchPath, text);
+  const read = () => fs.readFileSync(launchPath, "utf8");
+  async function check(before, expected, count) {
+    save(before);
+    await create();
+    assert.strictEqual(read(), expected);
+    const errors = [];
+    const value = jsonc.parse(expected.replace(/^\uFEFF/, ""), errors, { allowTrailingComma: true });
+    assert.deepStrictEqual(errors, []);
+    assert.strictEqual(value.configurations.length, count);
+    assert.deepStrictEqual(value.configurations[count - 1], template);
+    await create();
+    assert.strictEqual(read(), expected, "creating the same configuration twice must not rewrite the file");
+  }
+
+  // 주석처럼 보이는 문자열, 쉼표가 든 주석, 중첩된 키와 큰 정수는 그대로 남아야 한다.
+  const head = '\uFEFF/*\r\n * Launch settings\r\n */\r\n{\r\n\t// project\r\n\t"configurations": [\r\n';
+  const entry = '\t\t{"name":"Other", "url":"https://server/*x*/", "id":9007199254740993}';
+  const end = '\t],\r\n\t"other": {"configurations": []},\r\n}\r\n';
+  const added = JSON.stringify(template, null, "\t").split("\n").map(line => "\t\t" + line).join("\r\n");
+  for (const comma of ["", ","]) {
+    const note = ' // keep this entry, ]\r\n\t\t/* , */\r\n';
+    await check(head + entry + comma + note + end,
+      head + entry + "," + note + added + comma + "\r\n" + end, 2);
+  }
+  await check(head + '\t\t// empty\r\n' + end, head + '\t\t// empty\r\n' + added + '\r\n' + end, 1);
+  const compact = JSON.stringify(template);
+  await check('{"configurations":[]}', '{"configurations":[' + compact + ']}', 1);
+  await check('{"configurations":[{}]/*keep*/}', '{"configurations":[{},' + compact + ']/*keep*/}', 2);
+  await check('{"version":"0.2.0",}', '{"version":"0.2.0","configurations":[' + compact + '],}', 1);
+  const property = '    "configurations": ' + JSON.stringify([template], null, 4).replace(/\n/g, "\n    ");
+  await check('{\n    "compounds": [] // keep\n}', '{\n    "compounds": [], // keep\n' + property + '\n}', 1);
+
+  const existing = '\uFEFF{ /*keep*/ "configurations": [{"name":"Debug NeoCore","type":"neocore","libPath":"Lib"},] }';
+  save(existing);
+  await create();
+  assert.strictEqual(read(), existing);
+
+  for (const original of [
+    "", "[]", "null", "{ // unfinished", '{"configurations":[}', '{"configurations":null}',
+    '{"configurations":{"name":"Keep"}}', '{"configurations":[false]}',
+    '{"configurations":[],"configurations":[]}', '{"configurations":[]} // ok\n @'
+  ]) {
+    save(original);
+    await assert.rejects(create(), /Could not update launch\.json/);
+    assert.strictEqual(read(), original);
+  }
+
+  const invalidUtf8 = Buffer.from([0x7b, 0x2f, 0x2a, 0xff, 0x2a, 0x2f, 0x7d]);
+  save(invalidUtf8);
+  await assert.rejects(create(), /UTF-8/);
+  assert.deepStrictEqual(fs.readFileSync(launchPath), invalidUtf8);
+
+  const dirty = { uri: vscode.Uri.file(launchPath), isDirty: true };
+  vscode.workspace.textDocuments.push(dirty);
+  try {
+    save("{}");
+    await assert.rejects(create(), /unsaved changes/);
+    assert.strictEqual(read(), "{}");
+  } finally {
+    vscode.workspace.textDocuments.pop();
   }
 }
 
@@ -350,12 +416,14 @@ async function run(executable) {
     const launch = JSON.parse(fs.readFileSync(launchPath, "utf8"));
     assert.strictEqual(launch.configurations.length, 1);
     assert.strictEqual(launch.configurations[0].libPath, undefined);
+    const template = { ...launch.configurations[0] };
     launch.configurations[0].libPath = "${workspaceFolder}/Lib";
     fs.writeFileSync(launchPath, JSON.stringify(launch));
     await commands["neoCore.createLaunchConfig"]();
     const existing = JSON.parse(fs.readFileSync(launchPath, "utf8")).configurations;
     assert.strictEqual(existing.length, 1);
     assert.strictEqual(path.normalize(resolveConfig(folder, existing[0]).libPath), path.join(directory, "Lib"));
+    await checkLaunchEdits(commands["neoCore.createLaunchConfig"], launchPath, vscode, template);
     assert.strictEqual(resolveConfig(folder, { ...config, libPath: "shared" }).libPath, "shared");
     assert.strictEqual(resolveLaunch(folder, sourcePath, "src").program, sourcePath);
     assert.strictEqual(resolveLaunch(undefined, "sample.nc", src).program, entry);

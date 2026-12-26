@@ -6,7 +6,9 @@ the shared VM backend receives its internal representation.
 
 ## Setup
 
-Build the NeoCore console with the root `NeoCore.sln`, or with CMake. Open this
+Build the NeoCore console with the root `NeoCore.sln` or with CMake. From the
+repository root, run `npm ci --ignore-scripts --prefix Tools/vscode-neocore`
+to install the extension dependencies, including `jsonc-parser`. Open this
 extension directory in VS Code and press F5 to start an Extension Development
 Host, or package it with the VS Code extension packaging tool.
 
@@ -155,6 +157,17 @@ uses the same typed compilation path without stopping at breakpoints.
 On Windows the launch provider also accepts `.NC`, `.Nc` and `.nC`. Other
 platforms require `.nc`.
 
+The command creates `.vscode/launch.json` in the first workspace folder if
+the file is missing. In an existing UTF-8 file it adds **Debug NeoCore** to
+the `configurations` array, creating that property if needed. It preserves
+comments, trailing commas, indentation, line endings and an optional UTF-8
+BOM. If the name already exists, the command opens the file without writing
+it, so custom options remain intact.
+
+Save pending edits before running the command. A syntax error, a duplicate
+`configurations` property or a value other than an array of objects stops the
+update and leaves the file unchanged.
+
 A relative `program` starts at `cwd`. For example, `"cwd": "src"` and
 `"program": "main.nc"` launch `src/main.nc` in the workspace. An omitted or
 relative `cwd` uses the workspace folder as its base. Without a workspace,
@@ -284,7 +297,7 @@ host schema; engine-specific bindings require that engine's typed host integrati
 ## Regression checks
 
 ```sh
-npm ci --prefix Tools/vscode-neocore
+npm ci --ignore-scripts --prefix Tools/vscode-neocore
 npm run test:grammar --prefix Tools/vscode-neocore
 node --check Tools/vscode-neocore/src/extension.js
 node Tools/vscode-neocore/tests/extension_regression.js Build/neocore/bin/Release/neocore.exe
@@ -294,6 +307,7 @@ python Tests/lsp_editor_regression.py Build/neocore/bin/Release/neocore.exe
 
 The extension regression runs the console against missing and invalid schemas,
 checks error reporting and retry, and verifies recovery for open documents.
+It also compares launch files before and after JSONC insertions and rejected edits.
 The protocol suite covers framing, Unicode, compiler diagnostics, signature help,
 hover, modules, struct inspection, stepping, coroutine yields, faults, output
 ordering, fragmented requests, diagnostic deadlines, breakpoint changes during

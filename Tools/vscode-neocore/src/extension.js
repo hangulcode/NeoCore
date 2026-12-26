@@ -59,15 +59,6 @@ function findAdapterPath(context, folder) {
   return candidates.find((candidate) => fs.existsSync(candidate));
 }
 
-async function pathExists(filePath) {
-  try {
-    await fsp.access(filePath);
-    return true;
-  } catch (_) {
-    return false;
-  }
-}
-
 function getLaunchTemplate() {
   return {
     type: "neocore",
@@ -78,8 +69,66 @@ function getLaunchTemplate() {
   };
 }
 
+// 배열이나 객체의 끝에만 삽입한다. 기존 항목을 다시 직렬화하면 주석과 큰 정수의 원문이 사라진다.
+function insertLaunchConfig(text, template) {
+  const jsonc = require("jsonc-parser");
+  const bom = text.startsWith("\uFEFF") ? "\uFEFF" : "";
+  text = text.slice(bom.length);
+  const errors = [];
+  const root = jsonc.parseTree(text, errors, { allowTrailingComma: true });
+  if (errors.length) {
+    const { error, offset } = errors[0];
+    const lines = text.slice(0, offset).split(/\r\n?|\n/);
+    const column = lines.at(-1).length + 1;
+    throw new Error(`${jsonc.printParseErrorCode(error)} at line ${lines.length}, column ${column}`);
+  }
+  if (root?.type !== "object") throw new Error("Expected a JSON object.");
+  const properties = root.children.filter(p => p.children[0].value === "configurations");
+  if (properties.length > 1) throw new Error("Found multiple configurations properties.");
+  const configs = properties[0]?.children[1];
+  if (configs) {
+    if (configs.type !== "array" || configs.children.some(node => node.type !== "object")) {
+      throw new Error("Expected configurations to be an array of objects.");
+    }
+    if (configs.children.some(node => jsonc.findNodeAtLocation(node, ["name"])?.value === template.name)) {
+      return undefined;
+    }
+  }
+
+  // 마지막 항목과 닫는 괄호 사이의 주석에 든 쉼표는 구분자가 아니다.
+  const container = configs || root;
+  const close = container.offset + container.length - 1;
+  const last = container.children.at(-1);
+  const end = last ? last.offset + last.length : container.offset + 1;
+  const scanner = jsonc.createScanner(text, true);
+  scanner.setPosition(end);
+  const trailing = scanner.scan() === jsonc.SyntaxKind.CommaToken;
+  // 머리말과 주석의 공백을 들여쓰기로 오인하지 않도록 실제 속성 위치를 사용한다.
+  const lineStart = offset => Math.max(text.lastIndexOf("\n", offset), text.lastIndexOf("\r", offset)) + 1;
+  const indentAt = offset => text.slice(lineStart(offset), offset).match(/^[ \t]*/)[0];
+  const eol = text.slice(root.offset, root.offset + root.length).match(/\r\n?|\n/)?.[0];
+  const first = root.children[0];
+  const unit = (first && indentAt(first.offset).slice(indentAt(root.offset).length)) || "  ";
+  const key = configs ? "" : (eol ? '"configurations": ' : '"configurations":');
+  let extra = key + JSON.stringify(configs ? template : [template], null, eol ? unit : "");
+  if (trailing) extra += ",";
+
+  let insert = close;
+  if (eol) {
+    const ownLine = lineStart(close) + indentAt(close).length === close;
+    const base = indentAt(ownLine ? close : container.offset);
+    if (ownLine) insert = lineStart(close);
+    extra = extra.split("\n").map(line => base + unit + line).join(eol);
+    extra = ownLine ? extra + eol : eol + extra + eol + base;
+  }
+
+  // 기존 줄 끝 주석 앞에 구분자를 놓고 새 항목은 주석이 끝난 뒤에 쓴다.
+  const comma = last && !trailing ? "," : "";
+  return bom + text.slice(0, end) + comma + text.slice(end, insert) + extra + text.slice(insert);
+}
+
 async function createLaunchConfig() {
-  const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+  const folder = vscode.workspace.workspaceFolders?.[0];
   if (!folder) {
     vscode.window.showErrorMessage("Open a workspace folder before creating a NeoCore launch config.");
     return;
@@ -87,35 +136,33 @@ async function createLaunchConfig() {
 
   const vscodeDir = path.join(folder.uri.fsPath, ".vscode");
   const launchPath = path.join(vscodeDir, "launch.json");
-  await fsp.mkdir(vscodeDir, { recursive: true });
-
   const template = getLaunchTemplate();
-  let launch = { version: "0.2.0", configurations: [template] };
-
-  if (await pathExists(launchPath)) {
-    let parsed;
-    try {
-      const current = await fsp.readFile(launchPath, "utf8");
-      parsed = JSON.parse(current);
-    } catch (error) {
-      vscode.window.showErrorMessage(`Could not update launch.json: ${error.message}`);
-      return;
+  let updated;
+  try {
+    const file = await fsp.readFile(launchPath).catch(error => {
+      if (error.code !== "ENOENT") throw error;
+      return undefined;
+    });
+    if (vscode.workspace.textDocuments.some(doc => doc.isDirty && path.relative(launchPath, doc.uri.fsPath) === "")) {
+      throw new Error("Save your unsaved changes first.");
     }
-
-    if (!Array.isArray(parsed.configurations)) {
-      parsed.configurations = [];
+    if (file) {
+      const text = file.toString("utf8");
+      if (!Buffer.from(text).equals(file)) throw new Error("Expected UTF-8 text.");
+      updated = insertLaunchConfig(text, template);
+      if (updated !== undefined) await fsp.writeFile(launchPath, updated, "utf8");
+    } else {
+      updated = JSON.stringify({ version: "0.2.0", configurations: [template] }, null, 2) + "\n";
+      await fsp.mkdir(vscodeDir, { recursive: true });
+      await fsp.writeFile(launchPath, updated, { flag: "wx" });
     }
-
-    const alreadyExists = parsed.configurations.some((config) => config && config.name === template.name);
-    if (!alreadyExists) {
-      parsed.configurations.push(template);
-    }
-    launch = parsed;
+  } catch (error) {
+    vscode.window.showErrorMessage("Could not update launch.json: " + error.message);
+    return;
   }
-
-  await fsp.writeFile(launchPath, `${JSON.stringify(launch, null, 2)}\n`, "utf8");
   await vscode.window.showTextDocument(vscode.Uri.file(launchPath));
-  vscode.window.showInformationMessage("NeoCore launch config was created.");
+  vscode.window.showInformationMessage(updated === undefined
+    ? "Debug NeoCore already exists in launch.json." : "NeoCore launch config was created.");
 }
 
 class NeoCoreDebugConfigurationProvider {

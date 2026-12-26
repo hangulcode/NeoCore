@@ -105,7 +105,11 @@ to the separate NeoCore C ABI.
 
 Requirements: **CMake 3.21+, a C++11-compatible compiler, and a C99 compiler** for
 the bundled PCRE2 source. MSVC's default C++14 mode does not raise the source
-requirement; non-Windows checks use strict C++11.
+requirement. Non-Windows checks use strict C++11.
+
+When Node.js is available, CTest also runs the [VS Code extension tests](Tools/vscode-neocore/README.md#regression-checks).
+Run `npm ci --ignore-scripts --prefix Tools/vscode-neocore` before the first
+test run to install the JSONC parser and grammar test dependencies.
 
 ```sh
 cmake -S . -B Build/neocore -DNEOCORE_BUILD_TESTS=ON -DNEOCORE_BUILD_EXAMPLES=ON

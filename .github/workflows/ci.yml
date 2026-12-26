@@ -29,6 +29,9 @@ jobs:
             & .\Build\Windows\bin\x64\Release\neocore.exe $mode
             if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           }
+      - name: Install VS Code extension dependencies for CTest
+        working-directory: Tools/vscode-neocore
+        run: npm ci --ignore-scripts
       - name: Build and test with CMake
         shell: pwsh
         run: |
@@ -47,11 +50,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Test VS Code grammar with its TextMate tokenizer
         working-directory: Tools/vscode-neocore
-        run: |
-          npm ci --ignore-scripts
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm run test:grammar
-        shell: pwsh
+        run: npm run test:grammar
       - name: Verify managed bindings against the typed plugin
         shell: pwsh
         run: |
@@ -98,6 +97,9 @@ jobs:
         run: cmake -S . -B build -G Ninja -DNEOCORE_BUILD_UNITY_BRIDGE=ON -DNEOCORE_CONSOLE_HTTP=ON -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_STANDARD=11 -DCMAKE_CXX_STANDARD_REQUIRED=ON -DCMAKE_CXX_EXTENSIONS=OFF "-DCMAKE_CXX_FLAGS=-Werror=c++14-extensions -Werror=c++17-extensions"
       - name: Build
         run: cmake --build build --parallel
+      - name: Install VS Code extension dependencies for CTest
+        working-directory: Tools/vscode-neocore
+        run: npm ci --ignore-scripts --omit=dev
       - name: Run compiler, runtime, C ABI and sample regressions
         run: |
           locale_dir="$RUNNER_TEMP/neocore-test-locales"
