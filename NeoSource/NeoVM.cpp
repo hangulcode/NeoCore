@@ -206,7 +206,8 @@ NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
 	auto result = _collectionStats;
 	result.pendingCandidates = _cycleCandidateCount;
 	result.inProgress = _pass.phase != CyclePass::Idle || _readyOrphans.load() != 0;
-	result.scratchBytes = _cycleWorkList.capacity() * sizeof(BoundaryValue);
+	result.scratchBytes = _cycleWorkList.capacity() * sizeof(BoundaryValue)
+		+ _globalPaths.capacity() * sizeof(GlobalPath);
 	return result;
 }
 
@@ -238,11 +239,6 @@ long long CNeoVM::CollectEmptyPages(bool force)
 	// CollectGarbage의 두 번째 단계다. 첫 단계가 중단된 동안 중첩 호출이 들어오면
 	// 아직 처리 중인 객체의 풀과 통계를 건드리지 않는다.
 	if (_isCollectingCycles || _bDrainingDestroyQueue || _isTearingDown) return 0;
-	if (force && !_activeGlobalPaths)
-	{
-		std::vector<GlobalPath>().swap(_globalPaths);
-		_freeGlobalPath = 0;
-	}
 	_collectionStats.lastTrimmedBytes = 0;
 	// 보유 시간은 페이지가 빈 뒤 첫 검사에서 시각을 기록한 순간부터 센다.
 	//
@@ -269,6 +265,7 @@ long long CNeoVM::CollectEmptyPages(bool force)
 	if (force)
 	{
 		if (_pExecPool) freed += _pExecPool->Trim(now);
+		TrimGlobalPaths();
 		// 작은 버퍼는 재사용한다. 수집 도중에는 호스트 재진입으로도 해제하지 않는다.
 		if (!_isCollectingCycles && _pass.phase == CyclePass::Idle && _cycleWorkList.capacity() > 65536 / sizeof(BoundaryValue))
 			std::vector<BoundaryValue>().swap(_cycleWorkList);
@@ -1292,6 +1289,7 @@ bool CNeoVM::EnsureGlobalPathSlot(CycleAllocBase& object)
 		auto& path = _globalPaths[_freeGlobalPath - 1];
 		_freeGlobalPath = path.parent;
 		path.parent = 0;
+		path.parentGeneration = path.generation;
 	}
 	else
 	{
@@ -1346,6 +1344,7 @@ void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
 	object._globalPathSlot = 0;
 	--_activeGlobalPaths;
 	auto& path = _globalPaths[slot - 1];
+	path.parentGeneration = 0;
 	path.verified = 0;
 	// 세대가 한 바퀴 돈 슬롯은 다시 배정하지 않는다.
 	if (++path.generation)
@@ -1361,6 +1360,36 @@ void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
 	{
 		for (auto& entry : _globalPaths) entry.verified = 0;
 		_pathRevision = 1;
+	}
+}
+
+void CNeoVM::TrimGlobalPaths()
+{
+	if (_globalPaths.empty() || _globalPaths.back().parentGeneration) return;
+	// 살아 있는 객체의 번호는 바꾸지 않는다. 아직 재검사하지 않은 간선이
+	// 가리키는 빈 슬롯도 남겨 두어 같은 번호로 새 슬롯이 생겨도 세대가 섞이지 않게 한다.
+	size_t keep = 0;
+	if (_activeGlobalPaths)
+	{
+		for (size_t i = 0; i < _globalPaths.size(); ++i)
+		{
+			const auto& path = _globalPaths[i];
+			if (path.parentGeneration)
+				keep = std::max(std::max(keep, i + 1), static_cast<size_t>(path.parent));
+		}
+	}
+	if (keep == _globalPaths.size()) return;
+	try { std::vector<GlobalPath>(_globalPaths.begin(), _globalPaths.begin() + keep).swap(_globalPaths); }
+	catch (const std::bad_alloc&) { return; }
+
+	// 남은 구간 안에서만 빈 슬롯을 다시 연결한다. 세대를 소진한 슬롯은 제외한다.
+	_freeGlobalPath = 0;
+	for (size_t i = keep; i; --i)
+	{
+		auto& path = _globalPaths[i - 1];
+		if (path.parentGeneration || !path.generation) continue;
+		path.parent = _freeGlobalPath;
+		_freeGlobalPath = static_cast<std::uint32_t>(i);
 	}
 }
 

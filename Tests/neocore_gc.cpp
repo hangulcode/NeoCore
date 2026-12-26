@@ -1728,6 +1728,35 @@ void UnrelatedGlobalChanges()
     }
 }
 
+void TrimWorldPaths()
+{
+    CNeoVM vm;
+    auto root = List(vm);
+    root._lst->_globalOwners = 1;
+    for (int round = 0; round < 2; ++round)
+    {
+        for (int i = 0; i < 4096; ++i)
+        {
+            auto unit = List(vm);
+            Check(root._lst->InsertLast(&unit), "add an observed row");
+            vm.ObserveGlobalChild(*root._lst, root._lst->DataAt(i), StoragePolicy::List);
+            vm.Var_Release(&unit);
+        }
+        const auto allocated = vm.GetCollectionStats().scratchBytes;
+        Check(allocated >= 4096 * 16, "account for path table capacity");
+        root._lst->Resize(0);
+        vm.CollectCycles(true);
+        vm.CollectEmptyPages(true);
+        Check(root._lst->_globalPathSlot && vm.GetCollectionStats().scratchBytes < 1024,
+            "a surviving global must not retain the old world table");
+    }
+    root._lst->_globalOwners = 0;
+    vm.GlobalOwnerChanged(*root._lst);
+    vm.Var_Release(&root);
+    vm.CollectEmptyPages(true);
+    Check(!vm.GetCollectionStats().scratchBytes, "release the final path table");
+}
+
 void SkipAcyclicGlobalPaths()
 {
     CNeoVM vm;
@@ -1802,6 +1831,7 @@ void GlobalPathReuse()
     Check(CollectionTestAccess::Reached(vm, child), "transitive global path");
     const auto oldSlot = branch._lst->_globalPathSlot;
     Check(root._lst->Remove(0) && root._lst->InsertLast(&next), "replace branch");
+    vm.CollectEmptyPages(true);
     read(root, 0);
     Check(oldSlot && next._lst->_globalPathSlot == oldSlot && CollectionTestAccess::Reached(vm, next) &&
         !CollectionTestAccess::Reached(vm, child), "a recycled parent slot must not prove reachability");
@@ -2546,6 +2576,7 @@ int main()
     GlobalPathReuse();
     GlobalLeafEdits();
     SkipAcyclicGlobalPaths();
+    TrimWorldPaths();
     DetachGlobalChildren();
     OwnerChangeDuringScan();
     EmergencyCollection();

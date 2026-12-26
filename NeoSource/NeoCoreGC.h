@@ -52,6 +52,7 @@ struct CollectionStats
     std::uint64_t unreachable = 0;
     // 아래 값은 조회 시점의 크기다. 대기 중인 후보 수가 0이어도 탐색이 남을 수 있다.
     std::uint64_t pendingCandidates = 0;
+    // 순환 탐색 작업 목록과 전역 경로 표가 확보한 메모리의 합이다.
     std::uint64_t scratchBytes = 0;
     // 긴급 회수를 포함해 가장 최근 정리에서 반환한 빈 풀 페이지의 바이트 수다.
     // 반환할 페이지가 없으면 0이다. 순환 탐색 버퍼나 객체 자체의 크기는 제외한다.

@@ -1529,7 +1529,8 @@ private:
 	{
 		std::uint32_t generation = 1;
 		std::uint32_t parent = 0; // 0은 직접 전역, 빈 슬롯에서는 다음 빈 슬롯 번호
-		std::uint32_t parentGeneration = 0;
+		// 세대 0은 빈 슬롯이다. 부모가 없는 전역도 사용 중에는 0이 아닌 값을 둔다.
+		std::uint32_t parentGeneration = 1;
 		// 이 세대에 다른 슬롯이 부모로 기록한 적이 없다면 이 슬롯을 끊어도
 		// 다른 객체의 검사 결과가 달라질 수 없다. 별도 자식 목록은 만들지 않는다.
 		mutable std::uint32_t verified : 31;
@@ -1551,6 +1552,7 @@ private:
 	}
 	void LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child);
 	void ForgetGlobalPath(CycleAllocBase& object);
+	void TrimGlobalPaths();
 	template<class T> bool NeedsCycleScan(const T* object) const
 	{
 		return object->_cycleState._mayContainContainerChild && !HasGlobalPath(*object);

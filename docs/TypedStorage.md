@@ -466,7 +466,10 @@ Only retiring a possible parent expires cached checks. When the check
 counter wraps, the VM clears cached results and preserves the links. A check walks parent links iteratively and caches the result
 along the successful path. Only a child without a valid path can acquire
 a new parent, so reads through cycles cannot create loops in the table.
-Forced trimming releases an unused table. A suspended scan continues
+Each reserved entry costs 16 bytes and contributes to `scratchBytes`.
+Ordinary collections retain the table for reuse. Forced trimming releases
+unused trailing slots up to the last occupied or still referenced slot,
+including the entire table when no entries remain. A suspended scan continues
 to account for edges it already visited if ownership changes.
 
 Collection layouts also carry an acyclic flag computed from the complete

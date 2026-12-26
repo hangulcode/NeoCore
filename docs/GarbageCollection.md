@@ -415,7 +415,7 @@ across a frame. The process-wide allocation totals have a different scope.
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
 | `emergencyCollections` | Completed automatic full collections since VM creation. Explicit forced calls do not increment it. |
 | `lastTrimmedBytes` | Empty pool page bytes returned by the latest trim, including an emergency trim. Zero on an idle trim. Excludes object payloads and traversal storage. |
-| `scratchBytes` | Current traversal vector capacity in bytes, separate from the pool counters. |
+| `scratchBytes` | Combined capacity in bytes of the traversal vector and global path table, separate from pool counters. |
 
 ### Object counts by kind
 
@@ -566,7 +566,10 @@ per-VM snapshot. `candidates` counts processed roots, `objects` counts gray
 objects, `slots` counts examined traversal positions (one per hash bucket)
 and `unreachable` counts white objects. These are cumulative, so subtract two
 snapshots to study a frame. `pendingCandidates` and `scratchBytes` are current
-values. Scratch space is separate from pool bytes. Forced trimming releases
+values. Scratch space is separate from pool bytes. Forced trimming can
+return the unused tail of the global path table even when a global object
+survives. It retains slots referenced by unchecked links and does not move
+live slots. Forced trimming also releases
 idle traversal buffers larger than 64 KiB. The current API reports pool
 bytes separately through `lastTrimmedBytes`. The destruction stack already uses object links.
 
