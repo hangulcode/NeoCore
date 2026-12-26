@@ -1,6 +1,6 @@
 ﻿# NeoCore in Unity
 
-Use the typed [Unity package](../Unity/com.neocore.unity) and
+Start with the [Unity overview](../Unity/README.md). Use the typed [Unity package](../Unity/com.neocore.unity) and
 [bridge build instructions](../Unity/NeoCore/README.md). Scripts use `.nc`.
 The [source importer](../Unity/com.neocore.unity/Editor/NeoCoreSourceImporter.cs)
 checks the original bytes before creating a `TextAsset`. The managed wrappers

@@ -925,10 +925,10 @@ Measured on a top-level statement, the limits accept:
 | Nested lambdas | 33 levels |
 | Nested braced `if` or `while` statements | 62 levels |
 | Nested blocks | 124 levels |
-| `&&` or `||` chain of comparisons | 255 terms |
+| `&&` or `\|\|` chain of comparisons | 255 terms |
 | `..` chain | 256 terms |
 | `else if` chain | 256 branches |
-| `+`, `-`, `*` or `|` chain of integers | 126 terms |
+| `+`, `-`, `*` or `\|` chain of integers | 126 terms |
 | Method call chain `t.trim().trim()...` | 124 calls |
 | Right-nested conditional chain `c ? x : c ? y : ...` | 124 arms |
 | `Vector3` chain `v + v + ...` | 43 terms |
