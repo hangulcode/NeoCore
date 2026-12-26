@@ -296,6 +296,11 @@ if(NEOCORE_BUILD_TESTS)
         add_test(NAME neocore_module_cli_regression COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/Tests/neocore_module_cli_regression.py --console $<TARGET_FILE:neocore>)
         set_tests_properties(neocore_module_cli_regression PROPERTIES TIMEOUT 60)
+        if(WIN32)
+            add_test(NAME neocore_windows_source_paths COMMAND ${Python3_EXECUTABLE}
+                ${CMAKE_CURRENT_SOURCE_DIR}/Tests/windows_source_paths.py $<TARGET_FILE:neocore>)
+            set_tests_properties(neocore_windows_source_paths PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        endif()
         add_test(NAME neocore_unused_cli_regression COMMAND ${Python3_EXECUTABLE}
             ${CMAKE_CURRENT_SOURCE_DIR}/Tests/neocore_unused_cli_regression.py --console $<TARGET_FILE:neocore>)
         set_tests_properties(neocore_unused_cli_regression PROPERTIES TIMEOUT 60)

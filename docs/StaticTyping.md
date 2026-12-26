@@ -1759,13 +1759,19 @@ read failure must stop loading and report that path. Never try `Lib`, a parent
 directory or any other location. The language server may use an open document
 at that exact path. Custom embedding hosts supply their own module mapping.
 
-**Project paths for editor tools.** Open the project at its actual directory
-and use that path for the workspace, launch program and any explicit `libPath`.
-Access through a directory junction or symbolic link is outside the supported
-scope of the debugger and language server. An imported source can be recorded
-under its target path while the editor uses the link path. Breakpoints may
-then be missed, Go to Definition may open a second tab and changes to nested
-imports may leave diagnostics stale. Path case settings do not reconcile aliases.
+**Windows source paths.** The console, debugger and language server
+make the selected path absolute, resolve `.` and `..` and apply the configured
+case policy. They keep the drive chosen by the caller, including a `subst`
+drive, and preserve short directory names such as `RUNNER~1`. Disk reads and
+open editor buffers use the same source name for breakpoints, definitions,
+diagnostics and changes to nested imports.
+
+Use one spelling per file throughout a session. For example, when `W:`
+maps to `D:\Project`, open `W:\util.nc` and set its breakpoints through
+`W:` if the module was loaded through `W:`. The tools do not merge a mapped
+path with its target or a short path with its long form. Project access
+through directory junctions and symbolic links remains outside the supported
+scope of the debugger and language server.
 
 `import name;` and `import name as alias;` resolve `.nc` source through the host's
 `CompileOptions.moduleLoader`. A dependency initializes at its first import site,

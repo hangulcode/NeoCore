@@ -1173,7 +1173,7 @@ def check_preserved_paths(root, start):
     dap = start("--dap", ["--preserve-path-case"])
     initialize(dap)
     launch(dap, entry, folder)
-    # 편집기 URI의 드라이브 문자가 파일 핸들의 표기와 달라도 같은 모듈이다.
+    # 편집기 URI와 모듈 경로가 드라이브 문자의 대소문자만 다르면 같은 모듈이다.
     client_path = str(module)
     if module.drive and module.drive.endswith(":"):
         client_path = client_path[0].lower() + client_path[1:]

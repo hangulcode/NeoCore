@@ -161,10 +161,12 @@ The adapter waits for input while stopped and applies breakpoint changes
 between execution slices. An empty `setBreakpoints` list clears only the
 requested source file.
 
-Use the actual project directory for both `--dap` and `--lsp`. The
-[editor tools](StaticTyping.md#script-modules) do not support opening a
-project through a junction or symbolic link. Even if the program starts,
-breakpoints in imported files may be skipped and diagnostics may go stale.
+On Windows you can run `neocore --file W:/main.nc` on a `subst` drive or
+use `neocore --file D:/app/main.nc --lib-path W:/` for just the modules.
+Use the same drive and directory spelling for each file in the editor.
+The [editor tools](StaticTyping.md#script-modules) still exclude projects
+opened through junctions or symbolic links.
+
 The debugger accepts `libPath` in its launch request. Combining `--dap` with
 `--lib-path` produces a usage error.
 

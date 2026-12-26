@@ -38,7 +38,7 @@ std::string NormalizeSourcePath(std::string path, bool lowercasePaths)
         else if (lowercasePaths && ch >= 'A' && ch <= 'Z') ch = static_cast<char>(ch - 'A' + 'a');
     }
     // 드라이브 문자는 폴더 설정과 관계없이 대소문자를 구분하지 않는다.
-    // 편집기의 e:/와 열린 파일 핸들에서 받은 E:/가 같은 소스를 가리키게 한다.
+    // 편집기의 e:/와 컴파일할 때 지정한 E:/가 같은 소스를 가리키게 한다.
     if (!lowercasePaths && path.size() >= 3 && path[1] == ':' && path[2] == '/' && path[0] >= 'a' && path[0] <= 'z')
         path[0] = static_cast<char>(path[0] - 'a' + 'A');
 #else

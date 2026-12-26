@@ -47,34 +47,9 @@
 static int _pipe(int fd[2], unsigned, int) { return pipe(fd); }
 #endif
 
-#ifdef _WIN32
-// 열린 파일의 정규 경로에도 진입점과 모듈 캐시가 사용하는 대소문자 규칙을 적용한다.
-std::string ConsoleCanonicalFromFile(FILE* file, const std::string& path, bool lowercasePaths)
-{
-    const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
-    const DWORD size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED);
-    std::vector<wchar_t> wide(static_cast<std::size_t>(size) + 1);
-    const DWORD count = size ? GetFinalPathNameByHandleW(handle, wide.data(), size + 1, FILE_NAME_NORMALIZED) : 0;
-    if (!count || count > size) return NeoCore::NormalizeSourcePath(path, lowercasePaths);
-    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), nullptr, 0, nullptr, nullptr);
-    if (bytes <= 0) return NeoCore::NormalizeSourcePath(path, lowercasePaths);
-    std::string result(static_cast<std::size_t>(bytes), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), &result[0], bytes, nullptr, nullptr);
-    for (char& ch : result) if (ch == '\\') ch = '/';
-    if (result.compare(0, 8, "//?/UNC/") == 0) result = "//" + result.substr(8);
-    else if (result.compare(0, 4, "//?/") == 0) result.erase(0, 4);
-    return NeoCore::NormalizeSourcePath(std::move(result), lowercasePaths);
-}
-#endif
-
-using NeoCore::IDebugListener;
-using NeoCore::DebugStopReason;
-using NeoCore::DebugLocation;
-using NeoCore::DebugStackFrame;
-using NeoCore::DebugVariable;
-namespace
-{
-static std::string FullPathOrSelf(const std::string& path)
+// Windows에서는 선택한 드라이브와 짧은 경로 표기를 보존한다. 파일 핸들에서
+// 최종 경로를 다시 구하면 편집기가 보낸 중단점 및 문서 경로와 달라질 수 있다.
+std::string ConsoleFullPath(const std::string& path)
 {
 #ifdef _WIN32
     const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
@@ -99,6 +74,13 @@ static std::string FullPathOrSelf(const std::string& path)
 #endif
 }
 
+using NeoCore::IDebugListener;
+using NeoCore::DebugStopReason;
+using NeoCore::DebugLocation;
+using NeoCore::DebugStackFrame;
+using NeoCore::DebugVariable;
+namespace
+{
 // 파일 부재만 빈 사유로 반환한다. 잠금이나 접근 거부를 모듈 부재로 오인하지 않는다.
 static FILE* OpenSource(const std::string& path, std::string& reason)
 {
@@ -135,23 +117,19 @@ static FILE* OpenSource(const std::string& path, std::string& reason)
     return file;
 }
 
-static bool ReadSource(const std::string& path, std::string& source, std::string& reason,
-    std::string* moduleName, bool lowercasePaths)
+static bool ReadSource(const std::string& path, std::string& source, std::string& reason, bool module)
 {
     const std::unique_ptr<FILE, decltype(&std::fclose)> reader(OpenSource(path, reason), &std::fclose);
     if (!reader) return false;
     FILE* file = reader.get();
     source.clear();
-    if (moduleName)
+    if (module)
     {
         // 디렉터리는 일반 파일처럼 크기를 구하거나 읽지 않는다.
 #ifndef _WIN32
         struct stat info;
         if (fstat(fileno(file), &info) != 0) { reason = std::strerror(errno); return false; }
         if (S_ISDIR(info.st_mode)) { reason = "path is a directory"; return false; }
-        *moduleName = NeoCore::NormalizeSourcePath(path, lowercasePaths);
-#else
-        *moduleName = ConsoleCanonicalFromFile(file, path, lowercasePaths);
 #endif
         // 크기를 알면 한 번에 읽고, 크기가 바뀌거나 알려지지 않은 경우 끝까지 이어 읽는다.
         if (std::fseek(file, 0, SEEK_END) == 0)
@@ -176,7 +154,7 @@ static bool ReadSource(const std::string& path, std::string& source, std::string
 static bool ReadSource(const std::string& path, std::string& source)
 {
     std::string reason;
-    return ReadSource(path, source, reason, nullptr, false);
+    return ReadSource(path, source, reason, false);
 }
 
 static std::string Directory(const std::string& path)
@@ -194,19 +172,26 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
 {
     // 고정 원칙: 모듈마다 경로를 하나만 결정한다. 실패해도 상위 폴더나 Lib 등으로 재검색하지 않는다.
     const std::string directory = library.empty() ? Directory(importer) : library;
-    const std::string full = FullPathOrSelf(directory + "/" + name + ".nc");
-    if (dependencies || overlays)
+    const std::string full = ConsoleFullPath(directory + "/" + name + ".nc");
+    // 디스크와 편집 중인 문서 모두 같은 이름으로 등록한다. 파일은 원래 대소문자로 연다.
+    std::string identity = NeoCore::NormalizeSourcePath(full, lowercasePaths);
+    if (dependencies) dependencies->insert(identity);
+    if (overlays)
     {
-        const std::string identity = NeoCore::NormalizeSourcePath(full, lowercasePaths);
-        if (dependencies) dependencies->insert(identity);
-        if (overlays)
+        const auto found = overlays->find(identity);
+        if (found != overlays->end())
         {
-            const auto found = overlays->find(identity);
-            if (found != overlays->end()) { result.source = *found->second; result.sourceName = identity; return true; }
+            result.source = *found->second;
+            result.sourceName = std::move(identity);
+            return true;
         }
     }
     std::string reason;
-    if (ReadSource(full, result.source, reason, &result.sourceName, lowercasePaths)) return true;
+    if (ReadSource(full, result.source, reason, true))
+    {
+        result.sourceName = std::move(identity);
+        return true;
+    }
     error.message = reason.empty() ? "module not found: " + name + " (" + full + ")"
         : "cannot read module file: " + full + " (" + reason + ")";
     return false;
@@ -811,7 +796,7 @@ public:
         executableLines.clear(); executableLinesByFile.clear(); breakpointsByFile.clear();
         ClearVariableReferences();
         compileError = NeoCore::Error();
-        const std::string fullPath = FullPathOrSelf(path);
+        const std::string fullPath = ConsoleFullPath(path);
         if (!HasScriptExtension(fullPath))
         { err = "NeoCore debugging requires a .nc source file"; return false; }
         std::string source;
@@ -980,7 +965,7 @@ public:
 				{
 					// 가져온 모듈의 진단은 실제 원본 파일 위치를 사용한다.
                     message = compileError.message;
-					std::string fullPath = FullPathOrSelf(compileError.sourceName.empty() ? path : compileError.sourceName);
+					std::string fullPath = ConsoleFullPath(compileError.sourceName.empty() ? path : compileError.sourceName);
 					if (compileError.line) line = (int)compileError.line;
 					if (compileError.column) column = (int)compileError.column;
                     std::string original;
@@ -1010,9 +995,9 @@ public:
 		{
 			std::string bpSourcePath = JsonString(JsonMember(arguments, "source"), "path");
 			const std::string nativePath = uriPaths ? UriPath(bpSourcePath) : bpSourcePath;
-            // 컴파일과 같은 규칙으로 링크를 해석한다. 편집기에 돌려줄 경로와
+            // 컴파일과 같은 규칙으로 절대 경로를 구한다. 편집기에 돌려줄 경로와
             // VM에 전달할 소스 이름은 구분해 같은 파일이 두 탭으로 열리지 않게 한다.
-            const std::string resolved = nativePath.empty() ? nativePath : FullPathOrSelf(nativePath);
+            const std::string resolved = nativePath.empty() ? nativePath : ConsoleFullPath(nativePath);
             const int bpFile = !bpSourcePath.empty() && nativePath.empty() ? -1 : FileIdFromSourcePath(resolved);
             if (bpFile >= 0 && !nativePath.empty())
             {
@@ -1311,7 +1296,7 @@ static std::string UriPath(const std::string& uri)
 #ifdef _WIN32
     if (result.size() > 2 && result[0] == '/' && result[2] == ':') result.erase(0, 1);
 #endif
-    return FullPathOrSelf(result);
+    return ConsoleFullPath(result);
 }
 
 static std::string PathUri(std::string path)
@@ -1453,13 +1438,13 @@ public:
 
     NeoLspSession(const std::string& schemaPath, const std::string& implementation, const std::string& resourceRoot,
         std::size_t limit, bool lowercase, const std::string& library)
-        : lowercasePaths(lowercase), libraryPath(library.empty() ? "" : FullPathOrSelf(library)),
-          diagnosticLimit(limit), implementationPath(implementation.empty() ? "" : SourcePath(FullPathOrSelf(implementation)))
+        : lowercasePaths(lowercase), libraryPath(library.empty() ? "" : ConsoleFullPath(library)),
+          diagnosticLimit(limit), implementationPath(implementation.empty() ? "" : SourcePath(ConsoleFullPath(implementation)))
     {
         if (!schemaPath.empty())
         {
             NeoCore::HostSchemaDocument document; std::string error;
-            if (!NeoCore::HostSchemaDocument::LoadFile(FullPathOrSelf(schemaPath),document,error,&symbols)) throw std::runtime_error(error);
+            if (!NeoCore::HostSchemaDocument::LoadFile(ConsoleFullPath(schemaPath),document,error,&symbols)) throw std::runtime_error(error);
             // 문서마다 사전 열거형을 복사하지 않고 세션에서 한 번만 자동 완성 후보를 준비한다.
             for (auto& type : document.enums)
             {

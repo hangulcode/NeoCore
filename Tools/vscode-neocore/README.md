@@ -203,12 +203,14 @@ closing a file clears its debug errors.
 }
 ```
 
-Open the actual project folder in VS Code. Project folders opened through
-a junction or symbolic link are [outside the supported scope](../../docs/StaticTyping.md#script-modules)
-of the debugger and language server. For example, if `D:\Link` points to
-`D:\Project`, open `D:\Project` and use it in `program` and any explicit
-`libPath`. Otherwise breakpoints in imports may be skipped, Go to Definition
-may open duplicate tabs and diagnostics may stop updating after an edit.
+On Windows, VS Code can open a project on a `subst` drive. If `W:` maps
+to `D:\Project` and `W:/main.nc` imports `util`, open `W:/util.nc` to
+set breakpoints in that module. You can also keep `program` on another drive
+and set `"libPath": "W:/"` for the debugger. Use one path per file across
+the workspace, launch configuration and breakpoints. Mixing `W:/util.nc`
+and `D:/Project/util.nc` can open a second tab or miss a breakpoint.
+Projects opened through junctions or symbolic links remain
+[outside the supported scope](../../docs/StaticTyping.md#script-modules).
 
 By default, F5, Ctrl+F5, the console and the language server resolve
 `import tasks;` only to `tasks.nc` beside the importing file. The single-path rule is fixed.
