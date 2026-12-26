@@ -695,7 +695,7 @@ public:
 	const ErrorState* LastError() const { return m_error.get(); }
 	bool HasErrorDetail() const { return m_error && !m_error->detail.empty(); }
 	bool TryReportNullCollectionOperand(bool right);
-	bool IsHiddenErrorFrame(int opIndex, int functionId) const;
+	bool IsHiddenStackFrame(int opIndex, int functionId) const;
 	bool IsSyntheticLocation(int opIndex, int functionId) const;
 	int UserErrorOpIndex(int opIndex) const;
 	NeoDebugLocation GetLastErrorLocation() const;

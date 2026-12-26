@@ -109,6 +109,12 @@ missing implementation raises a runtime error naming the member. The adapter
 runs the script in the console process. It cannot attach to a game engine.
 File output through `--output-root` remains available only for CLI execution.
 
+When `Change` assigns `this.Name = "changed"` and the host binds the setter
+to `SetName`, stepping into the assignment or breaking in the setter shows
+`SetName` directly above `Change` in the call stack. Select `Change` to
+inspect the caller's locals at the assignment. The debugger skips the
+generated property write and binding helpers.
+
 Set `neoCore.libPath` to share one module directory between the editor and
 debugger. DAP clients select it with `libPath` on launch. This does not
 relocate the application, schema, implementation or resource root.

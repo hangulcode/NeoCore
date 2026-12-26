@@ -480,7 +480,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	if (currentOpIndex < 0)
 		currentOpIndex = 0;
 	const int currentId = _pProgram->FunctionIndexAt(currentOpIndex);
-	if (!IsHiddenErrorFrame(currentOpIndex, currentId) && !appendFrame(currentOpIndex, currentId, _iSP_Vars)) return;
+	if (!IsHiddenStackFrame(currentOpIndex, currentId) && !appendFrame(currentOpIndex, currentId, _iSP_Vars)) return;
 	if (!m_pCallStack) return;
 
 	// 도우미를 뺀 뒤 앞쪽은 바로 출력하고, 뒤쪽은 마지막 32개 호출의 인덱스만 남긴다.
@@ -490,7 +490,7 @@ void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[Diagnosti
 	{
 		const SCallStack& cs = (*m_pCallStack)[i];
 		const int op = cs.ReturnOpIndex() - 1;
-		if (IsHiddenErrorFrame(op, cs._functionIndex)) continue;
+		if (IsHiddenStackFrame(op, cs._functionIndex)) continue;
 		if (count < kHeadFrames)
 		{
 			if (!appendFrame(op, cs._functionIndex, cs._iSP_Vars)) return;
@@ -708,7 +708,7 @@ void CNeoVMWorker::CaptureErrorStack(ErrorState& error)
     // 중첩 호출의 중복 슬롯을 정리한 뒤 사용자 프레임만 64개 제한에 포함한다.
     for (auto it = frames.begin(); it != frames.end(); )
     {
-        if (IsHiddenErrorFrame(it->second.first, it->second.second)) it = frames.erase(it);
+        if (IsHiddenStackFrame(it->second.first, it->second.second)) it = frames.erase(it);
         else ++it;
     }
     std::size_t remaining = frames.size();
@@ -761,7 +761,7 @@ bool CNeoVMWorker::TryReportNullCollectionOperand(bool right)
 	return true;
 }
 
-bool CNeoVMWorker::IsHiddenErrorFrame(int opIndex, int functionId) const
+bool CNeoVMWorker::IsHiddenStackFrame(int opIndex, int functionId) const
 {
 	if (functionId >= 0 && functionId < (int)Functions().size() && Functions()[functionId].IsCompilerGenerated())
 		return true;
@@ -2056,53 +2056,40 @@ void CNeoVMWorker::DebugGetStackTrace(std::vector<NeoDebugStackFrame>& frames)
 		return;
 	}
 
-	NeoDebugStackFrame cur;
-	cur.frameId = 0;
-	cur.opIndex = DebugIsPaused() ? m_sDebugLocation.opIndex : CurrentOpIndex();
-	if (cur.opIndex < 0) cur.opIndex = 0;
-	cur.functionId = _pProgram->FunctionIndexAt(cur.opIndex);
-	if (cur.functionId >= 0)
+	// 내부 프레임은 64개 한도와 표시 번호에서 함께 제외한다. 실제 슬롯 기준점은
+	// 그대로 두어 재귀 호출에서도 지역 변수와 Watch가 선택한 프레임을 읽게 한다.
+	const auto append = [&](int opIndex, int functionId, int stackBase, bool stopped)
 	{
-		auto itName = _pProgram->debugFunctionNames.find(cur.functionId);
-		if (itName != _pProgram->debugFunctionNames.end())
-			cur.functionName = itName->second;
-	}
-	if (DebugIsPaused())
-	{
-		cur.file = m_sDebugLocation.file;
-		cur.line = m_sDebugLocation.line;
-	}
-	else
-	{
-		cur.file = (cur.opIndex >= 0 && cur.opIndex < (int)DebugData().size()) ? DebugData()[cur.opIndex]._fileseq : -1;
-		cur.line = GetDebugLine(cur.opIndex);
-	}
-	cur.stackBase = _iSP_Vars;
-	SetDebugFrameLayout(cur);
-	frames.push_back(cur);
-
-	if (m_pCallStack == nullptr)
-		return;
-
-	for (int i = (int)m_pCallStack->size() - 1; i >= 0 && frames.size() < 64; --i)
-	{
-		SCallStack& cs = (*m_pCallStack)[i];
+		if (IsHiddenStackFrame(opIndex, functionId)) return;
 		NeoDebugStackFrame frame;
-		frame.frameId = (int)frames.size();
-		frame.stackBase = cs._iSP_Vars;
-		frame.opIndex = cs.ReturnOpIndex();
-		if (frame.opIndex > 0) --frame.opIndex;
-		frame.functionId = _pProgram->FunctionIndexAt(frame.opIndex);
-		if (frame.functionId >= 0)
+		frame.frameId = static_cast<int>(frames.size());
+		frame.opIndex = opIndex;
+		frame.functionId = functionId;
+		frame.stackBase = stackBase;
+		const auto name = _pProgram->debugFunctionNames.find(functionId);
+		if (name != _pProgram->debugFunctionNames.end()) frame.functionName = name->second;
+		if (stopped)
 		{
-			auto itName = _pProgram->debugFunctionNames.find(frame.functionId);
-			if (itName != _pProgram->debugFunctionNames.end())
-				frame.functionName = itName->second;
+			frame.file = m_sDebugLocation.file;
+			frame.line = m_sDebugLocation.line;
 		}
-		frame.file = (frame.opIndex >= 0 && frame.opIndex < (int)DebugData().size()) ? DebugData()[frame.opIndex]._fileseq : -1;
-		frame.line = GetDebugLine(frame.opIndex);
+		else if (opIndex >= 0 && opIndex < static_cast<int>(DebugData().size()))
+		{
+			frame.file = DebugData()[opIndex]._fileseq;
+			frame.line = DebugData()[opIndex]._lineseq;
+		}
 		SetDebugFrameLayout(frame);
-		frames.push_back(frame);
+		frames.push_back(std::move(frame));
+	};
+
+	const bool paused = DebugIsPaused();
+	const int current = (std::max)(0, paused ? m_sDebugLocation.opIndex : CurrentOpIndex());
+	append(current, _pProgram->FunctionIndexAt(current), _iSP_Vars, paused);
+	if (!m_pCallStack) return;
+	for (int i = static_cast<int>(m_pCallStack->size()) - 1; i >= 0 && frames.size() < 64; --i)
+	{
+		const SCallStack& caller = (*m_pCallStack)[i];
+		append(caller.ReturnOpIndex() - 1, caller._functionIndex, caller._iSP_Vars, false);
 	}
 }
 void CNeoVMWorker::SetDebugFrameLayout(NeoDebugStackFrame& frame)

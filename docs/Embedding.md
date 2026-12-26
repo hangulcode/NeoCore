@@ -642,7 +642,13 @@ The console adapter combines the per-file DAP requests into this list.
 
 `IDebugListener::OnStopped` identifies the actual instance and its stop reason.
 `GetLocation`, `GetStackTrace`, `GetFrameVariables` and `GetVariable` return
-owning snapshots. `GetFrameVariables` lists only the selected frame's locals,
+owning snapshots. At a breakpoint, step or pause, `GetStackTrace` returns
+up to 64 visible frames, innermost first. It skips compiler-generated helpers
+before counting frames. User functions, lambda bodies and top-level code
+remain visible. Use the `frameId` from the current stop for Locals and Watch.
+An [exception snapshot](RuntimeDiagnostics.md) keeps both ends of a deep stack.
+
+`GetFrameVariables` lists only the selected frame's locals,
 arguments and captures. These use `DebugVariableScope::Local` or `Argument`.
 A global returned by `GetVariable` uses `Global`. Nested fields, components
 and elements use `Child`. For a variable

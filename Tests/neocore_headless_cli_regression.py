@@ -7,7 +7,7 @@ import sys
 import tempfile
 import time
 
-from debug_adapter_regression import Session, initialize
+from debug_adapter_regression import Session, children, evaluate, initialize
 
 
 console = pathlib.Path(sys.argv[1]).resolve()
@@ -117,6 +117,65 @@ def check_debug_host(root, schema):
                 event = next(m["body"] for m in dap.history if m.get("event") == "neoCoreCompileError")
                 require(pathlib.Path(event["source"]["path"]) == mock and event["line"] == 1, str(event))
             dap.response(dap.request("disconnect"))
+            dap.exit_cleanly()
+        finally:
+            dap.close()
+
+
+def check_setter_stack(root, schema):
+    mock, app = root / "setter.nc", root / "change.nc"
+    mock.write_text("""GameObject node=Headless.New_GameObject();
+string name="";
+void SetName(GameObject self,string value){
+    name=value;
+}
+Headless.Bind("GameObject.Name.set",SetName);
+Headless.SetGlobal_this(node);
+""", encoding="utf-8")
+    # 깊은 호출은 setter, Change 61개, Outer, 전역으로 사용자 프레임이 정확히 64개다.
+    # 도우미를 개수에 포함하면 맨 바깥 사용자 프레임이 사라진다.
+    for depth in (0, 60):
+        app.write_text("""void Change(int depth){
+    int ticket=depth+7;
+    if(depth>0){Change(depth-1);return;}
+    this.Name="changed";
+    print(ticket);
+}
+void Outer(){Change(%d);}
+Outer();
+""" % depth, encoding="utf-8")
+        dap = Session(console, "--dap", root, ["--host", str(schema), "--host-impl", str(mock)])
+        try:
+            initialize(dap)
+            reply = dap.response(dap.request("launch", {"program": str(app)}))
+            require(reply["success"], str(reply))
+            dap.wait(lambda m: m.get("event") == "initialized")
+            target = mock if depth else app
+            reply = dap.response(dap.request("setBreakpoints", {
+                "source": {"path": str(target)}, "breakpoints": [{"line": 4}]}))
+            require(reply["body"]["breakpoints"][0]["verified"], str(reply))
+            dap.response(dap.request("configurationDone"))
+            dap.stop("breakpoint")
+            if not depth:
+                dap.response(dap.request("stepIn", {"threadId": 1}))
+                dap.stop("step")
+            trace = dap.response(dap.request("stackTrace", {"threadId": 1}))["body"]
+            frames = trace["stackFrames"]
+            expected = ["SetName"] + ["Change"] * (depth + 1) + ["Outer", "##_global"]
+            require(trace["totalFrames"] == len(expected) and [f["name"] for f in frames] == expected,
+                    "show only user frames in a property setter: " + str([f["name"] for f in frames]))
+            require(pathlib.Path(frames[0]["source"]["path"]) == mock and frames[0]["line"] == 4 and
+                    pathlib.Path(frames[1]["source"]["path"]) == app and frames[1]["line"] == 4,
+                    "setter and caller retain their source locations")
+            # 필터링한 프레임 ID로 서로 다른 재귀 단계의 지역 변수와 Watch를 조회한다.
+            for level in sorted({0, depth}):
+                frame_id = frames[level + 1]["id"]
+                scopes = dap.response(dap.request("scopes", {"frameId": frame_id}))["body"]["scopes"]
+                local = children(dap, scopes[0]["variablesReference"])
+                require(local["ticket"]["value"] == str(level + 7) and
+                        evaluate(dap, "depth", frame_id)["result"] == str(level), str(local))
+            dap.response(dap.request("continue", {"threadId": 1}))
+            dap.wait(lambda m: m.get("event") == "terminated")
             dap.exit_cleanly()
         finally:
             dap.close()
@@ -327,6 +386,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)
     check_struct_property_writes(root, schema)
     check_debug_host(root, schema)
+    check_setter_stack(root, schema)
     impl = root / "fake.nc"
     impl.write_text(implementation, encoding="utf-8-sig")
     app = root / "main.nc"
