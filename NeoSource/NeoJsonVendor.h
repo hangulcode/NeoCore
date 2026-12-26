@@ -1,0 +1,60 @@
+﻿#pragma once
+
+// 원본 헤더의 선언, 인라인 함수 안의 호출, yyjson.c의 정의에 같은 이름을 적용한다.
+// 호스트의 yyjson과 분리하기 위해 이 헤더는 구현 파일에서만 포함한다.
+#define yyjson_alc_dyn_free neocore_yyjson_alc_dyn_free
+#define yyjson_alc_dyn_new neocore_yyjson_alc_dyn_new
+#define yyjson_alc_pool_init neocore_yyjson_alc_pool_init
+#define yyjson_doc_mut_copy neocore_yyjson_doc_mut_copy
+#define yyjson_incr_free neocore_yyjson_incr_free
+#define yyjson_incr_new neocore_yyjson_incr_new
+#define yyjson_incr_read neocore_yyjson_incr_read
+#define yyjson_locate_pos neocore_yyjson_locate_pos
+#define yyjson_merge_patch neocore_yyjson_merge_patch
+#define yyjson_mut_doc_free neocore_yyjson_mut_doc_free
+#define yyjson_mut_doc_imut_copy neocore_yyjson_mut_doc_imut_copy
+#define yyjson_mut_doc_mut_copy neocore_yyjson_mut_doc_mut_copy
+#define yyjson_mut_doc_new neocore_yyjson_mut_doc_new
+#define yyjson_mut_doc_set_str_pool_size neocore_yyjson_mut_doc_set_str_pool_size
+#define yyjson_mut_doc_set_val_pool_size neocore_yyjson_mut_doc_set_val_pool_size
+#define yyjson_mut_merge_patch neocore_yyjson_mut_merge_patch
+#define yyjson_mut_patch neocore_yyjson_mut_patch
+#define yyjson_mut_val_imut_copy neocore_yyjson_mut_val_imut_copy
+#define yyjson_mut_val_mut_copy neocore_yyjson_mut_val_mut_copy
+#define yyjson_mut_val_write_buf neocore_yyjson_mut_val_write_buf
+#define yyjson_mut_val_write_file neocore_yyjson_mut_val_write_file
+#define yyjson_mut_val_write_fp neocore_yyjson_mut_val_write_fp
+#define yyjson_mut_val_write_opts neocore_yyjson_mut_val_write_opts
+#define yyjson_mut_write_buf neocore_yyjson_mut_write_buf
+#define yyjson_mut_write_file neocore_yyjson_mut_write_file
+#define yyjson_mut_write_fp neocore_yyjson_mut_write_fp
+#define yyjson_mut_write_opts neocore_yyjson_mut_write_opts
+#define yyjson_patch neocore_yyjson_patch
+#define yyjson_read_file neocore_yyjson_read_file
+#define yyjson_read_fp neocore_yyjson_read_fp
+#define yyjson_read_number neocore_yyjson_read_number
+#define yyjson_read_opts neocore_yyjson_read_opts
+#define yyjson_val_mut_copy neocore_yyjson_val_mut_copy
+#define yyjson_val_write_buf neocore_yyjson_val_write_buf
+#define yyjson_val_write_file neocore_yyjson_val_write_file
+#define yyjson_val_write_fp neocore_yyjson_val_write_fp
+#define yyjson_val_write_opts neocore_yyjson_val_write_opts
+#define yyjson_version neocore_yyjson_version
+#define yyjson_write_buf neocore_yyjson_write_buf
+#define yyjson_write_file neocore_yyjson_write_file
+#define yyjson_write_fp neocore_yyjson_write_fp
+#define yyjson_write_number neocore_yyjson_write_number
+#define yyjson_write_opts neocore_yyjson_write_opts
+
+// 인라인 도우미가 호출하는 외부 함수에는 unsafe_ 접두사가 따로 붙는다.
+#define unsafe_yyjson_equals neocore_yyjson_private_equals
+#define unsafe_yyjson_mut_equals neocore_yyjson_private_mut_equals
+#define unsafe_yyjson_mut_ptr_getx neocore_yyjson_private_mut_ptr_getx
+#define unsafe_yyjson_mut_ptr_putx neocore_yyjson_private_mut_ptr_putx
+#define unsafe_yyjson_mut_ptr_removex neocore_yyjson_private_mut_ptr_removex
+#define unsafe_yyjson_mut_ptr_replacex neocore_yyjson_private_mut_ptr_replacex
+#define unsafe_yyjson_ptr_getx neocore_yyjson_private_ptr_getx
+#define unsafe_yyjson_str_pool_grow neocore_yyjson_private_str_pool_grow
+#define unsafe_yyjson_val_pool_grow neocore_yyjson_private_val_pool_grow
+
+#include "../ThirdParty/yyjson/yyjson.h"

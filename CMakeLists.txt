@@ -143,7 +143,7 @@ if(NEOCORE_BUILD_TESTS)
     find_package(Threads REQUIRED)
 
     add_executable(neocore_types Tests/neocore_types.cpp)
-    foreach(library_test editor math builtin_contracts json_script jobs constants large_operands default_arguments conditionals unused error_locations host_schema_io diagnostics time nesting_limits)
+    foreach(library_test editor math builtin_contracts vendor_link json_script jobs constants large_operands default_arguments conditionals unused error_locations host_schema_io diagnostics time nesting_limits)
         add_executable(neocore_${library_test} Tests/neocore_${library_test}.cpp)
         target_link_libraries(neocore_${library_test} PRIVATE NeoCore::Runtime)
         add_test(NAME neocore_${library_test} COMMAND neocore_${library_test})
@@ -257,6 +257,16 @@ if(NEOCORE_BUILD_TESTS)
     set_tests_properties(neocore_language_extensions PROPERTIES TIMEOUT 60)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        # 링크 순서와 관계없이 호스트 라이브러리와 공존하도록 새 외부 심볼도 검사한다.
+        set(neocore_symbol_tool "${CMAKE_NM}")
+        if(MSVC AND CMAKE_LINKER MATCHES "[/\\\\]link[.]exe$")
+            set(neocore_symbol_tool "${CMAKE_LINKER}")
+        endif()
+        if(neocore_symbol_tool)
+            add_test(NAME neocore_vendor_symbols COMMAND ${Python3_EXECUTABLE}
+                "${CMAKE_CURRENT_SOURCE_DIR}/Tests/neocore_vendor_symbols.py" "${neocore_symbol_tool}"
+                $<TARGET_FILE:neocore_backend> $<TARGET_FILE:neocore_type_model>)
+        endif()
         add_test(NAME neocore_random_gameplay COMMAND ${Python3_EXECUTABLE}
             "${CMAKE_CURRENT_SOURCE_DIR}/Tests/random_gameplay_regression.py" $<TARGET_FILE:neocore> --cases 100)
         set_tests_properties(neocore_random_gameplay PROPERTIES TIMEOUT 60)

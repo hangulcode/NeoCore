@@ -6,7 +6,7 @@
 #include "../../NeoSource/NeoCoreCompiler.h"
 #include "../../NeoSource/NeoCoreModules.h"
 #include "../../NeoSource/NeoCoreApi.h"
-#include "../../ThirdParty/yyjson/yyjson.h"
+#include "../../NeoSource/NeoJsonVendor.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>

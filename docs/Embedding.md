@@ -8,6 +8,18 @@ Native Windows hosts reference `Windows/NeoCore.vcxproj`; the outputs follow
 `NeoCore32/64[-d].lib`. The library and public C++ API require C++11. Modern MSVC's
 default C++14 mode does not change that source-compatibility requirement.
 
+Hosts can link their own yyjson and PCRE2 alongside NeoCore in either order.
+NeoCore prefixes the external symbols of its bundled copies with `neocore_`,
+including the internal PCRE2 tables. This keeps the bundled decimal rounding
+and regex fixes independent of the host's library versions and build options.
+Use each library's usual headers for host code. The prefix headers are private
+to NeoCore implementation files.
+
+For source builds, compile [NeoJsonVendor.cpp](../NeoSource/NeoJsonVendor.cpp)
+as C++11 and [NeoRegexVendor.c](../NeoSource/NeoRegexVendor.c) as C99 alongside
+the other core files. Each includes the vendor implementation. Compile each
+wrapper once and leave the individual `ThirdParty` sources out of the build.
+
 The CMake and Windows MSBuild projects disable fast math for NeoCore. If you
 compile the sources directly, use `/fp:precise` with MSVC or `-fno-fast-math`
 with GCC and Clang in all configurations, including Release. Fast math can change

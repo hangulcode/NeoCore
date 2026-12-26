@@ -1,6 +1,6 @@
 ﻿#include "NeoNumberFormat.h"
 #include <string>
-#include "../ThirdParty/yyjson/yyjson.h"
+#include "NeoJsonVendor.h"
 
 namespace NeoScript
 {

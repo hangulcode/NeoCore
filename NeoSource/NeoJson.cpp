@@ -1,7 +1,7 @@
 ﻿#include "NeoJson.h"
 #include "NeoVMWorker.h"
 #include "NeoCoreHostBridge.h"
-#include "../ThirdParty/yyjson/yyjson.h"
+#include "NeoJsonVendor.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>

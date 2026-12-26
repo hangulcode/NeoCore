@@ -7,6 +7,17 @@
 - The compiler, VM and JSON reader share one build of the portable C implementation through `NeoSource/NeoJsonVendor.cpp`.
 - No SIMD-specific flags, platform SDK, dynamic library, or runtime download is required.
 
+## Linking with a host
+
+[NeoJsonVendor.h](../../NeoSource/NeoJsonVendor.h) renames the external yyjson
+functions before including the upstream declarations. The implementation and
+all NeoCore consumers, including the console tools, use this private header.
+The host can use the ordinary yyjson names. When upgrading, map any new
+external `yyjson_*` function to `neocore_yyjson_*` and `unsafe_yyjson_*` helpers
+to `neocore_yyjson_private_*`. Run the `neocore_vendor_link` and
+`neocore_vendor_symbols` tests. The latter checks the static libraries
+using Python and the platform symbol tool.
+
 ## Local changes
 
 NeoCore carries two changes to `yyjson.c` for binary64 rounding. The header

@@ -2,7 +2,7 @@
 #include "NeoCoreCompiler.h"
 #include "NeoCoreScriptHost.h"
 #include "NeoCoreTextFile.h"
-#include "../ThirdParty/yyjson/yyjson.h"
+#include "NeoJsonVendor.h"
 #include <cstdlib>
 #include <cstring>
 #include <limits>

@@ -16,6 +16,14 @@ translation units. C++11 hosts compiling source directly must compile that
 file as C and link it alongside `NeoSource/*.cpp`. CMake and the Windows
 static-library project already do so.
 
+[NeoRegexSymbols.h](../../NeoSource/NeoRegexSymbols.h) is shared by the C
+implementation and the C++ adapter. It renames the final 8-bit C symbols to
+`neocore_pcre2_...` and the internal functions and data to
+`neocore_pcre2_private_...`. Include the four UTF-8 tables without a width
+suffix when updating the mappings. After a vendor update, run
+`neocore_vendor_link` and `neocore_vendor_symbols` to check that a host can
+link its own PCRE2 and no original names remain in NeoCore's archives.
+
 Version 10.50 [corrects the optimization of adjacent negated Unicode properties](https://github.com/PCRE2Project/pcre2/pull/1112).
 Other combinations still lose matches in 10.50. For example, `\p{Xan}+\P{L&}`
 must match `a1` and `\R+\s` must match two line feeds.

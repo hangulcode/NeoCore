@@ -1,6 +1,5 @@
 ﻿#include "NeoRegex.h"
-#define PCRE2_STATIC 1
-#define PCRE2_CODE_UNIT_WIDTH 8
+#include "NeoRegexSymbols.h"
 #include "../ThirdParty/pcre2/pcre2.h"
 #include <algorithm>
 #include <cctype>
