@@ -748,7 +748,7 @@ static void CheckTryGet(bool debug)
         {"map<int,int> m={};int x=0;m.contains(out x);","'map.contains' argument 1 'key' is not an out parameter"},
         {"list<int> m=[];int x=0;m.try_get(1,out x);","unknown or unsupported typed method 'try_get'"},
         {"void F(int x){}fn(int)->void f=F;int x=0;f(out x);","out is only allowed for an API parameter declared out"},
-        {"struct out{int n;};","'out' is reserved and cannot be used as a structure name"},
+        {"struct out{int n;};","'out' is reserved and cannot be used as a struct name"},
         {"map<int,int> m={};m.try_get(1,out);","expected a variable after 'out'"},
         {"map<int,int> m={};m.try_get(1,out out);","'out' is reserved"},
         {"map<int,int> m={};int x=0;m.try_get(out x,1);","'map.try_get' argument 1 'key' is not an out parameter"},

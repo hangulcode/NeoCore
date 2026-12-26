@@ -1487,7 +1487,7 @@ private:
         const bool typeName = role == NameRole::Structure || role == NameRole::Enum;
         if (name.kind != TokenKind::Identifier)
             Fail(name, role == NameRole::Enum ? "expected an enum name" :
-                role == NameRole::Structure ? "expected a structure name" : "expected an identifier");
+                role == NameRole::Structure ? "expected a struct name" : "expected an identifier");
 
         // 단독 이름은 함수·타입 문법과 충돌할 수 있다. 점 뒤의 멤버 이름은 이 검사를 거치지 않는다.
         const char* reason = "";
@@ -1498,7 +1498,7 @@ private:
             Fail(name, "an enum cannot have the same name as a built-in module: " + name.text);
         else if (!IsReserved(name.text)) return;
 
-        const char* kind = role == NameRole::Enum ? "an enum" : role == NameRole::Structure ? "a structure" :
+        const char* kind = role == NameRole::Enum ? "an enum" : role == NameRole::Structure ? "a struct" :
             role == NameRole::Function ? "a function" : "a variable";
         Fail(name, "'" + name.text + "' is reserved and cannot be used as " + kind + " name" + reason);
     }

@@ -236,7 +236,7 @@ void CheckBuiltinNames(bool debug)
         options.moduleLoader = Loader(modules);
         NeoCore::Error error;
         auto program = NeoCore::Program::Compile("import b;", error, "entry.nc", debug, options);
-        Check(!program && error.message.find("'coroutine' is reserved and cannot be used as a structure name") != std::string::npos,
+        Check(!program && error.message.find("'coroutine' is reserved and cannot be used as a struct name") != std::string::npos,
             "a structure named coroutine is rejected in a module: " + error.message);
     }
     Reject(modules, "import cfg as math;", "module alias conflicts with a built-in or host name", "module alias named math");
