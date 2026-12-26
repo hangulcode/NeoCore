@@ -378,7 +378,9 @@ Their supported operations include size/membership queries, typed mutation,
 removal, copies and iteration. Lists provide append/insert/pop/remove/remove_swap,
 resize/reserve and sorting where supported by their comparator contract.
 `list.sort(fn(T,T)->bool)` sorts in place. `map.sort(fn(V,V)->bool)` reorders
-values among the existing keys. Return true when the first value belongs
+values among the existing keys in iteration order. A key can receive a different
+value. To preserve each association, sort a separate list of keys instead.
+Return true when the first value belongs
 before the second. Comparators run synchronously. Struct elements and struct
 map values cannot use this comparator interface. Sort indices or map keys
 when the original records need to stay in place.

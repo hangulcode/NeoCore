@@ -68,7 +68,7 @@ NEOCORE_API("map", "bool try_get(K key, out V value)", ApiNone, &neo_libs::Map_t
 NEOCORE_API("map", "bool remove(K key)", ApiNone, &neo_libs::Map_remove, "Removes the entry and returns true if the key existed.")
 NEOCORE_API("map", "list<K> keys()", ApiNone, &neo_libs::map_keys, "Returns the keys as a new list in iteration order.")
 NEOCORE_API("map", "list<V> values()", ApiNone, &neo_libs::map_values, "Returns the values as a new list in iteration order.")
-NEOCORE_API("map", "void sort(fn(V,V)->bool comparator)", ApiNoStructElement, &neo_libs::map_sort, "Orders entries by value. The comparator returns true when its first value should come first.")
+NEOCORE_API("map", "void sort(fn(V,V)->bool comparator)", ApiNoStructElement, &neo_libs::map_sort, "Sorts values and reassigns them to existing keys in iteration order. A key can receive a different value.")
 
 // ---- set ----
 NEOCORE_API("set", "int len()", ApiNone, &neo_libs::Set_len, "Returns the number of distinct elements.")

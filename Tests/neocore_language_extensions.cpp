@@ -713,6 +713,15 @@ int main()
                 return scores[order[0]].points;
             }
         )", 11, "sort indices for struct rows", debug);
+        Expect(R"(
+            export int Probe() {
+                map<int,int> values = {10:0,20:0,30:0};
+                list<int> keys = values.keys();
+                values[keys[0]]=3; values[keys[1]]=1; values[keys[2]]=2;
+                values.sort(fn(int a,int b)->bool { return a < b; });
+                return values[keys[0]]*100+values[keys[1]]*10+values[keys[2]];
+            }
+        )", 123, "map sort reassigns values to the original keys", debug);
         Expect("export int Probe(){list<int> a=[3,1,2];a.sort(fn(int x,int y)->bool{return x<y;});return a[0]*100+a[1]*10+a[2];}", 123, "typed sort comparator", debug);
         // 비교자 안의 정렬이 끝나도 바깥 비교자와 호출자의 실행 위치를 각각 복원해야 한다.
         Expect("bool Less(int a,int b){return a<b;}bool Outer(int a,int b){list<int> inner=[2,1];inner.sort(Less);return a<b;}"
