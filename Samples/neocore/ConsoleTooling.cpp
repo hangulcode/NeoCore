@@ -474,6 +474,7 @@ public:
 	std::string sourcePath;
 	NeoCore::Error compileError;
 	std::vector<std::string> sourceFiles;
+	std::map<std::string, std::string> clientSourcePaths;
 	std::map<int, std::vector<int>> breakpointsByFile;
 	std::set<int> executableLines;
 	std::map<int, std::set<int>> executableLinesByFile;
@@ -698,7 +699,7 @@ public:
         if (dbg) dbg->SetListener(nullptr);
         instance.reset(); owner.reset(); runtime.reset(); dbg = nullptr;
         running = pendingStop = faultStopped = initialRunStarted = false;
-        sourceFiles.clear(); sourcePath.clear();
+        sourceFiles.clear(); sourcePath.clear(); clientSourcePaths.clear();
         executableLines.clear(); executableLinesByFile.clear(); breakpointsByFile.clear();
         ClearVariableReferences();
         compileError = NeoCore::Error();
@@ -726,6 +727,8 @@ public:
         if (!dbg || !dbg->Attach(*instance, compileError))
         { err = compileError.message.empty() ? "debugger is not available in this build" : compileError.message; return false; }
         dbg->GetSourceFiles(*owner, sourceFiles);
+        if (NormalizePathForCompare(path) != NormalizePathForCompare(fullPath))
+            clientSourcePaths[SourcePathFromFileId(0)] = path;
         dbg->SetSliceBudget(*instance, 4096);
         if (enableDebug)
         {
@@ -901,7 +904,17 @@ public:
 		{
 			std::string bpSourcePath = JsonString(JsonMember(arguments, "source"), "path");
 			const std::string nativePath = uriPaths ? UriPath(bpSourcePath) : bpSourcePath;
-            int bpFile = !bpSourcePath.empty() && nativePath.empty() ? -1 : FileIdFromSourcePath(nativePath);
+            // 컴파일과 같은 규칙으로 링크를 해석한다. 편집기에 돌려줄 경로와
+            // VM에 전달할 소스 이름은 구분해 같은 파일이 두 탭으로 열리지 않게 한다.
+            const std::string resolved = nativePath.empty() ? nativePath : FullPathOrSelf(nativePath);
+            const int bpFile = !bpSourcePath.empty() && nativePath.empty() ? -1 : FileIdFromSourcePath(resolved);
+            if (bpFile >= 0 && !nativePath.empty())
+            {
+                const auto name = SourcePathFromFileId(bpFile);
+                if (NormalizePathForCompare(nativePath) != NormalizePathForCompare(resolved))
+                    clientSourcePaths[name] = nativePath;
+                else clientSourcePaths.erase(name);
+            }
             const auto requested = JsonBreakpoints(arguments);
             const auto vmLine = [&](int line) { return line >= 0 && line <= INT_MAX - lineOffset ? line + lineOffset : 0; };
             std::vector<int> breakpoints;
@@ -981,7 +994,8 @@ public:
 				if (i != first) os << ",";
 				std::string name = frames[i].functionName.empty() ? "<function>" : frames[i].functionName;
 				const DebugLocation& location = frames[i].location;
-				const std::string& frameSourcePath = location.sourceName;
+				const auto display = clientSourcePaths.find(location.sourceName);
+				const std::string& frameSourcePath = display == clientSourcePaths.end() ? location.sourceName : display->second;
 				// 줄을 모르면 파일을 프레임 이름에 남기고 편집기가 잘못된 줄로 이동하지 않도록 위치를 생략한다.
 				if (location.line == NeoCore::DebugLineUnknown || location.line <= 0)
 				{

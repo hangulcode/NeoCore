@@ -137,7 +137,9 @@ working directory unless an absolute path is supplied.
 variables, evaluation and exception details use original `.nc` source locations.
 The adapter waits for input while stopped and applies breakpoint changes
 between execution slices. An empty `setBreakpoints` list clears only the
-requested source file.
+requested source file. The adapter resolves breakpoint paths in the same way
+as program and module paths, including symbolic links on Unix. Stack frames
+keep the linked path supplied by the editor for that source.
 `--lsp` supplies typed completion, hover, signature help, Go to Definition,
 document symbols and diagnostics. It reads unsaved changes in open modules
 and waits for input until the [next diagnostic deadline](EditorAnalysis.md#diagnostic-scheduling-and-file-changes).

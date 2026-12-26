@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 from pathlib import Path
 import queue
 import subprocess
@@ -362,6 +363,36 @@ def check_dap_file_uris(dap, root, library):
     returned = urlsplit(frame["source"]["path"])
     assert returned.scheme == "file" and not returned.fragment and "%20" in returned.path, frame
     assert Path(url2pathname(returned.path)).samefile(script) and frame["line"] == 2, frame
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_aliased_breakpoints(dap, root, library):
+    actual = root / "source"
+    actual.mkdir()
+    (actual / "main.nc").write_text('import helper;\nprint(helper.Read());\n', encoding="utf-8")
+    (actual / "helper.nc").write_text('public int Read(){\n return 17;\n}\n', encoding="utf-8")
+    # Windows에서는 링크 생성 권한 없이도 절대 경로 정규화를 확인한다.
+    if os.name == "nt":
+        (actual / "sub").mkdir()
+        alias = actual / "sub" / ".."
+    else:
+        alias = root / "linked"
+        alias.symlink_to(actual, target_is_directory=True)
+    initialize(dap)
+    launch(dap, alias / "main.nc", library)
+    paths = [alias / "main.nc", alias / "helper.nc"]
+    for path in paths:
+        result = dap.response(dap.request("setBreakpoints", {
+            "source": {"path": str(path)}, "breakpoints": [{"line": 2}]}))
+        assert result["body"]["breakpoints"][0]["verified"], result
+    dap.response(dap.request("configurationDone"))
+    for i, path in enumerate(paths):
+        if i:
+            dap.response(dap.request("continue", {"threadId": 1}))
+        dap.stop("breakpoint")
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        assert frame["line"] == 2 and Path(frame["source"]["path"]) == path, frame
     dap.response(dap.request("disconnect"))
     dap.exit_cleanly()
 
@@ -1549,6 +1580,7 @@ def run_tests(exe):
             check_lsp_lifecycle(start)
             check_windows_script_suffixes(start, root, library)
             check_dap_file_uris(start(), root, library)
+            check_aliased_breakpoints(start(), root, library)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
             for check in (check_add_running_breakpoint, check_clear_running_breakpoints,
