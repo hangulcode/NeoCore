@@ -7,6 +7,18 @@ checks the original bytes before creating a `TextAsset`. The managed wrappers
 and native plugin compile the text through the static NeoCore frontend.
 The former NeoScript plugin is a separate product.
 
+## Supported editors and players
+
+The [plugin importer](../Unity/com.neocore.unity/Editor/NeoCorePluginImporter.cs)
+enables the Windows x64 DLL for the Windows x64 Editor and player. The
+package also has player build scripts for Android (ARM64, ARMv7 and x86-64)
+and iOS (device). Install the matching binary before calling NeoCore.
+
+The package does not configure a native plugin for the macOS or Linux
+Editor or standalone player. Building the iOS archive on a Mac supplies the
+device library only. Play Mode on that Mac still needs a macOS library
+and matching Unity import settings.
+
 ## Importing scripts
 
 Save `.nc` files as UTF-8 with or without a leading UTF-8 BOM. Convert

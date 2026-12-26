@@ -4,6 +4,11 @@ This package runs statically checked `.nc` through NeoCoreUnity. It preserves
 managed script memory, shared programs, independent globals, sleep/time slicing,
 and checked native engine IDs.
 
+The packaged Editor configuration supports Windows x64. Player targets are
+Windows x64, Android (ARM64, ARMv7 and x86-64) and iOS devices. Native
+plugins for macOS and Linux editors and standalone players require a
+separate build and importer configuration.
+
 1. Build with `pwsh Unity/build_windows.ps1` from the repository.
 2. Add this package.json with **Package Manager > Add package from disk**.
 3. Import Basic, attach NeoCoreDemo, and assign demo.nc to Script.
