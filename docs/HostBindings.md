@@ -500,7 +500,10 @@ null and aggregate arguments follow their registered signatures. A shared servic
 therefore reenters its caller's instance. Reentry while that instance's top-level
 code is running is rejected. It invalidates the host call's cached object
 pointers before and after execution. Reacquire them through `Receiver`/`Object`
-after a successful nested call. A nested failure is sticky: ignoring its `Result`
+after a successful nested call. If the outer script is running under a
+host timeout or instruction budget, `CallScript` fails even when the nested
+function would finish immediately. A debugger slice budget alone permits
+reentry. A nested failure is sticky: ignoring its `Result`
 and returning `true` cannot turn the outer host call into success.
 
 Ordinary script calls during top-level execution are checked separately.

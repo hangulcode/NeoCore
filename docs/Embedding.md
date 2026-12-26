@@ -311,6 +311,9 @@ An attached debugger can set a default instruction slice with
 VM runs. Synchronous operations such as list sorting and regex matching may
 finish within a run. An explicit host instruction budget on `Call` or `Resume`
 takes precedence and enforces the usual restrictions on those operations.
+A host timeout or instruction budget also prevents synchronous reentry
+through [HostCall::CallScript](HostBindings.md). A debugger slice budget
+alone permits the nested call.
 
 Resume a suspended instance before starting another call. `Cancel` abandons its
 pending execution; `Reset` recreates its script state. Do not reset or destroy an
