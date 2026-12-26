@@ -2022,8 +2022,19 @@ struct neo_libs
 		assert(v2.GetType() == VAR_STRING || v2.GetType() == VAR_NONE);
 		if (v2.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.add_header", "value");
 
-		std::pair<std::string, std::string> header = { v1->_str->_str, v2->_str->_str };
-		pAsync->_headers.push_back(header);
+		const std::string& name = v1->_str->_str;
+		const std::string& value = v2->_str->_str;
+		if (!IsValidHttpHeaderName(name))
+		{
+			pN->SetError("AsyncRequest.add_header: invalid HTTP header name");
+			return false;
+		}
+		if (!IsValidHttpHeaderValue(value))
+		{
+			pN->SetError("AsyncRequest.add_header: invalid HTTP header value");
+			return false;
+		}
+		pAsync->_headers.emplace_back(name, value);
 		pN->ReturnValue();
 		return true;
 	}

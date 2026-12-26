@@ -771,6 +771,28 @@ void CheckHttpDispatch(bool debug)
     CompleteInt(program->Resume(), 5, "a later arrival belongs to the next wait");
 }
 
+// 오류를 처리한 호스트가 같은 요청을 다시 쓰면 앞서 추가한 정상 헤더만 전송되어야 한다.
+void CheckHttpHeaderRejection(bool debug)
+{
+    std::shared_ptr<RecordingTransport> transport(new RecordingTransport());
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    auto program = Compile(
+        "import system; AsyncRequest r=system.async_create();\n"
+        "void Done(bool ok,string text){}\n"
+        "export void Send(){r.get(5000,\"https://fixture.invalid/headers\",Done); r.wait();}\n"
+        "export void Prepare(){r.add_header(\"X-Keep\",\"ok\"); r.add_header(\"X-Test\",\"a\\nb\"); Send();}\n",
+        debug, options);
+    const auto failed = program->Call("Prepare");
+    Require(!failed.ok() && failed.error.message.find("invalid HTTP header value") != std::string::npos &&
+        transport->Requests().empty(), "invalid header must stop the script before dispatch");
+    const auto sent = program->Call("Send");
+    const auto requests = transport->Requests();
+    Require(sent.ok() && !sent.suspended() && requests.size() == 1 && requests[0].headers.size() == 1 &&
+        requests[0].headers[0].first == "X-Keep" && requests[0].headers[0].second == "ok",
+        "rejected header must leave the pending request unchanged: " + sent.error.message);
+}
+
 void CheckHttp(bool debug)
 {
     std::shared_ptr<RecordingTransport> transport(new RecordingTransport());
@@ -826,6 +848,7 @@ int main()
             CheckDeferredLimits(debug);
             CheckTimeouts(debug);
             CheckHttp(debug);
+            CheckHttpHeaderRejection(debug);
             CheckHttpStatus(debug);
             CheckHttpDispatch(debug);
             CheckHttpQueueDeadlines(debug);

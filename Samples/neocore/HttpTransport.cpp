@@ -71,9 +71,7 @@ public:
             std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(nullptr, curl_slist_free_all);
             for (const auto& item : input.headers)
             {
-                if (item.first.empty() || item.first.find_first_of(":\r\n") != std::string::npos
-                    || item.second.find_first_of("\r\n") != std::string::npos
-                    || item.first.find('\0') != std::string::npos || item.second.find('\0') != std::string::npos)
+                if (!NeoScript::IsValidHttpHeaderName(item.first) || !NeoScript::IsValidHttpHeaderValue(item.second))
                     throw std::runtime_error("Invalid HTTP header");
                 const std::string line = item.first + (item.second.empty() ? ";" : ": " + item.second);
                 curl_slist* next = curl_slist_append(headers.get(), line.c_str());

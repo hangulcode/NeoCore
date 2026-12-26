@@ -67,6 +67,20 @@ namespace NeoCore.Unity
             Timeout = Timeout.InfiniteTimeSpan,
             MaxResponseContentBufferSize = 8 * 1024 * 1024
         };
+        internal static void AddHeader(HttpRequestMessage message, string name, string value)
+        {
+            const string token = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~";
+            if (string.IsNullOrEmpty(name) || value == null) throw new ArgumentException("Invalid HTTP header");
+            foreach (char c in name)
+                if (token.IndexOf(c) < 0) throw new ArgumentException("Invalid HTTP header name");
+            foreach (char c in value)
+                if ((c < 0x20 && c != '\t') || c == 0x7f) throw new ArgumentException("Invalid HTTP header value");
+
+            if (!message.Headers.TryAddWithoutValidation(name, value) &&
+                (message.Content == null || !message.Content.Headers.TryAddWithoutValidation(name, value)))
+                throw new ArgumentException("Invalid HTTP header");
+        }
+
         public HttpResponse Send(HttpRequest request)
         {
             try
@@ -81,9 +95,7 @@ namespace NeoCore.Unity
                     if (request.TimeoutMs >= 0) cancel.CancelAfter(Math.Max(1, request.TimeoutMs));
                     if (request.Method == "POST") message.Content = new ByteArrayContent(Encoding.UTF8.GetBytes(request.Body));
                     foreach (var header in request.Headers)
-                        if (!message.Headers.TryAddWithoutValidation(header.Key, header.Value))
-                            if (message.Content == null || !message.Content.Headers.TryAddWithoutValidation(header.Key, header.Value))
-                                throw new ArgumentException("Invalid HTTP header");
+                        AddHeader(message, header.Key, header.Value);
                     var pending = client.SendAsync(message, HttpCompletionOption.ResponseContentRead, cancel.Token);
                     while (!pending.IsCompleted)
                     {

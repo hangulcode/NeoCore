@@ -134,6 +134,9 @@ This restriction leaves the supported map value types unchanged.
 
 Register native object types, properties, methods and globals before compilation.
 `CompileOptions` also supplies module loading and an optional HTTP transport.
+The VM checks [request headers](API.md#http-and-asynchronous-requests) at
+`add_header`. The supplied `HttpClientTransport` repeats these checks before
+adding either request headers or content headers to the managed message.
 Object resolvers validate live IDs at use; do not retain an engine pointer across
 script reentry. [HostBindings.md](HostBindings.md) defines the same contract for
 C++ and managed adapters.

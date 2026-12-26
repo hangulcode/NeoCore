@@ -547,6 +547,15 @@ the core contains no HTTP implementation. The native console optionally links
 libcurl for HTTPS, and the managed host can install its HTTP transport.
 See [HTTP sample coverage](SampleMigration.md#http-and-https).
 
+Call `add_header(name, value)` before `get` or `post`. The name must be a
+nonempty ASCII [HTTP token](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2).
+Spaces and colons are invalid in names. A value may be empty and may contain
+spaces and horizontal tabs. The VM rejects all other ASCII control characters
+(including CR, LF, NUL and DEL) in [values](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.5).
+Neither argument may be null. A violation raises a runtime error at
+`add_header` before the header is stored or sent. The transport may impose
+additional rules on individual fields or on non-ASCII values.
+
 Each runtime sends one request at a time in submission order across all
 instances. A slow request can delay the next one. Use a finite timeout for
 requests that share a runtime. Create a new `AsyncRequest` for each send.

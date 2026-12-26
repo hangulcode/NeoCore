@@ -50,8 +50,13 @@ def main():
          'ok && text=="header:payload"', 200),
         (f'a.get(1000,"{base}/partial",Done); a.wait();', '!ok', 503),
         ('a.get(1000,"file:///not-http",Done); a.wait();', '!ok', 0),
-        (f'a.add_header("bad\\nname","x"); a.get(1000,"{base}/",Done); a.wait();', '!ok', 0),
         (f'a.get(10,"{base}/slow",Done); while(!done) a.wait();', '!ok', 0),
+    ]
+    invalid = [
+        ('"bad\\nname","x"', 'name'),
+        ('"bad name","x"', 'name'),
+        ('"X-Test","a\\rb"', 'value'),
+        ('"X-Test","a\\nb"', 'value'),
     ]
     try:
         with tempfile.TemporaryDirectory(prefix="neo-http-") as folder:
@@ -65,7 +70,16 @@ def main():
                                         capture_output=True, text=True, timeout=10)
                 if result.returncode or result.stdout.strip() != "true":
                     raise RuntimeError(f"case {i}: {result.returncode}\n{result.stdout}\n{result.stderr}")
-        print(f"HTTP console: {len(cases)} cases passed")
+            for arguments, field in invalid:
+                script = pathlib.Path(folder) / "invalid.nc"
+                script.write_text('import system; AsyncRequest a=system.async_create(); '
+                    f'a.add_header({arguments}); print("accepted");', encoding="utf-8")
+                result = subprocess.run([str(console), "--file", str(script)], cwd=root / "Samples/neocore",
+                                        capture_output=True, text=True, timeout=10)
+                if (result.returncode == 0 or "accepted" in result.stdout or
+                        f"AsyncRequest.add_header: invalid HTTP header {field}" not in result.stdout + result.stderr):
+                    raise RuntimeError(f"invalid {field}: {result.returncode}\n{result.stdout}\n{result.stderr}")
+        print(f"HTTP console: {len(cases) + len(invalid)} cases passed")
     finally:
         server.shutdown()
         server.server_close()

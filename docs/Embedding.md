@@ -416,6 +416,10 @@ sources again. Without a key, the loader is called on every import as before.
 when creating the runtime. The isolated `Program::Compile`/`LoadImage` helpers
 forward that option to their private runtime.
 
+Script headers have already passed the [name and value checks](API.md#http-and-asynchronous-requests)
+when `IHttpTransport::Send` starts. Apply the same checks to headers added by
+the host and enforce any field or encoding restrictions of the HTTP library.
+
 One HTTP thread per runtime calls `IHttpTransport::Send` serially across all
 its instances. A transport shared by separate runtimes can receive concurrent
 calls. The VM uses a monotonic clock from submission and skips requests that

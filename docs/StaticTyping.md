@@ -1668,6 +1668,9 @@ and `post(timeoutMs,url,body,callback)` require `fn(bool,string)->void` callback
 The other methods are `add_header(string,string)`, `wait()->bool`,
 `status_code()->int` and `close()->void`. The status query reads the HTTP
 code without waiting. It returns zero until completion or if no code is available.
+Before storing a header, `add_header` requires a nonempty ASCII HTTP token
+as its name and rejects ASCII controls other than horizontal tab in its value.
+A violation raises a runtime error at the call site for every transport.
 The host supplies a transport through `CompileOptions.httpTransport`; the library
 does not make an untyped host member available. Callbacks execute on the owning
 script worker when completions are processed. A finite timeout covers queue

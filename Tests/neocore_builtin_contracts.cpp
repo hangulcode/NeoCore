@@ -170,6 +170,38 @@ void ConcatLimits()
     Check(rejected,"reject a byte beyond the limit before adding character counts");
 }
 
+// 소스 리터럴로 나타낼 수 없는 NUL도 호스트 인자로 전달해 전송기 없이 검사한다.
+void HttpHeaders(bool debug)
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(
+        "import system; export void Probe(string name, string value) {\n"
+        "  AsyncRequest r=system.async_create();\n"
+        "  r.add_header(name,value);\n"
+        "}", error, "headers.nc", debug);
+    Check(bool(program), "compile HTTP header checks: " + error.message);
+    if (!program) return;
+    const auto probe = [&](const std::string& name, const std::string& value, const char* failure) {
+        const auto result = program->Call("Probe", {NeoCore::Scalar::String(name), NeoCore::Scalar::String(value)});
+        Check(!result.suspended() && (failure
+            ? !result.ok() && result.error.message.find(failure) != std::string::npos && (!debug || result.error.line == 3)
+            : result.ok()), std::string("HTTP header expected ") + (failure ? failure : "success") + ", got " + result.error.message);
+    };
+    const char* badName = "AsyncRequest.add_header: invalid HTTP header name";
+    const char* badValue = "AsyncRequest.add_header: invalid HTTP header value";
+    probe("", "ok", badName);
+    probe(u8"X-\uD55C", "ok", badName);
+    probe("X-Test", "", nullptr);
+    probe("X-Test", u8"one\t\uD55C two", nullptr);
+    const std::string token = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!#$%&'*+-.^_`|~";
+    for (int i = 0; i <= 127; ++i)
+    {
+        const std::string text = std::string("A") + char(i) + "B";
+        probe(text, "ok", token.find(char(i)) == std::string::npos ? badName : nullptr);
+        probe("X-Test", text, (i < 32 && i != 9) || i == 127 ? badValue : nullptr);
+    }
+}
+
 // 호스트에서 길이를 지정해 넘긴 문자열의 NUL과 그 뒤의 글자가 반환값에도 남는지 확인한다.
 void EmbeddedNulStrings(bool debug)
 {
@@ -868,6 +900,8 @@ int main()
     Check(!NeoCore::CompileStaticSource("Vector3 v;int i=0;print(v[i]);",result),
         "unsupported dynamic vector indexing remains a compile error");
     ConcatLimits();
+    HttpHeaders(false);
+    HttpHeaders(true);
     EmbeddedNulStrings(false);
     EmbeddedNulStrings(true);
     StringPositions(false);

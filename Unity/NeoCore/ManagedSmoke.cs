@@ -1,5 +1,10 @@
 using System;
 using System.IO;
+using System.Net;
+using System.Net.Http;
+using System.Net.Sockets;
+using System.Text;
+using System.Threading.Tasks;
 using NeoCore.Unity;
 
 internal static class ManagedSmoke
@@ -94,6 +99,68 @@ internal static class ManagedSmoke
             Program.CompileImageToStream(script, stream);
             CheckCompiledText(Program.LoadImage(stream.ToArray()), valid);
         }
+    }
+
+    private static void CheckHttpHeaders()
+    {
+        using (var message = new HttpRequestMessage { Content = new ByteArrayContent(new byte[0]) })
+        {
+            foreach (var name in new[] { "", "A B", "A:B", "A\tB", "A\0B", "A\rB", "A\nB", "A\uD55C" })
+                ExpectInputError<ArgumentException>(() => HttpClientTransport.AddHeader(message, name, "x"), "Invalid HTTP header");
+            foreach (var value in new[] { "a\rb", "a\nb", "a\0b", "a\u001fb", "a\u007fb" })
+                foreach (var name in new[] { "X-Test", "Content-Type" })
+                    ExpectInputError<ArgumentException>(() => HttpClientTransport.AddHeader(message, name, value),
+                        "Invalid HTTP header value");
+            Require(!message.Headers.Contains("X-Test") && !message.Content.Headers.Contains("Content-Type"),
+                "rejected HTTP header changed the message");
+            HttpClientTransport.AddHeader(message, "X-Empty", "");
+            HttpClientTransport.AddHeader(message, "X-Test", "one\t\uD55C two");
+            HttpClientTransport.AddHeader(message, "Content-Type", "text/plain");
+            Require(message.Headers.Contains("X-Empty") && message.Headers.Contains("X-Test") &&
+                message.Content.Headers.Contains("Content-Type"), "valid request and content headers");
+        }
+
+        var server = new TcpListener(IPAddress.Loopback, 0);
+        server.Start();
+        try
+        {
+            using (var transport = new HttpClientTransport())
+            using (var options = new CompileOptions())
+            {
+                options.SetHttpTransport(transport.Send);
+                using (var program = Program.Compile(
+                    "import system; bool received=false; void Done(bool ok,string body){received=ok && body==\"ok\";}" +
+                    "export bool Check(string url,string value){AsyncRequest r=system.async_create();" +
+                    "r.add_header(\"X-Test\",value); r.get(5000,url,Done); return r.wait() && received;}",
+                    "headers.nc", true, options))
+                using (var instance = program.CreateInstance())
+                {
+                    var url = Scalar.String("http://" + server.LocalEndpoint + "/");
+                    var failed = instance.Call("Check", url, Scalar.String("a\nb"));
+                    Require(failed.Status == ExecutionStatus.Failed &&
+                        failed.Error.Contains("AsyncRequest.add_header: invalid HTTP header value") && !server.Pending(),
+                        "invalid HTTP header should fail before sending");
+                    var reply = Task.Run(() => {
+                        using (var peer = server.AcceptTcpClient())
+                        using (var stream = peer.GetStream())
+                        using (var reader = new StreamReader(stream, Encoding.ASCII))
+                        {
+                            peer.ReceiveTimeout = 5000;
+                            string line;
+                            bool found = false;
+                            while (!string.IsNullOrEmpty(line = reader.ReadLine()))
+                                if (line.Equals("X-Test: header", StringComparison.OrdinalIgnoreCase)) found = true;
+                            byte[] bytes = Encoding.ASCII.GetBytes("HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+                            stream.Write(bytes, 0, bytes.Length);
+                            return found;
+                        }
+                    });
+                    Require(instance.Call("Check", url, Scalar.String("header")).RequireCompleted().AsBool() &&
+                        reply.Wait(5000) && reply.Result, "managed HTTP header round trip");
+                }
+            }
+        }
+        finally { server.Stop(); }
     }
 
     private static void CheckHttpStatus()
@@ -544,6 +611,7 @@ internal static class ManagedSmoke
             catch (InvalidOperationException error) { rejected = error.Message.Contains("reject.nc:1:"); }
             Require(rejected, "typed frontend rejection and diagnostics");
             CheckCompileText();
+            CheckHttpHeaders();
             CheckHttpStatus();
             CheckPreparedGlobals();
             CheckLimitedRun();
