@@ -22,6 +22,17 @@ jobs:
           if (-not $installPath) { throw "Visual Studio MSBuild was not found." }
           & "$installPath\MSBuild\Current\Bin\amd64\MSBuild.exe" NeoCore.sln /m /p:Configuration=Release /p:Platform=x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Compile the public host header in supported MSVC language modes
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -SkipAutomaticLocation
+          '#include "NeoCoreHost.h"' | Set-Content "$env:RUNNER_TEMP/host.cpp" -Encoding ascii
+          foreach ($mode in 'c++14', 'c++17', 'c++20') {
+            cl /nologo /Zs /sdl /EHsc /utf-8 "/std:$mode" /INeoSource "$env:RUNNER_TEMP/host.cpp"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Run console samples and diagnostics
         shell: pwsh
         run: |

@@ -107,7 +107,7 @@ private:
         std::shared_ptr<Lookup> declared = std::make_shared<Lookup>();
         Lookup& Edit()
         {
-            if (!declared.unique()) declared = std::make_shared<Lookup>(*declared);
+            if (declared.use_count() != 1) declared = std::make_shared<Lookup>(*declared);
             return *declared;
         }
     };
