@@ -67,7 +67,7 @@ struct AllocBase
 struct CycleAllocBase : AllocBase
 {
 	int _globalOwners = 0;
-	// 전역에서 실제로 읽은 경로만 표시한다. 부모 주소나 추가 참조를 보관하지 않는다.
+	// 전역에서 읽거나 필드 대입으로 확인한 경로만 표시한다. 부모 주소나 추가 참조를 보관하지 않는다.
 	std::uint32_t _globalPathSlot = 0;
 
 	void ResetGlobalOwners()

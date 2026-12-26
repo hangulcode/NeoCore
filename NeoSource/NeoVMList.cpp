@@ -123,11 +123,15 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 		CopyPlain(idx, pValue);
 		return true;
 	}
-	if (pValue.IsContainerType()) MarkContainerChild();
 	ValueRef item = At(idx);
-	if (item.IsContainerType() && item->_int != pValue->_int)
-		_pVM->DetachGlobalChild(*this, item.Data(), PolicyOfType(item.DeclaredType()));
+	const auto policy = _layout.record ? PolicyOfType(item.DeclaredType()) : _layout.elementPolicy;
+	if (policy < StoragePolicy::Map) { _pVM->Move(item, pValue); return true; }
+	if (pValue.IsContainerType()) MarkContainerChild();
+	const unsigned field = GlobalField(item.Data());
+	if (item->_int && item->_int != pValue->_int)
+		_pVM->DetachGlobalChild(*this, item.Data(), policy, field);
 	_pVM->Move(item, pValue);
+	_pVM->ObserveStoredChild(*this, item.Data(), policy, field);
 	return true;
 }
 bool ListInfo::Insert(int idx, ValueRef pValue)
@@ -184,7 +188,10 @@ bool ListInfo::InsertLast(ValueRef pValue)
 	else
 	{
 		if (pValue.IsContainerType()) MarkContainerChild();
-		_pVM->Move(At(_itemCount++), pValue);
+		const auto item = At(_itemCount++);
+		_pVM->Move(item, pValue);
+		if (_layout.elementPolicy == StoragePolicy::List)
+			_pVM->ObserveStoredChild(*this, item.Data(), _layout.elementPolicy);
 	}
 	++_mutationVersion;
 	return true;

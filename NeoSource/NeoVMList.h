@@ -57,6 +57,13 @@ struct ListInfo : CycleAllocBase
 	bool FixedSize() const { return IsCell() || _layout.role == ListRole::Record; }
 	// 가변 길이 목록의 폭이다. 구조체는 InitRecord에서 전체 슬롯 수를 사용한다.
 	int Stride() const { return _layout.direct ? 1 : 2; }
+	// 저장소의 물리 위치를 사용하므로 벡터가 앞에 있어도 읽기와 쓰기가 같은 필드를 가리킨다.
+	unsigned GlobalField(const VarInfo* slot) const
+	{
+		if (!_layout.record) return 0;
+		const auto offset = slot - _Bucket;
+		return offset >= 0 && offset < CycleFlags::MaxField ? static_cast<unsigned>(offset + 1) : 0;
+	}
 	VarInfo* DataAt(int i) const
 	{
 		if (_layout.direct) return _Bucket + i;

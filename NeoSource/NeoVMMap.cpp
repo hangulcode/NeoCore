@@ -368,6 +368,8 @@ bool MapInfo::Insert(ValueRef pKey, ValueRef pValue)
 	if (pValue.IsContainerType()) MarkContainerChild();
 	if (dest->_int && dest->_int != pValue->_int) _pVM->DetachGlobalChild(*this, dest.Data(), _layout.valuePolicy);
 	_pVM->Move(dest, pValue);
+	if (_layout.valuePolicy == StoragePolicy::List)
+		_pVM->ObserveStoredChild(*this, dest.Data(), _layout.valuePolicy);
 	return true;
 }
 

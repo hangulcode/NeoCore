@@ -1449,7 +1449,16 @@ static NEOS_FORCEINLINE ClosureInfo* CallableClosure(const VarInfo* slot)
 	return slot->_int != 0 && (slot->_int & 1) == 0 ? slot->_closure : nullptr;
 }
 
-inline CycleAllocBase* CycleTarget(const VarInfo* slot, StoragePolicy policy)
+// 객체별로 다른 위치의 수집 상태를 값의 저장 정책으로 한 번만 찾는다.
+struct CycleChild
+{
+	CycleAllocBase* object;
+	CycleFlags* flags;
+	template<class T> CycleChild(T* p) : object(p), flags(p ? &p->_cycleState : nullptr) {}
+	CycleChild() : object(nullptr), flags(nullptr) {}
+};
+
+inline CycleChild StoredCycleChild(const VarInfo* slot, StoragePolicy policy)
 {
 	switch (policy)
 	{
@@ -1458,8 +1467,13 @@ inline CycleAllocBase* CycleTarget(const VarInfo* slot, StoragePolicy policy)
 	case StoragePolicy::Coroutine: return slot->_cor;
 	case StoragePolicy::Async:     return slot->_async;
 	case StoragePolicy::Callable:  return CallableClosure(slot);
-	default: return nullptr;
+	default: return CycleChild();
 	}
+}
+
+inline CycleAllocBase* CycleTarget(const VarInfo* slot, StoragePolicy policy)
+{
+	return StoredCycleChild(slot, policy).object;
 }
 
 class CNeoVM final
@@ -1556,7 +1570,7 @@ private:
 			(_globalPaths[object._globalPathSlot - 1].verified == _pathRevision ||
 			 ValidateGlobalPath(object._globalPathSlot)));
 	}
-	void LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child);
+	void LinkGlobalChild(CycleAllocBase& parent, CycleChild child, unsigned field);
 	void ForgetGlobalPath(CycleAllocBase& object);
 	void TrimGlobalPaths();
 	template<class T> bool NeedsCycleScan(const T* object) const
@@ -1733,26 +1747,48 @@ public:
 
 	SetInfo* SetAlloc(VAR_TYPE element);
 	void FreeSet(SetInfo* tbl);
-	// 전역에 저장할 때 자식을 순회하지 않고 실제로 읽은 경로만 기록한다.
-	void ObserveGlobalChild(CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy)
+	// 구조체의 필드만 위치가 고정된다. 일반 목록과 맵은 이동할 수 있으므로 부모까지만 기억한다.
+	bool RecordedParent(const CycleAllocBase& parent, const CycleAllocBase& child) const
+	{
+		if (!parent._globalPathSlot || !child._globalPathSlot) return false;
+		const auto& path = _globalPaths[child._globalPathSlot - 1];
+		return path.parent == parent._globalPathSlot &&
+			path.parentGeneration == _globalPaths[path.parent - 1].generation;
+	}
+	void ObserveGlobalChild(CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy, unsigned field = 0)
 	{
 		if (policy < StoragePolicy::Map || (!parent._globalOwners && !parent._globalPathSlot)) return;
-		CycleAllocBase* child = CycleTarget(slot, policy);
-		if (!child || child == &parent) return;
-		// 순환 불가능한 자식은 경로 표 조회와 등록 함수 호출을 모두 건너뛴다.
+		const auto child = StoredCycleChild(slot, policy);
+		if (!child.object || child.object == &parent) return;
 		if (policy == StoragePolicy::List && slot->_lst->_layout.acyclic) return;
 		if (policy == StoragePolicy::Map && slot->_tbl->_layout.acyclic) return;
-		if (!HasGlobalPath(*child)) LinkGlobalChild(parent, *child);
+		if (!HasGlobalPath(*child.object))
+			LinkGlobalChild(parent, child, field);
+		else if (field && !child.object->_globalOwners)
+		{
+			// 교환 도중 두 필드에 같은 객체가 잠시 들어간다. 새 필드를 기록해야
+			// 이전 필드를 덮어써도 새 경로가 유지된다.
+			if (RecordedParent(parent, *child.object)) child.flags->_globalParentField = field;
+			else if (parent._globalOwners || !_globalPaths[child.object->_globalPathSlot - 1].wasParent)
+				LinkGlobalChild(parent, child, field);
+		}
 	}
-	void DetachGlobalChild(const CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy)
+	void DetachGlobalChild(const CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy, unsigned field = 0)
 	{
 		if (!parent._globalPathSlot || policy < StoragePolicy::Map) return;
-		CycleAllocBase* child = CycleTarget(slot, policy);
-		if (!child || !child->_globalPathSlot) return;
-		const auto& path = _globalPaths[child->_globalPathSlot - 1];
-		if (path.parent == parent._globalPathSlot &&
-			path.parentGeneration == _globalPaths[path.parent - 1].generation)
-			ForgetGlobalPath(*child);
+		const auto child = StoredCycleChild(slot, policy);
+		if (!child.object || !RecordedParent(parent, *child.object)) return;
+		if (field && child.flags->_globalParentField && child.flags->_globalParentField != field) return;
+		ForgetGlobalPath(*child.object);
+	}
+	void ObserveRecordFields(ListInfo& record, CycleAllocBase* container = nullptr);
+	void ObserveStoredChild(CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy, unsigned field = 0)
+	{
+		if ((!parent._globalOwners && !parent._globalPathSlot) || !slot->_int) return;
+		if (field) ObserveGlobalChild(parent, slot, policy, field);
+		if (policy != StoragePolicy::List || !slot->_lst->_layout.record || slot->_lst->_layout.acyclic) return;
+		if (field && !HasGlobalPath(*slot->_lst)) return;
+		ObserveRecordFields(*slot->_lst, field ? nullptr : &parent);
 	}
 	void GlobalOwnerChanged(CycleAllocBase& object)
 	{

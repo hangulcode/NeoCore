@@ -1708,6 +1708,66 @@ void NestedGlobalOwners()
     }
 }
 
+// 교환 뒤 다시 읽으면 경로가 복구되어 결함을 숨긴다. 수집이 끝난 다음에만 결과를 읽는다.
+void GlobalBufferExchange()
+{
+    const char* source = R"NC(
+        struct Unit { int id; list<Unit> kids; };
+        struct Game { Vector3 origin; list<Unit> cur; list<Unit> next; map<int,list<Unit>> left; map<int,list<Unit>> right; };
+        list<Unit> Rows(int id) {
+            list<Unit> rows = [];
+            for (int i in 0,1024) rows.append(Unit(id+i,null));
+            return rows;
+        }
+        Game g = Game(Vector3(1,2,3),Rows(1),Rows(2),{1:Rows(3)},{1:Rows(4)});
+        struct Box { list<Unit> rows; };
+        Box a = Box(Rows(5));
+        Box b = Box(Rows(6));
+        list<Box> boxes = [Box(Rows(7))];
+        map<int,Box> byId = {1:Box(Rows(8))};
+        export void Swap() {
+            list<Unit> t = g.cur; g.cur = g.next; g.next = t;
+            map<int,list<Unit>> m = g.left; g.left = g.right; g.right = m;
+        }
+        export void SwapRecords() {
+            Box t = a; a = b; b = t;
+            Box u = boxes[0]; boxes[0] = byId[1]; byId[1] = u;
+        }
+        export int Read() { return g.cur[0].id*1000 + g.next[0].id*100 + g.left[1][0].id*10 + g.right[1][0].id; }
+        export int ReadRecords() { return a.rows[0].id*1000 + b.rows[0].id*100 + boxes[0].rows[0].id*10 + byId[1].rows[0].id; }
+    )NC";
+    for (bool image : {false,true}) {
+        NeoCore::Error error;
+        std::vector<std::uint8_t> bytes;
+        if (image && !NeoCore::Program::CompileImage(source, bytes, error)) Check(false, error.message.c_str());
+        auto program = image ? NeoCore::Program::LoadImage(bytes, error) : NeoCore::Program::Compile(source, error);
+        Check(!!program, error.message.c_str());
+        Check(program->Run().ok(), "initialize global buffers");
+        program->CollectGarbage(true);
+        const auto before = program->GetCollectionStats();
+        for (int i = 0; i < 5; ++i) {
+            Check(program->Call("Swap").ok(), "exchange global list and map fields");
+            program->CollectGarbageForFrame();
+            const auto after = program->GetCollectionStats();
+            Check(!after.HasPendingWork() && after.objects == before.objects && after.slots == before.slots,
+                "swapped buffers must keep their new paths without another read");
+        }
+        const auto result = program->Call("Read");
+        Check(result.ok() && result.value.asInt() == 2143, "preserve the exchanged buffers");
+        program->CollectGarbage(true);
+        const auto start = program->GetCollectionStats();
+        for (int i = 0; i < 3; ++i) {
+            Check(program->Call("SwapRecords").ok(), "move copied records between owners");
+            program->CollectGarbageForFrame();
+            const auto end = program->GetCollectionStats();
+            Check(!end.HasPendingWork() && end.objects == start.objects && end.slots == start.slots,
+                "copied records must keep the paths of their immediate buffers");
+        }
+        const auto rows = program->Call("ReadRecords");
+        Check(rows.ok() && rows.value.asInt() == 6587, "preserve the exchanged records");
+    }
+}
+
 // 전역에서 큰 목록을 읽은 뒤 다른 간선을 끊어도 이미 확인한 경로는 살아 있다.
 // 재조회로 흔적을 되살리지 않도록 매 프레임의 마지막 연산을 변경으로 둔다.
 void UnrelatedGlobalChanges()
@@ -1803,6 +1863,18 @@ void SkipAcyclicGlobalPaths()
     vm.ObserveGlobalChild(*root._lst, std::addressof(map), StoragePolicy::Map);
     Check(!root._lst->_globalPathSlot && !list._lst->_globalPathSlot && !map._tbl->_globalPathSlot,
         "acyclic reads require no path table");
+
+    // 참조 필드가 모두 비어 있으면 행 수에 비례해 경로 표가 커지지 않아야 한다.
+    auto fields = std::make_shared<RecordLayout>();
+    fields->fields = {VAR_LIST};
+    fields->cells = 1;
+    fields->owned = fields->cycleFields = {0};
+    BoundaryValue row(VAR_LIST);
+    row._lst = vm.ListAlloc(1, ListLayout(fields));
+    ++row._lst->_refCount;
+    Check(root._lst->InsertLast(&row) && !root._lst->_globalPathSlot && !row._lst->_globalPathSlot,
+        "storing a row with only null references requires no path table");
+    vm.Var_Release(&row);
     root._lst->_globalOwners = 0;
     vm.Var_Release(&list);
     vm.Var_Release(&map);
@@ -1968,8 +2040,8 @@ void GlobalPathReuse()
 void DetachGlobalChildren()
 {
     const char* source = R"NC(
-        struct Box { list<fn()->int> values; };
-        Box box = Box(null);
+        struct Box { list<fn()->int> values; list<fn()->int> other; };
+        Box box = Box(null, null);
         map<int,list<fn()->int>> table = {};
         export list<list<fn()->int>> items = [];
         list<fn()->int> Cycle() {
@@ -1982,6 +2054,12 @@ void DetachGlobalChildren()
         export int List() { items.append(Cycle()); return items[0][0](); }
         export void BuildForHost() { items.append(Cycle()); }
         export void ClearField() { box.values = null; }
+        export void Transfer() {
+            box.other = box.values;
+            box.values = null;
+            box.other = box.other;
+        }
+        export void ClearOther() { box.other = null; }
         export void ReplaceMapItem() { table[1] = null; }
         export void RemoveKey() { table.remove(1); }
         export void ClearMap() { table.clear(); }
@@ -1992,7 +2070,7 @@ void DetachGlobalChildren()
         export void DropList() { items = null; }
     )NC";
     const struct { const char* setup; const char* drop; } cases[] = {
-        {"Field","ClearField"}, {"Map","ReplaceMapItem"}, {"Map","RemoveKey"}, {"Map","ClearMap"},
+        {"Field","ClearField"}, {"Field","Transfer"}, {"Map","ReplaceMapItem"}, {"Map","RemoveKey"}, {"Map","ClearMap"},
         {"Map","ReplaceMap"}, {"List","ReplaceListItem"}, {"List","RemoveItem"}, {"List","Resize"},
         {"List","DropList"}, {"List","Host"}, {"List","Reset"}, {"List","Destroy"}
     };
@@ -2009,7 +2087,13 @@ void DetachGlobalChildren()
             Check(value.ok() && value.value.asInt() == 1, test.setup);
             program->CollectGarbage(true);
             Check(program->GetObjectStats().closures.Outstanding() == base + 1, "nested cycle stays live");
-            if (!std::strcmp(test.drop,"Host"))
+            if (!std::strcmp(test.drop,"Transfer")) {
+                Check(a->Call("Transfer").ok(), "transfer a cycle to another field");
+                program->CollectGarbage(true);
+                Check(program->GetObjectStats().closures.Outstanding() == base + 1, "new field keeps its cycle");
+                Check(a->Call("ClearOther").ok(), "remove the last recorded field");
+            }
+            else if (!std::strcmp(test.drop,"Host"))
                 Check(a->WriteGlobal("items", NeoCore::Scalar::Null()).ok(), "host release");
             else if (!std::strcmp(test.drop,"Reset")) Check(a->Reset(error), "reset nested owners");
             else if (!std::strcmp(test.drop,"Destroy")) a.reset();
@@ -2680,6 +2764,7 @@ int main()
     AcyclicCollections();
     DirectGlobalOwners();
     NestedGlobalOwners();
+    GlobalBufferExchange();
     UnrelatedGlobalChanges();
     GlobalPathReuse();
     GlobalLeafEdits();

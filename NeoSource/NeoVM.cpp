@@ -1348,9 +1348,35 @@ bool CNeoVM::ValidateGlobalPath(std::uint32_t slot) const
 	return true;
 }
 
-void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child)
+// 구조체를 통째로 대입하면 필드 쓰기 명령은 복사본이 전역에 연결되기 전에 끝난다.
+// 고정 배치의 참조 필드만 확인한다. 목록 원소, 맵 항목, 중첩 구조체로 내려가지 않는다.
+void CNeoVM::ObserveRecordFields(ListInfo& record, CycleAllocBase* container)
 {
-	// 경로가 없는 자식만 들어오므로 역방향 읽기도 경로 표에 순환을 만들지 않는다.
+	for (int index : record._layout.record->cycleFields)
+	{
+		const auto item = record.At(index);
+		if (!item->_int) continue;
+		// 목록이나 맵의 행은 실제로 이어 줄 자식이 있을 때만 경로 슬롯을 배정한다.
+		// 모든 참조 필드가 null인 행 수만큼 경로 표가 커지는 것을 막는다.
+		if (container)
+		{
+			if (container == &record) return;
+			if (!HasGlobalPath(record))
+			{
+				LinkGlobalChild(*container, &record, 0);
+				if (!HasGlobalPath(record)) return;
+			}
+			container = nullptr;
+		}
+		ObserveGlobalChild(record, item.Data(), PolicyOfType(item.DeclaredType()), record.GlobalField(item.Data()));
+	}
+}
+
+void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleChild target, unsigned field)
+{
+	// 유효한 경로를 다른 부모로 옮기는 경우는 새 부모가 직접 전역이거나 자식이
+	// 말단일 때로 제한한다. 두 경우 모두 새 부모가 자식 아래에 있을 수 없다.
+	auto& child = *target.object;
 	if (!HasGlobalPath(parent) || !EnsureGlobalPathSlot(parent) || !EnsureGlobalPathSlot(child)) return;
 	auto& path = _globalPaths[child._globalPathSlot - 1];
 	path.parent = parent._globalPathSlot;
@@ -1358,6 +1384,7 @@ void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child)
 	source.wasParent = 1;
 	path.parentGeneration = source.generation;
 	path.verified = _pathRevision;
+	target.flags->_globalParentField = field;
 }
 
 void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)

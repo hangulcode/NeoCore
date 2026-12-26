@@ -932,7 +932,12 @@ void CNeoVMWorker::AdjustGlobalOwner(const VarInfo* slot, StoragePolicy policy, 
 	CycleAllocBase* owner = CycleTarget(slot, policy);
 	if (!owner) return;
 	owner->_globalOwners += delta;
-	if (owner->_globalOwners == (delta > 0 ? 1 : 0)) GetVM()->GlobalOwnerChanged(*owner);
+	if (owner->_globalOwners == (delta > 0 ? 1 : 0))
+	{
+		GetVM()->GlobalOwnerChanged(*owner);
+		if (delta > 0 && policy == StoragePolicy::List && slot->_lst->_layout.record && !slot->_lst->_layout.acyclic)
+			GetVM()->ObserveRecordFields(*slot->_lst);
+	}
 	assert(owner->_globalOwners >= 0 && owner->_globalOwners <= owner->_refCount);
 }
 

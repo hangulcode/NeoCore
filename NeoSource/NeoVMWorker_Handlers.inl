@@ -408,12 +408,12 @@ NEOS_FORCEINLINE void AccessOwnedSlot(ListInfo* list, VarInfo* item, VarInfo* va
 {
     if (Write)
     {
-        if (policy >= StoragePolicy::Map)
-        {
-            if (item->_int && item->_int != value->_int) GetVM()->DetachGlobalChild(*list, item, policy);
-            list->MarkContainerChild();
-        }
+        if (policy < StoragePolicy::Map) { CopyByPolicy(item, value, policy); return; }
+        const unsigned field = list->GlobalField(item);
+        if (item->_int && item->_int != value->_int) GetVM()->DetachGlobalChild(*list, item, policy, field);
+        list->MarkContainerChild();
         CopyByPolicy(item, value, policy);
+        GetVM()->ObserveStoredChild(*list, item, policy, field);
     }
     else ReadChild(*list, value, item, policy);
 }

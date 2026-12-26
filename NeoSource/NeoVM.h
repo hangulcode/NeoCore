@@ -190,27 +190,35 @@ enum class NeoArrayElementType : u8
 	Float32,
 };
 
+// 두 플래그가 쓰던 2바이트에 전역 경로가 가리키는 구조체 필드 위치도 함께 둔다.
+// 0은 위치를 모르는 경로다. 구조체의 물리 슬롯 번호에 1을 더해 첫 필드와 구분한다.
+struct CycleFlags
+{
+	std::uint16_t _destroying : 1;
+	std::uint16_t _mayContainContainerChild : 1;
+	enum : unsigned { FieldBits = 14, MaxField = (1u << FieldBits) - 1 };
+	std::uint16_t _globalParentField : FieldBits;
+	bool _cycleCollecting;
+	u8 _cycleColor;
+	union { int _cycleScratchRefCount; VAR_TYPE _destroyNextType; };
+};
+static_assert(sizeof(CycleFlags) == 8, "cycle flags must fit the existing storage");
+
 // 순환 수집 후보의 intrusive FIFO 링크와 수명 상태. 후보 큐에 없을 때는
 // _cyclePrev == owner 를 유지해 별도 queued 플래그 없이 중복 등록을 막는다.
 template<typename T>
-struct CycleState
+struct CycleState : CycleFlags
 {
 	// 후보에서 분리된 객체는 같은 공간에 파괴 스택의 다음 객체를 보관한다.
 	union { T* _cycleNext; void* _destroyNext; };
 	T* _cyclePrev;
-	bool _destroying;
-	bool _cycleCollecting;
-	bool _mayContainContainerChild;
-	// 순환 수집 중에만 쓰는 임시 상태다. x64에서는 기존 bool 뒤의 padding을
-	// 사용하므로 CycleState 크기는 24B 그대로다.
-	u8   _cycleColor;
-	union { int _cycleScratchRefCount; VAR_TYPE _destroyNextType; };
 
 	NEOS_FORCEINLINE void Init(T* owner)
 	{
 		_cycleNext = nullptr;
 		_cyclePrev = owner;
 		_destroying = false;
+		_globalParentField = 0;
 		_cycleCollecting = false;
 		_mayContainContainerChild = false;
 		_cycleColor = 0;
@@ -221,6 +229,8 @@ struct CycleState
 		return _cyclePrev != owner;
 	}
 };
+
+static_assert(sizeof(CycleState<ListInfo>) == 2 * sizeof(void*) + 8, "cycle state must not grow");
 
 // 네이티브 객체의 메서드와 사용자 데이터. MapInfo와 의도적으로
 // 분리되어 일반 map/set 탐색과 네이티브 객체가 서로의 메모리 비용을 만들지 않는다.

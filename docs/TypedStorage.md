@@ -473,8 +473,22 @@ already broke every recorded path through this slot. Retiring it still
 clears the parent flag and advances the slot generation, even when the
 check revision stays the same. When the check revision wraps, the VM
 clears cached results and preserves the links.
-Only a child without a valid path can acquire a new parent, so reads
-through cycles cannot create loops in the table.
+
+Reads only link children without a valid path. A write to a fixed record
+field can move a link to another field of the same parent. The VM checks
+the parent slot and generation before comparing fields. Overwriting a
+different field that still holds the same child preserves the recorded
+link. A write can move a valid link to another parent only if the new
+parent is a direct global or the child has never served as a parent in
+this generation. Both cases prevent loops in the path table. A child
+with its own direct global owner stays a root.
+
+Two flags in `CycleState` share a 16-bit word with a 14-bit field code.
+The code is the physical slot offset plus one, so wide fields are
+accounted for. Zero means the location is unknown, as for a movable list
+element or map entry. Removing an unknown location conservatively drops
+a matching parent link. Recording fields leaves the object size and
+entry size unchanged. Writes can establish more entries than reads alone.
 
 Removing a child cannot invalidate its own ancestors. If the recorded
 parent still has the same generation and its path was verified in the

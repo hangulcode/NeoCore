@@ -274,9 +274,31 @@ rows, even if a row can hold a callback. A local alias or function argument
 can carry the same list. Further reads, including `foreach` over
 `root.kids`, can extend the path to deeper children.
 
-This check is lazy. Storing a large collection in a global does not scan
-its contents. An unread child can still be visited. A known live object is
-skipped as a candidate or a previously unseen child. Its outgoing references
+A write to a record with a known path to a global can establish a path
+through the destination field. Consider a game that swaps two buffers
+at the end of each frame.
+
+```c
+list<Unit> saved = game.current;
+game.current = game.next;
+game.next = saved;
+```
+
+The first write leaves both fields pointing to the same list. The VM
+remembers that list through `current`. Overwriting `next` then leaves
+the new path intact and records the saved list through `next`. The frame
+collector can skip both lists without the script reading either field
+again. Clearing the last link still allows the collector to reclaim a
+detached cycle.
+
+When a whole record enters a global, a reachable record field, a list
+or a map with a known global path, the VM checks the record's immediate
+reference fields that may participate in cycles. It does not descend into
+nested records or scan collection contents. Inserting a row with only null
+references into a list or map requires no path entry for that row.
+
+An unread child can still be visited. A known live object is skipped as
+a candidate or a previously unseen child. Its outgoing references
 still keep its children alive. Previously visited edges in a paused traversal
 retain their normal accounting.
 
