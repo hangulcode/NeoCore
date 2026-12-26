@@ -6,7 +6,7 @@ namespace NeoCore.Unity
     internal static partial class Native
     {
         internal static void CheckVersion()
-        { if(NcGetAbiVersion()!=9) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
+        { if(NcGetAbiVersion()!=10) throw new InvalidOperationException("NeoCore native plugin ABI does not match this managed package"); }
         [StructLayout(LayoutKind.Sequential)] internal struct Field { internal IntPtr Name; internal uint Length; internal uint Type; }
         [DllImport(Library, CallingConvention = Convention)] internal static extern uint NcGetAbiVersion();
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcFindFunction(IntPtr program, byte[] name, uint length);
@@ -100,6 +100,7 @@ namespace NeoCore.Unity
         [DllImport(Library, CallingConvention = Convention)] internal static extern void NcBytesDestroy(IntPtr bytes);
         [DllImport(Library, CallingConvention = Convention)] internal static extern IntPtr NcOptionsCreate();
         [DllImport(Library, CallingConvention = Convention)] internal static extern void NcOptionsDestroy(IntPtr options);
+        [DllImport(Library, CallingConvention = Convention)] internal static extern int NcOptionsExportSchema(IntPtr options, byte[] path, uint pathLength);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int NcOptionsSetResolver(IntPtr options, ObjectResolverCallback resolver, IntPtr userData, ReleaseCallback release);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int NcOptionsSetModuleLoader(IntPtr options, ModuleLoaderCallback loader, IntPtr userData, ReleaseCallback release);
         [DllImport(Library, CallingConvention = Convention)] internal static extern int NcOptionsSetHttpTransport(IntPtr options, HttpTransportCallback transport, IntPtr userData, ReleaseCallback release);

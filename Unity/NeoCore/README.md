@@ -4,7 +4,10 @@
 independent-instance runtime to C and C#. It uses opaque owned handles and an
 ABI version handshake. The backend remains C++11; the consumer header is C99.
 
-C ABI 9 adds `NcHttpCompleteWithStatus`. Pass the transfer flag and HTTP
+C ABI 10 adds [`NcOptionsExportSchema`](#export-a-host-schema). The managed
+package checks for ABI 10 when loading the plugin.
+
+C ABI 9 introduced `NcHttpCompleteWithStatus`. Pass the transfer flag and HTTP
 response code separately. The existing `NcHttpComplete` supplies zero when
 a transport has no code. Rebuild the native plugin and managed package together.
 See [HTTP status in scripts](../../docs/API.md#http-and-asynchronous-requests).
@@ -105,6 +108,27 @@ cleanup:
     return status;
 }
 ```
+
+## Export a host schema
+
+After registering the host on `NcOptions* options`, pass a UTF-8 path and
+its byte length, excluding the terminating NUL. Use an existing directory.
+
+```c
+const char path[] = "host.json";
+if (!NcOptionsExportSchema(options, path, (uint32_t)(sizeof(path) - 1))) {
+    uint32_t length = 0;
+    const char* message = NcOptionsError(options, &length);
+    fprintf(stderr, "%.*s\n", (int)length, message);
+}
+```
+
+A nonzero return means the file was written. The options remain usable.
+The [schema](../../docs/HeadlessHost.md#export-the-registered-interface)
+contains declarations and compile defines. Export does not invoke callbacks
+or save object IDs. Set `neoCore.hostSchema` in VS Code to `"host.json"` or
+run `neocore --host host.json --check actor.nc`. Repeat the export after
+changing registrations and restart the language server.
 
 ## Ownership and static contracts
 

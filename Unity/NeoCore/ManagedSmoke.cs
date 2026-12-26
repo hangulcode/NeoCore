@@ -41,6 +41,46 @@ internal static class ManagedSmoke
         throw new InvalidOperationException("expected rejection with " + message);
     }
 
+    private static void CheckSchemaExport()
+    {
+        string path = Path.Combine(Path.GetTempPath(), "neo \uD638\uC2A4\uD2B8-" + Guid.NewGuid().ToString("N") + ".json");
+        var options = new CompileOptions();
+        try
+        {
+            using (options)
+            {
+                int calls = 0;
+                var actor = options.Object("Actor");
+                options.SetResolver((type, id) => { ++calls; return id == 987654321; });
+                options.Global("GameObject", actor, 987654321);
+                options.Property(actor, "Position", ScriptTypes.Vector3, call =>
+                {
+                    ++calls;
+                    call.Return(Scalar.Vector3(3, 4, 5));
+                });
+                options.DefineInt("LEVEL", 42);
+                ExpectInputError<ArgumentNullException>(() => options.ExportSchema(null), "path");
+                ExpectInputError<ArgumentException>(() => options.ExportSchema("\uD800"), "UTF-16");
+                ExpectInputError<ArgumentException>(() => options.ExportSchema(path + "\0extra"), "NUL");
+                Require(!File.Exists(path), "invalid path must not create a file");
+                ExpectInputError<InvalidOperationException>(() => options.ExportSchema(Path.Combine(path, "missing.json")),
+                    "cannot write text file");
+                options.ExportSchema(path);
+                string json = File.ReadAllText(path);
+                Require(json.Contains("NeoCore.HostSchema") && json.Contains("GameObject") && json.Contains("Position") &&
+                    json.Contains("LEVEL") && !json.Contains("987654321") && calls == 0, "export declarations without callbacks or object IDs");
+                options.DefineInt("BONUS", 1);
+                options.ExportSchema(path);
+                Require(File.ReadAllText(path).Contains("BONUS") && calls == 0, "refresh schema after registration");
+                using (var program = Program.Compile("export float Get(){return GameObject.Position.x + LEVEL + BONUS;}", "actor.nc", true, options))
+                using (var instance = program.CreateInstance())
+                    Require(instance.Call("Get").RequireCompleted().AsFloat() == 46 && calls > 0, "live bindings after export");
+            }
+            ExpectInputError<ObjectDisposedException>(() => options.ExportSchema(path), nameof(CompileOptions));
+        }
+        finally { File.Delete(path); }
+    }
+
     private static void CheckExitedOwner()
     {
         long before = Resources.AllocationStat(2);
@@ -667,6 +707,7 @@ internal static class ManagedSmoke
             catch (InvalidOperationException error) { rejected = error.Message.Contains("reject.nc:1:"); }
             Require(rejected, "typed frontend rejection and diagnostics");
             CheckCompileText();
+            CheckSchemaExport();
             CheckHttpHeaders();
             CheckHttpStatus();
             CheckPreparedGlobals();

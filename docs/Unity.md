@@ -144,6 +144,58 @@ complete `RunLimited` first. A new call during suspension fails without
 being queued. When a first call itself suspends in top-level code, `Resume`
 starts the retained function after that code completes. Do not retry it.
 
+## Export a host schema for VS Code
+
+A script can use `GameObject.Position` when your project registers the global
+`GameObject` and its `Position` property. VS Code runs its own compiler process.
+Export those same registrations so the editor can check the script and offer
+member completion before entering Play Mode.
+
+Call `options.ExportSchema(path)` after registering the host types, globals,
+members and compile defines, while the `CompileOptions` object is still alive.
+For example, put this method in an editor class under `Assets/Editor` and replace
+`CreateProjectOptions()` with the registration function used by your project.
+
+```csharp
+[UnityEditor.MenuItem("Tools/NeoCore/Export host schema")]
+static void ExportHostSchema()
+{
+    using (var options = CreateProjectOptions())
+    {
+        string root = System.IO.Path.GetDirectoryName(UnityEngine.Application.dataPath);
+        options.ExportSchema(System.IO.Path.Combine(root, "host.json"));
+    }
+}
+```
+
+With the Unity project root open in VS Code, add this setting to
+`.vscode/settings.json`.
+
+```json
+{
+    "neoCore.hostSchema": "host.json"
+}
+```
+
+The same file works in a build check run from the project root.
+
+```sh
+neocore --host host.json --check Assets/Scripts/actor.nc
+```
+
+Export again when registrations or compile defines change. If the file path
+stays the same, run **NeoCore: Restart Language Server** and start a new
+debug session. Export is explicit and does no work during normal execution.
+The directory must exist. The writer validates the schema before opening
+the file and replaces the file on success. Invalid registrations and file
+errors raise `InvalidOperationException`.
+
+The file includes the values of compile defines. It excludes object IDs,
+resolvers and callback code. F5 and Ctrl+F5 use a separate process. To run
+a script that calls those members there, supply a
+[script implementation](HeadlessHost.md) in `neoCore.hostImplementation`.
+Unity continues to use the registered C# callbacks.
+
 ## Surface and setup
 
 The C++ [host schema](HostBindings.md#native-inheritance-and-script-targets)
@@ -152,7 +204,9 @@ and managed `CompileOptions.Object(name)` register root types only. Their
 signatures have no parent parameter. The C ABI version, schema JSON version,
 saved image container and backend bytecode are separate compatibility checks.
 
-C ABI 9 adds `NcHttpCompleteWithStatus`. The managed package requires version 9.
+The managed package requires **C ABI 10**, which adds `NcOptionsExportSchema`.
+Rebuild the native plugin for each target together with the managed package.
+C ABI 9 introduced `NcHttpCompleteWithStatus`.
 C ABI 8 introduced `NcRunLimited` for top-level execution. C hosts resume with
 `NcResumeBudget`. Rebuild the native plugin and managed package together.
 ABI 7 introduced `NcValueRetain` and changed `NcValueClone` to copy the outer

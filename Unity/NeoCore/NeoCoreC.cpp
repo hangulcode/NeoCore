@@ -1,6 +1,7 @@
 ﻿#include "NeoCoreC.h"
 #include "NeoCore.h"
 #include "NeoCoreHost.h"
+#include "NeoCoreHostSchemaIO.h"
 
 #include <exception>
 #include <memory>
@@ -735,6 +736,29 @@ const uint8_t* NcBytesData(const NcBytes* bytes, uint64_t* length)
 
 NcOptions* NcOptionsCreate(void) { try { return new NcOptions(); } catch (...) { return nullptr; } }
 void NcOptionsDestroy(NcOptions* options) { delete options; }
+
+int32_t NcOptionsExportSchema(NcOptions* options, const char* path, uint32_t pathLength)
+{
+    if (!options) return 0;
+    try
+    {
+        // 파일 API에서 경로가 잘려 다른 파일을 덮어쓰지 않도록 길이와 NUL을 먼저 검사한다.
+        if (!path || !pathLength || pathLength > INT32_MAX || std::memchr(path, 0, pathLength))
+        {
+            options->error = "schema path must be nonempty and contain no NUL";
+            return 0;
+        }
+        // 등록 중인 옵션은 그대로 둔다. 실제 객체 ID, 콜백과 리졸버는 내보내거나 호출하지 않는다.
+        NeoCore::HostSchemaDocument document;
+        document.schema = options->state.schema;
+        document.defines = options->state.defines;
+        return document.SaveFile(std::string(path, pathLength), options->error) ? 1 : 0;
+    }
+    catch (const std::exception& error) { options->error = error.what(); }
+    catch (...) { options->error = "host schema export failed"; }
+    return 0;
+}
+
 int32_t NcOptionsSetResolver(NcOptions* options, NcObjectResolver resolver, void* userData, NcRelease release)
 {
     try

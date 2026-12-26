@@ -42,6 +42,10 @@ when a launch configuration changes `cwd`.
 ```
 
 The [console host](../../docs/HeadlessHost.md) reads an exported schema.
+[Unity and C#](../../docs/Unity.md#export-a-host-schema-for-vs-code) can
+generate it with `CompileOptions.ExportSchema(path)`. C hosts use
+`NcOptionsExportSchema`. After replacing a schema at the same path, run
+**NeoCore: Restart Language Server** and start a new debug session.
 A script implementation can supply behavior for host members. With only
 a schema, the debugger can stop in the script and reports the name of
 any unimplemented member when it is called. The adapter runs a local

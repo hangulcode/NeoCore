@@ -45,7 +45,7 @@ typedef void (*NcHttpTransport)(void* userData, const NcHttpRequest* request, Nc
 
 enum NcStatus { NC_COMPLETED = 0, NC_SUSPENDED = 1, NC_FAILED = 2 };
 enum NcDefineKind { NC_DEFINE_IDENTIFIER=0, NC_DEFINE_INT=1, NC_DEFINE_FLOAT=2, NC_DEFINE_STRING=3, NC_DEFINE_BOOL=4, NC_DEFINE_NULL=5 };
-#define NEOCORE_C_ABI_VERSION 9
+#define NEOCORE_C_ABI_VERSION 10
 NC_API uint32_t NcGetAbiVersion(void);
 enum NcKind { NC_VOID = 0, NC_INT = 1, NC_FLOAT = 2, NC_BOOL = 3, NC_STRING = 4, NC_NULL = 5,
     NC_VECTOR2 = 6, NC_VECTOR3 = 7, NC_VECTOR4 = 8, NC_QUATERNION = 9, NC_OBJECT = 10,
@@ -166,6 +166,8 @@ NC_API const uint8_t* NcBytesData(const NcBytes* bytes, uint64_t* length);
 
 NC_API NcOptions* NcOptionsCreate(void);
 NC_API void NcOptionsDestroy(NcOptions* options);
+// 등록한 타입, 선언과 컴파일 상수를 UTF-8 경로에 저장한다. 실패 시 0을 반환하며 NcOptionsError로 원인을 읽는다.
+NC_API int32_t NcOptionsExportSchema(NcOptions* options, const char* path, uint32_t pathLength);
 NC_API int32_t NcOptionsDefine(NcOptions* options, const char* name, uint32_t nameLength, int32_t kind, const char* text, uint32_t textLength);
 NC_API int32_t NcOptionsSetResolver(NcOptions* options, NcObjectResolver resolver, void* userData, NcRelease release);
 NC_API int32_t NcOptionsSetModuleLoader(NcOptions* options, NcModuleLoader loader, void* userData, NcRelease release);

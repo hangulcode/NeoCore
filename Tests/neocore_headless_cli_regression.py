@@ -26,6 +26,28 @@ def run(*arguments):
     return subprocess.run([str(console), *map(str, arguments)], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
 
 
+def check_unity_schema(root, bridge):
+    schema = root / "actor.json"
+    result = subprocess.run([str(bridge), "--export-schema", schema.name], cwd=root,
+                            capture_output=True, text=True, timeout=20)
+    require(result.returncode == 0, "C schema export: " + result.stdout + result.stderr)
+    document = json.loads(schema.read_text(encoding="utf-8"))
+    require(document["format"] == "NeoCore.HostSchema" and
+            len(document["globals"]) == 1 and set(document["globals"][0]) == {"name", "type"} and
+            "987654321" not in json.dumps(document), "schema excludes runtime identity")
+    app = root / "actor.nc"
+    text = "Vector3 p = GameObject.Position;\nint level = LEVEL;\n"
+    app.write_text(text, encoding="utf-8")
+    result = run("--host", schema, "--check", app)
+    require(result.returncode == 0, "compile exported property and define: " + result.stderr)
+    require(not lsp(schema, app, text), "LSP understands exported globals and defines")
+    _, items = lsp(schema, app, "GameObject.", query=("completion", len("GameObject.")))
+    require("Position" in {item["label"] for item in items["items"]}, "exported property completion")
+    app.write_text("GameObject.Position = Vector3(1,2,3);", encoding="utf-8")
+    result = run("--host", schema, "--check", app)
+    require(result.returncode != 0 and "host property is read-only" in result.stderr, "preserve read-only access: " + result.stderr)
+
+
 def check_debug_host(root, schema):
     # 구현 파일과 진입 파일이 서로 다른 모듈이어도 실제 소스 이름으로 멈춰야 한다.
     shared = root / "shared"
@@ -297,6 +319,8 @@ print("HEADLESS_OK");
 
 with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     root = pathlib.Path(temporary)
+    if len(sys.argv) > 3:
+        check_unity_schema(root, pathlib.Path(sys.argv[3]).resolve())
     check_output_failure(root)
     schema = root / "host.json"
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)

@@ -8,7 +8,12 @@ per-instance execution model.
 
 ## Export the registered interface
 
-Include `NeoCoreHostSchemaIO.h` in the embedding host:
+All three host APIs write the same JSON format. Export once the host
+registrations and compile defines are complete.
+
+- In [Unity or C#](Unity.md#export-a-host-schema-for-vs-code), call `options.ExportSchema("host.json")`.
+- In [C](../Unity/NeoCore/README.md#export-a-host-schema), call `NcOptionsExportSchema(options, "host.json", 9)`.
+- In C++, include `NeoCoreHostSchemaIO.h` in the embedding host and use the following code.
 
 ```cpp
 NeoCore::HostSchemaDocument document;

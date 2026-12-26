@@ -196,8 +196,46 @@ static void boundaries(void)
     NcResultDestroy(result);
 }
 
+static int32_t unexpected_getter(void* user, NcHostCall* call)
+{
+    (void)user;
+    (void)call;
+    require(0, "schema export invoked a getter");
+    return 0;
+}
+
+static void export_schema(const char* path)
+{
+    NcOptions* options = NcOptionsCreate();
+    uint32_t length = 0, size = (uint32_t)strlen(path);
+    uint32_t actor = NcSchemaObject(options, "Actor", 5);
+    require(actor && NcSchemaGlobal(options, "GameObject", 10, actor, 987654321), "register actor");
+    require(NcSchemaProperty(options, actor, "Position", 8, NcTypeBuiltin(NC_VECTOR3),
+        unexpected_getter, NULL, NULL, NULL), "register position");
+    require(NcOptionsDefine(options, "LEVEL", 5, NC_DEFINE_INT, "42", 2), "register define");
+    require(!NcOptionsExportSchema(NULL, path, size), "reject missing options");
+    require(!NcOptionsExportSchema(options, NULL, 1), "reject missing path");
+    require(!NcOptionsExportSchema(options, path, 0), "reject empty path");
+    require(!NcOptionsExportSchema(options, path, size + 1), "reject NUL in path");
+    NcOptionsError(options, &length);
+    require(length != 0, "schema export error available");
+    require(NcOptionsExportSchema(options, path, size), "write schema");
+    NcOptionsError(options, &length);
+    require(length == 0, "successful export clears the previous error");
+    require(NcOptionsDefine(options, "LEVEL", 5, NC_DEFINE_INT, "43", 2), "register duplicate define");
+    require(!NcOptionsExportSchema(options, path, size), "reject invalid schema before overwriting");
+    NcOptionsError(options, &length);
+    require(length != 0, "schema validation error available");
+    NcOptionsDestroy(options);
+}
+
 int main(int argc, char** argv)
 {
+    if (argc == 3 && strcmp(argv[1], "--export-schema") == 0)
+    {
+        export_schema(argv[2]);
+        return 0;
+    }
     require(argc == 2, "usage: neocore_unity_c_smoke demo.nc");
     demo(argv[1]);
     boundaries();

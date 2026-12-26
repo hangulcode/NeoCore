@@ -79,6 +79,13 @@ namespace NeoCore.Unity
             try { transferred = action(GCHandle.ToIntPtr(root)); if (!transferred) throw Error(); }
             finally { if (!transferred) root.Free(); }
         }
+        public void ExportSchema(string path)
+        {
+            byte[] bytes = CompileText.Argument(path, nameof(path));
+            if (bytes.Length == 0 || path.IndexOf('\0') >= 0)
+                throw new ArgumentException("Schema path must be nonempty and contain no NUL", nameof(path));
+            if (Native.NcOptionsExportSchema(Handle, bytes, checked((uint)bytes.Length)) == 0) throw Error();
+        }
         public ScriptType Object(string name)
         {
             byte[] bytes = Encoding.UTF8.GetBytes(name ?? throw new ArgumentNullException(nameof(name)));

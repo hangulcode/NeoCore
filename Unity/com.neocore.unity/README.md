@@ -48,6 +48,13 @@ instance = program.CreateInstance();
 instance.Run().RequireCompleted();
 ```
 
+To use `GameObject.Position` in VS Code, call `options.ExportSchema("host.json")`
+after the registrations above, before disposing `options`. Use the project
+root as the working directory and set `"neoCore.hostSchema": "host.json"` in
+`.vscode/settings.json`. Export once per registration change and restart
+the language server. See the [Unity editor menu example](../../docs/Unity.md#export-a-host-schema-for-vs-code)
+for an absolute project path, command-line checks and local debugging.
+
 `CreateInstance()` and `Reset()` prepare constants and type defaults.
 `ReadGlobal` and `WriteGlobal` never start the script. A list declared as
 `export list<int> values=[1,2];` starts as `null`. Call `Run()` or the first
@@ -61,7 +68,7 @@ are disposed until their final native owner is released.
 Calls support scalars, vectors, native handles, typed collections, structs, and fn
 callbacks. Declare schema structs with Struct/DefineFields; construct values with
 program.CreateValue(typeName, fields). The managed package requires native
-ABI 9. Creation and reset finish global variable initialization in one step.
+ABI 10. Rebuild each target plugin with the package. Creation and reset finish global variable initialization in one step.
 Use `RunLimited(timeoutMs, instructionBudget)` for top-level code before
 `CallLimited`, which limits only the requested function. For a suspended
 result call `Resume(0, instructionBudget)` on the next frame. The time
