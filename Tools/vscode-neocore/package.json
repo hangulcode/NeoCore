@@ -57,6 +57,10 @@
       {
         "command": "neoCore.openSettings",
         "title": "NeoCore: Open Settings"
+      },
+      {
+        "command": "neoCore.restartLanguageServer",
+        "title": "NeoCore: Restart Language Server"
       }
     ],
     "menus": {

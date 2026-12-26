@@ -7,6 +7,8 @@ const vscode = require("vscode");
 let lspDiagnostics;
 let debugDiagnostics;
 let languageClient;
+let documentSymbols;
+let languageServerGeneration = 0;
 
 const launchPaths = ["program", "cwd", "libPath", "adapterPath"];
 
@@ -206,7 +208,7 @@ class NeoCoreLanguageClient {
     this.documentEpoch = 0;
   }
 
-  start() {
+  start(onFailure) {
     if (this.process) {
       return true;
     }
@@ -214,39 +216,66 @@ class NeoCoreLanguageClient {
     try {
       this.process = spawn(this.executablePath, this.args, {
         cwd: this.cwd,
-        stdio: ["pipe", "pipe", "ignore"],
+        stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true
       });
-    } catch (_) {
-      this.process = undefined;
+    } catch (error) {
+      onFailure(`NeoCore language server failed to start. ${error.message}`);
       return false;
     }
 
     const child = this.process;
     this.stopping = undefined;
+    let initialized = false;
+    let failure;
+    let stderr = "";
+    // 실행 중에는 계속 비우되, 알림에 쓸 마지막 부분만 보관한다.
+    child.stderr.setEncoding("utf8");
+    child.stderr.on("data", text => { stderr = (stderr + text).slice(-2048); });
+    child.stderr.on("error", error => { failure = error.message; });
     child.stdout.on("data", (data) => {
       if (this.process === child) this.onData(data);
     });
-    child.stdin.on("error", () => this.onPipeError(child));
+    const onPipeError = error => {
+      failure ||= error.message;
+      this.disconnect(child);
+    };
+    child.stdin.on("error", onPipeError);
+    child.stdout.on("error", onPipeError);
     child.on("exit", () => this.onExit(child));
-    child.on("error", () => this.onExit(child));
+    child.on("error", error => {
+      failure = error.message;
+      this.onExit(child);
+    });
+    // exit나 EPIPE 직후에도 오류 출력이 더 올 수 있다. 모든 파이프가 닫힐 때 한 번만 알린다.
+    child.once("close", (code, signal) => {
+      const reason = stderr.trim() || failure || (signal ? `Signal ${signal}.` : `Exit code ${code}.`);
+      const state = initialized ? "stopped unexpectedly" : "failed to start";
+      onFailure(`NeoCore language server ${state}. ${reason}`);
+    });
     this.request("initialize", { processId: process.pid, rootUri: null, capabilities: {
       textDocument: {
         hover: { contentFormat: ["markdown", "plaintext"] },
         documentSymbol: { hierarchicalDocumentSymbolSupport: true }
       }
-    } })
+    } }, error => { failure = error.message; })
       .then((result) => {
-        if (!result || this.process !== child || this.stopping) return;
-        this.incremental = result.capabilities?.textDocumentSync === 2;
+        if (this.process !== child || this.stopping) return;
+        if (!result?.capabilities) {
+          failure ||= "No valid initialize response. Check neoCore.languageServerPath.";
+          this.disconnect(child);
+          return;
+        }
+        initialized = true;
+        this.incremental = result.capabilities.textDocumentSync === 2;
         this.notify("initialized", {});
       });
     return true;
   }
 
-  onPipeError(child) {
+  disconnect(child) {
     if (this.process !== child) return;
-    // 파이프가 먼저 끊기면 대기 요청은 즉시 끝내고 서버에는 종료할 시간을 준다.
+    // 초기화 실패나 파이프 단절 시 대기 요청은 즉시 끝내고 서버에는 종료할 시간을 준다.
     child.stdin.destroy();
     this.waitForExit(child);
     this.onExit(child);
@@ -294,7 +323,7 @@ class NeoCoreLanguageClient {
           const resolve = this.pendingRequests.get(message.id);
           if (resolve) {
             this.pendingRequests.delete(message.id);
-            resolve(message.result);
+            resolve(message.result, message.error);
           }
         }
       } catch (_) {
@@ -314,7 +343,7 @@ class NeoCoreLanguageClient {
       child.stdin.write(frame);
       return true;
     } catch (_) {
-      this.onPipeError(child);
+      this.disconnect(child);
       return false;
     }
   }
@@ -323,7 +352,7 @@ class NeoCoreLanguageClient {
     return this.send({ jsonrpc: "2.0", method, params });
   }
 
-  request(method, params) {
+  request(method, params, onError) {
     if (!this.process) {
       return Promise.resolve(undefined);
     }
@@ -335,8 +364,9 @@ class NeoCoreLanguageClient {
           resolve(undefined);
         }
       }, 5000);
-      this.pendingRequests.set(id, (result) => {
+      this.pendingRequests.set(id, (result, error) => {
         clearTimeout(timeout);
+        if (error) onError?.(error);
         resolve(result);
       });
       if (!this.send({ jsonrpc: "2.0", id, method, params })) {
@@ -448,15 +478,39 @@ function findLanguageServerPath(context, folder) {
   return configured ? resolveVariables(configured, folder) : findAdapterPath(context, folder);
 }
 
-function startLanguageClient(context) {
-  if (languageClient && languageClient.process) {
-    return languageClient;
+function openNeoCoreSettings() {
+  return vscode.commands.executeCommand("workbench.action.openSettings", "neoCore");
+}
+
+function releaseLanguageClient() {
+  const stopped = languageClient?.dispose();
+  languageClient = undefined;
+  documentSymbols?.dispose();
+  documentSymbols = undefined;
+  return stopped;
+}
+
+function restartLanguageClient(context) {
+  const generation = ++languageServerGeneration;
+  releaseLanguageClient();
+  lspDiagnostics.clear();
+  async function reportFailure(message) {
+    // 설정을 바꾸거나 확장을 종료한 뒤에는 이전 서버의 종료와 예전 알림의 선택을 무시한다.
+    if (generation !== languageServerGeneration) return;
+    releaseLanguageClient();
+    lspDiagnostics.clear();
+    const action = await vscode.window.showErrorMessage(message, "Open Settings", "Retry");
+    if (generation !== languageServerGeneration) return;
+    if (action === "Retry") restartLanguageClient(context);
+    if (action === "Open Settings") openNeoCoreSettings();
   }
 
-  const folder = vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0];
+  const folder = vscode.workspace.workspaceFolders?.[0];
   const executablePath = findLanguageServerPath(context, folder);
   if (!executablePath || !fs.existsSync(executablePath)) {
-    return undefined;
+    const location = executablePath ? ` at ${executablePath}` : "";
+    reportFailure(`NeoCore language server was not found${location}. Build the console or set neoCore.languageServerPath.`);
+    return;
   }
 
   const cwd = folder ? folder.uri.fsPath : path.dirname(executablePath);
@@ -466,18 +520,21 @@ function startLanguageClient(context) {
     const value = config.get(setting, "");
     if (value) args.push(option, resolveVariables(value, folder));
   }
-  languageClient = new NeoCoreLanguageClient(executablePath, cwd, args);
-  if (!languageClient.start()) {
-    languageClient = undefined;
-    return undefined;
+  const client = new NeoCoreLanguageClient(executablePath, cwd, args);
+  if (!client.start(reportFailure)) return;
+  languageClient = client;
+  for (const document of vscode.workspace.textDocuments) {
+    if (isNeoCoreDocument(document)) client.openDocument(document);
   }
 
-  for (const document of vscode.workspace.textDocuments) {
-    if (isNeoCoreDocument(document)) {
-      languageClient.openDocument(document);
+  // VS Code는 문서 버전과 공급자가 같으면 빈 심볼 목록도 재사용한다.
+  // 연결마다 공급자를 새로 등록해야 복구 직후 편집 없이도 개요가 갱신된다.
+  documentSymbols = vscode.languages.registerDocumentSymbolProvider("neocore", {
+    async provideDocumentSymbols(document) {
+      const result = await client.query("documentSymbol", document);
+      return Array.isArray(result) ? result.map(toDocumentSymbol) : [];
     }
-  }
-  return languageClient;
+  });
 }
 
 function toCompletionItem(item) {
@@ -572,11 +629,8 @@ function activate(context) {
       "neocore",
       {
         async provideCompletionItems(document, position) {
-          const client = startLanguageClient(context);
-          if (!client) {
-            return [];
-          }
-          return (await client.completion(document, position)).map(toCompletionItem);
+          const items = await languageClient?.completion(document, position);
+          return items ? items.map(toCompletionItem) : [];
         }
       },
       "."
@@ -587,11 +641,7 @@ function activate(context) {
       "neocore",
       {
         async provideSignatureHelp(document, position) {
-          const client = startLanguageClient(context);
-          if (!client) {
-            return undefined;
-          }
-          return toSignatureHelp(await client.signatureHelp(document, position));
+          return toSignatureHelp(await languageClient?.signatureHelp(document, position));
         }
       },
       "(",
@@ -601,9 +651,7 @@ function activate(context) {
   context.subscriptions.push(
     vscode.languages.registerHoverProvider("neocore", {
       async provideHover(document, position) {
-        const client = startLanguageClient(context);
-        if (!client) return undefined;
-        const result = await client.query("hover", document, position);
+        const result = await languageClient?.query("hover", document, position);
         return result?.contents?.value ? new vscode.Hover(new vscode.MarkdownString(result.contents.value)) : undefined;
       }
     })
@@ -611,18 +659,8 @@ function activate(context) {
   context.subscriptions.push(
     vscode.languages.registerDefinitionProvider("neocore", {
       async provideDefinition(document, position) {
-        const client = startLanguageClient(context);
-        if (!client) return undefined;
-        const result = await client.query("definition", document, position);
+        const result = await languageClient?.query("definition", document, position);
         return result ? new vscode.Location(vscode.Uri.parse(result.uri), toRange(result.range)) : undefined;
-      }
-    }),
-    vscode.languages.registerDocumentSymbolProvider("neocore", {
-      async provideDocumentSymbols(document) {
-        const client = startLanguageClient(context);
-        if (!client) return [];
-        const result = await client.query("documentSymbol", document);
-        return Array.isArray(result) ? result.map(toDocumentSymbol) : [];
       }
     })
   );
@@ -661,9 +699,8 @@ function activate(context) {
     vscode.commands.registerCommand("neoCore.createLaunchConfig", createLaunchConfig)
   );
   context.subscriptions.push(
-    vscode.commands.registerCommand("neoCore.openSettings", () => {
-      vscode.commands.executeCommand("workbench.action.openSettings", "neoCore.debugAdapterPath");
-    })
+    vscode.commands.registerCommand("neoCore.openSettings", openNeoCoreSettings),
+    vscode.commands.registerCommand("neoCore.restartLanguageServer", () => restartLanguageClient(context))
   );
   context.subscriptions.push(
     vscode.debug.onDidStartDebugSession((session) => {
@@ -682,27 +719,24 @@ function activate(context) {
       }
     })
   );
-  function restartLanguageClient() {
-    languageClient?.dispose();
-    languageClient = undefined;
-    lspDiagnostics.clear();
+  function configurationChanged() {
     debugDiagnostics.clear();
-    startLanguageClient(context);
+    restartLanguageClient(context);
   }
   context.subscriptions.push(
     vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration("neoCore")) restartLanguageClient();
+      if (event.affectsConfiguration("neoCore")) configurationChanged();
     })
   );
   if (vscode.workspace.onDidChangeWorkspaceFolders) {
-    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(restartLanguageClient));
+    context.subscriptions.push(vscode.workspace.onDidChangeWorkspaceFolders(configurationChanged));
   }
-  startLanguageClient(context);
+  restartLanguageClient(context);
 }
 
 function deactivate() {
-  const stopped = languageClient?.dispose();
-  languageClient = undefined;
+  ++languageServerGeneration;
+  const stopped = releaseLanguageClient();
   lspDiagnostics?.dispose();
   debugDiagnostics?.dispose();
   return stopped;

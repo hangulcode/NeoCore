@@ -78,9 +78,11 @@ The normal embedding API still requires complete `HostBindings`.
 For VS Code language diagnostics, set `neoCore.hostSchema`, optionally
 `neoCore.hostImplementation` and `neoCore.resourceRoot`, and
 `neoCore.maxDiagnostics` (default 100). Paths accept `${workspaceFolder}`.
-Changing these settings restarts the language server. Restart it after replacing
-the exported schema file. These settings configure the language server; the DAP
-debug adapter does not yet load external host schemas or implementations.
+Changing these settings restarts the language server. After replacing a schema
+at the same path, run **NeoCore: Restart Language Server** in the Command
+Palette. If startup failed, **Retry** in the [error notification](../Tools/vscode-neocore/README.md#language-server-startup-and-recovery)
+also reloads the file. The DAP debug adapter does not yet load external host
+schemas or implementations.
 
 ## Entry-only private access for tests
 

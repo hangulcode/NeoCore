@@ -10,6 +10,7 @@ const { fileURLToPath, pathToFileURL } = require("url");
 const root = path.resolve(__dirname, "..");
 const manifest = JSON.parse(fs.readFileSync(path.join(root, "package.json"), "utf8"));
 assert.deepStrictEqual(manifest.contributes.languages[0].extensions, [".nc"]);
+assert(manifest.contributes.commands.some(item => item.command === "neoCore.restartLanguageServer"));
 const debugContribution = manifest.contributes.debuggers[0];
 assert.strictEqual(debugContribution.type, "neocore");
 assert.strictEqual(debugContribution.configurationAttributes.launch.properties.libPath.default, undefined);
@@ -25,6 +26,7 @@ function mockLanguageServer() {
   const child = new EventEmitter();
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
+  child.stderr = new PassThrough();
   child.kill = () => {
     child.killed = true;
     child.emit("exit", null, "SIGKILL");
@@ -37,24 +39,58 @@ function mockLanguageServer() {
     clearTimeout: callback => timers.delete(callback)
   });
   const client = new Client("neocore", root, ["--lsp"]);
-  assert(client.start());
-  return { client, child, timers };
+  const failures = [];
+  assert(client.start(message => failures.push(message)));
+  return { client, child, timers, failures };
 }
 
 async function checkLanguageServerShutdown() {
   const pipeError = Object.assign(new Error("write EPIPE"), { code: "EPIPE" });
   {
-    const { client, child, timers } = mockLanguageServer();
+    const { client, child, timers, failures } = mockLanguageServer();
     const pending = client.request("textDocument/hover", {});
     child.stdin.emit("error", pipeError);
     assert.strictEqual(await pending, undefined);
     assert.strictEqual(client.notify("exit", {}), false);
     child.emit("exit", 1);
+    assert.strictEqual(failures.length, 0);
+    const tail = Buffer.from("schema 한");
+    child.stderr.write("x".repeat(10000));
+    child.stderr.write(tail.subarray(0, -1));
+    child.stderr.end(tail.subarray(-1));
     child.emit("close", 1);
     child.stdin.emit("error", pipeError);
+    assert.strictEqual(failures.length, 1);
+    assert(failures[0].length < 2200 && failures[0].endsWith(tail.toString()));
     await client.dispose();
     assert(!child.killed);
     assert.strictEqual(timers.size, 0);
+  }
+  {
+    const { child, failures, timers } = mockLanguageServer();
+    child.emit("error", new Error("spawn neocore EACCES"));
+    child.emit("close", -1);
+    assert.strictEqual(failures.length, 1);
+    assert(failures[0].includes("spawn neocore EACCES"));
+    assert.strictEqual(timers.size, 0);
+  }
+  for (const timeout of [false, true]) {
+    const { child, failures, timers } = mockLanguageServer();
+    if (timeout) {
+      const [expire] = timers;
+      timers.delete(expire);
+      expire();
+    } else {
+      const body = JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "invalid options" } });
+      child.stdout.write(`Content-Length: ${Buffer.byteLength(body)}\r\n\r\n${body}`);
+    }
+    await new Promise(setImmediate);
+    assert(child.stdin.destroyed);
+    const [kill] = timers;
+    kill();
+    assert.strictEqual(timers.size, 0);
+    assert.strictEqual(failures.length, 1);
+    assert(failures[0].includes(timeout ? "initialize" : "invalid options"), failures[0]);
   }
   {
     const { client, child, timers } = mockLanguageServer();
@@ -112,14 +148,17 @@ async function run(executable) {
     Array.from(collection.get(doc.uri.toString()) || [], diagnostic => diagnostic.message));
   const providers = {};
   const commands = {};
+  const settings = { languageServerPath: executable, debugAdapterPath: executable, maxDiagnostics: 7 };
+  const notifications = [];
+  const opened = [];
   const noop = () => ({ dispose() {} });
   const vscode = {
     workspace: {
       isTrusted: true,
       workspaceFolders: [{ uri: uri(pathToFileURL(directory).toString()) }],
       textDocuments: [document, other],
-      getConfiguration: () => ({ get: (key, fallback) => key.endsWith("Path") ? executable : key === "maxDiagnostics" ? 7 : fallback }),
-      onDidChangeConfiguration: noop,
+      getConfiguration: () => ({ get: (key, fallback) => settings[key] ?? fallback }),
+      onDidChangeConfiguration: handler => { providers.configuration = handler; return noop(); },
       createFileSystemWatcher: pattern => {
         assert.strictEqual(pattern, "**/*.nc");
         return {
@@ -137,7 +176,7 @@ async function run(executable) {
       activeTextEditor: { document }, showTextDocument: noop, showInformationMessage: noop,
       showErrorMessage: (message) => { throw new Error(message); }
     },
-    commands: { registerCommand: (name, handler) => { commands[name] = handler; return noop(); }, executeCommand: noop },
+    commands: { registerCommand: (name, handler) => { commands[name] = handler; return noop(); }, executeCommand: (...args) => opened.push(args) },
     languages: {
       createDiagnosticCollection: () => {
         const diagnostics = new Map();
@@ -153,7 +192,11 @@ async function run(executable) {
       registerSignatureHelpProvider: (_, provider) => { providers.signature = provider; return noop(); },
       registerHoverProvider: (_, provider) => { providers.hover = provider; return noop(); },
       registerDefinitionProvider: (_, provider) => { providers.definition = provider; return noop(); },
-      registerDocumentSymbolProvider: (_, provider) => { providers.symbols = provider; return noop(); }
+      registerDocumentSymbolProvider: (_, provider) => {
+        assert.strictEqual(providers.symbols, undefined);
+        providers.symbols = provider;
+        return { dispose() { delete providers.symbols; } };
+      }
     },
     debug: {
       registerDebugConfigurationProvider: (_, provider) => { providers.debug = provider; return noop(); },
@@ -182,9 +225,11 @@ async function run(executable) {
   const moduleObject = { exports: {} };
   const children = [];
   const spawned = [];
+  const failed = new Set();
   const childProcess = { ...require("child_process"), spawn(...args) {
     spawned.push(args);
     const child = require("child_process").spawn(...args);
+    child.finished = new Promise(resolve => child.once("close", resolve));
     children.push(child);
     return child;
   } };
@@ -393,12 +438,95 @@ async function run(executable) {
       }
     }
     assert.deepStrictEqual(Array.from(spawned[0][1]), ["--lsp", "--max-errors", "7"]);
+
+    // 실제 서버의 오류 출력과 VS Code의 알림 버튼, 설정 변경을 함께 검사한다.
+    vscode.window.showErrorMessage = (message, ...actions) => new Promise(resolve => {
+      notifications.push({ message, actions, choose: resolve });
+    });
+    const changed = () => providers.configuration({ affectsConfiguration: key => key === "neoCore" });
+    const position = { line: 2, character: 13 };
+    const query = () => providers.hover.provideHover(document, position);
+    const schema = path.join(directory, "absent schema.json");
+    settings.hostSchema = schema;
+    changed();
+    const first = children[1];
+    failed.add(first);
+    const pending = query();
+    assert.strictEqual(await first.finished, 2);
+    assert.strictEqual(await pending, undefined);
+    assert.strictEqual(notifications.length, 1);
+    assert(notifications[0].message.includes("cannot read text file"), notifications[0].message);
+    assert(notifications[0].message.includes(path.basename(schema)));
+    assert.deepStrictEqual(notifications[0].actions, ["Open Settings", "Retry"]);
+    assert.deepStrictEqual(messages(other), []);
+    assert.strictEqual(await query(), undefined);
+    assert.strictEqual((await providers.completion.provideCompletionItems(document, position)).length, 0);
+    assert.strictEqual(await providers.signature.provideSignatureHelp(document, position), undefined);
+    assert.strictEqual(await definition(), undefined);
+    assert.strictEqual(providers.symbols, undefined);
+    assert.strictEqual(spawned.length, 2);
+    assert.strictEqual(notifications.length, 1);
+
+    fs.writeFileSync(schema, "{}");
+    notifications[0].choose("Retry");
+    await new Promise(setImmediate);
+    assert.strictEqual(spawned.length, 3);
+    failed.add(children[2]);
+    assert.strictEqual(await children[2].finished, 2);
+    assert.strictEqual(notifications.length, 2);
+    assert(notifications[1].message.includes("missing host schema field: version"), notifications[1].message);
+    notifications[1].choose("Open Settings");
+    await new Promise(setImmediate);
+    assert.deepStrictEqual(opened, [["workbench.action.openSettings", "neoCore"]]);
+    assert.strictEqual(spawned.length, 3);
+
+    document.getText = () => source + "int unsaved=42;\n";
+    ++document.version;
+    providers.change({ document });
+    delete settings.hostSchema;
+    changed();
+    assert((await query()).contents.value.includes("math.sqrt("));
+    assert((await symbols()).some(item => item.name === "unsaved"));
+    assert.strictEqual(spawned.length, 4);
+    assert.strictEqual(notifications.length, 2);
+
+    settings.languageServerPath = path.join(directory, "missing-executable");
+    changed();
+    assert.strictEqual(notifications.length, 3);
+    assert(notifications[2].message.includes(settings.languageServerPath));
+    assert.strictEqual(await query(), undefined);
+    assert.strictEqual(spawned.length, 4);
+    assert.strictEqual(notifications.length, 3);
+    settings.languageServerPath = executable;
+    changed();
+    notifications[2].choose("Retry"); // 이전 설정의 알림이 새 서버를 중단하면 안 된다.
+    assert((await symbols()).some(item => item.name === "unsaved"));
+    assert.strictEqual(spawned.length, 5);
+    assert.strictEqual(notifications.length, 3);
+
+    // 초기화된 서버가 예기치 않게 끝나면 종료 코드가 0이어도 사용자가 직접 복구할 수 있다.
+    children[4].stdin.end();
+    assert.strictEqual(await children[4].finished, 0);
+    assert.strictEqual(notifications.length, 4);
+    assert(notifications[3].message.includes("stopped unexpectedly"));
+    notifications[3].choose(undefined);
+    assert.strictEqual(await query(), undefined);
+    assert.strictEqual(spawned.length, 5);
+    commands["neoCore.restartLanguageServer"]();
+    assert((await query()).contents.value.includes("math.sqrt("));
+    assert.strictEqual(spawned.length, 6);
+    assert.strictEqual(notifications.length, 4);
+    providers.configuration({ affectsConfiguration: () => false });
+    assert.strictEqual(spawned.length, 6);
   } finally {
     await moduleObject.exports.deactivate();
+    await Promise.all(children.map(child => child.finished));
     fs.rmSync(directory, { recursive: true, force: true });
   }
+  assert.strictEqual(providers.symbols, undefined);
+  assert.strictEqual(notifications.length, 4, "normal shutdown must stay silent");
   for (const child of children) {
-    assert.strictEqual(child.exitCode, 0, "language server must exit cleanly");
+    assert.strictEqual(child.exitCode, failed.has(child) ? 2 : 0, "unexpected language server exit");
     assert.strictEqual(child.signalCode, null);
     assert(!child.killed);
   }

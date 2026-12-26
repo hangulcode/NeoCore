@@ -23,9 +23,26 @@ For host-aware language diagnostics, set `neoCore.hostSchema` to an exported
 HostSchema JSON file. Optional `neoCore.hostImplementation` and
 `neoCore.resourceRoot` configure a console mock; `neoCore.maxDiagnostics` limits
 independent errors (default 100). These paths accept `${workspaceFolder}`.
-Settings changes restart the language server; restart it after exporting a new
-schema. This does not configure DAP execution. See
-[HeadlessHost.md](../../docs/HeadlessHost.md).
+These settings apply to the language server. For the current debugger limits,
+see [HeadlessHost.md](../../docs/HeadlessHost.md).
+
+### Language server startup and recovery
+
+If the executable is missing, initialization fails or the server stops
+unexpectedly, the extension shows one alert for that attempt. It includes
+the end of the server's error output when available. For example, an incorrect
+`neoCore.hostSchema` path produces a file error naming the missing schema.
+
+- Choose **Open Settings** to check the NeoCore paths. Changing a NeoCore
+  setting or the workspace folders restarts the server automatically.
+- Choose **Retry** after fixing a file at the same path. To retry after
+  dismissing the alert or to load a newly exported schema, run
+  **NeoCore: Restart Language Server** from the Command Palette.
+
+While the server is down, hover, completion and other editor requests do
+not start more processes. The extension clears stale language diagnostics
+and sends the current text of all open `.nc` documents on restart, including
+unsaved edits. The Outline view refreshes without another edit.
 
 ## Language support
 
@@ -275,6 +292,8 @@ python Tests/debug_adapter_regression.py Build/neocore/bin/Release/neocore.exe
 python Tests/lsp_editor_regression.py Build/neocore/bin/Release/neocore.exe
 ```
 
+The extension regression runs the console against missing and invalid schemas,
+checks error reporting and retry, and verifies recovery for open documents.
 The protocol suite covers framing, Unicode, compiler diagnostics, signature help,
 hover, modules, struct inspection, stepping, coroutine yields, faults, output
 ordering, fragmented requests, diagnostic deadlines, breakpoint changes during
