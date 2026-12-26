@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include "NeoProcessStorage.h"
 #include "NeoCore.h"
 #include <cstdint>
 #include <functional>
@@ -34,7 +35,7 @@ public:
 
 private:
     std::shared_ptr<const std::string> text_;
-    static const std::string& Empty() { static const std::string empty; return empty; }
+    static const std::string& Empty() { return NeoCoreInternal::ProcessConstant<std::string>(); }
 };
 inline bool operator==(const ModuleSourceName& a, const std::string& b) { return a.str() == b; }
 inline bool operator==(const std::string& a, const ModuleSourceName& b) { return a == b.str(); }

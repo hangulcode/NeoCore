@@ -1,4 +1,5 @@
-﻿#include "NeoCoreJobs.h"
+﻿#include "NeoProcessStorage.h"
+#include "NeoCoreJobs.h"
 #include "NeoCore.h"
 #include <algorithm>
 #include <condition_variable>
@@ -71,7 +72,23 @@ private:
 
 std::shared_ptr<IJobExecutor> DefaultExecutor()
 {
-    static auto executor = std::make_shared<ThreadExecutor>();
+    // main에서 처음 만든 실행기를 static으로 소유하면 전역 호스트보다 먼저
+    // 소멸하면서 아직 중단 신호를 받지 못한 작업의 종료를 기다리게 된다.
+    // 공유 지점에는 약한 참조만 두고 한 인스턴스가 처음 풀을 열 때만 잠근다.
+    struct Registry
+    {
+        std::mutex mutex;
+        std::weak_ptr<IJobExecutor> current;
+    };
+    static NeoCoreInternal::ProcessStorage<Registry> storage;
+    Registry& registry = storage.Get();
+    std::lock_guard<std::mutex> lock(registry.mutex);
+    auto executor = registry.current.lock();
+    if (!executor)
+    {
+        executor = std::make_shared<ThreadExecutor>();
+        registry.current = executor;
+    }
     return executor;
 }
 
@@ -462,7 +479,8 @@ std::shared_ptr<NeoCoreBackend::JobPool> InstanceJobs::Open(const std::string& m
     if (module.empty() || module.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos ||
         (module.front() >= '0' && module.front() <= '9'))
         throw std::runtime_error("jobs.open expects an import module name");
-    auto executor = options_.jobExecutor ? options_.jobExecutor : DefaultExecutor();
+    if (!options_.jobExecutor && !defaultExecutor_) defaultExecutor_ = DefaultExecutor();
+    const auto& executor = options_.jobExecutor ? options_.jobExecutor : defaultExecutor_;
     const unsigned available = executor->Concurrency();
     if (!available) throw std::runtime_error("job executor has no workers");
     const auto limit = std::min<std::int64_t>(workers ? workers : available, std::min<unsigned>(available, INT_MAX));
@@ -506,5 +524,7 @@ void InstanceJobs::Close()
     for (const auto& weak : pools_)
         if (auto pool = weak.lock()) pool->Close();
     pools_.clear();
+    // 모든 중단·정리가 끝난 다음에만 마지막 실행기가 스레드를 합류시킬 수 있다.
+    defaultExecutor_.reset();
 }
 }

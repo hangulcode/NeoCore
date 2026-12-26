@@ -1,8 +1,11 @@
 ﻿#include "NeoCore.h"
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <memory>
+#include <thread>
 
 namespace
 {
@@ -14,18 +17,75 @@ void Require(bool ok, const char* stage, const std::string& message)
     std::_Exit(EXIT_FAILURE);
 }
 
-// 생성자에서 처음 사용한 파서 표가 main 진입 뒤에 덮어써지거나
-// 호스트 소멸자보다 먼저 파괴되면 같은 소스를 다시 컴파일할 수 없다.
+std::atomic<bool> started{false};
+void WorkerStarted(const char*) { started.store(true); }
+
+// 생성자에서 컴파일까지 마치면 표가 호스트보다 오래 살아서 늦게 초기화되는 경우를 놓친다.
+// 실행기 역시 풀을 어디에서 여느냐에 따라 전역 객체와의 소멸 순서가 달라진다.
 struct GlobalHost
 {
     std::unique_ptr<NeoCore::Runtime> runtime;
+    std::unique_ptr<NeoCore::Program> jobs;
+    std::unique_ptr<NeoCore::Instance> instance;
+    const std::string mode;
 
-    GlobalHost()
+    GlobalHost() : mode(std::getenv("NEOCORE_GLOBAL_TEST") ? std::getenv("NEOCORE_GLOBAL_TEST") : "")
+    {
+        if (mode == "runtime_main" || mode == "pool_main") return;
+        if (mode == "pool_ctor") OpenPool();
+        else
+        {
+            Create();
+            if (mode.empty()) Check("constructor");
+        }
+    }
+
+    void Create()
     {
         NeoCore::Error error;
         runtime = NeoCore::Runtime::Create(error);
         Require(bool(runtime), "create", error.message);
-        Check("constructor");
+    }
+
+    void OpenPool()
+    {
+        NeoCore::CompileOptions options;
+        options.moduleLoader = [](const std::string&, const std::string&, NeoCore::ModuleSource& out, NeoCore::Error&) {
+            out.sourceName = "worker.nc";
+            out.source = R"(
+                export void Spin(array<float> input, array<float> f, array<int> i) {
+                    print("worker-started");
+                    int n = 0;
+                    while (true) n += 1;
+                }
+            )";
+            return true;
+        };
+        NeoCore::Error error;
+        runtime = NeoCore::Runtime::Create(error, options);
+        Require(bool(runtime), "job runtime", error.message);
+        jobs = runtime->Compile(R"(
+            import jobs;
+            JobPool pool = jobs.open("worker", 1);
+            export void Start() { pool.post("Spin", array<float>(1)); }
+        )", error, "pool.nc", false, options);
+        Require(bool(jobs), "job program", error.message);
+        instance = jobs->CreateInstance(error);
+        Require(bool(instance), "job instance", error.message);
+        const auto result = instance->Run();
+        Require(result.ok() && !result.suspended(), "open", result.error.message);
+    }
+
+    void Start()
+    {
+        NeoCore::SetLogHandler(WorkerStarted, nullptr);
+        const auto result = instance->Call("Start");
+        Require(result.ok() && !result.suspended(), "post", result.error.message);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (!started.load() && std::chrono::steady_clock::now() < until)
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        Require(started.load(), "post", "worker did not start");
+        // 이전 오류나 명시적 close 없이 main을 끝내야 종료 중 첫 오류 처리를 검증할 수 있다.
     }
 
     void Check(const char* stage)
@@ -34,8 +94,9 @@ struct GlobalHost
         auto program = runtime->Compile(
             "import system;\n"
             "export int Compute(int x) {\n"
-            "  set<int> values = set<int>(); values.add(x);\n"
-            "  if (x >= 1 && values.contains(x)) return 2 + x * 4;\n"
+            "  list<list<int>> rows = [[x]]; int n = 0; n++;\n"
+            "  set<int> values = set<int>(); values.add(rows[0][0]);\n"
+            "  if (x >= 1 && values.contains(x)) return n + 1 + x * 4;\n"
             "  return -1;\n"
             "}\n", error, "global-host.nc");
         Require(bool(program), stage, error.message);
@@ -44,7 +105,7 @@ struct GlobalHost
             result.value.asInt() == 42, stage, result.ok() ? "expected 42" : result.error.message);
     }
 
-    ~GlobalHost() { Check("destructor"); }
+    ~GlobalHost() { if (!instance) Check("destructor"); }
 };
 
 GlobalHost host;
@@ -52,6 +113,12 @@ GlobalHost host;
 
 int main()
 {
-    host.Check("main");
+    if (host.mode == "pool_main") host.OpenPool();
+    if (host.instance) host.Start();
+    else
+    {
+        if (!host.runtime) host.Create();
+        host.Check("main");
+    }
     return 0;
 }

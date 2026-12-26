@@ -162,7 +162,22 @@ or constants used only by the worker or its imports.
 
 ## Embedding and migration
 
-The process owns the default executor. Each pool holds a weak reference and takes a strong reference only while submitting work. A callback can still be returning after `close()` releases the worker VMs. Dropping the last pool reference on a worker therefore cannot make that worker destroy its executor and join itself. If the executor is already gone, submission fails and the pool removes the new requests from its queue.
+Instances share a default executor. Each instance retains it from its first
+use until reset or destruction. The shared registry holds a weak reference.
+Its mutex is used when acquiring the executor for an instance. Posting work
+and executing script instructions do not acquire that registry mutex.
+
+Each pool keeps a weak reference to the executor and takes a strong reference
+only while submitting work. A worker can still be returning from its callback
+after `close()` releases the worker VMs. Releasing the last pool reference on
+that worker cannot make it join its own thread.
+
+At reset or destruction the owning instance stops its pools, discards queued
+work and waits for active workers to finish cleanup. Only then does it release
+the executor. The last owner joins the default worker threads. This order
+holds even if a global host first opens a pool in `main()`. A later instance
+can start a new team. A host-supplied executor retains its existing lifetime
+contract.
 
 1. Set `CompileOptions::moduleLoader` when compiling or loading the entry program. The callback and its captures must remain usable during later calls to `jobs.open`. It resolves the worker and imports on the calling thread. Each worker lazily loads the image in a separate runtime and initializes its own globals before running top-level code. Opening the same module in a second pool compiles a second image.
 2. For headless use, the default executor shares a lazily created team of OS threads across pools. To reuse an engine scheduler, pass a shared `IJobExecutor` via `CompileOptions::jobExecutor` at `Runtime::Create`. Its `Concurrency()` returns a positive limit. Its `Post` enqueues the callback on a background thread and returns immediately. If submission fails, throw before accepting the callback. The runtime retains your executor. Keep any external scheduler it uses alive through teardown.

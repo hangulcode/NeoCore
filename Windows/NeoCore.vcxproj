@@ -161,6 +161,7 @@
     <ClInclude Include="..\NeoSource\NeoJsonVendor.h" />
     <ClInclude Include="..\NeoSource\NeoNumeric.h" />
     <ClInclude Include="..\NeoSource\NeoNumberFormat.h" />
+    <ClInclude Include="..\NeoSource\NeoProcessStorage.h" />
     <ClInclude Include="..\NeoSource\NeoParser.h" />
     <ClInclude Include="..\NeoSource\NeoQueue.h" />
     <ClInclude Include="..\NeoSource\NeoScript.h" />

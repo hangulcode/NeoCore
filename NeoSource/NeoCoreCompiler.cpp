@@ -1,4 +1,5 @@
-﻿#include "NeoCoreCompiler.h"
+﻿#include "NeoProcessStorage.h"
+#include "NeoCoreCompiler.h"
 #include "NeoCoreKeywords.h"
 #include "NeoCoreEditor.h"
 #include "NeoCoreModules.h"
@@ -87,7 +88,7 @@ public:
 
 private:
     const std::string* value_;
-    static const std::string& Empty() { static const std::string empty; return empty; }
+    static const std::string& Empty() { return NeoCoreInternal::ProcessConstant<std::string>(); }
 };
 inline bool operator==(const InternedText& a, const char* b) { return a.str() == b; }
 inline bool operator!=(const InternedText& a, const char* b) { return a.str() != b; }
@@ -781,7 +782,7 @@ struct Expr
 
 private:
     std::unique_ptr<ExprExtra> rare_;
-    static const ExprExtra& EmptyRare() { static const ExprExtra empty; return empty; }
+    static const ExprExtra& EmptyRare() { return NeoCoreInternal::ProcessConstant<ExprExtra>(); }
 };
 
 // 편집기에서도 리터럴의 타입을 구분한다. 명시적인 null은 아직 타입을 모르는 식과 다르다.
@@ -1463,11 +1464,11 @@ private:
     {
         if (At(">>"))
         {
-            static const std::string closing(">");
+            static const NeoCoreInternal::ProcessStorage<std::string> closing(">");
             Token first = Peek();
-            first.text = InternedText::Borrow(closing); --first.end;
+            first.text = InternedText::Borrow(closing.Get()); --first.end;
             Token& second = window_ ? window_->At(position_) : tokens_[position_];
-            second.text = InternedText::Borrow(closing); ++second.begin; ++second.column;
+            second.text = InternedText::Borrow(closing.Get()); ++second.begin; ++second.column;
             return first;
         }
         return Expect(">");
@@ -2175,8 +2176,8 @@ private:
                 if (EditorBoundary()) return result;
                 const Token op = Take();
                 std::unique_ptr<Expr> unary(new (arena_) Expr(ExprKind::Unary, op));
-                static const std::string postIncrement("post++"), postDecrement("post--");
-                unary->op = InternedText::Borrow(op.text == "++" ? postIncrement : postDecrement);
+                static const NeoCoreInternal::ProcessStorage<std::string> postIncrement("post++"), postDecrement("post--");
+                unary->op = InternedText::Borrow(op.text == "++" ? postIncrement.Get() : postDecrement.Get());
                 unary->begin = result->begin;
                 unary->end = op.end;
                 unary->children.push_back(std::move(result));
@@ -6694,7 +6695,7 @@ bool StaticDefineTable::Prepare(const std::vector<CompileDefine>& defines, std::
                 return !name.empty() && IdentifierStart(name.front()) &&
                     std::all_of(name.begin() + 1, name.end(), IdentifierPart) && !IsReserved(name);
             };
-            static const TypeRegistry builtins;
+            const TypeRegistry& builtins = NeoCoreInternal::ProcessConstant<TypeRegistry>();
             const std::string& name = definition.name;
             if (!valid(name) || name == "fn" || name == "set" || name == "coroutine" ||
                 name == "JobPool" || name == "JobResult" || IsCoreApiModule(name) || builtins.LookupNamed(name) != InvalidType)

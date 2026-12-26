@@ -20,10 +20,11 @@ enum class CollectionHelper { None, ListConcat, ListClone, ListResize, MapClone,
 
 inline CollectionHelper IdentifyCollectionHelper(const std::string& name)
 {
-    static const std::string prefix = InternalSymbolPrefix();
-    if (name.compare(0, prefix.size(), prefix) != 0) return CollectionHelper::None;
+    const char* prefix = InternalSymbolPrefix();
+    const std::size_t length = std::char_traits<char>::length(prefix);
+    if (name.compare(0, length, prefix) != 0) return CollectionHelper::None;
     const auto matches = [&](const char* stem) {
-        return name.compare(prefix.size(), std::char_traits<char>::length(stem), stem) == 0;
+        return name.compare(length, std::char_traits<char>::length(stem), stem) == 0;
     };
     if (matches("concat_")) return CollectionHelper::ListConcat;
     if (matches("clonelist_")) return CollectionHelper::ListClone;

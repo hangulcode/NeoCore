@@ -21,6 +21,8 @@ public:
 private:
     const CompileOptions& options_;
     const std::string& requester_;
+    // 기본 실행기의 마지막 소유권은 작업 풀을 닫은 호스트 스레드에서 놓는다.
+    std::shared_ptr<IJobExecutor> defaultExecutor_;
     std::vector<std::weak_ptr<NeoCoreBackend::JobPool>> pools_;
 };
 }

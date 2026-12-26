@@ -79,6 +79,13 @@ the keyword initials and the maximum keyword length. The existing
 a host creates its first runtime before `main()`. The parser checks the
 pointer once on entry and reuses it for every token.
 
+The shared token, keyword, built-in API and type tables use process-lifetime
+storage. Their initialization runs once on first use and registers no exit
+callbacks. This keeps the tables available to global host destructors and
+avoids registering a destructor while a worker is being stopped. Only fixed
+shared data and a weak executor registry use this storage. Instances own
+their execution state and retain the default executor until their pools close.
+
 - **Call plans.** Each call site records a `CompileCallStorage` plan with its
   argument sources, result slot and the code position at which the plan becomes
   active. A direct call whose window holds only payload values emits no

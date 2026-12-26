@@ -1,5 +1,6 @@
 ﻿// 타입을 검사한 NeoCore 프로그램과 VM 사이의 호출 및 수명 관리.
 
+#include "NeoProcessStorage.h"
 #include <algorithm>
 #include "NeoCore.h"
 #include "NeoScript.h"
@@ -1150,8 +1151,9 @@ RunStatus Invocation::invoke()
 }
 const Error& Invocation::error() const
 {
-    static const Error empty;
-    return m_impl && Inv(m_impl)->resultSeq == m_seq ? Inv(m_impl)->callError : empty;   // InstanceRec 소유 스냅샷(비파괴)
+    // 종료 중 취소된 작업도 이 경로로 온다. 정상 호출은 인스턴스에 저장된 오류를 바로 돌려준다.
+    if (m_impl && Inv(m_impl)->resultSeq == m_seq) return Inv(m_impl)->callError;
+    return NeoCoreInternal::ProcessConstant<Error>();
 }
 
 ValueType Invocation::retType() const { ValueRef v=InvReturn(m_impl,m_seq); return v?VarTypeToValueType(v):ValueType::None; }

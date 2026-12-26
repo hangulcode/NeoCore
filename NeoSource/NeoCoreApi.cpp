@@ -1,4 +1,5 @@
-﻿#include "NeoCoreApi.h"
+﻿#include "NeoProcessStorage.h"
+#include "NeoCoreApi.h"
 
 #include <cassert>
 #include <cstring>
@@ -242,8 +243,7 @@ struct Registry
 
 const Registry& GetRegistry()
 {
-    static const Registry registry;
-    return registry;
+    return NeoCoreInternal::ProcessConstant<Registry>();
 }
 
 }

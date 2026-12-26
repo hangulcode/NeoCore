@@ -72,12 +72,18 @@ After all scripts and workers have stopped, release the registration with
 
 ## Programs, instances and values
 
-A C++ host can call `Runtime::Create` and compile scripts in a global
-object's constructor before `main()`. NeoCore prepares its shared parser
-tables on first use, independent of the link order. That object can also
-compile and run scripts in its destructor. Keep any host services used by
-the scripts alive through the last call. The [global host test](../Tests/neocore_global_runtime.cpp)
-exercises construction, normal execution and shutdown.
+A C++ host can create a runtime and compile scripts in a global object's
+constructor, in `main()`, or in both. The destructor can compile and run
+scripts even if the first compilation happened in `main()`. The shared
+compiler tables remain available throughout process shutdown. Keep the
+library and any host services used by the scripts alive through the last call.
+
+Resetting or destroying an instance closes [its job pools](Jobs.md#embedding-and-migration)
+before it releases its reference to the default executor. This also applies
+when the instance belongs to a global object. An executing host callback must
+still return before the worker can stop. The [global host tests](../Tests/neocore_global_runtime.cpp)
+exercise both initialization orders in separate processes, including exit
+with a running job.
 
 Use a public `Runtime` when a host runs several script assets. Its `Compile` and
 `LoadImage` methods create programs in one backend VM with one binding snapshot

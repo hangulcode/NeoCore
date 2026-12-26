@@ -1,4 +1,5 @@
-﻿#include "NeoParser.h"
+﻿#include "NeoProcessStorage.h"
+#include "NeoParser.h"
 #include "NeoVMInternal.h"
 #include "NeoExport.h"
 #include "UTFString.h"
@@ -1624,8 +1625,10 @@ static bool CoreApiFunctionKey(const std::string& name, std::string& key)
     const char first = name[0];
     if (first == '$')
     {
-        static const std::string prefix = std::string(NeoCore::InternalSymbolPrefix()) + "api_";
-        return name.compare(0, prefix.size(), prefix) == 0 && CoreApiKeyByIndex(name, prefix.size(), key);
+        const char* prefix = NeoCore::InternalSymbolPrefix();
+        const std::size_t length = std::char_traits<char>::length(prefix);
+        return name.compare(0, length, prefix) == 0 && name.compare(length, 4, "api_") == 0 &&
+            CoreApiKeyByIndex(name, length + 4, key);
     }
     if (!((first >= 'a' && first <= 'z') || (first >= 'A' && first <= 'Z') || first == '_')) return false;
     const NeoCore::ApiDeclaration* declaration = NeoCore::FindCoreApi(std::string(), name);
@@ -7717,7 +7720,7 @@ bool NeoVMSystem::Initialize()
 {
 	// RuntimeImpl의 call_once 안에서 최초 한 번 생성하고 초기화가 끝난 표만 공개한다.
 	// Parse 진입 시 포인터를 검사하므로 토큰마다 지역 정적 변수의 초기화 검사를 하지 않는다.
-	static const TokenTables tables;
+	const TokenTables& tables = NeoCoreInternal::ProcessConstant<TokenTables>();
 	CNeoVM::InitLib();
 	g_tokenTables = &tables;
 	return true;
