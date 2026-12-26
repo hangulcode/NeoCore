@@ -19,6 +19,36 @@ Editor or standalone player. Building the iOS archive on a Mac supplies the
 device library only. Play Mode on that Mac still needs a macOS library
 and matching Unity import settings.
 
+## Script output
+
+To route `print` and runtime errors to the Unity Console, install one
+process-wide sink before starting the scripts. A job can invoke either
+delegate on a worker thread. This example keeps Unity calls in `Update`.
+
+```csharp
+using System.Collections.Concurrent;
+using UnityEngine;
+using Log = NeoCore.Unity.Diagnostics;
+
+public sealed class ScriptOutput : MonoBehaviour
+{
+    readonly ConcurrentQueue<string> lines = new ConcurrentQueue<string>();
+    readonly ConcurrentQueue<string> errors = new ConcurrentQueue<string>();
+
+    void Awake() => Log.SetLogSink(lines.Enqueue, errors.Enqueue);
+
+    void Update()
+    {
+        while (lines.TryDequeue(out var line)) Debug.Log(line);
+        while (errors.TryDequeue(out var error)) Debug.LogError(error);
+    }
+}
+```
+
+Keep a single owner for the sink. After stopping scripts and closing job
+pools, call `NeoCore.Unity.Diagnostics.ClearLogSink()` before destroying
+the owner. Separate queues preserve order within each channel only.
+
 ## Importing scripts
 
 Save `.nc` files as UTF-8 with or without a leading UTF-8 BOM. Convert

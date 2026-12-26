@@ -49,6 +49,19 @@ compilation check NeoCore source first; neither exposes dynamic compilation as a
 fallback. A host schema and callbacks are supplied through the `Runtime::Create`
 overload taking `HostBindings`; see [HostBindings.md](HostBindings.md).
 
+## Script output
+
+Install `NeoCore::SetLogHandler(onPrint, onError)` before running scripts
+in a windowed host. Both handlers take a `const char*`. The C equivalent
+is `NcSetLogHandler(callback, userData, release)`. Its callback receives
+the user data, an error flag, text and a byte length. One registration
+serves the whole process. [Job workers can call it concurrently](Jobs.md#logging-from-workers).
+
+After all scripts and workers have stopped, release the registration with
+`NeoCore::SetLogHandler(nullptr, nullptr)` or
+`NcSetLogHandler(NULL, NULL, NULL)`. Unity hosts can
+[queue messages for the main thread](Unity.md#script-output).
+
 ## Programs, instances and values
 
 A C++ host can call `Runtime::Create` and compile scripts in a global
