@@ -270,7 +270,7 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
     error.clear();
     try
     {
-        Require(schema.Validate(error),error);
+        Require(schema.CheckStructDefinitions(error) && schema.Validate(error),error);
         ValidateSymbols(*this);
         MutDoc doc(yyjson_mut_doc_new(nullptr),&yyjson_mut_doc_free); Require(bool(doc),"cannot allocate host schema document");
         yyjson_mut_val* root = yyjson_mut_obj(doc.get()); yyjson_mut_doc_set_root(doc.get(),root);

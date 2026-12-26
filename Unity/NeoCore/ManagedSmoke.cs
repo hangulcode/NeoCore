@@ -69,9 +69,14 @@ internal static class ManagedSmoke
                 string json = File.ReadAllText(path);
                 Require(json.Contains("NeoCore.HostSchema") && json.Contains("GameObject") && json.Contains("Position") &&
                     json.Contains("LEVEL") && !json.Contains("987654321") && calls == 0, "export declarations without callbacks or object IDs");
+                ScriptType half = options.Struct("Half");
+                ExpectInputError<InvalidOperationException>(() => options.ExportSchema(path), "incomplete host struct 'Half'");
+                Require(File.ReadAllText(path) == json && calls == 0, "unfinished struct preserves the existing schema");
+                options.DefineFields(half);
                 options.DefineInt("BONUS", 1);
                 options.ExportSchema(path);
-                Require(File.ReadAllText(path).Contains("BONUS") && calls == 0, "refresh schema after registration");
+                string updated = File.ReadAllText(path);
+                Require(updated.Contains("BONUS") && updated.Contains("Half") && calls == 0, "refresh schema after completing registration");
                 using (var program = Program.Compile("export float Get(){return GameObject.Position.x + LEVEL + BONUS;}", "actor.nc", true, options))
                 using (var instance = program.CreateInstance())
                     Require(instance.Call("Get").RequireCompleted().AsFloat() == 46 && calls > 0, "live bindings after export");

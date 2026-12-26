@@ -88,9 +88,12 @@ public:
     const std::vector<HostBinding>& Bindings() const { return bindings_; }
     const std::vector<HostGlobal>& Globals() const { return globals_; }
     const std::string& LastError() const { return lastError_; }
+    // 등록 중에도 호출할 수 있으므로 아직 필드를 정의하지 않은 구조체는 허용한다.
     bool Validate(std::string& error) const;
 
 private:
+    friend struct HostSchemaDocument;
+    bool CheckStructDefinitions(std::string& error) const;
     // 등록 중에는 각 타입의 직접 선언만 색인한다. 스키마를 복사한 뒤 새 멤버를
     // 추가할 때는 그 타입의 표만 분리한다. 모든 참조는 번호나 첨자로 보관한다.
     struct Lookup

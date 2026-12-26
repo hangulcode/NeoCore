@@ -474,11 +474,10 @@ bool HostSchema::AddGlobal(const std::string& name, TypeId nativeOrNullable)
     return true;
 }
 
-bool HostSchema::Prepare(std::string& error)
+bool HostSchema::CheckStructDefinitions(std::string& error) const
 {
-    error.clear();
-    // 순방향 선언은 등록 중에만 허용한다. 필드가 없는 구조체도 명시적으로 정의해야
-    // 소스 컴파일과 이미지 로드가 같은 타입 배치를 사용한다.
+    // 순방향 선언은 등록 중에만 허용한다. 컴파일, 이미지 로드, 스키마 내보내기 모두
+    // 빈 구조체와 필드 정의를 빠뜨린 구조체를 구분해야 한다.
     for (const auto& named : types_.NamedTypes())
     {
         const TypeDesc& type = types_.Get(named.second);
@@ -488,6 +487,13 @@ bool HostSchema::Prepare(std::string& error)
             return Fail(error);
         }
     }
+    return true;
+}
+
+bool HostSchema::Prepare(std::string& error)
+{
+    error.clear();
+    if (!CheckStructDefinitions(error)) return false;
     if (index_) return true;
     if (!Validate(error)) return false;
     std::shared_ptr<MemberIndex> index(new MemberIndex);

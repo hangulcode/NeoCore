@@ -25,8 +25,16 @@ if (!document.SaveFile("host.json", error)) {
 }
 ```
 
-`HostSchemaDocument::ToJson` / `FromJson` operate on strings; `SaveFile` /
+`HostSchemaDocument::ToJson` and `FromJson` operate on strings. `SaveFile` and
 `LoadFile` use UTF-8 paths. Failed reads leave the output document unchanged.
+
+Finish every struct declaration before exporting, even if no member uses
+the type. `HostSchema::Validate` permits forward declarations during
+registration. `Prepare`, `ToJson` and `SaveFile` require a field definition
+and name the unfinished struct on failure. Use `schema.DefineStruct(id, {})`
+for an empty struct. An unfinished declaration leaves the previous JSON
+string or file intact. Complete the definition and retry the export.
+
 The versioned JSON includes native types, structs and field defaults, nested
 collection/function/coroutine types, methods, readable/writable properties,
 event signatures, globals and typed compile defines. Integer defaults retain

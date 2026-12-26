@@ -190,6 +190,13 @@ The directory must exist. The writer validates the schema before opening
 the file and replaces the file on success. Invalid registrations and file
 errors raise `InvalidOperationException`.
 
+For each `var type = options.Struct("Half")` declaration, call
+`options.DefineFields(type, ...)` before exporting. For an empty struct,
+call `options.DefineFields(type)` with no field arguments. A missing
+definition raises an exception naming the struct and leaves an existing
+file unchanged. You can finish the definition on the same `CompileOptions`
+and export again.
+
 The file includes the values of compile defines. It excludes object IDs,
 resolvers and callback code. F5 and Ctrl+F5 use a separate process. To run
 a script that calls those members there, supply a

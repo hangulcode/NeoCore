@@ -95,6 +95,29 @@ void CheckEnumRegistration()
         restored.ToJson(again, error) && json == again, "round trip typed and legacy inputs with distinct names");
 }
 
+void CheckStructDefinitions()
+{
+    using namespace NeoCore;
+    HostSchemaDocument document, restored;
+    std::string error, json, original;
+    Check(document.ToJson(original, error), "export initial schema");
+    const TypeId half = document.schema.AddStruct("Half");
+    Check(half != InvalidType && document.schema.Validate(error), "allow forward declarations during registration");
+    Check(!document.schema.Prepare(error) && error.find("incomplete host struct 'Half'") != std::string::npos,
+        "preparation names the unfinished struct");
+    const std::string expected = error;
+    json = original;
+    Check(!document.ToJson(json, error) && error == expected && document.schema.LastError() == expected,
+        "export rejects an unused forward declaration with the same diagnostic");
+    Check(json == original, "failed export preserves the previous JSON");
+    Check(document.schema.DefineStruct(half, {}), "complete the declaration with no fields");
+    Check(document.ToJson(json, error) && error.empty() && HostSchemaDocument::FromJson(json, restored, error),
+        "retry export and load an explicitly empty struct");
+    const auto& type = restored.schema.Types().Get(half);
+    Check(type.kind == TypeKind::Struct && type.fieldsDefined && type.fields.empty(),
+        "empty struct is still defined after loading");
+}
+
 void CheckCollectionKeys()
 {
     using namespace NeoCore;
@@ -279,6 +302,7 @@ int main(int argc,char** argv)
     using namespace NeoCore;
     CheckLargeMemberTable();
     CheckLocaleRoundTrip();
+    CheckStructDefinitions();
     CheckCollectionKeys();
     CheckFieldDefaults();
     CheckEnumRegistration();

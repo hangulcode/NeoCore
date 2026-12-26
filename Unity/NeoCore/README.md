@@ -124,6 +124,11 @@ if (!NcOptionsExportSchema(options, path, (uint32_t)(sizeof(path) - 1))) {
 ```
 
 A nonzero return means the file was written. The options remain usable.
+Complete each `NcSchemaStruct` declaration with `NcSchemaStructFields`
+before export. For a struct with no fields, pass `NULL` and a count of zero.
+If a definition is missing, export returns zero before opening the file.
+`NcOptionsError` names the struct so you can complete it and retry.
+
 The [schema](../../docs/HeadlessHost.md#export-the-registered-interface)
 contains declarations and compile defines. Export does not invoke callbacks
 or save object IDs. Set `neoCore.hostSchema` in VS Code to `"host.json"` or
