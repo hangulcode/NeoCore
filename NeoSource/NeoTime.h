@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <chrono>
 #include <ctime>
 #include <vector>
 
@@ -11,6 +12,15 @@ class ValueRef;
 
 namespace TimeLibrary
 {
+typedef std::chrono::steady_clock MonotonicClock;
+static_assert(sizeof(MonotonicClock::rep) >= 8, "NeoCore requires a 64-bit monotonic clock");
+
+inline double ElapsedSeconds(MonotonicClock::duration elapsed)
+{
+    return std::chrono::duration<double>(elapsed).count();
+}
+
+bool Clock(CNeoVMWorker* worker, ValueRef, short args);
 bool TimeMilliseconds(CNeoVMWorker* worker, ValueRef, short args);
 bool TimeSpan(CNeoVMWorker* worker, ValueRef, short args);
 bool TimeSpanMilliseconds(CNeoVMWorker* worker, ValueRef, short args);

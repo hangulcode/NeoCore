@@ -24,6 +24,11 @@ differences of 20-30% between builds that execute the same instructions.
   their `_check` files) are focused workloads for call, dense numeric and map paths and
   follow the same output format; they are not part of the readme table.
 
+The NeoCore timing loops subtract two [`system.clock()`](API.md#utc-durations-and-elapsed-time)
+readings. They measure elapsed seconds on every platform, including time
+spent waiting. Older Linux and Android runs used process CPU time. For a
+comparison across this change, measure both revisions with the same clock.
+
 ### Focused VM cases
 
 Run `neocore --file Samples/bench/bench_vm_check.nc` for short, untimed checks.

@@ -508,7 +508,24 @@ After `import system;`:
 | `time_span(days, hours = 0, minutes = 0, seconds = 0, milliseconds = 0)` | `TimeSpan` |
 | `time_span_ms(value)` / `time_span_seconds(value)` | `TimeSpan` |
 | `stopwatch()` | `Stopwatch` |
-| `clock()` | Existing clock value as float |
+| `clock()` | Monotonic elapsed seconds as a `float`, including fractions |
+
+The first call to `system.clock()` sets the origin for all runtimes, instances
+and worker threads that share the same loaded NeoCore library. A new instance,
+`Reset()` or loading an image leaves the origin unchanged. Subtract two readings
+to measure an interval. The clock advances while a script waits or sleeps and
+ignores changes to the system date. Use `system.time_ms()` for Unix timestamps.
+
+```cpp
+import system;
+float start = system.clock();
+sleep(500);
+float elapsed = system.clock() - start;
+```
+
+The clock uses the same monotonic time source as `Stopwatch`. Earlier versions
+read the platform C runtime clock, which measured process CPU time on Linux
+and Android and stopped advancing on Windows after about 24.86 days.
 
 `utc_time_ms` requires `year`, `month` and `day`; omitted time components are zero,
 so a date-only call denotes midnight UTC. `time_span` requires `days`; omitted

@@ -178,7 +178,7 @@ NEOCORE_API("math", "int ColorRGB(float r, float g, float b)", ApiNone, &neo_lib
 NEOCORE_API("math", "int ColorARGB(float a, float r, float g, float b)", ApiNone, &neo_libs::Math_ColorARGB, "Packs normalized channels into a signed 32-bit color. Pass alpha first.\nChannels are clamped to [0, 1] and stored as 0xAABBGGRR, with red in the low byte.")
 
 // ---- system ----
-NEOCORE_API("system", "float clock()", ApiNone, &neo_libs::sys_clock, "Returns the platform C runtime clock in seconds. Use a stopwatch for elapsed time.")
+NEOCORE_API("system", "float clock()", ApiNone, &TimeLibrary::Clock, "Returns monotonic elapsed seconds since the first call, shared across instances.\nSubtract two readings to measure an interval, including waits.")
 NEOCORE_API("system", "int time()", ApiNone, &neo_libs::sys_time, "Returns whole seconds since the Unix epoch.")
 NEOCORE_API("system", "int time_ms()", ApiNone, &TimeLibrary::TimeMilliseconds, "Returns milliseconds since the Unix epoch.")
 // int(text)·float(text)와 같은 문법으로 읽고, 문자열이 null이거나 문법·범위를 벗어나면 fallback을 돌려준다.

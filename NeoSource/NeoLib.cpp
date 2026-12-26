@@ -2271,13 +2271,6 @@ struct neo_libs
 		worker->ReturnValue(result.c_str());
 		return true;
 	}
-	static bool sys_clock(CNeoVMWorker* pN, ValueRef pVar, short args)
-	{
-		assert(args == 0);
-
-		pN->ReturnValue(NS_FLOAT((double)clock() / (double)CLOCKS_PER_SEC));
-		return true;
-	}
 	static bool coroutine_create(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 1);

@@ -1652,6 +1652,9 @@ The C++11-compatible formatter uses bounded integer arithmetic and stack buffers
 
 `system.time`, `time_ms`, `utc_date`, `utc_time_ms`, `utc_parts`, `utc_format_ms`,
 and `utc_parse_ms` have checked signatures. UTC parts are `map<string,int>`.
+`system.clock() -> float` returns monotonic elapsed seconds from the first call
+in the loaded library. All instances share that origin across suspension and
+reset. See [elapsed time](API.md#utc-durations-and-elapsed-time).
 `TimeSpan` and `Stopwatch` are nominal opaque library objects requiring
 initializers, normally `system.time_span(...)`, `time_span_ms`,
 `time_span_seconds`, or `system.stopwatch()`.

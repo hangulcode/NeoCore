@@ -22,7 +22,6 @@ const char spanType = 0;
 const char watchType = 0;
 const NS_INT intMin = (std::numeric_limits<NS_INT>::min)();
 const NS_INT intMax = (std::numeric_limits<NS_INT>::max)();
-typedef std::chrono::steady_clock MonotonicClock;
 
 struct Span
 {
@@ -230,7 +229,7 @@ bool WatchCall(CNeoVMWorker* worker, ValueRef receiver, short args, WatchOperati
     // 밀리초로 먼저 자르지 않고 원래 시계의 정밀도에서 각 단위로 변환한다.
     const MonotonicClock::duration elapsed = watch->Elapsed();
     if (operation == WatchOperation::ElapsedSeconds)
-        worker->ReturnValue(std::chrono::duration<NS_FLOAT>(elapsed).count());
+        worker->ReturnValue(ElapsedSeconds(elapsed));
     else if (operation == WatchOperation::ElapsedMicroseconds)
         worker->ReturnValue(static_cast<NS_INT>(std::chrono::duration_cast<std::chrono::microseconds>(elapsed).count()));
     else
@@ -293,6 +292,16 @@ int Digits(const std::string& text, size_t offset, size_t count)
     return value;
 }
 
+}
+
+bool Clock(CNeoVMWorker* worker, ValueRef, short args)
+{
+    assert(args == 0);
+    // 첫 호출 시 한 번만 정한 기준을 모든 런타임과 작업 스레드가 공유한다.
+    // 기준 초기화가 끝난 뒤 현재 시각을 읽어 동시에 진입한 호출도 음수가 되지 않게 한다.
+    static const auto origin = MonotonicClock::now();
+    worker->ReturnValue(ElapsedSeconds(MonotonicClock::now() - origin));
+    return true;
 }
 
 bool TimeMilliseconds(CNeoVMWorker* worker, ValueRef, short args)

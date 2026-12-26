@@ -1,11 +1,15 @@
 ﻿#include "NeoCore.h"
+#include "NeoTime.h"
 
+#include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <ctime>
 #include <limits>
 #include <stdexcept>
 #include <string>
+#include <thread>
 
 namespace
 {
@@ -49,6 +53,66 @@ void Text(NeoCore::Program& program,const char* function,std::int64_t time,const
     const auto result=program.Call(function,{NeoCore::Scalar::Int(time)});
     Check(result.ok() && result.value.kind()==NeoCore::Scalar::Kind::String && result.value.asString()==expected,
         std::string(function)+": "+result.error.message+(result.ok()?" got "+result.value.asString():""));
+}
+
+double Seconds(const NeoCore::Result& result)
+{
+    Check(result.ok() && !result.suspended() && result.value.kind()==NeoCore::Scalar::Kind::Float,
+        "expected elapsed seconds: "+result.error.message);
+    return result.value.asFloat();
+}
+
+// 32비트 마이크로초와 밀리초의 경계, 그리고 60일 뒤에도 초의 소수 부분까지 유지한다.
+void CheckLongIntervals()
+{
+    using namespace std::chrono;
+    const std::int64_t ticks=(std::numeric_limits<std::int32_t>::max)();
+    for (const auto elapsed : {microseconds(ticks),microseconds(ticks+1),
+            microseconds(ticks*1000),microseconds((ticks+1)*1000),microseconds(5184000123456LL)})
+    {
+        const auto duration=duration_cast<steady_clock::duration>(elapsed);
+        const double actual=NeoScript::TimeLibrary::ElapsedSeconds(duration);
+        Check(std::abs(actual-elapsed.count()/1000000.0)<1e-8,"long monotonic interval in fractional seconds");
+    }
+}
+
+void CheckClock()
+{
+    using Clock = std::chrono::steady_clock;
+    NeoCore::Error error;
+    const std::string source =
+        "import system;\n"
+        "export float ReadClock(){return system.clock();}\n"
+        "export float Wait(){float start=system.clock(); sleep(0); return system.clock()-start;}\n";
+    auto program=NeoCore::Program::Compile(source,error,"clock.nc",false);
+    Check(bool(program),"compile clock: "+error.message);
+
+    // 첫 호출 전의 대기는 포함하지 않는다. 실행 도중 선점돼도 호스트에서 잰 구간 안에는 들어온다.
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    const auto before=Clock::now();
+    const double first=Seconds(program->Call("ReadClock"));
+    const auto after=Clock::now();
+    Check(first>=0 && first<=std::chrono::duration<double>(after-before).count(),
+        "system.clock must start at the first call");
+
+    Check(program->Call("Wait").suspended(),"pause clock script");
+    std::this_thread::sleep_for(std::chrono::milliseconds(30));
+    auto peer=program->CreateInstance(error);
+    Check(bool(peer),"create clock peer: "+error.message);
+    const double shared=Seconds(peer->Call("ReadClock"));
+    const double waited=Seconds(program->Resume());
+    Check(shared-first>=0.025 && waited>=0.025,"clock must include idle time across instances and suspension");
+    Check(program->Reset(error),"reset clock instance: "+error.message);
+    const double reset=Seconds(program->Call("ReadClock"));
+    Check(reset>=shared,"reset must preserve the clock origin");
+
+    std::vector<std::uint8_t> image;
+    Check(NeoCore::Program::CompileImage(source,image,error,"clock.nc",true),"compile clock image");
+    auto loaded=NeoCore::Program::LoadImage(image,error);
+    Check(bool(loaded),"load clock image: "+error.message);
+    const double last=Seconds(loaded->Call("ReadClock"));
+    Check(last>=reset && last<=std::chrono::duration<double>(Clock::now()-before).count(),
+        "independent runtimes must share the same clock in seconds");
 }
 
 void Run(bool debug)
@@ -108,14 +172,16 @@ int main()
     ZoneScope restore;
     try
     {
+        CheckLongIntervals();
+        CheckClock();
         Run(false);
         Run(true);
-        std::printf("NeoCore local date: %d checks passed\n",checks);
+        std::printf("NeoCore time: %d checks passed\n",checks);
         return 0;
     }
     catch(const std::exception& failure)
     {
-        std::fprintf(stderr,"NeoCore local date: %s\n",failure.what());
+        std::fprintf(stderr,"NeoCore time: %s\n",failure.what());
         return 1;
     }
 }
