@@ -78,14 +78,35 @@ fails with its name, for example `no host implementation: Services.Log`.
 Host globals are symbolic objects in this mode, not a simulation of the engine.
 The normal embedding API still requires complete `HostBindings`.
 
-For VS Code language diagnostics, set `neoCore.hostSchema`, optionally
-`neoCore.hostImplementation` and `neoCore.resourceRoot`, and
-`neoCore.maxDiagnostics` (default 100). Paths accept `${workspaceFolder}`.
-Changing these settings restarts the language server. After replacing a schema
-at the same path, run **NeoCore: Restart Language Server** in the Command
-Palette. If startup failed, **Retry** in the [error notification](../Tools/vscode-neocore/README.md#language-server-startup-and-recovery)
-also reloads the file. The DAP debug adapter does not yet load external host
-schemas or implementations.
+For VS Code, set `neoCore.hostSchema`, optionally `neoCore.hostImplementation`
+and `neoCore.resourceRoot`, and the editor diagnostic limit
+`neoCore.maxDiagnostics` (default 100). Relative paths start at the workspace
+folder. Changing these settings restarts the language server. After replacing
+a schema at the same path, run **NeoCore: Restart Language Server** in the
+Command Palette. After a startup failure, **Retry** in the
+[error notification](../Tools/vscode-neocore/README.md#language-server-startup-and-recovery)
+also reloads the file.
+
+## Debug a script host
+
+F5 and Ctrl+F5 use the same schema, implementation and resource directory
+as the editor. For another DAP client, start the adapter with the same options
+as the console and pass the application path as `program` in the launch request.
+
+```sh
+neocore --dap --host host.json --host-impl tools/fake_host.nc --resource-root data
+```
+
+Each launch loads the saved files and creates a fresh host. The implementation
+initializes before the application. Set breakpoints in either file or in
+their imports. A schema alone supplies types and symbolic objects. Calling a
+missing implementation raises a runtime error naming the member. The adapter
+runs the script in the console process. It cannot attach to a game engine.
+File output through `--output-root` remains available only for CLI execution.
+
+Set `neoCore.libPath` to share one module directory between the editor and
+debugger. DAP clients select it with `libPath` on launch. This does not
+relocate the application, schema, implementation or resource root.
 
 ## Entry-only private access for tests
 

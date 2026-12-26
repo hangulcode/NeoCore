@@ -197,6 +197,26 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
     return false;
 }
 
+// 구현을 먼저 초기화하고 앱을 실행하는 가상 진입점이다. 각 파일의 원래 경로를
+// 보존해 중단점, 컴파일 진단, 편집 중인 모듈이 같은 소스를 가리키게 한다.
+static void AddHostLauncher(NeoCore::ModuleLoader& loader, std::string& path, std::string& source,
+    const std::string& implementation, const std::string& implementationSource)
+{
+    const std::string applicationPath = path, application = std::move(source);
+    const NeoCore::ModuleLoader fallback = std::move(loader);
+    path += "#console-host";
+    const std::string launcher = path;
+    loader = [fallback, implementation, implementationSource, applicationPath, application, launcher](
+        const std::string& name, const std::string& importer, NeoCore::ModuleSource& output, NeoCore::Error& error) {
+        if (importer == launcher && name == "__console_host_impl")
+        { output.sourceName = implementation; output.source = implementationSource; return true; }
+        if (importer == launcher && name == "__console_host_app")
+        { output.sourceName = applicationPath; output.source = application; return true; }
+        return fallback(name, importer, output, error);
+    };
+    source = "import __console_host_impl;\nimport __console_host_app;\n";
+}
+
 static std::string JsonEscape(const std::string& s)
 {
     std::string out;
@@ -555,8 +575,10 @@ static std::string PathUri(std::string path);
 class NeoDapSession : public IDebugListener
 {
     const bool lowercasePaths;
+    const ConsoleHostSettings& hostSettings;
+    std::unique_ptr<ConsoleHost> host;
 public:
-    explicit NeoDapSession(bool lowercase) : lowercasePaths(lowercase) {}
+    NeoDapSession(const ConsoleHostSettings& settings, bool lowercase) : lowercasePaths(lowercase), hostSettings(settings) {}
 	std::string libraryPath;
     std::unique_ptr<NeoCore::Program> owner;
 
@@ -596,8 +618,19 @@ public:
     std::thread outputThread;
     std::ios::fmtflags oldCoutFlags{};
 
-    ~NeoDapSession() { StopCapture(); if (dbg) dbg->SetListener(nullptr); instance.reset(); owner.reset(); runtime.reset(); }
+    ~NeoDapSession() { ReleaseProgram(); }
 
+    void ReleaseProgram()
+    {
+        StopCapture();
+        if (dbg) dbg->SetListener(nullptr);
+        dbg = nullptr;
+        // 바인딩과 객체 조회 콜백이 호스트를 참조하므로 런타임을 먼저 해제한다.
+        instance.reset();
+        owner.reset();
+        runtime.reset();
+        host.reset();
+    }
 
 	void ClearVariableReferences()
 	{
@@ -788,9 +821,7 @@ public:
 
 	bool LoadProgram(const std::string& path, std::string& err, bool enableDebug)
     {
-        StopCapture();
-        if (dbg) dbg->SetListener(nullptr);
-        instance.reset(); owner.reset(); runtime.reset(); dbg = nullptr;
+        ReleaseProgram();
         running = pendingStop = faultStopped = initialRunStarted = false;
         sourceFiles.clear(); sourcePath.clear(); clientSourcePaths.clear();
         executableLines.clear(); executableLinesByFile.clear(); breakpointsByFile.clear();
@@ -807,9 +838,13 @@ public:
 #ifdef NEOCORE_CONSOLE_HTTP
         options.httpTransport = CreateConsoleHttpTransport();
 #endif
-        runtime = NeoCore::Runtime::Create(compileError, options);
+        const std::string entryName = NeoCore::NormalizeSourcePath(fullPath, lowercasePaths);
+        std::string programName = entryName;
+        if (!PrepareConsoleHost(hostSettings, "", options, host, programName, source, err)) return false;
+        runtime = host ? NeoCore::Runtime::Create(host->Bindings(), compileError, options)
+                       : NeoCore::Runtime::Create(compileError, options);
         if (!runtime) { err = compileError.message; return false; }
-        owner = runtime->Compile(source, compileError, NeoCore::NormalizeSourcePath(fullPath, lowercasePaths), enableDebug, options);
+        owner = runtime->Compile(source, compileError, programName, enableDebug, options);
         if (!owner) { err = compileError.message; return false; }
         instance = owner->CreateInstance(compileError);
         if (!instance) { err = compileError.message; return false; }
@@ -819,7 +854,7 @@ public:
         { err = compileError.message.empty() ? "debugger is not available in this build" : compileError.message; return false; }
         dbg->GetSourceFiles(*owner, sourceFiles);
         if (NormalizePathForCompare(path) != NormalizePathForCompare(fullPath))
-            clientSourcePaths[SourcePathFromFileId(0)] = path;
+            clientSourcePaths[entryName] = path;
         dbg->SetSliceBudget(*instance, 4096);
         if (enableDebug)
         {
@@ -1177,7 +1212,7 @@ public:
 	}
 };
 
-int RunDebugAdapterImpl(bool lowercasePaths)
+int RunDebugAdapterImpl(const ConsoleHostSettings& host, bool lowercasePaths)
 {
 #ifdef _WIN32
 	_setmode(_fileno(stdin), _O_BINARY);
@@ -1195,7 +1230,7 @@ int RunDebugAdapterImpl(bool lowercasePaths)
 	{
 		g_DapOutput = stdout;
 	}
-	NeoDapSession session(lowercasePaths);
+	NeoDapSession session(host, lowercasePaths);
 
     DapInput input;
     std::string body;
@@ -1207,11 +1242,7 @@ int RunDebugAdapterImpl(bool lowercasePaths)
         if (state > 0) session.Handle(body);
         if (!session.terminated && session.running) session.RunCurrent(false);
     }
-    session.StopCapture();
-    if (session.dbg) session.dbg->SetListener(nullptr);
-    session.owner.reset();
-    session.runtime = nullptr;
-    session.dbg = nullptr;
+    session.ReleaseProgram();
 	if (g_DapOutput && g_DapOutput != stdout)
 		fclose(g_DapOutput);
 	g_DapOutput = stdout;
@@ -1619,17 +1650,7 @@ public:
                 error.message="cannot read host implementation: "+implementationPath;
                 error.sourceName=implementationPath;
             }
-            const NeoCore::ModuleLoader fallback=loader;
-            const std::string implementation=implementationPath, application=bundleSource;
-            bundlePath+="#console-host";
-            const std::string launcher=bundlePath;
-            loader=[fallback,implementation,implementationSource,path,application,launcher](
-                const std::string& name,const std::string& importer,NeoCore::ModuleSource& out,NeoCore::Error& failure){
-                if(importer==launcher && name=="__console_host_impl"){out.sourceName=implementation;out.source=implementationSource;return true;}
-                if(importer==launcher && name=="__console_host_app"){out.sourceName=path;out.source=application;return true;}
-                return fallback(name,importer,out,failure);
-            };
-            bundleSource="import __console_host_impl;\nimport __console_host_app;\n";
+            AddHostLauncher(loader, bundlePath, bundleSource, implementationPath, implementationSource);
         }
         // 호스트 구현을 합친 임시 진입점 대신 실제로 편집 중인 파일의 공개 범위와 별칭을 사용한다.
         NeoCore::ModuleEnumHints enums;
@@ -1951,7 +1972,38 @@ void ConfigureConsoleModules(NeoCore::CompileOptions& options, const std::string
     };
 }
 
-int RunNeoCoreDebugAdapter(bool lowercasePaths) { return RunDebugAdapterImpl(lowercasePaths); }
+// 콘솔 실행과 디버그 실행은 동일한 스키마, 호스트 바인딩 및 모듈 순서를 사용한다.
+bool PrepareConsoleHost(const ConsoleHostSettings& settings, const std::string& outputRoot,
+    NeoCore::CompileOptions& options, std::unique_ptr<ConsoleHost>& host,
+    std::string& path, std::string& source, std::string& error)
+{
+    if (settings.schema.empty()) return true;
+    NeoCore::HostSchemaDocument document;
+    if (!NeoCore::HostSchemaDocument::LoadFile(ConsoleFullPath(settings.schema), document, error, &options.symbols))
+        return false;
+    const std::string file = settings.implementation.empty() ? "" : ConsoleFullPath(settings.implementation);
+    const std::string implementation = NeoCore::NormalizeSourcePath(file, options.lowercasePaths);
+    try
+    {
+        host.reset(new ConsoleHost(document, implementation,
+            settings.resourceRoot.empty() ? Directory(path) : ConsoleFullPath(settings.resourceRoot),
+            options.lowercasePaths, outputRoot));
+    }
+    catch (const std::exception& failure) { error = failure.what(); return false; }
+    options.scriptHost = host->Config();
+    if (!file.empty())
+    {
+        std::string text;
+        if (!ReadSource(file, text)) { error = "cannot read host implementation: " + file; return false; }
+        AddHostLauncher(options.moduleLoader, path, source, implementation, text);
+    }
+    return true;
+}
+
+int RunNeoCoreDebugAdapter(const ConsoleHostSettings& host, bool lowercasePaths)
+{
+    return RunDebugAdapterImpl(host, lowercasePaths);
+}
 int RunNeoCoreLanguageServer(const std::string& hostSchema, const std::string& hostImplementation,
     const std::string& resourceRoot, std::size_t diagnosticLimit, bool lowercasePaths, const std::string& libraryPath)
 {

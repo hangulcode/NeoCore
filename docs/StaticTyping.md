@@ -1749,7 +1749,10 @@ does not marshal coroutine handles.
 reintroduce automatic fallback. The console, language server and debugger
 resolve `import util;` to `util.nc` beside the importing source by default.
 The console and standalone language server accept `--lib-path <directory>`.
-The debugger accepts `libPath` in its launch request. Either selects one fixed
+The debugger accepts `libPath` in its launch request. VS Code uses
+`neoCore.libPath` for both tools unless the launch specifies its own
+`libPath`. An explicit empty override selects the default beside each
+importer for that launch. A nonempty path selects one fixed
 directory for every file import, including nested imports and `jobs.open`
 worker modules. The entry file keeps its own path. Built-in modules are
 resolved without file lookup.
@@ -1881,11 +1884,11 @@ suspension and error unwinding remain runtime responsibilities.
 ## Remaining implementation stages
 
 Host interfaces and compile defines can be exported/imported through
-`HostSchemaDocument`. The console accepts `--host` for typed CLI/LSP diagnostics
-and `--host-impl` for synchronous, receiver-aware mock functions in the same
-program/instance. Compile errors are collected up to a configurable bundle-wide
-limit. See [HeadlessHost.md](HeadlessHost.md); engine integration and external-host
-DAP execution remain separate work.
+`HostSchemaDocument`. The console, language server and debug adapter accept
+`--host` for typed declarations and `--host-impl` for synchronous mock
+functions in the same program and instance. Compile errors are collected up
+to a configurable bundle-wide limit. See [HeadlessHost.md](HeadlessHost.md).
+Attaching a debugger to an external engine remains separate work.
 
 1. Expand typed operations to remaining collection reads/writes and
    function argument/result transfers. Preserve the VM dispatch, frame, and

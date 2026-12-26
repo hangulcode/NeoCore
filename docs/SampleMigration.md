@@ -168,7 +168,11 @@ The [editor tools](StaticTyping.md#script-modules) still exclude projects
 opened through junctions or symbolic links.
 
 The debugger accepts `libPath` in its launch request. Combining `--dap` with
-`--lib-path` produces a usage error.
+`--lib-path` produces a usage error. In VS Code, `neoCore.libPath` sets the
+editor directory and the default for debug launches. A launch override
+affects that run alone. The adapter accepts the same `--host`, `--host-impl`
+and `--resource-root` options as the console. See
+[Debug a script host](HeadlessHost.md#debug-a-script-host).
 
 `--lsp` supplies typed completion, hover, signature help, Go to Definition,
 document symbols and diagnostics. It reads unsaved changes in open modules

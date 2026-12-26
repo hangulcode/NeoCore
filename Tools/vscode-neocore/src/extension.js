@@ -43,6 +43,23 @@ function resolveVariables(value, folder, protect = false) {
   });
 }
 
+// 설정의 상대 경로는 디버거의 cwd가 바뀌어도 언어 서버와 같은 파일을 가리켜야 한다.
+function projectPath(config, key, folder) {
+  const value = resolveVariables(config.get(key, ""), folder);
+  if (!value) return "";
+  const active = vscode.window.activeTextEditor?.document.uri.fsPath;
+  const base = folder?.uri.fsPath || (active && path.dirname(active));
+  return base ? path.resolve(base, value) : value;
+}
+
+function addProjectOptions(args, config, folder) {
+  if (!config.get("lowercasePaths", true)) args.push("--preserve-path-case");
+  for (const [key, option] of [["hostSchema", "--host"], ["hostImplementation", "--host-impl"], ["resourceRoot", "--resource-root"]]) {
+    const value = projectPath(config, key, folder);
+    if (value) args.push(option, value);
+  }
+}
+
 function findAdapterPath(context, folder) {
   const configured = vscode.workspace.getConfiguration("neoCore", folder?.uri).get("debugAdapterPath");
   if (configured) return resolveVariables(configured, folder);
@@ -215,6 +232,11 @@ class NeoCoreDebugConfigurationProvider {
       return undefined;
     }
 
+    // launch.json에 빈 문자열을 지정하면 이번 실행에서만 가져오는 파일 옆을 사용한다.
+    if (config.libPath === undefined) {
+      const library = projectPath(vscode.workspace.getConfiguration("neoCore", folder?.uri), "libPath", folder);
+      if (library) config.libPath = library;
+    }
     config.adapterPath = config.adapterPath || findAdapterPath(this.context, folder);
     if (!config.adapterPath || !fs.existsSync(config.adapterPath)) {
       vscode.window.showErrorMessage(
@@ -238,7 +260,7 @@ class NeoCoreDebugAdapterDescriptorFactory {
     const cwd = session.configuration.cwd || folder?.uri.fsPath || path.dirname(adapterPath);
     const args = ["--dap"];
     const config = vscode.workspace.getConfiguration("neoCore", folder?.uri);
-    if (!config.get("lowercasePaths", true)) args.push("--preserve-path-case");
+    addProjectOptions(args, config, folder);
     return new vscode.DebugAdapterExecutable(adapterPath, args, { cwd });
   }
 }
@@ -564,11 +586,9 @@ function restartLanguageClient(context) {
   const cwd = folder ? folder.uri.fsPath : path.dirname(executablePath);
   const config = vscode.workspace.getConfiguration("neoCore", folder?.uri);
   const args = ["--lsp", "--max-errors", String(config.get("maxDiagnostics", 100))];
-  if (!config.get("lowercasePaths", true)) args.push("--preserve-path-case");
-  for (const [setting, option] of [["hostSchema", "--host"], ["hostImplementation", "--host-impl"], ["resourceRoot", "--resource-root"]]) {
-    const value = config.get(setting, "");
-    if (value) args.push(option, resolveVariables(value, folder));
-  }
+  addProjectOptions(args, config, folder);
+  const library = projectPath(config, "libPath", folder);
+  if (library) args.push("--lib-path", library);
   const client = new NeoCoreLanguageClient(executablePath, cwd, args);
   if (!client.start(reportFailure)) return;
   languageClient = client;

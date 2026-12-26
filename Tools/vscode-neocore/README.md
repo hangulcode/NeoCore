@@ -27,12 +27,27 @@ Windows source paths default to lowercase. In a case-sensitive folder set
 and `wallet.nc` can refer to distinct modules. The language server restarts
 when you change the setting. Start a new debug session to use the new value.
 
-For host-aware language diagnostics, set `neoCore.hostSchema` to an exported
-HostSchema JSON file. Optional `neoCore.hostImplementation` and
-`neoCore.resourceRoot` configure a console mock; `neoCore.maxDiagnostics` limits
-independent errors (default 100). These paths accept `${workspaceFolder}`.
-These settings apply to the language server. For the current debugger limits,
-see [HeadlessHost.md](../../docs/HeadlessHost.md).
+The language server, F5 and Ctrl+F5 share the following optional workspace
+settings. In `.vscode/settings.json` you can use relative paths or
+`${workspaceFolder}`. Relative settings start at the workspace folder even
+when a launch configuration changes `cwd`.
+
+```json
+{
+  "neoCore.libPath": "shared",
+  "neoCore.hostSchema": "tools/host.json",
+  "neoCore.hostImplementation": "tools/mock.nc",
+  "neoCore.resourceRoot": "data"
+}
+```
+
+The [console host](../../docs/HeadlessHost.md) reads an exported schema.
+A script implementation can supply behavior for host members. With only
+a schema, the debugger can stop in the script and reports the name of
+any unimplemented member when it is called. The adapter runs a local
+script host and cannot attach to a running game. Save changes to scripts
+before launching. The language server also sees unsaved edits.
+`neoCore.maxDiagnostics` limits editor errors (default 100).
 
 ### Language server startup and recovery
 
@@ -217,17 +232,16 @@ By default, F5, Ctrl+F5, the console and the language server resolve
 If that file is missing or unreadable, loading fails. No automatic search of
 `Lib` or parent directories is allowed.
 
-Setting `"libPath": "${workspaceFolder}/shared"` selects that directory alone
-for all file modules in that launch. This includes nested imports and job
-workers. The equivalent standalone command is
-`neocore --file main.nc --lib-path shared`. The console does not read
-`launch.json`. The extension starts a separate language server that still
-analyzes files beside their importers. Set breakpoints in the file that
-actually runs.
+Set `neoCore.libPath` to select one directory for the editor and for
+launches that omit `libPath`. This includes nested imports and job workers.
+The console equivalent is `neocore --file main.nc --lib-path shared`.
 
-Older `launch.json` files may explicitly select `Lib`. Remove `libPath` to use
-the same directory as the editor. The extension preserves
-existing entries when creating a launch configuration.
+An explicit `libPath` in `launch.json` overrides the setting for that launch
+alone. Relative launch overrides start at `cwd`. For example, use
+`"libPath": "${workspaceFolder}/test-modules"` to run with another set of
+modules, or `"libPath": ""` to load beside each importer. The editor keeps
+using its configured directory. Remove the launch override to use the
+same files for both. The console does not read VS Code configuration files.
 
 The adapter supports unconditional line breakpoints, continue, pause, step into,
 step over, step out, call stacks, locals and globals, collection expansion,

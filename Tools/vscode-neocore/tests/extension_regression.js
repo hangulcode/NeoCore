@@ -520,7 +520,13 @@ async function run(executable) {
     const query = () => providers.hover.provideHover(document, position);
     const schema = path.join(directory, "absent schema.json");
     settings.hostSchema = schema;
+    settings.hostImplementation = "fake.nc";
+    settings.resourceRoot = "game data";
     changed();
+    assert.deepStrictEqual(Array.from(spawned[1][1]), ["--lsp", "--max-errors", "7", "--host", schema,
+      "--host-impl", path.join(directory, "fake.nc"), "--resource-root", path.join(directory, "game data")]);
+    delete settings.hostImplementation;
+    delete settings.resourceRoot;
     const first = children[1];
     failed.add(first);
     const pending = query();
@@ -593,6 +599,32 @@ async function run(executable) {
     assert.strictEqual(notifications.length, 4);
     providers.configuration({ affectsConfiguration: () => false });
     assert.strictEqual(spawned.length, 6);
+
+    // 작업 폴더 기준 설정은 디버거의 cwd와 무관하다. launch.json의 명시적인 값은 유지한다.
+    const shared = path.join(directory, "shared files");
+    fs.mkdirSync(shared);
+    fs.writeFileSync(path.join(shared, "external.nc"), 'public string Get(){return "shared";}');
+    settings.libPath = "shared files";
+    const useShared = resolveConfig(folder, { ...config, cwd: "src" });
+    assert.strictEqual(useShared.libPath, shared);
+    assert.strictEqual(resolveConfig(folder, {}).libPath, shared);
+    assert.strictEqual(resolveConfig(folder, { ...config, libPath: "other" }).libPath, "other");
+    assert.strictEqual(resolveConfig(folder, { ...config, libPath: "" }).libPath, "");
+    changed();
+    assert.deepStrictEqual(Array.from(spawned[6][1]), ["--lsp", "--max-errors", "7", "--lib-path", shared]);
+    providers.open(main);
+    assert((await members()).some(item => item.label === "trim"));
+    const fromShared = await providers.definition.provideDefinition(main, { line: 0, character: text.indexOf("Get") });
+    assert.strictEqual(path.relative(path.join(shared, "external.nc"), fromShared.uri.fsPath), "");
+    providers.close(main);
+
+    settings.hostSchema = "schema.json";
+    settings.hostImplementation = "${workspaceFolder}/fake.nc";
+    settings.resourceRoot = "game data";
+    const withHost = providers.adapter.createDebugAdapterDescriptor({ workspaceFolder: folder, configuration: useShared });
+    assert.deepStrictEqual(Array.from(withHost.args), ["--dap", "--host", path.join(directory, "schema.json"),
+      "--host-impl", path.join(directory, "fake.nc"), "--resource-root", path.join(directory, "game data")]);
+    assert.strictEqual(withHost.options.cwd, path.join(directory, "src"));
   } finally {
     await moduleObject.exports.deactivate();
     await Promise.all(children.map(child => child.finished));

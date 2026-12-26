@@ -7,6 +7,8 @@ import sys
 import tempfile
 import time
 
+from debug_adapter_regression import Session, initialize
+
 
 console = pathlib.Path(sys.argv[1]).resolve()
 exporter = pathlib.Path(sys.argv[2]).resolve()
@@ -22,6 +24,80 @@ def require(condition, label):
 
 def run(*arguments):
     return subprocess.run([str(console), *map(str, arguments)], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
+
+
+def check_debug_host(root, schema):
+    # 구현 파일과 진입 파일이 서로 다른 모듈이어도 실제 소스 이름으로 멈춰야 한다.
+    shared = root / "shared"
+    shared.mkdir()
+    (shared / "helper.nc").write_text("public int Value(){\n return 17;\n}", encoding="utf-8")
+    data = root / "data files"
+    data.mkdir()
+    (data / "tag.txt").write_text("host:", encoding="utf-8")
+    mock = root / "mock.nc"
+    mock.write_text('void Log(Services self,string text){\n print(Headless.ReadText("tag.txt") .. text);\n}\n'
+                    'Headless.Bind("Services.Log",Log);', encoding="utf-8")
+    app = root / "entry.nc"
+    app.write_text('import helper;\nint n=helper.Value();\nServices.Log("value=" .. n);', encoding="utf-8")
+    flags = ["--host", str(schema), "--host-impl", str(mock), "--resource-root", str(data)]
+    for plain in (False, True):
+        dap = Session(console, "--dap", root, flags)
+        try:
+            initialize(dap)
+            reply = dap.response(dap.request("launch", {"program": str(app), "libPath": "shared", "noDebug": plain}))
+            require(reply["success"], str((reply, dap.history)))
+            if not plain:
+                dap.wait(lambda m: m.get("event") == "initialized")
+                points = [(app, 2), (shared / "helper.nc", 2), (app, 3), (mock, 2)]
+                for file, lines in [(app, [2, 3]), (shared / "helper.nc", [2]), (mock, [2])]:
+                    reply = dap.response(dap.request("setBreakpoints", {
+                        "source": {"path": str(file)}, "breakpoints": [{"line": line} for line in lines]}))
+                    require(all(p["verified"] for p in reply["body"]["breakpoints"]), str((file, reply)))
+                dap.response(dap.request("configurationDone"))
+                for file, line in points:
+                    dap.stop("breakpoint")
+                    frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+                    require(pathlib.Path(frame["source"]["path"]) == file and frame["line"] == line, str(frame))
+                    dap.response(dap.request("continue", {"threadId": 1}))
+            dap.wait(lambda m: m.get("event") == "terminated")
+            dap.exit_cleanly()
+            output = "".join(m["body"]["output"] for m in dap.history if m.get("event") == "output")
+            require(output.count("host:value=17") == 1, output)
+        finally:
+            dap.close()
+
+    # 스키마만 제공하면 컴파일은 성공하고 구현이 없는 멤버에 도달할 때 중단한다.
+    dap = Session(console, "--dap", root, ["--host", str(schema)])
+    try:
+        initialize(dap)
+        reply = dap.response(dap.request("launch", {"program": str(app), "libPath": str(shared)}))
+        require(reply["success"], str(reply))
+        dap.wait(lambda m: m.get("event") == "initialized")
+        dap.response(dap.request("configurationDone"))
+        stopped = dap.stop("exception")
+        require("no host implementation: Services.Log" in stopped["body"]["description"], str(stopped))
+        dap.response(dap.request("disconnect"))
+        dap.exit_cleanly()
+    finally:
+        dap.close()
+
+    # 잘못된 설정에서도 DAP 메시지로 실패하고 구현 파일의 진단 위치를 유지한다.
+    mock.write_text("int bad = MissingValue;", encoding="utf-8")
+    for args, expected in [(flags, "MissingValue"), (["--host", "absent.json"], "absent.json"),
+                           (["--host", str(schema), "--host-impl", "absent.nc"], "absent.nc")]:
+        dap = Session(console, "--dap", root, args)
+        try:
+            initialize(dap)
+            reply = dap.response(dap.request("launch", {"program": str(app), "libPath": str(shared)}))
+            require(not reply["success"] and any(expected in m["body"]["output"] for m in dap.history
+                    if m.get("event") == "output"), str(dap.history))
+            if args == flags:
+                event = next(m["body"] for m in dap.history if m.get("event") == "neoCoreCompileError")
+                require(pathlib.Path(event["source"]["path"]) == mock and event["line"] == 1, str(event))
+            dap.response(dap.request("disconnect"))
+            dap.exit_cleanly()
+        finally:
+            dap.close()
 
 
 def check_struct_property_writes(root, schema):
@@ -226,6 +302,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)
     check_struct_property_writes(root, schema)
+    check_debug_host(root, schema)
     impl = root / "fake.nc"
     impl.write_text(implementation, encoding="utf-8-sig")
     app = root / "main.nc"

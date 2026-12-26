@@ -262,7 +262,8 @@ struct ConsoleSettings
     bool entryPrivateAccess = false;
     bool warnUnused = false;
     bool lowercasePaths = NeoCore::CompileOptions().lowercasePaths;
-    std::string hostSchema, hostImplementation, resourceRoot, outputRoot, libraryPath;
+    ConsoleHostSettings host;
+    std::string outputRoot, libraryPath;
     std::size_t diagnosticLimit = 100;
     ConsoleSettings() : debug(false), emitAsm(false), stats(false) {}
 };
@@ -305,35 +306,9 @@ static int Execute(const std::string& mode, const std::string& argument,
     SampleHost host(sample ? argument : std::string());
     std::unique_ptr<ConsoleHost> consoleHost;
     options.diagnosticLimit = settings.diagnosticLimit;
-    if (!settings.hostSchema.empty())
-    {
-        NeoCore::HostSchemaDocument document;
-        if (!NeoCore::HostSchemaDocument::LoadFile(ConsoleFullPath(settings.hostSchema), document, error.message, &options.symbols))
-        { std::fprintf(stderr, "%s\n", error.message.c_str()); return 1; }
-        const std::string implementationFile = settings.hostImplementation.empty() ? "" : ConsoleFullPath(settings.hostImplementation);
-        const std::string implementation = NeoCore::NormalizeSourcePath(implementationFile, settings.lowercasePaths);
-        try { consoleHost.reset(new ConsoleHost(document, implementation,
-            settings.resourceRoot.empty() ? Directory(fullPath) : ConsoleFullPath(settings.resourceRoot),
-            settings.lowercasePaths, (mode == "--file" || mode == "--run") ? settings.outputRoot : "")); }
-        catch (const std::exception& failure) { std::fprintf(stderr, "%s\n", failure.what()); return 1; }
-        options.scriptHost = consoleHost->Config();
-        if (!implementation.empty())
-        {
-            std::string implementationSource;
-            if (!Read(implementationFile, implementationSource)) { std::fprintf(stderr, "cannot read host implementation: %s\n", implementation.c_str()); return 1; }
-            const std::string applicationPath = path, applicationSource = source;
-            const NeoCore::ModuleLoader fallback = options.moduleLoader;
-            path += "#console-host";
-            const std::string launcher = path;
-            options.moduleLoader = [fallback, implementation, implementationSource, applicationPath, applicationSource, launcher](
-                const std::string& name, const std::string& importer, NeoCore::ModuleSource& output, NeoCore::Error& failure) {
-                if (importer == launcher && name == "__console_host_impl") { output.sourceName = implementation; output.source = implementationSource; return true; }
-                if (importer == launcher && name == "__console_host_app") { output.sourceName = applicationPath; output.source = applicationSource; return true; }
-                return fallback(name, importer, output, failure);
-            };
-            source = "import __console_host_impl;\nimport __console_host_app;\n";
-        }
-    }
+    if (!PrepareConsoleHost(settings.host, (mode == "--file" || mode == "--run") ? settings.outputRoot : "",
+        options, consoleHost, path, source, error.message))
+    { std::fprintf(stderr, "%s\n", error.message.c_str()); return 1; }
     if (sample && argument == "http") options.httpTransport = CreateSampleHttpTransport();
     if (mode == "--emit-backend")
     {
@@ -511,6 +486,7 @@ static int Usage(int status = 2)
     std::puts("         --entry-private-access (only --file/--check; private module access for the entry source)");
     std::puts("         --warn-unused (only --check; unused file constants, globals and functions)");
     std::puts("         --host <schema.json> --host-impl <implementation.nc> --resource-root <directory>");
+    std::puts("           Also available in --lsp and --dap. The implementation is optional.");
     std::puts("         --output-root <existing directory> (enable Headless.WriteText for the host implementation)");
     std::puts("         --max-errors <count> (default 100); host implementations are console-only");
     std::puts("         --preserve-path-case (Windows source paths default to lowercase; applies to --dap and --lsp too)");
@@ -615,9 +591,9 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         {
             if (i + 1 == arguments.size()) { std::fprintf(stderr, "%s needs a value\n", argument.c_str()); return 2; }
             const std::string value = arguments[++i];
-            if (argument == "--host") settings.hostSchema = value;
-            else if (argument == "--host-impl") settings.hostImplementation = value;
-            else if (argument == "--resource-root") settings.resourceRoot = value;
+            if (argument == "--host") settings.host.schema = value;
+            else if (argument == "--host-impl") settings.host.implementation = value;
+            else if (argument == "--resource-root") settings.host.resourceRoot = value;
             else if (argument == "--output-root")
             {
                 if (value.empty() || value.compare(0, 2, "--") == 0)
@@ -636,9 +612,9 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         { std::fprintf(stderr, "NeoCore requires HostSchema/HostBindings for typed globals; --globals name-only declarations are unsupported.\n"); return 2; }
         else positional.push_back(argument);
     }
-    if (!settings.hostImplementation.empty() && settings.hostSchema.empty())
+    if (!settings.host.implementation.empty() && settings.host.schema.empty())
     { std::fprintf(stderr, "--host-impl requires --host\n"); return 2; }
-    if (!settings.outputRoot.empty() && settings.hostImplementation.empty())
+    if (!settings.outputRoot.empty() && settings.host.implementation.empty())
     { std::fprintf(stderr, "--output-root requires --host-impl\n"); return 2; }
     if (settings.profile && (positional.size() != 2 || (positional[0] != "--file" && positional[0] != "--run")))
     { std::fprintf(stderr, "--profile requires --file <file.nc> or --run <sample>\n"); return 2; }
@@ -655,13 +631,14 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         const std::string& mode = positional[0];
         if (mode == "--dap")
         {
-            if (!settings.hostSchema.empty()) { std::fprintf(stderr, "--host is supported by --check, --file, --emit-backend and --lsp; DAP host loading is not implemented\n"); return 2; }
+            if (!settings.outputRoot.empty())
+            { std::fprintf(stderr, "--output-root is not available with --dap\n"); return 2; }
             if (!settings.libraryPath.empty())
             { std::fprintf(stderr, "--dap uses libPath in the launch request instead of --lib-path\n"); return 2; }
-            return RunNeoCoreDebugAdapter(settings.lowercasePaths);
+            return RunNeoCoreDebugAdapter(settings.host, settings.lowercasePaths);
         }
         if (mode == "--lsp")
-            return RunNeoCoreLanguageServer(settings.hostSchema, settings.hostImplementation, settings.resourceRoot,
+            return RunNeoCoreLanguageServer(settings.host.schema, settings.host.implementation, settings.host.resourceRoot,
                 settings.diagnosticLimit, settings.lowercasePaths, settings.libraryPath);
     }
 

@@ -123,7 +123,7 @@
               },
               "libPath": {
                 "type": "string",
-                "description": "Only directory for imported .nc files and job workers during this launch. Omit it to load each module beside its importer. No fallback search."
+                "description": "Override neoCore.libPath for this launch only. An empty string loads each file module beside its importer. No fallback search."
               }
             }
           }
@@ -152,17 +152,21 @@
           "default": true,
           "description": "Lowercase Windows source paths for the language server and debugger. Disable for case-sensitive folders."
         },
+        "neoCore.libPath": {
+          "type": "string", "default": "",
+          "description": "Single directory for file imports in the editor and debugger. Relative paths start at the workspace folder. Leave empty to load modules beside each importing file."
+        },
         "neoCore.hostSchema": {
           "type": "string", "default": "",
-          "description": "HostSchema JSON used by typed language diagnostics. Supports ${workspaceFolder}."
+          "description": "Host schema JSON for the editor and debugger. Supports ${workspaceFolder}."
         },
         "neoCore.hostImplementation": {
           "type": "string", "default": "",
-          "description": "Optional .nc host implementation module used with hostSchema."
+          "description": "Optional .nc implementation of host members for the editor and debugger. Requires neoCore.hostSchema."
         },
         "neoCore.resourceRoot": {
           "type": "string", "default": "",
-          "description": "Resource directory for the console host implementation."
+          "description": "Resource directory for the script host implementation in debug and run sessions."
         },
         "neoCore.maxDiagnostics": {
           "type": "integer", "default": 100, "minimum": 1, "maximum": 10000,
