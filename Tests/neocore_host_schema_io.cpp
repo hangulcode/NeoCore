@@ -225,6 +225,21 @@ void CheckFieldDefaults()
         "compile with the previous default after a rejected update: " + failure.message);
 }
 
+void CheckLargeMemberTable()
+{
+    using namespace NeoCore;
+    HostSchemaDocument input, loaded;
+    const auto owner = input.schema.AddObject("Scene");
+    const auto type = input.schema.Types().Int();
+    for (int i = 0; i < 4096; ++i)
+        Check(input.schema.AddMethod(owner, "Read" + std::to_string(i), type, {type}) != InvalidHostBinding,
+            "register member in large schema");
+    std::string json, encoded, error;
+    Check(input.ToJson(json, error) && HostSchemaDocument::FromJson(json, loaded, error) &&
+          loaded.schema.Bindings().size() == 4096 && loaded.ToJson(encoded, error) && encoded == json,
+          "large member table keeps canonical order and binding IDs");
+}
+
 void CheckLocaleRoundTrip()
 {
     using namespace NeoCore;
@@ -262,6 +277,7 @@ void CheckLocaleRoundTrip()
 int main(int argc,char** argv)
 {
     using namespace NeoCore;
+    CheckLargeMemberTable();
     CheckLocaleRoundTrip();
     CheckCollectionKeys();
     CheckFieldDefaults();

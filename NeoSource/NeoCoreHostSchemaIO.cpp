@@ -114,9 +114,12 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
     Require(count >= builtins && count <= (std::numeric_limits<TypeId>::max)(), "invalid host schema type count");
     std::vector<TypeDesc> descriptors;
     std::string typeError;
-    for (std::size_t i = 0; i < count; ++i)
+    // 객체 배열을 인덱스로 읽으면 매번 앞에서부터 가변 길이 항목을 건너뛴다.
+    // 순서가 타입 번호를 결정하므로 한 번만 순회하며 앞서 읽은 개수를 사용한다.
+    auto typeItems = yyjson_arr_iter_with(array);
+    while (auto* item = yyjson_arr_iter_next(&typeItems))
     {
-        yyjson_val* item = yyjson_arr_get(array,i);
+        const auto i = descriptors.size();
         const std::string kind = Text(Member(item,"kind"));
         TypeDesc type;
         unsigned kindIndex = 0;
@@ -129,9 +132,9 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
         yyjson_val* parameters = Array(Member(item,"parameters"));
         for (std::size_t p = 0; p < yyjson_arr_size(parameters); ++p) type.parameters.push_back(Integer(yyjson_arr_get(parameters,p)));
         yyjson_val* fields = Array(Member(item,"fields"));
-        for (std::size_t f = 0; f < yyjson_arr_size(fields); ++f)
+        auto fieldItems = yyjson_arr_iter_with(fields);
+        while (auto* data = yyjson_arr_iter_next(&fieldItems))
         {
-            yyjson_val* data = yyjson_arr_get(fields,f);
             StructField field(Text(Member(data,"name")), Integer(Member(data,"type")));
             field.hasDefault = Flag(Member(data,"hasDefault"));
             if (field.hasDefault)
@@ -366,24 +369,25 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
         Require(Text(Member(root,"format"))=="NeoCore.HostSchema" && (version==1 || version==2 || version==3 || version==4 || version==5),"unsupported host schema format/version");
         HostSchemaDocument result;
         yyjson_val* values=Array(Member(root,"defines"));
-        for(std::size_t i=0;i<yyjson_arr_size(values);++i)
+        auto defines = yyjson_arr_iter_with(values);
+        while (auto* item = yyjson_arr_iter_next(&defines))
         {
-            yyjson_val* item=yyjson_arr_get(values,i); const std::uint32_t kind=Integer(Member(item,"kind"));
+            const std::uint32_t kind=Integer(Member(item,"kind"));
             Require(kind<=static_cast<std::uint32_t>(CompileDefineKind::Null),"invalid compile define kind");
             result.defines.push_back(CompileDefine(Text(Member(item,"name")),static_cast<CompileDefineKind>(kind),Text(Member(item,"text"))));
         }
         if (yyjson_val* types = yyjson_obj_get(root,"enums"))
         {
             Require(version>=3,"predefined enums require host schema version 3");
-            for (std::size_t i=0; i<yyjson_arr_size(Array(types)); ++i)
+            auto enums = yyjson_arr_iter_with(Array(types));
+            while (auto* item = yyjson_arr_iter_next(&enums))
             {
-                auto* item = yyjson_arr_get(types,i);
                 CompileEnum type;
                 type.name = Text(Member(item,"name"));
                 auto* entries = Array(Member(item,"members"));
-                for (std::size_t m=0; m<yyjson_arr_size(entries); ++m)
+                auto enumItems = yyjson_arr_iter_with(entries);
+                while (auto* entry = yyjson_arr_iter_next(&enumItems))
                 {
-                    auto* entry = yyjson_arr_get(entries,m);
                     auto* value = Member(entry,"value");
                     Require(yyjson_is_int(value) && (!yyjson_is_uint(value) || yyjson_get_uint(value)<=INT64_MAX),
                         "invalid host enum value");
@@ -396,9 +400,10 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
         Require(bool(prepared), error);
         ReadTypes(Array(Member(root,"types")),result.schema,prepared,version);
         yyjson_val* members=Array(Member(root,"members"));
-        for(std::size_t i=0;i<yyjson_arr_size(members);++i)
+        auto memberItems = yyjson_arr_iter_with(members);
+        while (auto* member = yyjson_arr_iter_next(&memberItems))
         {
-            yyjson_val* member=yyjson_arr_get(members,i); const std::string kind=Text(Member(member,"kind"));
+            const std::string kind=Text(Member(member,"kind"));
             const TypeId owner=Integer(Member(member,"owner")); const std::string name=Text(Member(member,"name"));
             yyjson_val* enumNames = yyjson_obj_get(member,"parameterEnums");
             Require(!enumNames || (version>=3 && kind=="method"), "enum parameters require a version 3 host method");
@@ -451,8 +456,9 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
             Require(ok,result.schema.LastError().empty()?"unknown host member kind":result.schema.LastError());
         }
         yyjson_val* globals=Array(Member(root,"globals"));
-        for(std::size_t i=0;i<yyjson_arr_size(globals);++i)
-        { yyjson_val* item=yyjson_arr_get(globals,i); Require(result.schema.AddGlobal(Text(Member(item,"name")),Integer(Member(item,"type"))),result.schema.LastError()); }
+        auto globalItems = yyjson_arr_iter_with(globals);
+        while (auto* item = yyjson_arr_iter_next(&globalItems))
+            Require(result.schema.AddGlobal(Text(Member(item,"name")),Integer(Member(item,"type"))),result.schema.LastError());
         Require(result.schema.Prepare(error),error);
         Require(ValidateHostSymbols(result.schema, prepared, error),error);
         if (symbols) *symbols = std::move(prepared);

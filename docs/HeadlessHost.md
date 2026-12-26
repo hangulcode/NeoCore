@@ -45,6 +45,9 @@ Use the optional final output argument to `HostSchemaDocument::LoadFile` or
 without enums or inheritance use version 1 or 2. See
 [predefined enum inputs](HostBindings.md#predefined-enum-inputs).
 
+Schema import reads arrays of declarations in order. This preserves type
+and binding IDs and avoids rescanning earlier members in large schemas.
+
 Version 4 adds `Enum` entries in `types` for enums used in host signatures.
 Each entry names a definition in `enums`. Method parameters and results,
 properties, struct fields and callback signatures use the corresponding type
