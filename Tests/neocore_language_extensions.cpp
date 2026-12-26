@@ -704,6 +704,15 @@ int main()
         Reject("import system;export int Probe(){set<bool> s=set<bool>();return s.len();}", "bool set elements rejected");
         Reject("import system;export int Probe(){list<float> values=[1.0];set<float> s=system.set(values);return s.len();}", "system.set with float list rejected");
         Reject("struct S{int id;};import system;export int Probe(){set<S> s=set<S>();return s.len();}", "struct set elements rejected");
+        Expect(R"(
+            struct Score { int points; };
+            export int Probe() {
+                list<Score> scores = [Score(6),Score(11)];
+                list<int> order = [0,1];
+                order.sort(fn(int i,int j)->bool { return scores[i].points > scores[j].points; });
+                return scores[order[0]].points;
+            }
+        )", 11, "sort indices for struct rows", debug);
         Expect("export int Probe(){list<int> a=[3,1,2];a.sort(fn(int x,int y)->bool{return x<y;});return a[0]*100+a[1]*10+a[2];}", 123, "typed sort comparator", debug);
         // 비교자 안의 정렬이 끝나도 바깥 비교자와 호출자의 실행 위치를 각각 복원해야 한다.
         Expect("bool Less(int a,int b){return a<b;}bool Outer(int a,int b){list<int> inner=[2,1];inner.sort(Less);return a<b;}"

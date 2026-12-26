@@ -1462,8 +1462,9 @@ replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.
 Map sorting rearranges values among the existing keys, retaining inherited behavior.
 The comparator runs synchronously; suspension and time-limited native sort calls
-retain their runtime rejection rules. Struct comparators remain rejected until
-the native callback adapter can provide independent by-value arguments.
+retain their runtime rejection rules. Lists and maps of structs cannot sort their
+values directly. [Sort a list of indices or keys](API.md#collections) and
+compare the corresponding records.
 
 `a.concat(b)` appends the elements of list `b` after those of list `a` in a
 new list. Both lists must have the same element type. Like `clone()`, this

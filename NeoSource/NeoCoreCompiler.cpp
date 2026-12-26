@@ -3881,7 +3881,7 @@ private:
         if (excluded & ApiNoCollectionElement)
             Fail(member.token, "collection equality is not supported by list search");
         if (excluded & ApiNoStructElement)
-            Fail(member.token, member.op == "sort" ? "native sort of struct values requires a value-copy callback adapter"
+            Fail(member.token, member.op == "sort" ? "cannot sort struct values directly; sort a list of indices or map keys instead"
                 : "struct equality is not supported by collection search");
         expression.type = SignatureResult(signature);
         // 구조체 원소는 값으로 복사해야 하므로 원소마다 복제하는 스크립트 헬퍼로 내린다.

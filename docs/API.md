@@ -380,7 +380,17 @@ resize/reserve and sorting where supported by their comparator contract.
 `list.sort(fn(T,T)->bool)` sorts in place. `map.sort(fn(V,V)->bool)` reorders
 values among the existing keys. Return true when the first value belongs
 before the second. Comparators run synchronously. Struct elements and struct
-map values cannot use this comparator interface.
+map values cannot use this comparator interface. Sort indices or map keys
+when the original records need to stay in place.
+
+```cpp
+struct Score { int points; };
+list<Score> scores = [Score(6), Score(11)];
+list<int> order = [0, 1];
+order.sort(fn(int i, int j)->bool { return scores[i].points > scores[j].points; });
+print(scores[order[0]].points); // 11
+```
+
 List `find(value)` and `contains(value)` are compile errors for struct and
 collection elements. For example, `list<list<int>>` has no implicit rule
 for matching one row against another.

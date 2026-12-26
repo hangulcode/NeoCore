@@ -749,6 +749,8 @@ static void CheckTryGet(bool debug)
         {"list<int> m=[];int x=0;m.try_get(1,out x);","unknown or unsupported typed method 'try_get'"},
         {"void F(int x){}fn(int)->void f=F;int x=0;f(out x);","out is only allowed for an API parameter declared out"},
         {"struct out{int n;};","'out' is reserved and cannot be used as a struct name"},
+        {"struct S{int n;};list<S> l=[];l.sort(fn(S a,S b)->bool{return a.n<b.n;});","sort a list of indices"},
+        {"struct S{int n;};map<int,S> m={};m.sort(fn(S a,S b)->bool{return a.n<b.n;});","map keys instead"},
         {"map<int,int> m={};int n=m.get(1,0);","use try_get(key, out value)"},
         {"map<int,int> m={};m.try_get(1,out);","expected a variable after 'out'"},
         {"map<int,int> m={};m.try_get(1,out out);","'out' is reserved"},
