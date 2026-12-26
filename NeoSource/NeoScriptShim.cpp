@@ -100,10 +100,8 @@ struct ProgramRec
     std::shared_ptr<const std::vector<std::string>> sourceNames;
 };
 
-// NeoVMSystem::Initialize 는 프로세스-1회 불변 테이블(토큰 문자열/빌트인 lib) 구축이다.
-// Runtime 수명에 refcount 하지 않고 call_once 로 최초 1회만 실행 → 스레드 안전.
-// per-Runtime auto-Shutdown 은 폐지(마지막 dtor 가 전역을 wipe → 타 스레드 compile 과
-// 레이스 나던 문제 제거). Shutdown 은 필요 시 앱 종료 시점에 명시적으로 1회.
+// 호스트의 전역 생성자와 작업 스레드도 이 경로를 사용한다. 최초 런타임이
+// 토큰 표와 내장 API를 준비하고, 다른 런타임은 초기화가 끝난 뒤 공유한다.
 std::once_flag g_vmInitOnce;
 std::atomic<uint64_t> g_runtimeIdentity{0};
 
@@ -401,8 +399,7 @@ RuntimeImpl::~RuntimeImpl()
         delete rec;
     });
     if (m_pool) NeoExecContextPool_Destroy(m_pool);
-    // NeoVMSystem::Shutdown 은 프로세스 전역(토큰/lib) 파괴라 per-Runtime 에서 부르지 않는다
-    // (타 스레드가 compile 중일 수 있음). 필요 시 앱 종료 시점에 명시적으로 1회.
+    // 다른 런타임이 계속 컴파일할 수 있으므로 공유 표의 사용을 여기서 중단하지 않는다.
 }
 
 //------------------------------------------------------------------------------

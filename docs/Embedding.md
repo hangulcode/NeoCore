@@ -47,6 +47,13 @@ overload taking `HostBindings`; see [HostBindings.md](HostBindings.md).
 
 ## Programs, instances and values
 
+A C++ host can call `Runtime::Create` and compile scripts in a global
+object's constructor before `main()`. NeoCore prepares its shared parser
+tables on first use, independent of the link order. That object can also
+compile and run scripts in its destructor. Keep any host services used by
+the scripts alive through the last call. The [global host test](../Tests/neocore_global_runtime.cpp)
+exercises construction, normal execution and shutdown.
+
 Use a public `Runtime` when a host runs several script assets. Its `Compile` and
 `LoadImage` methods create programs in one backend VM with one binding snapshot
 and execution-context pool. Static `Program::Compile`/`LoadImage` are convenient

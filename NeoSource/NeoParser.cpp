@@ -639,26 +639,24 @@ struct STokenValue
 	char		_iPriority; // lower value is higher priority
 	OperationCode	_op;
 
-	STokenValue() {}
-	STokenValue(const char* p, char iPriority, OperationCode	op)
-	{
-		_str = p;
-		_iPriority = iPriority;
-		_op = op;
-	}
+	STokenValue() : _iPriority(20), _op(NOP_NONE) {}
+	STokenValue(const char* text, char priority, OperationCode op)
+		: _str(text), _iPriority(priority), _op(op) {}
 };
 
-std::vector<STokenValue> g_sTokenToString;
-// 식별자마다 찾는 예약어 표. 순서가 필요 없으므로 해시로 둔다.
-std::unordered_map<std::string, TK_TYPE> g_sStringToToken;
-// 예약어 표를 찾기 전에 거르는 조건: 예약어의 첫 글자와 가장 긴 길이. 표와 함께 한 번 만든다.
-static bool g_keywordFirst[256];
-static std::size_t g_keywordLongest = 0;
+// 호스트의 전역 생성자도 런타임을 만들 수 있으므로 생성자가 필요한 표는
+// 파일 범위에 두지 않는다. 토큰 수는 고정이고 모든 런타임이 같은 표를 읽는다.
+struct TokenTables
+{
+	STokenValue byToken[TK_MAX];
+	std::unordered_map<std::string, TK_TYPE> byName;
+	bool keywordFirst[256] = {};
+	std::size_t keywordLongest = 0;
 
-#define TOKEN_STR1(key, str) g_sTokenToString[key] = STokenValue(str, 20, NOP_NONE)
-#define TOKEN_STR2(key, str) g_sTokenToString[key] = STokenValue(str, 20, NOP_NONE); g_sStringToToken[str] = key
+	TokenTables();
+};
 
-#define TOKEN_STR3(key, str, pri, op) g_sTokenToString[key] = STokenValue(str, pri, op); g_sStringToToken[str] = key
+static const TokenTables* g_tokenTables = nullptr;
 
 static TK_TYPE ParseJob(bool bReqReturn, SOperand& sResultStack, CArchiveRdWC& ar, SFunctions& funs, SVars& vars,
 	TK_TYPE tkEnd1 = TK_SEMICOLON, TK_TYPE tkEnd2 = TK_COMMA, TK_TYPE tkEnd3 = TK_R_SMALL,
@@ -677,16 +675,11 @@ bool ParseMiddleArea(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctio
 bool ParseSwitch(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool* alwaysReturns, std::vector<SJumpValue>* pContinueJumps);
 bool ParseFunctionBody(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, bool addOPFunEnd = true);
 
-void InitDefaultData()
+TokenTables::TokenTables()
 {
-	g_sTokenToString.clear();
-	g_sStringToToken.clear();
-}
-int InitDefaultTokenString()
-{
-	InitDefaultData();
-
-	g_sTokenToString.resize(TK_MAX);
+#define TOKEN_STR1(key, str) byToken[key] = STokenValue(str, 20, NOP_NONE)
+#define TOKEN_STR2(key, str) TOKEN_STR3(key, str, 20, NOP_NONE)
+#define TOKEN_STR3(key, str, pri, op) byToken[key] = STokenValue(str, pri, op); byName[str] = key
 
 	TOKEN_STR1(TK_UNUSED, "unused token");
 
@@ -776,25 +769,24 @@ int InitDefaultTokenString()
 
 	TOKEN_STR2(TK_YIELD, "yield");
 
-	/////////////////////////////////////////////////////
+#undef TOKEN_STR1
+#undef TOKEN_STR2
+#undef TOKEN_STR3
 
-	for (bool& first : g_keywordFirst) first = false;
-	g_keywordLongest = 0;
-	for (const auto& keyword : g_sStringToToken)
+	// 예약어의 첫 글자와 최대 길이를 먼저 확인해 불필요한 해시 조회를 피한다.
+	for (const auto& keyword : byName)
 	{
 		if (keyword.first.empty()) continue;
-		g_keywordFirst[static_cast<unsigned char>(keyword.first[0])] = true;
-		if (keyword.first.size() > g_keywordLongest) g_keywordLongest = keyword.first.size();
+		keywordFirst[static_cast<unsigned char>(keyword.first[0])] = true;
+		if (keyword.first.size() > keywordLongest) keywordLongest = keyword.first.size();
 	}
-	return 1;
 }
-static bool g_bInitVM = false;
 
 std::string GetTokenString(TK_TYPE tk)
 {
 	if(tk < 0 || tk >= TK_MAX)
 		return "";
-	return g_sTokenToString[tk]._str;
+	return g_tokenTables->byToken[tk]._str;
 }
 
 #define GLOBAL_CODE_FUN_NAME	"##_global"
@@ -843,21 +835,17 @@ bool SkipMultiLine(CArchiveRdWC& ar)
 	}
 }
 
-TK_TYPE CalcStringToken(std::string& tk)
+TK_TYPE CalcStringToken(const std::string& tk)
 {
 	if (true == tk.empty())
 		return TK_NONE;
 
 	// 생성된 이름($...)과 긴 식별자는 예약어일 수 없다.
-	if (tk.size() > g_keywordLongest || !g_keywordFirst[static_cast<unsigned char>(tk[0])])
+	const TokenTables& tables = *g_tokenTables;
+	if (tk.size() > tables.keywordLongest || !tables.keywordFirst[static_cast<unsigned char>(tk[0])])
 		return TK_STRING;
-	auto it = g_sStringToToken.find(tk);
-	if (it != g_sStringToToken.end())
-	{
-		return (*it).second;
-	}
-
-	return TK_STRING;
+	const auto it = tables.byName.find(tk);
+	return it != tables.byName.end() ? it->second : TK_STRING;
 }
 
 TK_TYPE GetToken(CArchiveRdWC& ar, std::string& tk);
@@ -951,7 +939,7 @@ OperationCode TokenToOP(TK_TYPE tk, int& iPriority)
 		return NOP_NONE;
 	}
 
-	STokenValue& tv = g_sTokenToString[tk];
+	const STokenValue& tv = g_tokenTables->byToken[tk];
 
 	iPriority = tv._iPriority;
 	return tv._op;
@@ -7564,7 +7552,7 @@ int ParseFunctionBase(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, std::stri
 }
 bool Parse(CArchiveRdWC& ar, CNArchive&arw, bool putASM)
 {
-	if(g_bInitVM == false)
+	if (!g_tokenTables)
 	{
 		SetCompileError(ar, g_sParserCompileErrors[PCE_VM_NOT_INITIALIZED]);
 		return false;
@@ -7726,14 +7714,16 @@ bool NeoVMSystem::Compile(CNArchive& arw, const NeoCompilerParam& param)
 }
 bool NeoVMSystem::Initialize()
 {
-	InitDefaultTokenString();
+	// RuntimeImpl의 call_once 안에서 최초 한 번 생성하고 초기화가 끝난 표만 공개한다.
+	// Parse 진입 시 포인터를 검사하므로 토큰마다 지역 정적 변수의 초기화 검사를 하지 않는다.
+	static const TokenTables tables;
 	CNeoVM::InitLib();
-	g_bInitVM = true;
+	g_tokenTables = &tables;
 	return true;
 }
 bool	NeoVMSystem::Shutdown()
 {
-	g_bInitVM = false;
+	g_tokenTables = nullptr;
 	return true;
 }
 

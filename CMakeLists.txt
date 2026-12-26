@@ -143,7 +143,7 @@ if(NEOCORE_BUILD_TESTS)
     find_package(Threads REQUIRED)
 
     add_executable(neocore_types Tests/neocore_types.cpp)
-    foreach(library_test editor math builtin_contracts vendor_link json_script jobs constants large_operands default_arguments conditionals unused error_locations host_schema_io diagnostics time nesting_limits)
+    foreach(library_test editor math builtin_contracts vendor_link global_runtime json_script jobs constants large_operands default_arguments conditionals unused error_locations host_schema_io diagnostics time nesting_limits)
         add_executable(neocore_${library_test} Tests/neocore_${library_test}.cpp)
         target_link_libraries(neocore_${library_test} PRIVATE NeoCore::Runtime)
         add_test(NAME neocore_${library_test} COMMAND neocore_${library_test})

@@ -72,6 +72,13 @@ signatures, ordered arguments and explicit value copies. Per-function state live
 `SFunctionInfo` (code buffer, locals, temporaries, captures, call plans) under
 `SFunctions`; globals live in `SVars`.
 
+The first runtime initializes a read-only `TokenTables` object inside
+`NeoVMSystem::Initialize`. It holds token descriptions, the keyword lookup,
+the keyword initials and the maximum keyword length. The existing
+`std::call_once` publishes the completed tables to all runtimes, even when
+a host creates its first runtime before `main()`. The parser checks the
+pointer once on entry and reuses it for every token.
+
 - **Call plans.** Each call site records a `CompileCallStorage` plan with its
   argument sources, result slot and the code position at which the plan becomes
   active. A direct call whose window holds only payload values emits no
