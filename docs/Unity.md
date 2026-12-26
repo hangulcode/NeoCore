@@ -173,12 +173,14 @@ disposes it in `finally` even if collection throws. The error still reaches
 the caller. A later `OnDestroy` can safely follow `OnDisable`.
 `Program.HasPendingCollection` includes suspended work. Continue calling the
 collector on idle frames so the pool can return pages after the hold period.
-The VM adjusts release work using recent arrivals and changes in queued work.
+The VM adjusts release work using arrivals per release opportunity. Frames
+blocked by graph traversal still contribute arrivals to the estimate.
 If the host has a reliable estimate of the time left for collection, it can
 call `program.CollectGarbageForFrame(availableMicros)` instead. This hint
 allows extra releases when the base work finishes early. It does not enforce a
-hard deadline. If outstanding allocations and GC work continue to grow,
-the native VM can also perform one [unlimited emergency collection](GarbageCollection.md#emergency-collection)
+hard deadline. If outstanding allocations keep rising and the same GC queue
+keeps growing beyond its ordinary allowance, the native VM can perform one
+[unlimited emergency collection](GarbageCollection.md#emergency-collection)
 between frame calls when control returns from script execution. This can
 lengthen that frame. The sample also opts into deferred destruction. The default
 keeps the previous synchronous release of ordinary collections. Deferred mode

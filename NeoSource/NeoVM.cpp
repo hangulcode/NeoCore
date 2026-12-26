@@ -2281,13 +2281,20 @@ void CNeoVM::ReleasePolicy::Observe(std::uint64_t pending, std::uint64_t process
 	sum -= arrivals[index];
 	arrivals[index] = static_cast<std::uint32_t>(std::min<std::uint64_t>(maxBudget, incoming));
 	sum += arrivals[index];
-	index = (index + 1) % 16;
-	if (samples < 16) ++samples;
+	// 대기 중인데 탐색에 막힌 프레임은 유입에만 넣는다. 대기열이 비어 있었던
+	// 프레임도 해제 기회이므로 간헐적으로만 갱신하는 호스트의 여유를 반영한다.
+	const bool canRelease = processed || !pending;
+	opportunities -= available[index];
+	available[index] = canRelease;
+	opportunities += canRelease;
+	index = (index + 1) % History;
+	if (samples < History) ++samples;
+	if (!canRelease) return;
 
-	// 순환 탐색에 막힌 프레임의 유입은 기록하되 처리 기회로 세지 않는다.
-	if (pending && !processed) return;
+	// 이번 기회가 이미 분모에 들어 있다. 기회당 평균 유입량에 20%를 더해 올림한다.
+	const unsigned divisor = opportunities * 5;
 	const auto target = static_cast<std::uint32_t>(std::min<std::uint64_t>(maxBudget,
-		std::max<std::uint64_t>(256, (sum * 6 + 79) / 80))); // 16프레임 평균에 20% 여유
+		std::max<std::uint64_t>(256, (sum * 6 + divisor - 1) / divisor)));
 	const bool growing = pending && pending >= lastServed;
 	lastServed = pending;
 	pressure = growing ? pressure + 1 : 0;
@@ -2310,7 +2317,7 @@ void CNeoVM::ReleasePolicy::Observe(std::uint64_t pending, std::uint64_t process
 	}
 	else if (target > budget && (growing || !pending))
 		budget += std::min(budget, std::min(ceiling, target) - budget);
-	else if (!pending && samples == 16 && target < budget)
+	else if (!pending && samples == History && target < budget)
 	{
 		budget = std::max(target, budget - budget / 10);
 		if (ceiling > 65536 && budget <= ceiling / 2) ceiling = ceiling / 2 + ceiling % 2;
@@ -2396,10 +2403,11 @@ int CNeoVM::CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t 
 	_emergencyUnits = 0;
 	frame.nextBudget = _releasePolicy.budget;
 	frame.ceiling = _releasePolicy.ceiling;
-	// 매 프레임의 일반 회수가 끝난 뒤 실제로 쌓인 잔량만 비교한다. 일시적인
-	// 대량 할당이나 줄고 있는 대기열만으로는 전체 회수를 예약하지 않는다.
+	// 해제 차례에 쌓인 후보만으로 탐색이 밀렸다고 판단하지 않는다. 반대로 긴 탐색이
+	// 해제를 막는 동안에도 해제 대기량이 다음 처리량을 넘어서 계속 쌓이면 대응한다.
 	auto current = SamplePressure();
-	current.armed = current.growing && _pressure.growing;
+	if (!spent) current.growing &= ~CollectionPressure::Graph;
+	current.armed = current.growing & _pressure.growing;
 	_pressure = current;
 	return result;
 }
@@ -2414,20 +2422,27 @@ CNeoVM::CollectionPressure CNeoVM::SamplePressure() const
 		live.coroutines + live.asyncs + live.arrays + live.strings;
 	sample.roots = _cycleCandidateCount + _pass.roots;
 	sample.deferred = _pendingUnits;
-	sample.growing = sample.objects > _pressure.objects &&
-		(sample.roots > _pressure.roots || sample.deferred > _pressure.deferred);
+	if (sample.objects > _pressure.objects)
+	{
+		// 중단된 탐색이 잡고 있는 루트는 순증 비교에만 포함한다. 이미 꺼낸 루트가
+		// 다음 묶음의 처리량까지 차지하는 것으로 계산하면 정상적인 재개도 과부하로 보인다.
+		if (sample.roots > _pressure.roots && _cycleCandidateCount > _graphPolicy.RootLimit(_cycleCandidateCount))
+			sample.growing |= CollectionPressure::Graph;
+		if (sample.deferred > _pressure.deferred && sample.deferred > _releasePolicy.budget)
+			sample.growing |= CollectionPressure::Deferred;
+	}
 	return sample;
 }
 
 // 실행 중인 명령이나 네이티브 재진입 사이에는 수집하지 않는다. 두 번 연속
-// 일반 회수 뒤에도 순증했고 다음 실행에서도 더 쌓인 경우만 한도 없이 비운다.
+// 일반 회수 능력을 넘긴 같은 큐가 다음 실행에서도 더 쌓인 경우만 한도 없이 비운다.
 // 호출 횟수가 많은 프레임에도 다음 일반 회수 전에는 다시 발동하지 않는다.
 void CNeoVM::CollectAtSafePoint() noexcept
 {
 	if (!_pressure.armed || _isTearingDown || _isCollectingCycles || _bDrainingDestroyQueue) return;
 	const auto current = SamplePressure();
-	if (!current.growing) return;
-	_pressure.armed = false;
+	if (!(current.growing & _pressure.armed)) return;
+	_pressure.armed = 0;
 	try
 	{
 		CollectStep(true, SIZE_MAX, nullptr);

@@ -1547,8 +1547,10 @@ private:
 	{
 		std::uint32_t budget = 1024, ceiling = 65536;
 		std::uint64_t previous = 0, lastServed = 0, windowStart = 0, sum = 0;
-		std::uint32_t arrivals[16] = {};
-		unsigned index = 0, samples = 0, pressure = 0, window = 0;
+		enum { History = 16 };
+		std::uint32_t arrivals[History] = {};
+		bool available[History] = {};
+		unsigned index = 0, samples = 0, opportunities = 0, pressure = 0, window = 0;
 		void Observe(std::uint64_t pending, std::uint64_t processed);
 	};
 	ReleasePolicy _releasePolicy;
@@ -1565,7 +1567,9 @@ private:
 	{
 		std::uint64_t objects = 0, deferred = 0;
 		size_t roots = 0;
-		bool growing = false, armed = false;
+		// 다른 큐의 증가가 직전 큐의 연속 증가로 이어지지 않도록 원인을 구분한다.
+		enum : unsigned { Graph = 1, Deferred = 2 };
+		unsigned growing = 0, armed = 0;
 	};
 	CollectionPressure _pressure;
 	// 긴급 회수가 일반 회수 직전에 비운 양은 같은 프레임의 유입 추정에 한 번 더한다.

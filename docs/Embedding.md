@@ -315,8 +315,9 @@ in place of `CollectGarbage()` for extra releases and a work report. With no
 time hint, `CollectGarbageForFrame()` reports the same ordinary work and skips
 the extra batches. See the [two mini game loops](GarbageCollection.md#two-sample-frame-loops).
 See [adaptive release](GarbageCollection.md#adaptive-release).
-If allocations and pending work keep increasing together, the VM can run
-one [emergency collection](GarbageCollection.md#emergency-collection)
+If the live allocation count keeps rising and the same queue keeps growing
+beyond its ordinary allowance, the VM can run one
+[emergency collection](GarbageCollection.md#emergency-collection)
 between frame calls. It runs synchronously after the outermost script call,
 can exceed the frame time hint and preserves the learned work allowances.
 Read `GetCollectionStats().emergencyCollections` for the cumulative count.

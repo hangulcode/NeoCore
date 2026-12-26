@@ -26,6 +26,26 @@ struct CollectionTestAccess
     { return vm.ReleaseSlice(owner, cursor, work); }
     static int Step(CNeoVM& vm, size_t work) { return vm.CollectStep(false, work, nullptr); }
     static size_t GraphBudget(const CNeoVM& vm) { return vm._graphPolicy.budget; }
+    static bool ReleaseOpportunities()
+    {
+        // 매 프레임 1,000단위가 들어오지만 두 프레임에 한 번만 해제할 수 있다.
+        // 첫 16회가 차기 전에도, 창을 한 바퀴 돌린 뒤에도 기회당 2,000단위가 기준이다.
+        CNeoVM::ReleasePolicy alternating, idle;
+        for (int i = 0; i < 32; ++i) {
+            if (i % 2 == 0) {
+                alternating.Observe(1000, 0);
+                idle.Observe(0, 0);
+            } else {
+                alternating.Observe(0, 2000);
+                idle.Observe(0, 2000);
+            }
+        }
+        if (alternating.budget != 2400 || idle.budget != 1200) return false;
+        for (int i = 0; i < 16; ++i) alternating.Observe(1000 * (i + 1), 0);
+        if (alternating.budget != 2400) return false;
+        alternating.Observe(0, 16000);
+        return alternating.budget == 4800;
+    }
     static bool BudgetArithmetic()
     {
         // 수십억 개를 할당하지 않고 두 제어기의 정수 경계와 복귀 동작을 확인한다.
@@ -1627,6 +1647,45 @@ void EmergencyCollection()
     Check(runtime->GetCollectionStats().emergencyCollections == steady, "steady input needs no further emergency");
 }
 
+// 순환 탐색과 지연 해제가 번갈아 차례를 얻는 부하에서, 해제량을 배우기 전에
+// 긴급 회수가 반복되면 매번 대기열이 비어 일반 회수가 따라잡을 기회를 잃는다.
+void DeferredFramePressure()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(R"NC(
+        struct Unit { int id; string name; fn(int)->void onHit; list<Unit> kids; };
+        export void Frame(int n) {
+            for (int i in 0,n) {
+                list<Unit> temp = [Unit(i,"name",null,[])];
+            }
+        }
+    )NC", error);
+    Check(program && program->Run().ok(), "initialize steady release workload");
+    program->SetDeferredDestruction(true);
+    for (int load : {200, 800}) {
+        program->CollectGarbage(true);
+        const auto initial = program->GetCollectionStats().emergencyCollections;
+        const auto lists = program->GetObjectStats().lists.Outstanding();
+        std::uint64_t warm = initial;
+        bool blocked = false, released = false;
+        for (int frame = 0; frame < 160; ++frame) {
+            Check(program->Call("Frame", {NeoCore::Scalar::Int(load)}).ok(), "create temporary unit lists");
+            const auto step = program->CollectGarbageForFrame();
+            if (step.pendingUnits && !step.processedUnits) blocked = true;
+            if (step.processedUnits) released = true;
+            if (frame == 63) warm = program->GetCollectionStats().emergencyCollections;
+        }
+        const auto end = program->GetCollectionStats().emergencyCollections;
+        Check(blocked && released, "exercise both graph and deferred turns");
+        Check(load != 200 || end == initial, "ordinary releases absorb steady temporary lists");
+        Check(end == warm, "learn a heavier steady load without repeated emergencies");
+        for (int i = 0; i < 64 && program->GetCollectionStats().HasPendingWork(); ++i)
+            program->CollectGarbageForFrame();
+        Check(!program->GetCollectionStats().HasPendingWork() &&
+            program->GetObjectStats().lists.Outstanding() == lists, "ordinary idle frames release all lists");
+    }
+}
+
 void EmergencyAllocationFailure()
 {
     CNeoVM vm;
@@ -1687,6 +1746,7 @@ void DefaultSlices()
     for (int i = 0; i < 100; ++i) vm.CollectCycles();
     Check(CollectionTestAccess::GraphBudget(vm) == 1024, "idle graph budget recovers");
     Check(CollectionTestAccess::BudgetArithmetic(), "adaptive budgets saturate without wrapping");
+    Check(CollectionTestAccess::ReleaseOpportunities(), "blocked and idle frames have different release capacity");
 
     BoundaryValue m(VAR_MAP), key(NS_INT(1));
     m._tbl = vm.TableAlloc(4096, MapLayout(VAR_INT, VAR_MAP));
@@ -1915,6 +1975,29 @@ void EnqueueUnits(CNeoVM& vm, int units)
     vm.Var_Release(&value);
 }
 
+void EmergencyQueueIdentity()
+{
+    CNeoVM vm;
+    vm.SetDeferredDestruction(true);
+    for (int i = 0; i < 2; ++i) {
+        EnqueueUnits(vm, 12000);
+        vm.CollectForFrame(0);
+    }
+    // 지연 해제의 증가로 예약된 긴급 회수는 새 순환 후보만 들어오면 실행하지 않는다.
+    for (int i = 0; i < 512; ++i) {
+        auto cycle = List(vm);
+        Check(cycle._lst->InsertLast(&cycle), "new graph pressure");
+        vm.Var_Release(&cycle);
+    }
+    vm.CollectAtSafePoint();
+    Check(!vm.GetCollectionStats().emergencyCollections && vm.GetCollectionStats().HasPendingWork(),
+        "a different queue must not trigger a pending emergency");
+    EnqueueUnits(vm, 12000);
+    vm.CollectAtSafePoint();
+    Check(vm.GetCollectionStats().emergencyCollections == 1 && !vm.GetCollectionStats().HasPendingWork() &&
+        !Lists(vm), "continued growth of the same queue drains both queues");
+}
+
 std::uint64_t clockMicros;
 std::uint64_t FakeMicros() { clockMicros += 100; return clockMicros; }
 
@@ -2091,6 +2174,7 @@ int main()
     DetachGlobalChildren();
     OwnerChangeDuringScan();
     EmergencyCollection();
+    DeferredFramePressure();
     EmergencyAllocationFailure();
     GraphPressure();
     DefaultSlices();
@@ -2100,6 +2184,7 @@ int main()
     TypedRecords();
     Cleared();
     RetainedRing();
+    EmergencyQueueIdentity();
     FrameTime();
     FrameRate(200);
     FrameRate(60);

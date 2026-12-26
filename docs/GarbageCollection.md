@@ -78,7 +78,15 @@ ticks at 200 frames per second leave 140 frames to help catch up. At 30 frames
 per second, two ticks can arrive together. Call the collector on both busy and
 quiet frames.
 
-- The target is 120% of average incoming work, with a floor of 256 units.
+- The target is 120% of incoming work **per release opportunity**, rounded
+  up with a floor of 256 units. Divide the total arrivals in the window by
+  the number of calls that released work or finished with an empty queue.
+  During startup only recorded calls count. A call that leaves work waiting
+  without releasing anything contributes arrivals but no opportunity.
+  If all calls are blocked, the allowance stays unchanged.
+- For example, 16,000 units arriving in 16 frames with eight release
+  opportunities give a target of 2,400 units per opportunity. If all 16
+  frames were available, including idle frames, the target would be 1,200.
   After the first 16 frames, the allowance can fall by up to 10% per empty
   finish. A shrinking backlog keeps its allowance.
 - Two consecutive releases with a nondecreasing backlog double the allowance.
@@ -87,9 +95,9 @@ quiet frames.
   65,536 doubles that ceiling too. Growth saturates at the largest value
   the 32-bit unsigned release counters can represent. The ceiling falls as
   the queue clears.
-- A suspended graph blocks ordinary releases. These frames contribute
-  arrivals without counting as failed release attempts. Forced cleanup
-  drains work and resets the controller for a new scene.
+- A suspended graph can block ordinary releases. A blocked call does not
+  count as a failed release attempt. Explicit forced cleanup drains work
+  and resets the controller for a new scene.
 
 With no time hint the release loop reads no clock. A positive hint is the
 host's available time in microseconds at entry. The VM runs the base batch,
@@ -107,22 +115,30 @@ their own counters in `GetCollectionStats()`.
 ## Emergency collection
 
 Continue to call one ordinary collector per shared runtime per frame. The VM
-samples the trend after each call, including calls on idle frames. An increase
-requires both of the following changes since the preceding sample.
+samples the trend after each call, including calls on idle frames. It first
+checks whether more objects remain allocated on this VM than at the previous
+sample. This includes lists, records, cells, maps, sets, closures, coroutines,
+requests, arrays and strings. Objects awaiting release still count. Pool
+capacity and objects in other runtimes do not count.
 
-- More objects remain allocated on this VM. The count includes lists,
-  records, cells, maps, sets, closures, coroutines, requests, arrays and
-  strings, including objects awaiting release. Pool capacity and objects in
-  other runtimes do not count.
-- More cycle roots remain outstanding (including roots held by a paused
-  walk), or the estimated deferred work has increased.
+When the object count rises, the VM checks each queue independently.
 
-After two consecutive increases, the VM checks for continued growth when
-the outermost script execution returns to the host. This includes suspension,
-resume and cancellation. Calls nested inside a native callback must unwind
-first, even when they run a different instance. A large queue by itself,
-allocations balanced by releases, and a script call that adds no pressure
-do not trigger a full collection.
+- **Deferred destruction.** Remaining work must increase and exceed the
+  next ordinary release allowance. This check also runs while a long
+  traversal prevents releases.
+- **Cycle detection.** After a call that spent work on the graph, outstanding
+  roots must increase and the waiting queue must exceed the next root batch.
+  Roots already held by a paused traversal count toward the growth trend
+  only. They have already been selected for processing.
+
+Two consecutive samples must meet these conditions for the **same queue**.
+When the outermost execution returns to the host, the VM checks that the
+object count has risen again and the same queue has grown further beyond
+its allowance. This includes suspension, resume and cancellation. Calls
+nested inside a native callback must unwind first, even when they run a
+different instance. A large queue by itself, allocations balanced by
+releases, and a script call that adds no pressure do not trigger a full
+collection.
 
 If growth continues, one synchronous **unlimited** pass drains all pending
 cycle work and deferred destruction, including work created during cleanup.
@@ -139,7 +155,9 @@ own cleanup after publishing results.
 An emergency can happen at most once between ordinary frame calls across
 the whole runtime. It preserves the learned allowances. The next ordinary
 sample includes the queues drained early so the controller can learn the
-actual arrival rate. Its frame report counts only work done by that call.
+arrival rate. A sample with early releases counts as one release opportunity
+even if the ordinary call also releases work. The frame report counts only
+work done by the ordinary call.
 An explicit `CollectGarbage(true)` resets the history. If the traversal
 buffer cannot grow, the collector restores the candidates for a later
 attempt and preserves the script result.
