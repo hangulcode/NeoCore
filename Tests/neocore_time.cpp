@@ -67,6 +67,13 @@ void CheckLongIntervals()
 {
     using namespace std::chrono;
     const std::int64_t ticks=(std::numeric_limits<std::int32_t>::max)();
+    using NeoScript::TimeLibrary::RemainingSleepMilliseconds;
+    Check(RemainingSleepMilliseconds(1000, milliseconds(0)) == 1000 &&
+          RemainingSleepMilliseconds(1000, milliseconds(999)) == 1 &&
+          RemainingSleepMilliseconds(1000, milliseconds(1000)) == 0, "sleep deadline boundary");
+    for (const auto elapsed : {milliseconds(ticks), milliseconds(ticks+1),
+            milliseconds(40LL*86400000), milliseconds(50LL*86400000)})
+        Check(RemainingSleepMilliseconds(1000, elapsed) == 0, "long suspension exhausts sleep");
     for (const auto elapsed : {microseconds(ticks),microseconds(ticks+1),
             microseconds(ticks*1000),microseconds((ticks+1)*1000),microseconds(5184000123456LL)})
     {

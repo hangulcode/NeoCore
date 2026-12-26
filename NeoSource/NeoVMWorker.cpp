@@ -11,6 +11,7 @@
 #include "NeoVMWorker.h"
 #include "NeoArchive.h"
 #include "NeoNumberFormat.h"
+#include "NeoTime.h"
 #include "NeoCoreIR.h"
 #include "UTFString.h"
 
@@ -2546,17 +2547,15 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 	if (_iRemainSleep > 0)
 	{
 		auto now = std::chrono::steady_clock::now();
-		auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - _sleepClock).count();
-		if (elapsed > 0)
+		const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - _sleepClock);
+		_iRemainSleep = TimeLibrary::RemainingSleepMilliseconds(_iRemainSleep, elapsed);
+		if (_iRemainSleep > 0)
 		{
-			_iRemainSleep -= (int)elapsed;
 			// 소비한 정수 밀리초만큼만 기준을 전진시킨다. now 로 덮으면 1ms 미만 잔여가
 			// 매번 버려져서, 1ms 보다 자주 호출하면 sleep 이 영원히 안 끝난다.
-			_sleepClock += std::chrono::milliseconds(elapsed);
-		}
-
-		if (_iRemainSleep > 0)
+			if (elapsed.count() > 0) _sleepClock += elapsed;
 			return true;
+		}
 	}
 
 	m_iBreakingCallStack = iBreakingCallStack;

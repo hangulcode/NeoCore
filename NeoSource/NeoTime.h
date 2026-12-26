@@ -20,6 +20,13 @@ inline double ElapsedSeconds(MonotonicClock::duration elapsed)
     return std::chrono::duration<double>(elapsed).count();
 }
 
+// 긴 절전이나 장기간 중단 후에도 경과 시간을 먼저 좁히면 남은 시간이 다시 늘어날 수 있다.
+inline int RemainingSleepMilliseconds(int remaining, std::chrono::milliseconds elapsed)
+{
+    if (elapsed.count() <= 0) return remaining;
+    return elapsed.count() >= remaining ? 0 : remaining - static_cast<int>(elapsed.count());
+}
+
 bool Clock(CNeoVMWorker* worker, ValueRef, short args);
 bool TimeMilliseconds(CNeoVMWorker* worker, ValueRef, short args);
 bool TimeSpan(CNeoVMWorker* worker, ValueRef, short args);

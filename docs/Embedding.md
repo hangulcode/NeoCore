@@ -303,7 +303,9 @@ Resume a suspended instance before starting another call. `Cancel` abandons its
 pending execution; `Reset` recreates its script state. Do not reset or destroy an
 executing instance or access shared runtime state concurrently. Positive `sleep`
 uses real elapsed milliseconds; the reserved Resume delta does not fast-forward
-that timer. The mini-game sample demonstrates frame/event dispatch and suspension.
+that timer. If the entire interval has elapsed, the next resume continues the
+script even after more than 2,147,483,647 milliseconds. The mini-game sample
+demonstrates frame/event dispatch and suspension.
 
 ### Collecting after a frame
 
