@@ -716,6 +716,9 @@ void DecodeVariants(bool debug)
     const struct { const char* input; const char* prefix; } malformedPaths[] = {
         {"{", "$: "}, {R"({"a":1,)", "$: "}, {R"({"a":1,})", "$: "}, {R"({"a":1,"b)", "$: "},
         {R"({"x":{"a":1,?}})", "$.x: "}, {R"({"x":[{"a":1,)", "$.x[0]: "},
+        {R"({"speed":1.,"gold":3})", "$.speed: "}, {R"({"a":-,"b":0})", "$.a: "},
+        {R"({"x":[{"a":1e,"b":2}]})", "$.x[0].a: "}, {R"({"x":{"a":1e+,}})", "$.x.a: "},
+        {R"({"x":{"a":7,  }})", "$.x: "}, {R"({"a":1. ,"b":0})", "$.a: "},
         {R"({"a":  ,})", "$.a: "}, {R"({"a":1,"b":})", "$.b: "}, {R"({"":})", "$[\"\"]: "}, {R"({"a":[0,?]})", "$.a[1]: "}
     };
     for (const auto& test : malformedPaths)

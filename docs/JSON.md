@@ -128,7 +128,9 @@ text is reported by the parser before conversion starts, with the byte position 
 the failure (`$.version: unexpected end of data at byte 16`). When an object
 is waiting for a key, the path points to the object. For example,
 `{"x":{"a":1,?` fails at `$.x`. A complete key with a missing value, as in
-`{"x":{"a":}}`, fails at `$.x.a`. After syntax,
+`{"x":{"a":}}`, fails at `$.x.a`. An incomplete number also names its
+field, even when the parser reports the following comma as the error position.
+For example, `{"speed":1.,"gold":3}` fails at `$.speed`. After syntax,
 depth and key checks, a struct reports the first missing or invalid field in
 declaration order. For `struct Pair { int first; int second; };`, the input
 `{"second":9223372036854775808}` reports `$.first: missing field`. After all

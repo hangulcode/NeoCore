@@ -150,7 +150,8 @@ bool ReadDiagnosticKey(const char* token, size_t bytes, std::string& key) {
     }
     return false;
 }
-std::string ErrorPath(const char* text, size_t size, size_t stop) {
+std::string ErrorPath(const char* text, size_t size, const yyjson_read_err& error) {
+    const size_t stop = error.pos;
     struct Frame {
         Frame(bool isObject, const std::string& value) : object(isObject), path(value) {}
         bool object; std::string path, key; size_t index = 0; bool expectKey = true;
@@ -185,8 +186,10 @@ std::string ErrorPath(const char* text, size_t size, size_t stop) {
         else if (c == ',') { if (!stack.empty()) { ++stack.back().index; stack.back().expectKey = true; } ++i; }
         else ++i;
     }
-    // 마지막 쉼표 오류에서는 파서가 쉼표 자체를 오류 위치로 반환한다.
-    if (!stack.empty() && stack.back().object && stop < size && text[stop] == ',') {
+    // 마지막 쉼표와 미완성 숫자(1., 1e 등)는 모두 쉼표를 오류 위치로 가리킨다.
+    // 값 파싱에 실패했으면 이미 읽은 키를 유지한다.
+    if (error.code == YYJSON_READ_ERROR_JSON_STRUCTURE && !stack.empty() &&
+        stack.back().object && stop < size && text[stop] == ',') {
         size_t before = stop;
         while (before && std::strchr(" \t\r\n", text[before - 1])) --before;
         // 콜론 다음에 바로 쉼표가 오면 그 키의 값이 빠진 것이다.
@@ -695,7 +698,7 @@ bool Decode(CNeoVMWorker& worker, const char* text, size_t size, ValueRef value,
         yyjson_read_err error;
         Document doc(yyjson_read_opts(const_cast<char*>(text), size,
             YYJSON_READ_ALLOW_BOM | YYJSON_READ_BIGNUM_AS_RAW, nullptr, &error), yyjson_doc_free);
-        if (!doc) return result.Fail(ErrorPath(text, size, error.pos),
+        if (!doc) return result.Fail(ErrorPath(text, size, error),
             std::string(error.msg ? error.msg : "JSON read failed") + " at byte " + std::to_string(error.pos));
         auto* root = yyjson_doc_get_root(doc.get());
         if (requireMap && !yyjson_is_obj(root)) return result.Fail("$", "expected map");
