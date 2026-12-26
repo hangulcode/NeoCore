@@ -197,18 +197,18 @@ closing a file clears its debug errors.
 }
 ```
 
-By default, F5 and Ctrl+F5 use the same module search order as the console
-and language server. For `import tasks;`, the search starts with `tasks.nc`
-beside the importing file, then `Lib/tasks.nc` under that directory. It
-repeats this pair in each parent directory, up to 12 levels in total.
+F5, Ctrl+F5, the console and the language server resolve `import tasks;`
+only to `tasks.nc` beside the importing file. The single-path rule is fixed.
+If that file is missing or unreadable, loading fails. No automatic search of
+`Lib` or parent directories is allowed.
 
-Set `"libPath": "${workspaceFolder}/shared"` in a launch configuration to search
-that directory **first**. This override applies only to that launch. It can
-select a different file from the one the editor analyzes, so breakpoints
-must be set in the file that actually runs.
+Setting `"libPath": "${workspaceFolder}/shared"` selects that directory alone
+for all file modules in that launch. This includes nested imports and job
+workers. The editor still analyzes files beside their importers. Set
+breakpoints in the file that actually runs.
 
-Older generated `launch.json` files may contain `"libPath": "${workspaceFolder}/Lib"`.
-Remove that property to restore the default order. The extension preserves
+Older `launch.json` files may explicitly select `Lib`. Remove `libPath` to use
+the same directory as the editor. The extension preserves
 existing entries when creating a launch configuration.
 
 The adapter supports unconditional line breakpoints, continue, pause, step into,

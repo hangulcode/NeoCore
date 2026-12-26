@@ -9,6 +9,7 @@
 #include "../../NeoSource/NeoJsonVendor.h"
 #include <algorithm>
 #include <cctype>
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cstdint>
@@ -33,7 +34,7 @@
 #include <fcntl.h>
 #include <io.h>
 #else
-#include <cerrno>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <poll.h>
 #define _dup dup
@@ -44,6 +45,26 @@
 #define _fdopen fdopen
 #define _O_BINARY 0
 static int _pipe(int fd[2], unsigned, int) { return pipe(fd); }
+#endif
+
+#ifdef _WIN32
+// 열린 파일의 정규 경로. 같은 파일을 대소문자만 달리 import해도 초기화는 한 번만 수행하도록 소문자로 맞춘다.
+std::string ConsoleCanonicalFromFile(FILE* file, const std::string& path)
+{
+    const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(_fileno(file)));
+    const DWORD size = GetFinalPathNameByHandleW(handle, nullptr, 0, FILE_NAME_NORMALIZED);
+    std::vector<wchar_t> wide(static_cast<std::size_t>(size) + 1);
+    const DWORD count = size ? GetFinalPathNameByHandleW(handle, wide.data(), size + 1, FILE_NAME_NORMALIZED) : 0;
+    if (!count || count > size) return ConsoleModuleSourceName(path);
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return ConsoleModuleSourceName(path);
+    std::string result(static_cast<std::size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(count), &result[0], bytes, nullptr, nullptr);
+    for (char& ch : result) if (ch == '\\') ch = '/';
+    if (result.compare(0, 8, "//?/UNC/") == 0) result = "//" + result.substr(8);
+    else if (result.compare(0, 4, "//?/") == 0) result.erase(0, 4);
+    return ConsoleModuleSourceName(std::move(result));
+}
 #endif
 
 using NeoCore::IDebugListener;
@@ -78,32 +99,84 @@ static std::string FullPathOrSelf(const std::string& path)
 #endif
 }
 
-static bool ReadSource(const std::string& path, std::string& source)
+// 파일 부재만 빈 사유로 반환한다. 잠금이나 접근 거부를 모듈 부재로 오인하지 않는다.
+static FILE* OpenSource(const std::string& path, std::string& reason)
 {
-    FILE* file = nullptr;
 #ifdef _WIN32
     const int count = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, nullptr, 0);
-    if (!count) return false;
+    if (!count) { reason = "invalid UTF-8 path"; return nullptr; }
     std::vector<wchar_t> wide(static_cast<std::size_t>(count));
     MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path.c_str(), -1, wide.data(), count);
     // 편집기가 같은 모듈을 저장하거나 임시 파일로 교체하는 동안에도 읽을 수 있게 한다.
     HANDLE handle = CreateFileW(wide.data(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
-    if (handle == INVALID_HANDLE_VALUE) return false;
+    if (handle == INVALID_HANDLE_VALUE)
+    {
+        const DWORD code = GetLastError();
+        if (code == ERROR_SHARING_VIOLATION) reason = "sharing violation";
+        else if (code == ERROR_ACCESS_DENIED)
+        {
+            const DWORD attributes = GetFileAttributesW(wide.data());
+            reason = attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)
+                ? "path is a directory" : "access denied";
+        }
+        else if (code != ERROR_FILE_NOT_FOUND && code != ERROR_PATH_NOT_FOUND)
+            reason = "Windows error " + std::to_string(code);
+        return nullptr;
+    }
     const int fd = _open_osfhandle(reinterpret_cast<std::intptr_t>(handle), _O_RDONLY | _O_BINARY | _O_NOINHERIT);
-    if (fd == -1) { CloseHandle(handle); return false; }
-    file = _fdopen(fd, "rb");
-    if (!file) _close(fd);
+    if (fd == -1) { CloseHandle(handle); reason = "cannot open file descriptor"; return nullptr; }
+    FILE* file = _fdopen(fd, "rb");
+    if (!file) { _close(fd); reason = "cannot open file stream"; }
 #else
-    file = std::fopen(path.c_str(), "rb");
+    FILE* file = std::fopen(path.c_str(), "rb");
+    if (!file && errno != ENOENT) reason = std::strerror(errno);
 #endif
-    const std::unique_ptr<FILE, decltype(&std::fclose)> reader(file, &std::fclose);
+    return file;
+}
+
+static bool ReadSource(const std::string& path, std::string& source, std::string& reason,
+    std::string* moduleName = nullptr)
+{
+    const std::unique_ptr<FILE, decltype(&std::fclose)> reader(OpenSource(path, reason), &std::fclose);
     if (!reader) return false;
+    FILE* file = reader.get();
     source.clear();
+    if (moduleName)
+    {
+        // 디렉터리는 일반 파일처럼 크기를 구하거나 읽지 않는다.
+#ifndef _WIN32
+        struct stat info;
+        if (fstat(fileno(file), &info) != 0) { reason = std::strerror(errno); return false; }
+        if (S_ISDIR(info.st_mode)) { reason = "path is a directory"; return false; }
+        *moduleName = path;
+#else
+        *moduleName = ConsoleCanonicalFromFile(file, path);
+#endif
+        // 크기를 알면 한 번에 읽고, 크기가 바뀌거나 알려지지 않은 경우 끝까지 이어 읽는다.
+        if (std::fseek(file, 0, SEEK_END) == 0)
+        {
+            const long size = std::ftell(file);
+            if (size > 0 && std::fseek(file, 0, SEEK_SET) == 0)
+            {
+                source.resize(static_cast<std::size_t>(size));
+                source.resize(std::fread(&source[0], 1, source.size(), file));
+            }
+            else std::rewind(file);
+        }
+        else std::rewind(file);
+    }
     char buffer[4096];
-    std::size_t countRead;
-    while ((countRead = std::fread(buffer, 1, sizeof(buffer), reader.get())) != 0) source.append(buffer, countRead);
-    return std::ferror(reader.get()) == 0;
+    std::size_t count;
+    while ((count = std::fread(buffer, 1, sizeof(buffer), file)) != 0) source.append(buffer, count);
+    if (std::ferror(file)) { reason = "file read failed"; return false; }
+    return true;
+}
+
+static bool ReadSource(const std::string& path, std::string& source)
+{
+    std::string reason;
+    return ReadSource(path, source, reason);
 }
 
 static std::string Directory(const std::string& path)
@@ -119,20 +192,11 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
     NeoCore::ModuleSource& result, NeoCore::Error& error,
     const std::map<std::string, const std::string*>* overlays = nullptr, std::set<std::string>* dependencies = nullptr)
 {
-    std::vector<std::string> candidates;
-    std::string directory = Directory(importer);
-    for (unsigned level = 0; level < 12; ++level)
+    // 고정 원칙: 모듈마다 경로를 하나만 결정한다. 실패해도 상위 폴더나 Lib 등으로 재검색하지 않는다.
+    const std::string directory = library.empty() ? Directory(importer) : library;
+    const std::string full = FullPathOrSelf(directory + "/" + name + ".nc");
+    if (dependencies || overlays)
     {
-        candidates.push_back(directory + "/" + name + ".nc");
-        candidates.push_back(directory + "/Lib/" + name + ".nc");
-        const std::string parent = Directory(directory);
-        if (parent == directory) break;
-        directory = parent;
-    }
-    if (!library.empty()) candidates.insert(candidates.begin(), library + "/" + name + ".nc");
-    for (const std::string& path : candidates)
-    {
-        const std::string full = FullPathOrSelf(path);
         const std::string identity = ConsoleModuleSourceName(full);
         if (dependencies) dependencies->insert(identity);
         if (overlays)
@@ -140,9 +204,11 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
             const auto found = overlays->find(identity);
             if (found != overlays->end()) { result.source = *found->second; result.sourceName = identity; return true; }
         }
-        if (ReadSource(full, result.source)) { result.sourceName = identity; return true; }
     }
-    error.message = "module not found: " + name;
+    std::string reason;
+    if (ReadSource(full, result.source, reason, &result.sourceName)) return true;
+    error.message = reason.empty() ? "module not found: " + name + " (" + full + ")"
+        : "cannot read module file: " + full + " (" + reason + ")";
     return false;
 }
 
@@ -1839,6 +1905,13 @@ int RunLanguageServerImpl(const std::string& hostSchema,const std::string& hostI
 }
 
 }
+
+bool LoadConsoleModule(const std::string& name, const std::string& importer,
+    NeoCore::ModuleSource& result, NeoCore::Error& error)
+{
+    return LoadModule(name, importer, "", result, error);
+}
+
 // 소스 이름은 다음 import의 파일 경로이기도 하므로 대소문자를 구별하는 플랫폼에서는 철자를 보존한다.
 std::string ConsoleModuleSourceName(std::string path)
 {

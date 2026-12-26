@@ -296,10 +296,11 @@ server processes more requests.
 
 The VS Code extension watches `**/*.nc` in the workspace. Other clients can
 send `workspace/didChangeWatchedFiles` notifications for file creation,
-modification and deletion. The server tracks direct and transitive imports,
-including missing files and earlier candidates in the search order. It
-schedules checks for open documents that depend on a changed path. Open
-buffers take precedence over disk events. Watchers outside the workspace
+modification and deletion. For each direct or transitive import, the server
+tracks the [single selected path](StaticTyping.md#script-modules), including
+a missing file that may be created later. It schedules checks for open
+documents that depend on a changed path. An open buffer takes precedence
+over disk events at that same path. Watchers outside the workspace
 must be supplied by the client. The extension discards stale responses
 and restarts the session on workspace folder or NeoCore configuration changes.
 

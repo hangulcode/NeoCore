@@ -101,13 +101,16 @@
     <None Include="scripts\fibonacci.nc" />
     <None Include="scripts\hello.nc" />
     <None Include="scripts\jobs.nc" />
-    <None Include="..\..\Lib\jobs_worker.nc" />
+    <None Include="scripts\jobs_worker.nc" />
     <None Include="scripts\http.nc" />
     <None Include="scripts\https.nc" />
     <None Include="scripts\list.nc" />
     <None Include="scripts\literal_totype.nc" />
     <None Include="scripts\map.nc" />
     <None Include="scripts\map_callback.nc" />
+    <None Include="scripts\dump.nc" />
+    <None Include="scripts\mod1.nc" />
+    <None Include="scripts\mod2.nc" />
     <None Include="scripts\module.nc" />
     <None Include="scripts\particles.nc" />
     <None Include="scripts\performance.nc" />

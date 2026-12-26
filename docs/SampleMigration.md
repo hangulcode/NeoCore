@@ -235,12 +235,13 @@ console-only; see [the entry-access rules](HeadlessHost.md#entry-only-private-ac
 
 `CompileOptions::moduleLoader` resolves module names to `.nc` source and a canonical
 source name. The compiler checks the complete bundle, respects `public` visibility,
-rejects cycles and preserves import-site initialization order. The console, language
-server and default debugger launch search the importing file's directory and then
-its `Lib` subdirectory. They repeat this order in each parent, up to 12 levels
-including the starting directory. An explicit `libPath` in a [VS Code launch
-configuration](../Tools/vscode-neocore/README.md#debugging) takes priority for
-that launch only. Hosts can provide a virtual or application-specific loader.
+rejects cycles and preserves import-site initialization order. The
+[fixed single-path rule](StaticTyping.md#script-modules) requires a file module
+beside its importer. Keep `mod1.nc`, `mod2.nc` and `dump.nc` beside `module.nc`,
+and `jobs_worker.nc` beside `jobs.nc` when packaging samples. A [VS Code launch
+configuration](../Tools/vscode-neocore/README.md#debugging) can replace the
+module directory with `libPath` for that launch only. Hosts can provide a
+virtual or application-specific loader.
 With debug information enabled, structured runtime errors report locations
 in the originating module.
 

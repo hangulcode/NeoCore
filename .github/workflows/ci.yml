@@ -79,7 +79,6 @@ jobs:
             Samples/neocore/scripts/
             Samples/neocore/minigame/scripts/
             Samples/neocore/minigame/viewer.html
-            Lib/*.nc
             LICENSE
             THIRD_PARTY_NOTICES.txt
           if-no-files-found: error

@@ -350,6 +350,11 @@ See [the converted coroutine sample](../Samples/neocore/scripts/coroutine.nc).
 
 ## Modules and host objects
 
+For `import tasks;`, put `tasks.nc` beside the file that imports it. The
+[fixed single-path rule](StaticTyping.md#script-modules) forbids automatic
+searches in parent directories and `Lib`. If the selected file is missing or
+unreadable, loading fails even if another `tasks.nc` exists elsewhere.
+
 A module import loads another `.nc` file and checks it with the same compiler.
 Only public declarations are accessible through its alias. Use `alias.Type` to
 name a `public struct` or `public enum` in declarations and generic arguments.

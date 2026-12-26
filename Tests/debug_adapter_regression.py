@@ -219,7 +219,7 @@ def check_variable_type_capability(start, root, library):
 
 
 def check_legacy_breakpoints(dap, root, library):
-    entry, child = root / "legacy.nc", root / "legacy_child.nc"
+    entry, child = root / "legacy.nc", library / "legacy_child.nc"
     entry.write_text("import legacy_child;\nint n=0;\nn=1;\nn=2;\nprint(legacy_child.Read());\n", encoding="utf-8")
     child.write_text("public int Read(){\nreturn 7;\n}\n", encoding="utf-8")
     initialize(dap)
@@ -265,7 +265,7 @@ def check_add_running_breakpoint(dap, root, library):
 
 
 def check_clear_running_breakpoints(dap, root, library):
-    entry, child = root / "running-clear.nc", root / "running_child.nc"
+    entry, child = root / "running-clear.nc", library / "running_child.nc"
     entry.write_text("import running_child;\nfor(int i in 0,2){\n running_child.Tick();\n"
                      " sleep(0); sleep(0); sleep(0);\n}\nrunning_child.Done();\n", encoding="utf-8")
     child.write_text("public void Tick(){print(1);}\npublic void Done(){\n print(2);\n}\n", encoding="utf-8")
@@ -367,7 +367,7 @@ def check_dap_file_uris(dap, root, library):
     dap.exit_cleanly()
 
 
-def check_aliased_breakpoints(dap, root, library):
+def check_aliased_breakpoints(dap, root):
     actual = root / "source"
     actual.mkdir()
     (actual / "main.nc").write_text('import helper;\nprint(helper.Read());\n', encoding="utf-8")
@@ -380,7 +380,7 @@ def check_aliased_breakpoints(dap, root, library):
         alias = root / "linked"
         alias.symlink_to(actual, target_is_directory=True)
     initialize(dap)
-    launch(dap, alias / "main.nc", library)
+    launch(dap, alias / "main.nc", alias)
     paths = [alias / "main.nc", alias / "helper.nc"]
     for path in paths:
         result = dap.response(dap.request("setBreakpoints", {
@@ -805,7 +805,7 @@ def check_map_key_budget(dap, root, library):
 def check_long_function_name(dap, root, library):
     caller = "A" * 4087
     inner = "B" * 4200
-    module = root / "longnames.nc"
+    module = library / "longnames.nc"
     module.write_text("int " + inner + "(){\n int x=0;\n return 1/x;\n}\npublic int " + caller +
                       "(){\n return " + inner + "();\n}", encoding="utf-8")
     entry = root / "long-entry.nc"
@@ -1044,7 +1044,7 @@ def check_omitted_children(dap, root, library):
 
 
 def check_module_frame_globals(dap, root, library):
-    entry, a, b = (root / name for name in ("module-scopes.nc", "scope_a.nc", "scope_b.nc"))
+    entry, a, b = root / "module-scopes.nc", library / "scope_a.nc", library / "scope_b.nc"
     entry.write_text('import scope_a;\nint offset=9;\nint entryOnly=19;\nprint(scope_a.Read()+offset);\n', encoding="utf-8")
     a.write_text('import scope_b;\nint offset=300;\nint aOnly=301;\n'
                  'public int Read(){\n int observed=offset;\n return scope_b.Read()+observed;\n}\n', encoding="utf-8")
@@ -1121,7 +1121,7 @@ def check_null_case_diagnostics(exe, root, lsp):
 
 
 def check_module_search(root, start):
-    # 같은 이름의 모듈이 있으면 명시적으로 지정한 경로만 가져오는 파일의 폴더보다 우선한다.
+    # 모듈은 가져오는 파일 옆 또는 명시된 libPath 중 한 곳에서만 읽는다.
     entry = root / "lookup.nc"
     entry.write_text("import tasks;\nprint(tasks.Name());\n", encoding="utf-8")
     local = root / "tasks.nc"
@@ -1148,6 +1148,20 @@ def check_module_search(root, start):
         assert output in [m["body"]["output"].strip() for m in dap.history if m.get("event") == "output"]
         dap.exit_cleanly()
 
+    # 경로 한 곳에서 읽지 못하면 다른 유효한 모듈이 있어도 실행하지 않는다.
+    sub = root / "no-modules"
+    sub.mkdir()
+    nested = sub / "entry.nc"
+    nested.write_text(entry.read_text(encoding="utf-8"), encoding="utf-8")
+    for script, options in ((nested, {}), (entry, {"libPath": str(sub)})):
+        dap = start()
+        initialize(dap)
+        reply = dap.response(dap.request("launch", {"program": str(script), **options}))
+        assert not reply["success"], reply
+        assert any("module not found: tasks" in m["body"]["output"] for m in dap.history if m.get("event") == "output")
+        dap.response(dap.request("disconnect"))
+        dap.exit_cleanly()
+
 
 def check_module_case_identity(exe, root, start):
     # 실제 파일 시스템에서 두 표기가 같은 파일인지 확인한 뒤, 같은 소스를 세 도구에 준다.
@@ -1160,7 +1174,7 @@ def check_module_case_identity(exe, root, start):
     if not shared:
         upper.write_text(wallet.replace("state=0", "state=40"), encoding="utf-8")
     imports = "import wallet as a;\nimport Wallet as b;\n"
-    (root / "Lib" / "relay.nc").write_text(
+    (root / "relay.nc").write_text(
         "import Wallet as b;\npublic int Tick(){return b.Tick();}\n", encoding="utf-8")
     state_output = ["wallet-init", "1", "2"] if shared else ["wallet-init", "wallet-init", "1", "41"]
     cases = [
@@ -1580,7 +1594,7 @@ def run_tests(exe):
             check_lsp_lifecycle(start)
             check_windows_script_suffixes(start, root, library)
             check_dap_file_uris(start(), root, library)
-            check_aliased_breakpoints(start(), root, library)
+            check_aliased_breakpoints(start(), root)
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
             for check in (check_add_running_breakpoint, check_clear_running_breakpoints,

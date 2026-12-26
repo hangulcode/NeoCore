@@ -989,6 +989,10 @@ def check_diagnostic_queue(client, root):
 def check_watched_imports(client, root):
     folder = root / "watched scripts"
     folder.mkdir()
+    # 상위 폴더의 열린 문서와 Lib 파일은 누락된 로컬 모듈을 대신할 수 없다.
+    open_source(client, (root / "api.nc").as_uri(), 'public string Get(int id){return "parent";}')
+    (folder / "Lib").mkdir()
+    (folder / "Lib" / "api.nc").write_text('public string Get(int id){return "lib";}', encoding="utf8")
     library = folder / "api.nc"
     uri = (folder / "entry.nc").as_uri()
     source = 'import api; string s=api.Get(1); print(api.Get(1).len());'

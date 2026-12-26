@@ -123,7 +123,7 @@
               },
               "libPath": {
                 "type": "string",
-                "description": "Optional directory searched first for imported .nc files during launch. Omit it to use the console and editor search order."
+                "description": "Only directory for imported .nc files and job workers during this launch. Omit it to load each module beside its importer. No fallback search."
               }
             }
           }

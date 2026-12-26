@@ -183,7 +183,7 @@
     <ClInclude Include="..\NeoSource\UTFString.h" />
     <None Include="..\Samples\neocore\scripts\hello.nc" />
     <None Include="..\Samples\neocore\scripts\jobs.nc" />
-    <None Include="..\Lib\jobs_worker.nc" />
+    <None Include="..\Samples\neocore\scripts\jobs_worker.nc" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\NeoSource\NeoExtendedOperands.inl" />

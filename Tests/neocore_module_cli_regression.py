@@ -25,6 +25,43 @@ def main():
             return subprocess.run([str(console), "--debug", mode, str(path), *extra],
                                   capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
 
+        # 같은 이름의 파일이 상위 폴더와 Lib 양쪽에 있어도 선택한 경로만 읽는다.
+        for other in (directory, directory / "Lib", directory / "nested" / "Lib"):
+            other.mkdir(exist_ok=True)
+            (other / "sibling.nc").write_text("public int Read(){return 900;}", encoding="utf-8")
+        entry = write("nested/entry.nc", "import sibling;print(sibling.Read());")
+        for mode in ("--file", "--check", "--emit-backend"):
+            result = run(entry, mode=mode)
+            assert result.returncode == 1 and "module not found: sibling" in result.stderr, result
+            assert "/nested/sibling.nc" in result.stderr.replace("\\", "/"), result
+            checks += 1
+        job = write("nested/job.nc", 'import jobs; JobPool pool=jobs.open("sibling", 1);')
+        result = run(job)
+        assert result.returncode == 1 and "module not found: sibling" in result.stderr, result
+        checks += 1
+
+        local = directory / "nested" / "sibling.nc"
+        local.mkdir()
+        result = run(entry)
+        assert result.returncode == 1 and "cannot read module file" in result.stderr and "sibling.nc" in result.stderr, result
+        local.rmdir()
+        checks += 1
+        write("nested/sibling.nc", "public int Read(){return 100;}")
+        if os.name == "nt":
+            import _winapi
+            for share in (0, 7):
+                handle = _winapi.CreateFile(str(local), _winapi.GENERIC_WRITE, share, 0, _winapi.OPEN_EXISTING, 0, 0)
+                try:
+                    result = run(entry)
+                finally:
+                    _winapi.CloseHandle(handle)
+                if share:
+                    assert result.returncode == 0 and result.stdout.strip() == "100", result
+                else:
+                    assert result.returncode == 1 and "cannot read module file" in result.stderr, result
+                    assert "sibling.nc" in result.stderr and "sharing violation" in result.stderr, result
+                checks += 1
+
         entry = write("encoding.nc", "import broken;print(broken.Read());")
         for prefix in [b"", b"\xef\xbb\xbf"]:
             for invalid, reason in [(b"\xff", "invalid UTF-8"), (b"\0", "NUL character is not allowed in source")]:

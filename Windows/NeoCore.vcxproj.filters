@@ -323,7 +323,7 @@
     <None Include="..\Samples\neocore\scripts\jobs.nc">
       <Filter>SampleScriptFolder</Filter>
     </None>
-    <None Include="..\Lib\jobs_worker.nc">
+    <None Include="..\Samples\neocore\scripts\jobs_worker.nc">
       <Filter>SampleScriptFolder</Filter>
     </None>
     <None Include="..\Samples\neocore\scripts\hello.nc">

@@ -13,7 +13,10 @@ def main():
     console = Path(options.console).resolve()
     root = Path(__file__).resolve().parents[1]
     sample_directory = root / "Samples/neocore/scripts"
-    sample_names = {path.stem for path in sample_directory.glob("*.nc")}
+    scripts = {path.stem for path in sample_directory.glob("*.nc")}
+    modules = {"dump", "mod1", "mod2", "jobs_worker"}
+    assert modules <= scripts, modules - scripts
+    sample_names = scripts - modules
     automatic_names = sample_names - {"performance", "https"}
     checks = 0
 

@@ -1738,6 +1738,18 @@ does not marshal coroutine handles.
 
 ## Script modules
 
+**Fixed policy — one path per file module.** Do not change this rule or
+reintroduce automatic fallback. The console, language server and debugger
+resolve `import util;` to `util.nc` beside the importing source. The rule applies
+to nested imports and `jobs.open` worker modules. An explicit debugger
+`libPath` replaces the directory for that launch. It never adds a second
+candidate. Built-in modules are resolved without file lookup.
+
+Use only the selected path. A missing file, a directory in its place or a
+read failure must stop loading and report that path. Never try `Lib`, a parent
+directory or any other location. The language server may use an open document
+at that exact path. Custom embedding hosts supply their own module mapping.
+
 `import name;` and `import name as alias;` resolve `.nc` source through the host's
 `CompileOptions.moduleLoader`. A dependency initializes at its first import site,
 after preceding importer statements and before following ones. Repeated imports
