@@ -1549,7 +1549,7 @@ private:
 			(_globalPaths[object._globalPathSlot - 1].verified == _pathRevision ||
 			 ValidateGlobalPath(object._globalPathSlot)));
 	}
-	void LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child, StoragePolicy policy);
+	void LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child);
 	void ForgetGlobalPath(CycleAllocBase& object);
 	template<class T> bool NeedsCycleScan(const T* object) const
 	{
@@ -1731,7 +1731,11 @@ public:
 	{
 		if (policy < StoragePolicy::Map || (!parent._globalOwners && !parent._globalPathSlot)) return;
 		CycleAllocBase* child = CycleTarget(slot, policy);
-		if (child && child != &parent && !HasGlobalPath(*child)) LinkGlobalChild(parent, *child, policy);
+		if (!child || child == &parent) return;
+		// 순환 불가능한 자식은 경로 표 조회와 등록 함수 호출을 모두 건너뛴다.
+		if (policy == StoragePolicy::List && slot->_lst->_layout.acyclic) return;
+		if (policy == StoragePolicy::Map && slot->_tbl->_layout.acyclic) return;
+		if (!HasGlobalPath(*child)) LinkGlobalChild(parent, *child);
 	}
 	void DetachGlobalChild(const CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy)
 	{

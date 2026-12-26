@@ -1728,6 +1728,29 @@ void UnrelatedGlobalChanges()
     }
 }
 
+void SkipAcyclicGlobalPaths()
+{
+    CNeoVM vm;
+    auto root = List(vm);
+    root._lst->_globalOwners = 1;
+    ListLayout numbers(ListRole::Sequence, VAR_INT);
+    MapLayout lookup(VAR_INT, VAR_INT);
+    numbers.acyclic = lookup.acyclic = true;
+    BoundaryValue list(VAR_LIST), map(VAR_MAP);
+    list._lst = vm.ListAlloc(0, numbers);
+    map._tbl = vm.TableAlloc(0, lookup);
+    ++list._lst->_refCount;
+    ++map._tbl->_refCount;
+    vm.ObserveGlobalChild(*root._lst, std::addressof(list), StoragePolicy::List);
+    vm.ObserveGlobalChild(*root._lst, std::addressof(map), StoragePolicy::Map);
+    Check(!root._lst->_globalPathSlot && !list._lst->_globalPathSlot && !map._tbl->_globalPathSlot,
+        "acyclic reads require no path table");
+    root._lst->_globalOwners = 0;
+    vm.Var_Release(&list);
+    vm.Var_Release(&map);
+    vm.Var_Release(&root);
+}
+
 // 연결 목록을 한 칸씩 이동하며 말단 필드를 교체해도 앞선 경로를 매번 다시 검사하지 않는다.
 void GlobalLeafEdits()
 {
@@ -2522,6 +2545,7 @@ int main()
     UnrelatedGlobalChanges();
     GlobalPathReuse();
     GlobalLeafEdits();
+    SkipAcyclicGlobalPaths();
     DetachGlobalChildren();
     OwnerChangeDuringScan();
     EmergencyCollection();

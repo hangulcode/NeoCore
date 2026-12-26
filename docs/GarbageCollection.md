@@ -262,7 +262,8 @@ classification from the type registry. Host-created values and JSON use
 the same rule. A map of records containing lists of numbers cannot form
 a reference cycle. The collector can skip it even inside a list or a
 record. Recursive types, functions with possible captures, coroutines
-and unknown layouts keep the conservative traversal path.
+and unknown layouts keep the conservative traversal path. Reads of lists,
+records and maps with an acyclic layout skip the global path lookup.
 
 The VM counts direct global references to maps, lists, records, closures,
 coroutines and requests. It also remembers paths observed while reading a

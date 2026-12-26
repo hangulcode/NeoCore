@@ -1327,12 +1327,9 @@ bool CNeoVM::ValidateGlobalPath(std::uint32_t slot) const
 	return true;
 }
 
-void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child, StoragePolicy policy)
+void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child)
 {
-	// 순환할 수 없는 타입은 경로 표가 필요 없다. 이미 연결된 자식의 경로도
-	// 바꾸지 않으므로 자기 참조나 역방향 읽기가 경로 표에 순환을 만들지 않는다.
-	if ((policy == StoragePolicy::List && static_cast<ListInfo&>(child)._layout.acyclic) ||
-		(policy == StoragePolicy::Map && static_cast<MapInfo&>(child)._layout.acyclic)) return;
+	// 경로가 없는 자식만 들어오므로 역방향 읽기도 경로 표에 순환을 만들지 않는다.
 	if (!HasGlobalPath(parent) || !EnsureGlobalPathSlot(parent) || !EnsureGlobalPathSlot(child)) return;
 	auto& path = _globalPaths[child._globalPathSlot - 1];
 	path.parent = parent._globalPathSlot;
