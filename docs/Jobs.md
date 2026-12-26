@@ -56,6 +56,31 @@ An initializer exports `void Setup(array<float> input)`. A regular worker export
 
 Use a separate `array<int>(3)` for `info`. A poll returns zero when no result of that width is ready. Otherwise `info[0]` is 1 for success or 0 for failure, and `info[1]` and `info[2]` hold the required output lengths. A negative ID means the result is still queued. Resize the output arrays and retry. A positive ID consumes the result. On failure read `pool.error()` before consuming another result. Check both the ID and the success flag.
 
+## Worker memory and collection
+
+Each worker reuses a private runtime. It collects its own cycles after
+publishing the result, with the pool mutex released. A completed batch can
+therefore return while the last worker is still collecting. A queued job
+may wait for that worker to finish cleanup. The timeout of a completed
+item is settled before collection starts.
+
+- With more jobs waiting, the worker takes one ordinary collection step.
+  It counts pending candidates, pending destruction and one unit for a pass
+  in progress. If the previous step left work and the count grows, the
+  worker drains the remaining cycles and retains pool pages for reuse.
+- When the queue empties, the worker finishes outstanding collection and
+  returns empty pages. This also applies if another worker, a timeout or
+  `clear()` empties the queue during a collection step.
+- The worker keeps its globals and the data installed by `broadcast` across
+  collection. A failed or interrupted job still discards its worker VM.
+  The next VM applies the applicable initializers again.
+
+`pending()` counts an unread posted result once. Cleanup itself adds no
+pending item. `close()` waits for workers in cleanup before releasing their
+VMs. [Worker tests](../Tests/neocore_jobs.cpp) check collection under a
+continuous queue and at idle, the lifetime of setup data, result delivery,
+and closing immediately after a batch.
+
 ## Worker compile definitions
 
 `jobs.open` compiles the worker module and its imports when the pool opens.

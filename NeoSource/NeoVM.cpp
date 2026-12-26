@@ -2259,7 +2259,8 @@ std::uint64_t CNeoVM::DrainDeferred(size_t& work)
 // 포함한 16회 평균으로 흡수한다. 강제 회수는 추세에 포함하지 않는다.
 void CNeoVM::ReleasePolicy::Observe(std::uint64_t pending, std::uint64_t processed)
 {
-	const std::uint32_t maxBudget = 1u << 30; // 32비트에서도 두 배 증가와 SIZE_MAX를 구별한다.
+	// 통계의 32비트 단위로 표현할 수 있는 범위까지 키운다. 두 배 연산은 더하기 전에 남은 폭을 검사한다.
+	const std::uint32_t maxBudget = UINT32_MAX;
 	const std::uint64_t total = pending + processed;
 	const auto incoming = total > previous ? total - previous : 0;
 	previous = pending;
@@ -2287,19 +2288,50 @@ void CNeoVM::ReleasePolicy::Observe(std::uint64_t pending, std::uint64_t process
 	}
 	if (pressure >= 2 || stalled)
 	{
-		if (budget == ceiling && ceiling < maxBudget) ceiling *= 2;
-		budget = std::min(ceiling, budget * 2);
+		if (budget == ceiling) ceiling += std::min(ceiling, maxBudget - ceiling);
+		budget += std::min(budget, ceiling - budget);
 		pressure = 0;
 		windowStart = pending;
 		window = 0;
 	}
 	else if (target > budget && (growing || !pending))
-		budget = std::min(ceiling, std::min(target, budget * 2));
+		budget += std::min(budget, std::min(ceiling, target) - budget);
 	else if (!pending && samples == 16 && target < budget)
 	{
 		budget = std::max(target, budget - budget / 10);
-		if (ceiling > 65536 && budget <= ceiling / 2) ceiling /= 2;
+		if (ceiling > 65536 && budget <= ceiling / 2) ceiling = ceiling / 2 + ceiling % 2;
 	}
+}
+
+// 올림 나눗셈과 배증은 32비트에서도 넘치지 않아야 한다. SIZE_MAX는 강제 회수용이다.
+static size_t CeilUnits(size_t value, size_t divisor)
+{
+	return value / divisor + (value % divisor != 0);
+}
+
+size_t CNeoVM::GraphPolicy::RootLimit(size_t pending) const
+{
+	// 적체량만으로 묶음을 정하면 일정한 유입을 따라잡기까지 수십 프레임이 걸린다.
+	// 최근 유입량에 지연 파괴와 같은 20%의 여유를 두고, 기존 적체도 함께 고려한다.
+	const size_t target = arrivals + std::min(SIZE_MAX - arrivals, CeilUnits(arrivals, 5));
+	return std::max(target, std::max<size_t>(16, CeilUnits(pending, 50)));
+}
+
+void CNeoVM::GraphPolicy::Observe(size_t before, size_t pending, size_t spent, bool interrupted)
+{
+	// 중단된 탐색이 이미 가져간 루트도 잔량에 포함한다. 취소로 다시 큐에 들어간
+	// 같은 후보를 새 유입으로 세지 않는다. 쉬는 프레임의 유입량은 0이다.
+	const size_t incoming = before > previous ? before - previous : 0;
+	if (incoming > arrivals) arrivals += CeilUnits(incoming - arrivals, 16);
+	else arrivals -= CeilUnits(arrivals - incoming, 16);
+	previous = pending;
+
+	// 탐색이 끊기거나 예산을 다 쓴 채 후보가 남으면 다음 기회에 더 많이 처리한다.
+	// 완료 직후에도 여유가 적으면 유지한다. 다른 큐를 처리한 호출은 정체로 보지 않는다.
+	if (spent && (interrupted || (spent == budget && pending)))
+		budget += std::min(budget, SIZE_MAX - 1 - budget);
+	else if (!pending && !interrupted && budget > 1024 && spent <= budget - CeilUnits(budget, 5))
+		budget = std::max<size_t>(1024, budget - budget / 10);
 }
 
 static std::uint64_t SteadyMicros()
@@ -2315,7 +2347,7 @@ int CNeoVM::CollectCycles(bool force)
 	{
 		const int result = CollectStep(true, SIZE_MAX, nullptr);
 		_releasePolicy = ReleasePolicy();
-		_graphBudget = 1024;
+		_graphPolicy = GraphPolicy();
 		return result;
 	}
 	NeoCore::FrameCollectionStats frame;
@@ -2333,9 +2365,13 @@ NeoCore::FrameCollectionStats CNeoVM::CollectForFrame(std::uint32_t availableMic
 int CNeoVM::CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t availableMicros, MicroClock clock)
 {
 	frame.budget = _releasePolicy.budget;
-	const int result = CollectStep(false, _graphBudget, &frame, availableMicros, clock ? clock : SteadyMicros);
-	// 긴 순환 탐색은 이어갈 때만 예산을 키운다. 해제 적체가 탐색 비용까지 늘리지 않게 분리한다.
-	_graphBudget = _pass.phase == CyclePass::Idle ? 1024 : std::min<size_t>(8192, _graphBudget * 2);
+	const size_t before = _cycleCandidateCount + _pass.roots;
+	const auto restarts = _collectionStats.restarts;
+	size_t spent = 0;
+	const int result = CollectStep(false, _graphPolicy.budget, &frame, availableMicros,
+		clock ? clock : SteadyMicros, &spent);
+	_graphPolicy.Observe(before, _cycleCandidateCount + _pass.roots, spent,
+		_pass.phase != CyclePass::Idle || _collectionStats.restarts != restarts);
 	frame.pendingUnits = _pendingUnits;
 	_releasePolicy.Observe(_pendingUnits, frame.processedUnits);
 	frame.nextBudget = _releasePolicy.budget;
@@ -2344,7 +2380,7 @@ int CNeoVM::CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t 
 }
 
 int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* frame,
-	std::uint32_t availableMicros, MicroClock clock)
+	std::uint32_t availableMicros, MicroClock clock, size_t* graphSpent)
 {
 	const bool timed = frame && availableMicros && _collectionStats.pendingDestruction;
 	const auto start = timed ? clock() : 0;
@@ -2379,8 +2415,12 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 		// 중단된 탐색이 들고 있는 약한 포인터는 파괴 대기열의 자식일 수 있다.
 		// 탐색을 마칠 때까지 그 대기열을 건드리지 않는다. 새 작업끼리는 차례를
 		// 교대하고, force만 다른 작업이나 새로 생긴 후보까지 같은 호출에서 비운다.
+		const size_t before = work;
 		if (Sweeping())
+		{
 			FinishSweep(work);
+			if (graphSpent) *graphSpent = before - work;
+		}
 		else if (_pass.phase == CyclePass::Idle && _collectionStats.pendingDestruction &&
 			(!_cycleCandidateCount || !_preferGraph))
 		{
@@ -2395,7 +2435,9 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 			{
 				size_t batch = std::min<size_t>(256, frame->budget - frame->extraUnits);
 				const auto extra = DrainDeferred(batch);
-				frame->extraUnits += static_cast<std::uint32_t>(extra);
+				// 마지막 슬롯과 부모 해제를 함께 세면 한 단위가 더 들어갈 수 있다.
+				frame->extraUnits += static_cast<std::uint32_t>(
+					std::min<std::uint64_t>(extra, UINT32_MAX - frame->extraUnits));
 				frame->processedUnits += extra;
 			}
 		}
@@ -2403,7 +2445,7 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 		{
 			_preferGraph = false;
 			const size_t total = _cycleCandidateCount;
-			const size_t budget = force ? total : std::max<size_t>(16, (total + 49) / 50);
+			const size_t budget = force ? total : _graphPolicy.RootLimit(total);
 			int processed = 0;
 			const bool ordinary = _sCycleMapHead || _sCycleListHead || _sCycleSetHead || _sCycleModuleHead || _sCycleClosureHead;
 			if (force)
@@ -2426,6 +2468,7 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 				_preferNativeRoots = true;
 				processed = CollectUnreachableCycleCandidates(budget, work, CycleRoots::Ordinary);
 			}
+			if (graphSpent) *graphSpent = before - work;
 			_collectionStats.candidates += processed;
 			processedTotal += processed;
 		}

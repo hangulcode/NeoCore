@@ -5,6 +5,13 @@ frame**. Use `CollectGarbage()` or the frame-reporting variant below. At a loadi
 `CollectGarbage(true)`. The same public method works on a C++ `Runtime`,
 a C++ `Program` and a Unity `Program`.
 
+[Job workers](Jobs.md#worker-memory-and-collection) collect their private
+runtimes automatically. Calling the owner program's collector, even with
+`force = true`, only reaches its own runtime. A worker publishes its result
+before collecting, so process-wide `GetAllocationStats()` may still include
+objects from that job when `pool.run` returns. The worker drains outstanding
+cycles and releases empty pages when it becomes idle. The pool can stay open.
+
 ## How to run one frame
 
 A call runs synchronously on the VM owner thread. First it advances cyclic
@@ -76,8 +83,9 @@ quiet frames.
 - Two consecutive releases with a nondecreasing backlog double the allowance.
   Another check compares outstanding work across four release opportunities
   to catch periodic bursts. Continued pressure at the initial ceiling of
-  65,536 doubles that ceiling too. Doubling stops at 2^30 units to keep
-  arithmetic safe on 32-bit platforms. The ceiling falls as the queue clears.
+  65,536 doubles that ceiling too. Growth saturates at the largest value
+  the 32-bit unsigned release counters can represent. The ceiling falls as
+  the queue clears.
 - A suspended graph blocks ordinary releases. These frames contribute
   arrivals without counting as failed release attempts. Forced cleanup
   drains work and resets the controller for a new scene.
@@ -90,7 +98,7 @@ A zero hint or expired time skips the extra batches. The base work, the
 last batch and the separate page trim can run past the hint.
 
 In C++, `CollectGarbageForFrame()` returns `FrameCollectionStats`. Read
-`budget`, `nextBudget` and `ceiling` for the controller state. The
+`budget`, `nextBudget` and `ceiling` for the deferred release controller. The
 `processedUnits` count includes `extraUnits`. The `pendingUnits` field
 counts the remaining deferred work. Graph visits and page returns have
 their own counters in `GetCollectionStats()`.
@@ -196,7 +204,9 @@ pages returned. The separately allocated stack buffers contribute to
    A temporary copy passed to `coroutine.resume` or `coroutine.status` can
    skip registration when the [caller still owns the same task](TypedStorage.md).
    An existing ticket stays queued.
-   The normal root limit is `max(16, ceil(pending / 50))`, capped by work left.
+   An ordinary call selects up to the largest of 16 roots, 2% of the queue
+   and 120% of [estimated arrivals](#6-resumable-graph-traversal), rounding
+   up and subject to the remaining traversal allowance.
    When both groups have candidates, new batches alternate between ordinary
    containers and native roots (coroutines and asynchronous requests). Each
    group rotates through its own queues. A pending request or coroutine
@@ -261,8 +271,10 @@ complete reachable graph, including any cycle crossing the boundary.
 Unrelated roots keep their ordinary budget. A large graph reachable from the
 native root can still cost a full synchronous walk. Allocation and
 reallocation of traversal storage can also cost more than ordinary visits.
-Busy graphs can repeatedly restart. If `restarts` climbs while a backlog
-persists, use a quiet scheduling point or a forced pass outside gameplay.
+Repeated restarts on a changing graph increase the next traversal allowance.
+Finishing a large pass in one call can still be expensive, even if every
+object is live. If `restarts` keeps climbing while a backlog persists, use
+a quiet scheduling point or a forced pass outside gameplay.
 One ordinary trim can timestamp multiple newly empty pages before releasing
 up to the page allowance.
 
@@ -449,12 +461,28 @@ passed 96/96.
 
 ## 6. Resumable graph traversal
 
-The graph phase of `CollectGarbage()` selects up to the larger of 16 roots or
-2% rounded up. A new pass starts with 1,024 traversal units. Each continuation
-doubles the allowance up to 8,192, saving the graph phase, object and slot
-between calls. A root selection, object visit, seed check, list element,
-potential record edge, capture or hash bucket costs one unit. The pool page
-budget remains independent.
+Both ordinary collection APIs share a graph controller per VM. It adjusts
+two quantities independently of deferred release and page trimming.
+
+- **Root count.** Before each call, compare the waiting roots, including
+  those held by a suspended pass, with the total remaining after the last
+  call. Count positive growth as arrivals. This avoids counting roots
+  returned by a cancelled scan twice. Move the estimate 1/16 of the way
+  toward this sample, rounding the change up in magnitude. The next batch
+  uses the largest of 16, 2% of queued roots and 120% of estimated arrivals,
+  rounded up. This lets ordinary collection follow a steady stream of small
+  cycles without waiting for a large backlog.
+- **Traversal work.** Start at 1,024 units. Each root selection, object visit,
+  seed check, list element, potential record edge, capture or hash bucket
+  costs one unit. Save the phase, object and slot across calls. After doing
+  graph work, double the allowance if a pass remains unfinished, restarts
+  during the call or uses the entire allowance with roots still waiting.
+  Growth saturates at `SIZE_MAX - 1` because `SIZE_MAX` denotes forced work.
+  Completing a pass preserves the learned allowance. When no roots or pass
+  remain and at least 20% was unused, reduce it by 10% toward 1,024.
+
+A forced collection resets both estimates. Ordinary collection still runs
+only when called. It makes no guarantee about the duration of a frame.
 
 A suspended pass owns no raw object lifetimes. Removing a potentially counted
 edge or detaching the object cancels the pass before reuse. A changed structural

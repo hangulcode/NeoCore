@@ -1521,11 +1521,18 @@ private:
 		void Observe(std::uint64_t pending, std::uint64_t processed);
 	};
 	ReleasePolicy _releasePolicy;
-	size_t _graphBudget = 1024;
+	// 순환 탐색은 지연 파괴와 별개로 후보 유입 속도와 실제 탐색량을 추적한다.
+	struct GraphPolicy
+	{
+		size_t budget = 1024, previous = 0, arrivals = 0;
+		size_t RootLimit(size_t pending) const;
+		void Observe(size_t before, size_t pending, size_t spent, bool interrupted);
+	};
+	GraphPolicy _graphPolicy;
 	typedef std::uint64_t (*MicroClock)();
 	int CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t availableMicros, MicroClock clock);
 	int CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* frame,
-		std::uint32_t availableMicros = 0, MicroClock clock = nullptr);
+		std::uint32_t availableMicros = 0, MicroClock clock = nullptr, size_t* graphSpent = nullptr);
 	struct CyclePass
 	{
 		enum Phase { Idle, Gray, Seeds, Black, Edges, Holds } phase = Idle;

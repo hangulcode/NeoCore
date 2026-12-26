@@ -24,6 +24,25 @@ struct CollectionTestAccess
     static bool Slice(CNeoVM& vm, BoundaryValue owner, size_t& cursor, size_t work)
     { return vm.ReleaseSlice(owner, cursor, work); }
     static int Step(CNeoVM& vm, size_t work) { return vm.CollectStep(false, work, nullptr); }
+    static size_t GraphBudget(const CNeoVM& vm) { return vm._graphPolicy.budget; }
+    static bool BudgetArithmetic()
+    {
+        // 수십억 개를 할당하지 않고 두 제어기의 정수 경계와 복귀 동작을 확인한다.
+        CNeoVM::GraphPolicy graph;
+        CNeoVM::ReleasePolicy release;
+        for (int i = 0; i < 80; ++i) {
+            graph.Observe(SIZE_MAX, 0, graph.budget, true);
+            release.Observe(UINT32_MAX, 1);
+        }
+        if (graph.budget != SIZE_MAX - 1 || graph.RootLimit(SIZE_MAX) != SIZE_MAX ||
+            release.budget != UINT32_MAX || release.ceiling != UINT32_MAX) return false;
+        for (int i = 0; i < 1024; ++i) {
+            graph.Observe(0, 0, 0, false);
+            release.Observe(0, 0);
+        }
+        return graph.budget == 1024 && graph.RootLimit(0) == 16 &&
+            release.budget == 256 && release.ceiling == 65536;
+    }
 };
 }
 
@@ -1167,8 +1186,8 @@ void NativeIsolation()
     while (runtime->GetCollectionStats().HasPendingWork()) {
         auto before = runtime->GetCollectionStats().slots;
         runtime->CollectGarbage();
-        const auto limit = calls == 0 ? 1024u : 8192u;
-        Check(++calls < 200 && runtime->GetCollectionStats().slots - before <= limit, "separate native batch");
+        if (!calls) Check(runtime->GetCollectionStats().slots - before <= 1024, "separate native batch");
+        Check(++calls < 200, "ordinary and native batches finish");
     }
     Check(calls > 1, "ordinary graph stayed sliced");
 
@@ -1192,6 +1211,70 @@ void NativeIsolation()
         "native self cycle");
 }
 
+// 매 프레임 변경되는 맵의 스캔이 기존 8,192 단위 안에 완료되지 않아도
+// 관련 없는 목록과 클로저가 함께 취소되는 상태에서 벗어나야 한다.
+void MutatingMapProgress()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(R"NC(
+        struct Unit { int id; list<int> items; };
+        map<int,Unit> world = {};
+        for (int i in 0,1000) world[i] = Unit(i,[i]);
+        int next = 1000;
+        void Make(int i) {
+            list<fn()->int> items = [];
+            items.append(fn()->int { return items.len() + i; });
+        }
+        export int Frame() {
+            world[next] = Unit(next,[next]);
+            world.remove(next - 1000);
+            next++;
+            for (int i in 0,5) Make(i);
+            return world.len();
+        }
+    )NC", error);
+    Check(program && program->Run().ok(), "create mutable world");
+    program->CollectGarbage(true);
+    const auto base = program->GetObjectStats().closures.Outstanding();
+    for (int i = 0; i < 200; ++i) {
+        auto result = program->Call("Frame");
+        Check(result.ok() && result.value.asInt() == 1000, "change map without growing it");
+        if (i % 2) program->CollectGarbageForFrame(0);
+        else program->CollectGarbage();
+    }
+    Check(program->GetObjectStats().closures.Outstanding() - base < 100,
+        "changing a large map must not block unrelated cycles");
+    for (int i = 0; i < 100 && program->GetCollectionStats().HasPendingWork(); ++i)
+        program->CollectGarbage();
+    Check(!program->GetCollectionStats().HasPendingWork() &&
+        program->GetObjectStats().closures.Outstanding() == base, "mutable world drains without force");
+}
+
+void GraphPressure()
+{
+    for (int period : {1, 4}) {
+        CNeoVM vm;
+        const int perFrame = 512;
+        for (int frame = 0; frame < 180; ++frame) {
+            if (frame % period == 0) {
+                for (int i = 0; i < period * perFrame; ++i) {
+                    auto value = List(vm);
+                    Check(value._lst->InsertLast(&value), "queue self cycle");
+                    vm.Var_Release(&value);
+                }
+            }
+            vm.CollectCycles();
+            if (frame >= 120)
+                Check(vm.GetObjectStats().lists.Outstanding() < 8 * perFrame,
+                    "collector follows sustained and periodic arrivals");
+        }
+        for (int i = 0; i < 100 && vm.GetCollectionStats().HasPendingWork(); ++i)
+            vm.CollectForFrame(0);
+        Check(!vm.GetCollectionStats().HasPendingWork() && vm.GetObjectStats().lists.Outstanding() == 0,
+            "ordinary calls catch up after arrivals stop");
+    }
+}
+
 void DefaultSlices()
 {
     CNeoVM vm;
@@ -1202,6 +1285,10 @@ void DefaultSlices()
     int calls = 1;
     while (vm.CollectCycles(false)) Check(++calls < 100, "legacy drain must terminate");
     Check(calls >= 4 && Lists(vm) == 0, "legacy drain must finish");
+    Check(CollectionTestAccess::GraphBudget(vm) > 8192, "long traversal grows past the old limit");
+    for (int i = 0; i < 100; ++i) vm.CollectCycles();
+    Check(CollectionTestAccess::GraphBudget(vm) == 1024, "idle graph budget recovers");
+    Check(CollectionTestAccess::BudgetArithmetic(), "adaptive budgets saturate without wrapping");
 
     BoundaryValue m(VAR_MAP), key(NS_INT(1));
     m._tbl = vm.TableAlloc(4096, MapLayout(VAR_INT, VAR_MAP));
@@ -1599,6 +1686,8 @@ int main()
     MixedRootProgress();
     AsyncRootProgress();
     NativeIsolation();
+    MutatingMapProgress();
+    GraphPressure();
     DefaultSlices();
     Slices();
     Scratch();

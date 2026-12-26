@@ -16,6 +16,7 @@ public:
     std::shared_ptr<NeoCoreBackend::JobPool> Open(const std::string& module, std::int64_t workers) override;
     static std::unique_ptr<Program> LoadWorker(const std::vector<std::uint8_t>& image,
         const std::atomic<bool>& stop, Error& error);
+    static std::uint64_t CollectWorker(Program& program, bool idle, std::uint64_t previous);
     void Close();
 private:
     const CompileOptions& options_;

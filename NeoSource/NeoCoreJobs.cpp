@@ -6,6 +6,7 @@
 #include <deque>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <stdexcept>
 #include <thread>
 
@@ -129,6 +130,13 @@ struct Worker
     Batch* batch = nullptr;
     std::unique_ptr<Program> program;
     std::uint64_t serial = 0;
+    std::uint64_t backlog = 0;
+
+    void Reset()
+    {
+        program.reset();
+        serial = backlog = 0;
+    }
 };
 
 void Complete(const Result& result)
@@ -283,7 +291,7 @@ public:
         closed_ = true;
         for (auto& worker : workers_) worker.stop.store(true, std::memory_order_relaxed);
         Discard();
-        finished_.wait(lock, [this] { return active_ == 0; });
+        finished_.wait(lock, [this] { return active_ == 0 && cleaning_ == 0; });
         idle_.clear();
         workers_.clear();
         setup_.reset();
@@ -295,7 +303,7 @@ private:
         const auto executor = executor_.lock();
         if (!executor) throw std::runtime_error("job executor is no longer available");
         std::weak_ptr<Pool> weak = shared_from_this();
-        while (scheduled_ < limit_ && static_cast<size_t>(scheduled_) < active_ + queue_.size())
+        while (scheduled_ < limit_ && static_cast<size_t>(scheduled_) < active_ + cleaning_ + queue_.size())
         {
             if (idle_.empty())
             {
@@ -359,47 +367,70 @@ private:
         Invoke(*worker.program, task, &result, task.compact);
     }
 
+    void ExecuteAndPublish(Worker& worker, const Task& task, std::unique_lock<std::mutex>& lock)
+    {
+        worker.batch = task.batch.get();
+        ++active_;
+        lock.unlock();
+        JobResult result;
+        result.id = task.id;
+        try { Execute(worker, task, result); }
+        catch (const std::exception& error)
+        {
+            result = JobResult();
+            result.id = task.id;
+            result.error = task.name + ": " + error.what();
+            worker.Reset();
+        }
+        lock.lock();
+        if (task.batch)
+        {
+            if (task.batch->DeadlineReached()) Expire(*task.batch);
+            task.batch->Finish(task.index, std::move(result));
+        }
+        else if (epoch_ == task.epoch) results_[task.compact].push_back(std::move(result));
+        worker.batch = nullptr;
+        --active_;
+    }
+
     void Drain(size_t slot)
     {
         std::unique_lock<std::mutex> lock(mutex_);
-        while (!queue_.empty())
+        bool needsIdlePass = false;
+        while (!queue_.empty() || needsIdlePass)
         {
-            Task task = std::move(queue_.front());
-            queue_.pop_front();
-            if (task.batch && task.batch->DeadlineReached()) { Expire(*task.batch); continue; }
             Worker& worker = workers_[slot];
-            worker.batch = task.batch.get();
-            ++active_;
+            if (!queue_.empty())
+            {
+                Task task = std::move(queue_.front());
+                queue_.pop_front();
+                if (task.batch && task.batch->DeadlineReached()) { Expire(*task.batch); continue; }
+                ExecuteAndPublish(worker, task, lock);
+            }
+
+            // 결과 전달과 기한 판정은 끝났다. 정리 중인 슬롯은 pending()에서 빼되,
+            // 잠금을 풀어도 close()가 VM을 파괴하거나 실행기가 슬롯을 재사용할 수 없게 한다.
+            const bool idle = queue_.empty();
+            ++cleaning_;
             lock.unlock();
-            JobResult result;
-            result.id = task.id;
-            try { Execute(worker, task, result); }
-            catch (const std::exception& error)
-            {
-                result = JobResult();
-                result.id = task.id;
-                result.error = task.name + ": " + error.what();
-                worker.program.reset();
-                worker.serial = 0;
-            }
-            lock.lock();
-            if (task.batch)
-            {
-                if (task.batch->DeadlineReached()) Expire(*task.batch);
-                task.batch->Finish(task.index, std::move(result));
-            }
-            else if (epoch_ == task.epoch) results_[task.compact].push_back(std::move(result));
-            worker.batch = nullptr;
             if (worker.stop.load(std::memory_order_relaxed))
             {
-                // 중간에 끊긴 전역 상태를 다음 작업에 넘기지 않는다. 반환자는 VM 폐기를 기다리지 않는다.
-                lock.unlock();
-                worker.program.reset();
-                worker.serial = 0;
-                lock.lock();
-                worker.stop.store(false, std::memory_order_relaxed);
+                // 중간에 끊긴 전역 상태를 다음 작업에 넘기지 않는다.
+                worker.Reset();
             }
-            --active_;
+            else if (worker.program)
+            {
+                try { worker.backlog = InstanceJobs::CollectWorker(*worker.program, idle, worker.backlog); }
+                catch (const std::bad_alloc&)
+                {
+                    // 탐색용 할당 실패 시 VM은 후보를 복구한다. 전달한 결과와 전역은 유지하고 다음에 재시도한다.
+                }
+            }
+            lock.lock();
+            --cleaning_;
+            worker.stop.store(false, std::memory_order_relaxed);
+            // 분할 수집 도중 다른 워커나 clear(), 기한 만료가 남은 작업을 모두 꺼낼 수 있다.
+            needsIdlePass = !closed_ && !idle && worker.program;
         }
         if (!closed_) idle_.push_back(slot);
         --scheduled_;
@@ -420,7 +451,7 @@ private:
     std::string lastError_;
     std::int64_t id_ = 0;
     std::uint64_t serial_ = 0, epoch_ = 0;
-    size_t active_ = 0;
+    size_t active_ = 0, cleaning_ = 0;
     int scheduled_ = 0;
 };
 }
@@ -447,6 +478,27 @@ std::shared_ptr<NeoCoreBackend::JobPool> InstanceJobs::Open(const std::string& m
         [](const std::weak_ptr<NeoCoreBackend::JobPool>& p) { return p.expired(); }), pools_.end());
     pools_.push_back(pool);
     return pool;
+}
+
+std::uint64_t InstanceJobs::CollectWorker(Program& program, bool idle, std::uint64_t previous)
+{
+    if (idle)
+    {
+        // 다음 요청이 없으면 순환 회수와 빈 페이지 반환을 이 워커에서 끝낸다.
+        program.CollectGarbage(true);
+        return 0;
+    }
+
+    program.CollectGarbage();
+    const auto stats = program.GetCollectionStats();
+    const auto remaining = stats.pendingCandidates + stats.pendingDestruction + (stats.inProgress ? 1 : 0);
+    if (previous && remaining > previous)
+    {
+        // 두 작업 사이에 잔량이 더 늘면 순환 회수만 마친다. 다음 작업에서 쓸 풀은 남긴다.
+        program.CollectCycles(true);
+        return 0;
+    }
+    return remaining;
 }
 
 void InstanceJobs::Close()

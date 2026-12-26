@@ -177,6 +177,96 @@ public:
     std::vector<std::function<void()>> tasks;
 };
 
+// 한 워커에 여러 작업을 미리 넣고 마지막 작업 안에서 직전 작업까지의 생존 수를 읽는다.
+// Flush가 스레드를 합치므로 대기열이 비었을 때의 통계도 시간 추정 없이 확인할 수 있다.
+AllocationStats beforeLastJob;
+void CollectionLog(const char* message)
+{
+    if (std::strstr(message, "worker-gc-probe")) beforeLastJob = GetAllocationStats();
+}
+
+void TestWorkerCollection()
+{
+    CompileOptions options;
+    auto executor = std::make_shared<DeferredExecutor>();
+    options.jobExecutor = executor;
+    options.moduleLoader = [](const std::string&, const std::string&, ModuleSource& out, Error&) {
+        out.sourceName = "worker.nc";
+        out.source = R"(
+int serial = 0;
+int setups = 0;
+list<fn()->int> saved = [];
+export void Setup(array<float> input) {
+    setups += 1;
+    int n = int(input[0]);
+    saved.append(fn()->int { return n + saved.len(); });
+}
+void MakeCycle(int k) {
+    list<fn()->int> items = [];
+    items.append(fn()->int { return k + items.len(); });
+}
+export void Work(array<float> input, array<float> f, array<int> i) {
+    if (input[1] > 0.0) print("worker-gc-probe");
+    for (int k in 0, int(input[0])) MakeCycle(k);
+    i.resize(3);
+    i[0] = ++serial;
+    i[1] = setups;
+    i[2] = saved[0]();
+})";
+        return true;
+    };
+    const auto initial = GetAllocationStats();
+    const std::string owner = "owner.nc";
+    InstanceJobs jobs(options, owner);
+    auto pool = jobs.Open("worker", 1);
+    pool->Broadcast("Setup", {41.0});
+    int serial = 0;
+    auto submit = [&](int count, int cycles, bool probe) {
+        for (int n = 0; n < count; ++n)
+            pool->Post("Work", {double(cycles), probe && n + 1 == count ? 1.0 : 0.0}, false);
+        executor->Flush();
+        Check(pool->Pending() == count, "collection changed pending result count");
+        for (int n = 0; n < count; ++n) {
+            const auto* result = pool->Peek(false);
+            Check(result && result->error.empty(), result ? result->error : "missing worker output");
+            Check(result->ints == std::vector<std::int64_t>({++serial, 1, 42}),
+                "worker collection changed globals, broadcast data or copied output");
+            pool->Consume(false);
+        }
+        Check(pool->Pending() == 0, "worker still pending after consuming results");
+    };
+    submit(1, 0, false);
+    const auto warm = GetAllocationStats();
+    Check(warm.closures == initial.closures + 1, "setup closure retained");
+    const int cycles = 1024;
+    SetLogHandler(CollectionLog, nullptr);
+    submit(9, cycles, true);
+    SetLogHandler(nullptr, nullptr);
+    Check(beforeLastJob.closures >= warm.closures && beforeLastJob.closures <= warm.closures + 2 * cycles,
+        "busy worker did not catch up on cyclic garbage");
+    for (int n = 0; n < 3; ++n) {
+        if (n) submit(1, cycles, false);
+        const auto idle = GetAllocationStats();
+        Check(idle.closures == warm.closures && idle.lists == warm.lists, "idle worker retained garbage");
+        Check(idle.poolBytes < beforeLastJob.poolBytes, "idle worker retained empty pool pages");
+    }
+    pool->Close();
+
+    // run의 결과를 받자마자 다시 제출하거나 닫는다. 정리 중인 작업은 pending에 포함되지 않는다.
+    options.jobExecutor.reset();
+    pool = jobs.Open("worker", 1);
+    pool->Broadcast("Setup", {41.0});
+    for (int n = 1; n <= 4; ++n) {
+        auto batch = pool->Run("Work", {{double(cycles), 0.0}}, std::chrono::steady_clock::time_point::max());
+        Check(batch.size() == 1 && batch[0].error.empty() &&
+            batch[0].ints == std::vector<std::int64_t>({n, 1, 42}), "lost worker state across batches");
+        Check(pool->Pending() == 0, "published batch is still counted as executing");
+    }
+    pool->Close();
+    const auto closed = GetAllocationStats();
+    Check(closed.closures == initial.closures && closed.lists == initial.lists, "worker globals leaked on close");
+}
+
 void TestExecutorLifetime()
 {
     CompileOptions options;
@@ -570,7 +660,7 @@ export void Work(array<float> a, array<float> f, array<int> i) {
 }
 int main()
 {
-    try { TestImageJobDefinitions(); Test(); }
+    try { TestImageJobDefinitions(); TestWorkerCollection(); Test(); }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
     std::puts("parallel jobs passed");
     return 0;
