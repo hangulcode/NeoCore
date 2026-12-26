@@ -88,9 +88,9 @@ def main():
 
         for name, role, line in (("fn", "function", "public int @(){return 7;}"),
                                  ("set", "function", "public int @(){return 7;}"),
-                                 ("fn", "structure", "public struct @ {int value;};"),
-                                 ("set", "structure", "public struct @ {int value;};"),
-                                 ("coroutine", "structure", "public struct @ {int value;};")):
+                                 ("fn", "struct", "public struct @ {int value;};"),
+                                 ("set", "struct", "public struct @ {int value;};"),
+                                 ("coroutine", "struct", "public struct @ {int value;};")):
             declarations = write("declarations.nc", "\n" + line.replace("@", name))
             column = line.index("@") + 1
             expected = (f"declarations.nc:2:{column}: '{name}' is reserved and cannot be used as a {role} name"
