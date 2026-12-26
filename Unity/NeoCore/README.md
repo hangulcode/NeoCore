@@ -50,6 +50,62 @@ from testing a deployed Android/iOS player.
 Add `"testables": ["com.neocore.unity"]` to the host manifest and use Unity Test
 Runner's EditMode/PlayMode tabs to run package tests.
 
+## Calling a script from C
+
+Compile this example with [NeoCoreC.h](NeoCoreC.h) and link the matching
+NeoCoreUnity library. The script completes synchronously and prints `42`.
+Text lengths count UTF-8 bytes, excluding the terminating NUL. A host that
+allows suspension must handle `NC_SUSPENDED` and resume the instance.
+
+```c
+#include "NeoCoreC.h"
+#include <inttypes.h>
+#include <stdio.h>
+
+static int completed(const NcResult* result)
+{
+    if (!result) return 0;
+    if (NcResultStatus(result) == NC_COMPLETED) return 1;
+    uint32_t length = 0;
+    const char* text = NcResultError(result, &length);
+    fprintf(stderr, "line %d, column %d  ", (int)NcResultLine(result), (int)NcResultColumn(result));
+    if (text) fwrite(text, 1, length, stderr);
+    fputc('\n', stderr);
+    return 0;
+}
+
+int main(void)
+{
+    const char source[] = "export int Next(int n){ return n + 1; }";
+    NcResult* result = NULL;
+    NcInstance* instance = NULL;
+    NcArguments* args = NULL;
+    NcProgram* program = NULL;
+    int status = 1;
+    if (NcGetAbiVersion() != NEOCORE_C_ABI_VERSION) return 1;
+    program = NcCompile(source, sizeof(source) - 1, "demo.nc", 7, 1, &result);
+    if (!completed(result) || !program) goto cleanup;
+    NcResultDestroy(result);
+    result = NULL;
+    instance = NcInstanceCreate(program, &result);
+    if (!completed(result) || !instance) goto cleanup;
+    NcResultDestroy(result);
+    result = NULL;
+    args = NcArgumentsCreate();
+    if (!args || !NcArgumentsInt(args, 41)) goto cleanup;
+    result = NcCall(instance, "Next", 4, args);
+    if (!completed(result) || NcResultKind(result) != NC_INT) goto cleanup;
+    printf("%" PRId64 "\n", NcResultInt(result));
+    status = 0;
+cleanup:
+    if (result) NcResultDestroy(result);
+    if (args) NcArgumentsDestroy(args);
+    if (instance) NcInstanceDestroy(instance);
+    if (program) NcProgramDestroy(program);
+    return status;
+}
+```
+
 ## Ownership and static contracts
 
 Every successful creation, compile/load, value capture, and result operation
@@ -128,7 +184,7 @@ JSON objects require map<string, T> or exact struct fields. Unknown/missing fiel
 fail. Numeric conversion widens int to float and never truncates float to int.
 Vector/compact-float narrowing rejects nonfinite or overflowing results. Vector
 JSON is an array; Quaternion order is w,x,y,z. Native objects, functions, cyclic
-graphs and nesting beyond 128 levels are rejected.
+graphs and nesting beyond 64 levels are rejected.
 The inherited JSON codec rejects embedded NUL and invalid UTF-8 in strings and
 keys. Compile-time string definitions also reject NUL because source literals
 cannot represent it. Length-aware host arguments/results retain NUL unchanged.
