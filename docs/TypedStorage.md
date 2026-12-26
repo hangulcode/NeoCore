@@ -378,6 +378,14 @@ changing reference counts, and zeroes new slots. The worker refreshes the
 stack address, size and frame pointer together. If allocation fails, the
 old storage remains available to unwind the execution.
 
+The interpreter counts active executions per thread at `CNeoVMWorker::Run`
+entry. This covers host calls, top-level execution, resume and synchronous
+callbacks such as sort comparators. The guard restores the count on every
+exit, including suspension and error. The worker also tracks reentry into
+its own context to preserve frame windows, execution limits and debugger
+state. Script-to-script calls push VM frames inside the current loop and
+consume no additional [host reentry depth](HostBindings.md#synchronous-reentry-depth).
+
 A stack pointer is valid only until the next possible growth or context
 switch. Script returns already record slot indices. An async wait saves
 the index of its boolean result, and dispatch resolves its argument window

@@ -414,6 +414,67 @@ void HostInstances(bool debug)
     Integer(a->Call("Add", {NeoCore::Scalar::Int(2)}), 16, "callbacks retained after runtime and binding wrappers die");
 }
 
+// 첫 실행과 재진입 64회는 허용한다. 다음 호출은 대상 워커가 비어 있어도 거부해야 한다.
+// 한도 검사가 없는 구현에서도 66번째 함수에서 반드시 멈춘다.
+void HostCallDepth(bool debug)
+{
+    Host host;
+    NeoCore::Error error;
+    auto first = NeoCore::Runtime::Create(*host.bindings, error);
+    auto second = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(first && second, "create runtimes for host call depth");
+    enum class Entry { Call, Run, Resume };
+    for (Entry entry : {Entry::Call, Entry::Run, Entry::Resume})
+    {
+        // 마지막으로 허용된 호스트 호출에서도 VM 내부 재귀는 별도 값 스택만 사용한다.
+        std::string source =
+            "int Walk(int n){if(n==0)return 0;return Walk(n-1)+1;}\n"
+            "export int Next(){int value=Host.Guard();return Walk(128)+value;}\n";
+        if (entry == Entry::Resume) source += "sleep(0);";
+        if (entry != Entry::Call) source += "Next();";
+        auto a = Compile(*first, source, debug);
+        auto b = Compile(*second, source, debug);
+        std::vector<std::unique_ptr<NeoCore::Instance>> chain;
+        const int allowed = 65;
+        for (int i = 0; i <= allowed; ++i)
+        {
+            // Call은 같은 런타임의 다른 워커로, Run과 Resume은 두 런타임을 번갈아 진입한다.
+            chain.push_back(Instance(entry == Entry::Call || i % 2 == 0 ? *a : *b));
+            if (entry != Entry::Run)
+            {
+                auto init = chain.back()->Run();
+                Check(init.ok() && init.suspended() == (entry == Entry::Resume), "prepare host chain");
+            }
+        }
+        auto enter = [&](int i) -> NeoCore::Result {
+            if (entry == Entry::Run) return chain[i]->Run();
+            if (entry == Entry::Resume) return chain[i]->Resume();
+            return chain[i]->Call("Next");
+        };
+        int hits = 0;
+        NeoCore::Result rejected;
+        host.guarded = [&](NeoCore::HostCall& call) {
+            const int next = ++hits;
+            if (next == allowed) rejected = enter(next);
+            else if (next < allowed)
+            {
+                auto result = enter(next);
+                Check(result.ok() && !result.suspended(), "caller can handle a peer depth error");
+                if (entry == Entry::Call) Integer(result, 129, "script recursion below a host callback");
+            }
+            call.ReturnInt(1);
+        };
+        auto result = enter(0);
+        Check(result.ok() && !result.suspended(), "outer host chain completes");
+        Check(hits == allowed, "limit host depth across instances and runtimes before the next body runs");
+        Rejected(rejected, "excess host reentry must fail");
+        Check(rejected.error.message.find("call stack overflow") != std::string::npos,
+            "host depth error keeps the overflow reason");
+        host.guarded = [](NeoCore::HostCall& call) { call.ReturnInt(1); };
+        Integer(chain.front()->Call("Next"), 129, "host entry after unwinding");
+    }
+}
+
 void HandledPeerFailure(bool debug)
 {
     Host host;
@@ -553,7 +614,7 @@ int main()
         {
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
             CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
-            HandledPeerFailure(debug); ActiveRuntimeGuards(debug); ForeignValues(debug);
+            HostCallDepth(debug); HandledPeerFailure(debug); ActiveRuntimeGuards(debug); ForeignValues(debug);
         }
     }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore shared runtime: %s\n", error.what()); return 1; }

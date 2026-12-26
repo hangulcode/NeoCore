@@ -150,7 +150,7 @@ private:
     void FollowDebugResumer(CoroutineInfo* resumer);
     void PrepareDebugResume(EDebugRunMode mode);
     int m_iDebugSuppressCount = 0;
-    // Script A -> native API -> Script B 동기 재진입 범위에서만 증가한다.
+    // 같은 워커의 동기 재진입만 구분한다. 스레드 전체의 재진입 한도는 Run에서 검사한다.
     int m_iNativeScriptCallDepth = 0;
     // 첫 HTTP 요청 때만 만든다. 요청이 워커보다 오래 살아도 완료 큐는 유지된다.
     std::shared_ptr<AsyncCompletionQueue> _asyncCompletions;
@@ -196,7 +196,6 @@ private:
 		// A failed comparison has already selected the error opcode.
 		if (!IsErrorTrap()) SetCodeIncPtr(opOff);
 	}
-	bool CheckNestedCallDepth();
 
 	// 워커 고유 상태 = 전역 변수 슬롯([static | global] 단일 배열).
 	// static 구간은 로드 시 프로그램의 상수 서술자에서 이 VM 의 할당자로 실체화한다.

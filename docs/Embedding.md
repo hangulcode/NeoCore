@@ -343,6 +343,11 @@ result windows together. Call records, heap objects and the host thread
 stack are separate. A call that would exceed the slot limit reports
 `call stack overflow` before entering the callee.
 
+A host thread can have 64 synchronous reentries in addition to its initial
+script execution, including calls across instances or runtimes. Ordinary
+script recursion consumes VM slots only. See [synchronous reentry depth](HostBindings.md#synchronous-reentry-depth)
+for native stack sizing and error handling.
+
 The runtime reuses returned stacks at their current capacity. Call
 `CollectGarbage(true)` after a burst of executions to release idle buffers.
 A sleeping instance, a yielded coroutine or a debugger stop keeps its

@@ -1411,14 +1411,6 @@ bool CNeoVMWorker::CancelExecution()
 	return true;
 }
 
-bool CNeoVMWorker::CheckNestedCallDepth()
-{
-	// Every synchronous callback keeps native C++ frames alive as well as VM frames.
-	if (m_iNativeScriptCallDepth <= 64) return true;
-	SetError(RTE_CALL_STACK_OVERFLOW);
-	return false;
-}
-
 void CNeoVMWorker::BeginNestedScriptCall()
 {
 	++m_iNativeScriptCallDepth;
@@ -1444,7 +1436,6 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 		// Script A -> native API -> Script B는 동일한 코드 버퍼를 공유한다.
 		// Script B가 정상 반환하면 Script A의 다음 opcode부터 계속 실행해야 한다.
 		const bool isNestedScriptCall = (m_iNativeScriptCallDepth > 0);
-		if (!CheckNestedCallDepth()) return NEOEXEC_ERROR;
 		if (isNestedScriptCall && IsSynchronousExecutionLimited())
 		{
 			SetErrorFormat(RTE_NESTED_NOT_ALLOWED, "limited execution");
@@ -2367,6 +2358,16 @@ bool	CNeoVMWorker::Run()
 {
 	if (m_bOutOfMemoryPoisoned)
 		return false;
+	// 호스트를 거쳐 Call, Run, Resume으로 다시 들어오면 워커와 런타임이 달라도
+	// 이전 실행의 네이티브 프레임은 같은 스레드에 남는다. 최초 실행 외에 64회까지
+	// 허용한다. VM 내부의 일반 함수 호출은 실행 루프를 벗어나지 않으므로 세지 않는다.
+	static thread_local unsigned activeRuns = 0;
+	constexpr unsigned maxReentries = 64;
+	if (activeRuns > maxReentries)
+	{
+		SetError(RTE_CALL_STACK_OVERFLOW);
+		return false;
+	}
 	bool b = true;
 	const bool nestedRun = m_bInRun;
 	ProfileRunScope profileScope(*this);
@@ -2384,8 +2385,9 @@ bool	CNeoVMWorker::Run()
 	struct InRunGuard
 	{
 		bool* p; bool prev;
-		InRunGuard(bool* f) : p(f), prev(*f) { *f = true; }
-		~InRunGuard() { *p = prev; }
+		// 일시 정지나 오류로 반환해도 스레드의 깊이와 이 워커의 실행 상태를 함께 복원한다.
+		InRunGuard(bool* f) : p(f), prev(*f) { ++activeRuns; *f = true; }
+		~InRunGuard() { *p = prev; --activeRuns; }
 	} inRunGuard(&m_bInRun);
 	try
 	{
@@ -3195,7 +3197,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 // 네이티브가 아직 읽는 창 인자를 덮지 않는다. 결과는 워커 보관함으로 옮겨 돌려준다.
 ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 {
-	if (_isInitialized == false || !CheckNestedCallDepth())
+	if (_isInitialized == false)
 		return nullptr;
 
 	const SFunctionTable& fun = Functions()[iFID];
@@ -3220,7 +3222,7 @@ ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 
 ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, int argc)
 {
-	if (function == nullptr || !CheckNestedCallDepth())
+	if (function == nullptr)
 		return nullptr;
 	if (function.GetType() == VAR_FUN)
 		return testCall(function.FunctionIndex(), args, argc);

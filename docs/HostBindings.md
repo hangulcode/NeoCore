@@ -566,6 +566,31 @@ the property, computes the result, and calls its setter. Pre/post-increments kee
 their usual result values. Nested property paths preserve these rules.
 Read-only/write-only misuse is rejected during compilation.
 
+### Synchronous reentry depth
+
+One thread can have an initial script execution and up to 64 synchronous
+reentries active at once. The next entry fails with `call stack overflow`
+before it runs any script instructions. All instances and runtimes on that
+thread share the limit. A different thread has its own count.
+
+For example, A calls a host method that calls `B.Call("OnHit")`. If B calls
+a host method that starts C with `C.Run()`, the thread has two reentries.
+Resuming a suspended instance through `Resume()` also counts while it is
+executing. A return, suspension or failure releases that entry. The normal
+rules for [handling a peer's error](#shared-runtime-programs-and-execution-instances)
+still apply. Ordinary script recursion such as `Fib(n-1)` stays in the
+same interpreter loop and uses the [VM value stack](TypedStorage.md#execution-stack-growth).
+
+Size the host thread stack for the deepest chain the application allows.
+A small C++ callback calling the next instance by name used about 5.4 KiB
+per level in Windows x64 MSVC Release and 13.4 KiB in Debug, measured
+between callbacks. At 64 reentries the Debug example used about 857 KiB
+before accounting for the original caller and error handling. Host code,
+managed bindings, compiler options and instrumentation affect these costs.
+The depth check cannot measure the remaining stack. For long chains such
+as damage spreading between objects, queue the next event and dispatch it
+after the current call returns.
+
 ## Current implementation limits
 
 The frontend fixes member IDs at compilation, and linking chooses typed argument
