@@ -205,6 +205,11 @@ loading its typed image. Failed calls return Result rather than a dynamic pCall.
 Register callbacks before compilation. Image loading requires the matching
 schema and fresh bindings; images never store native pointers or live engine IDs.
 
+`NcTypeCollection` accepts `NC_ARRAY` elements of type int, float, bool, enum,
+Vector2, Vector3, Vector4 or Quaternion. `NC_ARRAY32` accepts int and float.
+Unsupported elements return zero at registration. Read `NcOptionsError` for
+the reason. Use `NC_LIST` for strings and other reference types.
+
 List indexed removal is supported. Arrays expose replacement, append, resize,
 clear, reserve and bulk copies; they do not provide list removal. Bulk operations
 require exact storage width and validate the complete slice before mutation.

@@ -481,19 +481,22 @@ void MalformedImages()
     Require(NeoCore::Image::Write(edited, 0, rebuilt, error), "write invalid backend image fixture");
     Require(!NeoCore::Program::LoadImage(rebuilt, error), "backend bytecode validation still runs");
     // 현재 생성 API로 만들 수 없는 옛 호스트 타입을 메타데이터에만 넣고 정상 체크섬으로 기록한다.
-    for (bool map : {true, false})
-    {
-        edited = data;
-        auto& types = edited.checked.types;
-        const auto id = map ? types.MapOf(types.Int(), types.Int()) : types.SetOf(types.Int());
+    edited = data;
+    auto& types = edited.checked.types;
+    const auto rejectCollection = [&](NeoCore::TypeId id, NeoCore::TypeId invalid, const char* diagnostic) {
         auto& descriptor = const_cast<NeoCore::TypeDesc&>(types.Get(id));
-        if (map) descriptor.key = types.Float();
-        else descriptor.element = types.Vector2();
+        auto& slot = descriptor.kind == NeoCore::TypeKind::Map ? descriptor.key : descriptor.element;
+        const auto saved = slot;
+        slot = invalid;
         Require(NeoCore::Image::Write(edited, nullptr, rebuilt, error), "write old collection type fixture");
-        Require(!NeoCore::Program::LoadImage(rebuilt, error) &&
-            error.message == (map ? "map keys must be int, enum or string" : "set elements must be int, enum or string"),
-            "reject unsupported collection key in image");
-    }
+        slot = saved;
+        Require(!NeoCore::Program::LoadImage(rebuilt, error) && error.message == diagnostic,
+            "reject unsupported collection type in image");
+    };
+    rejectCollection(types.ArrayOf(types.Int()), types.String(), NeoCore::ArrayElementTypeError);
+    rejectCollection(types.Array32Of(types.Int()), types.Bool(), NeoCore::Array32ElementTypeError);
+    rejectCollection(types.MapOf(types.Int(), types.Int()), types.Float(), NeoCore::MapKeyTypeError);
+    rejectCollection(types.SetOf(types.Int()), types.Vector2(), NeoCore::SetElementTypeError);
     edited = data;
     NeoCore::TypeId deep = edited.checked.types.Int();
     for (unsigned i = 0; i < 260; ++i) deep = edited.checked.types.ListOf(deep);

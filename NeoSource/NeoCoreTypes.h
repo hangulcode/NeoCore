@@ -19,6 +19,8 @@ typedef std::uint32_t TypeId;
 static const TypeId InvalidType = 0;
 static const std::size_t InvalidFieldIndex = static_cast<std::size_t>(-1);
 
+static const char ArrayElementTypeError[] = "array elements must be non-null int, float, bool, enum, or vector types";
+static const char Array32ElementTypeError[] = "array32 elements must be non-null int or float types";
 static const char MapKeyTypeError[] = "map keys must be int, enum or string";
 static const char SetElementTypeError[] = "set elements must be int, enum or string";
 static const char MapValueTypeError[] = "map values must have a value type";
@@ -173,8 +175,8 @@ public:
 
     // 호환용. null 을 담을 수 있는 타입은 그 타입 자체를, 아니면 InvalidType 을 돌려준다.
     TypeId NullableOf(TypeId element);
-    TypeId ArrayOf(TypeId element);
-    TypeId Array32Of(TypeId element);
+    TypeId ArrayOf(TypeId element, std::string* error = nullptr);
+    TypeId Array32Of(TypeId element, std::string* error = nullptr);
     TypeId ListOf(TypeId element);
     TypeId MapOf(TypeId key, TypeId value, std::string* error = nullptr);
     TypeId SetOf(TypeId element, std::string* error = nullptr);

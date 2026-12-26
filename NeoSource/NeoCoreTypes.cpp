@@ -205,15 +205,28 @@ TypeId TypeRegistry::NullableOf(TypeId element)
     return AllowsNull(element) && element != Null() ? element : InvalidType;
 }
 
-TypeId TypeRegistry::ArrayOf(TypeId element)
+TypeId TypeRegistry::ArrayOf(TypeId element, std::string* error)
 {
+    if (error) error->clear();
+    // 목록과 달리 배열에는 전용 저장 형식이 있는 원소만 담는다. 타입 번호를 만들기 전에
+    // 검사해야 스크립트와 호스트가 같은 타입을 허용하고 미사용 선언도 즉시 거부한다.
+    if (!IsIntegerStorage(element) && element != Float() && element != Bool() &&
+        element != Vector2() && element != Vector3() && element != Vector4() && element != Quaternion())
+    {
+        if (error) *error = ArrayElementTypeError;
+        return InvalidType;
+    }
     return Unary(TypeKind::Array, element);
 }
 
-TypeId TypeRegistry::Array32Of(TypeId element)
+TypeId TypeRegistry::Array32Of(TypeId element, std::string* error)
 {
+    if (error) error->clear();
     if (!IsNumeric(element))
+    {
+        if (error) *error = Array32ElementTypeError;
         return InvalidType;
+    }
     return Unary(TypeKind::Array32, element);
 }
 

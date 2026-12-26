@@ -34,11 +34,18 @@ support `void` results. Ordinary methods have one exact signature;
 event registration selects a declared callback signature by a literal event name.
 Scripts receive ordinary int-to-float widening before the call. Host methods may also declare the `out` parameters described below.
 
-`TypeRegistry::MapOf(key, value, &error)` and `SetOf(element, &error)` accept
-only `int`, an enum or `string` as a key or set element. Map values may have
-any storable type. A rejected type returns `InvalidType` without allocating a
-type ID. The optional error string receives the compiler diagnostic and is
-cleared on success. JSON schema import and image loading also reject unsupported
+`TypeRegistry` checks collection types when the host registers them.
+
+| Registration | Supported types |
+| --- | --- |
+| `ArrayOf(element, &error)` | `int`, `float`, `bool`, enums, `Vector2`, `Vector3`, `Vector4` and `Quaternion` |
+| `Array32Of(element, &error)` | `int` and `float` |
+| `MapOf(key, value, &error)` | `int`, enum or `string` keys and any storable value type |
+| `SetOf(element, &error)` | `int`, enums and `string` |
+
+A rejected registration returns `InvalidType` without allocating a type ID.
+The optional error string receives the compiler diagnostic and is cleared
+on success. JSON schema import and image loading also reject unsupported
 keys and elements, even in unused signatures. The console reports a rejected
 schema against the JSON file, without a script line number.
 

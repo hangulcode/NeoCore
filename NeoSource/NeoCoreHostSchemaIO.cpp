@@ -155,8 +155,8 @@ void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& s
         {
             switch(type.kind)
             {
-            case TypeKind::Array: created = schema.Types().ArrayOf(type.element); break;
-            case TypeKind::Array32: created = schema.Types().Array32Of(type.element); break;
+            case TypeKind::Array: created = schema.Types().ArrayOf(type.element, &typeError); break;
+            case TypeKind::Array32: created = schema.Types().Array32Of(type.element, &typeError); break;
             case TypeKind::List: created = schema.Types().ListOf(type.element); break;
             case TypeKind::Map: created = schema.Types().MapOf(type.key, type.value, &typeError); break;
             case TypeKind::Set: created = schema.Types().SetOf(type.element, &typeError); break;

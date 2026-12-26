@@ -113,6 +113,8 @@ void CollectionDiagnostics()
             result.errorColumn == column && result.errorMessage == message, "collection diagnostic: " + source);
         CompareDiagnostics("collection diagnostic in both modes: " + source, source, 1, 100, nullptr, {line});
     };
+    reject("array<string> a;", 1, 7, "array elements must be non-null int, float, bool, enum, or vector types");
+    reject("array32<bool> a;", 1, 9, "array32 elements must be non-null int or float types");
     reject("map<Quaternion,int> m={};", 1, 5, "map keys must be int, enum or string");
     reject("map<string,void> m;", 1, 12, "map values must have a value type");
     reject("set<Vector2> s;", 1, 5, "set elements must be int, enum or string");

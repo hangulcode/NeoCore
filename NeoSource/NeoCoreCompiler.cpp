@@ -1562,17 +1562,13 @@ private:
             }
             else if (result.first.text == "array32")
             {
-                if (first.type != types_.Int() && first.type != types_.Float())
-                    Fail(first.first, "array32 elements must be non-null int or float types");
                 result.type = types_.Array32Of(first.type);
+                if (result.type == InvalidType) Fail(first.first, Array32ElementTypeError);
             }
             else if (result.first.text == "array")
             {
-                const TypeKind element = types_.Get(first.type).kind;
-                if (element != TypeKind::Int && element != TypeKind::Enum && element != TypeKind::Float && element != TypeKind::Bool
-                    && element != TypeKind::Vector2 && element != TypeKind::Vector3 && element != TypeKind::Vector4 && element != TypeKind::Quaternion)
-                    Fail(first.first, "array elements must be non-null int, float, bool, enum, or vector types");
                 result.type = types_.ArrayOf(first.type);
+                if (result.type == InvalidType) Fail(first.first, ArrayElementTypeError);
             }
             else if (result.first.text == "list")
             {

@@ -321,7 +321,7 @@ internal static class ManagedSmoke
         }
     }
 
-    private static void CheckCollectionKeys()
+    private static void CheckCollectionTypes()
     {
         using (var options = new CompileOptions())
         {
@@ -333,6 +333,16 @@ internal static class ManagedSmoke
             try { options.Set(ScriptTypes.Float); }
             catch (InvalidOperationException exception) { error = exception.Message; }
             Require(error == "set elements must be int, enum or string", "reject float set element");
+            var row = options.Struct("Row");
+            options.DefineFields(row, new ScriptField("value", ScriptTypes.Int));
+            foreach (var element in new[] { ScriptTypes.String, options.Object("Actor"), row,
+                options.List(ScriptTypes.Int), options.Array(ScriptTypes.Int), options.Function(ScriptTypes.Int) })
+                ExpectInputError<InvalidOperationException>(() => options.Array(element),
+                    "array elements must be non-null int, float, bool, enum, or vector types");
+            ExpectInputError<InvalidOperationException>(() => options.Array32(ScriptTypes.Bool),
+                "array32 elements must be non-null int or float types");
+            options.Array(ScriptTypes.Quaternion);
+            options.Array32(ScriptTypes.Float);
             options.Map(ScriptTypes.String, ScriptTypes.Quaternion);
             options.Set(ScriptTypes.Int);
         }
@@ -717,7 +727,7 @@ internal static class ManagedSmoke
             CheckHttpStatus();
             CheckPreparedGlobals();
             CheckLimitedRun();
-            CheckCollectionKeys();
+            CheckCollectionTypes();
             CheckMigratedBoundaries();
             CheckHostEvents();
             CheckScriptJson();

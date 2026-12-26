@@ -118,7 +118,7 @@ void CheckStructDefinitions()
         "empty struct is still defined after loading");
 }
 
-void CheckCollectionKeys()
+void CheckCollectionTypes()
 {
     using namespace NeoCore;
     HostSchemaDocument doc = Fixture(), restored;
@@ -141,6 +141,8 @@ void CheckCollectionKeys()
         std::string after;
         Check(restored.ToJson(after, error) && after == original, "rejected collection preserves previous schema");
     };
+    reject("Array", "element", doc.schema.Types().String(), "array elements must be non-null int, float, bool, enum, or vector types");
+    reject("Array32", "element", doc.schema.Types().Bool(), "array32 elements must be non-null int or float types");
     reject("Map", "key", doc.schema.Types().Quaternion(), "map keys must be int, enum or string");
     reject("Set", "element", doc.schema.Types().Float(), "set elements must be int, enum or string");
 }
@@ -303,7 +305,7 @@ int main(int argc,char** argv)
     CheckLargeMemberTable();
     CheckLocaleRoundTrip();
     CheckStructDefinitions();
-    CheckCollectionKeys();
+    CheckCollectionTypes();
     CheckFieldDefaults();
     CheckEnumRegistration();
     HostSchemaDocument document=Fixture(),restored;

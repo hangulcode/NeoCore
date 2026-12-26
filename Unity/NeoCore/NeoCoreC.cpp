@@ -847,8 +847,8 @@ uint32_t NcTypeCollection(NcOptions* options, int32_t kind, uint32_t element, ui
         case NC_LIST: return types.ListOf(element);
         case NC_MAP: return types.MapOf(key, value, &options->error);
         case NC_SET: return types.SetOf(element, &options->error);
-        case NC_ARRAY: return types.ArrayOf(element);
-        case NC_ARRAY32: return types.Array32Of(element);
+        case NC_ARRAY: return types.ArrayOf(element, &options->error);
+        case NC_ARRAY32: return types.Array32Of(element, &options->error);
         default: return 0;
         }
     }

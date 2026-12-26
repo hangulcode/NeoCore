@@ -273,8 +273,8 @@ void ReadTypes(Reader& reader, TypeRegistry& types)
         {
             switch (type.kind)
             {
-            case TypeKind::Array: created = types.ArrayOf(type.element); break;
-            case TypeKind::Array32: created = types.Array32Of(type.element); break;
+            case TypeKind::Array: created = types.ArrayOf(type.element, &typeError); break;
+            case TypeKind::Array32: created = types.Array32Of(type.element, &typeError); break;
             case TypeKind::List: created = types.ListOf(type.element); break;
             case TypeKind::Map: created = types.MapOf(type.key, type.value, &typeError); break;
             case TypeKind::Set: created = types.SetOf(type.element, &typeError); break;

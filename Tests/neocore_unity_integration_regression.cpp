@@ -89,7 +89,7 @@ void PrintMessages()
     Check(lines == std::vector<std::string>{text, "=" + text}, "print callback gets complete UTF-8 byte lengths");
 }
 
-void CollectionKeys()
+void CollectionTypes()
 {
     Options options(NcOptionsCreate(), &NcOptionsDestroy);
     const auto error = [&]() {
@@ -98,6 +98,12 @@ void CollectionKeys()
         return std::string(message, length);
     };
     const uint32_t integer = NcTypeBuiltin(NC_INT), number = NcTypeBuiltin(NC_FLOAT);
+    Check(!NcTypeCollection(options.get(), NC_ARRAY, NcTypeBuiltin(NC_STRING), 0, 0) &&
+        error() == "array elements must be non-null int, float, bool, enum, or vector types", "reject string array");
+    Check(!NcTypeCollection(options.get(), NC_ARRAY32, NcTypeBuiltin(NC_BOOL), 0, 0) &&
+        error() == "array32 elements must be non-null int or float types", "reject compact bool array");
+    Check(NcTypeCollection(options.get(), NC_ARRAY, NcTypeBuiltin(NC_QUATERNION), 0, 0) && error().empty(),
+        "valid quaternion array clears the element error");
     Check(!NcTypeCollection(options.get(), NC_MAP, 0, number, integer) &&
         error() == "map keys must be int, enum or string", "reject float map key");
     Check(!NcTypeNullable(options.get(), integer) && error().empty(), "nullable error does not repeat key error");
@@ -817,7 +823,7 @@ void OwnershipPreflight()
 
 int main()
 {
-    try { PrintMessages(); CollectionKeys(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
+    try { PrintMessages(); CollectionTypes(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore Unity integration: %s\n", error.what()); return 1; }
     std::printf("NeoCore Unity integration: %d checks passed\n", checks); return 0;
 }

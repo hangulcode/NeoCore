@@ -1294,6 +1294,11 @@ Supported elements are `int`, `float`, `bool`, enums, `Vector2`, `Vector3`, `Vec
 and `Quaternion`. Integers and enums use int64, floats use binary64 and vectors
 retain float32 components. An array variable without an initializer starts as `null`.
 
+Script declarations and [host registration](HostBindings.md#schema-and-execution-connections)
+use the same element rules for `array` and `array32`. The type registry rejects
+unsupported elements before assigning a type ID. Use `list<string>` for strings
+or `list<T>` for structs, objects, nested collections and function values.
+
 ```cpp
 array<int> counts = array<int>();
 array<float> weights = array<float>(4, 1.5);

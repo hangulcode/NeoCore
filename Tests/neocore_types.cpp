@@ -118,6 +118,30 @@ int main()
     Check(types.MapOf(types.Int(), types.Void(), &keyError) == InvalidType &&
         keyError == "map values must have a value type", "reject an invalid map value separately");
     Check(types.DeclareStruct("AfterInvalidKeys") == mode + 1, "invalid keys do not consume type IDs");
+
+    const TypeId badElements[] = {InvalidType, types.Void(), types.Null(), types.String(), arrayInt, packedFloat,
+        types.ListOf(types.Int()), mapInt, types.SetOf(types.String()), position, object, unaryInt,
+        types.CoroutineOf(unaryInt), (std::numeric_limits<TypeId>::max)()};
+    const auto before = types.TypeCount();
+    std::string arrayError;
+    for (TypeId element : badElements)
+    {
+        Check(types.ArrayOf(element, &arrayError) == InvalidType && arrayError == ArrayElementTypeError,
+            "reject elements with no array storage");
+        Check(types.Array32Of(element, &arrayError) == InvalidType && arrayError == Array32ElementTypeError,
+            "reject elements with no compact array storage");
+    }
+    Check(types.Array32Of(types.Int(), &arrayError) == packedInt && arrayError.empty(),
+        "valid compact array clears the previous error");
+    Check(types.TypeCount() == before, "rejected arrays do not consume type IDs");
+    for (TypeId element : {types.Bool(), types.Vector2(), types.Vector3(), types.Vector4(), types.Quaternion(), mode})
+    {
+        const TypeId array = types.ArrayOf(element, &arrayError);
+        Check(array != InvalidType && arrayError.empty() && types.Get(array).element == element,
+            "valid array preserves the element type and clears the previous error");
+        Check(types.Array32Of(element, &arrayError) == InvalidType && arrayError == Array32ElementTypeError,
+            "compact arrays only accept int and float");
+    }
     for (TypeId key : {types.Int(), types.String(), mode})
     {
         const TypeId map = types.MapOf(key, types.Quaternion(), &keyError);
