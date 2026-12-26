@@ -294,10 +294,17 @@ and each effect has children. After a read of those children, replacing
 the effects list breaks paths through the old list. The node itself
 remains reachable if its path was verified just before the change. The VM
 keeps that result and confirms more ancestors as later reads need them.
-This lets a walk that updates each node check nearby paths without going
-back to the global at every node. If the parent is stale or another change
-breaks its path, the VM follows the recorded links again. A detached
-cycle remains eligible for collection.
+
+When the old list releases an effect, the effect's recorded parent slot
+already has a different generation. The VM retires the effect's slot
+without discarding the node's check a second time. This also works when
+another list has already reused the old slot. A walk that replaces each
+node's effects can therefore reuse nearby checks on later passes. Detached
+cycles remain eligible for collection.
+
+The VM carries one verified ancestor across a change. Alternating edits
+on two independent deep chains can still require repeated walks back to
+their respective roots.
 
 The VM records one path per observed object. If an object has several
 owners, removing the recorded one can cause extra traversal until a read

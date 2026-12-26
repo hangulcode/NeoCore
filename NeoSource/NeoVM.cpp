@@ -1367,11 +1367,11 @@ void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
 	object._globalPathSlot = 0;
 	--_activeGlobalPaths;
 	auto& path = _globalPaths[slot - 1];
-	// 말단은 다른 경로의 검사 결과에 영향을 주지 않는다. 보존한 조상도 한 번은
-	// 부모였으므로 그 슬롯이 해제되면 반드시 이 블록에서 교체되거나 지워진다.
-	if (path.wasParent)
+	// 부모 슬롯의 세대가 바뀌었다면 그때 이미 이 가지를 지나는 경로가 모두 끊겼다.
+	// 안쪽 객체를 해제하면서 다시 무효화하면 살아 있는 조상의 검사 결과까지 잃는다.
+	// 직접 전역은 부모가 없으므로 마지막 소유자를 잃을 때 기존처럼 자식 경로를 끊는다.
+	if (path.wasParent && (!path.parent || _globalPaths[path.parent - 1].generation == path.parentGeneration))
 	{
-		path.wasParent = 0;
 		_verifiedAncestor = 0;
 		const auto previousRevision = _pathRevision;
 		if (++_pathRevision > (UINT32_MAX >> 1))
@@ -1382,15 +1382,16 @@ void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
 		else if (path.parent)
 		{
 			// 기록한 경로에는 순환이 없으므로 자식을 떼어도 부모의 경로는 유효하다.
-			// 슬롯을 재사용했거나 앞선 변경 후 확인하지 못한 부모는 보존하지 않는다.
 			auto& parent = _globalPaths[path.parent - 1];
-			if (parent.generation == path.parentGeneration && parent.verified == previousRevision)
+			if (parent.verified == previousRevision)
 			{
 				parent.verified = _pathRevision;
 				_verifiedAncestor = path.parent;
 			}
 		}
 	}
+	// 검사 결과를 유지한 경우에도 재사용할 슬롯의 부모 이력은 반드시 지운다.
+	path.wasParent = 0;
 	path.parentGeneration = 0;
 	path.verified = 0;
 	// 세대가 한 바퀴 돈 슬롯은 다시 배정하지 않는다.

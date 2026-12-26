@@ -466,8 +466,13 @@ Removing an observed link retires the child's slot before releasing the
 reference. Losing the last direct global owner retires its slot as well.
 A reused slot has a new generation, so a descendant cannot follow a stale
 link to a different object. A slot whose generation wraps stays retired.
-Only retiring a possible parent advances the check revision. When the
-revision wraps, the VM clears cached results and preserves the links.
+Retiring a slot advances the check revision only if it has served as a
+parent and either represents a direct global or still matches its recorded
+parent's generation. A generation mismatch means an earlier retirement
+already broke every recorded path through this slot. Retiring it still
+clears the parent flag and advances the slot generation, even when the
+check revision stays the same. When the check revision wraps, the VM
+clears cached results and preserves the links.
 Only a child without a valid path can acquire a new parent, so reads
 through cycles cannot create loops in the table.
 

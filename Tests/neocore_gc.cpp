@@ -1868,6 +1868,41 @@ void GlobalBranchEdits()
         }
     }
 
+    // 재순회 중 이전에 읽은 목록을 교체하는 상황이다. 목록을 떼고 그 안의 행을
+    // 해제할 때, 목록 슬롯이 비었거나 이미 다른 객체가 재사용한 경우를 모두 검사한다.
+    for (bool reuse : {false, true}) {
+        auto rows = List(vm), row = List(vm), sub = List(vm);
+        append(chain[200], rows);
+        append(rows, row);
+        append(row, sub);
+        const auto oldSlot = rows._lst->_globalPathSlot;
+        const auto rowSlot = row._lst->_globalPathSlot;
+        vm.Var_Release(&row);
+        const auto before = CollectionTestAccess::PathRevision(vm);
+        Check(chain[200]._lst->Remove(1), "detach the observed list before releasing its rows");
+        const auto revision = CollectionTestAccess::PathRevision(vm);
+        Check(revision == before + 1 && !CollectionTestAccess::Reached(vm, sub),
+            "the first detach invalidates the whole old subtree");
+        if (reuse) {
+            append(chain[200], branch);
+            Check(branch._lst->_globalPathSlot == oldSlot, "reuse the detached list slot");
+        }
+        vm.Var_Release(&rows);
+        Check(CollectionTestAccess::PathRevision(vm) == revision && CollectionTestAccess::Verified(vm, chain[200]),
+            "releasing a row whose parent is gone must preserve the verified ancestor");
+        Check(CollectionTestAccess::Reached(vm, chain[196]) && !CollectionTestAccess::Verified(vm, chain[1]),
+            "releasing the nested row must not restart the walk at the root");
+        auto leaf = List(vm);
+        append(chain[200], leaf);
+        Check(leaf._lst->_globalPathSlot == rowSlot && !CollectionTestAccess::Reached(vm, sub),
+            "the retired row slot must not revive its old child");
+        Check(chain[200]._lst->Remove(reuse ? 2 : 1) && CollectionTestAccess::PathRevision(vm) == revision,
+            "the reused leaf must not inherit the retired row's parent flag");
+        if (reuse) Check(chain[200]._lst->Remove(1), "remove the replacement branch");
+        vm.Var_Release(&leaf);
+        vm.Var_Release(&sub);
+    }
+
     // 1차로 끊긴 경로의 중간 가지를 다시 제거해도 그 부모가 전역 경로를 되찾아서는 안 된다.
     Check(chain[0]._lst->Remove(0) && chain[200]._lst->Remove(0), "cut the chain twice");
     Check(!CollectionTestAccess::Reached(vm, chain[200]) && !CollectionTestAccess::Reached(vm, chain[190]) &&
