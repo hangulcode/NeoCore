@@ -67,7 +67,7 @@ NEOS_FORCEINLINE void MapInfo::Recycle(MapData* data, bool ownKey, bool ownValue
 	if (ownKey) _pVM->Var_Release(ValueRef(&data->key, _layout.key));
 	if (ownValue)
 	{
-		_pVM->InvalidateGlobalPaths(*this);
+		_pVM->DetachGlobalChild(*this, &data->value, _layout.valuePolicy);
 		_pVM->Var_Release(Value(data));
 	}
 	if (IsWideVector(_layout.value)) _pVM->m_sPool_WideMapData.Confer(static_cast<WideMapData*>(data));
@@ -366,7 +366,7 @@ bool MapInfo::Insert(ValueRef pKey, ValueRef pValue)
 	ValueRef dest = Insert(pKey);
 	if (!dest) return false;
 	if (pValue.IsContainerType()) MarkContainerChild();
-	if (dest.IsContainerType()) _pVM->InvalidateGlobalPaths(*this);
+	if (dest->_int && dest->_int != pValue->_int) _pVM->DetachGlobalChild(*this, dest.Data(), _layout.valuePolicy);
 	_pVM->Move(dest, pValue);
 	return true;
 }

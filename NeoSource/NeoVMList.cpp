@@ -52,8 +52,12 @@ void ListInfo::Resize(int size)
 	}
 	else if (size < _itemCount)
 	{
-		_pVM->InvalidateGlobalPaths(*this);
-		for (int i = size; i < _itemCount; ++i) _pVM->Var_Release(At(i));
+		const auto policy = _layout.elementPolicy;
+		for (int i = size; i < _itemCount; ++i)
+		{
+			_pVM->DetachGlobalChild(*this, DataAt(i), policy);
+			_pVM->Var_Release(At(i));
+		}
 	}
 	Reserve(size);
 	_itemCount = size;
@@ -121,7 +125,8 @@ bool ListInfo::SetValue(int idx, ValueRef pValue)
 	}
 	if (pValue.IsContainerType()) MarkContainerChild();
 	ValueRef item = At(idx);
-	if (item.IsContainerType()) _pVM->InvalidateGlobalPaths(*this);
+	if (item.IsContainerType() && item->_int != pValue->_int)
+		_pVM->DetachGlobalChild(*this, item.Data(), PolicyOfType(item.DeclaredType()));
 	_pVM->Move(item, pValue);
 	return true;
 }
@@ -147,7 +152,7 @@ bool ListInfo::Remove(int idx)
 	if (idx < 0 || idx >= _itemCount) return false;
 	if (!PlainElements())
 	{
-		_pVM->InvalidateGlobalPaths(*this);
+		_pVM->DetachGlobalChild(*this, DataAt(idx), _layout.elementPolicy);
 		_pVM->Var_Release(At(idx));
 	}
 	// Transfer ownership while closing the gap. The duplicate tail does not

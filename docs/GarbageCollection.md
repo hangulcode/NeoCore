@@ -279,13 +279,19 @@ skipped as a candidate or a previously unseen child. Its outgoing references
 still keep its children alive. Previously visited edges in a paused traversal
 retain their normal accounting.
 
-Removing the last direct owner of a marked object or breaking a marked
-container path invalidates the remembered paths across that VM before the
-reference is released. Other paths can then be learned again on the next
-read. This conservative invalidation costs constant time, even for cycles
-or shared subtrees. The marks hold no references and never delay a last
-release. Deferred destruction and validation of captured functions still
-inspect the necessary values.
+If a frame reads `game.units` and then removes a shot from `game.shots`,
+the collector can still skip the units. A write drops the recorded link
+only for the child that lost its reference through that parent. Dropping
+the last direct global reference also breaks paths through that object.
+Neither operation walks the subtree. A subsequent check follows the
+recorded parents up to a global or a broken link. Successful checks can
+reuse the result for a shared ancestor until another link is removed.
+
+The VM records one path per observed object. If an object has several
+owners, removing the recorded one can cause extra traversal until a read
+establishes another path. The [path table](TypedStorage.md) holds no
+references and cannot delay destruction. Deferred destruction and
+validation of captured functions still inspect the necessary values.
 
 | Operation | Lifetime effect |
 | --- | --- |

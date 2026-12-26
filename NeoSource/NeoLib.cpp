@@ -785,7 +785,9 @@ struct neo_libs
 		if (swapLast)
 		{
 			const int last = list->GetCount() - 1;
-			if (offset != last) list->SetValue(offset, list->GetValue(last));
+			// 마지막 원소는 같은 목록 안에서 이동할 뿐이다. 실제로 제거할 값만 해제한다.
+			if (offset != last)
+				std::swap_ranges(list->DataAt(offset), list->DataAt(offset) + list->Stride(), list->DataAt(last));
 			list->Resize(last);
 		}
 		else list->Remove(offset);

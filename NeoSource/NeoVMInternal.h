@@ -1523,12 +1523,29 @@ private:
 	ClosureInfo* _sCycleClosureHead = nullptr;
 	ClosureInfo* _sCycleClosureTail = nullptr;
 	size_t _cycleCandidateCount = 0;
-	// 0은 표시가 없는 객체에 예약한다. 한 바퀴 돌면 간접 경로 최적화만 끈다.
-	std::uint64_t _globalPathEpoch = 1;
+	// 전역에서 읽은 객체에만 슬롯을 배정한다. 부모의 주소 대신 슬롯과 세대를
+	// 기록하므로 풀에서 주소를 재사용해도 이전 경로가 새 객체로 이어지지 않는다.
+	struct GlobalPath
+	{
+		std::uint32_t generation = 1;
+		std::uint32_t parent = 0; // 0은 직접 전역, 빈 슬롯에서는 다음 빈 슬롯 번호
+		std::uint32_t parentGeneration = 0;
+		mutable std::uint32_t verified = 0;
+	};
+	std::vector<GlobalPath> _globalPaths;
+	std::uint32_t _freeGlobalPath = 0;
+	std::uint32_t _pathRevision = 1;
+	size_t _activeGlobalPaths = 0;
+	bool EnsureGlobalPathSlot(CycleAllocBase& object);
+	bool ValidateGlobalPath(std::uint32_t slot) const;
 	bool HasGlobalPath(const CycleAllocBase& object) const
 	{
-		return object._globalOwners || (_globalPathEpoch && object._globalPathEpoch == _globalPathEpoch);
+		return object._globalOwners || (object._globalPathSlot &&
+			(_globalPaths[object._globalPathSlot - 1].verified == _pathRevision ||
+			 ValidateGlobalPath(object._globalPathSlot)));
 	}
+	void LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child, StoragePolicy policy);
+	void ForgetGlobalPath(CycleAllocBase& object);
 	template<class T> bool NeedsCycleScan(const T* object) const
 	{
 		return object->_cycleState._mayContainContainerChild && !HasGlobalPath(*object);
@@ -1704,20 +1721,28 @@ public:
 
 	SetInfo* SetAlloc(VAR_TYPE element);
 	void FreeSet(SetInfo* tbl);
-	// 부모를 전역에 연결할 때 자식을 전부 순회하지 않는다. 실제 읽은 간선만
-	// 양 끝에 기록하면 다음 읽기에서 더 깊은 경로로도 상수 시간에 전파할 수 있다.
+	// 전역에 저장할 때 자식을 순회하지 않고 실제로 읽은 경로만 기록한다.
 	void ObserveGlobalChild(CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy)
 	{
-		if (policy < StoragePolicy::Map || !HasGlobalPath(parent)) return;
+		if (policy < StoragePolicy::Map || (!parent._globalOwners && !parent._globalPathSlot)) return;
 		CycleAllocBase* child = CycleTarget(slot, policy);
-		if (!child) return;
-		parent._globalPathEpoch = child->_globalPathEpoch = _globalPathEpoch;
+		if (child && child != &parent && !HasGlobalPath(*child)) LinkGlobalChild(parent, *child, policy);
 	}
-	// 마지막 전역 또는 표시된 부모의 간선을 놓기 전에 기존 경로를 모두 무효화한다.
-	// 다른 경로도 다음 읽기에서 다시 확인한다. 이미 큐에 있는 후보는 꺼낼 때 재검사한다.
-	void InvalidateGlobalPaths(const CycleAllocBase& owner)
+	void DetachGlobalChild(const CycleAllocBase& parent, const VarInfo* slot, StoragePolicy policy)
 	{
-		if (_globalPathEpoch && owner._globalPathEpoch == _globalPathEpoch) ++_globalPathEpoch;
+		if (!parent._globalPathSlot || policy < StoragePolicy::Map) return;
+		CycleAllocBase* child = CycleTarget(slot, policy);
+		if (!child || !child->_globalPathSlot) return;
+		const auto& path = _globalPaths[child->_globalPathSlot - 1];
+		if (path.parent == parent._globalPathSlot &&
+			path.parentGeneration == _globalPaths[path.parent - 1].generation)
+			ForgetGlobalPath(*child);
+	}
+	void GlobalOwnerChanged(CycleAllocBase& object)
+	{
+		if (!object._globalPathSlot) return;
+		if (!object._globalOwners) ForgetGlobalPath(object);
+		else _globalPaths[object._globalPathSlot - 1].parent = 0;
 	}
 	void QueueContainerForDestroy(const BoundaryValue& value);
 	enum class ReleaseSource { Unknown, WorkerSlot };

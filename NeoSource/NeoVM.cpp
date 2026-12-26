@@ -238,6 +238,11 @@ long long CNeoVM::CollectEmptyPages(bool force)
 	// CollectGarbage의 두 번째 단계다. 첫 단계가 중단된 동안 중첩 호출이 들어오면
 	// 아직 처리 중인 객체의 풀과 통계를 건드리지 않는다.
 	if (_isCollectingCycles || _bDrainingDestroyQueue || _isTearingDown) return 0;
+	if (force && !_activeGlobalPaths)
+	{
+		std::vector<GlobalPath>().swap(_globalPaths);
+		_freeGlobalPath = 0;
+	}
 	_collectionStats.lastTrimmedBytes = 0;
 	// 보유 시간은 페이지가 빈 뒤 첫 검사에서 시각을 기록한 순간부터 센다.
 	//
@@ -699,6 +704,7 @@ void CNeoVM::FreeCoroutine(ValueRef d)
 	if (pCI->_cycleState._destroying)
 		return;
 	pCI->_cycleState._destroying = true;
+	ForgetGlobalPath(*pCI);
 	--m_sAllocStats.coroutines;
 	++_objectStats.coroutines.destroyed;
 	// 공유 풀로 반납하기 전에 컨텍스트의 스택 참조를 정리한다.
@@ -1047,6 +1053,7 @@ void CNeoVM::FreeTable(MapInfo* tbl)
 	if (tbl->_cycleState._destroying)
 		return;
 	tbl->_cycleState._destroying = true;
+	ForgetGlobalPath(*tbl);
 	LiveList_Remove(_sTableHead, tbl);
 	tbl->Free();
 
@@ -1120,6 +1127,7 @@ void CNeoVM::FreeList(ListInfo* lst)
 	if (lst->_cycleState._destroying)
 		return;
 	lst->_cycleState._destroying = true;
+	ForgetGlobalPath(*lst);
 	LiveList_Remove(_sListHead, lst);
 	lst->Free();
 
@@ -1202,6 +1210,7 @@ void CNeoVM::FreeAsync(ValueRef d)
 	if (p->_cycleState._destroying)
 		return;
 	p->_cycleState._destroying = true;
+	ForgetGlobalPath(*p);
 	--m_sAllocStats.asyncs;
 	++_objectStats.asyncs.destroyed;
 	// AsyncInfo의 문자열 멤버에는 HTTP 본문까지 담긴다.
@@ -1248,6 +1257,7 @@ void CNeoVM::FreeClosure(ClosureInfo* closure)
 	if (closure->_cycleState._destroying)
 		return;
 	closure->_cycleState._destroying = true;
+	ForgetGlobalPath(*closure);
 	LiveList_Remove(_sClosureHead, closure);
 	for (size_t i = 0; i < closure->CaptureCount(); ++i)
 		Var_Release(closure->OwnedCapture(i));
@@ -1270,6 +1280,86 @@ static void* GetContainerObject(BoundaryValue value)
 	case VAR_ASYNC:     return value._async;
 	case VAR_CLOSURE:   return value._closure;
 	default:             return nullptr;
+	}
+}
+
+bool CNeoVM::EnsureGlobalPathSlot(CycleAllocBase& object)
+{
+	if (object._globalPathSlot) return true;
+	if (_freeGlobalPath)
+	{
+		object._globalPathSlot = _freeGlobalPath;
+		auto& path = _globalPaths[_freeGlobalPath - 1];
+		_freeGlobalPath = path.parent;
+		path.parent = 0;
+	}
+	else
+	{
+		// 경로 표는 최적화다. 공간이 없으면 평소처럼 순환 후보를 검사한다.
+		if (_globalPaths.size() >= UINT32_MAX || _globalPaths.size() == _globalPaths.max_size()) return false;
+		try { _globalPaths.emplace_back(); }
+		catch (const std::bad_alloc&) { return false; }
+		object._globalPathSlot = static_cast<std::uint32_t>(_globalPaths.size());
+	}
+	++_activeGlobalPaths;
+	return true;
+}
+
+bool CNeoVM::ValidateGlobalPath(std::uint32_t slot) const
+{
+	// 직접 전역이나 이번에 확인한 조상까지 올라간다. 해제된 부모의 슬롯은
+	// 세대가 달라진다. 깊은 트리에서도 호출 스택이나 별도 작업 목록을 쓰지 않는다.
+	std::uint32_t current = slot;
+	while (current)
+	{
+		const auto& path = _globalPaths[current - 1];
+		if (path.verified == _pathRevision) break;
+		current = path.parent;
+		if (current && _globalPaths[current - 1].generation != path.parentGeneration) return false;
+	}
+	// 같은 조상을 공유하는 다른 후보가 다시 긴 경로를 따라가지 않게 한다.
+	while (slot != current)
+	{
+		const auto& path = _globalPaths[slot - 1];
+		path.verified = _pathRevision;
+		slot = path.parent;
+	}
+	return true;
+}
+
+void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleAllocBase& child, StoragePolicy policy)
+{
+	// 순환할 수 없는 타입은 경로 표가 필요 없다. 이미 연결된 자식의 경로도
+	// 바꾸지 않으므로 자기 참조나 역방향 읽기가 경로 표에 순환을 만들지 않는다.
+	if ((policy == StoragePolicy::List && static_cast<ListInfo&>(child)._layout.acyclic) ||
+		(policy == StoragePolicy::Map && static_cast<MapInfo&>(child)._layout.acyclic)) return;
+	if (!HasGlobalPath(parent) || !EnsureGlobalPathSlot(parent) || !EnsureGlobalPathSlot(child)) return;
+	auto& path = _globalPaths[child._globalPathSlot - 1];
+	path.parent = parent._globalPathSlot;
+	path.parentGeneration = _globalPaths[path.parent - 1].generation;
+	path.verified = _pathRevision;
+}
+
+void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
+{
+	const auto slot = object._globalPathSlot;
+	if (!slot) return;
+	object._globalPathSlot = 0;
+	--_activeGlobalPaths;
+	auto& path = _globalPaths[slot - 1];
+	path.verified = 0;
+	// 세대가 한 바퀴 돈 슬롯은 다시 배정하지 않는다.
+	if (++path.generation)
+	{
+		path.parent = _freeGlobalPath;
+		_freeGlobalPath = slot;
+	}
+	// 끊어진 간선만 지운다. 다른 경로는 다음 검사에서 연결을 확인할 수 있도록
+	// 남겨 두고, 이전 검사 결과를 바로 재사용하는 것만 막는다.
+	if (!++_pathRevision)
+	{
+		for (auto& entry : _globalPaths) entry.verified = 0;
+		_pathRevision = 1;
 	}
 }
 
@@ -2113,6 +2203,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 	case VAR_MAP:
 	{
 		MapInfo* map = owner._tbl;
+		if (!cursor) ForgetGlobalPath(*map);
 		const size_t count = ReleaseSlots(owner);
 		const size_t end = endOfSlice(count);
 		for (; cursor < end; ++cursor)
@@ -2129,6 +2220,7 @@ bool CNeoVM::ReleaseSlice(BoundaryValue owner, size_t& cursor, size_t& work)
 	case VAR_LIST:
 	{
 		ListInfo* list = owner._lst;
+		if (!cursor) ForgetGlobalPath(*list);
 		const RecordLayout* record = list->_layout.record.get();
 		const size_t count = ReleaseSlots(owner);
 		const size_t end = endOfSlice(count);

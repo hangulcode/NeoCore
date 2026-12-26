@@ -22,6 +22,8 @@ namespace NeoScript {
 // 테스트만 수집의 특정 중단 지점을 선택한다. VM에 예산을 설정하거나 자동 조절 상태를 바꾸지 않는다.
 struct CollectionTestAccess
 {
+    static bool Reached(const CNeoVM& vm, const BoundaryValue& item)
+    { return vm.HasGlobalPath(*item._lst); }
     static bool Slice(CNeoVM& vm, BoundaryValue owner, size_t& cursor, size_t work)
     { return vm.ReleaseSlice(owner, cursor, work); }
     static int Step(CNeoVM& vm, size_t work) { return vm.CollectStep(false, work, nullptr); }
@@ -1676,6 +1678,102 @@ void NestedGlobalOwners()
     }
 }
 
+// 전역에서 큰 목록을 읽은 뒤 다른 간선을 끊어도 이미 확인한 경로는 살아 있다.
+// 재조회로 흔적을 되살리지 않도록 매 프레임의 마지막 연산을 변경으로 둔다.
+void UnrelatedGlobalChanges()
+{
+    const char* source = R"NC(
+        struct Unit { int id; string name; int hp; fn()->int hit; list<int> bag; };
+        struct Game { list<Unit> units; list<Unit> shots; map<int,Unit> live; };
+        Unit Row(int i) { return Unit(i,"unit",10,null,[]); }
+        Game game = Game([], [Row(1)], {1:Row(2)});
+        list<Unit> other = [Row(3)];
+        for (int i in 0,1024) game.units.append(Row(i));
+        export int Frame(int mode) {
+            list<Unit> rows = game.units;
+            int n = rows.len();
+            if (mode == 0) { game.shots.remove(0); game.shots.append(Row(1)); }
+            if (mode == 1) { game.shots.resize(0); game.shots.append(Row(1)); }
+            if (mode == 2) game.shots = [Row(1)];
+            if (mode == 3) { game.live.remove(1); game.live[1] = Row(2); }
+            if (mode == 4) { n += game.live[1].id - 2; game.live[1] = Row(2); }
+            if (mode == 5) rows[0] = Row(0);
+            if (mode == 6) { rows[0].hit = fn()->int { return n; }; rows[0].hit = null; }
+            if (mode == 7) { rows.remove_swap(0); rows.append(Row(0)); }
+            if (mode == 8) { n += other[0].id - 3; other = [Row(3)]; }
+            return n;
+        }
+    )NC";
+    for (bool image : {false,true}) {
+        NeoCore::Error error;
+        std::vector<std::uint8_t> bytes;
+        if (image && !NeoCore::Program::CompileImage(source, bytes, error)) Check(false, error.message.c_str());
+        auto program = image ? NeoCore::Program::LoadImage(bytes, error) : NeoCore::Program::Compile(source, error);
+        Check(!!program, error.message.c_str());
+        Check(program->Run().ok(), "initialize world");
+        for (int mode = 0; mode <= 8; ++mode) {
+            program->CollectGarbage(true);
+            const auto before = program->GetCollectionStats();
+            for (int frame = 0; frame < 8; ++frame) {
+                auto result = program->Call("Frame", {NeoCore::Scalar::Int(mode)});
+                Check(result.ok() && result.value.asInt() == 1024, "world contents after writes");
+                program->CollectGarbageForFrame();
+            }
+            program->CollectGarbage(true);
+            const auto after = program->GetCollectionStats();
+            Check(after.objects - before.objects < 128 && after.slots - before.slots < 512,
+                "changing one edge must not scan the unrelated world");
+        }
+    }
+}
+
+// 중간 부모를 잃은 자식은 그 슬롯이 다른 전역 경로에 재사용돼도 살아나지 않는다.
+void GlobalPathReuse()
+{
+    CNeoVM vm;
+    auto root = List(vm), branch = List(vm), child = List(vm), next = List(vm);
+    root._lst->_globalOwners = 1;
+    Check(root._lst->InsertLast(&branch) && branch._lst->InsertLast(&child) &&
+        child._lst->InsertLast(&branch) && child._lst->InsertLast(&child), "shared cyclic branch");
+    auto read = [&](BoundaryValue& owner, int i) {
+        vm.ObserveGlobalChild(*owner._lst, owner._lst->DataAt(i), StoragePolicy::List);
+    };
+    failAfter = 0;
+    read(root, 0);
+    failAfter = -1;
+    Check(!CollectionTestAccess::Reached(vm, branch), "unavailable path storage falls back to traversal");
+    read(root, 0);
+    read(branch, 0);
+    read(child, 0);
+    read(child, 1);
+    Check(CollectionTestAccess::Reached(vm, child), "transitive global path");
+    const auto oldSlot = branch._lst->_globalPathSlot;
+    Check(root._lst->Remove(0) && root._lst->InsertLast(&next), "replace branch");
+    read(root, 0);
+    Check(oldSlot && next._lst->_globalPathSlot == oldSlot && CollectionTestAccess::Reached(vm, next) &&
+        !CollectionTestAccess::Reached(vm, child), "a recycled parent slot must not prove reachability");
+    Check(next._lst->InsertLast(&child), "reattach through another parent");
+    read(next, 0);
+    read(child, 0);
+    Check(CollectionTestAccess::Reached(vm, branch), "relearn a cycle from its other end");
+    child._lst->_globalOwners = 1;
+    vm.GlobalOwnerChanged(*child._lst);
+    Check(next._lst->Remove(0) && CollectionTestAccess::Reached(vm, branch), "direct owner supersedes old path");
+    child._lst->_globalOwners = 0;
+    vm.GlobalOwnerChanged(*child._lst);
+    Check(!CollectionTestAccess::Reached(vm, branch), "dropping the last direct owner detaches descendants");
+    vm.Var_Release(&branch);
+    vm.Var_Release(&child);
+    vm.CollectCycles(true);
+    Check(Lists(vm) == 2, "only the detached cycle is released");
+    root._lst->_globalOwners = 0;
+    vm.GlobalOwnerChanged(*root._lst);
+    vm.Var_Release(&root);
+    vm.Var_Release(&next);
+    vm.CollectCycles(true);
+    Check(!Lists(vm), "path slots hold no references");
+}
+
 // 마지막 저장 경로가 사라지면 읽을 때 기록한 생존 정보보다 실제 간선의 해제가 우선한다.
 void DetachGlobalChildren()
 {
@@ -2391,6 +2489,8 @@ int main()
     AcyclicCollections();
     DirectGlobalOwners();
     NestedGlobalOwners();
+    UnrelatedGlobalChanges();
+    GlobalPathReuse();
     DetachGlobalChildren();
     OwnerChangeDuringScan();
     EmergencyCollection();

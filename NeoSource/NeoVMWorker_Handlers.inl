@@ -410,7 +410,7 @@ NEOS_FORCEINLINE void AccessOwnedSlot(ListInfo* list, VarInfo* item, VarInfo* va
     {
         if (policy >= StoragePolicy::Map)
         {
-            if (item->_int) GetVM()->InvalidateGlobalPaths(*list);
+            if (item->_int && item->_int != value->_int) GetVM()->DetachGlobalChild(*list, item, policy);
             list->MarkContainerChild();
         }
         CopyByPolicy(item, value, policy);

@@ -447,16 +447,25 @@ once even after self-assignment. The count is part of the existing ownership,
 so releasing the last global can immediately destroy an object or queue it
 for cycle detection.
 
-Indirect ownership uses a separate 64-bit generation on each cycle-capable
-object. A read from a directly owned or currently marked record, list or
-map stamps the parent and the referenced child with the VM generation.
-This also covers iteration, `try_get` and host reads of stored children.
-It does not increment a reference count or keep a pointer to a parent.
-The VM changes the generation before releasing a marked object's last
-global slot or detaching a child from a marked container. All previous
-marks then expire together. Reused objects start unmarked. Generation
-zero disables the shortcut if the counter ever wraps. A suspended scan
-continues to account for edges it already visited if ownership changes.
+A record, list or map read can establish an indirect path to a global.
+This includes iteration, `try_get` and host reads of stored children.
+Each cycle-capable object has a 32-bit slot number, initially zero.
+The VM allocates a table entry only when it learns a path. Each entry
+uses four 32-bit words for its generation, parent slot, parent generation
+and last successful check. A direct global at the root has no parent.
+The table stores no object pointers or counted references. If allocation
+fails, the collector can still traverse the object normally.
+
+Removing an observed link retires the child's slot before releasing the
+reference. Losing the last direct global owner retires its slot as well.
+A reused slot has a new generation, so a descendant cannot follow a stale
+link to a different object. A slot whose generation wraps stays retired.
+The VM also expires cached checks, keeping unrelated paths available for
+validation. A check walks parent links iteratively and caches the result
+along the successful path. Only a child without a valid path can acquire
+a new parent, so reads through cycles cannot create loops in the table.
+Forced trimming releases an unused table. A suspended scan continues
+to account for edges it already visited if ownership changes.
 
 Collection layouts also carry an acyclic flag computed from the complete
 type graph after compilation or image validation. It is independent of the
