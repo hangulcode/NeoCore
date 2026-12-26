@@ -24,6 +24,14 @@ as C++11 and [NeoRegexVendor.c](../NeoSource/NeoRegexVendor.c) as C99 alongside
 the other core files. Each includes the vendor implementation. Compile each
 wrapper once and leave the individual `ThirdParty` sources out of the build.
 
+Enable C++ exceptions in the NeoCore sources and in host code that
+implements callbacks. Use `/EHsc` on MSVC and keep exception handling
+enabled on GCC and Clang. In particular, a build that only warns about
+missing stack unwinding can skip local destructors when a callback
+throws. The C++ sources can be built with RTTI disabled. A C host can
+use [the C bridge](../Unity/NeoCore/README.md#calling-a-script-from-c)
+and build the C++ library separately with exceptions enabled.
+
 The CMake and Windows MSBuild projects disable fast math for NeoCore. If you
 compile the sources directly, use `/fp:precise` with MSVC or `-fno-fast-math`
 with GCC and Clang in all configurations, including Release. Fast math can change
