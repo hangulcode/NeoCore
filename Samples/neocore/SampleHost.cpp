@@ -113,8 +113,8 @@ bool SampleHost::Verify(const std::string& sample, NeoCore::Program& program, Ne
     }
     else if (sample == "http")
     {
-        result = program.Call("Verify");
-        matched = result.ok() && result.value.kind() == NeoCore::Scalar::Kind::Bool && result.value.asBool();
+        result = Finish(program, program.Call("Verify"));
+        matched = result.ok() && !result.suspended() && result.value.kind() == NeoCore::Scalar::Kind::Bool && result.value.asBool();
     }
     else if (sample == "module" || sample == "particles" || sample == "math" || sample == "json" || sample == "jobs" || sample == "enums")
     {

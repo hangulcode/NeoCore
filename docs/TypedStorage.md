@@ -324,9 +324,13 @@ the frames. A host suspension keeps those references across garbage collection.
 
 Async dispatch enters one `void(bool,string)` callback frame before assigning
 the response string to its owned argument slot. Returning from the callback
-resumes dispatch at the same stack depth. Each explicit wait retains its
-original instruction pointer, boolean result and batch boundary in the
-execution context until dispatch finishes. Named and captured callbacks use
+resumes dispatch at the same stack depth. A suspended HTTP wait borrows the
+request held by the submission or completion queue. The VM clears that pointer
+before invoking any callback. Under the HTTP lock it selects the wait result
+and the last completion in the batch, including an empty batch. The execution
+context retains the return instruction, result slot index and batch boundary
+across suspension and nested callbacks. `system.async_poll()` shares the
+dispatcher and has no result slot. Named and captured callbacks use
 the same argument contract. A call without arguments to a function defined earlier whose
 whole body returns one global is folded by the parser into a policy copy of that
 global, so no call plan or instruction exists for it; a top-level return clears

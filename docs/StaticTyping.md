@@ -1028,7 +1028,8 @@ The VM grows each [execution stack](TypedStorage.md#execution-stack-growth)
 on demand. The default limit is 51,200 eight-byte slots across active frames
 and their call windows. The compiler's per-function layout limits still apply.
 
-An instance can suspend through `sleep(int)` and resume through `Resume(deltaTime)`.
+An instance can suspend through `sleep(int)` or `AsyncRequest.wait()` and
+resume through `Resume(deltaTime)`.
 `Result::status` distinguishes `Completed`, `Suspended`, and `Failed`; successful
 suspension still has `ok() == true`. Check `suspended()` or `IsSuspended()` and let
 the host drive subsequent frames. `sleep(0)` yields once. Positive sleep uses real
@@ -1691,7 +1692,9 @@ as its name and rejects ASCII controls other than horizontal tab in its value.
 A violation raises a runtime error at the call site for every transport.
 The host supplies a transport through `CompileOptions.httpTransport`; the library
 does not make an untyped host member available. Callbacks execute on the owning
-script worker when completions are processed. A finite timeout covers queue
+script worker during `wait()` or `void system.async_poll()`. A pending wait
+suspends the instance with or without host limits. Polling handles the current
+batch without waiting for new responses. A finite timeout covers queue
 time and transfer time. Repeated waits share the deadline set by `get` or
 `post`. The [HTTP reference](API.md#http-and-asynchronous-requests) specifies
 queue expiration and late completion. Backend reentry, suspension and

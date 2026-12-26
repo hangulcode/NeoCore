@@ -2060,9 +2060,7 @@ struct neo_libs
 			pN->ReturnValue(false);
 			return true;
 		}
-		const bool completed = pN->GetVM()->WaitHttp(pAsync);
-		pN->JumpAsyncMsg();
-		pN->ReturnValue(completed);
+		pN->ReturnValue(pN->BeginAsyncDispatch(pAsync));
 		return true;
 	}
 	static bool async_status_code(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -2394,6 +2392,19 @@ struct neo_libs
 		pN->m_pRegisterActive = pCI;
 		pCI->_sub_state = COROUTINE_SUB_CLOSE;
 
+		return true;
+	}
+
+	static bool sys_async_poll(CNeoVMWorker* pN, ValueRef, short args)
+	{
+		assert(args == 0);
+		if (pN->IsNativeScriptCallActive())
+		{
+			pN->SetErrorFormat(RTE_NESTED_NOT_ALLOWED, "system.async_poll");
+			return false;
+		}
+		pN->BeginAsyncDispatch(nullptr);
+		pN->ReturnValue();
 		return true;
 	}
 

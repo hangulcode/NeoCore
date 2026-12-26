@@ -106,7 +106,7 @@ NEOCORE_API("Stopwatch", "bool is_running()", ApiNone, &TimeLibrary::WatchIsRunn
 NEOCORE_API("AsyncRequest", "void get(int timeoutMs, string url, fn(bool,string)->void callback)", ApiNone, &neo_libs::async_get, "Queues an HTTP GET. The timeout includes queue time in milliseconds (-1 unlimited, 0 expires immediately).\nAn expired request is skipped and the callback receives false and an error.")
 NEOCORE_API("AsyncRequest", "void post(int timeoutMs, string url, string body, fn(bool,string)->void callback)", ApiNone, &neo_libs::async_post, "Queues an HTTP POST. The timeout includes queue time in milliseconds (-1 unlimited, 0 expires immediately).\nAn expired request is skipped and the callback receives false and an error.")
 NEOCORE_API("AsyncRequest", "void add_header(string name, string value)", ApiNone, &neo_libs::async_add_header, "Adds a request header before sending.\nAn invalid HTTP name or value raises a runtime error.")
-NEOCORE_API("AsyncRequest", "bool wait()", ApiNone, &neo_libs::async_wait, "Waits until the original deadline and dispatches ready callbacks. Returns false for a queued timeout.\nA wait timeout does not cancel an active transfer. Check the callback for the transport result.")
+NEOCORE_API("AsyncRequest", "bool wait()", ApiNone, &neo_libs::async_wait, "Suspends this instance until the request completes or its original deadline passes. Resume from the host.\nReturns true for a transport result, false for no submission or a timeout. Does not cancel an active transfer.")
 NEOCORE_API("AsyncRequest", "int status_code()", ApiNone, &neo_libs::async_status_code, "Returns the HTTP status code once the transfer finishes, or 0 before completion or when no code is available.\nDoes not wait or run callbacks. A completed transfer can return 404 or 500.")
 NEOCORE_API("AsyncRequest", "void close()", ApiNone, &neo_libs::async_close, "Reserved for closing a request. Currently has no effect and does not cancel a pending request.")
 
@@ -194,6 +194,7 @@ NEOCORE_API("system", "TimeSpan time_span(int days, int hours = 0, int minutes =
 NEOCORE_API("system", "TimeSpan time_span_ms(int milliseconds)", ApiNone, &TimeLibrary::TimeSpanMilliseconds, "Creates a duration from a signed count of milliseconds.")
 NEOCORE_API("system", "TimeSpan time_span_seconds(float seconds)", ApiNone, &TimeLibrary::TimeSpanSeconds, "Creates a duration from fractional seconds with millisecond precision.")
 NEOCORE_API("system", "Stopwatch stopwatch()", ApiNone, &TimeLibrary::Stopwatch, "Creates a stopwatch that starts running immediately.")
+NEOCORE_API("system", "void async_poll()", ApiNone, &neo_libs::sys_async_poll, "Runs this instance's ready HTTP callbacks in completion order without waiting for network I/O.\nCall each frame to handle responses while the script keeps running.")
 NEOCORE_API("system", "AsyncRequest async_create()", ApiNone, &neo_libs::sys_aysnc_create, "Creates a request for the host's HTTP transport. Add headers before calling get or post.")
 // 예전 철자. 기존 스크립트를 위해 남긴다.
 NEOCORE_API("system", "AsyncRequest aysnc_create()", ApiNone, &neo_libs::sys_aysnc_create, "Legacy spelling of async_create. Creates an HTTP request for the host transport.")

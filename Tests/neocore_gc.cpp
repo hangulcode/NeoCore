@@ -1352,6 +1352,29 @@ void QueueListCycle(CNeoVM& vm)
     vm.Var_Release(&list);
 }
 
+// 대기 결과를 정한 바로 다음 순간 전송이 끝나는 순서를 스레드 타이밍에 의존하지 않고 재현한다.
+void HttpBatchBoundary()
+{
+    CNeoVM vm;
+    AsyncCompletionQueue queue;
+    AsyncInfo* request = vm.AsyncAlloc();
+    BoundaryValue owner(VAR_ASYNC);
+    owner._async = request;
+    ++request->_refCount;
+    request->_deadline = HttpQueue::Clock::now();
+    request->_state = ASYNC_PENDING;
+    AsyncResumeInfo wait;
+    vm.PrepareHttpBatch(queue, request, wait);
+    Check(!wait.waiting && !wait.returnValue && wait.through == 0, "in-flight timeout fixes an empty batch");
+    queue.Push(request);
+    request->_state = ASYNC_COMPLETED;
+    Check(!vm.Pop_AsyncInfo(queue, wait.through), "a late callback cannot accompany a false wait result");
+    vm.PrepareHttpBatch(queue, request, wait);
+    Check(wait.returnValue && vm.Pop_AsyncInfo(queue, wait.through) == request &&
+        !vm.Pop_AsyncInfo(queue, wait.through), "a subsequent wait observes completion exactly once");
+    vm.Var_Release(&owner);
+}
+
 void QueueRequestCycle(CNeoVM& vm)
 {
     BoundaryValue request(VAR_ASYNC);
@@ -2566,6 +2589,7 @@ int main()
     MixedRootProgress();
     CapturedCoroutineProgress();
     MixedRootBudgets();
+    HttpBatchBoundary();
     AsyncRootProgress();
     NativeIsolation();
     MutatingMapProgress();

@@ -341,6 +341,19 @@ private:
     std::vector<NeoCore::HttpRequest> requests_;
 };
 
+// 완료를 기다리는 테스트만 재개한다. 중간 상태를 검증하는 테스트는 직접 한 단계씩 진행한다.
+template<class Host>
+NeoCore::Result FinishHttp(Host& host, NeoCore::Result result)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (result.suspended() && std::chrono::steady_clock::now() < deadline)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        result = host.Resume();
+    }
+    return result;
+}
+
 // 결과 본문과 전송 성공 여부만으로는 HTTP 상태를 구분할 수 없다.
 void CheckHttpStatus(bool debug)
 {
@@ -396,7 +409,7 @@ void CheckHttpStatus(bool debug)
             return correct ? calls : -6;
         }
     )NC", debug, options);
-    CompleteInt(program->Call("Verify"), 5, "HTTP status in callbacks, aliases and repeated waits");
+    CompleteInt(FinishHttp(*program, program->Call("Verify")), 5, "HTTP status in callbacks, aliases and repeated waits");
 }
 
 class GatedTransport : public NeoCore::IHttpTransport
@@ -417,6 +430,11 @@ public:
         while (!open && !request.IsCancelled() && std::chrono::steady_clock::now() < deadline)
             cv.wait_for(lock, std::chrono::milliseconds(1));
         if (request.IsCancelled()) ++cancelled;
+        if (request.url == "offline") {
+            response.success = false;
+            response.error = "offline";
+            return response;
+        }
         response.success = open;
         response.statusCode = 202;
         response.body = "done";
@@ -445,6 +463,156 @@ public:
         cv.notify_all();
     }
 };
+
+// 전송을 호스트가 직접 풀어 주기 전에는 응답이 없다. 시간 측정 없이 대기 중단과 재전송 여부를 검증한다.
+void CheckCooperativeHttp(bool debug, bool image)
+{
+    auto transport = std::make_shared<GatedTransport>();
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    const std::string source = R"NC(
+        import system;
+        int calls = 0;
+        int starts = 0;
+        export int Download() {
+            AsyncRequest r = system.async_create();
+            starts++;
+            if (r.wait()) return -2;
+            r.post(-1, "post", "payload", fn(bool ok, string body)->void {
+                if (ok && body == "done" && r.status_code() == 202) calls++;
+                sleep(0);
+            });
+            if (!r.wait() || !r.wait()) return -1;
+            return starts * 10 + calls;
+        }
+        export int Count() { return calls; }
+    )NC";
+    NeoCore::Error error;
+    std::unique_ptr<NeoCore::Program> program;
+    if (image) {
+        std::vector<std::uint8_t> bytes;
+        Require(NeoCore::Program::CompileImage(source, bytes, error, "wait.nc", debug), error.message);
+        program = NeoCore::Program::LoadImage(bytes, error, options);
+        Require(program && error.ok(), error.message);
+    } else program = Compile(source, debug, options);
+    NeoCore::ExecutionLimits limits;
+    limits.timeoutMs = image ? 10 : -1;
+    Suspended(program->Call("Download", {}, limits), "unfinished HTTP yields even without a host deadline");
+    transport->WaitForStart(1);
+    Require(!program->Call("Count").ok() && program->IsSuspended(), "wait retains the current invocation");
+    for (int i = 0; i < 3; ++i)
+        Suspended(program->Resume(), "resume only checks the pending request");
+    program->CollectGarbage(true);
+    transport->Open();
+    CompleteInt(FinishHttp(*program, program->Resume()), 11, "resume POST and its sleeping callback once");
+    Require(transport->Sends().size() == 1, "no retry while resuming the same POST");
+}
+
+// 전역 실행이 코루틴 안에서 기다리는 동안에도 최초 Call의 인자와 코루틴 복귀 위치를 유지한다.
+void CheckTopLevelHttp(bool debug)
+{
+    auto transport = std::make_shared<GatedTransport>();
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    auto program = Compile(R"NC(
+        import system;
+        import coroutine;
+        int calls = 0;
+        void Worker() {
+            AsyncRequest r = system.async_create();
+            r.get(-1, "global", fn(bool ok, string text)->void { if (ok) calls++; });
+            if (r.wait()) calls += 10;
+        }
+        coroutine<fn()->void> task = coroutine.create(Worker);
+        coroutine.resume(task);
+        export int Verify(int n) { return calls + n; }
+    )NC", debug, options);
+    Suspended(program->Call("Verify", {NeoCore::Scalar::Int(31)}), "top-level coroutine waits for HTTP");
+    transport->WaitForStart(1);
+    Suspended(program->Resume(0, 1), "pending HTTP under a single instruction budget");
+    transport->Open();
+    CompleteInt(FinishHttp(*program, program->Resume(0, 1)), 42, "resume top-level coroutine and deferred call");
+}
+
+// 코드가 없는 전송 실패도 poll로 받고, 콜백이 새로 만든 완료 건은 다음 묶음에서만 처리한다.
+void CheckHttpPoll(bool debug)
+{
+    auto transport = std::make_shared<GatedTransport>();
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    auto program = Compile(R"NC(
+        import system;
+        AsyncRequest r = system.async_create();
+        int trace = 0;
+        void Later(bool ok, string text) { if (!ok) trace = trace * 10 + 3; }
+        void Done(bool ok, string text) {
+            if (!ok && text == "offline" && r.status_code() == 0) trace = 1;
+            AsyncRequest later = system.async_create();
+            later.get(0, "never", Later);
+            sleep(0);
+            trace = trace * 10 + 2;
+        }
+        export void Start() { r.get(-1, "offline", Done); }
+        export void Barrier() { r.get(-1, "barrier", Later); }
+        export int Tick() { system.async_poll(); return trace; }
+        export int Again() { if (!r.wait()) return -1; return trace; }
+        export int Nested() {
+            AsyncRequest inner = system.async_create();
+            inner.get(0, "never", fn(bool ok, string text)->void {
+                AsyncRequest next = system.async_create();
+                next.get(0, "never", Later);
+                system.async_poll();
+                trace = trace * 10 + 4;
+            });
+            return Tick();
+        }
+    )NC", debug, options);
+    NeoCore::Error error;
+    auto peer = program->CreateInstance(error);
+    Require(peer && error.ok(), error.message);
+    CompleteInt(program->Call("Tick"), 0, "poll without a queue");
+    Require(program->Call("Start").ok(), "submit failing request");
+    transport->WaitForStart(1);
+    CompleteInt(program->Call("Tick"), 0, "an unfinished transfer never suspends poll");
+    Require(peer->Call("Barrier").ok(), "submit on a different instance");
+    transport->Open();
+    transport->WaitForStart(2);
+    CompleteInt(peer->Call("Tick"), 0, "another instance cannot steal completions");
+    Suspended(program->Call("Tick"), "a dispatched callback can sleep");
+    CompleteInt(program->Resume(), 12, "poll keeps its original boundary over suspension");
+    CompleteInt(program->Call("Tick"), 123, "poll dispatches a queued timeout once");
+    CompleteInt(program->Call("Again"), 123, "failed transfer completed without an HTTP status");
+    CompleteInt(program->Call("Nested"), 12334, "nested poll returns to its caller");
+    CompleteInt(program->Call("Tick"), 12334, "poll never replays consumed callbacks");
+    Require(transport->Sends().size() == 2, "poll sends no extra requests");
+}
+
+// 취소 후 같은 인스턴스를 다시 실행해도 이전 대기 위치로 돌아가지 않는다.
+void CheckCancelHttpWait(bool debug)
+{
+    auto transport = std::make_shared<GatedTransport>();
+    NeoCore::CompileOptions options;
+    options.httpTransport = transport;
+    auto program = Compile(R"NC(
+        import system;
+        AsyncRequest request = system.async_create();
+        int count = 0;
+        export void Start() {
+            request.get(-1, "slow", fn(bool ok,string body)->void { count++; });
+            request.wait();
+            count = -1;
+        }
+        export int Check() { system.async_poll(); return count; }
+        export int Finish() { if (!request.wait()) return -2; return count; }
+    )NC", debug, options);
+    NeoCore::Error error;
+    Suspended(program->Call("Start"), "wait before cancellation");
+    transport->WaitForStart(1);
+    Require(program->Cancel(error) && !program->IsSuspended(), "cancel the suspended script");
+    CompleteInt(program->Call("Check"), 0, "the new invocation runs while transport is pending");
+    transport->Open();
+    CompleteInt(FinishHttp(*program, program->Call("Finish")), 1, "cancel leaves the transport on its original owner");
+}
 
 // 첫 인스턴스가 전송 스레드를 붙들고 있는 동안 다른 인스턴스의 짧은 기한부터 만료된다.
 void CheckHttpQueueDeadlines(bool debug)
@@ -521,14 +689,14 @@ void CheckHttpQueueDeadlines(bool debug)
     const auto retained = NeoCore::GetAllocationStats();
     Require(retained.asyncs == base.asyncs + 1 && retained.closures == base.closures,
         "collect the expired orphan while a different instance is sending");
-    CompleteInt(peer->Call("Queue"), 2, "expire queued POST once before the first transfer ends");
+    CompleteInt(FinishHttp(*peer, peer->Call("Queue")), 2, "expire queued POST once before the first transfer ends");
     CompleteInt(peer->Call("Zero"), 22, "zero budget expires without a send or a repeated callback");
     Require(peer->Call("NoWait").ok(), "submit unobserved request and fence");
     std::this_thread::sleep_for(std::chrono::milliseconds(15));
     Require(transport->Sends().size() == 1, "only one transport operation can run at once");
     transport->Open();
-    CompleteInt(peer->Call("Drain"), 222111, "dispatch expirations and live completions once");
-    CompleteInt(program->Call("Finish"), 1, "callbacks stay on their owning instance");
+    CompleteInt(FinishHttp(*peer, peer->Call("Drain")), 222111, "dispatch expirations and live completions once");
+    CompleteInt(FinishHttp(*program, program->Call("Finish")), 1, "callbacks stay on their owning instance");
     const auto sends = transport->Sends();
     Require(sends.size() == 4 && sends[0].first == "slow" && sends[0].second == -1 &&
         sends[1].first == "live" && sends[1].second > 0 && sends[1].second < 5000 &&
@@ -570,9 +738,9 @@ void CheckActiveHttpDeadline(bool debug)
     )NC", debug, options);
     Require(program->Call("Start").ok(), "start finite transfer");
     transport->WaitForStart(1);
-    CompleteInt(program->Call("Pending"), 0, "a wait timeout cannot complete an active transfer");
+    CompleteInt(FinishHttp(*program, program->Call("Pending")), 0, "a wait timeout cannot complete an active transfer");
     transport->Open();
-    CompleteInt(program->Call("Finish"), 1, "deliver a late transport result exactly once");
+    CompleteInt(FinishHttp(*program, program->Call("Finish")), 1, "deliver a late transport result exactly once");
     Require(transport->Sends().size() == 2, "a repeated wait never resubmits an active POST");
 }
 
@@ -631,7 +799,7 @@ void CheckOrphanedHttp(bool debug, bool captureRequest, bool late)
     Require(after.asyncs == base.asyncs + 1 && after.lists == base.lists &&
         !runtime->GetCollectionStats().HasPendingWork(), "collect orphans without another wait");
     CompleteInt(program->Call("Count"), 0, "GC does not dispatch live callbacks");
-    CompleteInt(program->Call("Pump"), 1, "owner retains its completion");
+    CompleteInt(FinishHttp(*program, program->Call("Pump")), 1, "owner retains its completion");
     program.reset();
     runtime->CollectGarbage(true);
     after = NeoCore::GetAllocationStats();
@@ -726,8 +894,8 @@ void CheckHttpDispatch(bool debug)
         }
         export int NextBatch() {
             AsyncRequest first = system.async_create();
-            first.get(5000, "first", First);
-            if (!first.wait() || trace != 4 || !later.wait()) return -1;
+            first.get(0, "first", First);
+            if (first.wait() || trace != 4 || !later.wait()) return -1;
             return trace;
         }
         export int Flush() {
@@ -758,16 +926,16 @@ void CheckHttpDispatch(bool debug)
     )NC", debug, options);
     Suspended(program->Call("Batch"), "pause within callback batch");
     program->CollectGarbage(true);
-    CompleteInt(program->Resume(), 1200, "FIFO dispatch with bounded stack and repeated wait");
+    CompleteInt(FinishHttp(*program, program->Resume()), 1200, "FIFO dispatch with bounded stack and repeated wait");
     Suspended(program->Call("Nested"), "pause during nested wait");
-    CompleteInt(program->Resume(), 123, "restore nested callback and wait result");
+    CompleteInt(FinishHttp(*program, program->Resume()), 123, "restore nested callback and wait result");
     Suspended(program->Call("ClosureWait"), "pause in callback dispatched by a closure");
-    CompleteInt(program->Resume(), 42, "restore both a waiting closure and its async continuation");
+    CompleteInt(FinishHttp(*program, program->Resume()), 42, "restore both a waiting closure and its async continuation");
     NeoCore::Error error;
     auto peer = program->CreateInstance(error);
     Require(peer && error.ok(), error.message);
     Suspended(program->Call("NextBatch"), "submit from a callback");
-    CompleteInt(peer->Call("Flush"), 1, "later request is ready while outer wait is paused");
+    CompleteInt(FinishHttp(*peer, peer->Call("Flush")), 1, "later request is ready while outer wait is paused");
     CompleteInt(program->Resume(), 5, "a later arrival belongs to the next wait");
 }
 
@@ -786,7 +954,7 @@ void CheckHttpHeaderRejection(bool debug)
     const auto failed = program->Call("Prepare");
     Require(!failed.ok() && failed.error.message.find("invalid HTTP header value") != std::string::npos &&
         transport->Requests().empty(), "invalid header must stop the script before dispatch");
-    const auto sent = program->Call("Send");
+    const auto sent = FinishHttp(*program, program->Call("Send"));
     const auto requests = transport->Requests();
     Require(sent.ok() && !sent.suspended() && requests.size() == 1 && requests[0].headers.size() == 1 &&
         requests[0].headers[0].first == "X-Keep" && requests[0].headers[0].second == "ok",
@@ -815,12 +983,7 @@ void CheckHttp(bool debug)
         "if (!request.wait()) correct = false;\n"
         "request.close();\n"
         "export bool Verify() { return correct && completed == 2; }\n", debug, options);
-    NeoCore::Result result = program->Call("Verify");
-    for (unsigned poll = 0; result.ok() && result.suspended() && poll < 2000; ++poll)
-    {
-        std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        result = program->Resume();
-    }
+    const auto result = FinishHttp(*program, program->Call("Verify"));
     Require(result.ok() && !result.suspended() && result.value.kind() == NeoCore::Scalar::Kind::Bool && result.value.asBool(),
         "injected transport and typed callback complete: " + result.error.message);
     const std::vector<NeoCore::HttpRequest> requests = transport->Requests();
@@ -847,6 +1010,11 @@ int main()
             CheckTopLevelLimits(debug, true);
             CheckDeferredLimits(debug);
             CheckTimeouts(debug);
+            CheckCooperativeHttp(debug, false);
+            CheckCooperativeHttp(debug, true);
+            CheckTopLevelHttp(debug);
+            CheckHttpPoll(debug);
+            CheckCancelHttpWait(debug);
             CheckHttp(debug);
             CheckHttpHeaderRejection(debug);
             CheckHttpStatus(debug);

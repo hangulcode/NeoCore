@@ -9,6 +9,16 @@ using NeoCore.Unity;
 
 internal static class ManagedSmoke
 {
+    private static Result FinishHttp(Instance instance, Result result)
+    {
+        for (int i = 0; i < 10000 && result.Status == ExecutionStatus.Suspended; ++i)
+        {
+            System.Threading.Thread.Sleep(1);
+            result = instance.Resume();
+        }
+        return result;
+    }
+
     private static void Require(bool condition, string message)
     {
         if (!condition) throw new InvalidOperationException(message);
@@ -155,7 +165,7 @@ internal static class ManagedSmoke
                             return found;
                         }
                     });
-                    Require(instance.Call("Check", url, Scalar.String("header")).RequireCompleted().AsBool() &&
+                    Require(FinishHttp(instance, instance.Call("Check", url, Scalar.String("header"))).RequireCompleted().AsBool() &&
                         reply.Wait(5000) && reply.Result, "managed HTTP header round trip");
                 }
             }
@@ -179,7 +189,7 @@ internal static class ManagedSmoke
                 "r=system.async_create(); r.post(5000,\"https://sample.invalid/save\",\"\",Done);"+
                 "return r.wait() && seen==0 && r.status_code()==0;}", "http.nc", true, options))
             using (var instance = program.CreateInstance())
-                Require(instance.Call("Check").RequireCompleted().AsBool(), "managed HTTP status and unspecified code");
+                Require(FinishHttp(instance, instance.Call("Check")).RequireCompleted().AsBool(), "managed HTTP status and unspecified code");
         }
     }
 

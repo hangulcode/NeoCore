@@ -200,7 +200,10 @@ interface. The core does not link an HTTP implementation. `--run http` uses an
 offline test transport and validates callback counts, data, headers and
 `status_code()`. The [loopback regression](../Tests/http_console_regression.py)
 checks status codes for successful, redirected and error responses and a
-transfer interrupted after headers.
+transfer interrupted after headers. It also exercises polling on a delayed
+response. The console resumes suspended HTTP waits like `sleep`. Game loops
+can [poll from their update function](API.md#processing-responses-each-frame)
+to keep the same instance available between responses.
 
 The checked-in Visual Studio console project links the existing libcurl transport.
 Its live HTTPS example is:

@@ -442,7 +442,9 @@ than running the continuation inside the current call. Positive sleep uses elaps
 real time and takes integer milliseconds. Negative sleep durations clamp to zero;
 durations above `INT32_MAX` milliseconds fail at runtime. `Resume(deltaTime)` accepts
 a finite, nonnegative duration within the float32 range, but that parameter is currently reserved and does not advance the
-sleep timer. A resume may suspend again, complete or fail.
+sleep timer. A resume may suspend again, complete or fail. An HTTP `wait()`
+can suspend even an unlimited call. A host that runs frame updates on the same
+instance can use [script polling](API.md#processing-responses-each-frame).
 
 Errors belong to the instance that ran the script. A host callback in A can
 call `B.Call`, `B.Run` or `B.Resume` on another instance of the same runtime.

@@ -1188,6 +1188,7 @@ void CNeoVMWorker::ReleaseExecution()
 	m_pRegisterActive = nullptr;
 	m_sCoroutines.clear();
 	ClearSP();
+	m_bWaitingHttp = false;
 	m_bCooperativeSleepPending = false;
 	_iRemainSleep = 0;
 	m_bSliceExpired = false;
@@ -1209,7 +1210,7 @@ int CNeoVMWorker::RunSettle(bool retainCompletedResult)
 		ReleaseExecution();
 		status = m_jobCancelled ? NEOEXEC_CANCELLED : NEOEXEC_ERROR;
 	}
-	// 정지(retain) 조건: sleep, debugger pause, 또는 시간 제한 슬라이스.
+	// 정지(retain) 조건: sleep, HTTP 대기, debugger pause, 또는 시간 제한 슬라이스.
 	else if (IsSuspended())
 	{
 		status = NEOEXEC_SUSPENDED;
@@ -1300,6 +1301,8 @@ NeoExecutionState CNeoVMWorker::GetExecutionState()
 		return NeoExecutionState::SuspendedDebugger;
 	if (m_bCooperativeSleepPending || _iRemainSleep > 0)
 		return NeoExecutionState::SuspendedSleep;
+	if (m_bWaitingHttp)
+		return NeoExecutionState::SuspendedHttp;
 	if (m_bSliceExpired)
 		return NeoExecutionState::SuspendedSlice;
 	return NeoExecutionState::Running;
@@ -1309,6 +1312,7 @@ bool CNeoVMWorker::IsSuspended()
 {
 	NeoExecutionState state = GetExecutionState();
 	return state == NeoExecutionState::SuspendedSleep ||
+		state == NeoExecutionState::SuspendedHttp ||
 		state == NeoExecutionState::SuspendedDebugger ||
 		state == NeoExecutionState::SuspendedSlice;
 }
@@ -1325,6 +1329,7 @@ NeoHostCallBegin CNeoVMWorker::BeginHostCall()
 		case NeoExecutionState::Running:
 			return NeoHostCallBegin::Nested;
 		case NeoExecutionState::SuspendedSleep:
+		case NeoExecutionState::SuspendedHttp:
 		case NeoExecutionState::SuspendedDebugger:
 		case NeoExecutionState::SuspendedSlice:
 			return NeoHostCallBegin::Suspended;
@@ -2442,26 +2447,36 @@ bool	CNeoVMWorker::Run()
 	}
 	return b;
 }
-void CNeoVMWorker::JumpAsyncMsg()
+// request가 없으면 현재 인스턴스에서 이미 끝난 요청만 처리하는 async_poll이다.
+bool CNeoVMWorker::BeginAsyncDispatch(AsyncInfo* request)
 {
-	if (m_pCur == nullptr)
+	if (!_asyncCompletions) return false;
+	if (!m_pCur || CurrentOpIndex() < 2)
 	{
 		SetError(RTE_ASYNC_NO_CONTEXT);
-		return;
+		return false;
 	}
 
-	const int resumeOpIndex = CurrentOpIndex();
-	if (resumeOpIndex < 2) // 0 : Error, 1 : Idle(Already?)
-		return;
-
-	// NOP_IDLE의 jump operand를 변경하지 않는다. 중첩 async.wait는 현재
-	// 실행 컨텍스트의 resume stack으로 분리되어 LIFO 순서로 복귀한다.
 	AsyncResumeInfo resume;
-	resume.opIndex = resumeOpIndex;
-	// wait의 반환값은 네이티브 호출 창의 0번이다. 콜백이 스택을 옮길 수 있다.
-	resume.returnSlot = _iSP_Vars;
+	// 진행 중인 요청은 큐가 보유한다. 대기 명령 진입 직전에 슬라이스가 끝나더라도
+	// 다음 Resume에서 바로 최신 상태를 보도록 최초 판정도 그 명령에서 한다.
+	if (request && request->_state == ASYNC_PENDING)
+		resume.waiting = request;
+	else
+	{
+		GetVM()->PrepareHttpBatch(*_asyncCompletions, request, resume);
+		// 소비 순번은 이 워커만 바꾼다. 빈 poll은 스택과 복귀 명령이 필요 없다.
+		if (_asyncCompletions->consumed == resume.through)
+			return resume.returnValue;
+	}
+
+	// 콜백 중 다시 wait나 poll을 호출할 수 있어 실행 컨텍스트마다 복귀 기록을 쌓는다.
+	// wait의 반환 창은 콜백 실행 중 이동할 수 있다. void인 poll에는 복원할 값이 없다.
+	resume.opIndex = CurrentOpIndex();
+	if (request) resume.returnSlot = _iSP_Vars;
 	m_pCur->m_sAsyncResumeCodePtrs.push_back() = resume;
 	SetOpIndex(1);
+	return resume.returnValue;
 }
 // 자주 쓰는 읽기와 결과를 버리는 쓰기는 전용 명령을 유지한다. 생성과 값 반환 쓰기는 루프 밖에서 원소형을 고른다.
 #define NEOCORE_ARRAY_ACCESS_DISPATCH(NAME, ELEMENT) \
@@ -2510,7 +2525,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_CLT_READ:      handle_CLT_READ(OP); break;
 	case NOP_CLT_MOV:       handle_CLT_MOV(OP); break;
 	case NOP_YIELD:         return handle_YIELD(OP);
-	case NOP_IDLE:          handle_IDLE(OP); break;
+	case NOP_IDLE:          return handle_IDLE(OP);
 	case NOP_JMP_RANGE:
 		// OR는 바깥쪽 비교의 부정, AND는 안쪽 비교의 부정으로 점프한다. NaN일 때도 원식을 따른다.
 		if (OP.Code() == OP_JMP_RANGE_INSIDE ? IsRangeInside<true>(OP) : !IsRangeInside(OP))

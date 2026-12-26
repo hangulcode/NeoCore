@@ -50,6 +50,7 @@ enum class NeoExecutionState : u8
 	Idle,
 	Running,
 	SuspendedSleep,
+	SuspendedHttp,
 	SuspendedDebugger,
 	SuspendedSlice,
 };

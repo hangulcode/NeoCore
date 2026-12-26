@@ -549,14 +549,24 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     }
 
     AsyncResumeInfo& resume = m_pCur->m_sAsyncResumeCodePtrs.back();
-    if (!resume.through)
-        resume.returnValue = m_pVarStackData[resume.returnSlot]._bl;
+    if (resume.waiting)
+    {
+        // 대기 중에는 다음 명령으로 넘어가지 않고 같은 요청과 원래 기한만 확인한다.
+        GetVM()->PrepareHttpBatch(*_asyncCompletions, resume.waiting, resume);
+        if (resume.waiting)
+        {
+            m_bWaitingHttp = true;
+            SetOpIndex(1);
+            return true;
+        }
+        m_bWaitingHttp = false;
+    }
     SetOpIndex(resume.opIndex);
-    AsyncInfo* p = GetVM()->Pop_AsyncInfo(this, resume.through);
+    AsyncInfo* p = GetVM()->Pop_AsyncInfo(*_asyncCompletions, resume.through);
     if (p == nullptr)
     {
         // 콜백 창이 덮은 wait() 결과는 전체 묶음이 끝날 때 한 번만 복원한다.
-        StoreNumberBool(m_pVarStackData + resume.returnSlot, resume.returnValue);
+        if (resume.returnSlot >= 0) StoreNumberBool(m_pVarStackData + resume.returnSlot, resume.returnValue);
         m_pCur->m_sAsyncResumeCodePtrs.pop_back();
         return false;
     }

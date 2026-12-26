@@ -192,8 +192,14 @@ cannot represent it. Length-aware host arguments/results retain NUL unchanged.
 Cancel/Reset cannot interrupt an executing callback. Reset discards that instance's
 outstanding callback state; HTTP may finish in the background. Runtime destruction
 signals transport cancellation and waits for it to return. Custom transports must
-observe cancellation. HTTP callbacks run on workers and must not access Unity
-objects or the VM. The VM cannot forcibly terminate arbitrary host code.
+observe cancellation. The transport callback runs on a worker and must not
+access Unity objects or the VM. The VM cannot forcibly terminate host code.
+
+A script `wait()` can return `NC_SUSPENDED` to the host even for unlimited
+execution. Keep the instance and call `NcResume` on subsequent frames until
+the result completes or fails. To keep calling other functions during a
+transfer, let the script [poll once per frame](../../docs/API.md#processing-responses-each-frame).
+Script response callbacks run on the thread driving the instance.
 
 The original NeoScript repository retains its dynamic bridge and Unity package.
 This checkout contains the typed NeoCore integration only.

@@ -601,11 +601,19 @@ milliseconds, rounded up. `-1` means unlimited, `0` expires immediately and a
 value below `-1` is a runtime error. Values above `2147483647` retain the
 existing cap of `2147483647` milliseconds.
 
-| State when `wait()` returns | Return value | Callback for this request |
+### Waiting for one request
+
+A pending `request.wait()` suspends the current instance and returns
+`Suspended` to the host, even when the host sets no execution limit. Each
+`Resume()` checks the same request. It can suspend again without resending
+or extending the deadline. The script receives a boolean only when the
+wait finishes. An available result or expired deadline needs no network wait.
+
+| State when the VM selects the callback batch | Return value | Callback for this request |
 | --- | --- | --- |
 | Never submitted | `false` | None |
 | Expired before the host started sending | `false`, also on later waits | Once with `false` and `"HTTP request timed out in queue"`. The host never sends this request. |
-| Host still sending at the deadline | `false` | Pending. A later wait can dispatch the host's result. |
+| Host still sending at the deadline | `false` | Pending. A later wait or poll can dispatch the host's result. |
 | Host returned a result | `true` | Once with the transport success flag and the response body or error text |
 
 A second `wait()` uses the original deadline. Neither a wait timeout nor
@@ -637,13 +645,44 @@ request.get(5000, "https://example.com/item", Done);
 if (request.wait()) print("Completed with status", request.status_code());
 ```
 
-Waiting on a submitted request dispatches the owning instance's ready
-callbacks in completion order, one at a time. A shorter deadline can make a
-queued timeout ready before an earlier transfer completes. The batch ends
-at the last completion available when dispatch starts. Later arrivals can be
-handled by a subsequent wait, including an explicit wait inside a callback.
-Nested waits and host suspension preserve the outer wait's result. Repeating
-a wait on a completed request does not invoke its callback again.
+### Processing responses each frame
+
+Use `void system.async_poll()` when the same instance needs to run other
+functions during the transfer. Call `Start` once, then `Update` each frame.
+A poll with no ready callbacks returns immediately. A failed transfer with
+no HTTP status and a request that expired in the queue both deliver callbacks.
+
+```c
+import system;
+AsyncRequest item = system.async_create();
+void OnItem(bool ok, string text)
+{
+    if (ok) print(item.status_code(), text);
+    else print("Transfer failed", text);
+}
+export void Start()
+{
+    item.get(5000, "https://example.com/item", OnItem);
+}
+export void Update()
+{
+    system.async_poll();
+    // Continue the rest of this frame.
+}
+```
+
+The transport thread publishes responses. Script callbacks run on the owning
+instance when a submitted request's `wait()` finishes or the script calls
+`system.async_poll()`. Reading `status_code()` alone never runs them.
+Both operations dispatch ready callbacks once in completion order.
+A queued timeout can precede an earlier transfer's response.
+
+The VM selects the wait result and the end of the batch together. An active
+transfer that finishes after that decision stays available for the next wait
+or poll. A callback can explicitly start a nested batch. Callback code consumes
+the script's execution budget and can itself suspend, for example with `sleep`.
+Resume that execution before calling another function on the same instance.
+The outer batch and wait result survive these interruptions.
 
 ## Coroutines
 

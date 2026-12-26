@@ -282,7 +282,7 @@ auto advanceEntry = [&]() {
   `Resume()` clears the previous instruction budget. The time interval starts
   again on each resume.
 - The first limit reached yields `Suspended`, which still has `ok() == true`.
-  Sleep and debugger stops can suspend execution independently. Calling `Run`
+  Sleep, HTTP waits and debugger stops can suspend execution independently. Calling `Run`
   again while top-level code is suspended returns its status without advancing it.
   Use `Resume` to continue. A successful top-level run never repeats until reset.
 - A suspended instance rejects `ReadGlobal` and `WriteGlobal` until it stops.
@@ -483,6 +483,19 @@ expire in the queue. `HttpRequest::timeoutMs` is the **remaining** transfer
 budget in milliseconds, rounded up, or `-1` for unlimited. Apply that budget
 to the transfer. A script can stop waiting before `Send` returns. See the
 [wait and callback rules](API.md#http-and-asynchronous-requests).
+
+Even an unlimited `Run`, `Call` or `Resume` can return `Suspended` at an HTTP
+`wait()`. Hosts that previously assumed a single call would finish should
+retain the instance and call `Resume` once per frame while suspended.
+The VM checks for completion or expiration and returns control if the request
+is still pending. Only the original request deadline governs the transfer.
+Cancelling a suspended invocation drops its continuation and leaves the
+submitted request with its instance. Resetting the instance discards its old callbacks.
+
+To keep calling `Update` on that instance during the transfer, have the script
+submit the request once and [poll each frame](API.md#processing-responses-each-frame).
+The callbacks run on the thread executing the script, outside the HTTP lock.
+If a callback suspends, resume it before dispatching the next event.
 
 Set `HttpResponse::success` to indicate whether the transfer succeeded.
 Set `HttpResponse::statusCode` to the HTTP code received from the server,

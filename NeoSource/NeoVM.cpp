@@ -2726,7 +2726,6 @@ void CNeoVM::PublishHttp(AsyncInfo* p, ASYNC_STATE state)
 	}
 	else destination->Push(p);
 	p->_state = state;
-	_httpDone.notify_one();
 }
 
 void CNeoVM::ExpireQueuedHttp(HttpQueue::Time now, size_t limit)
@@ -2865,16 +2864,20 @@ void CNeoVM::AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p, int timeoutMs)
 	}
 }
 
-bool CNeoVM::WaitHttp(AsyncInfo* p)
+// 응답을 기다리며 실행 스레드를 재우지 않는다. 대기 결과와 이번에 실행할
+// 콜백의 마지막 순번을 같은 잠금 아래 확정해야, 만료 직후의 응답이 이번
+// wait의 false와 함께 전달되지 않는다. 실제 콜백은 잠금을 놓은 뒤 실행한다.
+void CNeoVM::PrepareHttpBatch(AsyncCompletionQueue& queue, AsyncInfo* request, AsyncResumeInfo& resume)
 {
-	std::unique_lock<std::mutex> lock(_httpMutex);
-	const auto done = [p] { return p->_state != ASYNC_PENDING; };
-	if (p->_deadline == (HttpQueue::Time::max)()) _httpDone.wait(lock, done);
-	else _httpDone.wait_until(lock, p->_deadline, done);
-	// 앞 요청의 Send가 아직 반환되지 않아도 큐에 남은 요청은 여기서 만료시킨다.
-	// 이미 전송 중이면 호스트가 끝낼 때까지 결과와 콜백을 그대로 보존한다.
-	ExpireQueuedHttp(HttpQueue::Clock::now());
-	return p->_state == ASYNC_COMPLETED;
+	if (_readyOrphans.load()) DiscardOrphanedAsync(SIZE_MAX);
+	std::lock_guard<std::mutex> lock(_httpMutex);
+	const auto now = HttpQueue::Clock::now();
+	ExpireQueuedHttp(now);
+	const ASYNC_STATE state = request ? request->_state.load() : ASYNC_READY;
+	// 전송 중인 요청은 기한이 지나도 취소하지 않는다. 늦은 결과는 다음 호출이 처리한다.
+	resume.waiting = request && state == ASYNC_PENDING && now < request->_deadline ? request : nullptr;
+	resume.returnValue = state == ASYNC_COMPLETED;
+	resume.through = queue.published;
 }
 
 void CNeoVM::FinishAsync(AsyncInfo* p)
@@ -2914,14 +2917,9 @@ void CNeoVM::DiscardAsyncByWorker(AsyncCompletionQueue& queue)
 		FinishAsync(p);
 }
 
-AsyncInfo* CNeoVM::Pop_AsyncInfo(CNeoVMWorker* owner, std::uint64_t& through)
+AsyncInfo* CNeoVM::Pop_AsyncInfo(AsyncCompletionQueue& queue, std::uint64_t through)
 {
-	if (!owner->_asyncCompletions) return nullptr;
-	if (!through && _readyOrphans.load()) DiscardOrphanedAsync(SIZE_MAX);
 	std::lock_guard<std::mutex> lock(_httpMutex);
-	AsyncCompletionQueue& queue = *owner->_asyncCompletions;
-	// 이번 묶음의 경계를 고정한다. 콜백에서 새 요청을 보내도 이 wait가 끝날 수 있다.
-	if (!through) through = queue.published;
 	return queue.consumed < through ? queue.Pop() : nullptr;
 }
 

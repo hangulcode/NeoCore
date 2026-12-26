@@ -343,8 +343,14 @@ after queueing, rounded up, or `-1` for an unlimited transfer. Requests that
 expire while queued skip the adapter and [report failure to the script](API.md#http-and-asynchronous-requests).
 A transport observes cancellation and returns an owned response. It must not
 call Unity main-thread APIs or reenter the VM from its worker callback.
-Script completion callbacks run when the instance processes completion.
-Install a transport explicitly.
+Install a transport explicitly. A pending script `wait()` returns
+`ExecutionStatus.Suspended` even on an unlimited call. On subsequent frames
+call `instance.Resume()` (C hosts use `NcResume`) while the result is suspended.
+Check for completion before reading the value or calling `RequireCompleted()`.
+For a script that must continue updating during the transfer, call
+[`system.async_poll()`](API.md#processing-responses-each-frame) in its update
+function instead of waiting. Script callbacks run on the thread driving the
+instance and can themselves suspend.
 
 `HttpClientTransport` copies the server's code to `HttpResponse.StatusCode`.
 A custom transport can return `new HttpResponse(true, body, statusCode: 404)`

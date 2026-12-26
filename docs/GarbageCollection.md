@@ -214,8 +214,8 @@ instance discards its completed requests. Later responses go to a separate
 queue for the VM thread. Each discarded response costs one collection unit.
 `CollectGarbage(true)` drains the ready responses without waiting for network
 I/O or invoking script callbacks. Live instances keep their own callbacks
-until they call `wait()`. The host should continue regular collection after
-a scene change because responses may arrive later.
+until they call `wait()` or `system.async_poll()`. The host should continue
+regular collection after a scene change because responses may arrive later.
 
 HTTP submission, dispatch, waiting and collection also check queued deadlines.
 An expired request leaves the send queue and enters its owner's completion

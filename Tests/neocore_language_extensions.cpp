@@ -850,6 +850,8 @@ int main()
     Reject("\"abc\".regex_match(1);", "regex argument type");
     Reject("import coroutine;void F(int x){}coroutine<fn(int)->void> c=coroutine.create(F);coroutine.resume(c,\"wrong\");", "coroutine argument type");
     Reject("import coroutine;int F(){return 1;}coroutine.create(F);", "coroutine return signature");
+    Reject("import system;system.async_poll(1);", "poll takes no arguments");
+    Reject("import system;bool ready=system.async_poll();", "poll has no result");
     Reject("import system;AsyncRequest a=system.async_create();a.get(1,\"url\",fn(int x,string s)->void{});", "http callback signature");
     Reject("void Run(){for(int i=0;i<3;++i){}}", "three-clause for is not a range loop");
     Reject("int F(){return later;}fn()->int f=F;int later=1;", "function reference initialization order");

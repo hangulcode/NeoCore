@@ -284,6 +284,7 @@ public:
     Result Call(const std::string& name, const std::vector<Scalar>& arguments = {},
         const ExecutionLimits& limits = ExecutionLimits());
     // Run 또는 Call이 중단된 지점부터 재개한다. 시간 제한은 유지하고 명령 수 예산은 새로 지정한다.
+    // HTTP wait는 실행 제한 없이도 중단할 수 있다. Resume은 응답을 기다리지 않고 상태만 확인한다.
     // sleep은 실제 경과 시간을 사용한다. deltaTime은 예약된 프레임 시간이며 현재 타이머를 앞당기지 않는다.
     Result Resume(double deltaTime = 0.0, std::uint32_t instructionBudget = 0);
     bool IsSuspended() const;

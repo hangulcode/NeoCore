@@ -99,6 +99,7 @@ private:
 	// NeoCore의 sleep(0)도 한 번 양보한다. 기존 호스트의 동기 sleep 동작은 유지한다.
 	bool m_bCooperativeSleep = false;
 	bool m_bCooperativeSleepPending = false;
+	bool m_bWaitingHttp = false;
 	int m_iCheckOpCount = NEO_DEFAULT_CHECKOP;
 	int m_op_process = 0;
 	bool m_jobCancelled = false; // 워커 스레드가 종료를 관찰하면 중첩 호출도 같은 상태로 복귀한다.
@@ -159,7 +160,7 @@ private:
     bool IsDebugBreakLineBit(const std::vector<u8>& bits, int line) const;
     bool IsDebugBreakpoint(int file, int line) const;
 
-	void JumpAsyncMsg();
+	bool BeginAsyncDispatch(AsyncInfo* request);
 
 	NEOS_FORCEINLINE const SVMOperation*	GetOP()
 	{

@@ -119,7 +119,16 @@ namespace NeoCore.Tests
                     "void Done(bool ok,string text){result=ok&&text==\"ok\"&&r.status_code()==404;}"+
                     "r.get(5000,\"https://sample.invalid/test\",Done);r.wait();r.close();"+
                     "export bool Verify(){return result&&r.status_code()==404;}","http.nc",true,options))
-                using(var instance=program.CreateInstance()) Assert.IsTrue(instance.Call("Verify").RequireCompleted().AsBool());
+                using(var instance=program.CreateInstance())
+                {
+                    var result = instance.Call("Verify");
+                    for(int i = 0; i < 10000 && result.Status == ExecutionStatus.Suspended; ++i)
+                    {
+                        Thread.Sleep(1);
+                        result = instance.Resume();
+                    }
+                    Assert.IsTrue(result.RequireCompleted().AsBool());
+                }
             }
             Assert.AreEqual(1,calls);
             Assert.Throws<ObjectDisposedException>(()=>{var cancelled=borrowed.IsCancellationRequested;});

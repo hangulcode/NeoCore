@@ -982,6 +982,9 @@ struct CoroutineBase
 
 struct AsyncResumeInfo
 {
+	// 전송 중이거나 완료 큐에 있는 요청은 _LockReferance가 보유한다.
+	// 콜백을 꺼내기 전에 이 포인터를 지우며, 중단을 취소해도 큐 소유권은 변하지 않는다.
+	AsyncInfo* waiting = nullptr;
 	// 첫 디스패치에서 확정한 완료 순번. 중첩 wait가 가져간 항목은 다시 호출하지 않는다.
 	std::uint64_t through = 0;
 	int		opIndex = 0;
@@ -1630,7 +1633,6 @@ private:
 	std::shared_ptr<IHttpTransport> _httpTransport;
 	std::mutex _httpMutex;
 	std::condition_variable _httpWork;
-	std::condition_variable _httpDone;
 	std::shared_ptr<std::atomic<bool> > _httpCancellation;
 	// 송신 등록, 대기열, 완료 큐는 같은 잠금을 쓴다. 전송과 스크립트 호출은 잠금 밖에서 한다.
 	void PublishHttp(AsyncInfo* p, ASYNC_STATE state);
@@ -1779,9 +1781,9 @@ public:
 	void FreeClosure(ClosureInfo* closure);
 
 	void AddHttp_Request(CNeoVMWorker* owner, AsyncInfo* p, int timeoutMs);
-	bool WaitHttp(AsyncInfo* p);
+	void PrepareHttpBatch(AsyncCompletionQueue& queue, AsyncInfo* request, AsyncResumeInfo& resume);
 	void FinishAsync(AsyncInfo* p);
-	AsyncInfo* Pop_AsyncInfo(CNeoVMWorker* owner, std::uint64_t& through);
+	AsyncInfo* Pop_AsyncInfo(AsyncCompletionQueue& queue, std::uint64_t through);
 	size_t DiscardOrphanedAsync(size_t limit);
 	void DiscardAsyncByWorker(AsyncCompletionQueue& queue);
 

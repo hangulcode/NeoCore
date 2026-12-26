@@ -50,7 +50,9 @@ def main():
          'ok && text=="header:payload"', 200),
         (f'a.get(1000,"{base}/partial",Done); a.wait();', '!ok', 503),
         ('a.get(1000,"file:///not-http",Done); a.wait();', '!ok', 0),
-        (f'a.get(10,"{base}/slow",Done); while(!done) a.wait();', '!ok', 0),
+        (f'a.get(10,"{base}/slow",Done); a.wait(); while(!done) {{ sleep(0); system.async_poll(); }}', '!ok', 0),
+        (f'a.get(1000,"{base}/slow",Done); while(!done) {{ system.async_poll(); sleep(0); }}',
+         'ok && text=="get-response"', 200),
     ]
     invalid = [
         ('"bad\\nname","x"', 'name'),

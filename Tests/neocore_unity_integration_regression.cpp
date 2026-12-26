@@ -492,7 +492,13 @@ void ModulesAndHttp(bool debug)
     Check(service.loads == 1, "module loader called once");
     Instance instance = Create(program.get()); options.reset(); program.reset();
     Check(service.released == 0, "instance owns module and transport callbacks");
-    Int(Call(instance.get(), "Verify"), 17, "typed module and async HTTP completed");
+    Result run(Call(instance.get(), "Verify"), &NcResultDestroy);
+    for (int i = 0; i < 10000 && NcResultStatus(run.get()) == NC_SUSPENDED; ++i)
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        run.reset(NcResume(instance.get(), 0));
+    }
+    Int(run.release(), 17, "typed module and async HTTP completed");
     Check(service.sends == 2 && service.valid, "request accessors preserve HTTP inputs");
     instance.reset(); Check(service.released == 2, "last instance releases both services");
 }
@@ -520,10 +526,13 @@ void HttpCancellation()
     Check(NcOptionsSetHttpTransport(options.get(), BlockingHttp, &state, ReleaseCancellation) != 0, "register cancellable transport");
     Program program = Compile(
         "import system; int completed=0;void Got(bool ok,string body){completed+=1;}\n"
-        "AsyncRequest r=system.async_create();export void Start(){r.get(-1,\"https://sample.invalid/wait\",Got);}\n"
+        "AsyncRequest r=system.async_create();export void Start(){r.get(-1,\"https://sample.invalid/wait\",Got);r.wait();}\n"
         "export int Count(){return completed;}\n", true, options.get());
     Instance instance = Create(program.get()); options.reset(); program.reset();
-    Done(Call(instance.get(), "Start"), "start pending transport");
+    Result waiting(Call(instance.get(), "Start"), &NcResultDestroy);
+    Status(waiting.get(), NC_SUSPENDED, "pending transfer suspends an unlimited C call");
+    waiting.reset(NcResume(instance.get(), 0));
+    Status(waiting.get(), NC_SUSPENDED, "resume while transport is blocked");
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
     while (!state.started && std::chrono::steady_clock::now() < deadline)
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
