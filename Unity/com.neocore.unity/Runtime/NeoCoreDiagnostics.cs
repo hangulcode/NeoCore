@@ -12,6 +12,8 @@ namespace NeoCore.Unity
         [UnityEngine.RuntimeInitializeOnLoadMethod(UnityEngine.RuntimeInitializeLoadType.SubsystemRegistration)]
         private static void ResetSubsystem() { Resources.DisposeAll(); ClearLogSink(); }
 
+        // 작업 스레드가 동시에 호출할 수 있다. Unity API는 메인 스레드로 전달한 뒤 호출한다.
+        // 프로세스 공용 설정이므로 모든 작업이 끝난 뒤에만 교체하거나 해제한다.
         public static void SetLogSink(Action<string> print, Action<string> error)
         {
             Native.CheckVersion();

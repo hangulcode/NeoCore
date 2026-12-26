@@ -110,7 +110,8 @@ struct AllocationStats
     std::int64_t stringIdleBytes = 0;
 };
 AllocationStats GetAllocationStats();
-// 로그 연결은 프로세스 전체에 적용된다. 실행 중인 다른 스레드와 동시에 변경하지 않는다.
+// 로그 연결은 프로세스 전체에 적용된다. 작업 스레드 여러 개에서 동시에 호출될 수 있으므로
+// 공유 데이터를 동기화하고 모든 작업이 멈춘 뒤에만 연결을 변경한다.
 void SetLogHandler(void (*print)(const char*), void (*error)(const char*));
 
 enum class ExecutionStatus { Completed, Suspended, Failed };

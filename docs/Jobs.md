@@ -2,6 +2,39 @@
 
 Use `import jobs;` to run CPU work on background threads in an embedded application or the standalone console. Run the [sample](../Samples/neocore/scripts/jobs.nc) with `neocore --run jobs`. Its [worker module](../Lib/jobs_worker.nc) adds a bias to each input and returns the results in submission order. The regression test blocks inside two worker exports until both threads are present.
 
+## Logging from workers
+
+A job can call the process-wide print and error handlers on its worker
+thread. Several jobs and the host can invoke them concurrently. Register
+the handlers before starting work. Stop all producers before replacing
+or clearing the handlers. Copy any text you need after the callback.
+
+```cpp
+#include "NeoCore.h"
+#include <mutex>
+#include <string>
+#include <vector>
+
+std::mutex logMutex;
+std::vector<std::string> logLines;
+
+void CaptureLine(const char* text)
+{
+    std::lock_guard<std::mutex> lock(logMutex);
+    logLines.emplace_back(text);
+}
+
+void InstallLog()
+{
+    NeoCore::SetLogHandler(CaptureLine, CaptureLine);
+}
+```
+
+Protect readers with the same mutex. To update a UI, swap the pending
+lines into a local vector under the lock and display them after releasing
+it. The same threading rule applies to `NcSetLogHandler` and
+`NeoCore.Unity.Diagnostics.SetLogSink`.
+
 ## Run a batch
 
 ```csharp

@@ -32,6 +32,8 @@ typedef struct NcHttpRequest NcHttpRequest;
 typedef struct NcHttpResponse NcHttpResponse;
 
 typedef void (*NcRelease)(void* userData);
+// 프로세스 공용 콜백은 여러 작업 스레드에서 동시에 실행될 수 있다.
+// 콜백이 끝나기 전에 필요한 텍스트를 복사하고 작업 중에는 등록을 변경하지 않는다.
 typedef void (*NcLogCallback)(void* userData, int32_t error, const char* text, uint32_t length);
 NC_API int32_t NcSetLogHandler(NcLogCallback callback, void* userData, NcRelease release);
 typedef struct NcField { const char* name; uint32_t length; uint32_t type; } NcField;
