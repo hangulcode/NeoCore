@@ -1485,9 +1485,11 @@ void ScriptHostSignatures()
     schema.AddGlobal("Headless", api);
     ScriptHostCompileConfig config;
     config.apiGlobal = "Headless";
-    config.members["Node.Get"] = schema.AddMethod(node, "Get", types.Int(), {types.Int()});
+    config.apiType = api;
+    schema.AddMethod(node, "Get", types.Int(), {types.Int()});
+    config.PrepareMembers(schema);
     config.validators[node] = schema.AddMethod(api, "Validate_Node", types.Void(), {node});
-    schema.AddEvent(api, "Node.Get", types.FunctionOf(types.Int(), {node, types.Int()}), "Bind");
+    Check(!schema.FindMethod(api, "Bind"), "Bind declarations need no runtime event");
 
     for (bool stream : {false, true})
     {

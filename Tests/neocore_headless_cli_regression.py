@@ -203,6 +203,53 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
         result = run(*base, *debug, "--file", app)
         require(result.returncode == 0 and "HEADLESS_OK" in result.stdout, "run typed script host: " + result.stdout + result.stderr)
 
+    # 서로 참조하는 타입의 모든 경로를 전개하지 않고 리터럴의 대상과 서명만 확인한다.
+    graph = json.loads(schema.read_text(encoding="utf-8-sig"))
+    types = graph["types"]
+    native = next(t for t in types if t["kind"] == "Native")
+    integer = next(i for i, t in enumerate(types) if t["kind"] == "Int")
+    first = len(types)
+    count = 24
+    for index in range(count):
+        types.append(dict(native, name=f"Node{index}"))
+        owner = first + index
+        graph["members"].append(dict(owner=owner, name="Get", kind="method", event="",
+                                     returnType=integer, parameters=[integer]))
+        for offset, name in ((1, "Next"), (2, "Other")):
+            graph["members"].append(dict(owner=owner, name=name, kind="property",
+                                         type=first + (index + offset) % count, readable=True, writable=False))
+    graph["globals"].append(dict(name="root", type=first))
+    graph_schema = root / "graph.json"
+    graph_schema.write_text(json.dumps(graph), encoding="utf-8")
+    graph_impl = root / "graph_host.nc"
+    graph_app = root / "graph_app.nc"
+    graph_impl.write_text("""
+Node1 NextNode(Node0 self){return Headless.New_Node1();}
+Node3 OtherNode(Node1 self){return Headless.New_Node3();}
+int Get(Node3 self,int x){return x+1;}
+Headless.Bind("root.Next",NextNode);
+Headless.Bind("root.Next.Other.get",OtherNode);
+Headless.Bind("root.Other.Next.Get",Get);
+""", encoding="utf-8")
+    graph_args = ["--host", graph_schema, "--host-impl", graph_impl]
+    graph_app.write_text('print(root.Next.Other.Get(41));', encoding="utf-8")
+    result = run(*graph_args, "--file", graph_app)
+    require(result.returncode == 0 and result.stdout.strip() == "42", "shared graph path: " + result.stderr)
+    start = 'Headless.Bind("root.Next.Other.Get", '
+    _, info = lsp(graph_schema, graph_impl, start, graph_impl, query=("signatureHelp", len(start)))
+    require(info and info["activeParameter"] == 1 and "fn(Node3, int) -> int" in info["signatures"][0]["label"],
+            f"Bind resolves the owner and signature through the graph: {info}")
+    _, items = lsp(graph_schema, graph_impl, "Headless.", graph_impl, query=("completion", len("Headless.")))
+    require(sum(item["label"] == "Bind" for item in items["items"]) == 1, "one compile-time Bind completion")
+    for path, issue in (("root.Next.Other.Get", "already defined"), ("Node3.Get", "already defined"),
+                        ("root.Next.Bad.Get", "unknown host implementation member"),
+                        ("root.Next.Other.Get.extra", "unknown host implementation member"),
+                        ("root." + "Next." * count + "Get", "unknown host implementation member")):
+        graph_impl.write_text('int Get(Node3 self,int x){return x;}Headless.Bind("root.Other.Next.Get",Get);'
+                              f'Headless.Bind("{path}",Get);', encoding="utf-8")
+        result = run(*graph_args, "--check", graph_app)
+        require(result.returncode == 1 and issue in result.stderr, path + ": " + result.stderr)
+
     # 다른 Headless 호출이 전역 조회의 반환 타입을 대신 등록하지 못하도록 Bind만 사용한다.
     bind_only = root / "bind_only.nc"
     bind_only.write_text('''

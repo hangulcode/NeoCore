@@ -362,6 +362,7 @@ private:
     DebuggerImpl* m_debugger = nullptr;                              // 지연 생성
     std::unordered_map<INeoVMWorker*, InstanceHandle> m_workerHandle; // worker→instance (디버거 역참조)
 
+    std::unordered_set<std::string> m_registrationNames; // 등록이 끝나면 중복 검사 표를 반납한다.
     std::deque<RegisteredObject> m_objects;              // FreezeBindings 전 등록
     mutable HandleTable<ProgramRec> m_programs;
     mutable HandleTable<InstanceRec> m_instances;
@@ -408,10 +409,9 @@ RuntimeImpl::~RuntimeImpl()
 bool RuntimeImpl::RegisterObject(const NativeObjectDesc& desc)
 {
     if (m_frozen || !desc.method || desc.name.empty() || desc.name.data() == nullptr) return false;
-    for (const RegisteredObject& existing : m_objects)
-        if (existing.name == desc.name.str()) return false;
     RegisteredObject o;
     o.name = desc.name.str();
+    if (!m_registrationNames.insert(o.name).second) return false;
     o.method = desc.method;
     o.defaultUserData = desc.userData;
     m_objects.push_back(std::move(o));
@@ -421,6 +421,7 @@ bool RuntimeImpl::RegisterObject(const NativeObjectDesc& desc)
 void RuntimeImpl::FreezeBindings()
 {
     m_frozen = true;
+    std::unordered_set<std::string>().swap(m_registrationNames);
 }
 
 static void SetDebugLines(const CompileDesc& desc, NeoCompilerParam& param, std::vector<debug_info>& storage)

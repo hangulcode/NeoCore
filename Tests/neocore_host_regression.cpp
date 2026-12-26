@@ -776,6 +776,44 @@ void CheckObjectUpcasts(NeoCore::Instance& instance, int count)
         "upcast does not bypass the live object resolver", "no longer valid");
 }
 
+// 등록과 런타임 연결 모두 큰 단일 타입을 처리해야 한다. 앞과 끝의 ID를 실제 호출까지 확인한다.
+void CheckLargeHost()
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    const TypeId owner = schema.AddObject("Catalog");
+    const int count = 10000;
+    Check(schema.AddGlobal("catalog", owner), "large host global");
+    for (int i = 0; i < count; ++i)
+        if (schema.AddMethod(owner, "Read" + std::to_string(i), schema.Types().Int(), {}) != HostBindingId(i + 1))
+        {
+            Check(false, "large host method ids: " + schema.LastError());
+            return;
+        }
+    Check(!schema.AddMethod(owner, "Read0", schema.Types().Int(), {}) &&
+        !schema.AddProperty(owner, "Read9999", schema.Types().Int()), "duplicates keep the first and last ids");
+    HostBindings bindings(schema, [](void* context, TypeId, ObjectHandle) { return context; }, &schema);
+    Check(bindings.BindGlobal("catalog", ObjectHandle(1)), "bind large host global");
+    for (const auto& member : schema.Bindings())
+    {
+        const auto id = member.id;
+        if (!bindings.Bind(id, [id](HostCall& call) { call.ReturnInt(id); return true; }))
+        {
+            Check(false, "large host binding");
+            return;
+        }
+    }
+    Error error;
+    auto runtime = Runtime::Create(bindings, error);
+    Check(bool(runtime), "link large host: " + error.message);
+    if (!runtime) return;
+    auto program = runtime->Compile("export int Probe(){return catalog.Read0()*100000+catalog.Read9999();}", error);
+    Check(bool(program), "compile large host: " + error.message);
+    if (!program) return;
+    const auto result = program->Call("Probe");
+    Check(result.ok() && result.value.asInt() == 110000, "large host keeps registration order");
+}
+
 void CheckInheritance(bool debug)
 {
     using namespace NeoCore;
@@ -893,6 +931,7 @@ void CheckRejectedSource(bool debug)
 
 int main()
 {
+    CheckLargeHost();
     for (int mode = 0; mode != 2; ++mode)
     {
         const bool debug = mode != 0;

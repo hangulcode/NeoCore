@@ -3765,6 +3765,39 @@ private:
     std::string ApiFunctionText(const ApiDeclaration& declaration) const
     { return internalPrefix_ + "api_" + std::to_string(declaration.index); }
 
+    // Bind는 선언 시 대상 ID와 콜백 서명을 확정한다. 런타임 이벤트나 네이티브 호출은 만들지 않는다.
+    void CheckHostImplementation(Expr& expression, const Expr& member, const Expr& receiver)
+    {
+        if (&expression != bindingDeclaration_ || !receiver.symbol || !receiver.symbol->hostGlobal ||
+            receiver.symbol->name.text != scriptHost_->apiGlobal)
+            Fail(member.token, "host implementation bindings must be standalone Headless.Bind declarations at file scope");
+        if (expression.children.size() != 3) Fail(member.token, "Headless.Bind requires a member path and a callback");
+        const Expr& name = *expression.children[1];
+        if (name.kind != ExprKind::Literal || name.token.kind != TokenKind::String)
+            Fail(name.token, "host implementation member path must be a string literal");
+        const std::string path = DecodeStringLiteral(name.token);
+        const HostBindingId target = scriptHost_->Resolve(*hostSchema_, path);
+        const TypeId callbackType = scriptHost_->CallbackType(target);
+        if (callbackType == InvalidType) Fail(name.token, "unknown host implementation member: " + path);
+
+        HostBinding declaration;
+        declaration.ownerType = scriptHost_->apiType;
+        declaration.name = "Bind";
+        declaration.returnType = types_.Void();
+        declaration.parameters = {types_.String(), callbackType};
+        declaration.parameterNames = {"eventName", "callback"};
+        CallSignature signature;
+        signature.binding = &declaration;
+        CheckSignatureArguments(expression, signature, member.token);
+        const Expr& callback = *expression.children[2];
+        if (callback.kind != ExprKind::Name || callback.symbol || callback.callName.empty())
+            Fail(callback.token, "a host implementation must be a named function");
+        if (!scriptImplementations_.emplace(target, callback.callName).second)
+            Fail(member.token, "host implementation is already defined: " + path);
+        expression.scriptHostRegistration = true;
+        expression.type = types_.Void();
+    }
+
     void CheckMethod(Expr& expression)
     {
         Expr& member = *expression.children[0];
@@ -3798,10 +3831,12 @@ private:
         if (IsNativeValue(receiver.type))
         {
             const TypeId ownerType = NativeReceiverType(receiver);
-            if (scriptHost_ && hostSchema_->FindGlobal(scriptHost_->apiGlobal) &&
-                ownerType == hostSchema_->FindGlobal(scriptHost_->apiGlobal)->type &&
-                (!implementationSource_ || !implementationSource_(member.token.line)))
-                Fail(member.token, "console host implementation API is only available in the implementation module");
+            if (scriptHost_ && ownerType == scriptHost_->apiType)
+            {
+                if (!implementationSource_ || !implementationSource_(member.token.line))
+                    Fail(member.token, "console host implementation API is only available in the implementation module");
+                if (member.op == "Bind") return CheckHostImplementation(expression, member, receiver);
+            }
             const HostBinding* binding = hostSchema_ ? hostSchema_->FindMethod(ownerType, member.op) : nullptr;
             if (!binding) Fail(member.token, "unknown host method '" + member.op + "'");
             if (!binding->eventName.empty())
@@ -3825,23 +3860,7 @@ private:
                 const Expr& callback = *expression.children[count];
                 if (callback.kind == ExprKind::Literal && callback.op == "null") Fail(callback.token, "a host event callback cannot be null");
             }
-            if (scriptHost_ && member.op == "Bind" && hostSchema_->FindGlobal(scriptHost_->apiGlobal) &&
-                ownerType == hostSchema_->FindGlobal(scriptHost_->apiGlobal)->type)
-            {
-                if (&expression != bindingDeclaration_ || !receiver.symbol || !receiver.symbol->hostGlobal ||
-                    receiver.symbol->name.text != scriptHost_->apiGlobal)
-                    Fail(member.token, "host implementation bindings must be standalone Headless.Bind declarations at file scope");
-                const std::string path = DecodeStringLiteral(expression.children[1]->token);
-                const auto target = scriptHost_->members.find(path);
-                if (target == scriptHost_->members.end()) Fail(member.token, "unknown host implementation member: " + path);
-                const Expr& callback = *expression.children[2];
-                if (callback.kind != ExprKind::Name || callback.symbol || callback.callName.empty())
-                    Fail(callback.token, "a host implementation must be a named function");
-                if (!scriptImplementations_.emplace(target->second, callback.callName).second)
-                    Fail(member.token, "host implementation is already defined: " + path);
-                expression.scriptHostRegistration = true;
-            }
-            if (!expression.scriptHostRegistration) RecordHostUse(expression.token, binding->id);
+            RecordHostUse(expression.token, binding->id);
             expression.hostBinding = binding->id;
             expression.callName = HostCall(binding->id);
             expression.type = binding->returnType;
@@ -5527,7 +5546,7 @@ private:
             return expression.hostProperty && !expression.writeTarget && !expression.assignmentTarget &&
                 !Implemented(expression.hostProperty->getter);
         return expression.kind == ExprKind::Call && expression.hostBinding && !expression.outCall &&
-            !expression.scriptHostRegistration && !Implemented(expression.hostBinding);
+            !Implemented(expression.hostBinding);
     }
 
     // 실패하면 값을 올리지 않는다. 생성자가 던지면 소멸자가 돌지 않기 때문이다.
@@ -7200,16 +7219,25 @@ private:
         default: return InvalidType;
         }
     }
-    const HostBinding* EventBinding(TypeId type, const Expr& member, const Expr& call) const
+    void ResolveEvent(EditorReceiver& receiver, const Expr& member, const Expr& call) const
     {
-        if (!inputs.host || types.Get(type).kind != TypeKind::Native || call.children.size() < 2) return nullptr;
+        if (!inputs.host || types.Get(receiver.type).kind != TypeKind::Native || call.children.size() < 2) return;
         const auto& name = *call.children[1];
-        if (name.kind != ExprKind::Literal || name.token.kind != TokenKind::String) return nullptr;
-        const auto* method = inputs.host->FindMethod(type, member.op);
-        if (!method || method->eventName.empty()) return nullptr;
-        // 컴파일러와 같은 리터럴 해석과 상속 규칙을 쓴다. 잘못된 이스케이프는 진단에 맡긴다.
-        try { return inputs.host->FindEvent(type, member.op, DecodeStringLiteral(name.token)); }
-        catch (const Diagnostic&) { return nullptr; }
+        if (name.kind != ExprKind::Literal || name.token.kind != TokenKind::String) return;
+        // 편집 중인 Bind 경로도 컴파일러와 같은 타입 표를 사용한다. 잘못된 이스케이프는 진단에 맡긴다.
+        try
+        {
+            if (inputs.scriptHost && inputs.scriptHost->apiType == receiver.type && member.op == "Bind")
+            {
+                const auto id = inputs.scriptHost->Resolve(*inputs.host, DecodeStringLiteral(name.token));
+                receiver.bindCallback = inputs.scriptHost->CallbackType(id);
+                return;
+            }
+            const auto* method = inputs.host->FindMethod(receiver.type, member.op);
+            if (method && !method->eventName.empty())
+                receiver.event = inputs.host->FindEvent(receiver.type, member.op, DecodeStringLiteral(name.token));
+        }
+        catch (const Diagnostic&) {}
     }
     void Visit(const Expr& expression)
     {
@@ -7232,7 +7260,7 @@ private:
                         if (!locating)
                         {
                             if (expression.kind == ExprKind::Call)
-                                receiver.event = EventBinding(type, member, expression);
+                                ResolveEvent(receiver, member, expression);
                             Describe(editor.receivers[end], type);
                         }
                     }
@@ -7589,6 +7617,7 @@ struct StaticEditorDocument::State
         const auto bindings = inputs.host ? inputs.host->Bindings().size() : 0;
         const auto globals = inputs.host ? inputs.host->Globals().size() : 0;
         if (environment.revision != inputs.revision || environment.host != inputs.host ||
+            environment.scriptHost != inputs.scriptHost ||
             environment.modules != inputs.modules || environment.predefinedEnums != inputs.predefinedEnums ||
             hostBindings != bindings || hostGlobals != globals)
         {

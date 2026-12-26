@@ -16,29 +16,6 @@ std::string Normalize(std::string path)
 }
 void Require(bool success, const std::string& message)
 { if (!success) throw std::runtime_error(message.empty()?"cannot build console host schema":message); }
-void AddPaths(const NeoCore::HostSchema& schema, const std::vector<NeoCore::HostBinding>& members,
-    NeoCore::TypeId type, const std::string& prefix, std::vector<NeoCore::TypeId> ancestors,
-    std::map<std::string, NeoCore::HostBindingId>& paths)
-{
-    using namespace NeoCore;
-    if (std::find(ancestors.begin(),ancestors.end(),type)!=ancestors.end()) return;
-    ancestors.push_back(type);
-    for (const HostBinding& member:members)
-    {
-        if (member.ownerType!=type) continue;
-        const std::string name=prefix+"."+member.name;
-        if (member.kind==HostBindingKind::Method)
-            paths.emplace(name+(member.eventName.empty()?"":"."+member.eventName),member.id);
-        else
-        {
-            paths.emplace(name+(member.kind==HostBindingKind::Getter?".get":".set"),member.id);
-            const HostProperty* property=schema.FindProperty(type,member.name);
-            if (member.kind==HostBindingKind::Getter && property && !property->setter) paths.emplace(name,member.id);
-            if (member.kind==HostBindingKind::Getter && property && schema.Types().Get(property->type).kind==TypeKind::Native)
-                AddPaths(schema,members,property->type,name,ancestors,paths);
-        }
-    }
-}
 }
 
 NeoCore::ObjectHandle ConsoleHost::NewObject(NeoCore::TypeId type)
@@ -59,7 +36,6 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
     const std::string& resourceRoot, const std::string& outputRoot) : schema_(document.schema), resourceRoot_(resourceRoot)
 {
     using namespace NeoCore;
-    const std::vector<HostBinding> members = schema_.Bindings();
     const std::vector<HostGlobal> globals = schema_.Globals();
     std::vector<TypeId> objects;
     for (const auto& named:schema_.Types().NamedTypes())
@@ -75,22 +51,8 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
         config_.reset(new ScriptHostCompileConfig()); config_->apiGlobal="Headless";
         const std::string allowed=Normalize(implementationSource);
         config_->allowsSource=[allowed](const std::string& source){return Normalize(source)==allowed;};
-        for (const HostBinding& member:members)
-            config_->members.emplace(HostMemberPath(schema_,member),member.id);
-        for (const HostGlobal& global:globals)
-            AddPaths(schema_,members,global.type,global.name,{},config_->members);
-        for (const auto& entry:config_->members)
-        {
-            const std::string& path=entry.first;
-            const HostBinding& member=members[entry.second-1];
-            // 스크립트 함수는 Out 매개변수를 선언할 수 없다. 그런 멤버는 스크립트로 구현할 수 없으므로 Bind 를 만들지 않는다.
-            if (std::find(member.parameterModes.begin(),member.parameterModes.end(),ApiParameterMode::Out)!=member.parameterModes.end()) continue;
-            std::vector<TypeId> parameters(1,member.ownerType);
-            parameters.insert(parameters.end(),member.parameters.begin(),member.parameters.end());
-            const TypeId callback=schema_.Types().FunctionOf(member.returnType,parameters);
-            const HostBindingId bind=schema_.AddEvent(api,path,callback,"Bind"); Require(bind!=0,schema_.LastError());
-            functions[bind]=[](HostCall&){return true;};
-        }
+        config_->apiType = api;
+        config_->PrepareMembers(schema_);
         for (TypeId type:objects)
         {
             const std::string name=schema_.Types().DisplayName(type);
@@ -133,6 +95,9 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
         const HostBindingId lastError=schema_.AddMethod(api,"LastError",schema_.Types().String(),{}); Require(lastError!=0,schema_.LastError());
         functions[lastError]=[this](HostCall& call){call.ReturnString(fileError_);return true;};
     }
+    // 컴파일러와 언어 서버도 보조 API를 추가한 뒤 다시 완성한 멤버 표를 사용한다.
+    std::string error;
+    Require(schema_.Prepare(error), error);
     bindings_.reset(new HostBindings(schema_,&Resolve,this));
     for (const HostGlobal& global:schema_.Globals()) Require(bindings_->BindGlobal(global.name,NewObject(global.type)),bindings_->LastError());
     for (const HostBinding& member:schema_.Bindings())

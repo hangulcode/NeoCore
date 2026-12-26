@@ -1,4 +1,7 @@
 ﻿#include "NeoCoreHostSchema.h"
+#include "NeoCoreScriptHost.h"
+#include <algorithm>
+#include <unordered_set>
 #include "NeoCoreKeywords.h"
 #include "NeoCoreIR.h"
 
@@ -9,6 +12,72 @@
 namespace NeoCore
 {
 
+std::string HostMemberPath(const HostSchema& schema, const HostBinding& binding)
+{
+    std::string path = schema.Types().DisplayName(binding.ownerType) + "." + binding.name;
+    if (binding.kind == HostBindingKind::Getter) path += ".get";
+    else if (binding.kind == HostBindingKind::Setter) path += ".set";
+    else if (!binding.eventName.empty()) path += "." + binding.eventName;
+    return path;
+}
+
+void ScriptHostCompileConfig::PrepareMembers(HostSchema& schema)
+{
+    members.clear();
+    callbacks.assign(schema.Bindings().size(), InvalidType);
+    for (const HostBinding& member : schema.Bindings())
+    {
+        // 스크립트 함수는 out 인자를 선언할 수 없다. 구현 API 자체도 등록 대상이 아니다.
+        if (member.ownerType == apiType ||
+            std::find(member.parameterModes.begin(), member.parameterModes.end(), ApiParameterMode::Out) != member.parameterModes.end())
+            continue;
+        std::vector<TypeId> parameters(1, member.ownerType);
+        parameters.insert(parameters.end(), member.parameters.begin(), member.parameters.end());
+        callbacks[member.id - 1] = schema.Types().FunctionOf(member.returnType, parameters);
+        members.emplace(HostMemberPath(schema, member), member.id);
+    }
+}
+
+HostBindingId ScriptHostCompileConfig::Resolve(const HostSchema& schema, const std::string& path) const
+{
+    // 선언 타입의 표준 이름이 전역 경로와 겹치면 표준 이름이 우선이다.
+    const auto canonical = members.find(path);
+    if (canonical != members.end()) return canonical->second;
+    std::size_t dot = path.find('.');
+    if (dot == std::string::npos) return InvalidHostBinding;
+    const HostGlobal* global = schema.FindGlobal(path.substr(0, dot));
+    if (!global || global->type == apiType) return InvalidHostBinding;
+
+    // 가능한 경로를 펼치지 않고 리터럴에 적힌 부분만 읽는다. 기존과 같이 같은
+    // 타입을 다시 경유하거나 상속 멤버를 파생 타입의 경로로 등록할 수 없다.
+    TypeId owner = global->type;
+    std::unordered_set<TypeId> visited;
+    while (visited.insert(owner).second)
+    {
+        const std::size_t next = path.find('.', dot + 1);
+        const std::string name = path.substr(dot + 1, next - dot - 1);
+        const HostProperty* property = schema.FindProperty(owner, name);
+        if (!property)
+        {
+            // 이벤트 이름 자체에 점이 있을 수 있으므로 메서드 뒤의 나머지를 한 번에 비교한다.
+            const HostBinding* method = next == std::string::npos ? schema.FindMethod(owner, name)
+                : schema.FindEvent(owner, name, path.substr(next + 1));
+            if (!method || method->ownerType != owner || (next == std::string::npos && !method->eventName.empty()) ||
+                CallbackType(method->id) == InvalidType) return InvalidHostBinding;
+            return method->id;
+        }
+        const HostBinding* accessor = schema.FindBinding(property->getter ? property->getter : property->setter);
+        if (!accessor || accessor->ownerType != owner) return InvalidHostBinding;
+        if (next == std::string::npos) return property->setter ? InvalidHostBinding : property->getter;
+        if (path.compare(next, std::string::npos, ".get") == 0) return property->getter;
+        if (property->setter && path.compare(next, std::string::npos, ".set") == 0) return property->setter;
+        if (!property->getter || schema.Types().Get(property->type).kind != TypeKind::Native) return InvalidHostBinding;
+        owner = property->type;
+        dot = next;
+    }
+    return InvalidHostBinding;
+}
+
 bool HostSchema::Fail(const std::string& message) const
 {
     lastError_ = message;
@@ -17,16 +86,36 @@ bool HostSchema::Fail(const std::string& message) const
 
 const HostSchema::Object* HostSchema::FindObject(TypeId type) const
 {
-    for (const Object& object : objects_)
-        if (object.type == type) return &object;
-    return nullptr;
+    const auto it = objectIndices_.find(type);
+    return it == objectIndices_.end() ? nullptr : &objects_[it->second];
 }
 
 HostSchema::Object* HostSchema::FindObject(TypeId type)
 {
-    for (Object& object : objects_)
-        if (object.type == type) return &object;
-    return nullptr;
+    const auto it = objectIndices_.find(type);
+    return it == objectIndices_.end() ? nullptr : &objects_[it->second];
+}
+
+const HostSchema::Lookup* HostSchema::Members(TypeId owner) const
+{
+    if (index_)
+    {
+        const auto it = index_->find(owner);
+        return it == index_->end() ? nullptr : it->second.get();
+    }
+    const Object* object = FindObject(owner);
+    return object ? object->declared.get() : nullptr;
+}
+
+void HostSchema::AppendMethod(const HostBinding& binding)
+{
+    Object& object = *FindObject(binding.ownerType);
+    Lookup& lookup = object.Edit();
+    bindings_.push_back(binding);
+    object.methodIds.push_back(binding.id);
+    lookup.methods.emplace(binding.name, binding.id);
+    if (!binding.eventName.empty())
+        lookup.events.emplace(binding.name + '\0' + binding.eventName, binding.id);
 }
 
 bool HostSchema::IsNameAllowed(const std::string& name) const
@@ -135,6 +224,7 @@ TypeId HostSchema::AddObject(const std::string& name, TypeId base)
         Fail("host object type could not be declared");
         return InvalidType;
     }
+    objectIndices_.emplace(object.type, objects_.size());
     objects_.push_back(object);
     return object.type;
 }
@@ -208,7 +298,7 @@ HostBindingId HostSchema::AddMethod(TypeId owner, const std::string& name, TypeI
     binding.kind = HostBindingKind::Method;
     binding.returnType = result;
     binding.parameters = parameters;
-    bindings_.push_back(binding);
+    AppendMethod(binding);
     return binding.id;
 }
 
@@ -318,7 +408,7 @@ HostBindingId HostSchema::AddEvent(TypeId owner, const std::string& eventName, T
     binding.parameters.push_back(callbackType);
     binding.parameterNames = {"eventName", "callback"};
     binding.eventName = eventName;
-    bindings_.push_back(binding);
+    AppendMethod(binding);
     return binding.id;
 }
 
@@ -360,7 +450,10 @@ bool HostSchema::AddProperty(TypeId owner, const std::string& name, TypeId type,
         property.setter = setter.id;
         bindings_.push_back(setter);
     }
-    FindObject(owner)->properties.push_back(property);
+    const std::size_t i = objectIndices_.at(owner);
+    Object& object = objects_[i];
+    object.Edit().properties.emplace(name, std::make_pair(i, object.properties.size()));
+    object.properties.push_back(property);
     return true;
 }
 
@@ -376,6 +469,7 @@ bool HostSchema::AddGlobal(const std::string& name, TypeId nativeOrNullable)
     HostGlobal global;
     global.name = name;
     global.type = nativeOrNullable;
+    globalIndices_.emplace(name, globals_.size());
     globals_.push_back(global);
     return true;
 }
@@ -390,17 +484,23 @@ bool HostSchema::Prepare(std::string& error)
     {
         const Object& object = objects_[i];
         const TypeId base = types_.NativeBase(object.type);
-        Lookup& lookup = (*index)[object.type];
-        if (base != InvalidType) lookup = index->at(base);
+        // 기반 타입이 없으면 등록 시 만든 표를 그대로 공유한다.
+        if (base == InvalidType)
+        {
+            index->emplace(object.type, object.declared);
+            continue;
+        }
+        auto merged = std::make_shared<Lookup>(*index->at(base));
+        Lookup& lookup = *merged;
         for (std::size_t j = 0; j < object.properties.size(); ++j)
         {
             const auto& name = object.properties[j].name;
             if (lookup.methods.count(name) || !lookup.properties.emplace(name, std::make_pair(i, j)).second)
             { error = "inherited property conflict: " + object.name + "." + name; return false; }
         }
-        for (const auto& b : bindings_)
+        for (HostBindingId id : object.methodIds)
         {
-            if (b.ownerType != object.type || b.kind != HostBindingKind::Method) continue;
+            const HostBinding& b = bindings_[id - 1];
             const auto old = lookup.methods.find(b.name);
             if (lookup.properties.count(b.name) || (old != lookup.methods.end() &&
                 (b.eventName.empty() || FindBinding(old->second)->eventName.empty())))
@@ -409,6 +509,7 @@ bool HostSchema::Prepare(std::string& error)
             if (!b.eventName.empty() && !lookup.events.emplace(b.name + '\0' + b.eventName, b.id).second)
             { error = "inherited event conflict: " + b.eventName; return false; }
         }
+        index->emplace(object.type, merged);
     }
     types_.ShareTypes();
     index_ = index;
@@ -417,67 +518,47 @@ bool HostSchema::Prepare(std::string& error)
 
 const HostBinding* HostSchema::FindMethod(TypeId owner, const std::string& name) const
 {
-    if (index_)
+    while (const Lookup* table = Members(owner))
     {
-        const auto type = index_->find(owner);
-        if (type == index_->end()) return nullptr;
-        const auto& table = type->second.methods;
-        const auto item = table.find(name);
-        return item == table.end() ? nullptr : FindBinding(item->second);
+        const auto it = table->methods.find(name);
+        if (it != table->methods.end()) return FindBinding(it->second);
+        if (index_) break;
+        owner = types_.NativeBase(owner);
     }
-    for (const HostBinding& binding : bindings_)
-        if (binding.ownerType == owner && binding.kind == HostBindingKind::Method && binding.name == name)
-            return &binding;
-    const TypeId base = types_.NativeBase(owner);
-    if (base != InvalidType) return FindMethod(base, name);
     return nullptr;
 }
 
 const HostBinding* HostSchema::FindEvent(TypeId owner, const std::string& registrationMethod,
     const std::string& eventName) const
 {
-    if (index_)
-    {
-        const auto type = index_->find(owner);
-        if (type == index_->end()) return nullptr;
-        const auto& table = type->second.events;
-        const auto item = table.find(registrationMethod + '\0' + eventName);
-        return item == table.end() ? nullptr : FindBinding(item->second);
-    }
     if (eventName.empty()) return nullptr;
-    for (const HostBinding& binding : bindings_)
-        if (binding.ownerType == owner && binding.kind == HostBindingKind::Method &&
-            binding.name == registrationMethod && binding.eventName == eventName)
-            return &binding;
-    const TypeId base = types_.NativeBase(owner);
-    if (base != InvalidType) return FindEvent(base, registrationMethod, eventName);
+    const std::string key = registrationMethod + '\0' + eventName;
+    while (const Lookup* table = Members(owner))
+    {
+        const auto it = table->events.find(key);
+        if (it != table->events.end()) return FindBinding(it->second);
+        if (index_) break;
+        owner = types_.NativeBase(owner);
+    }
     return nullptr;
 }
 
 const HostProperty* HostSchema::FindProperty(TypeId owner, const std::string& name) const
 {
-    if (index_)
+    while (const Lookup* table = Members(owner))
     {
-        const auto type = index_->find(owner);
-        if (type == index_->end()) return nullptr;
-        const auto& table = type->second.properties;
-        const auto item = table.find(name);
-        return item == table.end() ? nullptr : &objects_[item->second.first].properties[item->second.second];
+        const auto it = table->properties.find(name);
+        if (it != table->properties.end()) return &objects_[it->second.first].properties[it->second.second];
+        if (index_) break;
+        owner = types_.NativeBase(owner);
     }
-    const Object* object = FindObject(owner);
-    if (object != nullptr)
-        for (const HostProperty& property : object->properties)
-            if (property.name == name) return &property;
-    const TypeId base = types_.NativeBase(owner);
-    if (base != InvalidType) return FindProperty(base, name);
     return nullptr;
 }
 
 const HostGlobal* HostSchema::FindGlobal(const std::string& name) const
 {
-    for (const HostGlobal& global : globals_)
-        if (global.name == name) return &global;
-    return nullptr;
+    const auto it = globalIndices_.find(name);
+    return it == globalIndices_.end() ? nullptr : &globals_[it->second];
 }
 
 const HostBinding* HostSchema::FindBinding(HostBindingId id) const
@@ -503,22 +584,22 @@ bool HostSchema::Validate(std::string& error) const
         }
         std::set<std::string> names;
         std::map<std::string, std::set<std::string>> eventNames;
-        for (const HostBinding& binding : bindings_)
-            if (binding.ownerType == object.type && binding.kind == HostBindingKind::Method)
+        for (HostBindingId id : object.methodIds)
+        {
+            const HostBinding& binding = bindings_[id - 1];
+            // 같은 등록 메서드의 이벤트만 이름별 서명을 갖는다. 일반 오버로드는 허용하지 않는다.
+            const bool event = !binding.eventName.empty();
+            if ((!event || eventNames.count(binding.name) == 0) && !names.insert(binding.name).second)
             {
-                // 같은 등록 메서드의 이벤트만 이름별 서명을 갖는다. 일반 오버로드는 허용하지 않는다.
-                const bool event = !binding.eventName.empty();
-                if ((!event || eventNames.count(binding.name) == 0) && !names.insert(binding.name).second)
-                {
-                    error = "duplicate host method name";
-                    return Fail(error);
-                }
-                if (event && !eventNames[binding.name].insert(binding.eventName).second)
-                {
-                    error = "duplicate host event name";
-                    return Fail(error);
-                }
+                error = "duplicate host method name";
+                return Fail(error);
             }
+            if (event && !eventNames[binding.name].insert(binding.eventName).second)
+            {
+                error = "duplicate host event name";
+                return Fail(error);
+            }
+        }
         for (const HostProperty& property : object.properties)
         {
             const HostBinding* getter = FindBinding(property.getter);

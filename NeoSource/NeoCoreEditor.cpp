@@ -1,6 +1,7 @@
 ﻿#include "NeoCoreEditor.h"
 #include "NeoCoreApi.h"
 #include "NeoCoreHostSchema.h"
+#include "NeoCoreScriptHost.h"
 #include "NeoCoreModules.h"
 
 namespace NeoCore
@@ -421,7 +422,15 @@ void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, EditorR
         const auto& v = context.receivers.at(end);
         if (!v.methodOwner.empty()) results.Builtins(types, v.methodOwner, id, v.excludedApiFlags);
         if (inputs.host && types.Get(id).kind == TypeKind::Native)
+        {
+            if (inputs.scriptHost && id == inputs.scriptHost->apiType && results.Wants("Bind"))
+            {
+                const TypeId callback = receiver == receivers.end() ? InvalidType : receiver->second.bindCallback;
+                results.Function(owner, "Bind", "void", {"string eventName",
+                    callback == InvalidType ? "callback" : TypeName(types, callback) + " callback"});
+            }
             results.HostMembers(*inputs.host, id, owner, receiver == receivers.end() ? nullptr : receiver->second.event);
+        }
         for (const auto& field : types.Get(id).fields)
             results.Add(Item::Field, field.name, TypeName(types, field.type) + " " + field.name);
         return;

@@ -20,6 +20,44 @@ static void Check(bool value, const char* label)
     }
 }
 
+static void CheckMemberIndex()
+{
+    HostSchema schema;
+    const auto base = schema.AddObject("Base");
+    const auto child = schema.AddObject("Child", base);
+    const auto callback = schema.Types().FunctionOf(schema.Types().Void(), {});
+    const auto first = schema.AddEvent(base, "Hit", callback);
+    const auto second = schema.AddEvent(child, "Enter", callback);
+    Check(first && second && schema.AddProperty(base, "Count", schema.Types().Int()), "declare base members");
+    std::string error;
+    Check(schema.Prepare(error), "prepare original member index");
+    HostSchema copy = schema;
+    const auto added = copy.AddMethod(base, "Read", schema.Types().Int(), {});
+    Check(added && copy.AddProperty(child, "Color", schema.Types().Int()) &&
+        copy.AddEvent(base, "Leave", callback) && copy.AddGlobal("root", child), "extend a prepared schema copy");
+    Check(!copy.AddEvent(child, "Hit", callback) && !copy.AddMethod(child, "Count", schema.Types().Int(), {}) &&
+        !copy.AddProperty(child, "Read", schema.Types().Int()) && !copy.AddGlobal("root", base),
+        "reject duplicate inherited and global names before preparation");
+    for (int pass = 0; pass < 2; ++pass)
+    {
+        if (pass) Check(copy.Prepare(error), "prepare extended copy");
+        const auto* inherited = copy.FindMethod(child, "Read");
+        const auto* event = copy.FindEvent(child, "AddEvent", "Hit");
+        Check(inherited && inherited->id == added && event && event->id == first &&
+            copy.FindEvent(child, "AddEvent", "Enter") && copy.FindEvent(child, "AddEvent", "Leave") &&
+            copy.FindProperty(child, "Count") && copy.FindProperty(child, "Color") && copy.FindGlobal("root"),
+            "lookups agree during registration and after preparation");
+    }
+    Check(schema.IsPrepared() && !schema.FindMethod(child, "Read") && !schema.FindProperty(child, "Color") &&
+        !schema.FindEvent(child, "AddEvent", "Leave") && !schema.FindGlobal("root"), "original index stays isolated");
+    HostSchema conflict;
+    const auto parent = conflict.AddObject("Parent");
+    const auto derived = conflict.AddObject("Derived", parent);
+    Check(conflict.AddMethod(derived, "Get", conflict.Types().Int(), {}) &&
+        conflict.AddProperty(parent, "Get", conflict.Types().Int()) && !conflict.Prepare(error),
+        "late declaration on a base still conflicts with its derived member");
+}
+
 static void CheckInvalidTypes()
 {
     HostSchema schema;
@@ -211,6 +249,7 @@ int main()
         "replacing the mutable registry cannot silently invalidate a compiled contract");
     Check(schema.Validate(error), "mutating a schema copy cannot corrupt the original");
 
+    CheckMemberIndex();
     CheckInvalidTypes();
     CheckNames();
     std::printf("NeoCore host schema: %d checks, %d failures\n", checks, failures);

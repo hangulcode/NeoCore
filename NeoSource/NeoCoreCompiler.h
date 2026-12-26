@@ -74,6 +74,7 @@ struct StaticEditorInputs
     // 같은 포인터가 가리키는 스키마나 모듈 정보를 갱신할 때 증가시킨다.
     std::uint64_t revision = 0;
     const HostSchema* host = nullptr;
+    const ScriptHostCompileConfig* scriptHost = nullptr;
     const ModuleEnumHints* modules = nullptr;
     const std::map<std::string, std::vector<std::string>>* predefinedEnums = nullptr;
 };

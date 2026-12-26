@@ -212,6 +212,16 @@ such as `Services.UserData.SetInt`. A readonly property's path without `.get` is
 an alias for its getter. All objects of an owner type share the implementation;
 the `self` ID distinguishes their individual state.
 
+The console prepares one callback signature per implementable member. It
+indexes each type's properties and methods once, even when several properties
+lead to the same type. The compiler and language server follow only the
+segments in a `Headless.Bind` string literal. For example, if `root.Next.Other`
+and `root.Other.Next` have the same type, both paths to its `Get` method
+select the same binding ID. Registering both is a duplicate. A path cannot
+visit the same type twice. The console never enumerates all possible paths
+or creates runtime events for these declarations. Members with `out`
+parameters still require a native implementation.
+
 For each native type `Node`, the console supplies:
 
 - `Headless.New_Node()` creates a fake object with a fresh ID.

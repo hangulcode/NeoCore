@@ -34,16 +34,16 @@ bool HostBindings::Bind(HostBindingId binding, HostFunction function)
 bool HostBindings::BindGlobal(const std::string& name, ObjectHandle object)
 {
     error_.clear();
-    const auto& globals = schema_.Globals();
-    for (std::size_t i = 0; i < globals.size(); ++i)
+    const HostGlobal* global = schema_.FindGlobal(name);
+    if (!global)
     {
-        if (globals[i].name != name) continue;
-        globals_[i] = object;
-        globalBound_[i] = true;
-        return true;
+        error_ = "unknown host global: " + name;
+        return false;
     }
-    error_ = "unknown host global: " + name;
-    return false;
+    const std::size_t i = static_cast<std::size_t>(global - schema_.Globals().data());
+    globals_[i] = object;
+    globalBound_[i] = true;
+    return true;
 }
 
 bool HostBindings::Validate(std::string& error) const

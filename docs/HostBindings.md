@@ -15,6 +15,17 @@ property types with separate read/write permissions. `HostBindings` adds callabl
 C++ adapters, an object resolver, resolver user data, and initial global IDs.
 The schema contains no live object pointers or executable function addresses.
 
+During registration the schema indexes each object's declared methods, events
+and properties by name. Global names have a separate index. `Prepare` reuses
+these tables for root types and merges inherited entries for derived types.
+Extending a schema copy leaves the original's lookup tables intact. Binding IDs
+follow registration order regardless of the order of the hash tables.
+
+Runtime linking checks duplicate native names in a temporary hash set and
+releases it when registration closes. Compiled calls still use binding IDs.
+The schema file format is unchanged. Rebuild C++ hosts together with the
+library when updating the `HostSchema` headers.
+
 Supported parameter/property types are `int` (int64), `float` (binary64), `bool`,
 `string`, `Vector2`, `Vector3`, `Vector4`, `Quaternion`, registered native object
 types, typed lists/maps/sets/arrays, structs and function values. Strings, collections,

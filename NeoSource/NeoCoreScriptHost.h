@@ -3,6 +3,7 @@
 #include "NeoCoreHostSchema.h"
 #include <functional>
 #include <map>
+#include <unordered_map>
 
 namespace NeoCore
 {
@@ -10,9 +11,19 @@ namespace NeoCore
 struct ScriptHostCompileConfig
 {
     std::string apiGlobal;
-    std::map<std::string, HostBindingId> members;
+    TypeId apiType = InvalidType;
+    // 멤버별 서명은 스키마 확장 전에 한 번 만든다. 별칭은 경로를 따라 같은 ID를 찾는다.
+    void PrepareMembers(HostSchema& schema);
+    HostBindingId Resolve(const HostSchema& schema, const std::string& path) const;
+    TypeId CallbackType(HostBindingId id) const
+    {
+        return id && id <= callbacks.size() ? callbacks[id - 1] : InvalidType;
+    }
     std::map<TypeId, HostBindingId> validators;
     std::function<bool(const std::string&)> allowsSource;
+private:
+    std::unordered_map<std::string, HostBindingId> members;
+    std::vector<TypeId> callbacks;
 };
 
 std::string HostMemberPath(const HostSchema& schema, const HostBinding& binding);

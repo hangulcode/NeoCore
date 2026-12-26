@@ -10,6 +10,7 @@ struct EditorReceiver
 {
     TypeId type = InvalidType;
     const HostBinding* event = nullptr;
+    TypeId bindCallback = InvalidType;
 };
 
 void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, EditorReceiver>& receivers,

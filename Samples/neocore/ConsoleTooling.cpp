@@ -1770,6 +1770,7 @@ public:
             if (valid) inputs.modules = &EnumHints(uri);
             inputs.predefinedEnums = &hostEnums.members;
             inputs.host = host ? &host->Schema() : nullptr;
+            inputs.scriptHost = host ? host->Config().get() : nullptr;
             if (symbolsRequest)
             {
                 std::string result = "[";

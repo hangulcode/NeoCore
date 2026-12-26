@@ -329,6 +329,9 @@ Ordinary registered built-in calls and native host methods, property getters and
 use their checked signatures and ordered operands directly. The image still refers to
 the same registered link names. Calls with output parameters, custom lowering and
 script-implemented host bindings retain their existing calling conventions.
+The [console host](HeadlessHost.md) resolves a literal `Headless.Bind` path
+to a member ID and checks the named function against its precomputed callback
+type during compilation. The declaration adds no runtime event or path lookup.
 A left-associated string concatenation chain is one ordered IR node. Each join finishes
 before the next operand is evaluated; a parenthesized right-hand chain evaluates as a unit.
 

@@ -1,6 +1,5 @@
 ﻿#include "NeoCoreHostSchemaIO.h"
 #include "NeoCoreCompiler.h"
-#include "NeoCoreScriptHost.h"
 #include "NeoCoreTextFile.h"
 #include "NeoJsonVendor.h"
 #include <cstdlib>
@@ -470,13 +469,5 @@ bool HostSchemaDocument::LoadFile(const std::string& path, HostSchemaDocument& o
     if (FromJson(json, output, error, symbols)) return true;
     error = path + ": " + error;
     return false;
-}
-std::string HostMemberPath(const HostSchema& schema, const HostBinding& binding)
-{
-    std::string path = schema.Types().DisplayName(binding.ownerType) + "." + binding.name;
-    if (binding.kind == HostBindingKind::Getter) path += ".get";
-    else if (binding.kind == HostBindingKind::Setter) path += ".set";
-    else if (!binding.eventName.empty()) path += "." + binding.eventName;
-    return path;
 }
 }
