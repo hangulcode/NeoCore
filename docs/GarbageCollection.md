@@ -306,11 +306,12 @@ inspect the necessary values.
    An ordinary call selects up to the largest of 16 roots, 2% of the queue
    and 120% of [estimated arrivals](#6-resumable-graph-traversal), rounding
    up and subject to the remaining traversal allowance.
-   When both groups have candidates, new batches alternate between ordinary
-   containers and native roots (coroutines and asynchronous requests). Each
-   group rotates through its own queues. A pending request or coroutine
-   cannot cut short the selection of ordinary roots. A suspended pass or
-   sweep resumes before a new batch starts.
+   When both groups have candidates, ordinary containers and native roots
+   (coroutines and asynchronous requests) take turns starting a batch.
+   Each group rotates through its own queues. If the native queues empty
+   with both root slots and traversal work left, ordinary roots use the
+   remainder in the same call. A suspended pass or sweep resumes before a
+   new batch starts.
 2. Gray traversal counts incoming edges from the visited graph. It scans an
    object once and counts repeated references individually. For instance,
    two slots pointing at the same child count as two incoming edges.
@@ -364,12 +365,17 @@ mark cleanup, invalidation and native cleanup can scale with the graph.
 During ordinary collection each native root starts a separate synchronous
 pass. Its traversal and sweep count against the work allowance. Another
 native root can start in the same batch only if both work and root slots
-remain. A sliced walk encountering a native child queues it as a root and
+remain. For example, a batch with 16 root slots that finishes its only
+coroutine can select up to 15 ordinary roots with the remaining work. If
+the coroutine uses all the work, ordinary roots wait for the next call.
+The ordinary pass can pause and resume even when it follows a native pass.
+
+A sliced walk encountering a native child queues it as a root and
 treats references from that child as external. Its own pass follows the
 complete reachable graph, including any cycle crossing the boundary.
-Unrelated roots keep their ordinary budget. A large graph reachable from the
-native root can still cost a full synchronous walk. Allocation and
-reallocation of traversal storage can also cost more than ordinary visits.
+A large graph reachable from the native root can still cost a full
+synchronous walk. Allocating or growing traversal storage can also cost
+more than ordinary visits.
 Repeated restarts on a changing graph increase the next traversal allowance.
 Finishing a large pass in one call can still be expensive, even if every
 object is live. If `restarts` keeps climbing while a backlog persists, use
@@ -743,6 +749,10 @@ execution and collect a self-cycle after the task yields. A mixed workload
 creates ten coroutine cycles and ten list/closure cycles per frame for
 500 frames, then drains both queues without forcing collection. A separate
 test drains 32 list cycles and 32 request cycles in four ordinary calls.
+The captured-task regression resumes a coroutine held directly by a closure
+or in a captured list while creating 100 unreachable closure cycles each
+frame. It checks that the cycles do not accumulate after warmup. Request
+tests also cover exhausting either allowance before ordinary work can start.
 
 ## Combined regression and benchmark results
 

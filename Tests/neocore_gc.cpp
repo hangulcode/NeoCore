@@ -1164,19 +1164,106 @@ void MixedRootProgress()
         drained.coroutines == baseline.coroutines && drained.lists == baseline.lists, "drain both queues without force");
 }
 
+// 전역 변수에서 직접 읽은 코루틴은 생존이 확인되므로 캡처를 통해 재개한다.
+// 작은 네이티브 탐색이 매번 일반 후보의 처리 기회를 빼앗으면 약 100프레임이 밀린다.
+void CapturedCoroutineProgress()
+{
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(R"NC(
+        import coroutine;
+        int count = 0;
+        void Task() { while (true) { count += 1; yield; } }
+        fn()->void MakeRunner(bool indirect) {
+            coroutine<fn()->void> task = coroutine.create(Task);
+            if (indirect) {
+                list<coroutine<fn()->void>> held = [task];
+                return fn()->void { coroutine.resume(held[0]); };
+            }
+            return fn()->void { coroutine.resume(task); };
+        }
+        fn()->void runner = null;
+        export void Start(bool indirect) { runner = MakeRunner(indirect); }
+        void MakeCycle(int i) {
+            list<fn()->int> items = [];
+            items.append(fn()->int { return items.len() + i; });
+        }
+        export int Frame() {
+            for (int i in 0,100) MakeCycle(i);
+            runner();
+            return count;
+        }
+    )NC", error);
+    Check(!!program, error.message.c_str());
+    for (bool indirect : {false, true}) {
+        auto instance = program->CreateInstance(error);
+        Check(instance && instance->Call("Start", {NeoCore::Scalar::Bool(indirect)}).ok(), "capture a task");
+        program->CollectGarbage(true);
+        const auto baseline = program->GetObjectStats().closures.Outstanding();
+        for (int frame = 1; frame <= 240; ++frame) {
+            const auto result = instance->Call("Frame");
+            Check(result.ok() && result.value.asInt() == frame, "captured task resumes once per frame");
+            program->CollectGarbage();
+            if (frame >= 160)
+                Check(program->GetObjectStats().closures.Outstanding() <= baseline + 100,
+                    "a captured task must not leave multiple frames of closure cycles waiting");
+        }
+        for (int i = 0; i < 4 && program->GetCollectionStats().HasPendingWork(); ++i) program->CollectGarbage();
+        Check(!program->GetCollectionStats().HasPendingWork() &&
+            program->GetObjectStats().closures.Outstanding() == baseline, "idle calls finish the mixed workload");
+    }
+}
+
+void QueueListCycle(CNeoVM& vm)
+{
+    auto list = List(vm);
+    Check(list._lst->InsertLast(&list), "list self cycle beside requests");
+    vm.Var_Release(&list);
+}
+
+void QueueRequestCycle(CNeoVM& vm)
+{
+    BoundaryValue request(VAR_ASYNC);
+    request._async = vm.AsyncAlloc();
+    ++request._async->_refCount;
+    request._async->_cycleState._mayContainContainerChild = true;
+    vm.Move(&request._async->_LockReferance, &request);
+    vm.Var_Release(&request);
+}
+
+void MixedRootBudgets()
+{
+    for (int requests : {1, 16}) {
+        CNeoVM vm;
+        QueueListCycle(vm);
+        vm.CollectCycles(); // 다음 묶음은 네이티브 후보부터 시작한다.
+        for (int i = 0; i < requests; ++i) QueueRequestCycle(vm);
+        for (int i = 0; i < 17 - requests; ++i) QueueListCycle(vm);
+        const auto before = vm.GetCollectionStats();
+        vm.CollectCycles();
+        const auto after = vm.GetCollectionStats();
+        Check(after.candidates - before.candidates == 16 && after.unreachable - before.unreachable == 16 &&
+            after.pendingCandidates == 1, "native and ordinary passes share one root allowance");
+        vm.CollectCycles();
+        Check(!vm.GetCollectionStats().HasPendingWork(), "finish the last ordinary root");
+    }
+    CNeoVM vm;
+    QueueListCycle(vm);
+    vm.CollectCycles();
+    QueueRequestCycle(vm);
+    QueueListCycle(vm);
+    // 네이티브 탐색 자체는 끝내되, 작업량을 다 썼으면 일반 루트를 꺼내지 않는다.
+    Check(CollectionTestAccess::Step(vm, 1) == 1 && vm.GetCollectionStats().pendingCandidates == 1 &&
+        vm.GetObjectStats().lists.Outstanding() == 1, "exhausted work leaves the ordinary root queued");
+    vm.CollectCycles();
+    Check(!vm.GetCollectionStats().HasPendingWork(), "resume ordinary work next call");
+}
+
 void AsyncRootProgress()
 {
     CNeoVM vm;
     for (int i = 0; i < 32; ++i) {
-        auto list = List(vm);
-        Check(list._lst->InsertLast(&list), "list self cycle beside requests");
-        vm.Var_Release(&list);
-        BoundaryValue request(VAR_ASYNC);
-        request._async = vm.AsyncAlloc();
-        ++request._async->_refCount;
-        request._async->_cycleState._mayContainContainerChild = true;
-        vm.Move(&request._async->_LockReferance, &request);
-        vm.Var_Release(&request);
+        QueueListCycle(vm);
+        QueueRequestCycle(vm);
     }
     // 요청이 대기 중이어도 일반 후보를 충분히 뽑고, 작은 요청 여러 개도 한 번에 회수한다.
     Check(vm.GetCollectionStats().pendingCandidates == 64, "queue lists and requests");
@@ -2165,6 +2252,8 @@ int main()
     SweepLifetime();
     CoroutineCallOwners();
     MixedRootProgress();
+    CapturedCoroutineProgress();
+    MixedRootBudgets();
     AsyncRootProgress();
     NativeIsolation();
     MutatingMapProgress();

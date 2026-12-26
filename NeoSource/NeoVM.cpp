@@ -2543,6 +2543,11 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 					processed += CollectUnreachableCycleCandidates(1, remaining, CycleRoots::Native);
 					work -= std::min(work, SIZE_MAX - remaining);
 				}
+				// 네이티브 후보를 모두 검사한 뒤 두 예산이 남으면 일반 탐색을 시작한다.
+				// 네이티브 순환을 정리하면서 일반 후보도 사라질 수 있어 현재 큐를 다시 본다.
+				const size_t selected = static_cast<size_t>(processed);
+				if (work && selected < budget && _cycleCandidateCount && _pass.phase == CyclePass::Idle)
+					processed += CollectUnreachableCycleCandidates(budget - selected, work, CycleRoots::Ordinary);
 			}
 			else
 			{
