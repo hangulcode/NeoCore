@@ -84,11 +84,16 @@ struct elements. Nested collections remain shared.
 Collections can outlive the program wrapper; captured closures are invalidated
 when their original instance resets or is destroyed.
 
-Discarded values queue native release; Resources.Drain performs release on the
-owning thread and runs automatically before normal instance/value operations.
-The editor guard disposes resources before reload and after PlayMode. Player
-code must dispose long-lived resources or call Resources.DisposeAll on teardown.
-Diagnostics.SetLogSink is process-wide; reload/subsystem hooks detach it.
+Dispose owned values on their creating thread, also inside thread-pool tasks.
+`Resources.Drain()` releases discarded values on that thread and runs
+automatically before normal instance and value operations.
+
+Stop script and host work before calling `Resources.DisposeAll()` at teardown.
+It continues past failures and can reclaim values whose owning thread has exited.
+Values belonging to another live thread stay registered for retry. Cleanup
+rethrows one failure or reports several in an `AggregateException` after the
+pass. The editor reload and runtime reset hooks detach the process-wide
+log sink even if cleanup fails.
 
 Scalar.CopyTo/CopyFrom transfer bounded numeric array slices with exact storage
 width. program.ParseJson(typeName,text)/ToJson(value) use declared field and element

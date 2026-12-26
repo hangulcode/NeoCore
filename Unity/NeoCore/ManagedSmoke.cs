@@ -41,6 +41,43 @@ internal static class ManagedSmoke
         throw new InvalidOperationException("expected rejection with " + message);
     }
 
+    private static void CheckExitedOwner()
+    {
+        long before = Resources.AllocationStat(2);
+        var main = Program.Compile("export int n=1;");
+        var instance = main.CreateInstance();
+        Scalar retained = default(Scalar);
+        Exception failure = null;
+        var owner = new System.Threading.Thread(() =>
+        {
+            try
+            {
+                using (var program = Program.Compile("export list<int> items=[1]; export list<int> MakeList(){return [2];}"))
+                using (var worker = program.CreateInstance())
+                {
+                    worker.Run().RequireCompleted();
+                    retained = worker.ReadGlobal("items");
+                    DropTemporary(worker);
+                }
+            }
+            catch (Exception error) { failure = error; }
+        });
+        owner.Start();
+        owner.Join();
+        if (failure != null) throw failure;
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        Resources.Drain();
+        ExpectInputError<InvalidOperationException>(() => retained.Dispose(), "owning thread");
+        ExpectInputError<InvalidOperationException>(() => { var n = retained.Count; }, "owning thread");
+        Require(Resources.AllocationStat(2) >= before + 2, "ordinary drain leaves foreign handles alone");
+        Resources.DisposeAll();
+        Require(!main.IsAlive && !instance.IsAlive, "cleanup reached resources older than the orphan");
+        Require(Resources.AllocationStat(2) == before, "cleanup released both retained and finalized lists");
+        retained.Dispose();
+        Resources.DisposeAll();
+    }
+
     private static void CheckCompiledText(Program program, string expected)
     {
         using (program)
@@ -577,6 +614,7 @@ internal static class ManagedSmoke
     {
         try
         {
+            CheckExitedOwner();
             string source = File.ReadAllText(args[0]);
             using (var program = NeoCore.Unity.Program.Compile(source, "demo.nc"))
             using (var first = program.CreateInstance())

@@ -139,8 +139,13 @@ together and migrate ABI 6 calls that shared collections to `Retain()`.
 Dropped managed values queue native release from their finalizer.
 Resources.Drain releases only on the creating thread, automatically before normal
 instance/value operations. No VM operation runs on the GC finalizer thread.
-Resources.DisposeAll handles remaining resources during editor reload or player
-teardown. Do not abandon an owning worker thread with queued releases.
+Stop script and host work before calling `Resources.DisposeAll()` at teardown.
+It processes registered resources once in reverse order, including values from
+threads that have exited. Values owned by other live threads stay registered
+for retry. Dispose them on their owning threads, including inside thread-pool
+tasks before returning. A single error is rethrown after the pass and multiple
+failures are reported together in an `AggregateException`. See
+[managed cleanup](../../docs/Unity.md#managed-cleanup).
 
 ## Migration coverage
 

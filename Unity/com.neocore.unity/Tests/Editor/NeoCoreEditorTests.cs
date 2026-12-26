@@ -134,6 +134,77 @@ namespace NeoCore.Tests
             Assert.Throws<ObjectDisposedException>(()=>{var cancelled=borrowed.IsCancellationRequested;});
         }
 
+        [TestCase("NeoCore.Unity.Editor.NeoCoreReloadGuard, NeoCore.Editor", "Cleanup", false)]
+        [TestCase("NeoCore.Unity.Diagnostics, NeoCore.Runtime", "ResetSubsystem", true)]
+        public void CleanupSkipsLiveOwnerAndDetachesLog(string type, string method, bool leaveExtraHandle)
+        {
+            var cleanup = Type.GetType(type, true).GetMethod(method,
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.NonPublic);
+            Assert.IsNotNull(cleanup);
+            var main = CoreProgram.Compile("int n=1;");
+            var instance = main.CreateInstance();
+            Exception failure = null;
+            Scalar extra = default(Scalar);
+            using (var ready = new ManualResetEventSlim())
+            using (var finish = new ManualResetEventSlim())
+            {
+                var owner = new Thread(() =>
+                {
+                    try
+                    {
+                        Scalar value;
+                        using (var program = CoreProgram.Compile("export list<int> items=[7];"))
+                        using (var worker = program.CreateInstance())
+                        {
+                            worker.Run().RequireCompleted();
+                            value = worker.ReadGlobal("items");
+                        }
+                        using (value)
+                        {
+                            if (leaveExtraHandle) extra = value.Retain();
+                            ready.Set();
+                            finish.Wait();
+                            if (value.At(0).AsInt() != 7) throw new InvalidOperationException("lost owner value");
+                        }
+                    }
+                    catch (Exception error) { failure = error; ready.Set(); }
+                });
+                int logs = 0;
+                Diagnostics.SetLogSink(text => ++logs, null);
+                owner.Start();
+                try
+                {
+                    Assert.IsTrue(ready.Wait(15000));
+                    Assert.IsNull(failure);
+                    var newer = CoreProgram.Compile("int n=2;");
+                    var error = Assert.Throws<System.Reflection.TargetInvocationException>(() => cleanup.Invoke(null, null));
+                    if (leaveExtraHandle)
+                    {
+                        Assert.IsInstanceOf<AggregateException>(error.InnerException);
+                        var failures = ((AggregateException)error.InnerException).InnerExceptions;
+                        Assert.AreEqual(2, failures.Count);
+                        foreach (var item in failures) Assert.IsInstanceOf<InvalidOperationException>(item);
+                    }
+                    else Assert.IsInstanceOf<InvalidOperationException>(error.InnerException);
+                    Assert.IsFalse(newer.IsAlive || main.IsAlive || instance.IsAlive);
+                    Assert.Throws(error.InnerException.GetType(), () => CoreResources.DisposeAll());
+                    using (var check = CoreProgram.Compile("print(123);"))
+                    using (var run = check.CreateInstance()) run.Run().RequireCompleted();
+                    Assert.AreEqual(0, logs, "cleanup left the old log callback installed");
+                }
+                finally
+                {
+                    finish.Set();
+                    owner.Join();
+                    Diagnostics.ClearLogSink();
+                }
+                Assert.IsNull(failure);
+            }
+            if (leaveExtraHandle) Assert.Throws<InvalidOperationException>(() => extra.Dispose());
+            CoreResources.DisposeAll();
+            extra.Dispose();
+        }
+
         [Test] public void ReloadCleanupIsIdempotent()
         {
             for(int pass=0;pass<3;++pass)

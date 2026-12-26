@@ -329,10 +329,26 @@ the **same collection**. Replace calls that used `Clone()` for this purpose
 in ABI 6. Use `Clone()` (`NcValueClone`) for an **independent outer collection**.
 Both operations copy structs by value and keep nested collections shared.
 Dispose each returned handle separately. C callers use `NcValueDestroy`.
-Runtime resources are not freed from arbitrary
-GC finalizer threads. The editor reload guard releases tracked resources before
-a domain reload. Do not dispose/reset an executing instance inside its callback;
-the API checks active execution.
+Do not dispose or reset an executing instance inside its callback.
+
+### Managed cleanup
+
+Use and dispose owned values on the thread that created them. The finalizer
+queues abandoned handles. `Resources.Drain()` releases queued handles for the
+calling thread and runs before normal instance and value operations. Inside
+`Task.Run`, use `using` within the same synchronous work item. Completing a task
+can leave its pool thread alive.
+
+Stop all script and host work before calling `Resources.DisposeAll()`. It tries
+each registered resource once in reverse registration order, including queued
+values. Only this teardown pass can release a value after its owning thread
+has exited. A value owned by another live thread remains registered. Dispose
+it on its owner, or retry cleanup after that thread has exited.
+
+Cleanup reports errors after the pass. A single failure keeps its original
+exception. Several failures produce an `AggregateException`. Both the editor
+reload guard and the runtime subsystem reset detach the process-wide log
+sink even when cleanup reports an error.
 
 Callbacks must obey their declared signature. Their argument/return accessors
 are not dynamic coercion APIs. Retained closures cannot migrate to another

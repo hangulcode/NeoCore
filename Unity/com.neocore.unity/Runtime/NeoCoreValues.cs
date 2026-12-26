@@ -2,22 +2,27 @@
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace NeoCore.Unity
 {
     internal sealed class ValueRelease : IDisposable
     {
         internal IntPtr Pointer;
-        internal readonly int ThreadId=System.Threading.Thread.CurrentThread.ManagedThreadId;
+        internal readonly Thread Owner = Thread.CurrentThread;
         internal ValueRelease(IntPtr value)
         {
             Pointer = value;
             Resources.Add(this);
         }
-        public void Dispose()
+        public void Dispose() { Release(false); }
+
+        internal void Release(bool teardown)
         {
             if (Pointer == IntPtr.Zero) return;
-            if(System.Threading.Thread.CurrentThread.ManagedThreadId!=ThreadId)
+            // 작업이 끝나도 풀 스레드는 살아 있을 수 있다. 전체 정리에서만 소유 스레드가
+            // 실제로 종료된 값의 해제를 대신하며 일반 접근과 Dispose는 소유권을 유지한다.
+            if (Thread.CurrentThread != Owner && (!teardown || Owner.IsAlive))
                 throw new InvalidOperationException("NeoCore values must be released on their owning thread");
             Native.NcValueDestroy(Pointer);
             Pointer = IntPtr.Zero;
@@ -31,7 +36,7 @@ namespace NeoCore.Unity
         {
             get
             {
-                if(System.Threading.Thread.CurrentThread.ManagedThreadId!=release.ThreadId)
+                if (Thread.CurrentThread != release.Owner)
                     throw new InvalidOperationException("NeoCore values must be used on their owning thread");
                 Resources.Drain();
                 return release.Pointer;

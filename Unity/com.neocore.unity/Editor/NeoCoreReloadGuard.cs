@@ -14,6 +14,10 @@ namespace NeoCore.Unity.Editor
                 if (change == PlayModeStateChange.EnteredEditMode) Cleanup();
             };
         }
-        private static void Cleanup() { Resources.DisposeAll(); Diagnostics.ClearLogSink(); }
+        private static void Cleanup()
+        {
+            try { Resources.DisposeAll(); }
+            finally { Diagnostics.ClearLogSink(); }
+        }
     }
 }

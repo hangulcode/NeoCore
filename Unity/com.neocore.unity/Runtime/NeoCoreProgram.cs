@@ -1,5 +1,6 @@
 ﻿using System;
 using System.Collections.Generic;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -144,15 +145,19 @@ namespace NeoCore.Unity
         private static readonly List<ValueRelease> deferred=new List<ValueRelease>();
         internal static void Add(IDisposable value) { Drain(); lock(sync) live.Add(value); }
         internal static void Remove(IDisposable value) { lock(sync) live.Remove(value); }
-        internal static void Defer(ValueRelease value) { lock(sync) deferred.Add(value); }
+        internal static void Defer(ValueRelease value)
+        {
+            // 전체 정리 뒤에 실행된 종료자가 이미 해제한 값을 다시 등록하지 않게 한다.
+            lock (sync) { if (value.Pointer != IntPtr.Zero) deferred.Add(value); }
+        }
         public static void Drain()
         {
-            int thread=System.Threading.Thread.CurrentThread.ManagedThreadId;
+            var thread = System.Threading.Thread.CurrentThread;
             List<ValueRelease> pending=null;
             lock(sync)
             {
                 for(int i=deferred.Count-1;i>=0;--i)
-                    if(deferred[i].ThreadId==thread)
+                    if (deferred[i].Owner == thread)
                     {
                         if(pending==null) pending=new List<ValueRelease>();
                         pending.Add(deferred[i]); deferred.RemoveAt(i);
@@ -162,14 +167,29 @@ namespace NeoCore.Unity
         }
         public static void DisposeAll()
         {
-            Drain();
-            while(true)
+            // 종료자가 대기열에 넣은 값도 live에 있다. 시작 시점의 항목을 역순으로 한 번씩만
+            // 처리한다. 실패한 항목은 재시도할 수 있게 남기고 네이티브 호출 중에는 잠그지 않는다.
+            IDisposable[] snapshot;
+            lock (sync) snapshot = live.ToArray();
+            List<Exception> errors = null;
+            for (int i = snapshot.Length - 1; i >= 0; --i)
             {
-                IDisposable value;
-                lock(sync) { if(live.Count==0) break; value=live[live.Count-1]; }
-                value.Dispose();
+                try
+                {
+                    var value = snapshot[i] as ValueRelease;
+                    if (value != null) value.Release(teardown: true);
+                    else snapshot[i].Dispose();
+                }
+                catch (Exception error)
+                {
+                    if (errors == null) errors = new List<Exception>();
+                    errors.Add(error);
+                }
             }
-            Drain();
+            lock (sync) deferred.RemoveAll(value => value.Pointer == IntPtr.Zero);
+            if (errors == null) return;
+            if (errors.Count == 1) ExceptionDispatchInfo.Capture(errors[0]).Throw();
+            throw new AggregateException("NeoCore resource cleanup failed", errors);
         }
         public static long AllocationStat(int index)
         { if(index<0 || index>12) throw new ArgumentOutOfRangeException(nameof(index)); Drain(); return Native.NcAllocationStat(index); }
