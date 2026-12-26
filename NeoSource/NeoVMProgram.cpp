@@ -1,4 +1,5 @@
 ﻿#include <set>
+#include <cstdio>
 #include <cstdlib>
 #include <limits.h>
 
@@ -541,7 +542,19 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
 	}
 	if (header._dwNeoVersion != NEO_VER)
 	{
-		SetLoadError(err, "NeoScript image version mismatch");
+		// 버전은 상위 바이트부터 네 자리 문자다. 잘못된 헤더의 제어 문자는 출력하지 않는다.
+		char actual[5] = {}, expected[5] = {};
+		for (int i = 0; i < 4; ++i)
+		{
+			const int shift = (3 - i) * 8;
+			const unsigned digit = (header._dwNeoVersion >> shift) & 0xff;
+			actual[i] = digit >= '0' && digit <= '9' ? static_cast<char>(digit) : '?';
+			expected[i] = static_cast<char>((NEO_VER >> shift) & 0xff);
+		}
+		char message[128];
+		std::snprintf(message, sizeof(message),
+			"NeoCore image version mismatch (bytecode %s, expected %s). Recompile the script.", actual, expected);
+		SetLoadError(err, message);
 		return false;
 	}
 

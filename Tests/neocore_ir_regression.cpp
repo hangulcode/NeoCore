@@ -1217,7 +1217,8 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
             std::memcpy(oldImage.data(), &header, sizeof(header));
             Error error;
             ProgramHandle rejected = runtime.LoadProgram(oldImage, &error);
-            Check(!rejected && error.message.find("image version mismatch") != std::string::npos,
+            Check(!rejected && error.message.find(std::string("bytecode ") + version +
+                ", expected 0186). Recompile the script.") != std::string::npos,
                 std::string(version) + " capture image rejected by header version: " + error.message);
             if (rejected) runtime.DestroyProgram(rejected);
         }

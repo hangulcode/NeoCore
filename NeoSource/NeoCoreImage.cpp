@@ -604,7 +604,10 @@ bool Read(const std::uint8_t* bytes, std::size_t length, const HostSchema* schem
         reader.Need(sizeof(Magic));
         if (std::memcmp(image.data(), Magic, sizeof(Magic)) != 0) throw std::runtime_error("not a NeoCore program image");
         reader.position = sizeof(Magic);
-        if (reader.U32() != Version) throw std::runtime_error("NeoCore image version mismatch");
+        const auto version = reader.U32();
+        if (version != Version)
+            throw std::runtime_error("NeoCore image version mismatch (container " + std::to_string(version) +
+                ", expected " + std::to_string(Version) + "). Recompile the script.");
         const std::uint32_t payloadSize = reader.U32();
         const std::uint64_t digest = reader.U64();
         if (payloadSize != reader.Remaining()) throw std::runtime_error("invalid NeoCore image payload length");

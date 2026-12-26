@@ -443,7 +443,8 @@ void MalformedImages()
     {
         std::vector<std::uint8_t> previous = image;
         previous[8] = static_cast<std::uint8_t>(version);
-        Require(!NeoCore::Program::LoadImage(previous, error) && error.message.find("NeoCore image version mismatch") != std::string::npos,
+        Require(!NeoCore::Program::LoadImage(previous, error) && error.message.find("container " + std::to_string(version) +
+            ", expected 7). Recompile the script.") != std::string::npos,
             "old container rejected: " + error.message);
     }
     std::vector<std::uint8_t> appended = image;
