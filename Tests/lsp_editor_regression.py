@@ -995,13 +995,21 @@ def check_watched_imports(client, root):
     original = 'public string Get(int id){return "ok";}'
     changed = 'public list<int> Get(int id, int count){return [id];}'
 
+    # 자동완성 응답을 기다리는 동안 먼저 도착한 진단도 이번 변경의 결과다.
+    since = len(client.history)
+
     def notify(kind, file=library):
+        nonlocal since
+        since = len(client.history)
         client.raw({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles",
                     "params": {"changes": [{"uri": file.as_uri(), "type": kind}]}})
 
+    def published(message):
+        return message.get("method") == "textDocument/publishDiagnostics" and message["params"]["uri"] == uri
+
     def diagnostics():
-        msg = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics"
-                          and m["params"]["uri"] == uri)["params"]
+        received = next((m for m in reversed(client.history[since:]) if published(m)), None)
+        msg = (received or client.wait(published))["params"]
         assert msg["version"] == 1, msg
         return [d["message"] for d in msg["diagnostics"]]
 
@@ -1013,6 +1021,8 @@ def check_watched_imports(client, root):
     assert any("module not found" in e for e in diagnostics())
     library.write_text(original, encoding="utf8")
     notify(1)
+    # 서버가 진단을 먼저 보낸 순서도 시간 지연에 의존하지 않고 검사한다.
+    client.wait(published)
     assert "trim" in members()
     assert not diagnostics()
     library.write_text(changed, encoding="utf8")
@@ -1035,6 +1045,7 @@ def check_watched_imports(client, root):
     notify(1)
     assert "trim" in members()
     assert not diagnostics()
+    since = len(client.history)
     client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose",
                 "params": {"textDocument": {"uri": library.as_uri()}}})
     assert "append" in members()
@@ -1053,13 +1064,13 @@ def check_watched_imports(client, root):
     other = (folder / "other.nc").as_uri()
     open_source(client, other, "int ok=1;")
     client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == other)
-    begin = len(client.history)
+    since = len(client.history)
     library.write_text(original, encoding="utf8")
     client.raw({"jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": {
         "changes": [{"uri": library.as_uri(), "type": kind} for kind in (3, 1, 2)]}})
     assert not diagnostics()
     assert "trim" in members()
-    targets = [m["params"]["uri"] for m in client.history[begin:] if m.get("method") == "textDocument/publishDiagnostics"]
+    targets = [m["params"]["uri"] for m in client.history[since:] if m.get("method") == "textDocument/publishDiagnostics"]
     assert targets == [uri], targets
 
     # 직접 가져오지 않은 파일이 바뀌어도 해당 경로를 거친 루트만 다시 검사한다.
