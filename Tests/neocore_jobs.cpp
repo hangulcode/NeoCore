@@ -607,6 +607,39 @@ export int Close() { p.close(); p.close(); return p.pending(); }
         "worker allocations remained after close");
 }
 
+// 한 파일의 65536번째 줄에 있는 람다는 정확한 줄 번호 없이도 워커 이미지에서 실행된다.
+void TestLateWorkerLambda()
+{
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+        if (name != "worker") return false;
+        out.sourceName = "worker.nc";
+        out.source = std::string(65533, '\n') +
+            "export void Best(array<float> data, array<float> f, array<int> i){\n"
+            "    list<int> all = [1, 2];\n"
+            "    all.sort(fn(int x, int y)->bool {return x > y;});\n"
+            "    i.resize(1); i[0] = all[0];\n"
+            "}\n";
+        return true;
+    };
+    Error error;
+    auto program = Program::Compile(R"(
+import jobs;
+export string Probe() {
+    JobPool pool = jobs.open("worker", 1);
+    list<array<float>> inputs = [array<float>(1)];
+    list<JobResult> results = pool.run("Best", inputs);
+    pool.close();
+    if (!results[0].ok) return results[0].error;
+    return results[0].ints[0] == 2 ? "ok" : "wrong sort order";
+}
+)", error, "main.nc", false, options);
+    Check(bool(program), "compile late lambda job: " + error.message);
+    const Result result = program->Call("Probe");
+    Check(result.ok(), "run late lambda job: " + result.error.message);
+    Check(result.value.asString() == "ok", "worker lambda on line 65536: " + result.value.asString());
+}
+
 // 이미지의 진입 코드는 생성할 때 확정된다. 워커와 그 의존 모듈은 jobs.open에서
 // 별도로 컴파일하므로 LoadImage에 전달한 정의를 사용한다.
 void TestImageJobDefinitions()
@@ -767,7 +800,7 @@ export void Work(array<float> a, array<float> f, array<int> i) {
 }
 int main()
 {
-    try { TestImageJobDefinitions(); TestWorkerTable(); TestWorkerCollection(); Test(); }
+    try { TestLateWorkerLambda(); TestImageJobDefinitions(); TestWorkerTable(); TestWorkerCollection(); Test(); }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
     std::puts("parallel jobs passed");
     return 0;

@@ -587,8 +587,14 @@ A regular image retains the source file list for `GetSourceFiles` and the module
 name mappings used by diagnostics and profiling. Debug images keep variable
 symbols, helper mappings and file-relative line numbers. Each debug scope
 stores its variable name so declarations can share a slot across disjoint
-lifetimes. Line 65,535 denotes an unknown line. Both modes translate compile
-errors and warnings before releasing the column mappings.
+lifetimes. Both modes translate compile errors and warnings before releasing
+the column mappings.
+
+Each instruction's debug location uses a 16-bit file ID and a 16-bit line
+within that file. Line 65,535 denotes an unknown line. Lambdas and host
+property writes still work when the combined source exceeds 65,535 lines.
+The image maps them through the source table for all modules so that
+diagnostics report the line within the original file.
 
 If recording a local variable's debug scope runs out of memory, `Compile`
 and `CompileImage` discard the incomplete compilation. The compiler reports

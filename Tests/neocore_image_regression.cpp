@@ -237,6 +237,52 @@ struct Host
     }
 };
 
+// 생성 코드의 원본 위치는 모듈 전체의 줄 표를 가리킨다. 파일별 디버그 줄은 여전히 16비트다.
+void LargeSourceMappings()
+{
+    using namespace NeoCore;
+    CompileOptions options;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& module, Error&) {
+        if (name != "first" && name != "second") return false;
+        module.sourceName = name + ".nc";
+        module.source = std::string(33000, '\n') + "public int Value(){return 21;}\n";
+        return true;
+    };
+    const std::string source =
+        "import first;\n"
+        "import second;\n"
+        "export int Step(int n){\n"
+        "    Host.Value = first.Value() + second.Value();\n"
+        "    fn(int)->int divide = fn(int x)->int {\n"
+        "        return Host.Value / x;\n"
+        "    };\n"
+        "    return divide(n);\n"
+        "}\n";
+    Host host(0);
+    Error error;
+    std::vector<std::uint8_t> image;
+    const bool compiled = Program::CompileImage(source, *host.bindings, image, error, "main.nc", true, options);
+    Require(compiled, "compile helpers after merged line 65535: " + error.message);
+    auto program = Program::LoadImage(image, *host.bindings, error);
+    Require(bool(program), "load helpers after merged line 65535: " + error.message);
+    Int(program->Call("Step", {Scalar::Int(2)}), 21, "loaded host write and lambda");
+    const Result failure = program->Call("Step", {Scalar::Int(0)});
+    Require(!failure.ok() && failure.error.sourceName == "main.nc" && failure.error.line == 6,
+        "loaded lambda keeps the file-relative line: " + failure.error.message);
+    Require(program->SetHostObject("Host", ObjectHandle(99), error), "invalidate image host");
+    const Result write = program->Call("Step", {Scalar::Int(1)});
+    Require(!write.ok() && write.error.sourceName == "main.nc" && write.error.line == 4,
+        "loaded write keeps the file-relative line: " + write.error.message);
+
+    Image::Data data;
+    Require(Image::Read(image, &host.schema, data, error), "read large helper mappings");
+    auto& mappings = data.checked.hostWriteSourceLines;
+    Require(!mappings.empty() && data.bundle.lines.size() > 65535, "large merged source table");
+    mappings.front().second = static_cast<int>(data.bundle.lines.size()) + 1;
+    Require(!Image::Write(data, &host.schema, image, error) && error.message == "invalid NeoCore source position",
+        "reject helper position past the merged source table on write");
+}
+
 void HostRoundTrip(bool debug)
 {
     NeoCore::Error error;
@@ -510,6 +556,7 @@ int main()
     try
     {
         for (bool debug : {false, true}) { StreamedBodies(debug); GlobalMetadata(debug); RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
+        LargeSourceMappings();
         IncompleteHostStruct();
         MalformedImages();
         std::printf("NeoCore image regression passed: %d checks\n", checks);

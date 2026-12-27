@@ -413,10 +413,16 @@ versions even when their backend bytecode matches. Ordinary images keep the
 source file list and module names. Debug images also keep variable symbols,
 scope names, helper mappings and file-relative lines. Lines 1 through 65,534
 are representable in each source file. Later code compiles with a warning
-and reports its file with an unknown line. Debug mappings attribute shared
-helper failures to the user callsite. Enum type entries store member names
-and signed 64-bit codes. The five generic `NOP_TABLE_*` arithmetic-write
-instructions, their handlers and
+and reports its file with an unknown line.
+
+The image stores original positions for lambda bodies and host writes as
+32-bit indices into the combined source line table. The writer and reader
+check each nonzero index against that table, counting from 1. Zero marks a
+shared helper whose errors use the caller's location. The 16-bit limit on
+debug line numbers applies within each source file.
+
+Enum type entries store member names and signed 64-bit codes. The five
+generic `NOP_TABLE_*` arithmetic-write instructions, their handlers and
 unused table-update helpers have been removed. Compound writes to collection elements
 emit a read, arithmetic operation and ordinary write. Vector component writes use the typed vector operation and store the updated
 vector back into its owner. Vector compound RHS values round to float32 on storage, not before arithmetic.

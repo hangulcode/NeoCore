@@ -105,10 +105,10 @@ struct Reader
         if (value > 1) throw std::runtime_error("invalid NeoCore image flag");
         return value != 0;
     }
-    int Positive()
+    int SourcePosition(std::uint32_t minimum)
     {
         const std::uint32_t value = U32();
-        if (!value || value > static_cast<std::uint32_t>((std::numeric_limits<int>::max)()))
+        if (value < minimum || value > static_cast<std::uint32_t>((std::numeric_limits<int>::max)()))
             throw std::runtime_error("invalid NeoCore source position");
         return static_cast<int>(value);
     }
@@ -406,6 +406,15 @@ std::vector<std::uint8_t> SchemaDescription(const HostSchema* schema)
     return writer.bytes;
 }
 
+// 원본 위치는 파일별 16비트 디버그 줄이 아니라 합친 소스의 줄 표를 가리킨다.
+// 공통 도우미는 0으로 표시하고, 생성된 코드 자체는 줄 표 뒤에 올 수 있다.
+void ValidateSourceMappings(const StaticCompileResult& checked, std::size_t sourceCount)
+{
+    for (const auto& line : checked.hostWriteSourceLines)
+        if (line.first <= 0 || line.second < 0 || static_cast<std::size_t>(line.second) > sourceCount)
+            throw std::runtime_error("invalid NeoCore source position");
+}
+
 void WriteMetadata(Writer& writer, const Data& data)
 {
     writer.Text(data.sourceName);
@@ -437,6 +446,7 @@ void WriteMetadata(Writer& writer, const Data& data)
             writer.U32(symbol.type);
             writer.U32(symbol.boxed ? 1 : 0);
         }
+        ValidateSourceMappings(data.checked, data.bundle.lines.size());
         writer.Count(data.checked.hostWriteSourceLines.size());
         for (const auto& line : data.checked.hostWriteSourceLines)
         {
@@ -511,18 +521,17 @@ void ReadMetadata(Reader& reader, Data& data)
         const std::uint32_t remaps = reader.Count(8);
         for (std::uint32_t i = 0; i < remaps; ++i)
         {
-            const int generated = reader.Positive();
-            const std::uint32_t original = reader.U32();
-            if (original > (std::numeric_limits<std::uint16_t>::max)())
-                throw std::runtime_error("invalid NeoCore source position");
-            data.checked.hostWriteSourceLines.push_back(std::make_pair(generated, static_cast<int>(original)));
+            const int generated = reader.SourcePosition(1);
+            const int original = reader.SourcePosition(0);
+            data.checked.hostWriteSourceLines.emplace_back(generated, original);
         }
         const std::uint32_t lines = reader.Count(8);
+        ValidateSourceMappings(data.checked, lines);
         for (std::uint32_t i = 0; i < lines; ++i)
         {
             ModuleSourceLine line;
             const std::string name = reader.Text();
-            line.line = reader.Positive();
+            line.line = reader.SourcePosition(1);
             // 같은 파일의 이어진 줄은 이름을 나눠 가진다.
             if (!data.bundle.lines.empty() && data.bundle.lines.back().sourceName == name)
                 line.sourceName = data.bundle.lines.back().sourceName;
