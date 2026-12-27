@@ -1221,7 +1221,7 @@ Result Instance::WriteGlobal(const std::string& name, const Scalar& value)
             return Failure("global value requires " + impl_->checked.types.DisplayName(global->type),impl_->sourceName);
         if(value.bound_ && (value.bound_->lifetime.get() != impl_->module.get() ||
             !NeoCoreBackend::CanPassValue(*impl_->runtime,impl_->instance,value.bound_->value)))
-            return Failure("global value belongs to another program or contains an unavailable closure",impl_->sourceName);
+            return Failure("global value belongs to another program or contains an unavailable closure, coroutine or AsyncRequest",impl_->sourceName);
         const auto stored=BoundaryAccess::Copy(*impl_->runtime,impl_->checked.types,global->type,impl_->module,value);
         const bool written = global->boxed ? NeoCoreBackend::ValueSet(NeoCoreBackend::ReadGlobal(*impl_->runtime,impl_->instance,name,impl_->module),0,stored)
             : NeoCoreBackend::WriteGlobal(*impl_->runtime,impl_->instance,name,stored);
@@ -1303,7 +1303,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     {
         if(arguments[i].bound_ && (arguments[i].bound_->lifetime.get()!=impl_->module.get() ||
             !NeoCoreBackend::CanPassValue(*impl_->runtime,impl_->instance,arguments[i].bound_->value)))
-            return Failure("argument belongs to another program or contains an unavailable closure",impl_->sourceName);
+            return Failure("argument belongs to another program or contains an unavailable closure, coroutine or AsyncRequest",impl_->sourceName);
         if (!BoundaryAccess::Accepts(types,signature->parameterTypes[i],arguments[i]) ||
             arguments[i].kind() == Scalar::Kind::Void)
         {

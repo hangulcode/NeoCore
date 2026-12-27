@@ -1952,6 +1952,13 @@ struct neo_libs
 		return true;
 	}
 
+	static bool CheckRequestOwner(CNeoVMWorker* worker, ValueRef request)
+	{
+		assert(request.GetType() == VAR_ASYNC);
+		if (request->_async->_ownerWorkerId == worker->GetWorkerID()) return true;
+		worker->SetError("AsyncRequest belongs to another instance or was created before reset");
+		return false;
+	}
 	static bool async_get(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		if (pN->IsNativeScriptCallActive())
@@ -1960,7 +1967,7 @@ struct neo_libs
 			return false;
 		}
 		assert(args == 3);
-		assert(pVar.GetType() == VAR_ASYNC);
+		if (!CheckRequestOwner(pN, pVar)) return false;
 		AsyncInfo* pAsync = pVar->_async;
 		if(pAsync->_state != ASYNC_READY) return false;
 
@@ -1995,7 +2002,7 @@ struct neo_libs
 			return false;
 		}
 		assert(args == 4);
-		assert(pVar.GetType() == VAR_ASYNC);
+		if (!CheckRequestOwner(pN, pVar)) return false;
 		AsyncInfo* pAsync = pVar->_async;
 		if (pAsync->_state != ASYNC_READY) return false;
 
@@ -2031,7 +2038,7 @@ struct neo_libs
 	static bool async_add_header(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 2);
-		assert(pVar.GetType() == VAR_ASYNC);
+		if (!CheckRequestOwner(pN, pVar)) return false;
 		AsyncInfo* pAsync = pVar->_async;
 		if (pAsync->_state != ASYNC_READY) return false;
 
@@ -2067,7 +2074,7 @@ struct neo_libs
 			return false;
 		}
 		assert(args == 0);
-		assert(pVar.GetType() == VAR_ASYNC);
+		if (!CheckRequestOwner(pN, pVar)) return false;
 		AsyncInfo* pAsync = pVar->_async;
 		if (pAsync->_state == ASYNC_READY)
 		{
@@ -2080,7 +2087,7 @@ struct neo_libs
 	static bool async_status_code(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 0);
-		assert(pVar.GetType() == VAR_ASYNC);
+		if (!CheckRequestOwner(pN, pVar)) return false;
 		const AsyncInfo* request = pVar->_async;
 		// PublishHttp가 완료 상태를 공개한 뒤에만 전송 스레드가 기록한 코드를 읽는다.
 		// wait()가 기한을 넘겨도 아직 전송 중일 수 있다. 조회는 기다리거나 콜백을 실행하지 않는다.
@@ -2090,7 +2097,7 @@ struct neo_libs
 	static bool async_close(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(args == 0);
-		assert(pVar.GetType() == VAR_ASYNC);
+		if (!CheckRequestOwner(pN, pVar)) return false;
 		pN->ReturnValue();
 		return true;
 	}
@@ -2318,6 +2325,7 @@ struct neo_libs
 
 		CNeoVM* pVM = pN->GetVM();
 		CoroutineInfo* pCI = pVM->CoroutineAlloc();
+		pCI->_ownerWorkerId = pN->GetWorkerID();
 		pCI->_refCount = 0;
 		pCI->_fun_index = (v.GetType() == VAR_FUN) ? v.FunctionIndex() : v->_closure->_funIndex;
 		pN->Move(&pCI->_function, v);
@@ -2325,6 +2333,14 @@ struct neo_libs
 
 		pN->ReturnValue(pCI);
 		return true;
+	}
+	static bool CheckCoroutine(CNeoVMWorker* worker, ValueRef task, const char* method)
+	{
+		assert(task.GetType() == VAR_COROUTINE || task.GetType() == VAR_NONE);
+		if (task.GetType() == VAR_NONE) return worker->NullArgumentError(method, "task");
+		if (task->_cor->_ownerWorkerId == worker->GetWorkerID()) return true;
+		worker->SetError("coroutine belongs to another instance or was created before reset");
+		return false;
 	}
 	static bool coroutine_resume(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
@@ -2336,8 +2352,7 @@ struct neo_libs
 		assert(args >= 1);
 
 		ValueRef v = pN->GetStack(1);
-		assert(v.GetType() == VAR_COROUTINE || v.GetType() == VAR_NONE);
-		if (v.GetType() == VAR_NONE) return pN->NullArgumentError("coroutine.resume", "task");
+		if (!CheckCoroutine(pN, v, "coroutine.resume")) return false;
 
 		CoroutineInfo* pCI = v->_cor;
 		if (pCI->_state != COROUTINE_STATE_SUSPENDED)
@@ -2364,8 +2379,7 @@ struct neo_libs
 		assert(args == 1);
 
 		ValueRef v = pN->GetStack(1);
-		assert(v.GetType() == VAR_COROUTINE || v.GetType() == VAR_NONE);
-		if (v.GetType() == VAR_NONE) return pN->NullArgumentError("coroutine.status", "task");
+		if (!CheckCoroutine(pN, v, "coroutine.status")) return false;
 
 		CNeoVM* pVM = pN->GetVM();
 		switch (v->_cor->_state)
@@ -2402,8 +2416,7 @@ struct neo_libs
 		if(args == 1)
 		{
 			ValueRef v = pN->GetStack(1);
-			assert(v.GetType() == VAR_COROUTINE || v.GetType() == VAR_NONE);
-			if (v.GetType() == VAR_NONE) return pN->NullArgumentError("coroutine.close", "task");
+			if (!CheckCoroutine(pN, v, "coroutine.close")) return false;
 			pCI = v->_cor;
 			if(pCI->_state == COROUTINE_STATE_DEAD)
 			{
@@ -2445,6 +2458,7 @@ struct neo_libs
 		assert(args == 0);
 
 		AsyncInfo* p = pN->GetVM()->AsyncAlloc();
+		p->_ownerWorkerId = pN->GetWorkerID();
 		pN->ReturnValue(p);
 		return true;
 	}	

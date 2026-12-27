@@ -542,7 +542,7 @@ NEOS_NOINLINE bool handle_YIELD(const SVMOperation& OP) {
 }
 
 NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
-    if (m_pCur == nullptr || m_pCur->m_sAsyncResumeCodePtrs.empty())
+    if (!_asyncCompletions || m_pCur == nullptr || m_pCur->m_sAsyncResumeCodePtrs.empty())
     {
         SetError(RTE_ASYNC_RESUME_STATE);
         return false;

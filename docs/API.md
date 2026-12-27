@@ -602,6 +602,10 @@ the core contains no HTTP implementation. The native console optionally links
 libcurl for HTTPS, and the managed host can install its HTTP transport.
 See [HTTP sample coverage](SampleMigration.md#http-and-https).
 
+Only the instance that created the request can call its methods, even before
+submission. After a reset, create a new request. Using a request from another
+instance or from before a reset raises a runtime error before any callbacks run.
+
 Call `add_header(name, value)` before `get` or `post`. The name must be a
 nonempty ASCII [HTTP token](https://www.rfc-editor.org/rfc/rfc9110.html#section-5.6.2).
 Spaces and colons are invalid in names. A value may be empty and may contain
@@ -709,6 +713,10 @@ The outer batch and wait result survive these interruptions.
 After `import coroutine;`, `coroutine.create(entry)` creates a suspended task
 whose type records the entry signature. Supply the checked entry arguments on
 each `coroutine.resume(task, ...)` call. Only the initial start consumes them.
+A task belongs to the instance that called `coroutine.create`. Calling
+`resume`, `status` or `close` on that task from another instance or after
+a reset raises a runtime error and leaves the task unchanged.
+
 A `yield;` returns control to the resumer. `coroutine.status(task)` returns
 `"suspended"` before the first resume and after a yield, `"running"` for
 the current task, and `"dead"` after completion or closure. While A waits

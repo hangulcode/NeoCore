@@ -322,6 +322,12 @@ reference. No slot address is saved across a stack move or suspension.
 Cancellation and error unwinding release all such references after clearing
 the frames. A host suspension keeps those references across garbage collection.
 
+Each script coroutine and HTTP request records the ID of its creating worker.
+Reset replaces the worker even though the public instance ID stays the same.
+A suspended HTTP callback stores a position in that worker's completion queue.
+The VM checks ownership before switching stacks so resuming a task cannot
+consume callbacks from another queue.
+
 Async dispatch enters one `void(bool,string)` callback frame before assigning
 the response string to its owned argument slot. Returning from the callback
 resumes dispatch at the same stack depth. A suspended HTTP wait borrows the

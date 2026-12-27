@@ -150,8 +150,9 @@ runtime-wide resolver context returned by `UserData()`.
 Retain an instance ID for delayed events and resolve it with `Runtime::FindInstance`
 at delivery time. A destroyed caller is not a valid event target. Keep the public
 runtime wrapper available for this lookup; the returned instance pointer is borrowed.
-`Reset` keeps the instance ID and host user data, but replaces script state and
-invalidates captured closures. Cancel queued events from the old state explicitly.
+`Reset` keeps the instance ID and host user data. It replaces script state and
+invalidates captured closures, coroutines and HTTP requests. Cancel queued
+events from the old state explicitly.
 
 `Scalar` is the owning public boundary value despite its historical name. It
 represents scalars, vectors, typed object IDs, collections, structs and function
@@ -182,6 +183,20 @@ Invalid kinds, indices and values report failure. `Instance::ReadGlobal` and
 `WriteGlobal` operate only on exported globals. Both are available as soon as
 `CreateInstance` or `Reset` succeeds. Neither starts the script. An executing
 or suspended instance rejects access until it stops.
+
+A list such as `list<AsyncRequest>` can refer to state that belongs to one
+instance. `Call`, `WriteGlobal` and host callback returns reject values that
+contain a closure, coroutine or request from a different instance or from
+before a reset. This check includes nested collections and struct fields.
+When you use `Append`, `Set` or `Put` on a collection obtained from an instance,
+any coroutine or request you insert must belong to that instance. A shared
+collection can hold a live closure from another instance, but only its creator
+can invoke it. The runtime checks host-created collections against the target
+instance when you pass them to it.
+
+Sharing an empty list is allowed. If one instance later adds a coroutine to
+it, only that instance can resume, inspect or close the task. To restart work
+after a reset, keep the input data and create a new task or request.
 
 Use `Scalar::Clone()` to copy a list, map, set, array or compact array. As with
 script `clone()`, the outer collection is independent. Struct elements and

@@ -1048,7 +1048,10 @@ without a retry. Callback reentry remains synchronous and targets the calling in
 The owning boundary marshals declared structs, collections, native IDs and function
 values as well as scalars and vectors. Runtime-owned values retain their source
 program and cannot cross into another program, even within a shared runtime.
-Closures are additionally restricted to their creating instance and expire on reset.
+Closures, coroutines and HTTP requests belong to their creating instance and
+expire on reset. The host boundary checks for them inside collections, structs
+and closure captures. Because shared collections can change after this check,
+the VM checks the owner again before operating on a coroutine or request.
 Unsupported boundary kinds fail explicitly before the requested execution starts.
 
 The separate script-to-host direction uses `HostSchema` and `HostBindings` from

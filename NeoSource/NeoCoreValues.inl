@@ -26,6 +26,9 @@ struct OwnedValue
     NeoScript::RuntimeImpl* runtime;
     NeoScript::CNeoVM* vm;
     NeoScript::BoundaryValue value;
+    // 인스턴스에서 꺼낸 컬렉션은 호스트가 원소를 바꿀 때도 해당 워커를 기준으로 검사한다.
+    // 호스트가 직접 만든 컬렉션은 인스턴스에 전달할 때 대상이 정해진다.
+    std::uint32_t sourceWorkerId = 0;
     OwnedValue(NeoScript::IRuntime& owner, const std::shared_ptr<void>& keep)
         : lifetime(keep), runtime(static_cast<NeoScript::RuntimeImpl*>(&owner)), vm(ValueAccess::VM(owner)) {}
     ~OwnedValue() { vm->Var_Release(&value); }
@@ -41,6 +44,7 @@ ValuePtr CopyOwned(const ValuePtr& owner, NeoScript::ValueRef value)
         if (parent) owner->vm->ObserveGlobalChild(*parent, value.Data(), NeoScript::PolicyOfType(value.GetType()));
     }
     ValuePtr copy(new OwnedValue(*owner->runtime, owner->lifetime));
+    copy->sourceWorkerId = owner->sourceWorkerId;
     copy->vm->Move(&copy->value, value);
     return copy;
 }
@@ -48,8 +52,9 @@ ValuePtr CopyOwned(const ValuePtr& owner, NeoScript::ValueRef value)
 ValuePtr CaptureOwned(NeoScript::InstanceRec* instance, NeoScript::ValueRef value,
     const std::shared_ptr<void>& lifetime)
 {
-    if (!instance || !value || !lifetime) return ValuePtr();
+    if (!instance || !instance->worker || !value || !lifetime) return ValuePtr();
     ValuePtr result(new OwnedValue(*instance->runtime, lifetime));
+    result->sourceWorkerId = instance->worker->GetWorkerID();
     result->vm->Move(&result->value, value);
     return result;
 }
@@ -57,11 +62,23 @@ ValuePtr CaptureOwned(NeoScript::InstanceRec* instance, NeoScript::ValueRef valu
 bool SameDomain(const ValuePtr& left, const ValuePtr& right)
 { return left && right && left->runtime == right->runtime; }
 
-bool UsableFunction(const ValuePtr& value, NeoScript::INeoVMWorker* target = nullptr)
+bool UsableValue(const ValuePtr& value, NeoScript::INeoVMWorker* target, std::uint32_t collectionWorkerId = 0)
 {
     using namespace NeoScript;
     if (!value) return false;
     if (value->value.GetType() < VAR_MAP) return true;
+    // 다른 워커의 살아 있는 클로저는 공유 컬렉션에 보관해도 되지만 호출하거나 전달할 수는 없다.
+    // 코루틴과 요청은 인스턴스에서 꺼낸 컬렉션에 넣을 때부터 소유자가 일치해야 한다.
+    const std::uint32_t targetId = target ? target->GetWorkerID() : 0;
+    const std::uint32_t handleOwner = target ? targetId : collectionWorkerId;
+    std::uint32_t liveOwner = 0;
+    const auto acceptsOwner = [&](std::uint32_t id, std::uint32_t required) {
+        if (!id || (required && required != id)) return false;
+        if (id == liveOwner) return true;
+        if (!ValueAccess::WorkerAlive(*value->runtime, id)) return false;
+        liveOwner = id;
+        return true;
+    };
     // 반복 탐색으로 깊은 컨테이너와 순환 그래프에서도 C++ 스택을 늘리지 않는다.
     std::vector<ValueRef> pending(1, &value->value);
     std::unordered_set<const void*> visited;
@@ -88,9 +105,14 @@ bool UsableFunction(const ValuePtr& value, NeoScript::INeoVMWorker* target = nul
                 for (int i = 0; i < current->_set->_BucketCapa; ++i)
                     if (IsSetNodeUsed(current->_set->_Bucket[i])) pending.push_back(current->_set->Key(current->_set->_Bucket[i].data));
             break;
+        case VAR_COROUTINE:
+            if (!acceptsOwner(current->_cor->_ownerWorkerId, handleOwner)) return false;
+            break;
+        case VAR_ASYNC:
+            if (!acceptsOwner(current->_async->_ownerWorkerId, handleOwner)) return false;
+            break;
         case VAR_CLOSURE:
-            if ((target && target->GetWorkerID() != current->_closure->_ownerWorkerId) ||
-                !ValueAccess::WorkerAlive(*value->runtime, current->_closure->_ownerWorkerId)) return false;
+            if (!acceptsOwner(current->_closure->_ownerWorkerId, targetId)) return false;
             if (visited.insert(current->_closure).second)
                 for (size_t i = 0; i < current->_closure->CaptureCount(); ++i) pending.push_back(current->_closure->OwnedCapture(i));
             break;
@@ -113,7 +135,7 @@ bool AppendValue(NeoScript::Invocation& invocation, const ValuePtr& value)
 {
     if (!invocation || !value) return false;
     NeoScript::InstanceRec* instance = static_cast<NeoScript::InstanceRec*>(NeoScript::NeoScriptInternal::invImpl(invocation));
-    if (instance->runtime != value->runtime || !UsableFunction(value, instance->worker)) return false;
+    if (instance->runtime != value->runtime || !instance->worker || !UsableValue(value, instance->worker)) return false;
     instance->callArgs.emplace_back();
     value->vm->Move(&instance->callArgs.back(), &value->value);
     return true;
@@ -123,7 +145,7 @@ bool CanPassValue(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instan
 {
     if (!value || value->runtime != &runtime) return false;
     NeoScript::InstanceRec* record = value->runtime->resolveInstance(instance);
-    return record && record->worker && UsableFunction(value, record->worker);
+    return record && record->worker && UsableValue(value, record->worker);
 }
 
 ValuePtr CaptureArgument(const NeoScript::CallContext& context, std::size_t index, const std::shared_ptr<void>& lifetime)
@@ -144,7 +166,7 @@ ValuePtr CaptureResult(const NeoScript::Invocation& invocation, const std::share
 bool ReturnValue(NeoScript::CallContext& context, const ValuePtr& value)
 {
     NeoScript::CallContextImpl* impl = NeoScript::NeoScriptInternal::ctxImpl(context);
-    if (!impl || !value || impl->runtime != value->runtime || !UsableFunction(value, impl->worker)) return false;
+    if (!impl || !value || impl->runtime != value->runtime || !impl->worker || !UsableValue(value, impl->worker)) return false;
     NeoScript::ValueRef destination = NeoScript::CtxRetVar(impl);
     if (!destination) return false;
     value->vm->Move(destination, &value->value);
@@ -347,7 +369,7 @@ ValuePtr ValueFind(const ValuePtr& owner, const ValuePtr& key)
 
 bool ValueSet(const ValuePtr& owner, std::size_t index, const ValuePtr& element)
 {
-    if (!SameDomain(owner, element) || !UsableFunction(element) || index >= ValueSize(owner)) return false;
+    if (!SameDomain(owner, element) || !UsableValue(element, nullptr, owner->sourceWorkerId) || index >= ValueSize(owner)) return false;
     if (owner->value.GetType() == NeoScript::VAR_LIST)
         return owner->value._lst->SetValue(static_cast<int>(index), &element->value);
     if (owner->value.GetType() == NeoScript::VAR_ARRAY)
@@ -372,14 +394,14 @@ bool SnapshotMap(const ValuePtr& owner, std::vector<std::pair<ValuePtr, ValuePtr
 
 bool ValuePut(const ValuePtr& owner, const ValuePtr& key, const ValuePtr& element)
 {
-    if (!SameDomain(owner, key) || !SameDomain(owner, element) || !UsableFunction(element) ||
+    if (!SameDomain(owner, key) || !SameDomain(owner, element) || !UsableValue(element, nullptr, owner->sourceWorkerId) ||
         owner->value.GetType() != NeoScript::VAR_MAP || key->value.GetType() == NeoScript::VAR_NONE) return false;
     return owner->value._tbl->Insert(&key->value, &element->value);
 }
 
 bool ValueAppend(const ValuePtr& owner, const ValuePtr& element)
 {
-    if (!SameDomain(owner, element) || !UsableFunction(element)) return false;
+    if (!SameDomain(owner, element) || !UsableValue(element, nullptr, owner->sourceWorkerId)) return false;
     if (owner->value.GetType() == NeoScript::VAR_LIST)
         return owner->value._lst->InsertLast(&element->value);
     if (owner->value.GetType() == NeoScript::VAR_ARRAY)
@@ -533,7 +555,7 @@ NeoScript::Invocation CallFunction(NeoScript::IRuntime& runtime, NeoScript::Inst
     using namespace NeoScript;
     if (!value || value->runtime != &runtime) return Invocation();
     InstanceRec* record = value->runtime->resolveInstance(instance);
-    if (!record || !UsableFunction(value, record->worker) ||
+    if (!record || !record->worker || !UsableValue(value, record->worker) ||
         (value->value.GetType() != VAR_FUN && value->value.GetType() != VAR_CLOSURE)) return Invocation();
     const int index = value->value.GetType() == VAR_FUN ? value->value._fun_index : value->value._closure->_funIndex;
     Invocation result = runtime.Call(instance, NeoScriptInternal::fun(static_cast<std::uint32_t>(index),
@@ -568,7 +590,7 @@ bool WriteGlobal(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instanc
 {
     if (!value || value->runtime != &runtime) return false;
     NeoScript::InstanceRec* record = static_cast<NeoScript::RuntimeImpl&>(runtime).resolveInstance(instance);
-    if (!record || !record->worker || !UsableFunction(value, record->worker)) return false;
+    if (!record || !record->worker || !UsableValue(value, record->worker)) return false;
     NeoScript::ValueRef destination = record->worker->GetVar(name);
     if (!destination) return false;
     static_cast<NeoScript::CNeoVMWorker*>(record->worker)->WriteGlobal(destination, &value->value);

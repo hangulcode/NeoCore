@@ -1066,7 +1066,8 @@ struct FrameProgramRelease
 };
 struct CoroutineInfo : CycleAllocBase
 {
-	//	int	_CoroutineID;
+	// 양보한 프레임과 HTTP 완료 순번은 생성한 워커에서만 유효하다.
+	u32 _ownerWorkerId = 0;
 	int	_fun_index;
 	// 코루틴은 첫 실행부터 저장 프레임을 비울 때까지 코드와 슬롯 배치를 보유한다.
 	// 메인 컨텍스트는 워커 안에서만 정리되므로 별도의 참조를 잡지 않는다.
@@ -1248,6 +1249,8 @@ struct AsyncCompletionQueue
 
 struct AsyncInfo : CycleAllocBase
 {
+	// 전송 전에는 완료 큐가 없으므로 요청을 만들 때부터 소유자를 따로 기록한다.
+	u32 _ownerWorkerId = 0;
 	std::shared_ptr<AsyncCompletionQueue> _destination;
 	AsyncInfo* _nextCompleted = nullptr;
 	std::string _request;

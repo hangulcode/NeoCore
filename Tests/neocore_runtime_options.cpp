@@ -587,6 +587,104 @@ void CheckHttpPoll(bool debug)
     Require(transport->Sends().size() == 2, "poll sends no extra requests");
 }
 
+// 완료된 요청의 콜백에서 양보한 코루틴은 생성한 워커의 완료 큐에서만 이어갈 수 있다.
+void CheckInstanceHandles(bool debug)
+{
+    auto program = Compile(R"NC(
+        import system;
+        import coroutine;
+        export list<coroutine<fn()->void>> tasks = [];
+        export list<AsyncRequest> requests = [];
+        export list<list<coroutine<fn()->void>>> groups = [];
+        export map<string,list<AsyncRequest>> byName = {};
+        int steps = 0;
+        int hits = 0;
+        void Pause(bool ok, string text) { steps++; yield; steps++; }
+        void Count(bool ok, string text) { hits++; }
+        void Load() {
+            AsyncRequest r = system.async_create();
+            r.get(0, "never", Pause);
+            r.wait();
+        }
+        export int Start() {
+            tasks.append(coroutine.create(Load));
+            requests.append(system.async_create());
+            byName["pending"] = requests;
+            coroutine.resume(tasks[0]);
+            return steps;
+        }
+        export int Accept(list<coroutine<fn()->void>> values) { return values.len(); }
+        export int AcceptMap(map<string,list<AsyncRequest>> values) { return values.len(); }
+        export int ContinueTask() { coroutine.resume(tasks[0]); return steps; }
+        export void CloseTask() { coroutine.close(tasks[0]); }
+        export string Status() { return coroutine.status(tasks[0]); }
+        export void Send() { requests[0].get(0, "never", Count); }
+        export void Post() { requests[0].post(0, "never", "", Count); }
+        export void Header() { requests[0].add_header("X-Test", "one"); }
+        export void Wait() { requests[0].wait(); }
+        export int Code() { return requests[0].status_code(); }
+        export void CloseRequest() { requests[0].close(); }
+        export void Queue() {
+            AsyncRequest r = system.async_create();
+            r.get(0, "never", Count);
+        }
+        export int Hits() { return hits; }
+        export int Poll() { system.async_poll(); return hits; }
+    )NC", debug);
+    NeoCore::Error error;
+    auto owner = program->CreateInstance(error);
+    auto peer = program->CreateInstance(error);
+    Require(owner && peer && owner->Run().ok() && peer->Run().ok(), "create handle owners");
+    const auto tasks = owner->ReadGlobal("tasks");
+    const auto requests = owner->ReadGlobal("requests");
+    Require(tasks.ok() && requests.ok(), "read empty lists");
+
+    // 먼저 공유한 빈 목록에 나중에 추가한 값은 전달 시점 검사만으로는 잡을 수 없다.
+    Require(peer->WriteGlobal("tasks", tasks.value).ok() && peer->WriteGlobal("requests", requests.value).ok(),
+        "empty lists can be shared");
+    CompleteInt(owner->Call("Start"), 1, "callback yielded");
+    const auto byName = owner->ReadGlobal("byName");
+    Require(byName.ok(), "read map of request lists");
+    CompleteInt(owner->Call("Accept", {tasks.value}), 1, "owner accepts tasks");
+    CompleteInt(owner->Call("AcceptMap", {byName.value}), 1, "owner accepts nested requests");
+    const auto rejectTransfer = [&](NeoCore::Instance& target) {
+        Require(!target.WriteGlobal("tasks", tasks.value).ok() && !target.Call("Accept", {tasks.value}).ok(),
+            "foreign task list must be refused");
+        Require(!target.WriteGlobal("requests", requests.value).ok() && !target.Call("AcceptMap", {byName.value}).ok(),
+            "foreign requests must be refused even in a map");
+        const auto groups = target.ReadGlobal("groups");
+        Require(groups.ok(), "read target groups");
+        bool refused = false;
+        try { groups.value.Append(tasks.value); }
+        catch (const std::runtime_error&) { refused = true; }
+        Require(refused && groups.value.Count() == 0, "append must leave the target unchanged");
+    };
+    rejectTransfer(*peer);
+    Require(peer->Call("Queue").ok(), "queue a separate callback");
+    for (const char* name : {"ContinueTask", "Status", "CloseTask", "Send", "Post", "Header", "Wait", "Code", "CloseRequest"})
+    {
+        const auto refused = peer->Call(name);
+        Require(!refused.ok() && refused.error.message.find("instance") != std::string::npos,
+            std::string("foreign handle through shared list: ") + name + " " + refused.error.message);
+    }
+    CompleteInt(peer->Call("Hits"), 0, "foreign task cannot run the peer callback");
+    CompleteInt(peer->Call("Poll"), 1, "peer callback is still queued");
+    CompleteInt(owner->Call("ContinueTask"), 2, "owner still resumes the callback");
+    Require(owner->Call("Send").ok() && owner->Call("Wait").ok(), "owner can still send and wait");
+    CompleteInt(owner->Call("Hits"), 1, "owner received its own callback");
+
+    Require(owner->Reset(error) && owner->Run().ok(), "reset handle owner");
+    rejectTransfer(*owner);
+    Require(owner->ReadGlobal("tasks").value.Count() == 0, "rejected write preserves the new list");
+    CompleteInt(owner->Call("Start"), 1, "new handles after reset");
+    const auto paused = owner->ReadGlobal("tasks");
+    Require(paused.ok() && owner->Reset(error) && owner->Run().ok(), "reset during a yielded HTTP callback");
+    Require(!owner->WriteGlobal("tasks", paused.value).ok() && !owner->Call("Accept", {paused.value}).ok(),
+        "reset must invalidate even a suspended callback");
+    CompleteInt(owner->Call("Start"), 1, "start after discarding the suspended callback");
+    CompleteInt(owner->Call("ContinueTask"), 2, "resume after reset");
+}
+
 // 취소 후 같은 인스턴스를 다시 실행해도 이전 대기 위치로 돌아가지 않는다.
 void CheckCancelHttpWait(bool debug)
 {
@@ -1014,6 +1112,7 @@ int main()
             CheckCooperativeHttp(debug, true);
             CheckTopLevelHttp(debug);
             CheckHttpPoll(debug);
+            CheckInstanceHandles(debug);
             CheckCancelHttpWait(debug);
             CheckHttp(debug);
             CheckHttpHeaderRejection(debug);
