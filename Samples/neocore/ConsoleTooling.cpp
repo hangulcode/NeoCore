@@ -1584,7 +1584,7 @@ public:
         if (error.ok())
             NeoCore::BundleModules(current->second.Text(), path, loader, bundle, error,
                 external, nullptr, diagnosticLimit, nullptr, MakeModuleCacheKey(lowercasePaths, libraryPath), &enums,
-                symbols.get(), implementationPath.empty() ? nullptr : &implementation);
+                symbols.get(), implementationPath.empty() ? nullptr : &implementation, true);
         auto& previousHints = enumHintsByRoot[uri];
         if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
             previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||

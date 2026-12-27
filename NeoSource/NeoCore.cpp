@@ -530,19 +530,19 @@ std::unique_ptr<Program> ConsoleCompileAccess::Compile(const std::string& source
 
 std::unique_ptr<Program> ConsoleCompileAccess::Check(const std::string& source, const HostBindings* bindings,
     Error& error, const std::string& sourceName, bool debug, const CompileOptions& options,
-    const std::string* privateEntrySource, std::vector<CompileDiagnostic>& unusedWarnings)
+    const std::string* privateEntrySource, std::vector<CompileDiagnostic>& unusedWarnings, bool warnUnused)
 {
     error = Error(); unusedWarnings.clear();
     std::unique_ptr<Runtime> runtime = bindings ? Runtime::Create(*bindings, error, options) : Runtime::Create(error, options);
     std::unique_ptr<Program> program = runtime ? Program::CompileImpl(source, error, sourceName, debug, runtime->impl_,
-        options, privateEntrySource, &unusedWarnings) : std::unique_ptr<Program>();
+        options, privateEntrySource, warnUnused ? &unusedWarnings : nullptr, true) : std::unique_ptr<Program>();
     if (!program) unusedWarnings.clear();
     return program;
 }
 
 std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source, Error& error,
     const std::string& sourceName, bool debug, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options,
-    const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings)
+    const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings, bool checkOnly)
 {
     error = Error();
     std::shared_ptr<Impl> impl(new Impl());
@@ -563,7 +563,7 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
     }
     if (!BundleModules(source, sourceName, options.moduleLoader, impl->bundle, error, externalNames, &options.defines,
         options.diagnosticLimit, privateEntrySource, options.moduleCacheKey, nullptr, symbols.get(),
-        options.scriptHost ? &options.scriptHost->implementation : nullptr))
+        options.scriptHost ? &options.scriptHost->implementation : nullptr, checkOnly))
         return {};
     const auto implementationSource = [&](int line) {
         return options.scriptHost && options.scriptHost->allowsSource && line > 0 &&
@@ -657,9 +657,9 @@ bool Program::Impl::CompileBackend(Error& error, bool emitAsm, std::vector<std::
 
 std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& error,
     const std::string& sourceName, bool debug, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options,
-    const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings)
+    const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings, bool checkOnly)
 {
-    auto impl = PrepareSource(source, error, sourceName, debug, runtime, options, privateEntrySource, unusedWarnings);
+    auto impl = PrepareSource(source, error, sourceName, debug, runtime, options, privateEntrySource, unusedWarnings, checkOnly);
     if (!impl || !impl->CompileBackend(error, options.emitAsm, nullptr)) return {};
     if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->checked, impl->bundle))
     {

@@ -115,6 +115,7 @@ struct ModuleEnumHints
 // 합친 결과도 반드시 정적 프런트엔드를 통과해야 한다. 동적 백엔드 소스는 생성하지 않는다.
 // externalNames에는 모듈에서 사용할 호스트 타입·전역 이름을 명시한다.
 // implementation은 별칭을 추가하지 않고 진입 파일보다 먼저 초기화한다.
+// checkOnly는 검사 대상이 구현 모듈의 의존 파일이면 그 모듈로 검사한다. 실행 시에는 항상 진입 파일이다.
 // privateEntrySource는 콘솔 내부 진입점만 전달한다. 일반 임베딩 컴파일은 항상 nullptr을 사용한다.
 bool BundleModules(const std::string& source, const std::string& sourceName,
     const ModuleLoader& loader, ModuleBundle& result, Error& error,
@@ -122,6 +123,6 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     const std::vector<CompileDefine>* defines = nullptr, std::size_t diagnosticLimit = 100,
     const std::string* privateEntrySource = nullptr, const ModuleCacheKey& cacheKey = ModuleCacheKey(),
     ModuleEnumHints* enumHints = nullptr, const StaticDefineTable* symbols = nullptr,
-    const ModuleSource* implementation = nullptr);
+    const ModuleSource* implementation = nullptr, bool checkOnly = false);
 
 }

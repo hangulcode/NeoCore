@@ -229,8 +229,55 @@ Headless.SetGlobal_this(Headless.New_Mover());
             require(result.returncode == 1 and "move.nc:1:" in result.stderr, "reject " + text + ": " + result.stderr)
     app.write_text(source, encoding="utf-8")
     impl.write_text("import move;", encoding="utf-8")
-    result = run(*flags, "--check", app)
-    require(result.returncode == 1 and "cyclic module import" in result.stderr, "implementation cannot import the app")
+    for mode in ("--file", "--emit-backend"):
+        result = run(*flags, mode, app)
+        require(result.returncode == 1 and "cyclic module import" in result.stderr, "implementation cannot launch its own dependency")
+    dap = Session(console, "--dap", root, flags)
+    try:
+        initialize(dap)
+        reply = dap.response(dap.request("launch", {"program": str(app)}))
+        errors = [m["body"] for m in dap.history if m.get("event") == "neoCoreCompileError"]
+        require(not reply["success"] and any("cyclic module import" in e["message"] for e in errors),
+                "debug launch rejects the cycle: " + repr((reply, errors)))
+    finally:
+        dap.close()
+
+
+def check_host_dependency(root, schema):
+    impl = root / "startup.nc"
+    bridge = root / "bridge.nc"
+    shared = root / "shared.nc"
+    entry = root / "entry.nc"
+    flags = ["--host", schema, "--host-impl", impl]
+    (root / "values.nc").write_text("public int Answer(){return 7;}", encoding="utf-8")
+    good = "import values; public int Read(){return values.Answer();}"
+    bad = "public int Read(){\n    return missing;\n}"
+    bridge.write_text("import shared; public int Read(){return shared.Read();}", encoding="utf-8")
+    entry.write_text("import shared; print(shared.Read());", encoding="utf-8")
+    for module in ("shared", "bridge"):
+        impl.write_text("import " + module + " as lib; int saved=lib.Read();", encoding="utf-8")
+        shared.write_text(good, encoding="utf-8")
+        result = run(*flags, "--file", entry)
+        require(result.returncode == 0 and result.stdout.strip() == "7", "run with common dependency: " + result.stderr)
+        result = run(*flags, "--check", shared)
+        require(result.returncode == 0, "check " + module + " dependency: " + result.stderr)
+        errors = lsp(schema, shared, bad, impl, diagnostic_uri=shared.as_uri())
+        require(len(errors) == 1 and "unknown variable 'missing'" in errors[0]["message"] and
+                errors[0]["range"]["start"]["line"] == 1, "unsaved dependency error: " + repr(errors))
+        shared.write_text(bad, encoding="utf-8")
+        result = run(*flags, "--warn-unused", "--check", shared)
+        require(result.returncode == 1 and "shared.nc:2:" in result.stderr and "unknown variable 'missing'" in result.stderr,
+                "diagnose the checked dependency: " + result.stderr)
+        require(not lsp(schema, shared, good, impl), "the corrected buffer overrides the broken file")
+
+    # 실제로 구현 파일을 다시 가져오면 간접 순환이므로 검사와 편집기 모두 거부한다.
+    cycle = "import startup; " + good
+    shared.write_text(cycle, encoding="utf-8")
+    result = run(*flags, "--check", shared)
+    require(result.returncode == 1 and "shared.nc:1:" in result.stderr and "cyclic module import" in result.stderr,
+            "real implementation cycle: " + result.stderr)
+    errors = lsp(schema, shared, cycle, impl, diagnostic_uri=shared.as_uri())
+    require(any("cyclic module import" in e["message"] for e in errors), "cycle in editor: " + repr(errors))
 
 
 def check_setter_stack(root, schema):
@@ -375,7 +422,7 @@ def check_output_failure(root):
                 b"cannot write standard output" not in result.stderr, f"preserve script error: {result}")
 
 
-def lsp(schema, path, text, implementation=None, query=None):
+def lsp(schema, path, text, implementation=None, query=None, diagnostic_uri=None):
     messages = [
         {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
         {"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": {"textDocument": {"uri": path.as_uri(), "languageId": "neocore", "version": 1, "text": text}}},
@@ -404,7 +451,8 @@ def lsp(schema, path, text, implementation=None, query=None):
         message = json.loads(output[:length])
         output = output[length:]
         if message.get("method") == "textDocument/publishDiagnostics":
-            diagnostics.extend(message["params"]["diagnostics"])
+            if diagnostic_uri is None or message["params"]["uri"] == diagnostic_uri:
+                diagnostics.extend(message["params"]["diagnostics"])
         if message.get("id") == 3:
             response = message.get("result")
     return diagnostics if query is None else (diagnostics, response)
@@ -495,6 +543,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     schema = root / "host.json"
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)
+    check_host_dependency(root, schema)
     check_struct_property_writes(root, schema)
     check_host_entry(root, schema)
     check_debug_host(root, schema)

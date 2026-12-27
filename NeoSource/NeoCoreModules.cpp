@@ -929,7 +929,7 @@ public:
 
     void Build(const std::string& source, const std::string& sourceName, ModuleBundle& output,
         const std::vector<CompileDefine>* defines, ModuleEnumHints* enumHints, const StaticDefineTable* prepared,
-        const ModuleSource* implementation)
+        const ModuleSource* implementation, bool checkOnly)
     {
         std::unique_ptr<Unit> root(new Unit);
         root->input.source = source;
@@ -953,19 +953,21 @@ public:
         std::size_t startup = 0;
         if (implementation && !implementation->sourceName.empty() && implementation->sourceName != sourceName)
         {
-            // 구현이 앱을 다시 가져오는 경우에도 일반 import와 같이 순환을 검사한다.
-            units_[0]->visiting = true;
+            // 실행할 때만 진입 파일에서 구현으로 향하는 암시적 의존성이 있다.
+            // 검사할 때는 구현이 0번 파일을 가져오면 그 자리에서 일반 모듈로 방문한다.
+            units_[0]->visiting = !checkOnly;
             const std::string& path = implementation->sourceName;
             const std::string file = path.substr(path.find_last_of("/\\") + 1);
             startup = AddModule(*implementation, file.substr(0, file.rfind('.')), enumHints);
             Visit(startup, 1, enumHints);
         }
-        Visit(0, 0, enumHints);
+        if (!rootImported_) Visit(0, 0, enumHints);
+        const std::size_t firstModule = rootImported_ ? 0 : 1;
         if (diagnostics_.empty() && !privateEntrySource_.empty() && !identities_.count(privateEntrySource_))
             Fail(sourceName, Token(), "entry private access source is not in the module bundle");
         const std::string prefix = "__ncmodule_" + std::string(prefixSuffix_, 'x');
         // 서로 다른 소스가 같은 모듈 이름을 쓰면 진단에서 원본 경로로 구분한다.
-        for (std::size_t i = 1; i < units_.size(); ++i) ++moduleNameCounts_[units_[i]->diagnosticName];
+        for (std::size_t i = firstModule; i < units_.size(); ++i) ++moduleNameCounts_[units_[i]->diagnosticName];
         for (std::size_t i = 0; i < units_.size(); ++i) units_[i]->lineName = ModuleSourceName(units_[i]->input.sourceName);
         // 일부 import가 실패해도 현재 파일과 해결된 별칭의 선언은 편집기에 전달한다.
         if (enumHints)
@@ -987,12 +989,12 @@ public:
         }
         std::size_t total = 0;
         for (std::size_t i = 0; i < units_.size(); ++i) total += units_[i]->input.source.size();
-        for (std::size_t i = 1; i < units_.size(); ++i) units_[i]->prefix = prefix + std::to_string(i) + "_";
+        for (std::size_t i = firstModule; i < units_.size(); ++i) units_[i]->prefix = prefix + std::to_string(i) + "_";
         // 프로그램의 어느 파일이든 가져온 내장 모듈. 종류가 몇 안 되어 차례로 찾는다.
         std::vector<const std::string*> imported;
         for (std::size_t i = 0; i < units_.size(); ++i)
         {
-            if (!i) FindOwnNames(*units_[i]);
+            if (i < firstModule) FindOwnNames(*units_[i]);
             for (const Import& import : units_[i]->imports)
                 if (import.builtin) imported.push_back(&import.name);
         }
@@ -1041,6 +1043,7 @@ private:
     std::unique_ptr<StaticDefineTable> local_;
     ModuleSymbols symbols_;
     std::vector<std::unique_ptr<Unit>> units_;
+    bool rootImported_ = false;
     std::map<std::string, std::size_t> identities_;
     std::vector<std::string> preservedNames_;
     std::unordered_set<NameRef, NameHash, NameEqual> preserved_;
@@ -1060,6 +1063,12 @@ private:
         item.line=failure.error.line; item.column=failure.error.column; diagnostics_.push_back(item);
     }
 
+    static void CheckModuleEnd(const Unit& unit)
+    {
+        if (!unit.editorError && !unit.tokens.empty() && !unit.tokens.back().Is(";") && !unit.tokens.back().Is("}"))
+            Fail(unit.input.sourceName, unit.tokens.back(), "incomplete statement at end of module source");
+    }
+
     // 명시적으로 가져온 모듈과 호스트 구현을 같은 파일 표에 등록한다.
     std::size_t AddModule(ModuleSource input, const std::string& name, const ModuleEnumHints* enumHints)
     {
@@ -1067,8 +1076,7 @@ private:
         loaded->diagnosticName = name;
         loaded->input = std::move(input);
         ReadUnit(*loaded, symbols_, enumHints);
-        if (!loaded->editorError && !loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
-            Fail(loaded->input.sourceName, loaded->tokens.back(), "incomplete statement at end of module source");
+        CheckModuleEnd(*loaded);
         const std::size_t index = units_.size();
         identities_[loaded->input.sourceName] = index;
         units_.push_back(std::move(loaded));
@@ -1122,6 +1130,15 @@ private:
                     if (units_[import.target]->input.source != input.source)
                         Fail(unit.input.sourceName, token, "module loader returned inconsistent source: " + input.sourceName);
                     if (!key.empty()) resolvedImports_.emplace(key, import.target);
+                    // 0번은 미리 읽어 둔 검사 대상이다. 첫 import에서만 하위 의존성을 따라간다.
+                    // 방문 중인 파일을 다시 가져오는 실제 순환은 위의 visiting 검사에서 거부한다.
+                    if (import.target == 0 && !rootImported_)
+                    {
+                        CheckModuleEnd(*units_[0]);
+                        rootImported_ = true;
+                        units_[0]->diagnosticName = import.name;
+                        Visit(0, depth + 1, enumHints);
+                    }
                     continue;
                 }
                 if (units_.size() >= MaxModuleSourceFiles)
@@ -1211,7 +1228,7 @@ private:
                     Fail(unit.input.sourceName, token, token.Text() + " must be imported before use");
             }
             // 나머지 식별자는 Build가 적어 둔 대로다: 보존 이름이 아니면 모듈 접두사를 받는다.
-            if (index && unit.strippedExports.count(i)) unit.actions[i] = DropToken;
+            if (!unit.prefix.empty() && unit.strippedExports.count(i)) unit.actions[i] = DropToken;
         }
     }
 
@@ -1231,7 +1248,7 @@ private:
         Unit& unit = *units_[i];
         if (i && unit.tokens.empty()) TokenizeUnit(unit, symbols_);
         unit.actions.assign(unit.tokens.size(), KeepToken);
-        if (i)
+        if (!unit.prefix.empty())
         {
             FindOwnNames(unit);
             ModuleBundle& output = *bundle_;
@@ -1545,7 +1562,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     const ModuleLoader& loader, ModuleBundle& result, Error& error,
     const std::vector<std::string>& externalNames, const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
     const std::string* privateEntrySource, const ModuleCacheKey& cacheKey, ModuleEnumHints* enumHints,
-    const StaticDefineTable* symbols, const ModuleSource* implementation)
+    const StaticDefineTable* symbols, const ModuleSource* implementation, bool checkOnly)
 {
     if (enumHints) enumHints->Clear();
     result = ModuleBundle();
@@ -1553,7 +1570,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     try
     {
         Bundler bundler(loader, externalNames, diagnosticLimit, privateEntrySource, cacheKey);
-        bundler.Build(source, sourceName, result, defines, enumHints, symbols, implementation);
+        bundler.Build(source, sourceName, result, defines, enumHints, symbols, implementation, checkOnly);
         return true;
     }
     catch (const Diagnostic& failure)

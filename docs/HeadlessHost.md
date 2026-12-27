@@ -207,6 +207,20 @@ needs no import for this initialization. An explicit import of the same file
 can access its public helpers and shares the initialized module. Importing
 the application from the implementation would create a cycle.
 
+With `--host-impl`, `--check` and the language server also support checking
+an individual dependency. If the implementation imports the checked file
+directly or transitively, the checker treats that file as an imported module.
+It follows the module's own imports and reports errors at their original
+locations. The language server uses open buffers, including unsaved edits.
+An actual import cycle such as `impl.nc` → `shared.nc` → `impl.nc` is still
+an error.
+
+For example, when both `app.nc` and `impl.nc` import `shared.nc`, use
+`neocore --host host.json --host-impl impl.nc --check shared.nc` to check
+the shared module. Passing this check does not make the module a valid
+application entry. Running, debugging or emitting backend code with
+`shared.nc` as the entry still rejects the implementation's import of it.
+
 The compiler links registered functions directly to typed host calls.
 `--emit-backend` uses the same schema and implementation options. Neither
 `--check` nor `--emit-backend` runs the initializers.

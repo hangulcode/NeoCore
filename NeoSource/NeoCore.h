@@ -255,10 +255,11 @@ private:
     struct Impl;
     static std::shared_ptr<Impl> PrepareSource(const std::string& source, Error& error,
         const std::string& sourceName, bool debug, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options,
-        const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings);
+        const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings, bool checkOnly = false);
     static std::unique_ptr<Program> CompileImpl(const std::string& source, Error& error,
         const std::string& sourceName, bool debug, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options,
-        const std::string* privateEntrySource = nullptr, std::vector<CompileDiagnostic>* unusedWarnings = nullptr);
+        const std::string* privateEntrySource = nullptr, std::vector<CompileDiagnostic>* unusedWarnings = nullptr,
+        bool checkOnly = false);
     static std::unique_ptr<Program> LoadImageImpl(const std::uint8_t* bytes, std::size_t length,
         Error& error, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options);
     explicit Program(std::shared_ptr<Impl> impl);

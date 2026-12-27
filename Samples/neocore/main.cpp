@@ -349,11 +349,11 @@ static int Execute(const std::string& mode, const std::string& argument,
     }
     const NeoCore::HostBindings* bindings = consoleHost ? &consoleHost->Bindings() : host.Bindings();
     std::unique_ptr<NeoCore::Program> program;
-    if (settings.warnUnused)
+    if (mode == "--check")
     {
         std::vector<NeoCore::CompileDiagnostic> warnings;
         program = NeoCore::ConsoleCompileAccess::Check(source, bindings, error, path, settings.debug, options,
-            settings.entryPrivateAccess ? &path : nullptr, warnings);
+            settings.entryPrivateAccess ? &path : nullptr, warnings, settings.warnUnused);
         for (const auto& warning : warnings)
             std::fprintf(stderr, "%s:%d:%d: warning: %s\n", warning.sourceName.c_str(), warning.line, warning.column, warning.message.c_str());
     }
