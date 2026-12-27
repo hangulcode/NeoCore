@@ -1460,8 +1460,7 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 		const int nativeBase = _iSP_Vars;
 		const int nativeMax = _iSP_VarsMax;
 		const int nativeHighWater = _iSP_Vars_Max2;
-		// 네이티브를 부른 스크립트 프레임과 창은 네이티브 호출 범위가 컨텍스트에 기록했다.
-		// 자식 프레임은 그 위(nativeHighWater)에서 시작하므로 겹치지 않는다.
+		// 정리용 상한은 복귀할 때 되돌린다. 자식 시작 위치는 현재 네이티브 창으로 정한다.
 		const int nativeFunction = _functionIndex;
 		const CallStoragePlan* nativePlan = _activePlan;
 		// Validate before detaching the parent or touching its stack frame.
@@ -1568,7 +1567,7 @@ bool	CNeoVMWorker::Setup(int iFunctionID, std::vector<BoundaryValue>& _args)
 		return false;
 	// 네이티브 재진입은 인자 창 위에서 시작한다. 확장이 실패해도 정리 경로가
 	// 부모 프레임을 가리키도록 위치 변경은 확보에 성공한 다음에 한다.
-	const int base = m_iNativeScriptCallDepth > 0 ? _iSP_Vars_Max2 : _iSP_Vars;
+	const int base = m_iNativeScriptCallDepth > 0 ? NestedScriptBase() : _iSP_Vars;
 	if (!EnsureStackRange(base, fun._stackSlotCount - 1))
 		return false;
 	_iSP_Vars = base;
@@ -3286,7 +3285,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 }
 
 
-// 네이티브 안에서 스크립트 함수를 동기 호출한다. 자식 프레임은 네이티브 창 위(_iSP_Vars_Max2)에 두어
+// 네이티브 안에서 스크립트 함수를 동기 호출한다. 자식 프레임은 현재 네이티브 창 바로 위에 두어
 // 네이티브가 아직 읽는 창 인자를 덮지 않는다. 결과는 워커 보관함으로 옮겨 돌려준다.
 ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 {
@@ -3296,7 +3295,7 @@ ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 	const SFunctionTable& fun = Functions()[iFID];
 	if (argc != fun._argsCount || !CheckReentryDepth(*this))
 		return nullptr;
-	const int base = _iSP_Vars_Max2;
+	const int base = NestedScriptBase();
 	if (!EnsureStackRange(base, fun._stackSlotCount - 1))
 		return nullptr;
 	NativeCallerClosure caller(*this);
@@ -3332,7 +3331,7 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, in
 	if (closure->_funIndex < 0 || closure->_funIndex >= (int)Functions().size())
 		return nullptr;
 	const SFunctionTable& fun = Functions()[closure->_funIndex];
-	const int base = _iSP_Vars_Max2;
+	const int base = NestedScriptBase();
 	if (argc != fun._argsCount || closure->CaptureCount() != fun._captures.size() ||
 		!CheckReentryDepth(*this) || !EnsureStackRange(base, fun._stackSlotCount - 1))
 		return nullptr;

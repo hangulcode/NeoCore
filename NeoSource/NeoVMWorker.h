@@ -541,6 +541,14 @@ private:
 		third = GetVarRaw3(OP);
 	}
 
+	// 재진입은 현재 네이티브 창의 반환값과 인자 뒤에서 시작한다. 벡터는 두 칸일 수 있다.
+	// 오류 정리로 창 기록이 사라졌거나 계획이 없는 경우에는 기존 상한을 유지한다.
+	int NestedScriptBase() const
+	{
+		if (HasNativeCallWindow() && _activePlan)
+			return _iSP_Vars + _activePlan->cells.Size();
+		return _iSP_Vars_Max2;
+	}
 	NEOS_FORCEINLINE void SetStackPointer(int n) { m_pVarStack_Pointer = m_pVarStackData + n; }
 	// base부터 lastOffset까지(반환값 슬롯은 offset 0) 접근 가능한지 확인한다.
 	bool EnsureStackRange(int base, int lastOffset);

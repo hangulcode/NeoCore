@@ -344,6 +344,8 @@ struct Host
         Check(schema.AddMethod(type, "Add", schema.Types().Int(), {schema.Types().Int()}) != 0, "host Add schema");
         for (const char* name : {"Hit", "Owner", "Bounce", "Guard"})
             Check(schema.AddMethod(type, name, schema.Types().Int(), {}) != 0, "host method schema");
+        Check(schema.AddMethod(type, "GuardWide", schema.Types().Int(), {schema.Types().Vector4()}, {"value"},
+            {NeoCore::ApiParameterMode::Out}) != 0, "wide host argument schema");
         Check(schema.AddMethod(type, "Fetch", schema.Types().ListOf(schema.Types().Int()), {}) != 0, "host owned result schema");
         Check(schema.AddGlobal("Host", type), "host global schema");
         bindings.reset(new NeoCore::HostBindings(schema, &Resolve, this));
@@ -367,7 +369,7 @@ struct Host
                 }
                 else if (name == "Hit") call.ReturnInt(++initialized);
                 else if (name == "Owner") call.ReturnInt(static_cast<std::int64_t>(owner.Id()));
-                else if (name == "Guard") { Check(bool(guarded), "guard action configured"); guarded(call); }
+                else if (name == "Guard" || name == "GuardWide") { Check(bool(guarded), "guard action configured"); guarded(call); }
                 else if (name == "Fetch") { Check(returned != nullptr, "owned result configured"); call.ReturnValue(*returned); }
                 else
                 {
@@ -473,6 +475,67 @@ void HostCallDepth(bool debug)
         host.guarded = [](NeoCore::HostCall& call) { call.ReturnInt(1); };
         Integer(chain.front()->Call("Next"), 129, "host entry after unwinding");
     }
+}
+
+// 이미 반환한 재귀의 슬롯은 비교 함수와 호스트 재진입이 다시 쓸 수 있어야 한다.
+void ReentryAfterRecursion(bool debug)
+{
+    Host host;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(runtime && error.ok(), "create runtime for reentry stack checks");
+    auto program = Compile(*runtime, R"NC(
+        int Rec(int n) { if (n == 0) return 0; return Rec(n - 1) + 1; }
+        export int Deep() { return Rec(8000); }
+        bool Less(int a, int b) { return Deep() == 8000 && a < b; }
+        export int Lists() {
+            int n = Deep();
+            list<int> items = [2, 1];
+            items.sort(Less);
+            return n + items[0];
+        }
+        export int Maps() {
+            int n = Deep();
+            map<int,int> items = {1:2, 2:1};
+            items.sort(fn(int a, int b)->bool { return Deep() == n && a < b; });
+            return n + items[1] + items[2];
+        }
+        export int Layers() {
+            int n = Deep();
+            list<int> items = [2, 1];
+            items.sort(fn(int a, int b)->bool { return Deep() == Host.Guard() && a < b; });
+            return n + items[0];
+        }
+        export int Wide() {
+            int n = Deep();
+            Vector4 v = Vector4(1, 2, 3, 4);
+            int nested = Host.GuardWide(out v);
+            return n + nested + int(v.z + v.w);
+        }
+        export int Busy(int n) {
+            if (n == 0) return Host.Guard();
+            return Busy(n - 1) + 1;
+        }
+    )NC", debug, "reentry-stack.nc");
+    auto instance = Instance(*program);
+    int calls = 0;
+    host.guarded = [&](NeoCore::HostCall& call) {
+        ++calls;
+        auto nested = call.CallScript("Deep");
+        if (nested.ok()) call.ReturnInt(nested.value.asInt());
+    };
+    Integer(instance->Call("Deep"), 8000, "one recursive call fits");
+    Integer(instance->Call("Lists"), 8001, "named comparator reuses returned frames");
+    Integer(instance->Call("Maps"), 8003, "capturing comparator reuses returned frames");
+    // 호스트가 쓰지 않은 out 인자의 두 번째 슬롯도 중첩 실행 뒤에 그대로 남는다.
+    Integer(instance->Call("Wide"), 16007, "reentry preserves the full vector window");
+    Check(calls == 1, "wide call reached its handler");
+    // 비교 함수가 부른 호스트 메서드에서 다시 들어와도 각 단계가 반환된 슬롯을 다시 쓴다.
+    Integer(instance->Call("Layers"), 8001, "host reentry inside a comparator reuses returned frames");
+    const auto busy = instance->Call("Busy", {NeoCore::Scalar::Int(8000)});
+    Check(calls == 3 && !busy.ok() && busy.error.message.find("call stack overflow") != std::string::npos,
+        "still count active recursive frames during reentry");
+    Integer(instance->Call("Wide"), 16007, "reuse after a genuine nested stack overflow");
 }
 
 // 재진입이 거부되면 아직 시작하지 않은 함수의 앞 명령이 아니라 호출한 문장을 가리켜야 한다.
@@ -729,7 +792,8 @@ int main()
         {
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
             CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
-            HostCallDepth(debug); ReentryErrorLocation(debug); HandledPeerFailure(debug); FailedDirectReentry(debug);
+            HostCallDepth(debug); ReentryAfterRecursion(debug); ReentryErrorLocation(debug);
+            HandledPeerFailure(debug); FailedDirectReentry(debug);
             ActiveRuntimeGuards(debug); ForeignValues(debug);
         }
     }
