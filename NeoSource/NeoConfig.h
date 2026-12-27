@@ -161,6 +161,13 @@ struct debug_info
 #define NEOS_NOINLINE
 #endif
 
+// 스크립트가 늘릴 수 있는 버퍼를 할당하기 직전에 그 크기로 호출한다. 메모리가 거의 없으면 bad_alloc을 던진다.
+#ifdef _WIN32
+void EnsureMemoryHeadroom(size_t bytes);
+#else
+inline void EnsureMemoryHeadroom(size_t) {}
+#endif
+
 };
 
 #include <vector>

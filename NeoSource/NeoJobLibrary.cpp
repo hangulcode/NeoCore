@@ -16,6 +16,8 @@ void NeoCoreBackend::JobCall::Check() const
     if (caller_ && !caller_->HasNativeCallWindow()) throw JobCallEnded();
 }
 
+void NeoCoreBackend::EnsureCopyMemory(std::size_t bytes) { NeoScript::EnsureMemoryHeadroom(bytes); }
+
 namespace NeoScript
 {
 namespace JobLibrary
@@ -44,6 +46,7 @@ std::vector<double> CopyInput(ValueRef arg)
 {
     ArrayInfo& array = Array(arg);
     if (!array._count) return {};
+    EnsureMemoryHeadroom(sizeof(double) * static_cast<size_t>(array._count));
     return std::vector<double>(array.FloatData(), array.FloatData() + array._count);
 }
 
@@ -58,13 +61,15 @@ bool NoMethod(INeoVMWorker*, void*, const VMString*, short) { return false; }
 // 예외는 스레드 경계나 VM 디스패치를 넘기지 않고 호출한 스크립트 줄의 오류로 변환한다.
 template<class Action> bool Checked(CNeoVMWorker* w, Action action)
 {
+    const auto fail = [w](const char* message) -> bool
+    {
+        if (w->HasNativeCallWindow()) w->SetError(message);
+        return false;
+    };
     try { action(); return true; }
     catch (const JobCallEnded&) { return false; }
-    catch (const std::exception& e)
-    {
-        if (w->HasNativeCallWindow()) w->SetError(e.what());
-        return false;
-    }
+    catch (const std::bad_alloc&) { return fail("out of memory"); }
+    catch (const std::exception& e) { return fail(e.what()); }
 }
 enum class Submit { Init, Normal, Compact };
 

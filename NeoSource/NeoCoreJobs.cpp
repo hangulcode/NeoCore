@@ -215,6 +215,8 @@ Scalar MakeArray(Program& program, const char* type)
 
 template<class T> void ReadOutput(const Scalar& array, std::vector<T>& out)
 {
+    // 이 복사 뒤에도 결과나 오류를 전달할 메모리가 남아야 한다.
+    NeoCoreBackend::EnsureCopyMemory(sizeof(T) * array.Count());
     out.resize(array.Count());
     if (!out.empty()) array.ReadArray(out.data(), out.size());
 }
@@ -461,14 +463,16 @@ private:
         lock.unlock();
         JobResult result;
         result.id = task.id;
-        try { Execute(worker, task, result); }
-        catch (const std::exception& error)
+        const auto fail = [&](const char* message)
         {
             result = JobResult();
             result.id = task.id;
-            result.error = task.name + ": " + error.what();
+            result.error = task.name + ": " + message;
             worker.Reset();
-        }
+        };
+        try { Execute(worker, task, result); }
+        catch (const std::bad_alloc&) { fail("out of memory"); }
+        catch (const std::exception& error) { fail(error.what()); }
         lock.lock();
         if (task.batch)
         {

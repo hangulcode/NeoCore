@@ -445,6 +445,19 @@ node or releasing its page removes its contribution.
 See the [object counters](GarbageCollection.md#object-counts-by-kind) and
 [migration and scheduling guide](GarbageCollection.md).
 
+### Running out of memory
+
+When a script can no longer allocate, its call fails with `out of memory` and
+the host keeps running. A worker job reports the error in
+[its result](Jobs.md), and the pool can run the next job.
+
+On Windows the VM reports this error while about 4 MB is still available.
+Raising an exception there can need new stack pages, and the process ends if
+Windows cannot provide them. The VM therefore asks Windows how much memory is
+left before it extends script data. This covers the system limit and the
+memory limits of the process's job object. If other code in the process takes
+the remaining memory first, the process can still end.
+
 ## Compile-time definitions
 
 `CompileOptions.defines` accepts named `CompileDefine` records with Identifier,

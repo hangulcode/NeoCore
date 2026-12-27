@@ -54,6 +54,7 @@ inline Node* AllocateHashBuckets(int oldCapacity, int newCapacity)
 {
 	// 축소는 이미 성공한 삭제의 후처리다. 추가 메모리가 없으면 기존 표를 그대로 사용한다.
 	if (newCapacity < oldCapacity) return new (std::nothrow) Node[newCapacity];
+	EnsureMemoryHeadroom(sizeof(Node) * (size_t)newCapacity);
 	return new Node[newCapacity];
 }
 

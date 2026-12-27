@@ -46,7 +46,10 @@ NEOS_FORCEINLINE static const char* BoolText(bool value, size_t& size, int& char
 NEOS_FORCEINLINE void ReserveConcat(std::string& text, size_t needed)
 {
     const size_t capacity = text.capacity();
-    if (needed > capacity) text.reserve((std::max)(needed, capacity + capacity / 2));
+    if (needed <= capacity) return;
+    const size_t grown = (std::max)(needed, capacity + capacity / 2);
+    EnsureMemoryHeadroom(grown);
+    text.reserve(grown);
 }
 NEOS_FORCEINLINE void StoreString(VarInfo* slot, StringInfo* text)
 {

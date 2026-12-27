@@ -18,7 +18,11 @@ void ListInfo::InitRecord()
 	const int count = static_cast<int>(_layout.record->fields.size());
 	const int cells = _layout.record->cells;
 	_plainRecord = _layout.record->owned.empty();
-	if (cells > NEOS_LIST_INLINE_CAP) _Bucket = new VarInfo[cells];
+	if (cells > NEOS_LIST_INLINE_CAP)
+	{
+		EnsureMemoryHeadroom(sizeof(VarInfo) * cells);
+		_Bucket = new VarInfo[cells];
+	}
 	_BucketCapa = _itemCount = count;
 }
 
@@ -96,8 +100,10 @@ void ListInfo::Reserve(int capa)
 
 	if (_BucketCapa >= capa) return;
 	if (FixedSize()) throw std::logic_error("cannot grow fixed storage");
+	const size_t cells = static_cast<size_t>(capa) * Stride();
+	EnsureMemoryHeadroom(sizeof(VarInfo) * cells);
 	// 할당에 성공한 뒤에만 소유권을 넘긴다. 새 칸은 0 또는 null이다.
-	std::unique_ptr<VarInfo[]> values(new VarInfo[static_cast<size_t>(capa) * Stride()]);
+	std::unique_ptr<VarInfo[]> values(new VarInfo[cells]);
 	std::copy_n(_Bucket, static_cast<size_t>(_itemCount) * Stride(), values.get());
 	if (!IsInlineBucket())
 	{

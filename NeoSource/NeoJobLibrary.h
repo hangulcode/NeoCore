@@ -21,6 +21,9 @@ private:
     const NeoScript::CNeoVMWorker* caller_ = nullptr;
 };
 
+// 큰 자료를 복사하기 직전에 호출한다. 메모리가 거의 없으면 bad_alloc을 던진다.
+void EnsureCopyMemory(std::size_t bytes);
+
 // VM 경계를 넘는 자료는 소유권이 독립적인 숫자 버퍼뿐이다.
 struct JobResult
 {

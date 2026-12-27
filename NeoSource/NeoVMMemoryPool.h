@@ -233,6 +233,7 @@ class CNVMAllocPool
 		// malloc 은 던지지 않고 null 을 주므로, 검사해서 new[] 쪽(CNVMInstPool)과
 		// 같은 계약(std::bad_alloc)으로 맞춘다. 검사하지 않으면 아래 free-list
 		// 초기화가 널을 역참조해 프로세스가 죽는다.
+		EnsureMemoryHeadroom(sizeof(SNodePool) * (size_t)m_iBlkSize);
 		AllocDataGuard data(m_iBlkSize);
 
 		STPool* page;
@@ -544,6 +545,7 @@ class CNVMInstPool
 		// new[] 는 스스로 던지므로 null 검사는 필요 없지만, 던진 시점에 장부를 이미
 		// 건드렸다면 재사용 슬롯이 free 목록에서 영구히 사라진다. 순서를 뒤집어 그
 		// 문제 자체를 없앤다(try/catch 불필요).
+		EnsureMemoryHeadroom(sizeof(SNodePool) * (size_t)m_iBlkSize);
 		InstDataGuard data(m_iBlkSize);
 		data.ConstructAll(m_iBlkSize);
 

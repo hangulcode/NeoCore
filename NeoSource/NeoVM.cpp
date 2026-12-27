@@ -12,6 +12,12 @@
 #include "NeoArchive.h"
 #include "UTFString.h"
 #include "NeoStringLimits.h"
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 
 namespace NeoScript
@@ -31,6 +37,67 @@ const VAR_TYPE g_typeIdentity[NEOS_TYPE_READONLY] =
 };
 #undef NEOS_TYPE_CELL8
 #undef NEOS_TYPE_CELL
+
+#ifdef _WIN32
+// 이 프로세스가 더 확보할 수 있는 메모리. 시스템 전체와 작업 개체의 상한 중 가장 작은 쪽이다.
+static ULONGLONG AvailableMemory()
+{
+#if _WIN32_WINNT >= 0x0602 && WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP | WINAPI_PARTITION_SYSTEM)
+	APP_MEMORY_INFORMATION process = {};
+	if (GetProcessInformation(GetCurrentProcess(), ProcessAppMemoryInfo, &process, sizeof(process)))
+	{
+		// 작업 개체 전체의 상한은 이미 반영된 값이다. 프로세스별 상한은 따로 빼야 한다.
+		JOBOBJECT_EXTENDED_LIMIT_INFORMATION job = {};
+		if (!QueryInformationJobObject(nullptr, JobObjectExtendedLimitInformation, &job, sizeof(job), nullptr)
+			|| !(job.BasicLimitInformation.LimitFlags & JOB_OBJECT_LIMIT_PROCESS_MEMORY))
+			return process.AvailableCommit;
+		const ULONGLONG limit = job.ProcessMemoryLimit;
+		return (std::min)(process.AvailableCommit, limit - (std::min)(limit, process.PrivateCommitUsage));
+	}
+#endif
+	// 프로세스별 조회가 없는 환경에서는 시스템 전체의 여유만 확인한다.
+	MEMORYSTATUSEX system = {};
+	system.dwLength = sizeof(system);
+	return GlobalMemoryStatusEx(&system) ? system.ullAvailPageFile : (std::numeric_limits<ULONGLONG>::max)();
+}
+
+// Windows는 스택 페이지도 처음 쓸 때 확보한다. 남은 메모리가 없으면 bad_alloc을 던지는 데 필요한 스택을
+// 얻지 못해 프로세스가 끝난다. 그래서 처리할 여유가 남아 있을 때 미리 던진다.
+void EnsureMemoryHeadroom(size_t bytes)
+{
+	constexpr ULONGLONG KB = 1024, MB = 1024 * KB;
+	// Windows 힙은 작은 요청에도 한 번에 1MB 가까이 확보할 수 있어 그보다 넉넉히 남긴다.
+	constexpr ULONGLONG headroom = 4 * MB;
+	static thread_local size_t granted = 0; // 이 스레드가 한도에서 미리 받아 둔 양
+	if (bytes <= granted)
+	{
+		granted -= bytes;
+		return;
+	}
+	// 여러 워커가 같은 여유를 각자 쓰지 않도록 다음 조회까지의 한도를 함께 나눈다.
+	static SRWLOCK lock = SRWLOCK_INIT;
+	static ULONGLONG budget = 0;
+	granted = 0;
+	AcquireSRWLockExclusive(&lock);
+	if (budget < bytes)
+	{
+		const ULONGLONG available = AvailableMemory();
+		const ULONGLONG spare = available > headroom ? available - headroom : 0;
+		if (spare < bytes)
+		{
+			budget = 0;
+			ReleaseSRWLockExclusive(&lock);
+			throw std::bad_alloc();
+		}
+		// 나머지 절반은 할당기의 부가 공간과 호스트가 쓸 몫으로 남긴다.
+		budget = bytes + (std::min)((spare - bytes) / 2, 4 * MB);
+	}
+	budget -= bytes;
+	granted = static_cast<size_t>((std::min)(budget / 16, 64 * KB));
+	budget -= granted;
+	ReleaseSRWLockExclusive(&lock);
+}
+#endif
 
 CNeoVM* 	NeoVMSystem::CreateVM(const std::shared_ptr<IHttpTransport>& transport, size_t maxRegexPatternBytes)
 {
@@ -524,6 +591,7 @@ StringInfo* CNeoVM::StringConcatAlloc(const char* left, size_t leftSize, int lef
 	value->_refCount = 0;
 	try
 	{
+		if (leftSize + rightSize > value->_str.capacity()) EnsureMemoryHeadroom(leftSize + rightSize);
 		value->_str.reserve(leftSize + rightSize);
 		value->_str.assign(left, leftSize);
 		value->_str.append(right, rightSize);
@@ -773,6 +841,7 @@ StringInfo* CNeoVM::StringAlloc(const std::string& str)
 
 	try
 	{
+		if (str.size() > p->_str.capacity()) EnsureMemoryHeadroom(str.size());
 		p->_str = str;
 	}
 	catch (...)
@@ -856,6 +925,7 @@ void CNeoVM::RehashStringIntern(int capacity)
 	while (powerOfTwo < capacity)
 		powerOfTwo <<= 1;
 
+	EnsureMemoryHeadroom(sizeof(StringInfo*) * powerOfTwo);
 	std::vector<StringInfo*> oldSlots(powerOfTwo, nullptr);
 	oldSlots.swap(m_sStringIntern);
 	m_sStringInternCount = 0;
@@ -1246,7 +1316,12 @@ ClosureInfo* CNeoVM::ClosureAlloc(int functionIndex, const std::shared_ptr<const
 	closure->_cycleState.Init(closure);
 	closure->_captures.clear();
 	closure->_captureLayout = layout;
-	try { closure->_captures.resize(layout->cells.Size()); }
+	try
+	{
+		const size_t cells = layout->cells.Size();
+		if (cells > closure->_captures.capacity()) EnsureMemoryHeadroom(sizeof(VarInfo) * cells);
+		closure->_captures.resize(cells);
+	}
 	catch (...)
 	{
 		closure->_captureLayout.reset();

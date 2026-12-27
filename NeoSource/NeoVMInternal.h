@@ -1017,6 +1017,7 @@ class ExecutionStack
 		// 새 배열 확보에 실패하면 기존 주소, 크기, 소유 참조 모두 그대로 둔다.
 		// VarInfo 생성자가 새 슬롯을 0으로 채운다. 이전 슬롯은 소유권째 이동하므로
 		// 값 복사 정책이나 참조 수 증감을 적용하지 않는다.
+		EnsureMemoryHeadroom(sizeof(T) * (size_t)count);
 		std::unique_ptr<T[]> next(new T[count]);
 		if (_size) std::memcpy(next.get(), _data.get(), sizeof(T) * _size);
 		_data.swap(next);

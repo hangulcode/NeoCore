@@ -49,18 +49,19 @@ struct ArrayInfo : AllocBase
 		}
 	}
 
-	NEOS_FORCEINLINE size_t BufferBytes() const
+	NEOS_FORCEINLINE size_t BufferBytes() const { return BufferBytes(_capacity); }
+	NEOS_FORCEINLINE size_t BufferBytes(int capacity) const
 	{
 		switch (_elementType)
 		{
-		case NeoArrayElementType::Bool:  return ((size_t)_capacity + 7) >> 3;
-		case NeoArrayElementType::Int:   return (size_t)_capacity * sizeof(NS_INT);
-		case NeoArrayElementType::Float: return (size_t)_capacity * sizeof(NS_FLOAT);
+		case NeoArrayElementType::Bool:  return ((size_t)capacity + 7) >> 3;
+		case NeoArrayElementType::Int:   return (size_t)capacity * sizeof(NS_INT);
+		case NeoArrayElementType::Float: return (size_t)capacity * sizeof(NS_FLOAT);
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
-		case NeoArrayElementType::Vector4: return (size_t)_capacity * VectorStride() * sizeof(VarInfo);
-		case NeoArrayElementType::Int32: return (size_t)_capacity * sizeof(int32_t);
-		case NeoArrayElementType::Float32: return (size_t)_capacity * sizeof(float);
+		case NeoArrayElementType::Vector4: return (size_t)capacity * VectorStride() * sizeof(VarInfo);
+		case NeoArrayElementType::Int32: return (size_t)capacity * sizeof(int32_t);
+		case NeoArrayElementType::Float32: return (size_t)capacity * sizeof(float);
 		}
 		return 0;
 	}
@@ -246,6 +247,7 @@ struct ArrayInfo : AllocBase
 		if (capacity <= _capacity)
 			return;
 
+		EnsureMemoryHeadroom(BufferBytes(capacity));
 		switch (_elementType)
 		{
 		case NeoArrayElementType::Bool:
@@ -344,6 +346,7 @@ struct ArrayInfo : AllocBase
 		if (count == 0)
 			return true;
 
+		EnsureMemoryHeadroom(BufferBytes());
 		switch (elementType)
 		{
 		case NeoArrayElementType::Bool:
