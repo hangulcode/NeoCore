@@ -1077,9 +1077,10 @@ public:
     // 배열을 쓰지 않으므로 복사하지 않고 옮긴다.
     // arena 가 있으면 노드를 거기서 받는다. 노드는 arena 보다 먼저 소멸해야 한다.
     Parser(std::vector<Token> tokens, TypeRegistry& types, Recovery* recovery = nullptr, NodeArena* arena = nullptr,
-        Mode mode = Mode::Compile, std::map<std::size_t, TypeId>* editorConstructors = nullptr)
+        Mode mode = Mode::Compile, std::map<std::size_t, TypeId>* editorConstructors = nullptr,
+        const std::set<std::string>* editorAliases = nullptr)
         : tokens_(std::move(tokens)), types_(types), recovery_(recovery), arena_(arena), mode_(mode),
-          editorConstructors_(editorConstructors) {}
+          editorConstructors_(editorConstructors), editorAliases_(editorAliases) {}
 
     TypeId ReadEditorType(bool parameter)
     {
@@ -1236,6 +1237,7 @@ private:
     NodeArena* arena_;
     Mode mode_;
     std::map<std::size_t, TypeId>* editorConstructors_;
+    const std::set<std::string>* editorAliases_;
 
     bool EditorEnd() const { return mode_ == Mode::Editor && Peek().kind == TokenKind::End; }
 
@@ -1517,14 +1519,15 @@ private:
     }
 
     // 편집기 조회 전용. 타입표에 없는 이름으로 시작하는 `Type name` 또는 `alias.Type name` 을 선언으로 읽는다.
-    // 식에서는 식별자 둘이 잇달아 나오지 않으므로 식 문장을 선언으로 잘못 읽지 않는다.
     bool UnknownTypeDeclarationAhead() const
     {
         if (mode_ != Mode::Editor || Peek().kind != TokenKind::Identifier || IsReserved(Peek().text)) return false;
-        // 미완성 s. 다음 줄의 int n을 s.int 타입의 선언으로 합치지 않는다.
-        const std::size_t name = Peek(1).text == "." && Peek(2).kind == TokenKind::Identifier &&
-            !IsReserved(Peek(2).text) ? 3 : 1;
-        return Peek(name).kind == TokenKind::Identifier && !IsReserved(Peek(name).text);
+        if (Peek(1).text != ".") return Peek(1).kind == TokenKind::Identifier && !IsReserved(Peek(1).text);
+        if (Peek(2).kind != TokenKind::Identifier || IsReserved(Peek(2).text) ||
+            Peek(3).kind != TokenKind::Identifier || IsReserved(Peek(3).text)) return false;
+        // this. 또는 this.Pos 뒤에 오는 다음 줄을 선언에 합치지 않는다.
+        // 실제로 가져온 모듈의 alias.Type name은 점 뒤나 변수 이름 앞에서 줄을 나눌 수 있다.
+        return Peek(1).line == Peek(3).line || (editorAliases_ && editorAliases_->count(Peek().text));
     }
 
     TypeSyntax ParseType()
@@ -7257,7 +7260,7 @@ private:
 };
 
 // 편집 중인 문서의 토큰을 재사용한다. 실제 타입 오류 판정은 CompileStaticSource가 담당한다.
-static void ScanStaticDeclarations(const std::string& source, const std::vector<Token>& tokens,
+static std::set<std::string> ScanStaticDeclarations(const std::string& source, const std::vector<Token>& tokens,
     const std::set<std::string>& predefinedTypes, std::vector<StaticDeclaration>& declarations)
 {
     std::set<std::string> types = {"void", "int", "float", "bool", "string", "Vector2", "Vector3", "Vector4",
@@ -7330,6 +7333,7 @@ static void ScanStaticDeclarations(const std::string& source, const std::vector<
         }
         declarations.push_back(std::move(declaration));
     }
+    return aliases;
 }
 
 void CollectStaticDeclarations(const std::string& input, std::vector<StaticDeclaration>& declarations)
@@ -7422,8 +7426,8 @@ struct EditorSnapshot
         PrepareEditorTypes(types, inputs, predefinedTypes, results, imported);
         std::set<std::string> known = predefinedTypes;
         for (const auto& type : types.NamedTypes()) known.insert(type.first);
-        ScanStaticDeclarations(source, tokens, known, declarations);
-        try { statements = Parser(tokens, types, nullptr, &arena, Parser::Mode::Editor, &constructors).Read(); }
+        const auto aliases = ScanStaticDeclarations(source, tokens, known, declarations);
+        try { statements = Parser(tokens, types, nullptr, &arena, Parser::Mode::Editor, &constructors, &aliases).Read(); }
         catch (const Diagnostic&) { return; }
         for (const auto& s : statements)
         {

@@ -298,6 +298,45 @@ static void IncompleteStatement()
     Check(!CompileStaticSource(start + "\"id\")" + next, result), "compiler still requires semicolon");
 }
 
+static void HostMemberBeforeStatement(const StaticEditorInputs& inputs)
+{
+    const std::string start = "enum Mode{Off,On};struct Point{int x;};void Foo(){}\n"
+        "void Inspect(){GameObject p=this;\n";
+    StaticEditorContext c;
+    for (const std::string type : {"Mode", "Vector3", "Point", "GameObject"})
+    {
+        const std::string before = start + "this.";
+        const std::string tail = "\n" + type + " next;\nnext.\n}";
+        StaticEditorDocument doc;
+        doc.Open(before + tail, 1);
+        Check(doc.Analyze(before.size(), false, c, inputs) && Detail(c, "Name") == "string this.Name" &&
+            c.receivers.at(c.words.size()).type == "GameObject", "host receiver before " + type);
+        Check(doc.Change(before.size(), before.size(), "Na", 2) &&
+            doc.Analyze(before.size() + 2, false, c, inputs) && Detail(c, "Name") == "string this.Name" &&
+            doc.Stats().prefixReuses == 1, "cached host member before " + type);
+        Check(doc.Analyze(doc.Text().rfind('.') + 1, false, c, inputs) &&
+            c.variables.at("next").type == type, "preserve declaration after host member: " + type);
+    }
+    for (const std::string next : {"Foo();", "this.Name=\"changed\";", "GameObject node=this;"})
+    {
+        const std::string tail = "\n" + next + "\n}";
+        const std::string prefix = start + "Services.Sc";
+        Check(AnalyzeStaticEditor(prefix + tail, prefix.size(), {}, false, c, {}, inputs) &&
+            !Detail(c, "Scene").empty(), "host prefix before " + next);
+        const std::string name = start + "this.Name";
+        Check(AnalyzeStaticEditor(name + tail, name.size() - 1, {}, false, c, {}, inputs) &&
+            c.hover == "string this.Name", "host hover before " + next);
+    }
+    for (const std::string expr : {"this.", "this.Na", "p."})
+        Check(Detail(Query(start + expr + "\nGameObject node=this;\nnode.", false, inputs), "Name") ==
+            "string node.Name", "next receiver after " + expr);
+    StaticCompileResult compiled;
+    Check(!CompileStaticSource("this.\nGameObject node=this;", compiled, inputs.host),
+        "editor recovery does not allow unfinished members in scripts");
+    Check(CompileStaticSource("string name=this.\nName;", compiled, inputs.host) &&
+        !Detail(Query("this.\nName.", false, inputs), "trim").empty(), "valid multiline host property");
+}
+
 static void Host()
 {
     HostSchema schema;
@@ -315,6 +354,8 @@ static void Host()
     Check(schema.AddProperty(player, "Score", types.Int()), "derived property");
     StaticEditorInputs inputs;
     inputs.host = &schema;
+    Check(schema.AddGlobal("this", node) != 0, "host object for member recovery");
+    HostMemberBeforeStatement(inputs);
     Check(schema.AddProperty(node, "Sink", types.String(), false, true) &&
         schema.AddProperty(node, "Title", types.String(), true, false), "property access");
     // 파생 타입의 element는 부모 타입이므로 첨자 접근에서 부모 멤버를 노출하면 안 된다.
@@ -529,6 +570,9 @@ static void Modules()
     Check(Query(prefix + "list<int> Local(string n){return [];}(true?p.IDs:Local)(1).", false, inputs).candidates.empty(),
         "imported parameter type mismatch");
     Check(Detail(Query(prefix + "p.Label x;x.", false, inputs), "text") == "string text", "field");
+    for (const std::string decl : {"p.\nLabel x;", "p.Label\nx;"})
+        Check(Detail(Query(prefix + decl + "x.", false, inputs), "text") == "string text",
+            "multiline imported type: " + decl);
     Check(Query(prefix + "p.Ink.", false, inputs).candidates.size() == 2, "enum");
     Check(Query(prefix + "array<p.Ink>(", true, inputs).signature.detail ==
         "array<p.Ink>(int size = 0, p.Ink fill = p.Ink(0))", "imported enum array");

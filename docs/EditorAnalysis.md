@@ -104,6 +104,13 @@ optional imported function results still work.
   multiline arguments, including `out` variables, lambdas and constructors.
   This recovery applies only to editor queries. Compilation still requires
   a complete expression and the usual delimiters.
+- With a host global named `this`, typing `this.` or `this.Pos` above
+  `GameObject node = this;` still offers `Position` if the host declares it.
+  The next statement declares `node` as a `GameObject`, so `node.` also offers
+  its members. Hover on `this.Position` works before a call on the next line.
+  A qualified type from an import can still span lines. For example, after
+  `import labels as p;`, a line break after the dot or before `item` in
+  `p.Label item;` preserves the declared type.
 - While editing an `if`, `else if`, `while`, `for`, `foreach` or `switch`
   header, completion and signature help use expressions already parsed.
   For example, `if (words[0].` offers string methods for a `list<string>`,

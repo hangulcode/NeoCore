@@ -173,6 +173,10 @@ Headless.SetGlobal_this(Headless.New_Mover());
         labels = {item["label"] for item in items["items"]}
         require("Id" in labels and ("Speed" in labels) == derived and ("Move" in labels) == derived,
                 "completion uses the declared receiver type: " + repr(labels))
+    _, items = lsp(host, app, "this.\nGameObject node=this;", impl, query=("completion", len("this.")))
+    require("Position" in {item["label"] for item in items["items"]}, "host member before a declaration")
+    _, hover = lsp(host, app, 'this.Position\nthis.Name="a";', impl, query=("hover", len("this.Pos")))
+    require(hover and "Vector3 this.Position" in hover["contents"]["value"], "host hover before a statement")
     errors = lsp(host, app, "this.Speed=1.0;", impl)
     require(len(errors) == 1 and "Speed" in errors[0]["message"], "no implicit narrowing in LSP: " + repr(errors))
     errors = lsp(host, app, source + "\nprint(missingName);", impl)
