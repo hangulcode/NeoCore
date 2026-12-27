@@ -1740,8 +1740,18 @@ public:
 		DapSendMessage(os.str());
 	}
 
-    std::string BuildCompletionResult(const NeoCore::StaticEditorContext& context)
+    std::string BuildCompletionResult(const NeoCore::StaticEditorContext& context,
+        const std::string& source, std::size_t cursor)
     {
+        // 이벤트 이름은 공백과 기호를 포함할 수 있어 클라이언트의 단어 경계에 맡기지 않는다.
+        std::string range;
+        if (context.eventName && !context.candidates.empty())
+        {
+            LspPositions positions(source);
+            const auto begin = cursor - context.prefix.size();
+            const auto start = positions.At(begin);
+            range = LspRange(start, positions.At(begin + context.identifier.size()));
+        }
         std::ostringstream os;
         os << "{\"isIncomplete\":false,\"items\":[";
         for (std::size_t i = 0; i < context.candidates.size(); ++i)
@@ -1750,7 +1760,11 @@ public:
             if (i) os << ",";
             const auto label = JsonEscape(item.name);
             os << "{\"label\":\"" << label << "\",\"kind\":" << item.kind
-               << ",\"detail\":\"" << JsonEscape(item.detail) << "\",\"insertText\":\"" << label << "\"}";
+               << ",\"detail\":\"" << JsonEscape(item.detail) << "\"";
+            if (context.eventName)
+                os << ",\"textEdit\":{\"range\":" << range << ",\"newText\":\"" << label << "\"}";
+            else os << ",\"insertText\":\"" << label << "\"";
+            os << "}";
         }
         os << "]}";
         return os.str();
@@ -1835,7 +1849,7 @@ public:
                     if (std::string(format) == "plaintext") break;
                 }
             }
-            SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
+            SendResponse(id, "{\"capabilities\":{\"positionEncoding\":\"utf-16\",\"textDocumentSync\":2,\"hoverProvider\":true,\"definitionProvider\":true,\"documentSymbolProvider\":true,\"completionProvider\":{\"triggerCharacters\":[\".\",\"\\\"\",\"'\"]},\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]}}}");
         }
         else if (method == "textDocument/didOpen")
         {
@@ -1902,7 +1916,13 @@ public:
             }
             else if (!valid || !current->second.Analyze(cursor, signature, context, inputs))
                 SendResponse(id, completion ? "{\"isIncomplete\":false,\"items\":[]}" : "null");
-            else if (completion) SendResponse(id, BuildCompletionResult(context));
+            else if (completion)
+            {
+                // 닫는 따옴표로 요청한 완성에 일반 전역 이름을 표시하지 않는다.
+                const auto trigger = JsonString(JsonMember(params, "context"), "triggerCharacter");
+                if (!context.eventName && (trigger == "\"" || trigger == "'")) context.candidates.clear();
+                SendResponse(id, BuildCompletionResult(context, current->second.Text(), cursor));
+            }
             else if (signature) SendResponse(id, BuildSignatureHelpResult(context));
             else SendResponse(id, BuildHoverResult(context));
         }

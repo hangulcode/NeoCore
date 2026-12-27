@@ -6975,6 +6975,7 @@ public:
           importedResults(results), inputs(environment), functions(declaredFunctions), locating(definition) {}
     std::map<std::size_t, EditorReceiver> receivers;
     const Token* selected = nullptr;
+    bool insideString = false;
     const std::map<std::string, TypeId>& Variables() const { return variables; }
     void AddCallableSignatures() const
     {
@@ -7217,6 +7218,18 @@ private:
         const Expr& member = expression.kind == ExprKind::Call ? *expression.children[0] : expression;
         if (member.kind == ExprKind::Member)
         {
+            if (insideString && expression.kind == ExprKind::Call && expression.children.size() >= 2)
+            {
+                // 문자열을 직접 첫 인자로 받은 호출만 허용한다. 중첩 호출이나 문자열 결합은 제외한다.
+                const Expr& name = *expression.children[1];
+                if (name.kind == ExprKind::Literal && name.token.begin == cursor)
+                {
+                    const TypeId owner = ReceiverType(*member.children[0]);
+                    if (types.Get(owner).kind == TypeKind::Native)
+                        BuildEditorEventNames(*inputs.host, owner, member.op, source[cursor], editor);
+                    return;
+                }
+            }
             const auto dot = member.Rare().editorDot;
             if (dot >= firstWord && dot - firstWord < editor.words.size())
             {
@@ -7499,17 +7512,32 @@ struct EditorSnapshot
         const auto next = std::upper_bound(tokens.begin(), tokens.end() - 1, cursor,
             [](std::size_t pos, const Token& t) { return pos < t.end; });
         std::size_t end = static_cast<std::size_t>(next - tokens.begin());
+        const Token* literal = nullptr;
         if (!signatureHelp)
         {
-            if ((next->kind == TokenKind::String || next->kind == TokenKind::OpenString) && next->begin < cursor) return false;
-            // 닫는 따옴표가 없으면 마지막 글자 뒤의 삽입 위치도 문자열 안이다.
-            if (end && tokens[end - 1].kind == TokenKind::OpenString && tokens[end - 1].end == cursor) return false;
-            if (end && tokens[end - 1].end == cursor && tokens[end - 1].kind == TokenKind::Identifier) --end;
-            const Token& at = tokens[end];
-            if (at.kind == TokenKind::Identifier && at.begin <= cursor)
+            if ((next->kind == TokenKind::String || next->kind == TokenKind::OpenString) && next->begin < cursor)
+                literal = &*next;
+            else if (end && tokens[end - 1].kind == TokenKind::OpenString && tokens[end - 1].end == cursor)
+                literal = &tokens[--end];
+            if (literal)
             {
-                context.identifier = at.text;
-                context.prefix = source.substr(at.begin, cursor - at.begin);
+                if (definition || !inputs.host || !end || tokens[end - 1].text != "(") return false;
+                const auto begin = literal->begin + 1;
+                // 미완성 문자열은 커서 뒤에 있는 코드까지 지우지 않는다.
+                const auto finish = literal->kind == TokenKind::String ? literal->end - 1 : cursor;
+                context.identifier = source.substr(begin, finish - begin);
+                context.prefix = source.substr(begin, cursor - begin);
+                cursor = literal->begin;
+            }
+            else
+            {
+                if (end && tokens[end - 1].end == cursor && tokens[end - 1].kind == TokenKind::Identifier) --end;
+                const Token& at = tokens[end];
+                if (at.kind == TokenKind::Identifier && at.begin <= cursor)
+                {
+                    context.identifier = at.text;
+                    context.prefix = source.substr(at.begin, cursor - at.begin);
+                }
             }
         }
         if (definition)
@@ -7540,14 +7568,16 @@ struct EditorSnapshot
                 context.words.push_back(tokens[i].text);
             else context.words.emplace_back();
         }
-        if (!definition) context.declarations = declarations;
+        if (!definition && !literal) context.declarations = declarations;
         EditorVariableLookup lookup(source, cursor, types, context, first, imported, inputs, functions, definition != nullptr);
+        lookup.insideString = literal != nullptr;
         for (const auto* s : globals)
         {
             if (s->token.begin > cursor) break;
             if (s != active) lookup.Visit(*s);
         }
         if (active) lookup.Visit(*active);
+        if (literal) return context.eventName;
         if (definition) return ResolveDefinition(end, lookup, context, inputs.modules, *definition, source.size());
         if (signatureHelp) lookup.AddCallableSignatures();
         // 문서 캐시는 이름을 지웠다가 다시 입력하는 경우에도 쓸 수 있도록 전체 후보를 받는다.

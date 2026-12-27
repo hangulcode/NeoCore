@@ -298,10 +298,11 @@ count fails compilation. Function values and closures of the declared type are
 accepted; the callback function does **not** need `export`. `export` is required
 for host lookup by function name, not for passing a checked function value.
 
-[Editor signature help and hover](EditorAnalysis.md#host-and-module-inputs)
-show the selected event's callback type. Without a recognized literal name,
-the editor shows `callback` without a type. The compiler still requires an
-exact match.
+[Editor completion](EditorAnalysis.md#host-and-module-inputs) offers event
+names inside the first argument, including events inherited by the receiver.
+Signature help and hover show the selected event's callback type. Without a
+recognized literal name, the editor shows `callback` without a type. The
+compiler still requires an exact match.
 
 Different events under one registration method may have different callback types.
 Duplicate event names, ordinary methods with the same member name, and conflicting

@@ -86,7 +86,7 @@ std::string EditorFunctionDescription(const std::string& source, std::size_t sta
 struct StaticEditorItem
 {
     enum Kind { Function = 3, Field = 5, Variable = 6, Module = 9, Property = 10,
-        Enum = 13, Keyword = 14, EnumMember = 20, Struct = 22 };
+        Enum = 13, Keyword = 14, EnumMember = 20, Struct = 22, Event = 23 };
     Kind kind = Function;
     std::string name, detail;
     std::vector<std::string> parameters;
@@ -102,7 +102,9 @@ struct StaticEditorContext
     std::map<std::string, StaticEditorVariable> variables;
     // 멤버 이름 직전까지의 토큰 수로 호출, 색인, 필드 접근의 수신자를 구분한다.
     std::map<std::size_t, StaticEditorVariable> receivers;
+    // 이벤트 이름은 따옴표 안의 소스 철자를 그대로 교체한다.
     std::string identifier, prefix;
+    bool eventName = false;
     std::vector<std::string> words;
     std::vector<StaticEditorItem> candidates;
     std::string hover;

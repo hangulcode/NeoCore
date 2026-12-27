@@ -109,6 +109,10 @@ unsaved edits. The Outline view refreshes without another edit.
   the other has a type that allows it. For example, `(ready ? names : null).`
   offers list methods when `names` is a `list<string>`.
   Host chains follow schema properties and method results without execution.
+  With a host schema, type `button.AddEvent("` to see the available event
+  names and callback types. Select a name to replace the text between the
+  quotes. The list includes inherited events for that registration method.
+  Completion and hover mark setter-only properties with `(write-only)`.
   Direct imports offer public symbols after the alias, including structure
   fields on typed values and parameter defaults on functions. If `hero.Get()`
   returns a public `stats.Stats`, typing `hero.Get().` offers its fields even

@@ -492,18 +492,20 @@ class NeoCoreLanguageClient {
     });
   }
 
-  async query(method, document, position) {
+  async query(method, document, position, context) {
     const version = document.version;
     const epoch = this.documentEpoch;
     const result = await this.request("textDocument/" + method, {
       textDocument: { uri: document.uri.toString(), version },
-      position: position && { line: position.line, character: position.character }
+      position: position && { line: position.line, character: position.character },
+      context
     });
     return epoch === this.documentEpoch && document.version === version && !document.isClosed ? result : undefined;
   }
 
-  async completion(document, position) {
-    const result = await this.query("completion", document, position);
+  async completion(document, position, triggerCharacter) {
+    const context = triggerCharacter ? { triggerKind: 2, triggerCharacter } : undefined;
+    const result = await this.query("completion", document, position, context);
     return result && Array.isArray(result.items) ? result.items : [];
   }
 
@@ -610,7 +612,8 @@ function toCompletionItem(item) {
   const completion = new vscode.CompletionItem(item.label, item.kind ? item.kind - 1 : vscode.CompletionItemKind.Text);
   completion.detail = item.detail;
   completion.documentation = item.documentation;
-  completion.insertText = item.insertText || item.label;
+  completion.insertText = item.textEdit?.newText ?? item.insertText ?? item.label;
+  if (item.textEdit) completion.range = toRange(item.textEdit.range);
   return completion;
 }
 
@@ -697,12 +700,12 @@ function activate(context) {
     vscode.languages.registerCompletionItemProvider(
       "neocore",
       {
-        async provideCompletionItems(document, position) {
-          const items = await languageClient?.completion(document, position);
+        async provideCompletionItems(document, position, _token, context) {
+          const items = await languageClient?.completion(document, position, context?.triggerCharacter);
           return items ? items.map(toCompletionItem) : [];
         }
       },
-      "."
+      ".", '"', "'"
     )
   );
   context.subscriptions.push(

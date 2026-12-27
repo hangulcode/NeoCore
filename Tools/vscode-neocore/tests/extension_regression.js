@@ -254,7 +254,11 @@ async function run(executable) {
           dispose() {}
         };
       },
-      registerCompletionItemProvider: (_, provider) => { providers.completion = provider; return noop(); },
+      registerCompletionItemProvider: (_, provider, ...triggers) => {
+        assert.deepStrictEqual(triggers, [".", '"', "'"]);
+        providers.completion = provider;
+        return noop();
+      },
       registerSignatureHelpProvider: (_, provider) => { providers.signature = provider; return noop(); },
       registerHoverProvider: (_, provider) => { providers.hover = provider; return noop(); },
       registerDefinitionProvider: (_, provider) => { providers.definition = provider; return noop(); },
@@ -618,6 +622,25 @@ async function run(executable) {
     assert.strictEqual(path.relative(path.join(shared, "external.nc"), fromShared.uri.fsPath), "");
     providers.close(main);
 
+    if (process.argv[3]) {
+      // 실제 언어 서버가 준 문자열 편집 범위와 따옴표 입력 신호를 양방향으로 확인한다.
+      settings.hostSchema = path.join(directory, "events.json");
+      require("child_process").execFileSync(process.argv[3], ["--write", settings.hostSchema]);
+      changed();
+      const prefix = 'this.AddEvent("';
+      const call = prefix + 'On Old", fn(int v)->void{});';
+      const eventDoc = { ...document, uri: vscode.Uri.file(path.join(directory, "events.nc")), getText: () => call };
+      providers.open(eventDoc);
+      const atQuote = character => providers.completion.provideCompletionItems(
+        eventDoc, { line: 0, character }, undefined, { triggerCharacter: '"' });
+      const candidates = await atQuote(prefix.length);
+      const click = candidates.find(item => item.label === "OnClick");
+      assert(click && click.kind === 22 && click.detail === "fn(int) -> void", JSON.stringify(candidates));
+      assert.strictEqual(click.insertText, "OnClick");
+      assert.deepStrictEqual(click.range.args, [0, prefix.length, 0, prefix.length + "On Old".length]);
+      assert.strictEqual((await atQuote(call.lastIndexOf('"') + 1)).length, 0);
+      providers.close(eventDoc);
+    }
     settings.hostSchema = "schema.json";
     settings.hostImplementation = "${workspaceFolder}/fake.nc";
     settings.resourceRoot = "game data";

@@ -53,8 +53,9 @@ optional imported function results still work.
   restores the enclosing call's signature.
 - Incomplete calls, indexing and field chains use the types that can be
   established at the cursor. An unknown inner call hides the outer signature.
-  Comments suppress results. Strings suppress completion while preserving
-  the enclosing call for signature help. An unfinished quote ends at the
+  Comments suppress results. Strings suppress completion except for
+  [host event names](#host-and-module-inputs). Signature help keeps the
+  enclosing call. An unfinished quote ends at the
   line break for editor queries. An unknown character or malformed numeric
   token has no inferred type and scanning continues. An unclosed block
   comment still covers everything through the end of the document.
@@ -168,8 +169,25 @@ host object, VM, getter or binding callback. While recovering
 from a conflicting declaration, the editor prefers the local type. The
 compiler still rejects declarations that hide host globals.
 
-For [event registration](HostBindings.md#typed-event-registration), signature
-help and hover use the receiver type, registration method and first string
+Member completion and hover include properties that have only a setter.
+For example, `int button.Color (write-only)` gives the setter's value type.
+It carries the setter binding ID. A property with a getter appears once
+with its getter ID. Accessing `button.Color.` still requires a getter.
+
+For [event registration](HostBindings.md#typed-event-registration), type
+`button.AddEvent("` to see the registered names and their callback types.
+The first argument must be a string literal. Both quote styles work.
+The receiver's static type and registration method determine the list,
+including inherited events. A custom method such as `button.On(` has its
+own list. Ordinary strings, other arguments and comments stay silent.
+
+When `eventName` is true, candidates have kind `Event` (23). Each item
+carries the event binding ID, the callback type in `detail` and an escaped
+`name` ready for insertion. Replace `identifier` starting at
+`cursor - prefix.size()` in UTF-8 bytes. This preserves both quotes and
+the callback. In an unfinished string, replace only the text up to the cursor.
+
+Signature help and hover use the receiver type, registration method and first string
 literal to look up the callback. For example, if `OnText` accepts a string,
 `button.AddEvent("OnText", ` shows `fn(string) -> void callback`, regardless
 of the order in which events were registered. The editor decodes escapes

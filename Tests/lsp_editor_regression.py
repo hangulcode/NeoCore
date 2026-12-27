@@ -135,6 +135,7 @@ print("Read"); // Read
         caps = request(client, "initialize", {"capabilities": {"textDocument": {
             "documentSymbol": {"hierarchicalDocumentSymbolSupport": True}}}})["capabilities"]
         assert caps["definitionProvider"] and caps["documentSymbolProvider"]
+        assert {".", '"', "'"}.issubset(caps["completionProvider"]["triggerCharacters"])
         assert not caps.get("referencesProvider") and not caps.get("renameProvider")
         open_source(client, uri, source)
         outline = symbols()

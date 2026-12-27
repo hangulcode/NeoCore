@@ -322,7 +322,8 @@ if(NEOCORE_BUILD_TESTS)
             --check ${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode-neocore/src/extension.js)
         set_tests_properties(neocore_vscode_extension_syntax PROPERTIES TIMEOUT 90)
         add_test(NAME neocore_vscode_extension_regression COMMAND ${NEOCORE_NODE_EXECUTABLE}
-            ${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode-neocore/tests/extension_regression.js $<TARGET_FILE:neocore>)
+            ${CMAKE_CURRENT_SOURCE_DIR}/Tools/vscode-neocore/tests/extension_regression.js $<TARGET_FILE:neocore>
+            $<TARGET_FILE:neocore_host_schema_io>)
         set_tests_properties(neocore_vscode_extension_regression PROPERTIES TIMEOUT 90)
     endif()
     add_executable(neocore_module_regression Tests/neocore_module_regression.cpp)

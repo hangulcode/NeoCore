@@ -303,10 +303,14 @@ struct Results
         for (const auto& method : schema.Bindings())
         {
             if (!schema.Types().IsNativeSubtype(id, method.ownerType) || !Wants(method.name)) continue;
-            if (method.kind == HostBindingKind::Getter)
+            if (method.kind == HostBindingKind::Getter || method.kind == HostBindingKind::Setter)
             {
-                const auto detail = TypeName(types, method.returnType) + " " + Qualified(owner, method.name);
+                const auto* property = schema.FindProperty(id, method.name);
+                if (!property || method.id != (property->getter ? property->getter : property->setter)) continue;
+                auto detail = TypeName(types, property->type) + " " + Qualified(owner, method.name);
+                if (!property->getter) detail += " (write-only)";
                 if (auto* item = Add(Item::Property, method.name, detail)) item->hostBinding = method.id;
+                continue;
             }
             if (method.kind != HostBindingKind::Method) continue;
             if (!method.eventName.empty())
@@ -385,6 +389,42 @@ struct Results
             if (Wants(v.first)) Add(Item::Variable, v.first, v.second.type + " " + v.first);
     }
 };
+}
+
+// 호스트의 이벤트 이름에는 식별자에서 쓸 수 없는 문자도 들어간다.
+static std::string EventSpelling(const std::string& name, char quote)
+{
+    std::string text;
+    for (const char c : name)
+    {
+        if (c == '\n') text += "\\n";
+        else if (c == '\r') text += "\\r";
+        else if (c == '\t') text += "\\t";
+        else
+        {
+            if (c == quote || c == '\\') text += '\\';
+            text += c;
+        }
+    }
+    return text;
+}
+
+void BuildEditorEventNames(const HostSchema& schema, TypeId owner, const std::string& method,
+    char quote, StaticEditorContext& context)
+{
+    const auto* registration = schema.FindMethod(owner, method);
+    if (!registration || registration->eventName.empty()) return;
+    context.eventName = true;
+    Results results(context, context.prefix, false);
+    for (const auto& binding : schema.Bindings())
+    {
+        if (binding.name != method || binding.eventName.empty() ||
+            !schema.Types().IsNativeSubtype(owner, binding.ownerType)) continue;
+        const auto name = EventSpelling(binding.eventName, quote);
+        if (!results.Wants(name)) continue;
+        if (auto* item = results.Add(Item::Event, name, TypeName(schema.Types(), binding.parameters[1])))
+            item->hostBinding = binding.id;
+    }
 }
 
 void BuildEditorResults(TypeRegistry& types, const std::map<std::size_t, EditorReceiver>& receivers,

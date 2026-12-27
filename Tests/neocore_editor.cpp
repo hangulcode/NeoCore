@@ -1,4 +1,4 @@
-#include "NeoCoreCompiler.h"
+﻿#include "NeoCoreCompiler.h"
 #include "NeoCoreHostSchema.h"
 #include "NeoCoreModules.h"
 #include <algorithm>
@@ -343,10 +343,48 @@ static void Host()
         Check(!Detail(c, "Name").empty() && Detail(c, "Score").empty() &&
             c.receivers.at(c.words.size()).type == "GameObject", "conditional host type: " + expr);
     }
+    const auto sink = Query("Player p;p.Sink", false, inputs);
+    Check(sink.hover == "string p.Sink (write-only)" && sink.candidates.size() == 1 &&
+        sink.candidates.front().kind == StaticEditorItem::Property &&
+        sink.candidates.front().hostBinding == schema.FindProperty(node, "Sink")->setter,
+        "inherited write-only property uses its setter and reports the value type");
+    const auto nameItems = Query("Player p;p.Name", false, inputs);
+    Check(nameItems.candidates.size() == 1 && nameItems.hover == "string p.Name" &&
+        nameItems.candidates.front().hostBinding == schema.FindProperty(node, "Name")->getter,
+        "a readable and writable property appears once with its getter");
+    StaticCompileResult rejected;
+    Check(!CompileStaticSource("GameObject obj;string s=obj.Sink;", rejected, &schema) &&
+        rejected.errorMessage.find("write-only") != std::string::npos, "listing a setter does not permit reads");
+
     const auto methods = Query("Player p;p.Add", false, inputs);
     Check(methods.candidates.size() == 1 && methods.candidates.front().hostBinding == InvalidHostBinding &&
         Detail(methods, "AddEvent") == "void p.AddEvent(string eventName, callback)", "unresolved event completion");
     const std::string registration = "Services.Scene.Find(\"Tree\").AddEvent(";
+    const auto move = schema.AddEvent(player, "OnMove", types.FunctionOf(types.Void(), {types.Float()}));
+    Check(move && schema.AddEvent(player, "Key \"A\"\\B", types.FunctionOf(types.Void(), {})), "derived events");
+    const auto names = Query(registration + "\"", false, inputs);
+    Check(names.eventName && names.candidates.size() == 2 && Detail(names, "OnReady") == "fn() -> void" &&
+        Detail(names, "OnText") == "fn(string) -> void", "first argument on a returned base object");
+    const auto inheritedNames = Query("Player p;p.AddEvent('On", false, inputs);
+    Check(inheritedNames.candidates.size() == 3 && !Detail(inheritedNames, "OnReady").empty() &&
+        Detail(inheritedNames, "OnMove") == "fn(float) -> void", "prefix includes inherited and derived events");
+    const auto castNames = Query("GameObject g;(g as Player).AddEvent(/*name*/ \"OnM", false, inputs);
+    Check(castNames.candidates.size() == 1 && castNames.candidates.front().kind == StaticEditorItem::Event &&
+        castNames.candidates.front().hostBinding == move, "cast selects derived event ID");
+    const auto custom = Query("Player p;p.On(\"", false, inputs);
+    Check(custom.candidates.size() == 1 && Detail(custom, "OnText") == "fn(int) -> void",
+        "custom registration method filters events and callback signatures");
+    const auto escaped = Query("Player p;p.AddEvent(\"Key", false, inputs);
+    Check(escaped.candidates.size() == 1 && escaped.candidates.front().name == "Key \\\"A\\\"\\\\B",
+        "escape names for insertion in the current quote style");
+    for (const std::string expr : {"print(\"", "Services.Scene.Find(\"", "Player p;p.AddEvent(\"OnReady\", \"",
+        "Player p;p.AddEvent(print(\"", "Player p;p.AddEvent(\"On\"..\"", "Player p; // p.AddEvent(\"",
+        "void F(){int p=0;p.AddEvent(\""})
+    {
+        StaticEditorContext other;
+        Check(!AnalyzeStaticEditor(expr, expr.size(), {}, false, other, {}, inputs) && other.candidates.empty(),
+            "ordinary strings and comments stay silent: " + expr);
+    }
     for (const std::string arg : {"", "\"OnT", "\"Missing\", ", "name, ", "\"On\"..\"Text\", ", "\"\\u12\", "})
     {
         const auto help = Query(registration + arg, true, inputs);
@@ -370,6 +408,9 @@ static void Host()
         help.hover == "void p.AddEvent(string eventName, fn(string) -> void callback)" &&
         help.candidates.size() == 1 && help.candidates.front().hostBinding == text, "cached event hover and binding");
     const auto name = call.find("OnText");
+    Check(events.Analyze(name + 3, false, help, inputs) && help.eventName && help.prefix == "OnT" &&
+        help.identifier == "OnText" && help.candidates.size() == 1 && help.candidates.front().hostBinding == text,
+        "replace just the event contents when editing an existing call");
     Check(events.Change(name, name + 6, "OnReady", 2) && events.Analyze(at + 2, false, help, inputs) &&
         help.hover == "void p.AddEvent(string eventName, fn() -> void callback)" &&
         help.candidates.size() == 1 && help.candidates.front().hostBinding == ready, "changing the event refreshes hover");

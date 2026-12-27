@@ -814,7 +814,28 @@ Headless.Bind("Services.Log",Log);
     click = next(m for m in scene["members"] if m.get("event") == "OnClick")
     scene["types"].append(dict(scene["types"][click["parameters"][1]], parameters=[ids["string"]]))
     scene["members"].append(dict(click, event="OnText", parameters=[ids["string"], len(scene["types"]) - 1]))
+    scene["members"].append(dict(owner=ids["GameObject"], name="Color", kind="property",
+                                  type=ids["int"], readable=False, writable=True))
     scene_schema.write_text(json.dumps(scene), encoding="utf-8")
+    _, items = lsp(scene_schema, plain, "this.", query=("completion", 5))
+    colors = [item for item in items["items"] if item["label"] == "Color"]
+    require(len(colors) == 1 and colors[0]["detail"] == "int this.Color (write-only)", "list a write-only property")
+    diagnostics, hover = lsp(scene_schema, plain, "this.Color=3;", query=("hover", 6))
+    require(not diagnostics and hover and colors[0]["detail"] in hover["contents"]["value"], "write-only hover")
+    start = 'this.AddEvent("'
+    _, items = lsp(scene_schema, plain, start, query=("completion", len(start)))
+    require({i["label"]: i["detail"] for i in items["items"]} ==
+            {"OnClick": "fn(int) -> void", "OnText": "fn(string) -> void"}, "event names and callback types")
+    prefix = '/* 한😀 */this.AddEvent("'
+    pos = len(prefix.encode("utf-16-le")) // 2
+    source = prefix + 'OnOld", fn(string s)->void{});'
+    _, items = lsp(scene_schema, plain, source, query=("completion", pos + 2))
+    edit = next(i["textEdit"] for i in items["items"] if i["label"] == "OnText")
+    require(edit == {"range": {"start": {"line": 0, "character": pos}, "end": {"line": 0, "character": pos + 5}},
+                     "newText": "OnText"}, "replace the name in UTF-16 coordinates and keep quotes and callback")
+    for text in ('Services.Log("', 'this.AddEvent("OnClick", "'):
+        _, items = lsp(scene_schema, plain, text, query=("completion", len(text)))
+        require(not items["items"], "suppress ordinary strings: " + text)
     for text, name in (("Services.", "Scene"), ("Services.Scene.", "Find"),
                        ('Services.Scene.Find("Tree").', "Name"), ('Services.Scene.Find("Tree").Name.', "trim"),
                        ("void F(){list<int> Services=[];Services.", "append")):
