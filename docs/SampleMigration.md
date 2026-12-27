@@ -300,9 +300,10 @@ the full workloads but do not run them as performance measurements.
 
 The [typed mini game](../Samples/neocore/minigame/README.md) declares
 `Entity`, `GameObject` and `Mover` in one host schema. Its three instances
-share one program with `target Mover;`. The sample checks inherited members,
-casts, suspension and event ownership. Motion mode runs two instances and
-records 120 updates for offline replay. Both modes retain private callbacks
+share one program. An update casts `this` to `Mover` and skips movement if the
+cast fails. The sample checks inherited members, suspension and event ownership.
+Motion mode runs two instances and records 120 updates for offline replay.
+Both modes retain private callbacks
 with the caller's instance ID and collect once per shared runtime per frame.
 The CLI regression exercises deferred list release during motion and at teardown.
 

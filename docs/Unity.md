@@ -205,7 +205,7 @@ Unity continues to use the registered C# callbacks.
 
 ## Surface and setup
 
-The C++ [host schema](HostBindings.md#native-inheritance-and-script-targets)
+The C++ [host schema](HostBindings.md#native-inheritance-and-casts)
 accepts a parent type in `AddObject`. The current C ABI `NcSchemaObject`
 and managed `CompileOptions.Object(name)` register root types only. Their
 signatures have no parent parameter. The C ABI version, schema JSON version,

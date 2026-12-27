@@ -63,6 +63,11 @@ void Reject(const Sources& sources, const std::string& root, const std::string& 
 void CheckExecution(bool debug)
 {
     Sources modules;
+    ExpectInt(modules, "struct target{int n;};target row;row.n=5;export int Probe(){return row.n;}",
+        5, "target can name a type at file scope", debug);
+    modules["names"] = "struct target{int n;};target row;row.n=42;public int Read(){return row.n;}";
+    ExpectInt(modules, "import names;export int Probe(){int target=names.Read();return target;}",
+        42, "target is an ordinary identifier in modules and the entry", debug);
     modules["calc"] = "int secret=2;\npublic const int OFFSET=3;\npublic int value=5;\n"
         "public int Add(int n){return n+secret+OFFSET;}\npublic int Twice(int n){return Later(n);}\n"
         "int Later(int n){return n*2;}\nexport int HostOnly(){return 99;}\n";

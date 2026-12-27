@@ -53,7 +53,7 @@ Host bindings and built-in APIs share one signature model: the compiler checks a
 host method call with the same routine it uses for built-in APIs. `HostBinding`
 carries `parameterNames` and `parameterModes` for that model.
 
-## Native inheritance and script targets
+## Native inheritance and casts
 
 Register one optional parent per native class. Register the parent first and
 declare each member on its owner only. The [mini game](../Samples/neocore/minigame/README.md#native-class-hierarchy)
@@ -80,12 +80,10 @@ adjusted to the requested C++ base before converting it to `void*`. Returning
 a derived pointer as `void*` first can lose a base-pointer adjustment.
 
 ```nc
-target Mover;
-
 void Advance(float dt)
 {
-    Entity owner = this;
-    if (owner is Mover) this.MoveX(dt);
+    Mover mover = this as Mover;
+    if (mover != null) mover.MoveX(dt);
 }
 
 int MoverId(GameObject candidate)
@@ -95,11 +93,10 @@ int MoverId(GameObject candidate)
 }
 ```
 
-A main script can declare one `target` for the host global `this`. Imports
-cannot declare one. `SetHostObject("this", ...)` rejects a missing or
-incompatible object before replacing the old ID. Initialization checks the
-live target again. Upcasts preserve the ID. For related native types, `is`
-and `as` test the current object through the resolver. Null, stale and
+The compiler uses the schema type of `this` just as it does for any other
+host global. Here `this.Id` is valid and `this.MoveX(dt)` fails to compile.
+Upcasts preserve the ID. For related native types, `is` and `as` test the
+current object through the resolver. Null, stale and
 incompatible handles produce `false` and `null` respectively. A successful cast
 does not extend object lifetime. Mutable collections and callback signatures
 keep their declared types.
@@ -390,10 +387,10 @@ See the [native host tests](../Tests/neocore_host_regression.cpp) and
 
 ## Object IDs and ownership
 
-`ObjectHandle` is an opaque unsigned 64-bit ID. `0` denotes null. Ordinary
-object globals, arguments and results may carry it. A declared script target
-requires a live `this`. Scripts cannot convert IDs to integers, manufacture
-objects, or inspect pointer bits. Compatible native handles support equality.
+`ObjectHandle` is an opaque unsigned 64-bit ID. `0` denotes null. Object
+globals, arguments and results may carry it. Scripts cannot convert IDs to
+integers, manufacture objects, or inspect pointer bits. Compatible native
+handles support equality.
 Script variables copy IDs; they do not own or retain the corresponding C++ object.
 
 The resolver receives `(userData, declaredType, objectId)` and returns a borrowed
@@ -424,9 +421,9 @@ instance without recompiling or changing its siblings. Set it before `Run` when
 file initializers must observe the instance-specific object. The next access reads
 the new ID; a script variable that previously copied the global still holds its
 previous ID. `Program::SetHostObject` targets only the program's default instance.
-For ordinary globals, zero reads as null and a member access fails at runtime.
-A nonzero ID is resolved at member access. A narrowed `this` also follows
-the [target checks](#native-inheritance-and-script-targets).
+For all host globals, zero reads as null and a member access fails at runtime.
+The resolver checks a nonzero ID on member access and during
+[native type tests and casts](#native-inheritance-and-casts).
 
 ## Shared runtime, programs and execution instances
 

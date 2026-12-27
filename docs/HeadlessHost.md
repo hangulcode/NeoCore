@@ -73,7 +73,7 @@ parents first. The writer selects version 5 whenever a native type has a
 parent, even in a schema without enums. Otherwise it selects 4 for enum type
 entries, 3 for predefined enums, 2 for method defaults or 1 for the base
 format. These are schema versions, independent of the saved program and VM
-bytecode versions. See [native inheritance](HostBindings.md#native-inheritance-and-script-targets).
+bytecode versions. See [native inheritance](HostBindings.md#native-inheritance-and-casts).
 
 Export again whenever the registered interface or compile defines change.
 
@@ -198,8 +198,7 @@ neocore --host host.json --host-impl tools/fake_host.nc \
 
 The application stays the entry file with or without `--host-impl`. Use the
 same application source in the engine, console and debugger. The application
-keeps its `target`, host exports, type names and source locations. Only the
-entry file may declare a target.
+keeps its host exports, type names and source locations.
 
 The implementation initializes once before the application in the
 **same program and instance**. It has its own globals and imports and can use
@@ -285,15 +284,19 @@ For example, bind `Entity.Id.get` once when `Mover` inherits `Id` from
 `Entity`. The first parameter of that getter has type `Entity`. The console
 resolver accepts a live `Mover` ID for an `Entity` request.
 
-Mock globals start with their declared types. With `--host-impl`, an application
-that declares `target Mover;` starts with a live mock `Mover` as `this`, even if
-the schema declares `this` as `Entity`. The console and debugger bind the object
-before either file runs. A later `Headless.SetGlobal_this` must supply a live
-`Mover` or a subtype. An unknown or unrelated target type fails compilation.
+Mock globals start with objects of their declared types. If the schema
+declares `this` as `GameObject` and a test needs a derived `Mover`, put the
+following line in the implementation file, alongside the member bindings.
 
-With the schema alone, `--check` still checks the target declaration. Running
-the script requires the default object to satisfy the target. Embedding hosts
-continue to supply their own compatible object before initialization.
+```nc
+Headless.SetGlobal_this(Headless.New_Mover());
+```
+
+The application can now use `Mover mover = this as Mover;` during
+initialization. Check `mover != null` before calling `mover.MoveX(distance)`.
+Without the implementation, the default `GameObject` fails that cast. In
+both modes, `this.MoveX(distance)` is a compile error when only `Mover`
+declares `MoveX`. The debugger follows the same rules.
 
 Native receiver IDs are validated on every mapped call. Destroyed objects cannot
 be used as live receivers and IDs are not reused. Store per-object properties and

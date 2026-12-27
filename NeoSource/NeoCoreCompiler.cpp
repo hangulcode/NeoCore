@@ -1708,15 +1708,6 @@ private:
     {
         Depth guard(depth_, Peek());
         const Token at = Peek();
-        // target은 선언 위치에서만 의미가 있다. 변수 이름으로 쓰던 코드는 유지한다.
-        if (topLevel && At("target") && Peek(1).kind == TokenKind::Identifier && Peek(2).text == ";")
-        {
-            Take();
-            std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Empty, at));
-            s->name = Take();
-            s->end = Expect(";").end;
-            return s;
-        }
         if (Accept(";")) { std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::Empty, at)); s->end = at.end; return s; }
         if (Accept("{"))
         {
@@ -2525,27 +2516,6 @@ public:
             result_.typedIR.stream = stream_;
             result_.loweredSource.reserve(source_.size() / 2);
         }
-        for (const auto& node : program)
-        {
-            if (node->kind != StatementKind::Empty || node->token.text != "target" || node->invalid) continue;
-            const auto* self = hostSchema_ ? hostSchema_->FindGlobal("this") : nullptr;
-            const TypeId target = types_.LookupNamed(node->name.text);
-            try
-            {
-                if (!self || !types_.IsNativeSubtype(target, self->type))
-                    Fail(node->name, "target must be a subtype of the host global 'this'");
-                if (result_.hostTarget != InvalidType) Fail(node->token, "duplicate script target");
-            }
-            catch (const Diagnostic& error)
-            {
-                if (!recovery_) throw;
-                recovery_->Add(error);
-                invalidTarget_ = true;
-                continue;
-            }
-            result_.hostTarget = target;
-            edits_.push_back(Edit(node->token.begin, node->end, Lines(node->token.begin, node->end)));
-        }
         if (hostSchema_)
         {
             // 호스트가 선언한 구조체도 같은 생성·복사·기본값 헬퍼를 사용한다.
@@ -2556,14 +2526,11 @@ public:
                 const HostGlobal& global = hostSchema_->Globals()[i];
                 Token name;
                 name.text = InternedText::Borrow(global.name);
-                symbols_.push_back(Symbol(global.name == "this" && result_.hostTarget != InvalidType
-                    ? result_.hostTarget : global.type, false, name));
+                symbols_.push_back(Symbol(global.type, false, name));
                 Symbol& symbol = symbols_.back();
                 symbol.backendName = global.name;
                 symbol.hostGlobal = true;
                 symbol.hostGlobalIndex = i;
-                // target이 잘못되면 this의 타입을 알 수 없다. 멤버 접근마다 딸린 오류를 내지 않는다.
-                symbol.invalid = invalidTarget_ && global.name == "this";
                 scopes_.Insert(global.name, &symbol);
             }
         }
@@ -2916,7 +2883,6 @@ private:
     StaticCompileResult& result_;
     TypeRegistry& types_;
     const HostSchema* hostSchema_;
-    bool invalidTarget_ = false;
     Recovery* recovery_;
     const ScriptHostCompileConfig* scriptHost_;
     std::function<bool(int)> implementationSource_;
@@ -4358,10 +4324,7 @@ private:
         {
             const auto function = functions_.find(expression.op);
             if (function == functions_.end())
-            {
-                if (invalidTarget_ && expression.op == "this") throw DependentDiagnostic();
                 Fail(expression.token, "unknown variable '" + types_.DiagnosticIdentifier(expression.op) + "'");
-            }
             expression.type = types_.FunctionOf(function->second.returnType, function->second.parameterTypes);
             expression.callName = expression.op;
             RecordScriptCall(expression.token, expression.op);
@@ -7036,12 +6999,6 @@ public:
         if (statement.kind == StatementKind::Declaration &&
             (!inside || OnName(statement.name)))
             Select(statement.name, statement.declared);
-        if (statement.kind == StatementKind::Empty && statement.token.text == "target" && inputs.host)
-        {
-            const auto* self = inputs.host->FindGlobal("this");
-            const TypeId target = types.LookupNamed(statement.name.text);
-            if (self && types.IsNativeSubtype(target, self->type)) variables["this"] = target;
-        }
         if (statement.kind == StatementKind::Import) imports.insert(statement.name.text);
         if (!inside) return;
         // 열거형 항목은 선언 자체에서만 이름으로 선택한다. 같은 이름의 전역 변수를 가리지 않는다.

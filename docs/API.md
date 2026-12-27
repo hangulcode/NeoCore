@@ -41,7 +41,7 @@ behavior remain separate. Host APIs use `HostSchema::SetMethodDefaults`; see
 operations. Collection and string sizes use the `len()` method. Types are known at
 compile time. For related native classes, `object is Mover` tests a live host
 handle and `object as Mover` returns the same handle or null. These operators
-are specific to [native objects](ScriptAuthoring.md#native-classes-and-target).
+are specific to [native objects](ScriptAuthoring.md#native-classes-and-casts).
 Conditions require bools.
 
 `print(value)` writes one scalar followed by a console newline.

@@ -122,7 +122,7 @@ def check_debug_host(root, schema):
             dap.close()
 
 
-def check_script_target(root, schema):
+def check_host_entry(root, schema):
     doc = json.loads(schema.read_text(encoding="utf-8-sig"))
     types = doc["types"]
     parent = next(g["type"] for g in doc["globals"] if g["name"] == "this")
@@ -145,27 +145,36 @@ Headless.Bind("Mover.Speed.get",GetSpeed);
 Headless.Bind("Mover.Speed.set",SetSpeed);
 Headless.Bind("Mover.Move",Move);
 print("init " .. (this is Mover));
+Headless.SetGlobal_this(Headless.New_Mover());
 """
-    source = ("target Mover;\nstruct Row{int n;};Row row=Row(3);\nthis.Speed=float(row.n);\nthis.Move(this.Speed);\n"
+    source = ("struct Row{int n;};Row row=Row(3);\nMover mover=this as Mover;\n"
+              "if(mover!=null){mover.Speed=float(row.n);\n    mover.Move(mover.Speed);}\n"
               "export int score=0;\nexport void Tick(){}\nvoid Unused(){}")
     impl.write_text(mock, encoding="utf-8-sig")
     app.write_text(source, encoding="utf-8-sig")
     result = run("--host", host, "--check", app)
     require(result.returncode == 0, "same application checks without a mock: " + result.stderr)
     result = run("--host", host, "--file", app)
-    require(result.returncode == 1 and "incompatible script target" in result.stderr, "schema-only target checks remain active")
+    require(result.returncode == 0 and not result.stdout, "the default base object fails the cast: " + result.stderr)
     result = run(*flags, "--check", app, "--warn-unused")
     require(result.returncode == 0 and "init " not in result.stdout and len(result.stderr.splitlines()) == 1
             and "move.nc:7:" in result.stderr and "unused function 'Unused'" in result.stderr,
             "checking retains entry exports without running the implementation: " + result.stderr)
     result = run(*flags, "--emit-backend", app)
-    require(result.returncode == 0 and "$neocore_mock_" in result.stdout, "emit targeted app: " + result.stderr)
+    require(result.returncode == 0 and "$neocore_mock_" in result.stdout, "emit app using a mock: " + result.stderr)
     for debug in ([], ["--debug"]):
         result = run(*flags, *debug, "--file", app)
-        require(result.returncode == 0 and result.stdout.splitlines() == ["init true", "move 3"],
-                "mock starts with a compatible this before application initialization: " + result.stdout + result.stderr)
+        require(result.returncode == 0 and result.stdout.splitlines() == ["init false", "move 3"],
+                "mock explicitly supplies a Mover before application initialization: " + result.stdout + result.stderr)
     errors = lsp(host, app, source, impl)
-    require(not errors, "LSP accepts the original target declaration: " + repr(errors))
+    require(not errors, "LSP accepts the explicit cast: " + repr(errors))
+    for text, derived in [("this.", False), ("Mover mover=this as Mover;mover.", True)]:
+        _, items = lsp(host, app, text, impl, query=("completion", len(text)))
+        labels = {item["label"] for item in items["items"]}
+        require("Id" in labels and ("Speed" in labels) == derived and ("Move" in labels) == derived,
+                "completion uses the declared receiver type: " + repr(labels))
+    errors = lsp(host, app, "this.Speed=1.0;", impl)
+    require(len(errors) == 1 and "Speed" in errors[0]["message"], "no implicit narrowing in LSP: " + repr(errors))
     errors = lsp(host, app, source + "\nprint(missingName);", impl)
     require(len(errors) == 1 and errors[0]["range"]["start"]["line"] == 7 and "missingName" in errors[0]["message"],
             "LSP reports the actual application error: " + repr(errors))
@@ -196,27 +205,24 @@ print("init " .. (this is Mover));
         dap.wait(lambda m: m.get("event") == "terminated")
         dap.exit_cleanly()
         output = "".join(m["body"]["output"] for m in dap.history if m.get("event") == "output")
-        require("init true" in output and "move 3" in output, output)
+        require("init false" in output and "move 3" in output, output)
     finally:
         dap.close()
 
     app.write_text(source + "\nimport motion as alias;", encoding="utf-8")
-    impl.write_text(mock + "\nHeadless.SetGlobal_this(Headless.New_Mover());", encoding="utf-8")
     result = run(*flags, "--file", app)
-    require(result.returncode == 0 and result.stdout.splitlines() == ["init true", "move 3"],
-            "explicit import shares one implementation and a compatible replacement: " + result.stdout + result.stderr)
+    require(result.returncode == 0 and result.stdout.splitlines() == ["init false", "move 3"],
+            "explicit import shares one implementation: " + result.stdout + result.stderr)
     impl.write_text(mock + "\nHeadless.SetGlobal_this(Headless.New_GameObject());", encoding="utf-8")
     result = run(*flags, "--file", app)
-    require(result.returncode == 1 and "incompatible script target" in result.stderr, "reject incompatible replacement")
-    app.write_text(source, encoding="utf-8")
-    impl.write_text("target Mover;\n" + mock, encoding="utf-8")
-    result = run(*flags, "--check", app)
-    require(result.returncode == 1 and "motion.nc:1:1: only the entry script" in result.stderr, "implementation is a module")
+    require(result.returncode == 0 and result.stdout.splitlines() == ["init false"],
+            "replacing this with a base object skips the guarded call: " + result.stdout + result.stderr)
     impl.write_text(mock, encoding="utf-8")
-    (root / "other.nc").write_text("target Mover;", encoding="utf-8")
-    app.write_text("import other;\n" + source, encoding="utf-8")
-    result = run(*flags, "--check", app)
-    require(result.returncode == 1 and "other.nc:1:1: only the entry script" in result.stderr, "target stays entry-only")
+    for text in ("target Mover;", "this.Speed=1.0;"):
+        app.write_text(text, encoding="utf-8")
+        for options in (["--host", str(host)], flags):
+            result = run(*options, "--check", app)
+            require(result.returncode == 1 and "move.nc:1:" in result.stderr, "reject " + text + ": " + result.stderr)
     app.write_text(source, encoding="utf-8")
     impl.write_text("import move;", encoding="utf-8")
     result = run(*flags, "--check", app)
@@ -486,7 +492,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)
     check_struct_property_writes(root, schema)
-    check_script_target(root, schema)
+    check_host_entry(root, schema)
     check_debug_host(root, schema)
     check_setter_stack(root, schema)
     impl = root / "fake.nc"

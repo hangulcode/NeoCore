@@ -63,8 +63,9 @@ typed foreach and signature-bound coroutines are supported. See the
 and [particles](Samples/neocore/scripts/particles.nc) samples and the [JSON guide](docs/JSON.md).
 
 Typed host schemas declare native classes with optional single inheritance,
-structs, globals, methods, events and properties before compilation. A main
-script can narrow its host-provided `this` with `target`. Calls go to a fixed binding without a per-member name
+structs, globals, methods, events and properties before compilation. A host
+global such as `this` keeps its declared type. Use `as` to access derived
+members. Calls go to a fixed binding without a per-member name
 lookup, and hosts resolve object IDs when a member call begins. See the
 [binding contract and current limits](docs/HostBindings.md).
 
@@ -171,7 +172,7 @@ Execution omits debug metadata unless `--debug` comes first, for example
 `neocore --debug --file source.nc`; run timed benchmarks without it. The
 [console feature matrix](docs/SampleMigration.md) lists smoke tests and remaining
 tooling limits. The [mini game host](Samples/neocore/minigame/README.md) runs one
-`.nc` program in three instances. It demonstrates inherited members, `target`,
+`.nc` program in three instances. It demonstrates inherited members,
 `is` and `as`, callback reentry, suspension and stale IDs. Its second mode
 records 120 frames for offline replay. Both hosts collect once per shared
 runtime after updating all instances.

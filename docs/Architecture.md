@@ -132,7 +132,8 @@ and one reserved bit. Ordinary images save the source file list. Debug images in
 line mappings. The loader restores the storage of exported globals from the
 declared type and bytecode slot layout in both modes.
 The separate [host schema JSON format](HeadlessHost.md) uses version 5 for
-native inheritance. A saved program also preserves the optional `target` type.
+native inheritance. Recompile older images that contain a `target` declaration
+after migrating the source to explicit casts.
 `CNeoVMProgram::Create` runs three passes:
 
 1. **Load** reads the chunks into `SFunctionTable` records, `CallStoragePlan`s,

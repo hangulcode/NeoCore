@@ -366,7 +366,6 @@ static int Execute(const std::string& mode, const std::string& argument,
     for (const auto& warning : program->CompileWarnings())
         std::fprintf(stderr, "%s:%d:%d: warning: %s\n", warning.sourceName.c_str(), warning.line, warning.column, warning.message.c_str());
     if (mode == "--check") { std::puts("Type check and backend compilation passed."); return 0; }
-    if (consoleHost && !consoleHost->BindTarget(*program, error)) { PrintError(error); return 1; }
     if (settings.flush) std::cout.setf(std::ios::unitbuf);
     if (settings.profile && !program->SetProfiling(true, error)) { PrintError(error); return 1; }
     // VM별 누적 수치는 프로그램을 놓기 전에 읽고, 프로세스 전체 수치는 StatsOnExit에서 읽는다.

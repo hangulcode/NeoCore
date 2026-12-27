@@ -18,14 +18,14 @@ lists only the members declared at that level.
 | `Mover` | `GameObject` | `MoveX(float distance)` |
 
 `Services` is an independent shared object. The schema declares the global
-`this` as `GameObject`. The main script narrows it before global initialization.
+`this` as `GameObject`. Each update checks the currently bound object.
 
 ```nc
-target Mover;
-
 void OnUpdate(float dt)
 {
-    this.MoveX(dt);
+    Mover mover = this as Mover;
+    if (mover == null) { return; }
+    mover.MoveX(dt);
 }
 
 this.AddEvent("OnUpdate", OnUpdate);
@@ -37,9 +37,10 @@ getter on `Entity`. None of the inherited members require a second binding.
 `HostSchema::Prepare` validates the completed schema before the host binds it.
 
 The resolver looks up the ID, checks `IsNativeSubtype(actual, requested)`
-and returns the C++ pointer adjusted to the requested class. A plain
-`GameObject` can be passed to `IsMover` and `MoverId`, but binding it as
-`this` fails. The checks cover both outcomes of `is` and `as`. `MoverId`
+and returns the C++ pointer adjusted to the requested class. The host
+temporarily rebinds `this` to a plain `GameObject` and dispatches an update.
+The failed cast skips movement and leaves the counter unchanged. The host
+then restores the original mover. `IsMover` checks the live type and `MoverId`
 returns the inherited ID after a successful cast and zero for a failed cast.
 The final checks destroy an object while its script sleeps and confirm that
 the saved base-class handle cannot access a replacement.

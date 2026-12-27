@@ -267,14 +267,15 @@ assignments also run at their original positions. `Reset` restores 7 and 0.
 The [script rules](ScriptAuthoring.md#global-variables-and-top-level-code)
 apply equally to source and compiled images.
 
-### Choosing a native script target
+### Binding a native object to an instance
 
-A host can declare `this` as a base type and compile a main script with a
-narrower `target`. Set the instance's `this` ID before `Run` or the first `Call`.
-The resolver must accept a derived object when a base is requested. Assigning
-an incompatible ID to a narrowed `this` fails and leaves the previous binding
-intact. Starting top-level code validates the target, including the default ID.
-See the [C++ hierarchy and resolver](HostBindings.md#native-inheritance-and-script-targets).
+A host can declare `this` as a `GameObject` and bind a `Mover` ID with
+`Instance::SetHostObject`. Set the ID before `Run` or the first `Call` if
+top-level code reads it. The compiler uses `GameObject` for every access to
+`this`. The resolver must accept a derived object when a base is requested.
+Scripts can use `Mover mover = this as Mover;` and check for `null` before
+calling a method specific to `Mover`.
+See the [C++ hierarchy and resolver](HostBindings.md#native-inheritance-and-casts).
 
 ## Suspension and lifetime
 
@@ -597,9 +598,10 @@ If that allocation also fails, `std::bad_alloc` can reach the caller.
 The loader checks the exported globals against their storage slots and
 restores which values use a shared cell. Host reads and writes can therefore
 use the global declaration directly. Enum entries include member names and
-signed 64-bit codes. A script that declares `target` also saves its target type ID.
-`LoadImage` verifies that target against the declared `this` type and loads the
-program without recompiling. Supply the same host schema and registration order.
+signed 64-bit codes. `LoadImage` requires the same host schema and registration
+order. Images with the former `target` metadata fail to load. Remove the
+declaration, [cast the host global](ScriptAuthoring.md#native-classes-and-casts)
+and recompile the script. Other version 7 images keep their existing format.
 Reattach callbacks, resolvers, transports and current object IDs through
 options or bindings. Live pointers are never serialized. The image checksum
 detects corruption and provides no cryptographic authentication. The

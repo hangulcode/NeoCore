@@ -826,8 +826,7 @@ public:
         owner = runtime->Compile(source, compileError, entryName, enableDebug, options);
         if (!owner) { err = compileError.message; return false; }
         instance = owner->CreateInstance(compileError);
-        if (!instance || (host && !host->BindTarget(*owner, compileError, instance.get())))
-        { err = compileError.message; return false; }
+        if (!instance) { err = compileError.message; return false; }
         sourcePath = fullPath;
         dbg = runtime->GetDebugger();
         if (!dbg || !dbg->Attach(*instance, compileError))

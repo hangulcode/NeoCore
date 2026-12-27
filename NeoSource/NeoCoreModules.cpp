@@ -1242,9 +1242,6 @@ private:
             {
                 const Token& token = unit.tokens[index];
                 if (!token.identifier) continue;
-                if (token.Is("target") && index + 2 < unit.tokens.size() && unit.tokens[index + 1].identifier &&
-                    unit.tokens[index + 2].Is(";") && (index == 0 || unit.tokens[index - 1].Is(";") || unit.tokens[index - 1].Is("}")))
-                    Fail(unit.input.sourceName, token, "only the entry script can declare a target");
                 NameRef key; key.data = token.text; key.size = token.size;
                 const auto known = renamed.find(key);
                 bool rename;

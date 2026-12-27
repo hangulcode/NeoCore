@@ -683,15 +683,7 @@ std::unique_ptr<HostInstance> HostRuntime::CreateInstance(Instance& instance)
     std::unique_ptr<HostInstance::Impl> context(new HostInstance::Impl(impl_->state, instance));
     return std::unique_ptr<HostInstance>(new HostInstance(std::move(context)));
 }
-bool HostInstance::AcceptsTarget(TypeId target) const
-{
-    const auto& globals = impl_->state.state->bindings.Schema().Globals();
-    for (std::size_t i = 0; i < globals.size(); ++i)
-        if (globals[i].name == "this")
-            return HostRuntimeAccess::Resolve(*impl_->state.state, target, impl_->state.globals[i]) != nullptr;
-    return false;
-}
-bool HostInstance::SetGlobal(const std::string& name, ObjectHandle object, std::string& error, TypeId target)
+bool HostInstance::SetGlobal(const std::string& name, ObjectHandle object, std::string& error)
 {
     error.clear();
     const HostSchema& schema = impl_->state.state->bindings.Schema();
@@ -699,11 +691,6 @@ bool HostInstance::SetGlobal(const std::string& name, ObjectHandle object, std::
     for (std::size_t i = 0; i < globals.size(); ++i)
     {
         if (globals[i].name != name) continue;
-        if (target != InvalidType && !HostRuntimeAccess::Resolve(*impl_->state.state, target, object))
-        {
-            error = "incompatible script target, expected " + schema.Types().DisplayName(target);
-            return false;
-        }
         impl_->state.globals[i] = object;
         return true;
     }

@@ -965,7 +965,7 @@ void CheckInheritance(bool debug)
     const TypeId leaf = schema.AddObject("Gem", item);
     const TypeId sibling = schema.AddObject("Rock", root);
     TypeRegistry& types = schema.Types();
-    Check(schema.AddGlobal("this", root), "bind target global");
+    Check(schema.AddGlobal("this", root), "declare base global");
     Check(schema.AddProperty(root, "Count", types.Int()), "declare inherited property");
     const HostBindingId method = schema.AddMethod(item, "Read", types.Int(), {root});
     const HostBindingId event = schema.AddEvent(root, "Changed", types.FunctionOf(types.Void(), {}));
@@ -983,7 +983,7 @@ void CheckInheritance(bool debug)
         const TypeId actual = handle.value == 1 ? s->gem : handle.value == 2 ? s->rock : InvalidType;
         return s->types->IsNativeSubtype(actual, requested) ? s : nullptr;
     }, &state);
-    Check(bindings.BindGlobal("this", ObjectHandle(2)), "incompatible default target");
+    Check(bindings.BindGlobal("this", ObjectHandle(2)), "bind a Rock by default");
     Check(bindings.Bind(property->getter, [&state](HostCall& call) {
         call.ReturnInt(state.count); return true;
     }), "bind inherited getter");
@@ -996,43 +996,48 @@ void CheckInheritance(bool debug)
     Check(bindings.Bind(event, [&state](HostCall& call) {
         ++state.events; return call.Receiver() != nullptr;
     }), "bind inherited event");
-    const char* source = "target Gem;\n"
-        "struct Box{Entity value;}; export Box box; export Entity saved;\n"
+    const char* source = "struct Box{Entity value;}; export Box box; export Entity saved;\n"
         "export list<Entity> entities=[]; export map<int,Entity> byId={}; export list<Gem> gems=[];\n"
         "export fn(Entity)->void entitySink; export fn(Gem)->void gemSink=fn(Gem g)->void{};\n"
-        "export Gem CurrentGem(){return this;} export Entity EchoEntity(Entity e){return e;}\n"
+        "export Gem CurrentGem(){return this as Gem;} export Entity EchoEntity(Entity e){return e;}\n"
         "export int ReadItem(Item obj){return obj.Count;}\n"
         "Entity Up(Entity e){return e;}\n"
         "export int Probe(){Entity e=Up(this);Entity none=null;"
         "if(!(e is Item) || e is Rock || none is Gem)return -1;"
         "if((e as Rock)!=null || (none as Gem)!=null)return -2;"
-        "Gem g=e as Gem;g.Count=6;this.Count+=1;"
-        "g.AddEvent(\"Changed\",fn()->void{});return e.Count+this.Read(g);}";
+        "Gem g=e as Gem;if(g==null)return -3;g.Count=6;this.Count+=1;"
+        "g.AddEvent(\"Changed\",fn()->void{});return e.Count+g.Read(g);}";
     Error error;
     auto program = Program::Compile(source, bindings, error, "inheritance.nc", debug);
     Check(program != nullptr, "compile inherited calls: " + error.message);
     if (!program) return;
     std::vector<std::uint8_t> image;
-    Check(Program::CompileImage(source, bindings, image, error, "inheritance.nc", debug), "save typed target");
+    Check(Program::CompileImage(source, bindings, image, error, "inheritance.nc", debug), "save native casts");
     auto loaded = Program::LoadImage(image, bindings, error);
-    Check(loaded != nullptr, "load typed target: " + error.message);
+    Check(loaded != nullptr, "load native casts: " + error.message);
     for (auto* current : {program.get(), loaded.get()})
     {
         if (!current) continue;
         auto instance = current->CreateInstance(error);
-        Check(instance != nullptr, "instantiate target");
+        Check(instance != nullptr, "instantiate inheritance example");
         if (!instance) continue;
-        Check(!instance->Run().ok(), "reject incompatible default before initialization");
-        Check(!instance->SetHostObject("this", ObjectHandle(2), error), "reject sibling target");
-        Check(instance->SetHostObject("this", ObjectHandle(1), error), "bind compatible target");
+        Check(instance->Run().ok(), "initialize with the declared base type");
+        ExpectInt(instance->Call("Probe"), -1, "default Rock is not an Item");
+        const auto missing = instance->Call("CurrentGem");
+        Check(missing.ok() && missing.value.kind() == Scalar::Kind::Null, "failed cast returns null");
+        Check(instance->SetHostObject("this", ObjectHandle(1), error), "bind a Gem");
         state.events = 0;
         ExpectInt(instance->Call("Probe"), 17, "inheritance and checked cast preserve receiver identity");
         Check(state.events == 1, "inherited event binds once");
         CheckObjectUpcasts(*instance, state.count);
+        Check(instance->SetHostObject("this", ObjectHandle(2), error), "rebind to a Rock");
+        ExpectInt(instance->Call("Probe"), -1, "a subsequent type test uses the current object");
+        Check(instance->SetHostObject("this", ObjectHandle(0), error), "clear the host global");
+        const auto cleared = instance->Call("CurrentGem");
+        Check(cleared.ok() && cleared.value.kind() == Scalar::Kind::Null, "a cleared global casts to null");
     }
-    for (const char* invalid : {"Item value=this;", "target Rock;int x=this.Read(this);",
-        "target Gem;target Rock;", "target Missing;", "target Item;Rock r=this;"})
-        Check(!Program::Compile(invalid, bindings, error, "invalid.nc", debug), "reject invalid type or target");
+    for (const char* invalid : {"Item value=this;", "int x=this.Read(this);", "this=null;", "target Gem;"})
+        Check(!Program::Compile(invalid, bindings, error, "invalid.nc", debug), std::string("reject: ") + invalid);
 }
 
 void CheckRejectedSource(bool debug)

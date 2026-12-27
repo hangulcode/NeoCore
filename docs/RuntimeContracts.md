@@ -21,7 +21,7 @@ adds script source information and does not enable C++ assertions in a Release b
 - Script frames and globals store payloads without per-slot tags. Use the
   loader-selected operation, ownership plan or collection layout to interpret
   a slot. Keep explicit types on boundary values and validate the requested
-  native type against a live handle, including inherited members and `target`.
+  native type against a live handle, including inherited members and casts.
 - Assertions must have no side effects. Do not put reads that produce output,
   reference-count changes, allocations or state transitions inside an assertion.
 

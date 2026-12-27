@@ -511,9 +511,7 @@ If the preliminary pass reports errors and skipped bodies, a diagnostic pass
 checks the source one statement at a time without emitting code, up to the
 configured diagnostic limit. When an error in a function signature, condition,
 loop header or `switch` label keeps the compiler out of a body, that body still
-gets a syntax check. An invalid or repeated `target` is reported once. Uses of
-`this` then produce no further errors, and the rest of the program is checked
-as usual. The language server uses the full-tree parser for diagnostics.
+gets a syntax check. The language server uses the full-tree parser for diagnostics.
 
 When diagnostics reach the limit, both paths give syntax errors priority
 over type errors and display the selected diagnostics in source order.
@@ -1077,9 +1075,11 @@ returns. Mutable collections and callback signatures remain invariant. For
 related native types, `value is Gem` checks the live handle and `value as Gem`
 returns that same handle on success. A missing, expired or incompatible handle
 gives `false` or `null` respectively. Check the result before using members.
-A main script can narrow its host-provided `this` with one top-level
-`target Gem;` declaration. The runtime checks the target when binding `this`
-and before top-level code runs. Imported modules cannot declare a target.
+The compiler looks up `this` like any other identifier. If the schema declares
+`Entity this` and only `Gem` provides `Value`, both reading `this.Value` and
+assigning to it are compile errors. Use `Gem gem = this as Gem;` and check
+`gem != null` before accessing `gem.Value`. Neither `is` nor a host binding
+changes the static type of `this`. The name `target` is an ordinary identifier.
 
 Host globals are read-only handle bindings in script code. Their writable
 properties can still be changed. `Instance::SetHostObject` replaces a global ID

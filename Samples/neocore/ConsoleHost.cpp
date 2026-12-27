@@ -1,6 +1,5 @@
 ﻿#include "ConsoleHost.h"
 #include "NeoCoreOptions.h"
-#include "NeoCoreConsoleAccess.h"
 #include "NeoCoreTextFile.h"
 #include <algorithm>
 #include <stdexcept>
@@ -104,16 +103,4 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, NeoCore::M
         HostFunction function=found!=functions.end()?found->second:HostFunction([path](HostCall& call){call.Fail("no host implementation: "+path);return false;});
         Require(bindings_->Bind(member.id,function),bindings_->LastError());
     }
-}
-
-// 구현 모듈의 첫 문장보다 먼저 VM이 this를 검사한다. 스키마만 쓸 때는 선언 타입을 유지한다.
-bool ConsoleHost::BindTarget(NeoCore::Program& program, NeoCore::Error& error, NeoCore::Instance* instance)
-{
-    if (!config_) return true;
-    const NeoCore::TypeId target = NeoCore::ConsoleCompileAccess::HostTarget(program);
-    if (target == NeoCore::InvalidType) return true;
-    const auto* self = schema_.FindGlobal("this");
-    if (self && self->type == target) return true;
-    const NeoCore::ObjectHandle object = NewObject(target);
-    return instance ? instance->SetHostObject("this", object, error) : program.SetHostObject("this", object, error);
 }

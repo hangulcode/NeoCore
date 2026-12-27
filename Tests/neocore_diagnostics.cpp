@@ -234,44 +234,37 @@ void LambdaDiagnostics()
         "a lambda with a missing branch still requires a return");
 }
 
-void TargetDiagnostics()
+void HostGlobalDiagnostics()
 {
     using namespace NeoCore;
     HostSchema schema;
     std::string error;
     const TypeId root=schema.AddObject("Entity");
     const TypeId item=schema.AddObject("Item",root);
-    schema.AddObject("Gem",item);
-    schema.AddObject("Rock",root);
     schema.AddGlobal("this",root);
-    schema.AddProperty(item,"Weight",schema.Types().Int());
-    Check(schema.Prepare(error),"prepare target schema: "+error);
-    CompareDiagnostics("unknown target keeps independent errors",
-        "target Wrong;\nint g=missing;\nvoid F(){\nint x=;\nint y=unknown;\n}",4,100,&schema);
-    CompareDiagnostics("unknown target without a host",
-        "target Wrong;\nint g=;\nvoid F(int n=1){\nint x=;\nint y=unknown;\n}",4);
-    CompareDiagnostics("duplicate target keeps independent errors",
-        "target Item;\ntarget Rock;\nvoid F(){\nint x=unknown;\n}",2,100,&schema);
-    CompareDiagnostics("invalid target does not report members of this",
-        "target Wrong;\nvoid F(){\nint a=this.Weight;\nif(this.Weight>1){\nint x=;\n}\n}",2,100,&schema);
-    const std::string returns = "target Wrong;\nint F(){if(this==null)return 1;else return 2;}";
-    CompareDiagnostics("invalid target does not invent missing returns",returns,1,100,&schema,{1});
-    CompareDiagnostics("dependent control flow does not consume the diagnostic limit",
-        returns+"\nint x=unknown;",2,2,&schema,{1,3});
-    CompareDiagnostics("invalid target in a returning lambda",
-        "target Wrong;\nvoid F(){fn()->int f=fn()->int{if(this.Weight>0)return 1;else return 2;};}",
-        1,100,&schema,{1});
-    CompareDiagnostics("invalid target in a returning switch",
-        "target Wrong;\nint F(){switch(this.Weight){case 1:return 1;default:return 2;}}",
-        1,100,&schema,{1});
-    CompareDiagnostics("invalid target keeps an unrelated missing return",
-        returns+"\nint G(){int v=1;}",2,100,&schema,{1,3});
-    CompareDiagnostics("invalid target without this does not flood the limit",
-        "target Wrong;\nvoid F(){int a=this.x;int b=this.y;}\nint z=unknown;",2,2,nullptr,{1,3});
-    CompareDiagnostics("valid target still checks members of this",
-        "target Rock;\nvoid F(){\nint a=this.Weight;\n}",1,100,&schema);
-    CompareDiagnostics("diagnostic limit at an invalid target",
-        "target Wrong;\nint g=missing;",1,1,&schema);
+    schema.AddGlobal("other",root);
+    schema.AddProperty(item,"Value",schema.Types().Int());
+    Check(schema.Prepare(error),"prepare host globals: "+error);
+    CompareDiagnostics("this and other expose only the declared base members",
+        "int a=this.Value;\nint b=other.Value;\nthis.Value=1;\nother.Value=1;",4,100,&schema,{1,2,3,4});
+    CompareDiagnostics("a type test does not implicitly narrow a global",
+        "if(this is Item){\nthis.Value=2;\n}",1,100,&schema,{2});
+    CompareDiagnostics("a former declaration cannot change the type of this",
+        "target Item;\nint a=this.Value;\nint b=unknown;",3,100,&schema,{1,2,3});
+    CompareDiagnostics("this needs a host binding or a declaration",
+        "int x=this.Value;\nint y=unknown;",2,100,nullptr,{1,2});
+    const std::string returns="int F(){if(this.Value>0)return 1;else return 2;}";
+    CompareDiagnostics("a missing member does not invent missing returns",returns,1,100,&schema,{1});
+    CompareDiagnostics("an independent error fits in the limit",
+        returns+"\nint x=unknown;",2,2,&schema,{1,2});
+    CompareDiagnostics("missing member in a returning lambda",
+        "void F(){fn()->int f=fn()->int{if(this.Value>0)return 1;else return 2;};}",1,100,&schema,{1});
+    CompareDiagnostics("missing member in a returning switch",
+        "int F(){switch(this.Value){case 1:return 1;default:return 2;}}",1,100,&schema,{1});
+    CompareDiagnostics("a missing member keeps an unrelated missing return",
+        returns+"\nint G(){int v=1;}",2,100,&schema,{1,2});
+    CompareDiagnostics("diagnostic limit for missing members",
+        "int a=this.Value;\nint b=other.Value;",1,1,&schema,{1});
 }
 }
 int main()
@@ -281,7 +274,7 @@ int main()
     StreamedDiagnostics();
     FunctionSyntaxDiagnostics();
     LambdaDiagnostics();
-    TargetDiagnostics();
+    HostGlobalDiagnostics();
     CollectionDiagnostics();
     const std::string source="void First(){\nint a=\"wrong\";\nfloat b=false;\na+1;\n}\nvoid Second(){\nmissing();\nint c=true;\n}\n";
     StaticCompileResult result;

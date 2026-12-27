@@ -528,11 +528,6 @@ std::unique_ptr<Program> ConsoleCompileAccess::Compile(const std::string& source
         : std::unique_ptr<Program>();
 }
 
-TypeId ConsoleCompileAccess::HostTarget(const Program& program)
-{
-    return program.impl_->checked.hostTarget;
-}
-
 std::unique_ptr<Program> ConsoleCompileAccess::Check(const std::string& source, const HostBindings* bindings,
     Error& error, const std::string& sourceName, bool debug, const CompileOptions& options,
     const std::string* privateEntrySource, std::vector<CompileDiagnostic>& unusedWarnings)
@@ -861,8 +856,7 @@ bool Instance::SetHostObject(const std::string& name, ObjectHandle object, Error
     error = Error();
     error.sourceName = impl_->sourceName;
     if (!impl_->host) { error.message = "program has no host bindings"; return false; }
-    return impl_->host->SetGlobal(name, object, error.message,
-        name == "this" ? impl_->module->checked.hostTarget : InvalidType);
+    return impl_->host->SetGlobal(name, object, error.message);
 }
 bool Instance::IsSuspended() const { return impl_->suspended; }
 bool Instance::IsExecuting() const { return impl_->executing != 0; }
@@ -926,10 +920,6 @@ Result Instance::Run(const ExecutionLimits& limits)
     }
     if (impl_->suspended) return Failure("instance has a suspended call; resume it before starting another call", impl_->sourceName);
     if (impl_->topLevel == Impl::TopLevel::Finished) return impl_->topLevelResult;
-    // 기본 전역 객체를 그대로 쓰는 경우에도 최상위 실행문에 들어가기 전에 부착 대상을 확인한다.
-    const TypeId target = impl_->module->checked.hostTarget;
-    if (target != InvalidType && (!impl_->host || !impl_->host->AcceptsTarget(target)))
-        return Failure("missing or incompatible script target", impl_->sourceName);
     if (impl_->module->runtimeState->debugger) impl_->module->runtimeState->debugger->ClearStop(*this);
     impl_->topLevel = Impl::TopLevel::Running;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);

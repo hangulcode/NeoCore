@@ -575,11 +575,6 @@ bool Write(const Data& data, const HostSchema* schema, std::vector<std::uint8_t>
         payload.Blob(description);
         WriteMetadata(payload, data);
         payload.Blob(data.bytecode);
-        if (data.checked.hostTarget != InvalidType)
-        {
-            payload.Text("host-target");
-            payload.U32(data.checked.hostTarget);
-        }
         // 헤더의 길이와 체크섬만 채우고 완성한 버퍼를 넘긴다.
         Writer fields;
         fields.Count(payload.bytes.size() - first);
@@ -623,15 +618,8 @@ bool Read(const std::uint8_t* bytes, std::size_t length, const HostSchema* schem
         const std::size_t codeOffset = reader.position;
         reader.position += codeSize;
         if (reader.Remaining())
-        {
-            const auto* self = schema ? schema->FindGlobal("this") : nullptr;
-            if (!self || reader.Text() != "host-target") throw std::runtime_error("invalid host target metadata");
-            restored.checked.hostTarget = reader.U32();
-            if (!schema->Types().IsNativeSubtype(restored.checked.hostTarget, self->type))
-                throw std::runtime_error("invalid host target type");
-        }
-        if (reader.Remaining() || !codeSize)
-            throw std::runtime_error("invalid NeoCore bytecode payload");
+            throw std::runtime_error("unexpected data after NeoCore bytecode. Recompile the script.");
+        if (!codeSize) throw std::runtime_error("invalid NeoCore bytecode payload");
         if (view) { view->data = image.data() + codeOffset; view->size = codeSize; }
         else restored.bytecode.assign(image.begin() + codeOffset, image.begin() + codeOffset + codeSize);
         data = std::move(restored);

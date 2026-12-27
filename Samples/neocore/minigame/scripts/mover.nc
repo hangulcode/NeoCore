@@ -1,6 +1,4 @@
-﻿target Mover;
-
-float speed = 1.0;
+﻿float speed = 1.0;
 int updates = 0;
 int events = 0;
 int wakeups = 0;
@@ -8,8 +6,10 @@ Vector3 origin = this.Position;
 
 void OnUpdate(float dt)
 {
+    Mover mover = this as Mover;
+    if (mover == null) { return; }
     updates += 1;
-    this.MoveX(speed * dt);
+    mover.MoveX(speed * dt);
 }
 
 void OnEvent(int strength)

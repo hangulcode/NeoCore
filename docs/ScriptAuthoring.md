@@ -400,31 +400,28 @@ host resolver on use; compilation cannot guarantee that a game object remains
 alive or retains a capability such as a UI component. See
 [HostBindings.md](HostBindings.md).
 
-### Native classes and `target`
+### Native classes and casts
 
 A host may register a native class with one parent. In the
 [mini game](../Samples/neocore/minigame/README.md#native-class-hierarchy),
 `Mover` inherits `GameObject.Position` and `Entity.Id`. The host supplies
-`this` as a `GameObject`. A main script can require a more specific object.
+`this` as a `GameObject`. The compiler uses that declared type even when
+the current object is a `Mover`. Reading `this.Position` is valid.
+Calling `this.MoveX(dt)` is a compile error.
 
 ```nc
-target Mover;
-
 void Advance(float dt)
 {
-    GameObject object = this;
-    if (object is Mover) this.MoveX(dt);
-}
-
-int MoverId(GameObject object)
-{
-    Mover mover = object as Mover;
-    return mover == null ? 0 : mover.Id;
+    Mover mover = this as Mover;
+    if (mover == null) return;
+    mover.MoveX(dt);
 }
 ```
 
-Only the main file may declare `target`, once at file scope. The host must
-bind a compatible live object before initialization. An upcast keeps the ID.
+When migrating a script, remove the former `target Mover;` declaration.
+Use the cast result for derived members. A check such as `this is Mover`
+returns a boolean and leaves the static type of `this` unchanged. The same
+rules apply to entry files and imported modules. An upcast keeps the ID.
 A failed `is` test gives `false` and a failed `as` cast gives `null`,
 including for a stale handle. Native members still check liveness on access,
 so a successful test before `sleep` does not guarantee success after resume.

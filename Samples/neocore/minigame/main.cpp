@@ -271,10 +271,12 @@ void Verify(const std::string& filename)
         instances.push_back(std::move(instance));
     }
 
-    // 일반 GameObject는 멤버 조회와 매개변수 전달은 가능하지만 Mover 전용 스크립트를 실행할 수 없다.
+    // 등록한 콜백도 호출 시점의 this를 변환한다. 일반 객체라면 이동을 건너뛴다.
     const auto stationary = world.Create(30.0f, false);
-    Require(!instances[0]->SetHostObject("this", NeoCore::ObjectHandle(stationary), error) &&
-        error.message.find("Mover") != std::string::npos, "reject a base object as the script target");
+    Require(instances[0]->SetHostObject("this", NeoCore::ObjectHandle(stationary), error), error.message);
+    Complete(world.Dispatch(ids[0], "OnUpdate", {NeoCore::Scalar::Float(0.25)}), "skip a stationary object");
+    Require(ReadInt(*instances[0], "UpdateCount") == 0, "failed cast skips the update");
+    Require(instances[0]->SetHostObject("this", NeoCore::ObjectHandle(ids[0]), error), error.message);
     for (auto id : {ids[0], stationary})
     {
         const auto object = NeoCore::Scalar::Object("GameObject", id);
