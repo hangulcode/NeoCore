@@ -1235,7 +1235,17 @@ Result Instance::WriteGlobal(const std::string& name, const Scalar& value)
 Result Instance::Call(const std::string& name, const std::vector<Scalar>& arguments, const ExecutionLimits& limits)
 { return Invoke(name,nullptr,arguments,limits); }
 Result Instance::Call(const Scalar& function, const std::vector<Scalar>& arguments, const ExecutionLimits& limits)
-{ return Invoke("<callback>",&function,arguments,limits); }
+{
+    // 첫 호출의 전역 코드가 호스트의 콜백 등록을 교체하거나 목록을 재할당할 수 있다.
+    // Invoke가 실행하거나 재개용으로 보관할 때까지 요청받은 함수 값을 유지한다.
+    if (impl_->topLevel == Impl::TopLevel::Pending && function.kind() == Scalar::Kind::Function)
+    {
+        const Scalar requested = function;
+        return Invoke("<callback>", &requested, arguments, limits);
+    }
+    return Invoke("<callback>", &function, arguments, limits);
+}
+
 Result Instance::Invoke(const std::string& name, const Scalar* function, const std::vector<Scalar>& arguments, const ExecutionLimits& limits)
 {
     if (impl_->module->runtimeState->debugNotifications)

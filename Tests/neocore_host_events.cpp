@@ -1,4 +1,4 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreCompiler.h"
 #include "NeoCoreHost.h"
 
@@ -339,6 +339,42 @@ void RuntimeContracts(bool debug)
     Check(host.events.empty(), "host releases all event registrations");
 }
 
+// Reset은 같은 등록을 교체하고, 새 인스턴스는 등록 목록에 추가한다.
+// 전역 실행 중 어느 쪽이 일어나도 Call에 넘긴 원래 함수를 한 번만 호출해야 한다.
+void FirstCallback(bool debug, bool suspend, bool reset)
+{
+    Host host;
+    const std::string source =
+        "int calls=0;\n"
+        "int Original(int n){calls++;return n+1;}\n"
+        "int Replacement(int n){calls++;return n+100;}\n"
+        "export int Calls(){return calls;}\n"
+        "if(GameObject.Value==0){GameObject.AddEvent(\"OnQuery\",Original);}\n"
+        "else {GameObject.AddEvent(\"OnQuery\",Replacement);\n";
+    auto program = host.Compile(source + (suspend ? "sleep(0);}" : "}"), debug);
+    Error error;
+    auto first = program->CreateInstance(error);
+    Check(bool(first), "create original callback instance");
+    Completed(first->Run(), "register original callback");
+    Check(host.events.size() == 1, "one original callback");
+    host.objects[100] = 1;
+    std::unique_ptr<Instance> peer;
+    if (reset) Check(first->Reset(error), "reset before calling the saved function");
+    else
+    {
+        peer = program->CreateInstance(error);
+        Check(bool(peer), "create peer before calling the saved function");
+    }
+    Instance& target = reset ? *first : *peer;
+    Result result = target.Call(host.events.front().callback, {Scalar::Int(5)});
+    Check(result.suspended() == suspend && host.events.back().caller == target.Id(),
+        "first call runs top-level registration before dispatch");
+    if (suspend) result = target.Resume();
+    Integer(result, 6, "first call keeps the original callback despite registration");
+    Integer(target.Call("Calls"), 1, "first callback executed exactly once");
+    Integer(target.Call(host.events.back().callback, {Scalar::Int(5)}), 105, "next call uses the new registration");
+}
+
 void ImageContracts(bool debug)
 {
     Host original;
@@ -373,6 +409,11 @@ int main()
         {
             LiteralContracts(mode != 0);
             RuntimeContracts(mode != 0);
+            for (bool suspend : {false, true})
+            {
+                FirstCallback(mode != 0, suspend, true);
+                FirstCallback(mode != 0, suspend, false);
+            }
             ImageContracts(mode != 0);
         }
         std::printf("NeoCore host events: %d checks passed\n", checks);
