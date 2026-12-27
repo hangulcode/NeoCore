@@ -553,9 +553,9 @@ bool HostRuntimeAccess::Dispatch(NeoScript::CallContext& ctx, NeoScript::StringV
         bool success = frame.error.empty();
         if (success) success = entry.state->bindings.functions_[entry.binding->id - 1](call);
         if (!success && frame.error.empty()) frame.Fail("host call failed: " + entry.binding->name);
-        // Instance::Call로 호출자를 다시 실행해 실패하면 이 호출의 스크립트 프레임도 함께 끝난다.
+        // Instance::Call로 호출자를 다시 부른 호출이 거부되거나 실패하면 이 호출의 스크립트 프레임도 함께 끝난다.
         // 호스트가 성공을 돌려줘도 결과와 Out 값을 버리고, 이미 기록된 최초 오류로 바깥 호출을 끝낸다.
-        if (!NeoCoreBackend::HasCallWindow(ctx)) return false;
+        if (NeoCoreBackend::IsCallEnded(ctx)) return false;
         if (frame.error.empty()) WriteResult(ctx, *instance->owner, entry, frame.result, frame.error);
         if (frame.error.empty() && !frame.outputSet.empty())
             WriteOutputs(ctx, *instance->owner, entry, frame.outputs, frame.outputSet, frame.error);

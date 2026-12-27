@@ -487,8 +487,8 @@ to report a failure to A explicitly.
 
 `HostCall::CallScript` reenters A itself. Its first failure propagates to the
 outer call even when the host ignores the result and returns success.
-If a host calls `A.Call` directly and the nested script fails during
-execution, NeoCore unwinds A's active frames. This also applies when A
+If a host calls `A.Call` directly and the call is refused or its script
+fails, NeoCore ends A's active execution. This also applies when A
 calls B and B calls back into A. NeoCore discards the return value and
 `out` values of the host method whose caller was unwound. The outer call
 on A reports the first script error. B can still handle that error and
@@ -558,12 +558,13 @@ function would finish immediately. A debugger slice budget alone permits
 reentry. A nested failure is sticky: ignoring its `Result`
 and returning `true` cannot turn the outer host call into success.
 
-A direct `CallerInstance().Call(...)` can fail before the script starts,
-for example when an export is missing or the argument count is wrong.
-The host can handle that rejection and return a result. `CallScript`
-propagates these errors too. Prefer `CallScript` for reentry. Direct calls
-leave cached object pointers in place, so use `ResolveReceiver` or
-`ResolveObject` before accessing an object again.
+A direct `CallerInstance().Call(...)` follows the same rule, even when it
+fails before the script starts, for example because an export is missing or the
+argument count is wrong. The outer call
+[ends at the host call](Embedding.md#suspension-and-lifetime). Use
+`Program::FindFunction` to check for an optional handler. Prefer `CallScript`
+for reentry. Direct calls leave cached object pointers in place, so use
+`ResolveReceiver` or `ResolveObject` before accessing an object again.
 
 Ordinary script calls during top-level execution are checked separately.
 The compiler rejects a call that can reach a read or write of a file variable
@@ -606,8 +607,8 @@ rules for [handling a peer's error](#shared-runtime-programs-and-execution-insta
 still apply. Ordinary script recursion such as `Fib(n-1)` stays in the
 same interpreter loop and uses the [VM value stack](TypedStorage.md#execution-stack-growth).
 
-With debug information, a rejected reentry through `HostCall::CallScript`
-on the same instance reports the script line that called the host method.
+With debug information, a rejected reentry into the same instance
+reports the script line that called the host method.
 For a rejected sort comparator, it reports the line that called `sort`.
 The error message, `Error::line` and the innermost stack frame all identify
 that call site. The rejected function has not started.

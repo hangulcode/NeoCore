@@ -36,7 +36,11 @@ struct Listener : NeoCore::IDebugListener
             const NeoCore::Result call = instance.Call("Step", {NeoCore::Scalar::Int(0)});
             const NeoCore::Result resume = instance.Resume();
             const NeoCore::Result other = peer->Call("Step", {NeoCore::Scalar::Int(0)});
-            reentryRejected = !run.ok() && !call.ok() && !resume.ok() && !other.ok();
+            // 알림에서 거부한 호출은 정지한 실행을 끝내지 않는다.
+            NeoCore::ExecutionLimits invalid;
+            invalid.timeoutMs = -2;
+            reentryRejected = !run.ok() && !call.ok() && !resume.ok() && !other.ok() &&
+                !instance.Run(invalid).ok() && !instance.Call("Missing").ok() && !instance.Resume(-1.0).ok();
             peer = nullptr;
         }
     }

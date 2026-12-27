@@ -221,6 +221,12 @@ struct Instance::Impl
         }
         return module->BackendError(fallback);
     }
+    // 실행 전에 거부한 호출이다. 이 인스턴스가 실행 중이면 호스트가 결과를 무시해도 바깥 호출을 이 자리에서 끝낸다.
+    Result Refuse(const std::string& message)
+    {
+        NeoCoreBackend::FailRunning(*runtime, instance, message);
+        return Failure(message, sourceName);
+    }
     Result ReadResult(NeoScript::Invocation& call, const StaticFunctionSignature& signature, const std::string& name);
 };
 
@@ -910,13 +916,13 @@ Result Instance::Run() { return Run(ExecutionLimits()); }
 
 Result Instance::Run(const ExecutionLimits& limits)
 {
-    if (limits.timeoutMs < -1) return Failure("run timeout must be -1 or nonnegative", impl_->sourceName);
     if (impl_->module->runtimeState->debugNotifications)
         return Failure("cannot execute from a debugger stop notification", impl_->sourceName);
+    if (limits.timeoutMs < -1) return impl_->Refuse("run timeout must be -1 or nonnegative");
     if (impl_->topLevel == Impl::TopLevel::Running)
     {
         if (impl_->suspended) return impl_->topLevelResult;
-        return Failure("script reentry is not allowed before top-level execution completes", impl_->sourceName);
+        return impl_->Refuse("script reentry is not allowed before top-level execution completes");
     }
     if (impl_->suspended) return Failure("instance has a suspended call; resume it before starting another call", impl_->sourceName);
     if (impl_->topLevel == Impl::TopLevel::Finished) return impl_->topLevelResult;
@@ -1251,7 +1257,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     if (impl_->module->runtimeState->debugNotifications)
         return Failure("cannot execute from a debugger stop notification", impl_->sourceName);
     if (impl_->suspended) return Failure("instance has a suspended call; resume it before starting another call", impl_->sourceName);
-    if (limits.timeoutMs < -1) return Failure("call timeout must be -1 or nonnegative", impl_->sourceName);
+    if (limits.timeoutMs < -1) return impl_->Refuse("call timeout must be -1 or nonnegative");
     Result result;
     result.status = ExecutionStatus::Failed;
     result.error.sourceName = impl_->sourceName;
@@ -1260,12 +1266,12 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     if (function)
     {
         if (function->kind() == Scalar::Kind::Null)
-            return Failure("callback is null", impl_->sourceName);
+            return impl_->Refuse("callback is null");
         if(function->kind()!=Scalar::Kind::Function || !function->bound_ ||
             function->bound_->runtime!=impl_->runtime || function->bound_->lifetime.get()!=impl_->module.get())
-            return Failure("callback does not belong to this program",impl_->sourceName);
+            return impl_->Refuse("callback does not belong to this program");
         if(!NeoCoreBackend::CanPassValue(*impl_->runtime,impl_->instance,function->bound_->value))
-            return Failure("callback is unavailable in this instance",impl_->sourceName);
+            return impl_->Refuse("callback is unavailable in this instance");
         const TypeDesc& desc=function->bound_->types->Get(function->bound_->type);
         callable.name=name;
         callable.parameterTypes=desc.parameters;
@@ -1274,16 +1280,9 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     }
     else for (const auto& candidate : impl_->checked.functions)
         if (candidate.name == name && candidate.exported) { signature = &candidate; break; }
-    if (!signature)
-    {
-        result.error.message = "exported function not found: " + name;
-        return result;
-    }
+    if (!signature) return impl_->Refuse("exported function not found: " + name);
     if (signature->parameterTypes.size() != arguments.size())
-    {
-        result.error.message = "argument count mismatch for " + name;
-        return result;
-    }
+        return impl_->Refuse("argument count mismatch for " + name);
     const TypeRegistry& types = impl_->checked.types;
     const TypeId hostReturn = signature->returnType;
     const TypeKind hostKind = types.Get(hostReturn).kind;
@@ -1296,21 +1295,17 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
         hostKind != TypeKind::Enum)
     {
         // 호스트 경계로 전달할 수 없는 반환형이면 전역 코드나 함수 본문도 실행하지 않는다.
-        result.error.message = "host API does not support return type " + types.DisplayName(signature->returnType);
-        return result;
+        return impl_->Refuse("host API does not support return type " + types.DisplayName(signature->returnType));
     }
     for (std::size_t i = 0; i < arguments.size(); ++i)
     {
         if(arguments[i].bound_ && (arguments[i].bound_->lifetime.get()!=impl_->module.get() ||
             !NeoCoreBackend::CanPassValue(*impl_->runtime,impl_->instance,arguments[i].bound_->value)))
-            return Failure("argument belongs to another program or contains an unavailable closure, coroutine or AsyncRequest",impl_->sourceName);
+            return impl_->Refuse("argument belongs to another program or contains an unavailable closure, coroutine or AsyncRequest");
         if (!BoundaryAccess::Accepts(types,signature->parameterTypes[i],arguments[i]) ||
             arguments[i].kind() == Scalar::Kind::Void)
-        {
-            result.error.message = "argument " + std::to_string(i + 1) + " requires " +
-                types.DisplayName(signature->parameterTypes[i]);
-            return result;
-        }
+            return impl_->Refuse("argument " + std::to_string(i + 1) + " requires " +
+                types.DisplayName(signature->parameterTypes[i]));
     }
     // Call의 예산은 요청한 함수가 시작할 때부터 적용한다. 전역 코드에 별도 제한이 필요하면
     // 호스트가 Call 전에 Run(limits)와 필요한 Resume을 끝낸다.
@@ -1332,6 +1327,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     if (!call)
     {
         result.error = impl_->BackendError("could not invoke " + name);
+        NeoCoreBackend::FailRunning(*impl_->runtime, impl_->instance, result.error.message);
         return result;
     }
     for (std::size_t i = 0; i < arguments.size(); ++i)
@@ -1349,7 +1345,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
         case Scalar::Kind::Bool: call.argBool(argument.asBool()); break;
         case Scalar::Kind::String: call.argString(argument.asString()); break;
         case Scalar::Kind::Null:
-            if (!NeoCoreBackend::AppendNull(call)) return Failure("could not append null argument", impl_->sourceName);
+            if (!NeoCoreBackend::AppendNull(call)) return impl_->Refuse("could not append null argument");
             break;
         case Scalar::Kind::Vector2: call.argVec(argument.asVector(), 2); break;
         case Scalar::Kind::Vector3: call.argVec(argument.asVector(), 3); break;
@@ -1372,9 +1368,9 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
             try
             {
                 if (!NeoCoreBackend::AppendValue(call,BoundaryAccess::Copy(*impl_->runtime,types,target,impl_->module,argument)))
-                    return Failure("could not transfer typed argument",impl_->sourceName);
+                    return impl_->Refuse("could not transfer typed argument");
             }
-            catch(const std::exception& failure) { return Failure(failure.what(),impl_->sourceName); }
+            catch(const std::exception& failure) { return impl_->Refuse(failure.what()); }
             break;
         }
     }
@@ -1470,8 +1466,8 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
     if (impl_->module->runtimeState->debugNotifications)
         return Failure("cannot execute from a debugger stop notification", impl_->sourceName);
     if (!std::isfinite(deltaTime) || deltaTime < 0.0 || deltaTime > (std::numeric_limits<float>::max)())
-        return Failure("resume delta time must be finite and nonnegative", impl_->sourceName);
-    if (impl_->executing) return Failure("cannot resume an executing instance", impl_->sourceName);
+        return impl_->Refuse("resume delta time must be finite and nonnegative");
+    if (impl_->executing) return impl_->Refuse("cannot resume an executing instance");
     if (!impl_->suspended) return Failure("instance has no suspended execution", impl_->sourceName);
     NeoScript::ResumeDesc desc;
     desc.deltaTime = static_cast<float>(deltaTime);

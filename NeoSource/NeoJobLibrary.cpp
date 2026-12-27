@@ -12,8 +12,8 @@ struct JobCallEnded {};
 
 void NeoCoreBackend::JobCall::Check() const
 {
-    // 재진입 실패로 반환 슬롯이 사라지면 제출을 되돌리고 최초 스크립트 오류를 유지한다.
-    if (caller_ && !caller_->HasNativeCallWindow()) throw JobCallEnded();
+    // 콜백의 재진입이 거부되거나 실패하면 제출을 되돌리고 최초 스크립트 오류를 유지한다.
+    if (caller_ && caller_->IsNativeCallEnded()) throw JobCallEnded();
 }
 
 void NeoCoreBackend::EnsureCopyMemory(std::size_t bytes) { NeoScript::EnsureMemoryHeadroom(bytes); }

@@ -57,6 +57,8 @@ struct ValueData
     std::string text;
     float vector[4] = {};
 };
+// 인스턴스가 스크립트를 실행하는 중이면 그 자리의 오류로 끝낸다. 실행 중이 아니면 아무 일도 하지 않는다.
+void FailRunning(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const std::string& message);
 bool AppendNull(NeoScript::Invocation& invocation);
 bool AppendValue(NeoScript::Invocation& invocation, const ValuePtr& value);
 bool CanPassValue(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const ValuePtr& value);
@@ -116,8 +118,8 @@ std::string ReadString(const NeoScript::CallContext& context, std::size_t index)
 // 벡터 인자는 재진입과 COW 수정에 영향받지 않는 성분 스냅샷으로 복사한다.
 void ReadVector(const NeoScript::CallContext& context, std::size_t index, float out[4]);
 bool IsNull(const NeoScript::CallContext& context, std::size_t index);
-// 콜백 안의 중첩 호출이 실패해 이 호출의 창이 이미 정리됐으면 false다. 결과와 Out 값을 쓰기 전에 확인한다.
-bool HasCallWindow(const NeoScript::CallContext& context);
+// 콜백 안의 중첩 호출이 거부되거나 실패해 이 호출도 끝나기로 정해졌으면 true다. 결과와 Out 값을 쓰기 전에 확인한다.
+bool IsCallEnded(const NeoScript::CallContext& context);
 // 인스턴스 생성 전에 디버그 정보의 파일 번호가 가리키는 소스 이름과 파일별 디버그 전역을 프로그램에 연결한다.
 // 컴파일된 이름과 모듈의 원본 이름을 연결해 스냅샷을 만들기 전에 가려진 선언을 제외한다.
 bool BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,

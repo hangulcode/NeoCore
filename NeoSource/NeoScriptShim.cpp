@@ -1488,10 +1488,16 @@ bool IsNull(const NeoScript::CallContext& context, std::size_t index)
     return Argument(context, index).GetType() == NeoScript::VAR_NONE;
 }
 
-bool HasCallWindow(const NeoScript::CallContext& context)
+void FailRunning(NeoScript::IRuntime& runtime, NeoScript::InstanceHandle instance, const std::string& message)
+{
+    auto* record = static_cast<NeoScript::RuntimeImpl&>(runtime).resolveInstance(instance);
+    if (record && record->worker) static_cast<NeoScript::CNeoVMWorker*>(record->worker)->FailNativeCall(message.c_str());
+}
+
+bool IsCallEnded(const NeoScript::CallContext& context)
 {
     const auto* call = NeoScript::NeoScriptInternal::ctxImpl(context);
-    return static_cast<const NeoScript::CNeoVMWorker*>(call->worker)->HasNativeCallWindow();
+    return static_cast<const NeoScript::CNeoVMWorker*>(call->worker)->IsNativeCallEnded();
 }
 
 void ReadVector(const NeoScript::CallContext& context, std::size_t index, float out[4])

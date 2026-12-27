@@ -380,12 +380,34 @@ Instances that share a runtime can take turns. If B fails while A is
 suspended, `A.Resume()` can still finish normally. If A fails, its result
 reports A's own error and stack. The error already returned to B stays valid.
 The same isolation applies when a host callback in A calls B and handles its
-failure. If a callback reenters A and the nested script fails during
-execution, A reports the first error and discards the callback's return
-and `out` values. The same rule applies to [job callbacks](Jobs.md#script-calls-from-job-callbacks)
-during module loading and work submission.
-`HostCall::CallScript` also propagates errors detected
-before execution, such as a missing export. See [Host bindings](HostBindings.md#reentry-borrowing-and-execution-order).
+failure. If a callback reenters A and the nested call fails, A ends at the
+script line that called the host. A reports the first error and discards the
+callback's return and `out` values. The same rule applies to [job
+callbacks](Jobs.md#script-calls-from-job-callbacks) during module loading and
+work submission.
+
+A nested call that NeoCore refuses before execution counts as a failure too.
+Handling the returned `Result` does not let the outer script continue. The
+rule covers `Call`, `Run` and `Resume` on the instance that is executing the
+callback:
+
+- The export is missing, or the argument count or an argument type is wrong.
+- The function value is null, or belongs to another program or instance.
+- A limit or the resume delta time is invalid.
+- The instance's top-level code has not finished.
+- `Resume` targets an instance that is already executing.
+
+Look up an optional handler with `Program::FindFunction` before calling it. A
+missing name returns an error and leaves the script running:
+
+```cpp
+NeoCore::Error error;
+const NeoCore::Scalar handler = program->FindFunction("OnHit", error);
+if (error.ok()) call.CallScript(handler, {damage});
+```
+
+A refusal from a debugger stop notification does not end the stopped
+execution. See [Host bindings](HostBindings.md#reentry-borrowing-and-execution-order).
 
 An attached debugger can set a default instruction slice with
 `Debugger::SetSliceBudget`. That slice lets the debugger service requests between
@@ -397,12 +419,10 @@ through [HostCall::CallScript](HostBindings.md). A debugger slice budget
 alone permits the nested call.
 
 A nested call cannot have limits of its own. If a callback calls the instance
-that is executing it with `Call(name, args, limits)`, NeoCore refuses the call.
-The outer call then ends with `time-limited execution is not allowed during
-synchronous native-to-script calls` at the script line that called the host,
-even if the host handles the refusal. Call without limits, or queue the event
-and dispatch it after the outer call returns. Calls of another instance can
-have limits.
+that is executing it with `Call(name, args, limits)`, the outer call ends with
+`time-limited execution is not allowed during synchronous native-to-script
+calls`. Call without limits, or queue the event and dispatch it after the outer
+call returns. Calls of another instance can have limits.
 
 Resume a suspended instance before starting another call. `Cancel` abandons its
 pending execution; `Reset` recreates its script state. Do not reset or destroy an

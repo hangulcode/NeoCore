@@ -346,6 +346,8 @@ struct Host
             Check(schema.AddMethod(type, name, schema.Types().Int(), {}) != 0, "host method schema");
         Check(schema.AddMethod(type, "GuardWide", schema.Types().Int(), {schema.Types().Vector4()}, {"value"},
             {NeoCore::ApiParameterMode::Out}) != 0, "wide host argument schema");
+        Check(schema.AddMethod(type, "GuardText", schema.Types().String(), {schema.Types().String()}, {"value"},
+            {NeoCore::ApiParameterMode::Out}) != 0, "text host result schema");
         Check(schema.AddMethod(type, "Fetch", schema.Types().ListOf(schema.Types().Int()), {}) != 0, "host owned result schema");
         Check(schema.AddGlobal("Host", type), "host global schema");
         bindings.reset(new NeoCore::HostBindings(schema, &Resolve, this));
@@ -369,7 +371,7 @@ struct Host
                 }
                 else if (name == "Hit") call.ReturnInt(++initialized);
                 else if (name == "Owner") call.ReturnInt(static_cast<std::int64_t>(owner.Id()));
-                else if (name == "Guard" || name == "GuardWide") { Check(bool(guarded), "guard action configured"); guarded(call); }
+                else if (name == "Guard" || name == "GuardWide" || name == "GuardText") { Check(bool(guarded), "guard action configured"); guarded(call); }
                 else if (name == "Fetch") { Check(returned != nullptr, "owned result configured"); call.ReturnValue(*returned); }
                 else
                 {
@@ -700,12 +702,6 @@ void FailedDirectReentry(bool debug)
     Check(ok.ok() && ok.value.asString() == "dealt 40" && host.initialized == 1,
         "successful direct reentry preserves the host return value");
 
-    // 함수 검색 단계의 실패는 실행 프레임을 해제하지 않는다.
-    host.guarded = [](NeoCore::HostCall& call) {
-        Rejected(call.CallerInstance().Call("Missing"), "unknown export rejected before entry");
-        call.ReturnInt(7);
-    };
-    Integer(a->Call("Relay"), 7, "host can handle a direct call rejected before execution");
     host.guarded = [](NeoCore::HostCall& call) {
         call.CallScript("Missing");
         call.ReturnInt(7);
@@ -713,6 +709,134 @@ void FailedDirectReentry(bool debug)
     const auto missing = a->Call("Relay");
     Check(!missing.ok() && missing.error.message.find("exported function not found") != std::string::npos,
         "CallScript propagates a failure before execution");
+}
+
+// 콜백이 실행 중인 인스턴스를 잘못 부르면 이유와 상관없이 바깥 호출은 그 자리에서 끝난다.
+void RefusedDirectReentry(bool debug)
+{
+    using NeoCore::Scalar;
+    Host host;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(runtime && error.ok(), "create runtime for refused reentry");
+    auto program = Compile(*runtime,
+        "export int Quick(int n){return n;}\n"
+        "export int Relay(){return Host.Guard();}\n"
+        "export int Update(){\n"
+        " int n=Host.Guard();\n"
+        " Host.Hit();\n"
+        " return n;\n"
+        "}\n"
+        "export fn()->int Make(){int k=5;return fn()->int{return k;};}\n"
+        "export int Text(){string s=\"\";string r=Host.GuardText(out s);return r.len()+s.len();}\n",
+        debug, "refused.nc");
+    auto other = Compile(*runtime, "export int Quick(int n){return n;}", debug, "other.nc");
+    auto a = Instance(*program);
+    auto b = Instance(*program);
+    const Scalar foreign = other->FindFunction("Quick", error);
+    const auto closure = b->Call("Make");
+    Check(error.ok() && closure.ok(), "prepare unavailable functions");
+    NeoCore::ExecutionLimits invalid;
+    invalid.timeoutMs = -2;
+    const Scalar one = Scalar::Int(1);
+    const std::vector<std::pair<const char*, std::function<NeoCore::Result()>>> mistakes = {
+        {"exported function not found: Missing", [&] { return a->Call("Missing"); }},
+        {"argument count mismatch for Quick", [&] { return a->Call("Quick"); }},
+        {"argument 1 requires int", [&] { return a->Call("Quick", {Scalar::String("x")}); }},
+        {"callback is null", [&] { return a->Call(Scalar::Null()); }},
+        {"callback does not belong to this program", [&] { return a->Call(foreign, {one}); }},
+        {"callback is unavailable in this instance", [&] { return a->Call(closure.value); }},
+        {"call timeout must be -1 or nonnegative", [&] { return a->Call("Quick", {one}, invalid); }},
+        {"run timeout must be -1 or nonnegative", [&] { return a->Run(invalid); }},
+        {"resume delta time must be finite and nonnegative", [&] { return a->Resume(-1.0); }},
+        {"cannot resume an executing instance", [&] { return a->Resume(); }},
+    };
+    for (const auto& mistake : mistakes) for (bool throughPeer : {false, true})
+    {
+        const std::string reason = mistake.first;
+        NeoCore::Result refused, later, peer;
+        host.initialized = 0;
+        host.guarded = [&](NeoCore::HostCall& call) {
+            if (throughPeer && &call.CallerInstance() == a.get()) peer = b->Call("Relay");
+            else
+            {
+                refused = mistake.second();
+                later = a->Call("Quick", {one});
+                Rejected(a->Call("AlsoMissing"), "second mistake is refused");
+            }
+            call.ReturnInt(40);
+        };
+        const auto result = a->Call("Update");
+        Rejected(refused, "wrong call is refused");
+        Check(refused.error.message == reason, "refusal keeps its reason: " + refused.error.message);
+        Integer(later, 1, "later handler still runs after the refusal");
+        if (throughPeer) Integer(peer, 40, "peer can handle the refusal");
+        Rejected(result, "wrong call ends the outer call");
+        Check(host.initialized == 0, "script does not continue after: " + reason);
+        Check(result.error.message.find(reason) == 0 && (!debug || (result.error.sourceName == "refused.nc" &&
+            result.error.line == 4 && !result.error.stackTrace.empty() &&
+            result.error.stackTrace.front().functionName == "Update")),
+            "outer call reports the first refusal at the host call: " + result.error.message);
+        Integer(a->Call("Quick", {one}), 1, "instance can start a new call after the refusal");
+
+        // 실행 중이 아닌 인스턴스의 거부는 호스트가 처리한다.
+        Rejected(mistake.second(), "idle instance refuses the same call");
+        Integer(a->Call("Quick", {one}), 1, "idle refusal leaves the instance usable");
+    }
+
+    // 거부된 뒤 호스트가 돌려준 문자열과 Out 값은 저장하지 않으므로 남지 않는다.
+    NeoCore::ExecutionLimits limits;
+    limits.instructionBudget = 1000;
+    const auto text = [&](const std::function<void()>& action, const NeoCore::ExecutionLimits& outer) {
+        host.guarded = [&action](NeoCore::HostCall& call) {
+            action();
+            call.OutString(0, "text written by the host");
+            call.ReturnString("text returned by the host");
+        };
+        const auto result = a->Call("Text", {}, outer);
+        program->CollectGarbage(true);
+        return result;
+    };
+    const auto accepted = text([] {}, limits);
+    Integer(accepted, 49, "host text reaches the script");
+    const auto strings = program->GetObjectStats().strings.Outstanding();
+    Rejected(text([&] { a->Call("Missing"); }, {}), "missing export discards host text");
+    Rejected(text([&] { a->Call("Quick", {one}, limits); }, {}), "nested limits discard host text");
+    Rejected(text([&] { a->Call("Quick", {one}); }, limits), "limited outer call discards host text");
+    Check(program->GetObjectStats().strings.Outstanding() == strings, "discarded host text is released");
+
+    host.guarded = [&](NeoCore::HostCall& call) {
+        // 다른 인스턴스에 대한 잘못된 호출과 함수 조회 실패는 실행을 끝내지 않는다.
+        Rejected(b->Call("Missing"), "peer refuses a missing export");
+        Check(program->FindFunction("Missing", error).kind() != Scalar::Kind::Function && !error.ok(),
+            "optional handler is absent");
+        const Scalar found = program->FindFunction("Quick", error);
+        Integer(a->Call(found, {Scalar::Int(41)}), 41, "optional handler is called through its value");
+        call.ReturnInt(40);
+    };
+    Integer(a->Call("Update"), 40, "caller continues after handled lookups");
+    Check(host.initialized == 1, "handled lookups run the rest of the script");
+
+    auto pending = Compile(*runtime,
+        "export int Value(){return 3;}\n"
+        "int first=Host.Guard();\n"
+        "Host.Hit();\n", debug, "pending.nc");
+    for (bool run : {false, true})
+    {
+        auto instance = Instance(*pending);
+        host.initialized = 0;
+        host.guarded = [&](NeoCore::HostCall& call) {
+            Rejected(run ? instance->Run() : instance->Call("Value"), "top-level code cannot be reentered");
+            call.ReturnInt(40);
+        };
+        const auto result = instance->Run();
+        Check(!result.ok() && host.initialized == 0 &&
+            result.error.message.find("script reentry is not allowed before top-level execution completes") == 0 &&
+            (!debug || result.error.line == 2), "refused reentry ends top-level code: " + result.error.message);
+        host.guarded = [](NeoCore::HostCall& call) { call.ReturnInt(40); };
+        Check(instance->Reset(error), "reset after refused top-level reentry");
+        Integer(instance->Call("Value"), 3, "reset instance runs normally");
+    }
 }
 
 // 콜백에서 같은 인스턴스를 제한과 함께 부르면 호스트가 성공을 반환해도 바깥 호출은 그 자리에서 끝난다.
@@ -851,7 +975,7 @@ int main()
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
             CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
             HostCallDepth(debug); ReentryAfterRecursion(debug); ReentryErrorLocation(debug);
-            HandledPeerFailure(debug); FailedDirectReentry(debug); LimitedDirectReentry(debug);
+            HandledPeerFailure(debug); FailedDirectReentry(debug); RefusedDirectReentry(debug); LimitedDirectReentry(debug);
             ActiveRuntimeGuards(debug); ForeignValues(debug);
         }
     }

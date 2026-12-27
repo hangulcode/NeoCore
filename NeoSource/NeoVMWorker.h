@@ -709,6 +709,14 @@ public:
 		const int count = m_pCur ? m_pCur->m_sNativeFrames.size() : 0;
 		return count > 0 && m_pCur->m_sNativeFrames[count - 1]._window == _iSP_Vars;
 	}
+	// 실행 중인 네이티브 호출이 이미 끝나기로 정해졌는지 본다. 실패한 중첩 호출은 창을 비우고,
+	// 실행 전에 거부된 호출은 창을 남긴 채 실행 위치만 오류 명령(0번)으로 옮긴다.
+	bool IsNativeCallEnded() const { return !HasNativeCallWindow() || CurrentOpIndex() == 0; }
+	// 콜백이 실행 중인 이 워커를 잘못 호출했을 때 바깥 호출을 끝낸다. 이미 끝나기로 정해졌으면 최초 오류를 유지한다.
+	void FailNativeCall(const char* message)
+	{
+		if (m_bInRun && !m_bOutOfMemoryPoisoned && CurrentOpIndex() != 0) SetError(message);
+	}
 	bool TryReportNullCollectionOperand(bool right);
 	bool IsHiddenStackFrame(int opIndex, int functionId) const;
 	bool IsSyntheticLocation(int opIndex, int functionId) const;

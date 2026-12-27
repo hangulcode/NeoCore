@@ -377,23 +377,56 @@ void TestJobReentry(bool debug)
         Check(result.ok() && result.value.asInt() == expected, std::string(name) + " " + result.error.message);
     };
     const auto fail = [&] { self->Call("Notify", {Scalar::Int(0)}); };
+    std::string expected = "integer division by zero";
     const auto expectFailure = [&](const char* name) {
         const auto live = program->GetObjectStats().nativeFunctions.Outstanding();
         const auto result = self->Call(name);
-        Check(!result.ok() && result.error.message.find("integer division by zero") != std::string::npos,
+        Check(!result.ok() && result.error.message.find(expected) != std::string::npos,
             std::string(name) + " must report the nested error: " + result.error.message);
         Check(program->GetObjectStats().nativeFunctions.Outstanding() == live, std::string(name) + " leaked a pool");
         auto next = self->Call("Notify", {Scalar::Int(3)});
         Check(next.ok() && next.value.asInt() == 4, std::string(name) + " prevented the next call");
     };
 
-    // 실행 도중 실패한 경우에만 바깥 호출이 끝난다. 다른 인스턴스와 호출 전 거절은 구별한다.
+    // 다른 인스턴스의 실패와 거부는 콜백이 처리한다.
     onLoad = [&] {
-        Check(!self->Call("Missing").ok(), "missing export");
+        Check(!other->Call("Missing").ok(), "other instance refusal");
         Check(!other->Call("Notify", {Scalar::Int(0)}).ok(), "other instance failure");
         Check(self->Call("Notify", {Scalar::Int(2)}).ok(), "successful loader reentry");
     };
     expectInt("OpenCount", 2);
+
+    // 자기 인스턴스를 잘못 부르면 실행 중 실패와 같이 로딩과 제출을 멈춘다.
+    ExecutionLimits limits;
+    limits.instructionBudget = 1000;
+    const std::vector<std::pair<const char*, std::function<void()>>> refusals = {
+        {"exported function not found: Missing", [&] { self->Call("Missing"); }},
+        {"time-limited execution is not allowed", [&] { self->Call("Notify", {Scalar::Int(2)}, limits); }},
+    };
+    for (const auto& refusal : refusals)
+    {
+        expected = refusal.first;
+        loads = 0;
+        onLoad = {};
+        executor->onConcurrency = refusal.second;
+        expectFailure("OpenCount");
+        Check(loads == 0, "called loader after a refused call in the executor query");
+        executor->onConcurrency = {};
+        onLoad = refusal.second;
+        expectFailure("OpenText");
+        Check(loads == 1, "loaded an import after a refused call in the entry loader");
+        onLoad = {};
+        Check(self->Call("Keep").ok(), "save pool for refused calls");
+        executor->onPost = refusal.second;
+        expectFailure("Submit");
+        expectInt("Pending", 0);
+        executor->Flush();
+        expectFailure("Batch");
+        expectInt("Pending", 0);
+        executor->onPost = {};
+        executor->Flush();
+    }
+    expected = "integer division by zero";
     loads = 0;
     executor->onConcurrency = fail;
     expectFailure("OpenCount");

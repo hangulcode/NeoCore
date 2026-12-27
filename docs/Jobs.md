@@ -146,8 +146,9 @@ and closing immediately after a batch.
 
 A host callback can use the [usual reentry rules](Embedding.md) to call a
 script on the calling thread. If the callback calls the same instance and
-the nested script fails during execution, the outer call reports the first
-script error even if the callback reports success.
+the nested call is refused or fails, the outer call reports the first
+error even if the callback reports success. A call to a missing export is one
+example of a [refused call](Embedding.md#suspension-and-lifetime).
 
 - During `jobs.open`, this applies to the executor's concurrency query, the
   module loader and the cache key callback for imports. Loading stops and
@@ -156,9 +157,8 @@ script error even if the callback reports success.
   callback cancels the work added by that call. Earlier submissions stay
   queued. A worker callback already accepted by the executor can still run.
 
-The host can handle a rejected direct call, such as a missing export, or
-a failure in a different instance. After a failed call the original
-instance can accept another call.
+The host can handle a failure in a different instance. After a failed call
+the original instance can accept another call.
 
 The pool holds its mutex during `IJobExecutor::Post`. Avoid calling back
 into operations that lock the submitting pool, including `pending()`.
