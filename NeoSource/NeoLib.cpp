@@ -828,6 +828,24 @@ struct neo_libs
 		}
 		return ListRemoveAt(pN, pVar, count - 1, false);
 	}
+	// 비교 함수가 원소에 대입했는지 정렬 전 사본과 비교한다. 숫자는 비트로 비교해 NaN도 같은 값으로 본다.
+	// 문자열과 참조 값은 내용이 아니라 같은 객체인지 본다.
+	static bool SameStoredValue(ValueRef a, ValueRef b)
+	{
+		if (a.GetType() != b.GetType()) return false;
+		switch (a.GetType())
+		{
+		case VAR_INT:
+		case VAR_FLOAT:  return a->_int == b->_int;
+		case VAR_BOOL:   return a->_bl == b->_bl;
+		case VAR_NONE:   return true;
+		case VAR_VEC:    return a->_int == b->_int;
+		case VAR_VEC3:
+		case VAR_VEC4:   return a->_int == b->_int && a.Data()[1]._int == b.Data()[1]._int;
+		case VAR_STRING: return a->_str == b->_str;
+		default:         return ReferenceEquals(a, b);
+		}
+	}
 	static bool List_sort(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		assert(pVar.GetType() == VAR_LIST && args == 1);
@@ -904,6 +922,13 @@ struct neo_libs
 		}
 		if (count > 1)
 		{
+			// 기존 원소에 대한 대입은 변경 횟수를 올리지 않는다. 덮어써서 값을 잃기 전에 확인한다.
+			for (size_t i = 0; i < count; ++i)
+				if (!SameStoredValue(list->GetValue(static_cast<int>(i)), &snapshot.values[i]))
+				{
+					pN->SetError("list was modified during sort");
+					return false;
+				}
 			for (size_t i = 0; i < count; ++i)
 				list->SetValue(static_cast<int>(i), &snapshot.values[order[i]]);
 			++list->_mutationVersion;
@@ -1897,6 +1922,13 @@ struct neo_libs
 		if (count > 1)
 		{
 			if (!table->ToListValues(slots) || slots.size() != count) return false;
+			// 같은 맵의 중첩 정렬도 변경 횟수를 올리지 않으므로 여기서 함께 확인한다.
+			for (size_t i = 0; i < count; ++i)
+				if (!SameStoredValue(slots[i], &snapshot.values[i]))
+				{
+					pN->SetError("map was modified during sort");
+					return false;
+				}
 			for (size_t i = 0; i < count; ++i)
 				pN->Move(slots[i], &snapshot.values[order[i]]);
 		}

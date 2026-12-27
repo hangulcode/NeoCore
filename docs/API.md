@@ -407,9 +407,17 @@ value. To preserve each association, sort a separate list of keys instead.
 Return true when the first value belongs before the second. Comparators run
 synchronously. A comparator failure stops the sort. An error retained from
 an earlier [event handler](HostBindings.md#shared-runtime-programs-and-execution-instances)
-does not interrupt a successful comparison. Struct elements and struct map
-values cannot use this comparator interface. Sort indices or map keys when
-the original records need to stay in place.
+does not interrupt a successful comparison.
+
+A comparator can read the collection being sorted, but must not add, remove,
+replace or sort its elements. If it does, the call ends with `list was modified
+during sort` or `map was modified during sort` at the line that called `sort`.
+The collection keeps the comparator's changes and is not sorted. Store computed
+values in another collection. When the elements are collections themselves, the
+comparator can change their contents.
+
+Struct elements and struct map values cannot use this comparator interface.
+Sort indices or map keys when the original records need to stay in place.
 
 ```cpp
 struct Score { int points; };

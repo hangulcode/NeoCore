@@ -829,6 +829,70 @@ static void CheckTryGet(bool debug)
     }
 }
 
+// 비교 함수가 정렬 중인 컬렉션을 바꾸면 오류로 끝나고, 바꾼 값은 그대로 남는다.
+static void CheckSortChanges(bool debug)
+{
+    const struct { const char* data; const char* sort; const char* kept; int expected; } changes[] = {
+        {"list<int> g=[5,3,9,1];", "g.sort(fn(int a,int b)->bool{g[0]=100;return a<b;});", "g[0]*1000+g[1]*100+g[2]*10+g[3]", 100391},
+        {"list<int> g=[5,3,9,1];void Store(){g[3]+=6;}", "g.sort(fn(int a,int b)->bool{if(g[3]==1)Store();return a<b;});", "g[3]", 7},
+        {"list<int> g=[5,3];", "g.sort(fn(int a,int b)->bool{g.append(1);return a<b;});", "g.len()", 3},
+        {"list<int> g=[5,3];", "g.sort(fn(int a,int b)->bool{g.clear();return a<b;});", "g.len()", 0},
+        {"list<int> g=[5,3,9];int n=0;", "g.sort(fn(int a,int b)->bool{if(n++==0)g.sort(fn(int x,int y)->bool{return x>y;});return a<b;});", "g[0]*100+g[1]*10+g[2]", 953},
+        {"list<bool> g=[true,false];", "g.sort(fn(bool a,bool b)->bool{g[1]=true;return b;});", "g[1]?1:0", 1},
+        {"list<float> g=[2.0,1.0];", "g.sort(fn(float a,float b)->bool{g[1]=4.0;return a<b;});", "int(g[1])", 4},
+        {"list<string> g=[\"c\",\"a\"];", "g.sort(fn(string a,string b)->bool{g[1]=\"zz\";return a<b;});", "g[1].len()", 2},
+        {"list<string> g=[\"c\",\"a\"];", "g.sort(fn(string a,string b)->bool{g[0]=null;return a<b;});", "g[0]==null?1:0", 1},
+        {"list<Vector2> g=[Vector2(3.0,0.0),Vector2(1.0,0.0)];", "g.sort(fn(Vector2 a,Vector2 b)->bool{g[0].y=8.0;return a.x<b.x;});", "int(g[0].y)", 8},
+        {"list<Vector3> g=[Vector3(3.0,0.0,0.0),Vector3(1.0,0.0,0.0)];", "g.sort(fn(Vector3 a,Vector3 b)->bool{g[0].z=8.0;return a.x<b.x;});", "int(g[0].z)", 8},
+        {"list<list<int>> g=[[3],[1]];", "g.sort(fn(list<int> a,list<int> b)->bool{g[1]=[7];return a[0]<b[0];});", "g[1][0]", 7},
+        {"int One(int n){return n+1;}int Two(int n){return n+2;}list<fn(int)->int> g=[Two,One];", "g.sort(fn(fn(int)->int a,fn(int)->int b)->bool{g[1]=Two;return a(0)<b(0);});", "g[1](0)", 2},
+        {"map<string,int> m={\"a\":5,\"b\":3};", "m.sort(fn(int a,int b)->bool{m[\"a\"]=100;return a<b;});", "m[\"a\"]*10+m[\"b\"]", 1003},
+        {"map<int,string> m={1:\"c\",2:\"a\"};", "m.sort(fn(string a,string b)->bool{m[2]=\"zz\";return a<b;});", "m[2].len()", 2},
+        {"map<int,Vector3> m={1:Vector3(3.0,0.0,0.0),2:Vector3(1.0,0.0,0.0)};", "m.sort(fn(Vector3 a,Vector3 b)->bool{m[2]=Vector3(1.0,0.0,8.0);return a.x<b.x;});", "int(m[2].z)", 8},
+        {"map<int,int> m={1:5,2:3};", "m.sort(fn(int a,int b)->bool{m[3]=1;return a<b;});", "m.len()", 3},
+        {"map<int,int> m={1:5,2:3,3:9};int n=0;", "m.sort(fn(int a,int b)->bool{if(n++==0)m.sort(fn(int x,int y)->bool{return x>y;});return a<b;});", "m.values()[0]*100+m.values()[1]*10+m.values()[2]", 953}
+    };
+    for (const auto& change : changes)
+    {
+        const std::string source = std::string(change.data) + "\nexport int Sort(){\n" + change.sort +
+            "\nreturn 1;}\nexport int Kept(){return " + change.kept + ";}";
+        NeoCore::Error error;
+        auto program = NeoCore::Program::Compile(source, error, "sort-change.nc", debug);
+        Check(bool(program), "compile sort change: " + source + " => " + error.message);
+        if (!program) continue;
+        const std::string message = std::string(change.data).compare(0, 3, "map") == 0 ?
+            "map was modified during sort" : "list was modified during sort";
+        const auto sorted = program->Call("Sort");
+        Check(!sorted.ok() && sorted.error.message.find(message) == 0 && (!debug || sorted.error.line == 3),
+            "sort reports the change: " + source + " => " + sorted.error.message);
+        const auto kept = program->Call("Kept");
+        Check(kept.ok() && kept.value.asInt() == change.expected,
+            "sort keeps the assigned value: " + source + " => " + kept.error.message);
+    }
+
+    // 원소 자체를 바꾸지 않은 비교 함수는 정렬을 끝낸다.
+    ExpectInt("list<list<int>> rows=[[3,0],[1,0],[2,0]];export int Probe(){"
+        "rows.sort(fn(list<int> a,list<int> b)->bool{a[1]=a[0]*2;b[1]=b[0]*2;return a[0]<b[0];});"
+        "return rows[0][1]*100+rows[1][1]*10+rows[2][1];}", 246, "comparator can cache values inside rows", debug);
+    ExpectInt("list<int> g=[5,3,9,1];map<int,int> cache={};export int Probe(){"
+        "g.sort(fn(int a,int b)->bool{cache[a]=a+g[0]+g.len();return a+g[0]<b+g[0];});"
+        "return cache.len()>0?g[0]*1000+g[1]*100+g[2]*10+g[3]:0;}", 1359, "comparator can read the sorted list", debug);
+    ExpectInt("list<int> g=[5,3,9,1];list<Vector3> v=[Vector3(3.0,1.0,2.0),Vector3(1.0,1.0,2.0)];export int Probe(){"
+        "g.sort(fn(int a,int b)->bool{int old=g[0];g[0]=50;g[0]=old;return a<b;});"
+        "v.sort(fn(Vector3 a,Vector3 b)->bool{v[0]=Vector3(3.0,1.0,2.0);v[1].z=2.0;return a.x<b.x;});"
+        "return g[0]*1000+g[1]*100+g[2]*10+g[3]+int(v[0].x)*10000;}", 11359, "restored and equal values do not stop the sort", debug);
+    ExpectInt("int One(int n){return n+1;}int Two(int n){return n+2;}"
+        "bool Less(fn(int)->int a,fn(int)->int b){if(a==null)return false;if(b==null)return true;return a(0)<b(0);}"
+        "export int Probe(){int zero=0;list<fn(int)->int> f=[null,Two,One,fn(int n)->int{return n+zero;}];f.sort(Less);"
+        "map<int,fn(int)->int> m={1:Two,2:One};m.sort(Less);"
+        "return f[3]==null?f[0](0)*10000+f[1](0)*1000+f[2](0)*100+m.values()[0](0)*10+m.values()[1](0):0;}",
+        1212, "function values and null keep their storage while sorting", debug);
+    ExpectInt("import math;export int Probe(){list<float> f=[2.0,math.sqrt(-1.0),0.0,-0.0,1.0];"
+        "f.sort(fn(float a,float b)->bool{return a<b;});list<bool> b=[true,false,true];b.sort(fn(bool x,bool y)->bool{return !x&&y;});"
+        "list<string> s=[\"b\",null,\"a\"];s.sort(fn(string x,string y)->bool{return x!=null&&(y==null||x<y);});"
+        "return f.len()*100+(b[0]?0:10)+(s[2]==null&&s[0]==\"a\"?1:0);}", 511, "NaN, bool and null strings sort without a false change", debug);
+}
+
 int main()
 {
     for (int mode = 0; mode < 2; ++mode)
@@ -836,6 +900,7 @@ int main()
         const bool debug = mode != 0;
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
+        CheckSortChanges(debug);
         ExpectInt(R"(
 import system;
 struct Item { int id; string title; list<int> ids; map<string,string> names; set<int> seen; };
