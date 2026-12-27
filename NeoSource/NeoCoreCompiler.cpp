@@ -3007,20 +3007,25 @@ private:
         std::vector<std::string> functions;
         std::vector<HostBindingId> bindings;
         Token invalid;
-        const char* error = nullptr;
+        const char* forbidden = nullptr; // 문자열 리터럴 또는 프로세스 수명의 API 등록표에 있는 이름
     };
     std::map<std::string, HostCalls> implementationCalls_;
 
     void CollectHostCalls(const Expr& value, HostCalls& calls) const
     {
-        if (value.kind == ExprKind::Lambda || calls.error) return;
+        if (value.kind == ExprKind::Lambda || calls.forbidden) return;
         if (value.kind == ExprKind::Call)
         {
-            if (value.indirectCall || value.callName == "sleep" ||
-                (value.api != NoApi && CoreApi()[value.api].key == "coroutine.resume"))
+            if (value.indirectCall) calls.forbidden = "indirect calls";
+            else if (value.callName == "sleep") calls.forbidden = "sleep";
+            else if (value.api != NoApi)
+            {
+                const auto& api = CoreApi()[value.api];
+                if (api.Is(ApiNoSynchronousReentry)) calls.forbidden = api.key.c_str();
+            }
+            if (calls.forbidden)
             {
                 calls.invalid = value.token;
-                calls.error = "host implementation functions must be synchronous; suspension and indirect calls are not allowed";
                 return;
             }
             if (functions_.count(value.callName)) calls.functions.push_back(value.callName);
@@ -3036,11 +3041,11 @@ private:
 
     void CollectHostCalls(const Statement& value, HostCalls& calls) const
     {
-        if (calls.error) return;
+        if (calls.forbidden) return;
         if (value.kind == StatementKind::Yield)
         {
             calls.invalid = value.token;
-            calls.error = "host implementation functions must be synchronous; yield is not allowed";
+            calls.forbidden = "yield";
             return;
         }
         for (const auto& expression : value.expressions) CollectHostCalls(*expression, calls);
@@ -3061,7 +3066,8 @@ private:
                 const std::string name = pending.back(); pending.pop_back();
                 if (!visited.insert(name).second) continue;
                 const HostCalls& calls = implementationCalls_.at(name);
-                if (calls.error) Fail(calls.invalid, calls.error);
+                if (calls.forbidden)
+                    Fail(calls.invalid, std::string("host implementation functions must be synchronous and cannot use ") + calls.forbidden);
                 pending.insert(pending.end(), calls.functions.begin(), calls.functions.end());
                 for (HostBindingId binding : calls.bindings)
                 {

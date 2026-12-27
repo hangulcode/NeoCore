@@ -280,6 +280,53 @@ def check_host_dependency(root, schema):
     require(any("cyclic module import" in e["message"] for e in errors), "cycle in editor: " + repr(errors))
 
 
+def check_synchronous_bindings(root, schema):
+    impl, app = root / "sync_mock.nc", root / "sync_app.nc"
+    flags = ["--host", schema, "--host-impl", impl]
+    source = ('list<int> items=[2,1];\n'
+              'items.sort(fn(int a,int b)->bool { Services.Log("compare"); return a < b; });\n'
+              'print(items[0]);')
+    app.write_text(source, encoding="utf-8")
+    prelude = ('import system; import coroutine;\n'
+               'void Done(bool ok,string text){} void Task(){}\n'
+               'AsyncRequest r=system.async_create(); coroutine<fn()->void> co=coroutine.create(Task);\n')
+    binding = 'Headless.Bind("Services.Log",Log);'
+    for api, call in (("AsyncRequest.get", 'r.get(0,"unused",Done);'),
+                      ("AsyncRequest.post", 'r.post(0,"unused","",Done);'),
+                      ("AsyncRequest.wait", "r.wait();"),
+                      ("system.async_poll", "system.async_poll();"),
+                      ("coroutine.resume", "coroutine.resume(co);"),
+                      ("coroutine.close", "coroutine.close(co);")):
+        mock = (prelude + "void Helper(){ " + call + " }\n"
+                + "void Log(Services self,string text){ Helper(); }\n" + binding)
+        impl.write_text(mock, encoding="utf-8")
+        result = run(*flags, "--check", app)
+        require(result.returncode == 1 and "sync_mock.nc:4:" in result.stderr and
+                "must be synchronous" in result.stderr and api in result.stderr,
+                f"reject {api} in a reachable helper: {result.stderr}")
+        errors = lsp(schema, impl, mock, impl, diagnostic_uri=impl.as_uri())
+        require(len(errors) == 1 and errors[0]["range"]["start"]["line"] == 3 and
+                "must be synchronous" in errors[0]["message"] and api in errors[0]["message"],
+                f"LSP identifies {api} in the implementation: {errors}")
+
+    # 같은 이름의 요청 닫기와 상태 조회, 나중에 실행할 콜백 저장은 동기 호출에서도 허용한다.
+    impl.write_text(prelude + """
+fn()->void saved=null;
+void Log(Services self,string text){
+    r.add_header("X-Test","value");
+    r.status_code();
+    r.close();
+    coroutine.status(co);
+    saved=fn()->void { system.async_poll(); };
+}
+public void Fire(){ saved(); }
+""" + binding, encoding="utf-8")
+    app.write_text("import sync_mock; import system;\n" + source + "\nsync_mock.Fire(); system.async_poll();", encoding="utf-8")
+    result = run(*flags, "--file", app)
+    require(result.returncode == 0 and result.stdout.strip() == "1",
+            "synchronous APIs and deferred callbacks: " + result.stdout + result.stderr)
+
+
 def check_setter_stack(root, schema):
     mock, app = root / "setter.nc", root / "change.nc"
     mock.write_text("""GameObject node=Headless.New_GameObject();
@@ -544,6 +591,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)
     check_host_dependency(root, schema)
+    check_synchronous_bindings(root, schema)
     check_struct_property_writes(root, schema)
     check_host_entry(root, schema)
     check_debug_host(root, schema)

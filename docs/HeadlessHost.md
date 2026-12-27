@@ -317,12 +317,26 @@ be used as live receivers and IDs are not reused. Store per-object properties an
 event callbacks in maps keyed by ID; storing a callback retains its closure.
 The implementation can expose explicit public helpers to deliver fake events.
 
-Mapped implementations are synchronous. The compiler rejects `sleep`, `yield`,
-`coroutine.resume`, or indirect function calls in a mapped function or a reachable
-named helper, including other mapped members. This conservative rule also rejects
-an indirect call that happens to be synchronous. Creating/storing callbacks is
-allowed; an ordinary public event-delivery helper can call them outside a mapped
-host invocation. Normal application coroutine behavior is unchanged.
+### Synchronous implementations
+
+A member registered with `Headless.Bind` must also work inside a synchronous
+callback, such as a sort comparator. The compiler checks each bound function,
+the named helpers it calls and any mapped members it reaches. The CLI and
+language server report the offending call in the source that contains it.
+
+The following operations are forbidden on these paths even if the application
+only calls the member directly.
+
+- `sleep`, `yield` and indirect calls through function values, even when the
+  function would return immediately.
+- `AsyncRequest.get`, `AsyncRequest.post`, `AsyncRequest.wait` and `system.async_poll`.
+- `coroutine.resume` and `coroutine.close`.
+
+A mapped function can still create a request, add headers, read `status_code()`
+or call `AsyncRequest.close()`. It can create a coroutine and read its status.
+To defer work, store a callback in the mapped function and invoke it later from
+an ordinary event-delivery helper outside the synchronous call. Application code
+can still submit requests, process responses and run coroutines there.
 
 ## Read resource text
 

@@ -62,7 +62,9 @@ enum ApiFlags : std::uint32_t
     // 본체가 내장 라이브러리 표에 없다. 런타임이 다른 경로로 제공한다(JSON 변환).
     ApiExternal = 1u << 3,
     // 컬렉션 원소끼리 동등 비교할 수 없으므로 목록에서 검색할 수 없다.
-    ApiNoCollectionElement = 1u << 4
+    ApiNoCollectionElement = 1u << 4,
+    // 네이티브에서 스크립트로 동기 재진입할 때 VM이 거부하므로 호스트 구현에서도 금지한다.
+    ApiNoSynchronousReentry = 1u << 5
 };
 
 struct ApiParameter

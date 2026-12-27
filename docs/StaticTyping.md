@@ -474,6 +474,12 @@ opcodes: `len`, `contains`, set operations, array `append`/`resize`/`reserve` an
 math functions are all API calls. Element access, component access, arithmetic and
 constructors remain instructions.
 
+The `ApiNoSynchronousReentry` flag marks built-ins that the VM rejects during
+a synchronous native-to-script call. The compiler checks this flag on the
+resolved declaration when validating [synchronous host implementations](HeadlessHost.md#synchronous-implementations).
+For example, a mapped function can call `AsyncRequest.close` but cannot call
+`coroutine.close`. The check follows named helpers and mapped members.
+
 Script modules are resolved and combined before static checking; they do not enter
 the inherited dynamic compiler directly.
 Explicit host schemas additionally expose nominal native objects, host globals,
