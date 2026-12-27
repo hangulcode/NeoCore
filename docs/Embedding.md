@@ -382,7 +382,9 @@ reports A's own error and stack. The error already returned to B stays valid.
 The same isolation applies when a host callback in A calls B and handles its
 failure. If a callback reenters A and the nested script fails during
 execution, A reports the first error and discards the callback's return
-and `out` values. `HostCall::CallScript` also propagates errors detected
+and `out` values. The same rule applies to [job callbacks](Jobs.md#script-calls-from-job-callbacks)
+during module loading and work submission.
+`HostCall::CallScript` also propagates errors detected
 before execution, such as a missing export. See [Host bindings](HostBindings.md#reentry-borrowing-and-execution-order).
 
 An attached debugger can set a default instruction slice with

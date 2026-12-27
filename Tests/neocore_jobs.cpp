@@ -167,8 +167,17 @@ int Poll(Program& main, const char* function)
 class DeferredExecutor final : public IJobExecutor
 {
 public:
-    unsigned Concurrency() const override { return 2; }
-    void Post(std::function<void()> task) override { tasks.push_back(std::move(task)); }
+    unsigned Concurrency() const override
+    {
+        if (onConcurrency) onConcurrency();
+        return 2;
+    }
+    std::function<void()> onConcurrency, onPost;
+    void Post(std::function<void()> task) override
+    {
+        tasks.push_back(std::move(task));
+        if (onPost) onPost();
+    }
     void Flush()
     {
         for (auto& task : tasks) std::thread(std::move(task)).join();
@@ -295,6 +304,112 @@ export void Work(array<float> input, array<float> f, array<int> i) {
     pool->Close();
     const auto closed = GetAllocationStats();
     Check(closed.closures == initial.closures && closed.lists == initial.lists, "worker globals leaked on close");
+}
+
+void TestJobReentry(bool debug)
+{
+    const char* source = R"(
+        import jobs;
+        JobPool saved;
+        array<float> data = array<float>(1);
+        export int Notify(int n) { return 12 / n; }
+        export string OpenText() { JobPool p=jobs.open("worker", 2); return "opened"; }
+        export int OpenCount() { JobPool p=jobs.open("worker", 2); return p.workers(); }
+        export list<int> OpenList() { JobPool p=jobs.open("worker", 2); return [p.workers()]; }
+        export void Keep() { saved=jobs.open("worker", 2); }
+        export int Pending() { return saved.pending(); }
+        export int Submit() { return saved.post("Work", data); }
+        export int Compact() { JobPool p=jobs.open("worker", 2); return p.post32("Small", data); }
+        export int Batch() {
+            list<array<float>> inputs=[data,data];
+            return saved.run("Work", inputs, 2.0).len();
+        }
+    )";
+    CompileOptions options;
+    auto executor = std::make_shared<DeferredExecutor>();
+    options.jobExecutor = executor;
+    std::function<void()> onLoad, onImport, onKey;
+    int loads = 0;
+    options.moduleLoader = [&](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+        ++loads;
+        const auto& notify = name == "worker" ? onLoad : onImport;
+        if (notify) notify();
+        out.source = name == "worker" ?
+            "import dep; export void Work(array<float> a,array<float> f,array<int> i){dep.Touch();}" :
+            "public void Touch(){}";
+        out.sourceName = name + ".nc";
+        return true;
+    };
+    options.moduleCacheKey = [&](const std::string& name, const std::string&) {
+        if (onKey) onKey();
+        return name;
+    };
+    Error error;
+    auto program = Program::Compile(source, error, "job_callbacks.nc", debug, options);
+    Check(bool(program), error.message);
+    auto self = program->CreateInstance(error);
+    auto other = program->CreateInstance(error);
+    Check(self && other, error.message);
+    const auto expectInt = [&](const char* name, std::int64_t expected) {
+        auto result = self->Call(name);
+        Check(result.ok() && result.value.asInt() == expected, std::string(name) + " " + result.error.message);
+    };
+    const auto fail = [&] { self->Call("Notify", {Scalar::Int(0)}); };
+    const auto expectFailure = [&](const char* name) {
+        const auto live = program->GetObjectStats().nativeFunctions.Outstanding();
+        const auto result = self->Call(name);
+        Check(!result.ok() && result.error.message.find("integer division by zero") != std::string::npos,
+            std::string(name) + " must report the nested error: " + result.error.message);
+        Check(program->GetObjectStats().nativeFunctions.Outstanding() == live, std::string(name) + " leaked a pool");
+        auto next = self->Call("Notify", {Scalar::Int(3)});
+        Check(next.ok() && next.value.asInt() == 4, std::string(name) + " prevented the next call");
+    };
+
+    // 실행 도중 실패한 경우에만 바깥 호출이 끝난다. 다른 인스턴스와 호출 전 거절은 구별한다.
+    onLoad = [&] {
+        Check(!self->Call("Missing").ok(), "missing export");
+        Check(!other->Call("Notify", {Scalar::Int(0)}).ok(), "other instance failure");
+        Check(self->Call("Notify", {Scalar::Int(2)}).ok(), "successful loader reentry");
+    };
+    expectInt("OpenCount", 2);
+    loads = 0;
+    executor->onConcurrency = fail;
+    expectFailure("OpenCount");
+    Check(loads == 0, "called loader after executor query failed");
+    executor->onConcurrency = {};
+    onLoad = fail;
+    for (const char* name : {"OpenList", "OpenText", "OpenCount"}) expectFailure(name);
+    Check(loads == 3, "loaded an import after the entry loader failed");
+    onLoad = {};
+    onKey = fail;
+    expectFailure("OpenText");
+    Check(loads == 4, "called the dependency loader after the cache key failed");
+    onKey = {};
+    onImport = fail;
+    expectFailure("OpenList");
+    onImport = {};
+    expectInt("OpenCount", 2);
+
+    // 실행기가 이미 받은 작업자 콜백은 남겨 두되 실패한 호출의 작업은 취소한다.
+    Check(self->Call("Keep").ok(), "save pool");
+    executor->onPost = fail;
+    expectFailure("Compact");
+    executor->Flush();
+    expectFailure("Batch");
+    Check(executor->tasks.size() == 1, "scheduled another worker after a nested failure");
+    expectInt("Pending", 0);
+    executor->Flush();
+    expectFailure("Submit");
+    expectInt("Pending", 0);
+    executor->Flush();
+    executor->onPost = [&] { Check(self->Call("Notify", {Scalar::Int(2)}).ok(), "successful executor reentry"); };
+    auto posted = self->Call("Submit");
+    Check(posted.ok() && posted.value.asInt() > 0, "submit after callback failures");
+    executor->onPost = fail;
+    expectFailure("Batch");
+    expectInt("Pending", 1);
+    executor->Flush();
+    expectInt("Pending", 1);
 }
 
 void TestExecutorLifetime()
@@ -796,6 +911,8 @@ export void Work(array<float> a, array<float> f, array<int> i) {
     SetLogHandler(nullptr, nullptr);
     TestHostDeadline();
     TestExecutorLifetime();
+    TestJobReentry(false);
+    TestJobReentry(true);
 }
 }
 int main()

@@ -5,12 +5,24 @@
 #include <cmath>
 #include <stdexcept>
 
+namespace
+{
+struct JobCallEnded {};
+}
+
+void NeoCoreBackend::JobCall::Check() const
+{
+    // 재진입 실패로 반환 슬롯이 사라지면 제출을 되돌리고 최초 스크립트 오류를 유지한다.
+    if (caller_ && !caller_->HasNativeCallWindow()) throw JobCallEnded();
+}
+
 namespace NeoScript
 {
 namespace JobLibrary
 {
 namespace
 {
+using NeoCoreBackend::JobCall;
 using NeoCoreBackend::JobPool;
 const char poolType = 0;
 
@@ -47,7 +59,12 @@ bool NoMethod(INeoVMWorker*, void*, const VMString*, short) { return false; }
 template<class Action> bool Checked(CNeoVMWorker* w, Action action)
 {
     try { action(); return true; }
-    catch (const std::exception& e) { w->SetError(e.what()); return false; }
+    catch (const JobCallEnded&) { return false; }
+    catch (const std::exception& e)
+    {
+        if (w->HasNativeCallWindow()) w->SetError(e.what());
+        return false;
+    }
 }
 enum class Submit { Init, Normal, Compact };
 
@@ -62,7 +79,7 @@ bool SubmitJob(CNeoVMWorker* w, ValueRef receiver, Submit mode)
             pool.Broadcast(name, std::move(args));
             w->ReturnValue();
         }
-        else w->ReturnValue(pool.Post(name, std::move(args), mode == Submit::Compact));
+        else w->ReturnValue(pool.Post(name, std::move(args), mode == Submit::Compact, JobCall(w)));
     });
 }
 
@@ -134,7 +151,7 @@ bool Open(CNeoVMWorker* w, ValueRef, short)
 {
     return Checked(w, [&] {
         if (!w->jobFactory) throw std::runtime_error("jobs.open requires a module loader on the owning program");
-        auto pool = w->jobFactory->Open(Name(w->GetStack(1)), w->GetStack(2)->_int);
+        auto pool = w->jobFactory->Open(Name(w->GetStack(1)), w->GetStack(2)->_int, JobCall(w));
         auto result = w->GetReturnVar();
         w->ResetVarType(result, VAR_FP_NATIVE, 0);
         if (!NeoVMSystem::BindNativeObject(result, pool.get(), NoMethod, &poolType, pool.get(), pool))
@@ -169,7 +186,7 @@ bool Run(CNeoVMWorker* w, ValueRef r, short argc)
         batch.reserve(input->_lst->GetCount());
         for (int i = 0; i < input->_lst->GetCount(); ++i)
             batch.push_back(CopyInput(input->_lst->GetValue(i)));
-        ReturnBatch(w, pool.Run(name, std::move(batch), deadline));
+        ReturnBatch(w, pool.Run(name, std::move(batch), deadline, JobCall(w)));
         // 배치 기한이 먼저 끝나면 그대로 진행하고, 호스트 기한까지 지났으면 결과를 보존한 채 양보한다.
         w->RequestTimeoutCheck();
     });

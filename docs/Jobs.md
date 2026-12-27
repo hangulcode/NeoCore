@@ -142,6 +142,27 @@ VMs. [Worker tests](../Tests/neocore_jobs.cpp) check collection under a
 continuous queue and at idle, the lifetime of setup data, result delivery,
 and closing immediately after a batch.
 
+## Script calls from job callbacks
+
+A host callback can use the [usual reentry rules](Embedding.md) to call a
+script on the calling thread. If the callback calls the same instance and
+the nested script fails during execution, the outer call reports the first
+script error even if the callback reports success.
+
+- During `jobs.open`, this applies to the executor's concurrency query, the
+  module loader and the cache key callback for imports. Loading stops and
+  the script receives no pool handle.
+- During `post`, `post32` or `run`, a failure in the executor's `Post`
+  callback cancels the work added by that call. Earlier submissions stay
+  queued. A worker callback already accepted by the executor can still run.
+
+The host can handle a rejected direct call, such as a missing export, or
+a failure in a different instance. After a failed call the original
+instance can accept another call.
+
+The pool holds its mutex during `IJobExecutor::Post`. Avoid calling back
+into operations that lock the submitting pool, including `pending()`.
+
 ## Worker compile definitions
 
 `jobs.open` compiles the worker module and its imports when the pool opens.

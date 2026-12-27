@@ -665,6 +665,31 @@ internal static class ManagedSmoke
         }
     }
 
+    private static void CheckJobLoaderReentry()
+    {
+        using (var options = new CompileOptions())
+        {
+            Instance caller = null;
+            bool fail = true;
+            options.SetModuleLoader((name, importer) => {
+                caller.Call("Notify", Scalar.Int(fail ? 0 : 1));
+                return new ModuleSource("export void Work(){}", "worker.nc");
+            });
+            const string source = "import jobs; export int Notify(int n){return 1/n;}" +
+                "export string Open(){JobPool p=jobs.open(\"worker\",1); p.close(); return \"ok\";}";
+            using (var program = Program.Compile(source, "jobs.nc", true, options))
+            using (var instance = program.CreateInstance())
+            {
+                caller = instance;
+                var result = instance.Call("Open");
+                Require(result.Status == ExecutionStatus.Failed && result.Error.Contains("integer division by zero"),
+                    "job loader must preserve the nested error");
+                fail = false;
+                Require(instance.Call("Open").RequireCompleted().AsString() == "ok", "open after a failed job loader");
+            }
+        }
+    }
+
     private static int Main(string[] args)
     {
         try
@@ -728,6 +753,7 @@ internal static class ManagedSmoke
             CheckPreparedGlobals();
             CheckLimitedRun();
             CheckCollectionTypes();
+            CheckJobLoaderReentry();
             CheckMigratedBoundaries();
             CheckHostEvents();
             CheckScriptJson();

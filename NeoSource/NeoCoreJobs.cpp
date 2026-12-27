@@ -23,6 +23,7 @@ namespace NeoCore
 {
 namespace
 {
+using NeoCoreBackend::JobCall;
 using NeoCoreBackend::JobResult;
 
 // 기본 실행기는 모든 풀에서 공유한다. 실제 요청이 늘 때만 스레드를 만든다.
@@ -271,8 +272,10 @@ public:
         setup_ = std::move(next);
     }
 
-    std::int64_t Post(std::string name, std::vector<double> args, bool compact) override
+    std::int64_t Post(std::string name, std::vector<double> args, bool compact, JobCall call) override
     {
+        // Post 콜백에서 마지막 스크립트 참조를 잃어도 잠금을 풀 때까지 풀을 유지한다.
+        const auto self = shared_from_this();
         std::lock_guard<std::mutex> lock(mutex_);
         RequireOpen();
         if (id_ == (std::numeric_limits<std::int64_t>::max)()) throw std::overflow_error("job id exhausted");
@@ -284,14 +287,15 @@ public:
         task.compact = compact;
         task.setup = setup_;
         queue_.push_back(std::move(task));
-        try { StartWorkers(); }
+        try { StartWorkers(self, call); }
         catch (...) { queue_.pop_back(); throw; }
         return id_;
     }
 
     std::vector<JobResult> Run(const std::string& name, std::vector<std::vector<double>> inputs,
-        Batch::Clock::time_point deadline) override
+        Batch::Clock::time_point deadline, JobCall call) override
     {
+        const auto self = shared_from_this();
         std::unique_lock<std::mutex> lock(mutex_);
         RequireOpen();
         if (inputs.empty()) return {};
@@ -311,7 +315,7 @@ public:
                 task.index = i;
                 queue_.push_back(std::move(task));
             }
-            StartWorkers();
+            StartWorkers(self, call);
         }
         catch (...)
         {
@@ -379,11 +383,11 @@ public:
     }
 
 private:
-    void StartWorkers()
+    void StartWorkers(const std::shared_ptr<Pool>& self, JobCall call)
     {
         const auto executor = executor_.lock();
         if (!executor) throw std::runtime_error("job executor is no longer available");
-        std::weak_ptr<Pool> weak = shared_from_this();
+        std::weak_ptr<Pool> weak = self;
         while (scheduled_ < limit_ && static_cast<size_t>(scheduled_) < active_ + cleaning_ + queue_.size())
         {
             if (idle_.empty())
@@ -395,6 +399,8 @@ private:
             executor->Post([weak, slot] { if (auto pool = weak.lock()) pool->Drain(slot); });
             idle_.pop_back();
             ++scheduled_;
+            // 실행기가 이미 받은 슬롯을 먼저 기록한다. 오류 시 이번 호출의 큐 항목만 되돌린다.
+            call.Check();
         }
     }
 
@@ -540,7 +546,7 @@ private:
 };
 }
 
-std::shared_ptr<NeoCoreBackend::JobPool> InstanceJobs::Open(const std::string& module, std::int64_t workers)
+std::shared_ptr<NeoCoreBackend::JobPool> InstanceJobs::Open(std::string module, std::int64_t workers, JobCall call)
 {
     if (workers < 0) throw std::runtime_error("jobs.open worker count must be nonnegative");
     if (module.empty() || module.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_") != std::string::npos ||
@@ -549,14 +555,28 @@ std::shared_ptr<NeoCoreBackend::JobPool> InstanceJobs::Open(const std::string& m
     if (!options_.jobExecutor && !defaultExecutor_) defaultExecutor_ = DefaultExecutor();
     const auto& executor = options_.jobExecutor ? options_.jobExecutor : defaultExecutor_;
     const unsigned available = executor->Concurrency();
+    call.Check();
     if (!available) throw std::runtime_error("job executor has no workers");
     const auto limit = std::min<std::int64_t>(workers ? workers : available, std::min<unsigned>(available, INT_MAX));
     Error error;
     ModuleSource entry;
     std::vector<std::uint8_t> image;
-    if (!options_.moduleLoader(module, requester_, entry, error))
+    // 진입 모듈과 그 의존 모듈 모두 콜백 직후 확인한다. 오류 후 다음 로더를 부르지 않는다.
+    CompileOptions checked = options_;
+    checked.moduleLoader = [this, call](const std::string& name, const std::string& from, ModuleSource& out, Error& err) {
+        const bool loaded = options_.moduleLoader(name, from, out, err);
+        call.Check();
+        return loaded;
+    };
+    if (options_.moduleCacheKey)
+        checked.moduleCacheKey = [this, call](const std::string& name, const std::string& from) {
+            auto key = options_.moduleCacheKey(name, from);
+            call.Check();
+            return key;
+        };
+    if (!checked.moduleLoader(module, requester_, entry, error))
         throw std::runtime_error("cannot load worker module " + module + ": " + Describe(error));
-    if (!Program::CompileImage(entry.source, image, error, entry.sourceName.empty() ? module : entry.sourceName, true, options_))
+    if (!Program::CompileImage(entry.source, image, error, entry.sourceName.empty() ? module : entry.sourceName, true, checked))
         throw std::runtime_error(Describe(error));
     auto pool = std::make_shared<Pool>(std::move(image), executor, static_cast<int>(limit), executor == defaultExecutor_);
     pools_.erase(std::remove_if(pools_.begin(), pools_.end(),

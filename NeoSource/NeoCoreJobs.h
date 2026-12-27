@@ -13,7 +13,8 @@ public:
     InstanceJobs(const CompileOptions& options, const std::string& requester)
         : options_(options), requester_(requester) {}
     ~InstanceJobs() { Close(); }
-    std::shared_ptr<NeoCoreBackend::JobPool> Open(const std::string& module, std::int64_t workers) override;
+    std::shared_ptr<NeoCoreBackend::JobPool> Open(std::string module, std::int64_t workers,
+        NeoCoreBackend::JobCall call = {}) override;
     static std::unique_ptr<Program> LoadWorker(const std::vector<std::uint8_t>& image,
         const std::atomic<bool>& stop, Error& error);
     static std::uint64_t CollectWorker(Program& program, bool idle, std::uint64_t previous);
