@@ -1,13 +1,14 @@
 ﻿struct CNeoVMWorker::WorkerProfile {
     typedef std::chrono::steady_clock Clock;
     struct Frame { CoroutineInfo* context; int base; std::size_t entry; };
+    struct HostFrame { Frame frame; unsigned runDepth; };
     struct EntryState { unsigned depth = 0; std::uint64_t since = 0; };
     NeoCore::ProfileSnapshot snapshot;
     // 함수 번호는 조밀하다. 호출마다 맵을 검색하지 않고 최초 등록한 항목을 바로 읽는다.
     std::vector<std::size_t> functions;
     std::map<std::string, std::size_t> hostNames;
     std::vector<EntryState> states;
-    std::vector<Frame> hosts;
+    std::vector<HostFrame> hosts;
     std::vector<Frame> active;
     Clock::time_point since;
     unsigned running = 0;
@@ -38,6 +39,17 @@
         active.pop_back();
     }
     void ClearActive() { while (!active.empty()) Pop(); }
+    bool InHost() const { return !hosts.empty() && hosts.back().runDepth == running; }
+    // 스크립트 오류가 VM 호출 창을 비워도 호스트 콜백은 계속 실행될 수 있다.
+    // 프로파일러가 기록한 호스트까지 자식 구간만 닫는다. 해제 경로에는 할당이 없다.
+    void CloseHostChildren() {
+        const Frame& host = hosts.back().frame;
+        while (!active.empty()) {
+            const Frame& frame = active.back();
+            if (frame.context == host.context && frame.base == host.base && frame.entry == host.entry) break;
+            Pop();
+        }
+    }
     void Select(const Frame& frame) {
         // 같은 컨텍스트에서 호출은 push 하나, 복귀는 끝난 프레임의 pop만 필요하다.
         while (!active.empty() && active.back().context == frame.context && active.back().base > frame.base) Pop();
@@ -104,6 +116,9 @@ void CNeoVMWorker::ProfileRefresh(int base) {
     WorkerProfile& p = *m_profile;
     if (!p.snapshot.enabled) return;
     p.Flush();
+    // 호스트로 복귀할 때는 정리된 VM 위치로 호출자를 다시 선택하지 않는다.
+    // 새 핸들러 진입은 명시적인 프레임 위치를 받으므로 평소처럼 기록한다.
+    if (base < 0 && p.InHost() && p.hosts.back().frame.context == m_pCur) return;
     if (!m_pCur) { p.ClearActive(); return; }
     const int sp = base >= 0 ? base : _iSP_Vars;
     if (!p.active.empty() && p.active.back().context == m_pCur) {
@@ -137,7 +152,8 @@ void CNeoVMWorker::ProfileRefresh(int base) {
         const int nativeCount = ctx->m_sNativeFrames.size();
         const bool nativeWindow = nativeCount && ctx->m_sNativeFrames[nativeCount - 1]._window == frameBase;
         if (function >= 0 && !nativeWindow) frames[frameBase] = p.Function(*_pProgram, function);
-        for (const auto& host : p.hosts) if (host.context == ctx) frames[host.base] = host.entry;
+        for (const auto& host : p.hosts)
+            if (host.frame.context == ctx) frames[host.frame.base] = host.frame.entry;
         for (const auto& frame : frames) {
             const WorkerProfile::Frame active = {ctx, frame.first, frame.second};
             p.Push(active);
@@ -160,6 +176,7 @@ void CNeoVMWorker::ProfileRunEnd() {
     m_profile->Flush();
     // sleep·디버거·명령 예산으로 중단되어도 이 구간은 닫는다. 재개 때 시간만 이어 가고 호출 수는 늘리지 않는다.
     if (--m_profile->running == 0) m_profile->ClearActive();
+    else if (m_profile->InHost()) m_profile->CloseHostChildren();
 }
 class CNeoVMWorker::ProfileRunScope {
     CNeoVMWorker& worker;
@@ -180,7 +197,7 @@ bool CNeoVMWorker::ProfileHostBegin(const std::string& name) {
         found = p.hostNames.insert(std::make_pair(name, index)).first;
     }
     const WorkerProfile::Frame host = {m_pCur, _iSP_Vars, found->second};
-    p.hosts.push_back(host);
+    p.hosts.push_back({host, p.running});
     p.Select(host);
     ++p.snapshot.entries[host.entry].calls;
     return true;
@@ -188,14 +205,9 @@ bool CNeoVMWorker::ProfileHostBegin(const std::string& name) {
 void CNeoVMWorker::ProfileHostEnd() {
     WorkerProfile& p = *m_profile;
     p.Flush();
-    const WorkerProfile::Frame host = p.hosts.back();
+    p.CloseHostChildren();
     p.hosts.pop_back();
-    // 호스트 안에서 실패한 자식이 남아 있어도 여기서 함께 닫는다. 해제 경로에는 할당이 없다.
-    while (!p.active.empty()) {
-        const WorkerProfile::Frame frame = p.active.back();
-        p.Pop();
-        if (frame.context == host.context && frame.base == host.base && frame.entry == host.entry) return;
-    }
+    if (!p.active.empty()) { p.Pop(); return; }
     p.snapshot.enabled = false;
     p.snapshot.complete = false;
 }

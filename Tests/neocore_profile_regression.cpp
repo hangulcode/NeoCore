@@ -22,6 +22,81 @@ void Accounting(const NeoCore::ProfileSnapshot& p) {
     }
     Require(self==p.activeNanoseconds,"self times partition active execution");
 }
+// 실패한 핸들러가 VM 프레임을 정리해도 C++ 호스트는 뒤의 핸들러를 계속 호출할 수 있다.
+void HandlerProfile(bool debug, bool image) {
+    using namespace NeoCore;
+    HostSchema schema;
+    const auto service = schema.AddObject("Service");
+    const auto fire = schema.AddMethod(service, "Fire", schema.Types().Int(), {});
+    const auto relay = schema.AddMethod(service, "Relay", schema.Types().Int(), {});
+    schema.AddGlobal("svc", service);
+    int live = 1;
+    bool direct = false;
+    std::string results;
+    HostBindings bindings(schema, [](void* p, TypeId, ObjectHandle) -> void* { return p; }, &live);
+    Require(bindings.BindGlobal("svc", ObjectHandle(1)) && bindings.Bind(fire, [&](HostCall& call) {
+        for (const char* name : {"Bad", "Good", "Good"}) {
+            const auto r = direct ? call.CallerInstance().Call(name) : call.CallScript(name);
+            results += !r.ok() ? 'F' : r.suspended() ? 'P' : 'S';
+        }
+        call.ReturnInt(1);
+        return true;
+    }), "bind profiled event");
+    Require(bindings.Bind(relay, [](HostCall& call) {
+        call.CallScript("Start");
+        call.ReturnInt(1);
+        return true;
+    }), "bind outer profiling scope");
+    const std::string source = R"(
+        export int Bad(){list<int> a=[1]; return a[2];}
+        export int Good(){return 1;}
+        export int Start(){return svc.Fire();}
+        export int Outer(){return svc.Relay();}
+        export int Work(){return 42;}
+    )";
+    Error error;
+    auto runtime = Runtime::Create(bindings, error);
+    Require(bool(runtime), "create event runtime");
+    std::vector<std::uint8_t> bytes;
+    if (image) Require(runtime->CompileImage(source, bytes, error, "handlers.nc", debug), "save event image");
+    auto program = image ? runtime->LoadImage(bytes, error) : runtime->Compile(source, error, "handlers.nc", debug);
+    Require(bool(program), "compile event profile: " + error.message);
+    for (bool useDirect : {false, true}) for (bool nested : {false, true}) {
+        direct = useDirect;
+        results.clear();
+        auto instance = program->CreateInstance(error);
+        Require(instance && instance->SetProfiling(true, error), "enable event profile");
+        const char* entry = nested ? "Outer" : "Start";
+        const auto event = instance->Call(entry);
+        Require(!event.ok() && event.error.message.find("list index out of range") != std::string::npos &&
+            results == "FSS", "preserve first error and execute later handlers");
+        const auto p = instance->ReadProfile();
+        Require(p.enabled && p.complete, "failed handler disabled profiling");
+        const auto& host = Entry(p, "Service.Fire");
+        const auto& bad = Entry(p, "Bad");
+        const auto& good = Entry(p, "Good");
+        Require(host.calls == 1 && bad.calls == 1 && good.calls == 2, "count failed and successful handlers once");
+        Require(host.inclusiveNanoseconds == host.selfNanoseconds + bad.inclusiveNanoseconds + good.inclusiveNanoseconds,
+            "host includes the failed and successful handlers exactly once");
+        if (nested) {
+            const auto& parent = Entry(p, "Service.Relay");
+            Require(parent.calls == 1 && parent.inclusiveNanoseconds == parent.selfNanoseconds +
+                Entry(p, "Start").inclusiveNanoseconds, "return to the enclosing host scope");
+        }
+        Accounting(p);
+        for (int i = 0; i < 5; ++i) Require(instance->Call("Work").value.asInt() == 42, "call after event");
+        const auto after = instance->ReadProfile();
+        Require(Entry(after, "Work").calls == 5 && Entry(after, "Service.Fire").inclusiveNanoseconds == host.inclusiveNanoseconds,
+            "subsequent calls stay outside the completed host scope");
+        Accounting(after);
+        Require(instance->SetProfiling(false, error), "freeze event profile");
+        results.clear();
+        Require(!instance->Call(entry).ok() && results == "FSS", "dispatch with profiling disabled");
+        const auto frozen = instance->ReadProfile();
+        Require(!frozen.enabled && frozen.complete && frozen.activeNanoseconds == after.activeNanoseconds &&
+            Entry(frozen, "Service.Fire").calls == 1, "disabled event profile stays frozen");
+    }
+}
 void Test(bool debug,bool image) {
     NeoCore::HostSchema schema;
     const auto obj=schema.AddObject("Host");
@@ -259,6 +334,10 @@ void UnknownLineProfile() {
     Require(farEntry.sourceName=="profile_tall.nc" && farEntry.line==NeoCore::DebugLineUnknown,"function past the limit reports an unknown line");
 }
 }
-int main(){try{for(bool debug:{false,true})for(bool image:{false,true})Test(debug,image);ControlledProfile();DebugProfile();
+int main(){try{for(bool debug:{false,true})for(bool image:{false,true}) {
+    Test(debug,image);
+    HandlerProfile(debug,image);
+}
+ControlledProfile();DebugProfile();
 for(bool debug:{false,true})for(bool image:{false,true})ModuleProfile(debug,image);UnknownLineProfile();
 std::printf("profile regression: %d checks passed\n",checks);return 0;}catch(const std::exception& e){std::fprintf(stderr,"FAIL: %s\n",e.what());return 1;}}

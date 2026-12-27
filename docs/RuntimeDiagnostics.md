@@ -91,6 +91,12 @@ intervals, does not advance clocks, and is not a live cross-thread API. The runt
 existing one-thread rule applies. `Instance::Reset` replaces the VM worker and thus
 discards profiling data and disables it. Cancel preserves accumulated counters.
 
+When a host dispatches several script handlers on the same instance, a
+failed handler still counts as a call. The profiler keeps the host scope
+open until the callback returns. It records each later handler as a child
+and charges the work between handlers to the host. The outer call still
+reports the first script error. Profiling stays enabled for subsequent calls.
+
 Each interpreter entry selects one of three loop bodies:
 
 | Loop | Selected when | Runtime controls |
