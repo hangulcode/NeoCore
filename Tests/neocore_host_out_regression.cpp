@@ -173,6 +173,36 @@ void Values(bool debug)
         "host out works after failed calls", debug);
 }
 
+void FailedReentryOutputs(bool debug)
+{
+    Fixture host;
+    const auto* method = host.schema.FindMethod(host.store, "Split");
+    bool fail = true;
+    NeoCore::Result nested;
+    Check(method && host.bindings->Bind(method->id, [&](HostCall& call) {
+        call.OutInt(1, 4);
+        if (fail) nested = call.CallerInstance().Call("Bad");
+        call.OutInt(2, 7);
+        return true;
+    }), "bind reentrant method with two out arguments");
+    NeoCore::Error error;
+    auto program = NeoCore::Program::Compile(
+        "export int q=1;export int r=2;\n"
+        "export int Bad(){list<int> a=[];return a[0];}\n"
+        "export int Probe(){Host.Split(47,out q,out r);return q*10+r;}\n"
+        "export int Read(){return q*10+r;}\n", *host.bindings, error, "out_reentry.nc", debug);
+    Check(bool(program), "compile reentrant outputs: " + error.message);
+    if (!program) return;
+    const auto failed = program->Call("Probe");
+    Check(!nested.ok() && !failed.ok() && failed.error.message.find("list index out of range") != std::string::npos &&
+        (!debug || failed.error.line == 2), "failed reentry keeps the error from Bad");
+    const auto unchanged = program->Call("Read");
+    Check(unchanged.ok() && unchanged.value.asInt() == 12, "discard both outputs after failed reentry");
+    fail = false;
+    const auto recovered = program->Call("Probe");
+    Check(recovered.ok() && recovered.value.asInt() == 47, "next call writes both outputs");
+}
+
 void Rejections(bool debug)
 {
     Fixture host;
@@ -273,6 +303,7 @@ int main()
     {
         const bool debug = mode != 0;
         Values(debug);
+        FailedReentryOutputs(debug);
         Rejections(debug);
         Contracts(debug);
     }

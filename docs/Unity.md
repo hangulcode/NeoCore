@@ -265,6 +265,13 @@ Object resolvers validate live IDs at use; do not retain an engine pointer acros
 script reentry. [HostBindings.md](HostBindings.md) defines the same contract for
 C++ and managed adapters.
 
+Use `HostCall.Call` to run a script from a host callback. If a nested
+script fails while executing on the calling instance, the outer call
+reports the first error even if the adapter returns a value. This also
+applies to direct calls through `Instance.Call` or `NcCall`. A direct
+call rejected before execution, such as a call to a missing export, leaves
+the adapter free to handle the error. `HostCall.Call` propagates it.
+
 `CompileOptions.Event(owner, eventName, callbackType, adapter,
 registrationMethod = "AddEvent")` declares typed event registration. Build the
 callback type with `options.Function(resultType, parameterTypes...)`. For example,
