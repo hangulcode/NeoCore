@@ -679,8 +679,10 @@ A global returned by `GetVariable` uses `Global`. Nested fields, components
 and elements use `Child`. For a variable
 with declaration metadata, `symbolId` identifies its declaration within the
 program. Combine it with the instance and frame when comparing stops. Zero
-means no declaration ID. Vector values retain their text and expose named
-float children (`x`, `y`, `z`, `w` as applicable) within the snapshot limits.
+means no declaration ID. Within the snapshot limits, vectors and quaternions
+expose float children in constructor order. Vectors use `x`, `y`, `z`, `w` up to
+their dimension. A `Quaternion` uses `w`, `x`, `y`, `z`, so the first child of
+the identity rotation `(1, 0, 0, 0)` is `w = 1`.
 Rebuild C++ consumers with the updated headers and library together.
 
 Local variables follow the lexical scope of the selected frame's instruction.

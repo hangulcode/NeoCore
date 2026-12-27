@@ -728,6 +728,7 @@ void CheckVariableScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     const char* file = "scopes.nc";
     const char* script =
         "Vector3 player=Vector3(1,2,3);\n"
+        "Quaternion rotation=Quaternion();\n"
         "export int Inspect(int amount){\n"
         " int hp=42;\n"
         " fn()->int read=fn()->int{amount+=1;return amount;};\n"
@@ -742,7 +743,7 @@ void CheckVariableScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     if (!program) { Check(false, "load scopes: " + error.message); return; }
     auto instance = program->CreateInstance(error);
     if (!instance || !debugger.Attach(*instance, error) ||
-        !debugger.SetBreakpoints(*instance, {Point(file, 6)}, error))
+        !debugger.SetBreakpoints(*instance, {Point(file, 7)}, error))
     { Check(false, "attach scopes: " + error.message); return; }
     Result result = instance->Call("Inspect", {Scalar::Int(3)});
     std::vector<DebugVariable> vars;
@@ -763,6 +764,13 @@ void CheckVariableScopes(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
         player.scope == DebugVariableScope::Global && player.symbolId != 0 && player.children.size() == 3 &&
         player.children[0].name == "x" && player.children[0].scope == DebugVariableScope::Child &&
         player.children[2].name == "z" && player.children[2].value == "3", "request global vector with named components");
+    DebugVariable rotation;
+    Check(debugger.GetVariable(*instance, 0, "rotation", rotation) && rotation.type == "Quaternion" &&
+        rotation.value == "(1, 0, 0, 0)" && rotation.children.size() == 4 &&
+        rotation.children[0].name == "w" && rotation.children[0].value == "1" &&
+        rotation.children[1].name == "x" && rotation.children[1].value == "0" &&
+        rotation.children[2].name == "y" && rotation.children[3].name == "z",
+        "saved image preserves the component names of the identity quaternion");
     Check(element, "array vector children");
     debugger.Detach(*instance);
 }

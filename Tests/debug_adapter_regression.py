@@ -849,6 +849,42 @@ def check_vector_capture_budget(dap, root, library):
     dap.exit_cleanly()
 
 
+def check_quaternion_components(dap, root, library):
+    declarations = """struct Pose { Quaternion rotation; };
+Quaternion globalQ=Quaternion(5,6,7,8);
+fn()->float Make(Quaternion captured){return fn()->float{return captured.w;};}
+"""
+    variables = stopped_locals(dap, root, library, "quaternion", """Quaternion q=Quaternion(1,2,3,4);
+Vector4 v=Vector4(1,2,3,4);
+Pose pose=Pose(q);
+list<Quaternion> values=[q];
+array<Quaternion> rotations=array<Quaternion>(1);
+fn()->float f=Make(q);
+print(q.w);
+""", declarations)
+
+    def child(name, key):
+        return children(dap, variables[name]["variablesReference"])[key]
+
+    def check(row, kind, names, values):
+        assert row["type"] == kind, row
+        assert row.get("value", row.get("result")) == "(" + ", ".join(values) + ")", row
+        components = children(dap, row["variablesReference"])
+        assert list(components) == list(names), components
+        for name, value in zip(names, values):
+            component = components[name]
+            assert (component["type"], component["value"], component["variablesReference"]) == (
+                "float", value, 0), component
+
+    for row in (variables["q"], child("pose", "rotation"), child("values", "[0]"), child("f", "captured")):
+        check(row, "Quaternion", "wxyz", "1234")
+    check(child("rotations", "[0]"), "Quaternion", "wxyz", "1000")
+    check(evaluate(dap, "globalQ"), "Quaternion", "wxyz", "5678")
+    check(variables["v"], "Vector4", "xyzw", "1234")
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_boxed_capture_depth(dap, root, library):
     declarations = """fn()->float Make(){
  Vector2 pos=Vector2(1,2);
@@ -1670,7 +1706,8 @@ def run_tests(exe):
             check_local_file_uris(start, root)
             check_zero_based_dap(start(), root, library)
             for check in (check_add_running_breakpoint, check_clear_running_breakpoints,
-                          check_concat_lines, check_boxed_capture_depth, check_vector_capture_budget,
+                          check_concat_lines, check_quaternion_components, check_boxed_capture_depth,
+                          check_vector_capture_budget,
                           check_step_out_on_caller_line, check_lambda_end, check_lambda_factory,
                           check_switch_lines, check_switch_effect, check_switch_fault,
                           check_captured_values, check_collection_values, check_shallow_aliases,

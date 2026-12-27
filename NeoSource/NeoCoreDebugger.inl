@@ -103,7 +103,13 @@ struct Debugger::Impl : NeoScript::IDebugListener
         if (isNull && types.AllowsNull(id)) { value.value = "null"; return; }
         if (type.kind == TypeKind::String) { value.value = QuotedLiteral(value.value); return; }
         if (type.kind == TypeKind::Enum) { value.value = EnumValue(types, id, value.value); return; }
-        if (type.kind == TypeKind::Struct)
+        if (type.kind == TypeKind::Quaternion)
+        {
+            // VM은 Vector4와 저장 형식을 공유한다. 값과 표시 순서는 유지하고 성분 이름만 바꾼다.
+            for (std::size_t i = 0; i < value.children.size() && i < 4; ++i)
+                value.children[i].name = "wxyz"[i];
+        }
+        else if (type.kind == TypeKind::Struct)
         {
             value.type = Name(program, type.name); value.value = value.type;
             for (std::size_t i = 0; i < value.children.size() && i < type.fields.size(); ++i)

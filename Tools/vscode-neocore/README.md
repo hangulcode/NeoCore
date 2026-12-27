@@ -311,6 +311,10 @@ Children share the remaining space in the frame's 1,024 value nodes and
 1,023 and a final `...` row with the number left out. You can still inspect an
 omitted local by name while paused. Each global has a separate display budget.
 
+In Locals and Watch, expand a `Quaternion` to see `w`, `x`, `y`, `z` in that order.
+For example, `Quaternion()` shows `w = 1` and three zeros. A `Vector4` uses
+`x`, `y`, `z`, `w`.
+
 Expand a function in Locals to see its captured variables with their source
 names and declared types. Structs show named fields. Sets show up to 64
 elements in iteration order, subject to the snapshot limits. Their displayed
