@@ -1240,13 +1240,17 @@ public:
     void SetListener(IDebugListener* listener) override
     {
         m_user = listener;
-        for (auto& kv : m_rt->m_workerHandle)               // 현재 모든 워커에 어댑터 설치/해제
-            kv.first->DebugSetListener(listener ? &m_adapter : nullptr);
+        if (!listener)
+            for (auto& kv : m_rt->m_workerHandle) kv.first->DebugSetListener(nullptr);
+    }
+    void SetAttached(InstanceHandle inst, bool attached) override
+    {
+        // 어댑터만 있어도 VM은 오류에서 정지한다. 연결된 워커만 정지 알림을 받는다.
+        if (INeoVMWorker* w = worker(inst)) w->DebugSetListener(attached ? &m_adapter : nullptr);
     }
     void SetBreakpoints(InstanceHandle inst, Span<const DebugBreakpoint> bps) override
     {
         INeoVMWorker* w = worker(inst); if (!w) return;
-        if (m_user) w->DebugSetListener(&m_adapter);        // 이 워커에 아직 미설치면
         std::vector<NeoDebugBreakpoint> v; v.reserve(bps.size());
         for (std::size_t i = 0; i < bps.size(); ++i) { NeoDebugBreakpoint n; n.file = bps[i].file; n.line = bps[i].line; v.push_back(n); }
         w->DebugSetBreakpoints(v);

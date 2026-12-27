@@ -238,8 +238,7 @@ bool Debugger::Attach(Instance& instance, Error& error)
     Impl::Target target;
     target.instance = &instance; target.lifetime = instance.impl_->debugLifetime; target.handle = instance.impl_->instance;
     impl_->targets.push_back(target);
-    // 디버거 생성 뒤 만들어진 워커에도 정지 알림 어댑터를 설치한다.
-    impl_->backend->SetBreakpoints(target.handle, std::vector<NeoScript::DebugBreakpoint>());
+    impl_->backend->SetAttached(target.handle, true);
     return true;
 }
 void Debugger::Detach(Instance& instance)
@@ -252,6 +251,7 @@ void Debugger::Detach(Instance& instance)
         impl_->backend->SetBreakpoints(target->handle, std::vector<NeoScript::DebugBreakpoint>());
         impl_->backend->SetSliceBudget(target->handle, 0);
         impl_->backend->Continue(target->handle);
+        impl_->backend->SetAttached(target->handle, false);
     }
     impl_->targets.erase(std::remove_if(impl_->targets.begin(), impl_->targets.end(), [&](const Impl::Target& value) { return value.instance == &instance; }), impl_->targets.end());
 }

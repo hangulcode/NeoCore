@@ -322,6 +322,7 @@ public:
     virtual ~IDebugger() = default;
 
     virtual void SetListener(IDebugListener* listener) = 0;
+    virtual void SetAttached(InstanceHandle instance, bool attached) = 0;
     virtual void SetBreakpoints(InstanceHandle instance, Span<const DebugBreakpoint> breakpoints) = 0;
 
     virtual void Continue(InstanceHandle instance) = 0;

@@ -1,4 +1,5 @@
 ﻿#include "NeoCoreDebugger.h"
+#include "NeoCoreHost.h"
 #include <cstdio>
 #include <memory>
 #include <string>
@@ -51,6 +52,82 @@ std::unique_ptr<NeoCore::Program> DebugProgram(NeoCore::Runtime& runtime, const 
     std::vector<std::uint8_t> image;
     if (!runtime.CompileImage(source, image, error, file, true)) return nullptr;
     return runtime.LoadImage(image, error);
+}
+
+// 첫 핸들러의 오류는 바깥 호출에 남되 뒤의 핸들러가 실행되는지는 디버거 연결과 무관하다.
+void CheckHandlerIsolation(bool saved)
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    const auto service = schema.AddObject("Service");
+    const auto fire = schema.AddMethod(service, "Fire", schema.Types().Int(), {});
+    schema.AddGlobal("svc", service);
+    int owner = 0;
+    bool direct = false;
+    std::string results;
+    HostBindings bindings(schema, [](void* p, TypeId, ObjectHandle) -> void* { return p; }, &owner);
+    Check(bindings.BindGlobal("svc", ObjectHandle(1)) && bindings.Bind(fire, [&](HostCall& call) {
+        for (const char* name : {"Bad", "Good", "Good", "Good"})
+        {
+            const auto r = direct ? call.CallerInstance().Call(name) : call.CallScript(name);
+            results += !r.ok() ? 'F' : r.suspended() ? 'P' : 'S';
+        }
+        call.ReturnInt(1);
+        return true;
+    }), "bind handler dispatcher");
+    Error error;
+    auto runtime = Runtime::Create(bindings, error);
+    Check(bool(runtime), "create event runtime");
+    if (!runtime) return;
+    auto program = DebugProgram(*runtime, R"(
+        export int gold=0;
+        export int Bad(){list<int> values=[7]; return values[3];}
+        export int Good(){gold+=10; return gold;}
+        export int Start(){gold=0; return svc.Fire();}
+    )", "handlers.nc", saved, error);
+    Check(bool(program), "compile handlers: " + error.message);
+    if (!program) return;
+    auto target = program->CreateInstance(error);
+    auto peer = program->CreateInstance(error);
+    Check(target && peer, "create event instances");
+    if (!target || !peer) return;
+    const auto dispatch = [&](Instance& instance, const std::string& state) {
+        for (bool useDirect : {false, true})
+        {
+            direct = useDirect;
+            results.clear();
+            const auto outer = instance.Call("Start");
+            const auto gold = instance.ReadGlobal("gold");
+            const std::string label = state + (saved ? " image" : " source") + (direct ? " Call" : " CallScript");
+            Check(!outer.ok() && outer.error.message.find("list index out of range") != std::string::npos,
+                label + " preserves the first error");
+            Check(results == "FSSS" && gold.ok() && gold.value.asInt() == 30,
+                label + " runs later handlers: " + results);
+        }
+    };
+    dispatch(*peer, "before debugger creation");
+    Debugger* debugger = runtime->GetDebugger();
+    Check(debugger != nullptr, "get event debugger");
+    if (!debugger) return;
+    dispatch(*peer, "debugger only");
+    Listener listener;
+    debugger->SetListener(&listener);
+    Check(debugger->Attach(*target, error), "attach event target");
+    dispatch(*peer, "other target attached");
+    auto later = program->CreateInstance(error);
+    Check(bool(later), "create instance after attachment");
+    if (later) dispatch(*later, "new instance");
+    Check(listener.count == 0, "unattached handlers do not notify the debugger");
+    Check(debugger->Attach(*peer, error) && debugger->SetBreakpoints(*peer, {}, error), "attach without breakpoints");
+    Check(!peer->Call("Bad").ok() && listener.count == 1 && listener.stopped == peer.get() &&
+        listener.reason == DebugStopReason::Exception, "empty breakpoints retain exception notifications");
+    debugger->Detach(*peer);
+    dispatch(*peer, "detached after error");
+    Check(listener.count == 1 && !target->Call("Bad").ok() && listener.count == 2 && listener.stopped == target.get(),
+        "detaching a peer leaves the target connected");
+    Check(debugger->Attach(*peer, error), "reattach event peer");
+    dispatch(*peer, "reattached");
+    debugger->SetListener(nullptr);
 }
 
 // 두 런타임을 함께 둔다. 이후 Compile이나 LoadImage에서 옵션을 생략해도 생성 시의 규칙을 유지한다.
@@ -1255,6 +1332,8 @@ int main()
     Error error;
     auto runtime = Runtime::Create(error);
     Check(runtime != nullptr, "create shared runtime"); if (!runtime) return 1;
+    CheckHandlerIsolation(false);
+    CheckHandlerIsolation(true);
     CheckPathCase(*runtime);
     const std::string source = "export int Step(int v){\nint value=v+1;\nreturn value+3;\n}\n";
     auto first = runtime->Compile(source, error, "first.nc", true);

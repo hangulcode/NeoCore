@@ -827,6 +827,12 @@ If the suspended coroutine is discarded, a new coroutine cannot inherit its
 pending `StepOver` or `StepOut`. Explicit breakpoints in other coroutines
 remain active.
 
+Only attached instances stop on exceptions, even when their breakpoint list
+is empty. Calling `GetDebugger()` or attaching another instance leaves normal
+error handling unchanged. A host can dispatch later handlers after one
+handler fails, both before and after `Detach`. The outer call still reports
+the first error from a failed nested script.
+
 An exception snapshot is read-only; it does not turn a failed execution into a
 resumable one. A new execution, cancellation, reset or detach clears that snapshot.
 During `OnStopped`, inspect snapshots and return to the host loop. `Run`,
