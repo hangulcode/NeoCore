@@ -1078,7 +1078,8 @@ RunStatus Invocation::invoke()
     {
         if (nested && (timeoutMs >= 0 || budget > 0))
         {
-            inst->runtime->NativeFail(inst->handle, 1, "time-limited execution is not allowed during synchronous native-to-script calls");
+            // 호스트가 결과를 무시해도 바깥 호출을 이 자리에서 끝낸다. 기록만 남기면 나중에 난 다른 오류를 가린다.
+            static_cast<CNeoVMWorker*>(w)->SetError("time-limited execution is not allowed during synchronous native-to-script calls");
         }
         else
         {

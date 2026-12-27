@@ -396,6 +396,14 @@ A host timeout or instruction budget also prevents synchronous reentry
 through [HostCall::CallScript](HostBindings.md). A debugger slice budget
 alone permits the nested call.
 
+A nested call cannot have limits of its own. If a callback calls the instance
+that is executing it with `Call(name, args, limits)`, NeoCore refuses the call.
+The outer call then ends with `time-limited execution is not allowed during
+synchronous native-to-script calls` at the script line that called the host,
+even if the host handles the refusal. Call without limits, or queue the event
+and dispatch it after the outer call returns. Calls of another instance can
+have limits.
+
 Resume a suspended instance before starting another call. `Cancel` abandons its
 pending execution; `Reset` recreates its script state. Do not reset or destroy an
 executing instance or access shared runtime state concurrently. Positive `sleep`

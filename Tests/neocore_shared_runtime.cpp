@@ -715,6 +715,64 @@ void FailedDirectReentry(bool debug)
         "CallScript propagates a failure before execution");
 }
 
+// 콜백에서 같은 인스턴스를 제한과 함께 부르면 호스트가 성공을 반환해도 바깥 호출은 그 자리에서 끝난다.
+void LimitedDirectReentry(bool debug)
+{
+    Host host;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(runtime && error.ok(), "create runtime for limited reentry");
+    auto program = Compile(*runtime,
+        "export int Quick(){return 1;}\n"
+        "export int Relay(){return Host.Guard();}\n"
+        "export int Update(){\n"
+        " int n=Host.Guard();\n"
+        " Host.Hit();\n"
+        " list<int> a=[];\n"
+        " return n+a[0];\n"
+        "}\n"
+        "export int Count(){int n=Host.Guard();return n+Host.Hit();}\n",
+        debug, "limited.nc");
+    auto a = Instance(*program);
+    auto b = Instance(*program);
+    NeoCore::ExecutionLimits budget, timeout;
+    budget.instructionBudget = 1000;
+    timeout.timeoutMs = 1000;
+    for (const auto& limits : {budget, timeout}) for (bool throughPeer : {false, true})
+    {
+        NeoCore::Result refused, later, peer;
+        host.initialized = 0;
+        host.guarded = [&](NeoCore::HostCall& call) {
+            if (throughPeer && &call.CallerInstance() == a.get()) peer = b->Call("Relay");
+            else
+            {
+                refused = a->Call("Quick", {}, limits);
+                later = a->Call("Quick");
+            }
+            call.ReturnInt(40);
+        };
+        const auto result = a->Call("Update");
+        Rejected(refused, "limited direct reentry is refused");
+        Integer(later, 1, "unlimited handler still runs after the refusal");
+        if (throughPeer) Integer(peer, 40, "peer can handle the refusal");
+        Rejected(result, "refused limits end the outer call");
+        Check(host.initialized == 0, "script does not continue after refused limits");
+        const NeoCore::Result* failures[] = {&refused, &result};
+        for (const auto* failed : failures)
+            Check(failed->error.message.find("time-limited execution is not allowed") == 0 &&
+                (!debug || (failed->error.sourceName == "limited.nc" && failed->error.line == 4 &&
+                !failed->error.stackTrace.empty() && failed->error.stackTrace.front().functionName == "Update")),
+                "refusal reports the host call site: " + failed->error.message);
+
+        // 다른 인스턴스는 제한과 함께 부를 수 있고, 실패한 인스턴스도 다음 호출은 정상으로 시작한다.
+        host.guarded = [&](NeoCore::HostCall& call) {
+            Integer(b->Call("Quick", {}, limits), 1, "limited call of another instance");
+            call.ReturnInt(40);
+        };
+        Integer(a->Call("Count"), 41, "caller continues after a limited peer call");
+    }
+}
+
 void ActiveRuntimeGuards(bool debug)
 {
     Host host; NeoCore::Error error;
@@ -793,7 +851,7 @@ int main()
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
             CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
             HostCallDepth(debug); ReentryAfterRecursion(debug); ReentryErrorLocation(debug);
-            HandledPeerFailure(debug); FailedDirectReentry(debug);
+            HandledPeerFailure(debug); FailedDirectReentry(debug); LimitedDirectReentry(debug);
             ActiveRuntimeGuards(debug); ForeignValues(debug);
         }
     }

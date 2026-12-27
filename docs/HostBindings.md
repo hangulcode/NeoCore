@@ -502,7 +502,9 @@ error and its source location intact for the outer call.
 To limit top-level execution, complete [`Run(limits)`](Embedding.md#suspension-and-lifetime)
 before dispatching events. The limits passed to `Call` apply only to the
 requested function. Creation and reset always finish variable initialization
-without suspension.
+without suspension. A callback cannot pass limits when it calls the instance
+that is executing it. NeoCore refuses such a call and
+[ends the outer call](Embedding.md#suspension-and-lifetime) with the same error.
 
 One instance owns one pending execution. Calling a new exported function while it
 is suspended fails without replacing the pending call. Queue such events in the

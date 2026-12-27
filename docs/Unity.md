@@ -271,6 +271,9 @@ reports the first error even if the adapter returns a value. This also
 applies to direct calls through `Instance.Call` or `NcCall`. A direct
 call rejected before execution, such as a call to a missing export, leaves
 the adapter free to handle the error. `HostCall.Call` propagates it.
+Do not use `CallLimited` or `NcCallLimited` on the calling instance. The call
+is refused, and the outer call
+[ends with the same error](Embedding.md#suspension-and-lifetime).
 
 `CompileOptions.Event(owner, eventName, callbackType, adapter,
 registrationMethod = "AddEvent")` declares typed event registration. Build the

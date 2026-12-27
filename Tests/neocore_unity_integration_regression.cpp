@@ -382,6 +382,31 @@ void OutParameters(bool debug)
     host.saved.reset();
 }
 
+int32_t CallWithLimits(void* user, NcHostCall* call)
+{
+    Host& host = *static_cast<Host*>(user);
+    Rejected(NcCallLimited(host.instance, "Quick", 5, 0, -1, 1000), "limited call of the calling instance is refused");
+    ++host.value; NcHostReturnInt(call, 40); return 1;
+}
+
+// 콜백이 거부를 처리하고 성공을 반환해도 바깥 호출은 거부된 자리에서 끝난다.
+void LimitedReentry(bool debug)
+{
+    Host host; host.value = 0; Options options(NcOptionsCreate(), &NcOptionsDestroy);
+    Check(NcOptionsSetResolver(options.get(), Resolve, &host, ReleaseHost) != 0, "set limited resolver");
+    const uint32_t object = NcSchemaObject(options.get(), "HostType", 8);
+    Check(NcSchemaMethod(options.get(), object, "Limited", 7, NcTypeBuiltin(NC_INT), 0, 0, CallWithLimits, &host, ReleaseHost) != 0, "schema limited method");
+    Check(NcSchemaGlobal(options.get(), "Host", 4, object, 7) != 0, "schema limited global");
+    Program program = Compile("export int Quick(){return 1;}\nexport int Run(){\n int n=Host.Limited();\n return n;\n}\n", debug, options.get());
+    Instance instance = Create(program.get()); host.instance = instance.get();
+    Result result(Call(instance.get(), "Run"), &NcResultDestroy);
+    Status(result.get(), NC_FAILED, "refused limits end the outer C call");
+    const std::string message = Error(result.get());
+    Check(host.value == 1 && message.find("time-limited execution is not allowed") == 0 &&
+        (!debug || message.find("Line(3)") != std::string::npos), "C call reports the refusal: " + message);
+    Int(Call(instance.get(), "Quick"), 1, "instance accepts a new C call after the refusal");
+}
+
 struct EventRegistration
 {
     uint64_t caller;
@@ -823,7 +848,7 @@ void OwnershipPreflight()
 
 int main()
 {
-    try { PrintMessages(); CollectionTypes(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
+    try { PrintMessages(); CollectionTypes(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); LimitedReentry(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore Unity integration: %s\n", error.what()); return 1; }
     std::printf("NeoCore Unity integration: %d checks passed\n", checks); return 0;
 }
