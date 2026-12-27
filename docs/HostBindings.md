@@ -604,6 +604,12 @@ rules for [handling a peer's error](#shared-runtime-programs-and-execution-insta
 still apply. Ordinary script recursion such as `Fib(n-1)` stays in the
 same interpreter loop and uses the [VM value stack](TypedStorage.md#execution-stack-growth).
 
+Windows fibers on the same thread share this count even though each fiber
+has its own stack. If a host callback switches fibers before returning, its
+script execution still counts toward the limit. With 65 such calls pending,
+the next entry on that thread fails. Dedicated Windows fiber support,
+including per-fiber depth tracking, is not currently under consideration.
+
 Size the host thread stack for the deepest chain the application allows.
 A small C++ callback calling the next instance by name used about 5.4 KiB
 per level in Windows x64 MSVC Release and 13.4 KiB in Debug, measured
