@@ -1704,7 +1704,7 @@ public:
 			|| m_sPool_Async.HasEmptyPages()     || m_sPool_String.HasEmptyPages()
 			|| m_sPool_Closure.HasEmptyPages();
 	}
-	void SetEmptyPageHoldSeconds(float sec) { m_iEmptyPageHoldMs = (sec <= 0.0f) ? 0 : (int)(sec * 1000.0f); }
+	void SetEmptyPageHoldSeconds(float sec);
 	// 한 번의 CollectEmptyPages(false) 가 해제할 페이지 수 상한. 0 이하 = 상한 없음.
 	void SetTrimPagesPerCall(int pages) { m_iTrimPagesPerCall = pages; }
 
@@ -1923,15 +1923,15 @@ public:
 	CNVMInstPool< StringInfo, 128> m_sPool_String;
 	CNVMInstPool< ClosureInfo, 64> m_sPool_Closure;
 
-	// 빈 페이지 보유 시간(기본 5초).
-	int m_iEmptyPageHoldMs = 5000;
+	// 빈 페이지 보유 시간(기본 5초). -1은 강제 회수만 허용한다.
+	std::int64_t m_iEmptyPageHoldMs = 5000;
 	// 매 프레임 호출을 전제로 한 회수 예산. 4장/호출 = 60fps 에서 초당 240장이니
 	// 9MB 규모(약 700장)도 3초 남짓에 다 돌아가면서 프레임당 비용은 상한선 안이다.
 	int m_iTrimPagesPerCall = 4;
 	// 라운드로빈 시작 풀. 앞쪽 풀이 예산을 독식해 뒤쪽이 굶는 것을 막는다.
 	int m_iTrimPoolCursor = 0;
 	static const int kTrimPoolCount = 11;
-	size_t CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, int& pageBudget);
+	size_t CollectPoolAt(int idx, NeoPoolClock::time_point now, std::int64_t holdMs, int& pageBudget);
 
 public:
 	// 내장 API 본체 표(NeoLib.cpp). 번호는 NeoCore::CoreApi() 의 선언 순서와 같고, 이미지에는 연결 이름이 남는다.

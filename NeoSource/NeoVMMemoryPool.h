@@ -1,6 +1,7 @@
 ﻿#pragma once
 
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
 #include <deque>
 #include <new>
@@ -301,7 +302,7 @@ public:
 	// 보유 시간을 넘긴 빈 페이지를 앞에서부터 pageBudget 장까지 OS 로 돌려준다.
 	// pageBudget 은 해제한 만큼 줄어든다 — 여러 풀이 한 프레임 예산을 나눠 쓴다.
 	// 반환값 = 돌려준 바이트.
-	size_t Collect(NeoPoolClock::time_point now, int holdMs, int& pageBudget)
+	size_t Collect(NeoPoolClock::time_point now, std::int64_t holdMs, int& pageBudget)
 	{
 		if (m_pEmptyHead == NULL || pageBudget <= 0)
 			return 0;
@@ -609,7 +610,7 @@ public:
 
 	// 보유 시간을 넘긴 빈 페이지를 앞에서부터 pageBudget 장까지 OS 로 돌려준다.
 	// pageBudget 은 해제한 만큼 줄어든다. 반환값 = 돌려준 바이트.
-	size_t Collect(NeoPoolClock::time_point now, int holdMs, int& pageBudget)
+	size_t Collect(NeoPoolClock::time_point now, std::int64_t holdMs, int& pageBudget)
 	{
 		return Collect(now, holdMs, pageBudget, [](const T&) {});
 	}
@@ -626,7 +627,7 @@ public:
 
 	// 빈 페이지에 남은 부속 자원만 소멸자와 함께 집계한다. 콜백은 예외를 던지지 않는다.
 	template<class Release>
-	size_t Collect(NeoPoolClock::time_point now, int holdMs, int& pageBudget, Release release)
+	size_t Collect(NeoPoolClock::time_point now, std::int64_t holdMs, int& pageBudget, Release release)
 	{
 		if (m_pEmptyHead == NULL || pageBudget <= 0)
 			return 0;

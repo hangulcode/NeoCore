@@ -1,6 +1,7 @@
 ﻿#include <thread>
 #include <algorithm>
 #include <chrono>
+#include <limits>
 #include <new>
 #include <cstdlib>
 #include <cstdio>
@@ -2546,6 +2547,57 @@ export int Make() {
     }
 }
 
+// 실제 대기 없이 두 종류의 풀이 32비트 밀리초 범위를 넘긴 뒤에도 만료 시각을 지키는지 본다.
+template<class Pool>
+void CheckLongPageHold(Pool& pool, std::int64_t holdMs)
+{
+    const NeoPoolClock::time_point start{};
+    const auto expiry = start + std::chrono::hours(30 * 24);
+    int budget = 1;
+    pool.Confer(pool.Receive());
+    Check(pool.Collect(start, holdMs, budget) == 0, "start long page hold");
+    Check(pool.Collect(expiry - std::chrono::milliseconds(1), holdMs, budget) == 0 && budget == 1,
+        "retain page until the last millisecond");
+    Check(pool.Collect(expiry, holdMs, budget) > 0 && budget == 0, "release page after thirty days");
+}
+
+void EmptyPageHold()
+{
+    CNeoVM vm;
+    vm.SetEmptyPageHoldSeconds(30 * 86400.0f);
+    Check(vm.m_iEmptyPageHoldMs == 2592000000LL, "thirty days must fit in the page hold");
+    CNVMAllocPool<int, 4> raw;
+    CNVMInstPool<int, 4> objects;
+    CheckLongPageHold(raw, vm.m_iEmptyPageHoldMs);
+    CheckLongPageHold(objects, vm.m_iEmptyPageHoldMs);
+
+    auto emptyPage = [&] {
+        auto value = List(vm);
+        vm.Var_Release(&value);
+        Check(vm.AnyEmptyPages(), "prepare an empty page");
+    };
+    const float infinity = std::numeric_limits<float>::infinity();
+    for (float hold : {2147483.5f, 2147483.75f, 3000000.0f, 1e9f, (std::numeric_limits<float>::max)(), infinity}) {
+        vm.SetEmptyPageHoldSeconds(hold);
+        emptyPage();
+        Check(vm.CollectEmptyPages(false) == 0 && vm.AnyEmptyPages(), "ordinary trim respects long holds");
+        Check(vm.CollectEmptyPages(true) > 0 && !vm.AnyEmptyPages(), "force overrides long holds");
+    }
+    vm.SetEmptyPageHoldSeconds(1e9f);
+    Check(vm.m_iEmptyPageHoldMs == 1000000000000LL, "large whole seconds retain millisecond precision");
+    vm.SetEmptyPageHoldSeconds(0.01f);
+    Check(vm.m_iEmptyPageHoldMs == 10, "preserve short fractional holds");
+    vm.SetEmptyPageHoldSeconds(infinity);
+    emptyPage();
+    vm.SetEmptyPageHoldSeconds(std::numeric_limits<float>::quiet_NaN());
+    Check(vm.CollectEmptyPages(false) == 0, "ignore NaN without enabling automatic trimming");
+    vm.SetEmptyPageHoldSeconds(0);
+    Check(vm.CollectEmptyPages(false) > 0, "zero reenables ordinary trimming");
+    vm.SetEmptyPageHoldSeconds(-1);
+    emptyPage();
+    Check(vm.CollectEmptyPages(false) > 0, "negative holds remain immediate");
+}
+
 void TypedRecords()
 {
     Check(ValueRef::MayStoreContainer(ValueRef::CallableStorageType()) &&
@@ -2864,6 +2916,7 @@ int main()
     Slices();
     Scratch();
     UnifiedCollection();
+    EmptyPageHold();
     TypedRecords();
     Cleared();
     RetainedRing();

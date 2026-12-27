@@ -56,7 +56,7 @@ shutdown or an explicit memory pressure response.
 | `CollectGarbage(force)` | `false` | Advance the graph and destruction queues, then check empty pages. Passing `true` drains pending object work, returns all empty pages and drops oversized idle traversal storage. |
 | `CollectGarbageForFrame(availableMicros)` | 0 in C++ | Use in place of the ordinary call when the host knows the time available for collection. The VM can spend the remaining time on additional deferred releases. |
 | `SetDeferredDestruction(enabled)` | `false` | Opt into delaying the last release of ordinary lists, records with owned fields, cells, maps, sets and closures. Disabling it affects future releases. Call `CollectGarbage(true)` to finish the current backlog. |
-| `SetEmptyPageHoldSeconds(seconds)` | 5 | Start counting at the first trim that observes the empty page. Zero makes a page immediately eligible. |
+| `SetEmptyPageHoldSeconds(seconds)` | 5 | Start counting at the first ordinary trim that observes the empty page. A nonpositive value makes it immediately eligible. Positive infinity disables ordinary page returns. |
 | `SetTrimPagesPerCall(pages)` | 4 | Share this many page returns among the pools in one ordinary trim. Nonpositive values remove the page count cap. |
 
 The boolean argument selects forced cleanup. In C++, passing an integer such
@@ -247,6 +247,18 @@ a frame loop. If deferred destruction is enabled, a host that stops calling
 the collector can retain ordinary objects and resources reachable through
 them. Keep the default release policy for resources that need immediate
 cleanup at the last reference.
+
+The runtime stores the hold time in signed 64-bit milliseconds. For example,
+`runtime.SetEmptyPageHoldSeconds(30.0f * 86400.0f)` keeps empty pages for
+30 days. Finite values above the storage limit saturate at the maximum.
+Passing NaN leaves the previous setting unchanged.
+
+To keep empty pages available for reuse until a forced trim, pass
+`std::numeric_limits<float>::infinity()` in C++ or `float.PositiveInfinity`
+in C#. Object collection continues, so the pool may retain more memory.
+Set a finite hold time to resume ordinary page returns. Both
+`CollectGarbage(true)` and [emergency collection](#emergency-collection)
+can still return empty pages, regardless of the hold time.
 
 Ordinary collection leaves execution stacks available for reuse. Forced
 collection returns empty execution context pages and releases the stack

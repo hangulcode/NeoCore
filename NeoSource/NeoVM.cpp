@@ -3,6 +3,8 @@
 #include <limits.h>
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <new>
 #include <stdexcept>
 #include "NeoVMInternal.h"
@@ -234,6 +236,22 @@ void CNeoVM::ReturnString(StringInfo* value)
 	m_sPool_String.Confer(value);
 }
 
+void CNeoVM::SetEmptyPageHoldSeconds(float sec)
+{
+	if (std::isnan(sec)) return;
+	if (sec <= 0.0f) m_iEmptyPageHoldMs = 0;
+	else if (std::isinf(sec)) m_iEmptyPageHoldMs = -1;
+	else
+	{
+		// 기존 범위에서는 0.01f가 10ms가 되도록 float 곱셈의 반올림을 유지한다.
+		// 긴 시간은 double로 환산하고 정수로 바꾸기 전에 범위를 제한한다.
+		const double ms = static_cast<double>(sec) * 1000.0;
+		const auto limit = (std::numeric_limits<std::int64_t>::max)();
+		if (ms >= static_cast<double>(limit)) m_iEmptyPageHoldMs = limit;
+		else m_iEmptyPageHoldMs = static_cast<std::int64_t>(ms <= INT_MAX ? sec * 1000.0f : ms);
+	}
+}
+
 long long CNeoVM::CollectEmptyPages(bool force)
 {
 	// CollectGarbage의 두 번째 단계다. 첫 단계가 중단된 동안 중첩 호출이 들어오면
@@ -247,11 +265,11 @@ long long CNeoVM::CollectEmptyPages(bool force)
 	// 보유 시간과 예산을 무시하는 명시적 메모리 압박/씬 전환 경로다.
 	//
 	// 빈 페이지가 하나도 없으면 시계도 읽지 않고 나간다(풀 포인터 비교뿐).
-	if (force == false && AnyEmptyPages() == false)
+	if (!force && (m_iEmptyPageHoldMs < 0 || !AnyEmptyPages()))
 		return 0;
 
 	const NeoPoolClock::time_point now = NeoPoolClock::now();
-	const int hold = force ? 0 : m_iEmptyPageHoldMs;   // force 는 보유 시간도 무시한다
+	const std::int64_t hold = force ? 0 : m_iEmptyPageHoldMs;   // force 는 보유 시간도 무시한다
 	int budget = (force || m_iTrimPagesPerCall <= 0) ? INT_MAX : m_iTrimPagesPerCall;
 
 	long long freed = 0;
@@ -278,7 +296,7 @@ long long CNeoVM::CollectEmptyPages(bool force)
 
 // 예산을 나눠 주고 라운드로빈 하려면 풀을 인덱스로 다뤄야 한다. 타입이 전부 달라서
 // (템플릿 인자가 다르다) 공통 기반 클래스 대신 switch 로 편다 — vtable 이 안 생긴다.
-size_t CNeoVM::CollectPoolAt(int idx, NeoPoolClock::time_point now, int holdMs, int& pageBudget)
+size_t CNeoVM::CollectPoolAt(int idx, NeoPoolClock::time_point now, std::int64_t holdMs, int& pageBudget)
 {
 	switch (idx)
 	{
