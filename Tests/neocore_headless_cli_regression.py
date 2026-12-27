@@ -122,6 +122,107 @@ def check_debug_host(root, schema):
             dap.close()
 
 
+def check_script_target(root, schema):
+    doc = json.loads(schema.read_text(encoding="utf-8-sig"))
+    types = doc["types"]
+    parent = next(g["type"] for g in doc["globals"] if g["name"] == "this")
+    mover = len(types)
+    types.append(dict(types[parent], name="Mover", element=parent))
+    number = next(i for i, t in enumerate(types) if t["kind"] == "Float")
+    void = next(i for i, t in enumerate(types) if t["kind"] == "Void")
+    doc["version"] = 5
+    doc["members"].extend([
+        dict(kind="property", owner=mover, name="Speed", type=number, readable=True, writable=True),
+        dict(kind="method", owner=mover, name="Move", event="", returnType=void, parameters=[number])])
+    host, impl, app = root / "mover.json", root / "motion.nc", root / "move.nc"
+    host.write_text(json.dumps(doc), encoding="utf-8")
+    flags = ["--host", str(host), "--host-impl", str(impl)]
+    mock = """float speed=0.0;
+float GetSpeed(Mover self){return speed;}
+void SetSpeed(Mover self,float value){speed=value;}
+void Move(Mover self,float value){print("move " .. value);}
+Headless.Bind("Mover.Speed.get",GetSpeed);
+Headless.Bind("Mover.Speed.set",SetSpeed);
+Headless.Bind("Mover.Move",Move);
+print("init " .. (this is Mover));
+"""
+    source = ("target Mover;\nstruct Row{int n;};Row row=Row(3);\nthis.Speed=float(row.n);\nthis.Move(this.Speed);\n"
+              "export int score=0;\nexport void Tick(){}\nvoid Unused(){}")
+    impl.write_text(mock, encoding="utf-8-sig")
+    app.write_text(source, encoding="utf-8-sig")
+    result = run("--host", host, "--check", app)
+    require(result.returncode == 0, "same application checks without a mock: " + result.stderr)
+    result = run("--host", host, "--file", app)
+    require(result.returncode == 1 and "incompatible script target" in result.stderr, "schema-only target checks remain active")
+    result = run(*flags, "--check", app, "--warn-unused")
+    require(result.returncode == 0 and "init " not in result.stdout and len(result.stderr.splitlines()) == 1
+            and "move.nc:7:" in result.stderr and "unused function 'Unused'" in result.stderr,
+            "checking retains entry exports without running the implementation: " + result.stderr)
+    result = run(*flags, "--emit-backend", app)
+    require(result.returncode == 0 and "$neocore_mock_" in result.stdout, "emit targeted app: " + result.stderr)
+    for debug in ([], ["--debug"]):
+        result = run(*flags, *debug, "--file", app)
+        require(result.returncode == 0 and result.stdout.splitlines() == ["init true", "move 3"],
+                "mock starts with a compatible this before application initialization: " + result.stdout + result.stderr)
+    errors = lsp(host, app, source, impl)
+    require(not errors, "LSP accepts the original target declaration: " + repr(errors))
+    errors = lsp(host, app, source + "\nprint(missingName);", impl)
+    require(len(errors) == 1 and errors[0]["range"]["start"]["line"] == 7 and "missingName" in errors[0]["message"],
+            "LSP reports the actual application error: " + repr(errors))
+    invalid = "struct Row{int n;};Row wrong=1;"
+    message = "cannot convert 'int' to 'Row'"
+    bad = root / "rows.nc"
+    bad.write_text(invalid, encoding="utf-8")
+    result = run(*flags, "--check", bad)
+    require(result.returncode == 1 and message in result.stderr, "application type names in CLI: " + result.stderr)
+    errors = lsp(host, bad, invalid, impl)
+    require(len(errors) == 1 and errors[0]["message"] == message, "application type names in LSP: " + repr(errors))
+
+    dap = Session(console, "--dap", root, flags)
+    try:
+        initialize(dap)
+        reply = dap.response(dap.request("launch", {"program": str(app)}))
+        require(reply["success"], str((reply, dap.history)))
+        dap.wait(lambda m: m.get("event") == "initialized")
+        reply = dap.response(dap.request("setBreakpoints", {"source": {"path": str(app)}, "breakpoints": [{"line": 4}]}))
+        require(reply["body"]["breakpoints"][0]["verified"], str(reply))
+        dap.response(dap.request("configurationDone"))
+        dap.stop("breakpoint")
+        frame = dap.response(dap.request("stackTrace"))["body"]["stackFrames"][0]
+        require(pathlib.Path(frame["source"]["path"]) == app and frame["line"] == 4, str(frame))
+        row = evaluate(dap, "row", frame["id"])
+        require(row["type"] == row["result"] == "Row", "application type name in debugger: " + str(row))
+        dap.response(dap.request("continue", {"threadId": 1}))
+        dap.wait(lambda m: m.get("event") == "terminated")
+        dap.exit_cleanly()
+        output = "".join(m["body"]["output"] for m in dap.history if m.get("event") == "output")
+        require("init true" in output and "move 3" in output, output)
+    finally:
+        dap.close()
+
+    app.write_text(source + "\nimport motion as alias;", encoding="utf-8")
+    impl.write_text(mock + "\nHeadless.SetGlobal_this(Headless.New_Mover());", encoding="utf-8")
+    result = run(*flags, "--file", app)
+    require(result.returncode == 0 and result.stdout.splitlines() == ["init true", "move 3"],
+            "explicit import shares one implementation and a compatible replacement: " + result.stdout + result.stderr)
+    impl.write_text(mock + "\nHeadless.SetGlobal_this(Headless.New_GameObject());", encoding="utf-8")
+    result = run(*flags, "--file", app)
+    require(result.returncode == 1 and "incompatible script target" in result.stderr, "reject incompatible replacement")
+    app.write_text(source, encoding="utf-8")
+    impl.write_text("target Mover;\n" + mock, encoding="utf-8")
+    result = run(*flags, "--check", app)
+    require(result.returncode == 1 and "motion.nc:1:1: only the entry script" in result.stderr, "implementation is a module")
+    impl.write_text(mock, encoding="utf-8")
+    (root / "other.nc").write_text("target Mover;", encoding="utf-8")
+    app.write_text("import other;\n" + source, encoding="utf-8")
+    result = run(*flags, "--check", app)
+    require(result.returncode == 1 and "other.nc:1:1: only the entry script" in result.stderr, "target stays entry-only")
+    app.write_text(source, encoding="utf-8")
+    impl.write_text("import move;", encoding="utf-8")
+    result = run(*flags, "--check", app)
+    require(result.returncode == 1 and "cyclic module import" in result.stderr, "implementation cannot import the app")
+
+
 def check_setter_stack(root, schema):
     mock, app = root / "setter.nc", root / "change.nc"
     mock.write_text("""GameObject node=Headless.New_GameObject();
@@ -385,6 +486,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)
     require(result.returncode == 0, "export schema: " + result.stdout + result.stderr)
     check_struct_property_writes(root, schema)
+    check_script_target(root, schema)
     check_debug_host(root, schema)
     check_setter_stack(root, schema)
     impl = root / "fake.nc"
@@ -646,7 +748,7 @@ Headless.Bind("Services.Log",Log);
         require(result.returncode == 0 and "SETTERS_DONE n999" in output and " str=0 " in line and " vec=0 " in line,
                 "host property setters release Vector3 and string values: " + line + result.stderr)
     result = run(*base, "--warn-unused", "--check", app)
-    require(result.returncode == 0 and "HEADLESS_OK" not in result.stdout, "unused check accepts wrapped host app without running it: " + result.stdout + result.stderr)
+    require(result.returncode == 0 and "HEADLESS_OK" not in result.stdout, "unused check accepts host app without running it: " + result.stdout + result.stderr)
     require("unused function 'Log'" not in result.stderr and "unused function 'Register'" not in result.stderr,
             "host implementation bindings count as function-value uses: " + result.stderr)
     result = run(*base, "--emit-backend", app)
@@ -762,10 +864,10 @@ Headless.Bind("Services.Log",Log);
     for mode in ("--file", "--check"):
         result = run(*base, mode, private_app)
         require(result.returncode == 1 and "module member is not public: Hidden" in result.stderr,
-                "wrapped application defaults to private: " + result.stdout + result.stderr)
+                "application defaults to private: " + result.stdout + result.stderr)
         result = run(*base, mode, private_app, "--entry-private-access")
         require(result.returncode == 0 and (mode == "--check" or "ENTRY_PRIVATE_OK" in result.stdout),
-                "original entry retains private permission under host implementation launcher: " + result.stdout + result.stderr)
+                "only the entry has private access with a host implementation: " + result.stdout + result.stderr)
     impl.write_text(implementation + '\nimport private_state as s;\nint Leak(){return s.value;}', encoding="utf-8-sig")
     result = run(*base, "--entry-private-access", "--check", private_app)
     require(result.returncode == 1 and "not public: value" in result.stderr and "fake.nc:" in result.stderr,

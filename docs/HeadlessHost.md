@@ -144,11 +144,9 @@ private function, global variable, constant or struct. Constants remain read-onl
 and type, declaration-order and host-lifetime checks still apply. The flag is not
 accepted by the menu, named samples, `--emit-backend`, LSP or DAP.
 
-Imported modules and the `--host-impl` file retain ordinary visibility. The internal
-launcher used with a host implementation does not replace the original test entry
-as the privileged file. Import aliases continue to share one module initialization
-and one set of globals; the permission neither duplicates modules nor marks their
-declarations public. It is local to this compilation and adds no VM access check.
+Imported modules and the `--host-impl` file retain ordinary visibility. Import
+aliases share one module initialization and one set of globals. The permission
+is local to this compilation and adds no VM access check.
 
 Keep application entry-point checks separate and run them without the flag. Use
 this exception only for tests that intentionally depend on module internals.
@@ -198,12 +196,21 @@ neocore --host host.json --host-impl tools/fake_host.nc \
   --resource-root data --debug --file scripts/main.nc
 ```
 
-The implementation is a private module initialized before the application, in
-the **same program and instance**. It has its own globals and imports and can use
-normal typed collections, closures, `print` and typed JSON APIs. The compiler
-links registered functions directly to typed host calls; it does not resolve
-member names on every execution. `--emit-backend` uses the same schema and
-implementation options.
+The application stays the entry file with or without `--host-impl`. Use the
+same application source in the engine, console and debugger. The application
+keeps its `target`, host exports, type names and source locations. Only the
+entry file may declare a target.
+
+The implementation initializes once before the application in the
+**same program and instance**. It has its own globals and imports and can use
+normal typed collections, closures, `print` and typed JSON APIs. The application
+needs no import for this initialization. An explicit import of the same file
+can access its public helpers and shares the initialized module. Importing
+the application from the implementation would create a cycle.
+
+The compiler links registered functions directly to typed host calls.
+`--emit-backend` uses the same schema and implementation options. Neither
+`--check` nor `--emit-backend` runs the initializers.
 
 Assume the schema declares `Services.UserData`, type `UserDataService`, and
 `SetInt(string, int)` / `GetInt(string, int) -> int`:
@@ -276,10 +283,17 @@ For each native type `Node`, the console supplies:
 Use the declaring class in the canonical path for an inherited member.
 For example, bind `Entity.Id.get` once when `Mover` inherits `Id` from
 `Entity`. The first parameter of that getter has type `Entity`. The console
-resolver accepts a live `Mover` ID for an `Entity` request. Its initial
-mock globals have their declared types. A script with `target Mover;` needs
-a compatible live `this` before initialization, even when the schema permits a
-more general global.
+resolver accepts a live `Mover` ID for an `Entity` request.
+
+Mock globals start with their declared types. With `--host-impl`, an application
+that declares `target Mover;` starts with a live mock `Mover` as `this`, even if
+the schema declares `this` as `Entity`. The console and debugger bind the object
+before either file runs. A later `Headless.SetGlobal_this` must supply a live
+`Mover` or a subtype. An unknown or unrelated target type fails compilation.
+
+With the schema alone, `--check` still checks the target declaration. Running
+the script requires the default object to satisfy the target. Embedding hosts
+continue to supply their own compatible object before initialization.
 
 Native receiver IDs are validated on every mapped call. Destroyed objects cannot
 be used as live receivers and IDs are not reused. Store per-object properties and

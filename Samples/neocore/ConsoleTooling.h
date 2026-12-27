@@ -14,7 +14,7 @@ struct ConsoleHostSettings
 
 bool PrepareConsoleHost(const ConsoleHostSettings& settings, const std::string& outputRoot,
     NeoCore::CompileOptions& options, std::unique_ptr<ConsoleHost>& host,
-    std::string& path, std::string& source, std::string& error);
+    const std::string& path, std::string& error);
 
 std::string ConsoleFullPath(const std::string& path);
 void ConfigureConsoleModules(NeoCore::CompileOptions& options, const std::string& library);

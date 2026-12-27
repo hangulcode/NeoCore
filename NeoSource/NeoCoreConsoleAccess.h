@@ -7,6 +7,8 @@ namespace NeoCore
 // 콘솔 구현 전용 진입점이다. 공개 CompileOptions와 일반 Runtime::Compile에는 예외를 노출하지 않는다.
 struct ConsoleCompileAccess
 {
+    // 모의 this를 만들 때 컴파일러가 확인한 대상 타입을 조회한다.
+    static TypeId HostTarget(const Program& program);
     static std::unique_ptr<Program> Compile(const std::string& source, const HostBindings* bindings,
         Error& error, const std::string& sourceName, bool debug, const CompileOptions& options,
         const std::string& entrySourceName);

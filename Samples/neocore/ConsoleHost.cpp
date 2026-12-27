@@ -1,8 +1,10 @@
 ﻿#include "ConsoleHost.h"
 #include "NeoCoreOptions.h"
+#include "NeoCoreConsoleAccess.h"
 #include "NeoCoreTextFile.h"
 #include <algorithm>
 #include <stdexcept>
+#include <utility>
 
 namespace
 {
@@ -24,7 +26,7 @@ void* ConsoleHost::Resolve(void* context, NeoCore::TypeId type, NeoCore::ObjectH
     return found != host.objects_.end() && host.schema_.Types().IsNativeSubtype(found->second.type, type) ? &found->second : nullptr;
 }
 
-ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std::string& implementationSource,
+ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, NeoCore::ModuleSource implementation,
     const std::string& resourceRoot, bool lowercasePaths, const std::string& outputRoot) : schema_(document.schema), resourceRoot_(resourceRoot)
 {
     using namespace NeoCore;
@@ -33,7 +35,7 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
     for (const auto& named:schema_.Types().NamedTypes())
         if (schema_.Types().Get(named.second).kind==TypeKind::Native) objects.push_back(named.second);
     std::map<HostBindingId,HostFunction> functions;
-    if (!implementationSource.empty())
+    if (!implementation.sourceName.empty())
     {
         if (!outputRoot.empty()) outputRoot_.reset(new ConsoleOutputRoot(outputRoot));
         Require(!schema_.FindGlobal("Headless") && schema_.Types().LookupNamed("Headless")==InvalidType,
@@ -41,7 +43,8 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
         const TypeId api = schema_.AddObject("HeadlessApi"); Require(api!=InvalidType,schema_.LastError());
         Require(schema_.AddGlobal("Headless",api),schema_.LastError());
         config_.reset(new ScriptHostCompileConfig()); config_->apiGlobal="Headless";
-        const std::string allowed = NormalizeSourcePath(implementationSource, lowercasePaths);
+        const std::string allowed = NormalizeSourcePath(implementation.sourceName, lowercasePaths);
+        config_->implementation = std::move(implementation);
         config_->allowsSource = [allowed, lowercasePaths](const std::string& source) {
             return NormalizeSourcePath(source, lowercasePaths) == allowed;
         };
@@ -101,4 +104,16 @@ ConsoleHost::ConsoleHost(const NeoCore::HostSchemaDocument& document, const std:
         HostFunction function=found!=functions.end()?found->second:HostFunction([path](HostCall& call){call.Fail("no host implementation: "+path);return false;});
         Require(bindings_->Bind(member.id,function),bindings_->LastError());
     }
+}
+
+// 구현 모듈의 첫 문장보다 먼저 VM이 this를 검사한다. 스키마만 쓸 때는 선언 타입을 유지한다.
+bool ConsoleHost::BindTarget(NeoCore::Program& program, NeoCore::Error& error, NeoCore::Instance* instance)
+{
+    if (!config_) return true;
+    const NeoCore::TypeId target = NeoCore::ConsoleCompileAccess::HostTarget(program);
+    if (target == NeoCore::InvalidType) return true;
+    const auto* self = schema_.FindGlobal("this");
+    if (self && self->type == target) return true;
+    const NeoCore::ObjectHandle object = NewObject(target);
+    return instance ? instance->SetHostObject("this", object, error) : program.SetHostObject("this", object, error);
 }

@@ -928,7 +928,8 @@ public:
     }
 
     void Build(const std::string& source, const std::string& sourceName, ModuleBundle& output,
-        const std::vector<CompileDefine>* defines, ModuleEnumHints* enumHints, const StaticDefineTable* prepared)
+        const std::vector<CompileDefine>* defines, ModuleEnumHints* enumHints, const StaticDefineTable* prepared,
+        const ModuleSource* implementation)
     {
         std::unique_ptr<Unit> root(new Unit);
         root->input.source = source;
@@ -948,6 +949,17 @@ public:
         ReadUnit(*root, symbols_, enumHints);
         identities_[sourceName] = 0;
         units_.push_back(std::move(root));
+        // 앱은 0번 파일로 유지한다. 구현을 직접 편집할 때는 같은 파일을 다시 읽지 않는다.
+        std::size_t startup = 0;
+        if (implementation && !implementation->sourceName.empty() && implementation->sourceName != sourceName)
+        {
+            // 구현이 앱을 다시 가져오는 경우에도 일반 import와 같이 순환을 검사한다.
+            units_[0]->visiting = true;
+            const std::string& path = implementation->sourceName;
+            const std::string file = path.substr(path.find_last_of("/\\") + 1);
+            startup = AddModule(*implementation, file.substr(0, file.rfind('.')), enumHints);
+            Visit(startup, 1, enumHints);
+        }
         Visit(0, 0, enumHints);
         if (diagnostics_.empty() && !privateEntrySource_.empty() && !identities_.count(privateEntrySource_))
             Fail(sourceName, Token(), "entry private access source is not in the module bundle");
@@ -1012,6 +1024,12 @@ public:
         output.lines.reserve(lineCount);
         if (units_.size() > 1) output.columns.reserve(lineCount * 10);
         Writer writer(output);
+        if (startup)
+        {
+            Emit(startup, writer);
+            // 일반 import와 마찬가지로 두 파일에 걸친 문장을 막는다.
+            writer.Append("{}\n", 3, *units_[startup], units_[startup]->Source().size(), true);
+        }
         Emit(0, writer);
         writer.Finish(*units_[0]);
     }
@@ -1040,6 +1058,21 @@ private:
     {
         CompileDiagnostic item; item.message=failure.error.message; item.sourceName=failure.error.sourceName;
         item.line=failure.error.line; item.column=failure.error.column; diagnostics_.push_back(item);
+    }
+
+    // 명시적으로 가져온 모듈과 호스트 구현을 같은 파일 표에 등록한다.
+    std::size_t AddModule(ModuleSource input, const std::string& name, const ModuleEnumHints* enumHints)
+    {
+        std::unique_ptr<Unit> loaded(new Unit);
+        loaded->diagnosticName = name;
+        loaded->input = std::move(input);
+        ReadUnit(*loaded, symbols_, enumHints);
+        if (!loaded->editorError && !loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
+            Fail(loaded->input.sourceName, loaded->tokens.back(), "incomplete statement at end of module source");
+        const std::size_t index = units_.size();
+        identities_[loaded->input.sourceName] = index;
+        units_.push_back(std::move(loaded));
+        return index;
     }
 
     void Visit(std::size_t index, unsigned depth, const ModuleEnumHints* enumHints)
@@ -1094,16 +1127,8 @@ private:
                 if (units_.size() >= MaxModuleSourceFiles)
                     Fail(unit.input.sourceName, token, "module count exceeds compiler limit (" +
                         std::to_string(MaxModuleSourceFiles) + " source files including the entry file)");
-                std::unique_ptr<Unit> loaded(new Unit);
-                loaded->diagnosticName = import.name;
-                loaded->input = std::move(input);
-                ReadUnit(*loaded, symbols_, enumHints);
-                if (!loaded->editorError && !loaded->tokens.empty() && !loaded->tokens.back().Is(";") && !loaded->tokens.back().Is("}"))
-                    Fail(loaded->input.sourceName, loaded->tokens.back(), "incomplete statement at end of module source");
-                import.target = units_.size();
-                identities_[loaded->input.sourceName] = import.target;
+                import.target = AddModule(std::move(input), import.name, enumHints);
                 if (!key.empty()) resolvedImports_.emplace(key, import.target);
-                units_.push_back(std::move(loaded));
                 Visit(import.target, depth + 1, enumHints);
             }
             catch (const Diagnostic& failure)
@@ -1131,7 +1156,7 @@ private:
     void Rewrite(std::size_t index)
     {
         Unit& unit = *units_[index];
-        // 호스트 구현을 합친 실행용 루트가 아니라 원래 지정한 시험 파일 하나에만 적용한다.
+        // 비공개 이름 접근은 지정한 시험 파일 하나에만 허용한다.
         const bool entryAccess = !privateEntrySource_.empty() && unit.input.sourceName == privateEntrySource_;
         // 별칭 문자열은 import 목록이 소유한다. 같은 내장 모듈을 다시 가져와도 첫 위치를 보존한다.
         std::unordered_map<NameRef, const Import*, NameHash, NameEqual> aliases;
@@ -1523,7 +1548,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     const ModuleLoader& loader, ModuleBundle& result, Error& error,
     const std::vector<std::string>& externalNames, const std::vector<CompileDefine>* defines, std::size_t diagnosticLimit,
     const std::string* privateEntrySource, const ModuleCacheKey& cacheKey, ModuleEnumHints* enumHints,
-    const StaticDefineTable* symbols)
+    const StaticDefineTable* symbols, const ModuleSource* implementation)
 {
     if (enumHints) enumHints->Clear();
     result = ModuleBundle();
@@ -1531,7 +1556,7 @@ bool BundleModules(const std::string& source, const std::string& sourceName,
     try
     {
         Bundler bundler(loader, externalNames, diagnosticLimit, privateEntrySource, cacheKey);
-        bundler.Build(source, sourceName, result, defines, enumHints, symbols);
+        bundler.Build(source, sourceName, result, defines, enumHints, symbols, implementation);
         return true;
     }
     catch (const Diagnostic& failure)

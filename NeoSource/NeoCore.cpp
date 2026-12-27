@@ -528,6 +528,11 @@ std::unique_ptr<Program> ConsoleCompileAccess::Compile(const std::string& source
         : std::unique_ptr<Program>();
 }
 
+TypeId ConsoleCompileAccess::HostTarget(const Program& program)
+{
+    return program.impl_->checked.hostTarget;
+}
+
 std::unique_ptr<Program> ConsoleCompileAccess::Check(const std::string& source, const HostBindings* bindings,
     Error& error, const std::string& sourceName, bool debug, const CompileOptions& options,
     const std::string* privateEntrySource, std::vector<CompileDiagnostic>& unusedWarnings)
@@ -562,7 +567,8 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
             if (schema.Types().Get(type.second).kind == TypeKind::Native || schema.Types().Get(type.second).kind == TypeKind::Struct) externalNames.push_back(type.first);
     }
     if (!BundleModules(source, sourceName, options.moduleLoader, impl->bundle, error, externalNames, &options.defines,
-        options.diagnosticLimit, privateEntrySource, options.moduleCacheKey, nullptr, symbols.get()))
+        options.diagnosticLimit, privateEntrySource, options.moduleCacheKey, nullptr, symbols.get(),
+        options.scriptHost ? &options.scriptHost->implementation : nullptr))
         return {};
     const auto implementationSource = [&](int line) {
         return options.scriptHost && options.scriptHost->allowsSource && line > 0 &&

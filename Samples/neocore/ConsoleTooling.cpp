@@ -197,26 +197,6 @@ static bool LoadModule(const std::string& name, const std::string& importer, con
     return false;
 }
 
-// 구현을 먼저 초기화하고 앱을 실행하는 가상 진입점이다. 각 파일의 원래 경로를
-// 보존해 중단점, 컴파일 진단, 편집 중인 모듈이 같은 소스를 가리키게 한다.
-static void AddHostLauncher(NeoCore::ModuleLoader& loader, std::string& path, std::string& source,
-    const std::string& implementation, const std::string& implementationSource)
-{
-    const std::string applicationPath = path, application = std::move(source);
-    const NeoCore::ModuleLoader fallback = std::move(loader);
-    path += "#console-host";
-    const std::string launcher = path;
-    loader = [fallback, implementation, implementationSource, applicationPath, application, launcher](
-        const std::string& name, const std::string& importer, NeoCore::ModuleSource& output, NeoCore::Error& error) {
-        if (importer == launcher && name == "__console_host_impl")
-        { output.sourceName = implementation; output.source = implementationSource; return true; }
-        if (importer == launcher && name == "__console_host_app")
-        { output.sourceName = applicationPath; output.source = application; return true; }
-        return fallback(name, importer, output, error);
-    };
-    source = "import __console_host_impl;\nimport __console_host_app;\n";
-}
-
 static std::string JsonEscape(const std::string& s)
 {
     std::string out;
@@ -839,15 +819,15 @@ public:
         options.httpTransport = CreateConsoleHttpTransport();
 #endif
         const std::string entryName = NeoCore::NormalizeSourcePath(fullPath, lowercasePaths);
-        std::string programName = entryName;
-        if (!PrepareConsoleHost(hostSettings, "", options, host, programName, source, err)) return false;
+        if (!PrepareConsoleHost(hostSettings, "", options, host, entryName, err)) return false;
         runtime = host ? NeoCore::Runtime::Create(host->Bindings(), compileError, options)
                        : NeoCore::Runtime::Create(compileError, options);
         if (!runtime) { err = compileError.message; return false; }
-        owner = runtime->Compile(source, compileError, programName, enableDebug, options);
+        owner = runtime->Compile(source, compileError, entryName, enableDebug, options);
         if (!owner) { err = compileError.message; return false; }
         instance = owner->CreateInstance(compileError);
-        if (!instance) { err = compileError.message; return false; }
+        if (!instance || (host && !host->BindTarget(*owner, compileError, instance.get())))
+        { err = compileError.message; return false; }
         sourcePath = fullPath;
         dbg = runtime->GetDebugger();
         if (!dbg || !dbg->Attach(*instance, compileError))
@@ -1482,7 +1462,9 @@ public:
                 auto& names = hostEnums.members[type.name];
                 for (auto& member : type.members) names.push_back(std::move(member.name));
             }
-            host.reset(new ConsoleHost(document,implementationPath,resourceRoot,lowercasePaths));
+            NeoCore::ModuleSource module;
+            module.sourceName = implementationPath;
+            host.reset(new ConsoleHost(document, std::move(module), resourceRoot, lowercasePaths));
         }
     }
 
@@ -1639,26 +1621,25 @@ public:
             for (const auto& type:host->Schema().Types().NamedTypes())
                 if (host->Schema().Types().Get(type.second).kind != NeoCore::TypeKind::Enum) external.push_back(type.first);
         }
-        std::string bundleSource=current->second.Text(), bundlePath=path;
+        NeoCore::ModuleSource implementation;
         if (!implementationPath.empty())
         {
-            const auto overlay=overlays.find(implementationPath);
-            std::string implementationSource;
-            if (overlay!=overlays.end()) implementationSource=*overlay->second;
-            else if (!ReadSource(implementationPath,implementationSource))
+            implementation.sourceName = implementationPath;
+            const auto overlay = overlays.find(implementationPath);
+            if (overlay != overlays.end()) implementation.source = *overlay->second;
+            else if (!ReadSource(implementationPath, implementation.source))
             {
-                error.message="cannot read host implementation: "+implementationPath;
-                error.sourceName=implementationPath;
+                error.message = "cannot read host implementation: " + implementationPath;
+                error.sourceName = implementationPath;
             }
-            AddHostLauncher(loader, bundlePath, bundleSource, implementationPath, implementationSource);
         }
-        // 호스트 구현을 합친 임시 진입점 대신 실제로 편집 중인 파일의 공개 범위와 별칭을 사용한다.
         NeoCore::ModuleEnumHints enums;
         enums.sourceName = path;
         enums.collectDefinitions = true;
         if (error.ok())
-            NeoCore::BundleModules(bundleSource, bundlePath, loader, bundle, error,
-                external, nullptr, diagnosticLimit, nullptr, MakeModuleCacheKey(lowercasePaths, libraryPath), &enums, symbols.get());
+            NeoCore::BundleModules(current->second.Text(), path, loader, bundle, error,
+                external, nullptr, diagnosticLimit, nullptr, MakeModuleCacheKey(lowercasePaths, libraryPath), &enums,
+                symbols.get(), implementationPath.empty() ? nullptr : &implementation);
         auto& previousHints = enumHintsByRoot[uri];
         if (previousHints.members != enums.members || previousHints.functionResults != enums.functionResults ||
             previousHints.functionParameters != enums.functionParameters || previousHints.structures != enums.structures ||
@@ -1975,28 +1956,27 @@ void ConfigureConsoleModules(NeoCore::CompileOptions& options, const std::string
 // 콘솔 실행과 디버그 실행은 동일한 스키마, 호스트 바인딩 및 모듈 순서를 사용한다.
 bool PrepareConsoleHost(const ConsoleHostSettings& settings, const std::string& outputRoot,
     NeoCore::CompileOptions& options, std::unique_ptr<ConsoleHost>& host,
-    std::string& path, std::string& source, std::string& error)
+    const std::string& path, std::string& error)
 {
     if (settings.schema.empty()) return true;
     NeoCore::HostSchemaDocument document;
     if (!NeoCore::HostSchemaDocument::LoadFile(ConsoleFullPath(settings.schema), document, error, &options.symbols))
         return false;
     const std::string file = settings.implementation.empty() ? "" : ConsoleFullPath(settings.implementation);
-    const std::string implementation = NeoCore::NormalizeSourcePath(file, options.lowercasePaths);
+    NeoCore::ModuleSource implementation;
+    if (!file.empty())
+    {
+        implementation.sourceName = NeoCore::NormalizeSourcePath(file, options.lowercasePaths);
+        if (!ReadSource(file, implementation.source)) { error = "cannot read host implementation: " + file; return false; }
+    }
     try
     {
-        host.reset(new ConsoleHost(document, implementation,
+        host.reset(new ConsoleHost(document, std::move(implementation),
             settings.resourceRoot.empty() ? Directory(path) : ConsoleFullPath(settings.resourceRoot),
             options.lowercasePaths, outputRoot));
     }
     catch (const std::exception& failure) { error = failure.what(); return false; }
     options.scriptHost = host->Config();
-    if (!file.empty())
-    {
-        std::string text;
-        if (!ReadSource(file, text)) { error = "cannot read host implementation: " + file; return false; }
-        AddHostLauncher(options.moduleLoader, path, source, implementation, text);
-    }
     return true;
 }
 

@@ -294,7 +294,6 @@ static int Execute(const std::string& mode, const std::string& argument,
     std::string source;
     if (!Read(fullPath, source)) { std::fprintf(stderr, "cannot read file: %s\n", fullPath.c_str()); return 1; }
     path = NeoCore::NormalizeSourcePath(fullPath, settings.lowercasePaths);
-    const std::string entrySource = path;
     NeoCore::Error error;
     NeoCore::CompileOptions options;
     options.lowercasePaths = settings.lowercasePaths;
@@ -307,7 +306,7 @@ static int Execute(const std::string& mode, const std::string& argument,
     std::unique_ptr<ConsoleHost> consoleHost;
     options.diagnosticLimit = settings.diagnosticLimit;
     if (!PrepareConsoleHost(settings.host, (mode == "--file" || mode == "--run") ? settings.outputRoot : "",
-        options, consoleHost, path, source, error.message))
+        options, consoleHost, path, error.message))
     { std::fprintf(stderr, "%s\n", error.message.c_str()); return 1; }
     if (sample && argument == "http") options.httpTransport = CreateSampleHttpTransport();
     if (mode == "--emit-backend")
@@ -320,7 +319,9 @@ static int Execute(const std::string& mode, const std::string& argument,
             for (const auto& type : consoleHost->Schema().Types().NamedTypes())
                 if (consoleHost->Schema().Types().Get(type.second).kind != NeoCore::TypeKind::Enum) external.push_back(type.first);
         }
-        if (!NeoCore::BundleModules(source, path, options.moduleLoader, bundle, error, external, &options.defines, options.diagnosticLimit, nullptr, options.moduleCacheKey, nullptr, options.symbols.get())) { PrintError(error); return 1; }
+        if (!NeoCore::BundleModules(source, path, options.moduleLoader, bundle, error, external, &options.defines,
+            options.diagnosticLimit, nullptr, options.moduleCacheKey, nullptr, options.symbols.get(),
+            options.scriptHost ? &options.scriptHost->implementation : nullptr)) { PrintError(error); return 1; }
         NeoCore::StaticCompileResult result;
         const auto implementationSource = [&](int line) {
             return options.scriptHost && line > 0 && static_cast<std::size_t>(line) <= bundle.lines.size() &&
@@ -352,12 +353,12 @@ static int Execute(const std::string& mode, const std::string& argument,
     {
         std::vector<NeoCore::CompileDiagnostic> warnings;
         program = NeoCore::ConsoleCompileAccess::Check(source, bindings, error, path, settings.debug, options,
-            settings.entryPrivateAccess ? &entrySource : nullptr, warnings);
+            settings.entryPrivateAccess ? &path : nullptr, warnings);
         for (const auto& warning : warnings)
             std::fprintf(stderr, "%s:%d:%d: warning: %s\n", warning.sourceName.c_str(), warning.line, warning.column, warning.message.c_str());
     }
     else if (settings.entryPrivateAccess)
-        program = NeoCore::ConsoleCompileAccess::Compile(source, bindings, error, path, settings.debug, options, entrySource);
+        program = NeoCore::ConsoleCompileAccess::Compile(source, bindings, error, path, settings.debug, options, path);
     else if (bindings)
         program = NeoCore::Program::Compile(source, *bindings, error, path, settings.debug, options);
     else program = NeoCore::Program::Compile(source, error, path, settings.debug, options);
@@ -365,6 +366,7 @@ static int Execute(const std::string& mode, const std::string& argument,
     for (const auto& warning : program->CompileWarnings())
         std::fprintf(stderr, "%s:%d:%d: warning: %s\n", warning.sourceName.c_str(), warning.line, warning.column, warning.message.c_str());
     if (mode == "--check") { std::puts("Type check and backend compilation passed."); return 0; }
+    if (consoleHost && !consoleHost->BindTarget(*program, error)) { PrintError(error); return 1; }
     if (settings.flush) std::cout.setf(std::ios::unitbuf);
     if (settings.profile && !program->SetProfiling(true, error)) { PrintError(error); return 1; }
     // VM별 누적 수치는 프로그램을 놓기 전에 읽고, 프로세스 전체 수치는 StatsOnExit에서 읽는다.
