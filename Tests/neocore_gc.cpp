@@ -34,8 +34,15 @@ struct CollectionTestAccess
     static bool Verified(const CNeoVM& vm, const BoundaryValue& item)
     {
         const auto slot = item._lst->_globalPathSlot;
-        return slot && vm._globalPaths[slot - 1].verified == vm._pathRevision;
+        return slot && vm._globalPaths[slot - 1].checked == vm._pathRevision;
     }
+    static bool Broken(const CNeoVM& vm, const BoundaryValue& item)
+    {
+        const auto slot = item._lst->_globalPathSlot;
+        return slot && vm._globalPaths[slot - 1].checked == vm._brokenPathRevision;
+    }
+    static void LastPathRevision(CNeoVM& vm) { vm._pathRevision = CNeoVM::GlobalPath::Broken - 1; }
+    static void LastBrokenRevision(CNeoVM& vm) { vm._brokenPathRevision = UINT32_MAX >> 1; }
     static bool Reached(const CNeoVM& vm, const BoundaryValue& item)
     { return vm.HasGlobalPath(*item._lst); }
     static bool Slice(CNeoVM& vm, BoundaryValue owner, size_t& cursor, size_t work)
@@ -2075,6 +2082,68 @@ void GlobalBranchEdits()
     Check(!Lists(vm), "release split chain and nested branches");
 }
 
+// 전역에서 떨어진 가지를 순서대로 읽을 때 한 칸 앞에서 확인한 실패를 재사용해야 한다.
+void BrokenGlobalPaths()
+{
+    for (bool direct : {false, true}) for (bool wrap : {false, true}) {
+        CNeoVM vm;
+        std::vector<BoundaryValue> chain(512);
+        auto append = [&](BoundaryValue& parent, BoundaryValue& child) {
+            Check(parent._lst->InsertLast(&child), "link observed chain");
+            vm.ObserveGlobalChild(*parent._lst, parent._lst->DataAt(parent._lst->GetCount() - 1), StoragePolicy::List);
+        };
+        chain[0] = List(vm);
+        chain[0]._lst->_globalOwners = 1;
+        for (size_t i = 1; i < chain.size(); ++i) {
+            chain[i] = List(vm);
+            append(chain[i - 1], chain[i]);
+        }
+        // 절단한 자식은 슬롯을 잃지만 그 아래부터는 끊어진 부모 링크가 남는다.
+        const size_t cut = 384, first = cut + 2;
+        const auto oldSlot = chain[cut + 1]._lst->_globalPathSlot;
+        if (wrap) CollectionTestAccess::LastPathRevision(vm);
+        Check(chain[cut]._lst->Remove(0), "cut observed chain");
+        auto other = List(vm);
+        append(chain[cut], other);
+        Check(other._lst->_globalPathSlot == oldSlot, "reuse slot above broken path");
+
+        // 부모를 한 칸 검사할 때마다 살아 있는 쪽의 확인된 조상은 최대 두 칸 이동한다.
+        // 실패를 재사용하지 않으면 126개를 읽는 사이에 384칸을 넘어 루트까지 도달한다.
+        for (size_t i = first; i < chain.size(); ++i)
+            Check(!CollectionTestAccess::Reached(vm, chain[i]), "detached path through recycled slot");
+        if (!wrap) Check(!CollectionTestAccess::Verified(vm, chain[1]), "repeated failures retraced the entire chain");
+        Check(CollectionTestAccess::Broken(vm, chain.back()) && CollectionTestAccess::Verified(vm, other),
+            "cache failure without marking the reused slot");
+        if (wrap) {
+            // 끝 노드에는 첫 실패 번호를 남겨 두어 번호가 순환할 때의 충돌을 검사한다.
+            CollectionTestAccess::LastBrokenRevision(vm);
+            Check(!CollectionTestAccess::Reached(vm, chain[first]), "record the last failure revision");
+        }
+        const auto revision = CollectionTestAccess::PathRevision(vm);
+        if (direct) {
+            chain[first]._lst->_globalOwners = 1;
+            vm.GlobalOwnerChanged(*chain[first]._lst);
+        } else append(chain[cut], chain[first]);
+        Check(CollectionTestAccess::PathRevision(vm) == revision && CollectionTestAccess::Verified(vm, other),
+            "restoring a path preserves unrelated successful checks");
+        Check(CollectionTestAccess::Reached(vm, chain.back()), "restore descendants without reading intermediate links");
+
+        Check(chain.back()._lst->InsertLast(&chain[first]), "close the reattached cycle");
+        if (direct) {
+            chain[first]._lst->_globalOwners = 0;
+            vm.GlobalOwnerChanged(*chain[first]._lst);
+        } else Check(chain[cut]._lst->Remove(1), "detach the cycle again");
+        Check(!CollectionTestAccess::Reached(vm, chain.back()) && CollectionTestAccess::Broken(vm, chain[first + 1]),
+            "a deep failed lookup marks every link down to the break");
+        chain[0]._lst->_globalOwners = 0;
+        vm.GlobalOwnerChanged(*chain[0]._lst);
+        for (auto& item : chain) vm.Var_Release(&item);
+        vm.Var_Release(&other);
+        vm.CollectCycles(true);
+        Check(!Lists(vm), "collect the detached cycle after path restoration");
+    }
+}
+
 // 중간 부모를 잃은 자식은 그 슬롯이 다른 전역 경로에 재사용돼도 살아나지 않는다.
 void GlobalPathReuse()
 {
@@ -2970,6 +3039,7 @@ int main()
     GlobalPathReuse();
     GlobalLeafEdits();
     GlobalBranchEdits();
+    BrokenGlobalPaths();
     SkipAcyclicGlobalPaths();
     TrimWorldPaths();
     DetachGlobalChildren();

@@ -1552,27 +1552,33 @@ private:
 		std::uint32_t parent = 0; // 0은 직접 전역, 빈 슬롯에서는 다음 빈 슬롯 번호
 		// 세대 0은 빈 슬롯이다. 부모가 없는 전역도 사용 중에는 0이 아닌 값을 둔다.
 		std::uint32_t parentGeneration = 1;
+		// 검사 번호의 상위 비트로 실패를 구분한다. 0은 아직 검사하지 않은 경로다.
+		static constexpr std::uint32_t Broken = 1u << 30;
+		mutable std::uint32_t checked : 31;
 		// 이 세대에 다른 슬롯이 부모로 기록한 적이 없다면 이 슬롯을 끊어도
 		// 다른 객체의 검사 결과가 달라질 수 없다. 별도 자식 목록은 만들지 않는다.
-		mutable std::uint32_t verified : 31;
 		std::uint32_t wasParent : 1;
-		GlobalPath() : verified(0), wasParent(0) {}
+		GlobalPath() : checked(0), wasParent(0) {}
 	};
 	static_assert(sizeof(GlobalPath) == 16, "global path entry size");
 	std::vector<GlobalPath> _globalPaths;
 	std::uint32_t _freeGlobalPath = 0;
 	std::uint32_t _pathRevision = 1;
+	std::uint32_t _brokenPathRevision = GlobalPath::Broken;
 	// 분리한 가지의 부모에서 시작해 이번 차수에 확인한 가장 위쪽 조상의 슬롯이다.
 	mutable std::uint32_t _verifiedAncestor = 0;
 	size_t _activeGlobalPaths = 0;
 	bool EnsureGlobalPathSlot(CycleAllocBase& object);
+	void ConfirmGlobalPath(GlobalPath& path);
 	void ExtendVerifiedPath() const;
 	bool ValidateGlobalPath(std::uint32_t slot) const;
 	bool HasGlobalPath(const CycleAllocBase& object) const
 	{
-		return object._globalOwners || (object._globalPathSlot &&
-			(_globalPaths[object._globalPathSlot - 1].verified == _pathRevision ||
-			 ValidateGlobalPath(object._globalPathSlot)));
+		if (object._globalOwners) return true;
+		const auto slot = object._globalPathSlot;
+		if (!slot) return false;
+		const auto checked = _globalPaths[slot - 1].checked;
+		return checked == _pathRevision || (checked != _brokenPathRevision && ValidateGlobalPath(slot));
 	}
 	void LinkGlobalChild(CycleAllocBase& parent, CycleChild child, unsigned field);
 	void ForgetGlobalPath(CycleAllocBase& object);
@@ -1798,7 +1804,12 @@ public:
 	{
 		if (!object._globalPathSlot) return;
 		if (!object._globalOwners) ForgetGlobalPath(object);
-		else _globalPaths[object._globalPathSlot - 1].parent = 0;
+		else
+		{
+			auto& path = _globalPaths[object._globalPathSlot - 1];
+			path.parent = 0;
+			ConfirmGlobalPath(path);
+		}
 	}
 	void QueueContainerForDestroy(const BoundaryValue& value);
 	enum class ReleaseSource { Unknown, WorkerSlot };

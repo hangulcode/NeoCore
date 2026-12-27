@@ -1392,6 +1392,22 @@ bool CNeoVM::EnsureGlobalPathSlot(CycleAllocBase& object)
 	return true;
 }
 
+void CNeoVM::ConfirmGlobalPath(GlobalPath& path)
+{
+	// 실패한 경로는 끊어진 링크까지 모두 표시한다. 이 슬롯을 거쳐 실패한 자손이
+	// 있을 때만 실패 번호를 바꾼다. 다른 가지의 성공 기록과 확인 중인 조상은 유지한다.
+	if (path.wasParent && path.checked == _brokenPathRevision)
+	{
+		if (++_brokenPathRevision > (UINT32_MAX >> 1))
+		{
+			for (auto& entry : _globalPaths)
+				if (entry.checked >= GlobalPath::Broken) entry.checked = 0;
+			_brokenPathRevision = GlobalPath::Broken;
+		}
+	}
+	path.checked = _pathRevision;
+}
+
 void CNeoVM::ExtendVerifiedPath() const
 {
 	// 조회 경로가 한 칸 오를 때 보존한 경로는 두 칸 오른다. 같은 줄기에서
@@ -1404,8 +1420,8 @@ void CNeoVM::ExtendVerifiedPath() const
 		if (!known.parent) break;
 		const auto& parent = _globalPaths[known.parent - 1];
 		if (parent.generation != known.parentGeneration || !parent.parentGeneration ||
-			parent.verified == _pathRevision) break;
-		parent.verified = _pathRevision;
+			parent.checked == _pathRevision) break;
+		parent.checked = _pathRevision;
 		_verifiedAncestor = known.parent;
 	}
 }
@@ -1415,26 +1431,38 @@ bool CNeoVM::ValidateGlobalPath(std::uint32_t slot) const
 	// 직접 전역이나 이번에 확인한 조상까지 올라간다. 해제된 부모의 슬롯은
 	// 세대가 달라진다. 깊은 트리에서도 호출 스택이나 별도 작업 목록을 쓰지 않는다.
 	std::uint32_t current = slot;
+	std::uint32_t result = _pathRevision;
 	while (current)
 	{
 		const auto& path = _globalPaths[current - 1];
-		if (path.verified == _pathRevision) break;
+		if (path.checked == _pathRevision) break;
+		if (path.checked == _brokenPathRevision)
+		{
+			result = _brokenPathRevision;
+			break;
+		}
 		if (_verifiedAncestor)
 		{
 			ExtendVerifiedPath();
-			if (path.verified == _pathRevision) break;
+			if (path.checked == _pathRevision) break;
+		}
+		if (path.parent && _globalPaths[path.parent - 1].generation != path.parentGeneration)
+		{
+			// 재사용된 부모 슬롯은 건드리지 않고 끊어진 링크를 가진 자식까지만 표시한다.
+			result = _brokenPathRevision;
+			path.checked = result;
+			break;
 		}
 		current = path.parent;
-		if (current && _globalPaths[current - 1].generation != path.parentGeneration) return false;
 	}
-	// 같은 조상을 공유하는 다른 후보가 다시 긴 경로를 따라가지 않게 한다.
+	// 성공과 실패 모두 같은 조상을 공유하는 다른 후보가 재사용한다.
 	while (slot != current)
 	{
 		const auto& path = _globalPaths[slot - 1];
-		path.verified = _pathRevision;
+		path.checked = result;
 		slot = path.parent;
 	}
-	return true;
+	return result == _pathRevision;
 }
 
 // 구조체를 통째로 대입하면 필드 쓰기 명령은 복사본이 전역에 연결되기 전에 끝난다.
@@ -1472,7 +1500,7 @@ void CNeoVM::LinkGlobalChild(CycleAllocBase& parent, CycleChild target, unsigned
 	auto& source = _globalPaths[path.parent - 1];
 	source.wasParent = 1;
 	path.parentGeneration = source.generation;
-	path.verified = _pathRevision;
+	ConfirmGlobalPath(path);
 	target.flags->_globalParentField = field;
 }
 
@@ -1490,18 +1518,19 @@ void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
 	{
 		_verifiedAncestor = 0;
 		const auto previousRevision = _pathRevision;
-		if (++_pathRevision > (UINT32_MAX >> 1))
+		if (++_pathRevision == GlobalPath::Broken)
 		{
-			for (auto& entry : _globalPaths) entry.verified = 0;
+			for (auto& entry : _globalPaths)
+				if (entry.checked < GlobalPath::Broken) entry.checked = 0;
 			_pathRevision = 1;
 		}
 		else if (path.parent)
 		{
 			// 기록한 경로에는 순환이 없으므로 자식을 떼어도 부모의 경로는 유효하다.
 			auto& parent = _globalPaths[path.parent - 1];
-			if (parent.verified == previousRevision)
+			if (parent.checked == previousRevision)
 			{
-				parent.verified = _pathRevision;
+				parent.checked = _pathRevision;
 				_verifiedAncestor = path.parent;
 			}
 		}
@@ -1509,7 +1538,7 @@ void CNeoVM::ForgetGlobalPath(CycleAllocBase& object)
 	// 검사 결과를 유지한 경우에도 재사용할 슬롯의 부모 이력은 반드시 지운다.
 	path.wasParent = 0;
 	path.parentGeneration = 0;
-	path.verified = 0;
+	path.checked = 0;
 	// 세대가 한 바퀴 돈 슬롯은 다시 배정하지 않는다.
 	if (++path.generation)
 	{

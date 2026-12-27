@@ -470,9 +470,10 @@ This includes iteration, `try_get` and host reads of stored children.
 Each cycle-capable object has a 32-bit slot number, initially zero.
 The VM allocates a table entry only when it learns a path. Each entry
 uses four 32-bit words for its generation, parent slot, parent generation
-and last successful check. One bit of the last word records whether the
-slot has ever been a parent in its current generation. A direct global at
-the root has no parent.
+and last path check. The last word holds a 30-bit revision, one bit
+distinguishing a broken path from a verified path and one bit recording
+whether the slot has ever been a parent in its current generation.
+A direct global at the root has no parent.
 The table stores no object pointers or counted references. If allocation
 fails, the collector can still traverse the object normally.
 
@@ -480,13 +481,12 @@ Removing an observed link retires the child's slot before releasing the
 reference. Losing the last direct global owner retires its slot as well.
 A reused slot has a new generation, so a descendant cannot follow a stale
 link to a different object. A slot whose generation wraps stays retired.
-Retiring a slot advances the check revision only if it has served as a
+Retiring a slot advances the success revision only if it has served as a
 parent and either represents a direct global or still matches its recorded
 parent's generation. A generation mismatch means an earlier retirement
 already broke every recorded path through this slot. Retiring it still
 clears the parent flag and advances the slot generation, even when the
-check revision stays the same. When the check revision wraps, the VM
-clears cached results and preserves the links.
+success revision stays the same.
 
 Reads only link children without a valid path. A write to a fixed record
 field can move a link to another field of the same parent. The VM checks
@@ -513,8 +513,20 @@ more parent links from that slot, checking generations as it goes.
 This lets it catch up with a lookup that starts several levels higher
 on the same chain. The lookup has no depth limit. It checks each
 unverified link until it reaches a known ancestor, a direct global or
-a broken link, and caches only successful paths. The next revision
-replaces or clears the saved slot.
+a broken link. The next success revision replaces or clears the saved slot.
+
+A failed lookup marks each visited slot up to and including the child
+whose parent generation no longer matches. It leaves the parent slot alone
+because that slot may already belong to a different object. Other lookups
+can stop at any marked ancestor. The VM keeps the links so that restoring
+one parent can restore the paths of its descendants.
+
+The VM tracks a separate failure revision. When an object with a current
+failure gains a direct global owner or a verified parent, the VM advances
+the failure revision if the object has served as a parent. This invalidates
+cached failures across the VM while preserving successful checks. When
+either revision wraps, the VM clears only the corresponding results and
+keeps the links.
 
 Each reserved entry costs 16 bytes and contributes to `scratchBytes`.
 Ordinary collections retain the table for reuse. Forced trimming releases

@@ -329,9 +329,23 @@ the collector can still skip the units. A write drops the recorded link
 only for the child that lost its reference through that parent. Dropping
 the last direct global reference also breaks paths through that object.
 Neither operation walks the subtree. A subsequent check follows the
-recorded parents up to a global or a broken link. Successful checks can
-reuse the result for a shared ancestor. Removing a leaf that has never
-served as a recorded parent keeps every other cached check valid.
+recorded parents up to a global or a broken link. Checks that share an
+ancestor can reuse either outcome. Removing a leaf that has never served
+as a recorded parent keeps every other cached check valid.
+
+For example, after a script walks a chain in `queue`, it can prepend a
+node with `queue = [Node(5, queue)]`. The old head loses its direct global
+owner before the VM observes the new link to it. During frame collection,
+the first check that encounters the break records it along the path.
+Subsequent checks stop at the recorded failure. Checking the whole chain
+then takes linear work while the paths stay unchanged. The same rule
+applies when the script moves the chain to a local and walks it there.
+
+A broken path means the collector must still consider the object for
+cycle detection. It does not prove that the object is unreachable.
+When a read reconnects a parent or the parent becomes a direct global,
+the VM discards any cached failures that could hide the restored path.
+It can reuse the existing links below that parent.
 
 Consider a chain of nodes below a global. Each node has a list of effects
 and each effect has children. After a read of those children, replacing
