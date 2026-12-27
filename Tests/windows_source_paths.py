@@ -8,7 +8,7 @@ import sys
 import tempfile
 
 from debug_adapter_regression import Session, initialize
-from lsp_editor_regression import at, open_source, request
+from lsp_editor_regression import at, change_source, open_source, request
 
 
 def check_debugger(exe, root, entry, library, options, launch):
@@ -62,6 +62,63 @@ def check_editor(exe, root, entry, library, options):
         client.close()
 
 
+def check_module_diagnostics(exe, root, options):
+    module = root / "m.nc"
+    broken = "public int Read(){return missing;}"
+    module.write_text(broken, encoding="utf-8")
+    entry = (root / "main.nc").as_uri()
+    disk = module.as_uri().replace(module.drive, module.drive.upper(), 1)
+    # 편집기는 드라이브의 콜론을 인코딩하지만 서버가 만든 파일 URI에는 콜론이 그대로 있다.
+    opened = module.as_uri().replace(module.drive, module.drive[0].lower() + "%3A", 1)
+    client = Session(exe, "--lsp", root, options)
+
+    def check_update(version, error=True):
+        # 두 파일의 진단이 모두 나온 뒤 요청 응답까지 읽어 뒤늦은 빈 목록도 검사한다.
+        start = len(client.history)
+        seen = set()
+        while len(seen) < 2:
+            message = client.wait(lambda msg: msg.get("method") == "textDocument/publishDiagnostics")
+            seen.add("entry" if message["params"]["uri"] == entry else "module")
+        request(client, "textDocument/documentSymbol", {"textDocument": {"uri": entry}})
+        updates = [msg["params"] for msg in client.history[start:]
+                   if msg.get("method") == "textDocument/publishDiagnostics" and msg["params"]["uri"] != entry]
+        assert len(updates) == 1, updates
+        update = updates[0]
+        if version is not None:
+            assert update["uri"] == opened, update
+        elif "--preserve-path-case" in options:
+            assert update["uri"] == disk, update
+        else:
+            assert update["uri"].lower() == disk.lower(), update
+        assert update.get("version") == version, update
+        errors = update["diagnostics"]
+        if error:
+            assert len(errors) == 1 and "unknown variable 'missing'" in errors[0]["message"], update
+        else:
+            assert not errors, update
+
+    try:
+        request(client, "initialize", {})
+        open_source(client, entry, "import m;")
+        check_update(None)
+        for fix_in_editor in (False, True):
+            open_source(client, opened, broken)
+            check_update(1)
+            if fix_in_editor:
+                change_source(client, opened, "public int Read(){return 1;}")
+                check_update(2, error=False)
+            client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose",
+                        "params": {"textDocument": {"uri": opened}}})
+            check_update(None)
+        change_source(client, entry, "int ok=1;")
+        check_update(None, error=False)
+        request(client, "shutdown", {})
+        client.raw({"jsonrpc": "2.0", "method": "exit"})
+        client.exit_cleanly()
+    finally:
+        client.close()
+
+
 def check_paths(exe, root, library):
     (library / "util.nc").write_text("import deep;\npublic int Get(){\n return deep.Value();\n}", encoding="utf-8")
     (library / "deep.nc").write_text("public int Value(){\n return 7;\n}", encoding="utf-8")
@@ -86,6 +143,8 @@ def check_paths(exe, root, library):
 def main(exe):
     with tempfile.TemporaryDirectory(prefix="neocore-subst-") as directory:
         root = Path(directory)
+        check_module_diagnostics(exe, root, [])
+        check_module_diagnostics(exe, root, ["--preserve-path-case"])
         project = root / "Project"
         project.mkdir()
         # 기존 드라이브를 건드리지 않고 이 검사에서 만든 연결만 해제한다.

@@ -295,6 +295,15 @@ one pending check, due 120 ms after its last change. Further edits replace
 that check. Closing a document cancels its check and restores the disk version
 for importers.
 
+The server groups diagnostics from all open roots by normalized source path.
+For example, `file:///e:/src/m.nc` and `file:///e%3A/src/m.nc` identify the
+same module on Windows. When the module is open, the server publishes the
+combined diagnostics using the editor's exact URI and document version.
+Closing it restores the file URI without a version if an importer still
+reports errors. Changing the URI spelling alone cannot clear an error.
+The same [path case rules](StaticTyping.md#script-modules) apply to imports
+and diagnostics, including `--preserve-path-case`.
+
 The server waits for input or the earliest pending check. With no pending
 checks it waits indefinitely for input. A new edit moves the affected
 document to the back of the queue, so the next deadline is available without

@@ -1351,7 +1351,8 @@ class NeoLspSession
         return NeoCore::NormalizeSourcePath(std::move(path), lowercasePaths);
     }
 public:
-    std::map<std::string, NeoCore::StaticEditorDocument> documents;
+    using Documents = std::map<std::string, NeoCore::StaticEditorDocument>;
+    Documents documents;
     std::map<std::string, std::set<std::string>> dependencies;
     struct PreparedModules
     {
@@ -1373,6 +1374,7 @@ public:
     enum class Phase { BeforeInitialize, Running, Shutdown };
     Phase phase = Phase::BeforeInitialize;
     int exitCode = 0;
+    // 검사한 루트는 문서 URI로, 진단 대상은 모듈을 읽을 때와 같은 정규화 경로로 구분한다.
     std::map<std::string, std::map<std::string, std::vector<std::string>>> diagnosticsByRoot;
     std::map<std::string, NeoCore::ModuleEnumHints> enumHintsByRoot;
     std::unique_ptr<ConsoleHost> host;
@@ -1416,8 +1418,18 @@ public:
         return enumHintsByRoot.at(uri);
     }
 
-    void PublishDiagnosticTarget(const std::string& target)
+    Documents::const_iterator FindDocumentByPath(const std::string& path) const
     {
+        for (auto it = documents.begin(); it != documents.end(); ++it)
+            if (SourcePath(UriPath(it->first)) == path) return it;
+        return documents.end();
+    }
+
+    void PublishDiagnosticTarget(const std::string& path)
+    {
+        // 드라이브의 콜론을 %3A로 쓴 URI도 같은 파일이다. 게시할 때 열린 문서의 URI와 버전을 고른다.
+        const auto current = FindDocumentByPath(path);
+        const auto target = current == documents.end() ? PathUri(path) : current->first;
         // 여러 열린 파일이 같은 모듈을 가져와도 한 파일의 성공이 다른 진단을 지우지 않는다.
         // 같은 모듈을 검사하던 다른 문서의 예전 오류에 새 버전 번호를 붙이지 않는다.
         // 해당 문서의 검사가 끝나면 이전 대상도 다시 게시한다.
@@ -1425,7 +1437,7 @@ public:
         std::set<std::string> diagnostics;
         for (const auto& root : diagnosticsByRoot)
         {
-            const auto found = root.second.find(target);
+            const auto found = root.second.find(path);
             if (found == root.second.end()) continue;
             if (deferred.count(root.first)) return;
             diagnostics.insert(found->second.begin(),found->second.end());
@@ -1436,7 +1448,6 @@ public:
             if (!values.empty()) values += ",";
             values += diagnostic;
         }
-        const auto current = documents.find(target);
         const auto version = current == documents.end() ? "" : ",\"version\":" + std::to_string(current->second.Version());
         DapSendMessage("{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\",\"params\":{\"uri\":\"" +
             JsonEscape(target) + "\"" + version + ",\"diagnostics\":[" + values + "]}}");
@@ -1590,15 +1601,13 @@ public:
         const std::string* source = &documents.at(uri).Text();
         if (!location.sourceName.empty())
         {
-            source = nullptr;
-            for (const auto& document : documents)
-                if (SourcePath(UriPath(document.first)) == location.sourceName)
-                {
-                    target = document.first;
-                    source = &document.second.Text();
-                    break;
-                }
-            if (!source)
+            const auto document = FindDocumentByPath(location.sourceName);
+            if (document != documents.end())
+            {
+                target = document->first;
+                source = &document->second.Text();
+            }
+            else
             {
                 if (!ReadSource(location.sourceName, disk)) return "null";
                 target = PathUri(location.sourceName);
@@ -1637,7 +1646,7 @@ public:
                 }
             }
         }
-        std::set<std::string> affected{uri};
+        std::set<std::string> affected{path};
         for (const auto& previous : diagnosticsByRoot[uri]) affected.insert(previous.first);
         diagnosticsByRoot[uri].clear();
         if (!error.ok())
@@ -1649,20 +1658,19 @@ public:
             }
             for (const auto& diagnostic:error.diagnostics)
             {
-            std::string target = PathUri(diagnostic.sourceName.empty() ? path : diagnostic.sourceName);
-            std::string source;
-            for (const auto& document : documents)
-                if (SourcePath(UriPath(document.first)) == diagnostic.sourceName) { target = document.first; source = document.second.Text(); break; }
-            if (source.empty()) ReadSource(diagnostic.sourceName, source);
-            if (diagnostic.sourceName == path) target = uri;
-            affected.insert(target);
-            const int line = std::max(0, diagnostic.line - 1);
-            const int character = Utf16Column(source, diagnostic.line, diagnostic.column);
-            std::ostringstream message;
-            message << "{\"severity\":1,\"source\":\"NeoCore\",\"message\":\"" << JsonEscape(diagnostic.message)
-                << "\",\"range\":{\"start\":{\"line\":" << line << ",\"character\":" << character
-                << "},\"end\":{\"line\":" << line << ",\"character\":" << character << "}}}";
-            diagnosticsByRoot[uri][target].push_back(message.str());
+                const auto target = diagnostic.sourceName.empty() ? path : SourcePath(diagnostic.sourceName);
+                const auto document = FindDocumentByPath(target);
+                std::string disk;
+                if (document == documents.end()) ReadSource(target, disk);
+                const auto& source = document == documents.end() ? disk : document->second.Text();
+                affected.insert(target);
+                const int line = std::max(0, diagnostic.line - 1);
+                const int character = Utf16Column(source, diagnostic.line, diagnostic.column);
+                std::ostringstream message;
+                message << "{\"severity\":1,\"source\":\"NeoCore\",\"message\":\"" << JsonEscape(diagnostic.message)
+                    << "\",\"range\":{\"start\":{\"line\":" << line << ",\"character\":" << character
+                    << "},\"end\":{\"line\":" << line << ",\"character\":" << character << "}}}";
+                diagnosticsByRoot[uri][target].push_back(message.str());
             }
         }
         for (const std::string& target : affected) PublishDiagnosticTarget(target);
