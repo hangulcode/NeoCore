@@ -260,6 +260,16 @@ Set a finite hold time to resume ordinary page returns. Both
 `CollectGarbage(true)` and [emergency collection](#emergency-collection)
 can still return empty pages, regardless of the hold time.
 
+Each pool keeps a table of pointers to page headers. When the table fills,
+the pool doubles its capacity up to the slot or container limit. Only the
+pointer table grows in advance. The pool allocates page data on demand.
+Growing the table leaves existing objects and page headers in place.
+
+Trimming releases empty page data and keeps the headers and table capacity
+for reuse. A pool that reaches the same page count again can reuse those
+slots without growing the table. The retained headers and pointer table
+are excluded from both `poolBytes` and `lastTrimmedBytes`.
+
 Ordinary collection leaves execution stacks available for reuse. Forced
 collection returns empty execution context pages and releases the stack
 buffers of idle contexts on partially occupied pages. It never trims the

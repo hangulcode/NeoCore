@@ -1,5 +1,6 @@
 ﻿#pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -59,11 +60,33 @@ typedef std::chrono::steady_clock NeoPoolClock;
 // 재구성할 필요가 없고, 그래서 회수가 O(1) 이 된다.
 // ---------------------------------------------------------------------------
 
+// 두 풀 모두 새 헤더를 추가하기 전에 포인터 표 한 칸을 보장한다.
+// 슬롯 번호는 0부터 시작하므로 UINT32_MAX까지 쓸 수 있다.
+inline size_t PageSlotCapacityForAppend(size_t count, size_t capacity, size_t maxSize)
+{
+	const std::uint64_t limit = (std::min<std::uint64_t>)(maxSize, std::uint64_t(UINT32_MAX) + 1);
+	if (count >= limit) throw std::bad_alloc();
+	if (count < capacity) return capacity;
+
+	// 32비트 환경에서도 두 배로 늘리는 도중에 넘치지 않게 한다.
+	const std::uint64_t next = count ? std::uint64_t(count) * 2 : 1;
+	return static_cast<size_t>((std::min)(next, limit));
+}
+
+template<class Page>
+void ReservePageSlot(std::vector<Page*>& slots)
+{
+	const size_t capacity = PageSlotCapacityForAppend(slots.size(), slots.capacity(), slots.max_size());
+	if (capacity > slots.capacity()) slots.reserve(capacity);
+}
+
 // 성능 최적화를 위해서 생성자/소멸자 지원하지 않음.
 // 생성자 소멸자 처리가 필요한 풀은 CNVMInstPool 을 사용하면 됨.
 template <typename T, int iBlkSize = 128>
 class CNVMAllocPool
 {
+	friend struct CollectionTestAccess;
+
 	struct STNode
 	{
 		u32 dwpFlag;            // 사용 중일 때 = 소속 페이지 슬롯 번호
@@ -217,7 +240,7 @@ class CNVMAllocPool
 		{
 			// m_sPageSlots가 먼저 용량을 확보하게 한다. 이 단계가 던지면 아직
 			// deque 헤더도 늘지 않았고 data가 자동 해제된다.
-			m_sPageSlots.reserve(m_sPageSlots.size() + 1);
+			ReservePageSlot(m_sPageSlots);
 			// deque 는 push_back 으로 기존 원소의 주소를 무효화하지 않는다.
 			m_sPages.push_back(STPool());
 			page = &m_sPages.back();
@@ -346,6 +369,8 @@ public:
 template <typename T, int iBlkSize = 128>
 class CNVMInstPool
 {
+	friend struct CollectionTestAccess;
+
 	struct STNode
 	{
 		u32 dwpFlag;            // 사용 중일 때 = 소속 페이지 슬롯 번호
@@ -527,7 +552,7 @@ class CNVMInstPool
 		{
 			// reserve가 실패하면 data 가드가 완성된 T와 raw 배열을 함께 정리한다.
 			// 이후 push_back은 포인터 한 개의 no-throw 삽입이다.
-			m_sPageSlots.reserve(m_sPageSlots.size() + 1);
+			ReservePageSlot(m_sPageSlots);
 			m_sPages.push_back(STPool());
 			page = &m_sPages.back();
 			page->slot = (u32)m_sPageSlots.size();

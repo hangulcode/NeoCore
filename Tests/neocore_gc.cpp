@@ -23,6 +23,11 @@ namespace NeoScript {
 // 테스트만 수집의 특정 중단 지점을 선택한다. VM에 예산을 설정하거나 자동 조절 상태를 바꾸지 않는다.
 struct CollectionTestAccess
 {
+    template<class Pool>
+    static size_t PageCapacity(const Pool& pool) { return pool.m_sPageSlots.capacity(); }
+    template<class Pool>
+    static bool PageCountIs(const Pool& pool, size_t count)
+    { return pool.m_sPages.size() == count && pool.m_sPageSlots.size() == count; }
     static const std::vector<StringInfo*>& InternSlots(const CNeoVM& vm) { return vm.m_sStringIntern; }
     static std::uint32_t PathRevision(const CNeoVM& vm) { return vm._pathRevision; }
     // 조회 자체가 검사 결과를 바꾸므로, 멀리 있는 조상을 다시 검사했는지는 표에서 직접 확인한다.
@@ -2547,6 +2552,67 @@ export int Make() {
     }
 }
 
+// 한 페이지에 노드 하나만 두고 실제 확장과 회수한 슬롯의 재사용을 구별한다.
+template<class Pool>
+void CheckPageSlotGrowth()
+{
+    Pool pool;
+    int* items[257];
+    const int count = sizeof(items) / sizeof(items[0]);
+    for (int pass = 0; pass < 2; ++pass) {
+        for (int i = 0; i < count; ++i) {
+            const size_t before = CollectionTestAccess::PageCapacity(pool);
+            items[i] = pool.Receive();
+            *items[i] = i;
+            const size_t after = CollectionTestAccess::PageCapacity(pool);
+            if (!pass && before == static_cast<size_t>(i))
+                Check(after >= (before ? before * 2 : 1), "grow the full page table geometrically");
+            else
+                Check(after == before, "keep spare and recycled page slots");
+        }
+        Check(CollectionTestAccess::PageCountIs(pool, count), "one header per slot across trims");
+        for (int i = count - 1; i >= 0; --i) {
+            Check(*items[i] == i, "existing page survives slot table growth");
+            pool.Confer(items[i]);
+        }
+        int budget = count;
+        pool.Collect(NeoPoolClock::time_point(), 0, budget);
+        Check(!budget && !pool.ReservedBytes(), "return all page payloads");
+    }
+}
+
+void PageSlotGrowth()
+{
+    Check(PageSlotCapacityForAppend(8, 8, 13) == 13, "cap growth at the vector limit");
+    bool full = false;
+    try { PageSlotCapacityForAppend(13, 13, 13); }
+    catch (const std::bad_alloc&) { full = true; }
+    Check(full, "fail before exceeding the vector limit");
+#if SIZE_MAX > UINT32_MAX
+    const size_t slots = size_t(UINT32_MAX) + 1;
+    Check(PageSlotCapacityForAppend(slots - 1, slots - 1, SIZE_MAX) == slots,
+        "the last 32-bit slot is usable");
+    full = false;
+    try { PageSlotCapacityForAppend(slots, slots + 1, SIZE_MAX); }
+    catch (const std::bad_alloc&) { full = true; }
+    Check(full, "extra capacity cannot wrap the slot number");
+#endif
+    CheckPageSlotGrowth<CNVMAllocPool<int, 1>>();
+    CheckPageSlotGrowth<CNVMInstPool<int, 1>>();
+
+    // 원시 풀은 데이터에 malloc을 쓰므로 첫 new가 포인터 표를 확장한다.
+    CNVMAllocPool<int, 1> pool;
+    bool failed = false;
+    failAfter = 0;
+    try { pool.Receive(); }
+    catch (const std::bad_alloc&) { failed = true; }
+    failAfter = -1;
+    Check(failed && !pool.ReservedBytes() && CollectionTestAccess::PageCountIs(pool, 0),
+        "failed slot allocation publishes no header");
+    pool.Confer(pool.Receive());
+    Check(pool.HasEmptyPages(), "retry after failed slot allocation");
+}
+
 // 실제 대기 없이 두 종류의 풀이 32비트 밀리초 범위를 넘긴 뒤에도 만료 시각을 지키는지 본다.
 template<class Pool>
 void CheckLongPageHold(Pool& pool, std::int64_t holdMs)
@@ -2916,6 +2982,7 @@ int main()
     Slices();
     Scratch();
     UnifiedCollection();
+    PageSlotGrowth();
     EmptyPageHold();
     TypedRecords();
     Cleared();
