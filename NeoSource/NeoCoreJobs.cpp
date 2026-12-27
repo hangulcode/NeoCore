@@ -8,6 +8,7 @@
 #include <climits>
 #include <deque>
 #include <limits>
+#include <list>
 #include <mutex>
 #include <new>
 #include <stdexcept>
@@ -281,6 +282,9 @@ public:
         std::lock_guard<std::mutex> lock(mutex_);
         RequireOpen();
         if (id_ == (std::numeric_limits<std::int64_t>::max)()) throw std::overflow_error("job id exhausted");
+        // 결과를 담을 자리도 지금 잡는다. 워커는 메모리가 없어도 끝난 작업을 전달해야 한다.
+        NeoCoreBackend::EnsureCopyMemory(sizeof(Task) + sizeof(JobResult) + name.size());
+        std::list<JobResult> place(1);
         Task task;
         task.name = std::move(name);
         task.input = std::move(args);
@@ -289,8 +293,9 @@ public:
         task.compact = compact;
         task.setup = setup_;
         queue_.push_back(std::move(task));
+        places_.splice(places_.end(), place);
         try { StartWorkers(self, call); }
-        catch (...) { queue_.pop_back(); throw; }
+        catch (...) { queue_.pop_back(); places_.pop_back(); throw; }
         return id_;
     }
 
@@ -301,6 +306,7 @@ public:
         std::unique_lock<std::mutex> lock(mutex_);
         RequireOpen();
         if (inputs.empty()) return {};
+        NeoCoreBackend::EnsureCopyMemory(inputs.size() * (sizeof(Task) + sizeof(JobResult) + name.size()));
         auto batch = std::make_shared<Batch>(inputs.size(), deadline);
         if (batch->DeadlineReached()) return std::move(batch->results);
         const size_t previous = queue_.size();
@@ -426,7 +432,7 @@ private:
         ++epoch_;
         for (const Task& task : queue_)
         {
-            if (!task.batch) continue;
+            if (!task.batch) { places_.pop_front(); continue; }
             JobResult canceled;
             canceled.error = "job cleared before execution";
             task.batch->Finish(task.index, std::move(canceled));
@@ -467,7 +473,8 @@ private:
         {
             result = JobResult();
             result.id = task.id;
-            result.error = task.name + ": " + message;
+            try { result.error = task.name + ": " + message; }
+            catch (const std::bad_alloc&) { result.error = "out of memory"; } // 짧은 문구는 할당하지 않는다.
             worker.Reset();
         };
         try { Execute(worker, task, result); }
@@ -479,7 +486,13 @@ private:
             if (task.batch->DeadlineReached()) Expire(*task.batch);
             task.batch->Finish(task.index, std::move(result));
         }
-        else if (epoch_ == task.epoch) results_[task.compact].push_back(std::move(result));
+        else if (epoch_ == task.epoch)
+        {
+            auto& ready = results_[task.compact];
+            places_.front() = std::move(result);
+            ready.splice(ready.end(), places_, places_.begin());
+        }
+        else places_.pop_front();
         worker.batch = nullptr;
         --active_;
     }
@@ -536,8 +549,9 @@ private:
 #endif
     mutable std::mutex mutex_;
     std::condition_variable finished_;
-    std::deque<Task> queue_;
-    std::deque<JobResult> results_[2];
+    std::list<Task> queue_;
+    std::list<JobResult> results_[2];
+    std::list<JobResult> places_; // 대기하거나 실행 중인 게시 작업마다 하나씩 있다.
     bool closed_ = false;
     std::deque<Worker> workers_;
     std::vector<size_t> idle_;

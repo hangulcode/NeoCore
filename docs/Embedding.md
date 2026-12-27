@@ -455,8 +455,12 @@ On Windows the VM reports this error while about 4 MB is still available.
 Raising an exception there can need new stack pages, and the process ends if
 Windows cannot provide them. The VM therefore asks Windows how much memory is
 left before it extends script data. This covers the system limit and the
-memory limits of the process's job object. If other code in the process takes
-the remaining memory first, the process can still end.
+memory limits of the job object that the process belongs to directly. The
+process can still end in two cases:
+
+- An outer job object limits the memory, and the process belongs to a job
+  object nested in it. The VM does not see the outer limit.
+- Other code in the process takes the remaining memory first.
 
 ## Compile-time definitions
 

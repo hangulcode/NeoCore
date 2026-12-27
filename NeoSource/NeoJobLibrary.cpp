@@ -188,6 +188,7 @@ bool Run(CNeoVMWorker* w, ValueRef r, short argc)
         auto input = w->GetStack(2);
         if (input.GetType() == VAR_NONE) throw std::runtime_error("job input list must not be null");
         std::vector<std::vector<double>> batch;
+        EnsureMemoryHeadroom(sizeof(std::vector<double>) * static_cast<size_t>(input->_lst->GetCount()));
         batch.reserve(input->_lst->GetCount());
         for (int i = 0; i < input->_lst->GetCount(); ++i)
             batch.push_back(CopyInput(input->_lst->GetValue(i)));

@@ -57,9 +57,17 @@ export string Workers() {
     team.close();
     return "out of memory";
 }
-export void Flood() {
-    array<float> large = array<float>(1000);
-    for (int n in 0,10000000) pool.post("Quick", large);
+void Fill(int count) {
+    array<float> input = array<float>(count);
+    for (int n in 0,10000000) pool.post("Quick", input);
+}
+export void Flood() { Fill(1000); }
+export void FloodOne() { Fill(1); }
+export void FloodEmpty() { Fill(0); }
+export void FloodBatch() {
+    list<array<float>> inputs = [];
+    for (int n in 0,1000000) inputs.append(a);
+    pool.run("Quick", inputs);
 }
 export bool Recover() {
     pool.clear();
@@ -120,7 +128,7 @@ bool Check(const char* kind, const char* entry)
     if (!result.ok()) { std::fprintf(stderr, "%s\n", result.error.message.c_str()); return false; }
     result = program->Call(entry);
     // 받지 않은 작업이 쌓이면 게시하던 스크립트가, 나머지는 작업 결과가 오류를 받는다.
-    if (!std::strcmp(entry, "Flood"))
+    if (!std::strncmp(entry, "Flood", 5))
     {
         if (result.ok() || result.error.message.find("out of memory") != 0) return false;
     }

@@ -159,7 +159,8 @@ if(NEOCORE_BUILD_TESTS)
         add_executable(neocore_oom Tests/neocore_oom.cpp)
         target_link_libraries(neocore_oom PRIVATE NeoCore::Runtime)
         # 실패하면 프로세스가 끝나므로 경우마다 따로 실행한다.
-        set(oom_cases fits_main result_Batch result_Posted result_Flood)
+        set(oom_cases fits_main result_Batch result_Posted
+            result_Flood result_FloodOne result_FloodEmpty result_FloodBatch)
         foreach(kind list array string append map)
             list(APPEND oom_cases ${kind}_Batch ${kind}_Posted ${kind}_Workers ${kind}_main)
         endforeach()

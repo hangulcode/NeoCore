@@ -3,12 +3,34 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
+#include <new>
 #include <set>
 #include <stdexcept>
 #include <thread>
+
+// 현재 스레드에서 지정한 순번의 할당 하나만 실패시킨다.
+static thread_local int failAfter = -1;
+void* operator new(std::size_t bytes)
+{
+    if (failAfter == 0) { failAfter = -1; throw std::bad_alloc(); }
+    if (failAfter > 0) --failAfter;
+    if (void* p = std::malloc(bytes ? bytes : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new(std::size_t bytes, const std::nothrow_t&) noexcept
+{
+    try { return ::operator new(bytes); }
+    catch (...) { return nullptr; }
+}
+void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete(void* p) noexcept { std::free(p); }
+#if defined(__cpp_sized_deallocation)
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+#endif
 
 namespace
 {
@@ -825,6 +847,61 @@ export void Read(array<float> a, array<float> f, array<int> i) {
     verify(7, nullptr);
 }
 
+// 워커의 어느 할당이 실패해도 게시한 작업마다 결과나 오류가 하나씩 도착하고 풀을 닫을 수 있어야 한다.
+void TestFailedAllocation()
+{
+#if !defined(_ITERATOR_DEBUG_LEVEL) || _ITERATOR_DEBUG_LEVEL == 0 // 검사용 반복자는 noexcept 이동에서도 할당한다.
+    auto executor = std::make_shared<DeferredExecutor>();
+    CompileOptions options;
+    options.jobExecutor = executor;
+    options.moduleLoader = [](const std::string& name, const std::string&, ModuleSource& out, Error&) {
+        out.sourceName = name;
+        out.source = "export void LongWorkerExportName(array<float> a, array<float> f, array<int> i) { i.resize(1); i[0] = 42; }";
+        return name == "worker";
+    };
+    Error error;
+    std::vector<std::uint8_t> image;
+    const bool compiled = Program::CompileImage(R"(
+import jobs;
+JobPool p = jobs.open("worker", 1);
+array<float> a = array<float>(1);
+array<float> f = array<float>(1);
+array<int> i = array<int>(1);
+array<int> info = array<int>(3);
+export void Start() { for (int n in 0,2) p.post("LongWorkerExportName", a); }
+export int Finish() {
+    int count = 0;
+    while (p.take(f, i, info) > 0) {
+        if (info[0] == 1 && i[0] != 42) return -1;
+        if (info[0] == 0 && p.error() == "") return -2;
+        count += 1;
+    }
+    if (p.pending() != 0) return -3;
+    p.close();
+    return count;
+}
+)", image, error, "failed_allocation.nc", false, options);
+    Check(compiled, "failed allocation compile: " + error.message);
+    for (int position = 0, reached = 1; reached; ++position)
+    {
+        auto main = Program::LoadImage(image, error, options);
+        Check(main && main->Call("Start").ok() && executor->tasks.size() == 1, "failed allocation start");
+        const auto task = std::move(executor->tasks.front());
+        executor->tasks.clear();
+        bool escaped = false;
+        failAfter = position;
+        try { task(); }
+        catch (...) { escaped = true; }
+        reached = failAfter < 0;
+        failAfter = -1;
+        const auto place = " at allocation " + std::to_string(position);
+        Check(!escaped, "exception left the worker" + place);
+        const auto finished = main->Call("Finish");
+        Check(finished.ok() && finished.value.asInt() == 2, "lost job result" + place);
+    }
+#endif
+}
+
 void Test()
 {
     Error error;
@@ -917,7 +994,7 @@ export void Work(array<float> a, array<float> f, array<int> i) {
 }
 int main()
 {
-    try { TestLateWorkerLambda(); TestImageJobDefinitions(); TestWorkerTable(); TestWorkerCollection(); Test(); }
+    try { TestLateWorkerLambda(); TestImageJobDefinitions(); TestWorkerTable(); TestWorkerCollection(); TestFailedAllocation(); Test(); }
     catch (const std::exception& e) { std::fprintf(stderr, "%s\n", e.what()); return 1; }
     std::puts("parallel jobs passed");
     return 0;
