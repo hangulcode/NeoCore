@@ -878,6 +878,21 @@ def check_editor_api(client, root):
     assert query(prefix + "r.Make(q.Label()).") == {"text": "string text"}
 
 
+def check_module_visibility(client, root):
+    (root / "choices.nc").write_text(
+        "public int Pick(int a){return a*2;}public struct Row{int n;};public int quality=0;"
+        "bool ready=true;int first=ready ? Pick(1) : 0;Row row=ready ? Row(1) : Row(2);"
+        "if(ready)quality=1;else quality=2;", encoding="utf-8")
+    uri = (root / "choose.nc").as_uri()
+    source = "import choices as c; c.Row r=c.Row(c.Pick(c.quality));"
+    open_source(client, uri, source)
+    result = client.wait(lambda m: m.get("method") == "textDocument/publishDiagnostics" and m["params"]["uri"] == uri)
+    assert not result["params"]["diagnostics"], result
+    items = after(client, uri, "completion", source, "c.")["items"]
+    assert {item["label"] for item in items} == {"Pick", "Row", "quality"}, items
+    client.raw({"jsonrpc": "2.0", "method": "textDocument/didClose", "params": {"textDocument": {"uri": uri}}})
+
+
 def check_indirect_types(client, root):
     leaf = root / "stats.nc"
     original = "public struct Stats{int hp;}; public int PrivateToHero(){return 7;}"
@@ -1218,6 +1233,7 @@ def main(exe):
             check_diagnostic_queue(client, root)
             check_watched_imports(client, root)
             check_editor_api(client, root)
+            check_module_visibility(client, root)
             check_indirect_types(client, root)
             check_incremental(client, root)
             check_scopes(client, (root / "scopes.nc").as_uri())

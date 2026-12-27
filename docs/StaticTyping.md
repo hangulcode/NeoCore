@@ -1785,8 +1785,12 @@ scope of the debugger and language server.
 `CompileOptions.moduleLoader`. A dependency initializes at its first import site,
 after preceding importer statements and before following ones. Repeated imports
 share the same module state within an instance. Only `public` members are visible
-across modules, including `public struct` and `public enum` types. Use
-`alias.Type` in every type position, including local, parameter and return types,
+across modules, including `public struct` and `public enum` types. Visibility is
+set by the file-scope declaration. Calls, constructor expressions and assignments
+during module initialization leave it unchanged. A local declared in a branch
+belongs to that branch even when the body has no braces.
+
+Use `alias.Type` in every type position, including local, parameter and return types,
 generic arguments such as `list<alias.Type>` and `map<string, alias.Type>`, function
 types and constructor calls. All importers share one type identity. `export struct`
 and `const struct` are rejected. A private struct may still appear in a public

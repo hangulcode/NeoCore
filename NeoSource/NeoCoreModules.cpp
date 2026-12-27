@@ -369,8 +369,19 @@ static bool SkipType(const ModuleTokens& tokens, std::size_t& index, unsigned de
         }
         if (!At(tokens, index++, ">")) return false;
     }
+    // 잘못 쓴 타입 뒤의 '?'도 넘겨서 파서가 선언 위치에 오류를 보고하게 한다.
     if (At(tokens, index, "?")) ++index;
     return true;
+}
+
+static bool FindDeclarationName(const ModuleTokens& tokens, std::size_t& name, bool hasModifier)
+{
+    // 한 문장짜리 else 본문의 호출·대입을 타입과 이름으로 읽지 않는다.
+    if (At(tokens, name, "else") || At(tokens, name, "return")) return false;
+    if (!SkipType(tokens, name) || name >= tokens.size() || !tokens[name].identifier) return false;
+    // 수식어가 없으면 문장 첫머리의 'ready ? Pick('도 조건식이다.
+    if (!hasModifier && tokens[name - 1].Is("?")) return false;
+    return At(tokens, name + 1, "(") || At(tokens, name + 1, "=") || At(tokens, name + 1, ";");
 }
 
 static void TokenizeUnit(Unit& unit, ModuleSymbols& symbols)
@@ -416,9 +427,10 @@ static void Analyze(Unit& unit, bool collectPublic)
                 }
                 if (tokens[i].Is("}") || tokens[i].Is(")") || tokens[i].Is("]")) continue;
             }
+            const bool statementStart = resumed || !i || tokens[i - 1].Is(";") || tokens[i - 1].Is("}");
             if (tokens[i].Is("import"))
             {
-                if (!resumed && i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
+                if (!statementStart)
                     Fail(unit.input.sourceName, tokens[i], "import is only allowed at file scope");
                 Import import;
                 import.first = i;
@@ -464,7 +476,8 @@ static void Analyze(Unit& unit, bool collectPublic)
                 if (isExport) exports.push_back(name);
                 ++name;
             }
-            if (!resumed && (publicSymbol || exported || constant) && i && !tokens[i - 1].Is(";") && !tokens[i - 1].Is("}"))
+            const bool hasModifier = name != i;
+            if (hasModifier && !statementStart)
                 Fail(unit.input.sourceName, tokens[i], "public, export and const are only allowed at file scope");
             const std::size_t typeBegin = name;
             if (exported && constant) Fail(unit.input.sourceName, tokens[i], "export const is not supported");
@@ -508,8 +521,7 @@ static void Analyze(Unit& unit, bool collectPublic)
                 // 수식어 뒤의 struct 토큰을 다시 선언 시작으로 보지 않도록 건너뛴다. 가시성이 덮어써지지 않는다.
                 i = name;
             }
-            else if (SkipType(tokens, name) && name < tokens.size() && tokens[name].identifier &&
-                (At(tokens, name + 1, "(") || At(tokens, name + 1, "=") || At(tokens, name + 1, ";")))
+            else if (statementStart && FindDeclarationName(tokens, name, hasModifier))
             {
                 if (collectPublic && publicSymbol)
                     unit.publicDeclarations.emplace_back(typeBegin, name);

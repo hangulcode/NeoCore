@@ -363,6 +363,20 @@ The compiler rejects import cycles and untyped source. A host module loader supp
 canonical source names and contents. Diagnostics and debugger locations retain
 the original module.
 
+For example, `choices.nc` can use its own public names during initialization.
+
+```nc
+public int Pick(int n) { return n * 2; }
+public int quality = 0;
+bool ready = true;
+int first = ready ? Pick(1) : 0;
+if (ready) quality = first;
+else quality = 1;
+```
+
+After `import choices;`, `choices.Pick(3)` returns 6 and `choices.quality` is 2.
+The variables `first` and `ready` stay private.
+
 Debug information records a source file and a line within that file for each
 instruction, so a program compiled with debug information can be of any total
 size. Line numbers are kept for lines 1 to 65,534 of each source file. Code

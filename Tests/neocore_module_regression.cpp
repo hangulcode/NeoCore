@@ -73,6 +73,19 @@ void CheckExecution(bool debug)
     ExpectInt(modules, "int __ncmodule_1_secret=50;import calc;export int Probe(){return calc.Add(4)+__ncmodule_1_secret;}",
         59, "generated identifier collision avoided", debug);
 
+    modules["choices"] = "public int Pick(int a){return a*2;}public struct Row{int n;};"
+        "bool ready=true;int first=ready ? Pick(1) : 0;Row row=ready ? Row(1) : Row(2);"
+        "public int Total(){return first+row.n;}";
+    ExpectInt(modules, "import choices as c;export int Probe(){c.Row r=c.Row(c.Pick(3));return c.Total()*10+r.n;}",
+        36, "conditional initializers preserve public functions and struct types", debug);
+    modules["choices"] = "public int quality=0;public void Low(){quality+=3;}bool ready=false;"
+        "if(ready)quality=1;else quality=2;if(ready){}else Low();";
+    ExpectInt(modules, "import choices;export int Probe(){choices.Low();return choices.quality;}",
+        8, "unbraced else preserves public variables and functions", debug);
+    modules["choices"] = "public int Pick(int a){return a*2;}bool ready=true;ready ? Pick(1) : Pick(2);";
+    ExpectInt(modules, "import choices;export int Probe(){return choices.Pick(3);}",
+        6, "conditional expression at the start of a statement is not a declaration", debug);
+
     modules["state"] = "public int value=1;value+=1;";
     modules["worker"] = "import state;state.value+=7;public int Read(){return state.value;}";
     ExpectInt(modules, "import state;state.value=3;import worker;export int Probe(){return worker.Read();}",
@@ -297,6 +310,11 @@ void CheckImportedDiagnostics()
             error.message == test.message && !error.diagnostics.empty() && error.diagnostics.front().message == test.message,
             "imported declaration diagnostic: " + error.message);
     }
+    NeoCore::Error error;
+    modules["bad"] = "public string? label=null;";
+    auto invalid = NeoCore::Program::Compile("import bad;print(bad.label);", error, "root.nc", false, options);
+    Check(!invalid && error.sourceName == "bad.nc" && error.message.find("remove '?'") != std::string::npos,
+        "an invalid public type is diagnosed in its module: " + error.message);
 }
 
 void CheckRejections()
@@ -306,6 +324,12 @@ void CheckRejections()
     Reject(modules, "import a;int value=a.hidden;", "not public", "private variable inaccessible");
     Reject(modules, "import a;int value=a.HostOnly();", "not public", "export is not public");
     Reject(modules, "import a;int value=a.Absent();", "no member", "missing member");
+    modules["branch"] = "if(true) int local=3;else print(2);";
+    Reject(modules, "import branch;print(branch.local);", "module has no member: local", "branch local is not a member");
+    Reject(modules, "import branch;branch.print(1);", "module has no member: print", "else call is not a member");
+    modules["branch"] = "int Pick(int n){return n;}bool ready=true;int first=ready ? Pick(1) : 0;";
+    Reject(modules, "import branch;branch.Pick(2);", "module member is not public: Pick",
+        "a private function stays private after a conditional");
     Reject(modules, "import absent;", "missing module", "loader failure");
     Reject(modules, "int value=a.Read();import a;", "before use", "module alias declaration order");
     Reject(modules, "import a;int F(int a){return a;}", "cannot be hidden", "module aliases cannot be shadowed");
