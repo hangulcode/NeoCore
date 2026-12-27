@@ -604,6 +604,12 @@ rules for [handling a peer's error](#shared-runtime-programs-and-execution-insta
 still apply. Ordinary script recursion such as `Fib(n-1)` stays in the
 same interpreter loop and uses the [VM value stack](TypedStorage.md#execution-stack-growth).
 
+With debug information, a rejected reentry through `HostCall::CallScript`
+on the same instance reports the script line that called the host method.
+For a rejected sort comparator, it reports the line that called `sort`.
+The error message, `Error::line` and the innermost stack frame all identify
+that call site. The rejected function has not started.
+
 Windows fibers on the same thread share this count even though each fiber
 has its own stack. If a host callback switches fibers before returning, its
 script execution still counts toward the limit. With 65 such calls pending,

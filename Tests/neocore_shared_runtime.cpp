@@ -475,6 +475,57 @@ void HostCallDepth(bool debug)
     }
 }
 
+// 재진입이 거부되면 아직 시작하지 않은 함수의 앞 명령이 아니라 호출한 문장을 가리켜야 한다.
+void ReentryErrorLocation(bool debug)
+{
+    Host host;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(runtime && error.ok(), "create runtime for reentry diagnostics");
+    auto checkLocation = [debug](const NeoCore::Result& result, const char* file, int line, const char* function) {
+        Rejected(result, "reject excessive synchronous reentry");
+        const auto& e = result.error;
+        Check(e.message.find("call stack overflow") != std::string::npos, "keep the reentry error reason");
+        if (!debug) return;
+        Check(e.sourceName == file && e.line == line &&
+            e.message.find("Line(" + std::to_string(line) + ")") != std::string::npos,
+            std::string("reentry call site in ") + file + ": " + e.message);
+        Check(!e.stackTrace.empty() && e.stackTrace.front().sourceName == file &&
+            e.stackTrace.front().line == line && e.stackTrace.front().functionName == function,
+            std::string("innermost frame is the caller in ") + file);
+    };
+
+    auto program = Compile(*runtime, "export int F(){\n return Host.Guard();\n}\n", debug, "host-call.nc");
+    auto instance = Instance(*program);
+    int calls = 0;
+    host.guarded = [&](NeoCore::HostCall& call) {
+        if (++calls > 65) { call.ReturnInt(0); return; }
+        auto nested = call.CallScript("F");
+        if (nested.ok()) call.ReturnInt(1);
+    };
+    checkLocation(instance->Call("F"), "host-call.nc", 2, "F");
+    Check(calls == 65, "do not run the refused host callback");
+    host.guarded = [](NeoCore::HostCall& call) { call.ReturnInt(42); };
+    Integer(instance->Call("F"), 42, "reuse caller after reentry failure");
+
+    // 이름 있는 비교 함수와 지역 변수를 캡처한 비교 함수가 각각 testCall의 두 경로를 거친다.
+    for (bool closure : {false, true})
+    {
+        const char* file = closure ? "closure.nc" : "compare.nc";
+        const std::string source =
+            std::string("int depth=0;\nexport int Sort(){\n list<int> items=[2,1]; int n=depth;\n") +
+            (closure ? " items.sort(fn(int a,int b)->bool{depth+=1;if(n<66) Sort();return a<b;});\n"
+                     : " items.sort(Less);\n") +
+            " return items[0];\n}\n"
+            "export int Other(){\n return 42;\n}\n"
+            "bool Less(int a,int b){depth+=1;if(depth<67) Sort();return a<b;}\n";
+        auto sorted = Compile(*runtime, source, debug, file);
+        auto worker = Instance(*sorted);
+        checkLocation(worker->Call("Sort"), file, 4, "Sort");
+        Integer(worker->Call("Other"), 42, "reuse caller after comparator failure");
+    }
+}
+
 void HandledPeerFailure(bool debug)
 {
     Host host;
@@ -678,7 +729,7 @@ int main()
         {
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
             CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
-            HostCallDepth(debug); HandledPeerFailure(debug); FailedDirectReentry(debug);
+            HostCallDepth(debug); ReentryErrorLocation(debug); HandledPeerFailure(debug); FailedDirectReentry(debug);
             ActiveRuntimeGuards(debug); ForeignValues(debug);
         }
     }

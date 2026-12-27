@@ -1412,6 +1412,20 @@ bool CNeoVMWorker::CancelExecution()
 	return true;
 }
 
+// 호스트를 거쳐 Call, Run, Resume으로 다시 들어오면 워커와 런타임이 달라도
+// 이전 실행의 네이티브 프레임은 같은 스레드에 남는다. 최초 실행 외에 64회까지
+// 허용한다. VM 내부의 일반 함수 호출은 실행 루프를 벗어나지 않으므로 세지 않는다.
+static thread_local unsigned activeRuns = 0;
+
+static bool CheckReentryDepth(CNeoVMWorker& worker)
+{
+	constexpr unsigned maxReentries = 64;
+	if (activeRuns <= maxReentries)
+		return true;
+	worker.SetError(RTE_CALL_STACK_OVERFLOW);
+	return false;
+}
+
 void CNeoVMWorker::BeginNestedScriptCall()
 {
 	++m_iNativeScriptCallDepth;
@@ -1456,6 +1470,9 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 			closureValue->_closure->_ownerWorkerId != GetWorkerID() ||
 			iFunctionID < 0 || iFunctionID >= (int)Functions().size() ||
 			closureValue->_closure->CaptureCount() != Functions()[iFunctionID]._captures.size()))
+			return NEOEXEC_ERROR;
+		// Setup이 명령 위치와 프레임을 바꾸기 전에 호출한 문장에서 오류를 기록한다.
+		if (isNestedScriptCall && !CheckReentryDepth(*this))
 			return NEOEXEC_ERROR;
 		NativeCallerClosure caller(*this);
 		if (Setup(iFunctionID, _args) == false)
@@ -2441,16 +2458,9 @@ bool	CNeoVMWorker::Run()
 {
 	if (m_bOutOfMemoryPoisoned)
 		return false;
-	// 호스트를 거쳐 Call, Run, Resume으로 다시 들어오면 워커와 런타임이 달라도
-	// 이전 실행의 네이티브 프레임은 같은 스레드에 남는다. 최초 실행 외에 64회까지
-	// 허용한다. VM 내부의 일반 함수 호출은 실행 루프를 벗어나지 않으므로 세지 않는다.
-	static thread_local unsigned activeRuns = 0;
-	constexpr unsigned maxReentries = 64;
-	if (activeRuns > maxReentries)
-	{
-		SetError(RTE_CALL_STACK_OVERFLOW);
+	// 다른 인스턴스의 Call, Run, Resume 등 모든 진입 경로에서 최종 확인한다.
+	if (!CheckReentryDepth(*this))
 		return false;
-	}
 	bool b = true;
 	const bool nestedRun = m_bInRun;
 	ProfileRunScope profileScope(*this);
@@ -3284,7 +3294,7 @@ ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 		return nullptr;
 
 	const SFunctionTable& fun = Functions()[iFID];
-	if (argc != fun._argsCount)
+	if (argc != fun._argsCount || !CheckReentryDepth(*this))
 		return nullptr;
 	const int base = _iSP_Vars_Max2;
 	if (!EnsureStackRange(base, fun._stackSlotCount - 1))
@@ -3324,7 +3334,7 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, in
 	const SFunctionTable& fun = Functions()[closure->_funIndex];
 	const int base = _iSP_Vars_Max2;
 	if (argc != fun._argsCount || closure->CaptureCount() != fun._captures.size() ||
-		!EnsureStackRange(base, fun._stackSlotCount - 1))
+		!CheckReentryDepth(*this) || !EnsureStackRange(base, fun._stackSlotCount - 1))
 		return nullptr;
 	NativeCallerClosure caller(*this);
 	STestCallParent parent;
