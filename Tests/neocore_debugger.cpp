@@ -1211,6 +1211,70 @@ void CheckModuleLocations(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger
     }
 }
 
+// 모든 실행 줄에 중단점을 걸었을 때와 첫 줄에서 한 줄씩 실행할 때 정지 순서가 같아야 한다.
+void CheckControlFlowStops(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger, const Listener& listener)
+{
+    using namespace NeoCore;
+    const char* file = "branches.nc";
+    struct Case
+    {
+        const char* name;
+        const char* body;
+        std::vector<int> lines;
+        int hits;
+    };
+    const Case cases[] = {
+        {"separate else if", "if (a) {\n hits++;\n}\nelse if (b) {\n hits+=10;\n}\n", {1,2,3,4,8}, 1},
+        {"shared brace", "if (a) {\n hits++;\n} else if (b) {\n hits+=10;\n}\n", {1,2,3,4,7}, 1},
+        {"nested false", "if (a) {\n if (b)\n  hits++;\n}\nelse\n{\n hits+=10;\n}\n", {1,2,3,5,10}, 0},
+        {"single then", "if (a)\n hits++;\nelse\n hits+=10;\n", {1,2,3,6}, 1},
+        {"taken else if", "if (b)\n hits++;\nelse if (a)\n hits+=2;\nelse\n hits+=10;\n", {1,2,4,5,8}, 2},
+        {"taken else", "if (b) {\n hits++;\n}\nelse\n hits+=3;\n", {1,2,6,7}, 3},
+        {"empty then", "if (a)\n ;\nelse\n hits++;\n", {1,2,6}, 0},
+        {"empty loop", "foreach (int n in empty)\n hits+=n;\n", {1,2,4}, 0},
+        {"two elements", "foreach (int n in pair)\n hits+=n;\n", {1,2,3,2,3,2,4}, 3},
+        {"break", "foreach (int n in pair)\n break;\n", {1,2,3,4}, 0},
+        {"braced loop", "foreach (int n in pair) {\n hits+=n;\n}\n", {1,2,3,2,3,2,4,5}, 3},
+        {"braced break", "foreach (int n in pair) {\n break;\n}\n", {1,2,3,4,5}, 0},
+        {"braced empty", "foreach (int n in empty) {\n hits+=n;\n}\n", {1,2,4,5}, 0},
+    };
+    const std::string prelude = "export int hits=0; bool a=true; bool b=false; list<int> empty=[]; list<int> pair=[1,2];\n";
+    for (bool saved : {false, true}) for (const Case& test : cases)
+    {
+        const std::string label = std::string(saved ? "image: " : "source: ") + test.name;
+        Error error;
+        auto program = DebugProgram(runtime, (prelude + test.body + "hits+=100;\n").c_str(), file, saved, error);
+        Check(bool(program), label + " compile: " + error.message);
+        if (!program) continue;
+        std::vector<DebugLocation> locations;
+        Check(debugger.GetExecutableLocations(*program, locations), label + " list locations");
+        if (std::string(test.name) == "empty then")
+            for (const auto& location : locations)
+                Check(location.line != 3, label + " no breakpoint on the generated jump");
+        for (bool step : {false, true})
+        {
+            auto instance = program->CreateInstance(error);
+            if (!instance || !debugger.Attach(*instance, error) ||
+                !debugger.SetBreakpoints(*instance, step ? std::vector<DebugLocation>{Point(file, 1)} : locations, error))
+            { Check(false, label + " attach: " + error.message); continue; }
+            Result result = instance->Run();
+            std::vector<int> lines;
+            while (result.suspended() && debugger.IsPaused(*instance) && lines.size() < 32)
+            {
+                lines.push_back(listener.location.line);
+                if (!(step ? debugger.StepOver(*instance) : debugger.Continue(*instance))) break;
+                result = instance->Resume();
+            }
+            std::string actual;
+            for (int line : lines) actual += " " + std::to_string(line);
+            Check(lines == test.lines, label + (step ? " step:" : " breakpoints:") + actual);
+            Check(result.ok() && !result.suspended() && instance->ReadGlobal("hits").value.asInt() == test.hits + 100,
+                label + " run the selected statements");
+            debugger.Detach(*instance);
+        }
+    }
+}
+
 // 한 파일의 65,535 번째 줄 이후는 줄을 적지 못한다. 그 구간은 실행 가능 위치에 나오지 않고 중단점도 걸리지 않으며,
 // 그 안에서 멈춘 프레임은 파일 이름과 DebugLineUnknown 을 준다.
 void CheckSavedSwitch(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
@@ -1481,6 +1545,7 @@ int main()
     CheckSavedCallerScopes(*runtime, *debugger);
     CheckSavedModuleGlobals(*runtime, *debugger);
     CheckModuleLocations(*runtime, *debugger);
+    CheckControlFlowStops(*runtime, *debugger, listener);
     CheckSavedSwitch(*runtime, *debugger);
     CheckUnknownLines(*runtime, *debugger);
     CheckSavedEnums(*runtime, *debugger);

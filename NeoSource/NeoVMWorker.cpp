@@ -532,7 +532,8 @@ bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
                 skip.file == info._fileseq && skip.line == info._lineseq) resumedSelector = true;
         if (!resumedSelector && CheckDebugLocation(iOPIndex, header->second)) return true;
     }
-    return CheckDebugLocation(iOPIndex, info);
+    // 후속 명령의 줄은 진단에 남기되 중단 요청은 다음 사용자 명령에서 처리한다.
+    return !_pProgram->IsDebugContinuation(iOPIndex) && CheckDebugLocation(iOPIndex, info);
 }
 
 bool CNeoVMWorker::CheckDebugLocation(int iOPIndex, const debug_info& info)
@@ -1684,7 +1685,7 @@ void CNeoVMWorker::DebugGetExecutableLocations(std::vector<NeoDebugLocation>& lo
 				append(i, header->second);
 				++header;
 			}
-			append(i, dbg[i]);
+			if (!_pProgram->IsDebugContinuation(i)) append(i, dbg[i]);
 		}
 	}
 }

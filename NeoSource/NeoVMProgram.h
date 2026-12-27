@@ -306,6 +306,7 @@ struct DebugSourceVariables
     std::vector<std::unordered_map<std::string, Global>> modules;
 };
 
+const u32 DebugContinuationsMagic = 0x544e4344; // DCNT
 const u32 DebugSwitchHeadersMagic = 0x48575344; // DSWH
 // 함수 첫 명령을 기준으로 한 [beginOp, endOp) 구간에서만 이 선언을 볼 수 있다.
 const u32 DebugGlobalDeclarationsMagic = 0x444c4744; // DGLD
@@ -449,6 +450,9 @@ public:
 	std::vector<debug_info>		debugData;
 	std::map<int, std::vector<DebugLocalScope>> debugLocalScopes;
     std::unique_ptr<DebugSourceVariables> debugSourceVariables;
+    std::vector<bool> debugContinuations; // 별도로 멈추지 않는 후속 명령이 있을 때만 할당한다.
+    bool IsDebugContinuation(size_t op) const
+    { return op < debugContinuations.size() && debugContinuations[op]; }
     std::map<int, debug_info> debugSwitchHeaders; // 선택식 명령의 원본 위치를 유지하는 추가 중단점
     std::map<int, int> debugGlobalDeclarationLines; // 전역 슬롯 → 모듈을 합친 소스의 선언 줄
 	std::map<int, std::map<int, std::string>>	debugVarNames;   // 함수 ID → (스택 슬롯 → 이름)

@@ -44,6 +44,7 @@ struct SCompileOperation
     eNOperation op;
     u8 argFlag;
     bool wide;
+    bool debugContinuation; // 소스 위치를 유지하되 별도의 정지 지점을 만들지 않는 후속 명령
     int n1, n2, n3;
 
     OperationCode Code() const { return MakeOperation(op, argFlag & NEOS_OP_SUB_MASK); }
@@ -697,6 +698,10 @@ struct SFunctionInfo
 	{
 		return _code->Data() + iOffsetOP;
 	}
+    void MarkDebugContinuation()
+    {
+        if (_pDebugData) GetOPPointer(_iLastOPOffset)->debugContinuation = true;
+    }
     int GetN(int offset, int n)
     {
         const SCompileOperation& op = *GetOPPointer(offset);
@@ -704,7 +709,7 @@ struct SFunctionInfo
     }
     void Emit(OpType code, ArgFlag flags, int n1, int n2, int n3 = 0, bool wide = false)
     {
-        SCompileOperation op = {static_cast<eNOperation>(code), flags, wide, n1, n2, n3};
+        SCompileOperation op = {static_cast<eNOperation>(code), flags, wide, false, n1, n2, n3};
         _code->Emit(op);
     }
 	// 명령 하나의 디버그 위치. 줄 표가 있으면 합친 소스의 줄을 원래 파일과 그 안의 줄로 바꿔 적는다. 표 밖의 줄은

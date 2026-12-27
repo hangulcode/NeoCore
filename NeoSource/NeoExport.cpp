@@ -1010,6 +1010,7 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
         CheckCompileRange("minimum program image bytes", fixedBytes + funs.codeCount * bytesPerOp, 0, UINT32_MAX);
     };
     checkSize();
+    std::vector<int> debugContinuations;
     try
     {
         StorageCompiler(funs, vars).Run();
@@ -1029,6 +1030,11 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
             extended.Expand(*fi);
             checkSize();
             fi->_iCode_Begin = emitted;
+            // 확장과 재배치가 끝난 명령 번호를 기록한다. 맨 앞의 ERROR와 IDLE도 포함한다.
+            if (arText._debug)
+                for (int i = 0; i < fi->_iCode_Size; ++i)
+                    if (fi->body.Data()[i].debugContinuation)
+                        debugContinuations.push_back(emitted + 2 + i);
             WriteFun(arText, ar, funs, *fi, vars, funPos, BuildFrameLayout(funs, *fi));
             emitted += fi->_iCode_Size;
             fi->body.Release();
@@ -1284,6 +1290,12 @@ bool Write(CArchiveRdWC& arText, CNArchive& ar, SFunctions& funs, SVars& vars)
                 for (const auto& entry : function->_debugSwitchHeaders)
                     ar << (base + entry.first) << entry.second._data;
             }
+        }
+        if (!debugContinuations.empty())
+        {
+            ar << DebugContinuationsMagic;
+            ar.WriteCount(static_cast<u32>(debugContinuations.size()));
+            for (int op : debugContinuations) ar << op;
         }
     }
 

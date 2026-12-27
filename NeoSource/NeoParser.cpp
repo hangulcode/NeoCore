@@ -6085,7 +6085,11 @@ bool ParseForEach(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 
 	// Normal completion and break release the retained source. At file scope
 	// this hidden slot is global, so scope-name cleanup alone would retain it.
-	funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, iTable);
+	// 중괄호가 있으면 닫는 줄에서 멈춘다. 단일 문장의 정리는 foreach에 속하며
+	// break로 이곳에 진입해도 반복 조건을 다시 검사하는 것처럼 보이면 안 된다.
+	const bool braced = tkType1 == TK_L_MIDDLE;
+	funs._cur->Push_OP1(ar, NOP_VAR_CLEAR, iTable, braced ? ar.CurLine() : iDebugLoopLine);
+	if (!braced) funs._cur->MarkDebugContinuation();
 
 	DelLocalVar(vars.GetCurrentLayer());
 
@@ -6283,7 +6287,9 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 
 		bool thenAlwaysReturns = false;
 		tkType1 = GetToken(ar, tk1);
-		if (tkType1 == TK_L_MIDDLE)
+		const bool braced = tkType1 == TK_L_MIDDLE;
+		const int statementLine = ar.CurLine();
+		if (braced)
 		{
 			AddLocalVar(vars.GetCurrentLayer());
 
@@ -6300,6 +6306,8 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 
 		ClearTempVars(funs);
 
+		// else 다음 토큰을 미리 읽기 전에 현재 분기의 끝을 기록한다.
+		const int exitLine = braced ? ar.CurLine() : statementLine;
 		tkType1 = GetToken(ar, tk1);
 		// else 바로 뒤의 if 는 조건 분기 체인으로 처리한다.
 		bool blElseIf = false;
@@ -6312,16 +6320,17 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 			else
 				ar.PushToken(tkNextType, tkNext);
 		}
+		// 중첩 if의 거짓 경로는 내려올 수 있으므로 모든 경로가 반환할 때만 점프를 뺀다.
+		if (tkType1 == TK_ELSE && !thenAlwaysReturns)
+		{
+			funs._cur->Push_JMP(ar, 0, exitLine);
+			if (!braced) funs._cur->MarkDebugContinuation();
+			jmp2.Set(funs._cur->_code->Count());
+		}
 		if (blElseIf)
 		{
-			// 마지막 OP 가 return 인 것과 분기의 모든 경로가 반환하는 것은 다르다.
-			// 중첩 if 의 거짓 경로는 내려올 수 있으므로, 구문으로 반환을 증명할 때만 점프를 뺀다.
 			if (!thenAlwaysReturns)
-			{
-				funs._cur->Push_JMP(ar, 0);
-				jmp2.Set(funs._cur->_code->Count());
 				endJumps.emplace_back(jmp2, ar.m_statementEnd);
-			}
 
 			SetCondFalseTarget(funs._cur->_code->Count());
 
@@ -6333,12 +6342,6 @@ bool ParseIF(std::vector<SJumpValue>* pJumps, CArchiveRdWC& ar, SFunctions& funs
 		}
 		else if (tkType1 == TK_ELSE)
 		{
-			// then 전체가 반환할 때만 실행되지 않을 점프를 생략한다.
-			if (!thenAlwaysReturns)
-			{
-				funs._cur->Push_JMP(ar, 0);
-				jmp2.Set(funs._cur->_code->Count());
-			}
 			SetCondFalseTarget(funs._cur->_code->Count());
 
 			bool elseAlwaysReturns = false;
@@ -7342,7 +7345,7 @@ void FinalizeFunction(SFunctions& funs)
 	{
 		for (const auto& entry : fun._hoisted)
 		{
-			SCompileOperation mv = {NOP_MOV, 0, false, entry.first, entry.second, 0};
+			SCompileOperation mv = {NOP_MOV, 0, false, false, entry.first, entry.second, 0};
 			fun.body.Emit(mv);
 		}
 		fun.body.Append(source, fun._iCode_Size);

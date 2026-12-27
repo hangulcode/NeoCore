@@ -57,7 +57,7 @@ class ExtendedOperands
 
     static SCompileOperation Transfer(eNOperation op, int local, int index)
     {
-        SCompileOperation result = {op, 0, true, local, index, 0};
+        SCompileOperation result = {op, 0, true, false, local, index, 0};
         return result;
     }
 
@@ -169,6 +169,9 @@ public:
             instruction[i] = output.Count();
             output.Emit(op);
             for (const auto& store : stores) output.Emit(store);
+            // 확장된 전역 슬롯을 정리할 때 추가된 저장 명령도 같은 문장에 속한다.
+            if (input[i].debugContinuation)
+                for (int j = positions[i]; j < output.Count(); ++j) output.Data()[j].debugContinuation = true;
             if (!fun.bodyLines.empty())
                 lines.insert(lines.end(), output.Count() - positions[i], fun.bodyLines.at(i));
         }

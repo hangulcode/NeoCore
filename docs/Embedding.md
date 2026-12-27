@@ -781,6 +781,18 @@ stops at the declaration and again each time `f` runs. The factory that
 creates the closure adds no stop. A pause requested inside a helper waits
 for the next user instruction. Runtime errors retain their source locations.
 
+When an `if` branch skips later alternatives, the debugger can stop on the
+closing brace of the branch that ran. On a shared `} else if (...) {` line this
+stop can occur even though the next condition is skipped. Put the closing
+brace on its own line to break only when the next condition runs. Without
+braces, the jump belongs to the single statement and adds no stop.
+
+A braced `foreach` can stop on its closing brace after the loop finishes,
+including an empty loop or an exit through `break`. Without braces, the
+cleanup belongs to the loop header. It adds no stop on the header or the
+body. Saved debug images preserve these rules. Recompile older images to
+update their source locations.
+
 A breakpoint on `switch` stops before evaluating the selector. When the first
 selector instruction belongs to a different line, both lines accept breakpoints.
 Execution stops at the keyword first, then at the instruction. Runtime errors

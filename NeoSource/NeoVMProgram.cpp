@@ -1148,6 +1148,24 @@ bool CNeoVMProgram::Load(CNArchive& ar, std::string* err)
                     throw ImageLoadError{"Invalid debug switch header"};
             }
         }
+        else if (magic == DebugContinuationsMagic)
+        {
+            u32 count = 0;
+            if (!IsDebugInfo() || !debugContinuations.empty() || !ReadCount(ar, count) || !count || count > debugData.size())
+                throw ImageLoadError{"Invalid debug continuation count"};
+            RequireImageCount(ar, count, sizeof(int), "Truncated debug continuations");
+            debugContinuations.resize(debugData.size());
+            int previous = 1;
+            for (u32 i = 0; i < count; ++i)
+            {
+                int op;
+                ReadRequired(ar, op);
+                if (op <= previous || static_cast<size_t>(op) >= debugData.size() || static_cast<size_t>(op) >= code.size())
+                    throw ImageLoadError{"Invalid debug continuation offset"};
+                debugContinuations[op] = true;
+                previous = op;
+            }
+        }
         else if (magic == DebugLocalScopesMagic)
         {
             if (hasDebugLocalScopes) throw ImageLoadError{"Duplicate debug scope chunk"};
