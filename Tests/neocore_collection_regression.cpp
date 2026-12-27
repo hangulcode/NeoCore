@@ -199,6 +199,28 @@ export int Probe(){
     return sum+kept[0];
 }
 )", 8151, "map and set shrink preserve shared values and support regrowth", debug);
+    ExpectInt(R"(
+import system;
+export int Probe(){
+    map<string,int> rows={};
+    set<string> other=set<string>();
+    for(int i in 0,2048){rows["npc"..string(i)]=i;other.add("other"..string(i));}
+    string saved=system.jsonEncode(rows);
+    rows.clear();
+    rows=system.jsonDecode<map<string,int>>(saved);
+    if(rows.len()!=2048)return -1;
+    for(int i in 0,2048){
+        string key="npc"..string(i);
+        if(!rows.contains(key)||rows[key]!=i||!other.contains("other"..string(i)))return -2;
+        other.add(key);
+    }
+    rows={};
+    for(int i in 0,2048)if(!other.remove("npc"..string(i)))return -3;
+    other.clear();
+    rows=system.jsonDecode<map<string,int>>(saved);
+    return rows["npc2047"];
+}
+)", 2047, "JSON map keys survive clear, shared set ownership and reload", debug);
     ExpectInt("export int Probe(){map<string,int> m={};m[\"x\"]=2;m[\"x\"]=3;return m[\"x\"];}", 3,
         "map indexed insert and overwrite", debug);
     ExpectInt("export int Probe(){map<string,int> m={};m[\"x\"]=2;m[\"y\"]=4;return m.len();}", 2,

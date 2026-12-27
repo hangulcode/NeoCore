@@ -22,6 +22,7 @@ namespace NeoScript {
 // 테스트만 수집의 특정 중단 지점을 선택한다. VM에 예산을 설정하거나 자동 조절 상태를 바꾸지 않는다.
 struct CollectionTestAccess
 {
+    static const std::vector<StringInfo*>& InternSlots(const CNeoVM& vm) { return vm.m_sStringIntern; }
     static std::uint32_t PathRevision(const CNeoVM& vm) { return vm._pathRevision; }
     // 조회 자체가 검사 결과를 바꾸므로, 멀리 있는 조상을 다시 검사했는지는 표에서 직접 확인한다.
     static bool Verified(const CNeoVM& vm, const BoundaryValue& item)
@@ -421,6 +422,86 @@ void FailedWorkerLoadError()
     Check(instance && message.empty(), "later creation has no stale load error");
     runtime->DestroyInstance(instance);
     runtime->DestroyProgram(program.program);
+}
+
+void InternedKeyWraparound()
+{
+    CNeoVM vm;
+    const auto& slots = CollectionTestAccess::InternSlots(vm);
+    // 빈 표에 하나씩 넣어 시작 위치를 확인한다. 테스트에서 해시 공식을 복제하지 않는다.
+    std::vector<std::string> last;
+    std::string first;
+    for (int i = 0; i < 4096 && (last.size() < 2 || first.empty()); ++i) {
+        BoundaryValue key(VAR_STRING);
+        const std::string name = "slot" + std::to_string(i);
+        key._str = vm.StringIntern(name);
+        ++key._str->_refCount;
+        if (slots.back() == key._str) last.push_back(name);
+        if (slots.front() == key._str) first = name;
+        vm.Var_Release(&key);
+    }
+    Check(last.size() >= 2 && !first.empty(), "find keys spanning the end of the table");
+
+    // 마지막 슬롯의 키를 빼면 0번은 제자리이고 1번만 마지막 슬롯으로 이동해야 한다.
+    BoundaryValue head(VAR_STRING), middle(VAR_STRING), tail(VAR_STRING);
+    head._str = vm.StringIntern(last[0]); ++head._str->_refCount;
+    middle._str = vm.StringIntern(first); ++middle._str->_refCount;
+    tail._str = vm.StringIntern(last[1]); ++tail._str->_refCount;
+    Check(slots[1] == tail._str, "probe wraps past an occupied home");
+    vm.Var_Release(&head);
+    Check(!vm.StringFind(last[0]) && vm.StringFind(first) == middle._str &&
+        vm.StringFind(last[1]) == tail._str && slots.back() == tail._str && !slots[1],
+        "wrapped deletion preserves both reachable keys");
+    vm.Var_Release(&middle);
+    vm.Var_Release(&tail);
+}
+
+void InternedMapKeyOrder()
+{
+    CNeoVM vm;
+    const auto baseline = vm.GetObjectStats().strings.Outstanding();
+    auto* map = vm.TableAlloc(0, MapLayout(VAR_STRING, VAR_INT));
+    auto* other = vm.SetAlloc(VAR_STRING);
+    BoundaryValue key(VAR_STRING), value(NS_INT(1));
+    for (int i = 0; i < 5500; ++i) {
+        key._str = vm.StringIntern("npc" + std::to_string(i));
+        Check(map->Insert(&key, &value), "insert string map key");
+    }
+    for (int i = 0; i < 1900; ++i) {
+        key._str = vm.StringIntern("other" + std::to_string(i));
+        Check(other->Insert(&key), "insert unrelated set key");
+    }
+
+    // keys()와 같은 순서로 지운다. 맵이 재배치되어도 남아 있는 문자열의 주소는 유효하다.
+    std::vector<StringInfo*> order;
+    for (auto it = map->FirstNode(); it._pTableNode; map->NextNode(it))
+        order.push_back(it._pTableNode->data->key._str);
+    Check(order.size() == 5500, "capture map traversal");
+    const auto& slots = CollectionTestAccess::InternSlots(vm);
+    const auto initial = slots.size();
+    size_t removed = 0;
+    while (removed < order.size() && slots.size() == initial) {
+        key._str = order[removed++];
+        map->Remove(&key);
+    }
+    Check(removed < order.size() && slots.size() < initial, "shrink while both collections are live");
+    // 배열 끝에서 처음으로 이어진 구간도 센다. 시간 대신 빈 슬롯까지의 최장 거리를 제한한다.
+    size_t longest = 0, run = 0;
+    for (size_t i = 0; i < slots.size() * 2; ++i) {
+        run = slots[i % slots.size()] ? run + 1 : 0;
+        longest = std::max(longest, run);
+    }
+    Check(longest < slots.size() / 8, "bucket-order removal must not concentrate interned keys");
+    for (size_t i = removed; i < order.size(); ++i)
+        Check(vm.StringFind(order[i]->_str) == order[i], "surviving map key identity");
+    map->Clear();
+    for (int i = 0; i < 1900; ++i) {
+        key._str = vm.StringFind("other" + std::to_string(i));
+        Check(key._str && other->Find(&key), "unrelated key survives map clear");
+    }
+    vm.FreeTable(map);
+    vm.FreeSet(other);
+    Check(vm.GetObjectStats().strings.Outstanding() == baseline, "all interned keys released");
 }
 
 void FailedInternGrowth()
@@ -2737,6 +2818,8 @@ int main()
     LazyExecutionError();
     FailedWorkerLoadError();
     FailedInternGrowth();
+    InternedKeyWraparound();
+    InternedMapKeyOrder();
     ExecutionStackPool();
     FrameOwnership();
     DiscardedResults();

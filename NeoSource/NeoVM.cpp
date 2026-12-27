@@ -790,13 +790,21 @@ StringInfo* CNeoVM::StringIntern(const std::string& str)
 	return p;
 }
 
+// 맵과 세트는 내용 해시의 하위 비트 순서로 키를 내보내고 해제한다.
+// 그 순서대로 넣거나 지워도 한쪽에 몰리지 않게 인터닝 표의 시작 위치만 따로 섞는다.
+static u32 InternSlot(u32 hash, u32 mask)
+{
+	const u32 mixed = hash * 0x9e3779b9u;
+	return (mixed ^ (mixed >> 16)) & mask;
+}
+
 StringInfo* CNeoVM::FindInternedString(const std::string& str, u32 hash) const
 {
 	if (m_sStringIntern.empty())
 		return nullptr;
 
-	const int mask = (int)m_sStringIntern.size() - 1;
-	for (int index = (int)(hash & mask); ; index = (index + 1) & mask)
+	const u32 mask = static_cast<u32>(m_sStringIntern.size() - 1);
+	for (u32 index = InternSlot(hash, mask); ; index = (index + 1) & mask)
 	{
 		StringInfo* candidate = m_sStringIntern[index];
 		if (candidate == nullptr)
@@ -834,24 +842,14 @@ void CNeoVM::RehashStringIntern(int capacity)
 	oldSlots.swap(m_sStringIntern);
 	m_sStringInternCount = 0;
 
-	const int mask = powerOfTwo - 1;
 	for (StringInfo* p : oldSlots)
-	{
-		if (p == nullptr)
-			continue;
-
-		int index = (int)(p->_hash & mask);
-		while (m_sStringIntern[index] != nullptr)
-			index = (index + 1) & mask;
-		m_sStringIntern[index] = p;
-		++m_sStringInternCount;
-	}
+		if (p) InsertInternedString(p);
 }
 
 void CNeoVM::InsertInternedString(StringInfo* p)
 {
-	const int mask = (int)m_sStringIntern.size() - 1;
-	int index = (int)(p->_hash & mask);
+	const u32 mask = static_cast<u32>(m_sStringIntern.size() - 1);
+	u32 index = InternSlot(p->_hash, mask);
 	while (m_sStringIntern[index] != nullptr)
 		index = (index + 1) & mask;
 	m_sStringIntern[index] = p;
@@ -863,8 +861,8 @@ void CNeoVM::RemoveInternedString(StringInfo* p)
 	if (m_sStringIntern.empty())
 		return;
 
-	const int mask = (int)m_sStringIntern.size() - 1;
-	int index = (int)(p->_hash & mask);
+	const u32 mask = static_cast<u32>(m_sStringIntern.size() - 1);
+	u32 index = InternSlot(p->_hash, mask);
 	while (m_sStringIntern[index] != p)
 	{
 		if (m_sStringIntern[index] == nullptr)
@@ -872,23 +870,21 @@ void CNeoVM::RemoveInternedString(StringInfo* p)
 		index = (index + 1) & mask;
 	}
 
-	m_sStringIntern[index] = nullptr;
-	--m_sStringInternCount;
-
-	// Fill the hole by reinserting the rest of this probe cluster. This avoids
-	// tombstones, so temporary strings leave no progressively longer probes.
-	for (int cursor = (index + 1) & mask; m_sStringIntern[cursor] != nullptr; cursor = (cursor + 1) & mask)
+	// 빈칸을 지나야 찾을 수 있는 항목만 앞으로 옮긴다. 마스크로 순환 거리를
+	// 비교하므로 배열 끝을 넘는 구간도 첫 빈 슬롯까지 한 번만 훑는다.
+	u32 hole = index;
+	for (u32 cursor = (hole + 1) & mask; m_sStringIntern[cursor] != nullptr; cursor = (cursor + 1) & mask)
 	{
-		StringInfo* displaced = m_sStringIntern[cursor];
-		m_sStringIntern[cursor] = nullptr;
-		--m_sStringInternCount;
-
-		int target = (int)(displaced->_hash & mask);
-		while (m_sStringIntern[target] != nullptr)
-			target = (target + 1) & mask;
-		m_sStringIntern[target] = displaced;
-		++m_sStringInternCount;
+		StringInfo* candidate = m_sStringIntern[cursor];
+		const u32 home = InternSlot(candidate->_hash, mask);
+		if (((hole - home) & mask) < ((cursor - home) & mask))
+		{
+			m_sStringIntern[hole] = candidate;
+			hole = cursor;
+		}
 	}
+	m_sStringIntern[hole] = nullptr;
+	--m_sStringInternCount;
 
 	int desiredCapacity = 64;
 	while (m_sStringInternCount * 4 > desiredCapacity * 3)

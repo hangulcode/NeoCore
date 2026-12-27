@@ -868,6 +868,17 @@ directly to their pools. Strings, closures, nested containers and other owning
 slots retain normal release handling. Clearing detaches live nodes before
 releasing references.
 
+The VM shares live string keys through a weak, open-addressed table. Maps and
+sets keep the original content hash and bucket order. Only the shared table
+mixes the hash again to choose its starting slot. This spreads out keys that
+arrive in map traversal order during JSON decoding or remain together after
+bulk deletion and a resize.
+
+When the last reference to a key is released, the VM scans forward to the
+next empty slot. It moves a pointer into the gap only if the search for that
+key would cross the gap, including when the search wraps around the table.
+Surviving strings keep their addresses. The table holds no extra references.
+
 ### Hash table capacity after deletion
 
 Maps and sets use the same policy. The VM checks capacity after unlinking a
