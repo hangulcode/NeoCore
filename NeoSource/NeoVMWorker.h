@@ -694,6 +694,13 @@ public:
 	void RecordError(const char* message, size_t size);
 	const ErrorState* LastError() const { return m_error.get(); }
 	bool HasErrorDetail() const { return m_error && !m_error->detail.empty(); }
+	// 실행 중인 네이티브의 호출 창이 아직 유효한지 본다. 콜백이 같은 워커를 다시 호출해 실패하면
+	// 오류 정리가 바깥 프레임의 슬롯과 이 기록까지 비우므로 결과를 쓸 자리가 없다.
+	bool HasNativeCallWindow() const
+	{
+		const int count = m_pCur ? m_pCur->m_sNativeFrames.size() : 0;
+		return count > 0 && m_pCur->m_sNativeFrames[count - 1]._window == _iSP_Vars;
+	}
 	bool TryReportNullCollectionOperand(bool right);
 	bool IsHiddenStackFrame(int opIndex, int functionId) const;
 	bool IsSyntheticLocation(int opIndex, int functionId) const;

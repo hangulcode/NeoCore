@@ -1483,6 +1483,12 @@ bool IsNull(const NeoScript::CallContext& context, std::size_t index)
     return Argument(context, index).GetType() == NeoScript::VAR_NONE;
 }
 
+bool HasCallWindow(const NeoScript::CallContext& context)
+{
+    const auto* call = NeoScript::NeoScriptInternal::ctxImpl(context);
+    return static_cast<const NeoScript::CNeoVMWorker*>(call->worker)->HasNativeCallWindow();
+}
+
 void ReadVector(const NeoScript::CallContext& context, std::size_t index, float out[4])
 {
     // 차원과 값 타입은 정적 서명에서 확정된다. 동적 변환 없이 재진입 전에 성분을 복사한다.

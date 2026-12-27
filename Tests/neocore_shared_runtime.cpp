@@ -1,4 +1,4 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreDebugAccess.h"
 #include "NeoCoreHost.h"
 
@@ -537,6 +537,70 @@ void HandledPeerFailure(bool debug)
     Integer(a->Call("SortList"), 1, "new top-level call resets only its own error");
 }
 
+void FailedDirectReentry(bool debug)
+{
+    Host host;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(runtime && error.ok(), "create runtime for direct reentry");
+    auto program = Compile(*runtime,
+        "export int Bad(){list<int> armor=[];return armor[0];}\n"
+        "export int Healthy(){return Host.Value;}\n"
+        "export int Relay(){return Host.Guard();}\n"
+        "export string Status(){int dealt=Host.Guard();Host.Hit();return \"dealt \"..dealt;}\n",
+        debug, "reentry.nc");
+    auto a = Instance(*program);
+    auto b = Instance(*program);
+    // 직접 재진입과 다른 인스턴스를 거친 재진입 모두 A의 호출 창만 무효화한다.
+    for (bool throughPeer : {false, true})
+    {
+        NeoCore::Result nested, later, peer;
+        host.guarded = [&](NeoCore::HostCall& call) {
+            if (throughPeer && &call.CallerInstance() == a.get())
+                peer = b->Call("Relay");
+            else
+            {
+                nested = a->Call("Bad");
+                later = a->Call("Healthy");
+            }
+            call.ReturnInt(40);
+        };
+        const auto result = a->Call("Status");
+        // 콜백에서 던진 검사 예외는 최초 스크립트 오류에 가려질 수 있어 복귀 후 확인한다.
+        Rejected(nested, "direct call into the original instance fails");
+        Integer(later, 10, "later handler has its own valid host result");
+        if (throughPeer) Integer(peer, 40, "peer can handle the original caller's error");
+        Rejected(result, "host success cannot replace an unwound call");
+        Check(result.error.message.find("list index out of range") != std::string::npos &&
+            !result.error.stackTrace.empty() && (!debug || (result.error.sourceName == "reentry.nc" &&
+            result.error.line == 1 && result.error.stackTrace.front().functionName == "Bad")),
+            "first error and location survive a successful handler: " + result.error.message);
+        Check(host.initialized == 0, "failed script does not continue after the host call");
+        Integer(a->Call("Healthy"), 10, "instance can start a new call after failure");
+    }
+    host.guarded = [&](NeoCore::HostCall& call) {
+        Integer(a->Call("Healthy"), 10, "successful direct reentry");
+        call.ReturnInt(40);
+    };
+    const auto ok = a->Call("Status");
+    Check(ok.ok() && ok.value.asString() == "dealt 40" && host.initialized == 1,
+        "successful direct reentry preserves the host return value");
+
+    // 함수 검색 단계의 실패는 실행 프레임을 해제하지 않는다.
+    host.guarded = [](NeoCore::HostCall& call) {
+        Rejected(call.CallerInstance().Call("Missing"), "unknown export rejected before entry");
+        call.ReturnInt(7);
+    };
+    Integer(a->Call("Relay"), 7, "host can handle a direct call rejected before execution");
+    host.guarded = [](NeoCore::HostCall& call) {
+        call.CallScript("Missing");
+        call.ReturnInt(7);
+    };
+    const auto missing = a->Call("Relay");
+    Check(!missing.ok() && missing.error.message.find("exported function not found") != std::string::npos,
+        "CallScript propagates a failure before execution");
+}
+
 void ActiveRuntimeGuards(bool debug)
 {
     Host host; NeoCore::Error error;
@@ -614,7 +678,8 @@ int main()
         {
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
             CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
-            HostCallDepth(debug); HandledPeerFailure(debug); ActiveRuntimeGuards(debug); ForeignValues(debug);
+            HostCallDepth(debug); HandledPeerFailure(debug); FailedDirectReentry(debug);
+            ActiveRuntimeGuards(debug); ForeignValues(debug);
         }
     }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore shared runtime: %s\n", error.what()); return 1; }
