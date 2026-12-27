@@ -196,6 +196,11 @@ only the checked backend compilation accepts these internal identifiers. User na
 beginning with `__` remain valid. Literal strings and comments do not affect the
 internal prefix.
 
+When lowering an expression immediately after `return`, `else`, `in` or
+`case`, the compiler keeps the keyword separate from a generated name
+or number. For example, a lambda can lose the parentheses around `hp`
+in `return(hp);` while retaining the space needed in `return hp;`.
+
 The typed execution path preserves the VM's instruction dispatch, call frames,
 and value storage. Two arithmetic primary opcodes select int64 or binary64 payloads;
 the sub-operation selects the operation. A conversion family handles integer-to-float

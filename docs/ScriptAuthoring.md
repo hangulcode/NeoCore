@@ -18,6 +18,11 @@ in both declarations and uses. For example, change `int out = 0;` to
 `int output = 0;` and pass `out output` to `try_get`. Keep the keywords
 in `item is Mover`, `item as Mover` and `import tasks as t;`.
 
+Punctuation can separate a keyword from the next expression. For example,
+`return(hp);` and `return (hp);` return the same value in a function or
+lambda. The same spacing rule applies to `else++x;`, `for (int i in(n), 3)`
+and `case(3):`. Keep a space between words. `returnhp` is a single name.
+
 ```cpp
 import math;
 

@@ -63,6 +63,17 @@ void Reject(const Sources& sources, const std::string& root, const std::string& 
 void CheckExecution(bool debug)
 {
     Sources modules;
+    modules["compact"] = R"(public int Run(){
+        int x=0; int n=1; list<int> values=[2,3];
+        if(false) x=0; else++x;
+        for(int i in(n),3) x+=i;
+        foreach(int v in(values)) x+=v;
+        switch(x){case(9): x+=1; break; default: return 0;}
+        fn(int)->int twice=fn(int a)->int{return(a*2);};
+        return(twice(x));
+    })";
+    ExpectInt(modules, "import compact;export int Probe(){return(compact.Run());}",
+        20, "compact keyword expressions in an imported module", debug);
     ExpectInt(modules, "struct target{int n;};target row;row.n=5;export int Probe(){return row.n;}",
         5, "target can name a type at file scope", debug);
     modules["names"] = "struct target{int n;};target row;row.n=42;public int Read(){return row.n;}";

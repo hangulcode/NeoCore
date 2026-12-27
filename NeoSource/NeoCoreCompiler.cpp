@@ -2727,12 +2727,28 @@ private:
     NodeArena statementArena_;
     std::vector<std::unique_ptr<Statement>> lambdaStatements_;
 
+    bool FollowsExpressionKeyword(std::size_t begin) const
+    {
+        std::size_t first = begin;
+        while (first && IdentifierPart(source_[first - 1])) --first;
+        const std::size_t length = begin - first;
+        return (length == 2 && source_.compare(first, length, "in") == 0) ||
+            (length == 4 && (source_.compare(first, length, "else") == 0 ||
+                             source_.compare(first, length, "case") == 0)) ||
+            (length == 6 && source_.compare(first, length, "return") == 0);
+    }
+
     void EmitChecked(std::size_t firstRoot, std::size_t firstReturn)
     {
         for (std::size_t i = firstRoot; i < roots_.size(); ++i)
         {
             Expr* expression = roots_[i];
             std::string text = RenderExpr(*expression);
+            // 괄호나 연산자가 사라져도 return(x)가 returnx로 합쳐지면 안 된다.
+            // 백엔드가 쓰는 $로 시작하는 이름도 키워드와 구분한다.
+            if (!text.empty() && (IdentifierPart(text.front()) || text.front() == '$') &&
+                FollowsExpressionKeyword(expression->begin))
+                text.insert(text.begin(), ' ');
             edits_.push_back(Edit(expression->begin, expression->end, text));
             if (stream_) stream_->Flush(result_.typedIR);
         }

@@ -38,6 +38,31 @@ static void ExpectInt(const std::string& source, std::int64_t expected, const st
         result.value.asInt() == expected, label + " result");
 }
 
+static void CheckKeywordBoundaries(bool debug)
+{
+    // return과 피연산자가 합쳐져도 같은 이름이 있으면 컴파일 오류 없이 다른 값이 나온다.
+    ExpectInt("int hp=5;int returnhp=1;fn()->int f=fn()->int{return(hp);};"
+        "export int Probe(){return(f());}", 5, "lambda return before an existing name", debug);
+    ExpectInt(R"(int x=3;
+        fn()->int neg=fn()->int{return-x;};
+        fn()->bool flag=fn()->bool{return!false;};
+        fn()->list<int> pair=fn()->list<int>{return[x,2];};
+        fn()->string text=fn()->string{return"n" .. x;};
+        export int Probe(){
+            list<int> items=[4,2];
+            items.sort(fn(int a,int b)->bool{return(a<b);});
+            if(!flag() || text()!="n3") return 0;
+            return(neg()+pair()[0]+items[0]);
+        })", 2, "lambda returns next to punctuation", debug);
+    ExpectInt(R"(int start=1; int x=0;
+        if(false) x=100; else++x;
+        for(int i in(start),3) x+=i;
+        list<int> values=[2,3];
+        foreach(int v in(values)) x+=v;
+        switch(x){case(9): x+=10; break; default: x=0; break;}
+        export int Probe(){return(x);})", 19, "file scope keyword boundaries", debug);
+}
+
 static void CheckExecution(bool debug)
 {
     ExpectInt("export int Probe(){int x; int y=7; bool b; if(b) return 99; return x+y;}",
@@ -393,6 +418,8 @@ int main()
     CheckEnum(true);
     CheckExecution(false);
     CheckExecution(true);
+    CheckKeywordBoundaries(false);
+    CheckKeywordBoundaries(true);
     CheckStringConcatenation(false);
     CheckStringConcatenation(true);
 
