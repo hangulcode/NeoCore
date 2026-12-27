@@ -59,6 +59,8 @@ Compile this example with [NeoCoreC.h](NeoCoreC.h) and link the matching
 NeoCoreUnity library. The script completes synchronously and prints `42`.
 Text lengths count UTF-8 bytes, excluding the terminating NUL. A host that
 allows suspension must handle `NC_SUSPENDED` and resume the instance.
+Do not change or destroy an `NcArguments` list until the call that uses it
+returns, including from [host callbacks](../../docs/Embedding.md#keeping-call-inputs-unchanged).
 
 ```c
 #include "NeoCoreC.h"

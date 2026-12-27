@@ -253,6 +253,27 @@ an exported function. The host owns registration storage and must remove old
 callbacks before reset, script replacement or destruction. See
 [typed event registration](HostBindings.md#typed-event-registration).
 
+### Keeping call inputs unchanged
+
+Do not change or destroy the name, argument list or limits passed to `Call`
+until it returns. The script can call host methods during that time, from
+pending top-level code or from the requested function. If such a method edits
+these objects, the call can run another function or use other values and still
+succeed. It can also read released memory. NeoCore does not report this mistake.
+
+Fixed names and temporary arguments, as in `Call("Update", {value})`, are safe.
+Copy stored inputs that a host method can change:
+
+```cpp
+// Host methods called by the script can edit names and state.
+const std::string name = names["update"];
+const std::vector<NeoCore::Scalar> arguments = state;
+const NeoCore::Result result = instance->Call(name, arguments);
+```
+
+The function value in `Call(function, args)` is an exception. The script may
+register its handler again during the call, and the requested function still runs.
+
 ### Setting globals before the first run
 
 `CreateInstance` and `Reset` finish global **variable initialization** in one
