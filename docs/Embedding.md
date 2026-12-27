@@ -97,9 +97,15 @@ library and any host services used by the scripts alive through the last call.
 Resetting or destroying an instance closes [its job pools](Jobs.md#embedding-and-migration)
 before it releases its reference to the default executor. This also applies
 when the instance belongs to a global object. An executing host callback must
-still return before the worker can stop. The [global host tests](../Tests/neocore_global_runtime.cpp)
-exercise both initialization orders in separate processes, including exit
-with a running job.
+return before a live worker can stop.
+
+At Windows process exit, a DLL may receive control after the default worker
+threads have already terminated. In that case the pool checks the thread
+handles and skips waiting for those workers. Before unloading a DLL during
+normal execution, release instances outside `DllMain` and let workers finish
+before `FreeLibrary`. See [job shutdown](Jobs.md#embedding-and-migration),
+the [global host tests](../Tests/neocore_global_runtime.cpp) and the
+[Windows DLL tests](../Tests/neocore_global_dll.cpp).
 
 Use a public `Runtime` when a host runs several script assets. Its `Compile` and
 `LoadImage` methods create programs in one backend VM with one binding snapshot

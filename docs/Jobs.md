@@ -177,8 +177,9 @@ use until reset or destruction. The shared registry holds a weak reference.
 Its mutex is used when acquiring the executor for an instance. Posting work
 and executing script instructions do not acquire that registry mutex.
 
-Each pool keeps a weak reference to the executor and takes a strong reference
-only while submitting work. A worker can still be returning from its callback
+Each pool keeps a weak reference to the executor. It takes a strong reference
+while submitting work and, on Windows, while checking the default worker
+threads during shutdown. A worker can still be returning from its callback
 after `close()` releases the worker VMs. Releasing the last pool reference on
 that worker cannot make it join its own thread.
 
@@ -188,6 +189,18 @@ the executor. The last owner joins the default worker threads. This order
 holds even if a global host first opens a pool in `main()`. A later instance
 can start a new team. A host-supplied executor retains its existing lifetime
 contract.
+
+On Windows, a DLL's global destructors can run after the operating system
+has terminated the worker threads at process exit. The default executor
+keeps its threads until shutdown. If Windows confirms that every registered
+worker has exited, the pool skips the wait for completion signals those
+workers can no longer send. A live worker, an empty thread list or an
+unknown thread state keeps the normal shutdown path. While waiting, the
+pool rechecks the threads every 100 ms. A slow host callback still has to
+return before the pool can release its VM.
+
+Before unloading a DLL with `FreeLibrary`, release its instances and let
+all worker callbacks finish outside `DllMain`.
 
 1. Set `CompileOptions::moduleLoader` when compiling or loading the entry program. The callback and its captures must remain usable during later calls to `jobs.open`. It resolves the worker and imports on the calling thread. Each worker lazily loads the image in a separate runtime and initializes its own globals before running top-level code. Opening the same module in a second pool compiles a second image.
 2. For headless use, the default executor shares a lazily created team of OS threads across pools. To reuse an engine scheduler, pass a shared `IJobExecutor` via `CompileOptions::jobExecutor` at `Runtime::Create`. Its `Concurrency()` returns a positive limit. Its `Post` enqueues the callback on a background thread and returns immediately. If submission fails, throw before accepting the callback. The runtime retains your executor. Keep any external scheduler it uses alive through teardown.

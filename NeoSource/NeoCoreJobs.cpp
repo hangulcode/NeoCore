@@ -2,6 +2,8 @@
 #include "NeoCoreJobs.h"
 #include "NeoCore.h"
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <climits>
 #include <deque>
@@ -10,6 +12,12 @@
 #include <new>
 #include <stdexcept>
 #include <thread>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace NeoCore
 {
@@ -22,14 +30,37 @@ class ThreadExecutor final : public IJobExecutor
 {
 public:
     ThreadExecutor() : limit_(std::max(1u, std::thread::hardware_concurrency())) {}
+#ifdef _WIN32
+    // 기본 실행기는 소멸을 시작할 때까지 워커를 줄이지 않는다. 작업을 시작할 수 있는
+    // 모든 스레드가 이미 끝났다면 DLL 종료 중에 완료 통지를 보낼 워커가 남아 있지 않다.
+    bool AllWorkersExited() const
+    {
+        const unsigned count = published_.load(std::memory_order_acquire);
+        if (!count) return false;
+        for (unsigned i = 0; i < count; ++i)
+            if (!handles_[i] || WaitForSingleObject(handles_[i], 0) != WAIT_OBJECT_0) return false;
+        return true;
+    }
+#endif
     ~ThreadExecutor()
     {
+#ifdef _WIN32
+        // 종료된 스레드가 소유한 잠금을 다시 잡지 않는다.
+        if (!AllWorkersExited())
+#endif
         {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
+            {
+                std::lock_guard<std::mutex> lock(mutex_);
+                stopping_ = true;
+            }
+            wake_.notify_all();
         }
-        wake_.notify_all();
         for (auto& thread : threads_) thread.join();
+#ifdef _WIN32
+        const unsigned count = published_.load(std::memory_order_acquire);
+        for (unsigned i = 0; i < count; ++i)
+            if (handles_[i]) CloseHandle(handles_[i]);
+#endif
     }
     unsigned Concurrency() const override { return limit_; }
     void Post(std::function<void()> task) override
@@ -48,6 +79,13 @@ private:
     void Run()
     {
         std::unique_lock<std::mutex> lock(mutex_);
+#ifdef _WIN32
+        // 첫 작업 전에 핸들을 한 번만 기록한다. 종료 확인은 실행기 잠금이나
+        // 표준 라이브러리별 native_handle 형식에 의존하지 않는다.
+        const unsigned index = published_.load(std::memory_order_relaxed);
+        handles_[index] = OpenThread(SYNCHRONIZE, FALSE, GetCurrentThreadId());
+        published_.store(index + 1, std::memory_order_release);
+#endif
         for (;;)
         {
             wake_.wait(lock, [this] { return stopping_ || !queue_.empty(); });
@@ -62,6 +100,10 @@ private:
         }
     }
     const unsigned limit_;
+#ifdef _WIN32
+    std::unique_ptr<HANDLE[]> handles_{new HANDLE[limit_]};
+    std::atomic<unsigned> published_{0};
+#endif
     std::mutex mutex_;
     std::condition_variable wake_;
     std::deque<std::function<void()>> queue_;
@@ -202,9 +244,16 @@ void Invoke(Program& program, const InvocationData& call, JobResult* result, boo
 class Pool final : public NeoCoreBackend::JobPool, public std::enable_shared_from_this<Pool>
 {
 public:
-    Pool(std::vector<std::uint8_t> image, const std::shared_ptr<IJobExecutor>& executor, int limit)
+    Pool(std::vector<std::uint8_t> image, const std::shared_ptr<IJobExecutor>& executor, int limit, bool isDefault)
         : image_(std::move(image)), executor_(executor), limit_(limit), setup_(new Setup())
-    { idle_.reserve(limit); }
+    {
+#ifdef _WIN32
+        usesDefaultExecutor_ = isDefault;
+#else
+        (void)isDefault;
+#endif
+        idle_.reserve(limit);
+    }
 
     int Workers() const override { return limit_; }
     void Broadcast(std::string name, std::vector<double> args) override
@@ -304,11 +353,26 @@ public:
     }
     void Close() override
     {
+#ifdef _WIN32
+        // 풀의 잠금도 종료된 워커가 소유했을 수 있다. 사용자 실행기의 수명은 호스트가 관리한다.
+        const auto executor = usesDefaultExecutor_ ? std::static_pointer_cast<ThreadExecutor>(executor_.lock()) : nullptr;
+        if (executor && executor->AllWorkersExited()) return;
+#endif
         std::unique_lock<std::mutex> lock(mutex_);
         closed_ = true;
         for (auto& worker : workers_) worker.stop.store(true, std::memory_order_relaxed);
         Discard();
-        finished_.wait(lock, [this] { return active_ == 0 && cleaning_ == 0; });
+        const auto done = [this] { return active_ == 0 && cleaning_ == 0; };
+#ifdef _WIN32
+        if (executor)
+        {
+            // 대기 시간은 생존 여부를 다시 확인하는 간격이다. 시간 경과만으로 VM을 해제하지 않는다.
+            while (!finished_.wait_for(lock, std::chrono::milliseconds(100), done))
+                if (executor->AllWorkersExited()) return;
+        }
+        else
+#endif
+            finished_.wait(lock, done);
         idle_.clear();
         workers_.clear();
         setup_.reset();
@@ -457,6 +521,9 @@ private:
     // 워커가 풀의 마지막 참조를 놓을 때 실행기까지 파괴하면 자기 스레드를 join하게 된다.
     const std::weak_ptr<IJobExecutor> executor_;
     const int limit_;
+#ifdef _WIN32
+    bool usesDefaultExecutor_;
+#endif
     mutable std::mutex mutex_;
     std::condition_variable finished_;
     std::deque<Task> queue_;
@@ -491,7 +558,7 @@ std::shared_ptr<NeoCoreBackend::JobPool> InstanceJobs::Open(const std::string& m
         throw std::runtime_error("cannot load worker module " + module + ": " + Describe(error));
     if (!Program::CompileImage(entry.source, image, error, entry.sourceName.empty() ? module : entry.sourceName, true, options_))
         throw std::runtime_error(Describe(error));
-    auto pool = std::make_shared<Pool>(std::move(image), executor, static_cast<int>(limit));
+    auto pool = std::make_shared<Pool>(std::move(image), executor, static_cast<int>(limit), executor == defaultExecutor_);
     pools_.erase(std::remove_if(pools_.begin(), pools_.end(),
         [](const std::weak_ptr<NeoCoreBackend::JobPool>& p) { return p.expired(); }), pools_.end());
     pools_.push_back(pool);

@@ -18,7 +18,17 @@ void Require(bool ok, const char* stage, const std::string& message)
 }
 
 std::atomic<bool> started{false};
-void WorkerStarted(const char*) { started.store(true); }
+std::atomic<bool> delayCallback{false};
+void WorkerStarted(const char*)
+{
+    started.store(true);
+    if (delayCallback.load())
+    {
+        // 생존 확인 간격이 지나도 콜백을 실행 중인 워커를 기다려야 한다.
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        delayCallback.store(false);
+    }
+}
 
 // 생성자에서 컴파일까지 마치면 표가 호스트보다 오래 살아서 늦게 초기화되는 경우를 놓친다.
 // 실행기 역시 풀을 어디에서 여느냐에 따라 전역 객체와의 소멸 순서가 달라진다.
@@ -27,6 +37,10 @@ struct GlobalHost
     std::unique_ptr<NeoCore::Runtime> runtime;
     std::unique_ptr<NeoCore::Program> jobs;
     std::unique_ptr<NeoCore::Instance> instance;
+#ifdef NEOCORE_TEST_HOST_DLL
+    // DLL 로드 중에는 스레드를 만들지 않는다. main에서 진입한 뒤 풀을 연다.
+    GlobalHost() = default;
+#else
     const std::string mode;
 
     GlobalHost() : mode(std::getenv("NEOCORE_GLOBAL_TEST") ? std::getenv("NEOCORE_GLOBAL_TEST") : "")
@@ -39,6 +53,7 @@ struct GlobalHost
             if (mode.empty()) Check("constructor");
         }
     }
+#endif
 
     void Create()
     {
@@ -68,6 +83,7 @@ struct GlobalHost
             import jobs;
             JobPool pool = jobs.open("worker", 1);
             export void Start() { pool.post("Spin", array<float>(1)); }
+            export void Close() { pool.close(); }
         )", error, "pool.nc", false, options);
         Require(bool(jobs), "job program", error.message);
         instance = jobs->CreateInstance(error);
@@ -105,12 +121,28 @@ struct GlobalHost
             result.value.asInt() == 42, stage, result.ok() ? "expected 42" : result.error.message);
     }
 
-    ~GlobalHost() { if (!instance) Check("destructor"); }
+    ~GlobalHost() { if (runtime && !instance) Check("destructor"); }
 };
 
 GlobalHost host;
 }
 
+#ifdef NEOCORE_TEST_HOST_DLL
+extern "C" __declspec(dllexport) void RunDllPool(bool start, bool release)
+{
+    host.OpenPool();
+    delayCallback.store(release);
+    if (start) host.Start();
+    if (release)
+    {
+        const auto result = host.instance->Call("Close");
+        Require(result.ok() && !delayCallback.load(), "close", "pool did not wait for the live callback");
+        host.instance.reset();
+        host.jobs.reset();
+        host.runtime.reset();
+    }
+}
+#else
 int main()
 {
     if (host.mode == "pool_main") host.OpenPool();
@@ -122,3 +154,4 @@ int main()
     }
     return 0;
 }
+#endif
