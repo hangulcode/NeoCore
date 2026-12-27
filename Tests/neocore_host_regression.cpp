@@ -576,6 +576,44 @@ void CheckReentry(bool debug)
     }
 }
 
+void CheckSortAfterFailedHandler(bool debug)
+{
+    for (const char* first : {"Bad", "FailList", "FailMap"})
+    {
+        Fixture fixture;
+        fixture.Override("Reenter", [first](NeoCore::HostCall& call) {
+            ExpectError(call.CallScript(first), "first handler fails", "list index out of range");
+            ExpectInt(call.CallScript("Rank"), 123, "list.sort completes after a failed handler");
+            ExpectInt(call.CallScript("Keys"), 123, "map.sort completes after a failed handler");
+            call.ReturnInt(1);
+            return true;
+        });
+        const NeoCore::Result result = Invoke(fixture, R"(export int Bad(){list<int> xs=[0];return xs[7];}
+            bool Broken(int a,int b){list<int> xs=[0];return xs[7]<b;}
+            export int FailList(){list<int> xs=[2,1];xs.sort(Broken);return 0;}
+            export int FailMap(){map<int,int> m={1:2,2:1};m.sort(Broken);return 0;}
+            bool Less(int a,int b){return a<b;}
+            export int Rank(){
+                list<int> xs=[3,1,2];
+                xs.sort(Less);
+                return xs[0]*100+xs[1]*10+xs[2];
+            }
+            export int Keys(){
+                map<int,int> m={10:0,20:0,30:0};
+                list<int> k=m.keys();
+                m[k[0]]=3; m[k[1]]=1; m[k[2]]=2;
+                m.sort(fn(int a,int b)->bool{return a<b;});
+                return m[k[0]]*100+m[k[1]]*10+m[k[2]];
+            }
+            export int Probe(){return Object.Reenter();}
+        )", "sort_handlers.nc", debug);
+        ExpectError(result, "outer call retains the first handler failure", "list index out of range");
+        if (debug)
+            Check(result.error.sourceName == "sort_handlers.nc" && result.error.line == (std::string(first) == "Bad" ? 1 : 2),
+                "first handler or comparator keeps its source location after successful sorts");
+    }
+}
+
 void CheckReturnContracts(bool debug)
 {
     for (int variant = 0; variant != 6; ++variant)
@@ -1046,6 +1084,7 @@ int main()
         CheckRebinding(debug);
         CheckInvalidObjects(debug);
         CheckReentry(debug);
+        CheckSortAfterFailedHandler(debug);
         CheckReturnContracts(debug);
         CheckErrorLocations(debug);
         CheckSchemaStructures(debug);

@@ -869,7 +869,8 @@ struct neo_libs
 					{
 						BoundaryValue callArgs[2] = {snapshot.values[order[right]], snapshot.values[order[left]]};
 						ValueRef result = pN->testCall(&callback.value, callArgs, 2);
-						if (pN->HasErrorDetail()) return false;
+						// 앞선 핸들러의 오류는 바깥 호출에 남아 있으므로 이번 비교가 실패한 경우에만 참조한다.
+						if (result == nullptr && pN->HasErrorDetail()) return false;
 						if (list->_mutationVersion != version)
 						{
 							pN->SetError("list was modified during sort");
@@ -1861,7 +1862,7 @@ struct neo_libs
 					{
 						BoundaryValue callArgs[2] = {snapshot.values[order[right]], snapshot.values[order[left]]};
 						ValueRef result = pN->testCall(&callback.value, callArgs, 2);
-						if (pN->HasErrorDetail()) return false;
+						if (result == nullptr && pN->HasErrorDetail()) return false;
 						if (table->_mutationVersion != version)
 						{
 							pN->SetError("map was modified during sort");

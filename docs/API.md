@@ -404,10 +404,12 @@ resize/reserve and sorting where supported by their comparator contract.
 `list.sort(fn(T,T)->bool)` sorts in place. `map.sort(fn(V,V)->bool)` reorders
 values among the existing keys in iteration order. A key can receive a different
 value. To preserve each association, sort a separate list of keys instead.
-Return true when the first value belongs
-before the second. Comparators run synchronously. Struct elements and struct
-map values cannot use this comparator interface. Sort indices or map keys
-when the original records need to stay in place.
+Return true when the first value belongs before the second. Comparators run
+synchronously. A comparator failure stops the sort. An error retained from
+an earlier [event handler](HostBindings.md#shared-runtime-programs-and-execution-instances)
+does not interrupt a successful comparison. Struct elements and struct map
+values cannot use this comparator interface. Sort indices or map keys when
+the original records need to stay in place.
 
 ```cpp
 struct Score { int points; };

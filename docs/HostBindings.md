@@ -489,6 +489,10 @@ to report a failure to A explicitly.
 
 `HostCall::CallScript` reenters A itself. Its first failure propagates to the
 outer call even when the host ignores the result and returns success.
+If the host calls more handlers for the same event, a later handler can
+finish a `list.sort` or `map.sort` and run the statements that follow. The
+sort checks its own comparator calls. A successful sort leaves the first
+error and its source location intact for the outer call.
 
 To limit top-level execution, complete [`Run(limits)`](Embedding.md#suspension-and-lifetime)
 before dispatching events. The limits passed to `Call` apply only to the
