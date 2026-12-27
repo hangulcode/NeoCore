@@ -536,6 +536,50 @@ void CheckSnapshotBudget(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     }
 }
 
+// 이웃 보드가 처음 배분된 몫을 넘는 시점과 전체 한도를 넘는 시점을 모두 검사한다.
+void CheckNestedSnapshotBudget(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
+{
+    using namespace NeoCore;
+    const char* file = "nested-budget.nc";
+    const char* source = R"(struct Bag { list<int> slots; list<int> stash; list<int> gems; };
+struct Player { string name; int hp; Bag bag; };
+void Inspect(Player hero, list<list<int>> board){
+ print(hero.hp);
+}
+for(int n in 0,33){
+ list<list<int>> grid=[];
+ for(int y in 0,n){list<int> row=[];row.resize(32,y);grid.append(row);}
+ Player p=Player("Ada",77,Bag([],[],[4,5]));
+ p.bag.slots.resize(3+n,7);
+ p.bag.stash.resize(12,8);
+ Inspect(p,grid);
+})";
+    for (bool saved : {false, true})
+    {
+        Error error;
+        auto program = DebugProgram(runtime, source, file, saved, error);
+        Check(bool(program), "compile nested budget: " + error.message);
+        if (!program) continue;
+        auto instance = program->CreateInstance(error);
+        Check(instance && debugger.Attach(*instance, error) &&
+            debugger.SetBreakpoints(*instance, {Point(file, 4)}, error), "arm nested budget breakpoint");
+        if (!instance) continue;
+        Result result = instance->Run();
+        for (int n = 0; n <= 32; ++n)
+        {
+            std::vector<DebugVariable> vars;
+            Check(result.suspended() && debugger.GetFrameVariables(*instance, 0, vars), "read nested budget");
+            // 플레이어와 가방은 24+n칸, 보드는 루트 한 칸과 행마다 33칸을 쓴다.
+            const int total = (24 + n) + (1 + 33 * n);
+            Check(SnapshotValues(vars) == static_cast<std::size_t>(total < 1024 ? total : 1024),
+                "nested snapshot at row count " + std::to_string(n));
+            if (!debugger.Continue(*instance)) break;
+            result = instance->Resume();
+        }
+        Check(result.ok() && !result.suspended(), "finish nested budget cases");
+    }
+}
+
 // 파일 전역이 지역 예산보다 많아도 정지한 인스턴스에서 요청한 슬롯 하나만 관찰한다.
 void CheckRequestedGlobals(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
 {
@@ -1352,6 +1396,7 @@ int main()
     CheckCoroutineStepOut(*runtime, *debugger, listener);
     CheckStepAfterClose(*runtime, *debugger, listener);
     CheckSnapshotBudget(*runtime, *debugger);
+    CheckNestedSnapshotBudget(*runtime, *debugger);
     CheckRequestedGlobals(*runtime, *debugger);
     CheckDistantFrames(*runtime, *debugger);
     CheckSavedCallerScopes(*runtime, *debugger);

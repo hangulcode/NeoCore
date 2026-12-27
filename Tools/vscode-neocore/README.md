@@ -315,7 +315,9 @@ In Locals and Watch, struct fields appear in declaration order. Within
 the space assigned to the struct, the debugger reserves room for up to
 64 fields and reads scalar values first. If a large list precedes a
 score and a name, expand the list to see its `...` row. The score and
-name remain visible alongside the list.
+name remain visible alongside the list. Expanding a large collection
+uses spare space without cutting a smaller list or shortening map keys
+that already fit inside another struct.
 
 In Locals and Watch, expand a `Quaternion` to see `w`, `x`, `y`, `z` in that order.
 For example, `Quaternion()` shows `w = 1` and three zeros. A `Vector4` uses

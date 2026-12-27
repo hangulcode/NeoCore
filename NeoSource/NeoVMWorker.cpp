@@ -1749,28 +1749,47 @@ struct NeoDebugSnapshotBudget
     }
     // 더 얕은 경로에서는 이전에 깊이 제한으로 보이지 않던 자식을 펼칠 수 있다.
     std::unordered_map<const void*, int> expandedDepth;
-    // 안쪽 구조체를 다시 펼칠 때 그 안에서 추가하거나 바꾼 깊이만 되돌린다.
-    std::vector<std::pair<const void*, int>> depthChanges;
-    bool Shared(const void* identity, int depth)
+    // 자식 트리를 그대로 써도 별칭은 원래 순서로 확인해야 한다. 앞쪽 목록이 더
+    // 펼쳐지면 뒤쪽에서 처음 보였던 값이 이미 펼친 값으로 바뀔 수 있다.
+    struct Visit
     {
-        const auto previous = expandedDepth.find(identity);
-        if (previous != expandedDepth.end() && previous->second <= depth) return true;
-        if (depth < NEO_DEBUG_MAX_COLLECTION_DEPTH && nodes > 0)
-        {
-            depthChanges.emplace_back(identity, previous == expandedDepth.end() ? -1 : previous->second);
-            expandedDepth[identity] = depth;
-        }
+        const void* identity;
+        int depth, previous;
+        bool expand;
+        bool Shared() const { return previous >= 0 && previous <= depth; }
+    };
+    std::vector<Visit> visits;
+    bool VisitValue(const void* identity, int depth, bool expand)
+    {
+        const auto it = expandedDepth.find(identity);
+        const Visit visit{identity, depth, it == expandedDepth.end() ? -1 : it->second, expand};
+        visits.push_back(visit);
+        if (visit.Shared()) return true;
+        if (expand) expandedDepth[identity] = depth;
         return false;
     }
     void RestoreDepths(std::size_t start)
     {
-        while (depthChanges.size() > start)
+        while (visits.size() > start)
         {
-            const auto change = depthChanges.back();
-            if (change.second < 0) expandedDepth.erase(change.first);
-            else expandedDepth[change.first] = change.second;
-            depthChanges.pop_back();
+            const Visit visit = visits.back();
+            visits.pop_back();
+            if (!visit.expand || visit.Shared()) continue;
+            if (visit.previous < 0) expandedDepth.erase(visit.identity);
+            else expandedDepth[visit.identity] = visit.previous;
         }
+    }
+    bool ReplayVisits(const std::vector<Visit>& saved, std::size_t begin, std::size_t end)
+    {
+        const auto start = visits.size();
+        for (; begin < end; ++begin)
+        {
+            const Visit& visit = saved[begin];
+            if (VisitValue(visit.identity, visit.depth, visit.expand) == visit.Shared()) continue;
+            RestoreDepths(start);
+            return false;
+        }
+        return true;
     }
     // 캡처 순번은 슬롯 번호와 다르다. 이미지 로더가 복원한 함수별 지역 슬롯에서 이름을 찾는다.
     std::string CaptureName(int function, std::size_t index, std::size_t& symbolId)
@@ -1859,7 +1878,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
             pVar.GetType() == VAR_MAP ? static_cast<void*>(pVar->_tbl) :
             pVar.GetType() == VAR_SET ? static_cast<void*>(pVar->_set) :
             pVar.GetType() == VAR_ARRAY ? static_cast<void*>(pVar->_array) : static_cast<void*>(pVar->_closure);
-        shared = budget.Shared(identity, collectionDepth);
+        shared = budget.VisitValue(identity, collectionDepth, canExpand && budget.nodes > 0);
     }
     const bool expand = canExpand && !shared;
 	char buf[128];
@@ -2202,6 +2221,7 @@ static void NeoDebugFormatNamedValues(std::vector<NeoDebugVariable>& vars, const
         int nodes;
         std::size_t bytes;
         bool shortNodes, shortText;
+        std::size_t visitEnd;
     };
     std::vector<Expansion> pending;
     for (std::size_t i = 0; i < values.size(); ++i)
@@ -2209,7 +2229,7 @@ static void NeoDebugFormatNamedValues(std::vector<NeoDebugVariable>& vars, const
         const VAR_TYPE type = NeoDebugValue(values[i]).GetType();
         if (type == VAR_LIST || type == VAR_MAP || type == VAR_SET || type == VAR_ARRAY ||
             type == VAR_CLOSURE || type == VAR_VEC || type == VAR_VEC3 || type == VAR_VEC4)
-            pending.push_back({i, 0, 0, false, false});
+            pending.push_back({i, 0, 0, false, false, 0});
         else NeoDebugFormatValue(values[i], vars[i], budget, depth);
     }
     if (pending.empty()) return;
@@ -2220,67 +2240,82 @@ static void NeoDebugFormatNamedValues(std::vector<NeoDebugVariable>& vars, const
         return;
     }
 
-    // 변수나 필드마다 최소 한 칸이 남아 있다. 먼저 같은 몫을 주고 나머지와
-    // 사용하지 않은 몫은 모아서 나눠야 작은 필드의 위치에 따라 한쪽에 쏠리지 않는다.
-    const auto start = budget.depthChanges.size();
+    // 처음에는 같은 몫을 준다. 다음부터는 자리가 부족한 항목끼리만 여유분을 나눈다.
+    const auto start = budget.visits.size();
     const bool shortNodes = budget.shortNodes, shortText = budget.shortText;
     int nodes = budget.nodes;
     std::size_t bytes = budget.bytes;
-    const int nodeShare = nodes / static_cast<int>(pending.size());
-    const std::size_t byteShare = bytes / pending.size();
-    int needNodes = 0, needText = 0;
-    for (auto& entry : pending)
-    {
-        budget.nodes = entry.nodes = nodeShare;
-        budget.bytes = entry.bytes = byteShare;
+    const auto expand = [&](Expansion& entry, int nodeLimit, std::size_t byteLimit) {
+        budget.nodes = nodeLimit;
+        budget.bytes = byteLimit;
         budget.shortNodes = budget.shortText = false;
-        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget, depth);
-        entry.nodes -= budget.nodes;
-        entry.bytes -= budget.bytes;
-        nodes -= entry.nodes;
-        bytes -= entry.bytes;
+        auto& var = vars[entry.index];
+        var.children.clear();
+        NeoDebugFormatValue(values[entry.index], var, budget, depth);
+        entry.nodes = nodeLimit - budget.nodes;
+        entry.bytes = byteLimit - budget.bytes;
         entry.shortNodes = budget.shortNodes;
         entry.shortText = budget.shortText;
-        if (entry.shortNodes) ++needNodes;
-        if (entry.shortText) ++needText;
+    };
+    const int nodeShare = nodes / static_cast<int>(pending.size());
+    const auto byteShare = bytes / pending.size();
+    for (auto& entry : pending)
+    {
+        expand(entry, nodeShare, byteShare);
+        nodes -= entry.nodes;
+        bytes -= entry.bytes;
+        entry.visitEnd = budget.visits.size() - start;
     }
 
-    // 뒤의 작은 목록이나 별칭이 쓰지 않은 몫은 앞에서 잘린 값에 돌려준다.
-    // 같은 순서로 다시 펼쳐야 별칭과 순환 참조의 [shared] 판정도 일관된다.
-    if ((!nodes || !needNodes) && (!bytes || !needText))
+    int leastNodes = nodes + 1;
+    auto leastBytes = bytes + 1;
+    std::vector<NeoDebugSnapshotBudget::Visit> saved;
+    for (;;)
     {
+        int needNodes = 0, needText = 0;
+        for (const auto& entry : pending)
+        {
+            if (entry.shortNodes) ++needNodes;
+            if (entry.shortText) ++needText;
+        }
         budget.nodes = nodes;
         budget.bytes = bytes;
         budget.shortNodes = shortNodes || needNodes != 0;
         budget.shortText = shortText || needText != 0;
-        return;
-    }
-    // 처음에는 노드가 먼저 부족했어도 추가로 읽는 자식에 문자열이 있을 수 있다.
-    if (nodes && needNodes)
-    {
+        if ((!nodes || !needNodes) && (!bytes || !needText)) break;
+        // 벡터 성분이나 UTF-8 문자 하나도 담지 못할 수 있다. 두 한도 중 하나라도
+        // 이전보다 많이 쓰게 된 경우에만 다음 재분배를 진행한다.
+        if (nodes >= leastNodes && bytes >= leastBytes) break;
+        leastNodes = std::min(leastNodes, nodes);
+        leastBytes = std::min(leastBytes, bytes);
+
+        // 완료된 항목을 사용량만큼의 한도로 다시 나누면 안쪽 필드가 잘릴 수 있다.
+        // 새 공간을 받거나 별칭 판정이 달라진 항목만 다시 펼친다.
+        saved.assign(budget.visits.begin() + start, budget.visits.end());
+        budget.RestoreDepths(start);
+        std::size_t begin = 0;
+        int freeNodes = nodes;
+        auto freeBytes = bytes;
         for (auto& entry : pending)
-            if (entry.shortNodes && !entry.shortText) { entry.shortText = true; ++needText; }
+        {
+            const int extraNodes = entry.shortNodes ? freeNodes / needNodes : 0;
+            const auto extraBytes = entry.shortText ? freeBytes / needText : 0;
+            if (entry.shortNodes) --needNodes;
+            if (entry.shortText) --needText;
+            freeNodes -= extraNodes;
+            freeBytes -= extraBytes;
+            if (extraNodes || extraBytes || !budget.ReplayVisits(saved, begin, entry.visitEnd))
+            {
+                nodes += entry.nodes;
+                bytes += entry.bytes;
+                expand(entry, entry.nodes + extraNodes, entry.bytes + extraBytes);
+                nodes -= entry.nodes;
+                bytes -= entry.bytes;
+            }
+            begin = entry.visitEnd;
+            entry.visitEnd = budget.visits.size() - start;
+        }
     }
-    budget.RestoreDepths(start);
-    budget.shortNodes = shortNodes;
-    budget.shortText = shortText;
-    for (const auto& entry : pending)
-    {
-        const int extraNodes = entry.shortNodes ? nodes / needNodes : 0;
-        const std::size_t extraBytes = entry.shortText ? bytes / needText : 0;
-        if (entry.shortNodes) --needNodes;
-        if (entry.shortText) --needText;
-        budget.nodes = entry.nodes + extraNodes;
-        budget.bytes = entry.bytes + extraBytes;
-        nodes -= extraNodes;
-        bytes -= extraBytes;
-        vars[entry.index].children.clear();
-        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget, depth);
-        nodes += budget.nodes;
-        bytes += budget.bytes;
-    }
-    budget.nodes = nodes;
-    budget.bytes = bytes;
 }
 
 void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars,

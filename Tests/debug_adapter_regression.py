@@ -803,6 +803,70 @@ print(w.gold);
     dap.exit_cleanly()
 
 
+def check_nested_inventory(dap, root, library, small_frame=False):
+    fields = ["list<int> slots", "list<int> stash", "list<int> gems", "map<string,int> coins"]
+    # 작은 프레임은 144칸만 쓴다. 맵을 먼저 선언해 키의 문자열 공간도 검사한다.
+    if small_frame:
+        fields.reverse()
+    declarations = "struct Bag { " + "; ".join(fields) + "; };\n" + """struct Player { string name; int hp; Bag bag; };
+Player Make(){
+ Player p;
+ p.name="Ada"; p.hp=77;
+ p.bag.slots=[]; p.bag.slots.resize(20,7);
+ p.bag.stash=[]; p.bag.stash.resize(12,8);
+ p.bag.gems=[4,5]; p.bag.coins={"k0":0,"k1":1,"k2":2};
+ return p;
+}
+"""
+    size = 8 if small_frame else 32
+    extra = "".join(f"list<int> extra{i}=[1];\n" for i in range(13)) if small_frame else ""
+    source = (extra + "list<list<int>> board=[];\n"
+              f"for(int y in 0,{size}){{list<int> r=[];r.resize({size},y);board.append(r);}}\n"
+              "Player hero=Make();\nprint(hero.hp);\n")
+    variables = stopped_locals(dap, root, library, f"inventory-{size}", source, declarations)
+    for hero in (variables["hero"], evaluate(dap, "hero")):
+        player = children(dap, hero["variablesReference"])
+        bag = children(dap, player["bag"]["variablesReference"])
+        for name, count in (("slots", 20), ("stash", 12), ("gems", 2)):
+            items = children(dap, bag[name]["variablesReference"])
+            assert list(items) == [f"[{i}]" for i in range(count)], (name, items.keys())
+        coins = children(dap, bag["coins"]["variablesReference"])
+        assert {k: v["value"] for k, v in coins.items()} == {f'["k{i}"]': str(i) for i in range(3)}, coins
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_snapshot_redistribution(dap, root, library):
+    # 1,018칸. 첫 재분배에서 두 번째 목록이 다 쓰지 않은 공간도 첫 목록에 돌려준다.
+    lengths = [64, 52] + [49] * 18
+    source = "".join(f"list<int> a{i}=[];a{i}.resize({n},{i});\n" for i, n in enumerate(lengths))
+    variables = stopped_locals(dap, root, library, "redistribution", source + "print(1);\n")
+    for i, n in enumerate(lengths):
+        items = children(dap, variables[f"a{i}"]["variablesReference"])
+        assert len(items) == n and items[f"[{n-1}]"]["value"] == str(i), items.keys()
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_redistributed_alias(dap, root, library):
+    # 처음에는 뒤쪽 필드에서만 보인 목록을 앞쪽 필드가 추가 공간으로 먼저 펼친다.
+    declarations = """struct Pair { list<list<int>> rows; list<list<int>> tray; };
+list<int> icon=[9];
+list<list<int>> grid=[];
+for(int y in 0,16){list<int> r=[];r.resize(32,y);grid.append(r);}
+grid.append(icon);
+"""
+    variables = stopped_locals(dap, root, library, "redistributed-alias",
+                               "Pair pair=Pair(grid,[icon]);\nprint(1);\n", declarations)
+    pair = children(dap, variables["pair"]["variablesReference"])
+    row = children(dap, pair["rows"]["variablesReference"])["[16]"]
+    assert children(dap, row["variablesReference"])["[0]"]["value"] == "9"
+    alias = children(dap, pair["tray"]["variablesReference"])["[0]"]
+    assert alias["value"].endswith("[shared]") and not alias["variablesReference"], alias
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_snapshot_lists(dap, root, library):
     source = "".join(f"list<int> g{i}=[];g{i}.resize(40,{i});\n" for i in range(60))
     variables = stopped_locals(dap, root, library, "snapshot-lists", source + "print(1);\n")
@@ -1793,11 +1857,14 @@ def run_tests(exe):
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
                           check_requested_globals, check_snapshot_roots, check_snapshot_lists, check_snapshot_spare,
                           check_struct_snapshot, check_struct_text, check_struct_shares,
+                          check_nested_inventory, check_snapshot_redistribution, check_redistributed_alias,
                           check_snapshot_exact, check_snapshot_overflow,
                           check_map_snapshot_limit, check_map_key_budget, check_long_function_name,
                           check_nan_display, check_stack_pages):
                 check(start(), root, library)
                 checks += 1
+            check_nested_inventory(start(), root, library, small_frame=True)
+            checks += 1
             check_unknown_dap_line(start(), root, library)
             check_null_display(start(), root, library)
             check_omitted_children(start(), root, library)

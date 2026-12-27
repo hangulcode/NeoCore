@@ -744,7 +744,10 @@ string values and string map keys. Each requested global has its own limits
 of the same size. The debugger reserves space for visible locals, arguments
 and captures before expanding children. It reads scalar values,
 including strings, first. Collections, structs, closures and vectors share the
-remaining space. An expansion can use space left over by smaller values.
+remaining space. The debugger redistributes unused nodes and text among
+values that ran short. It keeps complete values intact, including nested
+lists and map keys. If expanding an earlier value reveals a shared
+reference, the debugger updates the affected entries in display order.
 
 Inside a struct, the debugger reserves one node per visible field in
 declaration order, up to 64 fields and the available nodes. It reads
