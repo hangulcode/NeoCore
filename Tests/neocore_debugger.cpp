@@ -474,10 +474,11 @@ void CheckSnapshotBudget(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
     using namespace NeoCore;
     const char* file = "snapshot-budget.nc";
     const char* source =
+        "struct Game { list<list<int>> grid; int gold; string hero; list<int> small; };\n"
         "int score=-1; string label=\"ready\";\n"
         "void Step(int turn,string player){\n"
-        " list<list<int>> board=[]; list<list<int>> other=[];\n"
-        " for(int y in 0,16){list<int> r=[];r.resize(64,y);board.append(r);other.append(r.clone());}\n"
+        " list<list<int>> board=[]; list<list<int>> other=[]; Game game=Game([],turn,player,[42]);\n"
+        " for(int y in 0,16){list<int> r=[];r.resize(64,y);board.append(r);other.append(r.clone());game.grid.append(r.clone());}\n"
         " int score=turn*2;\n"
         " print(1/(score-18));\n"
         "}\n"
@@ -490,7 +491,7 @@ void CheckSnapshotBudget(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
         if (!program) continue;
         auto instance = program->CreateInstance(error);
         Check(instance && debugger.Attach(*instance, error) &&
-            debugger.SetBreakpoints(*instance, {Point(file, 6)}, error), "arm snapshot breakpoint");
+            debugger.SetBreakpoints(*instance, {Point(file, 7)}, error), "arm snapshot breakpoint");
         if (!instance) continue;
         Result result = instance->Run();
         // 예외 시에는 스택을 정리한 뒤에도 같은 변수와 자식 값을 볼 수 있어야 한다.
@@ -500,23 +501,34 @@ void CheckSnapshotBudget(NeoCore::Runtime& runtime, NeoCore::Debugger& debugger)
             Check((fault ? !result.ok() : result.suspended()) &&
                 debugger.GetFrameVariables(*instance, 0, vars), "read paused and saved fault variables");
             int scalars = 0, boards = 0;
+            bool game = false;
             for (const auto& var : vars)
             {
                 if (var.name == "turn" && var.value == "9" && var.scope == DebugVariableScope::Argument) ++scalars;
                 if (var.name == "player" && var.value == "\"unit\"" && var.scope == DebugVariableScope::Argument) ++scalars;
                 if (var.name == "score" && var.value == "18" && var.scope == DebugVariableScope::Local) ++scalars;
+                if (var.name == "game" && var.children.size() == 4)
+                {
+                    const auto& fields = var.children;
+                    game = fields[0].name == "grid" && !fields[0].children.empty() &&
+                        fields[0].children.back().type == "omitted" &&
+                        fields[1].name == "gold" && fields[1].value == "9" &&
+                        fields[2].name == "hero" && fields[2].value == "\"unit\"" &&
+                        fields[3].name == "small" && fields[3].children.size() == 1 && fields[3].children[0].value == "42";
+                }
                 if ((var.name == "board" || var.name == "other") && var.value == "list(16)" &&
                     !var.children.empty() && var.children.back().type == "omitted" &&
                     !var.children.front().children.empty() && var.children.front().children.front().value == "0") ++boards;
             }
-            Check(vars.size() == 5 && scalars == 3, "only visible locals precede elements");
+            Check(vars.size() == 6 && scalars == 3, "only visible locals precede elements");
+            Check(game, "a large first field leaves room for scalar fields and a small list");
             DebugVariable value;
             Check(debugger.GetVariable(*instance, 0, "score", value) && value.scope == DebugVariableScope::Local &&
                 value.value == "18", "local shadows the global even after an exception");
             const bool available = debugger.GetVariable(*instance, 0, "label", value);
             Check(fault ? !available : available && value.scope == DebugVariableScope::Global &&
                 value.value == "\"ready\"", "read a global only while the instance is paused");
-            Check(boards == 2 && SnapshotValues(vars) <= 1024, "both large collections share one frame budget");
+            Check(boards == 2 && SnapshotValues(vars) == 1024, "struct fields and other locals share one frame budget");
             if (fault) break;
             Check(debugger.Continue(*instance), "continue into snapshot fault");
             result = instance->Resume();

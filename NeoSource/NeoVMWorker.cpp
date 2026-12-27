@@ -1749,6 +1749,29 @@ struct NeoDebugSnapshotBudget
     }
     // 더 얕은 경로에서는 이전에 깊이 제한으로 보이지 않던 자식을 펼칠 수 있다.
     std::unordered_map<const void*, int> expandedDepth;
+    // 안쪽 구조체를 다시 펼칠 때 그 안에서 추가하거나 바꾼 깊이만 되돌린다.
+    std::vector<std::pair<const void*, int>> depthChanges;
+    bool Shared(const void* identity, int depth)
+    {
+        const auto previous = expandedDepth.find(identity);
+        if (previous != expandedDepth.end() && previous->second <= depth) return true;
+        if (depth < NEO_DEBUG_MAX_COLLECTION_DEPTH && nodes > 0)
+        {
+            depthChanges.emplace_back(identity, previous == expandedDepth.end() ? -1 : previous->second);
+            expandedDepth[identity] = depth;
+        }
+        return false;
+    }
+    void RestoreDepths(std::size_t start)
+    {
+        while (depthChanges.size() > start)
+        {
+            const auto change = depthChanges.back();
+            if (change.second < 0) expandedDepth.erase(change.first);
+            else expandedDepth[change.first] = change.second;
+            depthChanges.pop_back();
+        }
+    }
     // 캡처 순번은 슬롯 번호와 다르다. 이미지 로더가 복원한 함수별 지역 슬롯에서 이름을 찾는다.
     std::string CaptureName(int function, std::size_t index, std::size_t& symbolId)
     {
@@ -1812,6 +1835,9 @@ static ValueRef NeoDebugValue(ValueRef raw)
         ? raw->_lst->GetValue(0) : raw;
 }
 
+static void NeoDebugFormatNamedValues(std::vector<NeoDebugVariable>& vars, const std::vector<ValueRef>& values,
+    NeoDebugSnapshotBudget& budget, int depth);
+
 static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget,
     int collectionDepth = 0, bool capture = false)
 {
@@ -1833,9 +1859,7 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
             pVar.GetType() == VAR_MAP ? static_cast<void*>(pVar->_tbl) :
             pVar.GetType() == VAR_SET ? static_cast<void*>(pVar->_set) :
             pVar.GetType() == VAR_ARRAY ? static_cast<void*>(pVar->_array) : static_cast<void*>(pVar->_closure);
-        const auto previous = budget.expandedDepth.find(identity);
-        shared = previous != budget.expandedDepth.end() && previous->second <= collectionDepth;
-        if (canExpand && !shared && budget.nodes > 0) budget.expandedDepth[identity] = collectionDepth;
+        shared = budget.Shared(identity, collectionDepth);
     }
     const bool expand = canExpand && !shared;
 	char buf[128];
@@ -1980,7 +2004,22 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 			const int count = set ? set->GetCount() : list ? list->GetCount() : 0;
 			out.type = isSet ? "set" : "list";
 			snprintf(buf, sizeof(buf), "%s(%d)", out.type.c_str(), count);
-			if (count && expand)
+			if (count && expand && list && list->_layout.record)
+			{
+				// 구조체 필드는 선언 순서를 유지한다. 이름은 나중에 선언 타입에서 복원한다.
+				const int fields = std::min(count, std::min(NEO_DEBUG_MAX_COLLECTION_ITEMS, budget.nodes));
+				std::vector<ValueRef> values;
+				values.reserve(fields);
+				out.children.resize(fields);
+				for (int i = 0; i < fields; ++i)
+				{
+					out.children[i].name = "[" + std::to_string(i) + "]";
+					values.push_back(list->GetValue(i));
+				}
+				NeoDebugFormatNamedValues(out.children, values, budget, collectionDepth + 1);
+				budget.FinishChildren(out, count);
+			}
+			else if (count && expand)
 			{
 				const int childCount = count < NEO_DEBUG_MAX_COLLECTION_ITEMS ? count : NEO_DEBUG_MAX_COLLECTION_ITEMS;
 				out.children.reserve(std::min(childCount, budget.nodes) + (count > childCount ? 1 : 0));
@@ -2154,8 +2193,8 @@ bool CNeoVMWorker::DebugGetVariable(int frameId, const std::string& name, bool l
 
 // 스냅샷을 만드는 동안에만 원본 슬롯을 참조한다. 예외로 프레임을 해제하기 전에
 // 모든 값과 자식을 복사하며 저장된 스냅샷에는 VM 포인터가 남지 않는다.
-static void NeoDebugFormatRoots(std::vector<NeoDebugVariable>& vars, const std::vector<ValueRef>& values,
-    NeoDebugSnapshotBudget& budget)
+static void NeoDebugFormatNamedValues(std::vector<NeoDebugVariable>& vars, const std::vector<ValueRef>& values,
+    NeoDebugSnapshotBudget& budget, int depth)
 {
     struct Expansion
     {
@@ -2171,41 +2210,60 @@ static void NeoDebugFormatRoots(std::vector<NeoDebugVariable>& vars, const std::
         if (type == VAR_LIST || type == VAR_MAP || type == VAR_SET || type == VAR_ARRAY ||
             type == VAR_CLOSURE || type == VAR_VEC || type == VAR_VEC3 || type == VAR_VEC4)
             pending.push_back({i, 0, 0, false, false});
-        else NeoDebugFormatValue(values[i], vars[i], budget);
+        else NeoDebugFormatValue(values[i], vars[i], budget, depth);
+    }
+    if (pending.empty()) return;
+    if (pending.size() == 1)
+    {
+        const auto i = pending.front().index;
+        NeoDebugFormatValue(values[i], vars[i], budget, depth);
+        return;
     }
 
-    // 루트 한 칸씩을 먼저 확보하고 나머지를 나눈다. 값 노드와 문자열 바이트는 따로 계산한다.
-    int nodes = budget.nodes - static_cast<int>(pending.size());
+    // 변수나 필드마다 최소 한 칸이 남아 있다. 먼저 같은 몫을 주고 나머지와
+    // 사용하지 않은 몫은 모아서 나눠야 작은 필드의 위치에 따라 한쪽에 쏠리지 않는다.
+    const auto start = budget.depthChanges.size();
+    const bool shortNodes = budget.shortNodes, shortText = budget.shortText;
+    int nodes = budget.nodes;
     std::size_t bytes = budget.bytes;
+    const int nodeShare = nodes / static_cast<int>(pending.size());
+    const std::size_t byteShare = bytes / pending.size();
     int needNodes = 0, needText = 0;
-    int remaining = static_cast<int>(pending.size());
     for (auto& entry : pending)
     {
-        budget.nodes = entry.nodes = 1 + nodes / remaining;
-        budget.bytes = entry.bytes = bytes / remaining;
+        budget.nodes = entry.nodes = nodeShare;
+        budget.bytes = entry.bytes = byteShare;
         budget.shortNodes = budget.shortText = false;
-        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget);
+        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget, depth);
         entry.nodes -= budget.nodes;
         entry.bytes -= budget.bytes;
-        nodes -= entry.nodes - 1;
+        nodes -= entry.nodes;
         bytes -= entry.bytes;
         entry.shortNodes = budget.shortNodes;
         entry.shortText = budget.shortText;
         if (entry.shortNodes) ++needNodes;
         if (entry.shortText) ++needText;
-        --remaining;
     }
 
     // 뒤의 작은 목록이나 별칭이 쓰지 않은 몫은 앞에서 잘린 값에 돌려준다.
     // 같은 순서로 다시 펼쳐야 별칭과 순환 참조의 [shared] 판정도 일관된다.
-    if ((!nodes || !needNodes) && (!bytes || !needText)) return;
+    if ((!nodes || !needNodes) && (!bytes || !needText))
+    {
+        budget.nodes = nodes;
+        budget.bytes = bytes;
+        budget.shortNodes = shortNodes || needNodes != 0;
+        budget.shortText = shortText || needText != 0;
+        return;
+    }
     // 처음에는 노드가 먼저 부족했어도 추가로 읽는 자식에 문자열이 있을 수 있다.
     if (nodes && needNodes)
     {
         for (auto& entry : pending)
             if (entry.shortNodes && !entry.shortText) { entry.shortText = true; ++needText; }
     }
-    budget.expandedDepth.clear();
+    budget.RestoreDepths(start);
+    budget.shortNodes = shortNodes;
+    budget.shortText = shortText;
     for (const auto& entry : pending)
     {
         const int extraNodes = entry.shortNodes ? nodes / needNodes : 0;
@@ -2217,10 +2275,12 @@ static void NeoDebugFormatRoots(std::vector<NeoDebugVariable>& vars, const std::
         nodes -= extraNodes;
         bytes -= extraBytes;
         vars[entry.index].children.clear();
-        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget);
+        NeoDebugFormatValue(values[entry.index], vars[entry.index], budget, depth);
         nodes += budget.nodes;
         bytes += budget.bytes;
     }
+    budget.nodes = nodes;
+    budget.bytes = bytes;
 }
 
 void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars,
@@ -2318,7 +2378,7 @@ void CNeoVMWorker::ReadFrameVariables(const NeoDebugStackFrame& frame, std::vect
         more.scope = NeoCore::DebugVariableScope::Child;
         --budget.nodes;
     }
-    NeoDebugFormatRoots(vars, values, budget);
+    NeoDebugFormatNamedValues(vars, values, budget, 0);
 }
 NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 {

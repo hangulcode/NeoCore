@@ -311,12 +311,18 @@ Children share the remaining space in the frame's 1,024 value nodes and
 1,023 and a final `...` row with the number left out. You can still inspect an
 omitted local by name while paused. Each global has a separate display budget.
 
+In Locals and Watch, struct fields appear in declaration order. Within
+the space assigned to the struct, the debugger reserves room for up to
+64 fields and reads scalar values first. If a large list precedes a
+score and a name, expand the list to see its `...` row. The score and
+name remain visible alongside the list.
+
 In Locals and Watch, expand a `Quaternion` to see `w`, `x`, `y`, `z` in that order.
 For example, `Quaternion()` shows `w = 1` and three zeros. A `Vector4` uses
 `x`, `y`, `z`, `w`.
 
 Expand a function in Locals to see its captured variables with their source
-names and declared types. Structs show named fields. Sets show up to 64
+names and declared types. Sets show up to 64
 elements in iteration order, subject to the snapshot limits. Their displayed
 indices describe that snapshot only. A value hidden by the depth limit can
 still be expanded through a shallower reference. Array summaries preserve enum types and

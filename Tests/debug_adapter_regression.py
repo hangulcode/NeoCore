@@ -724,6 +724,85 @@ Step(9,"unit");
     dap.exit_cleanly()
 
 
+def check_struct_snapshot(dap, root, library):
+    script = root / "struct-board.nc"
+    script.write_text("""struct Game { list<list<int>> board; int gold; string hero; };
+void Step(Game w){
+ print(w.gold);
+ print(w.board[32][0]);
+}
+list<list<int>> grid=[];
+for(int y in 0,32){list<int> r=[];r.resize(32,y);grid.append(r);}
+Game state=Game(grid,77,"Ada");
+Step(state);
+""", encoding="utf-8")
+
+    def check_fields(value):
+        fields = children(dap, value["variablesReference"])
+        assert list(fields) == ["board", "gold", "hero"], fields
+        assert fields["gold"]["value"] == "77" and fields["hero"]["value"] == '"Ada"', fields
+        board = children(dap, fields["board"]["variablesReference"])
+        assert board["..."]["value"] == "1 more items", board.keys()
+        # 구조체와 세 필드가 네 칸을 쓴다. 30행을 펼치면 마지막 행에 원소 29개가 들어간다.
+        row = children(dap, board["[30]"]["variablesReference"])
+        assert row["[28]"]["value"] == "30" and row["..."]["value"] == "3 more items", row
+
+    initialize(dap)
+    launch(dap, script, library, [{"line": 3}])
+    dap.response(dap.request("configurationDone"))
+    dap.stop("breakpoint")
+    check_fields(children(dap, 1000)["w"])
+    check_fields(evaluate(dap, "state"))
+    assert dap.response(dap.request("continue"))["success"]
+    dap.stop("exception")
+    check_fields(children(dap, 1000)["w"])
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_struct_text(dap, root, library):
+    declarations = "struct Profile { list<string> notes; string hero; };\n"
+    source = ('Profile p=Profile([],"Ada");\n'
+              'p.notes.resize(16,"' + "a" * 4096 + '");\nprint(p.hero);\n')
+    variables = stopped_locals(dap, root, library, "struct-text", source, declarations)
+    fields = children(dap, variables["p"]["variablesReference"])
+    assert fields["hero"]["value"] == '"Ada"', fields
+    notes = children(dap, fields["notes"]["variablesReference"])
+    assert notes["[15]"]["value"] == '"' + "a" * 4093 + '..."'
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
+def check_struct_shares(dap, root, library):
+    # 안쪽 구조체가 남는 칸을 재분배할 때 바깥 필드에서 먼저 펼친 별칭은 그대로 남는다.
+    declarations = """struct Boards { list<list<int>> left; list<list<int>> right; list<int> alias; };
+struct Game { list<int> first; Boards boards; int gold; };
+list<list<int>> Grid(){
+ list<list<int>> grid=[];
+ for(int y in 0,32){list<int> r=[];r.resize(32,y);grid.append(r);}
+ return grid;
+}
+list<int> icon=[7];
+"""
+    variables = stopped_locals(dap, root, library, "struct-shares", """Game w=Game(icon,Boards(Grid(),Grid(),icon),77);
+print(w.gold);
+""", declarations)
+    fields = children(dap, variables["w"]["variablesReference"])
+    assert fields["gold"]["value"] == "77", fields
+    assert children(dap, fields["first"]["variablesReference"])["[0]"]["value"] == "7"
+    boards = children(dap, fields["boards"]["variablesReference"])
+    assert boards["alias"]["value"].endswith("[shared]") and not boards["alias"]["variablesReference"], boards
+    sizes = []
+    for name in ("left", "right"):
+        rows = children(dap, boards[name]["variablesReference"])
+        assert "[15]" in rows and "[16]" not in rows, rows.keys()
+        sizes.append(len(children(dap, rows["[15]"]["variablesReference"])) - 1)
+    # 두 보드에 남은 1,016칸을 고르게 나누고, 각 보드에서 완전한 15행과 마지막 행의 한 칸을 뺀다.
+    assert sizes == [12, 12], sizes
+    dap.response(dap.request("disconnect"))
+    dap.exit_cleanly()
+
+
 def check_snapshot_lists(dap, root, library):
     source = "".join(f"list<int> g{i}=[];g{i}.resize(40,{i});\n" for i in range(60))
     variables = stopped_locals(dap, root, library, "snapshot-lists", source + "print(1);\n")
@@ -1713,6 +1792,7 @@ def run_tests(exe):
                           check_captured_values, check_collection_values, check_shallow_aliases,
                           check_partially_expanded_aliases, check_snapshot_names, check_capture_budget,
                           check_requested_globals, check_snapshot_roots, check_snapshot_lists, check_snapshot_spare,
+                          check_struct_snapshot, check_struct_text, check_struct_shares,
                           check_snapshot_exact, check_snapshot_overflow,
                           check_map_snapshot_limit, check_map_key_budget, check_long_function_name,
                           check_nan_display, check_stack_pages):

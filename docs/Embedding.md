@@ -745,7 +745,14 @@ of the same size. The debugger reserves space for visible locals, arguments
 and captures before expanding children. It reads scalar values,
 including strings, first. Collections, structs, closures and vectors share the
 remaining space. An expansion can use space left over by smaller values.
-The same rules apply to saved exception snapshots.
+
+Inside a struct, the debugger reserves one node per visible field in
+declaration order, up to 64 fields and the available nodes. It reads
+scalar fields, including strings, before dividing the remaining nodes and
+text among expandable fields. For example, if a large board precedes a
+score and a player name, the board shows which items were omitted and
+the score and name stay visible. Nested structs use the space assigned
+to them. The same rules apply to saved exception snapshots.
 
 Exactly 1,024 visible local declarations fit as summaries or scalar values. With more,
 the first 1,023 appear and the last entry has name `...`, type `omitted`,
