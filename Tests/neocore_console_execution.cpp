@@ -1,4 +1,5 @@
 ﻿#include "../Samples/neocore/ConsoleExecution.h"
+#include "NeoCoreConsoleAccess.h"
 #include <cstdio>
 #include <iostream>
 #include <sstream>
@@ -36,6 +37,12 @@ bool CheckPrint()
     std::streambuf* previous = std::cout.rdbuf(output.rdbuf());
     const Result console = program->Call("Show", args);
     std::cout.rdbuf(previous);
+    std::string debugOutput;
+    SetConsoleWriter([](void* context, const char* data, std::size_t length) {
+        static_cast<std::string*>(context)->append(data, length);
+    }, &debugOutput);
+    const Result debug = program->Call("Show", args);
+    SetConsoleWriter(nullptr, nullptr);
     messages.clear();
     SetLogHandler(CapturePrint, nullptr);
     const Result host = program->Call("Show", args);
@@ -47,10 +54,12 @@ bool CheckPrint()
     const std::vector<std::string> logs{"0 ", "1 ", "2 ", "end", "HTTP status200", "true", "!",
         "HTTP status 200", "text " + visible + "|after", visible + visible};
     const bool consoleOK = console.ok() && console.value.asInt() == 6 && output.str() == expected;
+    const bool debugOK = debug.ok() && debugOutput == expected;
     const bool hostOK = host.ok() && host.value.asInt() == 6 && messages == logs;
     if (!consoleOK) std::fprintf(stderr, "print: console bytes or line endings differ\n");
     if (!hostOK) std::fprintf(stderr, "print: log contents or callback boundaries differ\n");
-    return consoleOK && hostOK;
+    if (!debugOK) std::fprintf(stderr, "print: debugger bytes or line endings differ\n");
+    return consoleOK && debugOK && hostOK;
 }
 
 // 실제 VM에서 sleep(0)을 실행하고 호스트의 대기만 생략해 타이머 해상도에 의존하지 않는다.

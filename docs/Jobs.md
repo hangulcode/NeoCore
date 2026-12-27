@@ -40,6 +40,11 @@ lines into a local vector under the lock and display them after releasing
 it. The same threading rule applies to `NcSetLogHandler` and
 `NeoCore.Unity.Diagnostics.SetLogSink`.
 
+A breakpoint in the main script leaves jobs submitted with `post` or
+`post32` running. In `neocore --dap`, their `print` calls still produce
+`output` events while the script is paused. The adapter closes the pools
+before it reports termination or acknowledges a disconnect.
+
 ## Run a batch
 
 ```csharp

@@ -4,6 +4,7 @@
 #include "HttpTransport.h"
 #include "../../NeoSource/NeoCoreDebugger.h"
 #include "../../NeoSource/NeoCoreCompiler.h"
+#include "../../NeoSource/NeoCoreConsoleAccess.h"
 #include "../../NeoSource/NeoCoreModules.h"
 #include "../../NeoSource/NeoCoreApi.h"
 #include "../../NeoSource/NeoJsonVendor.h"
@@ -16,7 +17,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <iostream>
 #include <limits>
 #include <list>
 #include <map>
@@ -37,14 +37,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include <poll.h>
-#define _dup dup
-#define _dup2 dup2
-#define _close close
-#define _read read
-#define _fileno fileno
-#define _fdopen fdopen
-#define _O_BINARY 0
-static int _pipe(int fd[2], unsigned, int) { return pipe(fd); }
 #endif
 
 // Windows에서는 선택한 드라이브와 짧은 경로 표기를 보존한다. 파일 핸들에서
@@ -221,7 +213,6 @@ static std::string JsonEscape(const std::string& s)
 
 static int Utf16Column(const std::string& source, int line, int column);
 
-static FILE* g_DapOutput = stdout;
 static std::mutex g_DapOutputMutex;
 static constexpr size_t ProtocolMaxBody = 8 * 1024 * 1024;
 static constexpr size_t ProtocolMaxHeader = 8192;
@@ -425,10 +416,9 @@ private:
 static void DapSendMessage(const std::string& body)
 {
     std::lock_guard<std::mutex> lock(g_DapOutputMutex);
-    FILE* out = g_DapOutput ? g_DapOutput : stdout;
-    fprintf(out, "Content-Length: %zu\r\n\r\n", body.size());
-    fwrite(body.data(), 1, body.size(), out);
-    fflush(out);
+    fprintf(stdout, "Content-Length: %zu\r\n\r\n", body.size());
+    fwrite(body.data(), 1, body.size(), stdout);
+    fflush(stdout);
 }
 
 class ProtocolJson
@@ -491,18 +481,6 @@ static std::vector<ProtocolBreakpoint> JsonBreakpoints(yyjson_val* arguments)
     }
     return result;
 }
-
-// 파이프 읽기 경계에서 잘린 UTF-8 바이트를 보관하고 EOF의 미완성 문자만 대체한다.
-static size_t Utf8CompletePrefix(const std::string& text)
-{
-    if (text.empty()) return 0;
-    size_t start = text.size() - 1;
-    while (start && (static_cast<unsigned char>(text[start]) & 0xc0) == 0x80) --start;
-    unsigned char lead = static_cast<unsigned char>(text[start]);
-    size_t width = lead < 0x80 ? 1 : lead < 0xe0 ? 2 : lead < 0xf0 ? 3 : 4;
-    return text.size() - start < width ? start : text.size();
-}
-
 
 static std::string ConsoleModuleCacheKey(const std::string& name, const std::string& importer,
     bool lowercasePaths, bool fixedDirectory)
@@ -593,22 +571,19 @@ public:
     bool pendingStop = false;
     bool faultStopped = false;
     std::string lastStopError;
-    int savedStdout = -1;
-    int captureWrite = -1;
-    std::thread outputThread;
-    std::ios::fmtflags oldCoutFlags{};
 
     ~NeoDapSession() { ReleaseProgram(); }
 
     void ReleaseProgram()
     {
-        StopCapture();
         if (dbg) dbg->SetListener(nullptr);
         dbg = nullptr;
         // 바인딩과 객체 조회 콜백이 호스트를 참조하므로 런타임을 먼저 해제한다.
         instance.reset();
         owner.reset();
         runtime.reset();
+        // 인스턴스와 작업 풀을 닫을 때까지 워커도 같은 출력 경로를 사용한다.
+        NeoCore::SetConsoleWriter(nullptr, nullptr);
         host.reset();
     }
 
@@ -723,17 +698,33 @@ public:
 	void SendEvent(const std::string& event, const std::string& body = "{}")
 	{
         std::lock_guard<std::mutex> lock(sendMutex);
+        SendEventLocked(event, body);
+    }
+
+    void SendEventLocked(const std::string& event, const std::string& body)
+    {
 		std::ostringstream os;
 		os << "{\"seq\":" << seq++ << ",\"type\":\"event\",\"event\":\"" << JsonEscape(event) << "\",\"body\":" << body << "}";
 		DapSendMessage(os.str());
 	}
 
-	void SendOutput(const std::string& output)
-	{
-		if (output.empty())
-			return;
-		SendEvent("output", "{\"category\":\"stdout\",\"output\":\"" + JsonEscape(output) + "\"}");
-	}
+    void SendOutput(const char* bytes, std::size_t length)
+    {
+        // 큰 출력도 UTF-8 문자 경계에서 나눈다. 한 print의 모든 조각이 연속된 순번을 받는다.
+        std::lock_guard<std::mutex> lock(sendMutex);
+        const std::size_t limit = 64 * 1024;
+        while (length)
+        {
+            std::size_t count = length <= limit ? length : NeoScript::DiagnosticPrefix(bytes, limit);
+            if (!count) count = limit;
+            SendEventLocked("output", "{\"category\":\"stdout\",\"output\":\"" +
+                JsonEscape(std::string(bytes, count)) + "\"}");
+            bytes += count;
+            length -= count;
+        }
+    }
+
+    void SendOutput(const std::string& output) { SendOutput(output.data(), output.size()); }
 
 	void SendErrorOutput(const std::string& output)
 	{
@@ -848,62 +839,20 @@ public:
         return true;
     }
 
-    void StartCapture()
-    {
-        if (savedStdout >= 0) return;
-        fflush(stdout);
-        savedStdout = _dup(_fileno(stdout));
-        int pipeFd[2] = {-1, -1};
-        if (savedStdout < 0 || _pipe(pipeFd, 4096, _O_BINARY) != 0)
-        {
-            if (savedStdout >= 0) _close(savedStdout);
-            savedStdout = -1;
-            return;
-        }
-        captureWrite = pipeFd[1];
-        _dup2(captureWrite, _fileno(stdout));
-        oldCoutFlags = std::cout.flags();
-        std::cout.setf(std::ios::unitbuf);
-        const int readFd = pipeFd[0];
-        outputThread = std::thread([this, readFd]()
-        {
-            std::string pending;
-            char buffer[512];
-            for (;;)
-            {
-                int count = _read(readFd, buffer, sizeof(buffer));
-                if (count <= 0) break;
-                pending.append(buffer, static_cast<size_t>(count));
-                size_t complete = Utf8CompletePrefix(pending);
-                SendOutput(pending.substr(0, complete));
-                pending.erase(0, complete);
-            }
-            if (!pending.empty()) SendOutput("\xef\xbf\xbd");
-            _close(readFd);
-        });
-    }
-    void StopCapture()
-    {
-        if (savedStdout < 0) return;
-        fflush(stdout);
-        _dup2(savedStdout, _fileno(stdout));
-        _close(captureWrite);
-        captureWrite = -1;
-        if (outputThread.joinable()) outputThread.join();
-        std::cout.flags(oldCoutFlags);
-        _close(savedStdout);
-        savedStdout = -1;
-    }
     void RunCurrent(bool initial)
     {
         if (!instance || terminated || faultStopped) { running = false; return; }
-        if (initial) SendOutput(noDebugMode ? "[NeoCore] Run started.\n" : "[NeoCore] Debug started.\n");
-        StartCapture();
+        if (initial)
+        {
+            NeoCore::SetConsoleWriter([](void* context, const char* bytes, std::size_t length) {
+                static_cast<NeoDapSession*>(context)->SendOutput(bytes, length);
+            }, this);
+            SendOutput(noDebugMode ? "[NeoCore] Run started.\n" : "[NeoCore] Debug started.\n");
+        }
         const NeoCore::Result result = initial ? instance->Run() : instance->Resume();
         const bool paused = dbg && dbg->IsPaused(*instance);
         running = result.suspended() && !paused && !pendingStop;
-        if (running) { fflush(stdout); return; }
-        StopCapture(); // 정지 이벤트보다 앞선 출력을 모두 전송한다.
+        if (running) return;
         if (!result.ok())
         {
             lastStopError = result.error.message;
@@ -915,6 +864,7 @@ public:
         if (pendingStop) { PublishStopped(); return; }
         if (!paused && !terminated)
         {
+            ReleaseProgram();
             SendOutput(noDebugMode ? "[NeoCore] Run finished.\n" : "[NeoCore] Debug finished.\n");
             terminated = true;
             SendEvent("terminated");
@@ -1179,9 +1129,9 @@ public:
         else if (command == "setExceptionBreakpoints") SendResponse(requestSeq, command);
         else if (command == "disconnect")
 		{
-			SendResponse(requestSeq, command);
             running = false;
-            StopCapture();
+            ReleaseProgram();
+			SendResponse(requestSeq, command);
 			terminated = true;
 		}
 		else
@@ -1197,18 +1147,6 @@ int RunDebugAdapterImpl(const ConsoleHostSettings& host, bool lowercasePaths)
 	_setmode(_fileno(stdin), _O_BINARY);
 	_setmode(_fileno(stdout), _O_BINARY);
 #endif
-	int dapOutFd = _dup(_fileno(stdout));
-	if (dapOutFd >= 0)
-	{
-#ifdef _WIN32
-		_setmode(dapOutFd, _O_BINARY);
-#endif
-		g_DapOutput = _fdopen(dapOutFd, "wb");
-	}
-	else
-	{
-		g_DapOutput = stdout;
-	}
 	NeoDapSession session(host, lowercasePaths);
 
     DapInput input;
@@ -1222,9 +1160,6 @@ int RunDebugAdapterImpl(const ConsoleHostSettings& host, bool lowercasePaths)
         if (!session.terminated && session.running) session.RunCurrent(false);
     }
     session.ReleaseProgram();
-	if (g_DapOutput && g_DapOutput != stdout)
-		fclose(g_DapOutput);
-	g_DapOutput = stdout;
 	return 0;
 }
 

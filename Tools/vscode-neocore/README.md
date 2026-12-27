@@ -265,6 +265,11 @@ applies each change between VM slices, including while the script is waiting
 in `sleep`. A new breakpoint stops the next time execution reaches the line
 after the change takes effect. You do not need to pause or restart the script.
 
+The Debug Console continues to show `print` output from background jobs
+while the main script is paused. Each call keeps its default newline or
+explicit suffix. The adapter splits long output at UTF-8 character boundaries
+and sends all parts of one call together, even when several jobs print at once.
+
 A breakpoint on a one-line lambda can stop at its declaration and again
 when the lambda runs. **Step Into** skips the generated function that
 creates the closure. To stop only when the lambda runs, put the body on

@@ -1282,6 +1282,49 @@ def check_debug_input_wait(dap, root, library, eof):
     dap.exit_cleanly()
 
 
+def check_paused_worker_output(dap, root, library, disconnect):
+    # 메인 스크립트가 멈춘 동안에도 워커가 계속 출력한다. 대기 시간 대신 실제 출력 이벤트에 맞춰 진행한다.
+    (library / "reporter.nc").write_text(
+        'import system;\n'
+        'export void Report(array<float> data, array<float> f, array<int> i){\n'
+        '  int n=0; float next=system.clock();\n'
+        '  while(true){\n'
+        '    if(system.clock()>=next){print("worker " .. n, " 한😀\\n"); n++; next=system.clock()+0.005;}\n'
+        '  }\n'
+        '}\n', encoding="utf-8")
+    entry = root / "paused_output.nc"
+    entry.write_text(
+        'import jobs;\n'
+        'JobPool pool=jobs.open("reporter", 1);\n'
+        'pool.post("Report",array<float>(1));\n'
+        'pool.close();\n'
+        'print("resumed");\n', encoding="utf-8")
+    initialize(dap)
+    reply = launch(dap, entry, library, [{"line": 4}])
+    assert reply["body"]["breakpoints"][0]["verified"], reply
+    assert dap.response(dap.request("configurationDone"))["success"]
+    dap.stop("breakpoint")
+
+    def worker(message):
+        return message.get("event") == "output" and message["body"]["output"].startswith("worker ")
+
+    dap.wait(worker)
+    assert dap.response(dap.request("threads"))["success"]
+    dap.wait(worker)
+    if disconnect:
+        assert dap.response(dap.request("disconnect"))["success"]
+    else:
+        assert dap.response(dap.request("continue", {"threadId": 1}))["success"]
+        dap.wait(lambda m: m.get("event") == "terminated")
+        assert any(m.get("event") == "output" and m["body"]["output"] == "resumed\n" for m in dap.history)
+    dap.exit_cleanly()
+    lines = [m["body"]["output"] for m in dap.history if worker(m)]
+    assert lines == [f"worker {i} 한😀\n" for i in range(len(lines))], lines
+    seqs = [m["seq"] for m in dap.history]
+    assert seqs == sorted(set(seqs)), seqs
+    assert dap.messages.get(timeout=5) is None, "output after disconnect or termination"
+
+
 def run_tests(exe):
     checks = 0
     with tempfile.TemporaryDirectory(prefix="neo-debug-") as directory:
@@ -1951,17 +1994,21 @@ def run_tests(exe):
                 check_sort_fault(start(), root / (kind + "_sort.nc"), library, element_type, declaration, values)
                 checks += 1
 
+            for disconnect in (False, True):
+                check_paused_worker_output(start(), root, library, disconnect)
+                checks += 1
+
             # 출력 바이트 경계가 UTF-8을 자르지 않고, 출력 이벤트가 다음 정지보다 먼저 온다.
             output = root / "output.nc"
-            text = "가😀" * 200
-            output.write_text('print("' + text + '");\nint stop=1;\nprint(stop);\n', encoding="utf-8")
+            text = "가😀" * 3121
+            output.write_text('string part="' + text + '";\nprint(part..part..part,"");\nprint("stop");\n', encoding="utf-8")
             dap = start()
             initialize(dap)
             launch(dap, output, library, [{"line": 3}])
             dap.response(dap.request("configurationDone"))
             dap.stop("breakpoint")
             rendered = "".join(m.get("body", {}).get("output", "") for m in dap.history if m.get("event") == "output")
-            assert text in rendered and "\ufffd" not in rendered
+            assert rendered.endswith(text * 3) and "\ufffd" not in rendered, len(rendered)
             seqs = [m["seq"] for m in dap.history]
             assert seqs == sorted(set(seqs)), seqs
             dap.response(dap.request("disconnect"))

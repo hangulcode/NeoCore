@@ -25,12 +25,25 @@
 #include "NeoTime.h"
 #include "NeoJobLibrary.h"
 #include "NeoCoreApi.h"
+#include "NeoCoreConsoleAccess.h"
 #include "UTFString.h"
 #include <chrono>
 
 #define MATH_PI				3.14159265358979323846 // 원주율은 스칼라 정밀도를 따른다.
 NeoScript::NeoVMSystem::IO_Print NeoScript::NeoVMSystem::m_pFunPrint = nullptr;
 NeoScript::NeoVMSystem::IO_Print NeoScript::NeoVMSystem::m_pFunError = nullptr;
+
+namespace NeoCore
+{
+static ConsoleWriter consoleWriter = nullptr;
+static void* consoleContext = nullptr;
+
+void SetConsoleWriter(ConsoleWriter writer, void* context)
+{
+    consoleWriter = writer;
+    consoleContext = context;
+}
+}
 
 namespace NeoScript
 {
@@ -2087,7 +2100,14 @@ struct neo_libs
 		if (args != 1 && args != 2) return false;
 
 		std::string text = CNeoVMWorker::ToString(pN->GetStack(1));
-		if (auto print = NeoVMSystem::m_pFunPrint)
+		if (auto write = NeoCore::consoleWriter)
+		{
+			// 한 호출의 본문과 접미사를 묶어 워커끼리도 한 줄 안에서 섞이지 않게 한다.
+			if (args == 2) text += CNeoVMWorker::ToString(pN->GetStack(2));
+			else text += '\n';
+			write(NeoCore::consoleContext, text.data(), text.size());
+		}
+		else if (auto print = NeoVMSystem::m_pFunPrint)
 		{
 			// 호스트에는 호출당 한 메시지를 보낸다. C 문자열에서 내용이 잘리지 않도록
 			// 메시지 안의 NUL만 U+FFFD로 바꾸고 스크립트의 원본 문자열은 그대로 둔다.
