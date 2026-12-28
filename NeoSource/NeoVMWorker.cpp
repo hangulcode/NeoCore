@@ -397,120 +397,72 @@ int CNeoVMWorker::GetDebugLine(int iOPIndex)
 	if ((int)dbg.size() <= iOPIndex || iOPIndex < 0) return -1;
 	return dbg[iOPIndex]._lineseq;
 }
-void CNeoVMWorker::FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity])
+void CNeoVMWorker::FormatErrorDetail(ErrorState& error, size_t omittedFrames)
 {
-	// 오류 보고가 다시 대량 할당을 일으키지 않도록 총 64 프레임까지만 보인다.
-	// 현재 프레임을 포함한 앞 32개와 가장 오래된 뒤 32개를 남겨 재귀의 양 끝을
-	// 모두 볼 수 있게 한다.
-	static const int kHeadFrames = DiagnosticStackFramesPerEnd;
-	static const int kTailFrames = DiagnosticStackFramesPerEnd;
-	static const int kMaxFrames = kHeadFrames + kTailFrames;
-
-	const int sourceIndex = m_error->sourceOpIndex >= 0 ? m_error->sourceOpIndex : currentOpIndex;
+	char trace[DiagnosticCapacity];
+	const int sourceIndex = error.sourceOpIndex >= 0 ? error.sourceOpIndex : error.opIndex;
 	const int line = IsDebugInfo() ? GetDebugLine(sourceIndex) : -1;
-	// 줄을 적지 못한 구간(파일의 65,535 번째 줄 이후)은 숫자 대신 '?' 로 적는다.
 	size_t used = line == NeoCore::DebugLineUnknown
 		? AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(?)\nScript Call Stack:",
-			m_error->reason.c_str(), sourceIndex)
+			error.reason.c_str(), sourceIndex)
 		: AppendDiagnostic(trace, sizeof(trace), 0, "%s : IP(%d), Line(%d)\nScript Call Stack:",
-			m_error->reason.c_str(), sourceIndex, line);
-	int visibleFrame = 0;
+			error.reason.c_str(), sourceIndex, line);
 
-	// 프레임 한 줄이 들어가지 않아 스택을 끝낼 때 남기는 줄이다. 이 줄이 없으면 끝이 잘린 스택이 완전한 스택처럼 읽힌다.
-	// 이 줄도 들어가지 않으면 마지막으로 완성된 줄에서 끝난다.
-	static const char kCutMarker[] = "\n  ...";
-	auto appendCut = [&]()
+	// 완성된 줄만 남긴다. 다음 프레임이 들어가지 않으면 남은 공간에 생략 표시를 붙인다.
+	static const char cut[] = "\n  ...";
+	for (const NeoDebugStackFrame& frame : error.frames)
 	{
-		if (used + sizeof(kCutMarker) > sizeof(trace)) return;
-		std::memcpy(trace + used, kCutMarker, sizeof(kCutMarker));
-		used += sizeof(kCutMarker) - 1;
-	};
-
-	auto appendFrame = [&](int opIndex, int functionId, int stackBase) -> bool
-	{
-		if (used >= sizeof(trace) - sizeof("\n  #")) { appendCut(); return false; }
-		// 남은 공간 안에서만 한 줄을 조립한다. 끝까지 못 쓰면 앞서 완성된 줄을 그대로 남긴다.
-		char* frame = trace + used;
-		const size_t capacity = sizeof(trace) - used;
-		size_t length = 0;
-		auto name = _pProgram->debugFunctionNames.find(functionId);
-		if (name != _pProgram->debugFunctionNames.end() && !name->second.empty())
-			length = AppendDiagnostic(frame, capacity, length, "\n  #%d %s", visibleFrame++, name->second.c_str());
-		else
-			length = AppendDiagnostic(frame, capacity, length, "\n  #%d function#%d", visibleFrame++, functionId);
-
-		int file = -1;
-		int line = -1;
-		const std::vector<debug_info>& dbg = DebugData();
-		if (opIndex >= 0 && opIndex < (int)dbg.size())
+		if (omittedFrames && frame.frameId == DiagnosticStackFramesPerEnd)
 		{
-			file = dbg[opIndex]._fileseq;
-			line = dbg[opIndex]._lineseq;
+			const size_t remaining = sizeof(trace) - used;
+			const int length = std::snprintf(trace + used, remaining, "\n  ... %zu frames omitted", omittedFrames);
+			if (length < 0 || static_cast<size_t>(length) >= remaining)
+			{
+				trace[used] = '\0';
+				if (sizeof(cut) <= remaining) std::memcpy(trace + used, cut, sizeof(cut));
+				break;
+			}
+			used += static_cast<size_t>(length);
 		}
 
-		length = AppendDiagnostic(frame, capacity, length, " : IP(%d), File(%d), Line(%d), SP(%d)", opIndex, file, line, stackBase);
-
-		if (functionId >= 0 && functionId < (int)Functions().size())
+		char* row = trace + used;
+		const size_t capacity = sizeof(trace) - used;
+		if (capacity < sizeof("\n  #")) break;
+		size_t length = AppendDiagnostic(row, capacity, 0, "\n  #%d %s : IP(%d), File(%d), Line(%d), SP(%d)",
+			frame.frameId, frame.functionName.c_str(), frame.opIndex, frame.file, frame.line, frame.stackBase);
+		if (frame.functionId >= 0 && frame.functionId < static_cast<int>(Functions().size()))
 		{
-			const SFunctionTable& fun = Functions()[functionId];
-			length = AppendDiagnostic(frame, capacity, length, ", Args[");
-			const auto names = _pProgram->debugVarNames.find(functionId);
-			for (int argIndex = 0; argIndex < fun._argsCount && length < capacity; ++argIndex)
+			const SFunctionTable& fun = Functions()[frame.functionId];
+			length = AppendDiagnostic(row, capacity, length, ", Args[");
+			const auto names = _pProgram->debugVarNames.find(frame.functionId);
+			for (int i = 0; i < fun._argsCount && length < capacity; ++i)
 			{
 				const char* name = nullptr;
 				if (names != _pProgram->debugVarNames.end())
 				{
-					const auto found = names->second.find(1 + argIndex);
+					const auto found = names->second.find(1 + i);
 					if (found != names->second.end() && !found->second.empty()) name = found->second.c_str();
 				}
-				if (name) length = AppendDiagnostic(frame, capacity, length, "%s%s:", argIndex ? ", " : "", name);
-				else length = AppendDiagnostic(frame, capacity, length, "%sarg%d:", argIndex ? ", " : "", argIndex + 1);
-				const int slot = stackBase + fun.cells[1 + argIndex];
-				const bool valid = slot >= 0 && slot < (int)m_pVarStack_Base->size();
-				length = AppendDiagnostic(frame, capacity, length, "%s", valid
-					? GetDataType(ValueRef(m_pVarStackData + slot, fun.Declaration(1 + argIndex)).GetType()).c_str() : "out_of_range");
+				if (name) length = AppendDiagnostic(row, capacity, length, "%s%s:", i ? ", " : "", name);
+				else length = AppendDiagnostic(row, capacity, length, "%sarg%d:", i ? ", " : "", i + 1);
+				const int offset = fun.cells[1 + i];
+				const bool valid = m_pVarStack_Base && frame.stackBase >= 0 &&
+					offset < static_cast<int>(m_pVarStack_Base->size()) - frame.stackBase;
+				length = AppendDiagnostic(row, capacity, length, "%s", valid
+					? GetDataType(ValueRef(m_pVarStackData + frame.stackBase + offset, fun.Declaration(1 + i)).GetType()).c_str()
+					: "out_of_range");
 			}
-			length = AppendDiagnostic(frame, capacity, length, "]");
+			length = AppendDiagnostic(row, capacity, length, "]");
 		}
-		if (length == capacity) { frame[0] = '\0'; appendCut(); return false; }
-		used += length;
-		return true;
-	};
-
-	if (currentOpIndex < 0)
-		currentOpIndex = 0;
-	const int currentId = _pProgram->FunctionIndexAt(currentOpIndex);
-	if (!IsHiddenStackFrame(currentOpIndex, currentId) && !appendFrame(currentOpIndex, currentId, _iSP_Vars)) return;
-	if (!m_pCallStack) return;
-
-	// 도우미를 뺀 뒤 앞쪽은 바로 출력하고, 뒤쪽은 마지막 32개 호출의 인덱스만 남긴다.
-	int count = visibleFrame;
-	int tail[kTailFrames];
-	for (int i = (int)m_pCallStack->size() - 1; i >= 0; --i)
-	{
-		const SCallStack& cs = (*m_pCallStack)[i];
-		const int op = cs.ReturnOpIndex() - 1;
-		if (IsHiddenStackFrame(op, cs._functionIndex)) continue;
-		if (count < kHeadFrames)
+		if (length == capacity)
 		{
-			if (!appendFrame(op, cs._functionIndex, cs._iSP_Vars)) return;
+			row[0] = '\0';
+			if (sizeof(cut) <= capacity) std::memcpy(row, cut, sizeof(cut));
+			break;
 		}
-		else tail[(count - kHeadFrames) % kTailFrames] = i;
-		++count;
+		used += length;
 	}
-
-	if (count > kMaxFrames)
-	{
-		const size_t remaining = sizeof(trace) - used;
-		const int length = std::snprintf(trace + used, remaining, "\n  ... %d frames omitted", count - kMaxFrames);
-		if (length < 0 || static_cast<size_t>(length) >= remaining) { trace[used] = '\0'; appendCut(); return; }
-		used += static_cast<size_t>(length);
-	}
-	for (int i = (std::max)(kHeadFrames, count - kTailFrames); i < count; ++i)
-	{
-		const SCallStack& cs = (*m_pCallStack)[tail[(i - kHeadFrames) % kTailFrames]];
-		if (!appendFrame(cs.ReturnOpIndex() - 1, cs._functionIndex, cs._iSP_Vars)) return;
-	}
+	error.detail.assign(trace);
 }
 bool CNeoVMWorker::CheckDebugStop(int iOPIndex)
 {
@@ -649,7 +601,7 @@ void CNeoVMWorker::RecordError(const char* message, size_t size)
 	m_error->sourceOpIndex = UserErrorOpIndex(m_error->opIndex);
 	CaptureErrorStack(*m_error);
 }
-const char* CNeoVMWorker::CaptureErrorDetail()
+const char* CNeoVMWorker::HandleErrorDetail()
 {
 	// 중첩 호출의 스택이 풀린 뒤에는 이미 작성한 상세 메시지를 그대로 사용한다.
 	if (!m_error)
@@ -657,27 +609,26 @@ const char* CNeoVMWorker::CaptureErrorDetail()
 		const char* reason = g_sNeoRuntimeErrors[RTE_EXCEPTION];
 		RecordError(reason, std::strlen(reason));
 	}
-	if (m_error->detail.empty())
-	{
-		char detail[DiagnosticCapacity];
-		FormatErrorDetail(m_error->opIndex, detail);
-		m_error->detail.assign(detail);
-	}
+	if (m_error->status == ErrorState::Status::Recorded) m_error->status = ErrorState::Status::Handled;
 	return m_error->detail.c_str();
 }
 void CNeoVMWorker::CaptureErrorStack(ErrorState& error)
 {
-    if (!_pProgram) return;
+    if (!_pProgram) {
+        error.detail = error.reason;
+        return;
+    }
     const bool inspect = DebugStopsOnError() && error.opIndex >= 0 &&
         error.opIndex < static_cast<int>(DebugData().size());
     const int callers = m_pCallStack ? static_cast<int>(m_pCallStack->size()) : 0;
     auto append = [&](int opIndex, int functionId, int stackBase) {
         NeoDebugStackFrame frame;
         frame.frameId = static_cast<int>(error.frames.size());
+        frame.stackBase = stackBase;
         frame.functionId = functionId;
         frame.opIndex = opIndex;
         const auto name = _pProgram->debugFunctionNames.find(functionId);
-        frame.functionName = name != _pProgram->debugFunctionNames.end()
+        frame.functionName = name != _pProgram->debugFunctionNames.end() && !name->second.empty()
             ? name->second : "function#" + std::to_string(functionId);
         if (opIndex >= 0 && opIndex < static_cast<int>(DebugData().size())) {
             frame.file = DebugData()[opIndex]._fileseq;
@@ -686,7 +637,6 @@ void CNeoVMWorker::CaptureErrorStack(ErrorState& error)
         // 중첩 호출이 실패하면 콜백의 슬롯과 네이티브 호출 창은 정리된다.
         // 최초 오류의 실제 프레임에서 값과 자식 표시를 모두 복사하고 VM 참조는 보유하지 않는다.
         if (inspect) {
-            frame.stackBase = stackBase;
             SetDebugFrameLayout(frame);
             error.variables.emplace_back();
             ReadFrameVariables(frame, error.variables.back());
@@ -721,6 +671,8 @@ void CNeoVMWorker::CaptureErrorStack(ErrorState& error)
         }
         append(it->second.first, it->second.second, it->first);
     }
+    // 호출 창이 복원되기 전에 같은 프레임 목록에서 SP와 인자 타입까지 문자열로 보존한다.
+    FormatErrorDetail(error, frames.size() - error.frames.size());
 }
 static NeoCore::CollectionHelper CollectionHelperAt(const CNeoVMProgram& program, int functionId)
 {
@@ -2439,7 +2391,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ReportRunException()
 		try { throw; }
 		catch (const std::length_error& error) { SetError(error.what()); }
 		catch (...) { SetError(RTE_EXCEPTION); }
-		CaptureErrorDetail();
+		HandleErrorDetail();
 		const int opIndex = m_error->opIndex;
 		if (DebugStopsOnError() && opIndex >= 0 && opIndex < (int)DebugData().size())
 			StopDebug(opIndex, NEO_DEBUG_STOP_EXCEPTION, DebugData()[opIndex]);
@@ -3580,7 +3532,7 @@ bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringIn
 	if (nativeResult == false)
 	{
 		frame.Restore();
-		if (HasErrorDetail())
+		if (HasHandledError())
 			SetOpIndex(0);
 		else
 			SetErrorFormat(RTE_CALL_NAMED, pStr ? pStr->_str.c_str() : "<unknown>");
@@ -3646,7 +3598,7 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, const SV
 	if (nativeResult == false)
 	{
 		frame.Restore();
-		if (HasErrorDetail())
+		if (HasHandledError())
 			SetOpIndex(0);
 		else
 			SetErrorFormat(RTE_CALL_NAMED, CNeoVM::ApiName(index));

@@ -75,6 +75,10 @@ is `NcSetLogHandler(callback, userData, release)`. Its callback receives
 the user data, an error flag, text and a byte length. One registration
 serves the whole process. [Job workers can call it concurrently](Jobs.md#logging-from-workers).
 
+For a script runtime error, `onError` receives the VM log once, including when
+a host method calls back into the failing script. The failed call also returns
+the error and its structured stack in `Result.error`. [Runtime diagnostics](RuntimeDiagnostics.md#runtime-errors)
+
 Each [`print` call](API.md#language-intrinsics) sends one message. The callback
 receives the value and any explicit suffix together, without an automatic
 newline. It receives an empty message for `print("")`. Each embedded NUL

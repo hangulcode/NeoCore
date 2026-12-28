@@ -868,7 +868,7 @@ void RuntimeImpl::CaptureCallError(InstanceRec* inst, RunStatus status)
     }
     const auto* worker = static_cast<const CNeoVMWorker*>(inst->worker);
     const auto* error = worker ? worker->LastError() : nullptr;
-    if (error) inst->callError.message = error->detail.empty() ? error->reason : error->detail;
+    if (error) inst->callError.message = error->Message();
     if (inst->callError.message.empty()) inst->callError.message = "script call failed";
     inst->callError.code = (inst->failCode != 0) ? inst->failCode : 1;   // 1 = 일반 런타임 에러
     if (status == RunStatus::Failed && error)

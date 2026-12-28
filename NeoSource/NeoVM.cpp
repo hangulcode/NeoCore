@@ -3281,7 +3281,7 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgr
 			{
 				if (pWorker->IsOutOfMemoryPoisoned()) *loadError = "out of memory";
 				else if (const auto* error = pWorker->LastError())
-					*loadError = error->detail.empty() ? error->reason : error->detail;
+					*loadError = error->Message();
 			}
 			ReleaseWorker(pWorker);
 			return nullptr;

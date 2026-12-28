@@ -38,7 +38,13 @@ If the snapshot already dropped frames, the formatter uses
 `... middle frames omitted` between the two retained segments or
 `... remaining frames omitted` at the end. The console uses the same rules
 after accounting for the source path and line endings.
-The raw VM log (`Script Call Stack:`) keeps whole frame lines and ends
+The raw VM log (`Script Call Stack:`) uses the same frame snapshot, including the
+script function waiting for a host callback or sort comparator. The VM captures
+stack offsets and argument types before those frames unwind. An installed error
+handler receives one log for the fault as it propagates through nested calls.
+A new execution or an independently failing instance reports its own error.
+
+The raw VM log keeps whole frame lines and ends
 with a bare `...` line when a frame is left out and that line fits. Use
 `Result.error.stackTrace` to read every captured
 frame and its instruction index, even when debug metadata is absent.

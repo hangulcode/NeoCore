@@ -540,6 +540,75 @@ void ReentryAfterRecursion(bool debug)
     Integer(instance->Call("Wide"), 16007, "reuse after a genuine nested stack overflow");
 }
 
+// 재진입에서 같은 오류를 다시 전파해도 로그는 한 번이고, 별도 인스턴스의 오류는 따로 기록한다.
+std::vector<std::string> errorLogs;
+void CaptureLog(const char* message) { errorLogs.emplace_back(message); }
+
+void ReentryErrorLogs(bool debug)
+{
+    Host host;
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(*host.bindings, error);
+    Check(runtime && error.ok(), "create runtime for error logs");
+    auto program = Compile(*runtime, R"nc(
+        list<int> armor = [];
+        export int OnHit() { return armor[0]; }
+        int Attack(string label) { return Host.Guard(); }
+        export int Update() { return Attack("hit"); }
+        bool Before(int a, int b) { return armor[0] < b; }
+        int SortScores() { list<int> scores = [2, 1]; scores.sort(Before); return scores[0]; }
+        export int Rank() { return SortScores(); }
+    )nc", debug, "error-log.nc");
+    auto caller = Instance(*program);
+    auto peer = Instance(*program);
+    host.guarded = [](NeoCore::HostCall& call) { call.CallScript("OnHit"); };
+    NeoCore::SetLogHandler(nullptr, CaptureLog);
+
+    auto verify = [debug](const NeoCore::Result& result, const std::vector<std::string>& expected,
+                          const std::string& log) {
+        Rejected(result, "propagate the original error");
+        const auto& frames = result.error.stackTrace;
+        Check(frames.size() == expected.size(), "capture all script callers");
+        std::size_t pos = 0;
+        for (std::size_t i = 0; i < frames.size(); ++i) {
+            if (debug) Check(frames[i].functionName == expected[i], "structured frame " + expected[i]);
+            const std::string prefix = "\n  #" + std::to_string(i) + " ";
+            pos = log.find(prefix, pos);
+            Check(pos != std::string::npos, "log includes frame " + expected[i]);
+            pos += prefix.size();
+            const auto end = log.find('\n', pos);
+            const std::string line = log.substr(pos, end - pos);
+            if (debug) Check(line.find(expected[i] + " : IP(") == 0, "log names frame " + expected[i]);
+            Check(line.find(" : IP(" + std::to_string(frames[i].instruction) + "),") != std::string::npos,
+                "log uses the captured instruction for " + expected[i]);
+            if (expected[i] == "Attack") Check(line.find(":string]") != std::string::npos,
+                "log uses the waiting caller's string argument");
+        }
+        Check(log.find("\n  #", pos) == std::string::npos, "log has no extra frames");
+    };
+
+    // 같은 인스턴스가 같은 줄에서 연달아 실패해도 각각 독립적인 오류다.
+    for (const char* entry : {"Update", "Update", "Rank"}) {
+        errorLogs.clear();
+        const auto result = caller->Call(entry);
+        Check(errorLogs.size() == 1, std::string(entry) + " logs one error");
+        if (std::string(entry) == "Rank") verify(result, {"Before", "SortScores", "Rank"}, errorLogs[0]);
+        else verify(result, {"OnHit", "Attack", "Update"}, errorLogs[0]);
+    }
+
+    NeoCore::Result peerError;
+    host.guarded = [&](NeoCore::HostCall& call) {
+        peerError = peer->Call("OnHit");
+        call.CallScript("OnHit");
+    };
+    errorLogs.clear();
+    const auto callerError = caller->Call("Update");
+    NeoCore::SetLogHandler(nullptr, nullptr);
+    Check(errorLogs.size() == 2, "log the peer and caller failures separately");
+    verify(peerError, {"OnHit"}, errorLogs[0]);
+    verify(callerError, {"OnHit", "Attack", "Update"}, errorLogs[1]);
+}
+
 // 재진입이 거부되면 아직 시작하지 않은 함수의 앞 명령이 아니라 호출한 문장을 가리켜야 한다.
 void ReentryErrorLocation(bool debug)
 {
@@ -974,7 +1043,7 @@ int main()
         {
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);
             CloneCollections(debug); Images(debug); TransportContract(debug); HostInstances(debug);
-            HostCallDepth(debug); ReentryAfterRecursion(debug); ReentryErrorLocation(debug);
+            HostCallDepth(debug); ReentryAfterRecursion(debug); ReentryErrorLocation(debug); ReentryErrorLogs(debug);
             HandledPeerFailure(debug); FailedDirectReentry(debug); RefusedDirectReentry(debug); LimitedDirectReentry(debug);
             ActiveRuntimeGuards(debug); ForeignValues(debug);
         }

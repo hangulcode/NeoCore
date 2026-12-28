@@ -78,12 +78,16 @@ public:
 		std::vector<NeoDebugStackFrame> frames;
 		std::vector<std::vector<NeoDebugVariable>> variables;
 		bool stackTruncated = false;
+		enum class Status : unsigned char { Recorded, Handled, Logged };
+		Status status = Status::Recorded;
+		// 오류 명령 처리 전에는 호출자에게 최초 원인만 노출한다.
+		const std::string& Message() const { return status == Status::Recorded ? reason : detail; }
 	};
 private:
 	// 오류가 없는 인스턴스는 문자열과 디버거 스냅샷을 위한 공간을 할당하지 않는다.
 	std::unique_ptr<ErrorState> m_error;
 	void CaptureErrorStack(ErrorState& error);
-	const char* CaptureErrorDetail();
+	const char* HandleErrorDetail();
 	void SetDebugFrameLayout(NeoDebugStackFrame& frame);
 	void ReadFrameVariables(const NeoDebugStackFrame& frame, std::vector<NeoDebugVariable>& vars,
         const std::string* requested = nullptr);
@@ -175,7 +179,7 @@ private:
     }
     void StopDebug(int iOPIndex, NeoDebugStopReason reason, const debug_info& info);
 	void ResetFaultStateForNewExecution();
-	void FormatErrorDetail(int currentOpIndex, char (&trace)[DiagnosticCapacity]);
+	void FormatErrorDetail(ErrorState& error, size_t omittedFrames);
 
 	// 호출과 복귀는 바이트 단위를 유지한다. 큰 오프셋도 부호 있는 정수로 좁히지 않는다.
 	NEOS_FORCEINLINE u32 CurrentByteOffset() const
@@ -702,7 +706,7 @@ public:
 	void SetError(const char* pErrMsg);
 	void RecordError(const char* message, size_t size);
 	const ErrorState* LastError() const { return m_error.get(); }
-	bool HasErrorDetail() const { return m_error && !m_error->detail.empty(); }
+	bool HasHandledError() const { return m_error && m_error->status != ErrorState::Status::Recorded; }
 	// 실행 중인 네이티브의 호출 창이 아직 유효한지 본다. 콜백이 같은 워커를 다시 호출해 실패하면
 	// 오류 정리가 바깥 프레임의 슬롯과 이 기록까지 비우므로 결과를 쓸 자리가 없다.
 	bool HasNativeCallWindow() const

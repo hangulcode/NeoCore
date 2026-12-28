@@ -607,10 +607,13 @@ NEOS_NOINLINE bool handle_SWITCH(const SVMOperation& OP) {
 
 NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     if (m_jobCancelled) return true;
-    const char* detail = CaptureErrorDetail();
+    const char* detail = HandleErrorDetail();
     const int actualIndex = m_error->opIndex;
-    if (NeoVMSystem::m_pFunError)
+    if (NeoVMSystem::m_pFunError && m_error->status != ErrorState::Status::Logged)
+    {
+        m_error->status = ErrorState::Status::Logged;
         NeoVMSystem::m_pFunError(detail);
+    }
 
     if (DebugStopsOnError())
     {
