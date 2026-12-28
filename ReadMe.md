@@ -209,19 +209,19 @@ the procedure and its rules are in [docs/Benchmarking.md](docs/Benchmarking.md).
 
 | Benchmark | What it stresses | NeoCore (ms) | NeoScript (ms) | Lua (ms) | C++ (ms) | Lua vs NeoCore | C++ vs NeoCore |
 | :-------- | :--------------- | -----------: | -------------: | -------: | -------: | -------------: | -------------: |
-| `loop_sum` | integer loop, VM dispatch floor | **135** | 177 | 193 | 12.7 | 0.70x | 10.63x |
-| `float_math` | float mul/add/sub chain | **151** | 183 | 307 | 58.2 | 0.49x | 2.60x |
-| `func_call` | script function call overhead | **102** | 135 | 157 | 4.3 | 0.65x | 23.65x |
-| `fib_recursive` | recursion, fib(32) | **74** | 86 | 90 | 6.9 | 0.82x | 10.79x |
-| `array_rw` | sequential list write + read | **29** | 42 | 47 | 2.5 | 0.62x | 11.82x |
-| `map_str` | string-key hash lookup | **35** | 36 | 39 | 61.3 | 0.90x | 0.57x |
-| `string_ops` | string build + length | **34** | 50 | 144 | 13.5 | 0.24x | 2.51x |
-| `particles` | game-style float + list sim | **36** | 48 | 49 | 3.4 | 0.73x | 10.45x |
-| **total** | | **596** | 757 | 1026 | 162.8 | 0.58x | 3.66x |
+| `loop_sum` | integer loop, VM dispatch floor | **136** | 175 | 193 | 12.6 | 0.70x | 10.74x |
+| `float_math` | float mul/add/sub chain | **149** | 180 | 311 | 58.1 | 0.48x | 2.57x |
+| `func_call` | script function call overhead | **95** | 133 | 156 | 4.2 | 0.61x | 22.76x |
+| `fib_recursive` | recursion, fib(32) | **73** | 86 | 89 | 6.8 | 0.82x | 10.73x |
+| `array_rw` | sequential list write + read | **29** | 42 | 47 | 2.4 | 0.61x | 11.77x |
+| `map_str` | string-key hash lookup | **32** | 36 | 40 | 60.3 | 0.79x | 0.52x |
+| `string_ops` | string build + length | **32** | 50 | 144 | 13.5 | 0.22x | 2.40x |
+| `particles` | game-style float + list sim | **36** | 48 | 49 | 3.4 | 0.73x | 10.55x |
+| **total** | | **582** | 750 | 1029 | 161.3 | 0.57x | 3.61x |
 
 - NeoCore is faster than NeoScript, its dynamically typed predecessor, in all eight
-  cases, with separated per-round ranges in seven. The sum of case medians is 21% below
-  NeoScript and 42% below Lua.
+  cases, with separated per-round ranges. The sum of case medians is 22% below
+  NeoScript and 43% below Lua.
 - `map_str` is the one case where C++ is slower: its reference uses
   `std::unordered_map<std::string, int>` and hashes on every lookup, while the
   scripts hash interned keys once.

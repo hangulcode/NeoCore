@@ -1,6 +1,6 @@
-# Four-way benchmark snapshot (2026-12-24)
+# Four-way benchmark snapshot (2026-12-29)
 
-This records the eight-case benchmark for NeoCore commit `e4fe479`,
+This records the eight-case benchmark for NeoCore commit `709b7d1`,
 measured in one session against the NeoScript console, Lua 5.5 and
 the C++ reference. All eight checksums matched in every process of every round. The
 summary table in [ReadMe.md](../ReadMe.md#performance-test-results) is derived from this
@@ -8,9 +8,10 @@ record, and [Benchmarking.md](Benchmarking.md) describes the method.
 
 ## Method
 
-- Session 2026-12-23 15:55:40-15:57:37 UTC. One warmup round followed by five measured rounds;
+- Session 2026-12-28 16:18:30-16:19:48 UTC. One warmup round followed by five measured rounds;
   each round runs the executables serially in an order rotated by one position.
-  Runner: `Tools/bench/measure.py --rounds 5 --label fix-20261224`.
+  Runner: `Tools/bench/measure.py --rounds 5 --label fourway-20261229`,
+  pinned to the performance cores.
 - Each process reports the best of five in-process repetitions per case; the tables
   show the median of those per-round values and the per-round range.
 - The NeoCore console is a CMake Release build without IPO and runs without debug
@@ -33,18 +34,19 @@ C++       : MSVC 19.51 /O2 /std:c++17 (x64)
 
 | Name | File | Dispatch offset | SHA-256 (prefix) |
 | --- | --- | ---: | --- |
-| NeoCore | `neocore.exe` (CMake Release) | 9 | `07613ac147e379cc` |
+| NeoCore | `neocore.exe` (CMake Release) | 26 | `0e61f9c3c5d9a310` |
 | NeoScript | `Samples/console/x64/Release/console.exe` (NeoScript repository) | | `531b2a942dae97e9` |
 | Lua | `lua55.exe` | | `0d20768e1b2b438f` |
 | C++ | `Samples/bench/bench_cpp.exe` | | `71d3f8717d76477e` |
 
 "Dispatch offset" is the position, within a 64-byte line, of the first instruction of
 the dispatch sequence in the benchmark's `RunInternal` instantiation
-(`Tools/bench/dispatch_offset.py`). This build sits at offset 9.
+(`Tools/bench/dispatch_offset.py`). This build sits at offset 26, read by hand because
+the script does not recognize the register used in this build.
 
 | Source | SHA-256 (prefix) |
 | --- | --- |
-| `bench.nc` | `8f5cfb3a2342c916` |
+| `bench.nc` | `1848bbda2e478830` |
 | `bench.ns` | `76d29c92dd8e5e5e` |
 | `bench.lua` | `7fdc9d39636cacad` |
 
@@ -52,34 +54,33 @@ the dispatch sequence in the benchmark's `RunInternal` instantiation
 
 | Case | NeoCore | NeoScript | Lua | C++ | Checksum |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| loop_sum | 135 | 177 | 193 | 12.7 | 12497500 |
-| float_math | 151 | 183 | 307 | 58.2 | 21666 |
-| func_call | 102 | 135 | 157 | 4.3 | 12502500 |
-| fib_recursive | 74 | 86 | 90 | 6.9 | 2178309 |
-| array_rw | 29 | 42 | 47 | 2.5 | 25493856 |
-| map_str | 35 | 36 | 39 | 61.3 | 90000 |
-| string_ops | 34 | 50 | 144 | 13.5 | 438890 |
+| loop_sum | 136 | 175 | 193 | 12.6 | 12497500 |
+| float_math | 149 | 180 | 311 | 58.1 | 21666 |
+| func_call | 95 | 133 | 156 | 4.2 | 12502500 |
+| fib_recursive | 73 | 86 | 89 | 6.8 | 2178309 |
+| array_rw | 29 | 42 | 47 | 2.4 | 25493856 |
+| map_str | 32 | 36 | 40 | 60.3 | 90000 |
+| string_ops | 32 | 50 | 144 | 13.5 | 438890 |
 | particles | 36 | 48 | 49 | 3.4 | 10461222 |
-| Sum of case medians | 596 | 757 | 1026 | 162.8 | |
+| Sum of case medians | 582 | 750 | 1029 | 161.3 | |
 
 ## Per-round range (ms)
 
 | Case | NeoCore | NeoScript | Lua | C++ |
 | --- | ---: | ---: | ---: | ---: |
-| loop_sum | 132-137 | 173-182 | 192-193 | 12.6-13.1 |
-| float_math | 150-154 | 181-184 | 306-309 | 57.5-59.3 |
-| func_call | 99-105 | 134-136 | 157-160 | 4.3-4.5 |
-| fib_recursive | 73-75 | 86-88 | 89-91 | 6.8-7.0 |
-| array_rw | 28-29 | 42-43 | 46-49 | 2.4-2.6 |
-| map_str | 34-36 | 36-37 | 38-39 | 59.4-62.4 |
-| string_ops | 33-35 | 50-51 | 143-147 | 13.5-13.9 |
-| particles | 35-37 | 47-48 | 48-50 | 3.4-3.6 |
+| loop_sum | 132-136 | 174-176 | 192-193 | 12.4-12.9 |
+| float_math | 148-151 | 178-181 | 308-324 | 57.2-58.6 |
+| func_call | 95-106 | 131-134 | 155-157 | 4.1-4.2 |
+| fib_recursive | 72-77 | 84-86 | 88-90 | 6.6-6.9 |
+| array_rw | 28-29 | 41-43 | 46-48 | 2.3-2.8 |
+| map_str | 31-32 | 35-37 | 39-41 | 58.7-61.6 |
+| string_ops | 31-33 | 49-52 | 142-145 | 13.2-13.5 |
+| particles | 36-36 | 46-49 | 48-50 | 3.4-3.5 |
 
 ## Observations
 
-- Against NeoScript the tree is faster in seven cases with separated ranges and within
-  one round's spread in `map_str`; the sum of case medians is 0.79x NeoScript and
-  0.58x Lua.
+- Against NeoScript the tree is faster in all eight cases with separated ranges; the
+  sum of case medians is 0.78x NeoScript and 0.57x Lua.
 
 ## What this comparison cannot isolate
 
@@ -88,7 +89,7 @@ the dispatch sequence in the benchmark's `RunInternal` instantiation
   only when the ranges separate at equal dispatch offsets.
 - Results from other sessions are not comparable with these numbers: between the
   previous record and this one the unchanged NeoScript and Lua binaries moved by
-  about 1-2%. Earlier snapshots of this file are in the repository history.
+  about 1% or less in the sum. Earlier snapshots of this file are in the repository history.
 - The C++ reference is a ceiling, not a peer; its `map_str` case uses
   `std::unordered_map<std::string, int>` and is slower than the scripts, which hash
   interned keys once.
