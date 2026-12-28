@@ -149,21 +149,44 @@ const NeoCore::HostBindingId id = schema.AddMethod(store, "TryGet", types.Bool()
 bindings.Bind(id, [](NeoCore::HostCall& call) {
     std::int64_t found;
     const bool ok = Lookup(call.String(0), found);
-    if (ok) call.OutInt(1, found);   // unwritten: the script variable keeps its value
+    call.OutInt(1, ok ? found : call.Int(1));
     call.ReturnBool(ok);
     return true;
 });
 ```
 
-The script calls it as `Host.TryGet("alpha", out value)`. The names and modes lists
-are either empty or as long as the parameter list; an `out` parameter must be among
-the first 31 parameters. The rules are the built-in API rules: the argument is a
-plain writable variable of exactly the parameter type, the call copies its current
-value in (readable through the ordinary accessors, `call.Int(1)`), and after a
-successful call the value written with `OutInt`/`OutFloat`/`OutBool`/`OutString`/
-`OutVector2..4`/`OutQuaternion`/`OutObject`/`OutNull`/`OutValue` is assigned back.
-Structs arrive in the script variable as copies. Writing a parameter that is not
-`out`, or a value of another type, fails the call; a failed call assigns nothing.
+The names and modes lists are either empty or as long as the parameter list.
+An `out` parameter must be among the first 31 parameters. Its script argument
+must be a plain writable variable of exactly the parameter type.
+
+The call copies the variable's current value into the argument slot. The host can
+read that value with the ordinary accessors, such as `call.Int(1)`. On success,
+the slot is assigned back to the variable, even when the method returns `false`
+to the script. If the host omits `OutInt()`, the slot still holds the pre-call
+value. Copying it back can overwrite a change that a script callback made to the
+same variable during the call.
+
+Set each `out` slot to the value the caller should receive on every successful
+return. The output setters are `OutInt`, `OutFloat`, `OutBool`, `OutString`,
+`OutVector2..4`, `OutQuaternion`, `OutObject`, `OutNull` or `OutValue`.
+Structs arrive as copies. An invalid output index, mode or type fails the call.
+A failed call skips output assignment.
+
+If a callback can change a global such as `gold`, pass a local variable and
+assign to the global only when the method reports a valid result. In this
+example a lookup miss preserves any change the callback made to `gold`.
+
+```nc
+export int gold = 100;
+
+export void RefreshGold() {
+    int newGold = gold;
+    if (Host.TryGet("gold", out newGold)) {
+        gold = newGold;
+    }
+}
+```
+
 Properties, events and script-implemented console host members cannot have `out`
 parameters. The mode is part of the host contract: schema files record
 `parameterNames`/`parameterModes` only when present, and an image compiled against

@@ -292,8 +292,15 @@ or zero on failure; callback userdata ownership transfers only on success.
 `CompileOptions.Method(owner, name, result, parameters, modes, adapter)` declares
 `out` parameters with one `ParameterMode` per parameter. The adapter writes them
 with `call.OutInt(index, value)`, `OutFloat`, `OutBool`, `OutString`, `OutObject`,
-`OutNull` or `call.Out(index, scalar)`; scripts call the member with
-`out variable`. An unwritten `out` parameter leaves the script variable unchanged.
+`OutNull` or `call.Out(index, scalar)`. The script passes `out variable`.
+The call copies the variable's current value into the argument slot and assigns
+the slot back on success, even if the method returns `false` to the script.
+Set each output explicitly. An unwritten slot is copied back with its pre-call
+value and can overwrite a change that a script callback made to the same variable.
+To preserve the callback's change when the method has no result, pass a local
+variable and assign it to the original only when the result is valid.
+See the [script example](HostBindings.md#out-parameters).
+
 C hosts use `NcSchemaMethodOut` (a `uint8_t` mode per parameter, or `NULL` for
 inputs only) and `NcHostOut*`. Version 5 of the C ABI removes
 the fixed work allowance and adds an optional time hint for collection.
