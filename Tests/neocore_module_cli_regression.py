@@ -184,6 +184,32 @@ def main():
         assert result.returncode == 1 and "line_endings.nc:5:7:" in result.stderr, result.stderr
         checks += 1
 
+        # 공유 모듈의 구문 오류는 한 번만 세고 뒤의 독립된 import 오류까지 보고한다.
+        broken_source = "int x=];"
+        write("broken_shared.nc", broken_source)
+        for name in ("first", "second", "third"):
+            write(name + ".nc", "import broken_shared;")
+        entry = write("shared_errors.nc", "import first;\nimport second;\nimport third;\nimport absent;")
+        shared_error = "broken_shared.nc:1:7: unmatched delimiter in module source"
+        for limit, count in (("3", 2), ("1", 1)):
+            result = run(entry, ("--max-errors", limit), mode="--check")
+            lines = result.stderr.splitlines()
+            assert result.returncode == 1 and len(lines) == count, result.stderr
+            assert lines[0].endswith(shared_error), result.stderr
+            if count == 2:
+                assert "shared_errors.nc:4:1: module not found: absent" in lines[1], result.stderr
+            checks += 1
+
+        # 파일이 다르면 같은 위치에서 나온 같은 메시지도 각각 남긴다.
+        write("broken_other.nc", broken_source)
+        entry = write("distinct_errors.nc", "import broken_shared;\nimport broken_other;")
+        result = run(entry, mode="--check")
+        lines = result.stderr.splitlines()
+        assert result.returncode == 1 and len(lines) == 2, result.stderr
+        assert lines[0].endswith(shared_error), result.stderr
+        assert lines[1].endswith("broken_other.nc:1:7: unmatched delimiter in module source"), result.stderr
+        checks += 1
+
         self_import = write("self.nc", "import self;public int Read(){return 1;}")
         result = run(directory / "nested" / ".." / self_import.name)
         assert result.returncode != 0 and "cyclic module import" in result.stderr, result.stdout + result.stderr

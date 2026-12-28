@@ -415,6 +415,11 @@ Legacy `Error.message/sourceName/line/column` still report the first diagnostic.
 The CLI prints the list and exits with failure; LSP publishes it per source file,
 including unsaved open-module overlays.
 
+When several files import the same malformed module, its diagnostic occupies one
+slot. The bundler reports each distinct combination of source name, line, column
+and message in the order it first encounters it. For example, with `--max-errors 2`,
+a syntax error in a shared module leaves one slot for a later missing import.
+
 The parser recovers at statement/block boundaries and the checker continues with
 other statements and functions. Invalid declarations suppress dependent follow-up
 errors. Independent missing imports are collected. Unrecoverable lexical/module

@@ -12,6 +12,7 @@
 #include <memory>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -1047,6 +1048,8 @@ private:
     std::map<std::string, std::size_t> identities_;
     std::vector<std::string> preservedNames_;
     std::unordered_set<NameRef, NameHash, NameEqual> preserved_;
+    using DiagnosticKey = std::tuple<std::string, int, int, std::string>;
+    std::set<DiagnosticKey> seenDiagnostics_;
     std::vector<CompileDiagnostic> diagnostics_;
     std::size_t diagnosticLimit_;
     std::string privateEntrySource_;
@@ -1059,8 +1062,16 @@ private:
 
     void RecordDiagnostic(const Diagnostic& failure)
     {
-        CompileDiagnostic item; item.message=failure.error.message; item.sourceName=failure.error.sourceName;
-        item.line=failure.error.line; item.column=failure.error.column; diagnostics_.push_back(item);
+        if (diagnostics_.size() >= diagnosticLimit_) return;
+        const Error& error = failure.error;
+        if (!seenDiagnostics_.emplace(error.sourceName, error.line, error.column, error.message).second) return;
+
+        CompileDiagnostic item;
+        item.sourceName = error.sourceName;
+        item.line = error.line;
+        item.column = error.column;
+        item.message = error.message;
+        diagnostics_.push_back(std::move(item));
     }
 
     static void CheckModuleEnd(const Unit& unit)
