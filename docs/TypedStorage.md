@@ -374,7 +374,12 @@ the worker checks `base + frameCells + outgoing`. The loader counts physical
 slots for the widest outgoing call, including two-slot vectors. The check
 precedes the frame push, so instructions inside the frame can use the cached
 base pointer and fixed offsets. The configured limit defaults to 51,200
-slots and does not change with the initial allocation.
+slots and does not change with the initial allocation. A repeated call needs
+one comparison against the slots remaining in the current context's previously
+reserved range. When a call needs more slots, the worker calculates the exclusive
+end in 64-bit arithmetic before checking the limit. Native calls record their
+window before invoking the API so a coroutine switch preserves each context's
+own high-water mark.
 
 When a frame does not fit, the worker requests the larger of twice the
 current size and the required slot count, capped at the limit. A request

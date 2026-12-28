@@ -258,11 +258,9 @@ NEOS_FORCEINLINE bool handle_PTRCALL(const SVMOperation& op) {
 NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
     assert(OP.Code() == OP_NATIVECALL_LINKED);
     short n2 = OP.n2;
-    if (!EnsureStackRange(_iSP_VarsMax, n2)) return false;
+    // API가 코루틴을 전환하기 전에 호출자 스택의 사용 범위를 기록한다.
+    if (!ReserveCallSlots(1 + n2)) return false;
     CallApi(OP.n1, nullptr, n2, OP);
-
-    if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n2))
-        _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n2);
     return false;
 }
 
@@ -274,7 +272,7 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
         VAR_COROUTINE, VAR_ASYNC, VAR_VEC, VAR_VEC3, VAR_VEC4, ValueRef::ObjectIdStorageType(), VAR_INT, VAR_FLOAT, VAR_BOOL, VAR_SET };
     const unsigned path = OP.argFlag & NEOS_OP_SUB_MASK;
     // 확장으로 기준 주소가 바뀔 수 있으므로 수신자를 읽기 전에 검사한다.
-    if (!EnsureStackRange(_iSP_VarsMax, n3)) return false;
+    if (!ReserveCallSlots(1 + n3)) return false;
     VarInfo* owner = GetVarRawF1(OP);
     // 로더가 결과와 키의 타입까지 확인한 호출이다. 사용자 코드로 재진입하지 않으며 null은 공통 오류 처리를 거친다.
     if (path == static_cast<unsigned>(ReceiverPath::SetContains) && owner->_set)
@@ -282,7 +280,6 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
         assert(_activePlan && _activePlan->types.size() == 2 && _activePlan->types[0] == VAR_BOOL &&
             _activePlan->types[1] == owner->_set->_element);
         VarInfo* window = m_pVarStackData + _iSP_VarsMax;
-        if (_iSP_Vars_Max2 < _iSP_VarsMax + 2) _iSP_Vars_Max2 = _iSP_VarsMax + 2;
         const bool found = owner->_set->Contains(window + 1);
         StoreNumberBool(window, found);
         ReleaseCallWindow(*_activePlan, window, (OP.argFlag & NEOS_OP_CALL_NORESULT) != 0);
@@ -291,9 +288,6 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
     }
     const ValueRef receiver(owner, receivers[path]);
     CallApi(OP.n2, std::addressof(receiver), n3, OP);
-
-    if (_iSP_Vars_Max2 < _iSP_VarsMax + (1 + n3))
-        _iSP_Vars_Max2 = _iSP_VarsMax + (1 + n3);
     return false;
 }
 
@@ -577,7 +571,7 @@ NEOS_NOINLINE bool handle_IDLE(const SVMOperation& OP) {
     // 한 번에 한 프레임만 준비한다. 반환 후 같은 대기 기록으로 다음 건을 처리한다.
     auto finish = [this](AsyncInfo* request) { GetVM()->FinishAsync(request); };
     std::unique_ptr<AsyncInfo, decltype(finish)> completion(p, finish);
-    if (!EnsureStackRange(_iSP_VarsMax, 2)) return false;
+    if (!EnsureStackSlots(_iSP_VarsMax, 3)) return false;
     const int windowBase = _iSP_VarsMax;
     for (int i = 0; i < 3; ++i) m_pVarStackData[windowBase + i]._int = 0;
     const BoundaryValue& callback = p->_callback;

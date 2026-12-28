@@ -112,6 +112,71 @@ std::size_t FindOp(const NeoCore::TypedIR& ir, NeoCore::IROp op)
     return ir.nodes.size();
 }
 
+// 작은 실제 스택에서 코루틴의 저장 상태와 정확한 호출 한도를 검사한다.
+void CallStackReservations(IRuntime& runtime, bool debug)
+{
+    static_assert(ValueStackEnd(INT_MAX - 1, 1) == INT_MAX, "exact int slot limit");
+    static_assert(ValueStackEnd(INT_MAX, 1) == static_cast<long long>(INT_MAX) + 1,
+        "keep an oversized end representable until the limit check");
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(R"nc(
+        import coroutine;
+        export coroutine<fn(int)->void> task = null;
+        export int total = 0;
+        export void Child(int value) { yield; total += value; yield; }
+        export void Start() { task = coroutine.create(Child); coroutine.resume(task, 7); }
+        export void Again() { coroutine.resume(task, 9); }
+        export int Depth(int n) { if (n == 0) return 0; return 1 + Depth(n - 1); }
+    )nc", checked), "stack reservation frontend: " + checked.errorMessage);
+    if (!checked.success) return;
+    std::vector<uint8_t> bytes;
+    const Error error = runtime.CompileToBytecode(Description(checked, debug), bytes);
+    Check(error.ok(), "stack reservation bytecode: " + error.message);
+    if (!error.ok()) return;
+    std::string message;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), bytes.size(), &message);
+    Check(program != nullptr, "stack reservation load: " + message);
+    if (!program) return;
+
+    const int child = program->FindFunction("Child");
+    const int depth = program->FindFunction("Depth");
+    if (child >= 0 && depth >= 0)
+    {
+        const int levels = 100;
+        const SFunctionTable& frame = program->functions[depth];
+        const int required = levels * frame.frameCells + frame._stackSlotCount;
+        for (const int limit : {required, required - 1})
+        {
+            NeoExecContextPool pool(limit);
+            CNeoVM vm;
+            NeoLoadVMParam options;
+            options.execPool = &pool;
+            INeoVMWorker* worker = vm.LoadVM(&options, program, false, &message);
+            Check(worker != nullptr, "stack reservation worker: " + message);
+            if (!worker) continue;
+            std::vector<BoundaryValue> args;
+            for (const char* entry : {"Start", "Again"})
+            {
+                Check(worker->ExecuteTop(program->FindFunction(entry), args) == NEOEXEC_COMPLETED,
+                    std::string("resume and yield: ") + entry);
+                const ValueRef task = worker->GetVar("task");
+                Check(task != nullptr && task.GetType() == VAR_COROUTINE && task->_cor &&
+                    task->_cor->_info._iSP_Vars_Max2 == program->functions[child]._stackSlotCount,
+                    std::string("yield saves the child's own reservation: ") + entry);
+            }
+            const ValueRef total = worker->GetVar("total");
+            Check(total != nullptr && total->_int == 7, "second resume preserves the original argument");
+
+            args.emplace_back(static_cast<NS_INT>(levels));
+            const int status = worker->ExecuteTop(depth, args);
+            Check(status == (limit == required ? NEOEXEC_COMPLETED : NEOEXEC_ERROR),
+                "recursive frame fits exactly or exceeds the limit by one slot");
+        }
+    }
+    else Check(false, "stack reservation entry points");
+    program->Release();
+}
+
 void Structure()
 {
     const char* source = "export float Probe(int first,float second){\nreturn (first+3)*second;\n}";
@@ -1895,6 +1960,7 @@ int main()
         FunctionKinds(*runtime, debug);
         FunctionRanges(*runtime, debug);
         CompactFrameStructure(*runtime, debug);
+        CallStackReservations(*runtime, debug);
         CaptureWriteLayout(*runtime, debug);
         CallTransfers(*runtime, debug);
         CallReturnKinds(*runtime, debug);

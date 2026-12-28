@@ -836,16 +836,16 @@ void CNeoVMWorker::SetErrorFormat(const char* fmt, ...)
 // ─── 실행 컨텍스트(풀) 기반 최상위 실행/재개 ──────────────────────────────
 // 새 프레임과 가장 넓은 호출 창을 한 번에 확보한다. 최대 슬롯 수는 기존과 같다.
 // 이 경로에서만 배열이 이동할 수 있다. 이전 슬롯 주소를 보관한 채 진입하지 않는다.
-bool CNeoVMWorker::GrowValueStack(int base, int lastOffset)
+// end는 마지막으로 쓸 슬롯의 다음 위치다.
+bool CNeoVMWorker::GrowValueStack(long long end)
 {
-	const long long required = static_cast<long long>(base) + lastOffset + 1;
 	const int limit = m_pPool->_varStackSize;
-	if (required > limit)
+	if (end > limit)
 	{
 		SetError(RTE_CALL_STACK_OVERFLOW);
 		return false;
 	}
-	const long long target = (std::max)(required, 2LL * m_iVarStackSize);
+	const long long target = (std::max)(end, 2LL * m_iVarStackSize);
 	m_pVarStack_Base->GrowSlots(static_cast<int>((std::min)(target, static_cast<long long>(limit))));
 	SetVarStackBase(m_pVarStack_Base);
 	SetStackPointer(_iSP_Vars);
@@ -1568,7 +1568,7 @@ bool	CNeoVMWorker::Setup(int iFunctionID, std::vector<BoundaryValue>& _args)
 	// 네이티브 재진입은 인자 창 위에서 시작한다. 확장이 실패해도 정리 경로가
 	// 부모 프레임을 가리키도록 위치 변경은 확보에 성공한 다음에 한다.
 	const int base = m_iNativeScriptCallDepth > 0 ? NestedScriptBase() : _iSP_Vars;
-	if (!EnsureStackRange(base, fun._stackSlotCount - 1))
+	if (!EnsureStackSlots(base, fun._stackSlotCount))
 		return false;
 	_iSP_Vars = base;
 	// 호스트 진입 프레임은 깨끗한 구간에서 시작한다. 인자 슬롯도 비운 뒤 채운다.
@@ -3241,7 +3241,7 @@ bool CNeoVMWorker::StartCoroutione(int argSP_Vars, int n3)
 			SetStackPointer(0);
 			int iResumeParamCount = n3 - 1;
 			const SFunctionTable& fun = Functions()[m_pCur->_fun_index];
-			if (!EnsureStackRange(0, fun._stackSlotCount - 1))
+			if (!EnsureStackSlots(0, fun._stackSlotCount))
 				return false;
 			// 새 컨텍스트의 프레임 구간을 비우고 배치를 고른다. 인자는 부모의 호출 창에서 복사한다.
 			// 부모 창은 부모가 다시 실행될 때 놓는다(StopCoroutine).
@@ -3296,7 +3296,7 @@ ValueRef CNeoVMWorker::testCall(int iFID, const BoundaryValue* args, int argc)
 	if (argc != fun._argsCount || !CheckReentryDepth(*this))
 		return nullptr;
 	const int base = NestedScriptBase();
-	if (!EnsureStackRange(base, fun._stackSlotCount - 1))
+	if (!EnsureStackSlots(base, fun._stackSlotCount))
 		return nullptr;
 	NativeCallerClosure caller(*this);
 	STestCallParent parent;
@@ -3333,7 +3333,7 @@ ValueRef CNeoVMWorker::testCall(ValueRef function, const BoundaryValue* args, in
 	const SFunctionTable& fun = Functions()[closure->_funIndex];
 	const int base = NestedScriptBase();
 	if (argc != fun._argsCount || closure->CaptureCount() != fun._captures.size() ||
-		!CheckReentryDepth(*this) || !EnsureStackRange(base, fun._stackSlotCount - 1))
+		!CheckReentryDepth(*this) || !EnsureStackSlots(base, fun._stackSlotCount))
 		return nullptr;
 	NativeCallerClosure caller(*this);
 	STestCallParent parent;
@@ -3439,7 +3439,7 @@ void CNeoVMWorker::Call(ClosureInfo* closure, int n2, int returnValueIndex)
 		SetError(RTE_CALL_INVALID);
 		return;
 	}
-	if (!EnsureStackRange(_iSP_VarsMax, fun._stackSlotCount - 1))
+	if (!ReserveCallSlots(fun._stackSlotCount))
 		return;
 
 	PushScriptFrame<true>(closure->_funIndex, fun, returnValueIndex, m_profile != nullptr);
@@ -3566,15 +3566,13 @@ bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringIn
 		SetErrorFormat(RTE_CALL_NAMED, pStr ? pStr->_str.c_str() : "<unknown>");
 		return false;
 	}
-	if (!EnsureStackRange(_iSP_VarsMax, n3))
+	if (!ReserveCallSlots(1 + n3))
 		return false;
 	NativeFrameScope frame(*this);
 	const CallStoragePlan* plan = _activePlan;
 	CoroutineInfo* context = m_pCur;
 	_iSP_Vars = _iSP_VarsMax;
 	SetStackPointer(_iSP_Vars);
-	if (_iSP_Vars_Max2 < _iSP_VarsMax + 1 + n3)
-		_iSP_Vars_Max2 = _iSP_VarsMax + 1 + n3;
 
 	bool nativeResult = (func)(this, pUserData, pStr, n3);
 	if (!frame.IsCurrent())
@@ -3641,8 +3639,6 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, const SV
 	CoroutineInfo* context = m_pCur;
 	_iSP_Vars = _iSP_VarsMax;
 	SetStackPointer(_iSP_Vars);
-	if (_iSP_Vars_Max2 < _iSP_VarsMax + 1 + n3)
-		_iSP_Vars_Max2 = _iSP_VarsMax + 1 + n3;
 
 	bool nativeResult = CNeoVM::CallApi(index, this, receiver ? *receiver : ValueRef(nullptr), (short)n3);
 	if (!frame.IsCurrent())

@@ -1,11 +1,9 @@
 ﻿#pragma once
 
-NEOS_FORCEINLINE bool CNeoVMWorker::EnsureStackRange(int base, int lastOffset)
+NEOS_FORCEINLINE bool CNeoVMWorker::EnsureStackSlots(int base, int slots)
 {
-	// lastOffset은 마지막 슬롯을 포함한다. 호출 창까지 들어가면 기존 비교 한 번으로 끝난다.
-	if (base > m_iVarStackSize - 1 - lastOffset)
-		return GrowValueStack(base, lastOffset);
-	return true;
+	const long long end = ValueStackEnd(base, slots);
+	return end <= m_iVarStackSize || GrowValueStack(end);
 }
 
 

@@ -1060,6 +1060,12 @@ public:
 // 슬롯의 종류는 콜스택의 함수 번호와 프로그램의 소유권 계획에서 찾는다.
 using ValueStack = ExecutionStack<VarInfo>;
 
+// 스택 한도를 검사할 때까지 끝 위치를 넓은 정수로 유지한다.
+constexpr long long ValueStackEnd(int base, int slots)
+{
+	return static_cast<long long>(base) + slots;
+}
+
 class CNeoVMProgram;
 struct FrameProgramRelease
 {

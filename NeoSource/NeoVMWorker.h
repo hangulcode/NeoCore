@@ -550,9 +550,10 @@ private:
 		return _iSP_Vars_Max2;
 	}
 	NEOS_FORCEINLINE void SetStackPointer(int n) { m_pVarStack_Pointer = m_pVarStackData + n; }
-	// base부터 lastOffset까지(반환값 슬롯은 offset 0) 접근 가능한지 확인한다.
-	bool EnsureStackRange(int base, int lastOffset);
-	NEOS_NOINLINE bool GrowValueStack(int base, int lastOffset);
+	// base에서 시작하는 slots개 슬롯의 끝 위치를 검사한다.
+	bool EnsureStackSlots(int base, int slots);
+	bool ReserveCallSlots(int slots);
+	NEOS_NOINLINE bool GrowValueStack(long long end);
 public:
 	NEOS_FORCEINLINE CNeoVM* GetVM() { return _pVM;  }
 	NeoCoreBackend::JobFactory* jobFactory = nullptr;
