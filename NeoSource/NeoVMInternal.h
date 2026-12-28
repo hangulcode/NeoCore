@@ -1073,6 +1073,9 @@ struct FrameProgramRelease
 };
 struct CoroutineInfo : CycleAllocBase
 {
+	// 공유 풀에서 이 VM이 만든 코루틴만 연결한다. 메인 실행 컨텍스트는 제외한다.
+	CoroutineInfo* _livePrev = nullptr;
+	CoroutineInfo* _liveNext = nullptr;
 	// 양보한 프레임과 HTTP 완료 순번은 생성한 워커에서만 유효하다.
 	u32 _ownerWorkerId = 0;
 	int	_fun_index;
@@ -1497,7 +1500,7 @@ class CNeoVM final
 	friend					ArrayInfo;
 	friend					neo_libs;
 private:
-	// 살아있는 List/Map/Set/Array/Closure 를 intrusive 이중연결 리스트로 추적한다.
+	// 살아있는 컨테이너와 코루틴을 intrusive 이중연결 리스트로 추적한다.
 	// 기존 std::map<ID,ptr> 레지스트리 대체 — 할당/해제당 트리 연산 2~3회를 O(1) 링크로 교체.
 	// String 은 CNVMInstPool(소멸자 지원)이라 별도 추적 불필요 → 레지스트리 제거.
 	ListInfo* _sListHead = nullptr;
@@ -1505,6 +1508,7 @@ private:
 	SetInfo* _sSetHead = nullptr;
 	ArrayInfo* _sArrayHead = nullptr;
 	ClosureInfo* _sClosureHead = nullptr;
+	CoroutineInfo* _sCoroutineHead = nullptr;
 	// 컨테이너 파괴는 자식 Var_Release 로 다시 컨테이너 파괴를 유발한다. 호출 스택 대신
 	// 이 대기열을 깊이 우선으로 비워서, 깊은 트리와 순환 모두 안전하게 처리한다.
 	BoundaryValue _destroyHead;

@@ -191,6 +191,14 @@ afterwards. A live reference can keep a list out of the queue entirely, so the
 isolated motion test also checks `GetObjectStats().lists.Outstanding()`.
 A runtime shared with other live scenes may still have outstanding lists.
 
+When the runtime itself is destroyed, it releases its suspended coroutine frames,
+including self-references and cycles between coroutines. Teardown releases the
+strings and requests owned by those frames and returns their execution slots
+without a final `CollectGarbage(true)`. If multiple VMs use the same execution
+context pool, each VM returns its own slots. Coroutines in another VM can resume
+with their saved state intact. Returned slots can stay in a pool page for reuse
+until the page is trimmed or the pool is destroyed.
+
 ## Migrating existing hosts
 
 Replace the former pair `CollectCycles(force)` and `TrimMemory(force)` with

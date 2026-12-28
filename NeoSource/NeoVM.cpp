@@ -776,6 +776,7 @@ CoroutineInfo* CNeoVM::CoroutineAlloc()
 	CoroutineInfo* p = _pExecPool->Acquire();
 	p->_function.ClearType();
 	p->_activeClosure = nullptr;
+	LiveList_Insert(_sCoroutineHead, p);
 	++m_sAllocStats.coroutines;
 	++_objectStats.coroutines.created;
 	return p;
@@ -787,6 +788,7 @@ void CNeoVM::FreeCoroutine(ValueRef d)
 	if (pCI->_cycleState._destroying)
 		return;
 	pCI->_cycleState._destroying = true;
+	LiveList_Remove(_sCoroutineHead, pCI);
 	ForgetGlobalPath(*pCI);
 	--m_sAllocStats.coroutines;
 	++_objectStats.coroutines.destroyed;
@@ -3191,6 +3193,15 @@ CNeoVM::~CNeoVM()
 	for (int i = 0; i < NDF_MAX; i++)
 		Var_Release(&m_sDefaultValue[i]);
 
+	// 상호 참조를 끊을 때 다른 코루틴이 먼저 풀로 돌아가지 않게 모두 보유한다.
+	// 프레임이 가리키는 컨테이너와 클로저는 아래에서 강제로 해제하기 전에 여기서 분리한다.
+	for (auto* p = _sCoroutineHead; p; p = p->_liveNext) ++p->_refCount;
+	for (auto* p = _sCoroutineHead; p; p = p->_liveNext)
+	{
+		size_t cursor = 0;
+		ReleaseSlice(MakeContainerVar(VAR_COROUTINE, p), cursor, unlimited);
+	}
+
 	// 살아남은 컨테이너/array/closure의 내부 저장소를 해제 (intrusive live 리스트 순회).
 	// String 은 CNVMInstPool 소멸자가 std::str 을 정리하므로 별도 처리 없음.
 	// Free* 는 먼저 파괴 표식을 세우고 live 리스트에서 뺀다. 내부 항목의
@@ -3218,6 +3229,13 @@ CNeoVM::~CNeoVM()
 			continue;
 		}
 		FreeArray(_sArrayHead);
+	}
+
+	// 컨테이너에서 코루틴으로 향하는 참조까지 분리했다. VM이 보유한 슬롯만 풀에 반납한다.
+	while (_sCoroutineHead)
+	{
+		BoundaryValue coroutine = MakeContainerVar(VAR_COROUTINE, _sCoroutineHead);
+		FreeCoroutine(&coroutine);
 	}
 
 	// _isTearingDown guard 때문에 보통 비어 있다. 종료 경로가 확장돼도 객체가

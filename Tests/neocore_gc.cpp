@@ -232,6 +232,104 @@ void StringPoolAccounting()
     Check(idle() == initial, "destroying runtimes removes their idle bytes");
 }
 
+void CoroutineTeardown()
+{
+    std::unique_ptr<IRuntime, decltype(&DestroyRuntime)> compiler(CreateRuntime(), DestroyRuntime);
+    compiler->FreezeBindings();
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(R"NC(
+        import coroutine;
+        import system;
+        coroutine<fn()->void> first = null;
+        coroutine<fn()->void> second = null;
+        export int score = 7;
+        void First() {
+            coroutine<fn()->void> keep = second;
+            string label = "scene " .. score;
+            AsyncRequest request = system.async_create();
+            while (keep != null) {
+                yield;
+                if (label == "scene 7" && request != null) score += 1;
+            }
+        }
+        void Second() {
+            coroutine<fn()->void> keep = first;
+            yield;
+            if (keep != null) score += 10;
+        }
+        export void Self() {
+            first = coroutine.create(First);
+            second = first;
+            coroutine.resume(first);
+        }
+        export void Pair() {
+            first = coroutine.create(First);
+            second = coroutine.create(Second);
+            coroutine.resume(first);
+            coroutine.resume(second);
+        }
+        export void Step() { coroutine.resume(first); }
+    )NC", checked), "compile coroutine teardown fixture");
+    CompileDesc desc;
+    desc.source = checked.loweredSource;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    std::vector<uint8_t> bytes;
+    Check(compiler->CompileToBytecode(desc, bytes).ok(), "emit coroutine teardown fixture");
+    std::string message;
+    std::unique_ptr<CNeoVMProgram, FrameProgramRelease> program(CNeoVMProgram::Create(bytes.data(), bytes.size(), &message));
+    Check(!!program, message.c_str());
+    const auto call = [&](INeoVMWorker* worker, const char* name) {
+        std::vector<BoundaryValue> args;
+        Check(worker->ExecuteTop(program->FindFunction(name), args) == NEOEXEC_COMPLETED, name);
+    };
+
+    const auto baseline = NeoCore::GetAllocationStats();
+    {
+        NeoExecContextPool pool;
+        NeoLoadVMParam options;
+        options.execPool = &pool;
+        const auto freeSlots = [&]() {
+            int count = 0;
+            pool._pool.ForEachFree([&](NeoExecContext&) { ++count; });
+            return count;
+        };
+        CNeoVM peer;
+        auto* survivor = peer.LoadVM(&options, program.get(), false, &message);
+        Check(survivor != nullptr, message.c_str());
+        call(survivor, "Self");
+        const int peerSlots = freeSlots();
+        int score = 7;
+        for (bool pair : {false, true}) {
+            const auto peerStats = NeoCore::GetAllocationStats();
+            {
+                CNeoVM retiring;
+                auto* worker = retiring.LoadVM(&options, program.get(), false, &message);
+                Check(worker != nullptr, message.c_str());
+                call(worker, pair ? "Pair" : "Self");
+                const auto live = NeoCore::GetAllocationStats();
+                Check(live.coroutines == peerStats.coroutines + (pair ? 2 : 1) &&
+                    live.asyncs == peerStats.asyncs + 1 && live.strings > peerStats.strings,
+                    "suspended frames own live coroutines, a request and text");
+                // 인스턴스를 먼저 닫는 경로와 VM이 남은 워커를 닫는 경로를 모두 검사한다.
+                if (!pair) Check(retiring.ReleaseWorker(worker), "release instance before teardown");
+            }
+            Check(freeSlots() == peerSlots, "teardown returns only the retiring VM's coroutine slots");
+            const auto after = NeoCore::GetAllocationStats();
+            Check(after.coroutines == peerStats.coroutines && after.asyncs == peerStats.asyncs &&
+                after.strings == peerStats.strings && after.modules == peerStats.modules,
+                "teardown removes only the retiring VM's allocations");
+            call(survivor, "Step");
+            Check(survivor->GetVar("score")->_int == ++score, "resume the peer with its saved frame intact");
+        }
+    }
+    const auto end = NeoCore::GetAllocationStats();
+    Check(end.coroutines == baseline.coroutines && end.asyncs == baseline.asyncs &&
+        end.strings == baseline.strings && end.modules == baseline.modules &&
+        end.poolBytes == baseline.poolBytes && end.stringIdleBytes == baseline.stringIdleBytes,
+        "destroying the last VM and pool restores the process allocation baseline");
+}
+
 void CloseWaitingAncestor()
 {
     NeoCore::Error error;
@@ -3010,6 +3108,7 @@ int main()
     ExecutionStackPool();
     FrameOwnership();
     DiscardedResults();
+    CoroutineTeardown();
     CloseWaitingAncestor();
     DeferredCoroutineFrames();
     FailedContinuation();
