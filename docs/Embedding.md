@@ -220,6 +220,18 @@ clearing the array leaves its saved fill intact. Arrays created with
 `CreateValue` or decoded from JSON use the element type's default for growth,
 including the identity quaternion for `array<Quaternion>`.
 
+Use `Scalar::ReadArray(buffer, count, offset)` and `Scalar::WriteArray(buffer, count, offset)`
+to copy a range of elements in a single host call. The offset defaults to zero.
+Use `std::int64_t` and `double` for `array<int>` and `array<float>`, or `std::int32_t`
+and `float` for the corresponding `array32` types. For `array<Vector3>`, use a buffer of
+`NeoCore::Vector3ArrayElement` with a 16-byte stride. Count and offset are
+measured in vectors. Read components with `X()`, `Y()` and `Z()`, and
+assign a new `Vector3ArrayElement(x, y, z)` to change a point. The fourth lane
+stays zero so each call can copy the entire slice at once. Writes preserve the
+array size and leave other elements unchanged.
+A mismatched type, invalid range or null buffer with a nonzero count throws
+`std::invalid_argument` before any elements are copied.
+
 Use `Scalar::Retain()` for an owning reference to the same collection. Migrate
 older calls to `Clone()` that relied on shared mutations to `Retain()`.
 Both operations copy structs by value and preserve function identity. Neither

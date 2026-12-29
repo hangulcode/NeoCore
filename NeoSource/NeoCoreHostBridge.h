@@ -79,7 +79,7 @@ bool ValueSet(const ValuePtr& value, std::size_t index, const ValuePtr& element)
 bool ValuePut(const ValuePtr& value, const ValuePtr& key, const ValuePtr& element);
 bool ValueAppend(const ValuePtr& value, const ValuePtr& element);
 bool ValueResize(const ValuePtr& value, std::size_t count);
-// 원소 저장 형식이 일치하는 숫자 배열만 범위를 검사한 뒤 한 번에 복사한다.
+// 타입과 범위를 먼저 검사한다. Vector3 버퍼는 각 원소가 XYZ와 0으로 이루어진 네 칸이다.
 bool ReadArrayBuffer(const ValuePtr& value, ArrayStorage storage, std::size_t offset, void* target, std::size_t count);
 bool WriteArrayBuffer(const ValuePtr& value, ArrayStorage storage, std::size_t offset, const void* source, std::size_t count);
 bool ValueReserve(const ValuePtr& value, std::size_t capacity);

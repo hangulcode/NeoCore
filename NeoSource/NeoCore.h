@@ -18,6 +18,19 @@ class Instance;
 class Debugger;
 struct ObjectHandle;
 
+// 배열 전송용이다. 네 번째 칸을 항상 0으로 유지해 VM과 배열 전체를 한 번에 복사한다.
+class alignas(16) Vector3ArrayElement
+{
+public:
+    Vector3ArrayElement(float x = 0, float y = 0, float z = 0) : data_{x, y, z, 0} {}
+    float X() const { return data_[0]; }
+    float Y() const { return data_[1]; }
+    float Z() const { return data_[2]; }
+private:
+    float data_[4];
+};
+static_assert(sizeof(Vector3ArrayElement) == 4 * sizeof(float), "Vector3 array stride");
+
 struct Error
 {
     std::string message;
@@ -69,10 +82,12 @@ public:
     void ReadArray(double* output, std::size_t count, std::size_t offset = 0) const;
     void ReadArray(std::int32_t* output, std::size_t count, std::size_t offset = 0) const;
     void ReadArray(float* output, std::size_t count, std::size_t offset = 0) const;
+    void ReadArray(Vector3ArrayElement* output, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const std::int64_t* input, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const double* input, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const std::int32_t* input, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const float* input, std::size_t count, std::size_t offset = 0) const;
+    void WriteArray(const Vector3ArrayElement* input, std::size_t count, std::size_t offset = 0) const;
     void Clear() const;
     bool SameStorage(const Scalar& other) const;
     // Clone은 외부 컬렉션을 복사하고 Retain은 같은 컬렉션을 가리킨다. 구조체는 둘 다 값으로 복사한다.

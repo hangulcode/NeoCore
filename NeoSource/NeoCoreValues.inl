@@ -445,6 +445,10 @@ bool ValueContains(const ValuePtr& owner, const ValuePtr& key)
 
 namespace
 {
+// VM의 두 슬롯과 호스트의 XYZ 및 예약 칸을 같은 간격으로 복사한다.
+const std::size_t vector3Stride = 2 * sizeof(NeoScript::VarInfo);
+static_assert(vector3Stride == 4 * sizeof(float), "Vector3 array stride");
+
 bool ArrayBufferRange(const ValuePtr& value, ArrayStorage storage, std::size_t offset,
     std::size_t count, unsigned char*& buffer, std::size_t& bytes)
 {
@@ -457,6 +461,7 @@ bool ArrayBufferRange(const ValuePtr& value, ArrayStorage storage, std::size_t o
     {
     case ArrayStorage::Int64: element = NeoArrayElementType::Int; width = sizeof(NS_INT); break;
     case ArrayStorage::Float64: element = NeoArrayElementType::Float; width = sizeof(NS_FLOAT); break;
+    case ArrayStorage::Vector3: element = NeoArrayElementType::Vector3; width = vector3Stride; break;
     case ArrayStorage::Int32: element = NeoArrayElementType::Int32; width = sizeof(std::int32_t); break;
     case ArrayStorage::Float32: element = NeoArrayElementType::Float32; width = sizeof(float); break;
     default: return false;

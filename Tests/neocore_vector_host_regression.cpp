@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -83,6 +84,7 @@ struct Fixture
         Method("Destroy", types.Void());
         Method("Echo2", types.Vector2(), {types.Vector2()});
         Method("Echo3", types.Vector3(), {types.Vector3()});
+        Method("EditPoints", types.Void(), {types.ArrayOf(types.Vector3())});
         Method("Echo4", types.Vector4(), {types.Vector4()});
         Method("EchoQ", types.Quaternion(), {types.Quaternion()});
         Check(types.NullableOf(types.Vector3()) == InvalidType, "vectors never hold null");
@@ -156,6 +158,36 @@ struct Fixture
         else if (name == "Destroy") { trace += "D"; objects.erase(call.ReceiverId().value); }
         else if (name == "Echo2") call.ReturnVector2(call.Vector2(0));
         else if (name == "Echo3") call.ReturnVector3(call.Vector3(0));
+        else if (name == "EditPoints")
+        {
+            const Scalar points = call.Argument(0);
+            Vector3ArrayElement block[2];
+            points.ReadArray(block, 2, 1);
+            Check(block[0].X() == 0 && block[0].Y() == 0 && block[0].Z() == -3 &&
+                block[1].X() == 4 && block[1].Y() == 5 && block[1].Z() == 6, "read consecutive vectors at an offset");
+            block[0] = Vector3ArrayElement(10, 11, 12);
+            block[1] = Vector3ArrayElement(-8, 2, 7);
+            points.WriteArray(block, 2, 1);
+            points.ReadArray(block, 2, 1);
+            float lanes[8];
+            std::memcpy(lanes, block, sizeof(lanes));
+            Check(lanes[3] == 0 && lanes[7] == 0, "both reserved lanes stay zero");
+            points.ReadArray(static_cast<Vector3ArrayElement*>(nullptr), 0, 4);
+            points.WriteArray(static_cast<const Vector3ArrayElement*>(nullptr), 0, 4);
+            bool rejected = false;
+            try { points.WriteArray(block, 2, 3); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            Check(rejected, "reject vector slice crossing end before mutation");
+            rejected = false;
+            try { points.ReadArray(block, 1, (std::numeric_limits<std::size_t>::max)()); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            Check(rejected, "reject overflowing vector offset");
+            rejected = false;
+            float scalar = 0;
+            try { points.ReadArray(&scalar, 1); }
+            catch (const std::invalid_argument&) { rejected = true; }
+            Check(rejected, "reject reading vector data as scalars");
+        }
         else if (name == "Echo4") call.ReturnVector4(call.Vector4(0));
         else if (name == "EchoQ") call.ReturnQuaternion(call.Quaternion(0));
         else if (name == "Maybe") call.ReturnNull();
@@ -231,6 +263,16 @@ void ExpectError(const Result& result, const char* text, const char* label)
 {
     Check(!result.ok() && result.error.message.find(text) != std::string::npos,
         std::string(label) + ": " + result.error.message);
+}
+
+void VectorArrayCopy(bool debug)
+{
+    Fixture fixture;
+    ExpectFloat(Run(fixture,
+        "export float Probe(){array<Vector3> p=array<Vector3>(4,Vector3(1,2,3));"
+        "p[1]=Vector3(0,0,-3);p[2]=Vector3(4,5,6);GameObject.EditPoints(p);"
+        "return p[0].x+p[1].x+p[1].y+p[1].z+p[2].x+p[2].y+p[2].z+p[3].z;}", debug),
+        38, "vector array slice and unchanged neighbors");
 }
 
 void RoundTrips(bool debug)
@@ -518,6 +560,7 @@ int main()
     {
         const bool debug = mode != 0;
         RoundTrips(debug);
+        VectorArrayCopy(debug);
         StoredParent(debug);
         WritesAndOrder(debug);
         LifetimeAndErrors(debug);
