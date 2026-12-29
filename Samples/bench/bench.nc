@@ -18,11 +18,11 @@ int REPS = 5;
 int LoopSum(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int bias = last & 1;           // 직전 결과에 의존(진짜 데이터 의존성) → 축약 불가
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += i + bias;
         last = sum;
     }
@@ -35,11 +35,11 @@ int LoopSum(int outer, int inner)
 int FloatMath(int outer, int inner)
 {
     float last = 0.0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int bias = int(last) & 1;    // 직전 결과 의존
         float acc = 0.0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
         {
             float x = ((i + bias + int(acc)) & 15) * 0.5;   // acc 의존 → 예측 불가
             acc += x * 1.5 - x * 0.25;
@@ -57,11 +57,11 @@ int Inc(int x)
 int FuncCall(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int bias = last & 1;           // 직전 결과 의존
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += Inc(i + bias);
         last = sum;
     }
@@ -82,13 +82,13 @@ int ArrayRW(int size, int reps)
     list<int> a = [];
     a.resize(size);
     int last = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
         int bias = last & 1;           // 직전 결과 의존
-        for (int i in 0, size, 1)
+        for (int i in 0, size)
             a[i] = (i + bias) & 255;
         int sum = 0;
-        for (int i in 0, size, 1)
+        for (int i in 0, size)
             sum += a[i];
         last = sum;
     }
@@ -109,10 +109,10 @@ int MapStr(int outer, int inner)
     m["golf"] = 7;
     m["hotel"] = 8;
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
         {
             sum += m["alpha"];
             sum += m["hotel"];
@@ -128,10 +128,10 @@ int MapStr(int outer, int inner)
 int StringOps(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int total = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
         {
             string s = "item" .. string(i);
             total += s.len();
@@ -150,7 +150,7 @@ int Particles(int count, int steps)
     list<float> vx = []; vx.resize(count);
     list<float> vy = []; vy.resize(count);
 
-    for (int i in 0, count, 1)
+    for (int i in 0, count)
     {
         px[i] = (i & 63) * 1.0;
         py[i] = (i & 31) * 1.0;
@@ -159,9 +159,9 @@ int Particles(int count, int steps)
     }
 
     float dt = 0.015625;   // 1/64 — 기존 체크섬 비교용 이진 정확값을 유지한다.
-    for (int s in 0, steps, 1)
+    for (int s in 0, steps)
     {
-        for (int i in 0, count, 1)
+        for (int i in 0, count)
         {
             float nx = px[i] + vx[i] * dt;
             float ny = py[i] + vy[i] * dt;
@@ -176,7 +176,7 @@ int Particles(int count, int steps)
 
     // +1000 오프셋: 위치가 음수가 될 수 있어(반사 직전) truncate/floor 차이가 생기는 것을 막는다.
     int chk = 0;
-    for (int i in 0, count, 1)
+    for (int i in 0, count)
         chk += int(px[i] + py[i] + 1000.0);
     return chk;
 }
@@ -195,7 +195,7 @@ print("# neocore bench begin");
 LoopSum(2, 5000);
 float best = 1000000.0;
 int chk = 0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = LoopSum(10000, 5000);
@@ -207,7 +207,7 @@ Report("loop_sum", best, chk);
 // 2. float_math : 2,000 x 5,000 = 1천만 회
 FloatMath(2, 5000);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = FloatMath(2000, 5000);
@@ -219,7 +219,7 @@ Report("float_math", best, chk);
 // 3. func_call : 2,000 x 5,000 = 1천만 회
 FuncCall(2, 5000);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = FuncCall(2000, 5000);
@@ -231,7 +231,7 @@ Report("func_call", best, chk);
 // 4. fib(32) = 2178309
 Fib(10);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = Fib(32);
@@ -243,7 +243,7 @@ Report("fib_recursive", best, chk);
 // 5. array_rw : 200,000 x 20 = 400만 쓰기 + 400만 읽기
 ArrayRW(1000, 1);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = ArrayRW(200000, 20);
@@ -255,7 +255,7 @@ Report("array_rw", best, chk);
 // 6. map_str : 500 x 5,000 x 4 = 1천만 조회
 MapStr(2, 1000);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = MapStr(500, 5000);
@@ -267,7 +267,7 @@ Report("map_str", best, chk);
 // 7. string_ops : 20 x 50,000 = 100만 문자열 생성
 StringOps(1, 1000);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = StringOps(20, 50000);
@@ -279,7 +279,7 @@ Report("string_ops", best, chk);
 // 8. particles : 10,000 파티클 x 200 스텝 = 200만 업데이트
 Particles(100, 2);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t0 = system.clock();
     chk = Particles(10000, 200);

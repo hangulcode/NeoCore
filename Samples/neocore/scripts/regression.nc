@@ -30,11 +30,12 @@ Check(math.fixed(123456.789, 1) == "123456.8" && math.fixed(1.0 / 3.0, 3) == "0.
 Check(math.fixed(0.0000001, 2) == "0.00" && math.fixed(1.0e20, 1) == "100000000000000000000.0");
 Check(math.fixed(42, 2) == "42.00" && math.fixed(Vector2(0.1, 0.0).x, 3) == "0.100");
 int sum = 0;
-for (int i in 10, 0, -1)
+for (int offset in 0, 10)
 {
-    if (i == 7) continue;
-    if (i == 2) break;
-    sum += i;
+    int countdown = 10 - offset;
+    if (countdown == 7) continue;
+    if (countdown == 2) break;
+    sum += countdown;
 }
 Check(sum == 45);
 Position source = Position(1, 2);

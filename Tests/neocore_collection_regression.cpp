@@ -764,6 +764,7 @@ static void CheckTryGet(bool debug)
         {"map<int,int> m={};int x=0;m.try_get(1,x);","'map.try_get' argument 2 'value' is an out parameter"},
         {"map<int,int> m={};float x=0.0;m.try_get(1,out x);","requires an out variable of type 'int', not 'float'"},
         {"map<int,int> m={};const int x=0;m.try_get(1,out x);","cannot modify a const value"},
+        {"map<int,int> m={};for(int i in 0,2)m.try_get(1,out i);","for loop variable 'i' is read-only"},
         {"map<int,int> m={};list<int> x=[0];m.try_get(1,out x[0]);","requires a variable after 'out'"},
         {"struct S{int x;};map<int,int> m={};S s=S();m.try_get(1,out s.x);","requires a variable after 'out'"},
         {"map<int,int> m={};int x=0;m.try_get(\"bad\",out x);","'map.try_get' argument 1 'key' requires 'int', not 'string'"},
@@ -952,11 +953,11 @@ import system;
 export int Probe(){
     map<int,string> names={};
     set<int> keys=set<int>();
-    for(int i in 0,128,1){names[i]=string(i);keys.add(i);}
+    for(int i in 0,128){names[i]=string(i);keys.add(i);}
     map<int,string> copy=names.clone();
     set<int> saved=keys.clone();
-    for(int i in 0,128,2){names.remove(i);keys.remove(i);}
-    for(int i in 0,128,1){
+    for(int i in 0,64){int even=i*2;names.remove(even);keys.remove(even);}
+    for(int i in 0,128){
         if(copy[i]!=string(i)||!saved.contains(i))return -1;
         if(names.contains(i)!=keys.contains(i))return -2;
     }

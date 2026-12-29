@@ -565,8 +565,11 @@ integer constants in place. Since 2026-11-10 the loader also executes frequent
 adjacent instruction pairs with one dispatch, such as local payload copies and
 local immediates before another copy or a local call and `k * c + i` index
 arithmetic (the rules and the current list are described at the end of this
-section). A range-loop entry jump whose target is the loop test
-performs the test in place. The loader marks a pair on its first instruction.
+section). A range loop starts with a signed comparison that skips the body
+and increment when the start is greater than or equal to the end. At the
+bottom, `JMP_FOR` increments the counter in place and jumps back to the
+body if the new value is below the end. A `continue` targets that increment.
+The loader marks a pair on its first instruction.
 The second remains a valid branch target, and disassembly shows both
 original instructions. Images with debug information
 keep one instruction per dispatch so breakpoints stop on every instruction. The
@@ -646,7 +649,7 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   equality and float less-than have this form.
 - The groups cover array stores and index arithmetic that end a loop body, `x += a + b`
   before the loop test, array reads feeding a call, another read, an equality jump or
-  a `bool` jump, `a * b / c + d`, and the entry of a loop whose end value is a global.
+  a `bool` jump, `a * b / c + d`, and loop entry with an immediate start and a global end.
 - A handler that continues into a large body (call, return, loop test) joins one
   shared copy of it. The plain `JMP_FOR` and array-read handlers keep their own
   bodies: as join points their fast paths picked up register reloads for the
@@ -660,8 +663,14 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving `NOP_ERROR` changes its encoded byte, so update
   the image version when changing the runtime opcode count too.
-  Opcode numbers 21 and 35 remain reserved in 0186. The loader rejects these
+  Opcode numbers 21 and 35 remain reserved in 0188. The loader rejects these
   numbers, executable `NOP_NONE` and the obsolete collection write modifier.
+- Version 0188 stores the read-only `for` counter and exclusive end in two
+  consecutive integer slots. Recompile earlier images from source. The loop
+  uses the existing integer comparison and `JMP_FOR` opcodes.
+- Version 0187 stores three consecutive integer slots for `for` loops. They hold
+  the visible variable, the next value and the exclusive end. `JMP_FOR` advances
+  by one. Recompile 0186 images after migrating any explicit steps.
 - Version 0186 requires support for the optional start position in
   `string.find`. Recompile 0185 images from source.
 - Version 0185 adds the optional `FUNT_INIT` function. It writes folded values
@@ -710,7 +719,7 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
 - The loader resolves the name in a function-style `NATIVECALL` to an API
   index and marks it linked.
   Saved images cannot supply that linked form. The compiler already requires
-  integer range-loop bounds and steps, so they need no conversion instruction.
+  integer range-loop bounds, so they need no conversion instruction.
 
 Scalar array bodies inlined in the dispatch loop report failures through one
 out-of-line function, and the inlined float-to-int conversion and `int32` range

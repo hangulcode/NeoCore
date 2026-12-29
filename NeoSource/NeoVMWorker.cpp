@@ -2807,9 +2807,8 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_RT_TO_FOR:
 			switch (static_cast<ToForOp>(OP.argFlag & NEOS_OP_SUB_MASK))
 			{
-			case ToForOp::Jump: pairedOp = &OP;
-			jump_to_for:
-				pairedOp = _pCodeCurrent + pairedOp->n1;
+			case ToForOp::Jump:
+				pairedOp = _pCodeCurrent + OP.n1;
 				_pCodeCurrent = pairedOp + 1;
 			loop_test:
 				// 현재 점검 명령 다음이 상대 점프 기준이다. 방금 쓴 명령 포인터를 다시 읽지 않는다.
@@ -2861,10 +2860,10 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 				m_pVarStack_Pointer[next.n1]._int = m_pVarGlobal_Pointer[next.n2]._int;
 				break;
 			}
-			case PairOp::MOVI_L_JMP_TO_FOR:
+			case PairOp::MOVI_L_JMP_I64_LT:
 				m_pVarStack_Pointer[OP.n1]._int = OP.n23;
-				pairedOp = GetOP();
-				goto jump_to_for;
+				I64JumpCompareRT<ComparisonOp::Less>(*GetOP());
+				break;
 			case PairOp::MOVI_L_MOVI_L:
 			{
 				m_pVarStack_Pointer[OP.n1]._int = OP.n23;
@@ -2984,13 +2983,13 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			F64ArithmeticRT<ArithmeticOp::Div, false>(*GetOP());
 			F64ArithmeticRT<ArithmeticOp::Add, false>(*GetOP());
 			break;
-		case NOP_RT_CHAIN_MOVG_MOVI_L_JMP_TO_FOR:
+		case NOP_RT_CHAIN_MOVI_L_MOVG_JMP_I64_LT:
 		{
-			m_pVarStack_Pointer[OP.n1]._int = m_pVarGlobal_Pointer[OP.n2]._int;
+			m_pVarStack_Pointer[OP.n1]._int = OP.n23;
 			const SVMOperation& next = *GetOP();
-			m_pVarStack_Pointer[next.n1]._int = next.n23;
-			pairedOp = GetOP();
-			goto jump_to_for;
+			m_pVarStack_Pointer[next.n1]._int = m_pVarGlobal_Pointer[next.n2]._int;
+			I64JumpCompareRT<ComparisonOp::Less>(*GetOP());
+			break;
 		}
 		case NOP_RT_CHAIN_I64_MUL_IMM_ADD_ARRAY_I64_STORE_JMP_FOR:
 			I64ArithmeticImmRT<ArithmeticOp::Mul>(OP);

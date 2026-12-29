@@ -129,7 +129,7 @@ static void CollectFrameGroups(SFunctions& funs, SFunctionInfo& fi, std::vector<
 		}
 		if (v.op == NOP_JMP_FOR)
 		{
-			if (v.n2 > 0 && v.n2 < COMPILE_LOCALTMP_VAR_BEGIN) AddGroup(v.n2, 4);
+			if (v.n2 > 0 && v.n2 < COMPILE_LOCALTMP_VAR_BEGIN) AddGroup(v.n2, RangeLoopSlotCount);
 			continue;
 		}
 		if (v.op == NOP_JMP_FOREACH)

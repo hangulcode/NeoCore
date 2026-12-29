@@ -292,7 +292,7 @@ class StorageCompiler
         case NOP_LOADK: Bind(function, op.n1, Get(function, StaticCompileIndex(op.n2))); break;
         case NOP_LOG_NOT: Bind(function, op.n1, boolean); Bind(function, op.n2, boolean); break;
         case NOP_JMP_FOR:
-            for (int i = -2; i <= 1; ++i) Bind(function, op.n3 + i, integer);
+            for (int i = 0; i < RangeLoopSlotCount; ++i) Bind(function, op.n2 + i, integer);
             break;
         case NOP_JMP_FOREACH:
         {

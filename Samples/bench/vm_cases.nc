@@ -2,9 +2,9 @@
 public int IntSum(int n, int passes)
 {
     array<int> a = array<int>(n);
-    for (int i in 0, n, 1) a[i] = (i & 7) - 4;
+    for (int i in 0, n) a[i] = (i & 7) - 4;
     int sum = 0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (int v in a) sum += v;
     return sum;
 }
@@ -12,9 +12,9 @@ public int IntSum(int n, int passes)
 public int FloatSum(int n, int passes)
 {
     array<float> a = array<float>(n);
-    for (int i in 0, n, 1) a[i] = ((i & 7) - 4) * 0.25;
+    for (int i in 0, n) a[i] = ((i & 7) - 4) * 0.25;
     float sum = 0.0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (float v in a) sum += v;
     return int(sum * 4.0);
 }
@@ -22,9 +22,9 @@ public int FloatSum(int n, int passes)
 public int Int32Sum(int n, int passes)
 {
     array32<int> a = array32<int>(n);
-    for (int i in 0, n, 1) a[i] = (i & 7) - 4;
+    for (int i in 0, n) a[i] = (i & 7) - 4;
     int sum = 0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (int v in a) sum += v;
     return sum;
 }
@@ -32,9 +32,9 @@ public int Int32Sum(int n, int passes)
 public int Float32Sum(int n, int passes)
 {
     array32<float> a = array32<float>(n);
-    for (int i in 0, n, 1) a[i] = ((i & 7) - 4) * 0.25;
+    for (int i in 0, n) a[i] = ((i & 7) - 4) * 0.25;
     float sum = 0.0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (float v in a) sum += v;
     return int(sum * 4.0);
 }
@@ -42,9 +42,9 @@ public int Float32Sum(int n, int passes)
 public int BitCount(int n, int passes)
 {
     array<bool> a = array<bool>(n);
-    for (int i in 0, n, 1) a[i] = (i & 3) == 0;
+    for (int i in 0, n) a[i] = (i & 3) == 0;
     int sum = 0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (bool v in a) if (v) sum++;
     return sum;
 }
@@ -53,11 +53,11 @@ public int BitCount(int n, int passes)
 public int Rotate3(int n, int passes)
 {
     array<Vector3> a = array<Vector3>(n);
-    for (int i in 0, n, 1) a[i] = Vector3(0.0, 0.0, float(i));
+    for (int i in 0, n) a[i] = Vector3(0.0, 0.0, float(i));
     Vector3 prev = Vector3(0.0, 0.0, -1.0);
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
     {
-        for (int i in 0, n, 1)
+        for (int i in 0, n)
         {
             Vector3 v = a[i];
             a[i] = prev;
@@ -70,11 +70,11 @@ public int Rotate3(int n, int passes)
 public int Rotate4(int n, int passes)
 {
     array<Vector4> a = array<Vector4>(n);
-    for (int i in 0, n, 1) a[i] = Vector4(0.0, 0.0, 0.0, float(i));
+    for (int i in 0, n) a[i] = Vector4(0.0, 0.0, 0.0, float(i));
     Vector4 prev = Vector4(0.0, 0.0, 0.0, -1.0);
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
     {
-        for (int i in 0, n, 1)
+        for (int i in 0, n)
         {
             Vector4 v = a[i];
             a[i] = prev;
@@ -88,7 +88,7 @@ public int WideSum(int n, int passes)
 {
     array<Vector3> a = array<Vector3>(n, Vector3(0.0, 0.0, 2.0));
     float sum = 0.0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (Vector3 v in a) sum += v.z;
     return int(sum);
 }
@@ -97,10 +97,10 @@ public int ListRead(int n, int passes)
 {
     list<Vector3> a = [];
     a.resize(n);
-    for (int i in 0, n, 1) a[i] = Vector3(0.0, 0.0, float(i & 1));
+    for (int i in 0, n) a[i] = Vector3(0.0, 0.0, float(i & 1));
     float sum = 0.0;
-    for (int r in 0, passes, 1)
-        for (int i in 0, n, 1)
+    for (int r in 0, passes)
+        for (int i in 0, n)
         {
             Vector3 v = a[i];
             sum += v.z;
@@ -112,9 +112,9 @@ public int ListSum(int n, int passes)
 {
     list<Vector3> a = [];
     a.resize(n);
-    for (int i in 0, n, 1) a[i] = Vector3(0.0, 0.0, float(i & 1));
+    for (int i in 0, n) a[i] = Vector3(0.0, 0.0, float(i & 1));
     float sum = 0.0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (Vector3 v in a) sum += v.z;
     return int(sum);
 }
@@ -122,10 +122,10 @@ public int ListSum(int n, int passes)
 public int MapRead(int n, int passes)
 {
     map<int,Vector4> m = {};
-    for (int i in 0, n, 1) m[i] = Vector4(0.0, 0.0, 0.0, float(i & 1));
+    for (int i in 0, n) m[i] = Vector4(0.0, 0.0, 0.0, float(i & 1));
     float sum = 0.0;
-    for (int r in 0, passes, 1)
-        for (int i in 0, n, 1)
+    for (int r in 0, passes)
+        for (int i in 0, n)
         {
             Vector4 v = m[i];
             sum += v.w;
@@ -138,9 +138,9 @@ public int MapStrings(int n, int passes)
     map<int,string> m = {0:"ab", 1:"xyz"};
     int sum = 0;
     string v;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
     {
-        for (int i in 0, n, 1) v = m[i & 1];
+        for (int i in 0, n) v = m[i & 1];
         sum += v.len();
     }
     return sum;
@@ -149,9 +149,9 @@ public int MapStrings(int n, int passes)
 public int MapSum(int n, int passes)
 {
     map<int,Vector3> m = {};
-    for (int i in 0, n, 1) m[i] = Vector3(0.0, 0.0, float(i & 1));
+    for (int i in 0, n) m[i] = Vector3(0.0, 0.0, float(i & 1));
     float sum = 0.0;
-    for (int r in 0, passes, 1)
+    for (int r in 0, passes)
         foreach (int k, Vector3 v in m) sum += v.z;
     return int(sum);
 }

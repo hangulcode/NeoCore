@@ -140,7 +140,9 @@ struct debug_info
 // 0184: 함수 종류에 컴파일러 생성 도우미(FUNT_INTERNAL)를 추가한다.
 // 0185: 전역 변수 준비와 최상위 실행을 별도 함수로 분리한다.
 // 0186: string.find의 시작 위치 인자를 무시하는 이전 런타임과 이미지를 구분한다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('6'))
+// 0187: for의 증가량은 항상 1이며 반복 상태에서 증감값 슬롯을 제거한다.
+// 0188: for의 반복 변수를 직접 증가시키고 끝값과 함께 두 칸에 둔다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('8'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

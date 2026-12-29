@@ -16,10 +16,10 @@ int CallR3(int a, int b, int c)            { return 1; }
 int LoopFloor(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += 1;
         last = sum;
     }
@@ -29,10 +29,10 @@ int LoopFloor(int outer, int inner)
 int LoopVoid(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
         {
             CallV();
             sum += 1;
@@ -45,10 +45,10 @@ int LoopVoid(int outer, int inner)
 int LoopRet0(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += CallR0();
         last = sum;
     }
@@ -58,10 +58,10 @@ int LoopRet0(int outer, int inner)
 int LoopRet1(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += CallR1(i);
         last = sum;
     }
@@ -71,10 +71,10 @@ int LoopRet1(int outer, int inner)
 int LoopRet3(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += CallR3(i, i, i);
         last = sum;
     }
@@ -95,7 +95,7 @@ int chk = 0;
 
 LoopFloor(2, INNER);                                  // 예열
 best = 1000000.0;
-for (int r1 in 0, REPS, 1)
+for (int r1 in 0, REPS)
 {
     float t1 = system.clock();
     chk = LoopFloor(OUTER, INNER);
@@ -106,7 +106,7 @@ Report("call_floor", best, chk);
 
 LoopVoid(2, INNER);
 best = 1000000.0;
-for (int r2 in 0, REPS, 1)
+for (int r2 in 0, REPS)
 {
     float t2 = system.clock();
     chk = LoopVoid(OUTER, INNER);
@@ -117,7 +117,7 @@ Report("call_void", best, chk);
 
 LoopRet0(2, INNER);
 best = 1000000.0;
-for (int r3 in 0, REPS, 1)
+for (int r3 in 0, REPS)
 {
     float t3 = system.clock();
     chk = LoopRet0(OUTER, INNER);
@@ -128,7 +128,7 @@ Report("call_ret0", best, chk);
 
 LoopRet1(2, INNER);
 best = 1000000.0;
-for (int r4 in 0, REPS, 1)
+for (int r4 in 0, REPS)
 {
     float t4 = system.clock();
     chk = LoopRet1(OUTER, INNER);
@@ -139,7 +139,7 @@ Report("call_ret1", best, chk);
 
 LoopRet3(2, INNER);
 best = 1000000.0;
-for (int r5 in 0, REPS, 1)
+for (int r5 in 0, REPS)
 {
     float t5 = system.clock();
     chk = LoopRet3(OUTER, INNER);

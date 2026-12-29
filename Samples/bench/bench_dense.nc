@@ -11,13 +11,13 @@ int ArrayRW(int size, int reps)
 {
     array<int> a = array<int>(size);
     int last = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
         int bias = last & 1;           // 직전 결과 의존
-        for (int i in 0, size, 1)
+        for (int i in 0, size)
             a[i] = (i + bias) & 255;
         int sum = 0;
-        for (int i in 0, size, 1)
+        for (int i in 0, size)
             sum += a[i];
         last = sum;
     }
@@ -32,7 +32,7 @@ int Particles(int count, int steps)
     array<float> vx = array<float>(count);
     array<float> vy = array<float>(count);
 
-    for (int i in 0, count, 1)
+    for (int i in 0, count)
     {
         px[i] = (i & 63) * 1.0;
         py[i] = (i & 31) * 1.0;
@@ -41,9 +41,9 @@ int Particles(int count, int steps)
     }
 
     float dt = 0.015625;   // 1/64
-    for (int s in 0, steps, 1)
+    for (int s in 0, steps)
     {
-        for (int i in 0, count, 1)
+        for (int i in 0, count)
         {
             float nx = px[i] + vx[i] * dt;
             float ny = py[i] + vy[i] * dt;
@@ -57,7 +57,7 @@ int Particles(int count, int steps)
     }
 
     int chk = 0;
-    for (int i in 0, count, 1)
+    for (int i in 0, count)
         chk += int(px[i] + py[i] + 1000.0);
     return chk;
 }
@@ -70,16 +70,16 @@ int ParticlesVec(int count, int steps)
     array<Vector2> pos = array<Vector2>(count, zero);
     array<Vector2> vel = array<Vector2>(count, zero);
 
-    for (int i in 0, count, 1)
+    for (int i in 0, count)
     {
         pos[i] = Vector2((i & 63) * 1.0, (i & 31) * 1.0);
         vel[i] = Vector2(((i & 7) - 4) * 0.25, ((i & 15) - 8) * 0.125);
     }
 
     float dt = 0.015625;   // 1/64
-    for (int s in 0, steps, 1)
+    for (int s in 0, steps)
     {
-        for (int i in 0, count, 1)
+        for (int i in 0, count)
         {
             Vector2 p = pos[i] + vel[i] * dt;
             float x = p.x;                  // 성분을 지역에 꺼내야 두 비교가 범위 점프 하나로 합쳐진다
@@ -93,7 +93,7 @@ int ParticlesVec(int count, int steps)
     }
 
     int chk = 0;
-    for (int i in 0, count, 1)
+    for (int i in 0, count)
     {
         Vector2 p = pos[i];
         chk += int(p.x + p.y + 1000.0);
@@ -113,7 +113,7 @@ int chk;
 
 ArrayRW(1000, 1);
 best = 1000000.0; chk = 0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t = system.clock();
     chk = ArrayRW(200000, 20);
@@ -124,7 +124,7 @@ Report("array_rw", best, chk);
 
 Particles(100, 2);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t = system.clock();
     chk = Particles(10000, 200);
@@ -135,7 +135,7 @@ Report("particles", best, chk);
 
 ParticlesVec(100, 2);
 best = 1000000.0;
-for (int r in 0, REPS, 1)
+for (int r in 0, REPS)
 {
     float t = system.clock();
     chk = ParticlesVec(10000, 200);

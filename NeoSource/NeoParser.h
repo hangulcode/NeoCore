@@ -404,7 +404,7 @@ struct SFunctionInfo
 	// 저장형을 알고 잡은 연속 구간. 통째로 비어 있으면 같은 저장형의 다음 요청이 다시 쓴다.
 	struct TempWindow { std::size_t begin; int count; };
 	std::vector<TempWindow> _tempWindows;
-	// 블록 지역이 잡은 연속 구간. 선언 하나는 1칸, for 와 foreach 는 4칸이다.
+	// 블록 지역이 잡은 연속 구간. 선언 하나는 1칸, for는 2칸, foreach는 4칸이다.
 	struct LocalRun
 	{
 		enum Form { Single, For, ForEach, ForEachPair };
@@ -507,7 +507,7 @@ struct SFunctionInfo
 
 	// 블록 안에서 선언한 지역의 번호. 블록이 닫히면 그 블록이 잡은 구간을 돌려주고, 종류와 저장형이 모두 같은
 	// 다음 선언이 다시 쓴다. 한 번호는 함수 안에서 한 저장형만 가지므로 저장형이 같을 때만 나눠 쓸 수 있다.
-	// 반복문의 연속 4칸은 잡았던 범위 그대로만 다시 쓰므로 프레임 배치의 묶음이 어긋나게 겹치지 않는다.
+	// 반복문의 연속 슬롯은 잡았던 범위 그대로만 다시 쓰므로 프레임 배치의 묶음이 어긋나게 겹치지 않는다.
 	void OpenLocalScope() { _localMarks.push_back(_localLive.size()); }
 	void CloseLocalScope()
 	{

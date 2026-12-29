@@ -613,7 +613,6 @@ private:
 
     bool TextOrder(VarInfo* a, VarInfo* b, bool inclusive, bool reverse = false);
 	bool For(VarInfo* v1);
-	bool ForRare(VarInfo* v1, NS_INT step);   // step != 1 (일반 양수 스텝·역방향·0) — For 의 인라인 본문을 step==1 로만 유지
 	// bTwoVar: foreach(var k, v in ...) 형태(컴파일러가 op argFlag 로 전달).
 	// list 는 2변수 순회를 지원하지 않으므로 런타임에 여기서 에러를 낸다.
 	// pKey/pValue는 선언 타입을 붙인 슬롯 뷰다. 반복자·버전 슬롯은 pKey 뒤 두 payload다.

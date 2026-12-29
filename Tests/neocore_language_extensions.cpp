@@ -438,11 +438,11 @@ int main()
             "int Big(int x){if(x<40000)return 1;return 0;}"
             "export int Probe(){return Lt(-3)*1000+Lt(-2)*100+Ge(5)*10+Ge(4)+Eq(32767)*10000+Big(39999)*100000;}",
             111010, "immediate integer comparison jumps keep inversion and range", debug);
-        Expect("export int Probe(){int s=0;for(int i in 0,1000,1)s+=(i&255)+1;return s;}", 125716, "loop integer constants stay immediate", debug);
-        // 로드가 인접 명령 쌍(MOVI·MOVI, ADD·ADD2, MOVI·JMP→JFOR)을 한 디스패치로 묶어도, 둘째 명령으로 들어오는
+        Expect("export int Probe(){int s=0;for(int i in 0,1000)s+=(i&255)+1;return s;}", 125716, "loop integer constants stay immediate", debug);
+        // 로드가 인접 명령 쌍(MOVI·MOVI, ADD·ADD2, MOVI·정수 비교 점프)을 한 디스패치로 묶어도, 둘째 명령으로 들어오는
         // 점프(건너뛴 if 뒤의 대입)는 둘째만 실행해야 하고 continue 는 반복 점검으로 바로 가야 한다.
         Expect("export int Probe(){int x=0;int y=0;int s=0;for(int i in 0,5){if((i&1)==0)x=1;y=2;s+=x+y;x=0;}return s;}", 13, "paired instructions keep incoming jump targets", debug);
-        Expect("export int Probe(){int s=0;for(int i in 0,10){if(i==3)continue;s+=i;}return s;}", 42, "loop entry test in place keeps continue", debug);
+        Expect("export int Probe(){int s=0;for(int i in 0,10){if(i==3)continue;s+=i;}return s;}", 42, "continue advances the counter exactly once", debug);
         // 순수 수학 네이티브는 창 슬롯에서 바로 계산한다(NeoLib kScalarNatives). 인자 1·2·3개, 정수 인자, fmod 의 0 보호를 함께 본다.
         Expect("import math;export int Probe(){float h=math.hypot(3,4);float c=math.Clamp(5,0,3);float f=math.fmod(1,0);float m=math.Min(2,1.5);"
             "float l=math.Lerp(0,10,0.25);float s=math.sqrt(16);float a=math.abs(-2.5);return int(h*1000)+int(c*100)+int(f)+int(m*10)+int(l*10)+int(s)+int(a*2);}",
@@ -557,8 +557,25 @@ int main()
         Expect("int calls=0;bool Step(){calls+=1;return calls>=3;}"
             "export int Probe(){while(!Step()){}bool done=false;while(!done){done=true;calls+=1;}return calls;}",
             4, "negated while conditions with empty and nonempty bodies", debug, true);
-        Expect("export int Probe(){int s=0;for(int i in 7,0,-2){if(i==5)continue;if(i==1)break;s=s*10+i;}return s;}",
-            73, "descending range keeps the step across continue and stops at break", debug, true);
+        Expect("export int Probe(){int s=0;for(int i in 2,7){if(i==3)continue;if(i==5)break;s=s*10+i;}return s;}",
+            24, "unit increments across continue and break", debug, true);
+        Expect("int calls=0;int limit=3;int Start(){calls=calls*10+1;return -1;}"
+            "int End(){calls=calls*10+2;return limit;}"
+            "export int Probe(){int s=0;for(int i in Start(),End()){s+=i;limit=0;}return 100*calls+s;}",
+            1202, "bounds evaluated once in order before the body", debug, true);
+        Expect("export int Probe(){int n=0;for(int i in 4,4)n++;for(int i in 4,1)n++;"
+            "for(int i in 9223372036854775805,9223372036854775807)n++;return n;}",
+            2, "empty ranges and the exclusive int64 upper bound", debug, true);
+        Expect("export int Probe(){int n=0;for(int i in -9223372036854775808,-9223372036854775806){"
+            "if(i==-9223372036854775808)continue;n++;}"
+            "for(int i in 9223372036854775807,9223372036854775807)return -1;return n;}",
+            1, "first value at int64 minimum and empty range at maximum", debug, true);
+        Expect("export int Probe(){int i=4;int sum=0;for(int i in i,6){int copy=i;copy++;sum+=copy;"
+            "for(int i in 0,2)sum+=i;}i++;return sum*10+i;}",
+            135, "only the counter is read-only and nested loops restore outer names", debug, true);
+        Expect("export int Probe(){list<fn()->int> fs=[];for(int i in 1,4)fs.append(fn()->int{return i;});"
+            "return fs[0]()*100+fs[1]()*10+fs[2]();}",
+            123, "each closure reads the counter captured on its iteration", debug, true);
         Expect("list<string> xs=[\"old\"];int calls=0;int Key(){calls+=1;xs=[\"new\"];return 0;}"
             "export int Probe(){string s=xs[Key()];if(s==\"old\"&&xs[0]==\"new\")return calls;return -1;}",
             1, "string list receiver is read before the index call", debug, true);
@@ -853,6 +870,15 @@ int main()
     Reject("import system;system.async_poll(1);", "poll takes no arguments");
     Reject("import system;bool ready=system.async_poll();", "poll has no result");
     Reject("import system;AsyncRequest a=system.async_create();a.get(1,\"url\",fn(int x,string s)->void{});", "http callback signature");
+    Reject("for(int i in 0,3)i=4;", "assign a file-scope loop variable");
+    Reject("void Run(){for(int i in 0,3){i+=2;}}", "compound assignment to a loop variable");
+    Reject("void Run(){for(int i in 0,3)++i;}", "prefix increment of a loop variable");
+    Reject("void Run(){for(int i in 0,3)i--;}", "postfix decrement of a loop variable");
+    Reject("void Run(){for(int i in 0,3){fn()->int f=fn()->int{return i++;};}}", "write to a captured loop variable");
+    Reject("void Run(){for(int i in 0,3,1){}}", "explicit unit step");
+    Reject("void Run(){for(int i in 3,0,-1){}}", "negative step");
+    Reject("void Run(){for(int i in 0,3,0){}}", "zero step");
+    Reject("void Run(int step){for(int i in 0,3,step){}}", "variable step");
     Reject("void Run(){for(int i=0;i<3;++i){}}", "three-clause for is not a range loop");
     Reject("int F(){return later;}fn()->int f=F;int later=1;", "function reference initialization order");
     std::printf("NeoCore language extensions: %d checks, %d failures\n", checks, failures);

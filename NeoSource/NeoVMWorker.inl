@@ -76,43 +76,9 @@ NEOS_NOINLINE bool CNeoVMWorker::TextOrder(VarInfo* a, VarInfo* b, bool inclusiv
 
 NEOS_FORCEINLINE bool CNeoVMWorker::For(VarInfo* slots)
 {
-    // 범위 반복의 네 슬롯은 컴파일러가 int로 확정한다. 핫패스에서는 페이로드만 접근한다.
-    slots[0]._int = slots[1]._int;
-    const NS_INT step = slots[3]._int;
-    if (step == 1)
-    {
-        if (slots[0]._int >= slots[2]._int) return false;
-        // 현재 값이 끝값보다 작으므로 증가가 정수 범위를 넘지 않는다.
-        ++slots[1]._int;
-        return true;
-    }
-    return ForRare(slots, step);
-}
-// 드문 경로: step<0(역방향) 과 step==0(에러). 인라인하지 않아 For 의 hot path 를 작게 유지한다.
-NEOS_NOINLINE bool CNeoVMWorker::ForRare(VarInfo* pCur, NS_INT step)
-{
-	if (step == 0)
-	{
-		SetErrorFormat(RTE_FOR_STEP_ZERO);   // step==0 은 영원히 끝나지 않는다
-		return false;
-	}
-	if (step > 0)
-	{
-		if (pCur->_int < pCur[2]._int)
-		{
-			const NS_INT next = pCur[1]._int > NS_INT_MAX - step ? NS_INT_MAX : pCur[1]._int + step;
-			pCur[1]._int = next >= pCur[2]._int ? pCur[2]._int : next;
-			return true;
-		}
-		return false;
-	}
-	if (pCur->_int > pCur[2]._int)           // 역방향은 비교 방향이 반대
-	{
-		const NS_INT next = pCur[1]._int < NS_INT_MIN - step ? NS_INT_MIN : pCur[1]._int + step;
-		pCur[1]._int = next <= pCur[2]._int ? pCur[2]._int : next;
-		return true;
-	}
-	return false;
+    // 본문에 들어올 때 이미 끝값 미만이므로 최댓값에서도 증가 후 비교할 수 있다.
+    slots[0]._int = NeoIntAdd(slots[0]._int, 1);
+    return slots[0]._int < slots[1]._int;
 }
 // foreach 의 드문 컨테이너. string/set 순회는 스크립트에서 거의 안 쓰이는데 본문이 커서
 // 디스패치 루프만 키운다 — CltInsert/PTRCALL 과 같은 fast/rare 분리다.

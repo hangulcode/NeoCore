@@ -4,7 +4,7 @@
 int InsertInt(int n)
 {
     map<int, int> m = {};
-    for (int i in 0, n, 1) m[i] = i;
+    for (int i in 0, n) m[i] = i;
     return m.len();
 }
 
@@ -12,7 +12,7 @@ int InsertInt(int n)
 int InsertStr(int n)
 {
     map<string, int> m = {};
-    for (int i in 0, n, 1) m["k" .. string(i)] = i;
+    for (int i in 0, n) m["k" .. string(i)] = i;
     return m.len();
 }
 
@@ -20,11 +20,11 @@ int InsertStr(int n)
 int LookupInt(int n, int reps)
 {
     map<int, int> m = {};
-    for (int i in 0, n, 1) m[i] = i;
+    for (int i in 0, n) m[i] = i;
     int s = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
-        for (int i in 0, n, 1) s = (s + m[i]) & 1048575;
+        for (int i in 0, n) s = (s + m[i]) & 1048575;
     }
     return s;
 }
@@ -33,9 +33,9 @@ int LookupInt(int n, int reps)
 int IterBig(int n, int reps)
 {
     map<int, int> m = {};
-    for (int i in 0, n, 1) m[i] = i;
+    for (int i in 0, n) m[i] = i;
     int s = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
         foreach (int k, int v in m) s = (s + v) & 1048575;
     }
@@ -47,11 +47,11 @@ int Churn(int n, int reps)
 {
     map<int, int> m = {};
     int t = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
-        for (int i in 0, n, 1) m[i] = i;
+        for (int i in 0, n) m[i] = i;
         t = (t + m.len()) & 1048575;
-        for (int i in 0, n, 1) m.remove(i);
+        for (int i in 0, n) m.remove(i);
     }
     return t;
 }

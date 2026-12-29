@@ -213,6 +213,7 @@ void Rejections(bool debug)
         {"struct S{int x;};export int Probe(){S s=S();Host.TryGetInt(\"a\",out s.x);return 0;}", "requires a variable after 'out'"},
         {"export int Probe(){list<int> v=[0];Host.TryGetInt(\"a\",out v[0]);return 0;}", "requires a variable after 'out'"},
         {"const int v=0;export int Probe(){Host.TryGetInt(\"a\",out v);return 0;}", "cannot modify a const value"},
+        {"void Run(){for(int i in 0,3)Host.TryGetInt(\"a\",out i);}", "for loop variable 'i' is read-only"},
         {"export int Probe(){int v=0;Host.TryGetInt(\"a\");return v;}", "'Store.TryGetInt' requires 2 arguments, not 1"},
         {"export int Probe(){Host.TryGetStore(true,out Host);return 0;}", "host global handles cannot be rebound"},
         {"export int Probe(){int q=0;Host.Split(1,out q,q);return q;}", "'Store.Split' argument 3 'remainder' is an out parameter"},

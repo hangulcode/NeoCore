@@ -1554,7 +1554,7 @@ int  AddLocalVar(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, const SlotType
 	pCurLayer->AddLocalVar(name, iLocalVar);
 	return iLocalVar;
 }
-// 반복문의 연속 4칸을 잡아 둔다. 파일 최상위의 반복문은 전역 번호를 쓰므로 해당하지 않는다.
+// 반복문의 연속 슬롯을 잡아 둔다. 파일 최상위의 반복문은 전역 번호를 쓰므로 해당하지 않는다.
 static void ReserveLoopLocals(SFunctions& funs, const SFunctionInfo::LocalRun& run, bool reusable)
 {
 	if (funs.GetCurFunName() != GLOBAL_CODE_FUN_NAME) funs._cur->ReserveLocalRun(run, reusable);
@@ -1805,7 +1805,7 @@ static NS_INT NegateParsedInteger(NS_INT value)
 	return value == NS_INT_MIN ? value : -value;
 }
 
-static TK_TYPE Try_ParseIntNum(int& value, CArchiveRdWC& ar, TK_TYPE end1, TK_TYPE end2 = TK_UNUSED)
+static bool Try_ParseIntNum(int& value, CArchiveRdWC& ar, TK_TYPE terminator)
 {
 	std::string token;
 	const TK_TYPE type = GetToken(ar, token);
@@ -1815,15 +1815,15 @@ static TK_TYPE Try_ParseIntNum(int& value, CArchiveRdWC& ar, TK_TYPE end1, TK_TY
 	{
 		std::string next;
 		const TK_TYPE end = GetToken(ar, next);
-		if (end == end1 || end == end2)
+		if (end == terminator)
 		{
 			value = static_cast<int>(number.intValue);
-			return end;
+			return true;
 		}
 		ar.PushToken(end, next);
 	}
 	ar.PushToken(type, token);
-	return TK_NONE;
+	return false;
 }
 
 // 식을 끝까지 미리 훑어 부작용 종류를 돌려준다(비트 집합). 토큰 분류만 하고 코드는 내지 않는다.
@@ -5671,14 +5671,30 @@ OperationCode ConvertCheckOPToOptimizeInv(OperationCode n)
 }
 
 
-// 시작값과 끝값, 증분은 이미 int로 확인했다.
-static void PushRangeBound(CArchiveRdWC& ar, SFunctions& funs, int slot, SOperand& value)
+// 반복에 진입할 때 시작값과 끝값을 한 번씩 읽는다.
+static bool ParseRangeBound(CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int slot, TK_TYPE terminator)
 {
+	int literal;
+	if (Try_ParseIntNum(literal, ar, terminator))
+	{
+		funs._cur->Push_MOVI(ar, slot, literal);
+		return true;
+	}
+
+	SOperand value;
+	const TK_TYPE end = ParseShortCircuitLogic(true, value, ar, funs, vars);
+	if (end != terminator)
+	{
+		SetParserCompileError(ar, PCE_EXPECTED_TOKEN,
+			terminator == TK_COMMA ? "',' after for-loop begin value" : "')' after for-loop end value", GetTokenString(end).c_str());
+		return false;
+	}
 	if (value.IsFun()) MaterializeValue(value, ar, funs);
 	if (value._iArrayIndex == INVALID_ERROR_PARSEJOB)
 		funs._cur->Push_OP2(ar, NOP_MOV, slot, value.ReadSlot(funs), false);
 	else
 		ReadElement(value, slot, ar, funs);
+	return true;
 }
 bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 {
@@ -5686,11 +5702,6 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 
 	std::string tk1;
 	TK_TYPE tkType1;
-	TK_TYPE r;
-
-	SOperand iTempVar;
-
-	// "for(var a in range(begin,end,step))" 로직 처리
 	tkType1 = GetToken(ar, tk1);
 	if (tkType1 != TK_L_SMALL) // (
 	{
@@ -5715,34 +5726,20 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		return false;
 	}
 	{
-		// 반복 변수, 시작, 끝, 증감. 숨은 세 칸은 저장소 추론이 정수로 정한다.
 		SFunctionInfo::LocalRun run;
-		run.count = 4;
+		run.count = RangeLoopSlotCount;
 		run.form = SFunctionInfo::LocalRun::For;
 		run.types[0] = funs.FindDeclaredStorage(tk1).type;
-		run.types[1] = run.types[2] = run.types[3] = PrimitiveStorage(ar, NeoCore::TypeKind::Int);
+		run.types[1] = PrimitiveStorage(ar, NeoCore::TypeKind::Int);
 		ReserveLoopLocals(funs, run, run.types[0].kind != SlotKind::Boxed && run.types[1].kind != SlotKind::Boxed);
 	}
-	int iKey = AddLocalVarName(ar, funs, vars, false, false, tk1);
-	if (iKey == -1)
+	const int counterSlot = AddLocalVarName(ar, funs, vars, false, false, tk1);
+	if (counterSlot == -1)
 		return false;
 
-	//int iIterator1 = AddLocalVar(ar, funs, vars); // Current Save
-	//if (iIterator1 == -1)
-	//	return false;
-	int i_Begin = AddLocalVar(ar, funs, vars); // Begin & iIterator1
-	if (i_Begin == -1)
-		return false;
-	int i_End = AddLocalVar(ar, funs, vars); // End
-	if (i_End == -1)
-		return false;
-	int i_Step = AddLocalVar(ar, funs, vars); // Step
-	if (i_Step == -1)
-		return false;
-
-
-	//if (iKey + 1 != iIterator1)
-	if (iKey + 1 != i_Begin)
+	const int endSlot = AddLocalVar(ar, funs, vars);
+	if (endSlot == -1) return false;
+	if (endSlot != counterSlot + 1)
 	{
 		SetParserCompileError(ar, PCE_INVALID_LOOP_VARIABLE_LAYOUT);
 		return false;
@@ -5755,85 +5752,17 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 		return false;
 	}
 
-	int iTryValue = -1;
-	if (Try_ParseIntNum(iTryValue, ar, TK_COMMA) != TK_NONE)
-	{
-		funs._cur->Push_MOVI(ar, i_Begin, iTryValue);
-	}
-	else
-	{
-		iTempVar.Reset();
-		r = ParseShortCircuitLogic(true, iTempVar, ar, funs, vars); // begin value
-		if (TK_COMMA != r)
-		{
-			SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "',' after for-loop begin value", tk1.c_str());
-			return false;
-		}
-		PushRangeBound(ar, funs, i_Begin, iTempVar);
-	}
+	if (!ParseRangeBound(ar, funs, vars, counterSlot, TK_COMMA)) return false;
+	const int iDebugLoopLine = ar.CurLine();
+	if (!ParseRangeBound(ar, funs, vars, endSlot, TK_R_SMALL)) return false;
 
-	int iDebugLoopLine = ar.CurLine();
-
-	// end 값. 여기서 ')' 로 끝나면 step 이 생략된 형태다: for (var i in a, b)
-	TK_TYPE tkEndTerm;
-	iTryValue = -1;
-	tkEndTerm = Try_ParseIntNum(iTryValue, ar, TK_COMMA, TK_R_SMALL);
-	if (tkEndTerm != TK_NONE)
-	{
-		funs._cur->Push_MOVI(ar, i_End, iTryValue);
-	}
-	else
-	{
-		iTempVar.Reset();
-		r = ParseShortCircuitLogic(true, iTempVar, ar, funs, vars); // end value
-		if (TK_COMMA != r && TK_R_SMALL != r)
-		{
-			SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "',' or ')' after for-loop end value", tk1.c_str());
-			return false;
-		}
-		tkEndTerm = r;
-		PushRangeBound(ar, funs, i_End, iTempVar);
-	}
-
-	// step 은 선택 인자. 생략하면 1 (Lua/Python 과 동일한 관례).
-	// 값 종류(양수/음수/변수)와 무관하게 NOP_JMP_FOR 하나로 처리한다.
-	// 방향은 런타임에 step 부호를 보고 정하고, step==0 은 런타임 에러다.
-	if (tkEndTerm == TK_R_SMALL)
-	{
-		funs._cur->Push_MOVI(ar, i_Step, 1);   // step 생략 = 1
-	}
-	else
-	{
-		iTryValue = -1;
-		if (Try_ParseIntNum(iTryValue, ar, TK_COMMA, TK_R_SMALL) != TK_NONE)
-		{
-			funs._cur->Push_MOVI(ar, i_Step, iTryValue);
-		}
-		else
-		{
-			iTempVar.Reset();
-			r = ParseShortCircuitLogic(true, iTempVar, ar, funs, vars); // increase value
-			if (TK_R_SMALL != r)
-			{
-				SetParserCompileError(ar, PCE_EXPECTED_TOKEN, "')' after for-loop step value", tk1.c_str());
-				return false;
-			}
-			PushRangeBound(ar, funs, i_Step, iTempVar);
-		}
-	}
-
-	funs._cur->Push_JMP(ar, 0); // for Check 위치로 JMP(일단은 위치만 확보)
-	SJumpValue jmp1(funs._cur->_code->Count());
-
-	int PosLoopTop = funs._cur->_code->Count(); // Loop 의 맨위
-    if (funs._cur->_debugBlock)
-    {
-        loop.Declare(iKey);
-    }
-
-
-	//	for {} Process
+	// 첫 회에는 시작값을 그대로 쓴다. 빈 범위는 증가 명령까지 건너뛴다.
+	funs._cur->Push_OP(ar, OP_JMP_I64_GE, 0, counterSlot, endSlot, iDebugLoopLine);
+	const int bodyStart = funs._cur->_code->Count();
 	std::vector<SJumpValue> sJumps;
+	sJumps.emplace_back(bodyStart);
+	if (funs._cur->_debugBlock) loop.Declare(counterSlot);
+
 	std::vector<SJumpValue> sContinueJumps;
 	tkType1 = GetToken(ar, tk1);
 	if (tkType1 != TK_L_MIDDLE) // {
@@ -5848,23 +5777,14 @@ bool ParseFor(CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
 			return false;
 	}
 
-	funs._cur->Set_JumpOffet(jmp1, funs._cur->_code->Count());
-	int continuePos = funs._cur->_code->Count();
-	for (int i = 0; i < (int)sContinueJumps.size(); i++)
-	{
-		funs._cur->Set_JumpOffet(sContinueJumps[i], continuePos);
-	}
-	funs._cur->Push_JMPFor(ar, PosLoopTop, iKey, iKey + 2, iDebugLoopLine);
-
+	// continue와 본문 끝은 같은 증가·비교 명령에 도착한다.
+	const int advance = funs._cur->_code->Count();
+	for (const auto& jump : sContinueJumps) funs._cur->Set_JumpOffet(jump, advance);
+	funs._cur->Push_JMPFor(ar, bodyStart, counterSlot, endSlot, iDebugLoopLine);
 	funs._cur->ClearLastOP();
 
-
-	int forEndPos = funs._cur->_code->Count();
-
-	for (int i = 0; i < (int)sJumps.size(); i++)
-	{
-		funs._cur->Set_JumpOffet(sJumps[i], forEndPos);
-	}
+	const int loopEnd = funs._cur->_code->Count();
+	for (const auto& jump : sJumps) funs._cur->Set_JumpOffet(jump, loopEnd);
 
 	DelLocalVar(vars.GetCurrentLayer());
 

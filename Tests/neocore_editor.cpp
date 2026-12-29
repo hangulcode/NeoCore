@@ -783,7 +783,7 @@ static void IncompleteControlHeaders()
 {
     const std::string start = "void F(list<string> ls, map<string,int> m){\n";
     for (const std::string header : {"if (", "if(false){} else if (", "while (", "switch (",
-        "for(int i in ", "for(int i in 0, ", "for(int i in 0, 3, ", "foreach(string e in "})
+        "for(int i in ", "for(int i in 0, ", "foreach(string e in "})
     {
         const std::string before = start + header + "ls[0].";
         for (const std::string tail : {"", "\n}", ")\n}", "){}\n}"})
@@ -806,7 +806,7 @@ static void IncompleteControlHeaders()
             "sibling after incomplete header: " + header);
     }
 
-    for (const std::string range : {"ls[0].,", "0, ls[0].,", ",ls[0].", "ls[0].,,2", "0,,ls[0]."})
+    for (const std::string range : {"ls[0].,", "0, ls[0].", ",ls[0].", "ls[0].,2"})
     {
         const auto source = start + "for(int i in " + range + ")\nstring later=\"x\";\nlater.";
         StaticEditorContext c;
@@ -836,7 +836,7 @@ static void IncompleteControlHeaders()
         "for(int i in 0,,2){}", "foreach(string e in ls {}",
         "switch(1)", "switch(1 {}"})
         Check(!CompileStaticSource(start + broken + "}", result), "compiler rejects incomplete header: " + broken);
-    const std::string valid = start + "for(int i in 0,\nint(2),\n1) if(ls[i].trim().len()>0) print(i);\n"
+    const std::string valid = start + "for(int i in 0,\nint(2)) if(ls[i].trim().len()>0) print(i);\n"
         "foreach(string e in ls)\nprint(e);\nswitch(ls.len())\n{case 1: break;}\n}";
     Check(CompileStaticSource(valid, result), "valid multiline headers");
     Check(AnalyzeStaticEditor(valid, valid.find("].trim") + 2, {}, false, c) && !Detail(c, "trim").empty() &&

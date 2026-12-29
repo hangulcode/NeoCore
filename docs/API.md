@@ -494,8 +494,9 @@ if (counts.try_get("alpha", out value)) print(value);
 `out` marks an argument that an API writes back to. It is a property of a registered
 API parameter (`out V value` in the declaration table, or a host method registered
 with parameter modes), so any built-in or host API can declare one. The argument must be `out` followed by an already-declared writable
-local, parameter or script global whose type is exactly the parameter type; fields,
-collection elements and host properties are not accepted. The call copies the
+local, parameter or script global whose type is exactly the parameter type.
+The compiler rejects read-only `for` counters, fields, collection elements and
+host properties. The call copies the
 variable's current value in and copies the result back afterwards, so an API that
 does not write the argument leaves the variable unchanged. No reference or alias is
 created.

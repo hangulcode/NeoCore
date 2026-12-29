@@ -1597,8 +1597,10 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
         case NOP_JMP_COMPARE: slots = 6; jump = true; break;
         case NOP_JMP_FOR:
             slots = writes = 2; jump = true;
-            if (!(op.argFlag & L2) || op.n2 < 0 || op.n2 > fun._localAddCount - 4)
+            if (!(op.argFlag & L2) || op.n2 < 0 || op.n2 > fun._localAddCount - RangeLoopSlotCount)
                 return reject("Invalid for frame span");
+            for (int offset = 0; offset < RangeLoopSlotCount; ++offset)
+                if (fun.Declaration(op.n2 + offset) != VAR_INT) return reject("Invalid for slot type");
             break;
         case NOP_JMP_FOREACH:
             slots = 6; writes = 4; jump = true;
@@ -2651,7 +2653,7 @@ bool FormatDebugOperation(const DebugInstructionFormatContext& context, std::str
 		break;
 	case NOP_JMP_FOR:	// for
 		byteCount = OpFlagByteChars + 2 * 3;
-		outAssembly = FormatAsm("JFOR %d%s,  C[S.%d] < E[S.%d]", v.n1, context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), v.n2, v.n3 + 1);
+		outAssembly = FormatAsm("JFOR %d%s,  ++C[S.%d] < E[S.%d]", v.n1, context.jumpLabel(context.opIndex + 1 + v.n1).c_str(), v.n2, v.n2 + 1);
 		break;
 	case NOP_JMP_FOREACH:	// foreach
 		byteCount = OpFlagByteChars + 2 * 3;

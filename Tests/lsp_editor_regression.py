@@ -699,7 +699,7 @@ def check_control_headers(client, uri):
     open_source(client, uri, "")
     start = 'string Name(){return "a";}\nvoid F(list<string> ls, map<string,int> m){\n'
     for header in ("if (", "if(false){} else if (", "while (", "switch (", "for(int i in ",
-                   "for(int i in 0, ", "for(int i in 0, 2, ", "foreach(string e in "):
+                   "for(int i in 0, ", "foreach(string e in "):
         for expr, expected in (("ls[0].", "trim"), ("Name().tr", "trim"), ("m.keys().", "append")):
             before = start + header + expr
             for tail in ("", "\n}", ")\n}"):

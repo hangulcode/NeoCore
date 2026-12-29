@@ -573,7 +573,9 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
         "export int Locals(){int a=3;int b=4;return Mix(a,b);}"
         "export int Single(){int a=7;return Inc(a);}"
         "export int Globals(){return Mix(g,h);}"
+        "int total=0;export int GlobalEnd(){for(int i in 1,h){total+=i;}return total;}"
         "export float Subs(){return Delta(9.5,1.0,5.0,2.0);}"
+        "export int SkipOne(){int s=0;for(int i in 0,4){if(i==2)continue;s+=i;}return s;}"
         "export int Ints(){array<int> a=array<int>(3);for(int i in 0,3){a[i]=i;}"
         "int k=1;int s=0;for(int i in 0,3){if(a[i]==k)s+=i+2;}return s;}"
         "export int Equal(){int k=1;int s=0;for(int i in 0,3){int x=7;if(i==k)s+=x;}return s;}"
@@ -605,6 +607,24 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
     CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()));
     Check(program && program->code.size() == stored.size(), "runtime groups keep instruction offsets");
     if (!program) return;
+    const int globalEnd = program->FindFunction("GlobalEnd");
+    Check(globalEnd >= 0, "global end loop function");
+    if (globalEnd >= 0)
+    {
+        const auto& frame = program->functions[globalEnd];
+        Check(frame._localAddCount == 3, "loop needs only the return slot, counter and end");
+        const int entry = frame._entryOp;
+        const auto& guard = stored[entry + 2];
+        const int advance = entry + 2 + guard.n1;
+        Check(stored[entry].Code() == OP_MOV_IMM_INT && stored[entry + 1].op == NOP_MOV &&
+            guard.Code() == OP_JMP_I64_GE && guard.n2 == stored[entry].n1 && guard.n3 == stored[entry + 1].n1,
+            "loop entry checks the two initialized slots directly");
+        Check(advance > entry + 2 && advance < frame._endOp && stored[advance].op == NOP_JMP_FOR &&
+            stored[advance].n2 == guard.n2 && stored[advance].n3 == guard.n3 &&
+            advance + 1 + stored[advance].n1 == entry + 3, "advance reuses the bounds and jumps directly to the body");
+        Check(program->code[entry].op == (debug ? NOP_RT_MOVI_L : NOP_RT_CHAIN_MOVI_L_MOVG_JMP_I64_LT),
+            "immediate start and global end share the entry jump outside debug mode");
+    }
     bool pairs[NEOS_OP_SUB_MASK + 1] = {};
     bool arrayPairs[NOP_MAX] = {};
     int localDots = 0, globalDots = 0;
@@ -632,9 +652,9 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
                 if (op.argFlag & NEOS_ARG_N3_LOCAL) ++localDots;
                 else ++globalDots;
             }
-            if (static_cast<PairOp>(sub) == PairOp::MOVI_L_JMP_TO_FOR)
-                Check(pc + 1 < program->code.size() && program->code[pc+1].Code() == OP_RT_JMP_TO_FOR,
-                    label + " immediate pairs only with an unconditional loop jump");
+            if (static_cast<PairOp>(sub) == PairOp::MOVI_L_JMP_I64_LT)
+                Check(pc + 1 < program->code.size() && program->code[pc+1].op == NOP_RT_JMP_I64_LT,
+                    label + " immediate pairs with the integer entry comparison");
             if (static_cast<PairOp>(sub) == PairOp::ARRAY_I64_GET_JMP_I64_EQ_TO_FOR)
                 Check(pc + 1 < program->code.size() && program->code[pc+1].Code() == OP_RT_JMP_I64_EQ_TO_FOR,
                     label + " integer load pairs only with an equality loop jump");
@@ -686,8 +706,8 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
     {
         struct Case { const char* name; Outcome expected; };
         const Case cases[] = {
-            {"Locals", Int(115)}, {"Single", Int(8)}, {"Globals", Int(79)}, {"Subs", Float(11.5)},
-            {"Ints", Int(3)}, {"Equal", Int(7)}, {"Less", Int(5)}, {"Other", Int(8)}, {"Flags", Int(5)},
+            {"Locals", Int(115)}, {"Single", Int(8)}, {"Globals", Int(79)}, {"GlobalEnd", Int(10)}, {"Subs", Float(11.5)},
+            {"SkipOne", Int(4)}, {"Ints", Int(3)}, {"Equal", Int(7)}, {"Less", Int(5)}, {"Other", Int(8)}, {"Flags", Int(5)},
             {"Two", Float(-1.0)}, {"Read", Int(3)}, {"ProductSum", Float(13.0)},
             {"DotLocal", Float(56.0)}, {"DotGlobal", Float(11.0)}, {"DotMixed", Float(32.0)}, {"DotOrder", Float(3.0)}
         };
@@ -1123,10 +1143,10 @@ static void ReferenceCleanup(IRuntime* runtime, bool debug)
 {
     for (bool image : {false, true})
     {
-        const std::string source = "export int Probe(){float a=1.5;float b=6.8;float c=2.1;int last=0;"
-            "for(int i in int(a),int(b),int(c)){last=i;}return last;}export int Recovery(){return 29;}";
+        const std::string source = "export int Probe(){float a=1.5;float b=6.8;int last=0;"
+            "for(int i in int(a),int(b)){last=i;}return last;}export int Recovery(){return 29;}";
         Check(Same(RunChecked(runtime, source, debug, image, "typed range bounds"), Int(5)),
-            "explicit range bounds convert variable begin, end and step");
+            "explicit range bounds convert variable begin and end");
     }
     Compare(runtime, "int g=0x7F;export int Probe(){return g;}", Int(127), nullptr, 0, debug, "hexadecimal global initializer");
 

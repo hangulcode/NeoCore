@@ -13,7 +13,7 @@ void Report(string name, float sec, int chk) { print(name .. "|" .. string(sec *
 int InsertInt(int n)
 {
     map<int, int> m = {};
-    for (int i in 0, n, 1) m[i] = i;
+    for (int i in 0, n) m[i] = i;
     return m.len();
 }
 
@@ -21,7 +21,7 @@ int InsertInt(int n)
 int InsertStr(int n)
 {
     map<string, int> m = {};
-    for (int i in 0, n, 1) m["k" .. string(i)] = i;
+    for (int i in 0, n) m["k" .. string(i)] = i;
     return m.len();
 }
 
@@ -29,11 +29,11 @@ int InsertStr(int n)
 int LookupInt(int n, int reps)
 {
     map<int, int> m = {};
-    for (int i in 0, n, 1) m[i] = i;
+    for (int i in 0, n) m[i] = i;
     int s = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
-        for (int i in 0, n, 1) s = (s + m[i]) & 1048575;
+        for (int i in 0, n) s = (s + m[i]) & 1048575;
     }
     return s;
 }
@@ -42,9 +42,9 @@ int LookupInt(int n, int reps)
 int IterBig(int n, int reps)
 {
     map<int, int> m = {};
-    for (int i in 0, n, 1) m[i] = i;
+    for (int i in 0, n) m[i] = i;
     int s = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
         foreach (int k, int v in m) s = (s + v) & 1048575;
     }
@@ -56,11 +56,11 @@ int Churn(int n, int reps)
 {
     map<int, int> m = {};
     int t = 0;
-    for (int r in 0, reps, 1)
+    for (int r in 0, reps)
     {
-        for (int i in 0, n, 1) m[i] = i;
+        for (int i in 0, n) m[i] = i;
         t = (t + m.len()) & 1048575;
-        for (int i in 0, n, 1) m.remove(i);
+        for (int i in 0, n) m.remove(i);
     }
     return t;
 }
@@ -70,27 +70,27 @@ float best; int chk;
 
 InsertInt(100);
 best = 1000000.0;
-for (int r in 0, REPS, 1) { float t0 = system.clock(); chk = InsertInt(N); float dt = system.clock() - t0; if (dt < best) best = dt; }
+for (int r in 0, REPS) { float t0 = system.clock(); chk = InsertInt(N); float dt = system.clock() - t0; if (dt < best) best = dt; }
 Report("map_ins_int", best, chk);
 
 InsertStr(100);
 best = 1000000.0;
-for (int r in 0, REPS, 1) { float t0 = system.clock(); chk = InsertStr(N); float dt = system.clock() - t0; if (dt < best) best = dt; }
+for (int r in 0, REPS) { float t0 = system.clock(); chk = InsertStr(N); float dt = system.clock() - t0; if (dt < best) best = dt; }
 Report("map_ins_str", best, chk);
 
 LookupInt(100, 1);
 best = 1000000.0;
-for (int r in 0, REPS, 1) { float t0 = system.clock(); chk = LookupInt(N, 5); float dt = system.clock() - t0; if (dt < best) best = dt; }
+for (int r in 0, REPS) { float t0 = system.clock(); chk = LookupInt(N, 5); float dt = system.clock() - t0; if (dt < best) best = dt; }
 Report("map_lookup", best, chk);
 
 IterBig(100, 1);
 best = 1000000.0;
-for (int r in 0, REPS, 1) { float t0 = system.clock(); chk = IterBig(N, 5); float dt = system.clock() - t0; if (dt < best) best = dt; }
+for (int r in 0, REPS) { float t0 = system.clock(); chk = IterBig(N, 5); float dt = system.clock() - t0; if (dt < best) best = dt; }
 Report("map_iterate", best, chk);
 
 Churn(100, 1);
 best = 1000000.0;
-for (int r in 0, REPS, 1) { float t0 = system.clock(); chk = Churn(50000, 10); float dt = system.clock() - t0; if (dt < best) best = dt; }
+for (int r in 0, REPS) { float t0 = system.clock(); chk = Churn(50000, 10); float dt = system.clock() - t0; if (dt < best) best = dt; }
 Report("map_churn", best, chk);
 
 print("# neocore mapbench end");

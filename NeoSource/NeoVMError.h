@@ -58,7 +58,6 @@ namespace NeoScript
 	X(RTE_CONVERT_NULL_TEXT,       "cannot convert a null string to %s") \
 	/* 기타 */ \
 	X(RTE_SLEEP_VALUE,             "invalid sleep value") \
-	X(RTE_FOR_STEP_ZERO,           "'for' step is zero") \
 	X(RTE_UNKNOWN_OP,              "unknown opcode") \
 	X(RTE_SWITCH_TABLE,            "invalid switch table index") \
 	X(RTE_INVALID_VAR_TYPE,        "invalid variable type in image") \

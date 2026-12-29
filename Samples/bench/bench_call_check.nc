@@ -10,10 +10,10 @@ int CallR3(int a, int b, int c)            { return 1; }
 int LoopFloor(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += 1;
         last = sum;
     }
@@ -23,10 +23,10 @@ int LoopFloor(int outer, int inner)
 int LoopVoid(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
         {
             CallV();
             sum += 1;
@@ -39,10 +39,10 @@ int LoopVoid(int outer, int inner)
 int LoopRet0(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += CallR0();
         last = sum;
     }
@@ -52,10 +52,10 @@ int LoopRet0(int outer, int inner)
 int LoopRet1(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += CallR1(i);
         last = sum;
     }
@@ -65,10 +65,10 @@ int LoopRet1(int outer, int inner)
 int LoopRet3(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += CallR3(i, i, i);
         last = sum;
     }

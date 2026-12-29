@@ -9,7 +9,7 @@ void Measure(string name, fn(int,int)->int run, int passes)
     run(33, 2);
     float best = 1000000.0;
     int chk = 0;
-    for (int r in 0, REPS, 1)
+    for (int r in 0, REPS)
     {
         float start = system.clock();
         chk = run(8195, passes);

@@ -2,7 +2,7 @@
 public string integers(list<int> values)
 {
     string result = "[";
-    for (int i in 0, values.len(), 1)
+    for (int i in 0, values.len())
     {
         if (i != 0) result = result .. ", ";
         result = result .. string(values[i]);

@@ -327,6 +327,24 @@ Function types include every parameter and the return type. Closures capture
 values. Retained host callbacks use the same checked signatures; instance-owned
 closures cannot execute in another instance or after their owner is reset.
 
+A `for` loop visits consecutive integers from the start up to the exclusive
+end. Both bounds are evaluated once. The counter is read-only. Use a local
+copy to change a value or pass it as an `out` argument. Remove the third
+argument from older loops that specified `1`.
+
+```nc
+for (int i in 0, 3) print(i);       // 0, 1, 2
+for (int i in 0, 3)
+{
+    int value = i;
+    value += 10;
+    print(value);                    // 10, 11, 12
+}
+for (int i in 0, 3) print(3 - i);   // 3, 2, 1
+```
+
+Use `while` when the body controls how far to advance.
+
 `switch` dispatches on an `int`, `string` or enum value through a jump table.
 The compiler rejects `bool` and `float` selectors.
 Case labels are compile-time constants of the same type, several labels share one

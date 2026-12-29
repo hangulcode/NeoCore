@@ -411,7 +411,7 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0186` only. Each backend image
+The compiler and loader use backend image version `0188` only. Each backend image
 includes the fixed list, record, map, array and set layouts needed for standalone execution.
 The outer container accepts only version 7. Recompile images from earlier
 versions even when their backend bytecode matches. Ordinary images keep the
@@ -850,9 +850,19 @@ for (int i in 0, 10)
 print(total);
 ```
 
-The end is exclusive; the optional third expression is the step. This is not a
-C-style three-clause `for`. Ordinary expression operands and call arguments retain
-left-to-right evaluation. Scalar assignments and plain assignments (`=`) to any
+Both bounds must be `int` expressions. The loop evaluates the start and end
+once, in that order. It visits the start and increments by one while the
+current value is less than the end. Equal or descending bounds give zero
+iterations. A third expression, even `1`, is a compile error.
+`continue` advances the counter once and `break` exits the loop.
+
+The `for` variable is a read-only `int` in the body. Its value is known at
+runtime and can be captured by a lambda. The compiler rejects assignment,
+compound assignment, `++`, `--` and `out` on the counter, including inside
+lambdas. Copy it to a local variable to modify the value independently.
+
+Ordinary expression operands and call arguments retain left-to-right
+evaluation. Scalar assignments and plain assignments (`=`) to any
 script struct field finish the right-hand side before resolving the target.
 This applies to nested fields and to structs stored in lists and maps.
 Direct indexed writes evaluate the
@@ -1489,7 +1499,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0186`. Existing `map.get` calls must be
+backend version `0188`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

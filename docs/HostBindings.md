@@ -157,7 +157,8 @@ bindings.Bind(id, [](NeoCore::HostCall& call) {
 
 The names and modes lists are either empty or as long as the parameter list.
 An `out` parameter must be among the first 31 parameters. Its script argument
-must be a plain writable variable of exactly the parameter type.
+must be a plain writable variable of exactly the parameter type. To pass a
+`for` counter as an `out` argument, copy it to a writable local first.
 
 The call copies the variable's current value into the argument slot. The host can
 read that value with the ordinary accessors, such as `call.Int(1)`. On success,

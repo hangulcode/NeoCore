@@ -168,6 +168,9 @@ enum class SwitchPath : u8 { Other, Integer, Text };
 #define NEOS_RANGE_UPPER_FLOAT		(1 << 7)
 #define NEOS_RANGE_ANY_FLOAT		(NEOS_RANGE_TEST_FLOAT | NEOS_RANGE_LOWER_FLOAT | NEOS_RANGE_UPPER_FLOAT)
 
+// 범위 반복문은 읽기 전용 반복 변수와 끝값을 연속으로 저장한다.
+constexpr int RangeLoopSlotCount = 2;
+
 enum eNOperation : OpType
 {
 	// 모든 복사·즉값 저장은 이 명령 하나다. 하위 4비트가 복사·해제 정책(0~11), 즉값 int32(12),
@@ -194,7 +197,7 @@ enum eNOperation : OpType
 	NOP_JMP_TRUE,
 
 	NOP_JMP_COMPARE,
-	NOP_JMP_FOR,	// for (step 부호를 런타임에 보고 방향 결정 — 양수/음수/변수 모두 처리)
+	NOP_JMP_FOR,	// for: 반복 변수를 1 올린 뒤 끝값 미만이면 본문으로 돌아간다.
 	NOP_JMP_FOREACH,// foreach
 	NOP_SWITCH,		// n1 = switch table index, n2 = 조건식 위치. 매칭 offset(op 단위)만큼 상대 점프
 

@@ -1813,17 +1813,27 @@ private:
         {
             std::unique_ptr<Statement> s(new (arena_) Statement(StatementKind::For, at));
             Expect("("); s->declared = ParseType(); s->name = DeclarationName(); Expect("in");
-            // 하한·상한·증분 중 입력하지 않은 칸만 건너뛴다. 컴파일할 때는 첫 쉼표와
-            // 앞뒤 식이 필수이며, 두 번째 쉼표가 있으면 증분도 반드시 읽는다.
-            std::size_t bounds = 0;
-            for (; bounds < 3; ++bounds)
+            bool complete = true;
+            if (mode_ == Mode::Editor)
             {
-                if (bounds == 1 && mode_ != Mode::Editor) Expect(",");
-                else if (bounds && !Accept(",")) break;
-                if (mode_ == Mode::Editor && (At(",") || At(")") || EditorBoundary())) continue;
-                s->expressions.push_back(ParseExpression());
+                // 덜 쓴 멤버 접근 뒤의 선언을 반복문 본문으로 읽지 않는다.
+                for (int bound = 0; bound < 2; ++bound)
+                {
+                    if (bound && !Accept(",")) break;
+                    if (At(",") || At(")") || EditorBoundary()) continue;
+                    s->expressions.push_back(ParseExpression());
+                    if (s->expressions.back()->op == ".") complete = false;
+                }
+                complete = complete && s->expressions.size() == 2;
             }
-            if (!ReadControlBodyStart(*s, bounds >= 2 && s->expressions.size() == bounds)) return s;
+            else
+            {
+                s->expressions.push_back(ParseExpression());
+                Expect(",");
+                s->expressions.push_back(ParseExpression());
+                if (At(",")) Fail(Peek(), "for accepts only start and end bounds and always increments by 1");
+            }
+            if (!ReadControlBodyStart(*s, complete)) return s;
             s->children.push_back(ReadStatement(false));
             s->end = s->children.back()->end;
             return s;
@@ -2195,6 +2205,7 @@ struct Symbol
     bool constant;
     const ConstantValue* constantValue = nullptr;
     bool boxed = false, parameter = false, foreachVariable = false, invalid = false;
+    bool forVariable = false;
     bool captured = false, vectorWrite = false;
     bool hostGlobal = false;
     bool fileGlobal = false;
@@ -3558,6 +3569,7 @@ private:
         if (!symbol) Fail(expression.token, "assignment requires a variable");
         if (symbol->hostGlobal) Fail(expression.token, "host global handles cannot be rebound");
         if (symbol->constant) Fail(expression.token, "cannot modify a const value");
+        if (symbol->forVariable) Fail(expression.token, "for loop variable '" + types_.DiagnosticIdentifier(symbol->name.text) + "' is read-only");
         if (!activeLambdas_.empty() && !symbol->fileGlobal && symbol->functionDepth < functionDepth_)
         {
             // 중첩 람다는 별도 스냅샷을 쓴다. 지금 검사하는 람다에서 쓸 수 있는 캡처만 표시한다.
@@ -5206,10 +5218,10 @@ private:
             if (statement.declared.type != types_.Int()) Fail(statement.declared.first, "a range loop requires an int variable");
             for (const auto& expression : statement.expressions)
             {
-                CheckExpr(*expression); Require(*expression, types_.Int(), "range bound or step");
+                CheckExpr(*expression); Require(*expression, types_.Int(), "range bound");
             }
             scopes_.Push();
-            Define(statement.name, types_.Int(), false);
+            Define(statement.name, types_.Int(), false).forVariable = true;
             ReplaceType(statement.declared, "var");
             ++loopDepth_;
             const int body = CheckStatement(*statement.children[0]);

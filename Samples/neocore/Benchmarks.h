@@ -44,7 +44,7 @@ list<float> AddV3(list<float> a, list<float> b)
 export float VecChurn(int n)
 {
     float sum = 0.0;
-    for (int i in 0, n, 1)
+    for (int i in 0, n)
     {
         list<float> a = V3(i, i + 1.0, i + 2.0);
         list<float> b = V3(i * 0.5, i * 0.25, i * 0.125);
@@ -60,7 +60,7 @@ Vector3 AddV3(Vector3 a, Vector3 b) { return a + b; }
 export float VecChurnVT(int n)
 {
     float sum = 0.0;
-    for (int i in 0, n, 1)
+    for (int i in 0, n)
     {
         Vector3 a = V3(i, i + 1.0, i + 2.0);
         Vector3 b = V3(i * 0.5, i * 0.25, i * 0.125);
@@ -74,7 +74,7 @@ export float VecChurnVT(int n)
 export float LoopSum(int n)
 {
     float sum = 0.0;
-    for (int i in 0, n, 1) sum += i;
+    for (int i in 0, n) sum += i;
     return sum;
 }
 )nc", "LoopSum", 200000, 5, IntegerSum},
@@ -83,7 +83,7 @@ import math;
 export float MathSqrt(int n)
 {
     float sum = 0.0;
-    for (int i in 0, n, 1) sum += math.sqrt(i);
+    for (int i in 0, n) sum += math.sqrt(i);
     return sum;
 }
 )nc", "MathSqrt", 100000, 3, SquareRootSum},
@@ -92,7 +92,7 @@ int inc(int x) { return x + 1; }
 export float CallLoop(int n)
 {
     float sum = 0.0;
-    for (int i in 0, n, 1) sum += inc(i);
+    for (int i in 0, n) sum += inc(i);
     return sum;
 }
 )nc", "CallLoop", 100000, 5, IncrementSum},
@@ -100,7 +100,7 @@ export float CallLoop(int n)
 export float MapLoop(int n)
 {
     map<int, int> m = {};
-    for (int i in 0, n, 1) m[i] = i;
+    for (int i in 0, n) m[i] = i;
     float sum = 0.0;
     foreach (int k, int v in m) sum += v;
     return sum;
@@ -119,7 +119,7 @@ export float MapStringRead(int n)
     m["golf"] = 7;
     m["hotel"] = 8;
     float sum = 0.0;
-    for (int i in 0, n, 1)
+    for (int i in 0, n)
     {
         sum = sum + m["alpha"];
         sum = sum + m["hotel"];
@@ -133,7 +133,7 @@ export float MapStringRead(int n)
 export float Add4Only(int n)
 {
     float sum = 0.0;
-    for (int i in 0, n, 1)
+    for (int i in 0, n)
     {
         sum = sum + 1;
         sum = sum + 8;
@@ -156,7 +156,7 @@ export int Read4Only(int n)
     m["golf"] = 7;
     m["hotel"] = 8;
     int t = 0;
-    for (int i in 0, n, 1)
+    for (int i in 0, n)
     {
         t = m["alpha"];
         t = m["hotel"];

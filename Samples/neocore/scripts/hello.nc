@@ -1,11 +1,11 @@
 ﻿int LoopSum(int outer, int inner)
 {
     int last = 0;
-    for (int o in 0, outer, 1)
+    for (int o in 0, outer)
     {
         int bias = last & 1;
         int sum = 0;
-        for (int i in 0, inner, 1)
+        for (int i in 0, inner)
             sum += i + bias;
         last = sum;
     }
