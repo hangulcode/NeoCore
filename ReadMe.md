@@ -3,7 +3,7 @@
 NeoCore is an independent scripting-language project derived from
 [NeoScript](https://github.com/hangulcode/NeoScript). It includes its own VM derived
 from NeoScript and adds explicit variable types, C-style function declarations,
-and compile-time checking. The static language is under active development.
+and compile-time checking.
 
 **Using NeoCore and NeoScript in the same process is unsupported.**
 See the [host integration rules](docs/Embedding.md#embedding-neocore).
@@ -39,8 +39,6 @@ reference counting and cycle collection, and hosts control the collection safe p
   and useful error locations are preserved as the compiler and VM evolve.
 - **Portable embedding:** a bytecode VM with a C++11-compatible core and a clear
   boundary between the scripting language and its host engine.
-
-These are development goals; the current state is described below.
 
 ## Current state
 
@@ -95,9 +93,8 @@ resolved types and source locations. Numeric operations, scalar writes, script c
 and returns become dedicated typed instructions, values live in eight-byte untagged
 slots whose storage the compiler decides, and the loader further specializes
 instructions at load time. Declarations, control flow, calls with special lowering
-and some aggregate operations still use ordered transitional paths, so the typed VM is not
-finished; see the [status and roadmap](docs/StaticTyping.md) and
-[typed storage](docs/TypedStorage.md).
+and some aggregate operations use separate ordered lowering paths. See the
+[language design](docs/StaticTyping.md) and [typed storage](docs/TypedStorage.md).
 
 NeoCore requires program image container version 7 and backend bytecode `0188`.
 Recompile cached images and bundled assets from source, including version 7
@@ -188,16 +185,15 @@ each describes only the build it measured.
 ### Performance test results
 
 Sources: [`Samples/bench/bench.nc`](Samples/bench/bench.nc) (NeoCore) ·
-`bench.ns` (NeoScript, in its own repository) ·
 [`bench.lua`](Samples/bench/bench.lua) · [`bench.cpp`](Samples/bench/bench.cpp) — the
-four files implement the **same eight algorithms**, statement for statement, and
+three files implement the **same eight algorithms**, statement for statement, and
 every run checks the same eight checksums.
 
 ```text
 CPU       : Intel Core i7-12700F (12C/20T)      RAM : 64 GB
 OS        : Windows 11 Pro 64-bit (build 26300)
 NeoCore   : CMake Release, MSVC 19.51 /O2 /Ob2 /MT, static CRT, no IPO (`neocore.exe`)
-NeoScript : console.exe, Release x64, whole-program optimization off
+JIT       : the same `neocore.exe` with `--jit on`
 Lua       : Lua 5.5.0 (official Win64 binary)
 C++       : MSVC 19.51 /O2 /std:c++17 (x64)
 ```
@@ -205,25 +201,28 @@ C++       : MSVC 19.51 /O2 /std:c++17 (x64)
 Lower is better. **ms** is the median of five rotated serial rounds after a warmup;
 each process reports the best of five in-process repetitions. The `vs NeoCore`
 columns give NeoCore's time divided by that language's time, so `0.49x` means the
-language needed about twice NeoCore's time. Per-round ranges, executable hashes and
+language needed about twice NeoCore's time. **NeoCore** is the bytecode interpreter,
+the default. [NeoCore JIT](docs/Jit.md) compiles the script while loading it, and that
+time is not part of the results. Per-round ranges, executable hashes and
 the dispatch-loop position are in [docs/FourWayBenchmark.md](docs/FourWayBenchmark.md);
 the procedure and its rules are in [docs/Benchmarking.md](docs/Benchmarking.md).
 
-| Benchmark | What it stresses | NeoCore (ms) | NeoScript (ms) | Lua (ms) | C++ (ms) | Lua vs NeoCore | C++ vs NeoCore |
-| :-------- | :--------------- | -----------: | -------------: | -------: | -------: | -------------: | -------------: |
-| `loop_sum` | integer loop, VM dispatch floor | **136** | 175 | 193 | 12.6 | 0.70x | 10.74x |
-| `float_math` | float mul/add/sub chain | **149** | 180 | 311 | 58.1 | 0.48x | 2.57x |
-| `func_call` | script function call overhead | **95** | 133 | 156 | 4.2 | 0.61x | 22.76x |
-| `fib_recursive` | recursion, fib(32) | **73** | 86 | 89 | 6.8 | 0.82x | 10.73x |
-| `array_rw` | sequential list write + read | **29** | 42 | 47 | 2.4 | 0.61x | 11.77x |
-| `map_str` | string-key hash lookup | **32** | 36 | 40 | 60.3 | 0.79x | 0.52x |
-| `string_ops` | string build + length | **32** | 50 | 144 | 13.5 | 0.22x | 2.40x |
-| `particles` | game-style float + list sim | **36** | 48 | 49 | 3.4 | 0.73x | 10.55x |
-| **total** | | **582** | 750 | 1029 | 161.3 | 0.57x | 3.61x |
+| Benchmark | What it stresses | NeoCore (ms) | NeoCore JIT (ms) | Lua (ms) | C++ (ms) | JIT vs NeoCore | Lua vs NeoCore | C++ vs NeoCore |
+| :-------- | :--------------- | -----------: | ---------------: | -------: | -------: | -------------: | -------------: | -------------: |
+| `loop_sum` | integer loop, VM dispatch floor | **133** | 23 | 198 | 13.0 | 5.88x | 0.67x | 10.23x |
+| `float_math` | float mul/add/sub chain | **152** | 85 | 317 | 59.4 | 1.80x | 0.48x | 2.56x |
+| `func_call` | script function call overhead | **77** | 15 | 159 | 4.4 | 5.19x | 0.49x | 17.62x |
+| `fib_recursive` | recursion, fib(32) | **76** | 39 | 92 | 7.0 | 1.95x | 0.83x | 10.86x |
+| `array_rw` | sequential list write + read | **29** | 10 | 48 | 2.5 | 2.81x | 0.60x | 11.56x |
+| `map_str` | string-key hash lookup | **34** | 16 | 42 | 61.9 | 2.13x | 0.80x | 0.54x |
+| `string_ops` | string build + length | **34** | 26 | 146 | 13.9 | 1.29x | 0.23x | 2.44x |
+| `particles` | game-style float + list sim | **42** | 7 | 50 | 3.6 | 5.71x | 0.84x | 11.76x |
+| **total** | | **577** | 221 | 1052 | 165.7 | 2.61x | 0.55x | 3.48x |
 
-- NeoCore is faster than NeoScript, its dynamically typed predecessor, in all eight
-  cases, with separated per-round ranges. The sum of case medians is 22% below
-  NeoScript and 43% below Lua.
+- NeoCore is faster than Lua in all eight cases, with separated per-round ranges.
+  The sum of case medians is 45% below Lua, and 79% below Lua with the JIT.
+- The JIT is faster than the interpreter in all eight cases, with separated ranges.
+  Its sum is 62% below the interpreter.
 - `map_str` is the one case where C++ is slower: its reference uses
   `std::unordered_map<std::string, int>` and hashes on every lookup, while the
   scripts hash interned keys once.
@@ -257,7 +256,7 @@ variable snapshots. Details: [Embedding](docs/Embedding.md),
 | --- | --- |
 | [Architecture](docs/Architecture.md) | Pipeline from source to execution, VM and API class relationship diagrams, source map; [Architecture.html](docs/Architecture.html) is the same content with page styling for local viewing |
 | [Editor analysis](docs/EditorAnalysis.md) | Completion, hover, signatures, document reuse and invalidation |
-| [Static language](docs/StaticTyping.md) | NeoCore rules, current scope, and remaining work |
+| [Static language](docs/StaticTyping.md) | NeoCore rules and supported scope |
 | [Typed host bindings](docs/HostBindings.md) | C++ schema, object IDs, property calls, and lifetime/reentry contract |
 | `NeoSource/NeoCore.h`, `neocore` | Static frontend entry points |
 | [Script authoring](docs/ScriptAuthoring.md), [API](docs/API.md) | `.nc` syntax, checked library surface, and examples |
@@ -268,7 +267,7 @@ variable snapshots. Details: [Embedding](docs/Embedding.md),
 | [VS Code extension](Tools/vscode-neocore/README.md) | `.nc` highlighting, completion, diagnostics, and DAP debugging |
 
 The inherited [NeoScript engine demo](https://www.youtube.com/watch?v=Wi3EgWx38Vs)
-shows the original engine integration, not a completed NeoCore port.
+shows the original engine integration.
 
 ## Author and contact
 
