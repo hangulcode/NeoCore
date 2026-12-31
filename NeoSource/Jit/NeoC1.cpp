@@ -1425,12 +1425,7 @@ class C1State
         if (!compiler) return false;
         Emitter emitter(compiler.get(), fun, hot);
         if (!emitter.Build(program)) return false;
-        // SLJIT의 최대 길이는 x64에서는 바이트, ARM64에서는 32비트 명령 수다.
-        std::size_t bytes = compiler->size;
-#if defined(SLJIT_CONFIG_ARM_64) && SLJIT_CONFIG_ARM_64
-        bytes *= sizeof(std::uint32_t);
-#endif
-        if (!cache.ReserveFor(bytes) || !cache.Emit(Key(id, hot), compiler.get())) return false;
+        if (!cache.Append(Key(id, hot), compiler.get())) return false;
         emitter.SaveTargets(hot ? entries[id].optimizedTargets : entries[id].targets);
         if (eligible) *eligible = emitter.canOptimize;
         return true;

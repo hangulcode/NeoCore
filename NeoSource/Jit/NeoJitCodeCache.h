@@ -27,6 +27,8 @@ public:
     bool HasPending() const { return pending_ != nullptr; }
     void ReleaseIndex() { decltype(entries_)().swap(entries_); }
     bool Emit(std::uint32_t functionId, sljit_compiler* compiler);
+    // 코드와 플랫폼별 부가 정보를 함께 예약한다. 필요한 경우 새 블록을 연다.
+    bool Append(std::uint32_t functionId, sljit_compiler* compiler);
     bool Publish();
     void Discard();
     void* Find(std::uint32_t functionId) const;

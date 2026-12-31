@@ -473,6 +473,9 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_enter(struct sljit_compiler *compi
 	CHECK_ERROR();
 	CHECK(check_sljit_emit_enter(compiler, options, arg_types, scratches, saveds, local_size));
 	set_emit_enter(compiler, options, arg_types, scratches, saveds, local_size);
+#ifdef NEOCORE_WIN64_UNWIND
+	FAIL_IF(neo_unwind_begin(compiler));
+#endif
 
 	scratches = ENTER_GET_REGS(scratches);
 #ifdef _WIN64
@@ -501,6 +504,9 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_enter(struct sljit_compiler *compi
 		if (reg_map[i] >= 8)
 			*inst++ = REX_B;
 		PUSH_REG(reg_lmap[i]);
+#ifdef NEOCORE_WIN64_UNWIND
+		FAIL_IF(neo_unwind_op(compiler, NeoPushNonvol, reg_map[i], -1));
+#endif
 	}
 
 	for (i = scratches; i >= SLJIT_FIRST_SAVED_REG; i--) {
@@ -511,6 +517,9 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_enter(struct sljit_compiler *compi
 		if (reg_map[i] >= 8)
 			*inst++ = REX_B;
 		PUSH_REG(reg_lmap[i]);
+#ifdef NEOCORE_WIN64_UNWIND
+		FAIL_IF(neo_unwind_op(compiler, NeoPushNonvol, reg_map[i], -1));
+#endif
 	}
 
 #ifdef _WIN64
@@ -583,6 +592,10 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_enter(struct sljit_compiler *compi
 
 	local_size = ((local_size + saved_regs_size + 0xf) & ~0xf) - saved_regs_size;
 	compiler->local_size = local_size;
+#ifdef NEOCORE_WIN64_UNWIND
+	if (local_size > 4 * 4096)
+		return compiler->error = SLJIT_ERR_UNSUPPORTED;
+#endif
 
 #ifdef _WIN64
 	if (local_size > 0) {
@@ -617,6 +630,9 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_enter(struct sljit_compiler *compi
 
 	if (local_size > 0)
 		BINARY_IMM32(SUB, local_size, SLJIT_SP, 0);
+#ifdef NEOCORE_WIN64_UNWIND
+	FAIL_IF(neo_unwind_alloc(compiler, local_size));
+#endif
 
 #ifdef _WIN64
 	if (saved_float_regs_size > 0) {
@@ -625,16 +641,25 @@ SLJIT_API_FUNC_ATTRIBUTE sljit_s32 sljit_emit_enter(struct sljit_compiler *compi
 		tmp = SLJIT_FS0 - fsaveds;
 		for (i = SLJIT_FS0; i > tmp; i--) {
 			FAIL_IF(emit_groupf(compiler, MOVAPS_xm_x | EX86_SSE2, i, SLJIT_MEM1(SLJIT_SP), saved_float_regs_offset));
+#ifdef NEOCORE_WIN64_UNWIND
+			FAIL_IF(neo_unwind_op(compiler, NeoSaveXmm128, freg_map[i], saved_float_regs_offset / 16));
+#endif
 			saved_float_regs_offset += 16;
 		}
 
 		for (i = fscratches; i >= SLJIT_FIRST_SAVED_FLOAT_REG; i--) {
 			FAIL_IF(emit_groupf(compiler, MOVAPS_xm_x | EX86_SSE2, i, SLJIT_MEM1(SLJIT_SP), saved_float_regs_offset));
+#ifdef NEOCORE_WIN64_UNWIND
+			FAIL_IF(neo_unwind_op(compiler, NeoSaveXmm128, freg_map[i], saved_float_regs_offset / 16));
+#endif
 			saved_float_regs_offset += 16;
 		}
 	}
 #endif /* _WIN64 */
 
+#ifdef NEOCORE_WIN64_UNWIND
+	FAIL_IF(neo_unwind_end(compiler));
+#endif
 	return SLJIT_SUCCESS;
 }
 

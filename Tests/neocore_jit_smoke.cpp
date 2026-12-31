@@ -107,8 +107,41 @@ bool CheckOversizedFunction(CodeCache& cache)
     return true;
 }
 
+#ifdef NEOCORE_WIN64_UNWIND
+bool CheckFunctionTables()
+{
+    DWORD64 base = 0, pc = 0;
+    {
+        CodeCache cache(1024 * 1024);
+        CHECK(cache.Begin(1) && EmitAdd(cache, 7) && EmitAdd(cache, 8));
+        Compiler c(sljit_create_compiler(nullptr), sljit_free_compiler);
+        CHECK(c && sljit_emit_enter(c.get(), 0, SLJIT_ARGS0V(), 1, 0, 512) == SLJIT_SUCCESS);
+        CHECK(sljit_emit_return_void(c.get()) == SLJIT_SUCCESS);
+        CHECK(cache.Append(9, c.get()) && cache.Publish());
+        pc = reinterpret_cast<DWORD64>(cache.Find(7));
+        const auto a = RtlLookupFunctionEntry(pc, &base, nullptr);
+        CHECK(a && base + a->BeginAddress == pc && !(a->UnwindData & 3));
+        DWORD64 shared = 0;
+        const auto b = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(cache.Find(8)), &shared, nullptr);
+        CHECK(b && shared == base && a->EndAddress <= b->BeginAddress && b->UnwindData == a->UnwindData);
+        const auto large = RtlLookupFunctionEntry(reinterpret_cast<DWORD64>(cache.Find(9)), &shared, nullptr);
+        CHECK(large && shared == base && large->UnwindData != a->UnwindData);
+        const auto* info = reinterpret_cast<const unsigned char*>(base + large->UnwindData);
+        CHECK(info[0] == 1 && info[2] == 2 && info[5] == 1); // UWOP_ALLOC_LARGE
+        CHECK(large->EndAddress <= reinterpret_cast<DWORD64>(a) - base);
+        CHECK(IsReadExecute(a) && IsReadExecute(info));
+    }
+    // 블록 해제 후 OS가 이전 주소를 계속 조회하면 안 된다.
+    CHECK(!RtlLookupFunctionEntry(pc, &base, nullptr));
+    return true;
+}
+#endif
+
 bool Run()
 {
+#ifdef NEOCORE_WIN64_UNWIND
+    CHECK(CheckFunctionTables());
+#endif
     CodeCache disabled(0);
     const std::size_t page = disabled.PageSize();
     std::printf("SLJIT %s, page=%zu\n", sljit_get_platform_name(), page);

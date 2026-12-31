@@ -12,3 +12,13 @@
 #if !defined(SLJIT_CONFIG_X86_64) && !defined(SLJIT_CONFIG_ARM_64)
 #error NeoCore JIT requires x86-64 or AArch64
 #endif
+
+#if defined(_WIN64) && defined(SLJIT_CONFIG_X86_64) && SLJIT_CONFIG_X86_64
+#define NEOCORE_WIN64_UNWIND 1
+// SLJIT 컴파일러의 user_data에 함수 하나의 스택 복구 정보를 쌓는다.
+struct NeoWin64Unwind
+{
+    sljit_u8 version, prolog, count, frame;
+    sljit_u16 codes[32];
+};
+#endif

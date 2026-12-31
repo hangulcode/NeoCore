@@ -231,13 +231,45 @@ Script data, VM stacks and host calls can still allocate memory during execution
   compares the two execution modes, checks actual native entries and exercises
   unsupported options, errors and suspension. Both tests require permission to run local code.
 
+## Windows x64 exception handling
+
+A native exception raised inside a host callback may need to cross several
+generated script frames to reach a host `__except` block or an unhandled
+exception filter. C1 records the prologue operations as SLJIT emits them,
+including nonvolatile register pushes, stack allocation and XMM saves.
+Both baseline and optimized code use the
+[Windows x64 unwind format](https://learn.microsoft.com/en-us/cpp/build/exception-handling-x64).
+
+The cache fills each block with code from the front and aligned unwind
+records from the back. Adjacent functions with identical records can share
+one record. A sorted `RUNTIME_FUNCTION` table describes the address range
+of each function. Both the table and the records count toward the program's
+code budget. After setting read-execute permissions, C1 calls
+[`RtlAddFunctionTable`](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtladdfunctiontable)
+once per block before making any entry callable. Registration failure
+discards that block under the usual baseline or optimization failure policy.
+The cache calls [`RtlDeleteFunctionTable`](https://learn.microsoft.com/en-us/windows/win32/api/winnt/nf-winnt-rtldeletefunctiontable)
+before releasing the block. If removal fails the mapping stays alive so
+that Windows can still read the registered table.
+
+These records let Windows unwind native frames. They do not provide script
+symbols or make the VM safe to resume after a native fault. For diagnostics
+that need every generated frame, use `RtlLookupFunctionEntry` and
+`RtlVirtualUnwind`. A fast stack capture may stop at the first JIT frame.
+
+With MSVC, CTest runs `neocore_jit_unwind` in separate processes for nested,
+recursive and optimized calls. Each case checks a host-generated SEH
+exception with a local handler and, in another process, a global filter.
+Run outside a debugger so it does not intercept the exception. The smoke
+test checks the shared table, a large stack allocation and deregistration.
+
 ## Windows x64 and Linux x86-64
 
 Use an x64 toolchain from the repository root.
 
 ```sh
 cmake -S . -B Build/jit -DNEOCORE_BUILD_JIT_TESTS=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build Build/jit --config Release --target neocore_jit_smoke neocore_jit_c1
+cmake --build Build/jit --config Release --parallel
 ctest --test-dir Build/jit -C Release -R "^neocore_jit" -V
 ```
 

@@ -129,7 +129,7 @@ See [Runtime validation](docs/RuntimeValidation.md) for long runs, scene teardow
 | `NEOCORE_BUILD_EXAMPLES` | Console and the typed game-host example |
 | `NEOCORE_BUILD_UNITY_BRIDGE` | C ABI plugin and its checks |
 | `NEOCORE_ENABLE_C1` | Build the [C1 whole-function JIT](docs/Jit.md) by default on Windows x64, Linux x86-64 and Android arm64-v8a. Enable it with `--jit on` or `RuntimeOptions::enableJit` to compile all functions at load time, including unused ones. |
-| `NEOCORE_BUILD_JIT_TESTS` | Build the standalone SLJIT smoke test and, when C1 is built, the VM differential test. Off by default. |
+| `NEOCORE_BUILD_JIT_TESTS` | Build the SLJIT smoke test and, with C1, the VM differential test. MSVC x64 also checks [host exception handling across JIT frames](docs/Jit.md#windows-x64-exception-handling). Off by default. |
 | `NEOCORE_CONSOLE_HTTP` | libcurl HTTPS transport for the console |
 | `NEOCORE_ENABLE_IPO` | Whole-program optimization; off by default because it relinks every test slowly. Compare timings only between builds with the same setting |
 | `NEOCORE_STATIC_CRT` | Static MSVC runtime; on when NeoCore is the top-level project, and an explicit `CMAKE_MSVC_RUNTIME_LIBRARY` is kept |
