@@ -496,6 +496,66 @@ void CheckNestedMath()
     }
 }
 
+void CheckFinalGlobalStores()
+{
+    Error err;
+    auto p = Program::Compile(R"nc(
+        int state=7;
+        float saved=0.0;
+        int Next(int d) {
+            int x=state;
+            x+=d;
+            if (x==0) x=71;
+            state=x;
+            return x;
+        }
+        int Wrap(int d) { return Next(d)*2; }
+        export int Sequence(int seed,int d) {
+            state=seed;
+            int a=Wrap(d);
+            int b=Next(3);
+            return a+b+state;
+        }
+        float Save(float x) { saved=x; return x; }
+        export float RoundTrip(float x,bool read) {
+            float r=Save(x);
+            if (read) return saved;
+            return r;
+        }
+        int Divide(int d) { return Next(1)/d; }
+        export int Checked(int d) { state=8; return Divide(d); }
+        export int Current() { return state; }
+        int Different(int d) { int x=d+1; state=x; return d; }
+        int Earlier(int d) { state=d; return d+1; }
+        export int Other(int d) { return Different(d)+Earlier(d); }
+    )nc", err);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(p && p->Run(on).ok(), "global store setup " + err.message);
+    const auto i = Scalar::Int;
+    const auto start = p->GetJitStats().directCalls;
+    for (int n = 0; n < 24; ++n)
+    {
+        Compare(*p, "Sequence", {i(n & 1 ? -5 : 4294967297LL), i(5)});
+        Compare(*p, "RoundTrip", {Scalar::Float(n - 0.25), Scalar::Bool((n & 1) != 0)});
+        Compare(*p, "Checked", {i(3)});
+    }
+    for (double x : {-0.0, std::numeric_limits<double>::quiet_NaN()})
+        Compare(*p, "RoundTrip", {Scalar::Float(x), Scalar::Bool(true)});
+    Check(p->GetJitStats().directCalls == start, "inline final numeric stores and nested return");
+    const auto slow = p->Call("Checked", {i(0)});
+    const auto fast = p->Call("Checked", {i(0)}, on);
+    Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
+        slow.error.stackTrace.size() == 2 && fast.error.stackTrace.size() == 2 &&
+        slow.error.stackTrace[0].instruction == fast.error.stackTrace[0].instruction,
+        "nested store before guard");
+    const auto value = p->Call("Current", {}, on);
+    Check(value.ok() && value.value.asInt() == 9 && p->GetJitStats().directCalls == start,
+        "guard preserves exactly one global update");
+    Compare(*p, "Other", {i(40)});
+    Check(p->GetJitStats().directCalls == start + 2, "retain nonfinal and unrelated stores");
+}
+
 void CheckLoopsAndRows()
 {
     std::string src = "struct Wide {";
@@ -509,6 +569,19 @@ void CheckLoopsAndRows()
         int order=0;
         int Amount() { order=order*10+1; return 5; }
         int Key(int k) { order=order*10+2; return k; }
+        export int Branches(int k,bool flag,float x) {
+            rows[0].f0=11;
+            rows[1].f0=22;
+            rows[k].f63=x;
+            rows[k].f1=(k==0);
+            if (rows[k].f63<0.0) return -1;
+            if (rows[k].f0<1) return -2;
+            if (flag) return 10;
+            if (rows[k].f1) rows[k].f32=rows[k].f0+10;
+            else rows[k].f32=rows[k].f0+20;
+            if (rows[k].f32>40) k=0;
+            return rows[k].f0+rows[k].f32;
+        }
         export int Update(int k) {
             order=0;
             rows[k].f16=12;
@@ -575,6 +648,7 @@ void CheckLoopsAndRows()
     {
         const auto updated = p->Call("Update", {i(n & 1)}, on);
         Check(updated.ok() && updated.value.asInt() == 1240, "wide update order and upper field boundary");
+        Compare(*p, "Branches", {i(n & 1), Scalar::Bool((n & 2) != 0), f(n - 5.25)});
         Compare(*p, "Change", {i(n & 1), Scalar::Bool((n & 2) != 0)});
         Compare(*p, "Chain", {i(n & 1), i(n), f(n - 21.5)});
         Compare(*p, "Loop", {i(n), f(0.25)});
@@ -583,6 +657,7 @@ void CheckLoopsAndRows()
     Check(p->GetJitStats().optimizedFunctions >= 4, "promote row and loop paths");
     for (double x : {-0.0, -1.0, 3.25, std::numeric_limits<double>::quiet_NaN()})
     {
+        Compare(*p, "Branches", {i(1), Scalar::Bool(false), f(x)});
         Compare(*p, "Chain", {i(1), i((std::numeric_limits<std::int64_t>::max)()), f(x)});
         for (int n : {-4, -2, -1, 1, 8, 35}) Compare(*p, "Loop", {i(n), f(x)});
     }
@@ -701,6 +776,7 @@ void CheckCallWindowsAndBuffers()
 void Run()
 {
     CheckCallWindowsAndBuffers();
+    CheckFinalGlobalStores();
     CheckLoopsAndRows();
     CheckInlineLimits();
     CheckNestedMath();

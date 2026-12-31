@@ -2403,6 +2403,16 @@ bool CNeoVMProgram::PrepareInlineBody(int base, const SVMOperation& call,
         switch (normalized.op)
         {
         case NOP_MOV:
+            // 마지막 전역 저장 직후 같은 지역 숫자를 반환하면 저장 뒤 재실행할 경로가 없다.
+            // 검증된 전역 목적지는 그대로 두고 호출 창 안의 원본만 옮긴다.
+            if (jit && !prefix && i == count - 2 && last == NOP_RETURN_L &&
+                op.argFlag == (NEOS_ARG_N2_LOCAL | static_cast<unsigned>(StoragePolicy::Payload)) &&
+                (fun._resultType == VAR_INT || fun._resultType == VAR_FLOAT) &&
+                op.n2 == code[fun._endOp - 1].n1)
+            {
+                op.n2 = static_cast<short>(base + op.n2);
+                continue;
+            }
             if (first == NOP_RT_MOVI_L || first == NOP_RT_MOVF_L) slots = 1;
             else if (first != NOP_RT_MOV_PAYLOAD_L && first != NOP_RT_MOV_PAYLOAD_GL) return false;
             break;

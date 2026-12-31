@@ -78,8 +78,13 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   additional bodies in a fixed local array and leaves the shared image intact.
   A leaf can take multiple arguments, branch forward, return a local value,
   constant or current global value, and read scalar arrays, lists and numeric
-  or boolean fields of list rows. The scalar path excludes row writes,
-  captures, owned slots and backward branches. Generated code checks
+  or boolean fields of list rows. A full JIT inline body may store a local
+  integer or float in a global payload slot immediately before returning
+  that same local. Only the source slot moves into the caller's window.
+  A guard in the caller after the return preserves the completed store.
+  Partial bodies and shared interpreter expansions exclude this write.
+  The scalar path excludes row writes, captures, owned slots and backward
+  branches. Generated code checks
   the reserved space in the caller's outgoing window and grows the
   stack on demand. A successful return copies only the result to the caller.
   A failing guard restores the original call frame and instruction position
@@ -161,10 +166,13 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   Adjacent row accesses can share the checked data address and field bound
   for the same list and index. A larger field still needs a bounds check.
   Scalar addition and subtraction can preserve the address if neither input
-  slot identifying the row changes. Other intervening instructions and
-  control-flow joins invalidate it. An immediate comparison or boolean
-  branch can consume the last row read directly. These values stay in
-  scratch registers and are never needed at a baseline resume point.
+  slot identifying the row changes. Numeric and boolean branches preserve
+  the address and bound on the fall-through path. A boolean test uses a
+  separate register even when it must load a different value. Jump targets
+  and other intervening instructions invalidate the address and bound.
+  An immediate comparison or boolean branch can consume the last row read
+  directly. These values stay in scratch registers and are never needed at
+  a baseline resume point.
   If publication fails,
   the first version remains usable. This is a limited optimization tier, without
   global register allocation or speculative inlining.

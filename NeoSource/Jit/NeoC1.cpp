@@ -1015,7 +1015,9 @@ class Emitter
             if ((op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH) &&
                 (sub == static_cast<unsigned>(ArithmeticOp::Add) || sub == static_cast<unsigned>(ArithmeticOp::Sub)))
                 row.Overwrite(d);
-            else row.field = -1;
+            // 비교 분기의 다음 명령은 R0과 R2를 이어 쓴다. 점프 대상은 합류점에서 초기화한다.
+            else if (op.op != NOP_JMP_NUM_COMPARE && op.op != NOP_JMP_TRUE && op.op != NOP_JMP_FALSE)
+                row.field = -1;
         }
         if (optimize && (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH))
         {
@@ -1076,9 +1078,9 @@ class Emitter
         case NOP_JMP_TRUE:
         {
             const bool reuse = row.boolean && loaded == a;
-            if (!reuse) sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R0, 0, a.kind, a.value);
+            if (!reuse) sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R1, 0, a.kind, a.value);
             return Jump(sljit_emit_cmp(c, op.op == NOP_JMP_TRUE ? SLJIT_NOT_EQUAL : SLJIT_EQUAL,
-                reuse ? SLJIT_R1 : SLJIT_R0, 0, SLJIT_IMM, 0), target);
+                SLJIT_R1, 0, SLJIT_IMM, 0), target);
         }
         case NOP_JMP_COMPARE: return Invoke(op.op, pc, target);
         case NOP_JMP_FOR:
