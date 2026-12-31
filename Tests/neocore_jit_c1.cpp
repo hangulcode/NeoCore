@@ -18,6 +18,7 @@ void Check(bool ok, const std::string& text)
 }
 
 const char source[] = R"nc(
+array<float> heights = array<float>(8);
 export int Sum(int n) { int s=0; for (int i in 0,n) { s+=i; } return s; }
 export int Count(int n) { int s=0; while(n>0){ if(n%2==0){ s+=n; } n-=1; } return s; }
 export int Branch(int a,int b) { if(a>0) return a*b+1; return b-a; }
@@ -25,6 +26,26 @@ export int Bits(int a,int b) { return ((a >> b) ^ (a << b)) | (a & b); }
 export int Quot(int a,int b) { return a/b; }
 export int Rem(int a,int b) { return a%b; }
 export float F(float a,float b) { float v=-a; while(v<b) { v+=1.25; } return (v-2.0)*3.0/2.0; }
+export float RealChain(float a,float b) {
+    float t = -(a*b+1.25)/b;
+    t += a*0.5;
+    return (t-b)*0.25;
+}
+export float LongChain(int n,float x) {
+    heights[n]=x;
+    return ((((heights[n]*1.5+0.25)*x-0.5)*2.0+1.25)*x-0.25)*0.5+x;
+}
+export float Mixed(int n,float x) {
+    float sum=0.0;
+    for(int i in 0,n) {
+        int j=(i*3+1)&7;
+        float y=(x*0.5+1.0)*0.25;
+        if(j<4) y+=x*0.125;
+        heights[j]=y;
+        sum+=heights[j];
+    }
+    return sum;
+}
 export float Widen(int x, float y) { return x+y; }
 export int Narrow(float x) { return int(x); }
 export bool Compare(float a,float b) { return !(a<b); }
@@ -34,7 +55,6 @@ export bool Test(int a,int b) { return a!=b; }
 export int Outer(int n) { return Sum(n)+1; }
 export string Text(string s) { return s .. "!"; }
 array<int> cells = array<int>(32768);
-array<float> heights = array<float>(8);
 export int Fill(int n) {
     int s=0;
     for(int i in 0,n) { cells[i]=(i*31+17)&255; s+=cells[i]; }
@@ -130,6 +150,16 @@ void Run()
     const auto calls = program->GetJitStats().nativeCalls;
     Check(program->Call("Calls", {i(20)}, on).value.asInt() == 380, "call loop");
     Check(program->GetJitStats().nativeCalls == calls + 21, "caller and callees");
+    const auto beforeReal = program->GetJitStats().optimizedFunctions;
+    for (int n = 0; n < 20; ++n)
+    {
+        Compare(*program, "RealChain", {f(n * 0.25), f(-1.25)});
+        Compare(*program, "LongChain", {i(n % 8), f(n * 0.125)});
+        Compare(*program, "Mixed", {i(n + 1), f(n * 0.5)});
+    }
+    Check(program->GetJitStats().optimizedFunctions == beforeReal + 3, "float and mixed promotion");
+    for (double a : {-inf, -0.0, 0.0, 1.5, inf, std::numeric_limits<double>::quiet_NaN()})
+        for (double b : {-0.0, 0.0, 2.0, inf}) Compare(*program, "RealChain", {f(a), f(b)});
     const auto saved = program->GetJitStats();
     Check(program->Call("Text", {Scalar::String("abc")}, on).value.asString() == "abc!", "text fallback");
     ExecutionLimits limited = on;

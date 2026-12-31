@@ -38,21 +38,36 @@ class Emitter
 
     bool optimize;
     int live = 0;
-    sljit_sw offsets[2] = {};
+    bool floating = false;
+    sljit_sw offsets[8] = {};
 
-    // 정수 직선 구간에서만 지역 슬롯을 보관한다. 분기 합류점과 오류 가능 명령 전에 기록한다.
+    int Register(int i) const { return (floating ? SLJIT_FR0 : SLJIT_R3) + i; }
+
+    void SelectBank(bool fp)
+    {
+        // 같은 임시 슬롯을 다른 타입으로 재사용할 수 있어 전환 전에 기록한다.
+        if (floating != fp) Flush();
+        floating = fp;
+    }
+
+    // 산술 직선 구간에서만 지역 슬롯을 보관한다. 분기 합류점과 오류 가능 명령 전에 기록한다.
     Operand Read(Operand slot) const
     {
         if (slot.kind == SLJIT_MEM1(SLJIT_S0))
             for (int i = 0; i < live; ++i)
-                if (offsets[i] == slot.value) return {SLJIT_R3 + i, 0};
+                if (offsets[i] == slot.value) return {Register(i), 0};
         return slot;
     }
 
     void Flush()
     {
         for (int i = 0; i < live; ++i)
-            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_S0), offsets[i], SLJIT_R3 + i, 0);
+        {
+            if (floating)
+                sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_MEM1(SLJIT_S0), offsets[i], Register(i), 0);
+            else
+                sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_S0), offsets[i], Register(i), 0);
+        }
         live = 0;
     }
 
@@ -61,9 +76,9 @@ class Emitter
         if (slot.kind != SLJIT_MEM1(SLJIT_S0)) return slot;
         Operand old = Read(slot);
         if (old.kind != slot.kind) return old;
-        if (live == 2) Flush();
+        if (live == (floating ? 8 : 2)) Flush();
         offsets[live] = slot.value;
-        return {SLJIT_R3 + live++, 0};
+        return {Register(live++), 0};
     }
 
     bool Jump(sljit_jump* jump, int target)
@@ -155,7 +170,7 @@ class Emitter
         return sljit_emit_fop2(c, code, dst.kind, dst.value, a.kind, a.value, b.kind, b.value) == SLJIT_SUCCESS;
     }
 
-    bool Array(bool store, Operand receiver, Operand index, Operand value, int pc)
+    bool Array(bool store, bool real, Operand receiver, Operand index, Operand value, int pc)
     {
         // 실제 헤더에서 오프셋을 구한다. null과 음수까지 포함한 범위 오류는 원래 명령이 보고한다.
         ArrayInfo layout{};
@@ -171,6 +186,12 @@ class Emitter
         if (!Exit(pc) || !BindHere(inside)) return false;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), data);
         const int element = SLJIT_MEM2(SLJIT_R0, SLJIT_R1);
+        if (!store && real && optimize)
+        {
+            SelectBank(true);
+            Operand dst = Write(value);
+            return sljit_emit_fop1(c, SLJIT_MOV_F64, dst.kind, dst.value, element, 3) == SLJIT_SUCCESS;
+        }
         return (store ? sljit_emit_op1(c, SLJIT_MOV, element, 3, value.kind, value.value)
                       : sljit_emit_op1(c, SLJIT_MOV, value.kind, value.value, element, 3)) == SLJIT_SUCCESS;
     }
@@ -185,16 +206,18 @@ class Emitter
         const Operand a = Slot(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL);
         const Operand b = immediate ? Operand{SLJIT_IMM, op.n3} : Slot(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL);
         const int target = pc + 1 + op.n1;
-        if (optimize && op.op == NOP_I64_ARITH)
+        if (optimize && (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH))
         {
             const auto kind = static_cast<ArithmeticOp>(sub);
-            if (kind == ArithmeticOp::Add || kind == ArithmeticOp::Sub || kind == ArithmeticOp::Mul ||
+            const bool fp = op.op == NOP_F64_ARITH;
+            if (fp || kind == ArithmeticOp::Add || kind == ArithmeticOp::Sub || kind == ArithmeticOp::Mul ||
                 kind == ArithmeticOp::BitAnd || kind == ArithmeticOp::BitOr || kind == ArithmeticOp::BitXor)
             {
+                SelectBank(fp);
                 const bool update = IsArithmeticUpdate(op);
                 const Operand lhs = Read(update ? d : a), rhs = Read(update ? a : b);
                 const Operand dst = Write(d);
-                return Integer(kind, dst, lhs, rhs, pc);
+                return fp ? Floating(kind, dst, lhs, rhs) : Integer(kind, dst, lhs, rhs, pc);
             }
         }
         Flush();
@@ -234,10 +257,10 @@ class Emitter
             return Exit(pc);
         case NOP_ARRAY_I64_GET:
         case NOP_ARRAY_F64_GET:
-            return Array(false, a, b, d, pc);
+            return Array(false, op.op == NOP_ARRAY_F64_GET, a, b, d, pc);
         case NOP_ARRAY_I64_STORE:
         case NOP_ARRAY_F64_STORE:
-            return Array(true, d, a, b, pc);
+            return Array(true, false, d, a, b, pc);
         case NOP_RETURN:
         case NOP_RETURN_L:
             return Exit(pc);
@@ -285,15 +308,17 @@ public:
 
     bool Build(const CNeoVMProgram& program)
     {
-        if (sljit_emit_enter(c, 0, SLJIT_ARGS3(W, P, P, W), (optimize ? 5 : 3) | SLJIT_ENTER_FLOAT(2), 3, 0)) return false;
+        if (sljit_emit_enter(c, 0, SLJIT_ARGS3(W, P, P, W), (optimize ? 5 : 3) | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)), 3, 0)) return false;
         std::vector<bool> join(labels.size());
-        bool mixed = false, loop = false, previousInteger = false;
+        bool mixed = false, loop = false;
+        eNOperation previous = NOP_NONE;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i)
         {
             auto op = program.code[start + i];
             if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return false;
-            if (previousInteger && op.op == NOP_I64_ARITH) canOptimize = true;
-            previousInteger = op.op == NOP_I64_ARITH && (op.argFlag & NEOS_ARG_N1_LOCAL);
+            const bool arithmetic = op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH;
+            if (arithmetic && previous == op.op) canOptimize = true;
+            previous = arithmetic && (op.argFlag & NEOS_ARG_N1_LOCAL) ? op.op : NOP_NONE;
             if (op.op == NOP_JMP || op.op == NOP_JMP_TRUE || op.op == NOP_JMP_FALSE ||
                 op.op == NOP_JMP_FOR || op.op == NOP_JMP_NUM_COMPARE)
             {

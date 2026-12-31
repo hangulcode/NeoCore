@@ -38,9 +38,11 @@ auto stats = program->GetJitStats();
   call frames and allocation. Native code can resume after those operations.
   These transitions are not inlining and can cost more than short calculations.
   The VM handles returns and error reporting.
-- The second tier targets adjacent integer operations. After 16 initial native
-  entries, one thread attempts recompilation for eligible functions. Two scratch
-  registers cache local integer results within a basic block. The emitter writes
+- The second tier targets adjacent integer or 64-bit floating-point operations. After 16 initial native
+  entries, one thread attempts recompilation for eligible functions. Within a basic block the emitter
+  caches up to two integer results or eight floating-point results in registers.
+  Checked float array reads can feed arithmetic directly. Switching between the
+  two register banks writes back pending values to preserve reused stack slots. The emitter writes
   dirty slots back before joins, guards, calls and exits. If publication fails,
   the first version remains usable. This is a limited optimization tier, without
   global register allocation or speculative inlining. The threshold is provisional.
@@ -127,3 +129,10 @@ the best of five batches of 100 calls in microseconds. The batch checksum must b
 520 initial native entries and one optimized function. Use alternating processes
 as described in [Benchmarking](Benchmarking.md). This is not a terrain generator
 or a measurement of first-frame latency.
+
+
+For floating-point arithmetic, repeat both commands with
+`Samples/bench/bench_float_chunk.nc`. It uses an initialized array of 32,768
+doubles and evaluates a polynomial and a sum. The batch checksum is 8908800.
+The input initialization and first 20 calls are outside the timed region.
+Compare the same script across revisions to isolate the effect of promotion.
