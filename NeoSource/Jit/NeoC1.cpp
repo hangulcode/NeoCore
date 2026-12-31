@@ -31,6 +31,31 @@ VarInfo* FindText(MapInfo* map, StringInfo* key)
     return map && key && key->_interned ? map->FindInternedString(key) : nullptr;
 }
 
+// 문자열은 목록에서 잠깐 빌려 읽는다. 재진입하거나 워커의 포인터를 생성 코드에 보관하지 않는다.
+const VarInfo* TextItem(const ListInfo* list, NS_INT index)
+{
+    if (!list || list->_layout.element != VAR_STRING || !list->_layout.direct ||
+        static_cast<NS_UINT>(index) >= static_cast<unsigned>(list->_itemCount)) return nullptr;
+    return list->_Bucket + index;
+}
+
+sljit_sw MatchTextItem(const ListInfo* list, NS_INT index, const StringInfo* literal)
+{
+    const auto* item = TextItem(list, index);
+    if (!item) return -1;
+    const auto* text = item->_str;
+    return text == literal || (text && literal && text->_str == literal->_str);
+}
+
+// 반환 명령의 전역 피연산자는 부호 있는 16비트다. 그 밖의 값으로 원래 호출을 요청한다.
+sljit_sw TextSwitchSlot(const ListInfo* list, NS_INT index, const ProgramSwitchTable* table,
+    const SVMOperation* cases)
+{
+    const auto* item = TextItem(list, index);
+    if (!item) return SHRT_MAX + 1;
+    return cases[table->Find(item, SwitchPath::Text)].n1;
+}
+
 // 피연산자 검증과 슬롯 재배치가 끝난 함수만 받는다. 두 기준 주소는 호출 시점의 값이다.
 class Emitter
 {
@@ -409,18 +434,18 @@ class Emitter
 
     // 호출 창으로 재배치한 본문을 번역한다. 분기는 모두 앞으로만 진행한다.
     bool InlineLeaf(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
-        const SVMOperation* body, const SVMOperation* child = nullptr, int slots = 0)
+        const SVMOperation* body, const SVMOperation* child = nullptr, int slots = 0, int prefix = 0)
     {
         InlineSite* parent = site;
         InlineSite leaf;
         leaf.pc = parent ? parent->pc | (sljit_sw(pc) << 32) : pc;
         leaf.entry = fun._entryOp;
-        leaf.count = fun._endOp - fun._entryOp;
+        leaf.count = prefix ? prefix : fun._endOp - fun._entryOp;
         if (leaf.count <= 0 || leaf.count > SVMOperation::MaxInlineBody ||
             (!parent && !ReserveInline(pc, slots ? slots : fun._stackSlotCount))) return false;
         const Operand dst = Slot(call.n1, true);
         site = &leaf;
-        for (int i = 0; i <= leaf.count; ++i)
+        for (int i = prefix ? 1 : 0; i <= leaf.count; ++i)
         {
             for (int j = 0; j < leaf.used; ++j)
             {
@@ -448,7 +473,7 @@ class Emitter
             else
                 sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, src.kind, src.value);
             live = 0;
-            if (i + 1 < leaf.count && !Jump(sljit_emit_jump(c, SLJIT_JUMP), fun._endOp)) return false;
+            if (i + 1 < leaf.count && !Jump(sljit_emit_jump(c, SLJIT_JUMP), leaf.entry + leaf.count)) return false;
         }
         site = parent;
         return true;
@@ -526,12 +551,200 @@ class Emitter
         return sljit_emit_fop1(c, SLJIT_MOV_F64, dst.kind, dst.value, SLJIT_FR0, 0) == SLJIT_SUCCESS;
     }
 
+    // 인자와 전역만 읽는 첫 조건은 실패해도 호출 창을 바꾸지 않는다.
+    bool EntryTest(const SFunctionTable& fun, SVMOperation& op)
+    {
+        auto test = op;
+        if (IsRuntimeOpcode(test.op) && !NormalizeRuntimeOp(test)) return false;
+        if (test.op != NOP_JMP_NUM_COMPARE && test.op != NOP_JMP_TRUE && test.op != NOP_JMP_FALSE) return false;
+        const auto relocate = [&](short& slot) {
+            if (slot < 1 || slot > fun._argsCount || slot > SHRT_MAX - caller.frameCells) return false;
+            slot = static_cast<short>(caller.frameCells + slot);
+            return true;
+        };
+        if ((op.argFlag & NEOS_ARG_N2_LOCAL) && !relocate(op.n2)) return false;
+        return test.op != NOP_JMP_NUM_COMPARE || IsImmediateRuntimeOp(PairFirstRuntimeOpcode(op)) ||
+            !(op.argFlag & NEOS_ARG_N3_LOCAL) || relocate(op.n3);
+    }
+
+    sljit_jump* EmitEntryTest(const CNeoVMProgram& program, const SVMOperation& op)
+    {
+        InlineSite test;
+        test.entry = 0;
+        test.count = op.n1 + 1;
+        test.pc = 0;
+        site = &test;
+        const bool ok = Instruction(program, op, 0);
+        site = nullptr;
+        return ok && test.used == 1 ? test.edges[0].first : nullptr;
+    }
+
+    // 짧은 조기 반환만 펼친다. 반대 경로는 이미 평가한 인자로 원래 JIT 함수를 호출한다.
+    bool PartialCall(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
+        SVMOperation (&body)[SVMOperation::MaxInlineBody])
+    {
+        auto test = program.code[fun._entryOp];
+        const int count = 1 + test.n1;
+        if (count < 2 || count > extendedRemaining || !EntryTest(fun, test) ||
+            !program.PrepareInlineBody(caller.frameCells, call, body, true, nullptr, count))
+            return Invoke(call.op, pc);
+        extendedRemaining -= count;
+        auto* miss = EmitEntryTest(program, test);
+        if (!miss || !InlineLeaf(program, call, pc, fun, body, nullptr, 0, count)) return false;
+        auto* done = sljit_emit_jump(c, SLJIT_JUMP);
+        return BindHere(miss) && Invoke(call.op, pc) && BindHere(done);
+    }
+
+    // 문자열 임시 슬롯은 한 개만 허용한다. 모든 경로에서 즉시 비교한 뒤 버려야 한다.
+    static bool TextRead(const SFunctionTable& fun, const SVMOperation& op)
+    {
+        return op.op == NOP_CLT_READ && op.argFlag == (NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL |
+            static_cast<unsigned>(AccessPath::SequenceOwned)) && op.n2 > 0 && op.n2 <= fun._argsCount &&
+            fun.resultPolicy == StoragePolicy::Payload && fun._captures.empty() && fun._calls.empty() &&
+            fun.frameCells == fun._localAddCount && fun.ownedCells.size() == 1 &&
+            fun.ownedCells[0].policy == StoragePolicy::String && fun.ownedCells[0].offset == op.n3 &&
+            op.n3 > fun._argsCount;
+    }
+
+    static bool GlobalReturn(const SVMOperation& op)
+    {
+        // 원본은 문자열 슬롯을 정리하는 프레임이다. 빌려 읽는 경로에서는 그 슬롯을 만들지 않는다.
+        return op.op == NOP_RETURN && op.n3 == static_cast<short>(StoragePolicy::Payload) &&
+            !(op.argFlag & (NEOS_ARG_N1_LOCAL | NEOS_OP_CALL_NORESULT));
+    }
+
+    struct TextSelection
+    {
+        int first, tail, cost, slots;
+        SVMOperation test;
+        const ProgramSwitchTable* table = nullptr;
+        const SVMOperation* cases = nullptr;
+    };
+
+    // switch의 모든 목적지가 바로 상수 또는 전역값을 반환하는지 확인한다.
+    static bool MatchTextSwitch(const CNeoVMProgram& program, const SFunctionTable& fun, TextSelection& match)
+    {
+        const int start = fun._entryOp;
+        if (fun._endOp - start < 3 || !TextRead(fun, program.code[start])) return false;
+        const auto& op = program.code[start + 1];
+        if (op.op != NOP_SWITCH || op.argFlag != (NEOS_ARG_N2_LOCAL | static_cast<unsigned>(SwitchPath::Text)) ||
+            op.n2 != program.code[start].n3) return false;
+        match.table = &program.switchTables[op.TableIndex()];
+        match.cases = program.code.data() + start + 2;
+        const auto valid = [&](int offset) {
+            return offset >= 0 && offset < fun._endOp - start - 2 && GlobalReturn(match.cases[offset]);
+        };
+        if (!valid(match.table->defaultOffset)) return false;
+        for (const auto& entry : match.table->entries) if (!valid(entry.jumpOffset)) return false;
+        return true;
+    }
+
+    bool MatchSelection(const CNeoVMProgram& program, const SFunctionTable& fun, TextSelection& match)
+    {
+        const auto& code = program.code;
+        match.cost = fun._endOp - fun._entryOp;
+        match.slots = fun._stackSlotCount;
+        match.first = match.tail = fun._entryOp;
+        if (MatchTextSwitch(program, fun, match)) return true;
+        match.test = code[match.first];
+        if (EntryTest(fun, match.test)) ++match.first;
+        if (fun._endOp - match.first < 4 || !TextRead(fun, code[match.first])) return false;
+        const auto& read = code[match.first];
+        int i = match.first;
+        // 같은 원소와 문자열 리터럴의 동등 비교가 이어지는 구간이다.
+        while (fun._endOp - i >= 4 && code[i].op == NOP_CLT_READ)
+        {
+            const auto& cmp = code[i + 1];
+            const int key = cmp.n3 + program.globalBias;
+            if (code[i].n1 != read.n1 || code[i].n2 != read.n2 || !TextRead(fun, code[i]) ||
+                cmp.op != NOP_JMP_COMPARE || cmp.n1 != 1 || cmp.n2 != read.n3 ||
+                cmp.argFlag != (NEOS_ARG_N2_LOCAL | NEOS_OP_COMPARE_INVERT | static_cast<unsigned>(EqualityPath::Text)) ||
+                static_cast<size_t>(key) >= program.staticValues.size() || program.staticValues[key]._type != VAR_STRING ||
+                !GlobalReturn(code[i + 2])) return false;
+            i += 3;
+        }
+        match.tail = i;
+        if (i == match.first || (match.first != fun._entryOp && match.test.n1 != i - match.first)) return false;
+        if (fun._endOp - i == 1) return GlobalReturn(code[i]);
+
+        // 기본 경로가 같은 목록의 같은 색인을 받는 switch 함수일 수도 있다.
+        if (fun._endOp - i != 3) return false;
+        auto move = code[i];
+        const auto& call = code[i + 1];
+        const auto& ret = code[i + 2];
+        if (IsRuntimeOpcode(move.op) && !NormalizeRuntimeOp(move)) return false;
+        if (move.op != NOP_MOV || move.argFlag != (NEOS_ARG_N1_LOCAL | NEOS_ARG_N2_LOCAL) ||
+            move.n1 != fun.frameCells + 1 || move.n2 != read.n2 || call.op != NOP_CALL_L ||
+            ret.op != NOP_RETURN_L || ret.n3 != static_cast<short>(StoragePolicy::Payload) || ret.n1 != call.n1) return false;
+        const auto& child = program.functions[call.n23];
+        const int count = child._endOp - child._entryOp;
+        if (child._argsCount != 1 || count > SVMOperation::MaxInlineBody || count > extendedRemaining - match.cost ||
+            !MatchTextSwitch(program, child, match) || code[child._entryOp].n1 != read.n1) return false;
+        match.cost += count;
+        match.slots = (std::max)(match.slots, fun.frameCells + child._stackSlotCount);
+        return true;
+    }
+
+    bool TextCall(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun)
+    {
+        TextSelection match;
+        if (call.n1 >= caller.frameCells || !MatchSelection(program, fun, match) ||
+            caller.frameCells > SHRT_MAX - match.slots) return Invoke(call.op, pc);
+        extendedRemaining -= match.cost;
+        if (!ReserveInline(pc, match.slots)) return false;
+        const auto& read = program.code[match.first];
+        const Operand list = Slot(read.n1, false);
+        const Operand index = Slot(static_cast<short>(caller.frameCells + read.n2), true);
+        const Operand dst = Slot(call.n1, true);
+        const auto args = [&]() {
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, list.kind, list.value);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, index.kind, index.value);
+        };
+        sljit_jump* invalid[SVMOperation::MaxInlineBody / 3 + 1];
+        int used = 0;
+        const bool guarded = match.first != fun._entryOp;
+        auto* skip = guarded ? EmitEntryTest(program, match.test) : nullptr;
+        for (int i = match.first; i < match.tail; i += 3)
+        {
+            args();
+            const Operand key = Slot(program.code[i + 1].n3, false);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, key.kind, key.value);
+            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS3(W, P, W, P), SLJIT_IMM, SLJIT_FUNC_ADDR(MatchTextItem));
+            invalid[used++] = sljit_emit_cmp(c, SLJIT_SIG_LESS, SLJIT_R0, 0, SLJIT_IMM, 0);
+            auto* next = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+            const Operand result = Slot(program.code[i + 2].n1, false);
+            sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, result.kind, result.value);
+            if (!Jump(sljit_emit_jump(c, SLJIT_JUMP), pc + 1) || !BindHere(next)) return false;
+        }
+        if (guarded && !BindHere(skip)) return false;
+        if (match.table)
+        {
+            args();
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, reinterpret_cast<sljit_sw>(match.table));
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R3, 0, SLJIT_IMM, reinterpret_cast<sljit_sw>(match.cases));
+            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS4(W, P, W, P, P), SLJIT_IMM, SLJIT_FUNC_ADDR(TextSwitchSlot));
+            invalid[used++] = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, SHRT_MAX + 1);
+            sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, SLJIT_MEM2(SLJIT_S1, SLJIT_R0), 3);
+        }
+        else
+        {
+            const Operand result = Slot(program.code[match.tail].n1, false);
+            sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, result.kind, result.value);
+        }
+        // 읽기 실패 전까지 결과 슬롯과 인자 창을 건드리지 않아 원래 JIT 호출로 오류를 처리할 수 있다.
+        auto* done = sljit_emit_jump(c, SLJIT_JUMP);
+        for (int i = 0; i < used; ++i) if (!BindHere(invalid[i])) return false;
+        return Invoke(call.op, pc) && BindHere(done);
+    }
+
     bool ExtendedCall(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
         SVMOperation (&body)[SVMOperation::MaxInlineBody])
     {
         const int count = fun._endOp - fun._entryOp;
-        if (count <= 0 || count > extendedRemaining || count > SVMOperation::MaxInlineBody)
-            return Invoke(call.op, pc);
+        if (count <= 0 || extendedRemaining <= 0) return Invoke(call.op, pc);
+        if (count > extendedRemaining || count > SVMOperation::MaxInlineBody)
+            return PartialCall(program, call, pc, fun, body);
+        if (!fun.ownedCells.empty()) return TextCall(program, call, pc, fun);
         if (!fun._calls.empty())
         {
             // 순수 수학 호출의 결과를 그대로 반환하는 짧은 함수다.
@@ -541,20 +754,20 @@ class Emitter
                 call.n1 >= caller.frameCells || caller.frameCells > SHRT_MAX - fun._stackSlotCount ||
                 ret.op != NOP_RETURN_L || !(ret.n3 & RETURN_PAYLOAD_FRAME) ||
                 !MatchMath(program, fun, fun._entryOp, math) || math.next != fun._endOp - 1 ||
-                program.code[math.next - 1].n3 != ret.n1) return Invoke(call.op, pc);
+                program.code[math.next - 1].n3 != ret.n1) return PartialCall(program, call, pc, fun, body);
             extendedRemaining -= count;
             return ReserveInline(pc, fun._stackSlotCount) && EmitMath(math, caller.frameCells, Slot(call.n1, true));
         }
 
         int index;
         if (!program.PrepareInlineBody(caller.frameCells, call, body, true, &index) || index < 0)
-            return Invoke(call.op, pc);
+            return PartialCall(program, call, pc, fun, body);
         const auto& nested = body[index];
         const auto& child = program.functions[nested.n23];
         const int cost = count + (child._endOp - child._entryOp);
         SVMOperation inner[SVMOperation::MaxInlineBody];
         if (cost > extendedRemaining || !program.PrepareInlineBody(caller.frameCells + fun.frameCells,
-            nested, inner, true)) return Invoke(call.op, pc);
+            nested, inner, true)) return PartialCall(program, call, pc, fun, body);
         extendedRemaining -= cost;
         const int slots = (std::max)(fun._stackSlotCount, fun.frameCells + child._stackSlotCount);
         return InlineLeaf(program, call, pc, fun, body, inner, slots);

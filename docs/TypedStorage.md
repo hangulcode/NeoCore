@@ -393,8 +393,12 @@ the corresponding operand flag bit is part of the field number.
 With budget left, the JIT may also inline one nested scalar call or a
 wrapper around a supported math built-in. The inner frame starts at the
 outer function's outgoing window. Both call positions are available when
-a guard restores the frames. See [JIT execution](Jit.md) for size limits,
-math signatures and guard recovery.
+a guard restores the frames. A short early return may share the outgoing
+window when its first condition leaves the arguments unchanged. String
+selection has a separate check for one owned temporary. It borrows the
+list element only during comparison and leaves the temporary uninitialized
+outside the live frame. See [JIT execution](Jit.md) for size limits, math
+signatures and guard recovery.
 
 ## Execution stack growth
 

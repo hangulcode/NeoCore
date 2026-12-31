@@ -78,8 +78,8 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   additional bodies in a fixed local array and leaves the shared image intact.
   A leaf can take multiple arguments, branch forward, return a local value,
   constant or current global value, and read scalar arrays, lists and numeric
-  or boolean fields of list rows. Row writes, captures, owned slots and
-  backward branches keep their call frames. Generated code checks
+  or boolean fields of list rows. The scalar path excludes row writes,
+  captures, owned slots and backward branches. Generated code checks
   the reserved space in the caller's outgoing window and grows the
   stack on demand. A successful return copies only the result to the caller.
   A failing guard restores the original call frame and instruction position
@@ -93,6 +93,23 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   the nested frame would require stack growth, the worker enters the outer
   function in compiled code and lets the actual branch determine whether to
   grow the stack. A guard in the inner body restores both frame locations.
+- A function can also start with a numeric or boolean test that skips a
+  short return path. The test reads only arguments, constants or globals.
+  The JIT can inline this path even when the rest of the function contains
+  a loop. The test and return path count against the same size limits.
+  The opposite branch enters the original JIT function with the evaluated
+  arguments intact. Guard failures inside the return path restore its
+  frame and resume error handling at the failing instruction.
+- A separate path recognizes a global string list read by argument index
+  followed by a switch or a chain of literal equality tests. A leading
+  condition may skip the chain. Each choice must immediately return a
+  scalar constant or global. The default may call a matching switch on
+  the same element. The only owned slot in each body must be the string
+  temporary consumed by the tests. Generated code borrows the element
+  during each lookup, compares string contents and uses the program's
+  switch table. No list or string pointer survives the lookup. A missing
+  list or invalid index takes the ordinary JIT call before any result is
+  written, preserving the original error and stack trace.
 - Scalar math calls with one or two floating-point arguments can use a
   direct native call. The compiler checks the registered body and the call
   plan. It accepts a single copy, floating literal or floating arithmetic

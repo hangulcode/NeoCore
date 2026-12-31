@@ -2358,20 +2358,23 @@ static bool CanGroupDot3(const SVMOperation* p, int remaining)
 // 인자 평가가 끝난 호출 창을 그대로 쓴다. 원본과 복사본의 명령 수가 같아 앞쪽으로
 // 진행하는 분기의 상대 거리는 바뀌지 않는다. 중단·재진입·참조 정리가 필요한 명령은 제외한다.
 bool CNeoVMProgram::PrepareInlineBody(int base, const SVMOperation& call,
-    SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit, int* nested) const
+    SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit, int* nested, int prefix) const
 {
     const auto& fun = functions[call.n23];
-    const int count = fun._endOp - fun._entryOp;
+    const int length = fun._endOp - fun._entryOp;
+    // 첫 조건은 JIT가 별도로 확인한다. 선택한 구간 안의 분기는 모두 그 안에서 끝나야 한다.
+    if (prefix && (!jit || nested || prefix < 2 || prefix >= length)) return false;
+    const int count = prefix ? prefix : length;
     if (count < 1 || count > (jit ? SVMOperation::MaxInlineBody : SVMOperation::MaxSharedInlineBody)) return false;
     if (nested) *nested = -1;
-    const auto last = code[fun._endOp - 1].op;
+    const auto last = code[fun._entryOp + count - 1].op;
     if (call.n1 >= base ||
         fun.resultPolicy != StoragePolicy::Payload || !fun._captures.empty() ||
-        !fun.ownedCells.empty() || !fun._calls.empty() || fun.frameCells != fun._localAddCount ||
-        (!nested && fun._stackSlotCount != fun.frameCells) || base > SHRT_MAX - fun._stackSlotCount ||
+        !fun.ownedCells.empty() || (!prefix && !fun._calls.empty()) || fun.frameCells != fun._localAddCount ||
+        (!nested && !prefix && fun._stackSlotCount != fun.frameCells) || base > SHRT_MAX - fun._stackSlotCount ||
         (last != NOP_RETURN_L && !(jit && last == NOP_RETURN))) return false;
 
-    for (int i = 0; i < count; ++i)
+    for (int i = prefix ? 1 : 0; i < count; ++i)
     {
         SVMOperation& op = body[i];
         op = code[fun._entryOp + i];

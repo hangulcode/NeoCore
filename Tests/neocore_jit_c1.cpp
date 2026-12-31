@@ -299,6 +299,115 @@ void CheckInlineLimits()
         p->GetJitStats().directCalls == calls + 2, "reserve shared sites before extending to 63 instructions");
 }
 
+void CheckEarlyReturnsAndText()
+{
+    Error err;
+    auto p = Program::Compile(R"nc(
+        list<string> keys=["red","blue","other","green"];
+        int fallback=23;
+        int writes=0;
+        int SideEffect(int k) { writes+=1; return k; }
+        int Id(int mode,int k) {
+            if(mode==0) return k>=1 && k<=fallback ? k-1 : -1;
+            for(int j in 0,7) if(j==k) return j+10;
+            return -1;
+        }
+        export int Index(int mode,int k) { return Id(mode,k); }
+        export int Once(int mode,int k) {
+            writes=0;
+            int result=Id(mode,SideEffect(k));
+            return writes*100+result;
+        }
+        int Quotient(int mode,int k) {
+            if(mode==0) { k-=1; return 60/k; }
+            for(int j in 0,k) if(j==2) return 20;
+            return 0;
+        }
+        export int Checked(int mode,int k) { return Quotient(mode,k); }
+        int Select(int k) {
+            switch(keys[k]) {
+                case "red": return 11;
+                case "blue": return -2;
+                case "green": return fallback;
+            }
+            return 42;
+        }
+        int SelectWithMode(int mode,int k) {
+            if(mode==4) {
+                if(keys[k]=="green") return 3;
+                if(keys[k]=="violet") return 5;
+            }
+            return Select(k);
+        }
+        int Pair(int k) {
+            if(keys[k]=="red") return 20;
+            if(keys[k]=="blue") return 21;
+            return fallback;
+        }
+        export int Pick(int mode,int k) { return SelectWithMode(mode,k); }
+        export int Lookup(int k) { return Select(k); }
+        export int Value(int k) { return Pair(k); }
+        export int Loop(int mode,int k) {
+            int sum=0;
+            for(int j in 0,8) sum+=SelectWithMode(mode,k)+j*2;
+            return sum;
+        }
+        export int Replace(string key,int n) { keys[0]=key; fallback=n; return fallback; }
+        int Change(int k) { if(keys[k]=="red") { writes+=1; return 7; } return -1; }
+        export int Changed(int k) { writes=0; int v=Change(k); return v+writes; }
+    )nc", err);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(p && p->Run(on).ok(), "entry and text setup " + err.message);
+    const auto i = Scalar::Int;
+    const auto start = p->GetJitStats();
+    for (int k : {-1,0,1,7,23,24}) Compare(*p, "Index", {i(0),i(k)});
+    Compare(*p, "Checked", {i(0),i(4)});
+    for (int k = 0; k < 4; ++k)
+    {
+        Compare(*p, "Lookup", {i(k)});
+        Compare(*p, "Value", {i(k)});
+        for (int mode : {0,4}) Compare(*p, "Pick", {i(mode),i(k)});
+    }
+    for (int j = 0; j < 20; ++j) Compare(*p, "Loop", {i((j & 1)*4),i(j%4)});
+    Check(p->GetJitStats().optimizedFunctions > start.optimizedFunctions, "promoted text selection");
+    Check(p->GetJitStats().directCalls == start.directCalls, "early returns and text paths are inline");
+    Compare(*p, "Index", {i(1),i(3)});
+    Compare(*p, "Index", {i(1),i(8)});
+    Compare(*p, "Changed", {i(0)});
+    Check(p->GetJitStats().directCalls == start.directCalls+3, "ordinary loop and mutating text calls");
+    for (int mode : {0,1})
+    {
+        const auto once = p->Call("Once", {i(mode),i(3)}, on);
+        Check(once.ok() && once.value.asInt() == (mode ? 113 : 102), "evaluate call arguments once");
+    }
+    for (const auto* key : {"violet", "green", "blue", "", "red"})
+    {
+        Check(p->Call("Replace", {Scalar::String(key),i(88)}, on).ok(), "replace list item");
+        Compare(*p, "Lookup", {i(0)});
+        Compare(*p, "Value", {i(0)});
+        for (int mode : {0,4}) Compare(*p, "Loop", {i(mode),i(0)});
+    }
+    // 범위 오류가 나는 읽기는 원래 호출로 진입한다. 인라인한 나눗셈은 실패 지점에서 프레임을 복원한다.
+    const auto failure = [&](const char* fn, Args args, size_t frames) {
+        const auto slow = p->Call(fn, args);
+        const auto fast = p->Call(fn, args, on);
+        Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
+            slow.error.stackTrace.size() == frames && fast.error.stackTrace.size() == frames, fn);
+        for (size_t j = 0; j < frames; ++j)
+        {
+            const auto& a = slow.error.stackTrace[j];
+            const auto& b = fast.error.stackTrace[j];
+            Check(a.functionId == b.functionId && a.instruction == b.instruction, "early return error location");
+        }
+    };
+    failure("Checked", {i(0),i(1)}, 2);
+    failure("Lookup", {i(-1)}, 2);
+    failure("Pick", {i(4),i(4)}, 2);
+    failure("Pick", {i(0),i(4)}, 3);
+    Compare(*p, "Pick", {i(0),i(0)});
+}
+
 void CheckNestedMath()
 {
     Error err;
@@ -391,6 +500,7 @@ void Run()
 {
     CheckInlineLimits();
     CheckNestedMath();
+    CheckEarlyReturnsAndText();
     Error err;
     std::vector<std::uint8_t> image;
     if (!Program::CompileImage(source, image, err)) throw std::runtime_error(err.message);
