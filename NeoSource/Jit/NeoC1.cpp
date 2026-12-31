@@ -89,7 +89,7 @@ class Emitter
     // 인라인 분기와 반환은 바깥 함수의 재개 주소표에 노출하지 않는다.
     struct InlineSite
     {
-        int pc;
+        sljit_sw pc;
         int entry;
         int count;
         int used = 0;
@@ -405,17 +405,19 @@ class Emitter
     }
 
     int inlineRemaining = SVMOperation::MaxInlineOffset;
+    int extendedRemaining = 0;
 
     // 호출 창으로 재배치한 본문을 번역한다. 분기는 모두 앞으로만 진행한다.
     bool InlineLeaf(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
-        const SVMOperation* body)
+        const SVMOperation* body, const SVMOperation* child = nullptr, int slots = 0)
     {
+        InlineSite* parent = site;
         InlineSite leaf;
-        leaf.pc = pc;
+        leaf.pc = parent ? parent->pc | (sljit_sw(pc) << 32) : pc;
         leaf.entry = fun._entryOp;
         leaf.count = fun._endOp - fun._entryOp;
-        if (site || leaf.count <= 0 || leaf.count > SVMOperation::MaxInlineBody ||
-            !ReserveInline(pc, fun._stackSlotCount)) return false;
+        if (leaf.count <= 0 || leaf.count > SVMOperation::MaxInlineBody ||
+            (!parent && !ReserveInline(pc, slots ? slots : fun._stackSlotCount))) return false;
         const Operand dst = Slot(call.n1, true);
         site = &leaf;
         for (int i = 0; i <= leaf.count; ++i)
@@ -427,6 +429,13 @@ class Emitter
                 if (!BindHere(leaf.edges[j].first)) return false;
             }
             if (i == leaf.count) break;
+            if (body[i].op == NOP_CALL_L)
+            {
+                Flush();
+                if (!child || parent || !InlineLeaf(program, body[i], leaf.entry + i,
+                    program.functions[body[i].n23], child)) return false;
+                continue;
+            }
             if (body[i].op != NOP_RETURN_L && body[i].op != NOP_RETURN)
             {
                 if (!Instruction(program, body[i], leaf.entry + i)) return false;
@@ -441,8 +450,114 @@ class Emitter
             live = 0;
             if (i + 1 < leaf.count && !Jump(sljit_emit_jump(c, SLJIT_JUMP), fun._endOp)) return false;
         }
-        site = nullptr;
+        site = parent;
         return true;
+    }
+
+    struct MathCall
+    {
+        CNeoVM::ScalarMath target;
+        SVMOperation args[2];
+        int count;
+        int next;
+    };
+
+    // 인자 하나당 한 명령만 소비한다. 이전 인자의 임시 슬롯이나 호출 창을 읽으면 원래 경로를 쓴다.
+    bool MatchMath(const CNeoVMProgram& program, const SFunctionTable& fun, int pc, MathCall& math)
+    {
+        const auto& prepare = program.code[pc];
+        if (prepare.op != NOP_PREPARE_CALL || prepare.TableIndex() >= fun._calls.size()) return false;
+        const auto& plan = fun._calls[prepare.TableIndex()];
+        if (plan.types.size() < 2 || plan.types.size() > 3) return false;
+        math.count = static_cast<int>(plan.types.size()) - 1;
+        if (fun._endOp - pc < math.count + 3) return false;
+        math.next = pc + math.count + 2;
+        const auto& call = program.code[math.next - 1];
+        if (call.Code() != OP_NATIVECALL_LINKED || call.n2 != math.count ||
+            (call.argFlag & NEOS_OP_CALL_NORESULT) || !(call.argFlag & NEOS_ARG_N3_LOCAL) ||
+            call.n3 >= fun.frameCells || !CNeoVM::ResolveScalarMath(call.n1, plan, math.target)) return false;
+        for (int i = 0; i < math.count; ++i)
+        {
+            auto& arg = math.args[i];
+            arg = program.code[pc + 1 + i];
+            if (IsRuntimeOpcode(arg.op) && !NormalizeRuntimeOp(arg)) return false;
+            if (!(arg.argFlag & NEOS_ARG_N1_LOCAL) || arg.n1 != fun.frameCells + 1 + i) return false;
+            if (arg.op == NOP_MOV && (arg.argFlag & NEOS_OP_SUB_MASK) == MOV_SUB_IMMEDIATE_FLOAT) continue;
+            if ((arg.argFlag & NEOS_ARG_N2_LOCAL) && arg.n2 >= fun.frameCells) return false;
+            if (arg.op == NOP_MOV && (arg.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(StoragePolicy::Payload))
+                continue;
+            if (arg.op != NOP_F64_ARITH || IsArithmeticUpdate(arg) ||
+                ((arg.argFlag & NEOS_ARG_N3_LOCAL) && arg.n3 >= fun.frameCells)) return false;
+        }
+        return true;
+    }
+
+    // 원래 수학 구현에 실수 레지스터로 전달한다. 입력과 결과가 같은 슬롯이어도 쓰기는 마지막에 한다.
+    bool EmitMath(const MathCall& math, int base, Operand dst)
+    {
+        Flush();
+        for (int i = 0; i < math.count; ++i)
+        {
+            const auto& op = math.args[i];
+            const Operand reg{SLJIT_FR0 + i, 0};
+            const unsigned sub = op.argFlag & NEOS_OP_SUB_MASK;
+            if (op.op == NOP_MOV && sub == MOV_SUB_IMMEDIATE_FLOAT)
+            {
+                float small;
+                std::memcpy(&small, &op.n23, sizeof(small));
+                sljit_emit_fset64(c, reg.kind, small);
+                continue;
+            }
+            const Operand a = (op.argFlag & NEOS_ARG_N2_LOCAL) ?
+                Slot(static_cast<short>(base + op.n2), true) : Slot(op.n2, false);
+            if (op.op == NOP_MOV)
+                sljit_emit_fop1(c, SLJIT_MOV_F64, reg.kind, 0, a.kind, a.value);
+            else
+            {
+                const Operand b = (op.argFlag & NEOS_ARG_N3_LOCAL) ?
+                    Slot(static_cast<short>(base + op.n3), true) : Slot(op.n3, false);
+                if (!Floating(static_cast<ArithmeticOp>(sub), reg, a, b)) return false;
+            }
+        }
+        if (math.count == 1)
+            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS1(F64, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(math.target.unary));
+        else
+            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS2(F64, F64, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(math.target.binary));
+        return sljit_emit_fop1(c, SLJIT_MOV_F64, dst.kind, dst.value, SLJIT_FR0, 0) == SLJIT_SUCCESS;
+    }
+
+    bool ExtendedCall(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
+        SVMOperation (&body)[SVMOperation::MaxInlineBody])
+    {
+        const int count = fun._endOp - fun._entryOp;
+        if (count <= 0 || count > extendedRemaining || count > SVMOperation::MaxInlineBody)
+            return Invoke(call.op, pc);
+        if (!fun._calls.empty())
+        {
+            // 순수 수학 호출의 결과를 그대로 반환하는 짧은 함수다.
+            MathCall math;
+            const auto& ret = program.code[fun._endOp - 1];
+            if (fun.resultPolicy != StoragePolicy::Payload || !fun._captures.empty() || !fun.ownedCells.empty() ||
+                call.n1 >= caller.frameCells || caller.frameCells > SHRT_MAX - fun._stackSlotCount ||
+                ret.op != NOP_RETURN_L || !(ret.n3 & RETURN_PAYLOAD_FRAME) ||
+                !MatchMath(program, fun, fun._entryOp, math) || math.next != fun._endOp - 1 ||
+                program.code[math.next - 1].n3 != ret.n1) return Invoke(call.op, pc);
+            extendedRemaining -= count;
+            return ReserveInline(pc, fun._stackSlotCount) && EmitMath(math, caller.frameCells, Slot(call.n1, true));
+        }
+
+        int index;
+        if (!program.PrepareInlineBody(caller.frameCells, call, body, true, &index) || index < 0)
+            return Invoke(call.op, pc);
+        const auto& nested = body[index];
+        const auto& child = program.functions[nested.n23];
+        const int cost = count + (child._endOp - child._entryOp);
+        SVMOperation inner[SVMOperation::MaxInlineBody];
+        if (cost > extendedRemaining || !program.PrepareInlineBody(caller.frameCells + fun.frameCells,
+            nested, inner, true)) return Invoke(call.op, pc);
+        extendedRemaining -= cost;
+        const int slots = (std::max)(fun._stackSlotCount, fun.frameCells + child._stackSlotCount);
+        return InlineLeaf(program, call, pc, fun, body, inner, slots);
     }
 
     bool ScriptCall(const CNeoVMProgram& program, const SVMOperation& call, int pc)
@@ -457,10 +572,12 @@ class Emitter
             // 추가 후보는 컴파일할 때만 검사한다. 공유 프로그램과 인터프리터의 호출 위치는 바뀌지 않는다.
             const int count = fun._endOp - fun._entryOp;
             SVMOperation body[SVMOperation::MaxInlineBody];
-            if (count > inlineRemaining || !program.PrepareInlineBody(caller, call, body, true))
-                return Invoke(call.op, pc);
-            inlineRemaining -= count;
-            return InlineLeaf(program, call, pc, fun, body);
+            if (count <= inlineRemaining && program.PrepareInlineBody(caller.frameCells, call, body, true))
+            {
+                inlineRemaining -= count;
+                return InlineLeaf(program, call, pc, fun, body);
+            }
+            return ExtendedCall(program, call, pc, fun, body);
         };
         // 인자 하나와 상수만 쓰는 두 명령은 임시 슬롯을 거치지 않고 결과를 바로 쓴다.
         if (!caller._calls.empty() || fun._argsCount != 1 || !fun._captures.empty() ||
@@ -661,6 +778,14 @@ class Emitter
         case NOP_ARRAY_I64_STORE:
         case NOP_ARRAY_F64_STORE:
             return Array(op.op, d, a, b, pc);
+        case NOP_PREPARE_CALL:
+        {
+            MathCall math;
+            if (!MatchMath(program, caller, pc, math)) return Invoke(op.op, pc);
+            // 중간 위치에서 재개할 때 쓸 원본 레이블과 처리기는 유지한다.
+            const auto& call = program.code[math.next - 1];
+            return EmitMath(math, 0, Slot(call.n3, true)) && Jump(sljit_emit_jump(c, SLJIT_JUMP), math.next);
+        }
         default: return Invoke(op.op, pc);
         }
     }
@@ -697,12 +822,22 @@ public:
         if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, P, P), 5 | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)),
             4, sites * 2 * sizeof(sljit_sw))) return false;
         ClearMapCache();
+        extendedRemaining = inlineRemaining;
         std::vector<bool> join(labels.size());
         bool hasSwitch = false;
         eNOperation previous = NOP_NONE;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i)
         {
             auto op = program.code[start + i];
+            // 기존 단일 함수 인라인을 밀어내지 않도록 중첩 호출과 수학 호출의 예산을 따로 계산한다.
+            if (op.op == NOP_CALL_L && !op.InlineOffset() && extendedRemaining > 0)
+            {
+                const auto& fun = program.functions[op.n23];
+                const int count = fun._endOp - fun._entryOp;
+                SVMOperation body[SVMOperation::MaxInlineBody];
+                if (count <= extendedRemaining && program.PrepareInlineBody(caller.frameCells, op, body, true))
+                    extendedRemaining -= count;
+            }
             if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return false;
             const bool arithmetic = op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH;
             if (arithmetic && previous == op.op) canOptimize = true;

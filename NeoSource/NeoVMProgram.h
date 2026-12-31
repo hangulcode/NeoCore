@@ -398,8 +398,8 @@ public:
 	int							localOpCount = 0;  // 지역 전용 명령과 묶음 등으로 치환한 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SVMOperation> inlineCode; // 빠른 인터프리터와 JIT가 공유한다. 원본 명령 위치는 변하지 않는다.
-    bool PrepareInlineBody(const SFunctionTable& caller, const SVMOperation& call,
-        SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit) const;
+    bool PrepareInlineBody(int base, const SVMOperation& call,
+        SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit, int* nested = nullptr) const;
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;
     // 고정 구조체 필드의 원래 피연산자 및 저장 계약이다.

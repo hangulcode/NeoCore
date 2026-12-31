@@ -78,8 +78,8 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   additional bodies in a fixed local array and leaves the shared image intact.
   A leaf can take multiple arguments, branch forward, return a local value,
   constant or current global value, and read scalar arrays, lists and numeric
-  or boolean fields of list rows. Row writes, nested calls, captures, owned
-  slots and backward branches keep their call frames. Generated code checks
+  or boolean fields of list rows. Row writes, captures, owned slots and
+  backward branches keep their call frames. Generated code checks
   the reserved space in the caller's outgoing window and grows the
   stack on demand. A successful return copies only the result to the caller.
   A failing guard restores the original call frame and instruction position
@@ -87,6 +87,21 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   list read uses the same frame restoration and resumes compiled execution
   after the read. Specialized paths handle a single integer operation and
   the argument-returning base case of direct recursion.
+- After reserving the scalar leaves, the JIT may inline a function containing
+  one direct call to another eligible leaf. Both bodies count against the same
+  caller budget and each body must fit the 20-instruction limit. If only
+  the nested frame would require stack growth, the worker enters the outer
+  function in compiled code and lets the actual branch determine whether to
+  grow the stack. A guard in the inner body restores both frame locations.
+- Scalar math calls with one or two floating-point arguments can use a
+  direct native call. The compiler checks the registered body and the call
+  plan. It accepts a single copy, floating literal or floating arithmetic
+  instruction per argument, with inputs outside the outgoing window.
+  Eligible operations are `abs`, `ceil`, `floor`, `sin`, `cos`, `sqrt`, `Clamp01`,
+  `SmoothStep01`, `hypot`, `atan2`, `fmod`, `Min` and `Max`. The JIT uses the same
+  scalar implementations as the built-ins. A short wrapper returning the
+  result can also be inlined. Original argument and call instructions remain
+  available for resuming a partially prepared call.
 - Continuations use the worker's saved function and instruction position.
   Each baseline instruction has a native address. Transfers such as a
   coroutine switch, a function-value call, or a resumed sleep can enter that

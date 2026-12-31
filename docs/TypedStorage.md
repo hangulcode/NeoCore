@@ -390,7 +390,11 @@ for the same expansions before selecting additional leaves during code
 generation. The JIT can also return constants or globals and read numeric
 and boolean row fields. The row index is always a local slot, even when
 the corresponding operand flag bit is part of the field number.
-See [JIT execution](Jit.md) for size limits and guard recovery.
+With budget left, the JIT may also inline one nested scalar call or a
+wrapper around a supported math built-in. The inner frame starts at the
+outer function's outgoing window. Both call positions are available when
+a guard restores the frames. See [JIT execution](Jit.md) for size limits,
+math signatures and guard recovery.
 
 ## Execution stack growth
 

@@ -66,11 +66,12 @@ bool JitVM::Run()
             // 검사에서 보류한 쓰기는 없다. 해당 명령의 오류 처리기만 호출한다.
             // 인라인 슬롯에는 실패 직전까지의 값이 남아 있다. 이전 명령을 반복하지 않는다.
             const auto site = inlineCall;
-            if (site)
+            inlineCall = 0;
+            for (auto path = site; path; path >>= 32)
             {
-                inlineCall = 0;
-                const auto& call = w._pCodeBegin[site];
-                w.SetOpIndex(static_cast<int>(site) + 1);
+                const int pc = static_cast<int>(static_cast<std::uint32_t>(path));
+                const auto& call = w._pCodeBegin[pc];
+                w.SetOpIndex(pc + 1);
                 w.PushScriptFrame<false>(call.n23, w.Functions()[call.n23], w._iSP_Vars + call.n1, false);
             }
             auto op = w._pCodeBegin[status];

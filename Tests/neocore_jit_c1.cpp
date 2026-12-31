@@ -299,9 +299,98 @@ void CheckInlineLimits()
         p->GetJitStats().directCalls == calls + 2, "reserve shared sites before extending to 63 instructions");
 }
 
+void CheckNestedMath()
+{
+    Error err;
+    auto p = Program::Compile(R"nc(
+        import math;
+        struct Cell { float amount; };
+        list<Cell> rows=[Cell(6.0),Cell(8.0)];
+        float scale=2.0;
+        float Value(float n) { float d=scale<=0.0 ? 1.0 : scale; return n/d+1.0; }
+        float Radius(int k) { if(k<0) return 0.25; return Value(rows[k].amount); }
+        float Distance(float x,float y,float r,float s) { return math.hypot(r-x,s-y); }
+        float Root(float x) { return math.sqrt(x); }
+        export float Geometry(int k,float x) {
+            float t=x*x+1.0;
+            return Radius(k)+Distance(x,2.0,4.0,6.0)+Root(t);
+        }
+        export float Length(float a,float b) { return Distance(0.0,0.0,a,b); }
+        export float Direct(float a,float b) { return math.hypot(a,b); }
+        export float Unary(float a) {
+            return math.sin(a)+math.cos(a)+math.abs(a)+math.floor(a)+math.ceil(a)
+                +math.Clamp01(a)+math.SmoothStep01(a);
+        }
+        export float Binary(float a,float b) {
+            return math.atan2(a,b)+math.Min(a,b)+math.Max(a,b)+math.fmod(a,b);
+        }
+        export float Literal(float a) { return math.hypot(a,2.0); }
+        export float Alias(float a,float b) { a=math.hypot(a,b); return a; }
+        float Three(float x) { return math.Clamp(x,-1.0,1.0); }
+        export float Ordinary(float x) { return Three(x); }
+        int Divide(int k) { k-=1; return 100/k; }
+        int Next(int k) { if(k<0) return -5; return Divide(k)+5; }
+        export int Nested(int k) { return Next(k); }
+        int Lookup(int k) { return int(rows[k].amount); }
+        int Offset(int k) { return Lookup(k+1)+1; }
+        export int Row(int k) { return Offset(k); }
+    )nc", err);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(p && p->Run(on).ok(), "nested math setup " + err.message);
+    const auto initial = p->GetJitStats();
+    const auto i = Scalar::Int;
+    const auto f = Scalar::Float;
+    for (int n = 0; n < 20; ++n) Compare(*p, "Geometry", {i(n % 3 - 1), f(n * 0.25)});
+    Check(p->GetJitStats().optimizedFunctions > initial.optimizedFunctions, "promoted nested math caller");
+    const double inf = std::numeric_limits<double>::infinity();
+    for (double x : {-0.0, 0.0, 0.25, -2.0, 1e-300, 1e308, -inf, inf, std::numeric_limits<double>::quiet_NaN()})
+    {
+        Compare(*p, "Unary", {f(x)});
+        Compare(*p, "Literal", {f(x)});
+        for (double y : {0.0, -0.5, x})
+            for (const auto* fn : {"Length", "Direct", "Binary", "Alias"}) Compare(*p, fn, {f(x), f(y)});
+    }
+    // 인터프리터가 이미 연 호출 창은 재개 위치 이후의 원래 명령으로 마친다.
+    for (int budget = 1; budget <= 3; ++budget)
+    {
+        ExecutionLimits limited;
+        limited.instructionBudget = budget;
+        auto result = p->Call("Direct", {f(3.0), f(4.0)}, limited);
+        Check(result.suspended(), "pause inside math arguments");
+        result = p->Resume(0.0, 0, true);
+        Check(result.ok() && result.value.asFloat() == 5.0, "resume inside math arguments");
+    }
+    Compare(*p, "Nested", {i(-1)});
+    Compare(*p, "Nested", {i(3)});
+    Compare(*p, "Row", {i(0)});
+    Check(p->GetJitStats().directCalls == initial.directCalls, "no separate nested or math wrapper entries");
+    Compare(*p, "Ordinary", {f(4.0)});
+    Check(p->GetJitStats().directCalls == initial.directCalls + 1, "unsupported math wrapper keeps its frame");
+    for (const auto* fn : {"Nested", "Row"})
+    {
+        const auto expected = p->Call(fn, {i(1)});
+        const auto before = p->GetJitStats();
+        const auto actual = p->Call(fn, {i(1)}, on);
+        const auto after = p->GetJitStats();
+        Check(!expected.ok() && !actual.ok() && expected.error.message == actual.error.message &&
+            actual.error.stackTrace.size() == 3 && expected.error.stackTrace.size() == 3, "nested error");
+        for (int j = 0; j < 3; ++j)
+        {
+            const auto& a = expected.error.stackTrace[j];
+            const auto& b = actual.error.stackTrace[j];
+            Check(a.functionId == b.functionId && a.instruction == b.instruction, "nested call location");
+        }
+        Check(after.guardFailures == before.guardFailures + 1 && after.directCalls == before.directCalls,
+            "nested guard without replay");
+        Compare(*p, "Row", {i(0)});
+    }
+}
+
 void Run()
 {
     CheckInlineLimits();
+    CheckNestedMath();
     Error err;
     std::vector<std::uint8_t> image;
     if (!Program::CompileImage(source, image, err)) throw std::runtime_error(err.message);

@@ -174,6 +174,17 @@ NeoScript::VarInfo* JitVM::ReserveInline(JitVM* ctx, std::intptr_t pc, std::intp
     try
     {
         w.SetOpIndex(static_cast<int>(pc) + 1);
+        // 중첩 호출이 실행되지 않을 수도 있다. 두 프레임을 합쳐야만 스택이 늘어나는 경우에는
+        // 바깥 함수부터 JIT로 진입해 실제 분기에 도달할 때 내부 프레임을 확보한다.
+        if (slots > w.m_iVarStackSize - w._iSP_VarsMax)
+        {
+            const auto& call = w._pCodeBegin[pc];
+            if (slots > w.Functions()[call.n23]._stackSlotCount)
+            {
+                w.handle_CALL_L<false>(call, false);
+                return nullptr;
+            }
+        }
         if (!w.ReserveCallSlots(static_cast<int>(slots))) return nullptr;
         w._activePlan = nullptr;
         ctx->RefreshFrame();

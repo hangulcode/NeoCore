@@ -2559,6 +2559,39 @@ static const MathLeaf g_sMathLeaf[] = {
 #undef NEOCORE_API
 };
 
+#ifdef NEOCORE_ENABLE_C1
+// 등록된 본체와 실제 호출 창을 함께 검사한다. 순수한 실수 연산만 생성 코드에서 직접 부른다.
+bool CNeoVM::ResolveScalarMath(int index, const CallStoragePlan& plan, ScalarMath& target)
+{
+	if (index < 0 || index >= ApiCount() || plan.keepMask || plan.zeroFirst != plan.zeroEnd) return false;
+	for (auto type : plan.types) if (type != VAR_FLOAT) return false;
+	const auto body = g_sApiBodies[index];
+	if (plan.types.size() == 2)
+	{
+		if (body == neo_libs::Math_abs) target.unary = neo_libs::AbsValue;
+		else if (body == neo_libs::Math_ceil) target.unary = ::ceil;
+		else if (body == neo_libs::Math_floor) target.unary = ::floor;
+		else if (body == neo_libs::Math_sin) target.unary = ::sin;
+		else if (body == neo_libs::Math_cos) target.unary = ::cos;
+		else if (body == neo_libs::Math_sqrt) target.unary = ::sqrt;
+		else if (body == neo_libs::Math_Clamp01) target.unary = neo_libs::MathClamp01Value;
+		else if (body == neo_libs::Math_SmoothStep01) target.unary = neo_libs::SmoothStep01Value;
+		else return false;
+	}
+	else if (plan.types.size() == 3)
+	{
+		if (body == neo_libs::Math_hypot) target.binary = neo_libs::HypotValue;
+		else if (body == neo_libs::Math_atan2) target.binary = ::atan2;
+		else if (body == neo_libs::Math_fmod) target.binary = neo_libs::FmodValue;
+		else if (body == neo_libs::Math_Min) target.binary = neo_libs::MinValue;
+		else if (body == neo_libs::Math_Max) target.binary = neo_libs::MaxValue;
+		else return false;
+	}
+	else return false;
+	return true;
+}
+#endif
+
 // 빌린 슬롯을 읽을 때는 등록된 인자 수와 호출 계획의 저장형이 모두 맞아야 한다.
 bool CNeoVM::CanBorrowMathArgs(int index, const CallStoragePlan& plan)
 {

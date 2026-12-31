@@ -2357,24 +2357,32 @@ static bool CanGroupDot3(const SVMOperation* p, int remaining)
 
 // 인자 평가가 끝난 호출 창을 그대로 쓴다. 원본과 복사본의 명령 수가 같아 앞쪽으로
 // 진행하는 분기의 상대 거리는 바뀌지 않는다. 중단·재진입·참조 정리가 필요한 명령은 제외한다.
-bool CNeoVMProgram::PrepareInlineBody(const SFunctionTable& caller, const SVMOperation& call,
-    SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit) const
+bool CNeoVMProgram::PrepareInlineBody(int base, const SVMOperation& call,
+    SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit, int* nested) const
 {
     const auto& fun = functions[call.n23];
     const int count = fun._endOp - fun._entryOp;
     if (count < 1 || count > (jit ? SVMOperation::MaxInlineBody : SVMOperation::MaxSharedInlineBody)) return false;
-    const int base = caller.frameCells;
+    if (nested) *nested = -1;
     const auto last = code[fun._endOp - 1].op;
     if (call.n1 >= base ||
         fun.resultPolicy != StoragePolicy::Payload || !fun._captures.empty() ||
         !fun.ownedCells.empty() || !fun._calls.empty() || fun.frameCells != fun._localAddCount ||
-        fun._stackSlotCount != fun.frameCells || base > SHRT_MAX - fun.frameCells ||
+        (!nested && fun._stackSlotCount != fun.frameCells) || base > SHRT_MAX - fun._stackSlotCount ||
         (last != NOP_RETURN_L && !(jit && last == NOP_RETURN))) return false;
 
     for (int i = 0; i < count; ++i)
     {
         SVMOperation& op = body[i];
         op = code[fun._entryOp + i];
+        // 중첩 호출은 한 곳만 허용한다. 내부 함수는 별도로 검증하고 원래 함수 번호를 유지한다.
+        if (jit && nested && op.op == NOP_CALL_L)
+        {
+            if (*nested >= 0 || op.n1 >= fun.frameCells) return false;
+            *nested = i;
+            op.n1 = static_cast<short>(base + op.n1);
+            continue;
+        }
         if (op.op == NOP_RETURN_L || (jit && op.op == NOP_RETURN))
         {
             if (!(op.n3 & RETURN_PAYLOAD_FRAME)) return false;
@@ -2452,7 +2460,7 @@ static bool ExpandScalarCall(CNeoVMProgram& program, const SFunctionTable& calle
     if (used + count > SVMOperation::MaxInlineOffset ||
         program.inlineCode.size() + count > program.code.size()) return false;
     SVMOperation body[SVMOperation::MaxInlineBody];
-    if (!program.PrepareInlineBody(caller, call, body, false)) return false;
+    if (!program.PrepareInlineBody(caller.frameCells, call, body, false)) return false;
     program.inlineCode.insert(program.inlineCode.end(), body, body + count);
     call.SetInlineOffset(static_cast<unsigned>(used) + 1);
     return true;
