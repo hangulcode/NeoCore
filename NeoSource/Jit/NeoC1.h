@@ -20,7 +20,8 @@ struct JitVM
 {
     NeoScript::VarInfo* frame = nullptr;
     std::intptr_t reserved = 0; // 현재 호출 창에서 이미 확보된 슬롯 수
-    std::uint64_t inlineCall = 0; // 하위 32비트는 바깥 호출, 상위 32비트는 중첩 호출 위치
+    static constexpr int MaxInlineDepth = 3;
+    int inlineCalls[MaxInlineDepth] = {}; // 검사 실패 시 바깥 호출부터 복원할 원본 명령 위치
     NeoScript::VarInfo* globals = nullptr;
     NeoScript::CNeoVMWorker* worker = nullptr;
     NeoScript::CNeoVMProgram* program = nullptr;

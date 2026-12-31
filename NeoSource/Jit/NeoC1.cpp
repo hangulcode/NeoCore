@@ -116,7 +116,9 @@ class Emitter
     // 인라인 분기와 반환은 바깥 함수의 재개 주소표에 노출하지 않는다.
     struct InlineSite
     {
-        sljit_sw pc;
+        const InlineSite* parent = nullptr;
+        int depth = 0;
+        int pc;
         int entry;
         int count;
         int used = 0;
@@ -149,8 +151,10 @@ class Emitter
 
     bool Exit(int pc)
     {
-        if (site)
-            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_S3), offsetof(JitVM, inlineCall), SLJIT_IMM, site->pc);
+        // 호출 위치는 검사 실패 경로에서만 기록한다. 각 위치의 32비트를 모두 보존한다.
+        for (const InlineSite* path = site; path; path = path->parent)
+            sljit_emit_op1(c, SLJIT_MOV32, SLJIT_MEM1(SLJIT_S3),
+                offsetof(JitVM, inlineCalls) + path->depth * sizeof(int), SLJIT_IMM, path->pc);
         return sljit_emit_return(c, SLJIT_MOV, SLJIT_IMM, pc) == SLJIT_SUCCESS;
     }
 
@@ -173,7 +177,7 @@ class Emitter
     View views[2];
     int viewCount = 0;
 
-    void SelectViews(const CNeoVMProgram& program)
+    void SelectLoopSites(const CNeoVMProgram& program)
     {
         View candidates[8];
         int used = 0, first = caller._endOp;
@@ -185,6 +189,9 @@ class Emitter
                 op.op == NOP_JMP_FALSE || op.op == NOP_JMP_NUM_COMPARE))
                 first = (std::min)(first, pc + 1 + op.n1);
             if (pc < first) continue;
+            if (op.op == NOP_CALL_L && !op.InlineOffset() && extendedRemaining >= 3)
+                ReserveLoopChain(program, op, pc);
+            if (!optimize && canOptimize) continue;
             const bool array = op.op == NOP_ARRAY_I64_GET || op.op == NOP_ARRAY_F64_GET || op.op == NOP_ARRAY_BOOL_GET;
             if (!array && op.op != NOP_LIST_NUMBER_LOAD && op.op != NOP_LIST_BOOL_LOAD &&
                 op.op != NOP_LIST_I64_LOAD_ADD && op.op != NOP_LIST_F64_LOAD_ADD) continue;
@@ -203,7 +210,7 @@ class Emitter
                     if (cell.offset == op.n2 && cell.policy == policy) { found = true; break; }
                 if (!found) continue;
                 canOptimize = true;
-                if (!optimize) return;
+                if (!optimize) continue;
                 candidates[i].slot = slot;
                 candidates[i].array = array;
                 ++used;
@@ -560,20 +567,25 @@ class Emitter
     int inlineRemaining = SVMOperation::MaxInlineOffset;
     int extendedRemaining = 0;
 
+    using InlineBody = SVMOperation[SVMOperation::MaxInlineBody];
+
     // 호출 창으로 재배치한 본문을 번역한다. 분기는 모두 앞으로만 진행한다.
     bool InlineLeaf(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
-        const SVMOperation* body, const SVMOperation* child = nullptr, int slots = 0, int prefix = 0)
+        const SVMOperation* body, const InlineBody* children = nullptr, int slots = 0,
+        int prefix = 0, int tests = 0)
     {
         InlineSite* parent = site;
         InlineSite leaf;
-        leaf.pc = parent ? parent->pc | (sljit_sw(pc) << 32) : pc;
+        leaf.parent = parent;
+        leaf.depth = parent ? parent->depth + 1 : 0;
+        leaf.pc = pc;
         leaf.entry = fun._entryOp;
         leaf.count = prefix ? prefix : fun._endOp - fun._entryOp;
         if (leaf.count <= 0 || leaf.count > SVMOperation::MaxInlineBody ||
             (!parent && !ReserveInline(pc, slots ? slots : fun._stackSlotCount))) return false;
         const Operand dst = Slot(call.n1, true);
         site = &leaf;
-        for (int i = prefix ? 1 : 0; i <= leaf.count; ++i)
+        for (int i = tests; i <= leaf.count; ++i)
         {
             for (int j = 0; j < leaf.used; ++j)
             {
@@ -585,8 +597,9 @@ class Emitter
             if (body[i].op == NOP_CALL_L)
             {
                 Flush();
-                if (!child || parent || !InlineLeaf(program, body[i], leaf.entry + i,
-                    program.functions[body[i].n23], child)) return false;
+                if (!children || leaf.depth + 1 >= JitVM::MaxInlineDepth ||
+                    !InlineLeaf(program, body[i], leaf.entry + i, program.functions[body[i].n23],
+                        *children, children + 1)) return false;
                 continue;
             }
             if (body[i].op != NOP_RETURN_L && body[i].op != NOP_RETURN)
@@ -711,16 +724,33 @@ class Emitter
     bool PartialCall(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
         SVMOperation (&body)[SVMOperation::MaxInlineBody])
     {
-        auto test = program.code[fun._entryOp];
-        const int count = 1 + test.n1;
-        if (count < 2 || count > extendedRemaining || !EntryTest(fun, test) ||
-            !program.PrepareInlineBody(caller.frameCells, call, body, true, nullptr, count))
+        const int count = 1 + program.code[fun._entryOp].n1;
+        if (count < 2 || count >= fun._endOp - fun._entryOp ||
+            count > extendedRemaining || count > SVMOperation::MaxInlineBody) return Invoke(call.op, pc);
+
+        // 실패 지점이 같은 연속 조건만 묶는다. 어느 조건에서 빠져도 인자는 그대로다.
+        constexpr int maxTests = 3;
+        int tests = 0;
+        while (tests < maxTests && tests + 1 < count)
+        {
+            auto test = program.code[fun._entryOp + tests];
+            if (tests + 1 + test.n1 != count || !EntryTest(fun, test)) break;
+            body[tests++] = test;
+        }
+        if (!tests || !program.PrepareInlineBody(caller.frameCells, call, body, true, nullptr, count, tests))
             return Invoke(call.op, pc);
         extendedRemaining -= count;
-        auto* miss = EmitEntryTest(program, test);
-        if (!miss || !InlineLeaf(program, call, pc, fun, body, nullptr, 0, count)) return false;
+        sljit_jump* miss[maxTests];
+        for (int i = 0; i < tests; ++i)
+        {
+            miss[i] = EmitEntryTest(program, body[i]);
+            if (!miss[i]) return false;
+        }
+        if (!InlineLeaf(program, call, pc, fun, body, nullptr, 0, count, tests)) return false;
         auto* done = sljit_emit_jump(c, SLJIT_JUMP);
-        return BindHere(miss) && Invoke(call.op, pc) && BindHere(done);
+        for (int i = 0; i < tests; ++i)
+            if (!BindHere(miss[i])) return false;
+        return Invoke(call.op, pc) && BindHere(done);
     }
 
     // 문자열 임시 슬롯은 한 개만 허용한다. 모든 경로에서 즉시 비교한 뒤 버려야 한다.
@@ -865,9 +895,62 @@ class Emitter
         return Invoke(call.op, pc) && BindHere(done);
     }
 
+    struct InlineChain
+    {
+        InlineBody children[JitVM::MaxInlineDepth - 1];
+        int slots = 0;
+    };
+
+    // 한 단계에 호출 한 개만 허용한다. 각 호출 창은 바로 위 함수의 지역 슬롯 뒤에서 시작한다.
+    int PrepareChain(const CNeoVMProgram& program, const SVMOperation& call, InlineBody& body,
+        InlineChain& chain, int budget) const
+    {
+        int base = caller.frameCells;
+        int cost = 0;
+        const SVMOperation* next = &call;
+        for (int depth = 0; depth < JitVM::MaxInlineDepth; ++depth)
+        {
+            const auto& fun = program.functions[next->n23];
+            const int length = fun._endOp - fun._entryOp;
+            if (length <= 0 || length > budget - cost) return 0;
+            InlineBody* current = depth ? &chain.children[depth - 1] : &body;
+            int index = -1;
+            if (!program.PrepareInlineBody(base, *next, *current, true,
+                depth + 1 < JitVM::MaxInlineDepth ? &index : nullptr)) return 0;
+            cost += length;
+            chain.slots = (std::max)(chain.slots, base - caller.frameCells + fun._stackSlotCount);
+            if (index < 0) return depth && fun._stackSlotCount == fun.frameCells ? cost : 0;
+            base += fun.frameCells;
+            next = *current + index;
+        }
+        return 0;
+    }
+
+    // 바깥 호출과 반환, 안쪽 반환을 합쳐 최소 세 명령이다. 역순으로 예약하고 생성 순서로 꺼낸다.
+    int loopChains[SVMOperation::MaxInlineOffset / 3];
+    int loopChainCount = 0;
+    void ReserveLoopChain(const CNeoVMProgram& program, const SVMOperation& call, int pc)
+    {
+        const auto& fun = program.functions[call.n23];
+        if (fun._stackSlotCount == fun.frameCells || !fun._calls.empty() || !fun.ownedCells.empty()) return;
+        InlineBody body;
+        InlineChain chain;
+        const int cost = PrepareChain(program, call, body, chain, extendedRemaining);
+        if (!cost) return;
+        extendedRemaining -= cost;
+        loopChains[loopChainCount++] = pc;
+    }
+
     bool ExtendedCall(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
         SVMOperation (&body)[SVMOperation::MaxInlineBody])
     {
+        if (loopChainCount && loopChains[loopChainCount - 1] == pc)
+        {
+            --loopChainCount;
+            InlineChain chain;
+            return PrepareChain(program, call, body, chain, SVMOperation::MaxInlineOffset) &&
+                InlineLeaf(program, call, pc, fun, body, chain.children, chain.slots);
+        }
         const int count = fun._endOp - fun._entryOp;
         if (count <= 0 || extendedRemaining <= 0) return Invoke(call.op, pc);
         if (count > extendedRemaining || count > SVMOperation::MaxInlineBody)
@@ -887,18 +970,11 @@ class Emitter
             return ReserveInline(pc, fun._stackSlotCount) && EmitMath(math, caller.frameCells, Slot(call.n1, true));
         }
 
-        int index;
-        if (!program.PrepareInlineBody(caller.frameCells, call, body, true, &index) || index < 0)
-            return PartialCall(program, call, pc, fun, body);
-        const auto& nested = body[index];
-        const auto& child = program.functions[nested.n23];
-        const int cost = count + (child._endOp - child._entryOp);
-        SVMOperation inner[SVMOperation::MaxInlineBody];
-        if (cost > extendedRemaining || !program.PrepareInlineBody(caller.frameCells + fun.frameCells,
-            nested, inner, true)) return PartialCall(program, call, pc, fun, body);
+        InlineChain chain;
+        const int cost = PrepareChain(program, call, body, chain, extendedRemaining);
+        if (!cost) return PartialCall(program, call, pc, fun, body);
         extendedRemaining -= cost;
-        const int slots = (std::max)(fun._stackSlotCount, fun.frameCells + child._stackSlotCount);
-        return InlineLeaf(program, call, pc, fun, body, inner, slots);
+        return InlineLeaf(program, call, pc, fun, body, chain.children, chain.slots);
     }
 
     bool ScriptCall(const CNeoVMProgram& program, const SVMOperation& call, int pc)
@@ -1291,7 +1367,7 @@ public:
                 if (target <= i) hasLoop = true;
             }
         }
-        if (hasLoop && (optimize || !canOptimize)) SelectViews(program);
+        if (hasLoop && (optimize || !canOptimize || extendedRemaining >= 3)) SelectLoopSites(program);
         if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, P, P), (5 + viewCount) | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)),
             4 + viewCount, sites * 2 * sizeof(sljit_sw))) return false;
         ClearViews();

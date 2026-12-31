@@ -92,19 +92,25 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   list read uses the same frame restoration and resumes compiled execution
   after the read. Specialized paths handle a single integer operation and
   the argument-returning base case of direct recursion.
-- After reserving the scalar leaves, the JIT may inline a function containing
-  one direct call to another eligible leaf. Both bodies count against the same
-  caller budget and each body must fit the 20-instruction limit. If only
-  the nested frame would require stack growth, the worker enters the outer
+- After reserving scalar leaves, the JIT may inline a chain of up to three
+  functions. Each body can contain at most one eligible direct script call.
+  It reserves space for chains inside loops before spending the remaining
+  budget on other extensions. The loop scan walks backwards from branches
+  to earlier instructions. Each body must fit the 20-instruction limit and
+  all bodies count against the same 63-instruction caller budget.
+  The compiler checks the combined stack window before entering the chain.
+  If only a nested frame would require growth, the worker enters the outer
   function in compiled code and lets the actual branch determine whether to
-  grow the stack. A guard in the inner body restores both frame locations.
-- A function can also start with a numeric or boolean test that skips a
-  short return path. The test reads only arguments, constants or globals.
-  The JIT can inline this path even when the rest of the function contains
-  a loop. The test and return path count against the same size limits.
-  The opposite branch enters the original JIT function with the evaluated
-  arguments intact. Guard failures inside the return path restore its
-  frame and resume error handling at the failing instruction.
+  grow the stack. On guard failure it restores each active frame from its
+  original 32-bit call position without replaying previous operations.
+- A function can start with up to three consecutive numeric or boolean tests
+  that all skip the same short return path. The tests read only arguments,
+  constants or globals. The JIT can inline this path even when the rest of
+  the function contains a loop. The tests and return path count against the
+  same size limits. If any test branches to the shared destination, execution
+  enters the original JIT function with the evaluated arguments intact.
+  Guard failures inside the return path restore its frame and resume error
+  handling at the failing instruction.
 - A separate path recognizes a global string list read by argument index
   followed by a switch or a chain of literal equality tests. A leading
   condition may skip the chain. Each choice must immediately return a

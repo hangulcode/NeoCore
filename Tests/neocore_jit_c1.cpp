@@ -496,6 +496,91 @@ void CheckNestedMath()
     }
 }
 
+void CheckInlineChains()
+{
+    Error err;
+    auto p = Program::Compile(R"nc(
+        int visits=0;
+        int Read(bool dirty,float x,float y,int d) {
+            if (dirty==false && x==3.5 && y==0.0) return 84/d;
+            visits+=1;
+            return d+17;
+        }
+        export int Pick(bool dirty,float x,float y,int d) {
+            visits=0;
+            int a=Read(dirty,x,y,d);
+            return a+visits*100;
+        }
+        int Arg() { visits+=1; return 2; }
+        export int Once(float y) {
+            visits=0;
+            int a=Read(false,3.5,y,Arg());
+            return a+visits*100;
+        }
+        int Leaf(int x,int d) { return (x*3+1)/d; }
+        int Middle(int x,int d) { return Leaf(x+1,d)+31; }
+        int Outer(int x,int d) { return Middle(x+1,d)*7; }
+        export int Deep(int x,int d) { return Outer(x-1,d)+5; }
+        export int Beyond(int x,int d) { return Deep(x,d); }
+        export int Priority(int x) {
+            int sum=0;
+            sum+=Outer(x,2); sum+=Outer(x,2); sum+=Outer(x,2); sum+=Outer(x,2);
+            sum+=Outer(x,2); sum+=Outer(x,2); sum+=Outer(x,2); sum+=Outer(x,2);
+            for (int j in 0,40) sum+=Outer(j,2);
+            return sum;
+        }
+    )nc", err);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(p && p->Run(on).ok(), "inline chain setup " + err.message);
+    const auto i = Scalar::Int;
+    const auto f = Scalar::Float;
+    const auto b = Scalar::Bool;
+    const auto initial = p->GetJitStats();
+    for (int n = 0; n < 24; ++n)
+    {
+        Compare(*p, "Pick", {b(false), f(3.5), f(-0.0), i(2)});
+        Compare(*p, "Deep", {i(4294967296LL+n), i(n+1)});
+    }
+    Check(p->GetJitStats().directCalls == initial.directCalls, "inline three tests and three bodies");
+    Compare(*p, "Pick", {b(true), f(3.5), f(0.0), i(0)});
+    Compare(*p, "Pick", {b(false), f(2.5), f(0.0), i(0)});
+    Compare(*p, "Pick", {b(false), f(3.5), f(std::numeric_limits<double>::quiet_NaN()), i(0)});
+    Compare(*p, "Beyond", {i(7), i(3)});
+    Check(p->GetJitStats().directCalls == initial.directCalls + 4, "each failed test and depth limit");
+    for (int n : {0,1})
+    {
+        const auto answer = p->Call("Once", {f(n)}, on);
+        Check(answer.ok() && answer.value.asInt() == (n ? 219 : 142), "evaluate arguments once across tests");
+    }
+    for (int n = 0; n < 20; ++n)
+    {
+        const auto before = p->GetJitStats().directCalls;
+        Compare(*p, "Priority", {i(n)});
+        const auto calls = p->GetJitStats().directCalls - before;
+        Check(calls > 0 && calls <= 8, "reserve loop chain before earlier one-shot chains");
+    }
+    const auto failure = [&](const char* name, const Args& args, size_t frames) {
+        const auto before = p->GetJitStats();
+        const auto slow = p->Call(name, args);
+        const auto fast = p->Call(name, args, on);
+        Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
+            slow.error.stackTrace.size() == frames && fast.error.stackTrace.size() == frames, "chain error");
+        for (size_t j = 0; j < frames; ++j)
+        {
+            const auto& a = slow.error.stackTrace[j];
+            const auto& z = fast.error.stackTrace[j];
+            Check(a.functionId == z.functionId && a.instruction == z.instruction, "chain frame location");
+        }
+        const auto after = p->GetJitStats();
+        Check(after.directCalls == before.directCalls && after.guardFailures == before.guardFailures + 1,
+            "restore inlined frames without reentry");
+    };
+    failure("Pick", {b(false), f(3.5), f(0.0), i(0)}, 2);
+    failure("Deep", {i(8), i(0)}, 4);
+    Compare(*p, "Deep", {i(14), i(5)});
+}
+
 void CheckFinalGlobalStores()
 {
     Error err;
@@ -776,6 +861,7 @@ void CheckCallWindowsAndBuffers()
 void Run()
 {
     CheckCallWindowsAndBuffers();
+    CheckInlineChains();
     CheckFinalGlobalStores();
     CheckLoopsAndRows();
     CheckInlineLimits();

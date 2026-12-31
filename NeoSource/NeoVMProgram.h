@@ -399,7 +399,8 @@ public:
 	std::vector<SFunctionTable>	functions;
     std::vector<SVMOperation> inlineCode; // 빠른 인터프리터와 JIT가 공유한다. 원본 명령 위치는 변하지 않는다.
     bool PrepareInlineBody(int base, const SVMOperation& call,
-        SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit, int* nested = nullptr, int prefix = 0) const;
+        SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit, int* nested = nullptr,
+        int prefix = 0, int tests = 0) const;
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;
     // 고정 구조체 필드의 원래 피연산자 및 저장 계약이다.
