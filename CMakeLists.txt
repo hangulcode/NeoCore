@@ -135,8 +135,27 @@ if(MSVC)
     endforeach()
 endif()
 
-if(NEOCORE_BUILD_TESTS OR NEOCORE_BUILD_EXAMPLES)
+option(NEOCORE_BUILD_JIT_TESTS "Build the standalone SLJIT code cache and execution test" OFF)
+if(NEOCORE_BUILD_TESTS OR NEOCORE_BUILD_EXAMPLES OR NEOCORE_BUILD_JIT_TESTS)
     enable_testing()
+endif()
+
+if(NEOCORE_BUILD_JIT_TESTS)
+    if(NOT CMAKE_SIZEOF_VOID_P EQUAL 8 OR NOT (WIN32 OR CMAKE_SYSTEM_NAME STREQUAL "Linux" OR ANDROID))
+        message(FATAL_ERROR "The JIT test requires Windows x64, Linux x64 or Android arm64-v8a")
+    endif()
+    add_library(neocore_jit STATIC NeoSource/Jit/NeoSljit.c NeoSource/Jit/NeoJitCodeCache.cpp)
+    target_include_directories(neocore_jit PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/NeoSource/Jit)
+    target_compile_features(neocore_jit PUBLIC cxx_std_11 PRIVATE c_std_99)
+    set_target_properties(neocore_jit PROPERTIES POSITION_INDEPENDENT_CODE ON)
+    add_executable(neocore_jit_smoke Tests/neocore_jit_smoke.cpp)
+    target_link_libraries(neocore_jit_smoke PRIVATE neocore_jit)
+    if(ANDROID)
+        target_link_options(neocore_jit_smoke PRIVATE -Wl,-z,max-page-size=16384)
+    endif()
+    if(NOT CMAKE_CROSSCOMPILING OR CMAKE_CROSSCOMPILING_EMULATOR)
+        add_test(NAME neocore_jit_smoke COMMAND neocore_jit_smoke)
+    endif()
 endif()
 
 if(NEOCORE_BUILD_TESTS)
@@ -482,7 +501,7 @@ if(NEOCORE_BUILD_TESTS OR NEOCORE_BUILD_EXAMPLES)
 endif()
 
 # 여러 구성으로 빌드해도 독립 호스트 결과물 옆에 라이선스를 복사한다.
-foreach(core_host neocore_type_model neocore_backend neocore)
+foreach(core_host neocore_type_model neocore_backend neocore neocore_jit neocore_jit_smoke)
     if(TARGET ${core_host})
         add_custom_command(TARGET ${core_host} POST_BUILD
             COMMAND ${CMAKE_COMMAND} -E copy_if_different
