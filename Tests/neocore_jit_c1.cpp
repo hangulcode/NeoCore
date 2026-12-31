@@ -33,6 +33,23 @@ export bool Greater(float a,float b) { return a>=b; }
 export bool Test(int a,int b) { return a!=b; }
 export int Outer(int n) { return Sum(n)+1; }
 export string Text(string s) { return s .. "!"; }
+array<int> cells = array<int>(32768);
+array<float> heights = array<float>(8);
+export int Fill(int n) {
+    int s=0;
+    for(int i in 0,n) { cells[i]=(i*31+17)&255; s+=cells[i]; }
+    return s;
+}
+export int Local(int n) {
+    array<int> a=array<int>(n);
+    for(int i in 0,n) a[i]=i*3;
+    return a[n-1];
+}
+export float Heights(int n) { heights[n]=n*0.25; return heights[n]; }
+export int ReadCell(int n) { return cells[n]; }
+export int WriteCell(int n) { cells[n]=234; return n; }
+int Twice(int n) { return n*2; }
+export int Calls(int n) { int s=0; for(int i in 0,n) s+=Twice(i); return s; }
 int initial = Sum(11);
 )nc";
 
@@ -104,6 +121,15 @@ void Run()
         for (const char* name : {"Compare", "Equal", "Greater"})
             Compare(*program, name, {f(a), f(0.0)});
     }
+    const auto cold = program->GetJitStats();
+    for (int n = 0; n < 20; ++n) Compare(*program, "Fill", {i(32768)});
+    Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions + 1, "hot promotion");
+    Check(program->Call("Fill", {i(32768)}, on).value.asInt() == 4177920, "chunk checksum");
+    Compare(*program, "Heights", {i(7)});
+    Compare(*program, "Local", {i(31)});
+    const auto calls = program->GetJitStats().nativeCalls;
+    Check(program->Call("Calls", {i(20)}, on).value.asInt() == 380, "call loop");
+    Check(program->GetJitStats().nativeCalls == calls + 21, "caller and callees");
     const auto saved = program->GetJitStats();
     Check(program->Call("Text", {Scalar::String("abc")}, on).value.asString() == "abc!", "text fallback");
     ExecutionLimits limited = on;
@@ -136,6 +162,19 @@ void Run()
             Check(program->GetJitStats().nativeCalls == before.nativeCalls + 1, "error guard");
         }
     }
+    for (const char* name : {"ReadCell", "WriteCell"})
+        for (int index : {-1, 32768})
+        {
+            auto ref = program->CreateInstance(err);
+            auto trial = program->CreateInstance(err);
+            Check(ref && trial && ref->Run().ok() && trial->Run().ok(), "array setup");
+            const auto before = program->GetJitStats().nativeCalls;
+            auto expected = ref->Call(name, {i(index)});
+            auto actual = trial->Call(name, {i(index)}, on);
+            Check(!expected.ok() && !actual.ok() && expected.error.message == actual.error.message &&
+                expected.error.line == actual.error.line, "array bounds");
+            Check(program->GetJitStats().nativeCalls == before + 1, "array guard");
+        }
     for (bool enabled : {false, true})
     {
         auto paused = Program::Compile("int Twice(int x){return x*2;} sleep(1); int v=Twice(9);", err);

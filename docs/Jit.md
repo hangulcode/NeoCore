@@ -1,4 +1,4 @@
-# Optional C1 compilation
+# Optional tiered compilation
 
 C1 uses [SLJIT](../ThirdParty/sljit/README.md) to compile eligible functions
 on first entry. The bytecode and program image format stay unchanged. CMake
@@ -8,7 +8,7 @@ includes C1. Rebuild C++ hosts against the updated headers and library.
 
 Execution defaults to off. The console accepts the option before or after a
 command. Use `--stats` with a file or sample to see the number of functions
-compiled, native entries and mapped bytes. A native entry can return control
+compiled, initial native entries, mapped bytes and optimized functions. A native entry can return control
 to the VM for an arithmetic error.
 
 ```sh
@@ -30,15 +30,28 @@ if (result.suspended())
 auto stats = program->GetJitStats();
 ```
 
-- The fast VM can enter compiled code at the start of a numeric leaf function.
+- The fast VM can enter compiled code at the start of eligible numeric functions.
   C1 covers scalar moves, integer and floating-point arithmetic, conversions,
-  comparisons, branches and loops. The VM handles returns and error reporting.
+  comparisons, branches, loops and checked 64-bit int/float array loads and stores.
+  On null or out-of-range access the VM executes the original failing instruction.
+  In loops with direct script calls or array creation, the VM keeps ownership of
+  call frames and allocation. Native code can resume after those operations.
+  These transitions are not inlining and can cost more than short calculations.
+  The VM handles returns and error reporting.
+- The second tier targets adjacent integer operations. After 16 initial native
+  entries, one thread attempts recompilation for eligible functions. Two scratch
+  registers cache local integer results within a basic block. The emitter writes
+  dirty slots back before joins, guards, calls and exits. If publication fails,
+  the first version remains usable. This is a limited optimization tier, without
+  global register allocation or speculative inlining. The threshold is provisional.
+  The optimized count records publications, not executions. Resuming after a VM
+  operation does not increase the initial entry count.
 - Unsupported instructions, closures, nested native reentry, debug information,
   profiling and constrained runs stay in the interpreter. An interrupted
   function resumes in the interpreter. A later eligible call can use C1.
 - Instances of one compiled program share its code and cumulative counters.
   Turning C1 off bypasses the cache. The program releases the cache on destruction.
-  The first request allocates one entry pointer per function. Mapped code is
+  The first request allocates an entry pointer and warmup counter per function. Mapped code is
   limited to 8 MiB per program and compilation to 4096 instructions per function.
   Cache exhaustion or a failed executable mapping leaves the function interpreted.
 - `neocore_jit_smoke` checks code emission and execution. `neocore_jit_c1`
@@ -95,4 +108,22 @@ its own process policy when integrating the engine.
   cache before `Find` exposes any address. Published pages stay immutable.
   A failed permission change discards only the pending block.
 - Call `Discard` to abandon a batch. A failed lookup leaves the caller free
-  to interpret the function. This stage has no tier switching or eviction.
+  to interpret the function. Both versions remain mapped until program destruction.
+
+
+## Focused array check
+
+Run the same Release console twice with the following commands.
+
+```sh
+neocore --file Samples/bench/bench_chunk.nc --stats --jit off
+neocore --file Samples/bench/bench_chunk.nc --stats --jit on
+```
+
+This synthetic workload fills and reads 32,768 integer cells. It excludes array
+allocation and initial compilation. Each process warms up with 20 calls and reports
+the best of five batches of 100 calls in microseconds. The batch checksum must be
+417792000. With an available JIT and sufficient cache, expect one compiled function,
+520 initial native entries and one optimized function. Use alternating processes
+as described in [Benchmarking](Benchmarking.md). This is not a terrain generator
+or a measurement of first-frame latency.

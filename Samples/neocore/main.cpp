@@ -381,9 +381,9 @@ static int Execute(const std::string& mode, const std::string& argument,
             {
                 PrintObjectStats(program.GetObjectStats());
                 const auto jit = program.GetJitStats();
-                std::printf("JIT %s compiled=%llu native_calls=%llu code_bytes=%zu\n",
+                std::printf("JIT %s compiled=%llu native_calls=%llu code_bytes=%zu optimized=%llu\n",
                     settings.enableJit ? "on" : "off", static_cast<unsigned long long>(jit.compiledFunctions),
-                    static_cast<unsigned long long>(jit.nativeCalls), jit.codeBytes);
+                    static_cast<unsigned long long>(jit.nativeCalls), jit.codeBytes, static_cast<unsigned long long>(jit.optimizedFunctions));
             }
         }
     } diagnostics{*program, settings};

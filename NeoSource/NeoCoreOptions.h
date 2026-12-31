@@ -84,6 +84,7 @@ struct JitStats
     std::uint64_t compiledFunctions = 0;
     std::uint64_t nativeCalls = 0;
     std::size_t codeBytes = 0;
+    std::uint64_t optimizedFunctions = 0;
 };
 
 // Run은 전역 코드에, Call은 요청한 함수에 적용한다. 생성·Reset의 전역 변수 초기화는 분할하지 않는다.
