@@ -59,6 +59,20 @@ CodeCache::~CodeCache()
     }
 }
 
+// 빌드에 컴파일러가 있어도 실행 페이지를 발행할 수 없는 환경이 있다.
+// 실제 코드와 같은 할당·보호 경로만 거치고 시험용 코드는 실행하지 않는다.
+bool CodeCache::CanPublish()
+{
+    CodeCache probe(1024 * 1024);
+    if (!probe.Begin(1)) return false;
+    sljit_compiler* compiler = sljit_create_compiler(nullptr);
+    if (!compiler) return false;
+    const bool emitted = sljit_emit_enter(compiler, 0, SLJIT_ARGS0V(), 1, 0, 0) == SLJIT_SUCCESS &&
+        sljit_emit_return_void(compiler) == SLJIT_SUCCESS && probe.Emit(0, compiler);
+    sljit_free_compiler(compiler);
+    return emitted && probe.Publish();
+}
+
 bool CodeCache::Begin(std::size_t bytes)
 {
     if (pending_ || !bytes || !pageSize_) return false;

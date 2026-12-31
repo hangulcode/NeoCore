@@ -145,9 +145,14 @@ struct Result
 class Runtime
 {
 public:
-    static std::unique_ptr<Runtime> Create(Error& error, const CompileOptions& options = CompileOptions());
+    static std::unique_ptr<Runtime> Create(Error& error, const RuntimeOptions& options = RuntimeOptions());
     static std::unique_ptr<Runtime> Create(const HostBindings& bindings, Error& error,
-        const CompileOptions& options = CompileOptions());
+        const RuntimeOptions& options = RuntimeOptions());
+    // 사용 가능 여부는 코드 한 페이지의 생성·발행까지 검사하므로 시작할 때만 조회한다.
+    static bool IsJitAvailable();
+    bool IsJitEnabled() const;
+    // 코드 생성 실패만 기록한다. 런타임 수명이 보장되면 제어 스레드에서도 읽을 수 있다.
+    bool HasJitFailure() const;
     ~Runtime();
     Runtime(const Runtime&) = delete;
     Runtime& operator=(const Runtime&) = delete;
@@ -190,7 +195,7 @@ private:
     struct Impl;
     explicit Runtime(std::shared_ptr<Impl> impl);
     static std::unique_ptr<Runtime> CreateImpl(const HostBindings* bindings, Error& error,
-        const CompileOptions& options);
+        const RuntimeOptions& options);
     std::shared_ptr<Impl> impl_;
 };
 
@@ -234,7 +239,7 @@ public:
     // Call의 제한은 요청한 함수에만 적용한다. 선행 전역 코드도 제한하려면 먼저 Run(limits)를 완료한다.
     Result Call(const std::string& name, const std::vector<Scalar>& arguments = {},
         const ExecutionLimits& limits = ExecutionLimits());
-    Result Resume(double deltaTime = 0.0, std::uint32_t instructionBudget = 0, bool enableJit = false);
+    Result Resume(double deltaTime = 0.0, std::uint32_t instructionBudget = 0);
     bool IsSuspended() const;
     bool IsExecuting() const;
     bool Cancel(Error& error);
@@ -303,7 +308,7 @@ public:
     // Run 또는 Call이 중단된 지점부터 재개한다. 시간 제한은 유지하고 명령 수 예산은 새로 지정한다.
     // HTTP wait는 실행 제한 없이도 중단할 수 있다. Resume은 응답을 기다리지 않고 상태만 확인한다.
     // sleep은 실제 경과 시간을 사용한다. deltaTime은 예약된 프레임 시간이며 현재 타이머를 앞당기지 않는다.
-    Result Resume(double deltaTime = 0.0, std::uint32_t instructionBudget = 0, bool enableJit = false);
+    Result Resume(double deltaTime = 0.0, std::uint32_t instructionBudget = 0);
     bool IsSuspended() const;
     bool IsExecuting() const;
     bool Cancel(Error& error);

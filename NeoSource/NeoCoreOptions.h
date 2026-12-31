@@ -56,11 +56,21 @@ public:
     virtual void Post(std::function<void()> task) = 0;
 };
 
-struct CompileOptions
+struct RuntimeOptions
 {
-    ModuleLoader moduleLoader;
     std::shared_ptr<IJobExecutor> jobExecutor;
     std::shared_ptr<IHttpTransport> httpTransport;
+    // 런타임 생성 시 고정한다. Windows에서 소스 경로와 중단점을 비교할 때 ASCII 대문자를 소문자로 바꾼다.
+    // 대소문자를 구분하는 폴더에서는 false로 설정하고 모듈 로더와 캐시 키에도 같은 값을 사용한다.
+    bool lowercasePaths = true;
+    // 런타임 안의 모든 프로그램, 인스턴스와 재개 호출에 적용한다.
+    bool enableJit = false;
+};
+
+// 독립적으로 컴파일하면 이 옵션으로 전용 런타임도 만든다.
+struct CompileOptions : RuntimeOptions
+{
+    ModuleLoader moduleLoader;
     bool emitAsm = false;
     std::vector<CompileDefine> defines;
     std::size_t diagnosticLimit = 100;
@@ -69,9 +79,6 @@ struct CompileOptions
     ModuleCacheKey moduleCacheKey;
     // 대량 컴파일용. 일회성 defines와 동시에 지정할 수 없다.
     PredefinedSymbols symbols;
-    // 런타임 생성 시 고정한다. Windows에서 소스 경로와 중단점을 비교할 때 ASCII 대문자를 소문자로 바꾼다.
-    // 대소문자를 구분하는 폴더에서는 false로 설정하고 모듈 로더와 캐시 키에도 같은 값을 사용한다.
-    bool lowercasePaths = true;
 };
 
 // 파일 경로를 쓰는 호스트용이다. 로더가 반환한 가상 소스 이름과 캐시 키는 엔진이 임의로 변경하지 않는다.
@@ -99,7 +106,5 @@ struct ExecutionLimits
     std::int32_t timeoutMs = -1;
     // 0은 호스트 명령 수 제한 없음. Resume은 이전 값을 이어받지 않고 새 예산을 받는다.
     std::uint32_t instructionBudget = 0;
-    // 이번 실행에만 적용한다. JIT는 디버그·프로파일·실행 제한 및 컴파일 실패 시 오류를 반환한다.
-    bool enableJit = false;
 };
 }

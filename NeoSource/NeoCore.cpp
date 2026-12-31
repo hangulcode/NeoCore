@@ -258,11 +258,15 @@ Instance::~Instance()
     impl_->module->runtimeState->instances.erase(impl_->id);
 }
 
-std::unique_ptr<Runtime> Runtime::Create(Error& error, const CompileOptions& options)
+bool Runtime::IsJitAvailable() { return NeoScript::IsJitAvailable(); }
+bool Runtime::IsJitEnabled() const { return impl_->runtime->IsJitEnabled(); }
+bool Runtime::HasJitFailure() const { return impl_->runtime->HasJitFailure(); }
+
+std::unique_ptr<Runtime> Runtime::Create(Error& error, const RuntimeOptions& options)
 { return CreateImpl(nullptr, error, options); }
-std::unique_ptr<Runtime> Runtime::Create(const HostBindings& bindings, Error& error, const CompileOptions& options)
+std::unique_ptr<Runtime> Runtime::Create(const HostBindings& bindings, Error& error, const RuntimeOptions& options)
 { return CreateImpl(&bindings, error, options); }
-std::unique_ptr<Runtime> Runtime::CreateImpl(const HostBindings* bindings, Error& error, const CompileOptions& options)
+std::unique_ptr<Runtime> Runtime::CreateImpl(const HostBindings* bindings, Error& error, const RuntimeOptions& options)
 {
     error = Error();
     if (bindings && !bindings->Validate(error.message)) return std::unique_ptr<Runtime>();
@@ -272,8 +276,9 @@ std::unique_ptr<Runtime> Runtime::CreateImpl(const HostBindings* bindings, Error
     state->httpTransport = options.httpTransport;
     NeoScript::RuntimeDesc desc;
     desc.httpTransport = options.httpTransport;
+    desc.enableJit = options.enableJit;
     state->runtime = NeoScript::CreateRuntime(desc);
-    if (!state->runtime) { error.message = "could not create NeoCore runtime"; return std::unique_ptr<Runtime>(); }
+    if (!state->runtime) { error.message = options.enableJit ? "JIT is unavailable in this runtime" : "could not create NeoCore runtime"; return std::unique_ptr<Runtime>(); }
     if (bindings)
     {
         state->host.reset(new HostRuntime(*bindings));
@@ -290,6 +295,8 @@ std::unique_ptr<Program> Runtime::Compile(const std::string& source, Error& erro
     error = Error();
     error.sourceName = sourceName;
     if (impl_->executing) { error.message = "cannot compile while the runtime is executing"; return std::unique_ptr<Program>(); }
+    if (options.enableJit && !IsJitEnabled())
+    { error.message = "JIT is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
     if (options.httpTransport && options.httpTransport != impl_->httpTransport)
     { error.message = "HTTP transport is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
     return Program::CompileImpl(source, error, sourceName, debug, impl_, options);
@@ -298,6 +305,8 @@ std::unique_ptr<Program> Runtime::LoadImage(const std::vector<std::uint8_t>& ima
 {
     error = Error();
     if (impl_->executing) { error.message = "cannot load an image while the runtime is executing"; return std::unique_ptr<Program>(); }
+    if (options.enableJit && !IsJitEnabled())
+    { error.message = "JIT is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
     if (options.httpTransport && options.httpTransport != impl_->httpTransport)
     { error.message = "HTTP transport is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
     return Program::LoadImageImpl(image.data(), image.size(), error, impl_, options);
@@ -309,6 +318,7 @@ Instance* Runtime::FindInstance(std::uint64_t id) const
 }
 Debugger* Runtime::GetDebugger()
 {
+    if (IsJitEnabled()) return nullptr;
     if (!impl_->debugger) impl_->debugger.reset(new Debugger(*this));
     return impl_->debugger.get();
 }
@@ -336,6 +346,8 @@ void* Instance::GetUserData() const { return impl_->userData; }
 bool Instance::SetProfiling(bool enabled, Error& error)
 {
     error = Error();
+    if (enabled && impl_->runtime->IsJitEnabled())
+    { error.message = "JIT does not support profiling"; return false; }
     if (impl_->executing || impl_->suspended ||
         !NeoCoreBackend::ConfigureProfile(*impl_->runtime, impl_->instance, enabled, false)) {
         error.message = "profiling can only be configured on an idle instance";
@@ -700,6 +712,8 @@ bool Runtime::CompileImage(const std::string& source, std::vector<std::uint8_t>&
     error = Error();
     error.sourceName = sourceName;
     if (impl_->executing) { error.message = "cannot compile while the runtime is executing"; return false; }
+    if (options.enableJit && !IsJitEnabled())
+    { error.message = "JIT is fixed when the runtime is created"; return false; }
     if (options.httpTransport && options.httpTransport != impl_->httpTransport)
     { error.message = "HTTP transport is fixed when the runtime is created"; return false; }
     auto prepared = Program::PrepareSource(source, error, sourceName, debug, impl_, options, nullptr, nullptr);
@@ -827,8 +841,8 @@ Result Program::Call(const std::string& name, const std::vector<Scalar>& argumen
 {
     return defaultInstance_->Call(name, arguments, limits);
 }
-Result Program::Resume(double deltaTime, std::uint32_t budget, bool enableJit)
-{ return defaultInstance_->Resume(deltaTime, budget, enableJit); }
+Result Program::Resume(double deltaTime, std::uint32_t budget)
+{ return defaultInstance_->Resume(deltaTime, budget); }
 JitStats Program::GetJitStats() const { return NeoCoreBackend::ReadJitStats(*impl_->runtime, impl_->program); }
 bool Program::IsSuspended() const { return defaultInstance_->IsSuspended(); }
 bool Program::IsExecuting() const { return defaultInstance_->IsExecuting(); }
@@ -932,7 +946,7 @@ Result Instance::Run(const ExecutionLimits& limits)
     impl_->topLevel = Impl::TopLevel::Running;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
     const NeoScript::RunStatus status = impl_->runtime->RunTopLevel(
-        impl_->instance, limits.timeoutMs, limits.instructionBudget, limits.enableJit);
+        impl_->instance, limits.timeoutMs, limits.instructionBudget);
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
         impl_->suspended = true;
@@ -1311,9 +1325,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     }
     // Call의 예산은 요청한 함수가 시작할 때부터 적용한다. 전역 코드에 별도 제한이 필요하면
     // 호스트가 Call 전에 Run(limits)와 필요한 Resume을 끝낸다.
-    ExecutionLimits startupOptions;
-    startupOptions.enableJit = limits.enableJit;
-    Result startup = Run(startupOptions);
+    Result startup = Run();
     if (!startup.ok()) return startup;
     if (startup.suspended())
     {
@@ -1379,7 +1391,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
         }
     }
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
-    const NeoScript::RunStatus status = call.timeout(limits.timeoutMs).budget(limits.instructionBudget).invoke(limits.enableJit);
+    const NeoScript::RunStatus status = call.timeout(limits.timeoutMs).budget(limits.instructionBudget).invoke();
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
         impl_->suspended = true;
@@ -1465,7 +1477,7 @@ Result Instance::Impl::ReadResult(NeoScript::Invocation& call, const StaticFunct
 }
 
 
-Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget, bool enableJit)
+Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
 {
     if (impl_->module->runtimeState->debugNotifications)
         return Failure("cannot execute from a debugger stop notification", impl_->sourceName);
@@ -1476,7 +1488,6 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget, bool 
     NeoScript::ResumeDesc desc;
     desc.deltaTime = static_cast<float>(deltaTime);
     desc.instructionBudget = instructionBudget;
-    desc.enableJit = enableJit;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
     impl_->suspended = false;
     const NeoScript::RunStatus status = impl_->runtime->Resume(impl_->instance, desc);
@@ -1509,7 +1520,6 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget, bool 
         std::vector<Scalar> arguments = std::move(impl_->deferredArguments);
         Scalar function = std::move(impl_->deferredFunction);
         impl_->deferredCall = false;
-        impl_->deferredLimits.enableJit = enableJit;
         if (result.ok()) return function.kind() == Scalar::Kind::Function
             ? Call(function,arguments,impl_->deferredLimits) : Call(name, arguments, impl_->deferredLimits);
     }

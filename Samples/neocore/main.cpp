@@ -297,6 +297,7 @@ static int Execute(const std::string& mode, const std::string& argument,
     path = NeoCore::NormalizeSourcePath(fullPath, settings.lowercasePaths);
     NeoCore::Error error;
     NeoCore::CompileOptions options;
+    options.enableJit = settings.enableJit;
     options.lowercasePaths = settings.lowercasePaths;
     ConfigureConsoleModules(options, settings.libraryPath);
     options.emitAsm = settings.emitAsm;
@@ -367,8 +368,6 @@ static int Execute(const std::string& mode, const std::string& argument,
     for (const auto& warning : program->CompileWarnings())
         std::fprintf(stderr, "%s:%d:%d: warning: %s\n", warning.sourceName.c_str(), warning.line, warning.column, warning.message.c_str());
     if (mode == "--check") { std::puts("Type check and backend compilation passed."); return 0; }
-    if (settings.enableJit && !program->GetJitStats().available)
-    { std::fprintf(stderr, "This build does not include C1 JIT.\n"); return 2; }
     if (settings.flush) std::cout.setf(std::ios::unitbuf);
     if (settings.profile && !program->SetProfiling(true, error)) { PrintError(error); return 1; }
     // VM별 누적 수치는 프로그램을 놓기 전에 읽고, 프로세스 전체 수치는 StatsOnExit에서 읽는다.
@@ -391,7 +390,7 @@ static int Execute(const std::string& mode, const std::string& argument,
     } diagnostics{*program, settings};
     NeoCore::Result result = RunConsoleProgram(*program, sample, [] {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    }, settings.enableJit);
+    });
     if (sample && argument == "divide_by_zero")
     {
         if (!result.ok() && result.error.message.find("division by zero") != std::string::npos)
@@ -475,9 +474,7 @@ static int RunDebugSmoke(ConsoleSettings settings, const std::string& sampleDire
     auto program = NeoCore::Program::Compile("int zero = 0;\nprint(1 / zero);\n",
         error, "debug-smoke.nc", true);
     if (!program) { PrintError(error); return 1; }
-    NeoCore::ExecutionLimits limits;
-    limits.enableJit = settings.enableJit;
-    const NeoCore::Result result = program->Run(limits);
+    const NeoCore::Result result = program->Run();
     if (result.ok() || result.error.line != 2 || result.error.sourceName != "debug-smoke.nc")
     { std::fprintf(stderr, "Debug source-location check FAILED\n"); PrintError(result.error); return 1; }
     std::puts("Debug source-location check passed.");
@@ -647,6 +644,8 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
     { std::fprintf(stderr, "--jit on does not support debugging. Use --jit off.\n"); return 2; }
     if (settings.enableJit && settings.profile)
     { std::fprintf(stderr, "--jit on does not support profiling. Use --jit off.\n"); return 2; }
+    if (settings.enableJit && !NeoCore::Runtime::IsJitAvailable())
+    { std::fprintf(stderr, "This build does not include C1 JIT.\n"); return 2; }
     if (!settings.host.implementation.empty() && settings.host.schema.empty())
     { std::fprintf(stderr, "--host-impl requires --host\n"); return 2; }
     if (!settings.outputRoot.empty() && settings.host.implementation.empty())

@@ -75,10 +75,10 @@ inline std::int64_t PrintPool(const char* stage)
     return stats.poolBytes;
 }
 
-inline bool Call(NeoCore::Program& program, const NeoCore::ExecutionLimits& limits, const char* name, std::int64_t expected,
+inline bool Call(NeoCore::Program& program, const char* name, std::int64_t expected,
     const std::vector<NeoCore::Scalar>& arguments = {})
 {
-    const NeoCore::Result result = program.Call(name, arguments, limits);
+    const NeoCore::Result result = program.Call(name, arguments);
     if (!result.ok()) { Error(result.error); return false; }
     if (result.suspended() || result.value.kind() != NeoCore::Scalar::Kind::Int || result.value.asInt() != expected)
     {
@@ -90,8 +90,8 @@ inline bool Call(NeoCore::Program& program, const NeoCore::ExecutionLimits& limi
 
 inline int RunPoolTrim(bool debug, bool measure, bool enableJit)
 {
-    NeoCore::ExecutionLimits limits;
-    limits.enableJit = enableJit;
+    NeoCore::CompileOptions options;
+    options.enableJit = enableJit;
     // 정적 구조체와 리스트로 값을 보유한 뒤 명시적으로 비워 풀 페이지 회수를 검사한다.
     const char* source =
         "struct Record { string path; int id; };\n"
@@ -111,10 +111,10 @@ inline int RunPoolTrim(bool debug, bool measure, bool enableJit)
     const std::int64_t count = measure ? 30000 : 2048;
     const std::vector<NeoCore::Scalar> buildArguments{NeoCore::Scalar::Int(count)};
     NeoCore::Error error;
-    std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(source, error, "pooltrim.nc", debug);
+    std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(source, error, "pooltrim.nc", debug, options);
     if (!program) { Error(error); return 1; }
     // 실제 호스트에서는 프레임마다 한 번만 호출한다. 여기서는 프레임을 모의 실행한다.
-    if (!Call(*program, limits, "Cycle", 512, {NeoCore::Scalar::Int(512)})) return 1;
+    if (!Call(*program, "Cycle", 512, {NeoCore::Scalar::Int(512)})) return 1;
     int steps = 0;
     while (program->GetCollectionStats().HasPendingWork() && steps < 1000)
     {
@@ -126,10 +126,10 @@ inline int RunPoolTrim(bool debug, bool measure, bool enableJit)
     if (steps < 2 || gc.HasPendingWork() || gc.unreachable < 513) return 1;
     program->CollectGarbage(true);
     PrintPool("start");
-    if (!Call(*program, limits, "Build", count, buildArguments)) return 1;
+    if (!Call(*program, "Build", count, buildArguments)) return 1;
     const std::int64_t peak = PrintPool("after build");
     program->SetDeferredDestruction(true);
-    if (!Call(*program, limits, "Drop", 0)) return 1;
+    if (!Call(*program, "Drop", 0)) return 1;
     int releases = 0;
     while (program->GetCollectionStats().HasPendingWork() && releases < 10000)
     {
@@ -148,7 +148,7 @@ inline int RunPoolTrim(bool debug, bool measure, bool enableJit)
     const std::int64_t trimmed = PrintPool("after force trim");
     std::printf("[pooltrim] forced reclaim=%lld bytes\n", static_cast<long long>(freed));
 
-    if (!Call(*program, limits, "Build", count, buildArguments) || !Call(*program, limits, "Drop", 0)) return 1;
+    if (!Call(*program, "Build", count, buildArguments) || !Call(*program, "Drop", 0)) return 1;
     program->SetEmptyPageHoldSeconds(measure ? 1.0f : 0.01f);
     // 보유 시간은 첫 회수 요청이 빈 페이지를 발견한 시각부터 시작한다.
     program->CollectGarbage();
@@ -159,7 +159,7 @@ inline int RunPoolTrim(bool debug, bool measure, bool enableJit)
     std::printf("[pooltrim] before hold=%lld bytes after hold=%lld bytes\n",
         static_cast<long long>(tooEarly), static_cast<long long>(afterHold));
 
-    if (!Call(*program, limits, "Build", count, buildArguments) || !Call(*program, limits, "Drop", 0)) return 1;
+    if (!Call(*program, "Build", count, buildArguments) || !Call(*program, "Drop", 0)) return 1;
     program->SetEmptyPageHoldSeconds(0.0f);
     program->SetTrimPagesPerCall(4);
     const std::int64_t incrementalStart = PrintPool("before incremental");

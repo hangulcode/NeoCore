@@ -771,7 +771,6 @@ public:
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크. 전역/실행 컨텍스트가
 	// 컨테이너를 들 수 있으므로 worker는 보수적으로 후보 가능으로 초기화한다.
 	CycleState<CNeoVMWorker> _cycleState;
-	bool jitEnabled = false;
 
 };
 

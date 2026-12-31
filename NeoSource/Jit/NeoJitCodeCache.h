@@ -20,6 +20,7 @@ public:
     CodeCache& operator=(const CodeCache&) = delete;
 
     // 한 묶음의 함수가 페이지를 공유한다. 발행 전에는 주소를 노출하지 않는다.
+    static bool CanPublish();
     bool Begin(std::size_t bytes);
     bool Emit(std::uint32_t functionId, sljit_compiler* compiler);
     bool Publish();

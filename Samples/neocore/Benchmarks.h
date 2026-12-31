@@ -225,32 +225,32 @@ inline bool CheckResult(const Case& test, int argument, double actual, double ex
     return false;
 }
 
-inline std::unique_ptr<NeoCore::Program> Compile(const Case& test, bool debug)
+inline std::unique_ptr<NeoCore::Program> Compile(const Case& test, bool debug, const NeoCore::CompileOptions& options)
 {
     NeoCore::Error error;
     std::unique_ptr<NeoCore::Program> program = NeoCore::Program::Compile(test.source, error,
-        std::string("bench/") + test.name + ".nc", debug);
+        std::string("bench/") + test.name + ".nc", debug, options);
     if (!program)
         std::fprintf(stderr, "[bench] %s compile failed: %s:%d:%d: %s\n", test.name,
             error.sourceName.c_str(), error.line, error.column, error.message.c_str());
     return program;
 }
 
-inline int RunTimed(const Case& test, bool debug, const NeoCore::ExecutionLimits& limits)
+inline int RunTimed(const Case& test, bool debug, const NeoCore::CompileOptions& options)
 {
     typedef std::chrono::steady_clock Clock;
     // 기준값 계산과 검증은 측정 구간 밖에서 처리한다.
     const double expected = Expected(test, test.argument);
     std::vector<double> values(static_cast<std::size_t>(test.iterations));
     const Clock::time_point compileStart = Clock::now();
-    std::unique_ptr<NeoCore::Program> program = Compile(test, debug);
-    if (!program || !Completed(test, program->Run(limits), "initialization")) return 1;
+    std::unique_ptr<NeoCore::Program> program = Compile(test, debug, options);
+    if (!program || !Completed(test, program->Run(), "initialization")) return 1;
     const Clock::time_point compileEnd = Clock::now();
 
     const Clock::time_point runStart = Clock::now();
     for (int i = 0; i < test.iterations; ++i)
     {
-        const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(test.argument)}, limits);
+        const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(test.argument)});
         if (!ReadResult(test, result, values[static_cast<std::size_t>(i)])) return 1;
     }
     const Clock::time_point runEnd = Clock::now();
@@ -267,20 +267,20 @@ inline int RunTimed(const Case& test, bool debug, const NeoCore::ExecutionLimits
 
 inline int RunBenchmarks(bool debug, bool enableJit)
 {
-    NeoCore::ExecutionLimits limits;
-    limits.enableJit = enableJit;
+    NeoCore::CompileOptions options;
+    options.enableJit = enableJit;
     std::size_t count = 0;
     const NeoCoreBenchmarkDetail::Case* cases = NeoCoreBenchmarkDetail::Cases(count);
     std::printf("NeoCore console benchmarks (%s).\n", debug ? "debug" : "non-debug");
     for (std::size_t i = 0; i < count; ++i)
-        if (NeoCoreBenchmarkDetail::RunTimed(cases[i], debug, limits) != 0) return 1;
+        if (NeoCoreBenchmarkDetail::RunTimed(cases[i], debug, options) != 0) return 1;
     return 0;
 }
 
 inline int RunBenchmarkChecks(bool debug, bool enableJit)
 {
-    NeoCore::ExecutionLimits limits;
-    limits.enableJit = enableJit;
+    NeoCore::CompileOptions options;
+    options.enableJit = enableJit;
     std::size_t count = 0;
     const NeoCoreBenchmarkDetail::Case* cases = NeoCoreBenchmarkDetail::Cases(count);
     const int arguments[] = {0, 1, 37};
@@ -288,14 +288,14 @@ inline int RunBenchmarkChecks(bool debug, bool enableJit)
     for (std::size_t i = 0; i < count; ++i)
     {
         const NeoCoreBenchmarkDetail::Case& test = cases[i];
-        std::unique_ptr<NeoCore::Program> program = NeoCoreBenchmarkDetail::Compile(test, debug);
-        if (!program || !NeoCoreBenchmarkDetail::Completed(test, program->Run(limits), "initialization")) return 1;
+        std::unique_ptr<NeoCore::Program> program = NeoCoreBenchmarkDetail::Compile(test, debug, options);
+        if (!program || !NeoCoreBenchmarkDetail::Completed(test, program->Run(), "initialization")) return 1;
         for (int argument : arguments)
         {
             const double expected = NeoCoreBenchmarkDetail::Expected(test, argument);
             for (int repeat = 0; repeat < 2; ++repeat)
             {
-                const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(argument)}, limits);
+                const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(argument)});
                 double actual = 0.0;
                 if (!NeoCoreBenchmarkDetail::ReadResult(test, result, actual) ||
                     !NeoCoreBenchmarkDetail::CheckResult(test, argument, actual, expected)) return 1;

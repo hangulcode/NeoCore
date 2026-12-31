@@ -28,12 +28,12 @@ public:
         return response;
     }
 };
-NeoCore::Result Finish(NeoCore::Program& program, NeoCore::Result result, bool enableJit, std::uint32_t budget = 0)
+NeoCore::Result Finish(NeoCore::Program& program, NeoCore::Result result, std::uint32_t budget = 0)
 {
     for (unsigned poll = 0; result.ok() && result.suspended() && poll < 10000; ++poll)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        result = program.Resume(0.0, budget, enableJit);
+        result = program.Resume(0.0, budget);
     }
     return result;
 }
@@ -88,7 +88,6 @@ SampleHost::SampleHost(const std::string& sample) : position_(1, 2, 3)
 bool SampleHost::Verify(const std::string& sample, NeoCore::Program& program, NeoCore::Error& error, bool enableJit)
 {
     NeoCore::ExecutionLimits limits;
-    limits.enableJit = enableJit;
     NeoCore::Result result;
     bool matched = true;
     if (sample == "callback")
@@ -107,14 +106,14 @@ bool SampleHost::Verify(const std::string& sample, NeoCore::Program& program, Ne
         limits.timeoutMs = 100;
         result = program.Call(sample == "slice_run" ? "Slice" : "TimeTest", {}, limits);
         const bool suspended = result.ok() && result.suspended();
-        result = Finish(program, result, enableJit, limits.instructionBudget);
+        result = Finish(program, result, limits.instructionBudget);
         const std::int64_t expected = sample == "slice_run" ? 499500 : 10;
         matched = suspended && result.ok() && !result.suspended() &&
             result.value.kind() == NeoCore::Scalar::Kind::Int && result.value.asInt() == expected;
     }
     else if (sample == "http")
     {
-        result = Finish(program, program.Call("Verify", {}, limits), enableJit);
+        result = Finish(program, program.Call("Verify", {}, limits));
         matched = result.ok() && !result.suspended() && result.value.kind() == NeoCore::Scalar::Kind::Bool && result.value.asBool();
     }
     else if (sample == "module" || sample == "particles" || sample == "math" || sample == "json" || sample == "jobs" || sample == "enums")
@@ -125,7 +124,9 @@ bool SampleHost::Verify(const std::string& sample, NeoCore::Program& program, Ne
         if (matched && sample == "module")
         {
             // 동적 문자열도 별도 정적 컴파일과 명시된 export 서명으로 실행한다.
-            auto chunk = NeoCore::Program::Compile("export string Chunk() { return \"ok\"; }", error, "chunk.nc");
+            NeoCore::CompileOptions options;
+            options.enableJit = enableJit;
+            auto chunk = NeoCore::Program::Compile("export string Chunk() { return \"ok\"; }", error, "chunk.nc", false, options);
             if (!chunk) return false;
             for (int i = 0; matched && i < 2; ++i)
             {

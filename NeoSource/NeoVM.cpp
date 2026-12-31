@@ -99,9 +99,9 @@ void EnsureMemoryHeadroom(size_t bytes)
 }
 #endif
 
-CNeoVM* 	NeoVMSystem::CreateVM(const std::shared_ptr<IHttpTransport>& transport, size_t maxRegexPatternBytes)
+CNeoVM* 	NeoVMSystem::CreateVM(const std::shared_ptr<IHttpTransport>& transport, size_t maxRegexPatternBytes, bool enableJit)
 {
-	CNeoVM* vm = new CNeoVM();
+	CNeoVM* vm = new CNeoVM(enableJit);
 	vm->_httpTransport = transport;
 	vm->_maxRegexPatternBytes = maxRegexPatternBytes;
 	return vm;
@@ -3109,7 +3109,7 @@ AsyncInfo* CNeoVM::Pop_AsyncInfo(AsyncCompletionQueue& queue, std::uint64_t thro
 	return queue.consumed < through ? queue.Pop() : nullptr;
 }
 
-CNeoVM::CNeoVM()
+CNeoVM::CNeoVM(bool enableJit) : jitEnabled(enableJit)
 {
 	// 워커가 늘어나는 과정에서 rehash(전체 재해싱) 스파이크가 프레임에 걸리지 않게
 	// 버킷을 미리 잡아둔다. 부족하면 그때부터 평소대로 확장된다.

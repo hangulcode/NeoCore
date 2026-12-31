@@ -54,6 +54,34 @@ NeoScript::IRuntime* Backend(NeoCore::Program& program, NeoScript::ProgramHandle
     return runtime;
 }
 
+void RuntimeMode()
+{
+    NeoCore::Error error;
+    NeoCore::RuntimeOptions options;
+    options.enableJit = true;
+    const bool available = NeoCore::Runtime::IsJitAvailable();
+    auto jit = NeoCore::Runtime::Create(error, options);
+    Check(available ? jit && error.ok() : !jit && !error.ok(), "JIT probe and runtime creation");
+    auto plain = NeoCore::Runtime::Create(error);
+    Check(plain && !plain->IsJitEnabled() && !plain->HasJitFailure() && plain->GetDebugger(),
+        "default runtime supports debugging");
+    NeoCore::CompileOptions mismatch;
+    mismatch.enableJit = true;
+    Check(!plain->Compile("int x = 1;", error, "mode.nc", false, mismatch) && !error.ok(),
+        "compile cannot enable JIT on an interpreter runtime");
+    if (!available) return;
+
+    Check(jit->IsJitEnabled() && !jit->GetDebugger(), "JIT runtime has no debugger");
+    auto a = jit->Compile("export int Divide(int x){return 4/x;}", error);
+    auto b = jit->Compile("export int Answer(){return 42;}", error);
+    Check(a && b && a->Run().ok() && b->Run().ok(), "shared JIT runtime");
+    Check(!a->Call("Divide", {NeoCore::Scalar::Int(0)}).ok() && !jit->HasJitFailure(),
+        "script failure does not disable JIT");
+    Integer(b->Call("Answer"), 42, "other program still usable");
+    Check(a->GetJitStats().nativeCalls && b->GetJitStats().nativeCalls && plain->GetDebugger(),
+        "runtime selection remains isolated");
+}
+
 void IndependentPrograms(bool debug)
 {
     NeoCore::Error error;
@@ -1039,6 +1067,7 @@ int main()
 {
     try
     {
+        RuntimeMode();
         for (bool debug : {false, true})
         {
             IndependentPrograms(debug); ResumeAfterPeerFailure(debug); OwnedValueLifetime(debug);

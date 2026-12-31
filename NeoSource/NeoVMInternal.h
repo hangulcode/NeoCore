@@ -1995,7 +1995,9 @@ public:
 	static bool CallApi(int index, CNeoVMWorker* pWorker, ValueRef receiver, short args);
 	static const char* ApiName(int index);
 	static void InitLib();
-	CNeoVM();
+	explicit CNeoVM(bool enableJit = false);
+	const bool jitEnabled;
+	std::atomic<bool> jitFailed{false};
 	~CNeoVM();
 
 	bool ReleaseWorker(INeoVMWorker* worker);

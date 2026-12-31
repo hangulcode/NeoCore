@@ -12,7 +12,8 @@ bool JitVM::Execute(CNeoVMWorker& w, int breakingCallStack, bool debug, bool lim
 {
     if (!w._isInitialized) return false;
     const char* error = nullptr;
-    if (debug || w._pProgram->IsDebugInfo()) error = "JIT does not support debugging";
+    if (w.GetVM()->jitFailed.load(std::memory_order_relaxed)) error = "JIT unavailable after compilation failure";
+    else if (debug || w._pProgram->IsDebugInfo()) error = "JIT does not support debugging";
     else if (limited) error = "JIT does not support time or instruction limits";
     else if (profile) error = "JIT does not support profiling";
     else if (w.jobStop) error = "JIT does not support cancellable jobs";
@@ -88,6 +89,8 @@ bool JitVM::Run()
         }
         else
         {
+            // 앞선 명령에 부작용이 있을 수 있으므로 인터프리터로 재실행하지 않는다.
+            w.GetVM()->jitFailed = true;
             compileFailed = true;
             w.SetError("JIT compilation failed: code cache limit, unavailable executable memory or unsupported function");
         }

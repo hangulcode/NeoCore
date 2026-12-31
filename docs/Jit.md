@@ -30,29 +30,45 @@ neocore --jit off --file example.nc
 neocore --file example.nc --jit on --stats
 ```
 
-Pass the selection on each call to a Program or Instance. The next call uses
-its own settings, including when resuming a suspended script.
+Choose the execution mode when creating a runtime. This applies to all
+programs and instances on that VM, including nested calls and resumes.
 
 ```cpp
-NeoCore::ExecutionLimits limits;
-limits.enableJit = true;
-auto result = program->Run(limits);
-if (result.ok() && !result.suspended())
-    result = program->Call("Sum", {NeoCore::Scalar::Int(100)}, limits);
-if (result.suspended())
-    result = program->Resume(0.0, 0, limits.enableJit);
-auto stats = program->GetJitStats();
+NeoCore::Error error;
+NeoCore::RuntimeOptions options;
+options.enableJit = true;
+auto runtime = NeoCore::Runtime::Create(error, options);
+if (runtime) {
+    auto program = runtime->Compile(source, error);
+    if (program) {
+        auto result = program->Run();
+        if (result.suspended())
+            result = program->Resume();
+        auto stats = program->GetJitStats();
+    }
+}
 ```
+
+For standalone `Program::Compile` or `Program::LoadImage`, set
+`CompileOptions::enableJit` to select the private runtime's mode. Existing
+runtimes keep their mode. Migrate callers by moving the old
+`ExecutionLimits::enableJit` setting to creation and removing the third
+argument to `Resume`.
 
 ## Execution and limits
 
-The worker selects one execution engine at the start of a run, call or
-resume. The default interpreter has no JIT probes in its instruction loop.
-With JIT on, a separate JIT VM shares the program, globals, value stack and
-runtime services, so switching modes between calls does not duplicate script
-state. Synchronous nested calls inherit an active JIT selection.
-The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
-
+- `Runtime::IsJitAvailable()` probes code generation and executable page
+  publication. Use it at startup only. Creation with JIT enabled checks
+  availability itself and fails if JIT is unavailable. A host can create
+  an interpreter runtime before loading any scripts in that case.
+- `IsJitEnabled()` reports the mode of a live VM. Its debugger is available
+  only in interpreter mode. The interpreter has no JIT probes in its
+  instruction loop.
+- `HasJitFailure()` latches a native compilation failure for the lifetime
+  of the VM. It can be polled from a control thread while the owner keeps
+  the VM alive. Script errors and rejected options do not set this flag.
+  Stop that session and start a fresh interpreter VM for debugging.
+  Never replay a failed call automatically, since it may have side effects.
 - Debugging and debug images, profiling, timeouts, instruction budgets and
   cancellable job execution require JIT off. The CLI rejects `--jit on` with
   `--debug`, `--debug-smoke`, `--dap` or `--profile`. Use `--jit off` for
@@ -146,7 +162,7 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   coroutine switch, a function-value call, or a resumed sleep can enter that
   code directly. A continuation always uses the baseline version because
   optimized registers can be live at intermediate positions. A suspended
-  script can also resume with JIT off.
+  script resumes in its original VM mode.
 - C++ exceptions are caught at runtime boundaries and rethrown after the
   generated frames return. Arithmetic and bounds guards identify the exact
   failing instruction before writing the destination. The JIT VM calls its
@@ -253,8 +269,8 @@ its own process policy when integrating the engine.
 - `Publish` converts the block to read-execute and synchronizes the instruction
   cache before `Find` exposes any address. Published pages stay immutable.
   A failed permission change discards only the pending block.
-- Call `Discard` to abandon a batch. A failed lookup leaves the caller free
-  to interpret the function. Both versions remain mapped until program destruction.
+- Call `Discard` to abandon a batch. A failed baseline compilation stops
+  the current session. Both versions remain mapped until program destruction.
 
 
 ## Focused array check

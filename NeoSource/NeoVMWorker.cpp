@@ -2470,7 +2470,7 @@ bool	CNeoVMWorker::Run()
 		// 진입마다 한 번 읽으며 중첩 호출·재개도 이 선택을 거친다. 중첩 호출의 예산 규칙도 유지한다.
 		// SetProfiling은 실행·중단 중 변경을 거부한다. 꺼도 수집기 객체는 남으므로 포인터가 아닌
 		// enabled를 읽는다. 수집기가 오류로 스스로 꺼질 수 있어 ProfileRefresh/Entered의 내부 검사는 유지한다.
-        if (jitEnabled)
+        if (_pVM->jitEnabled)
         {
 #ifdef NEOCORE_ENABLE_C1
             b = NeoCore::Jit::JitVM::Execute(*this, breakingCallStack, debugActive, timeLimited, profileEnabled);

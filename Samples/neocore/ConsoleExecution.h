@@ -5,12 +5,10 @@
 // 일반 파일은 sleep 횟수나 플랫폼의 타이머 해상도에 관계없이 끝까지 실행한다.
 // 자동 검사와 개별 샘플 실행만 무한 대기를 막기 위해 재개 횟수를 제한한다.
 template<class Wait>
-NeoCore::Result RunConsoleProgram(NeoCore::Program& program, bool sample, Wait wait, bool enableJit = false)
+NeoCore::Result RunConsoleProgram(NeoCore::Program& program, bool sample, Wait wait)
 {
     unsigned remaining = 30000;
-    NeoCore::ExecutionLimits options;
-    options.enableJit = enableJit;
-    NeoCore::Result result = program.Run(options);
+    NeoCore::Result result = program.Run();
     while (result.ok() && result.suspended())
     {
         if (sample)
@@ -19,7 +17,7 @@ NeoCore::Result RunConsoleProgram(NeoCore::Program& program, bool sample, Wait w
             --remaining;
         }
         wait();
-        result = program.Resume(0.0, 0, enableJit);
+        result = program.Resume();
     }
     return result;
 }

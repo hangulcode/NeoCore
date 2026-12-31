@@ -230,15 +230,20 @@ export int SetFlagCall(int k,bool value) { return SetFlag(k,value); }
 int initial = Sum(11);
 )nc";
 
-void Compare(Program& program, const std::string& name, const Args& args)
+CompileOptions JitOptions()
+{
+    CompileOptions options;
+    options.enableJit = true;
+    return options;
+}
+
+void Compare(Program& interpreter, Program& program, const std::string& name, const Args& args)
 {
     const auto before = program.GetJitStats();
-    const Result slow = program.Call(name, args);
+    const Result slow = interpreter.Call(name, args);
     Check(slow.ok() && !slow.suspended(), name + " interpreter " + slow.error.message);
-    Check(program.GetJitStats().nativeCalls == before.nativeCalls, name + " off");
-    ExecutionLimits on;
-    on.enableJit = true;
-    const Result fast = program.Call(name, args, on);
+    Check(interpreter.GetJitStats().nativeCalls == 0, name + " off");
+    const Result fast = program.Call(name, args);
     Check(fast.ok() && !fast.suspended(), name + " C1 " + fast.error.message);
     const auto after = program.GetJitStats();
     Check(after.nativeCalls == before.nativeCalls + 1 + (after.directCalls - before.directCalls), name + " entry count");
@@ -283,26 +288,24 @@ void CheckInlineLimits()
         }
     )nc";
     Error err;
-    auto p = Program::Compile(src, err);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(p && p->Run(on).ok(), "inline limits setup " + err.message);
+    auto p = Program::Compile(src, err, "inline.nc", false, JitOptions());
+    Check(p && p->Run().ok(), "inline limits setup " + err.message);
     const auto calls = p->GetJitStats().directCalls;
-    Check(p->Call("MaxBody", {Scalar::Int(2)}, on).value.asInt() == 21 &&
+    Check(p->Call("MaxBody", {Scalar::Int(2)}).value.asInt() == 21 &&
         p->GetJitStats().directCalls == calls, "inline 20 instructions");
-    Check(p->Call("OverBody", {Scalar::Int(2)}, on).value.asInt() == 22 &&
+    Check(p->Call("OverBody", {Scalar::Int(2)}).value.asInt() == 22 &&
         p->GetJitStats().directCalls == calls + 1, "keep 21 instructions separate");
-    Check(p->Call("AtField", {Scalar::Int(0)}, on).value.asInt() == 42 &&
+    Check(p->Call("AtField", {Scalar::Int(0)}).value.asInt() == 42 &&
         p->GetJitStats().directCalls == calls + 1, "preserve high field bit and relocate index once");
     // 기존 두 호출이 먼저 6개를 차지하므로 나머지 셋 중 둘만 확장한다.
-    Check(p->Call("Budget", {Scalar::Int(2)}, on).value.asInt() == 77 &&
+    Check(p->Call("Budget", {Scalar::Int(2)}).value.asInt() == 77 &&
         p->GetJitStats().directCalls == calls + 2, "reserve shared sites before extending to 63 instructions");
 }
 
 void CheckEarlyReturnsAndText()
 {
     Error err;
-    auto p = Program::Compile(R"nc(
+    const char* src = R"nc(
         list<string> keys=["red","blue","other","green"];
         int fallback=23;
         int writes=0;
@@ -355,43 +358,45 @@ void CheckEarlyReturnsAndText()
         export int Replace(string key,int n) { keys[0]=key; fallback=n; return fallback; }
         int Change(int k) { if(keys[k]=="red") { writes+=1; return 7; } return -1; }
         export int Changed(int k) { writes=0; int v=Change(k); return v+writes; }
-    )nc", err);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(p && p->Run(on).ok(), "entry and text setup " + err.message);
+    )nc";
+    auto plain = Program::Compile(src, err);
+    Check(plain && plain->Run().ok(), "interpreter setup " + err.message);
+    auto p = Program::Compile(src, err, "jit.nc", false, JitOptions());
+    Check(p && p->Run().ok(), "entry and text setup " + err.message);
     const auto i = Scalar::Int;
     const auto start = p->GetJitStats();
-    for (int k : {-1,0,1,7,23,24}) Compare(*p, "Index", {i(0),i(k)});
-    Compare(*p, "Checked", {i(0),i(4)});
+    for (int k : {-1,0,1,7,23,24}) Compare(*plain, *p, "Index", {i(0),i(k)});
+    Compare(*plain, *p, "Checked", {i(0),i(4)});
     for (int k = 0; k < 4; ++k)
     {
-        Compare(*p, "Lookup", {i(k)});
-        Compare(*p, "Value", {i(k)});
-        for (int mode : {0,4}) Compare(*p, "Pick", {i(mode),i(k)});
+        Compare(*plain, *p, "Lookup", {i(k)});
+        Compare(*plain, *p, "Value", {i(k)});
+        for (int mode : {0,4}) Compare(*plain, *p, "Pick", {i(mode),i(k)});
     }
-    for (int j = 0; j < 20; ++j) Compare(*p, "Loop", {i((j & 1)*4),i(j%4)});
+    for (int j = 0; j < 20; ++j) Compare(*plain, *p, "Loop", {i((j & 1)*4),i(j%4)});
     Check(p->GetJitStats().optimizedFunctions > start.optimizedFunctions, "promoted text selection");
     Check(p->GetJitStats().directCalls == start.directCalls, "early returns and text paths are inline");
-    Compare(*p, "Index", {i(1),i(3)});
-    Compare(*p, "Index", {i(1),i(8)});
-    Compare(*p, "Changed", {i(0)});
+    Compare(*plain, *p, "Index", {i(1),i(3)});
+    Compare(*plain, *p, "Index", {i(1),i(8)});
+    Compare(*plain, *p, "Changed", {i(0)});
     Check(p->GetJitStats().directCalls == start.directCalls+3, "ordinary loop and mutating text calls");
     for (int mode : {0,1})
     {
-        const auto once = p->Call("Once", {i(mode),i(3)}, on);
+        const auto once = p->Call("Once", {i(mode),i(3)});
         Check(once.ok() && once.value.asInt() == (mode ? 113 : 102), "evaluate call arguments once");
     }
     for (const auto* key : {"violet", "green", "blue", "", "red"})
     {
-        Check(p->Call("Replace", {Scalar::String(key),i(88)}, on).ok(), "replace list item");
-        Compare(*p, "Lookup", {i(0)});
-        Compare(*p, "Value", {i(0)});
-        for (int mode : {0,4}) Compare(*p, "Loop", {i(mode),i(0)});
+        Check(plain->Call("Replace", {Scalar::String(key),i(88)}).ok(), "replace interpreter list item");
+        Check(p->Call("Replace", {Scalar::String(key),i(88)}).ok(), "replace list item");
+        Compare(*plain, *p, "Lookup", {i(0)});
+        Compare(*plain, *p, "Value", {i(0)});
+        for (int mode : {0,4}) Compare(*plain, *p, "Loop", {i(mode),i(0)});
     }
     // 범위 오류가 나는 읽기는 원래 호출로 진입한다. 인라인한 나눗셈은 실패 지점에서 프레임을 복원한다.
     const auto failure = [&](const char* fn, Args args, size_t frames) {
-        const auto slow = p->Call(fn, args);
-        const auto fast = p->Call(fn, args, on);
+        const auto slow = plain->Call(fn, args);
+        const auto fast = p->Call(fn, args);
         Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
             slow.error.stackTrace.size() == frames && fast.error.stackTrace.size() == frames, fn);
         for (size_t j = 0; j < frames; ++j)
@@ -405,13 +410,13 @@ void CheckEarlyReturnsAndText()
     failure("Lookup", {i(-1)}, 2);
     failure("Pick", {i(4),i(4)}, 2);
     failure("Pick", {i(0),i(4)}, 3);
-    Compare(*p, "Pick", {i(0),i(0)});
+    Compare(*plain, *p, "Pick", {i(0),i(0)});
 }
 
 void CheckNestedMath()
 {
     Error err;
-    auto p = Program::Compile(R"nc(
+    const char* src = R"nc(
         import math;
         struct Cell { float amount; };
         list<Cell> rows=[Cell(6.0),Cell(8.0)];
@@ -443,44 +448,45 @@ void CheckNestedMath()
         int Lookup(int k) { return int(rows[k].amount); }
         int Offset(int k) { return Lookup(k+1)+1; }
         export int Row(int k) { return Offset(k); }
-    )nc", err);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(p && p->Run(on).ok(), "nested math setup " + err.message);
+    )nc";
+    auto plain = Program::Compile(src, err);
+    Check(plain && plain->Run().ok(), "interpreter setup " + err.message);
+    auto p = Program::Compile(src, err, "jit.nc", false, JitOptions());
+    Check(p && p->Run().ok(), "nested math setup " + err.message);
     const auto initial = p->GetJitStats();
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
-    for (int n = 0; n < 20; ++n) Compare(*p, "Geometry", {i(n % 3 - 1), f(n * 0.25)});
+    for (int n = 0; n < 20; ++n) Compare(*plain, *p, "Geometry", {i(n % 3 - 1), f(n * 0.25)});
     Check(p->GetJitStats().optimizedFunctions > initial.optimizedFunctions, "promoted nested math caller");
     const double inf = std::numeric_limits<double>::infinity();
     for (double x : {-0.0, 0.0, 0.25, -2.0, 1e-300, 1e308, -inf, inf, std::numeric_limits<double>::quiet_NaN()})
     {
-        Compare(*p, "Unary", {f(x)});
-        Compare(*p, "Literal", {f(x)});
+        Compare(*plain, *p, "Unary", {f(x)});
+        Compare(*plain, *p, "Literal", {f(x)});
         for (double y : {0.0, -0.5, x})
-            for (const auto* fn : {"Length", "Direct", "Binary", "Alias"}) Compare(*p, fn, {f(x), f(y)});
+            for (const auto* fn : {"Length", "Direct", "Binary", "Alias"}) Compare(*plain, *p, fn, {f(x), f(y)});
     }
     // 인터프리터가 이미 연 호출 창은 재개 위치 이후의 원래 명령으로 마친다.
     for (int budget = 1; budget <= 3; ++budget)
     {
         ExecutionLimits limited;
         limited.instructionBudget = budget;
-        auto result = p->Call("Direct", {f(3.0), f(4.0)}, limited);
+        auto result = plain->Call("Direct", {f(3.0), f(4.0)}, limited);
         Check(result.suspended(), "pause inside math arguments");
-        result = p->Resume(0.0, 0, true);
+        result = plain->Resume();
         Check(result.ok() && result.value.asFloat() == 5.0, "resume inside math arguments");
     }
-    Compare(*p, "Nested", {i(-1)});
-    Compare(*p, "Nested", {i(3)});
-    Compare(*p, "Row", {i(0)});
+    Compare(*plain, *p, "Nested", {i(-1)});
+    Compare(*plain, *p, "Nested", {i(3)});
+    Compare(*plain, *p, "Row", {i(0)});
     Check(p->GetJitStats().directCalls == initial.directCalls, "no separate nested or math wrapper entries");
-    Compare(*p, "Ordinary", {f(4.0)});
+    Compare(*plain, *p, "Ordinary", {f(4.0)});
     Check(p->GetJitStats().directCalls == initial.directCalls + 1, "unsupported math wrapper keeps its frame");
     for (const auto* fn : {"Nested", "Row"})
     {
-        const auto expected = p->Call(fn, {i(1)});
+        const auto expected = plain->Call(fn, {i(1)});
         const auto before = p->GetJitStats();
-        const auto actual = p->Call(fn, {i(1)}, on);
+        const auto actual = p->Call(fn, {i(1)});
         const auto after = p->GetJitStats();
         Check(!expected.ok() && !actual.ok() && expected.error.message == actual.error.message &&
             actual.error.stackTrace.size() == 3 && expected.error.stackTrace.size() == 3, "nested error");
@@ -492,14 +498,14 @@ void CheckNestedMath()
         }
         Check(after.guardFailures == before.guardFailures + 1 && after.directCalls == before.directCalls,
             "nested guard without replay");
-        Compare(*p, "Row", {i(0)});
+        Compare(*plain, *p, "Row", {i(0)});
     }
 }
 
 void CheckInlineChains()
 {
     Error err;
-    auto p = Program::Compile(R"nc(
+    const char* src = R"nc(
         int visits=0;
         int Read(bool dirty,float x,float y,int d) {
             if (dirty==false && x==3.5 && y==0.0) return 84/d;
@@ -529,41 +535,42 @@ void CheckInlineChains()
             for (int j in 0,40) sum+=Outer(j,2);
             return sum;
         }
-    )nc", err);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(p && p->Run(on).ok(), "inline chain setup " + err.message);
+    )nc";
+    auto plain = Program::Compile(src, err);
+    Check(plain && plain->Run().ok(), "interpreter setup " + err.message);
+    auto p = Program::Compile(src, err, "jit.nc", false, JitOptions());
+    Check(p && p->Run().ok(), "inline chain setup " + err.message);
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
     const auto b = Scalar::Bool;
     const auto initial = p->GetJitStats();
     for (int n = 0; n < 24; ++n)
     {
-        Compare(*p, "Pick", {b(false), f(3.5), f(-0.0), i(2)});
-        Compare(*p, "Deep", {i(4294967296LL+n), i(n+1)});
+        Compare(*plain, *p, "Pick", {b(false), f(3.5), f(-0.0), i(2)});
+        Compare(*plain, *p, "Deep", {i(4294967296LL+n), i(n+1)});
     }
     Check(p->GetJitStats().directCalls == initial.directCalls, "inline three tests and three bodies");
-    Compare(*p, "Pick", {b(true), f(3.5), f(0.0), i(0)});
-    Compare(*p, "Pick", {b(false), f(2.5), f(0.0), i(0)});
-    Compare(*p, "Pick", {b(false), f(3.5), f(std::numeric_limits<double>::quiet_NaN()), i(0)});
-    Compare(*p, "Beyond", {i(7), i(3)});
+    Compare(*plain, *p, "Pick", {b(true), f(3.5), f(0.0), i(0)});
+    Compare(*plain, *p, "Pick", {b(false), f(2.5), f(0.0), i(0)});
+    Compare(*plain, *p, "Pick", {b(false), f(3.5), f(std::numeric_limits<double>::quiet_NaN()), i(0)});
+    Compare(*plain, *p, "Beyond", {i(7), i(3)});
     Check(p->GetJitStats().directCalls == initial.directCalls + 4, "each failed test and depth limit");
     for (int n : {0,1})
     {
-        const auto answer = p->Call("Once", {f(n)}, on);
+        const auto answer = p->Call("Once", {f(n)});
         Check(answer.ok() && answer.value.asInt() == (n ? 219 : 142), "evaluate arguments once across tests");
     }
     for (int n = 0; n < 20; ++n)
     {
         const auto before = p->GetJitStats().directCalls;
-        Compare(*p, "Priority", {i(n)});
+        Compare(*plain, *p, "Priority", {i(n)});
         const auto calls = p->GetJitStats().directCalls - before;
         Check(calls > 0 && calls <= 8, "reserve loop chain before earlier one-shot chains");
     }
     const auto failure = [&](const char* name, const Args& args, size_t frames) {
         const auto before = p->GetJitStats();
-        const auto slow = p->Call(name, args);
-        const auto fast = p->Call(name, args, on);
+        const auto slow = plain->Call(name, args);
+        const auto fast = p->Call(name, args);
         Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
             slow.error.stackTrace.size() == frames && fast.error.stackTrace.size() == frames, "chain error");
         for (size_t j = 0; j < frames; ++j)
@@ -578,13 +585,13 @@ void CheckInlineChains()
     };
     failure("Pick", {b(false), f(3.5), f(0.0), i(0)}, 2);
     failure("Deep", {i(8), i(0)}, 4);
-    Compare(*p, "Deep", {i(14), i(5)});
+    Compare(*plain, *p, "Deep", {i(14), i(5)});
 }
 
 void CheckFinalGlobalStores()
 {
     Error err;
-    auto p = Program::Compile(R"nc(
+    const char* src = R"nc(
         int state=7;
         float saved=0.0;
         int Next(int d) {
@@ -613,31 +620,32 @@ void CheckFinalGlobalStores()
         int Different(int d) { int x=d+1; state=x; return d; }
         int Earlier(int d) { state=d; return d+1; }
         export int Other(int d) { return Different(d)+Earlier(d); }
-    )nc", err);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(p && p->Run(on).ok(), "global store setup " + err.message);
+    )nc";
+    auto plain = Program::Compile(src, err);
+    Check(plain && plain->Run().ok(), "interpreter setup " + err.message);
+    auto p = Program::Compile(src, err, "jit.nc", false, JitOptions());
+    Check(p && p->Run().ok(), "global store setup " + err.message);
     const auto i = Scalar::Int;
     const auto start = p->GetJitStats().directCalls;
     for (int n = 0; n < 24; ++n)
     {
-        Compare(*p, "Sequence", {i(n & 1 ? -5 : 4294967297LL), i(5)});
-        Compare(*p, "RoundTrip", {Scalar::Float(n - 0.25), Scalar::Bool((n & 1) != 0)});
-        Compare(*p, "Checked", {i(3)});
+        Compare(*plain, *p, "Sequence", {i(n & 1 ? -5 : 4294967297LL), i(5)});
+        Compare(*plain, *p, "RoundTrip", {Scalar::Float(n - 0.25), Scalar::Bool((n & 1) != 0)});
+        Compare(*plain, *p, "Checked", {i(3)});
     }
     for (double x : {-0.0, std::numeric_limits<double>::quiet_NaN()})
-        Compare(*p, "RoundTrip", {Scalar::Float(x), Scalar::Bool(true)});
+        Compare(*plain, *p, "RoundTrip", {Scalar::Float(x), Scalar::Bool(true)});
     Check(p->GetJitStats().directCalls == start, "inline final numeric stores and nested return");
-    const auto slow = p->Call("Checked", {i(0)});
-    const auto fast = p->Call("Checked", {i(0)}, on);
+    const auto slow = plain->Call("Checked", {i(0)});
+    const auto fast = p->Call("Checked", {i(0)});
     Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
         slow.error.stackTrace.size() == 2 && fast.error.stackTrace.size() == 2 &&
         slow.error.stackTrace[0].instruction == fast.error.stackTrace[0].instruction,
         "nested store before guard");
-    const auto value = p->Call("Current", {}, on);
+    const auto value = p->Call("Current", {});
     Check(value.ok() && value.value.asInt() == 9 && p->GetJitStats().directCalls == start,
         "guard preserves exactly one global update");
-    Compare(*p, "Other", {i(40)});
+    Compare(*plain, *p, "Other", {i(40)});
     Check(p->GetJitStats().directCalls == start + 2, "retain nonfinal and unrelated stores");
 }
 
@@ -723,31 +731,31 @@ void CheckLoopsAndRows()
     Error err;
     std::vector<std::uint8_t> bytes;
     if (!Program::CompileImage(src, bytes, err)) throw std::runtime_error(err.message);
-    auto p = Program::LoadImage(bytes, err);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(p && p->Run(on).ok(), "wide row setup " + err.message);
+    auto plain = Program::LoadImage(bytes, err);
+    Check(plain && plain->Run().ok(), "interpreter setup " + err.message);
+    auto p = Program::LoadImage(bytes, err, JitOptions());
+    Check(p && p->Run().ok(), "wide row setup " + err.message);
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
     for (int n = 0; n < 24; ++n)
     {
-        const auto updated = p->Call("Update", {i(n & 1)}, on);
+        const auto updated = p->Call("Update", {i(n & 1)});
         Check(updated.ok() && updated.value.asInt() == 1240, "wide update order and upper field boundary");
-        Compare(*p, "Branches", {i(n & 1), Scalar::Bool((n & 2) != 0), f(n - 5.25)});
-        Compare(*p, "Change", {i(n & 1), Scalar::Bool((n & 2) != 0)});
-        Compare(*p, "Chain", {i(n & 1), i(n), f(n - 21.5)});
-        Compare(*p, "Loop", {i(n), f(0.25)});
-        Compare(*p, "Bad", {i(0)});
+        Compare(*plain, *p, "Branches", {i(n & 1), Scalar::Bool((n & 2) != 0), f(n - 5.25)});
+        Compare(*plain, *p, "Change", {i(n & 1), Scalar::Bool((n & 2) != 0)});
+        Compare(*plain, *p, "Chain", {i(n & 1), i(n), f(n - 21.5)});
+        Compare(*plain, *p, "Loop", {i(n), f(0.25)});
+        Compare(*plain, *p, "Bad", {i(0)});
     }
     Check(p->GetJitStats().optimizedFunctions >= 4, "promote row and loop paths");
     for (double x : {-0.0, -1.0, 3.25, std::numeric_limits<double>::quiet_NaN()})
     {
-        Compare(*p, "Branches", {i(1), Scalar::Bool(false), f(x)});
-        Compare(*p, "Chain", {i(1), i((std::numeric_limits<std::int64_t>::max)()), f(x)});
-        for (int n : {-4, -2, -1, 1, 8, 35}) Compare(*p, "Loop", {i(n), f(x)});
+        Compare(*plain, *p, "Branches", {i(1), Scalar::Bool(false), f(x)});
+        Compare(*plain, *p, "Chain", {i(1), i((std::numeric_limits<std::int64_t>::max)()), f(x)});
+        for (int n : {-4, -2, -1, 1, 8, 35}) Compare(*plain, *p, "Loop", {i(n), f(x)});
     }
-    const auto slow = p->Call("Bad", {i(1)});
-    const auto fast = p->Call("Bad", {i(1)}, on);
+    const auto slow = plain->Call("Bad", {i(1)});
+    const auto fast = p->Call("Bad", {i(1)});
     Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
         !slow.error.stackTrace.empty() && !fast.error.stackTrace.empty() &&
         slow.error.stackTrace[0].instruction == fast.error.stackTrace[0].instruction, "changed index guard");
@@ -756,7 +764,7 @@ void CheckLoopsAndRows()
 void CheckCallWindowsAndBuffers()
 {
     Error err;
-    auto p = Program::Compile(R"nc(
+    const char* src = R"nc(
         list<int> data=[1,2,3,4];
         array<int> grid=array<int>(4,3);
         array<bool> flags=array<bool>(12);
@@ -831,27 +839,28 @@ void CheckCallWindowsAndBuffers()
         }
         export int EmptyList() { list<int> a=null; return a.len(); }
         export int EmptyArray() { array<int> a=null; return a.len(); }
-    )nc", err);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(p && p->Run(on).ok(), "buffer setup " + err.message);
+    )nc";
+    auto plain = Program::Compile(src, err);
+    Check(plain && plain->Run().ok(), "interpreter setup " + err.message);
+    auto p = Program::Compile(src, err, "jit.nc", false, JitOptions());
+    Check(p && p->Run().ok(), "buffer setup " + err.message);
     const auto i = Scalar::Int;
     for (int j = 0; j < 24; ++j)
     {
-        Compare(*p, "Mixed", {i(12)});
-        Compare(*p, "Grow", {i(12)});
-        Compare(*p, "Packed", {i(12)});
-        Compare(*p, "Rebind", {i(9)});
-        Compare(*p, "Shrink", {i(1)});
-        const auto length = p->Call("Lengths", {i(j)}, on);
+        Compare(*plain, *p, "Mixed", {i(12)});
+        Compare(*plain, *p, "Grow", {i(12)});
+        Compare(*plain, *p, "Packed", {i(12)});
+        Compare(*plain, *p, "Rebind", {i(9)});
+        Compare(*plain, *p, "Shrink", {i(1)});
+        const auto length = p->Call("Lengths", {i(j)});
         Check(length.ok() && length.value.asInt() == 7*j+7, "full-width window after negative result");
     }
     Check(p->GetJitStats().optimizedFunctions >= 5, "promote loops with list and array receivers");
     for (const auto* fn : {"Shrink", "EmptyList", "EmptyArray"})
     {
         const Args args = std::string(fn) == "Shrink" ? Args{i(2)} : Args{};
-        const auto a = p->Call(fn, args);
-        const auto b = p->Call(fn, args, on);
+        const auto a = plain->Call(fn, args);
+        const auto b = p->Call(fn, args);
         Check(!a.ok() && !b.ok() && a.error.message == b.error.message &&
             !a.error.stackTrace.empty() && !b.error.stackTrace.empty() &&
             a.error.stackTrace[0].instruction == b.error.stackTrace[0].instruction, std::string(fn) + " error location");
@@ -870,179 +879,182 @@ void Run()
     Error err;
     std::vector<std::uint8_t> image;
     if (!Program::CompileImage(source, image, err)) throw std::runtime_error(err.message);
-    auto program = Program::LoadImage(image, err);
+    auto plain = Program::LoadImage(image, err);
+    Check(plain && plain->Run().ok(), "interpreter setup " + err.message);
+    auto program = Program::LoadImage(image, err, JitOptions());
     Check(program && program->GetJitStats().available, "load " + err.message);
-    ExecutionLimits on;
-    on.enableJit = true;
-    Check(program->Run(on).ok(), "Run on");
+    const auto loaded = program->GetJitStats();
+    Check(program->Run().ok(), "Run on");
     const auto initial = program->GetJitStats();
-    Check(initial.nativeCalls == 1 + initial.directCalls && initial.directCalls >= 1 &&
+    Check(initial.nativeCalls - loaded.nativeCalls == 1 + initial.directCalls - loaded.directCalls && initial.directCalls >= 1 &&
         !initial.guardFailures, "global code and calls");
     auto instance = program->CreateInstance(err);
-    Check(instance && instance->Run().ok() && program->GetJitStats().nativeCalls == initial.nativeCalls, "Run default");
-    Check(instance->Call("Sum", {Scalar::Int(10)}, on).value.asInt() == 45, "instance on");
+    Check(instance && instance->Run().ok() && program->GetJitStats().nativeCalls > initial.nativeCalls, "instance inherits JIT");
+    Check(instance->Call("Sum", {Scalar::Int(10)}).value.asInt() == 45, "instance on");
     Check(program->GetJitStats().compiledFunctions == initial.compiledFunctions, "shared code");
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
     const auto rowsBefore = program->GetJitStats().nativeCalls;
-    Check(program->Call("Advance", {i(10)}, on).ok(), "void row update");
+    Check(plain->Call("Advance", {i(10)}).ok(), "interpreter row update");
+    Check(program->Call("Advance", {i(10)}).ok(), "void row update");
     Check(program->GetJitStats().nativeCalls == rowsBefore + 1, "void native entry");
     for(int k : {0,1})
     {
-        Compare(*program, "RowScore", {i(k)});
+        Compare(*plain, *program, "RowScore", {i(k)});
         Check(program->Call("RowScore", {i(k)}).value.asInt() == (k ? 22 : 1030), "row state");
     }
-    for(int n : {1, 3, 5, 64, 7}) Compare(*program, "LastItem", {i(n)});
+    for(int n : {1, 3, 5, 64, 7}) Compare(*plain, *program, "LastItem", {i(n)});
     for (int n : {0,1,2,6,10000,32})
     {
-        Compare(*program, "AxisSum", {i(n)});
-        Compare(*program, "FlagLoop", {i(n)});
-        Compare(*program, "RangeCount", {i(n)});
+        Compare(*plain, *program, "AxisSum", {i(n)});
+        Compare(*plain, *program, "FlagLoop", {i(n)});
+        Compare(*plain, *program, "RangeCount", {i(n)});
     }
     const auto small = (std::numeric_limits<std::int64_t>::min)();
     const auto large = (std::numeric_limits<std::int64_t>::max)();
-    for (int n : {-3, 0, 1, 100, 100000}) Compare(*program, "Sum", {i(n)});
+    for (int n : {-3, 0, 1, 100, 100000}) Compare(*plain, *program, "Sum", {i(n)});
     const auto switchBefore = program->GetJitStats();
     for (int n = 0; n < 24; ++n)
-        Compare(*program, "Choose", {i(n % 4), Scalar::String(n % 3 == 0 ? "a" : n % 3 == 1 ? "b" : "?")});
+        Compare(*plain, *program, "Choose", {i(n % 4), Scalar::String(n % 3 == 0 ? "a" : n % 3 == 1 ? "b" : "?")});
     const auto switchAfter = program->GetJitStats();
     Check(switchAfter.resumedEntries == switchBefore.resumedEntries &&
         switchAfter.optimizedFunctions > switchBefore.optimizedFunctions, "native switch targets after promotion");
-    Compare(*program, "Count", {i(200)});
-    Compare(*program, "Outer", {i(101)});
+    Compare(*plain, *program, "Count", {i(200)});
+    Compare(*plain, *program, "Outer", {i(101)});
     for (auto a : {small, std::int64_t(-21), std::int64_t(0), std::int64_t(7), large})
     {
-        Compare(*program, "Branch", {i(a), i(17)});
-        Compare(*program, "Test", {i(a), i(7)});
-        for (int shift : {0, 1, 12, 63}) Compare(*program, "Bits", {i(a), i(shift)});
+        Compare(*plain, *program, "Branch", {i(a), i(17)});
+        Compare(*plain, *program, "Test", {i(a), i(7)});
+        for (int shift : {0, 1, 12, 63}) Compare(*plain, *program, "Bits", {i(a), i(shift)});
         for (int b : {-7, 1, 5})
         {
-            Compare(*program, "Quot", {i(a), i(b)});
-            Compare(*program, "Rem", {i(a), i(b)});
+            Compare(*plain, *program, "Quot", {i(a), i(b)});
+            Compare(*plain, *program, "Rem", {i(a), i(b)});
         }
-        Compare(*program, "Widen", {i(a), f(0.25)});
+        Compare(*plain, *program, "Widen", {i(a), f(0.25)});
     }
-    Compare(*program, "F", {f(-1.0), f(4.0)});
+    Compare(*plain, *program, "F", {f(-1.0), f(4.0)});
     const double inf = std::numeric_limits<double>::infinity();
     for (double a : {-inf, -3.0, -0.0, 0.0, 4.0, inf, std::numeric_limits<double>::quiet_NaN()})
     {
-        Compare(*program, "Narrow", {f(a)});
+        Compare(*plain, *program, "Narrow", {f(a)});
         for (const char* name : {"Compare", "Equal", "Greater"})
-            Compare(*program, name, {f(a), f(0.0)});
+            Compare(*plain, *program, name, {f(a), f(0.0)});
     }
     for (double a : {9223372036854775808.0, -9223372036854775808.0, 1e100, -1e100, 1.9, -1.9})
-        Compare(*program, "Narrow", {f(a)});
+        Compare(*plain, *program, "Narrow", {f(a)});
     for (double value : {1.5, -2.25, 0.0, inf, -inf, std::numeric_limits<double>::quiet_NaN()})
-        Compare(*program, "ConvertLoop", {i(1025), f(value)});
+        Compare(*plain, *program, "ConvertLoop", {i(1025), f(value)});
     for (int n : {0, 1, 7, 99, 4096})
-        Compare(*program, "MapSum", {i(n)});
-    Compare(*program, "RealMap", {i(10)});
+        Compare(*plain, *program, "MapSum", {i(n)});
+    Compare(*plain, *program, "RealMap", {i(10)});
     for (int n : {-5, 2, 3, 4, 31})
-        Check(program->Call("Descend", {i(n)}, on).value.asInt() == n, "recursive identity branch");
-    Check(program->Call("Length", {Scalar::String("abc")}, on).value.asInt() == 3, "string length");
-    Check(program->Call("Length", {Scalar::String(std::string("a\0b",3))}, on).value.asInt() == 3, "embedded zero");
-    Check(program->Call("Length", {Scalar::String("\xea\xb0\x80")}, on).value.asInt() == 1, "unicode length");
+        Check(program->Call("Descend", {i(n)}).value.asInt() == n, "recursive identity branch");
+    Check(program->Call("Length", {Scalar::String("abc")}).value.asInt() == 3, "string length");
+    Check(program->Call("Length", {Scalar::String(std::string("a\0b",3))}).value.asInt() == 3, "embedded zero");
+    Check(program->Call("Length", {Scalar::String("\xea\xb0\x80")}).value.asInt() == 1, "unicode length");
     const auto cold = program->GetJitStats();
-    Compare(*program, "Fill", {i(32768)});
+    Compare(*plain, *program, "Fill", {i(32768)});
     Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions, "first invocation remains baseline");
-    Compare(*program, "Fill", {i(32768)});
+    Compare(*plain, *program, "Fill", {i(32768)});
     Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions + 1, "hot promotion");
-    for (int n = 2; n < 20; ++n) Compare(*program, "Fill", {i(32768)});
-    Check(program->Call("Fill", {i(32768)}, on).value.asInt() == 4177920, "chunk checksum");
-    Compare(*program, "Heights", {i(7)});
-    Compare(*program, "Local", {i(31)});
+    for (int n = 2; n < 20; ++n) Compare(*plain, *program, "Fill", {i(32768)});
+    Check(program->Call("Fill", {i(32768)}).value.asInt() == 4177920, "chunk checksum");
+    Compare(*plain, *program, "Heights", {i(7)});
+    Compare(*plain, *program, "Local", {i(31)});
     const auto calls = program->GetJitStats().nativeCalls;
     const auto direct = program->GetJitStats().directCalls;
-    Check(program->Call("Calls", {i(20)}, on).value.asInt() == 380, "call loop");
+    Check(program->Call("Calls", {i(20)}).value.asInt() == 380, "call loop");
     Check(program->GetJitStats().nativeCalls == calls + 1, "inline one arithmetic operation");
-    Check(program->Call("Nested", {i(20)}, on).value.asInt() == 440, "inline arithmetic chain");
+    Check(program->Call("Nested", {i(20)}).value.asInt() == 440, "inline arithmetic chain");
     Check(program->GetJitStats().nativeCalls == calls + 2, "only the two callers enter native code");
     for (int n = 0; n < 20; ++n)
     {
-        const auto geometry = program->Call("Geometry", {f(3.0), f(n % 2 ? -1.0 : 2.0)}, on);
+        const auto geometry = program->Call("Geometry", {f(3.0), f(n % 2 ? -1.0 : 2.0)});
         Check(geometry.ok() && geometry.value.asFloat() == (n % 2 ? 25.25 : 12.75), "inline float branch");
-        const auto loop = program->Call("SelectLoop", {i(6)}, on);
+        const auto loop = program->Call("SelectLoop", {i(6)});
         Check(loop.ok() && loop.value.asInt() == 39, "inline early return");
         const int k = n % 5 - 1;
-        const auto flag = program->Call("LookupFlag", {i(k)}, on);
+        const auto flag = program->Call("LookupFlag", {i(k)});
         Check(flag.ok() && flag.value.asBool() == (k == 1 || k == 3), "inline list and packed bool array");
     }
     const auto beforeRows = program->GetJitStats().optimizedFunctions;
     for (int n = 0; n < 20; ++n)
     {
         const int k = n % 4 - 1;
-        const auto v = program->Call("ReadWithDefault", {i(k), i(n)}, on);
+        const auto v = program->Call("ReadWithDefault", {i(k), i(n)});
         Check(v.ok() && v.value.asInt() == n + (k < 0 ? -7 : k == 0 ? 51 : k == 1 ? -3 : n),
             "inline mixed constant, mutable global and local returns");
-        const auto score = program->Call("RowScoreCall", {i(n % 2)}, on);
+        const auto score = program->Call("RowScoreCall", {i(n % 2)});
         Check(score.ok() && score.value.asFloat() == (n % 2 ? 3.25 : 54.0), "inline long numeric and bool row reads");
-        const auto flag = program->Call("FlagAtCall", {i(n % 2)}, on);
+        const auto flag = program->Call("FlagAtCall", {i(n % 2)});
         Check(flag.ok() && flag.value.asBool() == (n % 2 == 0), "inline bool row result");
     }
     Check(program->GetJitStats().optimizedFunctions > beforeRows, "promote row caller");
     Check(program->GetJitStats().directCalls == direct, "inline leaf calls across both tiers");
-    Compare(*program, "Outer", {i(12)});
+    Compare(*plain, *program, "Outer", {i(12)});
     Check(program->GetJitStats().directCalls == direct + 1, "loop callee retains its frame");
-    Check(program->Call("SetFlagCall", {i(1), Scalar::Bool(true)}, on).ok() &&
-        program->Call("FlagAtCall", {i(1)}, on).value.asBool() &&
+    Check(program->Call("SetFlagCall", {i(1), Scalar::Bool(true)}).ok() &&
+        program->Call("FlagAtCall", {i(1)}).value.asBool() &&
         program->GetJitStats().directCalls == direct + 2, "row store retains its frame");
-    Check(program->Call("Recursive", {i(15)}, on).value.asInt() == 610, "recursive result");
+    Check(program->Call("Recursive", {i(15)}).value.asInt() == 610, "recursive result");
     const auto deep = program->GetJitStats();
-    Check(program->Call("Descend", {i(1024)}, on).value.asInt() == 1024, "deep recursion");
+    Check(program->Call("Descend", {i(1024)}).value.asInt() == 1024, "deep recursion");
     Check(program->GetJitStats().resumedEntries > deep.resumedEntries &&
         program->GetJitStats().guardFailures == deep.guardFailures, "deep recursion resumes compiled code");
-    Compare(*program, "ReadList", {i(2)});
-    Compare(*program, "WriteList", {i(0)});
+    Compare(*plain, *program, "ReadList", {i(2)});
+    Compare(*plain, *program, "WriteList", {i(0)});
     for (int size : {0, 1, 4, 5, 4096, 128})
-        Compare(*program, "ListSum", {i(size)});
+        Compare(*plain, *program, "ListSum", {i(size)});
     for (double v : {-inf, -8.0, -4.0, 252.0, 256.0, inf, std::numeric_limits<double>::quiet_NaN()})
-        Compare(*program, "ListMotion", {i(2048), f(v)});
+        Compare(*plain, *program, "ListMotion", {i(2048), f(v)});
     const auto beforeReal = program->GetJitStats().optimizedFunctions;
     for (int n = 0; n < 20; ++n)
     {
-        Compare(*program, "RealChain", {f(n * 0.25), f(-1.25)});
-        Compare(*program, "LongChain", {i(n % 8), f(n * 0.125)});
-        Compare(*program, "Mixed", {i(n + 1), f(n * 0.5)});
+        Compare(*plain, *program, "RealChain", {f(n * 0.25), f(-1.25)});
+        Compare(*plain, *program, "LongChain", {i(n % 8), f(n * 0.125)});
+        Compare(*plain, *program, "Mixed", {i(n + 1), f(n * 0.5)});
     }
     Check(program->GetJitStats().optimizedFunctions == beforeReal + 3, "float and mixed promotion");
     for (double a : {-inf, -0.0, 0.0, 1.5, inf, std::numeric_limits<double>::quiet_NaN()})
-        for (double b : {-0.0, 0.0, 2.0, inf}) Compare(*program, "RealChain", {f(a), f(b)});
-    Check(program->Call("Text", {Scalar::String("abc")}, on).value.asString() == "abc!", "text result");
+        for (double b : {-0.0, 0.0, 2.0, inf}) Compare(*plain, *program, "RealChain", {f(a), f(b)});
+    Check(program->Call("Text", {Scalar::String("abc")}).value.asString() == "abc!", "text result");
     const auto saved = program->GetJitStats();
     Check(!saved.guardFailures && !saved.compileFailures, "all successful operations stayed compiled");
-    for (int mode = 0; mode < 3; ++mode)
+    for (int mode = 0; mode < 2; ++mode)
     {
         auto restricted = program->CreateInstance(err);
         Check(restricted && restricted->Run().ok(), "restricted setup");
-        ExecutionLimits limits = on;
+        ExecutionLimits limits;
         if (mode == 0) limits.instructionBudget = 3;
         if (mode == 1) limits.timeoutMs = 10;
-        if (mode == 2) Check(restricted->SetProfiling(true, err), "profile on");
+        const auto before = program->GetJitStats().nativeCalls;
         auto result = restricted->Call("Sum", {i(50)}, limits);
         Check(!result.ok() && !result.suspended() && result.error.message.find("JIT does not support") != std::string::npos,
             "strict mode " + std::to_string(mode) + " " + result.error.message);
+        Check(program->GetJitStats().nativeCalls == before, "rejected before JIT entry");
     }
-    Check(program->GetJitStats().nativeCalls == saved.nativeCalls, "rejected before JIT entry");
-    auto debug = Program::Compile(source, err, "debug.nc", true);
-    Check(debug && !debug->Run(on).ok() && !debug->GetJitStats().nativeCalls, "reject debug image");
+    Check(!program->SetProfiling(true, err), "reject profiling");
+    auto debug = Program::Compile(source, err, "debug.nc", true, JitOptions());
+    Check(!debug && err.message.find("debug") != std::string::npos, "reject debug image");
     ExecutionLimits limited;
     limited.instructionBudget = 3;
-    auto result = program->Call("Sum", {i(50)}, limited);
+    auto result = plain->Call("Sum", {i(50)}, limited);
     Check(result.suspended(), "interpreter budget");
-    result = program->Resume(0.0, 0, true);
-    Check(result.ok() && result.value.asInt() == 1225, "switch to JIT at continuation");
+    result = plain->Resume();
+    Check(result.ok() && result.value.asInt() == 1225, "interpreter continuation");
     for (const char* name : {"Quot", "Rem", "Bits"})
     {
         const bool shift = std::string(name) == "Bits";
         for (int b : {-1, shift ? 64 : 0})
         {
             Args args{i(small), i(b)};
-            auto ref = program->CreateInstance(err);
+            auto ref = plain->CreateInstance(err);
             auto trial = program->CreateInstance(err);
             Check(ref && trial && ref->Run().ok() && trial->Run().ok(), "error setup");
             const auto before = program->GetJitStats();
             auto expected = ref->Call(name, args);
-            auto actual = trial->Call(name, args, on);
+            auto actual = trial->Call(name, args);
             Check(!expected.ok() && !actual.ok() && actual.error.message == expected.error.message &&
                 actual.error.line == expected.error.line && actual.error.sourceName == expected.error.sourceName,
                 std::string(name) + " error mismatch");
@@ -1056,9 +1068,9 @@ void Run()
     {
         const char* name = fault.name;
         const int index = fault.index;
-        const auto expected = program->Call(name, {i(index)});
+        const auto expected = plain->Call(name, {i(index)});
         const auto before = program->GetJitStats();
-        const auto actual = program->Call(name, {i(index)}, on);
+        const auto actual = program->Call(name, {i(index)});
         const auto after = program->GetJitStats();
         Check(!expected.ok() && !actual.ok() && expected.error.message == actual.error.message &&
             expected.error.stackTrace.size() == 2 && actual.error.stackTrace.size() == 2, "inline error stack");
@@ -1070,22 +1082,22 @@ void Run()
         }
         Check(after.directCalls == before.directCalls && after.guardFailures == before.guardFailures + 1,
             "inline guard restores frames without replay");
-        Check(program->Call("DivideCall", {i(3)}, on).value.asInt() == 21, "inline error recovery");
+        Check(program->Call("DivideCall", {i(3)}).value.asInt() == 21, "inline error recovery");
     }
     for (const char* name : {"ReadCell", "WriteCell", "ReadList", "WriteList", "Missing", "BadRow"})
         for (int index : {-1, 32768})
         {
-            auto ref = program->CreateInstance(err);
+            auto ref = plain->CreateInstance(err);
             auto trial = program->CreateInstance(err);
             Check(ref && trial && ref->Run().ok() && trial->Run().ok(), "array setup");
             const auto before = program->GetJitStats().nativeCalls;
             auto expected = ref->Call(name, {i(index)});
-            auto actual = trial->Call(name, {i(index)}, on);
+            auto actual = trial->Call(name, {i(index)});
             Check(!expected.ok() && !actual.ok() && expected.error.message == actual.error.message &&
                 expected.error.line == actual.error.line, "array bounds");
             Check(program->GetJitStats().nativeCalls == before + 1, "array guard");
         }
-    auto mixed = Program::Compile(R"nc(
+    const char* mixedSource = R"nc(
         import coroutine;
         int value = 0;
         void Add(int n) { value = n; yield; value += 3; }
@@ -1100,34 +1112,36 @@ void Run()
         }
         int Divide(int n) { return 10 / n; }
         export int Fault(int n) { return 3 + Divide(n); }
-    )nc", err);
-    Check(mixed && mixed->Run(on).ok(), "closure and coroutine setup " + err.message);
+    )nc";
+    auto mixed = Program::Compile(mixedSource, err, "mixed.nc", false, JitOptions());
+    Check(mixed && mixed->Run().ok(), "closure and coroutine setup " + err.message);
     for (int n = 0; n < 20; ++n)
     {
-        const auto result = mixed->Call("Dispatch", {i(n)}, on);
+        const auto result = mixed->Call("Dispatch", {i(n)});
         Check(result.ok() && result.value.asString() == "answer=" + std::to_string(n + 10),
             "closure and coroutine result " + result.error.message);
     }
     const auto mixedStats = mixed->GetJitStats();
     Check(mixedStats.directCalls >= 20 && mixedStats.resumedEntries >= 20 && !mixedStats.guardFailures,
         "closure and coroutine native continuations");
-    auto reference = mixed->CreateInstance(err);
+    auto reference = Program::Compile(mixedSource, err);
     Check(reference && reference->Run().ok(), "nested error setup");
     const auto expectedFault = reference->Call("Fault", {i(0)});
-    const auto fault = mixed->Call("Fault", {i(0)}, on);
+    const auto fault = mixed->Call("Fault", {i(0)});
     Check(!fault.ok() && !expectedFault.ok() && fault.error.message == expectedFault.error.message &&
         fault.error.line == expectedFault.error.line && mixed->GetJitStats().guardFailures == 1,
         "nested guard restores callee");
     for (bool enabled : {false, true})
     {
-        auto paused = Program::Compile("int Twice(int x){return x*2;} sleep(1); int v=Twice(9);", err);
-        Check(paused && paused->Run(enabled ? ExecutionLimits() : on).suspended(), "sleep");
+        auto paused = Program::Compile("int Twice(int x){return x*2;} sleep(1); int v=Twice(9);", err,
+            "sleep.nc", false, enabled ? JitOptions() : CompileOptions());
+        Check(paused && paused->Run().suspended(), "sleep");
         const auto beforeResume = paused->GetJitStats();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
-        auto resumed = paused->Resume(1.0, 0, enabled);
+        auto resumed = paused->Resume(1.0);
         Check(resumed.ok() && !resumed.suspended() &&
             paused->GetJitStats().nativeCalls == beforeResume.nativeCalls + (enabled ? 1u : 0u) &&
-            paused->GetJitStats().resumedEntries == (enabled ? 1u : 0u), "resume toggle " + std::to_string(enabled) + " " + resumed.error.message);
+            paused->GetJitStats().resumedEntries == (enabled ? 1u : 0u), "resume same mode " + std::to_string(enabled) + " " + resumed.error.message);
     }
     const auto stats = program->GetJitStats();
     std::printf("C1 PASS checks=%d functions=%llu calls=%llu bytes=%zu\n", checks,
