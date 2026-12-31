@@ -286,6 +286,18 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
         _activePlan = nullptr;
         return false;
     }
+    if (path == static_cast<unsigned>(ReceiverPath::Text) && n3 == 0 && owner->_str)
+    {
+        static const int length = CNeoVM::FindApiIndex("string.len");
+        if (OP.n2 == length && _activePlan && _activePlan->types.size() == 1 && _activePlan->types[0] == VAR_INT)
+        {
+            VarInfo* window = m_pVarStackData + _iSP_VarsMax;
+            window->_int = owner->_str->_StringLen;
+            ReleaseCallWindow(*_activePlan, window, (OP.argFlag & NEOS_OP_CALL_NORESULT) != 0);
+            _activePlan = nullptr;
+            return false;
+        }
+    }
     const ValueRef receiver(owner, receivers[path]);
     CallApi(OP.n2, std::addressof(receiver), n3, OP);
     return false;

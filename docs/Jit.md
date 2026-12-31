@@ -34,6 +34,9 @@ auto stats = program->GetJitStats();
   C1 covers scalar moves, integer and floating-point arithmetic, conversions,
   comparisons, branches, loops and checked 64-bit int/float array loads and stores.
   Direct numeric lists support checked loads, stores and accumulating loads.
+  Float-to-integer conversion uses the backend conversion instruction. On x64,
+  the ambiguous minimum-integer result goes back to the VM before writing the
+  destination so that overflow and NaN retain the language semantics.
   Native code checks for a non-null, direct sequence and an unsigned in-range
   index before reading the bucket. Allocation, resizing, records and invalid
   accesses retain VM handling. Float range branches retain unordered semantics.
@@ -44,7 +47,19 @@ auto stats = program->GetJitStats();
   leaf that adds, subtracts or multiplies by a constant and returns immediately.
   Calls requiring a prepared argument plan keep the VM transition. Each dispatch
   run remembers the most recent unsupported function to skip repeated lookups
-  during recursion. This does not compile recursive functions.
+  during recursion. For a direct self-call in the fast VM with JIT enabled,
+  a verified one-argument integer base case of the form
+  `if (n < constant) return n;` can return the argument without pushing a frame.
+  Other recursive paths keep their VM stack checks and normal frame handling.
+- Numeric map reads with literal string keys can cache a resolved value address
+  per lookup site in a native invocation. The map identity must match. Cache
+  space is bounded to 32 sites per function. Missing or non-interned keys use
+  the interpreter. Map writes and external calls leave the native invocation,
+  discarding the cache before changes to map storage. A subsequent native entry
+  starts with empty slots. No map pointers are retained in shared code.
+- The VM can read the stored Unicode character count for a non-null string
+  with the built-in zero-argument `len()` method, including when JIT is disabled.
+  String allocation, concatenation and null errors still use the VM.
   The VM handles returns and error reporting.
 - The second tier targets adjacent integer or 64-bit floating-point operations. After 16 initial native
   entries, one thread attempts recompilation for eligible functions. A baseline

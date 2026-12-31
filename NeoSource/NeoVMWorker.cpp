@@ -2537,8 +2537,13 @@ bool CNeoVMWorker::BeginAsyncDispatch(AsyncInfo* request)
         case NOP_ARRAY_##NAME##_GET: TypedArrayGet<NeoArrayElementType::ELEMENT>(OP); break;
 #define NEOCORE_SCALAR_LOAD(OWNER, INDEX, TYPE, BOOLEAN) \
         case NOP_##OWNER##_##TYPE##_LOAD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoad<INDEX, BOOLEAN>(a, b, c); } break;
+#ifdef NEOCORE_ENABLE_C1
+#define NEOCORE_AFTER_STORE(INDEX, BOOLEAN) if (INDEX == 2 && !BOOLEAN && MODE == RunMode::Fast && jitEnabled && _pCodeCurrent->op != NOP_MAP_STR_NUMBER_STORE) tryC1(true);
+#else
+#define NEOCORE_AFTER_STORE(INDEX, BOOLEAN)
+#endif
 #define NEOCORE_SCALAR_STORE(OWNER, INDEX, TYPE, BOOLEAN) \
-        case NOP_##OWNER##_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerStore<INDEX, BOOLEAN>(a, b, c, OP); } break;
+        case NOP_##OWNER##_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerStore<INDEX, BOOLEAN>(a, b, c, OP); NEOCORE_AFTER_STORE(INDEX, BOOLEAN) } break;
 #define NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, TYPE, TAG) \
         case NOP_##OWNER##_##TYPE##_LOAD_ADD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoadAdd<INDEX, TAG>(a, b, c); } break;
 #define NEOCORE_SCALAR_OWNER_DISPATCH(OWNER, INDEX, SUFFIX) \
@@ -2638,6 +2643,33 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
     // 함수 시작과 호출 반환, 배열 할당 직후에만 진입한다.
     // 재귀 호출에서 같은 미지원 함수를 매번 조회하지 않는다. 실행 구간마다 초기화한다.
     int skippedJit = -1;
+    int checkedBase = -1;
+    int baseLimit = 0;
+    bool directBase = false;
+    // 첫 비교가 참이면 인자를 그대로 반환하는 순수 정수 재귀의 종료 경로만 생략한다.
+    const auto returnArgument = [&](const SVMOperation& call) {
+        if (_functionIndex != checkedBase)
+        {
+            checkedBase = _functionIndex;
+            directBase = false;
+            const auto& fun = *m_pFunction;
+            if (fun._endOp - fun._entryOp < 3 || fun._argsCount != 1 || !fun._captures.empty() ||
+                !fun.ownedCells.empty() || !fun._calls.empty() || fun.resultPolicy != StoragePolicy::Payload ||
+                fun.frameCells + 1 >= fun._stackSlotCount) return false;
+            const auto& test = _pProgram->code[fun._entryOp];
+            const auto& ret = _pProgram->code[fun._entryOp+1];
+            if (test.op != NOP_RT_JMP_I64_LT_IMM || !(test.argFlag & NEOS_OP_COMPARE_INVERT) ||
+                !(test.argFlag & NEOS_ARG_N2_LOCAL) || test.n2 != 1 || test.n1 != 1 ||
+                ret.op != NOP_RETURN_L || ret.n1 != 1) return false;
+            directBase = true;
+            baseLimit = test.n3;
+        }
+        if (!directBase || m_pActiveClosure || _activePlan) return false;
+        const NS_INT arg = m_pVarStackData[_iSP_VarsMax+1]._int;
+        if (arg >= baseLimit) return false;
+        if (ReserveCallSlots(m_pFunction->_stackSlotCount)) GetVarRaw_L(call.n1)->_int = arg;
+        return true;
+    };
     const auto tryC1 = [this, &skippedJit](bool resume) {
         if (jitEnabled && _functionIndex != skippedJit && _functionIndex > 0 && m_pFunction && !IsErrorTrap() &&
             (resume || CurrentOpIndex() == m_pFunction->_entryOp) && !_pProgram->IsDebugInfo() &&
@@ -2726,7 +2758,12 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
             break;
 		// 호출 본문은 한 벌만 둔다. 쌍 명령(MOVL_CALL_L)이 둘째 명령 포인터로 여기에 합류한다.
 		case NOP_CALL_L:        pairedOp = &OP;
-		call_local:             handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile);
+		call_local:
+#ifdef NEOCORE_ENABLE_C1
+            if (MODE == RunMode::Fast && jitEnabled && pairedOp->n23 == _functionIndex &&
+                skippedJit == _functionIndex && returnArgument(*pairedOp)) break;
+#endif
+            handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile);
 #ifdef NEOCORE_ENABLE_C1
             if (MODE == RunMode::Fast) tryC1(false);
 #endif
@@ -3047,6 +3084,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 #undef NEOCORE_SCALAR_ARRAY_ACCESS
 #undef NEOCORE_SCALAR_ARRAY_STORE
 #undef NEOCORE_SCALAR_LOAD
+#undef NEOCORE_AFTER_STORE
 #undef NEOCORE_SCALAR_STORE
 #undef NEOCORE_SCALAR_ACCUMULATE_DISPATCH
 #undef NEOCORE_SCALAR_OWNER_DISPATCH

@@ -94,6 +94,34 @@ export float ListMotion(int n, float v) {
 list<int> items=[10,20,30];
 export int ReadList(int n) { return items[n]; }
 export int WriteList(int n) { items[n]=42; return items[n]; }
+export float ConvertLoop(int n, float x) {
+    float total=0.0;
+    for(int j in 0,n) {
+        int a=(j+int(x))&15;
+        float b=a*0.25;
+        total+=b*2.0-b*0.125;
+    }
+    return total;
+}
+export int MapSum(int n) {
+    map<string,int> m={};
+    m["left"]=n;
+    m["right"]=3;
+    int sum=0;
+    for(int j in 0,n) { sum+=m["left"]; sum+=m["right"]; }
+    return sum;
+}
+export float RealMap(int n) {
+    map<string,float> m={};
+    m["k"]=0.125;
+    float sum=0.0;
+    for(int j in 0,n) { sum+=m["k"]; m["k"]=sum+0.125; }
+    return sum;
+}
+map<string,int> lookup={};
+export int Missing(int n) { return lookup["missing"]+n; }
+export int Length(string x) { return x.len(); }
+export int Descend(int n) { if(n<3) return n; return Descend(n-1)+1; }
 int initial = Sum(11);
 )nc";
 
@@ -165,6 +193,18 @@ void Run()
         for (const char* name : {"Compare", "Equal", "Greater"})
             Compare(*program, name, {f(a), f(0.0)});
     }
+    for (double a : {9223372036854775808.0, -9223372036854775808.0, 1e100, -1e100, 1.9, -1.9})
+        Compare(*program, "Narrow", {f(a)});
+    for (double value : {1.5, -2.25, 0.0, inf, -inf, std::numeric_limits<double>::quiet_NaN()})
+        Compare(*program, "ConvertLoop", {i(1025), f(value)});
+    for (int n : {0, 1, 7, 99, 4096})
+        Compare(*program, "MapSum", {i(n)});
+    Compare(*program, "RealMap", {i(10)});
+    for (int n : {-5, 2, 3, 4, 31})
+        Check(program->Call("Descend", {i(n)}, on).value.asInt() == n, "recursive identity branch");
+    Check(program->Call("Length", {Scalar::String("abc")}, on).value.asInt() == 3, "string length");
+    Check(program->Call("Length", {Scalar::String(std::string("a\0b",3))}, on).value.asInt() == 3, "embedded zero");
+    Check(program->Call("Length", {Scalar::String("\xea\xb0\x80")}, on).value.asInt() == 1, "unicode length");
     const auto cold = program->GetJitStats();
     Compare(*program, "Fill", {i(32768)});
     Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions, "first invocation remains baseline");
@@ -228,7 +268,7 @@ void Run()
             Check(program->GetJitStats().nativeCalls == before.nativeCalls + 1, "error guard");
         }
     }
-    for (const char* name : {"ReadCell", "WriteCell", "ReadList", "WriteList"})
+    for (const char* name : {"ReadCell", "WriteCell", "ReadList", "WriteList", "Missing"})
         for (int index : {-1, 32768})
         {
             auto ref = program->CreateInstance(err);

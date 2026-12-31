@@ -26,7 +26,10 @@ Operand Slot(short index, bool local)
     return {SLJIT_MEM1(local ? SLJIT_S0 : SLJIT_S1), sljit_sw(index) * sljit_sw(sizeof(VarInfo))};
 }
 
-sljit_sw ConvertInteger(double value) { return NeoFloatToInt(value); }
+VarInfo* FindText(MapInfo* map, StringInfo* key)
+{
+    return map && key && key->_interned ? map->FindInternedString(key) : nullptr;
+}
 
 // 피연산자 검증과 슬롯 재배치가 끝난 함수만 받는다. 두 기준 주소는 호출 시점의 값이다.
 class Emitter
@@ -197,6 +200,35 @@ class Emitter
                       : sljit_emit_op1(c, SLJIT_MOV, value.kind, value.value, element, 3)) == SLJIT_SUCCESS;
     }
 
+    int mapSites = 0;
+
+    // 쓰기와 외부 호출은 VM으로 나가므로 조회 주소는 현재 네이티브 구간 안에서만 유효하다.
+    bool MapRead(const CNeoVMProgram& program, SVMOperation op, Operand d, Operand a, Operand b, int pc)
+    {
+        const int keyIndex = op.n3 + program.globalBias;
+        if ((op.argFlag & NEOS_ARG_N3_LOCAL) || keyIndex < 0 ||
+            static_cast<size_t>(keyIndex) >= program.staticValues.size() ||
+            program.staticValues[keyIndex]._type != VAR_STRING) return false;
+        const int base = mapSites++ * 2 * sizeof(sljit_sw);
+        const int stack = SLJIT_MEM1(SLJIT_SP);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, a.kind, a.value);
+        auto* nonnull = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+        if (!Exit(pc) || !BindHere(nonnull)) return false;
+        auto* cached = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R0, 0, stack, base);
+        sljit_emit_op1(c, SLJIT_MOV, stack, base, SLJIT_R0, 0);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, b.kind, b.value);
+        sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS2(P, P, P), SLJIT_IMM, SLJIT_FUNC_ADDR(FindText));
+        auto* hit = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+        if (!Exit(pc) || !BindHere(hit)) return false;
+        sljit_emit_op1(c, SLJIT_MOV, stack, base + sizeof(sljit_sw), SLJIT_R0, 0);
+        if (!BindHere(cached)) return false;
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, stack, base + sizeof(sljit_sw));
+        const Operand value{SLJIT_MEM1(SLJIT_R0), 0};
+        if (op.op == NOP_MAP_STR_I64_LOAD_ADD) return Integer(ArithmeticOp::Add, d, d, value, pc);
+        if (op.op == NOP_MAP_STR_F64_LOAD_ADD) return Floating(ArithmeticOp::Add, d, d, value);
+        return sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, value.kind, 0) == SLJIT_SUCCESS;
+    }
+
     bool List(SVMOperation op, Operand d, Operand a, Operand b, int pc)
     {
         const bool store = op.op == NOP_LIST_NUMBER_STORE;
@@ -276,6 +308,15 @@ class Emitter
                 return fp ? Floating(kind, dst, lhs, rhs) : Integer(kind, dst, lhs, rhs, pc);
             }
         }
+        // 정수 원본은 실수 레지스터로 전환해도 값이 남는다. 변환 직후 산술에 그대로 넘긴다.
+        if (optimize && op.Code() == OP_I64_TO_F64)
+        {
+            const Operand src = floating ? a : Read(a);
+            if (floating && Read(a).kind != a.kind) Flush();
+            SelectBank(true);
+            const Operand dst = Write(d);
+            return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, dst.kind, dst.value, src.kind, src.value) == SLJIT_SUCCESS;
+        }
         Flush();
         // 첫 단계의 뒤쪽 분기 실행량을 누적한다. 승격 뒤에는 계측하지 않는다.
         if (!optimize && canOptimize && op.n1 < 0 && (op.op == NOP_JMP_FOR || op.op == NOP_JMP ||
@@ -338,6 +379,11 @@ class Emitter
         case NOP_LIST_I64_LOAD_ADD:
         case NOP_LIST_F64_LOAD_ADD:
             return List(op, d, a, b, pc);
+        case NOP_MAP_STR_NUMBER_STORE: return Exit(pc);
+        case NOP_MAP_STR_NUMBER_LOAD:
+        case NOP_MAP_STR_I64_LOAD_ADD:
+        case NOP_MAP_STR_F64_LOAD_ADD:
+            return MapRead(program, op, d, a, b, pc);
         case NOP_ARRAY_I64_GET:
         case NOP_ARRAY_F64_GET:
             return Array(false, op.op == NOP_ARRAY_F64_GET, a, b, d, pc);
@@ -359,10 +405,17 @@ class Emitter
             if (op.Code() == OP_I64_TO_F64)
                 return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, d.kind, d.value, a.kind, a.value) == SLJIT_SUCCESS;
             if (op.Code() != OP_F64_TO_I64) return false;
-            // NaN과 범위 밖의 실수도 인터프리터와 같은 규칙으로 변환한다.
-            sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, a.kind, a.value);
-            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS1(W, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(ConvertInteger));
-            return sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, SLJIT_R0, 0) == SLJIT_SUCCESS;
+        {
+            // x64는 변환 실패와 최솟값이 같은 결과다. 이때만 원래 피연산자를 VM에 넘긴다.
+            sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, SLJIT_R0, 0, a.kind, a.value);
+#if SLJIT_CONV_NAN_FLOAT != SLJIT_CONV_RESULT_ZERO || SLJIT_CONV_MAX_FLOAT != SLJIT_CONV_RESULT_MAX_INT
+            auto* regular = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, NS_INT_MIN);
+            if (!Exit(pc) || !BindHere(regular)) return false;
+#endif
+            SelectBank(false);
+            const Operand dst = optimize ? Write(d) : d;
+            return sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, SLJIT_R0, 0) == SLJIT_SUCCESS;
+        }
         case NOP_NUM_COMPARE:
         case NOP_JMP_NUM_COMPARE:
         {
@@ -391,7 +444,17 @@ public:
 
     bool Build(const CNeoVMProgram& program)
     {
-        if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, W, P), (optimize ? 5 : 3) | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)), 4, 0)) return false;
+        int sites = 0;
+        for (int pc = start; pc < caller._endOp; ++pc)
+        {
+            const auto code = PairFirstRuntimeOpcode(program.code[pc]);
+            if (code == NOP_MAP_STR_NUMBER_LOAD || code == NOP_MAP_STR_I64_LOAD_ADD ||
+                code == NOP_MAP_STR_F64_LOAD_ADD) ++sites;
+        }
+        if (sites > 32) return false;
+        if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, W, P), (optimize ? 5 : 3) | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)), 4, sites * 2 * sizeof(sljit_sw))) return false;
+        for (int i = 0; i < sites; ++i)
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), i * 2 * sizeof(sljit_sw), SLJIT_IMM, 0);
         std::vector<bool> join(labels.size());
         bool mixed = false, loop = false;
         eNOperation previous = NOP_NONE;
@@ -411,7 +474,8 @@ public:
                 loop |= target <= i;
             }
             // 호출 프레임과 배열 할당은 VM이 처리한다. 반환 직후 위치만 진입점으로 허용한다.
-            if (op.op == NOP_CALL || op.op == NOP_CALL_L || op.op == NOP_ARRAY_NEW)
+            if (op.op == NOP_CALL || op.op == NOP_CALL_L || op.op == NOP_ARRAY_NEW ||
+                (op.op == NOP_MAP_STR_NUMBER_STORE && sites && program.code[start+i+1].op != NOP_MAP_STR_NUMBER_STORE))
             {
                 mixed = true;
                 const int resume = start + i + 1;
