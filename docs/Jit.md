@@ -110,6 +110,17 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   switch table. No list or string pointer survives the lookup. A missing
   list or invalid index takes the ordinary JIT call before any result is
   written, preserving the original error and stack trace.
+- Direct script calls with a loader-verified sequence of scalar argument
+  copies can skip call-plan selection when the window needs no initialization
+  or ownership cleanup. Regular frame entry still checks capacity and saves
+  the caller. Calls and returns publish the current frame and available
+  slots directly. A prepared window has no space available for inline calls.
+  Calls to an existing entry whose warmup is complete use an acquire load
+  of the published target. A missing target still goes through compilation.
+- A zero-argument `list.len()` or `array.len()` immediately following a
+  matching integer-result plan reads the count directly. The result fills
+  the entire 64-bit window slot. Null receivers run the original preparation
+  and API handler so the error location and call stack are preserved.
 - Scalar math calls with one or two floating-point arguments can use a
   direct native call. The compiler checks the registered body and the call
   plan. It accepts a single copy, floating literal or floating arithmetic
@@ -157,6 +168,16 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   If publication fails,
   the first version remains usable. This is a limited optimization tier, without
   global register allocation or speculative inlining.
+- Loops that read numeric or boolean lists and arrays can also qualify for
+  promotion. The emitter scans backward over loop bodies and considers up to
+  eight distinct owning slots, ranked by the number of read sites. For up
+  to two slots the optimized code keeps a data address and a count in
+  registers after the first direct access. It checks each index against the
+  count and reads each element again, so element writes remain visible.
+  Indirect list storage uses the existing handler. All generated calls
+  invalidate these registers, including calls that could change a receiver
+  through an alias, grow storage or reenter the VM. The registers belong to
+  the current invocation. No shared code contains runtime collection pointers.
 - The first request creates a table of function entries and warmup counters.
   Only compiled functions get continuation tables. Optimized functions with
   a `switch` keep their own jump targets. The code cache maps up

@@ -593,8 +593,114 @@ void CheckLoopsAndRows()
         slow.error.stackTrace[0].instruction == fast.error.stackTrace[0].instruction, "changed index guard");
 }
 
+void CheckCallWindowsAndBuffers()
+{
+    Error err;
+    auto p = Program::Compile(R"nc(
+        list<int> data=[1,2,3,4];
+        array<int> grid=array<int>(4,3);
+        array<bool> flags=array<bool>(12);
+        list<float> weights=[0.5,1.25,2.5];
+        int Times(int a, int b) { return a*b+1; }
+        int Leaf(int x) { return Times(x,3)+Times(x,4); }
+        export int Mixed(int n) {
+            grid=array<int>(4,3);
+            int s=0;
+            for (int i in 0,n) {
+                int k=i&3;
+                s+=data[k]+grid[k];
+                grid[k]=data[k]+1;
+                s+=grid[k];
+            }
+            return s;
+        }
+        export int Grow(int n) {
+            list<int> a=[2];
+            array<int> b=array<int>(1,4);
+            list<int> alias=a;
+            array<int> other=b;
+            int s=0;
+            for (int i in 0,n) {
+                s+=a[i]+b[i];
+                alias.append(i+3);
+                other.reserve(128+i);
+                other.append(i+4);
+                s+=a[i+1]+b[i+1];
+                s+=a.len()+b.len();
+            }
+            return s;
+        }
+        export float Packed(int n) {
+            float s=0.0;
+            for (int i in 0,n) {
+                flags[i]=(i&1)==0;
+                if (flags[i]) s+=weights[i%3];
+            }
+            return s;
+        }
+        export int Lengths(int n) {
+            list<int> a=[3,-4294967297];
+            int x=a.remove(1);
+            int y=a.len();
+            a.len();
+            grid.len();
+            return x+4294967297+y+grid.len()+Leaf(n);
+        }
+        void Replace() { data=[7,8,9,10]; }
+        export int Rebind(int n) {
+            data=[1,2,3,4];
+            int sum=0;
+            for (int j in 0,n) {
+                int i=j&3;
+                sum+=data[i];
+                if (j==1) Replace();
+                sum+=data[i];
+            }
+            return sum;
+        }
+        export int Shrink(int n) {
+            list<int> a=[2,3,4];
+            list<int> alias=a;
+            int sum=0;
+            for (int i in 0,n) {
+                sum+=a[i];
+                if (i==1) alias.resize(1);
+                sum+=a[i];
+            }
+            return sum;
+        }
+        export int EmptyList() { list<int> a=null; return a.len(); }
+        export int EmptyArray() { array<int> a=null; return a.len(); }
+    )nc", err);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(p && p->Run(on).ok(), "buffer setup " + err.message);
+    const auto i = Scalar::Int;
+    for (int j = 0; j < 24; ++j)
+    {
+        Compare(*p, "Mixed", {i(12)});
+        Compare(*p, "Grow", {i(12)});
+        Compare(*p, "Packed", {i(12)});
+        Compare(*p, "Rebind", {i(9)});
+        Compare(*p, "Shrink", {i(1)});
+        const auto length = p->Call("Lengths", {i(j)}, on);
+        Check(length.ok() && length.value.asInt() == 7*j+7, "full-width window after negative result");
+    }
+    Check(p->GetJitStats().optimizedFunctions >= 5, "promote loops with list and array receivers");
+    for (const auto* fn : {"Shrink", "EmptyList", "EmptyArray"})
+    {
+        const Args args = std::string(fn) == "Shrink" ? Args{i(2)} : Args{};
+        const auto a = p->Call(fn, args);
+        const auto b = p->Call(fn, args, on);
+        Check(!a.ok() && !b.ok() && a.error.message == b.error.message &&
+            !a.error.stackTrace.empty() && !b.error.stackTrace.empty() &&
+            a.error.stackTrace[0].instruction == b.error.stackTrace[0].instruction, std::string(fn) + " error location");
+    }
+}
+
 void Run()
 {
+    CheckCallWindowsAndBuffers();
     CheckLoopsAndRows();
     CheckInlineLimits();
     CheckNestedMath();

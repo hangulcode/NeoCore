@@ -97,7 +97,6 @@ bool CNeoVMWorker::ExecuteService(const SVMOperation& OP)
     NEOCORE_SCALAR_ARRAY_STORE(BOOL, Bool)
     NEOCORE_SCALAR_ARRAY_STORE(I32, Int32)
     NEOCORE_SCALAR_ARRAY_STORE(F32, Float32)
-    case NOP_PREPARE_CALL: SelectCallPlan(OP.TableIndex()); break;
     default: SetError(RTE_UNKNOWN_OP); break;
     }
     return false;
@@ -121,7 +120,9 @@ std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intpt
             else w.handle_CALL<false>(op, false);
             // 깊은 재귀는 VM 프레임을 그대로 두고 네이티브 스택만 비운다.
             if (w.IsErrorTrap() || ctx->depth >= 32) return 0;
-            ctx->RefreshFrame();
+            // PushScriptFrame이 계획을 소비했다. 갱신된 프레임과 실제 여유만 전달한다.
+            ctx->frame = w.m_pVarStack_Pointer;
+            ctx->reserved = w._iSP_Vars_Max2 - w._iSP_VarsMax;
             const auto target = ctx->Target(w._functionIndex);
             if (target) ++ctx->depth;
             return target;
@@ -134,6 +135,16 @@ std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intpt
             if (done) return Stopped;
             if (!ctx->depth || w.m_pCur != current) return Redispatch;
             --ctx->depth;
+            // 복귀한 프레임을 바로 전달한다. 소유 슬롯과 클로저 정리는 위의 반환 처리기가 끝냈다.
+            ctx->frame = w.m_pVarStack_Pointer;
+            ctx->reserved = w._activePlan ? 0 : w._iSP_Vars_Max2 - w._iSP_VarsMax;
+            return Returned;
+        }
+        else if (Code == NOP_PREPARE_CALL)
+        {
+            w.SelectCallPlan(op.TableIndex());
+            ctx->reserved = 0;
+            return Returned;
         }
         else
         {
