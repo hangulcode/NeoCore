@@ -2003,6 +2003,7 @@ public:
 	bool ReleaseWorker(INeoVMWorker* worker);
 	void Var_ReleaseInternal(ValueRef d);
 
+	bool PrepareJit(CNeoVMProgram* pProgram, std::string* loadError);
 	INeoVMWorker*	LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init, std::string* loadError);
 };
 

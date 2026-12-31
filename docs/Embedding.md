@@ -120,6 +120,15 @@ sharing path.
 With [JIT enabled](Jit.md#load-and-execution), `Compile` and `LoadImage` prepare
 every function before global initialization, including unused functions.
 Check the load result and `HasJitFailure()` before starting a session.
+For a scene or a group of scripts, use `Runtime::Prepare` on each distinct
+source first. It prepares code (including JIT when enabled) without creating
+a default instance or initializing globals. If any preparation fails, discard
+the group before starting it. Then call `Program::CreateInstance` for each
+owner and run those instances. The program returned by `Prepare` has no
+default execution state. Use the explicit instances for calls, profiling
+and host object bindings. Existing `Compile` and `LoadImage` callers still
+get a default instance.
+
 Prepared code is shared by all instances of that program. Calls and resumes
 do not compile additional code.
 

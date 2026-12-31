@@ -61,6 +61,8 @@ argument to `Resume`.
 
 ## Load and execution
 
+`Runtime::Prepare` builds both tiers without creating an instance. This lets
+hosts validate an entire set of programs before initializing any of them.
 Both `Compile` and `LoadImage` prepare native code when they create the
 default instance. Budget for this work during loading, including for functions
 that the session might never call. `CompileImage` only produces portable

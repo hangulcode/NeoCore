@@ -292,6 +292,16 @@ std::unique_ptr<Runtime> Runtime::CreateImpl(const HostBindings* bindings, Error
 std::unique_ptr<Program> Runtime::Compile(const std::string& source, Error& error,
     const std::string& sourceName, bool debug, const CompileOptions& options)
 {
+    return CompileSource(source, error, sourceName, debug, options, false);
+}
+std::unique_ptr<Program> Runtime::Prepare(const std::string& source, Error& error,
+    const std::string& sourceName, bool debug, const CompileOptions& options)
+{
+    return CompileSource(source, error, sourceName, debug, options, true);
+}
+std::unique_ptr<Program> Runtime::CompileSource(const std::string& source, Error& error,
+    const std::string& sourceName, bool debug, const CompileOptions& options, bool instancesOnly)
+{
     error = Error();
     error.sourceName = sourceName;
     if (impl_->executing) { error.message = "cannot compile while the runtime is executing"; return std::unique_ptr<Program>(); }
@@ -299,7 +309,7 @@ std::unique_ptr<Program> Runtime::Compile(const std::string& source, Error& erro
     { error.message = "JIT is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
     if (options.httpTransport && options.httpTransport != impl_->httpTransport)
     { error.message = "HTTP transport is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
-    return Program::CompileImpl(source, error, sourceName, debug, impl_, options);
+    return Program::CompileImpl(source, error, sourceName, debug, impl_, options, nullptr, nullptr, false, instancesOnly);
 }
 std::unique_ptr<Program> Runtime::LoadImage(const std::vector<std::uint8_t>& image, Error& error, const CompileOptions& options)
 {
@@ -675,7 +685,7 @@ bool Program::Impl::CompileBackend(Error& error, bool emitAsm, std::vector<std::
 
 std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& error,
     const std::string& sourceName, bool debug, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options,
-    const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings, bool checkOnly)
+    const std::string* privateEntrySource, std::vector<CompileDiagnostic>* unusedWarnings, bool checkOnly, bool instancesOnly)
 {
     auto impl = PrepareSource(source, error, sourceName, debug, runtime, options, privateEntrySource, unusedWarnings, checkOnly);
     if (!impl || !impl->CompileBackend(error, options.emitAsm, nullptr)) return {};
@@ -686,8 +696,17 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
         return std::unique_ptr<Program>();
     }
     std::unique_ptr<Program> result(new Program(std::move(impl)));
-    result->defaultInstance_ = result->CreateInstance(error);
-    if (!result->defaultInstance_) return std::unique_ptr<Program>();
+    if (instancesOnly)
+    {
+        if (runtime->runtime->IsJitEnabled() &&
+            !NeoCoreBackend::PrepareJit(*result->impl_->runtime, result->impl_->program, error.message))
+            return {};
+    }
+    else
+    {
+        result->defaultInstance_ = result->CreateInstance(error);
+        if (!result->defaultInstance_) return {};
+    }
     if (unusedWarnings)
     {
         for (CompileDiagnostic& warning : *unusedWarnings)
@@ -835,22 +854,36 @@ std::unique_ptr<Program> InstanceJobs::LoadWorker(const std::vector<std::uint8_t
     return program;
 }
 
-Result Program::Run() { return defaultInstance_->Run(); }
-Result Program::Run(const ExecutionLimits& limits) { return defaultInstance_->Run(limits); }
+// Prepare로 만든 프로그램은 실행 상태를 소유하지 않는다.
+static bool RequireInstance(Error& error)
+{
+    error = Error();
+    error.message = "prepared program requires CreateInstance";
+    return false;
+}
+static Result MissingInstance()
+{
+    Result result;
+    result.status = ExecutionStatus::Failed;
+    RequireInstance(result.error);
+    return result;
+}
+Result Program::Run() { return defaultInstance_ ? defaultInstance_->Run() : MissingInstance(); }
+Result Program::Run(const ExecutionLimits& limits) { return defaultInstance_ ? defaultInstance_->Run(limits) : MissingInstance(); }
 Result Program::Call(const std::string& name, const std::vector<Scalar>& arguments, const ExecutionLimits& limits)
 {
-    return defaultInstance_->Call(name, arguments, limits);
+    return defaultInstance_ ? defaultInstance_->Call(name, arguments, limits) : MissingInstance();
 }
 Result Program::Resume(double deltaTime, std::uint32_t budget)
-{ return defaultInstance_->Resume(deltaTime, budget); }
+{ return defaultInstance_ ? defaultInstance_->Resume(deltaTime, budget) : MissingInstance(); }
 JitStats Program::GetJitStats() const { return NeoCoreBackend::ReadJitStats(*impl_->runtime, impl_->program); }
-bool Program::IsSuspended() const { return defaultInstance_->IsSuspended(); }
-bool Program::IsExecuting() const { return defaultInstance_->IsExecuting(); }
-bool Program::Cancel(Error& error) { return defaultInstance_->Cancel(error); }
-bool Program::Reset(Error& error) { return defaultInstance_->Reset(error); }
-bool Program::SetProfiling(bool enabled, Error& error) { return defaultInstance_->SetProfiling(enabled, error); }
-bool Program::ResetProfile(Error& error) { return defaultInstance_->ResetProfile(error); }
-ProfileSnapshot Program::ReadProfile() const { return defaultInstance_->ReadProfile(); }
+bool Program::IsSuspended() const { return defaultInstance_ ? defaultInstance_->IsSuspended() : false; }
+bool Program::IsExecuting() const { return defaultInstance_ ? defaultInstance_->IsExecuting() : false; }
+bool Program::Cancel(Error& error) { return defaultInstance_ ? defaultInstance_->Cancel(error) : RequireInstance(error); }
+bool Program::Reset(Error& error) { return defaultInstance_ ? defaultInstance_->Reset(error) : RequireInstance(error); }
+bool Program::SetProfiling(bool enabled, Error& error) { return defaultInstance_ ? defaultInstance_->SetProfiling(enabled, error) : RequireInstance(error); }
+bool Program::ResetProfile(Error& error) { return defaultInstance_ ? defaultInstance_->ResetProfile(error) : RequireInstance(error); }
+ProfileSnapshot Program::ReadProfile() const { return defaultInstance_ ? defaultInstance_->ReadProfile() : ProfileSnapshot(); }
 void Program::CollectGarbage(bool force)
 {
     CollectCycles(force);
@@ -871,7 +904,7 @@ void Program::SetEmptyPageHoldSeconds(float seconds) { impl_->runtime->SetEmptyP
 void Program::SetTrimPagesPerCall(int pages) { impl_->runtime->SetTrimPagesPerCall(pages); }
 bool Program::SetHostObject(const std::string& name, ObjectHandle object, Error& error)
 {
-    return defaultInstance_->SetHostObject(name, object, error);
+    return defaultInstance_ ? defaultInstance_->SetHostObject(name, object, error) : RequireInstance(error);
 }
 bool Instance::SetHostObject(const std::string& name, ObjectHandle object, Error& error)
 {
@@ -1178,6 +1211,7 @@ Scalar Program::ParseJson(const std::string& typeName, const std::string& json, 
     error=Error();
     try
     {
+        if (!defaultInstance_) { RequireInstance(error); return Scalar(); }
         if(defaultInstance_->IsExecuting()) throw std::logic_error("cannot parse JSON through the default instance during execution");
         const TypeId type=BoundaryTypeByName(impl_->checked.types,typeName);
         return BoundaryAccess::ParseJson(*defaultInstance_,type,json,strictIntegers,error.message);

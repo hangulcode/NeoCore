@@ -275,6 +275,33 @@ void CheckLoadLimit(const std::vector<std::uint8_t>& bytes, bool fits)
     }
 }
 
+void CheckPreparedPrograms()
+{
+    for (bool jit : {false, true})
+    {
+        Error err;
+        RuntimeOptions options;
+        options.enableJit = jit;
+        auto vm = Runtime::Create(err, options);
+        Check(vm != nullptr, "create preparation runtime");
+        auto p = vm->Prepare("int x=10; export int Next(){x+=1;return x;} int Unused(){return 9;}", err);
+        Check(p != nullptr, "prepare without default instance " + err.message);
+        const auto ready = p->GetJitStats();
+        Check(!ready.nativeCalls && (jit ? ready.compiledFunctions >= 3 : !ready.compiledFunctions),
+              "prepare compiles without running");
+        Check(!p->Run().ok() && !p->Call("Next").ok() && !p->Reset(err) &&
+              !p->IsExecuting() && !p->IsSuspended(), "no implicit execution");
+        Check(!vm->Prepare("int invalid=;", err) && !vm->HasJitFailure(), "ordinary error while preparing");
+        auto a = p->CreateInstance(err);
+        auto b = p->CreateInstance(err);
+        Check(a && b && a->Call("Next").value.asInt() == 11 && a->Call("Next").value.asInt() == 12 &&
+              b->Call("Next").value.asInt() == 11, "prepared instances have private globals");
+        CheckFixedCode(ready, p->GetJitStats(), "instances reuse prepared code");
+        p.reset();
+        Check(b->Call("Next").value.asInt() == 12, "instance keeps prepared code alive");
+    }
+}
+
 void CheckEagerCompilation()
 {
     Error err;
@@ -947,6 +974,7 @@ void CheckCallWindowsAndBuffers()
 
 void Run()
 {
+    CheckPreparedPrograms();
     CheckEagerCompilation();
     CheckCallWindowsAndBuffers();
     CheckInlineChains();

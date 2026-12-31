@@ -159,6 +159,11 @@ public:
     std::unique_ptr<Program> Compile(const std::string& source, Error& error,
         const std::string& sourceName = "<source>", bool debug = false,
         const CompileOptions& options = CompileOptions());
+    // 기본 인스턴스 없이 코드만 준비한다. 전역 변수는 CreateInstance에서 초기화한다.
+    // 실행·재개·프로파일링은 돌려받은 인스턴스에서 수행한다.
+    std::unique_ptr<Program> Prepare(const std::string& source, Error& error,
+        const std::string& sourceName = "<source>", bool debug = false,
+        const CompileOptions& options = CompileOptions());
     bool CompileImage(const std::string& source, std::vector<std::uint8_t>& image, Error& error,
         const std::string& sourceName = "<source>", bool debug = false, const CompileOptions& options = CompileOptions());
     std::unique_ptr<Program> LoadImage(const std::vector<std::uint8_t>& image,
@@ -194,6 +199,8 @@ private:
     friend struct ConsoleCompileAccess;
     struct Impl;
     explicit Runtime(std::shared_ptr<Impl> impl);
+    std::unique_ptr<Program> CompileSource(const std::string& source, Error& error,
+        const std::string& sourceName, bool debug, const CompileOptions& options, bool instancesOnly);
     static std::unique_ptr<Runtime> CreateImpl(const HostBindings* bindings, Error& error,
         const RuntimeOptions& options);
     std::shared_ptr<Impl> impl_;
@@ -280,7 +287,7 @@ private:
     static std::unique_ptr<Program> CompileImpl(const std::string& source, Error& error,
         const std::string& sourceName, bool debug, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options,
         const std::string* privateEntrySource = nullptr, std::vector<CompileDiagnostic>* unusedWarnings = nullptr,
-        bool checkOnly = false);
+        bool checkOnly = false, bool instancesOnly = false);
     static std::unique_ptr<Program> LoadImageImpl(const std::uint8_t* bytes, std::size_t length,
         Error& error, const std::shared_ptr<Runtime::Impl>& runtime, const CompileOptions& options);
     explicit Program(std::shared_ptr<Impl> impl);

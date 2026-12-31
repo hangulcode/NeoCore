@@ -3253,6 +3253,30 @@ CNeoVM::~CNeoVM()
 	PublishNeoVMAllocStatValue(g_iNeoVMStringIdleBytes, m_sPublishedAllocStats.stringIdleBytes, 0);
 }
 
+bool CNeoVM::PrepareJit(CNeoVMProgram* pProgram, std::string* loadError)
+{
+#ifdef NEOCORE_ENABLE_C1
+	// 전역 초기화와 호스트 바인딩 전에 전체 프로그램의 코드 발행을 마친다.
+	if (jitEnabled)
+	{
+		if (jitFailed.load(std::memory_order_relaxed))
+		{
+			if (loadError) *loadError = "JIT unavailable after compilation failure";
+			return false;
+		}
+		if (!NeoCore::Jit::PrepareProgram(*pProgram, loadError))
+		{
+			jitFailed = true;
+			return false;
+		}
+	}
+#else
+	(void)pProgram;
+	(void)loadError;
+#endif
+	return true;
+}
+
 INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgram, bool init, std::string* loadError)
 {
 	if (pProgram == nullptr)
@@ -3268,22 +3292,7 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgr
 		return nullptr;
 	}
 
-#ifdef NEOCORE_ENABLE_C1
-	// 전역 초기화와 호스트 바인딩 전에 전체 프로그램의 코드 발행을 마친다.
-	if (jitEnabled)
-	{
-		if (jitFailed.load(std::memory_order_relaxed))
-		{
-			if (loadError) *loadError = "JIT unavailable after compilation failure";
-			return nullptr;
-		}
-		if (!NeoCore::Jit::PrepareProgram(*pProgram, loadError))
-		{
-			jitFailed = true;
-			return nullptr;
-		}
-	}
-#endif
+	if (!PrepareJit(pProgram, loadError)) return nullptr;
 	CNeoVMWorker* pWorker = WorkerAlloc();
 	try
 	{

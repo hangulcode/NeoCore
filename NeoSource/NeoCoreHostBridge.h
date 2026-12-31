@@ -34,6 +34,7 @@ void SetDeferredDestruction(NeoScript::IRuntime& runtime, bool enabled);
 NeoCore::FrameCollectionStats CollectForFrame(NeoScript::IRuntime& runtime, std::uint32_t availableMicros);
 void CollectAtSafePoint(NeoScript::IRuntime& runtime) noexcept;
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime);
+bool PrepareJit(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, std::string& error);
 NeoCore::JitStats ReadJitStats(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program);
 NeoCore::ObjectStats ReadObjectStats(NeoScript::IRuntime& runtime);
 // 호스트가 보관하는 값은 프로그램 수명을 붙들며 VM 참조를 독립적으로 소유한다.

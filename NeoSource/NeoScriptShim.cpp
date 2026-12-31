@@ -286,6 +286,7 @@ static void DestroyDebugger(DebuggerImpl*); // 완전 타입 소멸(dtor 뒤 정
 class RuntimeImpl final : public IRuntime
 {
     friend class DebuggerImpl;
+    friend bool NeoCoreBackend::PrepareJit(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, std::string& error);
     friend NeoCore::JitStats NeoCoreBackend::ReadJitStats(NeoScript::IRuntime&, NeoScript::ProgramHandle);
     friend struct NeoCoreBackend::ValueAccess;
     friend bool NeoCoreBackend::BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
@@ -1441,6 +1442,13 @@ void CollectAtSafePoint(NeoScript::IRuntime& runtime) noexcept
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime)
 {
     return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectionStats();
+}
+bool PrepareJit(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program, std::string& error)
+{
+    auto& host = static_cast<NeoScript::RuntimeImpl&>(runtime);
+    auto* record = host.resolveProgram(program);
+    if (!record || !record->program) { error = "invalid program"; return false; }
+    return host.m_vm->PrepareJit(record->program, &error);
 }
 NeoCore::JitStats ReadJitStats(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program)
 {
