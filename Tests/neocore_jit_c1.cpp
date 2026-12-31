@@ -275,6 +275,46 @@ void CheckLoadLimit(const std::vector<std::uint8_t>& bytes, bool fits)
     }
 }
 
+void CheckDebugPreparation()
+{
+    Error err;
+    auto vm = Runtime::Create(err, JitOptions());
+    Check(vm != nullptr, "create JIT runtime for debug rejection");
+    const std::string src = "import values as v; export int Value(){return v.Read();}";
+    int loads = 0;
+    CompileOptions options;
+    options.moduleLoader = [&](const std::string& name, const std::string&, ModuleSource& module, Error&) {
+        ++loads;
+        module.sourceName = name + ".nc";
+        module.source = "public int Read(){return 42;}";
+        return true;
+    };
+    Check(!vm->Prepare(src, err, "prepare.nc", true, options) && !loads &&
+        err.sourceName == "prepare.nc" && err.message == "JIT does not support debugging",
+        "reject debug Prepare before loading imports");
+    Check(!vm->Compile(src, err, "compile.nc", true, options) && !loads &&
+        err.sourceName == "compile.nc" && err.message == "JIT does not support debugging",
+        "reject debug Compile before loading imports");
+
+    std::vector<std::uint8_t> image;
+    Check(vm->CompileImage(src, image, err, "debug.nc", true, options) && loads,
+        "debug bytecode generation still loads imports");
+    Check(!vm->LoadImage(image, err) && err.message == "JIT does not support debugging" &&
+        !vm->HasJitFailure(), "debug option and image rejection keep the JIT runtime usable");
+
+    auto normal = vm->Prepare(src, err, "valid.nc", false, options);
+    Check(normal != nullptr, "prepare after rejecting debug mode " + err.message);
+    auto instance = normal->CreateInstance(err);
+    Check(instance && instance->Call("Value").value.asInt() == 42, "JIT runs after debug rejection");
+
+    auto interpreter = Runtime::Create(err);
+    Check(interpreter != nullptr, "create interpreter for debug preparation");
+    auto debug = interpreter->Prepare(src, err, "debug.nc", true, options);
+    Check(debug != nullptr, "interpreter accepts debug Prepare " + err.message);
+    auto debugInstance = debug->CreateInstance(err);
+    Check(debugInstance && debugInstance->Call("Value").value.asInt() == 42, "run prepared debug source");
+}
+
 void CheckPreparedPrograms()
 {
     for (bool jit : {false, true})
@@ -974,6 +1014,7 @@ void CheckCallWindowsAndBuffers()
 
 void Run()
 {
+    CheckDebugPreparation();
     CheckPreparedPrograms();
     CheckEagerCompilation();
     CheckCallWindowsAndBuffers();
@@ -1137,7 +1178,7 @@ void Run()
     }
     Check(!program->SetProfiling(true, err), "reject profiling");
     auto debug = Program::Compile(source, err, "debug.nc", true, JitOptions());
-    Check(!debug && err.message.find("debug") != std::string::npos, "reject debug image");
+    Check(!debug && err.message.find("debug") != std::string::npos, "reject debug source with isolated JIT runtime");
     ExecutionLimits limited;
     limited.instructionBudget = 3;
     auto result = plain->Call("Sum", {i(50)}, limited);

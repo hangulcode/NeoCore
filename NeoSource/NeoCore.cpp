@@ -309,6 +309,8 @@ std::unique_ptr<Program> Runtime::CompileSource(const std::string& source, Error
     { error.message = "JIT is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
     if (options.httpTransport && options.httpTransport != impl_->httpTransport)
     { error.message = "HTTP transport is fixed when the runtime is created"; return std::unique_ptr<Program>(); }
+    if (debug && IsJitEnabled())
+    { error.message = "JIT does not support debugging"; return {}; }
     return Program::CompileImpl(source, error, sourceName, debug, impl_, options, nullptr, nullptr, false, instancesOnly);
 }
 std::unique_ptr<Program> Runtime::LoadImage(const std::vector<std::uint8_t>& image, Error& error, const CompileOptions& options)

@@ -120,6 +120,10 @@ sharing path.
 With [JIT enabled](Jit.md#load-and-execution), `Compile` and `LoadImage` prepare
 every function before global initialization, including unused functions.
 Check the load result and `HasJitFailure()` before starting a session.
+Pass `debug = false` (the default) to `Runtime::Prepare` and `Runtime::Compile`
+on a JIT runtime. Both reject debug requests before calling the module
+loader. Use an interpreter runtime to prepare scripts for debugging.
+
 For a scene or a group of scripts, use `Runtime::Prepare` on each distinct
 source first. It prepares code (including JIT when enabled) without creating
 a default instance or initializing globals. If any preparation fails, discard

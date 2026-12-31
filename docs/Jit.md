@@ -69,6 +69,14 @@ that the session might never call. `CompileImage` only produces portable
 bytecode. Loading that image into a JIT runtime builds code for the current
 machine. Additional instances of the same program share the prepared code.
 
+On a JIT runtime, `Runtime::Prepare` and `Runtime::Compile` reject
+`debug = true` before resolving imports or compiling source. Both return
+a null program and report `JIT does not support debugging` with the source
+name. This option error leaves `HasJitFailure()` unchanged. The same runtime
+can still prepare and execute programs with debug information disabled.
+`CompileImage` can still produce a debug image. Load it on an interpreter
+runtime because JIT runtimes reject debug images.
+
 C1 builds baseline code for every function in bytecode order. It then builds
 optimized versions for eligible functions within the remaining cache budget.
 New calls use the best published version immediately. Resumes at an intermediate
@@ -85,9 +93,10 @@ Script data, VM stacks and host calls can still allocate memory during execution
 - `IsJitEnabled()` reports the mode of a live VM. Its debugger is available
   only in interpreter mode. The interpreter has no JIT probes in its
   instruction loop.
-- If baseline preparation fails, `Compile` or `LoadImage` returns no program
-  and reports the load error before any script code runs. `HasJitFailure()`
-  stays true for the lifetime of the VM and further execution is rejected.
+- If baseline preparation fails during `Prepare`, `Compile` or `LoadImage`,
+  the call returns no program and reports the error before any script runs.
+  `HasJitFailure()` stays true for the lifetime of the VM and further
+  execution is rejected.
   A control thread can poll the flag while the owner keeps the VM alive. Script errors and rejected options do not set this flag.
   Stop that session and start a fresh interpreter VM for debugging.
   Never replay a failed call automatically, since it may have side effects.
