@@ -3421,8 +3421,19 @@ static bool TryEmitScalarRow(const NeoCore::IRNode& node, const SOperand& receiv
         else return false;
     }
     else return false;
-    const auto field = node.storage.fields[0];
-    if (field > RowFieldMask(op)) return false;
+    if (node.storage.fields[0] > ROW_NUMBER_MASK) return false;
+    const unsigned field = static_cast<unsigned>(node.storage.fields[0]);
+    if (field > RowFieldMask(op))
+    {
+        // 복합 대입의 4비트 범위를 넘으면 6비트 읽기·쓰기로 분리한다. 첨자와 우변은 다시 평가하지 않는다.
+        if (op != NOP_ROW_UPDATE) return false;
+        funs._rowTypes.insert(listType);
+        const int temp = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, node.typeId));
+        funs._cur->Push_OP(ar, MakeOperation(NOP_ROW_LOAD, field), temp, receiver._iVar, key._iVar, node.source.line);
+        EmitCoreNumber(CoreIRWriteOp(node.op, node.type), SOperand(temp), value, ar, funs, node.source.line, temp);
+        funs._cur->Push_OP(ar, MakeOperation(NOP_ROW_STORE, field), temp, receiver._iVar, key._iVar, node.source.line);
+        return true;
+    }
     if (load)
     {
         const SlotType type = CoreStorageType(ir.types, node.typeId);
@@ -3437,7 +3448,7 @@ static bool TryEmitScalarRow(const NeoCore::IRNode& node, const SOperand& receiv
         else value = SOperand(funs._cur->AllocLocalTempVar(type));
     }
     funs._rowTypes.insert(listType);
-    funs._cur->Push_OP(ar, MakeOperation(op, flags | static_cast<unsigned>(field)),
+    funs._cur->Push_OP(ar, MakeOperation(op, flags | field),
         value.ReadSlot(funs), receiver._iVar, key._iVar, node.source.line);
     return true;
 }

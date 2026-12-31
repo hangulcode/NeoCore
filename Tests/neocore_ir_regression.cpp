@@ -551,6 +551,38 @@ void ScalarRowImage(IRuntime& runtime, bool debug)
     Check(loads == 1 && stores == 2 && updates == 2 && bools == 2, "one fused opcode per row access");
 }
 
+void WideRowUpdates(IRuntime& runtime, bool debug)
+{
+    std::string src = "struct Row{";
+    for (int k = 0; k < 65; ++k)
+        src += std::string(k == 63 ? "float f" : "int f") + std::to_string(k) + ";";
+    src += "};export void Probe(list<Row> rows,int i,int n,float x){"
+           "rows[i].f15+=n;rows[i].f16-=n;rows[i].f63+=x;rows[i].f64-=n;}";
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(src, checked), "wide row frontend");
+    if (!checked.success) return;
+    std::vector<uint8_t> bytes;
+    Error error = runtime.CompileToBytecode(Description(checked, debug), bytes);
+    Check(error.ok(), "wide row image: " + error.message);
+    if (!error.ok()) return;
+    ProgramHandle program = runtime.LoadProgram(bytes, &error);
+    Check(bool(program), "load wide row image: " + error.message);
+    if (program) runtime.DestroyProgram(program);
+    SNeoVMHeader header;
+    std::memcpy(&header, bytes.data(), sizeof(header));
+    int fields[64] = {}, indexed = 0;
+    for (std::size_t offset = 2 * sizeof(SVMOperation); offset < header._iCodeSize; offset += sizeof(SVMOperation))
+    {
+        SVMOperation op;
+        std::memcpy(&op, bytes.data() + sizeof(header) + offset, sizeof(op));
+        if (op.op == NOP_CLT_READ) ++indexed;
+        if (IsRowOperation(op.op))
+            fields[op.argFlag & RowFieldMask(op.op)] |= op.op == NOP_ROW_LOAD ? 1 : op.op == NOP_ROW_STORE ? 2 : 4;
+    }
+    Check(fields[15] == 4 && fields[16] == 3 && fields[63] == 3 && indexed == 1,
+        "compact update, split updates and general field access");
+}
+
 void ScalarRowArguments(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult checked;
@@ -1946,6 +1978,7 @@ int main()
         ConditionalMetadata(*runtime, debug);
         MapMetadata(*runtime, debug);
         ScalarRowImage(*runtime, debug);
+        WideRowUpdates(*runtime, debug);
         ScalarRowArguments(*runtime, debug);
         IndexedFieldMetadata(*runtime, debug);
         InvalidStorageMetadata(*runtime, debug);

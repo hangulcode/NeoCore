@@ -496,8 +496,106 @@ void CheckNestedMath()
     }
 }
 
+void CheckLoopsAndRows()
+{
+    std::string src = "struct Wide {";
+    for (int k = 0; k < 65; ++k)
+    {
+        src += k == 1 ? "bool " : k == 63 ? "float " : "int ";
+        src += "f" + std::to_string(k) + ";";
+    }
+    src += R"nc(};
+        list<Wide> rows=[Wide(),Wide()];
+        int order=0;
+        int Amount() { order=order*10+1; return 5; }
+        int Key(int k) { order=order*10+2; return k; }
+        export int Update(int k) {
+            order=0;
+            rows[k].f16=12;
+            rows[Key(k)].f16+=Amount();
+            rows[k].f63=7.5;
+            rows[k].f63-=2.25;
+            rows[k].f64=42;
+            rows[k].f64-=2;
+            if (rows[k].f63!=5.25) return -1;
+            if (17!=rows[k].f16) return -2;
+            return rows[k].f64+100*order;
+        }
+        export int Chain(int k, int b, float x) {
+            rows[k].f0=8;
+            rows[k].f1=(k==0);
+            rows[k].f63=x;
+            rows[k].f32=3;
+            rows[k].f32+=b;
+            rows[k].f0-=2;
+            if (rows[k].f63<0.0) return -6;
+            if (rows[k].f1) return rows[k].f32+rows[k].f0;
+            if (x!=rows[k].f63) return -7;
+            return rows[k].f32-rows[k].f0;
+        }
+        export int Change(int k, bool flag) {
+            rows[0].f0=1;
+            rows[1].f0=0;
+            rows[0].f32=77;
+            rows[1].f32=33;
+            k=rows[k].f0;
+            if (flag) rows[k].f32+=4;
+            return rows[k].f32;
+        }
+        export int Loop(int n, float x) {
+            int sum=0;
+            for (int j in -2,n) {
+                int a=j*3+1;
+                if (a<0) continue;
+                float t=x+float(j)*0.5;
+                if (t>5.0) break;
+                if (t!=t) return a;
+                sum+=a;
+            }
+            return sum;
+        }
+        export int Bad(int k) {
+            rows[1].f16=10;
+            rows[k].f16=3;
+            k+=1;
+            rows[k].f16+=4;
+            return rows[k].f16;
+        }
+    )nc";
+    Error err;
+    std::vector<std::uint8_t> bytes;
+    if (!Program::CompileImage(src, bytes, err)) throw std::runtime_error(err.message);
+    auto p = Program::LoadImage(bytes, err);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(p && p->Run(on).ok(), "wide row setup " + err.message);
+    const auto i = Scalar::Int;
+    const auto f = Scalar::Float;
+    for (int n = 0; n < 24; ++n)
+    {
+        const auto updated = p->Call("Update", {i(n & 1)}, on);
+        Check(updated.ok() && updated.value.asInt() == 1240, "wide update order and upper field boundary");
+        Compare(*p, "Change", {i(n & 1), Scalar::Bool((n & 2) != 0)});
+        Compare(*p, "Chain", {i(n & 1), i(n), f(n - 21.5)});
+        Compare(*p, "Loop", {i(n), f(0.25)});
+        Compare(*p, "Bad", {i(0)});
+    }
+    Check(p->GetJitStats().optimizedFunctions >= 4, "promote row and loop paths");
+    for (double x : {-0.0, -1.0, 3.25, std::numeric_limits<double>::quiet_NaN()})
+    {
+        Compare(*p, "Chain", {i(1), i((std::numeric_limits<std::int64_t>::max)()), f(x)});
+        for (int n : {-4, -2, -1, 1, 8, 35}) Compare(*p, "Loop", {i(n), f(x)});
+    }
+    const auto slow = p->Call("Bad", {i(1)});
+    const auto fast = p->Call("Bad", {i(1)}, on);
+    Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message &&
+        !slow.error.stackTrace.empty() && !fast.error.stackTrace.empty() &&
+        slow.error.stackTrace[0].instruction == fast.error.stackTrace[0].instruction, "changed index guard");
+}
+
 void Run()
 {
+    CheckLoopsAndRows();
     CheckInlineLimits();
     CheckNestedMath();
     CheckEarlyReturnsAndText();

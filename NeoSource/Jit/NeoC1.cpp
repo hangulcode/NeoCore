@@ -19,6 +19,8 @@ struct Operand
 {
     int kind;
     sljit_sw value;
+
+    bool operator==(Operand rhs) const { return kind == rhs.kind && value == rhs.value; }
 };
 
 Operand Slot(short index, bool local)
@@ -340,31 +342,58 @@ class Emitter
         return BindHere(done);
     }
 
-    // 행의 물리 슬롯은 로더가 정했다. 참조를 보관하지 않고 한 명령에서만 빌린다.
+    // 승격된 직선 구간에서만 R0(행 데이터), R2(슬롯 수), R1(직전 읽기)을 재사용한다.
+    // 명령 사이에 실행되는 검사와 슬롯 저장은 이 세 레지스터를 덮어쓰지 않는다.
+    struct RowState
+    {
+        Operand list{}, index{}, loaded{};
+        int field = -1;
+        bool boolean = false;
+
+        void Overwrite(Operand dst)
+        {
+            if (dst == list || dst == index) field = -1;
+        }
+    };
+    RowState row;
+
     bool Row(SVMOperation op, Operand payload, Operand rows, int pc)
     {
-        ListInfo layout{};
-        const char* base = reinterpret_cast<const char*>(&layout);
-        const auto count = reinterpret_cast<const char*>(&layout._itemCount) - base;
-        const auto bucket = reinterpret_cast<const char*>(&layout._Bucket) - base;
-        const auto slots = reinterpret_cast<const char*>(&layout._layout.rowSlots) - base;
         const int field = op.argFlag & RowFieldMask(op.op);
         const Operand index = Slot(op.n3, true);
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, rows.kind, rows.value);
-        auto* valid = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-        if (!Exit(pc) || !BindHere(valid)) return false;
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, index.kind, index.value);
-        sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), count);
-        auto* inside = sljit_emit_cmp(c, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R2, 0);
-        if (!Exit(pc) || !BindHere(inside)) return false;
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), bucket);
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
-        auto* row = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-        if (!Exit(pc) || !BindHere(row)) return false;
-        sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), slots);
-        auto* present = sljit_emit_cmp(c, SLJIT_GREATER, SLJIT_R2, 0, SLJIT_IMM, field);
-        if (!Exit(pc) || !BindHere(present)) return false;
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), bucket);
+        const bool reuse = row.field >= 0 && rows == row.list && index == row.index;
+        if (!reuse)
+        {
+            ListInfo layout{};
+            const char* base = reinterpret_cast<const char*>(&layout);
+            const auto count = reinterpret_cast<const char*>(&layout._itemCount) - base;
+            const auto bucket = reinterpret_cast<const char*>(&layout._Bucket) - base;
+            const auto slots = reinterpret_cast<const char*>(&layout._layout.rowSlots) - base;
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, rows.kind, rows.value);
+            auto* valid = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+            if (!Exit(pc) || !BindHere(valid)) return false;
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, index.kind, index.value);
+            sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), count);
+            auto* inside = sljit_emit_cmp(c, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R2, 0);
+            if (!Exit(pc) || !BindHere(inside)) return false;
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), bucket);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
+            auto* found = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+            if (!Exit(pc) || !BindHere(found)) return false;
+            sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), slots);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), bucket);
+        }
+        if (!reuse || field > row.field)
+        {
+            auto* present = sljit_emit_cmp(c, SLJIT_GREATER, SLJIT_R2, 0, SLJIT_IMM, field);
+            if (!Exit(pc) || !BindHere(present)) return false;
+        }
+        if (optimize && !site)
+        {
+            row.list = rows;
+            row.index = index;
+            if (!reuse || field > row.field) row.field = field;
+        }
         const Operand cell{SLJIT_MEM1(SLJIT_R0), field * static_cast<sljit_sw>(sizeof(VarInfo))};
         if (op.op == NOP_ROW_UPDATE)
         {
@@ -373,6 +402,12 @@ class Emitter
                                                    : Integer(kind, cell, cell, payload, pc);
         }
         const bool store = op.op == NOP_ROW_STORE || (op.op == NOP_ROW_BOOL && (op.argFlag & ROW_BOOL_STORE));
+        if (optimize && !site && !store)
+        {
+            row.Overwrite(payload);
+            row.loaded = payload;
+            row.boolean = op.op == NOP_ROW_BOOL;
+        }
         const Operand src = store ? payload : cell, dst = store ? cell : payload;
         sljit_emit_op1(c, op.op == NOP_ROW_BOOL ? SLJIT_MOV_U8 : SLJIT_MOV, SLJIT_R1, 0, src.kind, src.value);
         return sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, SLJIT_R1, 0) == SLJIT_SUCCESS;
@@ -831,9 +866,19 @@ class Emitter
         if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return false;
         const unsigned sub = op.argFlag & NEOS_OP_SUB_MASK;
         const Operand d = Slot(op.n1, op.argFlag & NEOS_ARG_N1_LOCAL);
-        const Operand a = Slot(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL);
-        const Operand b = immediate ? Operand{SLJIT_IMM, op.n3} : Slot(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL);
+        Operand a = Slot(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL);
+        Operand b = immediate ? Operand{SLJIT_IMM, op.n3} : Slot(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL);
         const int target = pc + 1 + op.n1;
+        const Operand loaded = row.loaded;
+        row.loaded = {};
+        if (!IsRowOperation(op.op))
+        {
+            // 큰 필드의 읽기와 쓰기 사이에 있는 덧셈·뺄셈만 행 주소를 보존한다.
+            if ((op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH) &&
+                (sub == static_cast<unsigned>(ArithmeticOp::Add) || sub == static_cast<unsigned>(ArithmeticOp::Sub)))
+                row.Overwrite(d);
+            else row.field = -1;
+        }
         if (optimize && (op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH))
         {
             const auto kind = static_cast<ArithmeticOp>(sub);
@@ -856,6 +901,12 @@ class Emitter
             SelectBank(true);
             const Operand dst = Write(d);
             return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, dst.kind, dst.value, src.kind, src.value) == SLJIT_SUCCESS;
+        }
+        // 분기 양쪽에 필요한 슬롯은 그대로 기록하고 비교 자체에는 살아 있는 값을 쓴다.
+        if (optimize && op.op == NOP_JMP_NUM_COMPARE && floating == ((sub & 8) != 0))
+        {
+            a = Read(a);
+            b = Read(b);
         }
         Flush();
         // 첫 단계의 뒤쪽 분기 실행량을 누적한다. 승격 뒤에는 계측하지 않는다.
@@ -885,13 +936,17 @@ class Emitter
         case NOP_JMP: return Jump(sljit_emit_jump(c, SLJIT_JUMP), target);
         case NOP_JMP_FALSE:
         case NOP_JMP_TRUE:
-            sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R0, 0, a.kind, a.value);
+        {
+            const bool reuse = row.boolean && loaded == a;
+            if (!reuse) sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R0, 0, a.kind, a.value);
             return Jump(sljit_emit_cmp(c, op.op == NOP_JMP_TRUE ? SLJIT_NOT_EQUAL : SLJIT_EQUAL,
-                SLJIT_R0, 0, SLJIT_IMM, 0), target);
+                reuse ? SLJIT_R1 : SLJIT_R0, 0, SLJIT_IMM, 0), target);
+        }
         case NOP_JMP_COMPARE: return Invoke(op.op, pc, target);
         case NOP_JMP_FOR:
-            sljit_emit_op2(c, SLJIT_ADD, a.kind, a.value, a.kind, a.value, SLJIT_IMM, 1);
-            return Jump(sljit_emit_cmp(c, SLJIT_SIG_LESS, a.kind, a.value, a.kind, a.value + sizeof(VarInfo)), target);
+            sljit_emit_op2(c, SLJIT_ADD, SLJIT_R0, 0, a.kind, a.value, SLJIT_IMM, 1);
+            sljit_emit_op1(c, SLJIT_MOV, a.kind, a.value, SLJIT_R0, 0);
+            return Jump(sljit_emit_cmp(c, SLJIT_SIG_LESS, SLJIT_R0, 0, a.kind, a.value + sizeof(VarInfo)), target);
         case NOP_JMP_FOREACH: return Invoke(op.op, pc, target);
         case NOP_CALL:
         case NOP_CALL_L:
@@ -956,6 +1011,13 @@ class Emitter
             static const int doubles[] = {SLJIT_ORDERED_EQUAL, SLJIT_ORDERED_LESS, SLJIT_ORDERED_LESS_EQUAL,
                 SLJIT_UNORDERED_OR_NOT_EQUAL, SLJIT_ORDERED_GREATER, SLJIT_ORDERED_GREATER_EQUAL};
             const bool fp = (sub & 8) != 0;
+            if (loaded.kind && !row.boolean && (loaded == a || loaded == b))
+            {
+                if (fp) sljit_emit_fcopy(c, SLJIT_COPY_TO_F64, SLJIT_FR0, SLJIT_R1);
+                const Operand value{fp ? SLJIT_FR0 : SLJIT_R1, 0};
+                if (loaded == a) a = value;
+                if (loaded == b) b = value;
+            }
             const unsigned index = sub & 7;
             if (index >= 6) return false;
             const int test = (fp ? doubles[index] : integers[index]) ^ ((op.argFlag & NEOS_OP_COMPARE_INVERT) != 0);
@@ -1038,7 +1100,7 @@ public:
         extendedRemaining = inlineRemaining;
         std::vector<bool> join(labels.size());
         bool hasSwitch = false;
-        eNOperation previous = NOP_NONE;
+        SVMOperation previous{};
         for (int i = 0; i < static_cast<int>(labels.size()); ++i)
         {
             auto op = program.code[start + i];
@@ -1053,8 +1115,17 @@ public:
             }
             if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return false;
             const bool arithmetic = op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH;
-            if (arithmetic && previous == op.op) canOptimize = true;
-            previous = arithmetic && (op.argFlag & NEOS_ARG_N1_LOCAL) ? op.op : NOP_NONE;
+            const bool result = (previous.op == NOP_I64_ARITH || previous.op == NOP_F64_ARITH) &&
+                (previous.argFlag & NEOS_ARG_N1_LOCAL);
+            const bool sameRow = IsRowOperation(previous.op) && IsRowOperation(op.op) &&
+                previous.n2 == op.n2 && previous.n3 == op.n3 &&
+                !((previous.argFlag ^ op.argFlag) & NEOS_ARG_N2_LOCAL);
+            const bool wideUpdate = previous.op == NOP_ROW_LOAD && arithmetic && start + i + 1 < caller._endOp &&
+                program.code[start + i + 1].op == NOP_ROW_STORE;
+            if (sameRow || wideUpdate || (result && (previous.op == op.op || op.op == NOP_JMP_NUM_COMPARE)) ||
+                (previous.op == NOP_ROW_LOAD && (op.op == NOP_NUM_COMPARE || op.op == NOP_JMP_NUM_COMPARE)) ||
+                (previous.op == NOP_ROW_BOOL && (op.op == NOP_JMP_FALSE || op.op == NOP_JMP_TRUE))) canOptimize = true;
+            previous = op;
             if (op.op == NOP_SWITCH)
             {
                 hasSwitch = true;
@@ -1092,7 +1163,11 @@ public:
         for (std::size_t i = 0; i < labels.size(); ++i)
         {
             const int pc = start + static_cast<int>(i);
-            if (join[i]) Flush();
+            if (join[i])
+            {
+                row = RowState{};
+                Flush();
+            }
             labels[i] = sljit_emit_label(c);
             if (!labels[i] || !Instruction(program, program.code[pc], pc)) return false;
         }

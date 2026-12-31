@@ -133,8 +133,11 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   address for up to 32 lookup sites per invocation. The map identity must
   match. A call or write invalidates these addresses. Functions with more
   sites use ordinary runtime lookups. Shared code holds no map pointers.
-- The second tier targets adjacent integer or 64-bit floating-point operations. After 16 initial native
-  entries, one thread attempts recompilation for eligible functions. A baseline
+- In both tiers a range loop writes back the incremented counter and compares
+  the same register with the loop limit.
+- The second tier targets adjacent arithmetic, numeric branches and repeated
+  scalar row accesses. After 16 initial native entries, one thread attempts
+  recompilation for eligible functions. A baseline
   native segment that executes at least 1,024 backward branch tests also makes
   the next function entry eligible. The counter is local to each native segment.
   There is no tier change in the middle of an active loop. Both thresholds are
@@ -142,7 +145,16 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   caches up to two integer results or eight floating-point results in registers.
   Checked float array reads can feed arithmetic directly. Switching between the
   two register banks writes back pending values to preserve reused stack slots. The emitter writes
-  dirty slots back before joins, guards, calls and exits. If publication fails,
+  dirty slots back before joins, guards, calls and exits. Numeric branches
+  can compare the registers directly after writing the slots back.
+  Adjacent row accesses can share the checked data address and field bound
+  for the same list and index. A larger field still needs a bounds check.
+  Scalar addition and subtraction can preserve the address if neither input
+  slot identifying the row changes. Other intervening instructions and
+  control-flow joins invalidate it. An immediate comparison or boolean
+  branch can consume the last row read directly. These values stay in
+  scratch registers and are never needed at a baseline resume point.
+  If publication fails,
   the first version remains usable. This is a limited optimization tier, without
   global register allocation or speculative inlining.
 - The first request creates a table of function entries and warmup counters.

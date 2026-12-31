@@ -165,7 +165,13 @@ and the zero-based field number fits the encoding.
 | --- | --- |
 | Read or assign an `int` or `float` | 0–63 |
 | Read or assign a `bool` | 0–31 |
-| Update a numeric field with a standalone `+=` or `-=` statement | 0–15 |
+| Update a numeric field with a standalone `+=` or `-=` statement in one instruction | 0–15 |
+
+For a standalone numeric `+=` or `-=` on fields 16–63, the compiler uses
+`ROW_LOAD`, typed arithmetic and `ROW_STORE`. The sequence reuses one
+numeric temporary and the original list and index operands. It preserves
+right-hand side evaluation order and evaluates the index only once.
+The image format and the field mask of each instruction stay the same.
 
 Other field numbers and assignments whose results are used retain the general
 access sequence where a single operation cannot preserve their semantics.
