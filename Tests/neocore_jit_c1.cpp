@@ -122,6 +122,52 @@ map<string,int> lookup={};
 export int Missing(int n) { return lookup["missing"]+n; }
 export int Length(string x) { return x.len(); }
 export int Descend(int n) { if(n<3) return n; return Descend(n-1)+1; }
+struct UnitRow {int value; float weight; bool active;};
+list<UnitRow> units=[UnitRow(1,2.5,true),UnitRow(2,0.25,false)];
+export void Advance(int n) {
+    for(int j in 0,n) {
+        int k=j&1;
+        units[k].value=j+7;
+        units[k].weight+=0.25;
+        units[k].active=(k==0);
+    }
+}
+export int RowScore(int k) {
+    int score=units[k].value+int(units[k].weight*4.0);
+    if(units[k].active) score+=1000;
+    return score;
+}
+export int BadRow(int k) { return units[k].value; }
+list<int> BuildList(int n) {
+    list<int> result=[];
+    for(int j in 0,n) result.append(j*3+1);
+    return result;
+}
+export int LastItem(int n) {
+    list<int> values=BuildList(n);
+    return values[n-1];
+}
+Vector2 axis=Vector2(-0.5,2.25);
+export float AxisSum(int n) {
+    float sum=0.0;
+    for(int j in 0,n) sum+=axis.x+axis.y;
+    return sum;
+}
+list<bool> bits=[true,false];
+export int FlagLoop(int n) {
+    int sum=0;
+    for(int j in 0,n) {
+        int k=j&1;
+        bits[k]=j<3;
+        if(bits[k]) sum+=1;
+    }
+    return sum;
+}
+export int RangeCount(int n) {
+    int sum=0;
+    for(int j in 0,n) { if(j<2 || j>5) sum+=1; }
+    return sum;
+}
 int initial = Sum(11);
 )nc";
 
@@ -168,6 +214,21 @@ void Run()
     Check(program->GetJitStats().compiledFunctions == 1, "shared code");
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
+    const auto rowsBefore = program->GetJitStats().nativeCalls;
+    Check(program->Call("Advance", {i(10)}, on).ok(), "void row update");
+    Check(program->GetJitStats().nativeCalls == rowsBefore + 1, "void native entry");
+    for(int k : {0,1})
+    {
+        Compare(*program, "RowScore", {i(k)});
+        Check(program->Call("RowScore", {i(k)}).value.asInt() == (k ? 22 : 1030), "row state");
+    }
+    for(int n : {1, 3, 5, 64, 7}) Compare(*program, "LastItem", {i(n)});
+    for (int n : {0,1,2,6,10000,32})
+    {
+        Compare(*program, "AxisSum", {i(n)});
+        Compare(*program, "FlagLoop", {i(n)});
+        Compare(*program, "RangeCount", {i(n)});
+    }
     const auto small = (std::numeric_limits<std::int64_t>::min)();
     const auto large = (std::numeric_limits<std::int64_t>::max)();
     for (int n : {-3, 0, 1, 100, 100000}) Compare(*program, "Sum", {i(n)});
@@ -268,7 +329,7 @@ void Run()
             Check(program->GetJitStats().nativeCalls == before.nativeCalls + 1, "error guard");
         }
     }
-    for (const char* name : {"ReadCell", "WriteCell", "ReadList", "WriteList", "Missing"})
+    for (const char* name : {"ReadCell", "WriteCell", "ReadList", "WriteList", "Missing", "BadRow"})
         for (int index : {-1, 32768})
         {
             auto ref = program->CreateInstance(err);

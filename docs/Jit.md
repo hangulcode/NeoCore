@@ -30,19 +30,30 @@ if (result.suspended())
 auto stats = program->GetJitStats();
 ```
 
-- The fast VM can enter compiled code at the start of eligible numeric functions.
+- The fast VM can enter compiled code in eligible scalar, void and list-returning
+  functions. The VM handles the actual return, including ownership transfer,
+  discarded results and frame cleanup. A native entry can execute only part of
+  a function.
   C1 covers scalar moves, integer and floating-point arithmetic, conversions,
   comparisons, branches, loops and checked 64-bit int/float array loads and stores.
   Direct numeric lists support checked loads, stores and accumulating loads.
+  Boolean lists and numeric and boolean fields in lists of records support
+  checked reads and writes. Numeric fields also support addition and subtraction
+  updates. Field offsets use the loader's physical layout. The emitter checks
+  the outer index, row and field before each access and retains no row pointer.
+  Integer range branches and Vector2 component reads can stay native.
   Float-to-integer conversion uses the backend conversion instruction. On x64,
   the ambiguous minimum-integer result goes back to the VM before writing the
   destination so that overflow and NaN retain the language semantics.
-  Native code checks for a non-null, direct sequence and an unsigned in-range
+  Native code checks for a non-null, directly indexed list and an unsigned in-range
   index before reading the bucket. Allocation, resizing, records and invalid
   accesses retain VM handling. Float range branches retain unordered semantics.
   On null or out-of-range access the VM executes the original failing instruction.
   In loops with direct script calls or array creation, the VM keeps ownership of
-  call frames and allocation. Native code can resume after those operations.
+  call frames and allocation. Native code can resume after those operations,
+  collection reads, vector operations and completed built-in calls at compiler-
+  registered bytecode positions. A balanced dispatch tree selects the position
+  when there are many possible continuations.
   A direct local-result call in a loop can instead inline a one-argument integer
   leaf that adds, subtracts or multiplies by a constant and returns immediately.
   Calls requiring a prepared argument plan keep the VM transition. Each dispatch

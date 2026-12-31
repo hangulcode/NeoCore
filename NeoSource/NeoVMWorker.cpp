@@ -2640,7 +2640,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 
 	m_op_process = m_iCheckOpCount;
 #ifdef NEOCORE_ENABLE_C1
-    // 함수 시작과 호출 반환, 배열 할당 직후에만 진입한다.
+    // 함수 시작과 VM 처리 후 컴파일러가 허용한 위치에서만 진입한다.
     // 재귀 호출에서 같은 미지원 함수를 매번 조회하지 않는다. 실행 구간마다 초기화한다.
     int skippedJit = -1;
     int checkedBase = -1;
@@ -2768,8 +2768,21 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
             if (MODE == RunMode::Fast) tryC1(false);
 #endif
             break;
-		case NOP_NATIVECALL:    handle_NATIVECALL(OP); break;
-		case NOP_APICALL:       handle_APICALL(OP); break;
+		case NOP_NATIVECALL:
+        case NOP_APICALL:
+        {
+#ifdef NEOCORE_ENABLE_C1
+            const auto* context = m_pCur;
+            const auto* next = _pCodeCurrent;
+#endif
+            if (OP.op == NOP_NATIVECALL) handle_NATIVECALL(OP);
+            else handle_APICALL(OP);
+#ifdef NEOCORE_ENABLE_C1
+            if (MODE == RunMode::Fast && jitEnabled && context == m_pCur && next == _pCodeCurrent &&
+                !m_bSliceExpired && !_activePlan) tryC1(true);
+#endif
+            break;
+        }
 		case NOP_RETURN:
 			if (handle_RETURN<MODE != RunMode::Fast>(OP, collectProfile)) return true;
 #ifdef NEOCORE_ENABLE_C1
@@ -2813,6 +2826,9 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 					const SVMOperation* copies = _pCodeCurrent;
 					_pCodeCurrent += OP.n2 + 1;
 					CallBorrowedMath(copies, copies[OP.n2]);
+#ifdef NEOCORE_ENABLE_C1
+                    tryC1(true);
+#endif
 					break;
 				}
 				// 창의 소유 참조는 앞 호출이 이미 놓았다. 덮어쓸 인자는 비우거나 해제하지 않는다.
@@ -3072,7 +3088,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		default:
 			if (ExecuteColdOp(OP)) return true;
 #ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast && OP.op == NOP_ARRAY_NEW) tryC1(true);
+            if (MODE == RunMode::Fast && (OP.op == NOP_ARRAY_NEW || OP.op == NOP_CLT_READ || OP.op == NOP_V2)) tryC1(true);
 #endif
 			break;
 		}

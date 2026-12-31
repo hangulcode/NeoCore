@@ -85,6 +85,20 @@ class Emitter
         return {Register(live++), 0};
     }
 
+    // 재진입 지점이 많은 함수에서도 선형 탐색을 피한다. 등록 외 위치는 VM에서 이어간다.
+    bool Dispatch(const std::vector<int>& entries, int first, int end)
+    {
+        if (end - first <= 4)
+        {
+            for (int i = first; i < end; ++i)
+                if (!Jump(sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_S2, 0, SLJIT_IMM, entries[i]), entries[i])) return false;
+            return Exit(-1);
+        }
+        const int middle = first + (end - first) / 2;
+        auto* upper = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_S2, 0, SLJIT_IMM, entries[middle]);
+        return Dispatch(entries, first, middle) && BindHere(upper) && Dispatch(entries, middle, end);
+    }
+
     bool Jump(sljit_jump* jump, int target)
     {
         const int index = target - start;
@@ -229,23 +243,57 @@ class Emitter
         return sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, value.kind, 0) == SLJIT_SUCCESS;
     }
 
-    bool List(SVMOperation op, Operand d, Operand a, Operand b, int pc)
+    // 행의 물리 슬롯은 로더가 정했다. 참조를 보관하지 않고 한 명령에서만 빌린다.
+    bool Row(SVMOperation op, Operand payload, Operand rows, int pc)
     {
-        const bool store = op.op == NOP_LIST_NUMBER_STORE;
-        const Operand receiver = store ? d : a, index = store ? a : b;
-        // 직접 배치된 일반 목록만 읽는다. 구조체와 오류 처리는 기존 명령에 맡긴다.
         ListInfo layout{};
         const char* base = reinterpret_cast<const char*>(&layout);
         const auto count = reinterpret_cast<const char*>(&layout._itemCount) - base;
         const auto bucket = reinterpret_cast<const char*>(&layout._Bucket) - base;
-        const auto role = reinterpret_cast<const char*>(&layout._layout.role) - base;
+        const auto slots = reinterpret_cast<const char*>(&layout._layout.rowSlots) - base;
+        const int field = op.argFlag & RowFieldMask(op.op);
+        const Operand index = Slot(op.n3, true);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, rows.kind, rows.value);
+        auto* valid = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+        if (!Exit(pc) || !BindHere(valid)) return false;
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, index.kind, index.value);
+        sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), count);
+        auto* inside = sljit_emit_cmp(c, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R2, 0);
+        if (!Exit(pc) || !BindHere(inside)) return false;
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), bucket);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3);
+        auto* row = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+        if (!Exit(pc) || !BindHere(row)) return false;
+        sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), slots);
+        auto* present = sljit_emit_cmp(c, SLJIT_GREATER, SLJIT_R2, 0, SLJIT_IMM, field);
+        if (!Exit(pc) || !BindHere(present)) return false;
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), bucket);
+        const Operand cell{SLJIT_MEM1(SLJIT_R0), field * static_cast<sljit_sw>(sizeof(VarInfo))};
+        if (op.op == NOP_ROW_UPDATE)
+        {
+            const auto kind = (op.argFlag & ROW_UPDATE_SUB) ? ArithmeticOp::Sub : ArithmeticOp::Add;
+            return (op.argFlag & ROW_UPDATE_FLOAT) ? Floating(kind, cell, cell, payload)
+                                                   : Integer(kind, cell, cell, payload, pc);
+        }
+        const bool store = op.op == NOP_ROW_STORE || (op.op == NOP_ROW_BOOL && (op.argFlag & ROW_BOOL_STORE));
+        const Operand src = store ? payload : cell, dst = store ? cell : payload;
+        sljit_emit_op1(c, op.op == NOP_ROW_BOOL ? SLJIT_MOV_U8 : SLJIT_MOV, SLJIT_R1, 0, src.kind, src.value);
+        return sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, SLJIT_R1, 0) == SLJIT_SUCCESS;
+    }
+
+    bool List(SVMOperation op, Operand d, Operand a, Operand b, int pc)
+    {
+        const bool store = op.op == NOP_LIST_NUMBER_STORE || op.op == NOP_LIST_BOOL_STORE;
+        const Operand receiver = store ? d : a, index = store ? a : b;
+        // VM의 ScalarListSlot과 같은 직접 배치만 처리하고 간접 필드는 VM에 맡긴다.
+        ListInfo layout{};
+        const char* base = reinterpret_cast<const char*>(&layout);
+        const auto count = reinterpret_cast<const char*>(&layout._itemCount) - base;
+        const auto bucket = reinterpret_cast<const char*>(&layout._Bucket) - base;
         const auto direct = reinterpret_cast<const char*>(&layout._layout.direct) - base;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, receiver.kind, receiver.value);
         auto* valid = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
         if (!Exit(pc) || !BindHere(valid)) return false;
-        sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), role);
-        auto* sequence = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, static_cast<int>(ListRole::Sequence));
-        if (!Exit(pc) || !BindHere(sequence)) return false;
         sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), direct);
         auto* flat = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
         if (!Exit(pc) || !BindHere(flat)) return false;
@@ -255,6 +303,12 @@ class Emitter
         if (!Exit(pc) || !BindHere(inside)) return false;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), bucket);
         const Operand element{SLJIT_MEM2(SLJIT_R0, SLJIT_R1), 3};
+        if (op.op == NOP_LIST_BOOL_LOAD || op.op == NOP_LIST_BOOL_STORE)
+        {
+            const Operand src = store ? b : element, dst = store ? element : d;
+            sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R2, 0, src.kind, src.value);
+            return sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, SLJIT_R2, 0) == SLJIT_SUCCESS;
+        }
         if (store) return sljit_emit_op1(c, SLJIT_MOV, element.kind, 3, b.kind, b.value) == SLJIT_SUCCESS;
         if (op.op == NOP_LIST_I64_LOAD_ADD) return Integer(ArithmeticOp::Add, d, d, element, pc);
         if (op.op == NOP_LIST_F64_LOAD_ADD) return Floating(ArithmeticOp::Add, d, d, element);
@@ -286,6 +340,7 @@ class Emitter
     bool Instruction(const CNeoVMProgram& program, SVMOperation op, int pc)
     {
         // 묶음의 뒤 명령도 독립된 분기 대상이므로 한 명령씩 복원해 번역한다.
+        const bool intRange = op.op == NOP_RT_JMP_I64_RANGE_INSIDE || op.op == NOP_RT_JMP_I64_RANGE_OUTSIDE;
         const bool floatRange = op.op == NOP_RT_JMP_F64_RANGE_INSIDE || op.op == NOP_RT_JMP_F64_RANGE_OUTSIDE;
         const bool immediate = IsImmediateRuntimeOp(PairFirstRuntimeOpcode(op));
         if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return false;
@@ -338,7 +393,7 @@ class Emitter
                 std::memcpy(&bits, &value, sizeof(bits));
                 return sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, SLJIT_IMM, bits) == SLJIT_SUCCESS;
             }
-            return sub == static_cast<unsigned>(StoragePolicy::List) && Exit(pc);
+            return (sub == static_cast<unsigned>(StoragePolicy::List) || sub == static_cast<unsigned>(StoragePolicy::String)) && Exit(pc);
         case NOP_LOG_NOT:
             sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R0, 0, a.kind, a.value);
             return StoreBool(sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0), d);
@@ -354,17 +409,34 @@ class Emitter
         case NOP_CALL:
         case NOP_CALL_L:
             return InlineArithmetic(program, op, pc);
+        case NOP_NATIVECALL:
+        case NOP_APICALL:
+        case NOP_CLT_READ:
         case NOP_CLT_ALLOC:
         case NOP_PREPARE_CALL:
         case NOP_ARRAY_NEW:
             return Exit(pc);
+        case NOP_V2:
+            if (sub != static_cast<unsigned>(VectorOp::Get)) return Exit(pc);
+            if (op.n3 < 0 || op.n3 > 1) return false;
+            return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, d.kind, d.value,
+                a.kind, a.value + op.n3 * static_cast<sljit_sw>(sizeof(float))) == SLJIT_SUCCESS;
         case NOP_JMP_RANGE:
         {
-            if (!floatRange) return false;
+            if (!floatRange && !intRange) return false;
             const auto& range = program.rangeJumps[static_cast<u16>(op.n3)];
             const Operand lo = Slot(range.lower, range.flags & NEOS_RANGE_LOWER_LOCAL);
             const Operand hi = Slot(range.upper, range.flags & NEOS_RANGE_UPPER_LOCAL);
             const bool inside = op.Code() == OP_JMP_RANGE_INSIDE;
+            if (intRange)
+            {
+                auto* low = sljit_emit_cmp(c, range.flags & NEOS_RANGE_LOWER_INCLUSIVE ? SLJIT_SIG_GREATER : SLJIT_SIG_GREATER_EQUAL,
+                    lo.kind, lo.value, a.kind, a.value);
+                auto* high = sljit_emit_cmp(c, range.flags & NEOS_RANGE_UPPER_INCLUSIVE ? SLJIT_SIG_GREATER : SLJIT_SIG_GREATER_EQUAL,
+                    a.kind, a.value, hi.kind, hi.value);
+                if (!inside) return Jump(low, target) && Jump(high, target);
+                return Jump(sljit_emit_jump(c, SLJIT_JUMP), target) && BindHere(low) && BindHere(high);
+            }
             const int greater = inside ? SLJIT_ORDERED_GREATER : SLJIT_UNORDERED_OR_GREATER;
             const int ge = inside ? SLJIT_ORDERED_GREATER_EQUAL : SLJIT_UNORDERED_OR_GREATER_EQUAL;
             auto* low = sljit_emit_fcmp(c, range.flags & NEOS_RANGE_LOWER_INCLUSIVE ? greater : ge,
@@ -374,8 +446,15 @@ class Emitter
             if (!inside) return Jump(low, target) && Jump(high, target);
             return Jump(sljit_emit_jump(c, SLJIT_JUMP), target) && BindHere(low) && BindHere(high);
         }
+        case NOP_ROW_LOAD:
+        case NOP_ROW_STORE:
+        case NOP_ROW_UPDATE:
+        case NOP_ROW_BOOL:
+            return Row(op, d, a, pc);
         case NOP_LIST_NUMBER_LOAD:
         case NOP_LIST_NUMBER_STORE:
+        case NOP_LIST_BOOL_LOAD:
+        case NOP_LIST_BOOL_STORE:
         case NOP_LIST_I64_LOAD_ADD:
         case NOP_LIST_F64_LOAD_ADD:
             return List(op, d, a, b, pc);
@@ -456,6 +535,7 @@ public:
         for (int i = 0; i < sites; ++i)
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), i * 2 * sizeof(sljit_sw), SLJIT_IMM, 0);
         std::vector<bool> join(labels.size());
+        std::vector<int> resumes;
         bool mixed = false, loop = false;
         eNOperation previous = NOP_NONE;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i)
@@ -473,19 +553,21 @@ public:
                 join[target] = true;
                 loop |= target <= i;
             }
-            // 호출 프레임과 배열 할당은 VM이 처리한다. 반환 직후 위치만 진입점으로 허용한다.
+            // VM이 소유권과 호출 창을 정리한 직후의 위치만 재진입점으로 허용한다.
             if (op.op == NOP_CALL || op.op == NOP_CALL_L || op.op == NOP_ARRAY_NEW ||
+                op.op == NOP_APICALL || op.op == NOP_NATIVECALL || op.op == NOP_CLT_READ ||
+                (op.op == NOP_V2 && (op.argFlag & NEOS_OP_SUB_MASK) != static_cast<unsigned>(VectorOp::Get)) ||
                 (op.op == NOP_MAP_STR_NUMBER_STORE && sites && program.code[start+i+1].op != NOP_MAP_STR_NUMBER_STORE))
             {
                 mixed = true;
                 const int resume = start + i + 1;
-                if (!Jump(sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_S2, 0, SLJIT_IMM, resume), resume)) return false;
+                resumes.push_back(resume);
                 join[i + 1] = true;
             }
         }
         if (mixed && !loop) return false;
         auto* initial = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_S2, 0, SLJIT_IMM, start);
-        if (!Exit(-1) || !BindHere(initial)) return false;
+        if (!Dispatch(resumes, 0, static_cast<int>(resumes.size())) || !BindHere(initial)) return false;
         for (std::size_t i = 0; i < labels.size(); ++i)
         {
             const int pc = start + static_cast<int>(i);
@@ -521,7 +603,8 @@ class C1State
         const SFunctionTable& fun = program.functions[id];
         const int count = fun._endOp - fun._entryOp;
         if (count <= 1 || count > 4096 || !fun._captures.empty() ||
-            fun.resultPolicy != StoragePolicy::Payload) return false;
+            (fun.resultPolicy != StoragePolicy::Payload && fun.resultPolicy != StoragePolicy::List &&
+             !(fun.resultPolicy == StoragePolicy::Boxed && fun._resultType == VAR_NONE))) return false;
         const auto last = program.code[fun._endOp - 1].op;
         if (last != NOP_RETURN && last != NOP_RETURN_L) return false;
         std::unique_ptr<sljit_compiler, decltype(&sljit_free_compiler)> compiler(
