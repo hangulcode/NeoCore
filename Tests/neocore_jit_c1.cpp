@@ -1,4 +1,8 @@
 #include "NeoCore.h"
+#include "NeoCoreImage.h"
+#include "NeoVMProgram.h"
+#include "Jit/NeoC1.h"
+#include "Jit/NeoJitCodeCache.h"
 #include <chrono>
 #include <cmath>
 #include <thread>
@@ -237,6 +241,79 @@ CompileOptions JitOptions()
     return options;
 }
 
+void CheckFixedCode(const JitStats& before, const JitStats& after, const std::string& label)
+{
+    Check(before.compiledFunctions == after.compiledFunctions &&
+        before.optimizedFunctions == after.optimizedFunctions &&
+        before.codeBytes == after.codeBytes && !after.compileFailures, label);
+}
+
+void CheckLoadLimit(const std::vector<std::uint8_t>& bytes, bool fits)
+{
+    Error err;
+    Image::Data image;
+    Check(Image::Read(bytes, nullptr, image, err), "read cache limit image");
+    using NeoScript::CNeoVMProgram;
+    std::string message;
+    auto release = [](CNeoVMProgram* p) { p->Release(); };
+    std::unique_ptr<CNeoVMProgram, decltype(release)> p(CNeoVMProgram::Create(
+        image.bytecode.data(), image.bytecode.size(), &message, &image.checked.types), release);
+    Check(p != nullptr, "cache limit program " + message);
+    const auto page = Jit::CodeCache(0).PageSize();
+    Check(Jit::PrepareProgram(*p, &message, page) == fits, "single-page baseline capacity");
+    const auto stats = Jit::ReadStats(*p);
+    if (fits)
+    {
+        Check(stats.compiledFunctions == p->functions.size() && !stats.optimizedFunctions &&
+            stats.codeBytes == page && !stats.nativeCalls, "optional code cannot displace baseline");
+        Check(Jit::PrepareProgram(*p, &message, page), "reuse prepared program");
+    }
+    else
+    {
+        Check(!message.empty() && !p->jitState.load() && !stats.compiledFunctions &&
+            !stats.codeBytes && !stats.nativeCalls, "reject incomplete baseline before execution");
+    }
+}
+
+void CheckEagerCompilation()
+{
+    Error err;
+    std::string src = "int Unused(int x){return (x*3+1)*x;}\n"
+        "export int Calc(int x){return (x*5+2)*x;}\n";
+    // 내보내지 않은 함수, 호출하지 않는 함수, 뒤쪽 블록의 첫 호출을 모두 검사한다.
+    const int count = 256;
+    for (int n = 0; n < count; ++n)
+        src += "export int F" + std::to_string(n) + "(){return " + std::to_string(n) + ";}\n";
+    std::vector<std::uint8_t> image;
+    Check(Program::CompileImage(src, image, err), "save eager image " + err.message);
+    CheckLoadLimit(image, false);
+    std::vector<std::uint8_t> small;
+    Check(Program::CompileImage("export int Calc(int x){return (x*5+2)*x;}", small, err),
+        "save single page image");
+    CheckLoadLimit(small, true);
+    for (bool fromImage : {false, true})
+    {
+        auto p = fromImage ? Program::LoadImage(image, err, JitOptions()) :
+            Program::Compile(src, err, "eager.nc", false, JitOptions());
+        Check(p != nullptr, "eager load " + err.message);
+        const auto loaded = p->GetJitStats();
+        Check(loaded.compiledFunctions == count + 3 && loaded.optimizedFunctions == 2 &&
+            !loaded.nativeCalls, "all functions and both optimizations ready before Run");
+        Check(loaded.codeBytes > 0 && loaded.codeBytes < count * 4096, "small functions share pages");
+        Check(p->Run().ok(), "eager global code");
+        for (int i = 0; i < 32; ++i)
+        {
+            const auto r = p->Call("Calc", {Scalar::Int(i)});
+            Check(r.ok() && r.value.asInt() == (i*5+2)*i, "optimized on first call");
+        }
+        auto peer = p->CreateInstance(err);
+        Check(peer && peer->Reset(err), "share code after reset " + err.message);
+        const auto last = peer->Call("F255");
+        Check(last.ok() && last.value.asInt() == 255, "first call in later block");
+        CheckFixedCode(loaded, p->GetJitStats(), "no compilation after load");
+    }
+}
+
 void Compare(Program& interpreter, Program& program, const std::string& name, const Args& args)
 {
     const auto before = program.GetJitStats();
@@ -246,6 +323,7 @@ void Compare(Program& interpreter, Program& program, const std::string& name, co
     const Result fast = program.Call(name, args);
     Check(fast.ok() && !fast.suspended(), name + " C1 " + fast.error.message);
     const auto after = program.GetJitStats();
+    CheckFixedCode(before, after, name + " fixed code");
     Check(after.nativeCalls == before.nativeCalls + 1 + (after.directCalls - before.directCalls), name + " entry count");
     const Scalar& a = slow.value;
     const Scalar& b = fast.value;
@@ -374,7 +452,7 @@ void CheckEarlyReturnsAndText()
         for (int mode : {0,4}) Compare(*plain, *p, "Pick", {i(mode),i(k)});
     }
     for (int j = 0; j < 20; ++j) Compare(*plain, *p, "Loop", {i((j & 1)*4),i(j%4)});
-    Check(p->GetJitStats().optimizedFunctions > start.optimizedFunctions, "promoted text selection");
+    Check(start.optimizedFunctions > 0, "text selection ready at load");
     Check(p->GetJitStats().directCalls == start.directCalls, "early returns and text paths are inline");
     Compare(*plain, *p, "Index", {i(1),i(3)});
     Compare(*plain, *p, "Index", {i(1),i(8)});
@@ -457,7 +535,7 @@ void CheckNestedMath()
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
     for (int n = 0; n < 20; ++n) Compare(*plain, *p, "Geometry", {i(n % 3 - 1), f(n * 0.25)});
-    Check(p->GetJitStats().optimizedFunctions > initial.optimizedFunctions, "promoted nested math caller");
+    Check(initial.optimizedFunctions > 0, "nested math ready at load");
     const double inf = std::numeric_limits<double>::infinity();
     for (double x : {-0.0, 0.0, 0.25, -2.0, 1e-300, 1e308, -inf, inf, std::numeric_limits<double>::quiet_NaN()})
     {
@@ -747,7 +825,7 @@ void CheckLoopsAndRows()
         Compare(*plain, *p, "Loop", {i(n), f(0.25)});
         Compare(*plain, *p, "Bad", {i(0)});
     }
-    Check(p->GetJitStats().optimizedFunctions >= 4, "promote row and loop paths");
+    Check(p->GetJitStats().optimizedFunctions >= 4, "optimized row and loop paths");
     for (double x : {-0.0, -1.0, 3.25, std::numeric_limits<double>::quiet_NaN()})
     {
         Compare(*plain, *p, "Branches", {i(1), Scalar::Bool(false), f(x)});
@@ -855,7 +933,7 @@ void CheckCallWindowsAndBuffers()
         const auto length = p->Call("Lengths", {i(j)});
         Check(length.ok() && length.value.asInt() == 7*j+7, "full-width window after negative result");
     }
-    Check(p->GetJitStats().optimizedFunctions >= 5, "promote loops with list and array receivers");
+    Check(p->GetJitStats().optimizedFunctions >= 5, "optimized loops with list and array receivers");
     for (const auto* fn : {"Shrink", "EmptyList", "EmptyArray"})
     {
         const Args args = std::string(fn) == "Shrink" ? Args{i(2)} : Args{};
@@ -869,6 +947,7 @@ void CheckCallWindowsAndBuffers()
 
 void Run()
 {
+    CheckEagerCompilation();
     CheckCallWindowsAndBuffers();
     CheckInlineChains();
     CheckFinalGlobalStores();
@@ -918,7 +997,7 @@ void Run()
         Compare(*plain, *program, "Choose", {i(n % 4), Scalar::String(n % 3 == 0 ? "a" : n % 3 == 1 ? "b" : "?")});
     const auto switchAfter = program->GetJitStats();
     Check(switchAfter.resumedEntries == switchBefore.resumedEntries &&
-        switchAfter.optimizedFunctions > switchBefore.optimizedFunctions, "native switch targets after promotion");
+        switchAfter.optimizedFunctions == switchBefore.optimizedFunctions, "native switch targets from load");
     Compare(*plain, *program, "Count", {i(200)});
     Compare(*plain, *program, "Outer", {i(101)});
     for (auto a : {small, std::int64_t(-21), std::int64_t(0), std::int64_t(7), large})
@@ -953,12 +1032,8 @@ void Run()
     Check(program->Call("Length", {Scalar::String("abc")}).value.asInt() == 3, "string length");
     Check(program->Call("Length", {Scalar::String(std::string("a\0b",3))}).value.asInt() == 3, "embedded zero");
     Check(program->Call("Length", {Scalar::String("\xea\xb0\x80")}).value.asInt() == 1, "unicode length");
-    const auto cold = program->GetJitStats();
-    Compare(*plain, *program, "Fill", {i(32768)});
-    Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions, "first invocation remains baseline");
-    Compare(*plain, *program, "Fill", {i(32768)});
-    Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions + 1, "hot promotion");
-    for (int n = 2; n < 20; ++n) Compare(*plain, *program, "Fill", {i(32768)});
+    for (int n = 0; n < 20; ++n) Compare(*plain, *program, "Fill", {i(32768)});
+    CheckFixedCode(loaded, program->GetJitStats(), "no loop-triggered compilation");
     Check(program->Call("Fill", {i(32768)}).value.asInt() == 4177920, "chunk checksum");
     Compare(*plain, *program, "Heights", {i(7)});
     Compare(*plain, *program, "Local", {i(31)});
@@ -978,7 +1053,6 @@ void Run()
         const auto flag = program->Call("LookupFlag", {i(k)});
         Check(flag.ok() && flag.value.asBool() == (k == 1 || k == 3), "inline list and packed bool array");
     }
-    const auto beforeRows = program->GetJitStats().optimizedFunctions;
     for (int n = 0; n < 20; ++n)
     {
         const int k = n % 4 - 1;
@@ -990,7 +1064,7 @@ void Run()
         const auto flag = program->Call("FlagAtCall", {i(n % 2)});
         Check(flag.ok() && flag.value.asBool() == (n % 2 == 0), "inline bool row result");
     }
-    Check(program->GetJitStats().optimizedFunctions > beforeRows, "promote row caller");
+    CheckFixedCode(loaded, program->GetJitStats(), "no row compilation");
     Check(program->GetJitStats().directCalls == direct, "inline leaf calls across both tiers");
     Compare(*plain, *program, "Outer", {i(12)});
     Check(program->GetJitStats().directCalls == direct + 1, "loop callee retains its frame");
@@ -1008,14 +1082,13 @@ void Run()
         Compare(*plain, *program, "ListSum", {i(size)});
     for (double v : {-inf, -8.0, -4.0, 252.0, 256.0, inf, std::numeric_limits<double>::quiet_NaN()})
         Compare(*plain, *program, "ListMotion", {i(2048), f(v)});
-    const auto beforeReal = program->GetJitStats().optimizedFunctions;
     for (int n = 0; n < 20; ++n)
     {
         Compare(*plain, *program, "RealChain", {f(n * 0.25), f(-1.25)});
         Compare(*plain, *program, "LongChain", {i(n % 8), f(n * 0.125)});
         Compare(*plain, *program, "Mixed", {i(n + 1), f(n * 0.5)});
     }
-    Check(program->GetJitStats().optimizedFunctions == beforeReal + 3, "float and mixed promotion");
+    CheckFixedCode(loaded, program->GetJitStats(), "no float or mixed compilation");
     for (double a : {-inf, -0.0, 0.0, 1.5, inf, std::numeric_limits<double>::quiet_NaN()})
         for (double b : {-0.0, 0.0, 2.0, inf}) Compare(*plain, *program, "RealChain", {f(a), f(b)});
     Check(program->Call("Text", {Scalar::String("abc")}).value.asString() == "abc!", "text result");
@@ -1139,6 +1212,7 @@ void Run()
         const auto beforeResume = paused->GetJitStats();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         auto resumed = paused->Resume(1.0);
+        CheckFixedCode(beforeResume, paused->GetJitStats(), "no compilation on resume");
         Check(resumed.ok() && !resumed.suspended() &&
             paused->GetJitStats().nativeCalls == beforeResume.nativeCalls + (enabled ? 1u : 0u) &&
             paused->GetJitStats().resumedEntries == (enabled ? 1u : 0u), "resume same mode " + std::to_string(enabled) + " " + resumed.error.message);

@@ -40,7 +40,7 @@ def check_jit(root):
         require(result.returncode == 2 and "does not include C1" in result.stderr, "JIT unavailable")
         return
     require(result.returncode == 0 and "42" in result.stdout.splitlines()
-            and "JIT on compiled=1 native_calls=1 " in result.stdout
+            and "JIT on compiled=2 native_calls=1 " in result.stdout
             and "direct_calls=0 resumed=0 guard_failures=0 compile_failures=0" in result.stdout, "JIT inline: " + result.stdout + result.stderr)
     script.write_text("int Sum(int n) { int s=0; for(int i in 0,n) s+=i; return s; }\nprint(Sum(10));\n", encoding="utf-8")
     result = run("--file", script, "--jit", "on", "--stats")

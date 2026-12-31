@@ -3,6 +3,7 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include "NeoVMInternal.h"
 
@@ -394,6 +395,7 @@ class CNeoVMProgram
 public:
 	SNeoVMHeader				header;
 	std::vector<SVMOperation>	code;              // 패치 완료 상태
+	std::once_flag jitPrepare;
 	std::atomic<NeoCore::Jit::C1State*> jitState{ nullptr };
 	int							localOpCount = 0;  // 지역 전용 명령과 묶음 등으로 치환한 수(진단용)
 	std::vector<SFunctionTable>	functions;

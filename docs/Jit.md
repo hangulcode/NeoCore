@@ -1,8 +1,10 @@
-# Optional tiered compilation
+# Optional JIT compilation at load time
 
-C1 uses [SLJIT](../ThirdParty/sljit/README.md) to compile whole functions, including
-the global initializer, on first entry. The bytecode and program image format stay unchanged. CMake
-includes C1 by default on Windows x64, Linux x86-64 and Android arm64-v8a.
+C1 uses [SLJIT](../ThirdParty/sljit/README.md) to compile every script function
+before the first instance initializes its globals. This includes unused functions,
+lambdas, compiler helpers, top-level code and the global initializer when present.
+Compiling a function never runs its body. The bytecode and image format stay unchanged.
+CMake includes C1 by default on Windows x64, Linux x86-64 and Android arm64-v8a.
 Use `-DNEOCORE_ENABLE_C1=OFF` to omit it. The native Windows x64 project
 includes C1. Rebuild C++ hosts against the updated headers and library.
 
@@ -16,12 +18,14 @@ command. Use `--stats` with a file or sample to check which paths executed.
 | `direct_calls` | Compiled entries called directly by another native frame |
 | `resumed` | Entries at an intermediate bytecode position in baseline code |
 | `guard_failures` | Failed native checks reported by JIT runtime handlers |
-| `compile_failures` | Executions aborted because a native entry could not be created |
+| `compile_failures` | Execution failures caused by an invalid native entry or resume position |
 | `optimized` | Functions with a published optimized version |
 | `code_bytes` | Executable pages mapped for both tiers |
 
 Inlined calls and runtime helper calls do not count as new native entries.
-Instances share program counters. The JIT VM adds the execution counts
+Instances share code and program counters. After a successful load, `compiled`,
+`optimized` and `code_bytes` stay constant across calls, resumes, resets and new
+instances. Loading a different program allocates a separate cache. The JIT VM adds the execution counts
 when leaving compiled execution. Rejected options never enter generated code.
 Rebuild C++ users of `JitStats` after updating the library.
 
@@ -55,6 +59,21 @@ runtimes keep their mode. Migrate callers by moving the old
 `ExecutionLimits::enableJit` setting to creation and removing the third
 argument to `Resume`.
 
+## Load and execution
+
+Both `Compile` and `LoadImage` prepare native code when they create the
+default instance. Budget for this work during loading, including for functions
+that the session might never call. `CompileImage` only produces portable
+bytecode. Loading that image into a JIT runtime builds code for the current
+machine. Additional instances of the same program share the prepared code.
+
+C1 builds baseline code for every function in bytecode order. It then builds
+optimized versions for eligible functions within the remaining cache budget.
+New calls use the best published version immediately. Resumes at an intermediate
+instruction always use the baseline address table. Execution never invokes
+the compiler, publishes more pages or switches to the interpreter.
+Script data, VM stacks and host calls can still allocate memory during execution.
+
 ## Execution and limits
 
 - `Runtime::IsJitAvailable()` probes code generation and executable page
@@ -64,15 +83,18 @@ argument to `Resume`.
 - `IsJitEnabled()` reports the mode of a live VM. Its debugger is available
   only in interpreter mode. The interpreter has no JIT probes in its
   instruction loop.
-- `HasJitFailure()` latches a native compilation failure for the lifetime
-  of the VM. It can be polled from a control thread while the owner keeps
-  the VM alive. Script errors and rejected options do not set this flag.
+- If baseline preparation fails, `Compile` or `LoadImage` returns no program
+  and reports the load error before any script code runs. `HasJitFailure()`
+  stays true for the lifetime of the VM and further execution is rejected.
+  A control thread can poll the flag while the owner keeps the VM alive. Script errors and rejected options do not set this flag.
   Stop that session and start a fresh interpreter VM for debugging.
   Never replay a failed call automatically, since it may have side effects.
 - Debugging and debug images, profiling, timeouts, instruction budgets and
   cancellable job execution require JIT off. The CLI rejects `--jit on` with
   `--debug`, `--debug-smoke`, `--dap` or `--profile`. Use `--jit off` for
-  these features. A build without JIT rejects an explicit request to use it.
+  these features. JobPool workers load images in separate interpreter runtimes
+  so they can respond to cancellation. A build without JIT rejects an explicit
+  request to use it.
 
 - With JIT enabled, unrestricted execution starts in compiled code. The emitter
   translates every instruction in a function. Arithmetic, moves of scalar
@@ -142,8 +164,8 @@ argument to `Resume`.
   or ownership cleanup. Regular frame entry still checks capacity and saves
   the caller. Calls and returns publish the current frame and available
   slots directly. A prepared window has no space available for inline calls.
-  Calls to an existing entry whose warmup is complete use an acquire load
-  of the published target. A missing target still goes through compilation.
+  Direct calls use the published entry array without a warmup counter or
+  compiler lookup.
 - A zero-argument `list.len()` or `array.len()` immediately following a
   matching integer-result plan reads the count directly. The result fills
   the entire 64-bit window slot. Null receivers run the original preparation
@@ -173,13 +195,8 @@ argument to `Resume`.
   sites use ordinary runtime lookups. Shared code holds no map pointers.
 - In both tiers a range loop writes back the incremented counter and compares
   the same register with the loop limit.
-- The second tier targets adjacent arithmetic, numeric branches and repeated
-  scalar row accesses. After 16 initial native entries, one thread attempts
-  recompilation for eligible functions. A baseline
-  native segment that executes at least 1,024 backward branch tests also makes
-  the next function entry eligible. The counter is local to each native segment.
-  There is no tier change in the middle of an active loop. Both thresholds are
-  provisional. Within a basic block the emitter
+- The optimizer selects adjacent arithmetic, numeric branches and repeated
+  scalar row accesses at load time. Within a basic block the emitter
   caches up to two integer results or eight floating-point results in registers.
   Checked float array reads can feed arithmetic directly. Switching between the
   two register banks writes back pending values to preserve reused stack slots. The emitter writes
@@ -199,7 +216,7 @@ argument to `Resume`.
   the first version remains usable. This is a limited optimization tier, without
   global register allocation or speculative inlining.
 - Loops that read numeric or boolean lists and arrays can also qualify for
-  promotion. The emitter scans backward over loop bodies and considers up to
+  optimization. The emitter scans backward over loop bodies and considers up to
   eight distinct owning slots, ranked by the number of read sites. For up
   to two slots the optimized code keeps a data address and a count in
   registers after the first direct access. It checks each index against the
@@ -208,14 +225,8 @@ argument to `Resume`.
   invalidate these registers, including calls that could change a receiver
   through an alias, grow storage or reenter the VM. The registers belong to
   the current invocation. No shared code contains runtime collection pointers.
-- The first request creates a table of function entries and warmup counters.
-  Only compiled functions get continuation tables. Optimized functions with
-  a `switch` keep their own jump targets. The code cache maps up
-  to 32 MiB per program on demand. Published pages are executable and
-  read-only. If a baseline entry cannot be compiled or mapped, the call fails.
-  Cache exhaustion can occur during a run, after earlier instructions have
-  taken effect. Failure to optimize leaves the native baseline usable.
-  Disabling JIT bypasses the cache. Destroying the program releases it.
+- Every function has a baseline continuation table. Optimized functions with
+  a `switch` keep their own jump targets. Disabling JIT bypasses the cache.
 - `neocore_jit_smoke` checks code emission and execution. `neocore_jit_c1`
   compares the two execution modes, checks actual native entries and exercises
   unsupported options, errors and suspension. Both tests require permission to run local code.
@@ -258,20 +269,23 @@ its own process policy when integrating the engine.
 
 ## Cache lifetime and failure handling
 
-- C1 serializes compilation per program. Once published, entry points are
-  read atomically and the generated code runs outside the cache lock.
-- `Begin(bytes)` rounds the requested block up to the runtime page size.
-  The limit covers mapped code pages. SLJIT compiler storage and the sparse
-  function index are separate. Multiple functions can share one block.
-- `Emit` generates into a writable buffer owned by the cache. It rejects
-  duplicate 32-bit function IDs and oversized functions. The caller owns the
-  compiler and can free it after emission.
-- `Publish` converts the block to read-execute and synchronizes the instruction
-  cache before `Find` exposes any address. Published pages stay immutable.
-  A failed permission change discards only the pending block.
-- Call `Discard` to abandon a batch. A failed baseline compilation stops
-  the current session. Both versions remain mapped until program destruction.
-
+- Preparation runs once per program. C1 publishes the complete entry table
+  only after both passes finish. Execution reads the table by function ID.
+- A program can map up to 32 MiB of executable pages across both passes.
+  The limit excludes compiler scratch memory, continuation tables and the
+  temporary function index. The index is released after preparation.
+- The first block starts at one system page. Subsequent blocks grow with
+  mapped usage up to a preferred size of 64 KiB, bounded by the remaining
+  budget. A single large function can require a larger block. Each function
+  starts at a 16-byte boundary. The allocator checks the maximum emitted size
+  before writing and advances by the actual size.
+- Once a block fills, C1 changes it from writable to read-execute and
+  synchronizes the instruction cache. Published pages stay immutable.
+  C1 frees each SLJIT compiler immediately after emitting its function.
+- Failure during the baseline pass releases the entire incomplete cache.
+  The optional pass uses separate blocks so allocation or publication
+  failure leaves every baseline and all previously published optimizations
+  usable. Program destruction releases both versions.
 
 ## Focused array check
 
@@ -295,4 +309,4 @@ For floating-point arithmetic, repeat both commands with
 `Samples/bench/bench_float_chunk.nc`. It uses an initialized array of 32,768
 doubles and evaluates a polynomial and a sum. The batch checksum is 8908800.
 The input initialization and first 20 calls are outside the timed region.
-Compare the same script across revisions to isolate the effect of promotion.
+Compare the same script across revisions and report load time separately.

@@ -22,6 +22,10 @@ public:
     // 한 묶음의 함수가 페이지를 공유한다. 발행 전에는 주소를 노출하지 않는다.
     static bool CanPublish();
     bool Begin(std::size_t bytes);
+    // 현재 블록의 남은 공간이 부족한 경우에만 발행하고 다음 블록을 연다.
+    bool ReserveFor(std::size_t maxBytes);
+    bool HasPending() const { return pending_ != nullptr; }
+    void ReleaseIndex() { decltype(entries_)().swap(entries_); }
     bool Emit(std::uint32_t functionId, sljit_compiler* compiler);
     bool Publish();
     void Discard();

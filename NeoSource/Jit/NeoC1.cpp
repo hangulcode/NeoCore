@@ -240,7 +240,7 @@ class Emitter
         sljit_emit_icall(c, SLJIT_CALL, signature, source, address);
     }
 
-    // S0은 현재 프레임, S1은 전역, S2는 반복 횟수, S3은 워커별 실행 상태다.
+    // S0은 현재 프레임, S1은 전역, S2는 재개 주소, S3은 워커별 실행 상태다.
     bool Invoke(unsigned code, int pc, int target = -1)
     {
         // 간접 목록 읽기만 원래 프레임에서 처리할 수 있다.
@@ -249,8 +249,7 @@ class Emitter
         if (!service) return false;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S3, 0);
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, pc);
-        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_S2, 0);
-        Call(SLJIT_ARGS3(W, P, W, W), SLJIT_IMM, SLJIT_FUNC_ADDR(service));
+        Call(SLJIT_ARGS2(W, P, W), SLJIT_IMM, SLJIT_FUNC_ADDR(service));
         if (code == NOP_RETURN || code == NOP_RETURN_L)
             return sljit_emit_return(c, SLJIT_MOV, SLJIT_R0, 0) == SLJIT_SUCCESS;
 
@@ -1125,10 +1124,6 @@ class Emitter
             b = Read(b);
         }
         Flush();
-        // 첫 단계의 뒤쪽 분기 실행량을 누적한다. 승격 뒤에는 계측하지 않는다.
-        if (!optimize && canOptimize && op.n1 < 0 && (op.op == NOP_JMP_FOR || op.op == NOP_JMP ||
-            op.op == NOP_JMP_TRUE || op.op == NOP_JMP_FALSE || op.op == NOP_JMP_NUM_COMPARE))
-            sljit_emit_op2(c, SLJIT_ADD, SLJIT_S2, 0, SLJIT_S2, 0, SLJIT_IMM, 1);
         switch (op.op)
         {
         case NOP_MOV:
@@ -1374,12 +1369,11 @@ public:
         ClearMapCache();
         // 생성 코드가 표의 주소를 사용하므로 크기는 여기에서 확정하고 발행할 때 소유권만 옮긴다.
         if (!optimize || hasSwitch) targets.resize(labels.size());
-        // 중간 위치는 항상 기준 코드에서만 재개한다. 승격된 코드의 레지스터 상태는 복원하지 않는다.
+        // 중간 위치는 항상 기준 코드에서만 재개한다. 최적화 코드의 레지스터 상태는 복원하지 않는다.
         if (!optimize)
         {
             auto* initial = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_S2, 0, SLJIT_IMM, 0);
             sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S2, 0);
-            sljit_emit_op1(c, SLJIT_MOV, SLJIT_S2, 0, SLJIT_IMM, 0);
             sljit_emit_ijump(c, SLJIT_JUMP, SLJIT_R0, 0);
             if (!BindHere(initial)) return false;
         }
@@ -1404,134 +1398,146 @@ public:
 
 class C1State
 {
-    std::mutex lock;
     friend struct JitVM;
-    CodeCache cache{32u * 1024 * 1024};
-    // 진입점과 재개 표는 프로그램이 소유한다. nullptr는 아직 검사하지 않은 함수다.
-    static constexpr unsigned threshold = 16;
+    CodeCache cache;
+    // 발행 후에는 진입점과 재개 표가 바뀌지 않는다. 실행 통계만 동기화한다.
     struct Tier
     {
-        std::atomic<Entry> entry{nullptr};
-        std::atomic<unsigned> warmup{0};
+        Entry entry = nullptr;
         Entry base = nullptr;
         std::vector<void*> targets;
         std::vector<void*> optimizedTargets;
     };
     std::unique_ptr<Tier[]> entries;
-    static sljit_sw Unsupported(void*, void*, void*, JitVM*) { return CompileFailed; }
+    std::mutex statsLock;
     JitStats stats;
 
-    bool Compile(const CNeoVMProgram& program, int id, bool hot)
-    {
-        const SFunctionTable& fun = program.functions[id];
-        const int count = fun._endOp - fun._entryOp;
-        if (count <= 0) return false;
-        std::unique_ptr<sljit_compiler, decltype(&sljit_free_compiler)> compiler(
-            sljit_create_compiler(nullptr), sljit_free_compiler);
-        if (!compiler) return false;
-        Emitter emitter(compiler.get(), fun, hot);
-        if (!emitter.Build(program)) return false;
-        if (!hot && !emitter.canOptimize) entries[id].warmup.store(threshold, std::memory_order_relaxed);
-        // SLJIT의 최대 길이는 x64에서는 바이트, ARM64에서는 32비트 명령 수다.
-        std::size_t bytes = compiler->size;
-#if defined(SLJIT_CONFIG_ARM_64) && SLJIT_CONFIG_ARM_64
-        bytes *= sizeof(std::uint32_t);
-#endif
-        if (!cache.Begin(bytes)) return false;
-        if (!cache.Emit(Key(id, hot), compiler.get()) || !cache.Publish())
-        {
-            cache.Discard();
-            return false;
-        }
-        emitter.SaveTargets(hot ? entries[id].optimizedTargets : entries[id].targets);
-        if (hot) ++stats.optimizedFunctions;
-        else
-        {
-            entries[id].base = reinterpret_cast<Entry>(cache.Find(id));
-            ++stats.compiledFunctions;
-        }
-        stats.codeBytes = cache.MappedBytes();
-        return true;
-    }
-
-public:
     static std::uint32_t Key(int id, bool hot)
     {
         return static_cast<std::uint32_t>(id) | (hot ? 0x80000000u : 0u);
     }
 
-    explicit C1State(std::size_t count) : entries(new Tier[count]) {}
-
-    // 이미 승격됐거나 승격 대상이 아닌 함수는 잠금과 재컴파일 경로를 거치지 않는다.
-    Entry Ready(int id) const
+    bool Emit(const CNeoVMProgram& program, int id, bool hot, bool* eligible = nullptr)
     {
-        const auto& tier = entries[id];
-        if (tier.warmup.load(std::memory_order_relaxed) < threshold) return nullptr;
-        const auto entry = tier.entry.load(std::memory_order_acquire);
-        return entry == Unsupported ? nullptr : entry;
+        const SFunctionTable& fun = program.functions[id];
+        std::unique_ptr<sljit_compiler, decltype(&sljit_free_compiler)> compiler(
+            sljit_create_compiler(nullptr), sljit_free_compiler);
+        if (!compiler) return false;
+        Emitter emitter(compiler.get(), fun, hot);
+        if (!emitter.Build(program)) return false;
+        // SLJIT의 최대 길이는 x64에서는 바이트, ARM64에서는 32비트 명령 수다.
+        std::size_t bytes = compiler->size;
+#if defined(SLJIT_CONFIG_ARM_64) && SLJIT_CONFIG_ARM_64
+        bytes *= sizeof(std::uint32_t);
+#endif
+        if (!cache.ReserveFor(bytes) || !cache.Emit(Key(id, hot), compiler.get())) return false;
+        emitter.SaveTargets(hot ? entries[id].optimizedTargets : entries[id].targets);
+        if (eligible) *eligible = emitter.canOptimize;
+        return true;
     }
 
-    Entry Lookup(const CNeoVMProgram& program, int id, bool initial)
+    void Optimize(const CNeoVMProgram& program, const std::vector<int>& candidates)
     {
-        auto& tier = entries[id];
-        Entry entry = tier.entry.load(std::memory_order_acquire);
-        if (!entry)
+        // 필수 코드는 이미 발행했다. 추가 할당 실패 시 완성된 블록만 사용한다.
+        try
         {
-            std::lock_guard<std::mutex> guard(lock);
-            entry = tier.entry.load(std::memory_order_relaxed);
-            if (!entry)
-            {
-                entry = Compile(program, id, false) ? reinterpret_cast<Entry>(cache.Find(id)) : Unsupported;
-                tier.entry.store(entry, std::memory_order_release);
-            }
+            for (int id : candidates)
+                if (!Emit(program, id, true)) break;
+            if (cache.HasPending() && !cache.Publish()) cache.Discard();
         }
-        if (entry == Unsupported) return nullptr;
-        // 승격은 한 스레드만 시도한다. 실패하거나 컴파일 중이면 기존 코드를 유지한다.
-        if (initial && tier.warmup.load(std::memory_order_relaxed) < threshold &&
-            tier.warmup.fetch_add(1, std::memory_order_relaxed) == threshold - 1)
+        catch (const std::bad_alloc&) { cache.Discard(); }
+
+        for (int id : candidates)
         {
-            std::lock_guard<std::mutex> guard(lock);
-            if (Compile(program, id, true))
+            Tier& tier = entries[id];
+            if (void* code = cache.Find(Key(id, true)))
             {
-                entry = reinterpret_cast<Entry>(cache.Find(Key(id, true)));
-                tier.entry.store(entry, std::memory_order_release);
+                tier.entry = reinterpret_cast<Entry>(code);
+                ++stats.optimizedFunctions;
             }
+            else std::vector<void*>().swap(tier.optimizedTargets);
         }
-        return entry;
     }
 
-    void ObserveLoop(int id)
+public:
+    C1State(std::size_t count, std::size_t byteLimit) : cache(byteLimit), entries(new Tier[count]) {}
+
+    bool CompileAll(const CNeoVMProgram& program, std::string* error)
     {
-        auto& warm = entries[id].warmup;
-        unsigned old = warm.load(std::memory_order_relaxed);
-        while (old < threshold - 1 && !warm.compare_exchange_weak(old, threshold - 1, std::memory_order_relaxed)) {}
+        const auto& ids = program.FunctionIdsInCodeOrder();
+        std::vector<int> candidates;
+        for (int id : ids)
+        {
+            bool eligible;
+            if (!Emit(program, id, false, &eligible))
+            {
+                if (error) *error = "JIT compilation failed at function #" + std::to_string(id) +
+                    " (code cache limit, executable memory or unsupported function)";
+                return false;
+            }
+            if (eligible) candidates.push_back(id);
+        }
+        if (!cache.Publish())
+        {
+            if (error) *error = "JIT baseline code publication failed";
+            return false;
+        }
+        for (int id : ids)
+        {
+            auto& tier = entries[id];
+            tier.entry = tier.base = reinterpret_cast<Entry>(cache.Find(id));
+            if (!tier.base)
+            {
+                if (error) *error = "Missing JIT baseline entry";
+                return false;
+            }
+        }
+        stats.compiledFunctions = ids.size();
+        Optimize(program, candidates);
+        stats.codeBytes = cache.MappedBytes();
+        // 실행 중에는 함수 ID로 배열을 직접 읽는다.
+        cache.ReleaseIndex();
+        return true;
     }
 
     JitStats Stats()
     {
-        std::lock_guard<std::mutex> guard(lock);
+        std::lock_guard<std::mutex> guard(statsLock);
         return stats;
     }
 };
+
+bool PrepareProgram(CNeoVMProgram& program, std::string* error, std::size_t byteLimit)
+{
+    if (program.jitState.load(std::memory_order_acquire)) return true;
+    std::call_once(program.jitPrepare, [&]() {
+        try
+        {
+            std::unique_ptr<C1State> state(new C1State(program.functions.size(), byteLimit));
+            if (state->CompileAll(program, error))
+                program.jitState.store(state.release(), std::memory_order_release);
+        }
+        catch (const std::bad_alloc&)
+        {
+            if (error) *error = "JIT compilation failed: out of memory";
+        }
+    });
+    if (program.jitState.load(std::memory_order_acquire)) return true;
+    if (error && error->empty()) *error = "JIT program preparation failed";
+    return false;
+}
 
 void Destroy(C1State* state) { delete state; }
 
 JitVM::JitVM(NeoScript::CNeoVMWorker& vm, NeoScript::CNeoVMProgram& image)
     : worker(&vm), program(&image), state(image.jitState.load(std::memory_order_acquire))
 {
-    if (state) return;
-    try
-    {
-        std::unique_ptr<C1State> created(new C1State(image.functions.size()));
-        if (image.jitState.compare_exchange_strong(state, created.get())) state = created.release();
-    }
-    catch (const std::bad_alloc&) {}
 }
 
 JitVM::~JitVM()
 {
     if (!state) return;
-    std::lock_guard<std::mutex> guard(state->lock);
+    std::lock_guard<std::mutex> guard(state->statsLock);
     state->stats.nativeCalls += calls;
     state->stats.directCalls += direct;
     state->stats.resumedEntries += resumes;
@@ -1541,34 +1547,22 @@ JitVM::~JitVM()
 
 std::intptr_t JitVM::Target(int id)
 {
-    Entry entry = state->Ready(id);
-    if (!entry)
-    {
-        try { entry = state->Lookup(*program, id, true); }
-        catch (const std::bad_alloc&) { return 0; }
-        if (!entry) return 0;
-    }
     ++calls;
     ++direct;
-    return reinterpret_cast<std::intptr_t>(entry);
+    return reinterpret_cast<std::intptr_t>(state->entries[id].entry);
 }
-
-void JitVM::ObserveLoop(int id) { state->ObserveLoop(id); }
 
 int JitVM::Enter(int id, int pc)
 {
     if (!state || id < 0 || static_cast<size_t>(id) >= program->functions.size()) return CompileFailed;
     const auto& fun = program->functions[id];
     if (pc < fun._entryOp || pc >= fun._endOp) return CompileFailed;
-    Entry entry;
-    try { entry = state->Lookup(*program, id, pc == fun._entryOp); }
-    catch (const std::bad_alloc&) { return CompileFailed; }
-    if (!entry) return CompileFailed;
+    const auto& tier = state->entries[id];
+    Entry entry = tier.entry;
     void* resume = nullptr;
     if (pc == fun._entryOp) ++calls;
     else
     {
-        auto& tier = state->entries[id];
         entry = tier.base;
         resume = tier.targets[pc - fun._entryOp];
         ++resumes;

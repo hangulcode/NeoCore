@@ -50,7 +50,7 @@ bool JitVM::Run()
         if (w.CurrentOpIndex() == 1)
         {
             // 비동기 콜백의 프레임 준비는 저장소 처리기와 같은 번역 단위에서 수행한다.
-            const auto status = ServiceFor(NOP_IDLE)(this, 1, 0);
+            const auto status = ServiceFor(NOP_IDLE)(this, 1);
             if (exception) std::rethrow_exception(exception);
             if (status == Stopped) return true;
             continue;
@@ -79,7 +79,7 @@ bool JitVM::Run()
             auto op = w._pCodeBegin[status];
             if (IsRuntimeOpcode(op.op)) NormalizeRuntimeOp(op);
             const auto handler = ServiceFor(op.op);
-            if (handler) handler(this, status, 0);
+            if (handler) handler(this, status);
             if (exception) std::rethrow_exception(exception);
             // 간접 배치 목록은 처리기가 읽은 뒤 피호출자의 다음 명령부터 JIT로 재개한다.
             if (inlined && handler && !w.IsErrorTrap() &&
@@ -92,7 +92,7 @@ bool JitVM::Run()
             // 앞선 명령에 부작용이 있을 수 있으므로 인터프리터로 재실행하지 않는다.
             w.GetVM()->jitFailed = true;
             compileFailed = true;
-            w.SetError("JIT compilation failed: code cache limit, unavailable executable memory or unsupported function");
+            w.SetError("Invalid JIT entry or resume position");
         }
     }
     w.handle_ERROR(*w.GetOP());

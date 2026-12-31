@@ -1,6 +1,7 @@
 ﻿#include "NeoJitCodeCache.h"
 #include "NeoSljit.h"
 #include <new>
+#include <algorithm>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -96,6 +97,23 @@ bool CodeCache::Begin(std::size_t bytes)
     pending_ = block;
     mappedBytes_ += size;
     return true;
+}
+
+bool CodeCache::ReserveFor(std::size_t maxBytes)
+{
+    if (!maxBytes || !pageSize_) return false;
+    if (pending_)
+    {
+        const std::size_t offset = (pending_->used + 15) & ~std::size_t(15);
+        if (offset < pending_->size && maxBytes <= pending_->size - offset) return true;
+        if (!Publish()) return false;
+    }
+
+    // 작은 프로그램은 한 페이지부터 시작한다. 큰 함수 하나는 여러 페이지에 걸쳐도 된다.
+    const std::size_t preferred = (std::min)(mappedBytes_, std::size_t(64 * 1024));
+    const std::size_t remaining = limit_ - mappedBytes_;
+    const std::size_t available = remaining - remaining % pageSize_;
+    return Begin((std::max)(maxBytes, (std::min)(preferred, available)));
 }
 
 bool CodeCache::Emit(std::uint32_t functionId, sljit_compiler* compiler)

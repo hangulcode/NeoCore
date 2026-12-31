@@ -104,7 +104,7 @@ bool CNeoVMWorker::ExecuteService(const SVMOperation& OP)
 
 // C++ 예외는 생성 코드의 프레임을 건너지 않는다. 진입한 워커에서 다시 던진다.
 template<int Code>
-std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intptr_t pc, std::intptr_t loops)
+std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intptr_t pc)
 {
     using namespace NeoCore::Jit;
     CNeoVMWorker& w = *ctx->worker;
@@ -129,7 +129,6 @@ std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intpt
         }
         if (Code == NOP_RETURN || Code == NOP_RETURN_L)
         {
-            if (loops >= 1024) ctx->ObserveLoop(w._functionIndex);
             const bool done = Code == NOP_RETURN_L ? w.handle_RETURN_L<false>(op, false)
                                                     : w.handle_RETURN<false>(op, false);
             if (done) return Stopped;

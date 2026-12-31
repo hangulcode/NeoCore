@@ -117,6 +117,12 @@ and execution-context pool. Static `Program::Compile`/`LoadImage` are convenient
 isolated entry points and create their own runtime; they are not the engine-wide
 sharing path.
 
+With [JIT enabled](Jit.md#load-and-execution), `Compile` and `LoadImage` prepare
+every function before global initialization, including unused functions.
+Check the load result and `HasJitFailure()` before starting a session.
+Prepared code is shared by all instances of that program. Calls and resumes
+do not compile additional code.
+
 `Runtime::Create` uses `CompileOptions.httpTransport` and the supplied bindings
 to establish runtime-wide services. Pass module loaders, definitions and assembly
 output options to each `Runtime::Compile` call; `Create`

@@ -9,6 +9,9 @@
 #include <stdexcept>
 #include "NeoVMInternal.h"
 #include "NeoVMWorker.h"
+#ifdef NEOCORE_ENABLE_C1
+#include "Jit/NeoC1.h"
+#endif
 #include "NeoArchive.h"
 #include "UTFString.h"
 #include "NeoStringLimits.h"
@@ -3265,6 +3268,22 @@ INeoVMWorker* CNeoVM::LoadVM(const NeoLoadVMParam* vparam, CNeoVMProgram* pProgr
 		return nullptr;
 	}
 
+#ifdef NEOCORE_ENABLE_C1
+	// 전역 초기화와 호스트 바인딩 전에 전체 프로그램의 코드 발행을 마친다.
+	if (jitEnabled)
+	{
+		if (jitFailed.load(std::memory_order_relaxed))
+		{
+			if (loadError) *loadError = "JIT unavailable after compilation failure";
+			return nullptr;
+		}
+		if (!NeoCore::Jit::PrepareProgram(*pProgram, loadError))
+		{
+			jitFailed = true;
+			return nullptr;
+		}
+	}
+#endif
 	CNeoVMWorker* pWorker = WorkerAlloc();
 	try
 	{

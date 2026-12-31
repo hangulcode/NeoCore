@@ -113,6 +113,15 @@ bool Run()
     const std::size_t page = disabled.PageSize();
     std::printf("SLJIT %s, page=%zu\n", sljit_get_platform_name(), page);
     CHECK(page && !disabled.Begin(1));
+    CodeCache packed(2 * page);
+    CHECK(packed.ReserveFor(128) && EmitAdd(packed, 10));
+    CHECK(packed.ReserveFor(128) && EmitAdd(packed, 11));
+    CHECK(packed.MappedBytes() == page && !packed.Find(10));
+    CHECK(packed.ReserveFor(page) && EmitAdd(packed, 12));
+    CHECK(packed.Find(10) && packed.Find(11) && !packed.Find(12));
+    CHECK(!packed.ReserveFor(page) && packed.Find(12) && !packed.HasPending());
+    CHECK(packed.MappedBytes() == 2 * page);
+    CHECK(reinterpret_cast<Add>(packed.Find(11))(3, 4) == 7);
     CodeCache cache(2 * page);
     CHECK(!cache.Begin(0) && !cache.Begin((std::numeric_limits<std::size_t>::max)()));
     CHECK(!cache.Publish() && !cache.Find(0));

@@ -1,7 +1,9 @@
 ﻿#pragma once
 
+#include <cstddef>
 #include <cstdint>
 #include <exception>
+#include <string>
 
 namespace NeoScript { class CNeoVMProgram; class CNeoVMWorker; struct VarInfo; }
 
@@ -11,11 +13,13 @@ namespace Jit {
 
 class C1State;
 void Destroy(C1State* state);
+bool PrepareProgram(NeoScript::CNeoVMProgram& program, std::string* error,
+    std::size_t byteLimit = 32u * 1024 * 1024);
 
 // 생성 코드 호출 규약. 2 이상은 검사에 실패한 명령, 0은 호출자로 정상 복귀한다.
 enum Status { Returned = 0, Taken = 1, Redispatch = -1, Stopped = -2, CompileFailed = -3 };
 struct JitVM;
-using Service = std::intptr_t (*)(JitVM*, std::intptr_t, std::intptr_t);
+using Service = std::intptr_t (*)(JitVM*, std::intptr_t);
 struct JitVM
 {
     NeoScript::VarInfo* frame = nullptr;
@@ -45,7 +49,6 @@ struct JitVM
     static NeoScript::VarInfo* ReserveInline(JitVM* ctx, std::intptr_t pc, std::intptr_t slots);
     int Enter(int id, int pc);
     std::intptr_t Target(int id);
-    void ObserveLoop(int id);
     static Service ServiceFor(unsigned code);
 };
 

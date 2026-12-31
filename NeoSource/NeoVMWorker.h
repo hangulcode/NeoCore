@@ -495,7 +495,7 @@ private:
     template<int Code> bool ExecuteService(const SVMOperation& op);
     friend struct NeoCore::Jit::JitVM;
     template<int Code> static std::intptr_t CompiledService(NeoCore::Jit::JitVM* context,
-        std::intptr_t pc, std::intptr_t loops);
+        std::intptr_t pc);
 #endif
 
 	bool	StopCoroutine(bool doDead = true);
