@@ -582,6 +582,19 @@ struct SVMOperation
 	short	n1;
     u16 TableIndex() const { return static_cast<u16>(n1); }
 
+    // CALL_L은 n23 전체가 함수 번호다. 검증 후 비어 있는 위치 비트와 하위 4비트에만
+    // 호출자별 인라인 위치(1부터)를 넣는다. 결과 슬롯과 NORESULT 비트는 유지한다.
+    static constexpr unsigned MaxInlineOffset = 63;
+    unsigned InlineOffset() const
+    {
+        return ((argFlag & (NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL)) >> 1) | (argFlag & NEOS_OP_SUB_MASK);
+    }
+    void SetInlineOffset(unsigned offset)
+    {
+        assert(op == NOP_CALL_L && offset > 0 && offset <= MaxInlineOffset);
+        argFlag = static_cast<u8>(NEOS_ARG_N1_LOCAL | ((offset & 0x30) << 1) | (offset & NEOS_OP_SUB_MASK));
+    }
+
 	union
 	{
 		struct
@@ -682,6 +695,11 @@ bool RestoreAllocation(SVMOperation& op, const CNeoVMProgram* program);
 
 inline bool NormalizeRuntimeOp(SVMOperation& op, const CNeoVMProgram* program = nullptr)
 {
+    if (op.op == NOP_CALL_L && op.InlineOffset())
+    {
+        op.argFlag = NEOS_ARG_N1_LOCAL;
+        return true;
+    }
     if ((op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV) &&
         (op.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(AccessPath::Record))
         return RestoreRecordAccess(op, program);

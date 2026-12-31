@@ -2355,6 +2355,89 @@ static bool CanGroupDot3(const SVMOperation* p, int remaining)
 		(p[3].argFlag & local) == mul && (p[4].argFlag & local) == local;
 }
 
+// 인자 평가가 끝난 호출 창을 그대로 쓴다. 원본과 복사본의 명령 수가 같아 앞쪽으로
+// 진행하는 분기의 상대 거리는 바뀌지 않는다. 중단·재진입·참조 정리가 필요한 명령은 제외한다.
+static bool ExpandScalarCall(CNeoVMProgram& program, const SFunctionTable& caller, int pc)
+{
+    SVMOperation& call = program.code[pc];
+    const auto& fun = program.functions[call.n23];
+    const int count = fun._endOp - fun._entryOp;
+    const int base = caller.frameCells;
+    // 호출자별 확장량은 CALL_L의 6비트 안에, 전체 확장량은 원본 코드 크기 안에 둔다.
+    const int maxBody = 10;
+    const std::size_t used = program.inlineCode.size() - caller.inlineBase;
+    if (count < 1 || count > maxBody || used + count > SVMOperation::MaxInlineOffset ||
+        program.inlineCode.size() + count > program.code.size() || call.n1 >= base ||
+        fun.resultPolicy != StoragePolicy::Payload || !fun._captures.empty() ||
+        !fun.ownedCells.empty() || !fun._calls.empty() || fun.frameCells != fun._localAddCount ||
+        fun._stackSlotCount != fun.frameCells || base > SHRT_MAX - fun.frameCells ||
+        program.code[fun._endOp - 1].op != NOP_RETURN_L) return false;
+
+    SVMOperation body[maxBody];
+    for (int i = 0; i < count; ++i)
+    {
+        SVMOperation& op = body[i];
+        op = program.code[fun._entryOp + i];
+        if (op.op == NOP_RETURN_L)
+        {
+            if (!(op.n3 & RETURN_PAYLOAD_FRAME)) return false;
+            op.n1 = static_cast<short>(base + op.n1);
+            continue;
+        }
+
+        const eNOperation first = PairFirstRuntimeOpcode(op);
+        SVMOperation normalized = op;
+        if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(normalized)) return false;
+        bool branch = false;
+        unsigned slots = 3;
+        switch (normalized.op)
+        {
+        case NOP_MOV:
+            if (first == NOP_RT_MOVI_L || first == NOP_RT_MOVF_L) slots = 1;
+            else if (first != NOP_RT_MOV_PAYLOAD_L && first != NOP_RT_MOV_PAYLOAD_GL) return false;
+            break;
+        case NOP_LOG_NOT: break;
+        case NOP_JMP: slots = 0; branch = true; break;
+        case NOP_JMP_FALSE:
+        case NOP_JMP_TRUE: slots = 2; branch = true; break;
+        case NOP_I64_ARITH:
+        case NOP_F64_ARITH:
+        case NOP_NUM_CONVERT:
+        case NOP_NUM_COMPARE:
+        case NOP_JMP_NUM_COMPARE:
+        {
+            const auto* typed = GetTypedOpInfo(normalized.Code());
+            if (!typed) return false;
+            slots = IsArithmeticUpdate(normalized) ? 3 : typed->slots;
+            branch = typed->jump;
+            break;
+        }
+        case NOP_ARRAY_BOOL_GET:
+        case NOP_ARRAY_I64_GET:
+        case NOP_ARRAY_F64_GET:
+        case NOP_LIST_NUMBER_LOAD:
+        case NOP_LIST_BOOL_LOAD: slots = 7; break;
+        default: return false;
+        }
+
+        if (branch)
+        {
+            if (op.n1 < 0 || i + 1 + op.n1 >= count) return false;
+        }
+        else
+        {
+            if (!(op.argFlag & NEOS_ARG_N1_LOCAL)) return false;
+            op.n1 = static_cast<short>(base + op.n1);
+        }
+        if ((slots & 2) && (op.argFlag & NEOS_ARG_N2_LOCAL)) op.n2 = static_cast<short>(base + op.n2);
+        if ((slots & 4) && !IsImmediateRuntimeOp(first) && (op.argFlag & NEOS_ARG_N3_LOCAL))
+            op.n3 = static_cast<short>(base + op.n3);
+    }
+    program.inlineCode.insert(program.inlineCode.end(), body, body + count);
+    call.SetInlineOffset(static_cast<unsigned>(used) + 1);
+    return true;
+}
+
 // 전용 처리가 있는 지역 명령만 치환한다. 숫자 기본 명령은 디버그 이미지에서도 반드시 펼친다.
 bool CNeoVMProgram::PatchLocalOps(std::string* err)
 {
@@ -2533,6 +2616,14 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 					grouped = true;
 				}
 			}
+		}
+		// 이미 선택한 명령 묶음을 보존한다. 제어 실행과 JIT는 원래 호출을 사용한다.
+		for (int id : functionOrder)
+		{
+			auto& fun = functions[id];
+			fun.inlineBase = static_cast<unsigned>(inlineCode.size());
+			for (int pc = fun._entryOp; pc < fun._endOp; ++pc)
+				if (code[pc].op == NOP_CALL_L && ExpandScalarCall(*this, fun, pc)) ++patched;
 		}
 	}
 	localOpCount = patched;

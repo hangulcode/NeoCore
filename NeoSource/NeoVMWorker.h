@@ -304,6 +304,11 @@ private:
 	// 실행 명령은 로더가 선택한 연산으로 payload만 다룬다.
 	// 반환·호출 계획 선택은 함수 기록 포인터를 바로 읽어 함수 표 색인을 피한다.
 	const SFunctionTable*	m_pFunction = nullptr;
+    const SVMOperation* m_inlineCall = nullptr; // 빠른 실행에서만 사용한다. 인라인 본문은 다른 호출을 하지 않는다.
+    NEOS_FORCEINLINE const SVMOperation* InlineStart(const SVMOperation& call) const
+    {
+        return _pProgram->inlineCode.data() + m_pFunction->inlineBase + call.InlineOffset() - 1;
+    }
 	struct WorkerProfile;
 	std::unique_ptr<WorkerProfile> m_profile;
 	bool IsProfilingEnabled() const;

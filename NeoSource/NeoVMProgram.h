@@ -224,6 +224,7 @@ struct SFunctionTable
     int _ownedCount = 0;
     int _releaseCount = 1;
     int _releaseFirst = 1;
+    unsigned inlineBase = 0; // 이 함수의 인라인 명령 구간 시작
     int _endOp = 0; // 다음 함수의 첫 명령 또는 코드 끝. 이미지에는 시작 위치만 저장한다.
     CellLayout cells;
     int frameCells = 0;
@@ -396,6 +397,7 @@ public:
 	std::atomic<NeoCore::Jit::C1State*> jitState{ nullptr };
 	int							localOpCount = 0;  // 지역 전용 명령과 묶음 등으로 치환한 수(진단용)
 	std::vector<SFunctionTable>	functions;
+    std::vector<SVMOperation> inlineCode; // 빠른 인터프리터 전용. 원본 명령 위치는 변하지 않는다.
     std::vector<SlotLayout> globalStorage;
     std::map<u32, CollectionLayout> collectionLayouts;
     // 고정 구조체 필드의 원래 피연산자 및 저장 계약이다.

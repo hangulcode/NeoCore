@@ -189,6 +189,7 @@ CNeoVMWorker::~CNeoVMWorker()
 
 	_pCodeBegin = nullptr;
 	_pCodeCurrent = nullptr;
+	m_inlineCall = nullptr;
 	// 코드는 프로그램 소유. 이 워커가 마지막 참조면 여기서 해제된다.
 	// (디버거에 정지한 워커가 살아있는 동안 핫 리로드된 옛 이미지가 유지되는 이유)
 	if (_pProgram != nullptr)
@@ -595,6 +596,16 @@ void CNeoVMWorker::SetError(const char* pErrMsg)
 }
 void CNeoVMWorker::RecordError(const char* message, size_t size)
 {
+	// 인라인 도중 오류가 나면 원본 명령 위치와 호출 프레임을 복원한다. 이미 실행한 명령은 반복하지 않는다.
+	if (m_inlineCall)
+	{
+		const SVMOperation* call = m_inlineCall;
+		const int next = static_cast<int>(_pCodeCurrent - InlineStart(*call));
+		m_inlineCall = nullptr;
+		_pCodeCurrent = call + 1;
+		PushScriptFrame<false>(call->n23, Functions()[call->n23], _iSP_Vars + call->n1, false);
+		SetCodeIncPtr(next);
+	}
 	// 바깥 네이티브 호출이 다시 실패해도 가장 안쪽 원인과 위치를 보존한다.
 	if (m_error) return;
 	m_error.reset(new ErrorState());
@@ -2716,13 +2727,31 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		case NOP_CALL:          handle_CALL<MODE != RunMode::Fast>(OP, collectProfile); break;
 		// 호출 본문은 한 벌만 둔다. 쌍 명령(MOVL_CALL_L)이 둘째 명령 포인터로 여기에 합류한다.
 		case NOP_CALL_L:        pairedOp = &OP;
-		call_local:             handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile); break;
+		call_local:
+			if (MODE == RunMode::Fast && pairedOp->InlineOffset())
+			{
+				// 일반 호출과 같은 범위를 확보하되 호출자 프레임과 함수 선택은 유지한다.
+				if (!ReserveCallSlots(Functions()[pairedOp->n23]._stackSlotCount)) break;
+				_activePlan = nullptr;
+				m_inlineCall = pairedOp;
+				_pCodeCurrent = InlineStart(*pairedOp);
+				break;
+			}
+			handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile);
+			break;
 		case NOP_NATIVECALL:    handle_NATIVECALL(OP); break;
 		case NOP_APICALL:       handle_APICALL(OP); break;
 		case NOP_RETURN:
 			if (handle_RETURN<MODE != RunMode::Fast>(OP, collectProfile)) return true;
 			break;
 		case NOP_RETURN_L:
+			if (MODE == RunMode::Fast && m_inlineCall)
+			{
+				GetVarRaw_L(m_inlineCall->n1)->_int = GetVarRaw_L(OP.n1)->_int;
+				_pCodeCurrent = m_inlineCall + 1;
+				m_inlineCall = nullptr;
+				break;
+			}
 			if (handle_RETURN_L<MODE != RunMode::Fast>(OP, collectProfile)) return true;
 			break;
 		// 타입이 확정된 컨테이너 원소 접근과 맵 조회.

@@ -749,6 +749,100 @@ static void RuntimeGroups(IRuntime* runtime, bool debug)
     program->Release();
 }
 
+static void InlineCalls(IRuntime* runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    std::string source = R"(
+        float scale = 2.0;
+        bool enabled = true;
+        array<int> data = array<int>(3, 9);
+        list<int> indices = [0, 1, 5];
+        export int Inc(int x) { return x+7; }
+        export float Sum(float x, float y, float a, float b) {
+            float dx=x-a; float dy=y-b; return dx*dx+dy*dy;
+        }
+        export float Scaled(float x) { float s=scale<=0.0 ? 1.0 : scale; return x/s+0.25; }
+        export bool Valid(int i) { return enabled && data[indices[i]] == 9; }
+        export int Div(int x) { return 20/x; }
+        export int Recur(int n) { if (n<=0) return n; return Recur(n-1)+1; }
+        export int Owned(string s) { return s.len(); }
+        export int Safe() { if (Valid(1)) return Div(2); return -1; }
+        export bool BadRead() { return Valid(2); }
+        export bool BadIndex() { return Valid(-1); }
+        export int BadDivide() { return Div(0); }
+        export float Geometry() { return Scaled(Sum(3.0,4.0,0.0,0.0)); }
+        export int Slow() { return Recur(5)+Owned("abc"); }
+        export bool Skip() { enabled=false; bool v=Valid(-1); enabled=true; return v; }
+        export int Many() { int n=0;
+    )";
+    for (int i=0;i<40;++i) source += "n=Inc(n);";
+    source += "return n;}";
+    Check(NeoCore::CompileStaticSource(source,checked), "inline call frontend");
+    if (!checked.success) { std::fprintf(stderr, "%s\n",checked.errorMessage.c_str()); return; }
+    CompileDesc desc;
+    desc.source = checked.loweredSource;
+    desc.sourceName = "inline-calls.nc";
+    desc.includeDebugInfo = debug;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    std::vector<uint8_t> bytes;
+    Error error = runtime->CompileToBytecode(desc,bytes);
+    Check(error.ok(), "inline call image: "+error.message);
+    if (!error.ok()) return;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(),static_cast<int>(bytes.size()));
+    Check(program && program->inlineCode.empty()==debug, "only non-debug images expand calls");
+    if (!program) return;
+    const auto original = Operations(bytes);
+    int expanded = 0, ordinary = 0;
+    for (std::size_t pc=0; pc<program->code.size(); ++pc)
+    {
+        auto op=program->code[pc];
+        if (op.op!=NOP_CALL_L) continue;
+        Check(op.n23==original[pc].n23 && op.n1==original[pc].n1, "inline keeps target and destination");
+        const bool inlined=op.InlineOffset()!=0;
+        if (op.n23==program->FindFunction("Inc")) { if(inlined) ++expanded; else ++ordinary; }
+        else
+        {
+            const bool safe=op.n23!=program->FindFunction("Owned") && op.n23!=program->FindFunction("Recur");
+            Check(inlined==(!debug && safe),"scalar inline selection at "+std::to_string(pc));
+        }
+        if (inlined)
+            Check(NormalizeRuntimeOp(op) && op.Code()==NOP_CALL_L && op.argFlag==NEOS_ARG_N1_LOCAL,
+                "inline flags restore the local call");
+    }
+    Check(ordinary>0 && expanded+ordinary==40 && (debug ? expanded==0 : expanded>16),
+        "inline expansion is bounded and later calls remain valid");
+    ProgramHandle handle=runtime->LoadProgram(bytes,&error);
+    InstanceHandle instance;
+    if (handle) instance=runtime->CreateInstance(handle);
+    Check(bool(instance), "inline call instance: "+error.message);
+    if (instance)
+    {
+        Check(Same(Invoke(runtime,instance,"Geometry"),Float(12.75)), "inline multiple float inputs and branch");
+        Check(Same(Invoke(runtime,instance,"Many"),Int(280)), "inline paired and ordinary calls");
+        Check(Same(Invoke(runtime,instance,"Slow"),Int(8)), "recursive and owned calls");
+        Check(Same(Invoke(runtime,instance,"Safe"),Int(10)), "inline list and array reads");
+        Check(Same(Invoke(runtime,instance,"Skip"),Bool(false)), "short circuit skips invalid load");
+        for (const char* name : {"BadIndex","BadRead","BadDivide"})
+        {
+            auto fast=runtime->Call(instance,name);
+            Check(fast.invoke()==RunStatus::Failed, std::string(name)+" inline fault");
+            const Error a=fast.error();
+            auto controlled=runtime->Call(instance,name);
+            Check(controlled.timeout(1000).invoke()==RunStatus::Failed, std::string(name)+" controlled fault");
+            const Error b=controlled.error();
+            Check(a.message==b.message && a.stackTrace.size()==2 && b.stackTrace.size()==2 &&
+                a.stackTrace[0].instruction==b.stackTrace[0].instruction &&
+                a.stackTrace[1].instruction==b.stackTrace[1].instruction,
+                std::string(name)+" original callee and caller locations");
+            Check(Same(Invoke(runtime,instance,"Geometry"),Float(12.75)), "inline after error recovery");
+        }
+        runtime->DestroyInstance(instance);
+    }
+    if(handle) runtime->DestroyProgram(handle);
+    program->Release();
+}
+
 // 첫 읽기가 색인 칸을 직접 덮는 유효한 이미지를 만든다. 둘째 읽기는 바뀐 색인으로 다시 조회해야 한다.
 static void RowPairIndexAlias(IRuntime* runtime, std::vector<uint8_t> bytes, std::size_t pc, bool debug)
 {
@@ -1484,6 +1578,7 @@ int main()
         Arithmetic(runtime, debug);
         ImmediateSubtraction(runtime, debug);
         RuntimeGroups(runtime, debug);
+        InlineCalls(runtime, debug);
         RowPairs(runtime, debug);
         Comparisons(runtime, debug);
         Shapes(runtime, debug);

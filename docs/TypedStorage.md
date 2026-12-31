@@ -366,6 +366,28 @@ validator in each [headless binding](HeadlessHost.md#implement-selected-members-
 The lookup returns a non-owning host ID. Storage inference needs that signature
 even when no script expression reads the API global directly.
 
+## Interpreter inlining
+
+When loading a program without debug information, the loader can expand a
+direct call that returns a single payload to a local slot. It copies up to
+ten instructions from a leaf function and relocates its local operands into
+the caller's outgoing window. Eligible bodies can use arithmetic, conversions,
+forward branches and scalar reads from arrays and lists. Captures, owned slots,
+nested calls, suspension and backward branches keep the usual call path.
+
+Each caller can expand up to 63 instructions. The combined expansions cannot
+exceed the original instruction count. The program owns the copies and shares
+them across instances. The loader encodes the one-based offset in six unused
+flag bits of the runtime `CALL_L`. The 32-bit function ID, original instruction
+positions and serialized image stay unchanged.
+
+The fast interpreter reserves the same stack space as a normal call and
+executes the expansion without pushing a call frame. If an instruction fails,
+the worker reconstructs the original frame and instruction position before
+recording the error. Debugging, profiling, execution limits and cancellable
+jobs retain the original call boundaries. The JIT applies its own inlining
+rules to the original calls.
+
 ## Execution stack growth
 
 Each execution context owns a contiguous value stack. A fresh stack starts
