@@ -1,9 +1,49 @@
-# Native code generation smoke test
+# Optional C1 compilation
 
-The optional `neocore_jit` library and `neocore_jit_smoke` executable exercise
-[SLJIT](../ThirdParty/sljit/README.md) independently of VM dispatch. The VM
-still interprets scripts. The existing program image, bytecode and host API
-are unchanged. The test requires permission to execute locally generated code.
+C1 uses [SLJIT](../ThirdParty/sljit/README.md) to compile eligible functions
+on first entry. The bytecode and program image format stay unchanged. CMake
+includes C1 by default on Windows x64, Linux x86-64 and Android arm64-v8a.
+Use `-DNEOCORE_ENABLE_C1=OFF` to omit it. The native Windows x64 project
+includes C1. Rebuild C++ hosts against the updated headers and library.
+
+Execution defaults to off. The console accepts the option before or after a
+command. Use `--stats` with a file or sample to see the number of functions
+compiled, native entries and mapped bytes. A native entry can return control
+to the VM for an arithmetic error.
+
+```sh
+neocore --jit off --file example.nc
+neocore --file example.nc --jit on --stats
+```
+
+Pass the selection on each call to a Program or Instance. The next call uses
+its own settings, including when resuming a suspended script.
+
+```cpp
+NeoCore::ExecutionLimits limits;
+limits.enableJit = true;
+auto result = program->Run(limits);
+if (result.ok() && !result.suspended())
+    result = program->Call("Sum", {NeoCore::Scalar::Int(100)}, limits);
+if (result.suspended())
+    result = program->Resume(0.0, 0, limits.enableJit);
+auto stats = program->GetJitStats();
+```
+
+- The fast VM can enter compiled code at the start of a numeric leaf function.
+  C1 covers scalar moves, integer and floating-point arithmetic, conversions,
+  comparisons, branches and loops. The VM handles returns and error reporting.
+- Unsupported instructions, closures, nested native reentry, debug information,
+  profiling and constrained runs stay in the interpreter. An interrupted
+  function resumes in the interpreter. A later eligible call can use C1.
+- Instances of one compiled program share its code and cumulative counters.
+  Turning C1 off bypasses the cache. The program releases the cache on destruction.
+  The first request allocates one entry pointer per function. Mapped code is
+  limited to 8 MiB per program and compilation to 4096 instructions per function.
+  Cache exhaustion or a failed executable mapping leaves the function interpreted.
+- `neocore_jit_smoke` checks code emission and execution. `neocore_jit_c1`
+  compares the two execution modes, checks actual native entries and exercises
+  fallback, errors and suspension. Both tests require permission to run local code.
 
 ## Windows x64 and Linux x86-64
 
@@ -11,8 +51,8 @@ Use an x64 toolchain from the repository root.
 
 ```sh
 cmake -S . -B Build/jit -DNEOCORE_BUILD_JIT_TESTS=ON -DCMAKE_BUILD_TYPE=Release
-cmake --build Build/jit --config Release --target neocore_jit_smoke
-ctest --test-dir Build/jit -C Release -R "^neocore_jit_smoke$" -V
+cmake --build Build/jit --config Release --target neocore_jit_smoke neocore_jit_c1
+ctest --test-dir Build/jit -C Release -R "^neocore_jit" -V
 ```
 
 ## Android arm64-v8a
@@ -25,13 +65,15 @@ cmake -S . -B Build/jit-android -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
   -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=android-24 -DANDROID_STL=c++_static \
   -DCMAKE_BUILD_TYPE=Release -DNEOCORE_BUILD_JIT_TESTS=ON
-cmake --build Build/jit-android --target neocore_jit_smoke
+cmake --build Build/jit-android --target neocore_jit_smoke neocore_jit_c1
 adb shell getprop ro.product.cpu.abi
 adb push Build/jit-android/neocore_jit_smoke /data/local/tmp/neocore_jit_smoke
 adb shell 'chmod 700 /data/local/tmp/neocore_jit_smoke && /data/local/tmp/neocore_jit_smoke'
+adb push Build/jit-android/neocore_jit_c1 /data/local/tmp/neocore_jit_c1
+adb shell 'chmod 700 /data/local/tmp/neocore_jit_c1 && /data/local/tmp/neocore_jit_c1'
 ```
 
-The executable prints the CPU and runtime page size, checks generated code
+The smoke test prints the CPU and runtime page size, checks generated code
 and exits with status 0 on success. The expected results include
 `int64=4294967293 f64=4.125 loop=5000050000`. Desktop CI runs the test.
 Android CI builds the executable and checks its architecture and segment
@@ -41,8 +83,8 @@ its own process policy when integrating the engine.
 
 ## Cache lifetime and failure handling
 
-- Give each loaded program its own `CodeCache` and synchronize cache access
-  externally. Keep the cache alive until every caller of its functions exits.
+- C1 serializes compilation per program. Once published, entry points are
+  read atomically and the generated code runs outside the cache lock.
 - `Begin(bytes)` rounds the requested block up to the runtime page size.
   The limit covers mapped code pages. SLJIT compiler storage and the sparse
   function index are separate. Multiple functions can share one block.

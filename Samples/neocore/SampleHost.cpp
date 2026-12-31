@@ -28,12 +28,12 @@ public:
         return response;
     }
 };
-NeoCore::Result Finish(NeoCore::Program& program, NeoCore::Result result, std::uint32_t budget = 0)
+NeoCore::Result Finish(NeoCore::Program& program, NeoCore::Result result, bool enableJit, std::uint32_t budget = 0)
 {
     for (unsigned poll = 0; result.ok() && result.suspended() && poll < 10000; ++poll)
     {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        result = program.Resume(0.0, budget);
+        result = program.Resume(0.0, budget, enableJit);
     }
     return result;
 }
@@ -85,40 +85,41 @@ SampleHost::SampleHost(const std::string& sample) : position_(1, 2, 3)
     }
 }
 
-bool SampleHost::Verify(const std::string& sample, NeoCore::Program& program, NeoCore::Error& error)
+bool SampleHost::Verify(const std::string& sample, NeoCore::Program& program, NeoCore::Error& error, bool enableJit)
 {
+    NeoCore::ExecutionLimits limits;
+    limits.enableJit = enableJit;
     NeoCore::Result result;
     bool matched = true;
     if (sample == "callback")
     {
-        result = program.Call("Sum", {NeoCore::Scalar::Int(100), NeoCore::Scalar::Int(200)});
+        result = program.Call("Sum", {NeoCore::Scalar::Int(100), NeoCore::Scalar::Int(200)}, limits);
         matched = result.ok() && result.value.kind() == NeoCore::Scalar::Kind::Int && result.value.asInt() == 20300;
     }
     else if (sample == "map_callback")
     {
-        result = program.Call("Update");
+        result = program.Call("Update", {}, limits);
         matched = result.ok() && position_.x == 3 && position_.y == 2 && position_.z == 3;
     }
     else if (sample == "slice_run" || sample == "time_limit")
     {
-        NeoCore::ExecutionLimits limits;
         limits.instructionBudget = 100;
         limits.timeoutMs = 100;
         result = program.Call(sample == "slice_run" ? "Slice" : "TimeTest", {}, limits);
         const bool suspended = result.ok() && result.suspended();
-        result = Finish(program, result, limits.instructionBudget);
+        result = Finish(program, result, enableJit, limits.instructionBudget);
         const std::int64_t expected = sample == "slice_run" ? 499500 : 10;
         matched = suspended && result.ok() && !result.suspended() &&
             result.value.kind() == NeoCore::Scalar::Kind::Int && result.value.asInt() == expected;
     }
     else if (sample == "http")
     {
-        result = Finish(program, program.Call("Verify"));
+        result = Finish(program, program.Call("Verify", {}, limits), enableJit);
         matched = result.ok() && !result.suspended() && result.value.kind() == NeoCore::Scalar::Kind::Bool && result.value.asBool();
     }
     else if (sample == "module" || sample == "particles" || sample == "math" || sample == "json" || sample == "jobs" || sample == "enums")
     {
-        result = program.Call("CheckPassed");
+        result = program.Call("CheckPassed", {}, limits);
         matched = result.ok() && !result.suspended() &&
             result.value.kind() == NeoCore::Scalar::Kind::Bool && result.value.asBool();
         if (matched && sample == "module")
@@ -128,7 +129,7 @@ bool SampleHost::Verify(const std::string& sample, NeoCore::Program& program, Ne
             if (!chunk) return false;
             for (int i = 0; matched && i < 2; ++i)
             {
-                result = chunk->Call("Chunk");
+                result = chunk->Call("Chunk", {}, limits);
                 matched = result.ok() && !result.suspended() &&
                     result.value.kind() == NeoCore::Scalar::Kind::String && result.value.asString() == "ok";
             }

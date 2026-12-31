@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include "NeoVMInternal.h"
 
-namespace NeoCore { class TypeRegistry; }
+namespace NeoCore { class TypeRegistry; namespace Jit { class C1State; } }
 
 namespace NeoScript
 {
@@ -370,7 +370,7 @@ class CNeoVMProgram
 	std::atomic<int> _refCount{ 1 };
 
 	CNeoVMProgram() {}
-	~CNeoVMProgram() {}
+	~CNeoVMProgram();
 	CNeoVMProgram(const CNeoVMProgram&) = delete;
 	CNeoVMProgram& operator=(const CNeoVMProgram&) = delete;
 
@@ -393,6 +393,7 @@ class CNeoVMProgram
 public:
 	SNeoVMHeader				header;
 	std::vector<SVMOperation>	code;              // 패치 완료 상태
+	std::atomic<NeoCore::Jit::C1State*> jitState{ nullptr };
 	int							localOpCount = 0;  // 지역 전용 명령과 묶음 등으로 치환한 수(진단용)
 	std::vector<SFunctionTable>	functions;
     std::vector<SlotLayout> globalStorage;

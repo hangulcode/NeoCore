@@ -11,7 +11,7 @@
 #include <vector>
 #include "NeoCoreProfile.h"
 
-namespace NeoCore { struct StaticCompileResult; struct ModuleBundle; class TypeRegistry; enum class TypeKind : std::uint8_t; }
+namespace NeoCore { struct JitStats; struct StaticCompileResult; struct ModuleBundle; class TypeRegistry; enum class TypeKind : std::uint8_t; }
 
 namespace NeoScript
 {
@@ -34,6 +34,7 @@ void SetDeferredDestruction(NeoScript::IRuntime& runtime, bool enabled);
 NeoCore::FrameCollectionStats CollectForFrame(NeoScript::IRuntime& runtime, std::uint32_t availableMicros);
 void CollectAtSafePoint(NeoScript::IRuntime& runtime) noexcept;
 NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime);
+NeoCore::JitStats ReadJitStats(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program);
 NeoCore::ObjectStats ReadObjectStats(NeoScript::IRuntime& runtime);
 // 호스트가 보관하는 값은 프로그램 수명을 붙들며 VM 참조를 독립적으로 소유한다.
 // 공개 정적 서명 검사는 이 내부 브리지에 들어오기 전에 끝나야 한다.

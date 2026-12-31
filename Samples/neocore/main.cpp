@@ -258,6 +258,7 @@ struct ConsoleSettings
     bool emitAsm;
     bool stats;
     bool flush = false;
+    bool enableJit = false;
     bool profile = false;
     bool entryPrivateAccess = false;
     bool warnUnused = false;
@@ -366,6 +367,8 @@ static int Execute(const std::string& mode, const std::string& argument,
     for (const auto& warning : program->CompileWarnings())
         std::fprintf(stderr, "%s:%d:%d: warning: %s\n", warning.sourceName.c_str(), warning.line, warning.column, warning.message.c_str());
     if (mode == "--check") { std::puts("Type check and backend compilation passed."); return 0; }
+    if (settings.enableJit && !program->GetJitStats().available)
+    { std::fprintf(stderr, "This build does not include C1 JIT.\n"); return 2; }
     if (settings.flush) std::cout.setf(std::ios::unitbuf);
     if (settings.profile && !program->SetProfiling(true, error)) { PrintError(error); return 1; }
     // VM별 누적 수치는 프로그램을 놓기 전에 읽고, 프로세스 전체 수치는 StatsOnExit에서 읽는다.
@@ -374,12 +377,19 @@ static int Execute(const std::string& mode, const std::string& argument,
         const ConsoleSettings& settings;
         ~DiagnosticsOnExit() {
             if (settings.profile) PrintExecutionProfile(program.ReadProfile());
-            if (settings.stats) PrintObjectStats(program.GetObjectStats());
+            if (settings.stats)
+            {
+                PrintObjectStats(program.GetObjectStats());
+                const auto jit = program.GetJitStats();
+                std::printf("JIT %s compiled=%llu native_calls=%llu code_bytes=%zu\n",
+                    settings.enableJit ? "on" : "off", static_cast<unsigned long long>(jit.compiledFunctions),
+                    static_cast<unsigned long long>(jit.nativeCalls), jit.codeBytes);
+            }
         }
     } diagnostics{*program, settings};
     NeoCore::Result result = RunConsoleProgram(*program, sample, [] {
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    });
+    }, settings.enableJit);
     if (sample && argument == "divide_by_zero")
     {
         if (!result.ok() && result.error.message.find("division by zero") != std::string::npos)
@@ -390,7 +400,7 @@ static int Execute(const std::string& mode, const std::string& argument,
     if (result.suspended()) { std::fprintf(stderr, "sample is still suspended after 30000 resume attempts\n"); return 1; }
     if (sample)
     {
-        if (!host.Verify(argument, *program, error)) { PrintError(error); return 1; }
+        if (!host.Verify(argument, *program, error, settings.enableJit)) { PrintError(error); return 1; }
         if (argument == "cycle")
         {
             int steps = 0;
@@ -455,7 +465,9 @@ static int RunDebugSmoke(ConsoleSettings settings, const std::string& sampleDire
     auto program = NeoCore::Program::Compile("int zero = 0;\nprint(1 / zero);\n",
         error, "debug-smoke.nc", true);
     if (!program) { PrintError(error); return 1; }
-    const NeoCore::Result result = program->Run();
+    NeoCore::ExecutionLimits limits;
+    limits.enableJit = settings.enableJit;
+    const NeoCore::Result result = program->Run(limits);
     if (result.ok() || result.error.line != 2 || result.error.sourceName != "debug-smoke.nc")
     { std::fprintf(stderr, "Debug source-location check FAILED\n"); PrintError(result.error); return 1; }
     std::puts("Debug source-location check passed.");
@@ -476,7 +488,8 @@ static int Usage(int status = 2)
     std::puts("       neocore --pooltrim-check                Untimed memory-pool checks");
     std::puts("       neocore --file|--check|--emit-backend <file.nc>");
     std::puts("  --file resumes until completion or failure. Samples allow up to 30000 resumes per run.");
-    std::puts("Options: --debug, --asm, --stats, --profile, --flush (before or after the command)");
+    std::puts("Options: --debug, --asm, --stats, --profile, --jit on|off, --flush (before or after the command)");
+    std::puts("  --jit on|off  Use C1 for eligible numeric functions (default off). Use --stats to inspect native calls.");
     std::puts("  --flush: flush script print output immediately, including when redirected to a file or pipe");
     std::puts("  --stats: VM object counts by kind before shutdown and process allocations after shutdown");
     std::puts("  --profile: function/host calls, self/inclusive time and self %, sorted by self time");
@@ -514,10 +527,10 @@ static int RunMenu(const ConsoleSettings& settings, const std::string& sampleDir
         if (choice == "all" || choice == "smoke") { RunSmoke(settings, sampleDirectory); continue; }
         if (choice == "debug-smoke") { RunDebugSmoke(settings, sampleDirectory); continue; }
         if (choice == "compiler-errors") { RunCompilerErrorRegression(settings.debug); continue; }
-        if (choice == "bench-check") { RunBenchmarkChecks(settings.debug); continue; }
-        if (choice == "pooltrim-check") { RunPoolTrimChecks(settings.debug); continue; }
-        if (choice == "bench") { RunBenchmarks(settings.debug); continue; }
-        if (choice == "pooltrim") { RunPoolTrim(settings.debug); continue; }
+        if (choice == "bench-check") { RunBenchmarkChecks(settings.debug, settings.enableJit); continue; }
+        if (choice == "pooltrim-check") { RunPoolTrimChecks(settings.debug, settings.enableJit); continue; }
+        if (choice == "bench") { RunBenchmarks(settings.debug, settings.enableJit); continue; }
+        if (choice == "pooltrim") { RunPoolTrim(settings.debug, settings.enableJit); continue; }
         const SampleEntry* sample = choice == "r" ? previous : FindSample(choice);
         if (!sample)
         { std::fprintf(stderr, "Unknown selection: %s. Enter a sample number/name, list, all or q.\n", choice.c_str()); continue; }
@@ -540,10 +553,10 @@ static int RunConsoleCommand(const std::vector<std::string>& positional,
         if (mode == "--smoke" || mode == "--run-all") return RunSmoke(settings, sampleDirectory);
         if (mode == "--debug-smoke") return RunDebugSmoke(settings, sampleDirectory);
         if (mode == "--compiler-error-regression") return RunCompilerErrorRegression(settings.debug);
-        if (mode == "--bench") return RunBenchmarks(settings.debug);
-        if (mode == "--bench-check") return RunBenchmarkChecks(settings.debug);
-        if (mode == "--pooltrim") return RunPoolTrim(settings.debug);
-        if (mode == "--pooltrim-check") return RunPoolTrimChecks(settings.debug);
+        if (mode == "--bench") return RunBenchmarks(settings.debug, settings.enableJit);
+        if (mode == "--bench-check") return RunBenchmarkChecks(settings.debug, settings.enableJit);
+        if (mode == "--pooltrim") return RunPoolTrim(settings.debug, settings.enableJit);
+        if (mode == "--pooltrim-check") return RunPoolTrimChecks(settings.debug, settings.enableJit);
         if (mode == "--v2smoke")
         {
             std::fprintf(stderr, "%s is not yet ported to NeoCore; the legacy NeoScript VM/debugger/language-service checks do not validate .nc.\n", mode.c_str());
@@ -571,6 +584,12 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         if (argument == "--debug") settings.debug = true;
         else if (argument == "--preserve-path-case") settings.lowercasePaths = false;
         else if (argument == "--profile") settings.profile = true;
+        else if (argument == "--jit")
+        {
+            if (i + 1 == arguments.size() || (arguments[i + 1] != "on" && arguments[i + 1] != "off"))
+            { std::fprintf(stderr, "--jit expects on or off\n"); return 2; }
+            settings.enableJit = arguments[++i] == "on";
+        }
         else if (argument == "--asm") settings.emitAsm = true;
         else if (argument == "--stats") settings.stats = true;
         else if (argument == "--flush") settings.flush = true;

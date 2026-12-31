@@ -9,6 +9,9 @@
 #include <unordered_set>
 #include "NeoVMInternal.h"
 #include "NeoVMWorker.h"
+#ifdef NEOCORE_ENABLE_C1
+#include "Jit/NeoC1.h"
+#endif
 #include "NeoArchive.h"
 #include "NeoNumberFormat.h"
 #include "NeoTime.h"
@@ -2631,6 +2634,19 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 //	char chMsg[256];
 
 	m_op_process = m_iCheckOpCount;
+#ifdef NEOCORE_ENABLE_C1
+    // 새 함수 진입에서만 시도한다. 중간 재개와 오류 경로에서는 현재 명령을 그대로 실행한다.
+    const auto tryC1 = [this]() {
+        if (jitEnabled && _functionIndex > 0 && m_pFunction && !IsErrorTrap() &&
+            CurrentOpIndex() == m_pFunction->_entryOp && !_pProgram->IsDebugInfo() &&
+            !m_pActiveClosure && !m_iNativeScriptCallDepth)
+        {
+            const int pc = NeoCore::Jit::Execute(*_pProgram, _functionIndex, m_pVarStack_Pointer, m_pVarGlobal_Pointer);
+            if (pc >= 0) SetOpIndex(pc);
+        }
+    };
+    if (MODE == RunMode::Fast) tryC1();
+#endif
 	// Fast는 인자를 공용 반환 함수로 넘길 때도 false로 확정해 불필요한 레지스터 유지를 막는다.
 	const bool collectProfile = MODE != RunMode::Fast && profileEnabled;
 	const bool checkLimits = MODE != RunMode::Fast && timeLimited;
@@ -2700,10 +2716,18 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			break;
 		case NOP_STR_ADD:       handle_STR_ADD(OP); break;
 		case NOP_TOSTRING:      handle_TOSTRING(OP); break;
-		case NOP_CALL:          handle_CALL<MODE != RunMode::Fast>(OP, collectProfile); break;
+		case NOP_CALL:          handle_CALL<MODE != RunMode::Fast>(OP, collectProfile);
+#ifdef NEOCORE_ENABLE_C1
+            if (MODE == RunMode::Fast) tryC1();
+#endif
+            break;
 		// 호출 본문은 한 벌만 둔다. 쌍 명령(MOVL_CALL_L)이 둘째 명령 포인터로 여기에 합류한다.
 		case NOP_CALL_L:        pairedOp = &OP;
-		call_local:             handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile); break;
+		call_local:             handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile);
+#ifdef NEOCORE_ENABLE_C1
+            if (MODE == RunMode::Fast) tryC1();
+#endif
+            break;
 		case NOP_NATIVECALL:    handle_NATIVECALL(OP); break;
 		case NOP_APICALL:       handle_APICALL(OP); break;
 		case NOP_RETURN:

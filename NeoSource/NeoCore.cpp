@@ -827,7 +827,9 @@ Result Program::Call(const std::string& name, const std::vector<Scalar>& argumen
 {
     return defaultInstance_->Call(name, arguments, limits);
 }
-Result Program::Resume(double deltaTime, std::uint32_t budget) { return defaultInstance_->Resume(deltaTime, budget); }
+Result Program::Resume(double deltaTime, std::uint32_t budget, bool enableJit)
+{ return defaultInstance_->Resume(deltaTime, budget, enableJit); }
+JitStats Program::GetJitStats() const { return NeoCoreBackend::ReadJitStats(*impl_->runtime, impl_->program); }
 bool Program::IsSuspended() const { return defaultInstance_->IsSuspended(); }
 bool Program::IsExecuting() const { return defaultInstance_->IsExecuting(); }
 bool Program::Cancel(Error& error) { return defaultInstance_->Cancel(error); }
@@ -930,7 +932,7 @@ Result Instance::Run(const ExecutionLimits& limits)
     impl_->topLevel = Impl::TopLevel::Running;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
     const NeoScript::RunStatus status = impl_->runtime->RunTopLevel(
-        impl_->instance, limits.timeoutMs, limits.instructionBudget);
+        impl_->instance, limits.timeoutMs, limits.instructionBudget, limits.enableJit);
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
         impl_->suspended = true;
@@ -1309,7 +1311,9 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
     }
     // Call의 예산은 요청한 함수가 시작할 때부터 적용한다. 전역 코드에 별도 제한이 필요하면
     // 호스트가 Call 전에 Run(limits)와 필요한 Resume을 끝낸다.
-    Result startup = Run();
+    ExecutionLimits startupOptions;
+    startupOptions.enableJit = limits.enableJit;
+    Result startup = Run(startupOptions);
     if (!startup.ok()) return startup;
     if (startup.suspended())
     {
@@ -1375,7 +1379,7 @@ Result Instance::Invoke(const std::string& name, const Scalar* function, const s
         }
     }
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
-    const NeoScript::RunStatus status = call.timeout(limits.timeoutMs).budget(limits.instructionBudget).invoke();
+    const NeoScript::RunStatus status = call.timeout(limits.timeoutMs).budget(limits.instructionBudget).invoke(limits.enableJit);
     if (status == NeoScript::RunStatus::Suspended || status == NeoScript::RunStatus::Yielded)
     {
         impl_->suspended = true;
@@ -1461,7 +1465,7 @@ Result Instance::Impl::ReadResult(NeoScript::Invocation& call, const StaticFunct
 }
 
 
-Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
+Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget, bool enableJit)
 {
     if (impl_->module->runtimeState->debugNotifications)
         return Failure("cannot execute from a debugger stop notification", impl_->sourceName);
@@ -1472,6 +1476,7 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
     NeoScript::ResumeDesc desc;
     desc.deltaTime = static_cast<float>(deltaTime);
     desc.instructionBudget = instructionBudget;
+    desc.enableJit = enableJit;
     ExecutionScope executing(impl_->executing, impl_->module->runtimeState->executing, *impl_->runtime);
     impl_->suspended = false;
     const NeoScript::RunStatus status = impl_->runtime->Resume(impl_->instance, desc);
@@ -1504,6 +1509,7 @@ Result Instance::Resume(double deltaTime, std::uint32_t instructionBudget)
         std::vector<Scalar> arguments = std::move(impl_->deferredArguments);
         Scalar function = std::move(impl_->deferredFunction);
         impl_->deferredCall = false;
+        impl_->deferredLimits.enableJit = enableJit;
         if (result.ok()) return function.kind() == Scalar::Kind::Function
             ? Call(function,arguments,impl_->deferredLimits) : Call(name, arguments, impl_->deferredLimits);
     }

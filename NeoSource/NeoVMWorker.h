@@ -577,6 +577,7 @@ public:
 	void RequestTimeoutCheck() {
 		if (m_iTimeout >= 0) m_op_process = 0;
 	}
+	bool jitEnabled = false;
 	virtual void SetInstructionBudget(uint64_t budget, bool restrictNested = true) override {
 		m_instructionBudget = budget;
 		m_budgetRestrictsNested = restrictNested;

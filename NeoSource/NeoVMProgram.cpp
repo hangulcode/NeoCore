@@ -4,6 +4,9 @@
 #include <limits.h>
 
 #include "NeoVMProgram.h"
+#ifdef NEOCORE_ENABLE_C1
+#include "Jit/NeoC1.h"
+#endif
 #include "NeoCoreTypes.h"
 #include "NeoCoreIR.h"
 #include "NeoVMInternal.h"
@@ -16,6 +19,13 @@
 
 namespace NeoScript
 {
+
+CNeoVMProgram::~CNeoVMProgram()
+{
+#ifdef NEOCORE_ENABLE_C1
+    NeoCore::Jit::Destroy(jitState.load(std::memory_order_relaxed));
+#endif
+}
 
 extern u32 GetHashCode(u8* buffer, int len);
 extern std::string GetDataType(VAR_TYPE t);   // NeoVMWorker.cpp

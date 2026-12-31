@@ -236,7 +236,7 @@ inline std::unique_ptr<NeoCore::Program> Compile(const Case& test, bool debug)
     return program;
 }
 
-inline int RunTimed(const Case& test, bool debug)
+inline int RunTimed(const Case& test, bool debug, const NeoCore::ExecutionLimits& limits)
 {
     typedef std::chrono::steady_clock Clock;
     // 기준값 계산과 검증은 측정 구간 밖에서 처리한다.
@@ -244,13 +244,13 @@ inline int RunTimed(const Case& test, bool debug)
     std::vector<double> values(static_cast<std::size_t>(test.iterations));
     const Clock::time_point compileStart = Clock::now();
     std::unique_ptr<NeoCore::Program> program = Compile(test, debug);
-    if (!program || !Completed(test, program->Run(), "initialization")) return 1;
+    if (!program || !Completed(test, program->Run(limits), "initialization")) return 1;
     const Clock::time_point compileEnd = Clock::now();
 
     const Clock::time_point runStart = Clock::now();
     for (int i = 0; i < test.iterations; ++i)
     {
-        const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(test.argument)});
+        const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(test.argument)}, limits);
         if (!ReadResult(test, result, values[static_cast<std::size_t>(i)])) return 1;
     }
     const Clock::time_point runEnd = Clock::now();
@@ -265,18 +265,22 @@ inline int RunTimed(const Case& test, bool debug)
 }
 }
 
-inline int RunBenchmarks(bool debug)
+inline int RunBenchmarks(bool debug, bool enableJit)
 {
+    NeoCore::ExecutionLimits limits;
+    limits.enableJit = enableJit;
     std::size_t count = 0;
     const NeoCoreBenchmarkDetail::Case* cases = NeoCoreBenchmarkDetail::Cases(count);
     std::printf("NeoCore console benchmarks (%s).\n", debug ? "debug" : "non-debug");
     for (std::size_t i = 0; i < count; ++i)
-        if (NeoCoreBenchmarkDetail::RunTimed(cases[i], debug) != 0) return 1;
+        if (NeoCoreBenchmarkDetail::RunTimed(cases[i], debug, limits) != 0) return 1;
     return 0;
 }
 
-inline int RunBenchmarkChecks(bool debug)
+inline int RunBenchmarkChecks(bool debug, bool enableJit)
 {
+    NeoCore::ExecutionLimits limits;
+    limits.enableJit = enableJit;
     std::size_t count = 0;
     const NeoCoreBenchmarkDetail::Case* cases = NeoCoreBenchmarkDetail::Cases(count);
     const int arguments[] = {0, 1, 37};
@@ -285,13 +289,13 @@ inline int RunBenchmarkChecks(bool debug)
     {
         const NeoCoreBenchmarkDetail::Case& test = cases[i];
         std::unique_ptr<NeoCore::Program> program = NeoCoreBenchmarkDetail::Compile(test, debug);
-        if (!program || !NeoCoreBenchmarkDetail::Completed(test, program->Run(), "initialization")) return 1;
+        if (!program || !NeoCoreBenchmarkDetail::Completed(test, program->Run(limits), "initialization")) return 1;
         for (int argument : arguments)
         {
             const double expected = NeoCoreBenchmarkDetail::Expected(test, argument);
             for (int repeat = 0; repeat < 2; ++repeat)
             {
-                const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(argument)});
+                const NeoCore::Result result = program->Call(test.function, {NeoCore::Scalar::Int(argument)}, limits);
                 double actual = 0.0;
                 if (!NeoCoreBenchmarkDetail::ReadResult(test, result, actual) ||
                     !NeoCoreBenchmarkDetail::CheckResult(test, argument, actual, expected)) return 1;

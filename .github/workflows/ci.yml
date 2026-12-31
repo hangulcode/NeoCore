@@ -139,14 +139,15 @@ jobs:
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_ROOT/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \
             -DANDROID_PLATFORM=android-24
-          cmake --build build-android --target NeoCoreUnity neocore_jit_smoke --parallel
+          cmake --build build-android --target NeoCoreUnity neocore_jit_smoke neocore_jit_c1 --parallel
       - name: Check the typed plugin exports and alignment
         run: |
           SO=build-android/Unity/NeoCore/libNeoCoreUnity.so
           READELF="$ANDROID_HOME/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
-          JIT=build-android/neocore_jit_smoke
-          "$READELF" -h "$JIT" | grep -q AArch64
-          "$READELF" -lW "$JIT" | awk '$1 == "LOAD" { n++; if ($NF != "0x4000") bad=1 } END { exit (!n || bad) }'
+          for JIT in build-android/neocore_jit_smoke build-android/neocore_jit_c1; do
+            "$READELF" -h "$JIT" | grep -q AArch64
+            "$READELF" -lW "$JIT" | awk '$1 == "LOAD" { n++; if ($NF != "0x4000") bad=1 } END { exit (!n || bad) }'
+          done
           nc=$("$READELF" --dyn-syms "$SO" | grep -c ' Nc' || true)
           cxx=$("$READELF" --dyn-syms "$SO" | grep -c ' _ZN' || true)
           echo "Nc* entry points: $nc, leaked C++ symbols: $cxx"

@@ -1,0 +1,163 @@
+#include "NeoCore.h"
+#include <chrono>
+#include <cmath>
+#include <thread>
+#include <cstdio>
+#include <limits>
+#include <stdexcept>
+
+namespace {
+using namespace NeoCore;
+using Args = std::vector<Scalar>;
+int checks = 0;
+
+void Check(bool ok, const std::string& text)
+{
+    ++checks;
+    if (!ok) throw std::runtime_error(text);
+}
+
+const char source[] = R"nc(
+export int Sum(int n) { int s=0; for (int i in 0,n) { s+=i; } return s; }
+export int Count(int n) { int s=0; while(n>0){ if(n%2==0){ s+=n; } n-=1; } return s; }
+export int Branch(int a,int b) { if(a>0) return a*b+1; return b-a; }
+export int Bits(int a,int b) { return ((a >> b) ^ (a << b)) | (a & b); }
+export int Quot(int a,int b) { return a/b; }
+export int Rem(int a,int b) { return a%b; }
+export float F(float a,float b) { float v=-a; while(v<b) { v+=1.25; } return (v-2.0)*3.0/2.0; }
+export float Widen(int x, float y) { return x+y; }
+export int Narrow(float x) { return int(x); }
+export bool Compare(float a,float b) { return !(a<b); }
+export bool Equal(float a,float b) { return a==b; }
+export bool Greater(float a,float b) { return a>=b; }
+export bool Test(int a,int b) { return a!=b; }
+export int Outer(int n) { return Sum(n)+1; }
+export string Text(string s) { return s .. "!"; }
+int initial = Sum(11);
+)nc";
+
+void Compare(Program& program, const std::string& name, const Args& args)
+{
+    const auto before = program.GetJitStats();
+    const Result slow = program.Call(name, args);
+    Check(slow.ok() && !slow.suspended(), name + " interpreter " + slow.error.message);
+    Check(program.GetJitStats().nativeCalls == before.nativeCalls, name + " off");
+    ExecutionLimits on;
+    on.enableJit = true;
+    const Result fast = program.Call(name, args, on);
+    Check(fast.ok() && !fast.suspended(), name + " C1 " + fast.error.message);
+    const auto after = program.GetJitStats();
+    Check(after.nativeCalls == before.nativeCalls + 1, name + " did not enter C1");
+    const Scalar& a = slow.value;
+    const Scalar& b = fast.value;
+    Check(a.kind() == b.kind(), name + " return type");
+    switch (a.kind())
+    {
+    case Scalar::Kind::Int: Check(a.asInt() == b.asInt(), name + " integer result"); break;
+    case Scalar::Kind::Float:
+        Check((std::isnan(a.asFloat()) && std::isnan(b.asFloat())) ||
+            (a.asFloat() == b.asFloat() && std::signbit(a.asFloat()) == std::signbit(b.asFloat())), name + " float result");
+        break;
+    case Scalar::Kind::Bool: Check(a.asBool() == b.asBool(), name + " bool result"); break;
+    default: Check(false, name + " unexpected type");
+    }
+}
+
+void Run()
+{
+    Error err;
+    std::vector<std::uint8_t> image;
+    if (!Program::CompileImage(source, image, err)) throw std::runtime_error(err.message);
+    auto program = Program::LoadImage(image, err);
+    Check(program && program->GetJitStats().available, "load " + err.message);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(program->Run(on).ok() && program->GetJitStats().nativeCalls == 1, "Run on");
+    auto instance = program->CreateInstance(err);
+    Check(instance && instance->Run().ok() && program->GetJitStats().nativeCalls == 1, "Run default");
+    Check(instance->Call("Sum", {Scalar::Int(10)}, on).value.asInt() == 45, "instance on");
+    Check(program->GetJitStats().compiledFunctions == 1, "shared code");
+    const auto i = Scalar::Int;
+    const auto f = Scalar::Float;
+    const auto small = (std::numeric_limits<std::int64_t>::min)();
+    const auto large = (std::numeric_limits<std::int64_t>::max)();
+    for (int n : {-3, 0, 1, 100, 100000}) Compare(*program, "Sum", {i(n)});
+    Compare(*program, "Count", {i(200)});
+    Compare(*program, "Outer", {i(101)});
+    for (auto a : {small, std::int64_t(-21), std::int64_t(0), std::int64_t(7), large})
+    {
+        Compare(*program, "Branch", {i(a), i(17)});
+        Compare(*program, "Test", {i(a), i(7)});
+        for (int shift : {0, 1, 12, 63}) Compare(*program, "Bits", {i(a), i(shift)});
+        for (int b : {-7, 1, 5})
+        {
+            Compare(*program, "Quot", {i(a), i(b)});
+            Compare(*program, "Rem", {i(a), i(b)});
+        }
+        Compare(*program, "Widen", {i(a), f(0.25)});
+    }
+    Compare(*program, "F", {f(-1.0), f(4.0)});
+    const double inf = std::numeric_limits<double>::infinity();
+    for (double a : {-inf, -3.0, -0.0, 0.0, 4.0, inf, std::numeric_limits<double>::quiet_NaN()})
+    {
+        Compare(*program, "Narrow", {f(a)});
+        for (const char* name : {"Compare", "Equal", "Greater"})
+            Compare(*program, name, {f(a), f(0.0)});
+    }
+    const auto saved = program->GetJitStats();
+    Check(program->Call("Text", {Scalar::String("abc")}, on).value.asString() == "abc!", "text fallback");
+    ExecutionLimits limited = on;
+    limited.instructionBudget = 3;
+    auto result = program->Call("Sum", {i(50)}, limited);
+    Check(result.suspended(), "budget");
+    result = program->Resume(0.0, 0, true);
+    Check(result.ok() && result.value.asInt() == 1225, "resume in loop");
+    Check(program->SetProfiling(true, err), "profile on");
+    Check(program->Call("Sum", {i(3)}, on).value.asInt() == 3, "profile result");
+    Check(program->SetProfiling(false, err), "profile off");
+    Check(program->GetJitStats().nativeCalls == saved.nativeCalls, "fallback did not enter C1");
+    auto debug = Program::Compile(source, err, "debug.nc", true);
+    Check(debug && debug->Run(on).ok() && !debug->GetJitStats().nativeCalls, "debug fallback");
+    for (const char* name : {"Quot", "Rem", "Bits"})
+    {
+        const bool shift = std::string(name) == "Bits";
+        for (int b : {-1, shift ? 64 : 0})
+        {
+            Args args{i(small), i(b)};
+            auto ref = program->CreateInstance(err);
+            auto trial = program->CreateInstance(err);
+            Check(ref && trial && ref->Run().ok() && trial->Run().ok(), "error setup");
+            const auto before = program->GetJitStats();
+            auto expected = ref->Call(name, args);
+            auto actual = trial->Call(name, args, on);
+            Check(!expected.ok() && !actual.ok() && actual.error.message == expected.error.message &&
+                actual.error.line == expected.error.line && actual.error.sourceName == expected.error.sourceName,
+                std::string(name) + " error mismatch");
+            Check(program->GetJitStats().nativeCalls == before.nativeCalls + 1, "error guard");
+        }
+    }
+    for (bool enabled : {false, true})
+    {
+        auto paused = Program::Compile("int Twice(int x){return x*2;} sleep(1); int v=Twice(9);", err);
+        Check(paused && paused->Run(enabled ? ExecutionLimits() : on).suspended(), "sleep");
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        auto resumed = paused->Resume(1.0, 0, enabled);
+        Check(resumed.ok() && !resumed.suspended() &&
+            paused->GetJitStats().nativeCalls == (enabled ? 1u : 0u), "resume toggle " + std::to_string(enabled) + " " + resumed.error.message);
+    }
+    const auto stats = program->GetJitStats();
+    std::printf("C1 PASS checks=%d functions=%llu calls=%llu bytes=%zu\n", checks,
+        static_cast<unsigned long long>(stats.compiledFunctions),
+        static_cast<unsigned long long>(stats.nativeCalls), stats.codeBytes);
+}
+}
+
+int main()
+{
+    try { Run(); return 0; }
+    catch (const std::exception& error)
+    {
+        std::fprintf(stderr, "C1 FAIL after %d checks: %s\n", checks, error.what());
+        return 1;
+    }
+}

@@ -8,7 +8,7 @@ class SampleHost
 public:
     explicit SampleHost(const std::string& sample);
     const NeoCore::HostBindings* Bindings() const { return bindings_.get(); }
-    bool Verify(const std::string& sample, NeoCore::Program& program, NeoCore::Error& error);
+    bool Verify(const std::string& sample, NeoCore::Program& program, NeoCore::Error& error, bool enableJit = false);
 private:
     std::unique_ptr<NeoCore::HostBindings> bindings_;
     NeoCore::Vector3Value position_;

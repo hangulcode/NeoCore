@@ -128,7 +128,8 @@ See [Runtime validation](docs/RuntimeValidation.md) for long runs, scene teardow
 | `NEOCORE_BUILD_TESTS` | Typed regressions |
 | `NEOCORE_BUILD_EXAMPLES` | Console and the typed game-host example |
 | `NEOCORE_BUILD_UNITY_BRIDGE` | C ABI plugin and its checks |
-| `NEOCORE_BUILD_JIT_TESTS` | [Standalone SLJIT code cache and native execution test](docs/Jit.md), off by default. The VM continues to interpret bytecode. |
+| `NEOCORE_ENABLE_C1` | Build the [C1 numeric compiler](docs/Jit.md) by default on Windows x64, Linux x86-64 and Android arm64-v8a. Execution is opt-in with `--jit on` or `ExecutionLimits::enableJit`. |
+| `NEOCORE_BUILD_JIT_TESTS` | Build the standalone SLJIT smoke test and, when C1 is built, the VM differential test. Off by default. |
 | `NEOCORE_CONSOLE_HTTP` | libcurl HTTPS transport for the console |
 | `NEOCORE_ENABLE_IPO` | Whole-program optimization; off by default because it relinks every test slowly. Compare timings only between builds with the same setting |
 | `NEOCORE_STATIC_CRT` | Static MSVC runtime; on when NeoCore is the top-level project, and an explicit `CMAKE_MSVC_RUNTIME_LIBRARY` is kept |

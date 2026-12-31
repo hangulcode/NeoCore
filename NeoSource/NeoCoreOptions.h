@@ -77,6 +77,15 @@ struct CompileOptions
 // 파일 경로를 쓰는 호스트용이다. 로더가 반환한 가상 소스 이름과 캐시 키는 엔진이 임의로 변경하지 않는다.
 std::string NormalizeSourcePath(std::string path, bool lowercasePaths);
 
+// 같은 컴파일 결과를 쓰는 인스턴스 전체의 누적 통계다.
+struct JitStats
+{
+    bool available = false;
+    std::uint64_t compiledFunctions = 0;
+    std::uint64_t nativeCalls = 0;
+    std::size_t codeBytes = 0;
+};
+
 // Run은 전역 코드에, Call은 요청한 함수에 적용한다. 생성·Reset의 전역 변수 초기화는 분할하지 않는다.
 // 두 제한 중 먼저 도달한 쪽에서 Suspended를 반환한다. 네이티브 코드 실행 중에는 중단하지 않는다.
 struct ExecutionLimits
@@ -85,5 +94,7 @@ struct ExecutionLimits
     std::int32_t timeoutMs = -1;
     // 0은 호스트 명령 수 제한 없음. Resume은 이전 값을 이어받지 않고 새 예산을 받는다.
     std::uint32_t instructionBudget = 0;
+    // 이번 실행에만 적용한다. 지원하지 않는 함수와 제한 실행은 인터프리터가 처리한다.
+    bool enableJit = false;
 };
 }

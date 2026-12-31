@@ -3,6 +3,9 @@
 #include "NeoProcessStorage.h"
 #include <algorithm>
 #include "NeoCore.h"
+#ifdef NEOCORE_ENABLE_C1
+#include "Jit/NeoC1.h"
+#endif
 #include "NeoScript.h"
 #include "NeoCoreHostBridge.h"
 #include "NeoCoreTypes.h"
@@ -280,6 +283,7 @@ static void DestroyDebugger(DebuggerImpl*); // 완전 타입 소멸(dtor 뒤 정
 class RuntimeImpl final : public IRuntime
 {
     friend class DebuggerImpl;
+    friend NeoCore::JitStats NeoCoreBackend::ReadJitStats(NeoScript::IRuntime&, NeoScript::ProgramHandle);
     friend struct NeoCoreBackend::ValueAccess;
     friend bool NeoCoreBackend::BindDebugSources(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program,
         const NeoCore::StaticCompileResult& checked, const NeoCore::ModuleBundle& bundle);
@@ -305,7 +309,7 @@ public:
     bool CanDestroyInstance(InstanceHandle instance) const override;
     bool CanDestroy() const override;
     bool ResetInstance(InstanceHandle instance, std::string* loadError) override;
-    RunStatus RunTopLevel(InstanceHandle instance, int32_t timeoutMs, uint32_t instructionBudget) override;
+    RunStatus RunTopLevel(InstanceHandle instance, int32_t timeoutMs, uint32_t instructionBudget, bool enableJit) override;
 
     //--- 호출 ---
     FunctionHandle FindFunction(ProgramHandle program, StringView name) const override;
@@ -703,7 +707,17 @@ bool RuntimeImpl::ResetInstance(InstanceHandle h, std::string* loadError)
     return LoadInstanceWorker(inst, prog->program, loadError);
 }
 
-RunStatus RuntimeImpl::RunTopLevel(InstanceHandle h, int32_t timeoutMs, uint32_t instructionBudget)
+// 동기 재진입이 끝나면 바깥 VM 실행의 선택을 복원한다.
+struct JitScope
+{
+    bool& current;
+    const bool previous;
+    JitScope(INeoVMWorker* worker, bool enabled)
+        : current(static_cast<CNeoVMWorker*>(worker)->jitEnabled), previous(current) { current = enabled; }
+    ~JitScope() { current = previous; }
+};
+
+RunStatus RuntimeImpl::RunTopLevel(InstanceHandle h, int32_t timeoutMs, uint32_t instructionBudget, bool enableJit)
 {
     InstanceRec* inst = resolveInstance(h);
     if (!inst || inst->lifecycleBusy || inst->armedSeq || inst->worker->IsInterpreterRunning()) return RunStatus::Failed;
@@ -712,6 +726,7 @@ RunStatus RuntimeImpl::RunTopLevel(InstanceHandle h, int32_t timeoutMs, uint32_t
     // LoadVM에서 변수 초기화(FUNT_INIT)는 이미 끝났다. 이 제한은 0번 함수 및 그 안의 스크립트 호출에만 적용한다.
     inst->worker->SetTimeout(timeoutMs, NEO_DEFAULT_CHECKOP);
     inst->SetExecutionBudget(instructionBudget);
+    JitScope jit(inst->worker, enableJit);
     BeginCallError(inst);
     std::vector<BoundaryValue> args;
     const RunStatus status = mapExecStatus(inst->worker->ExecuteTop(0, args));
@@ -818,6 +833,7 @@ RunStatus RuntimeImpl::Resume(InstanceHandle h, const ResumeDesc& desc)
     if (!inst || inst->lifecycleBusy || inst->armedSeq || inst->worker->IsInterpreterRunning()) return RunStatus::Failed;
     if (inst->hostCallPending) return RunStatus::Failed;
     inst->SetExecutionBudget(desc.instructionBudget);
+    JitScope jit(inst->worker, desc.enableJit);
     return ResumeInstanceExecution(inst);
 }
 bool RuntimeImpl::Cancel(InstanceHandle h)
@@ -1049,7 +1065,7 @@ bool Invocation::argVec(const float* data, int dimension)
 Invocation& Invocation::timeout(int32_t ms)  { if (InvArmed(m_impl, m_seq)) Inv(m_impl)->callTimeoutMs = ms;  return *this; }
 Invocation& Invocation::budget(uint32_t ops) { if (InvArmed(m_impl, m_seq)) Inv(m_impl)->callBudget = ops;     return *this; }
 
-RunStatus Invocation::invoke()
+RunStatus Invocation::invoke(bool enableJit)
 {
     if (!InvArmed(m_impl, m_seq)) return RunStatus::Failed;
     InstanceRec* inst = Inv(m_impl);
@@ -1088,6 +1104,7 @@ RunStatus Invocation::invoke()
                 w->SetTimeout(timeoutMs, NEO_DEFAULT_CHECKOP);
                 inst->SetExecutionBudget(budget);
             }
+            JitScope jit(w, enableJit);
             if (nested) w->BeginNestedScriptCall();
             execStatus = w->RunHostCall(fid, args, closure.GetType() == VAR_CLOSURE ? &closure : nullptr, &completedResult);
             if (nested) w->EndNestedScriptCall();
@@ -1414,6 +1431,18 @@ NeoCore::CollectionStats ReadCollectionStats(NeoScript::IRuntime& runtime)
 {
     return static_cast<NeoScript::RuntimeImpl&>(runtime).CollectionStats();
 }
+NeoCore::JitStats ReadJitStats(NeoScript::IRuntime& runtime, NeoScript::ProgramHandle program)
+{
+#ifdef NEOCORE_ENABLE_C1
+    auto* record = static_cast<NeoScript::RuntimeImpl&>(runtime).resolveProgram(program);
+    if (record && record->program) return NeoCore::Jit::ReadStats(*record->program);
+#else
+    (void)runtime;
+    (void)program;
+#endif
+    return NeoCore::JitStats();
+}
+
 NeoCore::ObjectStats ReadObjectStats(NeoScript::IRuntime& runtime)
 {
     return static_cast<NeoScript::RuntimeImpl&>(runtime).ObjectStats();

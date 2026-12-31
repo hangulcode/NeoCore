@@ -26,6 +26,25 @@ def run(*arguments):
     return subprocess.run([str(console), *map(str, arguments)], text=True, encoding="utf-8", errors="replace", capture_output=True, timeout=20)
 
 
+def check_jit(root):
+    script = root / "jit.nc"
+    script.write_text("int Twice(int n) { return n*2; }\nprint(Twice(21));\n", encoding="utf-8")
+    for flags in ((), ("--jit", "off")):
+        result = run(*flags, "--stats", "--file", script)
+        require(result.returncode == 0 and "42" in result.stdout.splitlines()
+                and "JIT off compiled=0 native_calls=0 code_bytes=0" in result.stdout, "JIT default/off")
+    result = run("--file", script, "--jit", "invalid")
+    require(result.returncode == 2 and "--jit expects on or off" in result.stderr, "JIT invalid option")
+    result = run("--file", script, "--jit", "on", "--stats")
+    if os.getenv("NEOCORE_TEST_C1") == "0" or ("NEOCORE_TEST_C1" not in os.environ and result.returncode == 2):
+        require(result.returncode == 2 and "does not include C1" in result.stderr, "JIT unavailable")
+        return
+    require(result.returncode == 0 and "42" in result.stdout.splitlines()
+            and "JIT on compiled=1 native_calls=1 " in result.stdout, "JIT enabled: " + result.stdout + result.stderr)
+    result = run("--jit", "on", "--debug", "--stats", "--file", script)
+    require(result.returncode == 0 and "JIT on compiled=0 native_calls=0 " in result.stdout, "JIT debug fallback")
+
+
 def check_unity_schema(root, bridge):
     schema = root / "actor.json"
     result = subprocess.run([str(bridge), "--export-schema", schema.name], cwd=root,
@@ -586,6 +605,7 @@ with tempfile.TemporaryDirectory(prefix="neocore-host-") as temporary:
     root = pathlib.Path(temporary)
     if len(sys.argv) > 3:
         check_unity_schema(root, pathlib.Path(sys.argv[3]).resolve())
+    check_jit(root)
     check_output_failure(root)
     schema = root / "host.json"
     result = subprocess.run([str(exporter), "--write", str(schema)], capture_output=True, text=True, timeout=20)

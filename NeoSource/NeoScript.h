@@ -226,6 +226,7 @@ struct ResumeDesc
 {
     uint32_t instructionBudget = 0;
     float deltaTime = 0.0f;
+    bool enableJit = false;
 };
 
 // 호출이 끝난 뒤 반환 슬롯은 이 객체의 수명 안에서만 읽는다.
@@ -249,7 +250,7 @@ public:
     Invocation& timeout(int32_t ms);
     Invocation& budget(uint32_t ops);
 
-    RunStatus invoke();
+    RunStatus invoke(bool enableJit = false);
     // 해당 인스턴스가 소유한 직전 호출의 오류 스냅샷이다. 조회해도 소비되지 않는다.
     const Error& error() const;
     ValueType  retType() const;
@@ -388,7 +389,7 @@ public:
     // FindFunction으로 얻은 일반 FunctionHandle은 그대로 유효하다. 호출 중에는 초기화를 거부한다.
     virtual bool ResetInstance(InstanceHandle instance, std::string* loadError = nullptr) = 0;
     // runTopLevel=false로 미룬 전역 코드만 시작한다. 제한·sleep·디버거로 중단된 실행은 Resume으로 재개한다.
-    virtual RunStatus RunTopLevel(InstanceHandle instance, int32_t timeoutMs = -1, uint32_t instructionBudget = 0) = 0;
+    virtual RunStatus RunTopLevel(InstanceHandle instance, int32_t timeoutMs = -1, uint32_t instructionBudget = 0, bool enableJit = false) = 0;
 
     //--- 함수 조회/호출 ---
     virtual FunctionHandle FindFunction(ProgramHandle program, StringView name) const = 0;
