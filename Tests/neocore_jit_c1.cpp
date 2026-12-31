@@ -20,6 +20,19 @@ void Check(bool ok, const std::string& text)
 const char source[] = R"nc(
 array<float> heights = array<float>(8);
 export int Sum(int n) { int s=0; for (int i in 0,n) { s+=i; } return s; }
+export int Choose(int n, string key) {
+    int x=(n+2)*3;
+    switch (n) {
+        case 0, 2: x+=7; break;
+        case 1: x-=3; break;
+        default: x*=4;
+    }
+    switch (key) {
+        case "a": return x;
+        case "b": return x*2;
+        default: return x+7;
+    }
+}
 export int Count(int n) { int s=0; while(n>0){ if(n%2==0){ s+=n; } n-=1; } return s; }
 export int Branch(int a,int b) { if(a>0) return a*b+1; return b-a; }
 export int Bits(int a,int b) { return ((a >> b) ^ (a << b)) | (a & b); }
@@ -182,7 +195,7 @@ void Compare(Program& program, const std::string& name, const Args& args)
     const Result fast = program.Call(name, args, on);
     Check(fast.ok() && !fast.suspended(), name + " C1 " + fast.error.message);
     const auto after = program.GetJitStats();
-    Check(after.nativeCalls == before.nativeCalls + 1, name + " did not enter C1");
+    Check(after.nativeCalls == before.nativeCalls + 1 + (after.directCalls - before.directCalls), name + " entry count");
     const Scalar& a = slow.value;
     const Scalar& b = fast.value;
     Check(a.kind() == b.kind(), name + " return type");
@@ -207,11 +220,14 @@ void Run()
     Check(program && program->GetJitStats().available, "load " + err.message);
     ExecutionLimits on;
     on.enableJit = true;
-    Check(program->Run(on).ok() && program->GetJitStats().nativeCalls == 1, "Run on");
+    Check(program->Run(on).ok(), "Run on");
+    const auto initial = program->GetJitStats();
+    Check(initial.nativeCalls == 1 + initial.directCalls && initial.directCalls >= 1 &&
+        !initial.guardFailures, "global code and calls");
     auto instance = program->CreateInstance(err);
-    Check(instance && instance->Run().ok() && program->GetJitStats().nativeCalls == 1, "Run default");
+    Check(instance && instance->Run().ok() && program->GetJitStats().nativeCalls == initial.nativeCalls, "Run default");
     Check(instance->Call("Sum", {Scalar::Int(10)}, on).value.asInt() == 45, "instance on");
-    Check(program->GetJitStats().compiledFunctions == 1, "shared code");
+    Check(program->GetJitStats().compiledFunctions == initial.compiledFunctions, "shared code");
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
     const auto rowsBefore = program->GetJitStats().nativeCalls;
@@ -232,6 +248,12 @@ void Run()
     const auto small = (std::numeric_limits<std::int64_t>::min)();
     const auto large = (std::numeric_limits<std::int64_t>::max)();
     for (int n : {-3, 0, 1, 100, 100000}) Compare(*program, "Sum", {i(n)});
+    const auto switchBefore = program->GetJitStats();
+    for (int n = 0; n < 24; ++n)
+        Compare(*program, "Choose", {i(n % 4), Scalar::String(n % 3 == 0 ? "a" : n % 3 == 1 ? "b" : "?")});
+    const auto switchAfter = program->GetJitStats();
+    Check(switchAfter.resumedEntries == switchBefore.resumedEntries &&
+        switchAfter.optimizedFunctions > switchBefore.optimizedFunctions, "native switch targets after promotion");
     Compare(*program, "Count", {i(200)});
     Compare(*program, "Outer", {i(101)});
     for (auto a : {small, std::int64_t(-21), std::int64_t(0), std::int64_t(7), large})
@@ -276,11 +298,17 @@ void Run()
     Compare(*program, "Heights", {i(7)});
     Compare(*program, "Local", {i(31)});
     const auto calls = program->GetJitStats().nativeCalls;
+    const auto direct = program->GetJitStats().directCalls;
     Check(program->Call("Calls", {i(20)}, on).value.asInt() == 380, "call loop");
     Check(program->GetJitStats().nativeCalls == calls + 1, "inline one arithmetic operation");
     Check(program->Call("Nested", {i(20)}, on).value.asInt() == 440, "non-inline loop");
     Check(program->GetJitStats().nativeCalls == calls + 22, "caller and callees");
-    Check(program->Call("Recursive", {i(15)}, on).value.asInt() == 610, "recursive fallback");
+    Check(program->GetJitStats().directCalls == direct + 20, "direct loop calls");
+    Check(program->Call("Recursive", {i(15)}, on).value.asInt() == 610, "recursive result");
+    const auto deep = program->GetJitStats();
+    Check(program->Call("Descend", {i(1024)}, on).value.asInt() == 1024, "deep recursion");
+    Check(program->GetJitStats().resumedEntries > deep.resumedEntries &&
+        program->GetJitStats().guardFailures == deep.guardFailures, "deep recursion resumes compiled code");
     Compare(*program, "ReadList", {i(2)});
     Compare(*program, "WriteList", {i(0)});
     for (int size : {0, 1, 4, 5, 4096, 128})
@@ -297,20 +325,30 @@ void Run()
     Check(program->GetJitStats().optimizedFunctions == beforeReal + 3, "float and mixed promotion");
     for (double a : {-inf, -0.0, 0.0, 1.5, inf, std::numeric_limits<double>::quiet_NaN()})
         for (double b : {-0.0, 0.0, 2.0, inf}) Compare(*program, "RealChain", {f(a), f(b)});
+    Check(program->Call("Text", {Scalar::String("abc")}, on).value.asString() == "abc!", "text result");
     const auto saved = program->GetJitStats();
-    Check(program->Call("Text", {Scalar::String("abc")}, on).value.asString() == "abc!", "text fallback");
-    ExecutionLimits limited = on;
+    Check(!saved.guardFailures && !saved.compileFailures, "all successful operations stayed compiled");
+    for (int mode = 0; mode < 3; ++mode)
+    {
+        auto restricted = program->CreateInstance(err);
+        Check(restricted && restricted->Run().ok(), "restricted setup");
+        ExecutionLimits limits = on;
+        if (mode == 0) limits.instructionBudget = 3;
+        if (mode == 1) limits.timeoutMs = 10;
+        if (mode == 2) Check(restricted->SetProfiling(true, err), "profile on");
+        auto result = restricted->Call("Sum", {i(50)}, limits);
+        Check(!result.ok() && !result.suspended() && result.error.message.find("JIT does not support") != std::string::npos,
+            "strict mode " + std::to_string(mode) + " " + result.error.message);
+    }
+    Check(program->GetJitStats().nativeCalls == saved.nativeCalls, "rejected before JIT entry");
+    auto debug = Program::Compile(source, err, "debug.nc", true);
+    Check(debug && !debug->Run(on).ok() && !debug->GetJitStats().nativeCalls, "reject debug image");
+    ExecutionLimits limited;
     limited.instructionBudget = 3;
     auto result = program->Call("Sum", {i(50)}, limited);
-    Check(result.suspended(), "budget");
+    Check(result.suspended(), "interpreter budget");
     result = program->Resume(0.0, 0, true);
-    Check(result.ok() && result.value.asInt() == 1225, "resume in loop");
-    Check(program->SetProfiling(true, err), "profile on");
-    Check(program->Call("Sum", {i(3)}, on).value.asInt() == 3, "profile result");
-    Check(program->SetProfiling(false, err), "profile off");
-    Check(program->GetJitStats().nativeCalls == saved.nativeCalls, "fallback did not enter C1");
-    auto debug = Program::Compile(source, err, "debug.nc", true);
-    Check(debug && debug->Run(on).ok() && !debug->GetJitStats().nativeCalls, "debug fallback");
+    Check(result.ok() && result.value.asInt() == 1225, "switch to JIT at continuation");
     for (const char* name : {"Quot", "Rem", "Bits"})
     {
         const bool shift = std::string(name) == "Bits";
@@ -342,14 +380,49 @@ void Run()
                 expected.error.line == actual.error.line, "array bounds");
             Check(program->GetJitStats().nativeCalls == before + 1, "array guard");
         }
+    auto mixed = Program::Compile(R"nc(
+        import coroutine;
+        int value = 0;
+        void Add(int n) { value = n; yield; value += 3; }
+        string Label(int x) { return "answer=" .. string(x); }
+        export string Dispatch(int x) {
+            list<int> data = [x, 7];
+            fn(int)->int read = fn(int i)->int { return data[i] + x; };
+            coroutine<fn(int)->void> task = coroutine.create(Add);
+            coroutine.resume(task, read(1));
+            coroutine.resume(task, 0);
+            return Label(value);
+        }
+        int Divide(int n) { return 10 / n; }
+        export int Fault(int n) { return 3 + Divide(n); }
+    )nc", err);
+    Check(mixed && mixed->Run(on).ok(), "closure and coroutine setup " + err.message);
+    for (int n = 0; n < 20; ++n)
+    {
+        const auto result = mixed->Call("Dispatch", {i(n)}, on);
+        Check(result.ok() && result.value.asString() == "answer=" + std::to_string(n + 10),
+            "closure and coroutine result " + result.error.message);
+    }
+    const auto mixedStats = mixed->GetJitStats();
+    Check(mixedStats.directCalls >= 20 && mixedStats.resumedEntries >= 20 && !mixedStats.guardFailures,
+        "closure and coroutine native continuations");
+    auto reference = mixed->CreateInstance(err);
+    Check(reference && reference->Run().ok(), "nested error setup");
+    const auto expectedFault = reference->Call("Fault", {i(0)});
+    const auto fault = mixed->Call("Fault", {i(0)}, on);
+    Check(!fault.ok() && !expectedFault.ok() && fault.error.message == expectedFault.error.message &&
+        fault.error.line == expectedFault.error.line && mixed->GetJitStats().guardFailures == 1,
+        "nested guard restores callee");
     for (bool enabled : {false, true})
     {
         auto paused = Program::Compile("int Twice(int x){return x*2;} sleep(1); int v=Twice(9);", err);
         Check(paused && paused->Run(enabled ? ExecutionLimits() : on).suspended(), "sleep");
+        const auto beforeResume = paused->GetJitStats();
         std::this_thread::sleep_for(std::chrono::milliseconds(5));
         auto resumed = paused->Resume(1.0, 0, enabled);
         Check(resumed.ok() && !resumed.suspended() &&
-            paused->GetJitStats().nativeCalls == (enabled ? 1u : 0u), "resume toggle " + std::to_string(enabled) + " " + resumed.error.message);
+            paused->GetJitStats().nativeCalls == beforeResume.nativeCalls + (enabled ? 1u : 0u) &&
+            paused->GetJitStats().resumedEntries == (enabled ? 1u : 0u), "resume toggle " + std::to_string(enabled) + " " + resumed.error.message);
     }
     const auto stats = program->GetJitStats();
     std::printf("C1 PASS checks=%d functions=%llu calls=%llu bytes=%zu\n", checks,

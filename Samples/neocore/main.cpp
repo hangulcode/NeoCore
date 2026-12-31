@@ -277,7 +277,7 @@ struct StatsOnExit
 };
 
 static int Execute(const std::string& mode, const std::string& argument,
-    const ConsoleSettings& settings, const std::string& sampleDirectory)
+    const ConsoleSettings& settings, const std::string& sampleDirectory, bool smoke = false)
 {
     // 프로그램과 호스트를 먼저 정리한 뒤 프로세스 전체 할당 상태를 출력한다.
     StatsOnExit stats(settings.stats);
@@ -381,9 +381,11 @@ static int Execute(const std::string& mode, const std::string& argument,
             {
                 PrintObjectStats(program.GetObjectStats());
                 const auto jit = program.GetJitStats();
-                std::printf("JIT %s compiled=%llu native_calls=%llu code_bytes=%zu optimized=%llu\n",
+                std::printf("JIT %s compiled=%llu native_calls=%llu code_bytes=%zu optimized=%llu direct_calls=%llu resumed=%llu guard_failures=%llu compile_failures=%llu\n",
                     settings.enableJit ? "on" : "off", static_cast<unsigned long long>(jit.compiledFunctions),
-                    static_cast<unsigned long long>(jit.nativeCalls), jit.codeBytes, static_cast<unsigned long long>(jit.optimizedFunctions));
+                    static_cast<unsigned long long>(jit.nativeCalls), jit.codeBytes, static_cast<unsigned long long>(jit.optimizedFunctions),
+                    static_cast<unsigned long long>(jit.directCalls), static_cast<unsigned long long>(jit.resumedEntries),
+                    static_cast<unsigned long long>(jit.guardFailures), static_cast<unsigned long long>(jit.compileFailures));
             }
         }
     } diagnostics{*program, settings};
@@ -400,7 +402,15 @@ static int Execute(const std::string& mode, const std::string& argument,
     if (result.suspended()) { std::fprintf(stderr, "sample is still suspended after 30000 resume attempts\n"); return 1; }
     if (sample)
     {
-        if (!host.Verify(argument, *program, error, settings.enableJit)) { PrintError(error); return 1; }
+        const bool verified = host.Verify(argument, *program, error, settings.enableJit);
+        if (smoke && settings.enableJit && (argument == "slice_run" || argument == "time_limit"))
+        {
+            if (!verified && error.message.find("JIT does not support time or instruction limits") != std::string::npos)
+            { std::puts("Expected JIT execution-limit rejection verified."); return 0; }
+            std::fprintf(stderr, "expected JIT execution-limit rejection was not observed\n");
+            return 1;
+        }
+        if (!verified) { PrintError(error); return 1; }
         if (argument == "cycle")
         {
             int steps = 0;
@@ -449,7 +459,7 @@ static int RunSmoke(const ConsoleSettings& settings, const std::string& sampleDi
         if (!sample.automatic) continue;
         std::printf("\n--- %s ---\n", sample.name);
         std::fflush(stdout);
-        if (Execute("--run", sample.name, settings, sampleDirectory) == 0) ++passed;
+        if (Execute("--run", sample.name, settings, sampleDirectory, true) == 0) ++passed;
         else { ++failed; std::printf("sample %s FAILED\n", sample.name); }
     }
     std::printf("\nFunctional samples: %u passed, %u failed.\n", passed, failed);
@@ -489,7 +499,7 @@ static int Usage(int status = 2)
     std::puts("       neocore --file|--check|--emit-backend <file.nc>");
     std::puts("  --file resumes until completion or failure. Samples allow up to 30000 resumes per run.");
     std::puts("Options: --debug, --asm, --stats, --profile, --jit on|off, --flush (before or after the command)");
-    std::puts("  --jit on|off  Use C1 for eligible numeric functions (default off). Use --stats to inspect native calls.");
+    std::puts("  --jit on|off  Run the JIT VM (default off). Debugging, profiling and execution limits require --jit off.");
     std::puts("  --flush: flush script print output immediately, including when redirected to a file or pipe");
     std::puts("  --stats: VM object counts by kind before shutdown and process allocations after shutdown");
     std::puts("  --profile: function/host calls, self/inclusive time and self %, sorted by self time");
@@ -632,6 +642,11 @@ static int ConsoleMain(const std::vector<std::string>& arguments)
         { std::fprintf(stderr, "NeoCore requires HostSchema/HostBindings for typed globals; --globals name-only declarations are unsupported.\n"); return 2; }
         else positional.push_back(argument);
     }
+    if (settings.enableJit && (settings.debug || (!positional.empty() &&
+        (positional[0] == "--debug-smoke" || positional[0] == "--dap"))))
+    { std::fprintf(stderr, "--jit on does not support debugging. Use --jit off.\n"); return 2; }
+    if (settings.enableJit && settings.profile)
+    { std::fprintf(stderr, "--jit on does not support profiling. Use --jit off.\n"); return 2; }
     if (!settings.host.implementation.empty() && settings.host.schema.empty())
     { std::fprintf(stderr, "--host-impl requires --host\n"); return 2; }
     if (!settings.outputRoot.empty() && settings.host.implementation.empty())

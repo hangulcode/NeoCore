@@ -2459,7 +2459,17 @@ bool	CNeoVMWorker::Run()
 		// 진입마다 한 번 읽으며 중첩 호출·재개도 이 선택을 거친다. 중첩 호출의 예산 규칙도 유지한다.
 		// SetProfiling은 실행·중단 중 변경을 거부한다. 꺼도 수집기 객체는 남으므로 포인터가 아닌
 		// enabled를 읽는다. 수집기가 오류로 스스로 꺼질 수 있어 ProfileRefresh/Entered의 내부 검사는 유지한다.
-		if (debugActive)
+        if (jitEnabled)
+        {
+#ifdef NEOCORE_ENABLE_C1
+            b = NeoCore::Jit::JitVM::Execute(*this, breakingCallStack, debugActive, timeLimited, profileEnabled);
+#else
+            SetError("JIT is unavailable in this build");
+            handle_ERROR(*GetOP());
+            b = false;
+#endif
+        }
+        else if (debugActive)
 			b = RunInternal<RunMode::Debug>(breakingCallStack, timeLimited, profileEnabled);
 		else if (timeLimited || profileEnabled || jobStop)
 			b = RunInternal<RunMode::Controlled>(breakingCallStack, timeLimited, profileEnabled);
@@ -2537,13 +2547,8 @@ bool CNeoVMWorker::BeginAsyncDispatch(AsyncInfo* request)
         case NOP_ARRAY_##NAME##_GET: TypedArrayGet<NeoArrayElementType::ELEMENT>(OP); break;
 #define NEOCORE_SCALAR_LOAD(OWNER, INDEX, TYPE, BOOLEAN) \
         case NOP_##OWNER##_##TYPE##_LOAD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoad<INDEX, BOOLEAN>(a, b, c); } break;
-#ifdef NEOCORE_ENABLE_C1
-#define NEOCORE_AFTER_STORE(INDEX, BOOLEAN) if (INDEX == 2 && !BOOLEAN && MODE == RunMode::Fast && jitEnabled && _pCodeCurrent->op != NOP_MAP_STR_NUMBER_STORE) tryC1(true);
-#else
-#define NEOCORE_AFTER_STORE(INDEX, BOOLEAN)
-#endif
 #define NEOCORE_SCALAR_STORE(OWNER, INDEX, TYPE, BOOLEAN) \
-        case NOP_##OWNER##_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerStore<INDEX, BOOLEAN>(a, b, c, OP); NEOCORE_AFTER_STORE(INDEX, BOOLEAN) } break;
+        case NOP_##OWNER##_##TYPE##_STORE: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerStore<INDEX, BOOLEAN>(a, b, c, OP); } break;
 #define NEOCORE_SCALAR_ACCUMULATE_DISPATCH(OWNER, INDEX, TYPE, TAG) \
         case NOP_##OWNER##_##TYPE##_LOAD_ADD: { VarInfo *a, *b, *c; GetVarRaw123(OP, a, b, c); ScalarContainerLoadAdd<INDEX, TAG>(a, b, c); } break;
 #define NEOCORE_SCALAR_OWNER_DISPATCH(OWNER, INDEX, SUFFIX) \
@@ -2639,49 +2644,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 //	char chMsg[256];
 
 	m_op_process = m_iCheckOpCount;
-#ifdef NEOCORE_ENABLE_C1
-    // 함수 시작과 VM 처리 후 컴파일러가 허용한 위치에서만 진입한다.
-    // 재귀 호출에서 같은 미지원 함수를 매번 조회하지 않는다. 실행 구간마다 초기화한다.
-    int skippedJit = -1;
-    int checkedBase = -1;
-    int baseLimit = 0;
-    bool directBase = false;
-    // 첫 비교가 참이면 인자를 그대로 반환하는 순수 정수 재귀의 종료 경로만 생략한다.
-    const auto returnArgument = [&](const SVMOperation& call) {
-        if (_functionIndex != checkedBase)
-        {
-            checkedBase = _functionIndex;
-            directBase = false;
-            const auto& fun = *m_pFunction;
-            if (fun._endOp - fun._entryOp < 3 || fun._argsCount != 1 || !fun._captures.empty() ||
-                !fun.ownedCells.empty() || !fun._calls.empty() || fun.resultPolicy != StoragePolicy::Payload ||
-                fun.frameCells + 1 >= fun._stackSlotCount) return false;
-            const auto& test = _pProgram->code[fun._entryOp];
-            const auto& ret = _pProgram->code[fun._entryOp+1];
-            if (test.op != NOP_RT_JMP_I64_LT_IMM || !(test.argFlag & NEOS_OP_COMPARE_INVERT) ||
-                !(test.argFlag & NEOS_ARG_N2_LOCAL) || test.n2 != 1 || test.n1 != 1 ||
-                ret.op != NOP_RETURN_L || ret.n1 != 1) return false;
-            directBase = true;
-            baseLimit = test.n3;
-        }
-        if (!directBase || m_pActiveClosure || _activePlan) return false;
-        const NS_INT arg = m_pVarStackData[_iSP_VarsMax+1]._int;
-        if (arg >= baseLimit) return false;
-        if (ReserveCallSlots(m_pFunction->_stackSlotCount)) GetVarRaw_L(call.n1)->_int = arg;
-        return true;
-    };
-    const auto tryC1 = [this, &skippedJit](bool resume) {
-        if (jitEnabled && _functionIndex != skippedJit && _functionIndex > 0 && m_pFunction && !IsErrorTrap() &&
-            (resume || CurrentOpIndex() == m_pFunction->_entryOp) && !_pProgram->IsDebugInfo() &&
-            !m_pActiveClosure && !m_iNativeScriptCallDepth)
-        {
-            const int pc = NeoCore::Jit::Execute(*_pProgram, _functionIndex, CurrentOpIndex(), m_pVarStack_Pointer, m_pVarGlobal_Pointer);
-            if (pc >= 0) SetOpIndex(pc);
-            else if (!resume) skippedJit = _functionIndex;
-        }
-    };
-    if (MODE == RunMode::Fast) tryC1(false);
-#endif
 	// Fast는 인자를 공용 반환 함수로 넘길 때도 false로 확정해 불필요한 레지스터 유지를 막는다.
 	const bool collectProfile = MODE != RunMode::Fast && profileEnabled;
 	const bool checkLimits = MODE != RunMode::Fast && timeLimited;
@@ -2751,49 +2713,17 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			break;
 		case NOP_STR_ADD:       handle_STR_ADD(OP); break;
 		case NOP_TOSTRING:      handle_TOSTRING(OP); break;
-		case NOP_CALL:          handle_CALL<MODE != RunMode::Fast>(OP, collectProfile);
-#ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast) tryC1(false);
-#endif
-            break;
+		case NOP_CALL:          handle_CALL<MODE != RunMode::Fast>(OP, collectProfile); break;
 		// 호출 본문은 한 벌만 둔다. 쌍 명령(MOVL_CALL_L)이 둘째 명령 포인터로 여기에 합류한다.
 		case NOP_CALL_L:        pairedOp = &OP;
-		call_local:
-#ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast && jitEnabled && pairedOp->n23 == _functionIndex &&
-                skippedJit == _functionIndex && returnArgument(*pairedOp)) break;
-#endif
-            handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile);
-#ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast) tryC1(false);
-#endif
-            break;
-		case NOP_NATIVECALL:
-        case NOP_APICALL:
-        {
-#ifdef NEOCORE_ENABLE_C1
-            const auto* context = m_pCur;
-            const auto* next = _pCodeCurrent;
-#endif
-            if (OP.op == NOP_NATIVECALL) handle_NATIVECALL(OP);
-            else handle_APICALL(OP);
-#ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast && jitEnabled && context == m_pCur && next == _pCodeCurrent &&
-                !m_bSliceExpired && !_activePlan) tryC1(true);
-#endif
-            break;
-        }
+		call_local:             handle_CALL_L<MODE != RunMode::Fast>(*pairedOp, collectProfile); break;
+		case NOP_NATIVECALL:    handle_NATIVECALL(OP); break;
+		case NOP_APICALL:       handle_APICALL(OP); break;
 		case NOP_RETURN:
 			if (handle_RETURN<MODE != RunMode::Fast>(OP, collectProfile)) return true;
-#ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast) tryC1(true);
-#endif
 			break;
 		case NOP_RETURN_L:
 			if (handle_RETURN_L<MODE != RunMode::Fast>(OP, collectProfile)) return true;
-#ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast) tryC1(true);
-#endif
 			break;
 		// 타입이 확정된 컨테이너 원소 접근과 맵 조회.
 		NEOCORE_SCALAR_ARRAY_ACCESS(BOOL, Bool)
@@ -2826,9 +2756,6 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 					const SVMOperation* copies = _pCodeCurrent;
 					_pCodeCurrent += OP.n2 + 1;
 					CallBorrowedMath(copies, copies[OP.n2]);
-#ifdef NEOCORE_ENABLE_C1
-                    tryC1(true);
-#endif
 					break;
 				}
 				// 창의 소유 참조는 앞 호출이 이미 놓았다. 덮어쓸 인자는 비우거나 해제하지 않는다.
@@ -3087,20 +3014,22 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 			return false;
 		default:
 			if (ExecuteColdOp(OP)) return true;
-#ifdef NEOCORE_ENABLE_C1
-            if (MODE == RunMode::Fast && (OP.op == NOP_ARRAY_NEW || OP.op == NOP_CLT_READ || OP.op == NOP_V2)) tryC1(true);
-#endif
 			break;
 		}
 	}
 	return true;
 }
 
+#ifdef NEOCORE_ENABLE_C1
+} // namespace NeoScript
+#include "Jit/NeoJitServices.inl"
+namespace NeoScript {
+#endif
+
 #undef NEOCORE_ARRAY_ACCESS_DISPATCH
 #undef NEOCORE_SCALAR_ARRAY_ACCESS
 #undef NEOCORE_SCALAR_ARRAY_STORE
 #undef NEOCORE_SCALAR_LOAD
-#undef NEOCORE_AFTER_STORE
 #undef NEOCORE_SCALAR_STORE
 #undef NEOCORE_SCALAR_ACCUMULATE_DISPATCH
 #undef NEOCORE_SCALAR_OWNER_DISPATCH

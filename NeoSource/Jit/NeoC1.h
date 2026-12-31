@@ -1,6 +1,9 @@
 ﻿#pragma once
 
-namespace NeoScript { class CNeoVMProgram; struct VarInfo; }
+#include <cstdint>
+#include <exception>
+
+namespace NeoScript { class CNeoVMProgram; class CNeoVMWorker; struct VarInfo; }
 
 namespace NeoCore {
 struct JitStats;
@@ -9,8 +12,38 @@ namespace Jit {
 class C1State;
 void Destroy(C1State* state);
 
-// -1이면 아직 어떤 명령도 실행하지 않았다. 그 외에는 VM이 이어서 처리할 명령 위치다.
-int Execute(NeoScript::CNeoVMProgram& program, int id, int pc, NeoScript::VarInfo* frame, NeoScript::VarInfo* globals);
+// 생성 코드 호출 규약. 2 이상은 검사에 실패한 명령, 0은 호출자로 정상 복귀한다.
+enum Status { Returned = 0, Taken = 1, Redispatch = -1, Stopped = -2, CompileFailed = -3 };
+struct JitVM;
+using Service = std::intptr_t (*)(JitVM*, std::intptr_t, std::intptr_t);
+struct JitVM
+{
+    NeoScript::VarInfo* frame = nullptr;
+    NeoScript::VarInfo* globals = nullptr;
+    NeoScript::CNeoVMWorker* worker = nullptr;
+    NeoScript::CNeoVMProgram* program = nullptr;
+    C1State* state = nullptr;
+    std::exception_ptr exception;
+    unsigned depth = 0;
+    std::uint64_t calls = 0;
+    std::uint64_t direct = 0;
+    std::uint64_t resumes = 0;
+    bool guardFailed = false;
+    bool compileFailed = false;
+
+    JitVM(NeoScript::CNeoVMWorker& vm, NeoScript::CNeoVMProgram& image);
+    ~JitVM();
+    JitVM(const JitVM&) = delete;
+    JitVM& operator=(const JitVM&) = delete;
+    static bool Execute(NeoScript::CNeoVMWorker& worker, int breakingCallStack,
+        bool debug, bool limited, bool profile);
+    bool Run();
+    int Enter(int id, int pc);
+    std::intptr_t Target(int id);
+    void ObserveLoop(int id);
+    static Service ServiceFor(unsigned code);
+};
+
 JitStats ReadStats(const NeoScript::CNeoVMProgram& program);
 
 } // namespace Jit

@@ -12,7 +12,7 @@ namespace Jit {
 namespace {
 
 using namespace NeoScript;
-using Entry = sljit_sw (*)(void*, void*, sljit_sw, sljit_sw*);
+using Entry = sljit_sw (*)(void*, void*, void*, JitVM*);
 static_assert(sizeof(sljit_sw) == sizeof(VarInfo), "C1 requires 64-bit VM slots");
 
 struct Operand
@@ -37,6 +37,7 @@ class Emitter
     sljit_compiler* c;
     const int start;
     std::vector<sljit_label*> labels;
+    std::vector<void*> targets;
     std::vector<std::pair<sljit_jump*, int>> jumps;
 
     const SFunctionTable& caller;
@@ -85,20 +86,6 @@ class Emitter
         return {Register(live++), 0};
     }
 
-    // 재진입 지점이 많은 함수에서도 선형 탐색을 피한다. 등록 외 위치는 VM에서 이어간다.
-    bool Dispatch(const std::vector<int>& entries, int first, int end)
-    {
-        if (end - first <= 4)
-        {
-            for (int i = first; i < end; ++i)
-                if (!Jump(sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_S2, 0, SLJIT_IMM, entries[i]), entries[i])) return false;
-            return Exit(-1);
-        }
-        const int middle = first + (end - first) / 2;
-        auto* upper = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_S2, 0, SLJIT_IMM, entries[middle]);
-        return Dispatch(entries, first, middle) && BindHere(upper) && Dispatch(entries, middle, end);
-    }
-
     bool Jump(sljit_jump* jump, int target)
     {
         const int index = target - start;
@@ -118,6 +105,56 @@ class Emitter
     bool Exit(int pc)
     {
         return sljit_emit_return(c, SLJIT_MOV, SLJIT_IMM, pc) == SLJIT_SUCCESS;
+    }
+
+    int sites = 0;
+
+    void ClearMapCache()
+    {
+        for (int i = 0; i < sites; ++i)
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), i * 2 * sizeof(sljit_sw), SLJIT_IMM, 0);
+    }
+
+    // S0은 현재 프레임, S1은 전역, S2는 반복 횟수, S3은 워커별 실행 상태다.
+    bool Invoke(unsigned code, int pc, int target = -1)
+    {
+        const auto service = JitVM::ServiceFor(code);
+        if (!service) return false;
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S3, 0);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, pc);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_S2, 0);
+        sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS3(W, P, W, W), SLJIT_IMM, SLJIT_FUNC_ADDR(service));
+        if (code == NOP_RETURN || code == NOP_RETURN_L)
+            return sljit_emit_return(c, SLJIT_MOV, SLJIT_R0, 0) == SLJIT_SUCCESS;
+
+        if (code == NOP_SWITCH)
+        {
+            // VM이 고른 목적지를 같은 버전의 레이블로 옮긴다. 예외·오류 상태는 음수다.
+            sljit_emit_op2(c, SLJIT_SUB, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_IMM, start);
+            auto* valid = sljit_emit_cmp(c, SLJIT_LESS, SLJIT_R0, 0, SLJIT_IMM, targets.size());
+            if (!Exit(Redispatch) || !BindHere(valid)) return false;
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, reinterpret_cast<sljit_sw>(targets.data()));
+            return sljit_emit_ijump(c, SLJIT_JUMP, SLJIT_MEM2(SLJIT_R1, SLJIT_R0), 3) == SLJIT_SUCCESS;
+        }
+        if (code == NOP_CALL || code == NOP_CALL_L)
+        {
+            auto* ready = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
+            if (!Exit(Redispatch) || !BindHere(ready)) return false;
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R4, 0, SLJIT_R0, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_S3), 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, SLJIT_S1, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R3, 0, SLJIT_S3, 0);
+            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS4(W, P, P, P, P), SLJIT_R4, 0);
+        }
+        if (target >= 0 && !Jump(sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, Taken), target))
+            return false;
+        // 중단·오류·코루틴 전환은 모든 네이티브 프레임을 빠져나간다.
+        auto* next = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, Returned);
+        if (sljit_emit_return(c, SLJIT_MOV, SLJIT_R0, 0) || !BindHere(next)) return false;
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_S0, 0, SLJIT_MEM1(SLJIT_S3), 0);
+        ClearMapCache();
+        return true;
     }
 
     bool StoreBool(sljit_jump* yes, Operand dst)
@@ -216,13 +253,13 @@ class Emitter
 
     int mapSites = 0;
 
-    // 쓰기와 외부 호출은 VM으로 나가므로 조회 주소는 현재 네이티브 구간 안에서만 유효하다.
+    // 호출이나 쓰기가 주소를 무효화할 수 있어 처리기 복귀 시 캐시를 비운다.
     bool MapRead(const CNeoVMProgram& program, SVMOperation op, Operand d, Operand a, Operand b, int pc)
     {
         const int keyIndex = op.n3 + program.globalBias;
-        if ((op.argFlag & NEOS_ARG_N3_LOCAL) || keyIndex < 0 ||
+        if (!sites || (op.argFlag & NEOS_ARG_N3_LOCAL) || keyIndex < 0 ||
             static_cast<size_t>(keyIndex) >= program.staticValues.size() ||
-            program.staticValues[keyIndex]._type != VAR_STRING) return false;
+            program.staticValues[keyIndex]._type != VAR_STRING) return Invoke(op.op, pc);
         const int base = mapSites++ * 2 * sizeof(sljit_sw);
         const int stack = SLJIT_MEM1(SLJIT_SP);
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, a.kind, a.value);
@@ -233,14 +270,17 @@ class Emitter
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, b.kind, b.value);
         sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS2(P, P, P), SLJIT_IMM, SLJIT_FUNC_ADDR(FindText));
         auto* hit = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0);
-        if (!Exit(pc) || !BindHere(hit)) return false;
+        if (!Invoke(op.op, pc)) return false;
+        auto* done = sljit_emit_jump(c, SLJIT_JUMP);
+        if (!BindHere(hit)) return false;
         sljit_emit_op1(c, SLJIT_MOV, stack, base + sizeof(sljit_sw), SLJIT_R0, 0);
         if (!BindHere(cached)) return false;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, stack, base + sizeof(sljit_sw));
         const Operand value{SLJIT_MEM1(SLJIT_R0), 0};
-        if (op.op == NOP_MAP_STR_I64_LOAD_ADD) return Integer(ArithmeticOp::Add, d, d, value, pc);
-        if (op.op == NOP_MAP_STR_F64_LOAD_ADD) return Floating(ArithmeticOp::Add, d, d, value);
-        return sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, value.kind, 0) == SLJIT_SUCCESS;
+        if (op.op == NOP_MAP_STR_I64_LOAD_ADD) sljit_emit_op2(c, SLJIT_ADD, d.kind, d.value, d.kind, d.value, value.kind, 0);
+        else if (op.op == NOP_MAP_STR_F64_LOAD_ADD) sljit_emit_fop2(c, SLJIT_ADD_F64, d.kind, d.value, d.kind, d.value, value.kind, 0);
+        else sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, value.kind, 0);
+        return BindHere(done);
     }
 
     // 행의 물리 슬롯은 로더가 정했다. 참조를 보관하지 않고 한 명령에서만 빌린다.
@@ -296,7 +336,9 @@ class Emitter
         if (!Exit(pc) || !BindHere(valid)) return false;
         sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), direct);
         auto* flat = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R2, 0, SLJIT_IMM, 0);
-        if (!Exit(pc) || !BindHere(flat)) return false;
+        if (!Invoke(op.op, pc)) return false;
+        auto* done = sljit_emit_jump(c, SLJIT_JUMP);
+        if (!BindHere(flat)) return false;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, index.kind, index.value);
         sljit_emit_op1(c, SLJIT_MOV_U32, SLJIT_R2, 0, SLJIT_MEM1(SLJIT_R0), count);
         auto* inside = sljit_emit_cmp(c, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R2, 0);
@@ -307,32 +349,46 @@ class Emitter
         {
             const Operand src = store ? b : element, dst = store ? element : d;
             sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R2, 0, src.kind, src.value);
-            return sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, SLJIT_R2, 0) == SLJIT_SUCCESS;
+            sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, SLJIT_R2, 0);
         }
-        if (store) return sljit_emit_op1(c, SLJIT_MOV, element.kind, 3, b.kind, b.value) == SLJIT_SUCCESS;
-        if (op.op == NOP_LIST_I64_LOAD_ADD) return Integer(ArithmeticOp::Add, d, d, element, pc);
-        if (op.op == NOP_LIST_F64_LOAD_ADD) return Floating(ArithmeticOp::Add, d, d, element);
-        return sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, element.kind, 3) == SLJIT_SUCCESS;
+        else if (store) sljit_emit_op1(c, SLJIT_MOV, element.kind, 3, b.kind, b.value);
+        else if (op.op == NOP_LIST_I64_LOAD_ADD) sljit_emit_op2(c, SLJIT_ADD, d.kind, d.value, d.kind, d.value, element.kind, 3);
+        else if (op.op == NOP_LIST_F64_LOAD_ADD) sljit_emit_fop2(c, SLJIT_ADD_F64, d.kind, d.value, d.kind, d.value, element.kind, 3);
+        else sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, element.kind, 3);
+        return BindHere(done);
     }
 
     // 호출 창에 놓인 인자 하나와 상수만 읽고 계산 결과를 바로 반환하는 경우다.
     bool InlineArithmetic(const CNeoVMProgram& program, const SVMOperation& call, int pc)
     {
         if (!caller._calls.empty() || call.op != NOP_CALL_L || call.n23 <= 0 ||
-            static_cast<size_t>(call.n23) >= program.functions.size()) return Exit(pc);
+            static_cast<size_t>(call.n23) >= program.functions.size()) return Invoke(call.op, pc);
         const auto& fun = program.functions[call.n23];
-        if (fun._endOp - fun._entryOp != 2 || fun._argsCount != 1 || !fun._captures.empty() ||
+        if (fun._argsCount != 1 || !fun._captures.empty() ||
             !fun.ownedCells.empty() || fun.resultPolicy != StoragePolicy::Payload ||
-            caller.frameCells + 1 >= caller._stackSlotCount || caller.frameCells >= 32767) return Exit(pc);
+            caller.frameCells + 1 >= caller._stackSlotCount || caller.frameCells >= 32767) return Invoke(call.op, pc);
+        if (fun._endOp - fun._entryOp < 2) return Invoke(call.op, pc);
         auto op = program.code[fun._entryOp];
         const auto ret = program.code[fun._entryOp + 1];
+        // 직접 재귀에서 첫 조건이 성립하면 인자 자체를 반환하는 경로다.
+        if (&caller == &fun && op.op == NOP_RT_JMP_I64_LT_IMM && (op.argFlag & NEOS_OP_COMPARE_INVERT) &&
+            (op.argFlag & NEOS_ARG_N2_LOCAL) && op.n2 == 1 && op.n1 == 1 && ret.op == NOP_RETURN_L && ret.n1 == 1)
+        {
+            const Operand arg = Slot(static_cast<short>(caller.frameCells + 1), true);
+            const Operand dst = Slot(call.n1, true);
+            auto* recurse = sljit_emit_cmp(c, SLJIT_SIG_GREATER_EQUAL, arg.kind, arg.value, SLJIT_IMM, op.n3);
+            sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, arg.kind, arg.value);
+            auto* done = sljit_emit_jump(c, SLJIT_JUMP);
+            return BindHere(recurse) && Invoke(call.op, pc) && BindHere(done);
+        }
+        if (fun._endOp - fun._entryOp != 2) return Invoke(call.op, pc);
         const bool imm = IsImmediateRuntimeOp(PairFirstRuntimeOpcode(op));
-        if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return Exit(pc);
+        if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return Invoke(call.op, pc);
         if (op.op != NOP_I64_ARITH || IsArithmeticUpdate(op) || !(op.argFlag & NEOS_ARG_N1_LOCAL) ||
             !(op.argFlag & NEOS_ARG_N2_LOCAL) || op.n2 != 1 || (op.argFlag & NEOS_ARG_N3_LOCAL) ||
-            (!imm && op.n3 < 0) || ret.op != NOP_RETURN_L || ret.n1 != op.n1) return Exit(pc);
+            (!imm && op.n3 < 0) || ret.op != NOP_RETURN_L || ret.n1 != op.n1) return Invoke(call.op, pc);
         const auto kind = static_cast<ArithmeticOp>(op.argFlag & NEOS_OP_SUB_MASK);
-        if (kind != ArithmeticOp::Add && kind != ArithmeticOp::Sub && kind != ArithmeticOp::Mul) return Exit(pc);
+        if (kind != ArithmeticOp::Add && kind != ArithmeticOp::Sub && kind != ArithmeticOp::Mul) return Invoke(call.op, pc);
         const Operand rhs = imm ? Operand{SLJIT_IMM, op.n3} : Slot(op.n3, false);
         return Integer(kind, Slot(call.n1, true), Slot(static_cast<short>(caller.frameCells + 1), true), rhs, pc);
     }
@@ -376,7 +432,7 @@ class Emitter
         // 첫 단계의 뒤쪽 분기 실행량을 누적한다. 승격 뒤에는 계측하지 않는다.
         if (!optimize && canOptimize && op.n1 < 0 && (op.op == NOP_JMP_FOR || op.op == NOP_JMP ||
             op.op == NOP_JMP_TRUE || op.op == NOP_JMP_FALSE || op.op == NOP_JMP_NUM_COMPARE))
-            sljit_emit_op2(c, SLJIT_ADD, SLJIT_MEM1(SLJIT_S3), 0, SLJIT_MEM1(SLJIT_S3), 0, SLJIT_IMM, 1);
+            sljit_emit_op2(c, SLJIT_ADD, SLJIT_S2, 0, SLJIT_S2, 0, SLJIT_IMM, 1);
         switch (op.op)
         {
         case NOP_MOV:
@@ -393,37 +449,27 @@ class Emitter
                 std::memcpy(&bits, &value, sizeof(bits));
                 return sljit_emit_op1(c, SLJIT_MOV, d.kind, d.value, SLJIT_IMM, bits) == SLJIT_SUCCESS;
             }
-            return (sub == static_cast<unsigned>(StoragePolicy::List) || sub == static_cast<unsigned>(StoragePolicy::String)) && Exit(pc);
+            return Invoke(op.op, pc);
         case NOP_LOG_NOT:
             sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R0, 0, a.kind, a.value);
             return StoreBool(sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, 0), d);
         case NOP_JMP: return Jump(sljit_emit_jump(c, SLJIT_JUMP), target);
-        case NOP_JMP_TRUE:
         case NOP_JMP_FALSE:
+        case NOP_JMP_TRUE:
             sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R0, 0, a.kind, a.value);
             return Jump(sljit_emit_cmp(c, op.op == NOP_JMP_TRUE ? SLJIT_NOT_EQUAL : SLJIT_EQUAL,
                 SLJIT_R0, 0, SLJIT_IMM, 0), target);
+        case NOP_JMP_COMPARE: return Invoke(op.op, pc, target);
         case NOP_JMP_FOR:
             sljit_emit_op2(c, SLJIT_ADD, a.kind, a.value, a.kind, a.value, SLJIT_IMM, 1);
             return Jump(sljit_emit_cmp(c, SLJIT_SIG_LESS, a.kind, a.value, a.kind, a.value + sizeof(VarInfo)), target);
+        case NOP_JMP_FOREACH: return Invoke(op.op, pc, target);
         case NOP_CALL:
         case NOP_CALL_L:
             return InlineArithmetic(program, op, pc);
-        case NOP_NATIVECALL:
-        case NOP_APICALL:
-        case NOP_CLT_READ:
-        case NOP_CLT_ALLOC:
-        case NOP_PREPARE_CALL:
-        case NOP_ARRAY_NEW:
-            return Exit(pc);
-        case NOP_V2:
-            if (sub != static_cast<unsigned>(VectorOp::Get)) return Exit(pc);
-            if (op.n3 < 0 || op.n3 > 1) return false;
-            return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, d.kind, d.value,
-                a.kind, a.value + op.n3 * static_cast<sljit_sw>(sizeof(float))) == SLJIT_SUCCESS;
         case NOP_JMP_RANGE:
         {
-            if (!floatRange && !intRange) return false;
+            if (!floatRange && !intRange) return Invoke(op.op, pc, target);
             const auto& range = program.rangeJumps[static_cast<u16>(op.n3)];
             const Operand lo = Slot(range.lower, range.flags & NEOS_RANGE_LOWER_LOCAL);
             const Operand hi = Slot(range.upper, range.flags & NEOS_RANGE_UPPER_LOCAL);
@@ -446,32 +492,6 @@ class Emitter
             if (!inside) return Jump(low, target) && Jump(high, target);
             return Jump(sljit_emit_jump(c, SLJIT_JUMP), target) && BindHere(low) && BindHere(high);
         }
-        case NOP_ROW_LOAD:
-        case NOP_ROW_STORE:
-        case NOP_ROW_UPDATE:
-        case NOP_ROW_BOOL:
-            return Row(op, d, a, pc);
-        case NOP_LIST_NUMBER_LOAD:
-        case NOP_LIST_NUMBER_STORE:
-        case NOP_LIST_BOOL_LOAD:
-        case NOP_LIST_BOOL_STORE:
-        case NOP_LIST_I64_LOAD_ADD:
-        case NOP_LIST_F64_LOAD_ADD:
-            return List(op, d, a, b, pc);
-        case NOP_MAP_STR_NUMBER_STORE: return Exit(pc);
-        case NOP_MAP_STR_NUMBER_LOAD:
-        case NOP_MAP_STR_I64_LOAD_ADD:
-        case NOP_MAP_STR_F64_LOAD_ADD:
-            return MapRead(program, op, d, a, b, pc);
-        case NOP_ARRAY_I64_GET:
-        case NOP_ARRAY_F64_GET:
-            return Array(false, op.op == NOP_ARRAY_F64_GET, a, b, d, pc);
-        case NOP_ARRAY_I64_STORE:
-        case NOP_ARRAY_F64_STORE:
-            return Array(true, false, d, a, b, pc);
-        case NOP_RETURN:
-        case NOP_RETURN_L:
-            return Exit(pc);
         case NOP_I64_ARITH:
         case NOP_F64_ARITH:
         {
@@ -485,11 +505,14 @@ class Emitter
                 return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_SW, d.kind, d.value, a.kind, a.value) == SLJIT_SUCCESS;
             if (op.Code() != OP_F64_TO_I64) return false;
         {
-            // x64는 변환 실패와 최솟값이 같은 결과다. 이때만 원래 피연산자를 VM에 넘긴다.
+            // x64는 변환 실패와 최솟값이 같은 결과다. 이때만 공통 변환기로 원래 값을 확인한다.
             sljit_emit_fop1(c, SLJIT_CONV_SW_FROM_F64, SLJIT_R0, 0, a.kind, a.value);
 #if SLJIT_CONV_NAN_FLOAT != SLJIT_CONV_RESULT_ZERO || SLJIT_CONV_MAX_FLOAT != SLJIT_CONV_RESULT_MAX_INT
             auto* regular = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_R0, 0, SLJIT_IMM, NS_INT_MIN);
-            if (!Exit(pc) || !BindHere(regular)) return false;
+            sljit_emit_fop1(c, SLJIT_MOV_F64, SLJIT_FR0, 0, a.kind, a.value);
+            const auto convert = static_cast<NS_INT (*)(double)>(&NeoFloatToInt);
+            sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS1(W, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(convert));
+            if (!BindHere(regular)) return false;
 #endif
             SelectBank(false);
             const Operand dst = optimize ? Write(d) : d;
@@ -511,7 +534,34 @@ class Emitter
                            : sljit_emit_cmp(c, test, a.kind, a.value, b.kind, b.value);
             return op.op == NOP_NUM_COMPARE ? StoreBool(yes, d) : Jump(yes, target);
         }
-        default: return false;
+        case NOP_V2:
+            if (sub != static_cast<unsigned>(VectorOp::Get)) return Invoke(op.op, pc);
+            if (op.n3 < 0 || op.n3 > 1) return false;
+            return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, d.kind, d.value,
+                a.kind, a.value + op.n3 * static_cast<sljit_sw>(sizeof(float))) == SLJIT_SUCCESS;
+        case NOP_ARRAY_I64_GET:
+        case NOP_ARRAY_F64_GET:
+            return Array(false, op.op == NOP_ARRAY_F64_GET, a, b, d, pc);
+        case NOP_ROW_LOAD:
+        case NOP_ROW_STORE:
+        case NOP_ROW_UPDATE:
+        case NOP_ROW_BOOL:
+            return Row(op, d, a, pc);
+        case NOP_LIST_NUMBER_LOAD:
+        case NOP_LIST_NUMBER_STORE:
+        case NOP_LIST_BOOL_LOAD:
+        case NOP_LIST_BOOL_STORE:
+        case NOP_LIST_I64_LOAD_ADD:
+        case NOP_LIST_F64_LOAD_ADD:
+            return List(op, d, a, b, pc);
+        case NOP_MAP_STR_NUMBER_LOAD:
+        case NOP_MAP_STR_I64_LOAD_ADD:
+        case NOP_MAP_STR_F64_LOAD_ADD:
+            return MapRead(program, op, d, a, b, pc);
+        case NOP_ARRAY_I64_STORE:
+        case NOP_ARRAY_F64_STORE:
+            return Array(true, false, d, a, b, pc);
+        default: return Invoke(op.op, pc);
         }
     }
 
@@ -521,22 +571,27 @@ public:
 
     bool canOptimize = false;
 
+    void SaveTargets(std::vector<void*>& published)
+    {
+        for (std::size_t i = 0; i < targets.size(); ++i)
+            targets[i] = reinterpret_cast<void*>(sljit_get_label_addr(labels[i]));
+        published.swap(targets);
+    }
+
     bool Build(const CNeoVMProgram& program)
     {
-        int sites = 0;
         for (int pc = start; pc < caller._endOp; ++pc)
         {
             const auto code = PairFirstRuntimeOpcode(program.code[pc]);
             if (code == NOP_MAP_STR_NUMBER_LOAD || code == NOP_MAP_STR_I64_LOAD_ADD ||
                 code == NOP_MAP_STR_F64_LOAD_ADD) ++sites;
         }
-        if (sites > 32) return false;
-        if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, W, P), (optimize ? 5 : 3) | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)), 4, sites * 2 * sizeof(sljit_sw))) return false;
-        for (int i = 0; i < sites; ++i)
-            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_SP), i * 2 * sizeof(sljit_sw), SLJIT_IMM, 0);
+        if (sites > 32) sites = 0;
+        if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, P, P), 5 | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)),
+            4, sites * 2 * sizeof(sljit_sw))) return false;
+        ClearMapCache();
         std::vector<bool> join(labels.size());
-        std::vector<int> resumes;
-        bool mixed = false, loop = false;
+        bool hasSwitch = false;
         eNOperation previous = NOP_NONE;
         for (int i = 0; i < static_cast<int>(labels.size()); ++i)
         {
@@ -545,29 +600,40 @@ public:
             const bool arithmetic = op.op == NOP_I64_ARITH || op.op == NOP_F64_ARITH;
             if (arithmetic && previous == op.op) canOptimize = true;
             previous = arithmetic && (op.argFlag & NEOS_ARG_N1_LOCAL) ? op.op : NOP_NONE;
+            if (op.op == NOP_SWITCH)
+            {
+                hasSwitch = true;
+                const auto& table = program.switchTables[static_cast<u16>(op.n1)];
+                const auto mark = [&](int delta) {
+                    const auto target = static_cast<std::int64_t>(i) + 1 + delta;
+                    if (target < 0 || static_cast<std::size_t>(target) >= join.size()) return false;
+                    join[static_cast<std::size_t>(target)] = true;
+                    return true;
+                };
+                if (!mark(table.defaultOffset)) return false;
+                for (const auto& entry : table.entries)
+                    if (!mark(entry.jumpOffset)) return false;
+            }
             if (op.op == NOP_JMP || op.op == NOP_JMP_TRUE || op.op == NOP_JMP_FALSE ||
-                op.op == NOP_JMP_FOR || op.op == NOP_JMP_NUM_COMPARE || op.op == NOP_JMP_RANGE)
+                op.op == NOP_JMP_FOR || op.op == NOP_JMP_NUM_COMPARE || op.op == NOP_JMP_RANGE ||
+                op.op == NOP_JMP_COMPARE || op.op == NOP_JMP_FOREACH)
             {
                 const int target = i + 1 + op.n1;
                 if (target < 0 || target >= static_cast<int>(labels.size())) return false;
                 join[target] = true;
-                loop |= target <= i;
-            }
-            // VM이 소유권과 호출 창을 정리한 직후의 위치만 재진입점으로 허용한다.
-            if (op.op == NOP_CALL || op.op == NOP_CALL_L || op.op == NOP_ARRAY_NEW ||
-                op.op == NOP_APICALL || op.op == NOP_NATIVECALL || op.op == NOP_CLT_READ ||
-                (op.op == NOP_V2 && (op.argFlag & NEOS_OP_SUB_MASK) != static_cast<unsigned>(VectorOp::Get)) ||
-                (op.op == NOP_MAP_STR_NUMBER_STORE && sites && program.code[start+i+1].op != NOP_MAP_STR_NUMBER_STORE))
-            {
-                mixed = true;
-                const int resume = start + i + 1;
-                resumes.push_back(resume);
-                join[i + 1] = true;
             }
         }
-        if (mixed && !loop) return false;
-        auto* initial = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_S2, 0, SLJIT_IMM, start);
-        if (!Dispatch(resumes, 0, static_cast<int>(resumes.size())) || !BindHere(initial)) return false;
+        // 생성 코드가 표의 주소를 사용하므로 크기는 여기에서 확정하고 발행할 때 소유권만 옮긴다.
+        if (!optimize || hasSwitch) targets.resize(labels.size());
+        // 중간 위치는 항상 기준 코드에서만 재개한다. 승격된 코드의 레지스터 상태는 복원하지 않는다.
+        if (!optimize)
+        {
+            auto* initial = sljit_emit_cmp(c, SLJIT_EQUAL, SLJIT_S2, 0, SLJIT_IMM, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S2, 0);
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_S2, 0, SLJIT_IMM, 0);
+            sljit_emit_ijump(c, SLJIT_JUMP, SLJIT_R0, 0);
+            if (!BindHere(initial)) return false;
+        }
         for (std::size_t i = 0; i < labels.size(); ++i)
         {
             const int pc = start + static_cast<int>(i);
@@ -575,6 +641,7 @@ public:
             labels[i] = sljit_emit_label(c);
             if (!labels[i] || !Instruction(program, program.code[pc], pc)) return false;
         }
+        if (!Exit(CompileFailed)) return false;
         for (const auto& edge : jumps) sljit_set_label(edge.first, labels[edge.second]);
         return sljit_get_compiler_error(c) == SLJIT_SUCCESS;
     }
@@ -585,42 +652,51 @@ public:
 class C1State
 {
     std::mutex lock;
-    CodeCache cache{8u * 1024 * 1024};
-    // 실행을 요청한 프로그램만 함수별 진입점 하나를 할당한다. nullptr는 아직 검사하지 않은 함수다.
+    friend struct JitVM;
+    CodeCache cache{32u * 1024 * 1024};
+    // 진입점과 재개 표는 프로그램이 소유한다. nullptr는 아직 검사하지 않은 함수다.
     static constexpr unsigned threshold = 16;
     struct Tier
     {
         std::atomic<Entry> entry{nullptr};
         std::atomic<unsigned> warmup{0};
+        Entry base = nullptr;
+        std::vector<void*> targets;
+        std::vector<void*> optimizedTargets;
     };
     std::unique_ptr<Tier[]> entries;
-    std::atomic<std::uint64_t> nativeCalls{0};
-    static sljit_sw Unsupported(void*, void*, sljit_sw, sljit_sw*) { return -1; }
+    static sljit_sw Unsupported(void*, void*, void*, JitVM*) { return CompileFailed; }
     JitStats stats;
 
     bool Compile(const CNeoVMProgram& program, int id, bool hot)
     {
         const SFunctionTable& fun = program.functions[id];
         const int count = fun._endOp - fun._entryOp;
-        if (count <= 1 || count > 4096 || !fun._captures.empty() ||
-            (fun.resultPolicy != StoragePolicy::Payload && fun.resultPolicy != StoragePolicy::List &&
-             !(fun.resultPolicy == StoragePolicy::Boxed && fun._resultType == VAR_NONE))) return false;
-        const auto last = program.code[fun._endOp - 1].op;
-        if (last != NOP_RETURN && last != NOP_RETURN_L) return false;
+        if (count <= 0) return false;
         std::unique_ptr<sljit_compiler, decltype(&sljit_free_compiler)> compiler(
             sljit_create_compiler(nullptr), sljit_free_compiler);
         if (!compiler) return false;
         Emitter emitter(compiler.get(), fun, hot);
         if (!emitter.Build(program)) return false;
         if (!hot && !emitter.canOptimize) entries[id].warmup.store(threshold, std::memory_order_relaxed);
-        if (!cache.Begin(static_cast<std::size_t>(count) * 64)) return false;
+        // SLJIT의 최대 길이는 x64에서는 바이트, ARM64에서는 32비트 명령 수다.
+        std::size_t bytes = compiler->size;
+#if defined(SLJIT_CONFIG_ARM_64) && SLJIT_CONFIG_ARM_64
+        bytes *= sizeof(std::uint32_t);
+#endif
+        if (!cache.Begin(bytes)) return false;
         if (!cache.Emit(Key(id, hot), compiler.get()) || !cache.Publish())
         {
             cache.Discard();
             return false;
         }
+        emitter.SaveTargets(hot ? entries[id].optimizedTargets : entries[id].targets);
         if (hot) ++stats.optimizedFunctions;
-        else ++stats.compiledFunctions;
+        else
+        {
+            entries[id].base = reinterpret_cast<Entry>(cache.Find(id));
+            ++stats.compiledFunctions;
+        }
         stats.codeBytes = cache.MappedBytes();
         return true;
     }
@@ -637,7 +713,6 @@ public:
     {
         auto& tier = entries[id];
         Entry entry = tier.entry.load(std::memory_order_acquire);
-        if (!initial && !entry) return nullptr;
         if (!entry)
         {
             std::lock_guard<std::mutex> guard(lock);
@@ -660,7 +735,6 @@ public:
                 tier.entry.store(entry, std::memory_order_release);
             }
         }
-        if (initial) nativeCalls.fetch_add(1, std::memory_order_relaxed);
         return entry;
     }
 
@@ -674,34 +748,67 @@ public:
     JitStats Stats()
     {
         std::lock_guard<std::mutex> guard(lock);
-        stats.nativeCalls = nativeCalls.load(std::memory_order_relaxed);
         return stats;
     }
 };
 
 void Destroy(C1State* state) { delete state; }
 
-int Execute(NeoScript::CNeoVMProgram& program, int id, int pc, NeoScript::VarInfo* frame, NeoScript::VarInfo* globals)
+JitVM::JitVM(NeoScript::CNeoVMWorker& vm, NeoScript::CNeoVMProgram& image)
+    : worker(&vm), program(&image), state(image.jitState.load(std::memory_order_acquire))
 {
-    Entry entry;
-    C1State* state;
+    if (state) return;
     try
     {
-        state = program.jitState.load(std::memory_order_acquire);
-        if (!state)
-        {
-            std::unique_ptr<C1State> created(new C1State(program.functions.size()));
-            if (program.jitState.compare_exchange_strong(state, created.get())) state = created.release();
-        }
-        entry = state->Lookup(program, id, pc == program.functions[id]._entryOp);
+        std::unique_ptr<C1State> created(new C1State(image.functions.size()));
+        if (image.jitState.compare_exchange_strong(state, created.get())) state = created.release();
     }
-    catch (const std::bad_alloc&) { return -1; }
-    // 실행 중에는 잠금을 보유하지 않는다. 워커가 보유한 프로그램이 코드 수명을 보장한다.
-    if (!entry) return -1;
-    sljit_sw loopTests = 0;
-    const int next = static_cast<int>(entry(frame, globals, pc, &loopTests));
-    if (loopTests >= 1024) state->ObserveLoop(id);
-    return next;
+    catch (const std::bad_alloc&) {}
+}
+
+JitVM::~JitVM()
+{
+    if (!state) return;
+    std::lock_guard<std::mutex> guard(state->lock);
+    state->stats.nativeCalls += calls;
+    state->stats.directCalls += direct;
+    state->stats.resumedEntries += resumes;
+    state->stats.guardFailures += guardFailed;
+    state->stats.compileFailures += compileFailed;
+}
+
+std::intptr_t JitVM::Target(int id)
+{
+    Entry entry;
+    try { entry = state->Lookup(*program, id, true); }
+    catch (const std::bad_alloc&) { return 0; }
+    if (!entry) return 0;
+    ++calls;
+    ++direct;
+    return reinterpret_cast<std::intptr_t>(entry);
+}
+
+void JitVM::ObserveLoop(int id) { state->ObserveLoop(id); }
+
+int JitVM::Enter(int id, int pc)
+{
+    if (!state || id < 0 || static_cast<size_t>(id) >= program->functions.size()) return CompileFailed;
+    const auto& fun = program->functions[id];
+    if (pc < fun._entryOp || pc >= fun._endOp) return CompileFailed;
+    Entry entry;
+    try { entry = state->Lookup(*program, id, pc == fun._entryOp); }
+    catch (const std::bad_alloc&) { return CompileFailed; }
+    if (!entry) return CompileFailed;
+    void* resume = nullptr;
+    if (pc == fun._entryOp) ++calls;
+    else
+    {
+        auto& tier = state->entries[id];
+        entry = tier.base;
+        resume = tier.targets[pc - fun._entryOp];
+        ++resumes;
+    }
+    return static_cast<int>(entry(frame, globals, resume, this));
 }
 
 JitStats ReadStats(const NeoScript::CNeoVMProgram& program)

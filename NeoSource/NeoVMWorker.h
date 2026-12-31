@@ -20,6 +20,7 @@
 
 
 namespace NeoCoreBackend { class JobFactory; }
+namespace NeoCore { namespace Jit { struct JitVM; } }
 
 namespace NeoScript
 {
@@ -485,6 +486,12 @@ private:
 	bool	RunInternal(int iBreakingCallStack, bool timeLimited = false, bool profileEnabled = false);
 	// 드문 명령의 처리. RunInternal의 switch에 없는 명령이 온다. 실행을 멈춰야 하면 true를 돌려준다.
 	bool	ExecuteColdOp(const SVMOperation& OP);
+#ifdef NEOCORE_ENABLE_C1
+    template<int Code> bool ExecuteService(const SVMOperation& op);
+    friend struct NeoCore::Jit::JitVM;
+    template<int Code> static std::intptr_t CompiledService(NeoCore::Jit::JitVM* context,
+        std::intptr_t pc, std::intptr_t loops);
+#endif
 
 	bool	StopCoroutine(bool doDead = true);
 	void	DeadCoroutine(CoroutineInfo* pCI);
@@ -577,7 +584,6 @@ public:
 	void RequestTimeoutCheck() {
 		if (m_iTimeout >= 0) m_op_process = 0;
 	}
-	bool jitEnabled = false;
 	virtual void SetInstructionBudget(uint64_t budget, bool restrictNested = true) override {
 		m_instructionBudget = budget;
 		m_budgetRestrictsNested = restrictNested;
@@ -760,6 +766,7 @@ public:
 	// 파괴 재진입 방지와 순환 후보 intrusive FIFO 링크. 전역/실행 컨텍스트가
 	// 컨테이너를 들 수 있으므로 worker는 보수적으로 후보 가능으로 초기화한다.
 	CycleState<CNeoVMWorker> _cycleState;
+	bool jitEnabled = false;
 
 };
 

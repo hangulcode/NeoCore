@@ -713,7 +713,7 @@ struct JitScope
     bool& current;
     const bool previous;
     JitScope(INeoVMWorker* worker, bool enabled)
-        : current(static_cast<CNeoVMWorker*>(worker)->jitEnabled), previous(current) { current = enabled; }
+        : current(static_cast<CNeoVMWorker*>(worker)->jitEnabled), previous(current) { current = enabled || previous; }
     ~JitScope() { current = previous; }
 };
 

@@ -120,6 +120,8 @@
     <ClCompile Include="..\NeoSource\NeoVMSet.cpp" />
     <ClCompile Include="..\NeoSource\NeoVMWorker.cpp" />
     <ClCompile Include="..\NeoSource\Jit\NeoC1.cpp" Condition="'$(Platform)'=='x64'" />
+    <ClCompile Include="..\NeoSource\Jit\NeoJitVM.cpp" Condition="'$(Platform)'=='x64'" />
+    <None Include="..\NeoSource\Jit\NeoJitServices.inl" />
     <ClCompile Include="..\NeoSource\Jit\NeoJitCodeCache.cpp" Condition="'$(Platform)'=='x64'" />
     <ClCompile Include="..\NeoSource\Jit\NeoSljit.c" Condition="'$(Platform)'=='x64'">
       <LanguageStandard_C>stdc11</LanguageStandard_C>

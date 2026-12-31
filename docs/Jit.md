@@ -1,15 +1,29 @@
 # Optional tiered compilation
 
-C1 uses [SLJIT](../ThirdParty/sljit/README.md) to compile eligible functions
-on first entry. The bytecode and program image format stay unchanged. CMake
+C1 uses [SLJIT](../ThirdParty/sljit/README.md) to compile whole functions, including
+the global initializer, on first entry. The bytecode and program image format stay unchanged. CMake
 includes C1 by default on Windows x64, Linux x86-64 and Android arm64-v8a.
 Use `-DNEOCORE_ENABLE_C1=OFF` to omit it. The native Windows x64 project
 includes C1. Rebuild C++ hosts against the updated headers and library.
 
 Execution defaults to off. The console accepts the option before or after a
-command. Use `--stats` with a file or sample to see the number of functions
-compiled, initial native entries, mapped bytes and optimized functions. A native entry can return control
-to the VM for an arithmetic error.
+command. Use `--stats` with a file or sample to check which paths executed.
+
+| Counter | Meaning |
+| --- | --- |
+| `compiled` | Functions with published baseline code, including global code |
+| `native_calls` | Entries at the start of a compiled function, including direct calls |
+| `direct_calls` | Compiled entries called directly by another native frame |
+| `resumed` | Entries at an intermediate bytecode position in baseline code |
+| `guard_failures` | Failed native checks reported by JIT runtime handlers |
+| `compile_failures` | Executions aborted because a native entry could not be created |
+| `optimized` | Functions with a published optimized version |
+| `code_bytes` | Executable pages mapped for both tiers |
+
+Inlined calls and runtime helper calls do not count as new native entries.
+Instances share program counters. The JIT VM adds the execution counts
+when leaving compiled execution. Rejected options never enter generated code.
+Rebuild C++ users of `JitStats` after updating the library.
 
 ```sh
 neocore --jit off --file example.nc
@@ -30,48 +44,49 @@ if (result.suspended())
 auto stats = program->GetJitStats();
 ```
 
-- The fast VM can enter compiled code in eligible scalar, void and list-returning
-  functions. The VM handles the actual return, including ownership transfer,
-  discarded results and frame cleanup. A native entry can execute only part of
-  a function.
-  C1 covers scalar moves, integer and floating-point arithmetic, conversions,
-  comparisons, branches, loops and checked 64-bit int/float array loads and stores.
-  Direct numeric lists support checked loads, stores and accumulating loads.
-  Boolean lists and numeric and boolean fields in lists of records support
-  checked reads and writes. Numeric fields also support addition and subtraction
-  updates. Field offsets use the loader's physical layout. The emitter checks
-  the outer index, row and field before each access and retains no row pointer.
-  Integer range branches and Vector2 component reads can stay native.
-  Float-to-integer conversion uses the backend conversion instruction. On x64,
-  the ambiguous minimum-integer result goes back to the VM before writing the
-  destination so that overflow and NaN retain the language semantics.
-  Native code checks for a non-null, directly indexed list and an unsigned in-range
-  index before reading the bucket. Allocation, resizing, records and invalid
-  accesses retain VM handling. Float range branches retain unordered semantics.
-  On null or out-of-range access the VM executes the original failing instruction.
-  In loops with direct script calls or array creation, the VM keeps ownership of
-  call frames and allocation. Native code can resume after those operations,
-  collection reads, vector operations and completed built-in calls at compiler-
-  registered bytecode positions. A balanced dispatch tree selects the position
-  when there are many possible continuations.
-  A direct local-result call in a loop can instead inline a one-argument integer
-  leaf that adds, subtracts or multiplies by a constant and returns immediately.
-  Calls requiring a prepared argument plan keep the VM transition. Each dispatch
-  run remembers the most recent unsupported function to skip repeated lookups
-  during recursion. For a direct self-call in the fast VM with JIT enabled,
-  a verified one-argument integer base case of the form
-  `if (n < constant) return n;` can return the argument without pushing a frame.
-  Other recursive paths keep their VM stack checks and normal frame handling.
-- Numeric map reads with literal string keys can cache a resolved value address
-  per lookup site in a native invocation. The map identity must match. Cache
-  space is bounded to 32 sites per function. Missing or non-interned keys use
-  the interpreter. Map writes and external calls leave the native invocation,
-  discarding the cache before changes to map storage. A subsequent native entry
-  starts with empty slots. No map pointers are retained in shared code.
-- The VM can read the stored Unicode character count for a non-null string
-  with the built-in zero-argument `len()` method, including when JIT is disabled.
-  String allocation, concatenation and null errors still use the VM.
-  The VM handles returns and error reporting.
+## Execution and limits
+
+The worker selects one execution engine at the start of a run, call or
+resume. The default interpreter has no JIT probes in its instruction loop.
+With JIT on, a separate JIT VM shares the program, globals, value stack and
+runtime services, so switching modes between calls does not duplicate script
+state. Synchronous nested calls inherit an active JIT selection.
+The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
+
+- Debugging and debug images, profiling, timeouts, instruction budgets and
+  cancellable job execution require JIT off. The CLI rejects `--jit on` with
+  `--debug`, `--debug-smoke`, `--dap` or `--profile`. Use `--jit off` for
+  these features. A build without JIT rejects an explicit request to use it.
+
+- With JIT enabled, unrestricted execution starts in compiled code. The emitter
+  translates every instruction in a function. Arithmetic, moves of scalar
+  payloads, numeric branches, loops and common checked collection accesses
+  use native instructions. Strings, closures, object ownership, call plans,
+  built-ins and other complex operations call a runtime handler selected at
+  compile time. These handlers share the interpreter's value and cleanup rules.
+  After a `switch` lookup, generated code checks the destination and jumps
+  to the corresponding label in the current tier. Both tiers flush pending
+  writes at branch targets.
+- Direct script calls establish a VM frame and call the callee's current
+  native entry. Return handlers transfer results and restore the caller,
+  including the frame address after stack growth. A small integer leaf or
+  the argument-returning base case of direct recursion can be inlined.
+  At 32 nested native calls the worker unwinds the native chain and starts a
+  new one at the callee. The VM stack and its existing limits still apply.
+- Continuations use the worker's saved function and instruction position.
+  Each baseline instruction has a native address. Transfers such as a
+  coroutine switch, a function-value call, or a resumed sleep can enter that
+  code directly. A continuation always uses the baseline version because
+  optimized registers can be live at intermediate positions. A suspended
+  script can also resume with JIT off.
+- C++ exceptions are caught at runtime boundaries and rethrown after the
+  generated frames return. Arithmetic and bounds guards identify the exact
+  failing instruction before writing the destination. The JIT VM calls its
+  typed failure handler and uses common runtime error and cleanup services.
+- Numeric map reads with literal string keys can cache a resolved value
+  address for up to 32 lookup sites per invocation. The map identity must
+  match. A call or write invalidates these addresses. Functions with more
+  sites use ordinary runtime lookups. Shared code holds no map pointers.
 - The second tier targets adjacent integer or 64-bit floating-point operations. After 16 initial native
   entries, one thread attempts recompilation for eligible functions. A baseline
   native segment that executes at least 1,024 backward branch tests also makes
@@ -84,19 +99,17 @@ auto stats = program->GetJitStats();
   dirty slots back before joins, guards, calls and exits. If publication fails,
   the first version remains usable. This is a limited optimization tier, without
   global register allocation or speculative inlining.
-  The optimized count records publications, not executions. Resuming after a VM
-  operation does not increase the initial entry count.
-- Unsupported instructions, closures, nested native reentry, debug information,
-  profiling and constrained runs stay in the interpreter. An interrupted
-  function resumes in the interpreter. A later eligible call can use C1.
-- Instances of one compiled program share its code and cumulative counters.
-  Turning C1 off bypasses the cache. The program releases the cache on destruction.
-  The first request allocates an entry pointer and warmup counter per function. Mapped code is
-  limited to 8 MiB per program and compilation to 4096 instructions per function.
-  Cache exhaustion or a failed executable mapping leaves the function interpreted.
+- The first request creates a table of function entries and warmup counters.
+  Only compiled functions get continuation tables. Optimized functions with
+  a `switch` keep their own jump targets. The code cache maps up
+  to 32 MiB per program on demand. Published pages are executable and
+  read-only. If a baseline entry cannot be compiled or mapped, the call fails.
+  Cache exhaustion can occur during a run, after earlier instructions have
+  taken effect. Failure to optimize leaves the native baseline usable.
+  Disabling JIT bypasses the cache. Destroying the program releases it.
 - `neocore_jit_smoke` checks code emission and execution. `neocore_jit_c1`
   compares the two execution modes, checks actual native entries and exercises
-  fallback, errors and suspension. Both tests require permission to run local code.
+  unsupported options, errors and suspension. Both tests require permission to run local code.
 
 ## Windows x64 and Linux x86-64
 
@@ -163,8 +176,8 @@ neocore --file Samples/bench/bench_chunk.nc --stats --jit on
 This synthetic workload fills and reads 32,768 integer cells. It excludes array
 allocation and initial compilation. Each process warms up with 20 calls and reports
 the best of five batches of 100 calls in microseconds. The batch checksum must be
-417792000. With an available JIT and sufficient cache, expect one compiled function,
-520 initial native entries and one optimized function. Use alternating processes
+417792000. With an available JIT and sufficient cache, expect the global initializer and the chunk function to compile, with 520
+calls to the chunk function and one optimized function. Use alternating processes
 as described in [Benchmarking](Benchmarking.md). This is not a terrain generator
 or a measurement of first-frame latency.
 

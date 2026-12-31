@@ -83,6 +83,10 @@ struct JitStats
     bool available = false;
     std::uint64_t compiledFunctions = 0;
     std::uint64_t nativeCalls = 0;
+    std::uint64_t directCalls = 0;
+    std::uint64_t resumedEntries = 0;
+    std::uint64_t guardFailures = 0;
+    std::uint64_t compileFailures = 0;
     std::size_t codeBytes = 0;
     std::uint64_t optimizedFunctions = 0;
 };
@@ -95,7 +99,7 @@ struct ExecutionLimits
     std::int32_t timeoutMs = -1;
     // 0은 호스트 명령 수 제한 없음. Resume은 이전 값을 이어받지 않고 새 예산을 받는다.
     std::uint32_t instructionBudget = 0;
-    // 이번 실행에만 적용한다. 지원하지 않는 함수와 제한 실행은 인터프리터가 처리한다.
+    // 이번 실행에만 적용한다. JIT는 디버그·프로파일·실행 제한 및 컴파일 실패 시 오류를 반환한다.
     bool enableJit = false;
 };
 }

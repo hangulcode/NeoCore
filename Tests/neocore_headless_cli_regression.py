@@ -40,9 +40,14 @@ def check_jit(root):
         require(result.returncode == 2 and "does not include C1" in result.stderr, "JIT unavailable")
         return
     require(result.returncode == 0 and "42" in result.stdout.splitlines()
-            and "JIT on compiled=1 native_calls=1 " in result.stdout, "JIT enabled: " + result.stdout + result.stderr)
+            and "JIT on compiled=2 native_calls=2 " in result.stdout
+            and "direct_calls=1 resumed=0 guard_failures=0 compile_failures=0" in result.stdout, "JIT enabled: " + result.stdout + result.stderr)
     result = run("--jit", "on", "--debug", "--stats", "--file", script)
-    require(result.returncode == 0 and "JIT on compiled=0 native_calls=0 " in result.stdout, "JIT debug fallback")
+    require(result.returncode == 2 and "does not support debugging" in result.stderr
+            and "42" not in result.stdout.splitlines(), "JIT debug rejected")
+    for command in ("--debug-smoke", "--dap", "--profile"):
+        result = run("--jit", "on", command)
+        require(result.returncode == 2 and "--jit on does not support" in result.stderr, "strict JIT " + command)
 
 
 def check_unity_schema(root, bridge):
