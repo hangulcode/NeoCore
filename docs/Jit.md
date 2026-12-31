@@ -33,19 +33,31 @@ auto stats = program->GetJitStats();
 - The fast VM can enter compiled code at the start of eligible numeric functions.
   C1 covers scalar moves, integer and floating-point arithmetic, conversions,
   comparisons, branches, loops and checked 64-bit int/float array loads and stores.
+  Direct numeric lists support checked loads, stores and accumulating loads.
+  Native code checks for a non-null, direct sequence and an unsigned in-range
+  index before reading the bucket. Allocation, resizing, records and invalid
+  accesses retain VM handling. Float range branches retain unordered semantics.
   On null or out-of-range access the VM executes the original failing instruction.
   In loops with direct script calls or array creation, the VM keeps ownership of
   call frames and allocation. Native code can resume after those operations.
-  These transitions are not inlining and can cost more than short calculations.
+  A direct local-result call in a loop can instead inline a one-argument integer
+  leaf that adds, subtracts or multiplies by a constant and returns immediately.
+  Calls requiring a prepared argument plan keep the VM transition. Each dispatch
+  run remembers the most recent unsupported function to skip repeated lookups
+  during recursion. This does not compile recursive functions.
   The VM handles returns and error reporting.
 - The second tier targets adjacent integer or 64-bit floating-point operations. After 16 initial native
-  entries, one thread attempts recompilation for eligible functions. Within a basic block the emitter
+  entries, one thread attempts recompilation for eligible functions. A baseline
+  native segment that executes at least 1,024 backward branch tests also makes
+  the next function entry eligible. The counter is local to each native segment.
+  There is no tier change in the middle of an active loop. Both thresholds are
+  provisional. Within a basic block the emitter
   caches up to two integer results or eight floating-point results in registers.
   Checked float array reads can feed arithmetic directly. Switching between the
   two register banks writes back pending values to preserve reused stack slots. The emitter writes
   dirty slots back before joins, guards, calls and exits. If publication fails,
   the first version remains usable. This is a limited optimization tier, without
-  global register allocation or speculative inlining. The threshold is provisional.
+  global register allocation or speculative inlining.
   The optimized count records publications, not executions. Resuming after a VM
   operation does not increase the initial entry count.
 - Unsupported instructions, closures, nested native reentry, debug information,

@@ -70,6 +70,30 @@ export int ReadCell(int n) { return cells[n]; }
 export int WriteCell(int n) { cells[n]=234; return n; }
 int Twice(int n) { return n*2; }
 export int Calls(int n) { int s=0; for(int i in 0,n) s+=Twice(i); return s; }
+int PlusThree(int n) { return n*2+3; }
+export int Nested(int n) { int s=0; for(int i in 0,n) s+=PlusThree(i); return s; }
+export int Recursive(int n) { if(n<2) return n; return Recursive(n-1)+Recursive(n-2); }
+export int ListSum(int n) {
+    list<int> a=[]; a.resize(n);
+    for(int i in 0,n) a[i]=i*3+1;
+    int sum=0;
+    for(int i in 0,n) sum+=a[i];
+    return sum;
+}
+export float ListMotion(int n, float v) {
+    list<float> a=[]; a.resize(n);
+    float total=0.0;
+    for(int i in 0,n) {
+        a[i]=v*0.25+1.0;
+        float x=a[i];
+        if(x<0.0 || x>64.0) a[i]=-x;
+        total+=a[i];
+    }
+    return total;
+}
+list<int> items=[10,20,30];
+export int ReadList(int n) { return items[n]; }
+export int WriteList(int n) { items[n]=42; return items[n]; }
 int initial = Sum(11);
 )nc";
 
@@ -142,14 +166,26 @@ void Run()
             Compare(*program, name, {f(a), f(0.0)});
     }
     const auto cold = program->GetJitStats();
-    for (int n = 0; n < 20; ++n) Compare(*program, "Fill", {i(32768)});
+    Compare(*program, "Fill", {i(32768)});
+    Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions, "first invocation remains baseline");
+    Compare(*program, "Fill", {i(32768)});
     Check(program->GetJitStats().optimizedFunctions == cold.optimizedFunctions + 1, "hot promotion");
+    for (int n = 2; n < 20; ++n) Compare(*program, "Fill", {i(32768)});
     Check(program->Call("Fill", {i(32768)}, on).value.asInt() == 4177920, "chunk checksum");
     Compare(*program, "Heights", {i(7)});
     Compare(*program, "Local", {i(31)});
     const auto calls = program->GetJitStats().nativeCalls;
     Check(program->Call("Calls", {i(20)}, on).value.asInt() == 380, "call loop");
-    Check(program->GetJitStats().nativeCalls == calls + 21, "caller and callees");
+    Check(program->GetJitStats().nativeCalls == calls + 1, "inline one arithmetic operation");
+    Check(program->Call("Nested", {i(20)}, on).value.asInt() == 440, "non-inline loop");
+    Check(program->GetJitStats().nativeCalls == calls + 22, "caller and callees");
+    Check(program->Call("Recursive", {i(15)}, on).value.asInt() == 610, "recursive fallback");
+    Compare(*program, "ReadList", {i(2)});
+    Compare(*program, "WriteList", {i(0)});
+    for (int size : {0, 1, 4, 5, 4096, 128})
+        Compare(*program, "ListSum", {i(size)});
+    for (double v : {-inf, -8.0, -4.0, 252.0, 256.0, inf, std::numeric_limits<double>::quiet_NaN()})
+        Compare(*program, "ListMotion", {i(2048), f(v)});
     const auto beforeReal = program->GetJitStats().optimizedFunctions;
     for (int n = 0; n < 20; ++n)
     {
@@ -192,7 +228,7 @@ void Run()
             Check(program->GetJitStats().nativeCalls == before.nativeCalls + 1, "error guard");
         }
     }
-    for (const char* name : {"ReadCell", "WriteCell"})
+    for (const char* name : {"ReadCell", "WriteCell", "ReadList", "WriteList"})
         for (int index : {-1, 32768})
         {
             auto ref = program->CreateInstance(err);

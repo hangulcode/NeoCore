@@ -2636,13 +2636,16 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 	m_op_process = m_iCheckOpCount;
 #ifdef NEOCORE_ENABLE_C1
     // 함수 시작과 호출 반환, 배열 할당 직후에만 진입한다.
-    const auto tryC1 = [this](bool resume) {
-        if (jitEnabled && _functionIndex > 0 && m_pFunction && !IsErrorTrap() &&
+    // 재귀 호출에서 같은 미지원 함수를 매번 조회하지 않는다. 실행 구간마다 초기화한다.
+    int skippedJit = -1;
+    const auto tryC1 = [this, &skippedJit](bool resume) {
+        if (jitEnabled && _functionIndex != skippedJit && _functionIndex > 0 && m_pFunction && !IsErrorTrap() &&
             (resume || CurrentOpIndex() == m_pFunction->_entryOp) && !_pProgram->IsDebugInfo() &&
             !m_pActiveClosure && !m_iNativeScriptCallDepth)
         {
             const int pc = NeoCore::Jit::Execute(*_pProgram, _functionIndex, CurrentOpIndex(), m_pVarStack_Pointer, m_pVarGlobal_Pointer);
             if (pc >= 0) SetOpIndex(pc);
+            else if (!resume) skippedJit = _functionIndex;
         }
     };
     if (MODE == RunMode::Fast) tryC1(false);
