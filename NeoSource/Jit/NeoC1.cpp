@@ -86,8 +86,26 @@ class Emitter
         return {Register(live++), 0};
     }
 
+    // 인라인 분기와 반환은 바깥 함수의 재개 주소표에 노출하지 않는다.
+    struct InlineSite
+    {
+        int pc;
+        int entry;
+        int count;
+        int used = 0;
+        std::pair<sljit_jump*, int> edges[SVMOperation::MaxInlineBody];
+    };
+    InlineSite* site = nullptr;
+
     bool Jump(sljit_jump* jump, int target)
     {
+        if (site)
+        {
+            const int index = target - site->entry;
+            if (!jump || index < 0 || index > site->count || site->used >= site->count) return false;
+            site->edges[site->used++] = std::make_pair(jump, index);
+            return true;
+        }
         const int index = target - start;
         if (!jump || index < 0 || static_cast<std::size_t>(index) >= labels.size()) return false;
         jumps.emplace_back(jump, index);
@@ -104,6 +122,8 @@ class Emitter
 
     bool Exit(int pc)
     {
+        if (site)
+            sljit_emit_op1(c, SLJIT_MOV, SLJIT_MEM1(SLJIT_S3), offsetof(JitVM, inlineCall), SLJIT_IMM, site->pc);
         return sljit_emit_return(c, SLJIT_MOV, SLJIT_IMM, pc) == SLJIT_SUCCESS;
     }
 
@@ -118,6 +138,8 @@ class Emitter
     // S0은 현재 프레임, S1은 전역, S2는 반복 횟수, S3은 워커별 실행 상태다.
     bool Invoke(unsigned code, int pc, int target = -1)
     {
+        // 간접 목록 읽기만 원래 프레임에서 처리할 수 있다.
+        if (site) return (code == NOP_LIST_NUMBER_LOAD || code == NOP_LIST_BOOL_LOAD) && Exit(pc);
         const auto service = JitVM::ServiceFor(code);
         if (!service) return false;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S3, 0);
@@ -225,7 +247,7 @@ class Emitter
         return sljit_emit_fop2(c, code, dst.kind, dst.value, a.kind, a.value, b.kind, b.value) == SLJIT_SUCCESS;
     }
 
-    bool Array(bool store, bool real, Operand receiver, Operand index, Operand value, int pc)
+    bool Array(eNOperation code, Operand receiver, Operand index, Operand value, int pc)
     {
         // 실제 헤더에서 오프셋을 구한다. null과 음수까지 포함한 범위 오류는 원래 명령이 보고한다.
         ArrayInfo layout{};
@@ -240,8 +262,18 @@ class Emitter
         auto* inside = sljit_emit_cmp(c, SLJIT_LESS, SLJIT_R1, 0, SLJIT_R2, 0);
         if (!Exit(pc) || !BindHere(inside)) return false;
         sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_MEM1(SLJIT_R0), data);
+        if (code == NOP_ARRAY_BOOL_GET)
+        {
+            // 한 바이트에 여덟 개의 논리값이 들어 있다.
+            sljit_emit_op2(c, SLJIT_LSHR, SLJIT_R2, 0, SLJIT_R1, 0, SLJIT_IMM, 3);
+            sljit_emit_op1(c, SLJIT_MOV_U8, SLJIT_R0, 0, SLJIT_MEM2(SLJIT_R0, SLJIT_R2), 0);
+            sljit_emit_op2(c, SLJIT_AND, SLJIT_R1, 0, SLJIT_R1, 0, SLJIT_IMM, 7);
+            sljit_emit_op2(c, SLJIT_LSHR, SLJIT_R0, 0, SLJIT_R0, 0, SLJIT_R1, 0);
+            return sljit_emit_op2(c, SLJIT_AND, value.kind, value.value, SLJIT_R0, 0, SLJIT_IMM, 1) == SLJIT_SUCCESS;
+        }
         const int element = SLJIT_MEM2(SLJIT_R0, SLJIT_R1);
-        if (!store && real && optimize)
+        const bool store = code == NOP_ARRAY_I64_STORE || code == NOP_ARRAY_F64_STORE;
+        if (code == NOP_ARRAY_F64_GET && optimize)
         {
             SelectBank(true);
             Operand dst = Write(value);
@@ -358,16 +390,72 @@ class Emitter
         return BindHere(done);
     }
 
-    // 호출 창에 놓인 인자 하나와 상수만 읽고 계산 결과를 바로 반환하는 경우다.
-    bool InlineArithmetic(const CNeoVMProgram& program, const SVMOperation& call, int pc)
+    // 이미 사용한 깊이까지는 비교만 한다. 새로 도달한 깊이에서만 스택을 늘리고 S0을 갱신한다.
+    bool ReserveInline(int pc, int slots)
     {
-        if (!caller._calls.empty() || call.op != NOP_CALL_L || call.n23 <= 0 ||
+        auto* ready = sljit_emit_cmp(c, SLJIT_GREATER_EQUAL, SLJIT_MEM1(SLJIT_S3),
+            offsetof(JitVM, reserved), SLJIT_IMM, slots);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R0, 0, SLJIT_S3, 0);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R1, 0, SLJIT_IMM, pc);
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_R2, 0, SLJIT_IMM, slots);
+        sljit_emit_icall(c, SLJIT_CALL, SLJIT_ARGS3(P, P, W, W), SLJIT_IMM, SLJIT_FUNC_ADDR(JitVM::ReserveInline));
+        sljit_emit_op1(c, SLJIT_MOV, SLJIT_S0, 0, SLJIT_R0, 0);
+        auto* ok = sljit_emit_cmp(c, SLJIT_NOT_EQUAL, SLJIT_S0, 0, SLJIT_IMM, 0);
+        return Exit(Redispatch) && BindHere(ok) && BindHere(ready);
+    }
+
+    // 로더가 검증하고 호출 창으로 재배치한 본문이다. 분기는 모두 앞으로만 진행한다.
+    bool InlineLeaf(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun)
+    {
+        InlineSite leaf;
+        leaf.pc = pc;
+        leaf.entry = fun._entryOp;
+        leaf.count = fun._endOp - fun._entryOp;
+        if (site || leaf.count <= 0 || leaf.count > SVMOperation::MaxInlineBody ||
+            !ReserveInline(pc, fun._stackSlotCount)) return false;
+        const auto* body = program.inlineCode.data() + caller.inlineBase + call.InlineOffset() - 1;
+        const Operand dst = Slot(call.n1, true);
+        site = &leaf;
+        for (int i = 0; i <= leaf.count; ++i)
+        {
+            for (int j = 0; j < leaf.used; ++j)
+            {
+                if (leaf.edges[j].second != i) continue;
+                Flush();
+                if (!BindHere(leaf.edges[j].first)) return false;
+            }
+            if (i == leaf.count) break;
+            if (body[i].op != NOP_RETURN_L)
+            {
+                if (!Instruction(program, body[i], leaf.entry + i)) return false;
+                continue;
+            }
+            // 반환값 이외의 임시 슬롯은 더 이상 관측되지 않는다.
+            const Operand src = Read(Slot(body[i].n1, true));
+            if (floating && !SLJIT_IS_MEM(src.kind))
+                sljit_emit_fop1(c, SLJIT_MOV_F64, dst.kind, dst.value, src.kind, src.value);
+            else
+                sljit_emit_op1(c, SLJIT_MOV, dst.kind, dst.value, src.kind, src.value);
+            live = 0;
+            if (i + 1 < leaf.count && !Jump(sljit_emit_jump(c, SLJIT_JUMP), fun._endOp)) return false;
+        }
+        site = nullptr;
+        return true;
+    }
+
+    bool ScriptCall(const CNeoVMProgram& program, const SVMOperation& call, int pc)
+    {
+        if (call.op != NOP_CALL_L || call.n23 <= 0 ||
             static_cast<size_t>(call.n23) >= program.functions.size()) return Invoke(call.op, pc);
         const auto& fun = program.functions[call.n23];
-        if (fun._argsCount != 1 || !fun._captures.empty() ||
+        const auto general = [&]() {
+            return call.InlineOffset() ? InlineLeaf(program, call, pc, fun) : Invoke(call.op, pc);
+        };
+        // 인자 하나와 상수만 쓰는 두 명령은 임시 슬롯을 거치지 않고 결과를 바로 쓴다.
+        if (!caller._calls.empty() || fun._argsCount != 1 || !fun._captures.empty() ||
             !fun.ownedCells.empty() || fun.resultPolicy != StoragePolicy::Payload ||
-            caller.frameCells + 1 >= caller._stackSlotCount || caller.frameCells >= 32767) return Invoke(call.op, pc);
-        if (fun._endOp - fun._entryOp < 2) return Invoke(call.op, pc);
+            caller.frameCells + 1 >= caller._stackSlotCount || caller.frameCells >= 32767) return general();
+        if (fun._endOp - fun._entryOp < 2) return general();
         auto op = program.code[fun._entryOp];
         const auto ret = program.code[fun._entryOp + 1];
         // 직접 재귀에서 첫 조건이 성립하면 인자 자체를 반환하는 경로다.
@@ -381,14 +469,14 @@ class Emitter
             auto* done = sljit_emit_jump(c, SLJIT_JUMP);
             return BindHere(recurse) && Invoke(call.op, pc) && BindHere(done);
         }
-        if (fun._endOp - fun._entryOp != 2) return Invoke(call.op, pc);
+        if (fun._endOp - fun._entryOp != 2) return general();
         const bool imm = IsImmediateRuntimeOp(PairFirstRuntimeOpcode(op));
-        if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return Invoke(call.op, pc);
+        if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return general();
         if (op.op != NOP_I64_ARITH || IsArithmeticUpdate(op) || !(op.argFlag & NEOS_ARG_N1_LOCAL) ||
             !(op.argFlag & NEOS_ARG_N2_LOCAL) || op.n2 != 1 || (op.argFlag & NEOS_ARG_N3_LOCAL) ||
-            (!imm && op.n3 < 0) || ret.op != NOP_RETURN_L || ret.n1 != op.n1) return Invoke(call.op, pc);
+            (!imm && op.n3 < 0) || ret.op != NOP_RETURN_L || ret.n1 != op.n1) return general();
         const auto kind = static_cast<ArithmeticOp>(op.argFlag & NEOS_OP_SUB_MASK);
-        if (kind != ArithmeticOp::Add && kind != ArithmeticOp::Sub && kind != ArithmeticOp::Mul) return Invoke(call.op, pc);
+        if (kind != ArithmeticOp::Add && kind != ArithmeticOp::Sub && kind != ArithmeticOp::Mul) return general();
         const Operand rhs = imm ? Operand{SLJIT_IMM, op.n3} : Slot(op.n3, false);
         return Integer(kind, Slot(call.n1, true), Slot(static_cast<short>(caller.frameCells + 1), true), rhs, pc);
     }
@@ -466,7 +554,7 @@ class Emitter
         case NOP_JMP_FOREACH: return Invoke(op.op, pc, target);
         case NOP_CALL:
         case NOP_CALL_L:
-            return InlineArithmetic(program, op, pc);
+            return ScriptCall(program, op, pc);
         case NOP_JMP_RANGE:
         {
             if (!floatRange && !intRange) return Invoke(op.op, pc, target);
@@ -539,9 +627,10 @@ class Emitter
             if (op.n3 < 0 || op.n3 > 1) return false;
             return sljit_emit_fop1(c, SLJIT_CONV_F64_FROM_F32, d.kind, d.value,
                 a.kind, a.value + op.n3 * static_cast<sljit_sw>(sizeof(float))) == SLJIT_SUCCESS;
+        case NOP_ARRAY_BOOL_GET:
         case NOP_ARRAY_I64_GET:
         case NOP_ARRAY_F64_GET:
-            return Array(false, op.op == NOP_ARRAY_F64_GET, a, b, d, pc);
+            return Array(op.op, a, b, d, pc);
         case NOP_ROW_LOAD:
         case NOP_ROW_STORE:
         case NOP_ROW_UPDATE:
@@ -560,7 +649,7 @@ class Emitter
             return MapRead(program, op, d, a, b, pc);
         case NOP_ARRAY_I64_STORE:
         case NOP_ARRAY_F64_STORE:
-            return Array(true, false, d, a, b, pc);
+            return Array(op.op, d, a, b, pc);
         default: return Invoke(op.op, pc);
         }
     }

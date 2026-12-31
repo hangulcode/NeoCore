@@ -181,6 +181,26 @@ export int RangeCount(int n) {
     for(int j in 0,n) { if(j<2 || j>5) sum+=1; }
     return sum;
 }
+float Distance2(float x,float y,float a,float b) {
+    float dx=x-a; float dy=y-b; return dx*dx+dy*dy;
+}
+float Scale(float x,float scale) { float s=scale<=0.0 ? 1.0 : scale; return x/s+0.25; }
+export float Geometry(float x,float scale) { return Scale(Distance2(x,4.0,0.0,0.0),scale); }
+int Select(int a,int b) { if (a<0) return b-a; return a*b+1; }
+export int SelectLoop(int n) {
+    int sum=0;
+    for(int j in 0,n) sum+=Select(j-1,3);
+    return sum;
+}
+array<bool> mask=array<bool>(17);
+list<int> indices=[0,7,8,16,17];
+bool Masked(int k) { return k>=0 && mask[indices[k]]; }
+export bool LookupFlag(int k) {
+    mask[7]=true; mask[16]=true;
+    return Masked(k);
+}
+int Divide(int a,int b) { b-=1; return a/b; }
+export int DivideCall(int n) { return Divide(42,n); }
 int initial = Sum(11);
 )nc";
 
@@ -301,9 +321,21 @@ void Run()
     const auto direct = program->GetJitStats().directCalls;
     Check(program->Call("Calls", {i(20)}, on).value.asInt() == 380, "call loop");
     Check(program->GetJitStats().nativeCalls == calls + 1, "inline one arithmetic operation");
-    Check(program->Call("Nested", {i(20)}, on).value.asInt() == 440, "non-inline loop");
-    Check(program->GetJitStats().nativeCalls == calls + 22, "caller and callees");
-    Check(program->GetJitStats().directCalls == direct + 20, "direct loop calls");
+    Check(program->Call("Nested", {i(20)}, on).value.asInt() == 440, "inline arithmetic chain");
+    Check(program->GetJitStats().nativeCalls == calls + 2, "only the two callers enter native code");
+    for (int n = 0; n < 20; ++n)
+    {
+        const auto geometry = program->Call("Geometry", {f(3.0), f(n % 2 ? -1.0 : 2.0)}, on);
+        Check(geometry.ok() && geometry.value.asFloat() == (n % 2 ? 25.25 : 12.75), "inline float branch");
+        const auto loop = program->Call("SelectLoop", {i(6)}, on);
+        Check(loop.ok() && loop.value.asInt() == 39, "inline early return");
+        const int k = n % 5 - 1;
+        const auto flag = program->Call("LookupFlag", {i(k)}, on);
+        Check(flag.ok() && flag.value.asBool() == (k == 1 || k == 3), "inline list and packed bool array");
+    }
+    Check(program->GetJitStats().directCalls == direct, "inline leaf calls across both tiers");
+    Compare(*program, "Outer", {i(12)});
+    Check(program->GetJitStats().directCalls == direct + 1, "loop callee retains its frame");
     Check(program->Call("Recursive", {i(15)}, on).value.asInt() == 610, "recursive result");
     const auto deep = program->GetJitStats();
     Check(program->Call("Descend", {i(1024)}, on).value.asInt() == 1024, "deep recursion");
@@ -366,6 +398,25 @@ void Run()
                 std::string(name) + " error mismatch");
             Check(program->GetJitStats().nativeCalls == before.nativeCalls + 1, "error guard");
         }
+    }
+    for (int index : {1, 4, 5})
+    {
+        const char* name = index == 1 ? "DivideCall" : "LookupFlag";
+        const auto expected = program->Call(name, {i(index)});
+        const auto before = program->GetJitStats();
+        const auto actual = program->Call(name, {i(index)}, on);
+        const auto after = program->GetJitStats();
+        Check(!expected.ok() && !actual.ok() && expected.error.message == actual.error.message &&
+            expected.error.stackTrace.size() == 2 && actual.error.stackTrace.size() == 2, "inline error stack");
+        for (int k = 0; k < 2; ++k)
+        {
+            const auto& a = expected.error.stackTrace[k];
+            const auto& b = actual.error.stackTrace[k];
+            Check(a.functionId == b.functionId && a.instruction == b.instruction, "inline frame location");
+        }
+        Check(after.directCalls == before.directCalls && after.guardFailures == before.guardFailures + 1,
+            "inline guard restores frames without replay");
+        Check(program->Call("DivideCall", {i(3)}, on).value.asInt() == 21, "inline error recovery");
     }
     for (const char* name : {"ReadCell", "WriteCell", "ReadList", "WriteList", "Missing", "BadRow"})
         for (int index : {-1, 32768})

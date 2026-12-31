@@ -366,7 +366,7 @@ validator in each [headless binding](HeadlessHost.md#implement-selected-members-
 The lookup returns a non-owning host ID. Storage inference needs that signature
 even when no script expression reads the API global directly.
 
-## Interpreter inlining
+## Scalar call inlining
 
 When loading a program without debug information, the loader can expand a
 direct call that returns a single payload to a local slot. It copies up to
@@ -385,8 +385,9 @@ The fast interpreter reserves the same stack space as a normal call and
 executes the expansion without pushing a call frame. If an instruction fails,
 the worker reconstructs the original frame and instruction position before
 recording the error. Debugging, profiling, execution limits and cancellable
-jobs retain the original call boundaries. The JIT applies its own inlining
-rules to the original calls.
+jobs retain the original call boundaries. Both JIT tiers use the same
+verified expansions. See [JIT execution](Jit.md) for guard recovery and
+the additional specialized call paths.
 
 ## Execution stack growth
 

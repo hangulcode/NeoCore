@@ -54,7 +54,7 @@ bool JitVM::Run()
             if (status == Stopped) return true;
             continue;
         }
-        frame = w.m_pVarStack_Pointer;
+        RefreshFrame();
         globals = w.m_pVarGlobal_Pointer;
         depth = 0;
         const int status = Enter(w._functionIndex, w.CurrentOpIndex());
@@ -64,11 +64,24 @@ bool JitVM::Run()
         if (status >= 2)
         {
             // 검사에서 보류한 쓰기는 없다. 해당 명령의 오류 처리기만 호출한다.
-            guardFailed = true;
+            // 인라인 슬롯에는 실패 직전까지의 값이 남아 있다. 이전 명령을 반복하지 않는다.
+            const auto site = inlineCall;
+            if (site)
+            {
+                inlineCall = 0;
+                const auto& call = w._pCodeBegin[site];
+                w.SetOpIndex(static_cast<int>(site) + 1);
+                w.PushScriptFrame<false>(call.n23, w.Functions()[call.n23], w._iSP_Vars + call.n1, false);
+            }
             auto op = w._pCodeBegin[status];
             if (IsRuntimeOpcode(op.op)) NormalizeRuntimeOp(op);
-            if (const auto handler = ServiceFor(op.op)) handler(this, status, 0);
+            const auto handler = ServiceFor(op.op);
+            if (handler) handler(this, status, 0);
             if (exception) std::rethrow_exception(exception);
+            // 간접 배치 목록은 처리기가 읽은 뒤 피호출자의 다음 명령부터 JIT로 재개한다.
+            if (site && handler && !w.IsErrorTrap() &&
+                (op.op == NOP_LIST_NUMBER_LOAD || op.op == NOP_LIST_BOOL_LOAD)) continue;
+            guardFailed = true;
             if (!w.IsErrorTrap()) w.SetError("JIT guard failed");
         }
         else

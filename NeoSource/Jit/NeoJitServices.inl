@@ -121,7 +121,7 @@ std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intpt
             else w.handle_CALL<false>(op, false);
             // 깊은 재귀는 VM 프레임을 그대로 두고 네이티브 스택만 비운다.
             if (w.IsErrorTrap() || ctx->depth >= 32) return 0;
-            ctx->frame = w.m_pVarStack_Pointer;
+            ctx->RefreshFrame();
             const auto target = ctx->Target(w._functionIndex);
             if (target) ++ctx->depth;
             return target;
@@ -146,7 +146,7 @@ std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intpt
             }
             if (w.m_pCur != current || w.CurrentOpIndex() != pc + 1) return Redispatch;
         }
-        ctx->frame = w.m_pVarStack_Pointer;
+        ctx->RefreshFrame();
         return Returned;
     }
     catch (...)
@@ -160,6 +160,31 @@ std::intptr_t CNeoVMWorker::CompiledService(NeoCore::Jit::JitVM* ctx, std::intpt
 
 namespace NeoCore {
 namespace Jit {
+
+// 프레임 이동과 스택 재할당 후에만 갱신한다. 준비된 호출 계획은 첫 진입에서 소비한다.
+void JitVM::RefreshFrame()
+{
+    frame = worker->m_pVarStack_Pointer;
+    reserved = worker->_activePlan ? 0 : worker->_iSP_Vars_Max2 - worker->_iSP_VarsMax;
+}
+
+NeoScript::VarInfo* JitVM::ReserveInline(JitVM* ctx, std::intptr_t pc, std::intptr_t slots)
+{
+    auto& w = *ctx->worker;
+    try
+    {
+        w.SetOpIndex(static_cast<int>(pc) + 1);
+        if (!w.ReserveCallSlots(static_cast<int>(slots))) return nullptr;
+        w._activePlan = nullptr;
+        ctx->RefreshFrame();
+        return ctx->frame;
+    }
+    catch (...)
+    {
+        ctx->exception = std::current_exception();
+        return nullptr;
+    }
+}
 
 // 이 표는 코드 생성 시에만 조회한다. 생성한 호출에는 처리기 주소가 고정된다.
 Service JitVM::ServiceFor(unsigned code)

@@ -2364,7 +2364,7 @@ static bool ExpandScalarCall(CNeoVMProgram& program, const SFunctionTable& calle
     const int count = fun._endOp - fun._entryOp;
     const int base = caller.frameCells;
     // 호출자별 확장량은 CALL_L의 6비트 안에, 전체 확장량은 원본 코드 크기 안에 둔다.
-    const int maxBody = 10;
+    const int maxBody = SVMOperation::MaxInlineBody;
     const std::size_t used = program.inlineCode.size() - caller.inlineBase;
     if (count < 1 || count > maxBody || used + count > SVMOperation::MaxInlineOffset ||
         program.inlineCode.size() + count > program.code.size() || call.n1 >= base ||
@@ -2617,7 +2617,7 @@ bool CNeoVMProgram::PatchLocalOps(std::string* err)
 				}
 			}
 		}
-		// 이미 선택한 명령 묶음을 보존한다. 제어 실행과 JIT는 원래 호출을 사용한다.
+		// 이미 선택한 명령 묶음을 보존한다. 제어 실행은 원래 호출을 사용한다.
 		for (int id : functionOrder)
 		{
 			auto& fun = functions[id];

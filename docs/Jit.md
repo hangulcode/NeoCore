@@ -69,10 +69,19 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   writes at branch targets.
 - Direct script calls establish a VM frame and call the callee's current
   native entry. Return handlers transfer results and restore the caller,
-  including the frame address after stack growth. A small integer leaf or
-  the argument-returning base case of direct recursion can be inlined.
+  including the frame address after stack growth.
   At 32 nested native calls the worker unwinds the native chain and starts a
   new one at the callee. The VM stack and its existing limits still apply.
+- Both tiers inline [loader-selected scalar leaves](TypedStorage.md#scalar-call-inlining)
+  of up to ten instructions. A leaf can take multiple arguments, branch
+  forward, return early and read scalar arrays or lists. Generated code
+  checks the reserved space in the caller's outgoing window and grows the
+  stack on demand. A successful return copies only the result to the caller.
+  A failing guard restores the original call frame and instruction position
+  using the live slots, without replaying earlier operations. An indirect
+  list read uses the same frame restoration and resumes compiled execution
+  after the read. Specialized paths handle a single integer operation and
+  the argument-returning base case of direct recursion.
 - Continuations use the worker's saved function and instruction position.
   Each baseline instruction has a native address. Transfers such as a
   coroutine switch, a function-value call, or a resumed sleep can enter that

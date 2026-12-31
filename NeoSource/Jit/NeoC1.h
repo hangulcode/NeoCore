@@ -19,6 +19,8 @@ using Service = std::intptr_t (*)(JitVM*, std::intptr_t, std::intptr_t);
 struct JitVM
 {
     NeoScript::VarInfo* frame = nullptr;
+    std::intptr_t reserved = 0; // 현재 호출 창에서 이미 확보된 슬롯 수
+    std::intptr_t inlineCall = 0; // 인라인 본문을 벗어날 때 복원할 호출 위치
     NeoScript::VarInfo* globals = nullptr;
     NeoScript::CNeoVMWorker* worker = nullptr;
     NeoScript::CNeoVMProgram* program = nullptr;
@@ -38,6 +40,8 @@ struct JitVM
     static bool Execute(NeoScript::CNeoVMWorker& worker, int breakingCallStack,
         bool debug, bool limited, bool profile);
     bool Run();
+    void RefreshFrame();
+    static NeoScript::VarInfo* ReserveInline(JitVM* ctx, std::intptr_t pc, std::intptr_t slots);
     int Enter(int id, int pc);
     std::intptr_t Target(int id);
     void ObserveLoop(int id);
