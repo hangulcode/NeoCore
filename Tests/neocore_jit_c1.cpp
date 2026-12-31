@@ -201,6 +201,32 @@ export bool LookupFlag(int k) {
 }
 int Divide(int a,int b) { b-=1; return a/b; }
 export int DivideCall(int n) { return Divide(42,n); }
+int fallback=5;
+list<UnitRow> guards=[UnitRow(51,1.5,true),UnitRow(8,2.25,false)];
+int DefaultValue() { return fallback; }
+int GuardedRead(int k) {
+    if(k<0) return -7;
+    if(k>1) return fallback;
+    if(!guards[k].active) return -3;
+    return guards[k].value;
+}
+export int ReadWithDefault(int k,int value) {
+    fallback=value;
+    return DefaultValue()+GuardedRead(k);
+}
+float Score(int k) {
+    int a=guards[k].value;
+    float b=guards[k].weight;
+    if(a<0) return -1.0;
+    if(b<0.0) return 0.0;
+    if(guards[k].active) return b*2.0+a;
+    return b+1.0;
+}
+export float RowScoreCall(int k) { int idx=k*2-k; return Score(idx); }
+bool FlagAt(int k) { return guards[k].active; }
+export bool FlagAtCall(int k) { return FlagAt(k); }
+int SetFlag(int k,bool value) { guards[k].active=value; return k; }
+export int SetFlagCall(int k,bool value) { return SetFlag(k,value); }
 int initial = Sum(11);
 )nc";
 
@@ -231,8 +257,51 @@ void Compare(Program& program, const std::string& name, const Args& args)
     }
 }
 
+void CheckInlineLimits()
+{
+    // 마지막 반환을 포함해 각각 20개와 21개 명령이다. 필드 32는 일반 n3 위치 비트와 겹친다.
+    std::string src;
+    for (int length : {20, 21})
+    {
+        src += "int Add" + std::to_string(length) + "(int x) {";
+        for (int n = 1; n < length; ++n) src += "x+=1;";
+        src += "return x;}\n";
+    }
+    src += "struct Wide {";
+    for (int n = 0; n <= 32; ++n) src += "int f" + std::to_string(n) + ";";
+    src += "};\nlist<Wide> wide=[Wide(";
+    for (int n = 0; n < 32; ++n) src += "1,";
+    src += R"nc(41)];
+        int Fields(int k) { return wide[k].f32 + wide[k].f0; }
+        int Shared(int x) { return x*2+3; }
+        export int MaxBody(int x) { return Add20(x); }
+        export int OverBody(int x) { return Add21(x); }
+        export int AtField(int k) { return Fields(k); }
+        export int Budget(int x) {
+            int n=Add20(x)+Add20(x)+Add20(x);
+            return n+Shared(x)+Shared(x);
+        }
+    )nc";
+    Error err;
+    auto p = Program::Compile(src, err);
+    ExecutionLimits on;
+    on.enableJit = true;
+    Check(p && p->Run(on).ok(), "inline limits setup " + err.message);
+    const auto calls = p->GetJitStats().directCalls;
+    Check(p->Call("MaxBody", {Scalar::Int(2)}, on).value.asInt() == 21 &&
+        p->GetJitStats().directCalls == calls, "inline 20 instructions");
+    Check(p->Call("OverBody", {Scalar::Int(2)}, on).value.asInt() == 22 &&
+        p->GetJitStats().directCalls == calls + 1, "keep 21 instructions separate");
+    Check(p->Call("AtField", {Scalar::Int(0)}, on).value.asInt() == 42 &&
+        p->GetJitStats().directCalls == calls + 1, "preserve high field bit and relocate index once");
+    // 기존 두 호출이 먼저 6개를 차지하므로 나머지 셋 중 둘만 확장한다.
+    Check(p->Call("Budget", {Scalar::Int(2)}, on).value.asInt() == 77 &&
+        p->GetJitStats().directCalls == calls + 2, "reserve shared sites before extending to 63 instructions");
+}
+
 void Run()
 {
+    CheckInlineLimits();
     Error err;
     std::vector<std::uint8_t> image;
     if (!Program::CompileImage(source, image, err)) throw std::runtime_error(err.message);
@@ -333,9 +402,25 @@ void Run()
         const auto flag = program->Call("LookupFlag", {i(k)}, on);
         Check(flag.ok() && flag.value.asBool() == (k == 1 || k == 3), "inline list and packed bool array");
     }
+    const auto beforeRows = program->GetJitStats().optimizedFunctions;
+    for (int n = 0; n < 20; ++n)
+    {
+        const int k = n % 4 - 1;
+        const auto v = program->Call("ReadWithDefault", {i(k), i(n)}, on);
+        Check(v.ok() && v.value.asInt() == n + (k < 0 ? -7 : k == 0 ? 51 : k == 1 ? -3 : n),
+            "inline mixed constant, mutable global and local returns");
+        const auto score = program->Call("RowScoreCall", {i(n % 2)}, on);
+        Check(score.ok() && score.value.asFloat() == (n % 2 ? 3.25 : 54.0), "inline long numeric and bool row reads");
+        const auto flag = program->Call("FlagAtCall", {i(n % 2)}, on);
+        Check(flag.ok() && flag.value.asBool() == (n % 2 == 0), "inline bool row result");
+    }
+    Check(program->GetJitStats().optimizedFunctions > beforeRows, "promote row caller");
     Check(program->GetJitStats().directCalls == direct, "inline leaf calls across both tiers");
     Compare(*program, "Outer", {i(12)});
     Check(program->GetJitStats().directCalls == direct + 1, "loop callee retains its frame");
+    Check(program->Call("SetFlagCall", {i(1), Scalar::Bool(true)}, on).ok() &&
+        program->Call("FlagAtCall", {i(1)}, on).value.asBool() &&
+        program->GetJitStats().directCalls == direct + 2, "row store retains its frame");
     Check(program->Call("Recursive", {i(15)}, on).value.asInt() == 610, "recursive result");
     const auto deep = program->GetJitStats();
     Check(program->Call("Descend", {i(1024)}, on).value.asInt() == 1024, "deep recursion");
@@ -399,9 +484,13 @@ void Run()
             Check(program->GetJitStats().nativeCalls == before.nativeCalls + 1, "error guard");
         }
     }
-    for (int index : {1, 4, 5})
+    const struct { const char* name; int index; } faults[] = {
+        {"DivideCall", 1}, {"LookupFlag", 4}, {"LookupFlag", 5}, {"RowScoreCall", -1}, {"FlagAtCall", 2}
+    };
+    for (const auto& fault : faults)
     {
-        const char* name = index == 1 ? "DivideCall" : "LookupFlag";
+        const char* name = fault.name;
+        const int index = fault.index;
         const auto expected = program->Call(name, {i(index)});
         const auto before = program->GetJitStats();
         const auto actual = program->Call(name, {i(index)}, on);

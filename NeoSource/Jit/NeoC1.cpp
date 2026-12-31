@@ -404,8 +404,11 @@ class Emitter
         return Exit(Redispatch) && BindHere(ok) && BindHere(ready);
     }
 
-    // 로더가 검증하고 호출 창으로 재배치한 본문이다. 분기는 모두 앞으로만 진행한다.
-    bool InlineLeaf(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun)
+    int inlineRemaining = SVMOperation::MaxInlineOffset;
+
+    // 호출 창으로 재배치한 본문을 번역한다. 분기는 모두 앞으로만 진행한다.
+    bool InlineLeaf(const CNeoVMProgram& program, const SVMOperation& call, int pc, const SFunctionTable& fun,
+        const SVMOperation* body)
     {
         InlineSite leaf;
         leaf.pc = pc;
@@ -413,7 +416,6 @@ class Emitter
         leaf.count = fun._endOp - fun._entryOp;
         if (site || leaf.count <= 0 || leaf.count > SVMOperation::MaxInlineBody ||
             !ReserveInline(pc, fun._stackSlotCount)) return false;
-        const auto* body = program.inlineCode.data() + caller.inlineBase + call.InlineOffset() - 1;
         const Operand dst = Slot(call.n1, true);
         site = &leaf;
         for (int i = 0; i <= leaf.count; ++i)
@@ -425,13 +427,13 @@ class Emitter
                 if (!BindHere(leaf.edges[j].first)) return false;
             }
             if (i == leaf.count) break;
-            if (body[i].op != NOP_RETURN_L)
+            if (body[i].op != NOP_RETURN_L && body[i].op != NOP_RETURN)
             {
                 if (!Instruction(program, body[i], leaf.entry + i)) return false;
                 continue;
             }
             // 반환값 이외의 임시 슬롯은 더 이상 관측되지 않는다.
-            const Operand src = Read(Slot(body[i].n1, true));
+            const Operand src = Read(Slot(body[i].n1, body[i].op == NOP_RETURN_L));
             if (floating && !SLJIT_IS_MEM(src.kind))
                 sljit_emit_fop1(c, SLJIT_MOV_F64, dst.kind, dst.value, src.kind, src.value);
             else
@@ -449,7 +451,16 @@ class Emitter
             static_cast<size_t>(call.n23) >= program.functions.size()) return Invoke(call.op, pc);
         const auto& fun = program.functions[call.n23];
         const auto general = [&]() {
-            return call.InlineOffset() ? InlineLeaf(program, call, pc, fun) : Invoke(call.op, pc);
+            if (call.InlineOffset())
+                return InlineLeaf(program, call, pc, fun,
+                    program.inlineCode.data() + caller.inlineBase + call.InlineOffset() - 1);
+            // 추가 후보는 컴파일할 때만 검사한다. 공유 프로그램과 인터프리터의 호출 위치는 바뀌지 않는다.
+            const int count = fun._endOp - fun._entryOp;
+            SVMOperation body[SVMOperation::MaxInlineBody];
+            if (count > inlineRemaining || !program.PrepareInlineBody(caller, call, body, true))
+                return Invoke(call.op, pc);
+            inlineRemaining -= count;
+            return InlineLeaf(program, call, pc, fun, body);
         };
         // 인자 하나와 상수만 쓰는 두 명령은 임시 슬롯을 거치지 않고 결과를 바로 쓴다.
         if (!caller._calls.empty() || fun._argsCount != 1 || !fun._captures.empty() ||
@@ -671,7 +682,14 @@ public:
     {
         for (int pc = start; pc < caller._endOp; ++pc)
         {
-            const auto code = PairFirstRuntimeOpcode(program.code[pc]);
+            const auto& op = program.code[pc];
+            // 로더가 이미 선택한 호출을 먼저 확보하고 남은 용량만 새 후보에 쓴다.
+            if (op.op == NOP_CALL_L && op.InlineOffset())
+            {
+                const auto& fun = program.functions[op.n23];
+                inlineRemaining -= fun._endOp - fun._entryOp;
+            }
+            const auto code = PairFirstRuntimeOpcode(op);
             if (code == NOP_MAP_STR_NUMBER_LOAD || code == NOP_MAP_STR_I64_LOAD_ADD ||
                 code == NOP_MAP_STR_F64_LOAD_ADD) ++sites;
         }

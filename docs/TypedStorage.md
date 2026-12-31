@@ -385,9 +385,12 @@ The fast interpreter reserves the same stack space as a normal call and
 executes the expansion without pushing a call frame. If an instruction fails,
 the worker reconstructs the original frame and instruction position before
 recording the error. Debugging, profiling, execution limits and cancellable
-jobs retain the original call boundaries. Both JIT tiers use the same
-verified expansions. See [JIT execution](Jit.md) for guard recovery and
-the additional specialized call paths.
+jobs retain the original call boundaries. Both JIT tiers reserve space
+for the same expansions before selecting additional leaves during code
+generation. The JIT can also return constants or globals and read numeric
+and boolean row fields. The row index is always a local slot, even when
+the corresponding operand flag bit is part of the field number.
+See [JIT execution](Jit.md) for size limits and guard recovery.
 
 ## Execution stack growth
 

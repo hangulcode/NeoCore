@@ -584,7 +584,8 @@ struct SVMOperation
 
     // CALL_L은 n23 전체가 함수 번호다. 검증 후 비어 있는 위치 비트와 하위 4비트에만
     // 호출자별 인라인 위치(1부터)를 넣는다. 결과 슬롯과 NORESULT 비트는 유지한다.
-    static constexpr int MaxInlineBody = 10;
+    static constexpr int MaxSharedInlineBody = 10;
+    static constexpr int MaxInlineBody = 20;
     static constexpr unsigned MaxInlineOffset = 63;
     unsigned InlineOffset() const
     {

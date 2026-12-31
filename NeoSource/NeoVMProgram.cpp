@@ -2357,31 +2357,30 @@ static bool CanGroupDot3(const SVMOperation* p, int remaining)
 
 // 인자 평가가 끝난 호출 창을 그대로 쓴다. 원본과 복사본의 명령 수가 같아 앞쪽으로
 // 진행하는 분기의 상대 거리는 바뀌지 않는다. 중단·재진입·참조 정리가 필요한 명령은 제외한다.
-static bool ExpandScalarCall(CNeoVMProgram& program, const SFunctionTable& caller, int pc)
+bool CNeoVMProgram::PrepareInlineBody(const SFunctionTable& caller, const SVMOperation& call,
+    SVMOperation (&body)[SVMOperation::MaxInlineBody], bool jit) const
 {
-    SVMOperation& call = program.code[pc];
-    const auto& fun = program.functions[call.n23];
+    const auto& fun = functions[call.n23];
     const int count = fun._endOp - fun._entryOp;
+    if (count < 1 || count > (jit ? SVMOperation::MaxInlineBody : SVMOperation::MaxSharedInlineBody)) return false;
     const int base = caller.frameCells;
-    // 호출자별 확장량은 CALL_L의 6비트 안에, 전체 확장량은 원본 코드 크기 안에 둔다.
-    const int maxBody = SVMOperation::MaxInlineBody;
-    const std::size_t used = program.inlineCode.size() - caller.inlineBase;
-    if (count < 1 || count > maxBody || used + count > SVMOperation::MaxInlineOffset ||
-        program.inlineCode.size() + count > program.code.size() || call.n1 >= base ||
+    const auto last = code[fun._endOp - 1].op;
+    if (call.n1 >= base ||
         fun.resultPolicy != StoragePolicy::Payload || !fun._captures.empty() ||
         !fun.ownedCells.empty() || !fun._calls.empty() || fun.frameCells != fun._localAddCount ||
         fun._stackSlotCount != fun.frameCells || base > SHRT_MAX - fun.frameCells ||
-        program.code[fun._endOp - 1].op != NOP_RETURN_L) return false;
+        (last != NOP_RETURN_L && !(jit && last == NOP_RETURN))) return false;
 
-    SVMOperation body[maxBody];
     for (int i = 0; i < count; ++i)
     {
         SVMOperation& op = body[i];
-        op = program.code[fun._entryOp + i];
-        if (op.op == NOP_RETURN_L)
+        op = code[fun._entryOp + i];
+        if (op.op == NOP_RETURN_L || (jit && op.op == NOP_RETURN))
         {
             if (!(op.n3 & RETURN_PAYLOAD_FRAME)) return false;
-            op.n1 = static_cast<short>(base + op.n1);
+            if (op.op == NOP_RETURN_L) op.n1 = static_cast<short>(base + op.n1);
+            // 상수와 전역 슬롯은 호출자의 프레임 기준으로 옮기지 않는다.
+            else if (op.argFlag & (NEOS_ARG_N1_LOCAL | NEOS_OP_CALL_NORESULT)) return false;
             continue;
         }
 
@@ -2414,7 +2413,14 @@ static bool ExpandScalarCall(CNeoVMProgram& program, const SFunctionTable& calle
         }
         case NOP_ARRAY_BOOL_GET:
         case NOP_ARRAY_I64_GET:
-        case NOP_ARRAY_F64_GET:
+        case NOP_ARRAY_F64_GET: slots = 7; break;
+        case NOP_ROW_LOAD:
+        case NOP_ROW_BOOL:
+            if (!jit || (normalized.op == NOP_ROW_BOOL && (normalized.argFlag & ROW_BOOL_STORE))) return false;
+            // 행의 n3은 항상 지역 색인이다. 일반 위치 비트와 겹치는 필드 번호를 보존한다.
+            op.n3 = static_cast<short>(base + op.n3);
+            slots = 3;
+            break;
         case NOP_LIST_NUMBER_LOAD:
         case NOP_LIST_BOOL_LOAD: slots = 7; break;
         default: return false;
@@ -2433,6 +2439,20 @@ static bool ExpandScalarCall(CNeoVMProgram& program, const SFunctionTable& calle
         if ((slots & 4) && !IsImmediateRuntimeOp(first) && (op.argFlag & NEOS_ARG_N3_LOCAL))
             op.n3 = static_cast<short>(base + op.n3);
     }
+    return true;
+}
+
+static bool ExpandScalarCall(CNeoVMProgram& program, const SFunctionTable& caller, int pc)
+{
+    SVMOperation& call = program.code[pc];
+    const auto& fun = program.functions[call.n23];
+    const int count = fun._endOp - fun._entryOp;
+    // 호출자별 확장량은 CALL_L의 6비트 안에, 전체 확장량은 원본 코드 크기 안에 둔다.
+    const std::size_t used = program.inlineCode.size() - caller.inlineBase;
+    if (used + count > SVMOperation::MaxInlineOffset ||
+        program.inlineCode.size() + count > program.code.size()) return false;
+    SVMOperation body[SVMOperation::MaxInlineBody];
+    if (!program.PrepareInlineBody(caller, call, body, false)) return false;
     program.inlineCode.insert(program.inlineCode.end(), body, body + count);
     call.SetInlineOffset(static_cast<unsigned>(used) + 1);
     return true;

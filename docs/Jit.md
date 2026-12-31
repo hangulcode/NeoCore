@@ -72,10 +72,15 @@ The JIT VM never invokes the interpreter. Unsupported requests fail explicitly.
   including the frame address after stack growth.
   At 32 nested native calls the worker unwinds the native chain and starts a
   new one at the callee. The VM stack and its existing limits still apply.
-- Both tiers inline [loader-selected scalar leaves](TypedStorage.md#scalar-call-inlining)
-  of up to ten instructions. A leaf can take multiple arguments, branch
-  forward, return early and read scalar arrays or lists. Generated code
-  checks the reserved space in the caller's outgoing window and grows the
+- Both tiers reserve the [loader-selected scalar leaves](TypedStorage.md#scalar-call-inlining)
+  first. The compiler uses the remaining space in the 63-instruction budget
+  per caller for eligible leaves of up to 20 instructions each. It prepares
+  additional bodies in a fixed local array and leaves the shared image intact.
+  A leaf can take multiple arguments, branch forward, return a local value,
+  constant or current global value, and read scalar arrays, lists and numeric
+  or boolean fields of list rows. Row writes, nested calls, captures, owned
+  slots and backward branches keep their call frames. Generated code checks
+  the reserved space in the caller's outgoing window and grows the
   stack on demand. A successful return copies only the result to the caller.
   A failing guard restores the original call frame and instruction position
   using the live slots, without replaying earlier operations. An indirect
