@@ -527,6 +527,12 @@ At scene unload, release host subscriptions, retained values and instances
 before calling `runtime->CollectGarbage(true)`. Forced cleanup preserves live
 owners in other programs.
 
+Under memory pressure the collector retries smaller groups of candidates.
+If even one root needs more traversal space than is available, the C++
+collection calls can throw `std::bad_alloc`. Release host memory before
+retrying. See [collection under memory pressure](GarbageCollection.md#collection-under-memory-pressure)
+for a recovery example.
+
 `CollectGarbage()` returns `void`. Read `GetCollectionStats().HasPendingWork()` for
 unfinished object work and `GetCollectionStats().lastTrimmedBytes` for bytes
 of pool pages returned by the latest call. `GetObjectStats()` reports created,

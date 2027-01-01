@@ -63,6 +63,44 @@ The boolean argument selects forced cleanup. In C++, passing an integer such
 as `CollectGarbage(1024)` converts it to true. Remove any calls that set a
 fixed work allowance. Scheduling is automatic and shared by the runtime.
 
+## Collection under memory pressure
+
+Each VM keeps room for 16 traversal entries in the VM itself. An object
+can need two entries during classification. Larger scans reuse a heap buffer.
+If the buffer cannot grow, the collector restores the uncommitted scan,
+including any candidate it just removed from the queue. It retries with at
+most half as many roots and at most half the current entry capacity.
+
+Ordinary calls can process several smaller batches within the existing root
+and work limits. Failed attempts still consume work. The collector tries the
+usual batch size again after 16 uninterrupted graph updates or when the queue
+drains. Forced calls keep draining smaller batches in the same call.
+Returning empty pool pages requires no extra allocation.
+
+One root can reach a graph larger than the available buffer. If the collector
+still cannot classify it, `CollectGarbage()`, `CollectGarbage(true)` and
+`CollectGarbageForFrame()` can throw `std::bad_alloc` in C++. The unfinished
+graph stays queued and previously completed batches stay collected. Release
+host memory before trying again. A host with a reserve can use this pattern
+at a scene boundary (include `<new>`).
+
+```cpp
+bool TryFinishScene(NeoCore::Runtime& runtime)
+{
+    try {
+        runtime.CollectGarbage(true);
+        return true;
+    } catch (const std::bad_alloc&) {
+        return false;
+    }
+}
+```
+
+On failure, release the reserve and retry once. If space is still unavailable,
+defer collection until memory is available. Repeating the same call in a tight
+loop cannot make an indivisible graph fit. Automatic emergency collection at
+a script boundary leaves the result of the script intact on allocation failure.
+
 ## Adaptive release
 
 The VM tracks the remaining work to finish queued containers and visit their
@@ -158,9 +196,10 @@ sample includes the queues drained early so the controller can learn the
 arrival rate. A sample with early releases counts as one release opportunity
 even if the ordinary call also releases work. The frame report counts only
 work done by the ordinary call.
-An explicit `CollectGarbage(true)` resets the history. If the traversal
-buffer cannot grow, the collector restores the candidates for a later
-attempt and preserves the script result.
+A successful explicit `CollectGarbage(true)` resets the history. Automatic
+emergency collection also retries smaller batches when the traversal buffer
+cannot grow. If a single graph still cannot fit, it leaves that graph queued
+for a later attempt and preserves the script result.
 
 ## Two sample frame loops
 
@@ -273,9 +312,10 @@ the pool doubles its capacity up to the slot or container limit. Only the
 pointer table grows in advance. The pool allocates page data on demand.
 Growing the table leaves existing objects and page headers in place.
 
-Trimming releases empty page data and keeps the headers and table capacity
-for reuse. A pool that reaches the same page count again can reuse those
-slots without growing the table. The retained headers and pointer table
+Trimming releases empty page data and links the detached headers through
+their existing pointers. Returning a page does not grow a free-slot table.
+A pool that reaches the same page count again can reuse those slots without
+growing the pointer table. The retained headers and pointer table
 are excluded from both `poolBytes` and `lastTrimmedBytes`.
 
 Ordinary collection leaves execution stacks available for reuse. Forced
@@ -506,7 +546,7 @@ across a frame. The process-wide allocation totals have a different scope.
 | `pendingDestruction` | Queued zero-count containers plus a partially processed parent. |
 | `emergencyCollections` | Completed automatic full collections since VM creation. Explicit forced calls do not increment it. |
 | `lastTrimmedBytes` | Empty pool page bytes returned by the latest trim, including an emergency trim. Zero on an idle trim. Excludes object payloads and traversal storage. |
-| `scratchBytes` | Combined capacity in bytes of the traversal vector and global path table, separate from pool counters. |
+| `scratchBytes` | Heap capacity in bytes of the traversal buffer and global path table. Excludes the 16 entries inside the VM and pool counters. |
 
 ### Object counts by kind
 
@@ -595,7 +635,7 @@ ranges in microseconds. Overlap leaves the direction unresolved.
 
 Graph classification records each object before changing its color. Failure
 restores native roots, scratch counts, colors and popped candidates before
-propagating the exception. The destruction stack reuses links in detached
+retrying a smaller group or propagating the exception. The destruction stack reuses links in detached
 objects and needs no growing vector. The first object drains directly.
 The regression injects allocation failures across the traversal and checks
 that a subsequent forced pass reclaims every list. It also forbids allocation

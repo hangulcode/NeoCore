@@ -55,7 +55,7 @@ typedef std::chrono::steady_clock NeoPoolClock;
 // 보유 시간은 "Collect 가 빈 걸 처음 본 시점" 부터 흐른다 — 회수를 늦추는 방향이라 안전.
 //
 // [페이지 헤더]
-// 헤더(STPool)는 deque 에 모아 두고 슬롯 번호로 재사용한다. 페이지 데이터를 해제해도
+// 헤더(STPool)는 deque 에 보관하고 반환한 헤더는 pNextAvail로 연결한다. 페이지 데이터를 해제해도
 // 헤더 자체는 남는다(페이지당 수십 바이트). 주소가 고정이라 체인 포인터와 슬롯 표를
 // 재구성할 필요가 없고, 그래서 회수가 O(1) 이 된다.
 // ---------------------------------------------------------------------------
@@ -121,7 +121,7 @@ class CNVMAllocPool
 
 	std::deque<STPool>		m_sPages;        // 페이지 헤더 저장소(주소 고정, 줄지 않음)
 	std::vector<STPool*>	m_sPageSlots;    // slot -> 헤더. 핫패스용 1단 역참조.
-	std::vector<u32>		m_sFreeSlots;    // 재사용 가능한 슬롯 번호
+	STPool*					m_pFreePage = NULL;   // 데이터 반납 후 재사용할 헤더
 	STPool*					m_pAvailHead = NULL;
 	STPool*					m_pEmptyHead = NULL;   // 가장 먼저 빈 페이지 = 가장 먼저 만료
 	STPool*					m_pEmptyTail = NULL;
@@ -191,7 +191,7 @@ class CNVMAllocPool
 				free((*it).pData);
 		m_sPages.clear();
 		m_sPageSlots.clear();
-		m_sFreeSlots.clear();
+		m_pFreePage = NULL;
 		m_pAvailHead = NULL;
 		m_pEmptyHead = NULL;
 		m_pEmptyTail = NULL;
@@ -226,7 +226,7 @@ class CNVMAllocPool
 	NEOPOOL_COLD void alloc()
 	{
 		// [순서가 예외 안전을 만든다] 페이지 데이터를 **먼저** 잡고, 장부
-		// (m_sPages / m_sPageSlots / m_sFreeSlots)는 **나중에** 건드린다.
+		// (m_sPages / m_sPageSlots / m_pFreePage)는 **나중에** 건드린다.
 		// 그러면 어느 쪽이 실패해도 되돌릴 것이 없어 try/catch 가 필요 없다.
 		//   - 데이터 확보 실패 → 장부를 아직 안 만졌으므로 그냥 던진다.
 		//   - 장부 확장 실패(deque/vector 증설) → 지역 소유 가드가 데이터를 해제한다.
@@ -237,7 +237,7 @@ class CNVMAllocPool
 		AllocDataGuard data(m_iBlkSize);
 
 		STPool* page;
-		if (m_sFreeSlots.empty())
+		if (m_pFreePage == NULL)
 		{
 			// m_sPageSlots가 먼저 용량을 확보하게 한다. 이 단계가 던지면 아직
 			// deque 헤더도 늘지 않았고 data가 자동 해제된다.
@@ -250,10 +250,8 @@ class CNVMAllocPool
 		}
 		else
 		{
-			const u32 slot = m_sFreeSlots.back();
-			page = m_sPageSlots[slot];   // 데이터만 해제됐던 헤더를 그대로 다시 쓴다
-			page->slot = slot;
-			m_sFreeSlots.pop_back();     // 던질 일이 끝난 뒤에 슬롯을 소비한다
+			page = m_pFreePage;
+			m_pFreePage = page->pNextAvail;
 		}
 
 		// 여기서부터는 던지는 연산이 없다 — 소유권을 페이지로 넘긴다.
@@ -348,14 +346,14 @@ public:
 			if (emptyMs < holdMs)
 				break;                     // 뒤쪽은 더 최근이다 — 볼 필요가 없다
 
-			// 슬롯을 먼저 기록한다. push_back이 던지면 페이지는 아직 어느 체인도
-			// 바뀌지 않았으므로 그대로 남는다. 성공 뒤의 unlink/free는 no-throw다.
-			m_sFreeSlots.push_back(page->slot);
 			UnlinkEmpty(page);
 			UnlinkAvail(page);
 			ReleasePageData(*page);
 			page->pData = NULL;
 			page->pFreeHead = NULL;
+			// 가용 체인에서 뺀 뒤 같은 링크로 헤더를 보관한다. 반환 중에는 할당하지 않는다.
+			page->pNextAvail = m_pFreePage;
+			m_pFreePage = page;
 			freed += sizeof(SNodePool) * (size_t)m_iBlkSize;
 			m_nReservedBytes -= sizeof(SNodePool) * (size_t)m_iBlkSize;
 			--pageBudget;
@@ -405,7 +403,7 @@ class CNVMInstPool
 
 	std::deque<STPool>		m_sPages;
 	std::vector<STPool*>	m_sPageSlots;
-	std::vector<u32>		m_sFreeSlots;
+	STPool*					m_pFreePage = NULL;   // 데이터 반납 후 재사용할 헤더
 	STPool*					m_pAvailHead = NULL;
 	STPool*					m_pEmptyHead = NULL;
 	STPool*					m_pEmptyTail = NULL;
@@ -498,7 +496,7 @@ class CNVMInstPool
 				ReleasePageData(*it, [](const T&) {});
 		m_sPages.clear();
 		m_sPageSlots.clear();
-		m_sFreeSlots.clear();
+		m_pFreePage = NULL;
 		m_pAvailHead = NULL;
 		m_pEmptyHead = NULL;
 		m_pEmptyTail = NULL;
@@ -550,7 +548,7 @@ class CNVMInstPool
 		data.ConstructAll(m_iBlkSize);
 
 		STPool* page;
-		if (m_sFreeSlots.empty())
+		if (m_pFreePage == NULL)
 		{
 			// reserve가 실패하면 data 가드가 완성된 T와 raw 배열을 함께 정리한다.
 			// 이후 push_back은 포인터 한 개의 no-throw 삽입이다.
@@ -562,10 +560,8 @@ class CNVMInstPool
 		}
 		else
 		{
-			const u32 slot = m_sFreeSlots.back();
-			page = m_sPageSlots[slot];
-			page->slot = slot;
-			m_sFreeSlots.pop_back();     // 던질 일이 끝난 뒤에 슬롯을 소비한다
+			page = m_pFreePage;
+			m_pFreePage = page->pNextAvail;
 		}
 
 		// 여기서부터는 던지는 연산이 없다. 모든 T가 생성됐으므로 이제 페이지로
@@ -675,14 +671,14 @@ public:
 			if (emptyMs < holdMs)
 				break;
 
-			// 슬롯 기록이 실패하면 페이지는 아직 intact다. 성공 뒤에는 페이지
-			// unlink와 T 소멸만 남고, 이 경로에서는 더 이상 할당하지 않는다.
-			m_sFreeSlots.push_back(page->slot);
 			UnlinkEmpty(page);
 			UnlinkAvail(page);
 			ReleasePageData(*page, release);
 			page->pData = NULL;
 			page->pFreeHead = NULL;
+			// 가용 체인에서 뺀 뒤 같은 링크로 헤더를 보관한다. 반환 중에는 할당하지 않는다.
+			page->pNextAvail = m_pFreePage;
+			m_pFreePage = page;
 			freed += sizeof(SNodePool) * (size_t)m_iBlkSize;
 			m_nReservedBytes -= sizeof(SNodePool) * (size_t)m_iBlkSize;
 			--pageBudget;

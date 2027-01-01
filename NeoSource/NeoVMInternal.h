@@ -1217,8 +1217,7 @@ struct NeoExecContextPool
 	long long Trim(NeoPoolClock::time_point now)
 	{
 		int budget = INT_MAX;
-		// 페이지를 여러 장 돌려주다가 빈 슬롯 기록을 위한 할당이 실패해도
-		// 이미 해제된 페이지의 통계는 반영한다.
+		// 페이지와 유휴 컨텍스트의 스택을 반납한 뒤 통계를 게시한다.
 		struct PublishOnExit
 		{
 			NeoExecContextPool& pool;
@@ -1624,9 +1623,36 @@ private:
 	int _cycleQueueRoundRobin = 0;
 	bool _preferNativeRoots = false;
 	bool _preferAsyncRoot = false;
-	// 후보 루트, graph node, black work, white set을 구간별로 재사용한다.
-	// 워밍업 뒤에는 CollectCycles가 그래프용 힙을 새로 할당하지 않는다.
-	std::vector<BoundaryValue> _cycleWorkList;
+	// 한 번의 탐색이 여러 프레임에 걸칠 수 있다. 힙을 전혀 쓸 수 없어도 작은
+	// 순환은 VM 안의 배열에서 분류하고, 큰 배열은 다음 탐색에서도 재사용한다.
+	struct CycleWorkList
+	{
+		enum { InlineCount = 16 };
+		BoundaryValue local[InlineCount];
+		std::unique_ptr<BoundaryValue[]> heap;
+		size_t count = 0, capacity = InlineCount;
+
+		NEOS_NOINLINE void Grow();
+		BoundaryValue* begin() { return heap ? heap.get() : local; }
+		BoundaryValue* end() { return begin() + count; }
+		BoundaryValue& operator[](size_t index) { return begin()[index]; }
+		size_t size() const { return count; }
+		size_t HeapBytes() const { return heap ? capacity * sizeof(BoundaryValue) : 0; }
+		void clear() { count = 0; }
+		void push_back(const BoundaryValue& value)
+		{
+			if (count == capacity) Grow();
+			begin()[count++] = value;
+		}
+		void Trim()
+		{
+			if (HeapBytes() <= 65536) return;
+			clear();
+			heap.reset();
+			capacity = InlineCount;
+		}
+	};
+	CycleWorkList _cycleWorkList;
 	NeoCore::CollectionStats _collectionStats;
 	NeoCore::ObjectStats _objectStats;
 	// 일반 해제의 처리 기회 사이에서만 추세를 관찰한다. 그래프에 막힌 프레임은 건너뛴다.
@@ -1645,6 +1671,8 @@ private:
 	struct GraphPolicy
 	{
 		size_t budget = 1024, previous = 0, arrivals = 0;
+		size_t retryLimit = SIZE_MAX; // 작업 목록 확장 실패 후에만 루트 묶음을 제한한다.
+		unsigned retryBatches = 0;
 		size_t RootLimit(size_t pending) const;
 		void Observe(size_t before, size_t pending, size_t spent, bool interrupted);
 	};

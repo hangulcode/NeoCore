@@ -1,6 +1,7 @@
 ﻿#include <math.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -278,7 +279,7 @@ NeoCore::CollectionStats CNeoVM::GetCollectionStats() const
 	auto result = _collectionStats;
 	result.pendingCandidates = _cycleCandidateCount;
 	result.inProgress = _pass.phase != CyclePass::Idle || _readyOrphans.load() != 0;
-	result.scratchBytes = _cycleWorkList.capacity() * sizeof(BoundaryValue)
+	result.scratchBytes = _cycleWorkList.HeapBytes()
 		+ _globalPaths.capacity() * sizeof(GlobalPath);
 	return result;
 }
@@ -355,8 +356,8 @@ long long CNeoVM::CollectEmptyPages(bool force)
 		if (_pExecPool) freed += _pExecPool->Trim(now);
 		TrimGlobalPaths();
 		// 작은 버퍼는 재사용한다. 수집 도중에는 호스트 재진입으로도 해제하지 않는다.
-		if (!_isCollectingCycles && _pass.phase == CyclePass::Idle && _cycleWorkList.capacity() > 65536 / sizeof(BoundaryValue))
-			std::vector<BoundaryValue>().swap(_cycleWorkList);
+		if (!_isCollectingCycles && _pass.phase == CyclePass::Idle)
+			_cycleWorkList.Trim();
 	}
 	if (freed != 0 || force)
 		PublishAllocStats();
@@ -2147,6 +2148,17 @@ void CNeoVM::ClearCycleCandidates()
 	}
 }
 
+void CNeoVM::CycleWorkList::Grow()
+{
+	const size_t next = capacity + capacity / 2;
+	if (next > SIZE_MAX / sizeof(BoundaryValue)) throw std::bad_alloc();
+	EnsureMemoryHeadroom(next * sizeof(BoundaryValue));
+	std::unique_ptr<BoundaryValue[]> storage(new BoundaryValue[next]);
+	// 목록은 약한 참조와 회수 대상의 임시 기록만 옮긴다. 참조 수를 바꾸지 않는다.
+	std::copy_n(begin(), count, storage.get());
+	heap.swap(storage);
+	capacity = next;
+}
 // 멈춘 탐색은 약한 포인터만 가진다. 집계한 간선이 사라지거나 객체가 해제되기
 // 전에 취소하여 풀 재사용과 이전 내부 간선 수가 다음 호출에 섞이지 않게 한다.
 void CNeoVM::AbortCyclePass()
@@ -2193,6 +2205,7 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 			if (parent == coroutine) return true;
 		return false;
 	};
+retry_batch:
 	bool activeCoroutineRootsMarked = false;
 	auto setActiveCoroutineNativeRoot = [this](bool enabled)
 	{
@@ -2250,6 +2263,12 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 	int processed = 0;
 	size_t touchedCount = 0, whiteBegin = 0, whiteEnd = 0;
 	BoundaryValue popped;
+	auto rollback = [&]()
+	{
+		if (activeCoroutineRootsMarked) setActiveCoroutineNativeRoot(false);
+		AbortCyclePass();
+		if (popped.IsContainerType()) QueueContainerForCycleCheck(popped);
+	};
 	try
 	{
 		if (_pass.phase == CyclePass::Idle)
@@ -2379,11 +2398,23 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 		}
 		whiteEnd = _cycleWorkList.size();
 	}
+	catch (const std::bad_alloc&)
+	{
+		// 중단된 탐색은 현재 큐가 비었어도 이미 선택한 루트가 있다.
+		const size_t attempted = _pass.roots + (popped.IsContainerType() ? 1 : 0);
+		rollback();
+		// 단일 연결 그래프를 더 나눌 수 없으면 불완전한 상태로 회수하지 않는다.
+		if (attempted <= 1) throw;
+		// 분류 도중에는 작업 목록만 확장한다. 이미 소비한 작업량은 돌려주지 않는다.
+		rootBudget = std::min(attempted / 2, _cycleWorkList.capacity / 2);
+		_graphPolicy.retryLimit = rootBudget;
+		_graphPolicy.retryBatches = 16;
+		if (work) goto retry_batch;
+		return 0;
+	}
 	catch (...)
 	{
-		if (activeCoroutineRootsMarked) setActiveCoroutineNativeRoot(false);
-		AbortCyclePass();
-		if (popped.IsContainerType()) QueueContainerForCycleCheck(popped);
+		rollback();
 		throw;
 	}
 
@@ -2679,9 +2710,13 @@ void CNeoVM::GraphPolicy::Observe(size_t before, size_t pending, size_t spent, b
 	else arrivals -= CeilUnits(arrivals - incoming, 16);
 	previous = pending;
 
+	// 작업 목록 할당 실패만으로 예산을 늘리지 않는다. 탐색 중단 없이 16번 진행하면
+	// 작은 묶음의 제한을 풀고 메모리 여유가 생겼는지 다시 확인한다.
+	if (retryLimit != SIZE_MAX && spent && !interrupted && !--retryBatches)
+		retryLimit = SIZE_MAX;
 	// 탐색이 끊기거나 예산을 다 쓴 채 후보가 남으면 다음 기회에 더 많이 처리한다.
 	// 완료 직후에도 여유가 적으면 유지한다. 다른 큐를 처리한 호출은 정체로 보지 않는다.
-	if (spent && (interrupted || (spent == budget && pending)))
+	if (spent && ((interrupted && retryLimit == SIZE_MAX) || (spent == budget && pending)))
 		budget += std::min(budget, SIZE_MAX - 1 - budget);
 	else if (!pending && !interrupted && budget > 1024 && spent <= budget - CeilUnits(budget, 5))
 		budget = std::max<size_t>(1024, budget - budget / 10);
@@ -2860,9 +2895,22 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 			const size_t total = _cycleCandidateCount;
 			const size_t budget = force ? total : _graphPolicy.RootLimit(total);
 			int processed = 0;
+			// 공간이 부족할 때만 여러 묶음으로 나눈다. 일반 수집의 루트 수와 작업량
+			// 한도는 그대로 유지하되 작은 배열 때문에 매번 몇 개만 처리하고 끝내지 않는다.
+			auto collectOrdinary = [&]()
+			{
+				do
+				{
+					const size_t limit = std::min(budget - processed, _graphPolicy.retryLimit);
+					const int batch = CollectUnreachableCycleCandidates(limit, work, CycleRoots::Ordinary);
+					if (!batch) break;
+					processed += batch;
+				} while (_graphPolicy.retryLimit != SIZE_MAX && work && _cycleCandidateCount &&
+					_pass.phase == CyclePass::Idle && static_cast<size_t>(processed) < budget);
+			};
 			const bool ordinary = _sCycleMapHead || _sCycleListHead || _sCycleSetHead || _sCycleModuleHead || _sCycleClosureHead;
 			if (force)
-				processed = CollectUnreachableCycleCandidates(budget, work, CycleRoots::All);
+				processed = CollectUnreachableCycleCandidates(std::min(budget, _graphPolicy.retryLimit), work, CycleRoots::All);
 			else if (_pass.phase == CyclePass::Idle && (_sCycleCoroutineHead || _sCycleAsyncHead) &&
 				(_preferNativeRoots || !ordinary))
 			{
@@ -2879,12 +2927,12 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 				// 네이티브 순환을 정리하면서 일반 후보도 사라질 수 있어 현재 큐를 다시 본다.
 				const size_t selected = static_cast<size_t>(processed);
 				if (work && selected < budget && _cycleCandidateCount && _pass.phase == CyclePass::Idle)
-					processed += CollectUnreachableCycleCandidates(budget - selected, work, CycleRoots::Ordinary);
+					collectOrdinary();
 			}
 			else
 			{
 				_preferNativeRoots = true;
-				processed = CollectUnreachableCycleCandidates(budget, work, CycleRoots::Ordinary);
+				collectOrdinary();
 			}
 			if (graphSpent) *graphSpent = before - work;
 			_collectionStats.candidates += processed;
@@ -2893,6 +2941,7 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 	} while (force && (_cycleCandidateCount || _pass.phase != CyclePass::Idle ||
 		_collectionStats.pendingDestruction));
 
+	if (!_cycleCandidateCount && _pass.phase == CyclePass::Idle) _graphPolicy.retryLimit = SIZE_MAX;
 	if (_pass.phase == CyclePass::Idle || Sweeping()) PublishAllocStats();
 	// 내부 검사에서는 새 후보를 꺼내지 않고 중단된 작업만 이어간 경우도 진행으로 센다.
 	return processedTotal ? processedTotal : 1;

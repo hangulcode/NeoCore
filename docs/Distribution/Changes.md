@@ -1,5 +1,17 @@
 # Runtime changes
 
+## Collecting cycles under memory pressure
+
+The runtime can reclaim small independent cycles even when the traversal
+buffer cannot grow. It retries smaller groups, keeps a small buffer in each
+VM and returns empty pool pages without allocating more memory. Ordinary
+collection keeps its work budget. Forced collection drains all groups in one
+call when they fit individually.
+
+If a single graph still needs more space, C++ collection calls can throw
+`std::bad_alloc`. Release host memory before retrying. No script or API
+changes are required.
+
 ## Coroutine collection in shared runtimes
 
 Ordinary garbage collection now checks each coroutine against its owning instance.

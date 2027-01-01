@@ -90,13 +90,15 @@ struct CollectionTestAccess
 };
 }
 
-// 이 실행 파일에서 지정한 한 번의 할당만 실패시킨다.
+// 지정한 한 번의 할당 또는 기준 크기 이상의 모든 할당을 거부한다.
+static thread_local std::size_t rejectFrom = 0;
 static thread_local int failAfter = -1;
 static thread_local bool failWorker = false;
 static thread_local bool failErrorState = false;
 static thread_local bool failListReserve = false;
 void* operator new(std::size_t bytes)
 {
+    if (rejectFrom && bytes >= rejectFrom) throw std::bad_alloc();
     if (failListReserve && bytes >= 16384 * sizeof(std::int64_t)) { failListReserve = false; throw std::bad_alloc(); }
     if (failWorker && bytes == sizeof(CNeoVMWorker)) { failWorker = false; throw std::bad_alloc(); }
     if (failErrorState && bytes == sizeof(CNeoVMWorker::ErrorState)) {
@@ -1210,6 +1212,62 @@ void ChangedGraph()
 
 }
 
+// 독립적인 작은 순환은 할당이 계속 거부되어도 일부씩 회수할 수 있어야 한다.
+void PersistentCollectionPressure(const NeoCore::RuntimeOptions& options)
+{
+    for (bool force : {false, true}) for (size_t limit : {1u, 1024u}) {
+        NeoCore::Error error;
+        auto runtime = NeoCore::Runtime::Create(error, options);
+        Check(!!runtime, error.message.c_str());
+        auto program = runtime->Compile(R"NC(
+            void Make(int i) {
+                list<fn()->int> l = [];
+                l.append(fn()->int { return l.len() + i; });
+            }
+            export void Emit(int count) { for (int i in 0,count) Make(i); }
+        )NC", error);
+        Check(program && program->Run().ok(), "prepare persistent pressure");
+        program->SetEmptyPageHoldSeconds(0);
+        program->SetTrimPagesPerCall(4);
+        runtime->CollectGarbage(true);
+        const auto base = runtime->GetObjectStats();
+        const int count = 256;
+        Check(program->Call("Emit", {NeoCore::Scalar::Int(count)}).ok() && program->Reset(error),
+            "leave detached closure cycles");
+        const auto before = runtime->GetCollectionStats();
+        Check(runtime->GetObjectStats().closures.Outstanding() == base.closures.Outstanding() + count,
+            "all cycles start pending");
+        rejectFrom = limit;
+        if (force) runtime->CollectGarbage(true);
+        else {
+            // 작은 묶음을 반복해서 남은 예산을 사용해야 이 호출 수 안에 모두 비울 수 있다.
+            for (int i = 0; i < 64 && runtime->GetCollectionStats().HasPendingWork(); ++i) {
+                if (i % 2) runtime->CollectGarbageForFrame();
+                else runtime->CollectGarbage(false);
+            }
+        }
+        rejectFrom = 0;
+        const auto after = runtime->GetCollectionStats();
+        Check(!after.HasPendingWork() && after.restarts > before.restarts &&
+            after.unreachable >= before.unreachable + 2 * count, "shrink and drain under sustained pressure");
+        Check(limit != 1 || !after.scratchBytes, "no heap scratch during cold recovery");
+        Check(runtime->GetObjectStats().closures.Outstanding() == base.closures.Outstanding() &&
+            runtime->GetObjectStats().lists.Outstanding() == base.lists.Outstanding(), "recover lists and closures");
+        if (!force && limit == 1) {
+            Check(program->Run().ok() && program->Call("Emit", {NeoCore::Scalar::Int(1024)}).ok(),
+                "second burst for pressure relief");
+            rejectFrom = 1;
+            runtime->CollectGarbage(false);
+            rejectFrom = 0;
+            Check(runtime->GetCollectionStats().unreachable > after.unreachable, "first bounded call makes progress");
+            for (int i = 0; i < 160 && runtime->GetCollectionStats().HasPendingWork(); ++i)
+                runtime->CollectGarbage(false);
+            Check(!runtime->GetCollectionStats().HasPendingWork() && runtime->GetCollectionStats().scratchBytes,
+                "restore ordinary batches after pressure subsides");
+        }
+    }
+}
+
 void FailedContinuation()
 {
     CNeoVM vm;
@@ -1223,11 +1281,15 @@ void FailedContinuation()
     vm.Var_Release(&root);
     CollectionTestAccess::Step(vm, 1);
     Check(vm.GetCollectionStats().inProgress, "retry resumed");
-    bool interrupted = false;
-    failAfter = 0;
-    try { vm.CollectCycles(true); } catch (const std::bad_alloc&) { interrupted = true; }
-    failAfter = -1;
-    Check(interrupted && vm.GetCollectionStats().pendingCandidates, "retry fault injected");
+    rejectFrom = 1;
+    for (int i = 0; i < 2; ++i) {
+        bool interrupted = false;
+        try { vm.CollectCycles(true); } catch (const std::bad_alloc&) { interrupted = true; }
+        const auto stats = vm.GetCollectionStats();
+        Check(interrupted && stats.pendingCandidates && !stats.inProgress && !stats.unreachable &&
+            vm.GetObjectStats().lists.Outstanding() == 129, "preserve indivisible graph");
+    }
+    rejectFrom = 0;
     vm.CollectCycles(true);
     Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "retry after continuation");
 }
@@ -2721,10 +2783,8 @@ void EmergencyAllocationFailure()
     vm.CollectAtSafePoint();
     const bool failed = failAfter == -1;
     failAfter = -1;
-    Check(failed && !vm.GetCollectionStats().emergencyCollections && vm.GetCollectionStats().HasPendingWork(),
-        "failed emergency preserves pending candidates");
-    vm.CollectCycles(true);
-    Check(!Lists(vm) && !vm.GetCollectionStats().HasPendingWork(), "retry after failed emergency");
+    Check(failed && vm.GetCollectionStats().emergencyCollections == 1 &&
+        !vm.GetCollectionStats().HasPendingWork() && !Lists(vm), "emergency recovers in smaller batches");
 }
 
 void GraphPressure()
@@ -2921,8 +2981,10 @@ void CheckPageSlotGrowth()
             pool.Confer(items[i]);
         }
         int budget = count;
+        failAfter = 0;
         pool.Collect(NeoPoolClock::time_point(), 0, budget);
-        Check(!budget && !pool.ReservedBytes(), "return all page payloads");
+        Check(failAfter == 0 && !budget && !pool.ReservedBytes(), "return all page payloads without allocating");
+        failAfter = -1;
     }
 }
 
@@ -3245,13 +3307,16 @@ void Failure()
             Check(a[i]._lst->InsertLast(&a[(i+1)%a.size()]), "link");
         for (auto& item : a) vm.Var_Release(&item);
         failAfter = fail;
-        bool failed = false;
-        try { vm.CollectCycles(false); }
-        catch (const std::bad_alloc&) { failed = true; ++failures; }
+        vm.CollectCycles(false);
+        const bool injected = failAfter == -1;
         failAfter = -1;
+        if (injected) {
+            ++failures;
+            Check(vm.GetCollectionStats().restarts, "restart after growth failure");
+        }
         vm.CollectCycles(true);
         Check(Lists(vm) == 0, "retry must recover every popped and discovered node");
-        if (!failed) break;
+        if (!injected) break;
     }
     Check(failures >= 2, "work list allocation failures");
 }
@@ -3291,6 +3356,7 @@ int main()
         FailedLogReentry(options);
         NestedCallOutOfMemory(options);
         CoroutineRootLookup(options);
+        PersistentCollectionPressure(options);
     }
     FrameOwnership();
     DiscardedResults();
