@@ -2180,6 +2180,19 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 	// 버킷 재배치나 정렬로 중단 지점이 무효화되면 처음부터 다시 센다.
 	if (_pass.entered && TraversalVersion(_cycleWorkList[_pass.cursor]) != _pass.version)
 		AbortCyclePass();
+	auto isActiveCoroutine = [this](const CoroutineInfo* coroutine) -> bool
+	{
+		// Reset이나 인스턴스 해제 후에도 순환 참조로 코루틴만 남을 수 있다.
+		const auto owner = _sVMWorkers.find(coroutine->_ownerWorkerId);
+		if (owner == _sVMWorkers.end()) return false;
+		const CNeoVMWorker* worker = owner->second;
+		if (worker->m_pCur == coroutine || worker->m_pMainCtx == coroutine ||
+			worker->m_pRegisterActive == coroutine)
+			return true;
+		for (const CoroutineInfo* parent : worker->m_sCoroutines)
+			if (parent == coroutine) return true;
+		return false;
+	};
 	bool activeCoroutineRootsMarked = false;
 	auto setActiveCoroutineNativeRoot = [this](bool enabled)
 	{
@@ -2211,14 +2224,23 @@ int CNeoVM::CollectUnreachableCycleCandidates(size_t rootBudget, size_t& work, C
 	{
 		if (object == nullptr || GetCycleColorState(type, object) != CYCLE_COLOR_NONE)
 			return;
-		// active coroutine은 worker가 raw 포인터로 붙들고 있다. 처음 coroutine을
-		// 만났을 때만 한 번 비트를 준비해 Gray 단계에서도 자식 전개를 생략한다.
-		if (type == VAR_COROUTINE && activeCoroutineRootsMarked == false)
-		{
-			setActiveCoroutineNativeRoot(true);
-			activeCoroutineRootsMarked = true;
-		}
+		// 먼저 등록해야 아래에서 표시한 비트를 정상 종료와 AbortCyclePass 모두 지운다.
 		_cycleWorkList.push_back(MakeContainerVar(type, object));
+		if (type == VAR_COROUTINE && !activeCoroutineRootsMarked)
+		{
+			if (roots == CycleRoots::Native)
+			{
+				// 프레임 수집은 후보를 하나씩 처리하므로 해당 코루틴의 소유 워커만 확인한다.
+				if (isActiveCoroutine(static_cast<CoroutineInfo*>(object)))
+					GetCycleColor(type, object) |= CYCLE_COLOR_NATIVE_ROOT;
+			}
+			else
+			{
+				// 강제 수집은 모든 후보를 묶어 처리하므로 기존처럼 한 번에 표시한다.
+				setActiveCoroutineNativeRoot(true);
+				activeCoroutineRootsMarked = true;
+			}
+		}
 		SetCycleColorState(type, object, CYCLE_COLOR_GRAY);
 		GetCycleScratchRefCount(type, object) = 0;
 	};

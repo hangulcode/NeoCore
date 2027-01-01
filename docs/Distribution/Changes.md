@@ -1,5 +1,11 @@
 # Runtime changes
 
+## Coroutine collection in shared runtimes
+
+Ordinary garbage collection now checks each coroutine against its owning instance.
+This avoids scanning every idle instance for each coroutine graph in a frame.
+Forced collection still checks all instances together. Scripts and hosts need no changes.
+
 ## Cleanup after nested script errors
 
 The interpreter and JIT now release a failed call's local values before invoking the host error logger. If that logger calls the same instance and the second call also fails, the host still receives the original error once.

@@ -469,6 +469,13 @@ coroutine can select up to 15 ordinary roots with the remaining work. If
 the coroutine uses all the work, ordinary roots wait for the next call.
 The ordinary pass can pause and resume even when it follows a native pass.
 
+When an ordinary collection first encounters a coroutine in a native graph,
+it looks up the owning worker by ID. Only that worker's current, main,
+registered and waiting contexts need to be checked. The search through
+waiting parents is bounded by the resume depth. If the owner has been
+destroyed or reset, normal reachability checks still apply to the coroutine.
+Forced collection keeps the existing batch scan of all workers.
+
 A sliced walk encountering a native child queues it as a root and
 treats references from that child as external. Its own pass follows the
 complete reachable graph, including any cycle crossing the boundary.

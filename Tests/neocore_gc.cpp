@@ -1548,6 +1548,64 @@ void CoroutineCallOwners()
     }
 }
 
+void CoroutineRootLookup(const NeoCore::RuntimeOptions& options)
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error, options);
+    Check(!!runtime, error.message.c_str());
+    auto program = runtime->Compile(R"NC(
+        import coroutine;
+        coroutine<fn()->void> current = null;
+        int remaining = 0;
+        int resumed = 0;
+        void Wait() {
+            coroutine<fn()->void> self = current;
+            current = null;
+            if (remaining > 0) {
+                remaining -= 1;
+                current = coroutine.create(Wait);
+                coroutine.resume(current);
+            } else {
+                sleep(0);
+            }
+            resumed += 1;
+            yield;
+            coroutine.close(self);
+        }
+        export int Start(int depth) {
+            remaining = depth - 1;
+            resumed = 0;
+            current = coroutine.create(Wait);
+            coroutine.resume(current);
+            return resumed;
+        }
+    )NC", error);
+    Check(program && program->Run().ok(), "compile coroutine root checks");
+    auto instance = program->CreateInstance(error);
+    Check(instance && instance->Run().ok(), "run a second coroutine owner");
+    runtime->CollectGarbage(true);
+    const auto baseline = runtime->GetObjectStats().coroutines.Outstanding();
+    for (bool force : {false, true}) {
+        // 실행 중인 자식과 대기 중인 부모 모두 자기 참조를 남겨 수집 후보가 된다.
+        Check(instance->Call("Start", {NeoCore::Scalar::Int(8)}).suspended(), "sleep in nested coroutine");
+        const auto before = runtime->GetCollectionStats();
+        if (force) runtime->CollectGarbage(true);
+        else runtime->CollectGarbageForFrame();
+        const auto after = runtime->GetCollectionStats();
+        Check(after.objects == before.objects + 8 && after.slots == before.slots &&
+            runtime->GetObjectStats().coroutines.Outstanding() == baseline + 8,
+            "skip the current coroutine and all waiting parents");
+        const auto resumed = instance->Resume();
+        Check(resumed.ok() && !resumed.suspended() && resumed.value.asInt() == 8,
+            "resume all active coroutine roots");
+        // Reset으로 소유 워커가 사라진 경우와 같은 워커가 남은 경우 모두 확인한다.
+        if (force) Check(instance->Reset(error), "reset owner before collecting yielded coroutines");
+        runtime->CollectGarbageForFrame();
+        Check(runtime->GetObjectStats().coroutines.Outstanding() == baseline,
+            "clear root marks and collect yielded coroutine cycles");
+    }
+}
+
 void MixedRootProgress()
 {
     NeoCore::Error error;
@@ -3232,6 +3290,7 @@ int main()
         options.enableJit = jit;
         FailedLogReentry(options);
         NestedCallOutOfMemory(options);
+        CoroutineRootLookup(options);
     }
     FrameOwnership();
     DiscardedResults();
