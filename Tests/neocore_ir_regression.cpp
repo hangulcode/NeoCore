@@ -1308,14 +1308,14 @@ void CaptureWriteLayout(IRuntime& runtime, bool debug)
         std::vector<uint8_t> oldImage = bytes;
         SNeoVMHeader header;
         std::memcpy(&header, oldImage.data(), sizeof(header));
-        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180", "0181", "0182", "0183", "0184", "0185", "0186", "0187" })
+        for (const char* version : { "0168", "0169", "0170", "0171", "0172", "0173", "0174", "0175", "0176", "0177", "0178", "0179", "0180", "0181", "0182", "0183", "0184", "0185", "0186", "0187", "0188" })
         {
             header._dwNeoVersion = (version[0] << 24) | (version[1] << 16) | (version[2] << 8) | version[3];
             std::memcpy(oldImage.data(), &header, sizeof(header));
             Error error;
             ProgramHandle rejected = runtime.LoadProgram(oldImage, &error);
             Check(!rejected && error.message.find(std::string("bytecode ") + version +
-                ", expected 0188). Recompile the script.") != std::string::npos,
+                ", expected 0189). Recompile the script.") != std::string::npos,
                 std::string(version) + " capture image rejected by header version: " + error.message);
             if (rejected) runtime.DestroyProgram(rejected);
         }
@@ -1420,8 +1420,8 @@ void FunctionRanges(IRuntime& runtime, bool debug)
         reject(fun._entryOp, NOP_JMP, -2, 0, "Invalid branch target");
         reject(fun._endOp - 1, NOP_JMP, 0, 0, "Invalid branch target");
         reject(fun._endOp - 1, NOP_YIELD, 0, 0, "falls through function boundary");
-        static_assert(sizeof(SVMOperation) == 8 && NOP_CALL == 22 && NOP_I64_ARITH == 36 && NOP_ERROR == 164,
-            "keep the 0188 instruction layout and opcode numbers");
+        static_assert(sizeof(SVMOperation) == 8 && NOP_CALL == 22 && NOP_I64_ARITH == 36 && NOP_ERROR == 166,
+            "keep the 0189 instruction layout and opcode numbers");
         for (OperationCode retired : {OperationCode(21), OperationCode(35), OperationCode(NOP_NONE)})
             reject(fun._entryOp, retired, 0, 0, "Invalid saved instruction opcode");
         reject(fun._entryOp, NOP_CLT_MOV, 0, NEOS_OP_MODIFIER, "Invalid collection write flags");

@@ -677,7 +677,8 @@ bool CNeoVM::CloneCollection(ValueRef output, ValueRef input)
 		case NeoArrayElementType::Float: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
-		case NeoArrayElementType::Vector4: initial = BoundaryValue(ValueRef(source->_initialVector, source->VectorType())); break;
+		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion: initial = BoundaryValue(ValueRef(source->_initialVector, source->VectorType())); break;
 		case NeoArrayElementType::Int32: initial = BoundaryValue(VAR_INT); initial._int = source->_initialInt; break;
 		case NeoArrayElementType::Float32: initial = BoundaryValue(VAR_FLOAT); initial._float = source->_initialFloat; break;
 		}
@@ -1064,6 +1065,7 @@ ArrayInfo* CNeoVM::ArrayAlloc(NeoArrayElementType elementType, int count, const 
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			array->SetInitialRange(0, count);
 			break;
 		case NeoArrayElementType::Int32:

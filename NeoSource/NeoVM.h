@@ -186,9 +186,16 @@ enum class NeoArrayElementType : u8
 	Vector2,
 	Vector3,
 	Vector4,
+	Quaternion,
 	Int32,
 	Float32,
 };
+
+constexpr bool IsWideArrayElement(NeoArrayElementType type)
+{
+	return type == NeoArrayElementType::Vector3 || type == NeoArrayElementType::Vector4 ||
+		type == NeoArrayElementType::Quaternion;
+}
 
 // 두 플래그가 쓰던 2바이트에 전역 경로가 가리키는 구조체 필드 위치도 함께 둔다.
 // 0은 위치를 모르는 경로다. 구조체의 물리 슬롯 번호에 1을 더해 첫 필드와 구분한다.

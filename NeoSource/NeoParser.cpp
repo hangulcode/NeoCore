@@ -2501,8 +2501,9 @@ static void CoreVectorStorage(const AggregateOpInfo& info, CArchiveRdWC& ar, Slo
     op.n1 = 1; op.n2 = 8; op.n3 = 16;
     VisitVectorSlots(op, [&](int slot, bool, VAR_TYPE type)
     {
-        const NeoCore::TypeKind kind = type == VAR_FLOAT ? NeoCore::TypeKind::Float : type == VAR_VEC ? NeoCore::TypeKind::Vector2 :
-            type == VAR_VEC3 ? NeoCore::TypeKind::Vector3 : NeoCore::TypeKind::Vector4;
+        using NeoCore::TypeKind;
+        const TypeKind kind = type == VAR_FLOAT ? TypeKind::Float : type == VAR_VEC ? TypeKind::Vector2 :
+            type == VAR_VEC3 ? TypeKind::Vector3 : info.op == NOP_QUAT_MAKE ? TypeKind::Quaternion : TypeKind::Vector4;
         const SlotType storage = CoreStorageType(types, static_cast<NeoCore::TypeId>(kind));
         if (slot == 1) result = storage;
         else if (info.shape == AggregateOpShape::Window && slot >= 8 && slot < 8 + info.arity && slot < 12) window[slot - 8] = storage;
@@ -2571,10 +2572,11 @@ static SOperand EmitCoreAggregate(const std::string& operation, const SOperand* 
     return EmitCoreAggregate(*FindCoreAggregate(operation), arguments, control, ar, funs, sourceLine, known);
 }
 
-// 쓰기 매크로가 다루는 값의 저장형: v2·v3·v4 는 벡터, i64·i32 는 정수, f64·f32 는 실수다.
+// 쓰기 매크로가 다루는 값의 저장형. 원소 타입을 알 수 없는 임시 슬롯에 사용한다.
 static SlotType CoreFamilyStorage(CArchiveRdWC& ar, const std::string& family)
 {
     using NeoCore::TypeKind;
+    if (family == "q") return PrimitiveStorage(ar, TypeKind::Quaternion);
     if (family[0] == 'v')
         return PrimitiveStorage(ar, family[1] == '2' ? TypeKind::Vector2 : family[1] == '3' ? TypeKind::Vector3 : TypeKind::Vector4);
     return PrimitiveStorage(ar, family[0] == 'i' ? TypeKind::Int : TypeKind::Float);
@@ -2595,9 +2597,11 @@ static SOperand EmitCoreNumber(OperationCode op, const SOperand& left, const SOp
 }
 
 // 쓰기 매크로는 컴파일 중에 전용 명령열로 펼친다. 우변과 대상은 이미 원래 순서로 확정되어 있다.
-static SOperand EmitCoreWrite(const std::string& family, bool array, bool direct, OperationCode indexedRead, int component, int mode,
+static SOperand EmitCoreWrite(const std::string& storage, bool array, bool direct, OperationCode indexedRead, int component, int mode,
     bool discardResult, const SOperand* arguments, CArchiveRdWC& ar, SFunctions& funs, int sourceLine)
 {
+    // Quaternion 배열은 전용 명령으로 읽고 쓰며, 성분 접근에는 V4 명령을 쓴다.
+    const std::string family = storage == "q" ? "v4" : storage;
     const bool vector = family[0] == 'v';
     const bool whole = !vector || component == 4;
     SOperand readArguments[] = { arguments[1], arguments[2] };
@@ -2608,7 +2612,7 @@ static SOperand EmitCoreWrite(const std::string& family, bool array, bool direct
         // 먼저 읽는 이전 값의 저장형. 소유자(셀·배열·컬렉션·구조체) 타입을 알면 저장소 추론과 같이 그 원소 타입이고,
         // 모르면 이 매크로가 다루는 값의 타입이다. 셀 쓰기에는 키가 없다.
         SlotType oldStorage = CoreElementStorage(ar, funs, arguments[1], arguments[2]);
-        if (oldStorage.kind == SlotKind::Boxed) oldStorage = CoreFamilyStorage(ar, family);
+        if (oldStorage.kind == SlotKind::Boxed) oldStorage = CoreFamilyStorage(ar, storage);
         if (indexedRead != NOP_NONE)
         {
             old = SOperand(funs._cur->AllocLocalTempVar(oldStorage));
@@ -2616,7 +2620,7 @@ static SOperand EmitCoreWrite(const std::string& family, bool array, bool direct
                 funs._cur->Push_OP(ar, indexedRead, arguments[1]._iVar, arguments[2].ReadSlot(funs), old._iVar, sourceLine);
             else PushSlotOperands(ar, funs, indexedRead, old._iVar, arguments[1], arguments[2], sourceLine);
         }
-        else old = EmitCoreAggregate(array ? "a" + family + "get" : "cellget", readArguments, 0, ar, funs, sourceLine, &oldStorage);
+        else old = EmitCoreAggregate(array ? "a" + storage + "get" : "cellget", readArguments, 0, ar, funs, sourceLine, &oldStorage);
     }
     SOperand oldValue = old;
     if (!whole && mode != 0) oldValue = EmitCoreAggregate(family + "get", &old, component, ar, funs, sourceLine);
@@ -2656,7 +2660,7 @@ static SOperand EmitCoreWrite(const std::string& family, bool array, bool direct
     }
     else if (indexedRead != NOP_NONE)
         PushSlotOperands(ar, funs, NOP_CLT_MOV, arguments[1]._iVar, arguments[2], stored, sourceLine);
-    else result = EmitCoreAggregate(array ? "a" + family + "set" : "cellset", writeArguments,
+    else result = EmitCoreAggregate(array ? "a" + storage + "set" : "cellset", writeArguments,
         0, ar, funs, sourceLine);
     if (mode == 5 || mode == 6) return oldValue;
     // 단독 성분 쓰기에서는 float32 저장 결과를 식 값으로 다시 읽을 필요가 없다.
@@ -2709,6 +2713,12 @@ static bool ParseCoreTypedIntrinsic(SOperand& result, const std::string& name,
             for (int dimension = 2; dimension <= 4; ++dimension)
             {
                 if (!((component >= 0 && component < dimension && mode <= 6) || (component == 4 && mode <= 4))) continue;
+                if (dimension == 4 && component < dimension && operation == "aqwrite")
+                {
+                    writeFamily = "q";
+                    arrayWrite = true;
+                    break;
+                }
                 const std::string family = "v" + std::to_string(dimension);
                 if (operation == "a" + family + "write") arrayWrite = true;
                 else if (operation == family + "fieldwrite") indexedRead = NOP_CLT_READ;

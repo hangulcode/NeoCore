@@ -3128,13 +3128,18 @@ private:
     int VectorSize(TypeId type) const { return type == types_.Vector2() ? 2 : type == types_.Vector3() ? 3 : 4; }
     std::string VectorConstructor(TypeId type, int line = 1) const
     {
+        if (type == types_.Quaternion()) return Intrinsic("qmake", line);
         return Intrinsic("v" + std::to_string(VectorSize(type)) + "make", line);
     }
     std::string ArrayStorage(TypeId type) const
     {
         const TypeDesc& storage = types_.Get(type);
         if (storage.kind == TypeKind::Array32) return storage.element == types_.Int() ? "i32" : "f32";
-        if (storage.kind == TypeKind::Array) type = storage.element;
+        if (storage.kind == TypeKind::Array)
+        {
+            type = storage.element;
+            if (type == types_.Quaternion()) return "q";
+        }
         if (types_.IsIntegerStorage(type)) return "i64";
         if (type == types_.Float()) return "f64";
         if (type == types_.Bool()) return "b";
@@ -3243,7 +3248,8 @@ private:
                     listElement || property.kind == ExprKind::Member ? "fieldwrite" : "varwrite";
                 if (target.vectorComponent && indexed && types_.Get(property.children[0]->type).kind == TypeKind::Map)
                     write = types_.IsIntegerStorage(types_.Get(property.children[0]->type).key) ? "miwrite" : "mswrite";
-                name = (arrayElement ? "av" : "v") + std::to_string(VectorSize(property.type)) + write
+                name = (arrayElement ? "a" + ArrayStorage(property.children[0]->type)
+                    : "v" + std::to_string(VectorSize(property.type))) + write
                     + (target.vectorComponent && expression.discardResult ? "_D_C" : "_C")
                     + std::to_string(target.vectorComponent ? target.fieldIndex : 4) + "_M" + std::to_string(mode);
                 expression.MutableRare().typedWriteFloat = target.vectorComponent || mode == 3 || mode == 4;

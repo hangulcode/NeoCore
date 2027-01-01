@@ -71,6 +71,7 @@ bool CNeoVMWorker::ExecuteService(const SVMOperation& OP)
     case NOP_V2: DispatchVector<2>(OP); break;
     case NOP_V3: DispatchVector<3>(OP); break;
     case NOP_V4: DispatchVector<4>(OP); break;
+    case NOP_QUAT_MAKE: TypedVectorMake<4>(OP); break;
     case NOP_CELL_NEW: TypedCellNew(OP); break;
     case NOP_CELL_GET: TypedCellGet(OP); break;
     case NOP_CELL_SET: TypedCellSet(OP); break;
@@ -81,6 +82,7 @@ bool CNeoVMWorker::ExecuteService(const SVMOperation& OP)
     NEOCORE_ARRAY_ACCESS_DISPATCH(V2, Vector2)
     NEOCORE_ARRAY_ACCESS_DISPATCH(V3, Vector3)
     NEOCORE_ARRAY_ACCESS_DISPATCH(V4, Vector4)
+    NEOCORE_ARRAY_ACCESS_DISPATCH(QUAT, Quaternion)
     NEOCORE_ARRAY_ACCESS_DISPATCH(I32, Int32)
     NEOCORE_ARRAY_ACCESS_DISPATCH(F32, Float32)
     case NOP_ARRAY_SET: DispatchArray<false>(OP); break;
@@ -247,6 +249,7 @@ Service JitVM::ServiceFor(unsigned code)
     SERVICE(NOP_V2)
     SERVICE(NOP_V3)
     SERVICE(NOP_V4)
+    SERVICE(NOP_QUAT_MAKE)
 #define AGGREGATE(OP, NAME, SUFFIX, ARITY, SHAPE, DIMENSION, CONTROL) SERVICE(OP)
     NEOCORE_CELL_OPS(AGGREGATE)
     SERVICE(NOP_ARRAY_NEW)

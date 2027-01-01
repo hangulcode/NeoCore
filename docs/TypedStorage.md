@@ -27,6 +27,17 @@ set to zero. Vector4 uses xyzw order and Quaternion uses wxyz order.
 These values copy directly, including when both components of the first
 slot are zero. They require no vector allocation, release or detachment.
 
+`V4_MAKE` and `QUAT_MAKE` each read four consecutive float operands in
+constructor order. Both use the same two-slot copy. The compiler resolves
+field names to component indices, so `w` is index 3 for Vector4 and 0 for
+Quaternion.
+
+`NeoArrayElementType` identifies the element type in both the image and
+`ArrayInfo`. The interpreter and JIT allocate arrays using the type encoded
+by `ARRAY_V4_NEW` or `ARRAY_QUAT_NEW`. Each type has matching `GET` and `SET`
+operations, including when updating a single component. The loader rejects
+a mismatched operation even when both element types occupy two slots.
+
 A lexical block tracks its local declarations by index in the function's
 debug scope table. The compiler stores the name and scope before adding
 the index to the block. On exit, including exception unwinding, the block
@@ -703,8 +714,11 @@ that are still null. `NeoVMTypedOps.h` lists the load-time groups in
   Keep switch cases in numeric order after macro expansion, with
   `default` last. Moving `NOP_ERROR` changes its encoded byte, so update
   the image version when changing the runtime opcode count too.
-  Opcode numbers 21 and 35 remain reserved in 0188. The loader rejects these
+  Opcode numbers 21 and 35 remain reserved in 0189. The loader rejects these
   numbers, executable `NOP_NONE` and the obsolete collection write modifier.
+- Version 0189 separates the Quaternion constructor and array operations
+  from Vector4. Array element codes 5 through 8 now select Vector4, Quaternion,
+  int32 and float32 respectively. Recompile all earlier images from source.
 - Version 0188 stores the read-only `for` counter and exclusive end in two
   consecutive integer slots. Recompile earlier images from source. The loop
   uses the existing integer comparison and `JMP_FOR` opcodes.

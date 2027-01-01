@@ -96,9 +96,9 @@ instructions at load time. Declarations, control flow, calls with special loweri
 and some aggregate operations use separate ordered lowering paths. See the
 [language design](docs/StaticTyping.md) and [typed storage](docs/TypedStorage.md).
 
-NeoCore requires program image container version 7 and backend bytecode `0188`.
+NeoCore requires program image container version 7 and backend bytecode `0189`.
 Recompile cached images and bundled assets from source, including version 7
-containers with `0187` bytecode. The loader also rejects dynamic NeoScript images.
+containers with `0188` bytecode. The loader also rejects dynamic NeoScript images.
 Rebuild C++ hosts against matching headers. NeoScript C#/C hosts must migrate
 to the separate NeoCore C ABI.
 

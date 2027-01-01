@@ -257,7 +257,8 @@ class StorageCompiler
             { Bind(function, op.n3, Element(function, op.n1, op.n2)); return; }
             if (IsVectorOperation(op.op))
             {
-                const SlotType vector = Primitive(static_cast<TypeKind>(static_cast<unsigned>(TypeKind::Vector2) + aggregate->dimension - 2));
+                const SlotType vector = Primitive(op.op == NOP_QUAT_MAKE ? TypeKind::Quaternion :
+                    static_cast<TypeKind>(static_cast<unsigned>(TypeKind::Vector2) + aggregate->dimension - 2));
                 VisitVectorSlots(op, [&](int slot, bool, VAR_TYPE type) {
                     Bind(function, slot, type == VAR_FLOAT ? number : vector);
                     return true;

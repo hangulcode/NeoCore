@@ -1,7 +1,9 @@
 ﻿#include "NeoCore.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -357,7 +359,26 @@ void NullReceivers(bool debug)
     }
 }
 
-void HostResize(bool debug)
+void CheckQuaternionBuffer(const NeoCore::Scalar& values)
+{
+    using namespace NeoCore;
+    const Scalar before = values.At(0);
+    const Vector4ArrayElement input{{5, 6, 7, 8}};
+    Vector4ArrayElement output{{-1, -2, -3, -4}};
+    const auto sentinel = output;
+    bool readRejected = false, writeRejected = false;
+    try { values.ReadArray(&output, 1); }
+    catch (const std::invalid_argument&) { readRejected = true; }
+    try { values.WriteArray(&input, 1); }
+    catch (const std::invalid_argument&) { writeRejected = true; }
+    const Scalar after = values.At(0);
+    Check(readRejected && output == sentinel, "Quaternion read leaves Vector4 output unchanged");
+    Check(writeRejected && after.kind() == Scalar::Kind::Quaternion &&
+        std::equal(before.asVector(), before.asVector() + 4, after.asVector()),
+        "Vector4 write leaves Quaternion wxyz unchanged");
+}
+
+void HostResize(bool debug, bool jit = false)
 {
     using namespace NeoCore;
     const char* source = R"nc(
@@ -369,6 +390,20 @@ export array32<int> Compact() {
 export array<bool> Flags() { return array<bool>(1, true); }
 export array<Vector3> Points() { return array<Vector3>(0, Vector3(1, 2, 3)); }
 export array<Quaternion> Rotations() { return array<Quaternion>(1, Quaternion(4, 3, 2, 1)); }
+export bool Update(array<Quaternion> q, array<Vector4> v) {
+    q[0] = Quaternion(1, 2, 3, 4);
+    q[0].x += 5;
+    v[0].w += 1;
+    return q[0].w == 1 && q[0].x == 7 && q[0].y == 3 && q[0].z == 4 && v[0].x == 5 && v[0].w == 9;
+}
+export float Iterate(array<Quaternion> rotations) {
+    float sum = 0;
+    foreach (Quaternion q in rotations) {
+        sum += q.w * 1000 + q.x * 100 + q.y * 10 + q.z;
+        q.z = 0;
+    }
+    return sum;
+}
 export bool Defaults(array<Quaternion> q, array<Vector4> v) {
     q.resize(2);
     v.resize(2);
@@ -376,7 +411,9 @@ export bool Defaults(array<Quaternion> q, array<Vector4> v) {
 }
 )nc";
     Error error;
-    auto program = Program::Compile(source, error, "host_resize.nc", debug);
+    CompileOptions options;
+    options.enableJit = jit;
+    auto program = Program::Compile(source, error, "host_resize.nc", debug, options);
     Check(bool(program), "compile host resize inputs: " + error.message);
     if (!program) return;
     for (int pass = 0; pass < 2; ++pass)
@@ -385,7 +422,7 @@ export bool Defaults(array<Quaternion> q, array<Vector4> v) {
         {
             std::vector<std::uint8_t> bytes;
             Check(Program::CompileImage(source, bytes, error, "host_resize.nc", debug), "compile host resize image");
-            program = Program::LoadImage(bytes, error);
+            program = Program::LoadImage(bytes, error, options);
             Check(bool(program), "load host resize image: " + error.message);
             if (!program) return;
         }
@@ -409,6 +446,8 @@ export bool Defaults(array<Quaternion> q, array<Vector4> v) {
         points.Resize(1);
         Check(points.At(0).asVector()[2] == 3, "empty vector array keeps its constructor fill");
         const auto rotations = program->Call("Rotations").value;
+        CheckQuaternionBuffer(rotations);
+        CheckQuaternionBuffer(rotations.Clone());
         rotations.Resize(2);
         Check(rotations.At(1).asVector()[0] == 4 && rotations.At(1).asVector()[3] == 1,
             "explicit quaternion fill survives host growth");
@@ -418,10 +457,21 @@ export bool Defaults(array<Quaternion> q, array<Vector4> v) {
                                 : program->CreateValue("array<Quaternion>", error);
             const auto v = program->CreateValue("array<Vector4>", error);
             q.Resize(1);
+            CheckQuaternionBuffer(q);
             v.Resize(1);
             Check(q.At(0).asVector()[0] == 1 && v.At(0).asVector()[0] == 0, "host default quaternion and vector fills");
+            const Vector4ArrayElement input{{5, 6, 7, 8}};
+            Vector4ArrayElement output{{}};
+            v.WriteArray(&input, 1);
+            v.ReadArray(&output, 1);
+            Check(output == input, "Vector4 buffers still round-trip all four components");
+            const auto update = program->Call("Update", {q, v});
+            Check(update.ok() && update.value.asBool(), "Quaternion wxyz and Vector4 xyzw component writes");
             const auto result = program->Call("Defaults", {q, v});
             Check(result.ok() && result.value.asBool(), "script growth uses the same quaternion and vector defaults");
+            const auto iteration = program->Call("Iterate", {q});
+            Check(iteration.ok() && iteration.value.asFloat() == 2734 && q.At(0).asVector()[3] == 4,
+                "Quaternion foreach copies both slots and preserves the array");
         }
     }
 }
@@ -468,6 +518,7 @@ int main()
         HostBoundary(debug);
         HostResize(debug);
     }
+    if (NeoCore::Runtime::IsJitAvailable()) HostResize(false, true);
     std::printf("NeoCore array regression: %d checks, %d failures\n", checks, failures);
     return failures ? 1 : 0;
 }

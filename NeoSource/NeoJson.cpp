@@ -215,7 +215,8 @@ struct Encoder {
         case NeoArrayElementType::Float: return Real(array.FloatData()[i], path);
         case NeoArrayElementType::Vector2:
         case NeoArrayElementType::Vector3:
-        case NeoArrayElementType::Vector4: return Value(array.VectorAt(i), path, depth, element);
+        case NeoArrayElementType::Vector4:
+        case NeoArrayElementType::Quaternion: return Value(array.VectorAt(i), path, depth, element);
         case NeoArrayElementType::Int32: return yyjson_mut_sint(doc, array.Int32Data()[i]);
         case NeoArrayElementType::Float32: return Real(array.Float32Data()[i], path);
         default: return Fail(path, "invalid array storage");
@@ -478,7 +479,7 @@ struct Decoder {
         case Kind::Vector2: storage = NeoArrayElementType::Vector2; worker.Var_SetVec2(&seed.value, 0, 0); break;
         case Kind::Vector3: storage = NeoArrayElementType::Vector3; worker.Var_SetVec3(&seed.value, 0, 0, 0); break;
         case Kind::Vector4: storage = NeoArrayElementType::Vector4; worker.Var_SetVec4(&seed.value, 0, 0, 0, 0); break;
-        case Kind::Quaternion: storage = NeoArrayElementType::Vector4; worker.Var_SetVec4(&seed.value, 1, 0, 0, 0); break;
+        case Kind::Quaternion: storage = NeoArrayElementType::Quaternion; worker.Var_SetVec4(&seed.value, 1, 0, 0, 0); break;
         default: return result.Fail(path.Text(), "unsupported typed array element");
         }
         auto* array = worker.GetVM()->ArrayAlloc(storage, static_cast<int>(yyjson_get_len(value)), seed.value);

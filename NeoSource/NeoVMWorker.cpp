@@ -1814,10 +1814,11 @@ struct NeoDebugSnapshotBudget
     }
 };
 // 일반 문자열 변환 경로에서는 디버거용 자식을 만들지 않는다.
-static void NeoDebugVector(ValueRef value, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, bool expand)
+static void NeoDebugVector(ValueRef value, NeoDebugVariable& out, NeoDebugSnapshotBudget& budget, bool expand,
+    bool quaternion = false)
 {
     const int count = value.VectorComponentCount();
-    out.type = "Vector" + std::to_string(count);
+    out.type = quaternion ? "Quaternion" : "Vector" + std::to_string(count);
     const bool components = expand && budget.nodes >= count;
     if (expand && !components) budget.shortNodes = true;
     if (components)
@@ -1828,7 +1829,7 @@ static void NeoDebugVector(ValueRef value, NeoDebugVariable& out, NeoDebugSnapsh
     out.value = VectorText(value, [&](int i, const char* text) {
         if (!components) return;
         NeoDebugVariable& component = out.children[i];
-        component.name = "xyzw"[i];
+        component.name = (quaternion ? "wxyz" : "xyzw")[i];
         component.type = "float";
         component.value = text;
     });
@@ -1946,7 +1947,9 @@ static void NeoDebugFormatValue(ValueRef raw, NeoDebugVariable& out, NeoDebugSna
 				case NeoArrayElementType::Vector2:
 				case NeoArrayElementType::Vector3:
 				case NeoArrayElementType::Vector4:
-					NeoDebugVector(array->VectorAt(i), child, budget, collectionDepth + 1 < NEO_DEBUG_MAX_COLLECTION_DEPTH);
+				case NeoArrayElementType::Quaternion:
+					NeoDebugVector(array->VectorAt(i), child, budget, collectionDepth + 1 < NEO_DEBUG_MAX_COLLECTION_DEPTH,
+						array->_elementType == NeoArrayElementType::Quaternion);
 					break;
 				case NeoArrayElementType::Int32:
 					child.type = "int";
@@ -2613,6 +2616,7 @@ NEOS_NOINLINE bool CNeoVMWorker::ExecuteColdOp(const SVMOperation& OP)
 	case NOP_V2: DispatchVector<2>(OP); break;
 	case NOP_V3: DispatchVector<3>(OP); break;
 	case NOP_V4: DispatchVector<4>(OP); break;
+	case NOP_QUAT_MAKE: TypedVectorMake<4>(OP); break;
 	case NOP_CELL_NEW: TypedCellNew(OP); break;
 	case NOP_CELL_GET: TypedCellGet(OP); break;
 	case NOP_CELL_SET: TypedCellSet(OP); break;
@@ -2765,6 +2769,7 @@ bool	CNeoVMWorker::RunInternal(int iBreakingCallStack, bool timeLimited, bool pr
 		NEOCORE_ARRAY_ACCESS_DISPATCH(V2, Vector2)
 		NEOCORE_ARRAY_ACCESS_DISPATCH(V3, Vector3)
 		NEOCORE_ARRAY_ACCESS_DISPATCH(V4, Vector4)
+		NEOCORE_ARRAY_ACCESS_DISPATCH(QUAT, Quaternion)
 		NEOCORE_ARRAY_ACCESS_DISPATCH(I32, Int32)
 		NEOCORE_ARRAY_ACCESS_DISPATCH(F32, Float32)
 		case NOP_MAP_I64_READ: TypedMapRead<false>(OP); break;

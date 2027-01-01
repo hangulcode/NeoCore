@@ -142,7 +142,8 @@ struct debug_info
 // 0186: string.find의 시작 위치 인자를 무시하는 이전 런타임과 이미지를 구분한다.
 // 0187: for의 증가량은 항상 1이며 반복 상태에서 증감값 슬롯을 제거한다.
 // 0188: for의 반복 변수를 직접 증가시키고 끝값과 함께 두 칸에 둔다.
-#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('8'))
+// 0189: Quaternion 생성 명령과 배열 원소형을 Vector4와 분리한다.
+#define NEO_VER (('0' << 24) | ('1' << 16) | ('8' << 8) | ('9'))
 
 #if defined(_MSC_VER) && !defined(_DEBUG)
 #define NEOS_FORCEINLINE __forceinline

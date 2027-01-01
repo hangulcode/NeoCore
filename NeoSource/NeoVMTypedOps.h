@@ -54,6 +54,7 @@
     X(V2,   Vector2, "v2",  2, VAR_VEC) \
     X(V3,   Vector3, "v3",  3, VAR_VEC3) \
     X(V4,   Vector4, "v4",  4, VAR_VEC4) \
+    X(QUAT, Quaternion, "q", 4, VAR_VEC4) \
     X(I32,  Int32,   "i32", 0, VAR_INT) \
     X(F32,  Float32, "f32", 0, VAR_FLOAT)
 

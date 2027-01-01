@@ -236,6 +236,7 @@ enum eNOperation : OpType
     NOP_V2,
     NOP_V3,
     NOP_V4,
+    NOP_QUAT_MAKE,
     NEOCORE_CELL_OPS(NEOCORE_AGGREGATE_ENUM)
     NOP_ARRAY_NEW,
 #define NEOCORE_ARRAY_GET_ENUM(T, E, S, D, V) NOP_ARRAY_##T##_GET,
@@ -413,7 +414,7 @@ NEOCORE_SCALAR_OWNERS(NEOCORE_SCALAR_CODE)
 #undef NEOCORE_SCALAR_CODE
 
 enum class VectorOp : u8 { Add, Sub, Mul, Div, Make, Get, Set };
-constexpr bool IsVectorOperation(eNOperation op) { return op >= NOP_V2 && op <= NOP_V4; }
+constexpr bool IsVectorOperation(eNOperation op) { return op >= NOP_V2 && op <= NOP_QUAT_MAKE; }
 constexpr bool IsCellOperation(eNOperation op) { return op >= NOP_CELL_NEW && op <= NOP_CELL_SET; }
 #define NEOCORE_VECTOR_CODE(op, family, sub, name, suffix, arity, shape, dimension, controlMax) \
     constexpr OperationCode op = MakeOperation(family, static_cast<unsigned>(sub));
@@ -525,6 +526,7 @@ inline const AggregateOpInfo* AggregateOperations(unsigned& count)
 #define NEOCORE_VECTOR_INFO(op, family, sub, name, suffix, arity, shape, dimension, controlMax) NEOCORE_AGGREGATE_INFO(op, name, suffix, arity, shape, dimension, controlMax)
         NEOCORE_VECTOR_FAMILIES(NEOCORE_VECTOR_INFO)
 #undef NEOCORE_VECTOR_INFO
+        NEOCORE_AGGREGATE_INFO(NOP_QUAT_MAKE, "QUAT_MAKE", "qmake", 4, Window, 4, 0)
         NEOCORE_CELL_OPS(NEOCORE_AGGREGATE_INFO)
 #define NEOCORE_ARRAY_INFO(T, E, S, D, V) \
         NEOCORE_AGGREGATE_INFO(OP_ARRAY_##T##_NEW, "ARRAY_" #T "_NEW", "a" S "new", 2, Binary, D, 0) \
@@ -615,11 +617,11 @@ static_assert((NEOS_ARG_N1_LOCAL | NEOS_ARG_N2_LOCAL | NEOS_ARG_N3_LOCAL | NEOS_
 static_assert(sizeof(SVMOperation) == 8, "NeoScript instructions must remain eight bytes");
 
 // 컴파일러의 슬롯 추론과 이미지 검증이 같은 피연산자 배치를 사용한다.
-// V2 생성은 두 슬롯을 직접 읽고, V3/V4 생성과 성분 갱신은 연속 지역 슬롯을 읽는다.
+// V2 생성은 두 슬롯을 직접 읽고, V3/V4/Quaternion 생성과 성분 갱신은 연속 지역 슬롯을 읽는다.
 template<class Op, class Visit>
 inline bool VisitVectorSlots(const Op& op, Visit visit)
 {
-    const VectorOp sub = static_cast<VectorOp>(OperationSubCode(op.Code()));
+    const VectorOp sub = op.op == NOP_QUAT_MAKE ? VectorOp::Make : static_cast<VectorOp>(OperationSubCode(op.Code()));
     const VAR_TYPE vector = op.op == NOP_V2 ? VAR_VEC : op.op == NOP_V3 ? VAR_VEC3 : VAR_VEC4;
     const bool local2 = (op.argFlag & NEOS_ARG_N2_LOCAL) != 0;
     const bool local3 = (op.argFlag & NEOS_ARG_N3_LOCAL) != 0;

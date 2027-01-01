@@ -178,7 +178,9 @@ CollectionLayout DescribeCollection(const NeoCore::TypeRegistry& types, u32 type
         case SlotKind::Bool: layout.arrayElement = NeoArrayElementType::Bool; break;
         case SlotKind::Vector2: layout.arrayElement = NeoArrayElementType::Vector2; break;
         case SlotKind::Vector3: layout.arrayElement = NeoArrayElementType::Vector3; break;
-        case SlotKind::Vector4: layout.arrayElement = NeoArrayElementType::Vector4; break;
+        case SlotKind::Vector4:
+            layout.arrayElement = type.element == types.Quaternion() ? NeoArrayElementType::Quaternion : NeoArrayElementType::Vector4;
+            break;
         default: return layout;
         }
         layout.isArray = !narrow || layout.arrayElement >= NeoArrayElementType::Int32;
@@ -1467,7 +1469,8 @@ static bool BindForEach(const CNeoVMProgram& program, const SFunctionTable& fun,
         case NeoArrayElementType::Float:
         case NeoArrayElementType::Vector2: path = ForEachPath::ArraySlot; break;
         case NeoArrayElementType::Vector3:
-        case NeoArrayElementType::Vector4: path = ForEachPath::ArrayWide; break;
+        case NeoArrayElementType::Vector4:
+        case NeoArrayElementType::Quaternion: path = ForEachPath::ArrayWide; break;
         case NeoArrayElementType::Int32: path = ForEachPath::ArrayInt32; break;
         case NeoArrayElementType::Float32: path = ForEachPath::ArrayFloat32; break;
         default: return false;
@@ -1863,7 +1866,7 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
         const bool arrayRead = op.op >= NOP_ARRAY_BOOL_GET && op.op <= NOP_ARRAY_F32_GET;
         if (op.op == NOP_ARRAY_NEW || arrayRead || op.op == NOP_ARRAY_SET)
         {
-            // 생성·읽기·쓰기 모두 실제 저장 폭을 비교한다. int와 int32의 결과 슬롯은 같다.
+            // 슬롯 폭이 같아도 배열 원소형은 일치해야 한다(Vector4와 Quaternion, int와 int32 등).
             const auto format = static_cast<NeoArrayElementType>(arrayRead ?
                 op.op - NOP_ARRAY_BOOL_GET : OperationSubCode(op.Code()));
             const bool local = op.op == NOP_ARRAY_SET || (op.argFlag & (arrayRead ? L2 : L1)) != 0;

@@ -1,5 +1,15 @@
 # Runtime changes
 
+## Vector array transfers
+
+C++ hosts can copy `array<Vector2>` and `array<Vector4>` slices using their
+matching [vector buffers](Runtime.md#vector-buffers-in-c-hosts). Using a
+Vector4 buffer with `array<Quaternion>` now throws `std::invalid_argument`.
+Migrate those calls to `At` and `Set` in wxyz order. The compiler now emits separate
+constructors and array operations for Vector4 and Quaternion.
+Recompile all cached images from source for bytecode `0189`, even if the
+scripts never use quaternions. The container version remains 7.
+
 ## Collecting cycles under memory pressure
 
 The runtime can reclaim small independent cycles even when the traversal

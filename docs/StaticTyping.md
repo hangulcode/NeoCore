@@ -43,8 +43,10 @@ FMOV1 uses the same destination and ID layout. RETURN uses the active frame,
 reserves n2 as zero and retains the result policy in n3.
 
 Array construction and writes that return a value each use one primary opcode.
-Bits 0-2 select the element type. Array reads and plain scalar stores retain
-their dedicated opcodes. Lists, integer-keyed maps and string-keyed maps each
+Bits 0-3 select the array element type. `Vector4` and `Quaternion` have
+distinct codes for construction, reads and writes. The loader checks each
+operation against the declared array type. Array reads and plain scalar
+stores retain their dedicated opcodes. Lists, integer-keyed maps and string-keyed maps each
 have one numeric load opcode and one numeric store opcode. Sub-operation 0
 selects an integer and 1 selects a float. The loader checks the destination
 of a load and the source of a store against that selection. The VM copies
@@ -381,8 +383,9 @@ whole-program IR emitter.
 Arrays and vectors have dedicated instructions, described in the same central
 metadata header as the numeric instructions. Vector2/3/4 construction, arithmetic,
 component reads and functional component replacement use known component layouts.
-Array construction, reads and writes select bool, int64, binary64, int32, float32 or a
-specific vector storage layout at compile time. Array methods (`len`, `resize`,
+Quaternion construction uses its own instruction and takes components in wxyz order.
+Array construction, reads and writes select bool, int64, binary64, int32, float32,
+Vector2, Vector3, Vector4 or Quaternion at compile time. Array methods (`len`, `resize`,
 `reserve`, `append`, ...) are built-in API calls, not instructions; internal
 reference-cell allocation/reads/writes preserve owned values.
 The handlers retain bounds, capacity, allocation and destination-reference cleanup,
@@ -411,7 +414,7 @@ revalidate the saved receiver ID. Bool/string conversions remain checked generic
 conversions. Numeric expressions now emit from structured IR; the remaining
 compile-only intrinsics and compatibility leaves are explicit migration boundaries,
 not a complete typed-AST-to-bytecode backend replacement.
-The compiler and loader use backend image version `0188` only. Each backend image
+The compiler and loader use backend image version `0189` only. Each backend image
 includes the fixed list, record, map, array and set layouts needed for standalone execution.
 The outer container accepts only version 7. Recompile images from earlier
 versions even when their backend bytecode matches. Ordinary images keep the
@@ -1499,7 +1502,7 @@ does not shadow these methods: a method call is bound to its API body at program
 load and never looks the name up in the receiver.
 
 Rebuild host libraries and recompile previously cached program images for
-backend version `0188`. Existing `map.get` calls must be
+backend version `0189`. Existing `map.get` calls must be
 replaced with checked indexing, `try_get`, or an explicit `contains` guard.
 
 `sort` takes `fn(T,T)->bool`, where T is the list element or map value type.

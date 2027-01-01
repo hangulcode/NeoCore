@@ -295,18 +295,32 @@ void CheckShape(IRuntime& runtime, const char* source, const std::vector<Operati
                 bad.op = op.op == NOP_ARRAY_I64_GET ? NOP_ARRAY_I32_GET : NOP_ARRAY_I64_GET;
                 RejectInstruction(runtime, bytes, i, bad, std::string(label) + " incompatible integer array width rejected");
             }
+            if (op.op == NOP_ARRAY_V4_GET || op.op == NOP_ARRAY_QUAT_GET)
+            {
+                SVMOperation bad = op;
+                bad.op = op.op == NOP_ARRAY_V4_GET ? NOP_ARRAY_QUAT_GET : NOP_ARRAY_V4_GET;
+                RejectInstruction(runtime, bytes, i, bad, std::string(label) + " wrong four-component array read rejected",
+                    "Invalid array storage layout");
+            }
             const bool arrayOperation = op.op == NOP_ARRAY_NEW || op.op == NOP_ARRAY_SET;
             if (arrayOperation)
             {
                 const auto element = static_cast<NeoArrayElementType>(OperationSubCode(op.Code()));
                 const bool floating = element == NeoArrayElementType::Float || element == NeoArrayElementType::Float32;
                 SVMOperation bad = op;
+                if (element == NeoArrayElementType::Vector4 || element == NeoArrayElementType::Quaternion)
+                {
+                    const auto other = element == NeoArrayElementType::Vector4 ? NeoArrayElementType::Quaternion : NeoArrayElementType::Vector4;
+                    bad.SetCode(MakeOperation(op.op, static_cast<unsigned>(other)));
+                    RejectInstruction(runtime, bytes, i, bad, std::string(label) + " wrong four-component array type rejected",
+                        "Invalid array storage layout");
+                }
                 if (op.op == NOP_ARRAY_NEW) bad.SetCode(floating ? OP_ARRAY_I64_NEW : OP_ARRAY_F64_NEW);
                 else bad.SetCode(floating ? OP_ARRAY_I64_SET : OP_ARRAY_F64_SET);
                 RejectInstruction(runtime, bytes, i, bad, std::string(label) + " mismatched array element type rejected");
             }
             // 같은 차원의 덧셈과 곱셈은 오른쪽 피연산자의 타입이 서로 다르다.
-            if (IsVectorOperation(op.op) && OperationSubCode(op.Code()) == static_cast<unsigned>(VectorOp::Add))
+            if (op.Code() == OP_V2_ADD || op.Code() == OP_V3_ADD || op.Code() == OP_V4_ADD)
             {
                 SVMOperation bad = op;
                 bad.SetCode(MakeOperation(op.op, static_cast<unsigned>(VectorOp::Mul)));
@@ -1115,7 +1129,7 @@ void Shapes(IRuntime& runtime, bool debug)
     CheckShape(runtime, "export float Probe(float a,float b){Vector4 v=Vector4(a,b,a,b);Vector4 w=Vector4(b,a,b,a);v+=w;v-=w;v*=a;v/=b;v.w=a;return v.y;}",
         {OP_V4_MAKE,OP_V4_ADD,OP_V4_SUB,OP_V4_MUL,OP_V4_DIV,OP_V4_GET,OP_V4_SET}, debug, "Vector4 primitive shape");
     CheckShape(runtime, "export float Probe(float a){Quaternion q=Quaternion(1,a,2,3);q.w=a;return q.x;}",
-        {OP_V4_MAKE,OP_V4_GET,OP_V4_SET}, debug, "Quaternion uses validated Vec4 physical ops");
+        {NOP_QUAT_MAKE,OP_V4_GET,OP_V4_SET}, debug, "Quaternion constructor and component operations");
     static_assert(NOP_CELL_NEW != NOP_CELL_GET && NOP_CELL_NEW != NOP_CELL_SET && NOP_CELL_GET != NOP_CELL_SET,
         "cell operations must have distinct primary opcodes");
     CheckShape(runtime, "export float Probe(float a){Vector2 v=Vector2(a,2);v.x=a;v=Vector2(4,5);return v.y;}",
@@ -1168,6 +1182,10 @@ void Shapes(IRuntime& runtime, bool debug)
         {OP_ARRAY_V3_NEW,NOP_ARRAY_V3_GET,OP_ARRAY_V3_SET}, debug, "vector3 array primitive shape");
     CheckShape(runtime, "export float Probe(int n){array<Vector4> a=array<Vector4>(n,Vector4(1,2,3,4));a[0]=Vector4(3,4,5,6);return a[0].w;}",
         {OP_ARRAY_V4_NEW,NOP_ARRAY_V4_GET,OP_ARRAY_V4_SET}, debug, "vector4 array primitive shape");
+    CheckShape(runtime, "export float Probe(int n){array<Quaternion> a=array<Quaternion>(n,Quaternion(1,2,3,4));"
+        "a[0]=Quaternion(3,4,5,6);a[0].x+=2;return a[0].w;}",
+        {NOP_QUAT_MAKE,OP_ARRAY_QUAT_NEW,NOP_ARRAY_QUAT_GET,OP_ARRAY_QUAT_SET,OP_V4_GET,OP_V4_SET}, debug,
+        "Quaternion array primitive shape");
 }
 
 void Values(IRuntime& runtime, bool debug)

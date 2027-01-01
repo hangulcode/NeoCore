@@ -448,7 +448,8 @@ struct neo_libs
 			break;
 		case NeoArrayElementType::Vector2: return FindVector<2>(a, value);
 		case NeoArrayElementType::Vector3: return FindVector<3>(a, value);
-		case NeoArrayElementType::Vector4: return FindVector<4>(a, value);
+		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion: return FindVector<4>(a, value);
 		case NeoArrayElementType::Int32:
 			if (value.IsNumber()) return FindNumber(a.Int32Data(), a._count, value.GetFloatNumber());
 			break;
@@ -516,6 +517,7 @@ struct neo_libs
 			case NeoArrayElementType::Vector2:
 			case NeoArrayElementType::Vector3:
 			case NeoArrayElementType::Vector4:
+			case NeoArrayElementType::Quaternion:
 				std::memmove(dst->VectorAt(d).Data(), src->VectorAt(s).Data(),
 					static_cast<size_t>(n) * dst->VectorStride() * sizeof(VarInfo));
 				break;

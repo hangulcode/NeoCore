@@ -44,7 +44,8 @@ struct ArrayInfo : AllocBase
 		{
 		case NeoArrayElementType::Vector2: return 2;
 		case NeoArrayElementType::Vector3: return 3;
-		case NeoArrayElementType::Vector4: return 4;
+		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion: return 4;
 		default: return 0;
 		}
 	}
@@ -59,7 +60,8 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Float: return (size_t)capacity * sizeof(NS_FLOAT);
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
-		case NeoArrayElementType::Vector4: return (size_t)capacity * VectorStride() * sizeof(VarInfo);
+		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion: return (size_t)capacity * VectorStride() * sizeof(VarInfo);
 		case NeoArrayElementType::Int32: return (size_t)capacity * sizeof(int32_t);
 		case NeoArrayElementType::Float32: return (size_t)capacity * sizeof(float);
 		}
@@ -93,7 +95,7 @@ struct ArrayInfo : AllocBase
 	// 전용 명령이나 반복 변수의 슬롯 폭이 두 칸으로 확정된 경로에서만 사용한다.
 	NEOS_FORCEINLINE VarInfo* WideVectorAt(int index)
 	{
-		assert(_elementType == NeoArrayElementType::Vector3 || _elementType == NeoArrayElementType::Vector4);
+		assert(IsWideArrayElement(_elementType));
 		return VectorValues() + static_cast<size_t>(index) * 2;
 	}
 	int VectorStride() const { return _elementType == NeoArrayElementType::Vector2 ? 1 : 2; }
@@ -133,6 +135,7 @@ struct ArrayInfo : AllocBase
 			break;
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			for (int i = 0; i < n; ++i) AssignVector(i, &value);
 			break;
 		case NeoArrayElementType::Int32: std::fill_n(Int32Data(), n, static_cast<int32_t>(value._int)); break;
@@ -189,6 +192,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			if (!CanAssignValue(value)) return false;
 			AssignVector(index, value);
 			return true;
@@ -216,6 +220,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			return value.IsVector() && value.VectorComponentCount() == VectorDimension();
 		case NeoArrayElementType::Int32:
 			return value.GetType() == VAR_INT && !Int32OutOfRange(value);
@@ -235,6 +240,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			ValueRef(_initialVector, VectorType()).CopyPayload(&value);
 			break;
 		case NeoArrayElementType::Int32: _initialInt = value._int; break;
@@ -283,6 +289,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 		{
 			VarInfo* replacement = new VarInfo[static_cast<size_t>(capacity) * VectorStride()];
 			if (_count > 0)
@@ -361,6 +368,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			_data = new VarInfo[static_cast<size_t>(count) * VectorStride()];
 			return true;
 		case NeoArrayElementType::Int32: _data = new int32_t[count]; return true;
@@ -379,6 +387,7 @@ struct ArrayInfo : AllocBase
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			delete[] VectorValues();
 			break;
 		case NeoArrayElementType::Int32: delete[] Int32Data(); break;
@@ -420,6 +429,7 @@ private:
 		case NeoArrayElementType::Vector2:
 		case NeoArrayElementType::Vector3:
 		case NeoArrayElementType::Vector4:
+		case NeoArrayElementType::Quaternion:
 			for (int i = begin; i < end; ++i)
 				AssignVector(i, ValueRef(_initialVector, VectorType()));
 			break;
@@ -447,6 +457,7 @@ inline const char* GetArrayElementTypeName(NeoArrayElementType type)
 	case NeoArrayElementType::Vector2: return "Vector2";
 	case NeoArrayElementType::Vector3: return "Vector3";
 	case NeoArrayElementType::Vector4: return "Vector4";
+	case NeoArrayElementType::Quaternion: return "Quaternion";
 	case NeoArrayElementType::Int32: return "int32";
 	case NeoArrayElementType::Float32: return "float32";
 	}

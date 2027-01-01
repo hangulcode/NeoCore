@@ -222,11 +222,11 @@ static ValuePtr AllocateCollection(NeoScript::IRuntime& runtime, ValueKind kind,
         case ArrayStorage::Float64: element = NeoArrayElementType::Float; initial.kind = ValueKind::Float; break;
         case ArrayStorage::Vector2: element = NeoArrayElementType::Vector2; initial.kind = ValueKind::Vector2; break;
         case ArrayStorage::Vector3: element = NeoArrayElementType::Vector3; initial.kind = ValueKind::Vector3; break;
-        case ArrayStorage::Vector4:
+        case ArrayStorage::Vector4: element = NeoArrayElementType::Vector4; initial.kind = ValueKind::Vector4; break;
         case ArrayStorage::Quaternion:
-            element = NeoArrayElementType::Vector4;
+            element = NeoArrayElementType::Quaternion;
             initial.kind = ValueKind::Vector4;
-            if (storage == ArrayStorage::Quaternion) initial.vector[0] = 1.0f;
+            initial.vector[0] = 1.0f;
             break;
         case ArrayStorage::Int32: element = NeoArrayElementType::Int32; initial.kind = ValueKind::Int; break;
         case ArrayStorage::Float32: element = NeoArrayElementType::Float32; initial.kind = ValueKind::Float; break;
@@ -333,7 +333,8 @@ ValuePtr ValueAt(const ValuePtr& owner, std::size_t index)
     case NeoArrayElementType::Float: data.kind = ValueKind::Float; data.number = array->FloatData()[index]; break;
     case NeoArrayElementType::Vector2:
     case NeoArrayElementType::Vector3:
-    case NeoArrayElementType::Vector4: return CopyOwned(owner, array->VectorAt(static_cast<int>(index)));
+    case NeoArrayElementType::Vector4:
+    case NeoArrayElementType::Quaternion: return CopyOwned(owner, array->VectorAt(static_cast<int>(index)));
     case NeoArrayElementType::Int32: data.kind = ValueKind::Int; data.integer = array->Int32Data()[index]; break;
     case NeoArrayElementType::Float32: data.kind = ValueKind::Float; data.number = array->Float32Data()[index]; break;
     default: return ValuePtr();

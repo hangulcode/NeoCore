@@ -146,7 +146,7 @@ NEOS_FORCEINLINE void WriteTypedArrayValue(ArrayInfo* array, int index, const Va
     else if (Element == NeoArrayElementType::Float) array->FloatData()[index] = value->_float;
     else if (Element == NeoArrayElementType::Int32) array->Int32Data()[index] = static_cast<std::int32_t>(value->_int);
     else if (Element == NeoArrayElementType::Float32) array->Float32Data()[index] = NeoNarrowFloat32(value->_float);
-    else if (Element == NeoArrayElementType::Vector3 || Element == NeoArrayElementType::Vector4)
+    else if (IsWideArrayElement(Element))
     {
         CopyWide(array->WideVectorAt(index), value);
     }
@@ -219,7 +219,7 @@ template<NeoArrayElementType Element>
 NEOS_NOINLINE void TypedArraySet(const SVMOperation& op)
 {
     const VarInfo* arguments = GetVarRaw_L(op.n2);
-    const int owner = Element == NeoArrayElementType::Vector3 || Element == NeoArrayElementType::Vector4 ? 2 : 1;
+    const int owner = IsWideArrayElement(Element) ? 2 : 1;
     if (!CheckTypedArrayReceiver(&arguments[owner])) return;
     ArrayInfo* array = arguments[owner]._array;
     const NS_INT index = arguments[owner + 1]._int;
