@@ -21,6 +21,11 @@ command. Use `--stats` with a file or sample to check which paths executed.
 | `compile_failures` | Execution failures caused by an invalid native entry or resume position |
 | `optimized` | Functions with a published optimized version |
 | `code_bytes` | Executable pages mapped for both tiers |
+| `prepare_ms` | Elapsed time in milliseconds for the first successful JIT preparation, including allocation, baseline publication and optimization |
+
+`Program::GetJitStats().prepareNanoseconds` exposes the same duration in
+nanoseconds. It is zero with JIT disabled. Read it once per newly compiled
+program when accumulating load time. Instances reuse the original value.
 
 Inlined calls and runtime helper calls do not count as new native entries.
 Instances share code and program counters. After a successful load, `compiled`,

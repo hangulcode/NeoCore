@@ -244,6 +244,7 @@ CompileOptions JitOptions()
 void CheckFixedCode(const JitStats& before, const JitStats& after, const std::string& label)
 {
     Check(before.compiledFunctions == after.compiledFunctions &&
+        before.prepareNanoseconds == after.prepareNanoseconds &&
         before.optimizedFunctions == after.optimizedFunctions &&
         before.codeBytes == after.codeBytes && !after.compileFailures, label);
 }
@@ -327,6 +328,7 @@ void CheckPreparedPrograms()
         auto p = vm->Prepare("int x=10; export int Next(){x+=1;return x;} int Unused(){return 9;}", err);
         Check(p != nullptr, "prepare without default instance " + err.message);
         const auto ready = p->GetJitStats();
+        Check((ready.prepareNanoseconds > 0) == jit, "only JIT preparation records elapsed time");
         Check(!ready.nativeCalls && (jit ? ready.compiledFunctions >= 3 : !ready.compiledFunctions),
               "prepare compiles without running");
         Check(!p->Run().ok() && !p->Call("Next").ok() && !p->Reset(err) &&

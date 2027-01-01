@@ -96,6 +96,8 @@ struct JitStats
     std::uint64_t compileFailures = 0;
     std::size_t codeBytes = 0;
     std::uint64_t optimizedFunctions = 0;
+    // 최초 JIT 준비 시간이다. 같은 프로그램의 인스턴스를 만들 때 다시 더하지 않는다.
+    std::uint64_t prepareNanoseconds = 0;
 };
 
 // Run은 전역 코드에, Call은 요청한 함수에 적용한다. 생성·Reset의 전역 변수 초기화는 분할하지 않는다.

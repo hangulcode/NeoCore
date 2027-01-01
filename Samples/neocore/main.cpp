@@ -380,11 +380,12 @@ static int Execute(const std::string& mode, const std::string& argument,
             {
                 PrintObjectStats(program.GetObjectStats());
                 const auto jit = program.GetJitStats();
-                std::printf("JIT %s compiled=%llu native_calls=%llu code_bytes=%zu optimized=%llu direct_calls=%llu resumed=%llu guard_failures=%llu compile_failures=%llu\n",
+                std::printf("JIT %s compiled=%llu native_calls=%llu code_bytes=%zu optimized=%llu direct_calls=%llu resumed=%llu guard_failures=%llu compile_failures=%llu prepare_ms=%.3f\n",
                     settings.enableJit ? "on" : "off", static_cast<unsigned long long>(jit.compiledFunctions),
                     static_cast<unsigned long long>(jit.nativeCalls), jit.codeBytes, static_cast<unsigned long long>(jit.optimizedFunctions),
                     static_cast<unsigned long long>(jit.directCalls), static_cast<unsigned long long>(jit.resumedEntries),
-                    static_cast<unsigned long long>(jit.guardFailures), static_cast<unsigned long long>(jit.compileFailures));
+                    static_cast<unsigned long long>(jit.guardFailures), static_cast<unsigned long long>(jit.compileFailures),
+                    jit.prepareNanoseconds / 1000000.0);
             }
         }
     } diagnostics{*program, settings};

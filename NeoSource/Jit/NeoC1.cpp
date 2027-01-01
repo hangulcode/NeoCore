@@ -4,6 +4,7 @@
 #include "../NeoVMProgram.h"
 #include "../NeoNumeric.h"
 #include "../NeoCoreOptions.h"
+#include <chrono>
 #include <mutex>
 #include <atomic>
 
@@ -1457,7 +1458,7 @@ class C1State
 public:
     C1State(std::size_t count, std::size_t byteLimit) : cache(byteLimit), entries(new Tier[count]) {}
 
-    bool CompileAll(const CNeoVMProgram& program, std::string* error)
+    bool CompileAll(const CNeoVMProgram& program, std::string* error, std::chrono::steady_clock::time_point start)
     {
         const auto& ids = program.FunctionIdsInCodeOrder();
         std::vector<int> candidates;
@@ -1492,6 +1493,8 @@ public:
         stats.codeBytes = cache.MappedBytes();
         // 실행 중에는 함수 ID로 배열을 직접 읽는다.
         cache.ReleaseIndex();
+        stats.prepareNanoseconds = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now() - start).count();
         return true;
     }
 
@@ -1508,8 +1511,10 @@ bool PrepareProgram(CNeoVMProgram& program, std::string* error, std::size_t byte
     std::call_once(program.jitPrepare, [&]() {
         try
         {
+            // PrepareJit의 최초 코드 생성만 잰다. 다른 스레드의 대기와 캐시 조회는 제외한다.
+            const auto start = std::chrono::steady_clock::now();
             std::unique_ptr<C1State> state(new C1State(program.functions.size(), byteLimit));
-            if (state->CompileAll(program, error))
+            if (state->CompileAll(program, error, start))
                 program.jitState.store(state.release(), std::memory_order_release);
         }
         catch (const std::bad_alloc&)
