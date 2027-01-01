@@ -67,6 +67,10 @@ ctest --test-dir Build/neocore -C Release --output-on-failure
 
 ## Documentation
 
+- For every user-visible change update [binary distribution docs](docs/Distribution/README.md), examples and release notes in the same change. Document usage, semantics, defaults, timing, errors, platform limits and migration.
+- Keep `docs/ScriptAuthoring.md` ready for offline packaging. Built-in declarations and help come from `NeoCoreApiTable.inc`. Check examples with the release console and check exported declarations against the reference before publishing.
+- Edit source documents here. Do not patch installed copies or include local paths and private project details.
+
 - `ReadMe.md`: current NeoCore entry points, attribution, and clearly labeled inherited backend material.
 - `docs/StaticTyping.md`: accepted language design, implemented subset, and remaining milestones; update it with language changes.
 - `docs/ScriptAuthoring.md`, `docs/API.md`, `docs/Embedding.md`, `docs/Unity.md`: current typed language and hosting guides. Document supported features and actual limitations without implying dynamic fallback.
