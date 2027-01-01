@@ -94,8 +94,10 @@ struct CollectionTestAccess
 static thread_local int failAfter = -1;
 static thread_local bool failWorker = false;
 static thread_local bool failErrorState = false;
+static thread_local bool failListReserve = false;
 void* operator new(std::size_t bytes)
 {
+    if (failListReserve && bytes >= 16384 * sizeof(std::int64_t)) { failListReserve = false; throw std::bad_alloc(); }
     if (failWorker && bytes == sizeof(CNeoVMWorker)) { failWorker = false; throw std::bad_alloc(); }
     if (failErrorState && bytes == sizeof(CNeoVMWorker::ErrorState)) {
         failErrorState = false;
@@ -677,6 +679,96 @@ void ExecutionStackPool()
     pool.Release(first);
     Check(pool.Trim(NeoPoolClock::now()) > 0 && bytes() == initial, "return empty execution pages");
     Check(pool.Trim(NeoPoolClock::now()) == 0 && bytes() == initial, "repeated trim is idempotent");
+}
+
+// 오류 통지 중 같은 인스턴스로 한 번만 재진입한다.
+thread_local NeoCore::Program* logProgram = nullptr;
+void FailInLogHandler(const char* detail)
+{
+    Check(logProgram && std::strstr(detail, "list index out of range"), "report the original error exactly once");
+    auto* program = logProgram;
+    logProgram = nullptr;
+    Check(!program->Call("Inner", {NeoCore::Scalar::Int(0)}).ok(), "nested log call must fail");
+}
+
+void FailedLogReentry(const NeoCore::RuntimeOptions& options)
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error, options);
+    Check(!!runtime, error.message.c_str());
+    auto program = runtime->Compile(R"NC(
+        export int Inner(int divisor) { return 5 / divisor; }
+        export int Update(int i) {
+            string note = "event-message-" .. string(i);
+            list<int> values = [1,2,3];
+            return values[i] + note.len();
+        }
+    )NC", error);
+    Check(program && program->Run().ok(), error.message.c_str());
+    runtime->CollectGarbage(true);
+    const auto base = runtime->GetObjectStats();
+    NeoCore::SetLogHandler(nullptr, FailInLogHandler);
+    for (int i = 7; i < 11; ++i) {
+        logProgram = program.get();
+        const auto result = program->Call("Update", {NeoCore::Scalar::Int(i)});
+        Check(!logProgram && !result.ok() && result.error.message.find("list index out of range") != std::string::npos,
+            "keep the outer error after the log handler fails");
+    }
+    NeoCore::SetLogHandler(nullptr, nullptr);
+    runtime->CollectGarbage(true);
+    const auto end = runtime->GetObjectStats();
+    Check(end.lists.Outstanding() == base.lists.Outstanding() && end.strings.Outstanding() == base.strings.Outstanding(),
+        "release the failed caller's list and string on log reentry");
+    Check(program->Call("Update", {NeoCore::Scalar::Int(1)}).ok(), "reuse instance after failed log reentry");
+}
+
+void NestedCallOutOfMemory(const NeoCore::RuntimeOptions& options)
+{
+    NeoCore::HostSchema schema;
+    const auto hook = schema.AddObject("Hook");
+    Check(schema.AddGlobal("hook", hook), "register nested call fixture");
+    auto& types = schema.Types();
+    const auto each = schema.AddMethod(hook, "Each", types.Void(), {types.FunctionOf(types.Void(), {types.Int()})});
+    const auto pass = schema.AddMethod(hook, "Pass", types.Void(), {types.ListOf(types.Int())});
+    NeoCore::HostBindings bindings(schema,
+        [](void* data, NeoCore::TypeId, NeoCore::ObjectHandle) -> void* { return data; }, &schema);
+    Check(bindings.BindGlobal("hook", NeoCore::ObjectHandle(1)), "bind nested call fixture");
+    Check(bindings.Bind(each, [](NeoCore::HostCall& call) {
+        return call.CallScript(call.Argument(0), {NeoCore::Scalar::Int(5)}).ok();
+    }), "bind closure call");
+    Check(bindings.Bind(pass, [](NeoCore::HostCall& call) {
+        return call.CallScript("Fill", {call.Argument(0)}).ok();
+    }), "bind list argument call");
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(bindings, error, options);
+    Check(!!runtime, error.message.c_str());
+    auto program = runtime->Compile(R"NC(
+        export void Fill(list<int> values) { values.reserve(16384); }
+        export void Captured() {
+            list<int> big = [];
+            hook.Each(fn(int i)->void { Fill(big); });
+        }
+        export void Passed() { list<int> big = []; hook.Pass(big); }
+    )NC", error);
+    Check(program && program->Run().ok(), error.message.c_str());
+    runtime->CollectGarbage(true);
+    const auto base = runtime->GetObjectStats();
+    for (const char* name : {"Captured", "Passed"}) {
+        Check(program->Call(name).ok(), "normal nested host call");
+        for (int i = 0; i < 4; ++i) {
+            failListReserve = true;
+            const auto result = program->Call(name);
+            Check(!failListReserve && !result.ok() && result.error.message.find("out of memory") != std::string::npos,
+                "propagate nested reserve failure");
+            Check(program->Reset(error) && program->Run().ok(), "reset after nested call failure");
+            runtime->CollectGarbage(true);
+            const auto end = runtime->GetObjectStats();
+            Check(end.lists.Outstanding() == base.lists.Outstanding() &&
+                end.closures.Outstanding() == base.closures.Outstanding() &&
+                end.cells.Outstanding() == base.cells.Outstanding(), "release nested arguments and closure after OOM");
+        }
+        Check(program->Call(name).ok(), "nested call after reset");
+    }
 }
 
 void FrameOwnership()
@@ -3134,6 +3226,13 @@ int main()
     InternedKeyWraparound();
     InternedMapKeyOrder();
     ExecutionStackPool();
+    for (bool jit : {false, true}) {
+        if (jit && !NeoCore::Runtime::IsJitAvailable()) continue;
+        NeoCore::RuntimeOptions options;
+        options.enableJit = jit;
+        FailedLogReentry(options);
+        NestedCallOutOfMemory(options);
+    }
     FrameOwnership();
     DiscardedResults();
     CoroutineTeardown();

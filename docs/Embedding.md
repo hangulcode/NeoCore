@@ -77,7 +77,11 @@ serves the whole process. [Job workers can call it concurrently](Jobs.md#logging
 
 For a script runtime error, `onError` receives the VM log once, including when
 a host method calls back into the failing script. The failed call also returns
-the error and its structured stack in `Result.error`. [Runtime diagnostics](RuntimeDiagnostics.md#runtime-errors)
+the error and its structured stack in `Result.error`. The VM saves the error
+and releases the failed script frames before invoking the handler. If the
+handler calls the same instance and that call fails too, the VM keeps the
+original error and does not invoke the handler recursively for that failure.
+See [Runtime diagnostics](RuntimeDiagnostics.md#runtime-errors).
 
 Each [`print` call](API.md#language-intrinsics) sends one message. The callback
 receives the value and any explicit suffix together, without an automatic
@@ -542,6 +546,10 @@ See the [object counters](GarbageCollection.md#object-counts-by-kind) and
 When a script can no longer allocate, its call fails with `out of memory` and
 the host keeps running. A worker job reports the error in
 [its result](Jobs.md), and the pool can run the next job.
+
+If a script called through `HostCall::CallScript` runs out of memory, the
+outer call fails too. The VM releases its references to the nested arguments
+and closure. Reset the affected instance before running it again.
 
 On Windows the VM reports this error while about 4 MB is still available.
 Raising an exception there can need new stack pages, and the process ends if

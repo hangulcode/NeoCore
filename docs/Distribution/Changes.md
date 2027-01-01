@@ -1,5 +1,11 @@
 # Runtime changes
 
+## Cleanup after nested script errors
+
+The interpreter and JIT now release a failed call's local values before invoking the host error logger. If that logger calls the same instance and the second call also fails, the host still receives the original error once.
+
+When a host method calls a script that runs out of memory, the runtime releases the nested call's arguments and closure along with its stack values. The host can reset the instance as before. No script or host changes are required.
+
 ## Cycle collection between frames
 
 Fixed a leak when a script creates a cycle after the collector has visited an object and then drops its last external reference between collection steps. The collector can now revisit that object on a later pass. The fix applies to interpreter and JIT runtimes. Existing scripts and hosts need no changes.

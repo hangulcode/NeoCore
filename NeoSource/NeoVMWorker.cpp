@@ -1406,7 +1406,7 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 {
 	// BeginHostCall이 실행 컨텍스트를 확보한 뒤에만 이 경로로 진입한다. ExecuteTop은
 	// 완료 시 컨텍스트를 즉시 반납하므로, 반환 슬롯을 읽어야 하는 Invocation에는 맞지 않는다.
-	bool debugSuppressed = false;
+	bool inNestedRun = false;
 	try
 	{
 		if (m_bOutOfMemoryPoisoned)
@@ -1465,13 +1465,13 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 		if (isNestedScriptCall)
 		{
 			++m_iDebugSuppressCount;
-			debugSuppressed = true;
+			inNestedRun = true;
 		}
 		const bool ok = Run();
-		if (debugSuppressed)
+		if (inNestedRun)
 		{
 			--m_iDebugSuppressCount;
-			debugSuppressed = false;
+			inNestedRun = false;
 		}
 		if (ok && isNestedScriptCall)
 		{
@@ -1508,8 +1508,12 @@ int CNeoVMWorker::RunHostCall(int iFunctionID, std::vector<BoundaryValue>& _args
 	}
 	catch (const std::bad_alloc&)
 	{
-		if (debugSuppressed)
+		if (inNestedRun)
+		{
 			--m_iDebugSuppressCount;
+			// 네이티브 호출자 복원 전에 중첩 실행이 소유한 인자와 캡처 슬롯을 반납한다.
+			UnwindActiveClosures();
+		}
 		PoisonOutOfMemory();
 		// 중첩 스크립트 호출의 OOM은 호출한 native 함수만 실패시키는 것으로
 		// 끝내면 바깥 인터프리터가 손상 가능 상태에서 계속 돈다.

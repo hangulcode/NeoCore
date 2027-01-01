@@ -1096,32 +1096,48 @@ RunStatus Invocation::invoke()
         inst->callArgs.swap(inst->spareCallArgs.back());
         inst->spareCallArgs.pop_back();
     }
-    BoundaryValue closure = inst->callClosure;
-    inst->callClosure = BoundaryValue();
-    NeoHostCallBegin begin = w->BeginHostCall();
-    const bool nested = begin == NeoHostCallBegin::Nested;
+    NeoHostCallBegin begin;
     int execStatus = NEOEXEC_ERROR;
     BoundaryValue completedResult;
-    if (begin == NeoHostCallBegin::Acquired || nested)
     {
-        if (nested && (timeoutMs >= 0 || budget > 0))
+        // 중첩 호출의 OOM이 바깥 실행까지 전파될 때도 분리한 인자와 클로저를 한 번만 반납한다.
+        struct CallScope
         {
-            // 호스트가 결과를 무시해도 바깥 호출을 이 자리에서 끝낸다. 기록만 남기면 나중에 난 다른 오류를 가린다.
-            static_cast<CNeoVMWorker*>(w)->SetError("time-limited execution is not allowed during synchronous native-to-script calls");
-        }
-        else
-        {
-            if (!nested)
+            INeoVMWorker* worker;
+            std::vector<BoundaryValue>& args;
+            BoundaryValue closure;
+            bool nested;
+
+            NEOS_FORCEINLINE ~CallScope()
             {
-                w->SetTimeout(timeoutMs, NEO_DEFAULT_CHECKOP);
-                inst->SetExecutionBudget(budget);
+                if (nested) worker->EndNestedScriptCall();
+                worker->ReleaseArgs(args);
+                if (closure.GetType() == VAR_CLOSURE) worker->Var_Release(&closure);
             }
-            if (nested) w->BeginNestedScriptCall();
-            execStatus = w->RunHostCall(fid, args, closure.GetType() == VAR_CLOSURE ? &closure : nullptr, &completedResult);
-            if (nested) w->EndNestedScriptCall();
+        } call{w, args, inst->callClosure, false};
+        inst->callClosure = BoundaryValue();
+        begin = w->BeginHostCall();
+        if (begin == NeoHostCallBegin::Acquired)
+        {
+            w->SetTimeout(timeoutMs, NEO_DEFAULT_CHECKOP);
+            inst->SetExecutionBudget(budget);
         }
+        else if (begin == NeoHostCallBegin::Nested)
+        {
+            if (timeoutMs >= 0 || budget > 0)
+            {
+                // 호스트가 결과를 무시해도 바깥 호출을 이 자리에서 끝낸다. 기록만 남기면 나중에 난 다른 오류를 가린다.
+                static_cast<CNeoVMWorker*>(w)->SetError("time-limited execution is not allowed during synchronous native-to-script calls");
+            }
+            else
+            {
+                w->BeginNestedScriptCall();
+                call.nested = true;
+            }
+        }
+        if (begin == NeoHostCallBegin::Acquired || call.nested)
+            execStatus = w->RunHostCall(fid, args, call.closure.GetType() == VAR_CLOSURE ? &call.closure : nullptr, &completedResult);
     }
-    w->ReleaseArgs(args);
     args.clear();
     // 콜백이 밖에 남긴 준비 호출은 건드리지 않고, 비어 있는 준비 공간에 큰 버퍼를 돌려준다.
     if (inst->armedSeq == 0 && inst->callArgs.empty() && inst->callArgs.capacity() < args.capacity())
@@ -1138,7 +1154,7 @@ RunStatus Invocation::invoke()
             // 선택적인 캐시 확장 실패는 호출 결과에 영향을 주지 않는다. 빈 버퍼만 해제한다.
         }
     }
-    if (closure.GetType() == VAR_CLOSURE) w->Var_Release(&closure);
+    const bool nested = begin == NeoHostCallBegin::Nested;
     inst->resultSeq = m_seq;
     if (execStatus == NEOEXEC_SUSPENDED)
     {

@@ -608,7 +608,12 @@ NEOS_NOINLINE bool handle_SWITCH(const SVMOperation& OP) {
 NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
     if (m_jobCancelled) return true;
     const char* detail = HandleErrorDetail();
-    const int actualIndex = m_error->opIndex;
+    // 오류 내용과 디버그 변수는 이미 복사됐다. 로그 콜백이 같은 인스턴스에
+    // 재진입해 실패하더라도 바깥 프레임의 소유 슬롯을 잃지 않도록 먼저 정리한다.
+    UnwindActiveClosures();
+    _iSP_Vars = 0;
+    SetStackPointer(_iSP_Vars);
+
     if (NeoVMSystem::m_pFunError && m_error->status != ErrorState::Status::Logged)
     {
         m_error->status = ErrorState::Status::Logged;
@@ -617,16 +622,10 @@ NEOS_NOINLINE bool handle_ERROR(const SVMOperation& OP) {
 
     if (DebugStopsOnError())
     {
+        const int actualIndex = m_error->opIndex;
         if (actualIndex >= 0 && actualIndex < (int)DebugData().size())
             StopDebug(actualIndex, NEO_DEBUG_STOP_EXCEPTION, DebugData()[actualIndex]);
-        return true;
     }
-
-	// 오류 unwind는 정상 return을 거치지 않는다. 현재 closure의 캡처 슬롯을
-	// 먼저 동기화하고 실행 보유분을 모두 놓은 뒤, 모든 프레임의 소유 슬롯을 정책으로 해제한다.
-	UnwindActiveClosures();
-    _iSP_Vars = 0;
-    SetStackPointer(_iSP_Vars);
 
     return true; // Exit RunInternal
 }
