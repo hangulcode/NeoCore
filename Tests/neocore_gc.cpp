@@ -2370,6 +2370,34 @@ void DetachGlobalChildren()
     }
 }
 
+void CloseCycleDuringScan()
+{
+    // 루트의 간선을 센 뒤 자식의 긴 목록에서 멈춘다. 각각 회색과 검은색 탐색 중이다.
+    for (size_t budget : { 8u, 144u })
+    {
+        CNeoVM vm;
+        auto root = List(vm), child = List(vm);
+        Check(root._lst->InsertLast(&child), "link root to live child");
+        for (int i = 0; i < 128; ++i)
+            Check(child._lst->InsertLast(&child), "extend live child");
+        vm.QueueContainerForCycleCheck(root);
+        CollectionTestAccess::Step(vm, budget);
+        const auto paused = vm.GetCollectionStats();
+        Check(paused.inProgress && paused.objects == 2, "pause after scanning root");
+
+        // 새 자기 참조는 이미 센 내부 간선에 포함되지 않는다.
+        Check(root._lst->InsertLast(&root), "close cycle after visiting root");
+        vm.Var_Release(&root);
+        vm.CollectCycles(true);
+        const auto done = vm.GetCollectionStats();
+        Check(!done.HasPendingWork() && done.unreachable == 1 && !done.restarts &&
+            vm.GetObjectStats().lists.Outstanding() == 1, "recheck detached cycle after paused scan");
+        vm.Var_Release(&child);
+        vm.CollectCycles(true);
+        Check(!vm.GetObjectStats().lists.Outstanding(), "release live child after recheck");
+    }
+}
+
 void OwnerChangeDuringScan()
 {
     NeoCore::Error error;
@@ -3142,6 +3170,7 @@ int main()
     SkipAcyclicGlobalPaths();
     TrimWorldPaths();
     DetachGlobalChildren();
+    CloseCycleDuringScan();
     OwnerChangeDuringScan();
     EmergencyCollection();
     DeferredFramePressure();

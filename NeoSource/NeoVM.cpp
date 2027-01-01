@@ -1670,7 +1670,7 @@ static NEOS_FORCEINLINE u8 GetCycleColorState(VAR_TYPE type, void* object)
 static NEOS_FORCEINLINE void SetCycleColorState(VAR_TYPE type, void* object, u8 state)
 {
 	u8& color = GetCycleColor(type, object);
-	color = (color & CYCLE_COLOR_NATIVE_ROOT) | state;
+	color = (color & (CYCLE_COLOR_NATIVE_ROOT | CYCLE_COLOR_RECHECK)) | state;
 }
 
 // native root가 잡은 자식은 refcount 그래프 밖의 사용처를 하나 가진다. 따라서
@@ -2049,9 +2049,8 @@ void CNeoVM::QueueContainerForCycleCheck(const BoundaryValue& source, ReleaseSou
 		const int incoming = GetCycleScratchRefCount(type, object);
 		if (incoming && from != ReleaseSource::WorkerSlot)
 			AbortCyclePass();
-		else if (GetCycleColorState(type, object) == CYCLE_COLOR_BLACK &&
-			GetContainerRefCount(type, object) <= incoming)
-			// 이미 생존 판정을 내린 뒤 외부 소유자가 사라졌다면 다음 탐색 후보로 남긴다.
+		else
+			// 방문 후 추가된 간선은 집계에 없을 수 있다. 생존 판정 뒤에도 다음 검사 후보로 남긴다.
 			GetCycleColor(type, object) |= CYCLE_COLOR_RECHECK;
 	}
 	// Module은 VM worker registry가 raw 포인터로 수명 전체를 소유한다. 순환

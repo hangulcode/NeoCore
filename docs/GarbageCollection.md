@@ -419,8 +419,11 @@ validation of captured functions still inspect the necessary values.
    owner can leave its reference count unchanged while removing such an
    edge. The scan must discard the old count before classifying the list.
    A decrement that leaves a positive reference count is also safe when no
-   incoming edge has been counted for that object. A black object losing
-   its last external owner retains a ticket for another pass.
+   incoming edge has been counted for that object. If the scan can continue,
+   a visited object that loses a reference between slices keeps its ticket
+   for another pass even if it is subsequently marked black. A new edge
+   added after the scan visited its source can hide the loss of the last
+   external owner from the current count.
    A changed version on a partially scanned container invalidates the slot
    index after a rehash or reorder. The collector checks reference counts
    again before committing the white group. The same recovery path handles
