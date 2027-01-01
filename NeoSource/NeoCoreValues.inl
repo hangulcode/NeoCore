@@ -445,9 +445,8 @@ bool ValueContains(const ValuePtr& owner, const ValuePtr& key)
 
 namespace
 {
-// VM의 두 슬롯과 호스트의 XYZ 및 예약 칸을 같은 간격으로 복사한다.
-const std::size_t vector3Stride = 2 * sizeof(NeoScript::VarInfo);
-static_assert(vector3Stride == 4 * sizeof(float), "Vector3 array stride");
+// VM 한 슬롯에는 실수 성분 두 개가 들어간다. 3차원 벡터는 마지막 칸을 비운다.
+static_assert(sizeof(NeoScript::VarInfo) == 2 * sizeof(float), "Vector array slot width");
 
 bool ArrayBufferRange(const ValuePtr& value, ArrayStorage storage, std::size_t offset,
     std::size_t count, unsigned char*& buffer, std::size_t& bytes)
@@ -461,7 +460,9 @@ bool ArrayBufferRange(const ValuePtr& value, ArrayStorage storage, std::size_t o
     {
     case ArrayStorage::Int64: element = NeoArrayElementType::Int; width = sizeof(NS_INT); break;
     case ArrayStorage::Float64: element = NeoArrayElementType::Float; width = sizeof(NS_FLOAT); break;
-    case ArrayStorage::Vector3: element = NeoArrayElementType::Vector3; width = vector3Stride; break;
+    case ArrayStorage::Vector2: element = NeoArrayElementType::Vector2; width = sizeof(VarInfo); break;
+    case ArrayStorage::Vector3: element = NeoArrayElementType::Vector3; width = 2 * sizeof(VarInfo); break;
+    case ArrayStorage::Vector4: element = NeoArrayElementType::Vector4; width = 2 * sizeof(VarInfo); break;
     case ArrayStorage::Int32: element = NeoArrayElementType::Int32; width = sizeof(std::int32_t); break;
     case ArrayStorage::Float32: element = NeoArrayElementType::Float32; width = sizeof(float); break;
     default: return false;

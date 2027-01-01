@@ -4,6 +4,7 @@
 #include "NeoCoreOptions.h"
 #include "NeoCoreDiagnostics.h"
 #include "NeoCoreProfile.h"
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -18,6 +19,10 @@ class Instance;
 class Debugger;
 struct ObjectHandle;
 
+// 두 성분을 VM 한 슬롯에 순서대로 보관한다.
+using Vector2ArrayElement = std::array<float, 2>;
+static_assert(sizeof(Vector2ArrayElement) == 2 * sizeof(float), "Vector2 array stride");
+
 // 배열 전송용이다. 네 번째 칸을 항상 0으로 유지해 VM과 배열 전체를 한 번에 복사한다.
 class alignas(16) Vector3ArrayElement
 {
@@ -30,6 +35,10 @@ private:
     float data_[4];
 };
 static_assert(sizeof(Vector3ArrayElement) == 4 * sizeof(float), "Vector3 array stride");
+
+// 성분은 xyzw 순서다. 배열 전송 시 네 칸 모두 값으로 사용한다.
+using Vector4ArrayElement = std::array<float, 4>;
+static_assert(sizeof(Vector4ArrayElement) == 4 * sizeof(float), "Vector4 array stride");
 
 struct Error
 {
@@ -82,12 +91,16 @@ public:
     void ReadArray(double* output, std::size_t count, std::size_t offset = 0) const;
     void ReadArray(std::int32_t* output, std::size_t count, std::size_t offset = 0) const;
     void ReadArray(float* output, std::size_t count, std::size_t offset = 0) const;
+    void ReadArray(Vector2ArrayElement* output, std::size_t count, std::size_t offset = 0) const;
     void ReadArray(Vector3ArrayElement* output, std::size_t count, std::size_t offset = 0) const;
+    void ReadArray(Vector4ArrayElement* output, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const std::int64_t* input, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const double* input, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const std::int32_t* input, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const float* input, std::size_t count, std::size_t offset = 0) const;
+    void WriteArray(const Vector2ArrayElement* input, std::size_t count, std::size_t offset = 0) const;
     void WriteArray(const Vector3ArrayElement* input, std::size_t count, std::size_t offset = 0) const;
+    void WriteArray(const Vector4ArrayElement* input, std::size_t count, std::size_t offset = 0) const;
     void Clear() const;
     bool SameStorage(const Scalar& other) const;
     // Clone은 외부 컬렉션을 복사하고 Retain은 같은 컬렉션을 가리킨다. 구조체는 둘 다 값으로 복사한다.

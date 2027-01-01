@@ -248,6 +248,14 @@ measured in vectors. Read components with `X()`, `Y()` and `Z()`, and
 assign a new `Vector3ArrayElement(x, y, z)` to change a point. The fourth lane
 stays zero so each call can copy the entire slice at once. Writes preserve the
 array size and leave other elements unchanged.
+
+For `array<Vector2>` and `array<Vector4>`, pass a buffer of
+`NeoCore::Vector2ArrayElement` or `NeoCore::Vector4ArrayElement` to `ReadArray`
+or `WriteArray`. These are `std::array<float, 2>` in xy order (8 bytes)
+and `std::array<float, 4>` in xyzw order (16 bytes), respectively.
+Count and offset are in vectors. All components are copied.
+Arrays of other vector types and quaternions are rejected even if their stride matches.
+
 A mismatched type, invalid range or null buffer with a nonzero count throws
 `std::invalid_argument` before any elements are copied.
 

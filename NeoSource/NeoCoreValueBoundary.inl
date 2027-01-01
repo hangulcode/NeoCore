@@ -350,7 +350,9 @@ NEOCORE_ARRAY_COPY(std::int64_t,Int64)
 NEOCORE_ARRAY_COPY(double,Float64)
 NEOCORE_ARRAY_COPY(std::int32_t,Int32)
 NEOCORE_ARRAY_COPY(float,Float32)
+NEOCORE_ARRAY_COPY(Vector2ArrayElement,Vector2)
 NEOCORE_ARRAY_COPY(Vector3ArrayElement,Vector3)
+NEOCORE_ARRAY_COPY(Vector4ArrayElement,Vector4)
 #undef NEOCORE_ARRAY_COPY
 bool Scalar::SameStorage(const Scalar& other) const
 {

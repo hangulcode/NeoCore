@@ -84,7 +84,7 @@ struct Fixture
         Method("Destroy", types.Void());
         Method("Echo2", types.Vector2(), {types.Vector2()});
         Method("Echo3", types.Vector3(), {types.Vector3()});
-        Method("EditPoints", types.Void(), {types.ArrayOf(types.Vector3())});
+        Method("EditPoints", types.Void(), {types.ArrayOf(types.Vector3()), types.ArrayOf(types.Vector4()), types.ArrayOf(types.Vector2())});
         Method("Echo4", types.Vector4(), {types.Vector4()});
         Method("EchoQ", types.Quaternion(), {types.Quaternion()});
         Check(types.NullableOf(types.Vector3()) == InvalidType, "vectors never hold null");
@@ -161,6 +161,34 @@ struct Fixture
         else if (name == "EditPoints")
         {
             const Scalar points = call.Argument(0);
+            const Scalar vectors = call.Argument(1);
+            Vector4ArrayElement items[2];
+            vectors.ReadArray(items, 2, 1);
+            Check(items[0] == Vector4ArrayElement{{1,2,3,4}} && items[1] == Vector4ArrayElement{{5,6,7,-8}},
+                "read all four lanes at an offset");
+            vectors.WriteArray(items+1, 1, 1);
+            vectors.ReadArray(items, 2);
+            Check(items[0][3] == 4 && items[1][3] == -8, "write only selected Vector4 elements");
+            vectors.ReadArray(static_cast<Vector4ArrayElement*>(nullptr), 0, 3);
+            bool wrongType = false, badRange = false;
+            try { points.ReadArray(items, 1); }
+            catch (const std::invalid_argument&) { wrongType = true; }
+            try { vectors.WriteArray(items, 2, 2); }
+            catch (const std::invalid_argument&) { badRange = true; }
+            Check(wrongType && badRange, "reject Vector3 aliasing and oversized Vector4 writes");
+            const Scalar uv = call.Argument(2);
+            Vector2ArrayElement pairs[2];
+            uv.ReadArray(pairs, 2, 1);
+            Check(pairs[0] == Vector2ArrayElement{{-1,2}} && pairs[1] == Vector2ArrayElement{{3,4}},
+                "read consecutive Vector2 pairs at an offset");
+            uv.WriteArray(pairs+1, 1, 1);
+            uv.ReadArray(pairs, 2);
+            Check(pairs[0][0] == -1 && pairs[1][0] == 3, "write a Vector2 slice");
+            uv.WriteArray(static_cast<const Vector2ArrayElement*>(nullptr), 0, 3);
+            bool pairRange = false;
+            try { uv.ReadArray(pairs, 2, 2); }
+            catch (const std::invalid_argument&) { pairRange = true; }
+            Check(pairRange, "reject an oversized Vector2 read");
             Vector3ArrayElement block[2];
             points.ReadArray(block, 2, 1);
             Check(block[0].X() == 0 && block[0].Y() == 0 && block[0].Z() == -3 &&
@@ -270,7 +298,8 @@ void VectorArrayCopy(bool debug)
     Fixture fixture;
     ExpectFloat(Run(fixture,
         "export float Probe(){array<Vector3> p=array<Vector3>(4,Vector3(1,2,3));"
-        "p[1]=Vector3(0,0,-3);p[2]=Vector3(4,5,6);GameObject.EditPoints(p);"
+        "p[1]=Vector3(0,0,-3);p[2]=Vector3(4,5,6);array<Vector4> v=array<Vector4>(3,Vector4(1,2,3,4));v[2]=Vector4(5,6,7,-8);"
+        "array<Vector2> uv=array<Vector2>(3,Vector2(-1,2));uv[2]=Vector2(3,4);GameObject.EditPoints(p,v,uv);"
         "return p[0].x+p[1].x+p[1].y+p[1].z+p[2].x+p[2].y+p[2].z+p[3].z;}", debug),
         38, "vector array slice and unchanged neighbors");
 }
