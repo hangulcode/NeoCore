@@ -1,4 +1,4 @@
-#include "NeoCore.h"
+﻿#include "NeoCore.h"
 #include "NeoCoreImage.h"
 #include "NeoVMProgram.h"
 #include "Jit/NeoC1.h"
@@ -613,6 +613,47 @@ void CheckEarlyReturnsAndText()
     Compare(*plain, *p, "Pick", {i(0),i(0)});
 }
 
+void CheckScalarMath()
+{
+    // 각 반환값을 따로 검사한다. 합산하면 한 함수의 NaN이 다른 함수의 오류를 가릴 수 있다.
+    std::string src = "import math;\n";
+    const char* unary[] = {"acos", "asin", "atan", "round", "tan", "log", "log10", "exp",
+        "deg", "rad", "trunc", "fract", "sinh", "cosh", "tanh", "Sign", "WrapAngle"};
+    const char* binary[] = {"pow", "Repeat", "fmod"};
+    const char* ternary[] = {"Clamp", "Lerp", "MoveToward", "InverseLerp", "SmoothStep"};
+    for (const char* name : unary)
+        src += std::string("export float Test") + name + "(float x){return math." + name + "(x);}\n";
+    for (const char* name : binary)
+        src += std::string("export float Test") + name + "(float x,float y){return math." + name + "(x,y);}\n";
+    for (const char* name : ternary)
+        src += std::string("export float Test") + name + "(float x,float y,float z){return math." + name + "(x,y,z);}\n";
+
+    Error err;
+    auto plain = Program::Compile(src, err);
+    Check(plain && plain->Run().ok(), "scalar math setup " + err.message);
+    std::vector<std::uint8_t> image;
+    Check(Program::CompileImage(src, image, err), "scalar math image " + err.message);
+    auto p = Program::LoadImage(image, err, JitOptions());
+    Check(p && p->Run().ok(), "scalar math JIT image " + err.message);
+    const auto f = Scalar::Float;
+    const double inf = std::numeric_limits<double>::infinity();
+    for (double x : {-0.0, 0.0, 0.25, -1.5, -1e-300, 1e308, -inf, inf, std::numeric_limits<double>::quiet_NaN()})
+    {
+        for (const char* name : unary) Compare(*plain, *p, std::string("Test") + name, {f(x)});
+        for (const char* name : binary)
+            for (double y : {-0.0, 0.0, 2.0, -0.5, inf})
+                Compare(*plain, *p, std::string("Test") + name, {f(x), f(y)});
+        for (const char* name : ternary)
+            for (double t : {0.0, 0.25, 1.0})
+                Compare(*plain, *p, std::string("Test") + name, {f(x), f(-x), f(t)});
+    }
+    for (double divisor : {-0.0, 0.0})
+    {
+        const Result result = p->Call("Testfmod", {f(5.0), f(divisor)});
+        Check(result.ok() && std::isnan(result.value.asFloat()), "fmod with either signed zero returns NaN");
+    }
+}
+
 void CheckNestedMath()
 {
     Error err;
@@ -641,7 +682,31 @@ void CheckNestedMath()
         export float Literal(float a) { return math.hypot(a,2.0); }
         export float Alias(float a,float b) { a=math.hypot(a,b); return a; }
         float Three(float x) { return math.Clamp(x,-1.0,1.0); }
-        export float Ordinary(float x) { return Three(x); }
+        export float Clamped(float x) { return Three(x); }
+        float SquareRoot(float x,float y) { return math.sqrt(x*x+y*y); }
+        export float Norm(float x,float y) { return SquareRoot(x,y); }
+        float Adjust(float a,float b,float t) { return math.Clamp(a+b*t,-1.0,1.0); }
+        export float Step(float a,float b,float t) { return Adjust(a,b,t); }
+        float Five(float x,float y) { return math.sin((x+y)*(x-y)+y*y); }
+        export float Limit(float x,float y) { return Five(x,y); }
+        float Six(float x,float y) { return math.sin((x+y)*(x-y)+y*y+x); }
+        export float OverLimit(float x,float y) { return Six(x,y); }
+        float Four(float x) { return math.Distance2(0.0,0.0,x,x); }
+        export float Ordinary(float x) { return Four(x); }
+        export float Mixed(float a,float b,float t) {
+            a=math.Lerp(-a*b,b+scale*t,t);
+            return math.MoveToward(a,b,t/scale);
+        }
+        export float Reuse(float a,float b,float t) {
+            b=math.Lerp(a*b+t,b-t*scale,t);
+            return b;
+        }
+        float Change() { scale=5.0; return 1.0; }
+        export float Ordered(float x) {
+            scale=2.0;
+            return math.Clamp(scale*x+0.25,Change(),8.0);
+        }
+        export float Checked(int i) { return math.sqrt(rows[i].amount*scale); }
         int Divide(int k) { k-=1; return 100/k; }
         int Next(int k) { if(k<0) return -5; return Divide(k)+5; }
         export int Nested(int k) { return Next(k); }
@@ -679,9 +744,24 @@ void CheckNestedMath()
     Compare(*plain, *p, "Nested", {i(-1)});
     Compare(*plain, *p, "Nested", {i(3)});
     Compare(*plain, *p, "Row", {i(0)});
+    // 짧은 래퍼는 수학 호출을 직접 생성할 수 있어야 별도 스크립트 프레임이 사라진다.
+    Compare(*plain, *p, "Clamped", {f(4.0)});
+    Compare(*plain, *p, "Norm", {f(3.0), f(4.0)});
+    Compare(*plain, *p, "Step", {f(-0.5), f(3.0), f(0.25)});
+    Compare(*plain, *p, "Limit", {f(0.75), f(-0.5)});
     Check(p->GetJitStats().directCalls == initial.directCalls, "no separate nested or math wrapper entries");
     Compare(*plain, *p, "Ordinary", {f(4.0)});
-    Check(p->GetJitStats().directCalls == initial.directCalls + 1, "unsupported math wrapper keeps its frame");
+    Check(p->GetJitStats().directCalls == initial.directCalls + 1, "four arguments keep the wrapper frame");
+    Compare(*plain, *p, "OverLimit", {f(0.75), f(-0.5)});
+    Check(p->GetJitStats().directCalls == initial.directCalls + 2, "long expression keeps the wrapper frame");
+    for (const char* name : {"Mixed", "Reuse"})
+        for (double t : {-0.0, 0.25, 1.0, 1.75})
+            Compare(*plain, *p, name, {f(3.0), f(-4.0), f(t)});
+    Compare(*plain, *p, "Checked", {i(1)});
+    const auto slow = plain->Call("Checked", {i(2)});
+    const auto fast = p->Call("Checked", {i(2)});
+    Check(!slow.ok() && !fast.ok() && slow.error.message == fast.error.message, "math argument index error");
+    Compare(*plain, *p, "Ordered", {f(1.0)});
     for (const auto* fn : {"Nested", "Row"})
     {
         const auto expected = plain->Call(fn, {i(1)});
@@ -1164,6 +1244,7 @@ void Run()
     CheckFinalGlobalStores();
     CheckLoopsAndRows();
     CheckInlineLimits();
+    CheckScalarMath();
     CheckNestedMath();
     CheckEarlyReturnsAndText();
     Error err;

@@ -186,15 +186,27 @@ Script data, VM stacks and host calls can still allocate memory during execution
   matching integer-result plan reads the count directly. The result fills
   the entire 64-bit window slot. Null receivers run the original preparation
   and API handler so the error location and call stack are preserved.
-- Scalar math calls with one or two floating-point arguments can use a
-  direct native call. The compiler checks the registered body and the call
-  plan. It accepts a single copy, floating literal or floating arithmetic
-  instruction per argument, with inputs outside the outgoing window.
-  Eligible operations are `abs`, `ceil`, `floor`, `sin`, `cos`, `sqrt`, `Clamp01`,
-  `SmoothStep01`, `hypot`, `atan2`, `fmod`, `Min` and `Max`. The JIT uses the same
-  scalar implementations as the built-ins. A short wrapper returning the
-  result can also be inlined. Original argument and call instructions remain
-  available for resuming a partially prepared call.
+- Scalar math calls can pass one to three binary64 arguments directly to a
+  native function. The compiler checks the registered body, argument and
+  result types, and the call plan at load time. The call must write a local
+  result and require no slot initialization or reference cleanup.
+  Eligible functions are
+  - One argument — `abs`, `acos`, `asin`, `atan`, `ceil`, `floor`, `round`, `sin`,
+    `cos`, `tan`, `log`, `log10`, `exp`, `deg`, `rad`, `sqrt`, `trunc`, `fract`,
+    `sinh`, `cosh`, `tanh`, `Sign`, `Clamp01`, `SmoothStep01` and `WrapAngle`.
+  - Two arguments — `pow`, `hypot`, `atan2`, `fmod`, `Min`, `Max` and `Repeat`.
+  - Three arguments — `Clamp`, `Lerp`, `MoveToward`, `InverseLerp` and `SmoothStep`.
+
+  The argument sequence can contain up to five instructions in total,
+  including payload copies, floating literals and floating arithmetic
+  (`+`, `-`, `*`, `/` and negation). For example, `math.sqrt(x*x + y*y)`
+  can pass the sum directly in a register. Intermediate local results are
+  also stored in their frame slots. The compiler preserves evaluation order
+  and writes the result after reading all arguments. Reads from the outgoing
+  window, in-place updates, branches, indexing or another call inside this
+  sequence keep the ordinary path. A short wrapper returning an eligible
+  result can also be inlined. The original instructions remain available
+  when resuming a partially prepared call.
 - Continuations use the worker's saved function and instruction position.
   Each baseline instruction has a native address. Transfers such as a
   coroutine switch, a function-value call, or a resumed sleep can enter that

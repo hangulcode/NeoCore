@@ -622,50 +622,67 @@ class Emitter
 
     struct MathCall
     {
+        // Windows x64에서도 저장·복원이 필요 없는 실수 레지스터만 쓴다.
+        static constexpr int MaxSteps = 5;
         CNeoVM::ScalarMath target;
-        SVMOperation args[2];
+        SVMOperation steps[MaxSteps];
         int count;
+        int length;
         int next;
     };
 
-    // 인자 하나당 한 명령만 소비한다. 이전 인자의 임시 슬롯이나 호출 창을 읽으면 원래 경로를 쓴다.
+    // 인자는 순서대로 한 번씩 채운다. 호출 창을 읽거나 분기·갱신·다른 호출이 끼면 원래 경로를 쓴다.
     bool MatchMath(const CNeoVMProgram& program, const SFunctionTable& fun, int pc, MathCall& math)
     {
         const auto& prepare = program.code[pc];
         if (prepare.op != NOP_PREPARE_CALL || prepare.TableIndex() >= fun._calls.size()) return false;
         const auto& plan = fun._calls[prepare.TableIndex()];
-        if (plan.types.size() < 2 || plan.types.size() > 3) return false;
+        if (plan.types.size() < 2 || plan.types.size() > 4) return false;
         math.count = static_cast<int>(plan.types.size()) - 1;
-        if (fun._endOp - pc < math.count + 3) return false;
-        math.next = pc + math.count + 2;
-        const auto& call = program.code[math.next - 1];
-        if (call.Code() != OP_NATIVECALL_LINKED || call.n2 != math.count ||
-            (call.argFlag & NEOS_OP_CALL_NORESULT) || !(call.argFlag & NEOS_ARG_N3_LOCAL) ||
-            call.n3 >= fun.frameCells || !CNeoVM::ResolveScalarMath(call.n1, plan, math.target)) return false;
-        for (int i = 0; i < math.count; ++i)
+        int filled = 0;
+        math.length = 0;
+        while (filled < math.count)
         {
-            auto& arg = math.args[i];
-            arg = program.code[pc + 1 + i];
-            if (IsRuntimeOpcode(arg.op) && !NormalizeRuntimeOp(arg)) return false;
-            if (!(arg.argFlag & NEOS_ARG_N1_LOCAL) || arg.n1 != fun.frameCells + 1 + i) return false;
-            if (arg.op == NOP_MOV && (arg.argFlag & NEOS_OP_SUB_MASK) == MOV_SUB_IMMEDIATE_FLOAT) continue;
-            if ((arg.argFlag & NEOS_ARG_N2_LOCAL) && arg.n2 >= fun.frameCells) return false;
-            if (arg.op == NOP_MOV && (arg.argFlag & NEOS_OP_SUB_MASK) == static_cast<unsigned>(StoragePolicy::Payload))
-                continue;
-            if (arg.op != NOP_F64_ARITH || IsArithmeticUpdate(arg) ||
-                ((arg.argFlag & NEOS_ARG_N3_LOCAL) && arg.n3 >= fun.frameCells)) return false;
+            if (math.length == MathCall::MaxSteps || ++pc >= fun._endOp) return false;
+            auto& op = math.steps[math.length++];
+            op = program.code[pc];
+            if (IsRuntimeOpcode(op.op) && !NormalizeRuntimeOp(op)) return false;
+            if (!(op.argFlag & NEOS_ARG_N1_LOCAL)) return false;
+            if (op.n1 == fun.frameCells + 1 + filled) ++filled;
+            else if (op.op != NOP_F64_ARITH || op.n1 <= fun._argsCount || op.n1 >= fun.frameCells) return false;
+
+            const unsigned sub = op.argFlag & NEOS_OP_SUB_MASK;
+            if (op.op == NOP_MOV && sub == MOV_SUB_IMMEDIATE_FLOAT) continue;
+            if ((op.argFlag & NEOS_ARG_N2_LOCAL) && op.n2 >= fun.frameCells) return false;
+            if (op.op == NOP_MOV && sub == static_cast<unsigned>(StoragePolicy::Payload)) continue;
+            if (op.op != NOP_F64_ARITH || IsArithmeticUpdate(op) ||
+                ((op.argFlag & NEOS_ARG_N3_LOCAL) && op.n3 >= fun.frameCells)) return false;
         }
-        return true;
+        if (fun._endOp - pc < 3) return false;
+        math.next = pc + 2;
+        const auto& call = program.code[pc + 1];
+        return call.Code() == OP_NATIVECALL_LINKED && call.n2 == math.count &&
+            !(call.argFlag & NEOS_OP_CALL_NORESULT) && (call.argFlag & NEOS_ARG_N3_LOCAL) &&
+            call.n3 < fun.frameCells && CNeoVM::ResolveScalarMath(call.n1, plan, math.target);
     }
 
-    // 원래 수학 구현에 실수 레지스터로 전달한다. 입력과 결과가 같은 슬롯이어도 쓰기는 마지막에 한다.
-    bool EmitMath(const MathCall& math, int base, Operand dst)
+    // 앞 레지스터는 인자, 뒤 레지스터는 중간 계산에 쓴다. 결과 슬롯은 호출이 끝나야 덮어쓴다.
+    bool EmitMath(const MathCall& math, int base, int frameCells, Operand dst)
     {
         Flush();
-        for (int i = 0; i < math.count; ++i)
+        short locals[MathCall::MaxSteps];
+        int next = math.count;
+        const auto input = [&](short slot, bool local) -> Operand {
+            if (!local) return Slot(slot, false);
+            for (int i = next - 1; i >= math.count; --i)
+                if (locals[i] == slot) return {SLJIT_FR0 + i, 0};
+            return Slot(static_cast<short>(base + slot), true);
+        };
+        for (int i = 0; i < math.length; ++i)
         {
-            const auto& op = math.args[i];
-            const Operand reg{SLJIT_FR0 + i, 0};
+            const auto& op = math.steps[i];
+            const bool intermediate = op.n1 < frameCells;
+            const Operand reg{SLJIT_FR0 + (intermediate ? next : op.n1 - frameCells - 1), 0};
             const unsigned sub = op.argFlag & NEOS_OP_SUB_MASK;
             if (op.op == NOP_MOV && sub == MOV_SUB_IMMEDIATE_FLOAT)
             {
@@ -674,21 +691,28 @@ class Emitter
                 sljit_emit_fset64(c, reg.kind, small);
                 continue;
             }
-            const Operand a = (op.argFlag & NEOS_ARG_N2_LOCAL) ?
-                Slot(static_cast<short>(base + op.n2), true) : Slot(op.n2, false);
+            const Operand a = input(op.n2, op.argFlag & NEOS_ARG_N2_LOCAL);
             if (op.op == NOP_MOV)
                 sljit_emit_fop1(c, SLJIT_MOV_F64, reg.kind, 0, a.kind, a.value);
             else
             {
-                const Operand b = (op.argFlag & NEOS_ARG_N3_LOCAL) ?
-                    Slot(static_cast<short>(base + op.n3), true) : Slot(op.n3, false);
+                const Operand b = input(op.n3, op.argFlag & NEOS_ARG_N3_LOCAL);
                 if (!Floating(static_cast<ArithmeticOp>(sub), reg, a, b)) return false;
+                if (intermediate)
+                {
+                    // 호출 뒤에도 읽힐 수 있는 지역 슬롯은 기록하고 다음 연산에는 레지스터를 넘긴다.
+                    locals[next++] = op.n1;
+                    const Operand slot = Slot(static_cast<short>(base + op.n1), true);
+                    sljit_emit_fop1(c, SLJIT_MOV_F64, slot.kind, slot.value, reg.kind, 0);
+                }
             }
         }
         if (math.count == 1)
             Call(SLJIT_ARGS1(F64, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(math.target.unary));
-        else
+        else if (math.count == 2)
             Call(SLJIT_ARGS2(F64, F64, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(math.target.binary));
+        else
+            Call(SLJIT_ARGS3(F64, F64, F64, F64), SLJIT_IMM, SLJIT_FUNC_ADDR(math.target.ternary));
         return sljit_emit_fop1(c, SLJIT_MOV_F64, dst.kind, dst.value, SLJIT_FR0, 0) == SLJIT_SUCCESS;
     }
 
@@ -967,7 +991,7 @@ class Emitter
                 !MatchMath(program, fun, fun._entryOp, math) || math.next != fun._endOp - 1 ||
                 program.code[math.next - 1].n3 != ret.n1) return PartialCall(program, call, pc, fun, body);
             extendedRemaining -= count;
-            return ReserveInline(pc, fun._stackSlotCount) && EmitMath(math, caller.frameCells, Slot(call.n1, true));
+            return ReserveInline(pc, fun._stackSlotCount) && EmitMath(math, caller.frameCells, fun.frameCells, Slot(call.n1, true));
         }
 
         InlineChain chain;
@@ -1275,7 +1299,7 @@ class Emitter
             if (!MatchMath(program, caller, pc, math)) return Invoke(op.op, pc);
             // 중간 위치에서 재개할 때 쓸 원본 레이블과 처리기는 유지한다.
             const auto& call = program.code[math.next - 1];
-            return EmitMath(math, 0, Slot(call.n3, true)) && Jump(sljit_emit_jump(c, SLJIT_JUMP), math.next);
+            return EmitMath(math, 0, caller.frameCells, Slot(call.n3, true)) && Jump(sljit_emit_jump(c, SLJIT_JUMP), math.next);
         }
         default: return Invoke(op.op, pc);
         }
@@ -1364,7 +1388,7 @@ public:
             }
         }
         if (hasLoop && (optimize || !canOptimize || extendedRemaining >= 3)) SelectLoopSites(program);
-        if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, P, P), (5 + viewCount) | SLJIT_ENTER_FLOAT((optimize ? 8 : 2)),
+        if (sljit_emit_enter(c, 0, SLJIT_ARGS4(W, P, P, P, P), (5 + viewCount) | SLJIT_ENTER_FLOAT((optimize ? 8 : MathCall::MaxSteps)),
             4 + viewCount, sites * 2 * sizeof(sljit_sw))) return false;
         ClearViews();
         ClearMapCache();

@@ -131,7 +131,7 @@ NEOCORE_API("math", "float rad(float degree)", ApiNone, &neo_libs::Math_rad, "Co
 NEOCORE_API("math", "float sqrt(float x)", ApiNone, &neo_libs::Math_sqrt, "Returns the nonnegative square root of a nonnegative value.")
 NEOCORE_API("math", "float atan2(float y, float x)", ApiNone, &neo_libs::Math_atan2, "Returns the signed angle in radians from the positive X axis to (x, y).\nPass y first, then x.")
 NEOCORE_API("math", "float hypot(float x, float y)", ApiNone, &neo_libs::Math_hypot, "Returns the length of the 2D vector (x, y).")
-NEOCORE_API("math", "float fmod(float dividend, float divisor)", ApiNone, &neo_libs::Math_fmod, "Returns the floating-point remainder after truncating the quotient toward zero.\nThe remainder has the sign of the dividend.")
+NEOCORE_API("math", "float fmod(float dividend, float divisor)", ApiNone, &neo_libs::Math_fmod, "Returns the floating-point remainder after truncating the quotient toward zero.\nThe remainder has the sign of the dividend. A zero divisor returns NaN.")
 NEOCORE_API("math", "float trunc(float x)", ApiNone, &neo_libs::Math_trunc, "Discards the fractional part by rounding toward zero.")
 NEOCORE_API("math", "float fract(float x)", ApiNone, &neo_libs::Math_fract, "Returns x minus floor(x), in the range [0, 1) for finite values.")
 NEOCORE_API("math", "float sinh(float x)", ApiNone, &neo_libs::Math_sinh, "Returns the hyperbolic sine.")

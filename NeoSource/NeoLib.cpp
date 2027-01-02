@@ -1176,7 +1176,7 @@ struct neo_libs
 		assert(args == 2);
 		NS_FLOAT x = FloatArgument(pN, 1);
 		NS_FLOAT y = FloatArgument(pN, 2);
-		pN->ReturnValue(FmodValue(x, y));
+		pN->ReturnValue(::fmod(x, y));
 		return true;
 	}
 	static bool Math_trunc(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -1457,8 +1457,6 @@ struct neo_libs
 	static NS_FLOAT DegValue(NS_FLOAT radian) { return ((radian) * (180.0f / MATH_PI)); }
 	static NS_FLOAT RadValue(NS_FLOAT degree) { return ((degree) * (MATH_PI / 180.0f)); }
 	static NS_FLOAT HypotValue(NS_FLOAT x, NS_FLOAT y) { return std::hypot(x, y); }
-	// C 의 fmod(x, 0) 은 NaN 이다. 스크립트에 NaN 을 흘리지 않는다.
-	static NS_FLOAT FmodValue(NS_FLOAT x, NS_FLOAT y) { return y == (NS_FLOAT)0 ? (NS_FLOAT)0 : ::fmod(x, y); }
 	static NS_FLOAT FractValue(NS_FLOAT x)
 	{
 		NS_FLOAT result = x - ::floor(x);
@@ -2629,15 +2627,43 @@ bool CNeoVM::ResolveScalarMath(int index, const CallStoragePlan& plan, ScalarMat
 		else if (body == neo_libs::Math_sqrt) target.unary = ::sqrt;
 		else if (body == neo_libs::Math_Clamp01) target.unary = neo_libs::MathClamp01Value;
 		else if (body == neo_libs::Math_SmoothStep01) target.unary = neo_libs::SmoothStep01Value;
+		else if (body == neo_libs::Math_acos) target.unary = ::acos;
+		else if (body == neo_libs::Math_asin) target.unary = ::asin;
+		else if (body == neo_libs::Math_atan) target.unary = ::atan;
+		else if (body == neo_libs::Math_round) target.unary = ::round;
+		else if (body == neo_libs::Math_tan) target.unary = ::tan;
+		else if (body == neo_libs::Math_log) target.unary = ::log;
+		else if (body == neo_libs::Math_log10) target.unary = ::log10;
+		else if (body == neo_libs::Math_exp) target.unary = ::exp;
+		else if (body == neo_libs::Math_deg) target.unary = neo_libs::DegValue;
+		else if (body == neo_libs::Math_rad) target.unary = neo_libs::RadValue;
+		else if (body == neo_libs::Math_trunc) target.unary = ::trunc;
+		else if (body == neo_libs::Math_fract) target.unary = neo_libs::FractValue;
+		else if (body == neo_libs::Math_sinh) target.unary = ::sinh;
+		else if (body == neo_libs::Math_cosh) target.unary = ::cosh;
+		else if (body == neo_libs::Math_tanh) target.unary = ::tanh;
+		else if (body == neo_libs::Math_Sign) target.unary = neo_libs::SignValue;
+		else if (body == neo_libs::Math_WrapAngle) target.unary = neo_libs::NsWrapAngle;
 		else return false;
 	}
 	else if (plan.types.size() == 3)
 	{
 		if (body == neo_libs::Math_hypot) target.binary = neo_libs::HypotValue;
 		else if (body == neo_libs::Math_atan2) target.binary = ::atan2;
-		else if (body == neo_libs::Math_fmod) target.binary = neo_libs::FmodValue;
+		else if (body == neo_libs::Math_fmod) target.binary = ::fmod;
 		else if (body == neo_libs::Math_Min) target.binary = neo_libs::MinValue;
 		else if (body == neo_libs::Math_Max) target.binary = neo_libs::MaxValue;
+		else if (body == neo_libs::Math_pow) target.binary = ::pow;
+		else if (body == neo_libs::Math_Repeat) target.binary = neo_libs::NsRepeat;
+		else return false;
+	}
+	else if (plan.types.size() == 4)
+	{
+		if (body == neo_libs::Math_Clamp) target.ternary = neo_libs::MathClampValue;
+		else if (body == neo_libs::Math_Lerp) target.ternary = neo_libs::LerpValue<NS_FLOAT>;
+		else if (body == neo_libs::Math_MoveToward) target.ternary = neo_libs::NsMoveToward;
+		else if (body == neo_libs::Math_InverseLerp) target.ternary = neo_libs::InverseLerpValue;
+		else if (body == neo_libs::Math_SmoothStep) target.ternary = neo_libs::SmoothStepValue;
 		else return false;
 	}
 	else return false;

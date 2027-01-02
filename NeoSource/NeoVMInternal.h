@@ -2033,6 +2033,7 @@ public:
 	{
 		NS_FLOAT (*unary)(NS_FLOAT) = nullptr;
 		NS_FLOAT (*binary)(NS_FLOAT, NS_FLOAT) = nullptr;
+		NS_FLOAT (*ternary)(NS_FLOAT, NS_FLOAT, NS_FLOAT) = nullptr;
 	};
 	static bool ResolveScalarMath(int index, const CallStoragePlan& plan, ScalarMath& target);
 #endif

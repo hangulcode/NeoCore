@@ -283,9 +283,8 @@ to an `int` requires an explicit conversion. Names are case-sensitive.
 `true` for all finite numbers, including `0.0` and `-0.0`. Exactly one of the
 three functions returns `true` for any given `float`.
 
-The established argument order and behavior are retained. `atan2` takes `(y, x)`;
-angle operations use radians, `deg` converts radians to degrees, and `rad` does the
-reverse. `Clamp` takes `(value, min, max)`, `Lerp` takes `(a, b, t)`, `InverseLerp`
+`atan2` takes `(y, x)`. Angle operations use radians. `deg` converts radians
+to degrees and `rad` does the reverse. `Clamp` takes `(value, min, max)`, `Lerp` takes `(a, b, t)`, `InverseLerp`
 takes `(a, b, value)`, and `SmoothStep` takes `(edge0, edge1, value)`. `Lerp` and
 `InverseLerp` do not clamp their results; `quat_slerp` clamps `t` to `[0,1]`.
 `Lerp` uses a binary64 weight. `Lerp3` first rounds `t` to float32 and uses that
@@ -296,7 +295,10 @@ interpolating between a finite value and an infinity gives that infinity,
 interpolating between two infinities of the same sign gives that infinity, and
 interpolating between opposite infinities gives NaN. `Remap` applies the scalar
 rule to its output range.
-`fmod(x, 0)` returns zero.
+`math.fmod(x, y)` uses the C library remainder with a quotient truncated
+toward zero. A finite remainder has the sign of `x`, including signed zero.
+A divisor of `0.0` or `-0.0` returns NaN. If a zero period should produce
+zero, check the divisor first, for example `float r = y == 0.0 ? 0.0 : math.fmod(x, y);`.
 
 ### Vector and quaternion precision
 

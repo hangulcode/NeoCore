@@ -1,5 +1,17 @@
 # Runtime changes
 
+## Scalar math calls and zero divisors
+
+**Behavior change** — `math.fmod(x, 0.0)` and `math.fmod(x, -0.0)` now return
+NaN in the interpreter and JIT. Earlier versions returned zero. Use
+`y == 0.0 ? 0.0 : math.fmod(x, y)` to keep the previous behavior.
+This also affects existing compiled images. No recompilation is required.
+
+The JIT can call more scalar math functions directly, including `exp`,
+`pow`, `Clamp`, `Lerp` and `MoveToward`. Short expressions such as
+`math.sqrt(x*x + y*y)` can supply their arguments in registers.
+Longer expressions use the ordinary call path. The JIT setting is unchanged.
+
 ## List length, insertion and removal
 
 The interpreter and JIT skip the native call frame for `list.len()`,

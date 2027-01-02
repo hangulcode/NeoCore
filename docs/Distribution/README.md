@@ -12,6 +12,11 @@ Examples are UTF-8 `.nc` files. Run the commands from the installed tools direct
 
 The [lookup example](Examples/lookup.nc) prints 42 twice. `map.try_get` returns false on the second call and leaves the previous output unchanged. This distinguishes a missing key from a stored zero. Pass an existing writable variable with `out`.
 
+The [scalar math example](Examples/scalar_math.nc) computes a distance,
+limits a step and checks the remainder of a division by zero. It prints
+5, 1 and 1. In both execution modes `math.fmod(x, 0.0)` now returns NaN.
+See the [migration note](Changes.md#scalar-math-calls-and-zero-divisors).
+
 For an integer stack, use `list<int> pending = [];`, then
 `pending.append(42);` and `int value = pending.pop();`. Check that
 `pending.len() > 0` before popping when the stack may be empty.
