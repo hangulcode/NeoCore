@@ -209,20 +209,20 @@ the procedure and its rules are in [docs/Benchmarking.md](docs/Benchmarking.md).
 
 | Benchmark | What it stresses | NeoCore (ms) | NeoCore JIT (ms) | Lua (ms) | C++ (ms) | Lua vs NeoCore |
 | :-------- | :--------------- | -----------: | ---------------: | -------: | -------: | -------------: |
-| `loop_sum` | integer loop, VM dispatch floor | **133** | 23 | 198 | 13.0 | 0.67x |
-| `float_math` | float mul/add/sub chain | **152** | 85 | 317 | 59.4 | 0.48x |
-| `func_call` | script function call overhead | **77** | 15 | 159 | 4.4 | 0.49x |
-| `fib_recursive` | recursion, fib(32) | **76** | 39 | 92 | 7.0 | 0.83x |
-| `array_rw` | sequential list write + read | **29** | 10 | 48 | 2.5 | 0.60x |
-| `map_str` | string-key hash lookup | **34** | 16 | 42 | 61.9 | 0.80x |
-| `string_ops` | string build + length | **34** | 26 | 146 | 13.9 | 0.23x |
-| `particles` | game-style float + list sim | **42** | 7 | 50 | 3.6 | 0.84x |
-| **total** | | **577** | 221 | 1052 | 165.7 | 0.55x |
+| `loop_sum` | integer loop, VM dispatch floor | **132** | 24 | 194 | 12.6 | 0.68x |
+| `float_math` | float mul/add/sub chain | **151** | 83 | 312 | 58.6 | 0.48x |
+| `func_call` | script function call overhead | **80** | 15 | 158 | 4.4 | 0.51x |
+| `fib_recursive` | recursion, fib(32) | **76** | 39 | 90 | 6.8 | 0.84x |
+| `array_rw` | sequential list write + read | **29** | 10 | 47 | 2.5 | 0.61x |
+| `map_str` | string-key hash lookup | **28** | 16 | 40 | 61.6 | 0.71x |
+| `string_ops` | string build + length | **31** | 25 | 147 | 13.6 | 0.21x |
+| `particles` | game-style float + list sim | **39** | 7 | 49 | 3.5 | 0.80x |
+| **total** | | **566** | 219 | 1037 | 163.6 | 0.55x |
 
 - NeoCore is faster than Lua in all eight cases, with separated per-round ranges.
   The sum of case medians is 45% below Lua, and 79% below Lua with the JIT.
 - The JIT is faster than the interpreter in all eight cases, with separated ranges.
-  Its sum is 62% below the interpreter.
+  Its sum is 61% below the interpreter.
 - `map_str` is the one case where C++ is slower: its reference uses
   `std::unordered_map<std::string, int>` and hashes on every lookup, while the
   scripts hash interned keys once.

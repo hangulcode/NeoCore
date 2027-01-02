@@ -1,6 +1,6 @@
-# Four-way benchmark snapshot (2027-01-01)
+# Four-way benchmark snapshot (2027-01-02)
 
-This records the eight-case benchmark for NeoCore commit `e230866`,
+This records the eight-case benchmark for NeoCore commit `c0ef1c2`,
 measured in one session as the interpreter and with the [JIT](Jit.md), against Lua 5.5
 and the C++ reference. All eight checksums matched in every process of every round. The
 summary table in [ReadMe.md](../ReadMe.md#performance-test-results) is derived from this
@@ -8,7 +8,7 @@ record, and [Benchmarking.md](Benchmarking.md) describes the method.
 
 ## Method
 
-- Session 2026-12-31 16:11:52-16:12:55 UTC. One warmup round followed by five measured rounds;
+- Session 2027-01-02 08:44:42-08:46:02 UTC. One warmup round followed by five measured rounds;
   each round runs the executables serially in an order rotated by one position.
   Runner: a copy of `Tools/bench/measure.py` that can pass `--jit on` to a console,
   run with `--rounds 5 --neoscript none` and pinned to the performance cores.
@@ -34,14 +34,15 @@ C++       : MSVC 19.51 /O2 /std:c++17 (x64)
 
 | Name | File | Dispatch offset | SHA-256 (prefix) |
 | --- | --- | ---: | --- |
-| NeoCore, NeoCore JIT | `neocore.exe` (CMake Release) | 39 | `62a77b6449ea1ea0` |
+| NeoCore, NeoCore JIT | `neocore.exe` (CMake Release) | 61 | `1518edee0c43afd5` |
+| Previous record's commit `e230866` | `neocore.exe` (CMake Release) | 39 | `4e29303d82bac774` |
 | Lua | `lua55.exe` | | `0d20768e1b2b438f` |
 | C++ | `Samples/bench/bench_cpp.exe` | | `71d3f8717d76477e` |
 
 "Dispatch offset" is the position, within a 64-byte line, of the first instruction of
 the dispatch sequence in the benchmark's `RunInternal` instantiation
-(`Tools/bench/dispatch_offset.py`). This build sits at offset 39, read by hand because
-the script does not recognize the register used in this build. Compiled code does not
+(`Tools/bench/dispatch_offset.py`). Both offsets were read by hand because
+the script does not recognize the register used in these builds. Compiled code does not
 use this loop.
 
 | Source | SHA-256 (prefix) |
@@ -53,37 +54,40 @@ use this loop.
 
 | Case | NeoCore | NeoCore JIT | Lua | C++ | Checksum |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| loop_sum | 133 | 23 | 198 | 13.0 | 12497500 |
-| float_math | 152 | 85 | 317 | 59.4 | 21666 |
-| func_call | 77 | 15 | 159 | 4.4 | 12502500 |
-| fib_recursive | 76 | 39 | 92 | 7.0 | 2178309 |
-| array_rw | 29 | 10 | 48 | 2.5 | 25493856 |
-| map_str | 34 | 16 | 42 | 61.9 | 90000 |
-| string_ops | 34 | 26 | 146 | 13.9 | 438890 |
-| particles | 42 | 7 | 50 | 3.6 | 10461222 |
-| Sum of case medians | 577 | 221 | 1052 | 165.7 | |
+| loop_sum | 132 | 24 | 194 | 12.6 | 12497500 |
+| float_math | 151 | 83 | 312 | 58.6 | 21666 |
+| func_call | 80 | 15 | 158 | 4.4 | 12502500 |
+| fib_recursive | 76 | 39 | 90 | 6.8 | 2178309 |
+| array_rw | 29 | 10 | 47 | 2.5 | 25493856 |
+| map_str | 28 | 16 | 40 | 61.6 | 90000 |
+| string_ops | 31 | 25 | 147 | 13.6 | 438890 |
+| particles | 39 | 7 | 49 | 3.5 | 10461222 |
+| Sum of case medians | 566 | 219 | 1037 | 163.6 | |
 
 ## Per-round range (ms)
 
 | Case | NeoCore | NeoCore JIT | Lua | C++ |
 | --- | ---: | ---: | ---: | ---: |
-| loop_sum | 133-135 | 22-24 | 196-199 | 12.7-13.2 |
-| float_math | 150-155 | 83-85 | 310-334 | 58.0-60.6 |
-| func_call | 77-78 | 15-15 | 159-163 | 4.3-4.5 |
-| fib_recursive | 75-77 | 39-39 | 90-93 | 6.9-7.1 |
-| array_rw | 29-29 | 10-11 | 47-48 | 2.4-2.6 |
-| map_str | 33-35 | 16-16 | 40-43 | 61.0-62.9 |
-| string_ops | 33-35 | 26-27 | 145-149 | 13.6-14.0 |
-| particles | 41-43 | 7-7 | 50-52 | 3.5-3.6 |
+| loop_sum | 132-134 | 22-24 | 193-199 | 12.4-13.1 |
+| float_math | 150-153 | 82-84 | 310-323 | 57.4-60.6 |
+| func_call | 78-81 | 14-15 | 157-164 | 4.2-4.5 |
+| fib_recursive | 75-78 | 39-42 | 88-92 | 6.7-7.1 |
+| array_rw | 29-29 | 10-11 | 46-48 | 2.4-2.5 |
+| map_str | 28-30 | 15-16 | 36-42 | 60.5-61.8 |
+| string_ops | 31-32 | 25-26 | 143-149 | 13.5-13.9 |
+| particles | 39-40 | 7-7 | 49-52 | 3.5-3.6 |
 
 ## Observations
 
 - The interpreter is faster than Lua in all eight cases with separated ranges; the sum
   of case medians is 0.55x Lua.
 - The JIT is faster than the interpreter in all eight cases with separated ranges; its
-  sum is 0.38x the interpreter and 0.21x Lua.
-- The JIT sum is 1.33x the C++ reference. Without `map_str`, where the C++ reference is
-  slow, it is 1.98x.
+  sum is 0.39x the interpreter and 0.21x Lua.
+- The JIT sum is 1.34x the C++ reference. Without `map_str`, where the C++ reference is
+  slow, it is 1.99x.
+- The interpreter sum is 0.99x that of `e230866`, timed in the same session. `map_str`
+  (0.89x), `string_ops` (0.95x) and `particles` (0.96x) are faster with separated ranges; the
+  other cases overlap. The dispatch offsets differ, so code placement is a possible cause.
 
 ## What this comparison cannot isolate
 
@@ -92,8 +96,7 @@ use this loop.
   only when the ranges separate at equal dispatch offsets.
 - Results from other sessions are not comparable with these numbers: between the
   previous record and this one the unchanged Lua and C++ binaries moved by about
-  2-3% in the sum. No earlier NeoCore build was timed in this session. Earlier
-  snapshots of this file are in the repository history.
+  1% in the sum. Earlier snapshots of this file are in the repository history.
 - The C++ reference is a ceiling, not a peer; its `map_str` case uses
   `std::unordered_map<std::string, int>` and is slower than the scripts, which hash
   interned keys once.
