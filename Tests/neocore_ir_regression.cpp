@@ -1554,6 +1554,27 @@ void FreshRecordCopies()
     for (const auto& node : checked.typedIR.nodes)
         if (node.op == NeoCore::IROp::CopyStruct) ++copies;
     Check(copies == 1, "only the named record needs copying");
+
+    NeoCore::StaticCompileResult calls;
+    Check(NeoCore::CompileStaticSource(R"nc(
+        struct Box { int x; };
+        struct Reader { fn()->Box read; };
+        Box Make(){ return Box(3); }
+        Box Relay(){ return Make(); }
+        int Take(Box b){ return b.x; }
+        export int Probe(){
+            fn()->Box f = Make;
+            Reader r = Reader(fn()->Box { return Relay(); });
+            Box a = f();
+            Box b = r.read();
+            return Take(Relay()) + a.x + b.x;
+        }
+    )nc", calls), "struct results from direct, indirect and function field calls");
+    if (!calls.success) return;
+    copies = 0;
+    for (const auto& node : calls.typedIR.nodes)
+        if (node.op == NeoCore::IROp::CopyStruct) ++copies;
+    Check(copies == 0, "a fresh script result needs no caller copy");
 }
 
 void BorrowedRows()
@@ -1655,8 +1676,8 @@ void CallStructure()
                 node.inputs.size() == 1 && !node.backendName.empty(), "struct value transfer keeps its copy helper");
         }
     }
-    Check(calls == 5 && copies >= 2 && nullable >= 1,
-        "calls retain scalar widening, struct copies and null transfers");
+    Check(calls == 5 && nullable >= 1, "calls retain scalar widening and null transfers");
+    Check(copies == 1, "Copy returns its parameter by value without a second caller copy");
     bool voidReturn = false, valueReturn = false;
     for (const auto& statement : ir.returns)
     {
@@ -1674,6 +1695,10 @@ void CallStructure()
             valueReturn = true;
             Check(statement.valueIndex < ir.nodes.size() && ir.nodes[statement.valueIndex].typeId == function.returnType,
                 "return transfers the exact declared result type");
+            if (ir.types.Get(function.returnType).kind == NeoCore::TypeKind::Struct)
+                Check(statement.valueIndex < ir.nodes.size() &&
+                    ir.nodes[statement.valueIndex].op == NeoCore::IROp::CopyStruct,
+                    "the callee copies the named parameter at return");
         }
     }
     Check(voidReturn && valueReturn, "IR retains void and value returns");

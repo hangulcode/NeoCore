@@ -901,11 +901,17 @@ failure. A successful reserve may still change the bucket capacity.
 
 ### Fresh record transfers
 
-A positional or default struct constructor produces independent storage.
-The compiler transfers this result directly to its first destination.
-Constructor arguments still follow the field type's copy rules. Named
-records, fields, indexed values and ordinary call results keep the usual
-copy step. Collection fields continue to share their referents.
+Positional and default constructors and script functions produce independent
+struct results. The compiler transfers each result to its first destination
+without a second copy. This includes calls through function values, lambdas
+and function fields. A script function can forward such a result with
+`return Read();` without cloning it again.
+
+The callee still copies a named struct, field or indexed element at
+`return`. Assigning a saved result to another variable copies it as usual.
+Constructor arguments follow their field types. Nested structs retain value
+semantics and collection fields share their referents. Host and built-in
+calls keep their existing copy rules.
 
 ### Collection copies
 

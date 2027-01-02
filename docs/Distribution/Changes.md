@@ -1,5 +1,16 @@
 # Runtime changes
 
+## Struct results from script functions
+
+A script call such as `Cell current = Read(i);` now transfers the returned
+struct directly to `current`. This also applies to lambdas and calls through
+function values. A later `Cell saved = current;` still copies the struct.
+Changing a nested struct in one copy leaves the other unchanged. Collection
+fields continue to share their contents.
+
+Recompile scripts to benefit from this optimization. Existing images remain
+compatible and keep the copy instructions they were compiled with.
+
 ## Map lookups
 
 The interpreter and JIT now use a direct lookup for `map.contains` and

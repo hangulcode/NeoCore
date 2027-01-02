@@ -1612,8 +1612,11 @@ print(counter()); // 12
 Function types are invariant. Parameter order, parameter types and the result
 type determine the signature. Parameter names and default values do not
 participate. Calls through a function value must supply all arguments.
-Struct arguments and results keep their value-copy rules. Every non-void
-anonymous function must return a compatible value on all paths.
+Struct arguments and results keep their value-copy rules. A script call
+returns independent struct storage. The compiler can pass that result directly
+to another function or assign it to a variable without a second copy.
+See [fresh record transfers](TypedStorage.md#fresh-record-transfers).
+Every non-void anonymous function must return a compatible value on all paths.
 
 A call can use an anonymous function directly or select a function value with
 a conditional expression. The [editor](EditorAnalysis.md) uses the declared

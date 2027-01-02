@@ -55,6 +55,48 @@ static void ExpectString(const char* source, const char* expected, const char* l
         std::string(label) + " result");
 }
 
+static void CheckReturnedRecords(bool debug)
+{
+    const char* source = R"nc(
+        struct Part { int n; };
+        struct Row { Part part; list<int> shared; };
+        struct Reader { fn()->Row read; };
+        Row original = Row(Part(7), [1]);
+        list<Row> rows = [original];
+        map<int,Row> table = {1:original};
+        Row FromGlobal(){ return original; }
+        Row FromList(){ return rows[0]; }
+        Row FromMap(){ return table[1]; }
+        Row Relay(int n){ if(n==0) return FromGlobal(); return Relay(n-1); }
+        Row Identity(Row value){ return value; }
+        export int Probe(){
+            Row saved = FromGlobal();
+            fn()->Row capture = fn()->Row { return saved; };
+            Reader reader = Reader(FromList);
+            Row a = Relay(3);
+            Row b = reader.read();
+            Row c = Identity(FromMap());
+            Row d = capture();
+            Row e = d;
+            a.part.n=11; b.part.n=12; c.part.n=13; d.part.n=14; e.part.n=15;
+            if(original.part.n!=7 || rows[0].part.n!=7 || table[1].part.n!=7) return -1;
+            if(saved.part.n!=7 || capture().part.n!=7 || d.part.n!=14) return -2;
+            e.shared[0]=20;
+            return a.part.n+b.part.n+c.part.n+d.part.n+e.part.n+original.shared[0];
+        }
+    )nc";
+    ExpectInt(source, 85, "returned records isolate nested fields and share collections", debug);
+    NeoCore::Error error;
+    std::vector<std::uint8_t> image;
+    Check(NeoCore::Program::CompileImage(source, image, error, "returns.nc", debug),
+        "save returned records: " + error.message);
+    auto program = NeoCore::Program::LoadImage(image, error);
+    Check(program != nullptr, "load returned records: " + error.message);
+    if (!program) return;
+    const auto result = program->Call("Probe");
+    Check(result.ok() && result.value.asInt() == 85, "returned records after image reload");
+}
+
 static void CheckExecution(bool debug)
 {
     ExpectFloat("struct S{int x;float y;};export float Probe(){S s=S(2,3);return s.x+s.y;}",
@@ -342,6 +384,7 @@ int main()
     {
         const bool debug = mode != 0;
         CheckExecution(debug);
+        CheckReturnedRecords(debug);
         CheckConditionalFieldDefaults(debug);
         CheckRejections(debug);
         CheckHostBoundary(debug);

@@ -153,6 +153,17 @@ export int Length(string x) { return x.len(); }
 export int Descend(int n) { if(n<3) return n; return Descend(n-1)+1; }
 struct UnitRow {int value; float weight; bool active;};
 list<UnitRow> units=[UnitRow(1,2.5,true),UnitRow(2,0.25,false)];
+UnitRow ReadUnit() { return units[0]; }
+UnitRow ForwardUnit() { return ReadUnit(); }
+export int ReturnedUnits() {
+    fn()->UnitRow read = ReadUnit;
+    fn()->UnitRow viaLambda = fn()->UnitRow { return ForwardUnit(); };
+    UnitRow a = ForwardUnit();
+    UnitRow b = read();
+    UnitRow c = viaLambda();
+    a.value=10; b.value=20; c.value=30;
+    return units[0].value+a.value+b.value+c.value;
+}
 export void Advance(int n) {
     for(int j in 0,n) {
         int k=j&1;
@@ -1056,6 +1067,14 @@ void Run()
     Check(program->GetJitStats().compiledFunctions == initial.compiledFunctions, "shared code");
     const auto i = Scalar::Int;
     const auto f = Scalar::Float;
+    for (auto* vm : {plain.get(), program.get()})
+    {
+        const auto before = vm->GetObjectStats().plainRecords.created;
+        const auto result = vm->Call("ReturnedUnits");
+        Check(result.ok() && result.value.asInt() == 61, "script results are independent of the list row");
+        Check(vm->GetObjectStats().plainRecords.created - before == 3,
+            "one independent copy per row read, none for forwarding or assignment");
+    }
     const auto rowsBefore = program->GetJitStats().nativeCalls;
     Check(plain->Call("Advance", {i(10)}).ok(), "interpreter row update");
     Check(program->Call("Advance", {i(10)}).ok(), "void row update");

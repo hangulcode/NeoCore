@@ -755,7 +755,7 @@ struct Expr
     bool scriptHostRegistration = false;
     bool branchCondition = false;
     bool cellStorage = false, widen = false, constantWiden = false, clone = false, box = false;
-    bool freshRecord = false; // 직접 생성한 결과만 독립 저장소를 보장한다.
+    bool freshRecord = false; // 생성자와 스크립트 함수의 반환값은 독립된 구조체 저장소다.
     bool receiverArgument = false;
     bool collectionCopyCall = false;
     bool indirectCall = false;
@@ -3541,7 +3541,7 @@ private:
             source.widen = true;
             source.constantWiden = checkingConstant_;
         }
-        // 생성자의 구조체 인자는 각각 Convert를 거친다. 결과를 다시 복제할 필요가 없다.
+        // 기존 값을 넘길 때만 복사한다. 독립된 구조체 결과는 첫 목적지로 그대로 넘긴다.
         if (IsStruct(target) && !source.freshRecord) source.clone = true;
     }
 
@@ -3822,6 +3822,13 @@ private:
         expression.type = types_.Void();
     }
 
+    // 스크립트 함수와 람다는 return에서 이미 값 복사를 보장한다. 호스트와 내장 호출에는 적용하지 않는다.
+    void SetScriptCallResult(Expr& call, TypeId result)
+    {
+        call.type = result;
+        call.freshRecord = IsStruct(result);
+    }
+
     void CheckMethod(Expr& expression)
     {
         Expr& member = *expression.children[0];
@@ -3848,7 +3855,7 @@ private:
                 }
                 expression.receiverArgument = false;
                 expression.indirectCall = true;
-                expression.type = signature.returnType;
+                SetScriptCallResult(expression, signature.returnType);
                 return;
             }
         }
@@ -3987,7 +3994,7 @@ private:
                 Convert(*expression.children[i], signature.parameters[i - 1]);
             }
             expression.indirectCall = true;
-            expression.type = signature.returnType;
+            SetScriptCallResult(expression, signature.returnType);
             return;
         }
         // 같은 이름의 변수가 보이면 내장 모듈이 아니라 그 값의 메서드 호출이다(jobs 는 흔한 변수 이름이다).
@@ -4179,7 +4186,7 @@ private:
             }
             RecordScriptCall(callee.token, name);
             expression.functionIndex = irFunctions_.at(name);
-            expression.type = function->second.returnType;
+            SetScriptCallResult(expression, function->second.returnType);
             return;
         }
         if (name == "sleep")
