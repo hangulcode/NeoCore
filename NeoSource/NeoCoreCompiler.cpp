@@ -835,6 +835,8 @@ struct Parameter
     Token name;
     // 구조체 필드 또는 함수 매개변수의 선언 기본값 식. 없으면 비어 있다.
     std::shared_ptr<Expr> initializer;
+    // 본문 검사를 마친 스크립트 함수의 구조체 매개변수에만 설정한다.
+    bool readOnlyStruct = false;
 };
 
 enum class StatementKind { Empty, Block, Declaration, Function, Expression, If, While, For, Return, Break, Continue, Import, Struct, Foreach, Yield, Switch, Case, Enum };
@@ -2209,6 +2211,7 @@ struct Symbol
     bool captured = false, vectorWrite = false;
     bool hostGlobal = false;
     bool fileGlobal = false;
+    std::size_t lastWriteEnd = 0;
     std::size_t hostGlobalIndex = 0;
     Token name;
     std::size_t storageId = 0;
@@ -3578,6 +3581,8 @@ private:
         if (symbol->hostGlobal) Fail(expression.token, "host global handles cannot be rebound");
         if (symbol->constant) Fail(expression.token, "cannot modify a const value");
         if (symbol->forVariable) Fail(expression.token, "for loop variable '" + types_.DiagnosticIdentifier(symbol->name.text) + "' is read-only");
+        // 필드 쓰기, 증감, out도 이 이름으로 모인다. 같은 이름을 가린 변수는 별도 심볼이다.
+        symbol->lastWriteEnd = (std::max)(symbol->lastWriteEnd, expression.token.end);
         if (!activeLambdas_.empty() && !symbol->fileGlobal && symbol->functionDepth < functionDepth_)
         {
             // 중첩 람다는 별도 스냅샷을 쓴다. 지금 검사하는 람다에서 쓸 수 있는 캡처만 표시한다.
@@ -4007,6 +4012,15 @@ private:
         CheckNamedCall(expression, callee);
     }
 
+    // 모든 인자를 검사한 뒤 호출한다. 뒤 인자가 원본을 바꾸면 앞 인자는 평가 시점에 복사해야 한다.
+    static bool CanBorrowStructArgument(const Expr& argument)
+    {
+        const Symbol* symbol = argument.symbol;
+        return argument.kind == ExprKind::Name && symbol && symbol->functionDepth > 0 &&
+            !symbol->fileGlobal && !symbol->hostGlobal && !symbol->foreachVariable &&
+            !symbol->captured && !symbol->boxed && symbol->lastWriteEnd <= argument.begin;
+    }
+
     // 메서드 인자를 재귀 검사할 때 이름으로 찾는 호출의 지역 변수까지 쌓지 않는다.
     void CheckNamedCall(Expr& expression, Expr& callee)
     {
@@ -4181,8 +4195,11 @@ private:
             }
             for (std::size_t i = 0; i < count; ++i)
             {
-                const TypeId parameter = function->second.parameterTypes[i];
-                Convert(*expression.children[i + 1], parameter);
+                Expr& argument = *expression.children[i + 1];
+                const Parameter& parameter = declaration->parameters[i];
+                Convert(argument, parameter.type.type);
+                if (parameter.readOnlyStruct && CanBorrowStructArgument(argument))
+                    argument.clone = false;
             }
             RecordScriptCall(callee.token, name);
             expression.functionIndex = irFunctions_.at(name);
@@ -5179,6 +5196,16 @@ private:
             const bool skip = pass_ && pass_->phase == SourcePass::Phase::Layout && !pass_->NeedsBody(statement, types_);
             if (skip) pass_->skippedBodies = true;
             const int flow = skip ? Returns : CheckStatement(body);
+            // 본문 검사 후에만 공유를 허용한다. 재귀 호출과 아직 살펴보지 않은 함수는 인자를 복사한다.
+            if (!skip && result_.diagnostics.size() == errorsBeforeBody)
+            {
+                for (Parameter& parameter : statement.parameters)
+                {
+                    if (!IsStruct(parameter.type.type)) continue;
+                    const Symbol* symbol = Lookup(parameter.name.text);
+                    parameter.readOnlyStruct = symbol && !symbol->lastWriteEnd && !symbol->captured && !symbol->boxed;
+                }
+            }
             if (deferred && body.height >= MaxStatementHeight) Fail(statement.token, "source nesting exceeds compiler limit");
             scopes_.Pop();
             --functionDepth_;

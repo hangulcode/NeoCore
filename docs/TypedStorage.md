@@ -899,6 +899,25 @@ retain their direct stores. Maps and sets acquire node storage before changing
 a collision chain. A pending node and a newly interned key are reclaimed on
 failure. A successful reserve may still change the bucket capacity.
 
+### Read-only struct arguments
+
+For a direct script call, the compiler can omit the struct clone for a named
+local or parameter. The callee's body must already have been checked. Writes
+to a parameter or its fields, increments, decrements, captures and `out`
+uses prevent that parameter from being marked read-only. Recursive calls and
+calls checked before the callee's body retain the usual copy rules.
+
+The compiler checks all arguments before deciding which copies to omit.
+A later write to the same variable, including a nested field assignment or
+`out` argument, preserves the earlier argument's snapshot. Globals, fields,
+indexed elements, loop variables from `foreach`, captured variables and
+calls through function values keep their existing rules. Host and built-in
+calls are unchanged.
+
+The existing call window holds a counted reference for the call. No new
+bytecode or runtime write check is required. Returning the parameter still
+copies it. Collection fields continue to refer to shared containers.
+
 ### Fresh record transfers
 
 Positional and default constructors and script functions produce independent

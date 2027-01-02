@@ -1,5 +1,14 @@
 # Runtime changes
 
+## Read-only struct arguments
+
+A direct call such as `IsAlive(unit)` can now avoid copying a local struct
+when the compiler has verified that the function only reads the parameter.
+No annotations are needed. Arguments still have value semantics. In
+`Read(unit, unit.hp = 7)`, the first argument keeps the previous health.
+
+Recompile scripts to benefit. Previously compiled images remain compatible.
+
 ## Struct results from script functions
 
 A script call such as `Cell current = Read(i);` now transfers the returned

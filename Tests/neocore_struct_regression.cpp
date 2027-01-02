@@ -97,6 +97,38 @@ static void CheckReturnedRecords(bool debug)
     Check(result.ok() && result.value.asInt() == 85, "returned records after image reload");
 }
 
+static void CheckArgumentSnapshots(bool debug)
+{
+    const char* source = R"nc(
+        struct Part { int hp; };
+        struct Item { Part part; string name; };
+        int Read(Item a,int b){ return a.part.hp*100+b; }
+        int Pair(Item a,Item b){ return a.part.hp*100+b.part.hp; }
+        int Edit(Item a,Item b){ b.part.hp++; return Pair(a,b); }
+        int FromOut(Item a,bool found){ return found && a.name=="old" ? a.part.hp : -1; }
+        int Id(int n){ return n; }
+        export int Probe(){
+            Item a=Item(Part(10),"old");
+            if(Read(a,a.part.hp=7)!=1007 || a.part.hp!=7) return -1;
+            if(Read(a,Id(a.part.hp++))!=707 || a.part.hp!=8) return -2;
+            if(Pair(a,a=Item(Part(12),"old"))!=812 || a.part.hp!=12) return -3;
+            if(Edit(a,a)!=1213 || a.part.hp!=12) return -4;
+            map<int,Item> items={1:Item(Part(19),"new")};
+            if(FromOut(a,items.try_get(1,out a))!=12 || a.name!="new") return -5;
+            return a.part.hp;
+        }
+    )nc";
+    ExpectInt(source, 19, "struct argument snapshots across later writes and out", debug);
+    NeoCore::Error error;
+    std::vector<std::uint8_t> image;
+    Check(NeoCore::Program::CompileImage(source, image, error, "snapshots.nc", debug), "save argument snapshots");
+    auto program = NeoCore::Program::LoadImage(image, error);
+    Check(program != nullptr, "load argument snapshots: " + error.message);
+    if (!program) return;
+    const auto result = program->Call("Probe");
+    Check(result.ok() && result.value.asInt() == 19, "argument snapshots after image reload");
+}
+
 static void CheckExecution(bool debug)
 {
     ExpectFloat("struct S{int x;float y;};export float Probe(){S s=S(2,3);return s.x+s.y;}",
@@ -385,6 +417,7 @@ int main()
         const bool debug = mode != 0;
         CheckExecution(debug);
         CheckReturnedRecords(debug);
+        CheckArgumentSnapshots(debug);
         CheckConditionalFieldDefaults(debug);
         CheckRejections(debug);
         CheckHostBoundary(debug);

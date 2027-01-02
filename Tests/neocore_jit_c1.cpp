@@ -153,6 +153,19 @@ export int Length(string x) { return x.len(); }
 export int Descend(int n) { if(n<3) return n; return Descend(n-1)+1; }
 struct UnitRow {int value; float weight; bool active;};
 list<UnitRow> units=[UnitRow(1,2.5,true),UnitRow(2,0.25,false)];
+int ReadScore(UnitRow a,int b) { return a.value*100+b; }
+export int ArgumentSnapshots() {
+    UnitRow a=UnitRow(10,0,true);
+    int result=ReadScore(a,a.value=7);
+    if(a.value!=7) return -1;
+    for(int j in 0,64) result+=ReadScore(a,j);
+    return result;
+}
+export int IndirectScore() {
+    UnitRow a=UnitRow(10,0,true);
+    fn(UnitRow,int)->int read=ReadScore;
+    return read(a,3);
+}
 UnitRow ReadUnit() { return units[0]; }
 UnitRow ForwardUnit() { return ReadUnit(); }
 export int ReturnedUnits() {
@@ -1069,6 +1082,17 @@ void Run()
     const auto f = Scalar::Float;
     for (auto* vm : {plain.get(), program.get()})
     {
+        const auto start = vm->GetObjectStats().plainRecords.created;
+        const auto snapshots = vm->Call("ArgumentSnapshots");
+        Check(snapshots.ok() && snapshots.value.asInt() == 1007 + 64*700 + 63*32,
+            "later writes preserve the first argument and update the caller");
+        Check(vm->GetObjectStats().plainRecords.created - start == 2,
+            "only the constructor and the argument preceding a write create records");
+        const auto indirect = vm->GetObjectStats().plainRecords.created;
+        const auto score = vm->Call("IndirectScore");
+        Check(score.ok() && score.value.asInt() == 1003 &&
+            vm->GetObjectStats().plainRecords.created - indirect == 2,
+            "a function value still copies the named argument");
         const auto before = vm->GetObjectStats().plainRecords.created;
         const auto result = vm->Call("ReturnedUnits");
         Check(result.ok() && result.value.asInt() == 61, "script results are independent of the list row");

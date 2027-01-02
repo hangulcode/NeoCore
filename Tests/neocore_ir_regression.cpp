@@ -1553,7 +1553,7 @@ void FreshRecordCopies()
     int copies = 0;
     for (const auto& node : checked.typedIR.nodes)
         if (node.op == NeoCore::IROp::CopyStruct) ++copies;
-    Check(copies == 1, "only the named record needs copying");
+    Check(copies == 0, "the constructor is fresh and Read only borrows the named record");
 
     NeoCore::StaticCompileResult calls;
     Check(NeoCore::CompileStaticSource(R"nc(
@@ -1575,6 +1575,38 @@ void FreshRecordCopies()
     for (const auto& node : calls.typedIR.nodes)
         if (node.op == NeoCore::IROp::CopyStruct) ++copies;
     Check(copies == 0, "a fresh script result needs no caller copy");
+}
+
+void StructArgumentCopies()
+{
+    const std::string prefix =
+        "struct S {int n;}; S global=S(1); int Read(S x,int y){return x.n+y;}"
+        "int Forward(S x){return Read(x,0);} int Change(S x){return ++x.n;}"
+        "int Edit(S a,S b){b.n=8;return a.n+b.n;} int Id(int x){return x;}";
+    const struct { const char* body; int copies; } cases[] = {
+        {"s.n=4;return Read(s,Id(s.n));", 0},
+        {"return Forward(s);", 0},
+        {"return Read(s,s.n=7);", 1},
+        {"return Read(s,Id(++s.n));", 1},
+        {"return Change(s);", 1},
+        {"return Read(s,Id(s.n+=2));", 1},
+        {"return Edit(s,s);", 1},
+        {"return Read(global,0);", 1},
+        {"list<S> rows=[S(1)];return Read(rows[0],0);", 1},
+        {"fn()->int f=fn()->int{return s.n;};return Read(s,f());", 1},
+        {"return Later(s);", 1}
+    };
+    for (const auto& test : cases)
+    {
+        NeoCore::StaticCompileResult result;
+        const std::string source = prefix + "export int Probe(){S s=S(3);" + test.body + "}int Later(S s){return s.n;}";
+        Check(NeoCore::CompileStaticSource(source, result), "struct arguments: " + source);
+        if (!result.success) continue;
+        int copies = 0;
+        for (const auto& node : result.typedIR.nodes)
+            if (node.op == NeoCore::IROp::CopyStruct) ++copies;
+        Check(copies == test.copies, std::string("struct argument copy count: ") + test.body);
+    }
 }
 
 void BorrowedRows()
@@ -1988,6 +2020,7 @@ int main()
     Structure();
     StorageStructure();
     FreshRecordCopies();
+    StructArgumentCopies();
     BorrowedRows();
     CallStructure();
     ScriptHostSignatures();

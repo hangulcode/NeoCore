@@ -1217,9 +1217,14 @@ Nonconstant field initializer expressions, methods, and `const` struct declarati
 remain deferred. Copying a struct copies its nested struct values, while its
 collection fields keep their shared-container identities.
 
-Copying a struct in a declaration, assignment, by-value argument, constructor field,
-or return creates an independent value, including nested structs. By-value arguments
-are captured at their evaluation point before later arguments can modify the source.
+Structs have independent values in declarations, assignments, by-value arguments,
+constructor fields and returns. This includes nested structs. Each argument keeps
+its value from the point where it was evaluated, even if a later argument changes
+the same variable. For example, given `Item a = Item(10);`, a call to
+`Read(a, a.hp = 7)` passes a first argument with `hp == 10` and a second
+argument of `7`. The caller's `a.hp` is then `7`. The compiler can
+[share read-only arguments](TypedStorage.md#read-only-struct-arguments) when
+these rules are preserved.
 Different struct names remain incompatible even when their fields have identical
 names and types. Whole-struct assignment completes its right-hand value evaluation
 before replacing the destination value.
