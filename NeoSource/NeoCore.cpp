@@ -579,6 +579,7 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
     impl->runtimeState = runtime;
     impl->runtime = runtime->runtime;
     impl->host = runtime->host;
+    // 모듈 로더가 호스트의 파일 목록을 재할당할 수 있으므로 이후에는 저장한 이름만 쓴다.
     impl->sourceName = sourceName;
     impl->includeDebugInfo = debug;
     std::vector<std::string> externalNames;
@@ -591,7 +592,7 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
         for (const auto& type : schema.Types().NamedTypes())
             if (schema.Types().Get(type.second).kind == TypeKind::Native || schema.Types().Get(type.second).kind == TypeKind::Struct) externalNames.push_back(type.first);
     }
-    if (!BundleModules(source, sourceName, options.moduleLoader, impl->bundle, error, externalNames, &options.defines,
+    if (!BundleModules(source, impl->sourceName, options.moduleLoader, impl->bundle, error, externalNames, &options.defines,
         options.diagnosticLimit, privateEntrySource, options.moduleCacheKey, nullptr, symbols.get(),
         options.scriptHost ? &options.scriptHost->implementation : nullptr, checkOnly))
         return {};
@@ -604,13 +605,13 @@ std::shared_ptr<Program::Impl> Program::PrepareSource(const std::string& source,
         options.diagnosticLimit, options.scriptHost.get(), implementationSource, unusedWarnings, true, debug))
     {
         error.message = impl->checked.errorMessage;
-        error.sourceName = sourceName;
+        error.sourceName = impl->sourceName;
         error.line = impl->checked.errorLine;
         error.column = impl->checked.errorColumn;
         impl->bundle.Translate(error);
         for (const CompileDiagnostic& diagnostic : impl->checked.diagnostics)
         {
-            Error translated; translated.message = diagnostic.message; translated.sourceName = sourceName;
+            Error translated; translated.message = diagnostic.message; translated.sourceName = impl->sourceName;
             translated.line = diagnostic.line; translated.column = diagnostic.column; impl->bundle.Translate(translated);
             CompileDiagnostic original; original.message = translated.message; original.sourceName = translated.sourceName;
             original.line = translated.line; original.column = translated.column; error.diagnostics.push_back(original);
@@ -693,7 +694,7 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
     if (!impl || !impl->CompileBackend(error, options.emitAsm, nullptr)) return {};
     if (debug && !NeoCoreBackend::BindDebugSources(*impl->runtime, impl->program, impl->checked, impl->bundle))
     {
-        error.sourceName = sourceName;
+        error.sourceName = impl->sourceName;
         error.message = "could not configure NeoCore debug source information";
         return std::unique_ptr<Program>();
     }
@@ -713,7 +714,8 @@ std::unique_ptr<Program> Program::CompileImpl(const std::string& source, Error& 
     {
         for (CompileDiagnostic& warning : *unusedWarnings)
         {
-            Error location; location.sourceName = sourceName; location.line = warning.line; location.column = warning.column;
+            Error location; location.sourceName = result->impl_->sourceName;
+            location.line = warning.line; location.column = warning.column;
             result->impl_->bundle.Translate(location);
             warning.sourceName = location.sourceName; warning.line = location.line; warning.column = location.column;
         }
@@ -743,7 +745,7 @@ bool Runtime::CompileImage(const std::string& source, std::vector<std::uint8_t>&
     prepared->FinishSourceMappings();
     data.checked = std::move(prepared->checked);
     data.bundle = std::move(prepared->bundle);
-    data.sourceName = sourceName;
+    data.sourceName = std::move(prepared->sourceName);
     data.debug = debug;
     return Image::Write(data, prepared->host ? &prepared->host->Schema() : nullptr, image, error);
 }

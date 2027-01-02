@@ -18,6 +18,12 @@
 Recompile older images from the original `.nc` source with `Program::CompileImage`.
 This also applies to version 7 containers holding `0188` bytecode.
 
+A C++ module loader can add imports to the same file list that supplied the
+entry script. For example, if the list grows while compiling `main.nc`, both
+regular and debug images keep `main.nc` as the entry file. If an older build
+produced an image that fails to load with `invalid NeoCore image entry file`,
+recompile it from source with the updated runtime.
+
 ## Vector buffers in C++ hosts
 
 `Scalar::ReadArray(buffer, count, offset)` and `Scalar::WriteArray(buffer, count, offset)`

@@ -134,6 +134,55 @@ void GlobalMetadata(bool debug)
         "reject global declaration and storage mismatch");
 }
 
+// 모듈 로더가 호스트의 파일 목록을 늘리면 컴파일에 넘긴 두 문자열의 참조가 모두 무효가 된다.
+void RelocatedEntryFile(bool debug)
+{
+    using namespace NeoCore;
+    const std::string entry = "scripts/main.nc";
+    std::vector<ModuleSource> files(1);
+    files[0].sourceName = entry;
+    bool failLoad = false;
+    CompileOptions options;
+    options.moduleLoader = [&](const std::string& name, const std::string& importer, ModuleSource& module, Error&) {
+        if (name != "child" || importer != entry) return false;
+        files.reserve(files.capacity() + 1); // 표준 라이브러리의 증가 정책과 무관하게 재할당한다.
+        if (failLoad) throw std::runtime_error("child unavailable");
+        files.push_back({"public int Answer(){return 42;}", "scripts/child.nc"});
+        module = files.back();
+        return true;
+    };
+
+    Error error;
+    files[0].source = "import child;\nexport int Probe(){\n    return missing;\n}";
+    auto invalid = Program::Compile(files[0].source, error, files[0].sourceName, debug, options);
+    Require(!invalid && error.sourceName == entry && error.line == 3 && error.column == 12 &&
+        error.message.find("missing") != std::string::npos, "entry diagnostic after file cache growth");
+    Require(!error.diagnostics.empty() && error.diagnostics.front().sourceName == entry &&
+        error.diagnostics.front().line == 3 && error.diagnostics.front().column == 12,
+        "original entry location in diagnostic list");
+
+    files[0].source = "import child;\nexport int Probe(){return child.Answer();}";
+    std::vector<std::uint8_t> image;
+    Require(Program::CompileImage(files[0].source, image, error, files[0].sourceName, debug, options),
+        "compile image after file cache growth");
+    Image::Data data;
+    Require(Image::Read(image, nullptr, data, error) && data.sourceName == entry && data.debug == debug,
+        "image retains original entry name and debug mode");
+    auto loaded = Program::LoadImage(image, error);
+    Require(bool(loaded), "reload image after file cache growth: " + error.message);
+    Int(loaded->Call("Probe"), 42, "reloaded image calls imported function");
+
+    failLoad = true;
+    auto runtime = Runtime::Create(error);
+    Require(bool(runtime), "create runtime for loader exceptions");
+    auto failed = runtime->Compile(files[0].source, error, files[0].sourceName, debug, options);
+    Require(!failed && error.sourceName == entry && error.message == "module loader failed: child unavailable",
+        "compile reports loader exception at original entry");
+    auto prepared = runtime->Prepare(files[0].source, error, files[0].sourceName, debug, options);
+    Require(!prepared && error.sourceName == entry && error.message == "module loader failed: child unavailable",
+        "prepare reports loader exception at original entry");
+}
+
 void RoundTrip(bool debug)
 {
     int moduleLoads = 0;
@@ -555,7 +604,17 @@ int main()
 {
     try
     {
-        for (bool debug : {false, true}) { StreamedBodies(debug); GlobalMetadata(debug); RoundTrip(debug); HostRoundTrip(debug); EnumRoundTrip(debug); RowLayoutMismatch(debug); RowListMismatch(debug); }
+        for (bool debug : {false, true})
+        {
+            StreamedBodies(debug);
+            GlobalMetadata(debug);
+            RelocatedEntryFile(debug);
+            RoundTrip(debug);
+            HostRoundTrip(debug);
+            EnumRoundTrip(debug);
+            RowLayoutMismatch(debug);
+            RowListMismatch(debug);
+        }
         LargeSourceMappings();
         IncompleteHostStruct();
         MalformedImages();

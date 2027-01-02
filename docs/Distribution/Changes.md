@@ -1,5 +1,12 @@
 # Runtime changes
 
+## Entry file names during module loading
+
+C++ hosts can grow the file cache in `CompileOptions::moduleLoader` even when
+the cache holds the entry script. `Compile` and `Runtime::Prepare` retain the
+original entry name for diagnostics and loader exceptions. `CompileImage`
+stores that same name in [regular and debug images](Runtime.md#loading-compiled-images).
+
 ## Host schema export
 
 C++ host schemas now reject inherited member conflicts during validation

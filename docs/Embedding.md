@@ -668,6 +668,21 @@ See [source encoding](StaticTyping.md#source-encoding) for the column rules.
 Hosts can supply a module loader for script worker pools and share their thread scheduler through `CompileOptions::jobExecutor`. See [parallel jobs](Jobs.md#embedding-and-migration).
 
 `CompileOptions.moduleLoader` supplies `.nc` module source and canonical names.
+Before the first loader call, `Compile`, `Runtime::Prepare` and `CompileImage`
+copy the entry text and file name. For example, a loader can append imports
+to the same `std::vector<ModuleSource>` that supplied the entry file.
+
+```cpp
+// files[0] holds the entry. options.moduleLoader appends imported files.
+auto program = NeoCore::Program::Compile(
+    files[0].source, error, files[0].sourceName, false, options);
+```
+
+If the vector reallocates, reacquire any references to its elements in your
+own code. NeoCore keeps the original entry name for entry diagnostics, loader
+exceptions and compiled images. Errors in an imported module still use the
+module's own source name.
+
 To read a shared dependency only once per compilation, also supply `moduleCacheKey(name, importer)`.
 Equal nonempty keys must resolve to the same source and canonical name within that compilation.
 A loader with a single, stable search root can return `name`. Relative or virtual loaders
