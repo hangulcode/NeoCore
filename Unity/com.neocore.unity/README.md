@@ -84,6 +84,13 @@ through the optional `statusCode` constructor argument to expose the code
 through `AsyncRequest.status_code()`. The default is zero when unavailable.
 `HttpClientTransport` supplies the code automatically.
 
+If a module loader, HTTP transport or host callback throws, the bridge
+reports the exception message or a [fallback message](../../docs/Unity.md#callback-errors)
+when the message is null or cannot be read. For example, a failed transfer
+calls the script completion function with `false` and the error text.
+Keep `CompileOptions` in a `using` block so a failed compile also releases
+its callback registrations.
+
 ## Values and cleanup
 
 Use using/Dispose for programs, instances, options, and owned collection/struct/fn

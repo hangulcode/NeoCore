@@ -1,5 +1,14 @@
 # Runtime changes
 
+## Unity callback errors
+
+The Unity bridge now reports a fallback error when a managed exception's
+`Message` is null or throws. Module loads fail with a compile diagnostic,
+HTTP requests deliver a failed result to the script, and host methods,
+property accessors and event registrations report a script error.
+This keeps the HTTP worker available and lets the bridge release callback
+references after a failed compilation. The native ABI is unchanged.
+
 ## Object resolver required for native types
 
 Hosts that register even one native object type now need an

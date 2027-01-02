@@ -107,7 +107,10 @@ namespace NeoCore.Unity
                             statusCode: (int)response.StatusCode);
                 }
             }
-            catch (Exception error) { return new HttpResponse(false, "", error.Message); }
+            catch (Exception error)
+            {
+                return new HttpResponse(false, "", CallbackError.GetMessage(error, CallbackError.Http));
+            }
         }
         public void Dispose() { client.Dispose(); }
     }

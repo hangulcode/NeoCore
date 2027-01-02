@@ -37,6 +37,19 @@ namespace NeoCore.Unity
         public ScriptField(string name, ScriptType type) { Name=name ?? throw new ArgumentNullException(nameof(name)); Type=type; }
     }
 
+    internal static class CallbackError
+    {
+        internal const string Host = "Host callback failed";
+        internal const string Http = "HTTP transport failed";
+
+        internal static string GetMessage(Exception error, string fallback)
+        {
+            // Message는 재정의할 수 있으므로 읽는 도중 발생한 예외도 네이티브 콜백 밖으로 보내지 않는다.
+            try { return error.Message ?? fallback; }
+            catch { return fallback; }
+        }
+    }
+
     public sealed class CompileOptions : IDisposable
     {
         private IntPtr handle;
@@ -278,7 +291,7 @@ namespace NeoCore.Unity
                 (isSecond ? pair.Second : pair.First)(call);
                 return 1;
             }
-            catch (Exception error) { call.Fail(error.Message); return 0; }
+            catch (Exception error) { call.Fail(CallbackError.GetMessage(error, CallbackError.Host)); return 0; }
             finally { call.Close(); }
         }
         [MonoPInvokeCallback(typeof(Native.HostCallback))]
@@ -300,7 +313,7 @@ namespace NeoCore.Unity
             }
             catch (Exception error)
             {
-                byte[] text = Encoding.UTF8.GetBytes(error.Message);
+                byte[] text = Encoding.UTF8.GetBytes(CallbackError.GetMessage(error, "Module loader failed"));
                 Native.NcModuleError(output, text, checked((uint)text.Length));
                 return 0;
             }
@@ -321,7 +334,7 @@ namespace NeoCore.Unity
             }
             catch (Exception error)
             {
-                byte[] text = Encoding.UTF8.GetBytes(error.Message);
+                byte[] text = Encoding.UTF8.GetBytes(CallbackError.GetMessage(error, CallbackError.Http));
                 Native.NcHttpComplete(output, 0, new byte[0], 0, text, checked((uint)text.Length));
             }
             finally { if (request != null) request.Close(); }
@@ -372,7 +385,7 @@ namespace NeoCore.Unity
         public void OutObject(uint index, ulong id) { Native.NcHostOutObject(Handle, index, id); }
         public void OutNull(uint index) { Native.NcHostOutNull(Handle, index); }
         public void Fail(string message)
-        { byte[] bytes = Encoding.UTF8.GetBytes(message ?? "Host callback failed"); Native.NcHostFail(Handle, bytes, checked((uint)bytes.Length)); }
+        { byte[] bytes = Encoding.UTF8.GetBytes(message ?? CallbackError.Host); Native.NcHostFail(Handle, bytes, checked((uint)bytes.Length)); }
         public Result Call(string name, params Scalar[] values)
         {
             byte[] bytes = Encoding.UTF8.GetBytes(name ?? throw new ArgumentNullException(nameof(name)));

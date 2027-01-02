@@ -423,6 +423,26 @@ Both operations copy structs by value and keep nested collections shared.
 Dispose each returned handle separately. C callers use `NcValueDestroy`.
 Do not dispose or reset an executing instance inside its callback.
 
+### Callback errors
+
+If a managed callback throws, the bridge reports its exception message.
+If `Exception.Message` returns `null` or its getter throws, the bridge uses
+a message specific to that callback.
+
+| Callback | Where to read the failure | Fallback message |
+| --- | --- | --- |
+| `SetModuleLoader` during compilation | `Program.Compile` throws `InvalidOperationException` with the import location | `Module loader failed` |
+| `SetHttpTransport` | The script callback receives `false` and the error text | `HTTP transport failed` |
+| Method, property getter or setter, event registration | The script call returns `ExecutionStatus.Failed` with the message in `Result.Error` | `Host callback failed` |
+
+For example, a transfer can finish with `request.wait() == true` even when
+the transport threw. Check the success flag in the [completion callback](API.md#waiting-for-one-request)
+before using its text as a response body. Later requests can use the same transport.
+
+Dispose `CompileOptions` even if compilation fails. On success, the program
+and its instances can keep callbacks alive after the options are disposed.
+The bridge releases each callback when its last native owner is gone.
+
 ### Managed cleanup
 
 Use and dispose owned values on the thread that created them. The finalizer

@@ -255,6 +255,92 @@ internal static class ManagedSmoke
         finally { server.Stop(); }
     }
 
+    private sealed class BadMessageException : Exception
+    {
+        private readonly bool throwOnRead;
+        public BadMessageException(bool throwOnRead) { this.throwOnRead = throwOnRead; }
+        public override string Message
+        {
+            get
+            {
+                if (throwOnRead) throw new InvalidOperationException("unreadable message");
+                return null;
+            }
+        }
+    }
+
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static WeakReference[] ExerciseCallbackFailures(Func<Exception> failure, string original)
+    {
+        Func<string, string, ModuleSource> loader = (name, importer) => throw failure();
+        using (var options = new CompileOptions())
+        {
+            options.SetModuleLoader(loader);
+            for (int i = 0; i < 3; ++i)
+                ExpectInputError<InvalidOperationException>(() => {
+                    using (Program.Compile("import child;", "entry.nc", true, options)) { }
+                }, "entry.nc:1:1: " + (original ?? "Module loader failed"));
+        }
+
+        Action<HostCall> host = call => throw failure();
+        int requests = 0;
+        Func<HttpRequest, HttpResponse> transport = request => {
+            if (++requests == 1) throw failure();
+            return new HttpResponse(true, "recovered");
+        };
+        using (var options = new CompileOptions())
+        {
+            var service = options.Object("Service");
+            options.SetResolver((type, id) => id == 7);
+            options.Global("Host", service, 7);
+            options.Method(service, "Raise", ScriptTypes.Void, new ScriptType[0], host);
+            options.Property(service, "Value", ScriptTypes.Int, host, host);
+            options.Event(service, "Changed", options.Function(ScriptTypes.Void), host);
+            options.SetHttpTransport(transport);
+            const string source =
+                "import system;\n" +
+                "export void Method(){Host.Raise();}\n" +
+                "export int Getter(){return Host.Value;}\n" +
+                "export void Setter(){Host.Value=1;}\n" +
+                "void OnChanged(){} export void Event(){Host.AddEvent(\"Changed\",OnChanged);}\n" +
+                "string reply=\"\";\n" +
+                "void Done(bool ok,string text){reply=(ok ? \"ok:\" : \"failed:\")..text;}\n" +
+                "export string Request(){AsyncRequest r=system.async_create();reply=\"\";" +
+                "r.get(5000,\"https://sample.invalid/test\",Done);return r.wait() ? reply : \"timeout\";}";
+            using (var program = Program.Compile(source, "callbacks.nc", true, options))
+            using (var instance = program.CreateInstance())
+            {
+                foreach (string name in new[] { "Method", "Getter", "Setter", "Event" })
+                {
+                    Result result = instance.Call(name);
+                    Require(result.Status == ExecutionStatus.Failed && result.SourceName == "callbacks.nc" &&
+                        result.Error.Contains(original ?? "Host callback failed"), name + " failure: " + result.Error);
+                }
+                string failed = FinishHttp(instance, instance.Call("Request")).RequireCompleted().AsString();
+                Require(failed == "failed:" + (original ?? "HTTP transport failed"), "HTTP failure: " + failed);
+                Require(FinishHttp(instance, instance.Call("Request")).RequireCompleted().AsString() == "ok:recovered",
+                    "HTTP worker handles the next request");
+            }
+        }
+        return new[] { new WeakReference(loader), new WeakReference(host), new WeakReference(transport) };
+    }
+
+    private static void CheckCallbackFailures()
+    {
+        var normal = ExerciseCallbackFailures(() => new InvalidOperationException("original message"), "original message");
+        var missing = ExerciseCallbackFailures(() => new BadMessageException(false), null);
+        var unreadable = ExerciseCallbackFailures(() => new BadMessageException(true), null);
+        GC.Collect();
+        GC.WaitForPendingFinalizers();
+        GC.Collect();
+        foreach (var callbacks in new[] { normal, missing, unreadable })
+        {
+            Require(!callbacks[0].IsAlive, "failed module loader released");
+            Require(!callbacks[1].IsAlive, "failed host callbacks released");
+            Require(!callbacks[2].IsAlive, "failed HTTP transport released");
+        }
+    }
+
     private static void CheckHttpStatus()
     {
         using (var options = new CompileOptions())
@@ -750,6 +836,7 @@ internal static class ManagedSmoke
             CheckSchemaExport();
             CheckHttpHeaders();
             CheckHttpStatus();
+            CheckCallbackFailures();
             CheckPreparedGlobals();
             CheckLimitedRun();
             CheckCollectionTypes();
@@ -758,7 +845,7 @@ internal static class ManagedSmoke
             CheckHostEvents();
             CheckScriptJson();
             CheckNullCollections();
-            Console.WriteLine("NeoCore managed smoke passed: typed schema, events, values, closures, JSON, modules, images, vectors, budgets, ownership, cleanup");
+            Console.WriteLine("NeoCore managed smoke passed: typed schema, events, values, closures, JSON, modules, images, vectors, budgets, ownership, callback failures, cleanup");
             return 0;
         }
         catch (Exception error) { Console.Error.WriteLine(error); return 1; }
