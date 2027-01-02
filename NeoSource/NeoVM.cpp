@@ -2058,11 +2058,14 @@ void CNeoVM::QueueContainerForCycleCheck(const BoundaryValue& source, ReleaseSou
 	// 이번에 이미 죽은 것으로 판정한 그룹 안의 간선은 끊는 동안 보유 참조가
 	// 남아 있다. 이 감소로 다시 후보를 만들면 다음 프레임에 죽은 객체를 방문한다.
 	if (Sweeping() && GetCycleCollectingFlag(type, object)) return;
-	if (!_isCollectingCycles && _pass.phase != CyclePass::Idle && !Sweeping() && GetCycleColorState(type, object))
+	// 첫 탐색 중에는 아직 방문하지 않은 객체도 표시한다. 전역 경로를 믿고 건너뛴 간선은
+	// 집계에 없으므로, 그 경로가 끊긴 뒤 방문하면 죽은 순환이 살아 있는 것처럼 보인다.
+	if (!_isCollectingCycles && _pass.phase != CyclePass::Idle && !Sweeping() &&
+		(GetCycleColorState(type, object) || _pass.phase == CyclePass::Gray))
 	{
 		// 실행 슬롯은 분할 탐색이 센 내부 간선이 아니다. 출처를 모르는 감소도
 		// 아직 센 간선이 없다면 이전 집계는 유효하다. 마지막 해제는 별도로 취소한다.
-		const int incoming = GetCycleScratchRefCount(type, object);
+		const int incoming = GetCycleColorState(type, object) ? GetCycleScratchRefCount(type, object) : 0;
 		if (incoming && from != ReleaseSource::WorkerSlot)
 			AbortCyclePass();
 		else
@@ -2925,7 +2928,7 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 	do
 	{
 		// 이번 호출의 예산을 평가할 때까지 제한을 남겨 할당 재시도만으로 예산을 늘리지 않는다.
-		// 강제 수집은 같은 호출의 다음 반복에서, 일반 수집은 다음 호출에서 정상 크기로 돌아간다.
+		// 작은 묶음 횟수가 0이 되면 일반 수집은 같은 호출에서도 정상 크기를 선택한다.
 		if (_graphPolicy.retryLimit != SIZE_MAX && !_graphPolicy.retryBatches)
 			_graphPolicy.retryLimit = SIZE_MAX;
 
@@ -2970,11 +2973,16 @@ int CNeoVM::CollectStep(bool force, size_t work, NeoCore::FrameCollectionStats* 
 			{
 				do
 				{
-					const size_t limit = std::min(budget - processed, _graphPolicy.retryLimit);
+					// 작은 묶음이 충분히 성공했으면 남은 루트를 정상 크기로 처리한다.
+					const unsigned retriesBefore = _graphPolicy.retryBatches;
+					const size_t limit = retriesBefore ?
+						std::min(budget - processed, _graphPolicy.retryLimit) : budget - processed;
 					const int batch = CollectUnreachableCycleCandidates(limit, work, CycleRoots::Ordinary);
-					if (!batch) break;
+					// 이전 프레임에서 꺼낸 마지막 묶음을 마치면 새로 선택한 루트 수는 0이다.
+					const bool finishedLastRetry = retriesBefore == 1 && _graphPolicy.retryBatches == 0;
+					if (!batch && !finishedLastRetry) break;
 					processed += batch;
-				} while (_graphPolicy.retryBatches && work && _cycleCandidateCount &&
+				} while (_graphPolicy.retryLimit != SIZE_MAX && work && _cycleCandidateCount &&
 					_pass.phase == CyclePass::Idle && static_cast<size_t>(processed) < budget);
 			};
 			const bool ordinary = _sCycleMapHead || _sCycleListHead || _sCycleSetHead || _sCycleModuleHead || _sCycleClosureHead;

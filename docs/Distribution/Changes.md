@@ -16,9 +16,10 @@ The runtime can reclaim small independent cycles even when the traversal
 buffer cannot grow. It retries smaller groups, keeps a small buffer in each
 VM and returns empty pool pages without allocating more memory. Ordinary
 collection keeps its work budget. After 16 successful batches, the collector
-tries the normal group size again. A forced collection can do this within
-the same call, reducing repeated visits to live objects after memory
-becomes available.
+tries the normal group size again. Even when the sixteenth batch spans two
+frames, the frame that finishes it can reclaim additional cycles within its
+remaining root and work limits. Forced collection also makes fewer repeated
+visits to live objects after memory becomes available.
 
 When a batch must shrink, the collector retries its oldest candidates first.
 This prevents recurring candidates from indefinitely delaying small cycles
@@ -43,7 +44,7 @@ When a host method calls a script that runs out of memory, the runtime releases 
 
 ## Cycle collection between frames
 
-Fixed a leak when a script creates a cycle after the collector has visited an object and then drops its last external reference between collection steps. The collector can now revisit that object on a later pass. The fix applies to interpreter and JIT runtimes. Existing scripts and hosts need no changes.
+Fixed a leak when a script creates a cycle after the collector has visited an object and then drops its last external reference between collection steps. The collector can now revisit that object on a later pass. This also covers objects the collector has not reached yet, including cycles whose link to a global is removed between steps, for example by clearing a global list. Previously, even a forced collection could not free them. The fix applies to interpreter and JIT runtimes. Existing scripts and hosts need no changes.
 
 ## Debug compilation on JIT runtimes
 

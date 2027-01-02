@@ -1353,6 +1353,48 @@ void FrameRetryBatches()
     Check(!vm.GetObjectStats().lists.Outstanding(), "release small ring");
 }
 
+// 16번째 묶음에서 같은 자식을 여러 번 가리켜 회색 또는 검은색 탐색이 다음 프레임까지 이어지게 한다.
+void ResumeFinalRetryBatch(int extraEdges)
+{
+    CNeoVM vm;
+    BoundaryValue ring[7], live[16];
+    MakeRetryRing(vm, ring);
+    for (auto& root : live) {
+        root = List(vm);
+        Check(root._lst->InsertLast(&ring[0]), "share the live ring");
+        BoundaryValue alias;
+        vm.Move(&alias, &root);
+        vm.Var_Release(&alias);
+    }
+    for (int i = 0; i < extraEdges; ++i)
+        Check(live[15]._lst->InsertLast(&ring[0]), "extend the sixteenth scan");
+    for (int i = 0; i < 48; ++i) {
+        auto dead = List(vm);
+        Check(dead._lst->InsertLast(&dead), "queue a self-cycle behind the live roots");
+        vm.Var_Release(&dead);
+    }
+
+    rejectFrom = 1;
+    vm.CollectForFrame(0);
+    rejectFrom = 0;
+    const auto paused = vm.GetCollectionStats();
+    const auto liveAndPending = vm.GetObjectStats().lists.Outstanding();
+    Check(paused.inProgress && CollectionTestAccess::RetryBatches(vm) == 1 &&
+        paused.pendingCandidates == 48 && !paused.unreachable, "pause within the final retry batch");
+
+    vm.CollectForFrame(0);
+    const auto resumed = vm.GetCollectionStats();
+    Check(!resumed.inProgress && !CollectionTestAccess::RetryBatches(vm) &&
+        resumed.candidates == paused.candidates + 16 && resumed.pendingCandidates == 32 &&
+        resumed.unreachable == paused.unreachable + 16 && vm.GetObjectStats().lists.Outstanding() == liveAndPending - 16,
+        "reclaim the following self-cycles in the frame that finishes the final retry batch");
+
+    for (auto& root : live) vm.Var_Release(&root);
+    for (auto& item : ring) vm.Var_Release(&item);
+    vm.CollectCycles(true);
+    Check(!vm.GetObjectStats().lists.Outstanding(), "release the remaining cycles and live ring");
+}
+
 // 한 프레임에 같은 후보가 16개씩 다시 들어오면, 실패한 묶음을 뒤에 붙일 때
 // 앞의 31개는 매번 17, 8, 4, 2개짜리 실패 묶음에만 들어간다.
 void FrameRetryOrder()
@@ -1382,8 +1424,10 @@ void FrameRetryOrder()
     repeat();
     const auto first = vm.GetCollectionStats();
     Check(first.restarts > before.restarts && first.unreachable == before.unreachable + 1 &&
-        first.pendingCandidates == 31 && vm.GetObjectStats().lists.Outstanding() == 53,
+        vm.GetObjectStats().lists.Outstanding() == 53,
         "retry the oldest cycle before recurring live candidates");
+    // 후보 47개 중 16개에서 멈추면 31개가 남는다. 작업량이 남으면 루트 한도까지 이어가야 한다.
+    Check(first.pendingCandidates < 31, "continue after sixteen small batches within the frame limits");
     for (int i = 0; i < 16; ++i) repeat();
     rejectFrom = 0;
     Check(!vm.GetCollectionStats().HasPendingWork() && !vm.GetCollectionStats().scratchBytes,
@@ -2796,6 +2840,47 @@ void CloseCycleDuringScan()
     }
 }
 
+// 탐색이 멈춘 동안 아직 방문하지 않은 목록의 집계가 어긋나는 두 경우를 확인한다.
+// 전역 경로를 믿고 건너뛴 간선이 있거나, 이미 방문한 루트에 새 간선이 생긴 경우다.
+void UnvisitedChangeDuringScan()
+{
+    for (bool global : { true, false })
+    {
+        CNeoVM vm;
+        auto owner = List(vm), root = List(vm), middle = List(vm), target = List(vm);
+        owner._lst->_globalOwners = 1;
+        if (global) {
+            Check(owner._lst->InsertLast(&target) && root._lst->InsertLast(&target), "share target with a global");
+            vm.ObserveGlobalChild(*owner._lst, owner._lst->DataAt(0), StoragePolicy::List);
+        }
+        Check(root._lst->InsertLast(&middle), "link root to the long list");
+        for (int i = 0; i < 128; ++i)
+            Check(middle._lst->InsertLast(&middle), "extend the long list");
+        Check(middle._lst->InsertLast(&target) && target._lst->InsertLast(&root), "close the cycle behind it");
+        ListInfo* const visited = root._lst;
+        vm.Var_Release(&middle);
+        if (global) vm.Var_Release(&target);
+        vm.CollectCycles(true);
+        Check(!vm.GetCollectionStats().HasPendingWork() && Lists(vm) == 4, "start with live lists and an empty queue");
+
+        vm.Var_Release(&root);
+        CollectionTestAccess::Step(vm, 8);
+        const auto paused = vm.GetCollectionStats();
+        Check(paused.inProgress && Lists(vm) == 4, "pause before reaching the target again");
+        if (global) Check(owner._lst->Remove(0), "drop the global path to the unvisited target");
+        else {
+            Check(visited->InsertLast(&target), "add an edge to the visited root");
+            vm.Var_Release(&target);
+        }
+        vm.CollectCycles(true);
+        Check(!vm.GetCollectionStats().HasPendingWork() && Lists(vm) == 1, "recheck the unvisited target after the scan");
+        owner._lst->_globalOwners = 0;
+        vm.GlobalOwnerChanged(*owner._lst);
+        vm.Var_Release(&owner);
+        Check(!Lists(vm), "release the former owner");
+    }
+}
+
 void OwnerChangeDuringScan()
 {
     NeoCore::Error error;
@@ -3552,6 +3637,8 @@ int main()
     SharedCycleRecovery(true);
     SharedCycleRecovery(false);
     FrameRetryBatches();
+    ResumeFinalRetryBatch(160);
+    ResumeFinalRetryBatch(300);
     FrameRetryOrder();
     IndivisibleRetryOrder();
     ResumedRetryOrder();
@@ -3587,6 +3674,7 @@ int main()
     TrimWorldPaths();
     DetachGlobalChildren();
     CloseCycleDuringScan();
+    UnvisitedChangeDuringScan();
     OwnerChangeDuringScan();
     EmergencyCollection();
     DeferredFramePressure();

@@ -77,12 +77,15 @@ every frame.
 
 Ordinary calls can process several smaller batches within the existing root
 and work limits. Failed attempts still consume work. After 16 successfully
-classified batches, the collector tries the normal batch size again. Draining
-the queue also clears the limit. Several batches can count in one frame.
-A batch that spans frames counts once, when classification finishes. Failed
-attempts and separate single-root coroutine or async scans do not count.
+classified batches, the collector tries the normal batch size again. It does
+so in the same call while root and work allowances remain. A batch that
+spans frames counts once, when classification finishes. If the sixteenth
+batch started in a previous frame, its roots were charged to that frame.
+The frame that finishes it can use its remaining allowances to collect
+cycles farther back in the queue. Draining the queue also clears the limit.
+Failed attempts and separate single-root coroutine or async scans do not count.
 
-Forced and emergency collection can resume normal batches within the same
+Forced and emergency collection also resume normal batches within the same
 call. This avoids repeatedly visiting a shared live graph after memory
 becomes available. If the buffer still cannot grow, the collector reduces
 the batch size again. Returning empty pool pages requires no extra allocation.
@@ -474,7 +477,9 @@ validation of captured functions still inspect the necessary values.
    a visited object that loses a reference between slices keeps its ticket
    for another pass even if it is subsequently marked black. A new edge
    added after the scan visited its source can hide the loss of the last
-   external owner from the current count.
+   external owner from the current count. The same applies during the gray
+   scan to an object it has not visited yet. The count can miss an edge that
+   was skipped through a global path and then lost that path.
    A changed version on a partially scanned container invalidates the slot
    index after a rehash or reorder. The collector checks reference counts
    again before committing the white group. The same recovery path handles
