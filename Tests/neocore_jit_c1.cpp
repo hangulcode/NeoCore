@@ -135,6 +135,18 @@ export float RealMap(int n) {
     for(int j in 0,n) { sum+=m["k"]; m["k"]=sum+0.125; }
     return sum;
 }
+export int LookupFlags(int id, string key) {
+    map<int,int> amounts={1:0};
+    map<string,string> names={"left":"right"};
+    int amount=7;
+    string name="old";
+    int flags=0;
+    if(amounts.contains(id)) flags+=1;
+    if(amounts.try_get(id,out amount)) flags+=2;
+    if(names.contains(key)) flags+=4;
+    names.try_get(key,out name);
+    return flags*100+amount*10+(name=="right"?1:0);
+}
 map<string,int> lookup={};
 export int Missing(int n) { return lookup["missing"]+n; }
 export int Length(string x) { return x.len(); }
@@ -1098,6 +1110,9 @@ void Run()
     for (int n : {0, 1, 7, 99, 4096})
         Compare(*plain, *program, "MapSum", {i(n)});
     Compare(*plain, *program, "RealMap", {i(10)});
+    for (int id : {1, 2})
+        for (const char* key : {"left", "absent"})
+            Compare(*plain, *program, "LookupFlags", {i(id), Scalar::String(key)});
     for (int n : {-5, 2, 3, 4, 31})
         Check(program->Call("Descend", {i(n)}).value.asInt() == n, "recursive identity branch");
     Check(program->Call("Length", {Scalar::String("abc")}).value.asInt() == 3, "string length");

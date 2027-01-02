@@ -256,8 +256,7 @@ template<typename Key>
 static NEOS_FORCEINLINE VarInfo* TypedMapSlot(MapInfo* table, Key key, u32 hash)
 {
     if (table->_BucketCapa <= 0) return nullptr;
-    const int index = FindFixedKeyIndex(table->_Bucket, hash & table->_HashBase, key);
-    return index == MAP_NODE_END ? nullptr : std::addressof(table->_Bucket[index].data->value);
+    return FindFixedMapValue(table->_Bucket, hash & table->_HashBase, key);
 }
 
 // 문자열 키 맵의 드문 경로: null 키, 아직 정규화되지 않은 키, 없는 키. 핫 핸들러 안에 호출이 남으면

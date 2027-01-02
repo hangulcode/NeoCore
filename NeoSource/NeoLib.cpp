@@ -633,6 +633,11 @@ struct neo_libs
 		pN->ReturnValue(pVar->_tbl->Find(pN->GetStack(1)) != nullptr);
 		return true;
 	}
+	static void StoreMapOutput(CNeoVMWorker* worker, MapInfo& map, ValueRef output, ValueRef found)
+	{
+		worker->GetVM()->ObserveGlobalChild(map, found.Data(), map._layout.valuePolicy);
+		worker->Move(output, found);
+	}
 	// 키가 있으면 두 번째 인자 슬롯(Out)에 값을 쓰고 true 를 돌려준다. 없으면 슬롯을 건드리지 않으므로 호출자의
 	// 변수는 원래 값을 유지한다. 값이 null 인 키도 있는 것으로 본다.
 	static bool Map_try_get(CNeoVMWorker* pN, ValueRef pVar, short args)
@@ -640,12 +645,7 @@ struct neo_libs
 		assert(pVar.GetType() == VAR_MAP && args == 2);
 		ValueRef found = pVar->_tbl->Find(pN->GetStack(1));
 		const bool exists = found != nullptr;
-		if (exists)
-		{
-			MapInfo* map = pVar->_tbl;
-			pN->GetVM()->ObserveGlobalChild(*map, found.Data(), map->_layout.valuePolicy);
-			pN->Move(pN->GetStack(2), found);
-		}
+		if (exists) StoreMapOutput(pN, *pVar->_tbl, pN->GetStack(2), found);
 		pN->ReturnValue(exists);
 		return true;
 	}
@@ -2630,6 +2630,33 @@ bool CNeoVM::CanBorrowMathArgs(int index, const CallStoragePlan& plan)
 	if (plan.types[0] != (leaf == MathLeaf::ColorARGB ? VAR_INT : VAR_FLOAT)) return false;
 	for (size_t i = 1; i < plan.types.size(); ++i)
 		if (plan.types[i] != VAR_FLOAT) return false;
+	return true;
+}
+
+// 두 조회만 호출자 창에서 바로 처리한다. 반환값은 경로 처리 여부이고 조회 결과는 창 0번에 쓴다.
+bool CNeoVMWorker::TryMapLookup(int index, MapInfo& map, int args, VarInfo* window)
+{
+	if (index < 0 || index >= CNeoVM::ApiCount()) return false;
+	const auto body = g_sApiBodies[index];
+	const bool withOutput = body == neo_libs::Map_try_get;
+	if (!withOutput && body != neo_libs::Map_contains) return false;
+
+	const CallStoragePlan& plan = *_activePlan;
+	if (args != (withOutput ? 2 : 1) || plan.types.size() != static_cast<size_t>(args + 1) ||
+		plan.types[0] != VAR_BOOL || plan.types[1] != map._layout.key ||
+		plan.keepMask != (withOutput ? 2u : 0u) || (withOutput && plan.types[2] != map._layout.value))
+		return false;
+
+	const VarInfo* key = window + plan.cells[1];
+	ValueRef found;
+	if (map._layout.key == VAR_INT) found = map.FindInt(key->_int);
+	else if (map._layout.key == VAR_STRING) found = map.FindString(key->_str);
+	else return false;
+
+	// 저장된 null도 유효한 항목이다. 키가 없으면 out 슬롯은 호출 전 값을 유지한다.
+	if (withOutput && found)
+		neo_libs::StoreMapOutput(this, map, ValueRef(window + plan.cells[2], plan.types[2]), found);
+	StoreNumberBool(window, found != nullptr);
 	return true;
 }
 

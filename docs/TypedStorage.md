@@ -878,6 +878,19 @@ all retain a null value when the map value type permits it. Replacing a
 reference with null releases the old reference and keeps the entry linked.
 `remove(key)` unlinks the entry.
 
+The interpreter and JIT use the existing method call window for
+`map.contains` and `map.try_get` on integer and string keys. After the
+null receiver check, the VM matches the registered method, key type,
+boolean result and, for `try_get`, the output type and `out` mask.
+Matching calls use the typed key lookup directly and skip the native frame
+save and restore. Other methods and unmatched layouts use normal dispatch.
+
+A hit depends on the presence of the entry, including one with a null
+value. On a `try_get` hit the VM records the same global ownership path
+and uses the same value copy as the ordinary method. Window cleanup
+preserves the output slot for the caller's writeback even if the boolean
+result is discarded. A miss leaves the output slot untouched.
+
 ### Generic writes and allocation failure
 
 Internal collection writers validate fixed keys and values before interning,

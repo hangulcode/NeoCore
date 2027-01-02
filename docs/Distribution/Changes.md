@@ -1,5 +1,13 @@
 # Runtime changes
 
+## Map lookups
+
+The interpreter and JIT now use a direct lookup for `map.contains` and
+`map.try_get` with integer and string keys. For an optional value, use
+`if (scores.try_get(key, out score))` with an existing variable. A missing
+key leaves `score` unchanged. A stored null is a successful lookup.
+Existing scripts and compiled images need no changes.
+
 ## Cycle collection with deferred destruction
 
 When deferred destruction and cycle scans alternate, the VM now counts

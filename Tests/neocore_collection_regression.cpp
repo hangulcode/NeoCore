@@ -572,6 +572,8 @@ export int Probe(){
             "foreach(int k in s){s.remove(k);}", "collection was modified during foreach"},
         {"list<int> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
         {"set<int> a=null; a.contains(1);", "cannot call 'set.contains' on a null set"},
+        {"map<int,int> a=null; a.contains(1);", "cannot call 'map.contains' on a null map"},
+        {"map<string,string> a=null; string v=null; string key=null; a.try_get(key,out v);", "cannot call 'map.try_get' on a null map"},
         {"list<int> a=null; foreach(int n in a){}", "foreach does not support null"},
         {"list<Item> a=[Item(1)];a\n.concat(a)\n.concat(null);", "list.concat: argument 'other' cannot be null"},
         {"list<Item> a=null;\na\n.clone();", "cannot call 'list.clone' on a null list"},
@@ -722,6 +724,49 @@ export int ConsumedLocalSnapshot(){list<int> a=[0];int value=5;int result=(a[0]=
 
 static void CheckTryGet(bool debug)
 {
+    ExpectInt(R"nc(
+        import system;
+        export int Probe() {
+            map<int,int> m = {};
+            set<int> s = set<int>();
+            for (int i in 0,8) { m[i*64]=i+1; s.add(i*64); }
+            if (!m.remove(192) || !s.remove(192) || !m.remove(0) || !s.remove(0)) return -1;
+            int total = 0;
+            for (int i in 0,9) {
+                int key=i*64;
+                bool present=i!=0 && i!=3 && i<8;
+                int v=-1;
+                if (m.contains(key)!=present || s.contains(key)!=present) return -2;
+                if (m.try_get(key,out v)!=present) return -3;
+                if (present) {
+                    if (v!=i+1 || v!=m[key]) return -4;
+                    total+=v;
+                } else if (v!=-1) return -5;
+            }
+            return total;
+        }
+    )nc",31,"map and set lookups after removing a chained key and the bucket head",debug);
+    ExpectInt(R"nc(
+        export int Probe() {
+            map<string,string> words = {"left":"right", "right":"left"};
+            string key = "left";
+            string missing = null;
+            for (int i in 0,129) {
+                if (!words.contains(key) || words.contains(missing)) return -1;
+                words.try_get(key, out key);
+                if (words.try_get(missing, out key)) return -2;
+            }
+            if (key != "right") return -3;
+            map<int,Vector4> vectors = {};
+            int id = 4294967297;
+            vectors[id] = Vector4(2,3,4,5);
+            Vector4 result;
+            if (!vectors.contains(id) || vectors.contains(1)) return -4;
+            vectors.try_get(id, out result);
+            if (vectors.try_get(1, out result)) return -5;
+            return int(result.x + result.w);
+        }
+    )nc",7,"repeat aliased string lookups and preserve wide output across a miss",debug);
     ExpectInt("export int Probe(){map<string,int> m={\"x\":7};int v=99;if(!m.try_get(\"x\",out v))return -1;int a=v;if(m.try_get(\"missing\",out v))return -2;return a*100+v;}",707,
         "try_get hits and misses preserve output",debug);
     ExpectInt("int v=8;export int Probe(){map<int,int> m={3:0};if(!m.try_get(3,out v))return -1;return v;}",0,

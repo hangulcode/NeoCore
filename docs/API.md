@@ -489,6 +489,11 @@ int value = 0;
 if (counts.try_get("alpha", out value)) print(value);
 ```
 
+Use `contains` when only membership matters. If you need the value,
+`try_get` avoids a second lookup after `contains`. Both methods accept
+integer and string keys in the interpreter and JIT. A null map still
+raises a runtime error.
+
 ### `out` arguments
 
 `out` marks an argument that an API writes back to. It is a property of a registered

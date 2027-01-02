@@ -2380,6 +2380,7 @@ void NestedGlobalOwners()
         map<string,list<Unit>> byName = {"u":Rows()};
         map<int,list<Unit>> byIter = {2:Rows()};
         map<int,list<Unit>> byOut = {3:Rows()};
+        map<string,list<Unit>> byText = {"units":Rows()};
         Node root = Node(0,[Node(1,[Node(2,[])])]);
         int Alive(list<Unit> rows) { return rows.len(); }
         export int Frame() {
@@ -2389,6 +2390,8 @@ void NestedGlobalOwners()
             foreach (int id, list<Unit> rows in byIter) n += rows.len();
             list<Unit> found = null;
             if (byOut.try_get(3,out found)) n += found.len();
+            byText.try_get("units",out found);
+            if (!byText.try_get("absent",out found)) n += found.len();
             foreach (Node child in root.kids) n += child.kids.len();
             return n;
         }
@@ -2403,7 +2406,7 @@ void NestedGlobalOwners()
         const auto before = program->GetCollectionStats();
         for (int i = 0; i < 8; ++i) {
             auto value = program->Call("Frame");
-            Check(value.ok() && value.value.asInt() == 7169, "read nested lists and recursive children");
+            Check(value.ok() && value.value.asInt() == 8193, "read nested lists and recursive children");
             program->CollectGarbageForFrame();
         }
         const auto after = program->GetCollectionStats();

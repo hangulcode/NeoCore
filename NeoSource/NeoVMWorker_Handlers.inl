@@ -308,20 +308,24 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
     // 확장으로 기준 주소가 바뀔 수 있으므로 수신자를 읽기 전에 검사한다.
     if (!ReserveCallSlots(1 + n3)) return false;
     VarInfo* owner = GetVarRawF1(OP);
+    VarInfo* window = m_pVarStackData + _iSP_VarsMax;
     // 로더가 결과와 키의 타입까지 확인한 호출이다. 사용자 코드로 재진입하지 않으며 null은 공통 오류 처리를 거친다.
     if (path == static_cast<unsigned>(ReceiverPath::SetContains) && owner->_set)
     {
         assert(_activePlan && _activePlan->types.size() == 2 && _activePlan->types[0] == VAR_BOOL &&
             _activePlan->types[1] == owner->_set->_element);
-        VarInfo* window = m_pVarStackData + _iSP_VarsMax;
-        const bool found = owner->_set->Contains(window + 1);
-        StoreNumberBool(window, found);
-        ReleaseCallWindow(*_activePlan, window, (OP.argFlag & NEOS_OP_CALL_NORESULT) != 0);
-        _activePlan = nullptr;
+        StoreNumberBool(window, owner->_set->Contains(window + 1));
+    }
+    else if (path != static_cast<unsigned>(ReceiverPath::Map) || !owner->_tbl || !_activePlan ||
+        !TryMapLookup(OP.n2, *owner->_tbl, n3, window))
+    {
+        const ValueRef receiver(owner, receivers[path]);
+        CallApi(OP.n2, std::addressof(receiver), n3, OP);
         return false;
     }
-    const ValueRef receiver(owner, receivers[path]);
-    CallApi(OP.n2, std::addressof(receiver), n3, OP);
+    // 직접 조회는 스택을 전환하지 않는다. out 슬롯은 뒤따르는 MOV가 가져간다.
+    ReleaseCallWindow(*_activePlan, window, (OP.argFlag & NEOS_OP_CALL_NORESULT) != 0);
+    _activePlan = nullptr;
     return false;
 }
 

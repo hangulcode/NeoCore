@@ -656,6 +656,7 @@ private:
 	bool CallApi(int index, const ValueRef* receiver, int argc, const SVMOperation& op);
 	void CallBorrowedMath(const SVMOperation* copies, const SVMOperation& call);
 	bool TryMathCall(int index, short args, VarInfo* window);
+	bool TryMapLookup(int index, MapInfo& map, int args, VarInfo* window);
 	static std::string ToString(ValueRef v1);
 	void ConvertToIntSlow(VarInfo* dst, const StringInfo* src);
 	void ConvertToFloatSlow(VarInfo* dst, const StringInfo* src);

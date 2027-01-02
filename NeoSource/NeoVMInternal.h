@@ -1438,6 +1438,19 @@ NEOS_FORCEINLINE int FindFixedKeyIndex(const Node* bucket, int main, Key key, in
 	return MAP_NODE_END;
 }
 
+// 읽기에는 위치가 필요 없다. 첫 버킷에서 찾으면 데이터 포인터를 그대로 쓰고 충돌만 체인을 따라간다.
+template<class Key>
+NEOS_FORCEINLINE VarInfo* FindFixedMapValue(const MapNode* bucket, int main, Key key)
+{
+	const MapNode& head = bucket[main];
+	MapData* data = head.data;
+	if (!data) return nullptr;
+	if (FixedKeyEquals(data->key, key)) return std::addressof(data->value);
+	if (head.next == MAP_NODE_END) return nullptr;
+	const int index = FindFixedKeyIndex(bucket, head.next, key);
+	return index == MAP_NODE_END ? nullptr : std::addressof(bucket[index].data->value);
+}
+
 // 문자열 키 전용 fast path.
 // MapInfo::Find의 문자열 의미론을 인라인해 타입 switch / GetHashCode 디스패치를 생략한다.
 // 정규 문자열 키의 적중 경로. _hash 는 인터닝 시점에 이미 채워졌으므로 GetHash() 의 "아직 계산 안 됨(0)"
@@ -1448,8 +1461,7 @@ NEOS_FORCEINLINE VarInfo* MapInfo::FindInternedString(StringInfo* pKeyStr)
 		return nullptr;
 	const u32 hash = pKeyStr->_hash;
 	if (_layout.key != VAR_STRING) return nullptr;
-	const int index = FindFixedKeyIndex(_Bucket, hash & _HashBase, pKeyStr);
-	return index == MAP_NODE_END ? nullptr : std::addressof(_Bucket[index].data->value);
+	return FindFixedMapValue(_Bucket, hash & _HashBase, pKeyStr);
 }
 
 NEOS_FORCEINLINE ValueRef MapInfo::FindString(StringInfo* pKeyStr)
@@ -1476,8 +1488,8 @@ NEOS_FORCEINLINE ValueRef MapInfo::FindInt(NS_INT key)
 		return nullptr;
 	const int main = HashIntegerKey(key) & _HashBase;
 	if (_layout.key != VAR_INT) return nullptr;
-	const int index = FindFixedKeyIndex(_Bucket, main, key);
-	return index == MAP_NODE_END ? ValueRef() : ValueRef(&_Bucket[index].data->value, _layout.value);
+	VarInfo* found = FindFixedMapValue(_Bucket, main, key);
+	return found ? ValueRef(found, _layout.value) : ValueRef();
 }
 
 
