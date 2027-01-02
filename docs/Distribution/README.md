@@ -13,3 +13,8 @@ Examples are UTF-8 `.nc` files. Run the commands from the installed tools direct
 The [lookup example](Examples/lookup.nc) prints 42 twice. `map.try_get` returns false on the second call and leaves the previous output unchanged. This distinguishes a missing key from a stored zero. Pass an existing writable variable with `out`.
 
 Scripts can use built-ins and whatever the host registers. For a game script use the supplied host schema with `--check`. Running the standalone console does not create a camera, scene or game services. The host guide describes the lifecycle and callbacks.
+
+When updating a C++ host schema, check that `SaveFile` succeeds before running
+`neocore --host host.json --check game.nc`. An [inherited member conflict](Changes.md#host-schema-export)
+leaves the previous file in place, so the console would check the script
+against the old registrations.

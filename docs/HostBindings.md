@@ -71,6 +71,18 @@ std::string diagnostic;
 if (!schema.Prepare(diagnostic)) throw std::runtime_error(diagnostic);
 ```
 
+After declaring the types, you can register their members in either order.
+If a parent already declares a conflicting member, the child registration
+fails immediately. If you register `Mover.Stop` first and add `Entity.Stop`
+later, both registrations succeed. `Validate(error)` and `Prepare(error)`
+then report `inherited method conflict: Mover.Stop`. Declare the shared
+method once on `Entity` so that `Mover` inherits it.
+
+A parent and child can share an event registration method such as `On`
+when their event names differ. For example, `FindEvent(mover, "On", "Jump")`
+and `FindEvent(mover, "On", "Stop")` can resolve a child event and a parent
+event respectively. Reserve `On` for events throughout that hierarchy.
+
 Prepare the completed schema before creating the bindings. Runtime linking
 also prepares an unprepared schema. Inherited properties, methods and events
 reuse the declaring owner's binding IDs. The resolver receives the requested

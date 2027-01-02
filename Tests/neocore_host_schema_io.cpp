@@ -3,6 +3,8 @@
 #include "NeoCoreCompiler.h"
 #include <cstdio>
 #include <cmath>
+#include <fstream>
+#include <iterator>
 #include <limits>
 #include <locale>
 
@@ -116,6 +118,80 @@ void CheckStructDefinitions()
     const auto& type = restored.schema.Types().Get(half);
     Check(type.kind == TypeKind::Struct && type.fieldsDefined && type.fields.empty(),
         "empty struct is still defined after loading");
+}
+
+void CheckInheritedMembers()
+{
+    using namespace NeoCore;
+    const std::string path = "neocore_host_schema_inheritance_test.json";
+    HostSchemaDocument base;
+    const auto entity = base.schema.AddObject("Entity");
+    const auto mover = base.schema.AddObject("Mover", entity);
+    auto& types = base.schema.Types();
+    const auto jumpType = types.FunctionOf(types.Void(), {types.Int()});
+    const auto stopType = types.FunctionOf(types.Void(), {});
+
+    // 자식부터 등록해도 이름이 다른 두 이벤트는 같은 등록 메서드를 공유한다.
+    HostSchemaDocument valid = base, loaded;
+    const auto jump = valid.schema.AddEvent(mover, "Jump", jumpType, "On");
+    const auto stop = valid.schema.AddEvent(entity, "Stop", stopType, "On");
+    std::string error;
+    Check(jump && stop && valid.schema.Validate(error) && !valid.schema.IsPrepared(),
+        "validate inherited events without preparing the schema");
+    Check(valid.SaveFile(path, error) && HostSchemaDocument::LoadFile(path, loaded, error),
+        "save and reload events sharing On");
+    const auto* own = loaded.schema.FindEvent(mover, "On", "Jump");
+    const auto* inherited = loaded.schema.FindEvent(mover, "On", "Stop");
+    Check(own && own->id == jump && own->ownerType == mover &&
+        own->parameters == std::vector<TypeId>{types.String(), jumpType} &&
+        inherited && inherited->id == stop && inherited->ownerType == entity &&
+        inherited->parameters == std::vector<TypeId>{types.String(), stopType},
+        "restore both event bindings with their original owners and callback types");
+
+    const auto bytes = [&]() {
+        std::ifstream file(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+    };
+    const std::string original = bytes();
+    Check(!original.empty(), "read the original schema bytes");
+    const auto reject = [&](HostSchemaDocument& doc, const std::string& expected) {
+        std::string validation, encoding, saving, preparation;
+        Check(!doc.schema.Validate(validation) && validation == expected && doc.schema.LastError() == expected,
+            "validation rejects " + expected);
+        std::string json = original;
+        Check(!doc.ToJson(json, encoding) && encoding == expected && json == original,
+            "preserve the previous JSON on " + expected);
+        Check(!doc.SaveFile(path, saving) && saving == expected, "export rejects " + expected);
+        Check(bytes() == original, "preserve the previous file on " + expected);
+        Check(!doc.schema.Prepare(preparation) && preparation == expected && !doc.schema.IsPrepared(),
+            "preparation rejects " + expected);
+    };
+
+    HostSchemaDocument methods = base;
+    Check(methods.schema.AddMethod(mover, "Stop", types.Void(), {}) &&
+        methods.schema.AddMethod(entity, "Stop", types.Void(), {}), "register child method first");
+    reject(methods, "inherited method conflict: Mover.Stop");
+
+    HostSchemaDocument properties = base;
+    Check(properties.schema.AddProperty(mover, "Speed", types.Int()) &&
+        properties.schema.AddProperty(entity, "Speed", types.Int()), "register child property first");
+    reject(properties, "inherited property conflict: Mover.Speed");
+
+    HostSchemaDocument events = base;
+    Check(events.schema.AddEvent(mover, "Jump", jumpType, "On") &&
+        events.schema.AddEvent(entity, "Jump", stopType, "On"), "register child event first");
+    reject(events, "inherited event conflict: Jump");
+
+    HostSchemaDocument mixed = base;
+    Check(mixed.schema.AddEvent(mover, "Jump", jumpType, "On") &&
+        mixed.schema.AddProperty(entity, "On", types.Int()), "register event before parent property");
+    reject(mixed, "inherited method conflict: Mover.On");
+
+    HostSchemaDocument reverse = base;
+    Check(reverse.schema.AddProperty(mover, "On", types.Int()) &&
+        reverse.schema.AddEvent(entity, "Stop", stopType, "On"), "register property before parent event");
+    reject(reverse, "inherited property conflict: Mover.On");
+    Check(std::remove(path.c_str()) == 0, "remove inheritance test file");
 }
 
 void CheckCollectionTypes()
@@ -305,6 +381,7 @@ int main(int argc,char** argv)
     CheckLargeMemberTable();
     CheckLocaleRoundTrip();
     CheckStructDefinitions();
+    if (argc == 1) CheckInheritedMembers();
     CheckCollectionTypes();
     CheckFieldDefaults();
     CheckEnumRegistration();

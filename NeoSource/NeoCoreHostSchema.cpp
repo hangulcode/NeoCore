@@ -495,8 +495,16 @@ bool HostSchema::Prepare(std::string& error)
     error.clear();
     if (!CheckStructDefinitions(error)) return false;
     if (index_) return true;
-    if (!Validate(error)) return false;
-    std::shared_ptr<MemberIndex> index(new MemberIndex);
+    if (!ValidateDeclarations(error)) return false;
+    auto index = std::make_shared<MemberIndex>();
+    if (!BuildMemberIndex(*index, error)) return false;
+    types_.ShareTypes();
+    index_ = index;
+    return true;
+}
+
+bool HostSchema::BuildMemberIndex(MemberIndex& index, std::string& error) const
+{
     for (std::size_t i = 0; i < objects_.size(); ++i)
     {
         const Object& object = objects_[i];
@@ -504,16 +512,16 @@ bool HostSchema::Prepare(std::string& error)
         // 기반 타입이 없으면 등록 시 만든 표를 그대로 공유한다.
         if (base == InvalidType)
         {
-            index->emplace(object.type, object.declared);
+            index.emplace(object.type, object.declared);
             continue;
         }
-        auto merged = std::make_shared<Lookup>(*index->at(base));
+        auto merged = std::make_shared<Lookup>(*index.at(base));
         Lookup& lookup = *merged;
         for (std::size_t j = 0; j < object.properties.size(); ++j)
         {
             const auto& name = object.properties[j].name;
             if (lookup.methods.count(name) || !lookup.properties.emplace(name, std::make_pair(i, j)).second)
-            { error = "inherited property conflict: " + object.name + "." + name; return false; }
+            { error = "inherited property conflict: " + object.name + "." + name; return Fail(error); }
         }
         for (HostBindingId id : object.methodIds)
         {
@@ -521,15 +529,13 @@ bool HostSchema::Prepare(std::string& error)
             const auto old = lookup.methods.find(b.name);
             if (lookup.properties.count(b.name) || (old != lookup.methods.end() &&
                 (b.eventName.empty() || FindBinding(old->second)->eventName.empty())))
-            { error = "inherited method conflict: " + object.name + "." + b.name; return false; }
+            { error = "inherited method conflict: " + object.name + "." + b.name; return Fail(error); }
             lookup.methods.emplace(b.name, b.id);
             if (!b.eventName.empty() && !lookup.events.emplace(b.name + '\0' + b.eventName, b.id).second)
-            { error = "inherited event conflict: " + b.eventName; return false; }
+            { error = "inherited event conflict: " + b.eventName; return Fail(error); }
         }
-        index->emplace(object.type, merged);
+        index.emplace(object.type, merged);
     }
-    types_.ShareTypes();
-    index_ = index;
     return true;
 }
 
@@ -585,6 +591,17 @@ const HostBinding* HostSchema::FindBinding(HostBindingId id) const
 }
 
 bool HostSchema::Validate(std::string& error) const
+{
+    if (!ValidateDeclarations(error)) return false;
+    // 부모에 나중에 추가한 멤버도 검사한다. 이미 준비했거나 상속이 없으면 병합할 필요가 없다.
+    if (index_ || std::none_of(objects_.begin(), objects_.end(),
+        [this](const Object& object) { return types_.NativeBase(object.type) != InvalidType; }))
+        return true;
+    MemberIndex index;
+    return BuildMemberIndex(index, error);
+}
+
+bool HostSchema::ValidateDeclarations(std::string& error) const
 {
     error.clear();
     lastError_.clear();

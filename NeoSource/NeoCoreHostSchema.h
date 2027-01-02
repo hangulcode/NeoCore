@@ -94,6 +94,7 @@ public:
 private:
     friend struct HostSchemaDocument;
     bool CheckStructDefinitions(std::string& error) const;
+    bool ValidateDeclarations(std::string& error) const;
     // 등록 중에는 각 타입의 직접 선언만 색인한다. 스키마를 복사한 뒤 새 멤버를
     // 추가할 때는 그 타입의 표만 분리한다. 모든 참조는 번호나 첨자로 보관한다.
     struct Lookup
@@ -115,6 +116,7 @@ private:
         }
     };
     typedef std::unordered_map<TypeId, std::shared_ptr<const Lookup>> MemberIndex;
+    bool BuildMemberIndex(MemberIndex& index, std::string& error) const;
     std::shared_ptr<const MemberIndex> index_;
     std::unordered_map<TypeId, std::size_t> objectIndices_;
     std::unordered_map<std::string, std::size_t> globalIndices_;

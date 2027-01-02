@@ -31,6 +31,13 @@ the schema, `ToJson` and `SaveFile` return `false`. The previous JSON string
 or file stays intact because the writer opens the file only after encoding
 the complete schema. Failed reads leave the output document unchanged.
 
+For native inheritance, `Validate`, `Prepare`, `ToJson` and `SaveFile` report
+the same member conflicts even when the child member was registered first.
+For example, if `Mover` registers events through `On`, a property named `On`
+on its parent makes export fail. The previous JSON string and file stay
+intact. Rename the property or change the event registration method, then
+export again. See [native inheritance](HostBindings.md#native-inheritance-and-casts).
+
 Finish every struct declaration before exporting, even if no member uses
 the type. `HostSchema::Validate` permits forward declarations during
 registration. `Prepare`, `ToJson` and `SaveFile` require a field definition

@@ -2,6 +2,12 @@
 
 ## Host schema export
 
+C++ host schemas now reject inherited member conflicts during validation
+and export even when the child member was registered first. This prevents
+an export from replacing a working file with an unreadable schema or
+silently dropping an event. Parent and child events with different names
+can still share a registration method such as `On`.
+
 If memory runs out while encoding a host schema, `HostSchemaDocument::SaveFile`
 reports failure and preserves the existing file. Previously an export could
 report success with missing method parameters or parameter names.
