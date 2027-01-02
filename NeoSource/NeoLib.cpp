@@ -785,6 +785,34 @@ struct neo_libs
 		pN->ReturnValue();
 		return true;
 	}
+	// 같은 목록 안에서 소유권과 원소의 전체 폭을 함께 교환한다. 변경 횟수는 호출자가 올린다.
+	static void SwapListSlots(ListInfo* list, int first, int second)
+	{
+		VarInfo* start = list->DataAt(first);
+		std::swap_ranges(start, start + list->Stride(), list->DataAt(second));
+	}
+	static bool List_swap(CNeoVMWorker* pN, ValueRef pVar, short args)
+	{
+		assert(pVar.GetType() == VAR_LIST && args == 2);
+		assert(pN->GetStack(1).GetType() == VAR_INT && pN->GetStack(2).GetType() == VAR_INT);
+		ListInfo* list = pVar->_lst;
+		const auto first = pN->GetStack(1)->_int;
+		const auto second = pN->GetStack(2)->_int;
+		const int count = list->GetCount();
+		// int로 좁히거나 같은 위치를 건너뛰기 전에 두 인덱스를 모두 검사한다.
+		if (first < 0 || first >= count || second < 0 || second >= count)
+		{
+			pN->SetError("list swap index out of range");
+			return false;
+		}
+		if (first != second)
+		{
+			SwapListSlots(list, static_cast<int>(first), static_cast<int>(second));
+			++list->_mutationVersion;
+		}
+		pN->ReturnValue();
+		return true;
+	}
 	static bool ListRemoveAt(CNeoVMWorker* pN, ValueRef pVar, int offset, bool swapLast)
 	{
 		HeldValue receiver(pN, pVar);
@@ -802,7 +830,7 @@ struct neo_libs
 			const int last = list->GetCount() - 1;
 			// 마지막 원소는 같은 목록 안에서 이동할 뿐이다. 실제로 제거할 값만 해제한다.
 			if (offset != last)
-				std::swap_ranges(list->DataAt(offset), list->DataAt(offset) + list->Stride(), list->DataAt(last));
+				SwapListSlots(list, offset, last);
 			list->Resize(last);
 		}
 		else list->Remove(offset);

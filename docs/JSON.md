@@ -38,6 +38,10 @@ map<string, list<int>> groups =
   at compile time; the JSON contents are checked at runtime. `T` can be a nested
   collection, a declared struct or another supported JSON type.
   The target cannot be omitted or supplied as a runtime string.
+  For a struct target, `jsonDecode` and `jsonDecodeLenient` can initialize
+  a local directly from the decoded record. Assigning that local to another
+  variable preserves struct value semantics. The fallback variants keep
+  their existing copy behavior.
 - Malformed JSON, a mismatched field or element, an invalid numeric value, and
   excessive nesting cause a script runtime error. Decoding does not return a
   partly constructed value or silently substitute an empty object.

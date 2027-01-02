@@ -41,6 +41,7 @@ NEOCORE_API("list", "void insert(int index, T value)", ApiNone, &neo_libs::List_
 NEOCORE_API("list", "T remove(int index)", ApiNone, &neo_libs::List_remove, "Removes and returns the element at a zero-based index, preserving the remaining order.")
 NEOCORE_API("list", "T remove_swap(int index)", ApiNone, &neo_libs::List_remove_swap, "Removes and returns the indexed element, moving the last element into its place.")
 NEOCORE_API("list", "T pop()", ApiNone, &neo_libs::List_pop, "Removes and returns the last element. The list must be nonempty.")
+NEOCORE_API("list", "void swap(int first, int second)", ApiNone, &neo_libs::List_swap, "Exchanges two elements in place. Both zero-based indices must be valid.\nEqual indices leave the list unchanged. Swapping different indices invalidates active iteration.")
 NEOCORE_API("list", "int find(T value)", ApiNoStructElement | ApiNoCollectionElement, &neo_libs::Sequence_find, "Returns the first matching zero-based index, or -1 if absent.")
 NEOCORE_API("list", "bool contains(T value)", ApiNoStructElement | ApiNoCollectionElement, &neo_libs::Sequence_contains, "Tests whether any element equals the value.")
 NEOCORE_API("list", "void sort(fn(T,T)->bool comparator)", ApiNoStructElement, &neo_libs::List_sort, "Sorts the list in place. The comparator must return true when its first argument should come first.")

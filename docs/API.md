@@ -399,8 +399,20 @@ examples in [math.nc](../Samples/neocore/scripts/math.nc).
 Scripts may compare a collection with `null` on either side. The compiler
 rejects `==` and `!=` between two collections.
 Their supported operations include size/membership queries, typed mutation,
-removal, copies and iteration. Lists provide append/insert/pop/remove/remove_swap,
-resize/reserve and sorting where supported by their comparator contract.
+removal, copies and iteration. Lists provide append, insert, resize, reserve
+and sorting where supported by their comparator contract.
+
+- `void list.swap(int first, int second)` exchanges two positions in place
+  for every list element type. Both indices must be in `[0, len())`.
+  An invalid index raises a runtime error before either position changes.
+  Equal valid indices do nothing. Distinct indices invalidate an active
+  `foreach`, even if the two values compare equal.
+- `T list.remove(int index)` returns the removed element and shifts the
+  following elements left. `T list.remove_swap(int index)` fills the gap
+  with the last element instead. `T list.pop()` removes and returns the
+  last element. All three return structs by value. Invalid indices and
+  popping an empty list raise runtime errors.
+
 `list.sort(fn(T,T)->bool)` sorts in place. `map.sort(fn(V,V)->bool)` reorders
 values among the existing keys in iteration order. A key can receive a different
 value. To preserve each association, sort a separate list of keys instead.
@@ -410,7 +422,7 @@ an earlier [event handler](HostBindings.md#shared-runtime-programs-and-execution
 does not interrupt a successful comparison.
 
 A comparator can read the collection being sorted, but must not add, remove,
-replace or sort its elements. If it does, the call ends with `list was modified
+replace, swap or sort its elements. If it does, the call ends with `list was modified
 during sort` or `map was modified during sort` at the line that called `sort`.
 The collection keeps the comparator's changes and is not sorted. Store computed
 values in another collection. When the elements are collections themselves, the

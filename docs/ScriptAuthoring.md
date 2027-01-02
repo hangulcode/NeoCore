@@ -240,6 +240,33 @@ their contents. Recompiled scripts can avoid copying a whole row for field
 reads, including vector arithmetic and math built-ins. Passing the whole
 row or editing the local can still require a copy.
 
+### Exchanging and removing list rows
+
+Use `swap` to exchange two positions without copying their structs. Check
+both indices first. Passing the same valid index twice does nothing.
+Perform swaps outside a `foreach` over the same list or a sort comparator.
+
+```nc
+import system;
+
+struct Node { int cell; float cost; };
+list<Node> nodes = [Node(1, 3.0), Node(2, 1.0), Node(3, 2.0)];
+nodes.swap(0, 1);
+Node first = nodes.remove_swap(0);
+Node last = nodes.pop();
+Node saved = system.jsonDecode<Node>("{\"cell\":4,\"cost\":0.5}");
+print(first.cell);
+print(last.cell);
+print(nodes[0].cell);
+print(saved.cell);
+```
+
+The example prints 2, 1, 3 and 4. After the swap the cells are ordered
+`[2, 1, 3]`. Removing cell 2 with `remove_swap` puts the last cell in its
+place, leaving `[3, 1]`. Use `remove` when the other rows must stay in order.
+Assigning a removed or decoded struct to another variable still copies it
+by value.
+
 ## Numeric literals
 
 | Form | Examples | Meaning |

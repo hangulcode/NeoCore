@@ -835,6 +835,12 @@ element range for these lists. Numeric searches use the stored payload.
 Each layout records whether logical indices directly address physical slots.
 Scalar list indexing and iteration use this flag after bounds checks.
 A list of structs holds one reference per row.
+`list.swap` validates both indices before narrowing them to storage offsets.
+It exchanges the full slot range for each element, including both slots of a
+wide vector. No reference counts change. Distinct positions advance the
+mutation version once, so iteration, sorting and suspended GC traversal see
+the reordering. `remove_swap` uses the same exchange and lets the shrink
+advance the version.
 Individual element views are borrowed only until the next storage change.
 
 ### Fixed records
@@ -929,8 +935,14 @@ and function fields. A script function can forward such a result with
 The callee still copies a named struct, field or indexed element at
 `return`. Assigning a saved result to another variable copies it as usual.
 Constructor arguments follow their field types. Nested structs retain value
-semantics and collection fields share their referents. Host and built-in
-calls keep their existing copy rules.
+semantics and collection fields share their referents.
+
+`pop`, `remove` and `remove_swap` hold the removed element until the list
+releases it and the return slot takes ownership. For a struct the compiler
+can therefore transfer this result directly to its first destination.
+`system.jsonDecode` and `system.jsonDecodeLenient` also return newly allocated
+structs on success. The variants with fallback values retain their previous
+copy rules, as do host calls and indexed reads of rows still in the list.
 
 ### Collection copies
 

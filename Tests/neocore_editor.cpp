@@ -76,6 +76,7 @@ static void Receivers()
     auto c = Query("map<string,int> m;m.try_get(\"id\", ", true);
     Check(c.activeParameter == 1 && c.signature.parameters.at(1) == "out int value", "out");
     Check(Detail(Query("struct S{int x;};list<S> a;a."), "sort").empty(), "excluded API");
+    Check(Detail(Query("struct S{int x;};list<S> a;a."), "swap") == "void list.swap(int first, int second)", "struct list swap");
     Check(Detail(Query("enum Mode{A,B};Mode."), "A") == "Mode.A", "local enum");
     Check(!AnalyzeStaticEditor("// x.", 5, {}, false, c) && c.candidates.empty(), "comment");
     Check(!AnalyzeStaticEditor("\"x.\"", 3, {}, false, c), "string");

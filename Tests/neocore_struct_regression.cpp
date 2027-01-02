@@ -193,6 +193,58 @@ static void CheckRowSnapshots(bool debug)
     Check(result.ok() && result.value.asInt() == 110, "list row snapshots after image reload");
 }
 
+static void CheckDetachedRecords(bool debug)
+{
+    const char* source = R"nc(
+        import system;
+        struct Part { int n; };
+        struct Row { Part part; string name; list<int> ids; };
+        Row Take(list<Row> rows){return rows.pop();}
+        export int Probe(){
+            list<int> ids=[3];
+            Row seed=Row(Part(7),"before",ids);
+            list<Row> rows=[];
+            rows.resize(3,seed);
+            rows[0].part.n=11;
+            rows[1].part.n=22;
+            rows.swap(0,1);
+            Row first=rows.remove(0);
+            Row last=Take(rows);
+            Row other=rows.remove_swap(0);
+            if(rows.len()!=0 || first.part.n!=22 || last.part.n!=7 || other.part.n!=11) return -1;
+            Row copy=first;
+            first.part.n=99;
+            first.name="after";
+            first.ids[0]=8;
+            if(copy.part.n!=22 || copy.name!="before" || seed.part.n!=7 || other.ids[0]!=8) return -2;
+            Row decoded=system.jsonDecode<Row>("{\"part\":{\"n\":4},\"name\":\"ok\",\"ids\":[5]}");
+            Row saved=decoded;
+            decoded.part.n=42;
+            decoded.ids[0]=6;
+            if(saved.part.n!=4 || saved.ids[0]!=6) return -3;
+            Row fallback=system.jsonDecodeOr<Row>("bad",seed);
+            fallback.part.n=111;
+            if(seed.part.n!=7 || system.jsonError().len()==0) return -4;
+            return saved.part.n+other.part.n+ids[0];
+        }
+    )nc";
+    ExpectInt(source, 23, "detached rows keep nested values and share collection fields", debug);
+    NeoCore::Error error;
+    std::vector<std::uint8_t> image;
+    Check(NeoCore::Program::CompileImage(source, image, error, "detached.nc", debug), "save detached rows");
+    auto p=NeoCore::Program::LoadImage(image, error);
+    Check(p!=nullptr, "load detached rows: " + error.message);
+    if (!p) return;
+    p->SetDeferredDestruction(true);
+    const auto before=p->GetObjectStats();
+    const auto result=p->Call("Probe");
+    Check(result.ok() && result.value.asInt()==23, "detached rows after image reload");
+    p->CollectGarbage(true);
+    const auto after=p->GetObjectStats();
+    Check(after.plainRecords.Outstanding()==before.plainRecords.Outstanding() &&
+        after.ownedRecords.Outstanding()==before.ownedRecords.Outstanding(), "detached rows released");
+}
+
 static void CheckExecution(bool debug)
 {
     ExpectFloat("struct S{int x;float y;};export float Probe(){S s=S(2,3);return s.x+s.y;}",
@@ -483,6 +535,7 @@ int main()
         CheckReturnedRecords(debug);
         CheckArgumentSnapshots(debug);
         CheckRowSnapshots(debug);
+        CheckDetachedRecords(debug);
         CheckConditionalFieldDefaults(debug);
         CheckRejections(debug);
         CheckHostBoundary(debug);

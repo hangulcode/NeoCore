@@ -1067,8 +1067,64 @@ void CheckCallWindowsAndBuffers()
     }
 }
 
+void CheckListTransfers()
+{
+    const char* text = R"nc(
+        import system;
+        struct Row { int n; };
+        list<Row> rows=[Row(11),Row(22),Row(33),Row(44)];
+        export int Exchange(int a,int b){
+            rows.swap(a,b);
+            return rows[0].n*100+rows[3].n;
+        }
+        export int State(){return rows[0].n*100+rows[3].n;}
+        Row First(){return rows.remove_swap(0);}
+        export int Take(){
+            Row a=First();
+            Row b=rows.pop();
+            Row c=rows.remove(0);
+            if(rows.len()!=1 || rows[0].n!=22) return -1;
+            return a.n*10000+b.n*100+c.n;
+        }
+        export int Decode(){
+            Row a=system.jsonDecode<Row>("{\"n\":7}");
+            Row b=system.jsonDecodeLenient<Row>("{\"n\":8,\"extra\":1}");
+            return a.n*10+b.n;
+        }
+    )nc";
+    Error error;
+    std::vector<std::uint8_t> image;
+    Check(Program::CompileImage(text, image, error), "compile list transfers " + error.message);
+    for (bool jit : {false,true})
+    {
+        auto p=Program::LoadImage(image, error, jit ? JitOptions() : CompileOptions());
+        Check(p && p->Run().ok(), "load list transfers " + error.message);
+        const auto before=p->GetObjectStats().plainRecords.created;
+        const auto calls=p->GetJitStats().nativeCalls;
+        for (const auto& indices : {Args{Scalar::Int(-1),Scalar::Int(2)}, Args{Scalar::Int(0),Scalar::Int(4)},
+            Args{Scalar::Int(4294967296LL),Scalar::Int(1)}, Args{Scalar::Int(0),Scalar::Int(-4294967295LL)}})
+        {
+            const auto bad=p->Call("Exchange",indices);
+            Check(!bad.ok() && bad.error.message.find("list swap index out of range")!=std::string::npos,
+                "swap checks both indices before narrowing");
+            const auto kept=p->Call("State");
+            Check(kept.ok() && kept.value.asInt()==1144, "invalid swap leaves the list unchanged");
+        }
+        const auto exchanged=p->Call("Exchange",{Scalar::Int(0),Scalar::Int(3)});
+        Check(exchanged.ok() && exchanged.value.asInt()==4411, "swap exchanges whole rows");
+        const auto taken=p->Call("Take");
+        Check(taken.ok() && taken.value.asInt()==443311, "remove_swap, pop and remove transfer each row");
+        Check(p->GetObjectStats().plainRecords.created==before, "swap and removal create no records");
+        const auto decoded=p->Call("Decode");
+        Check(decoded.ok() && decoded.value.asInt()==78 && p->GetObjectStats().plainRecords.created==before+2,
+            "each successful decode creates just its result");
+        Check(!jit || p->GetJitStats().nativeCalls>calls, "list transfers run through native code");
+    }
+}
+
 void Run()
 {
+    CheckListTransfers();
     CheckDebugPreparation();
     CheckPreparedPrograms();
     CheckEagerCompilation();

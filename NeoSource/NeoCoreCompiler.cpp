@@ -755,7 +755,7 @@ struct Expr
     bool scriptHostRegistration = false;
     bool branchCondition = false;
     bool cellStorage = false, widen = false, constantWiden = false, clone = false, box = false;
-    bool freshRecord = false; // 생성자와 스크립트 함수의 반환값은 독립된 구조체 저장소다.
+    bool freshRecord = false; // 첫 대입에 그대로 넘길 수 있는 독립된 구조체 저장소다.
     bool receiverArgument = false;
     bool collectionCopyCall = false;
     bool indirectCall = false;
@@ -4008,6 +4008,9 @@ private:
             Fail(member.token, member.op == "sort" ? "cannot sort struct values directly; sort a list of indices or map keys instead"
                 : "struct equality is not supported by collection search");
         expression.type = SignatureResult(signature);
+        // 목록에서 분리된 구조체는 반환 슬롯이 넘겨받는다. 색인으로 읽은 원소와는 다르다.
+        if (list && IsStruct(element) && (member.op == "pop" || member.op == "remove" || member.op == "remove_swap"))
+            expression.freshRecord = true;
         // 구조체 원소는 값으로 복사해야 하므로 원소마다 복제하는 스크립트 헬퍼로 내린다.
         if (list && member.op == "resize" && (count == 1 || IsStruct(element)))
         {
@@ -4378,6 +4381,8 @@ private:
                 if (fallback) Convert(*expression.children[2], callee.jsonType);
                 expression.jsonType = callee.jsonType;
                 expression.type = callee.jsonType;
+                // 대체값 없는 해독은 새로 만든 값만 반환하고 실패하면 실행을 중단한다.
+                expression.freshRecord = !fallback && IsStruct(expression.type);
                 expression.callName = internalPrefix_ + "json_decode.call";
                 expression.MutableRare().extraArgument = std::to_string((lenient ? 1 : 0) | (fallback ? 2 : 0));
             }

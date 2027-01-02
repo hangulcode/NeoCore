@@ -1609,6 +1609,29 @@ void StructArgumentCopies()
     }
 }
 
+void DetachedRowResults()
+{
+    const struct { const char* value; int copies; } cases[] = {
+        {"rows.pop()", 0}, {"rows.remove(0)", 0}, {"rows.remove_swap(0)", 0},
+        {"system.jsonDecode<Row>(text)", 0}, {"system.jsonDecodeLenient<Row>(text)", 0},
+        {"system.jsonDecodeOr<Row>(text,Row(1))", 1},
+        {"system.jsonDecodeLenientOr<Row>(text,Row(1))", 1},
+        {"rows[0]", 1}
+    };
+    for (const auto& test : cases)
+    {
+        const std::string source = std::string("import system;struct Row{int n;};"
+            "export Row Probe(list<Row> rows,string text){return ") + test.value + ";}";
+        NeoCore::StaticCompileResult checked;
+        Check(NeoCore::CompileStaticSource(source, checked), "row return: " + source);
+        if (!checked.success) continue;
+        int copies = 0;
+        for (const auto& node : checked.typedIR.nodes)
+            if (node.op == NeoCore::IROp::CopyStruct) ++copies;
+        Check(copies == test.copies, std::string("row result copy count: ") + test.value);
+    }
+}
+
 void IndexedRowFields()
 {
     const char* prefix = "struct R{int n;Vector3 v;};int Change(list<R> a){a[0].n=9;return 1;}"
@@ -2054,6 +2077,7 @@ int main()
     StorageStructure();
     FreshRecordCopies();
     StructArgumentCopies();
+    DetachedRowResults();
     IndexedRowFields();
     BorrowedRows();
     CallStructure();

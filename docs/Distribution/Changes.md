@@ -1,5 +1,17 @@
 # Runtime changes
 
+## Swapping and removing list rows
+
+Use `items.swap(i, j)` to exchange two valid positions in place without
+copying struct values. See the [list example](Examples/list_swap.nc).
+The compiler also avoids an extra struct copy when receiving the result
+of `pop`, `remove`, `remove_swap`, `system.jsonDecode` or
+`system.jsonDecodeLenient`.
+
+Recompile scripts to benefit in the interpreter and JIT. Existing images
+remain compatible. Images that call `list.swap` require a runtime with the
+new method.
+
 ## Reading struct rows
 
 Indexed list reads into local structs and more `foreach` loops can avoid

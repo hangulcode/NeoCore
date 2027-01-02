@@ -110,6 +110,8 @@ static void CheckListIndexDiagnostics(bool debug)
         {"list<string> x=[];print(x[0]);", "list index out of range on read"},
         {"list<int> x=[9];x.append(1,2);", "list append index out of range"},
         {"list<int> x=[9];x.insert(-1,1);", "list insert index out of range"},
+        {"list<int> x=[];x.swap(0,0);", "list swap index out of range"},
+        {"list<int> x=[9];x.swap(-1,-1);", "list swap index out of range"},
         {"array<int> x=array<int>(1,9);x[-1]=9;", "array index out of range on assign"}
     };
     for (const auto& test : cases)
@@ -122,6 +124,44 @@ static void CheckListIndexDiagnostics(bool debug)
         Check(!r.ok() && r.error.message.find(test.reason) != std::string::npos && (!debug || r.error.line == 2),
             std::string(test.statement) + ": " + r.error.message);
     }
+}
+
+static void CheckListSwap(bool debug)
+{
+    ExpectInt(R"nc(
+        int trace=0;
+        list<int> values=[1,2,3];
+        list<int> Rows(){trace=trace*10+1;return values;}
+        int Index(int n){trace=trace*10+n;return n-2;}
+        export int Probe(){
+            Rows().swap(Index(2),Index(3));
+            if(trace!=123 || values.len()!=3) return -1;
+            foreach(int n in values) values.swap(2,2);
+            return values[0]*100+values[1]*10+values[2];
+        }
+    )nc", 213, "list swap evaluates the receiver and indices once in order", debug);
+    ExpectInt(R"nc(
+        int Add(int n){return n+10;}
+        export int Probe(){
+            list<Vector4> v=[Vector4(1,2,3,4),Vector4(5,6,7,8)];
+            v.swap(1,0);
+            if(v[0].x!=5 || v[0].w!=8 || v[1].z!=3 || v[1].w!=4) return -1;
+            list<Quaternion> q=[Quaternion(1,2,3,4),Quaternion(5,6,7,8)];
+            q.swap(0,1);
+            if(q[0].w!=5 || q[0].z!=8 || q[1].w!=1 || q[1].z!=4) return -2;
+            list<string> names=["hello",null];
+            names.swap(0,1);
+            if(names[0]!=null || names[1]!="hello") return -3;
+            list<int> held=[1];
+            list<list<int>> nested=[held,[2]];
+            nested.swap(0,1);
+            held[0]=7;
+            if(nested[0][0]!=2 || nested[1][0]!=7) return -4;
+            list<fn(int)->int> f=[Add,null];
+            f.swap(0,1);
+            return f[1](5);
+        }
+    )nc", 15, "swap preserves both slots and reference identities", debug);
 }
 
 static void CheckLists(bool debug)
@@ -571,6 +611,8 @@ export int Probe(){
         {"set<int> s=set<int>();for(int i in 0,49){s.add(i);}for(int i in 0,32){s.remove(i);}"
             "foreach(int k in s){s.remove(k);}", "collection was modified during foreach"},
         {"list<int> a=null; a.clone();", "cannot call 'list.clone' on a null list"},
+        {"list<int> a=null; a.swap(0,0);", "cannot call 'list.swap' on a null list"},
+        {"list<int> a=[1,1];foreach(int n in a){a.swap(0,1);}", "collection was modified during foreach"},
         {"set<int> a=null; a.contains(1);", "cannot call 'set.contains' on a null set"},
         {"map<int,int> a=null; a.contains(1);", "cannot call 'map.contains' on a null map"},
         {"map<string,string> a=null; string v=null; string key=null; a.try_get(key,out v);", "cannot call 'map.try_get' on a null map"},
@@ -815,6 +857,8 @@ static void CheckTryGet(bool debug)
         {"map<int,int> m={};int x=0;m.try_get(\"bad\",out x);","'map.try_get' argument 1 'key' requires 'int', not 'string'"},
         {"map<int,int> m={};int x=0;m.contains(out x);","'map.contains' argument 1 'key' is not an out parameter"},
         {"list<int> m=[];int x=0;m.try_get(1,out x);","unknown or unsupported typed method 'try_get'"},
+        {"list<int> m=[];m.swap(0);","'list.swap' requires 2 arguments, not 1"},
+        {"list<int> m=[];m.swap(0,true);","'list.swap' argument 2 'second' requires 'int', not 'bool'"},
         {"void F(int x){}fn(int)->void f=F;int x=0;f(out x);","out is only allowed for an API parameter declared out"},
         {"struct out{int n;};","'out' is reserved and cannot be used as a struct name"},
         {"struct S{int n;};list<S> l=[];l.sort(fn(S a,S b)->bool{return a.n<b.n;});","sort a list of indices"},
@@ -883,6 +927,7 @@ static void CheckSortChanges(bool debug)
         {"list<int> g=[5,3,9,1];void Store(){g[3]+=6;}", "g.sort(fn(int a,int b)->bool{if(g[3]==1)Store();return a<b;});", "g[3]", 7},
         {"list<int> g=[5,3];", "g.sort(fn(int a,int b)->bool{g.append(1);return a<b;});", "g.len()", 3},
         {"list<int> g=[5,3];", "g.sort(fn(int a,int b)->bool{g.clear();return a<b;});", "g.len()", 0},
+        {"list<int> g=[5,3];", "g.sort(fn(int a,int b)->bool{g.swap(0,1);return a<b;});", "g[0]*10+g[1]", 35},
         {"list<int> g=[5,3,9];int n=0;", "g.sort(fn(int a,int b)->bool{if(n++==0)g.sort(fn(int x,int y)->bool{return x>y;});return a<b;});", "g[0]*100+g[1]*10+g[2]", 953},
         {"list<bool> g=[true,false];", "g.sort(fn(bool a,bool b)->bool{g[1]=true;return b;});", "g[1]?1:0", 1},
         {"list<float> g=[2.0,1.0];", "g.sort(fn(float a,float b)->bool{g[1]=4.0;return a<b;});", "int(g[1])", 4},
@@ -946,6 +991,7 @@ int main()
         const bool debug = mode != 0;
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
+        CheckListSwap(debug);
         CheckSortChanges(debug);
         ExpectInt(R"(
 import system;

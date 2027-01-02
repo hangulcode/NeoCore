@@ -1507,9 +1507,13 @@ assignment and increments on a map element (`m[key] += 1`) are rejected; read, c
 and assign instead. `m.remove(key)` returns whether the key existed.
 
 Lists support `len`, `resize`, `reserve`, `append(value[, index])`,
-`insert(index, value)`, `remove(index)`, `remove_swap(index)`, `pop`, `find`,
-`contains`, `clear`, `clone`, and `sort`. Removal and pop return the removed value;
-an invalid index or empty pop fails at runtime. Maps support `len`,
+`insert(index, value)`, `swap(first, second)`, `remove(index)`,
+`remove_swap(index)`, `pop`, `find`, `contains`, `clear`, `clone`, and `sort`.
+`swap` accepts two zero-based `int` indices and returns `void`. Both must be
+in range. Equal indices leave the list unchanged. Exchanging distinct
+positions preserves the length and invalidates active iteration.
+Removal and pop return the removed value. An invalid index or empty pop
+fails at runtime. Maps support `len`,
 `contains`, `try_get`, `remove`, `reserve`, `keys`, `values`, `clear`, `clone`, and `sort`.
 Keys and values produce typed lists. A stored key such as `"contains"` or `"len"`
 does not shadow these methods: a method call is bound to its API body at program

@@ -12,6 +12,9 @@ Examples are UTF-8 `.nc` files. Run the commands from the installed tools direct
 
 The [lookup example](Examples/lookup.nc) prints 42 twice. `map.try_get` returns false on the second call and leaves the previous output unchanged. This distinguishes a missing key from a stored zero. Pass an existing writable variable with `out`.
 
+The [list swap example](Examples/list_swap.nc) exchanges two rows, removes
+two elements and decodes a struct. It prints 2, 1, 3 and 4.
+
 The [struct row example](Examples/rows.nc) prints 10 and then 7. The local
 value keeps the original health after a function changes the list element.
 
