@@ -1,5 +1,14 @@
 # Runtime changes
 
+## Repeated string concatenation
+
+Recompile scripts to use the improved handling of `s = s .. ...` in the
+interpreter and JIT. A separator branch, a list or map lookup, a computed
+suffix or a function result no longer forces a copy of the growing string
+on every iteration. A call can still change a global while the right side
+runs. The concatenation uses the value read before the call. Other owners
+keep their original text. Existing compiled images remain readable.
+
 ## Unity callback errors
 
 The Unity bridge now reports a fallback error when a managed exception's

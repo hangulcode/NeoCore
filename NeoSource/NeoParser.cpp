@@ -3754,7 +3754,7 @@ static void FuseConcatChainIntoTarget(SFunctions& funs, int target)
     {
         SCompileOperation* link = fun.GetOPPointer(offset);
         if (link->op != NOP_STR_ADD || link->n1 != expected || link->n3 == target) return;
-        if (!links.empty() && fun._jumpTargetOffsets.count(offset) != 0) return;
+        if (link->n2 != target && fun._jumpTargetOffsets.count(offset) != 0) return;
         links.push_back(link);
         if (link->n2 == target) { head = true; break; }
         if (!IsTempVar(link->n2)) return;
@@ -4021,17 +4021,51 @@ static bool EmitCoreIRBuiltinCall(const NeoCore::IRNode& node, SOperand& result,
     return true;
 }
 
+// 연결 왼쪽의 보존에만 쓰는 판정이다. 읽기 전용 내장 함수도 호출 창을 쓰므로 일반 호출 효과는 유지한다.
+static int ConcatEffects(std::size_t index, const CArchiveRdWC& ar)
+{
+    using NeoCore::IROp;
+    const int effects = (*ar.m_coreIREffects)[index];
+    if (!effects) return 0;
+    const auto& node = ar.m_coreTypedIR.Node(index);
+    if (node.op == IROp::LegacyExpression && node.legacyReadOnly) return 0;
+    if (node.op == IROp::BuiltinCall)
+    {
+        const auto& key = NeoCore::CoreApi()[node.functionIndex].key;
+        if (key != "string.upper" && key != "string.lower" && key != "string.len" && key != "math.fixed")
+            return effects;
+    }
+    else if (node.op != IROp::Concat && node.op != IROp::ToString) return effects;
+    // 수신자·인자 안의 호출과 대입은 생략하지 않는다.
+    int inputs = 0;
+    for (std::size_t child : node.inputs) inputs |= ConcatEffects(child, ar);
+    return inputs;
+}
+
+// 단순 사슬은 연속 SADD를 그대로 대상에 합친다. 중간에 계산이 끼면 뒤쪽만 만들어 한 번 덧붙인다.
+static bool NeedsConcatSuffix(const NeoCore::IRNode& node, const CArchiveRdWC& ar)
+{
+    using NeoCore::IROp;
+    for (std::size_t i = 2; i < node.inputs.size(); ++i)
+    {
+        const auto& part = ar.m_coreTypedIR.Node(node.inputs[i]);
+        // 바로 이어지는 명시적 문자열 변환도 비디버그 코드에서는 SADD에 합쳐진다.
+        const IROp op = !ar._debug && part.op == IROp::ToString ?
+            ar.m_coreTypedIR.Node(part.inputs[0]).op : part.op;
+        if (op != IROp::Symbol && op != IROp::StringLiteral && op != IROp::IntLiteral &&
+            op != IROp::FloatLiteral && op != IROp::BoolLiteral) return true;
+    }
+    return false;
+}
+
 static bool EmitCoreIRConcat(const NeoCore::IRNode& node, SOperand& result,
-    CArchiveRdWC& ar, SFunctions& funs, SVars& vars)
+    CArchiveRdWC& ar, SFunctions& funs, SVars& vars, int destination)
 {
     using NeoCore::IROp;
     const auto& ir = ar.m_coreTypedIR;
-    // 앞의 연결을 끝낸 뒤 다음 항을 평가한다. 뒤 항의 호출·대입이 앞 문자열을 바꾸어도 처음 값을 쓴다.
-    for (std::size_t i = 0; i < node.inputs.size(); ++i)
+    const auto read = [&](std::size_t i, SOperand& value) -> bool
     {
         const std::size_t child = node.inputs[i];
-        if (i && NeedsSnapshot(funs, result, (*ar.m_coreIREffects)[child])) SnapshotValue(result, ar, funs);
-        SOperand value;
         if (!EmitCoreIRNode(child, value, ar, funs, vars)) return false;
         MaterializeValue(value, ar, funs);
         if (node.op == IROp::ToString || ir.Node(child).type != NeoCore::IRValueType::String)
@@ -4040,13 +4074,47 @@ static bool EmitCoreIRConcat(const NeoCore::IRNode& node, SOperand& result,
             funs._cur->Push_ToType(ar, NOP_TOSTRING, slot, value.ReadSlot(funs), ir.Node(child).source.line);
             value = SOperand(slot);
         }
-        if (!i) { result = value; continue; }
-        ElideImmediateSnapshot(result, ar, funs);
-        ElideConcatConversion(result, value, ar, funs);
-        const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
-        funs._cur->Push_OP(ar, NOP_STR_ADD, slot, result._iVar, value.ReadSlot(funs), ir.Node(child).source.line);
-        result = SOperand(slot);
+        return true;
+    };
+    if (!read(0, result)) return false;
+    if (node.op == IROp::ToString) return true;
+
+    const bool accumulate = destination != INVALID_ERROR_PARSEJOB && result._iVar == destination;
+    SOperand prefix;
+    bool suffix = false;
+    if (accumulate && node.inputs.size() > 2)
+    {
+        // 뒤 항이 전역 등을 바꿀 수 있으면 호출 전 값을 마지막 연결까지 보존한다.
+        int effects = 0;
+        for (std::size_t i = 1; i < node.inputs.size(); ++i) effects |= ConcatEffects(node.inputs[i], ar);
+        const bool snapshot = NeedsSnapshot(funs, result, effects);
+        suffix = snapshot || NeedsConcatSuffix(node, ar);
+        if (suffix)
+        {
+            prefix = result;
+            if (snapshot) SnapshotValue(prefix, ar, funs);
+            if (!read(1, result)) return false;
+        }
     }
+    const auto join = [&](SOperand& left, SOperand& right, int line, bool intoTarget)
+    {
+        ElideImmediateSnapshot(left, ar, funs);
+        ElideConcatConversion(left, right, ar, funs);
+        const int slot = funs._cur->AllocLocalTempVar(CoreStorageType(ir.types, ir.types.String()));
+        funs._cur->Push_OP(ar, NOP_STR_ADD, slot, left._iVar, right.ReadSlot(funs), line);
+        if (intoTarget && left._snapshotOffset >= 0)
+            funs._cur->GetOPPointer(funs._cur->_iLastOPOffset)->argFlag |= NEOS_OP_CONCAT_SNAPSHOT;
+        return SOperand(slot);
+    };
+    for (std::size_t i = suffix ? 2 : 1; i < node.inputs.size(); ++i)
+    {
+        const std::size_t child = node.inputs[i];
+        if (NeedsSnapshot(funs, result, ConcatEffects(child, ar))) SnapshotValue(result, ar, funs);
+        SOperand value;
+        if (!read(i, value)) return false;
+        result = join(result, value, ir.Node(child).source.line, accumulate && !suffix);
+    }
+    if (suffix) result = join(prefix, result, ir.Node(node.inputs.back()).source.line, true);
     return true;
 }
 
@@ -4186,7 +4254,7 @@ static bool EmitCoreIRNodeImpl(std::size_t index, SOperand& result,
         return EmitCoreIRBuiltinCall(node, result, ar, funs, vars);
     case IROp::Concat:
     case IROp::ToString:
-        return EmitCoreIRConcat(node, result, ar, funs, vars);
+        return EmitCoreIRConcat(node, result, ar, funs, vars, destination);
     case IROp::ListLiteral:
         return EmitCoreIRListLiteral(node, result, ar, funs, vars);
     case IROp::NullLiteral:

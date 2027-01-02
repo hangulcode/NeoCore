@@ -12,7 +12,25 @@ NEOS_FORCEINLINE static const char* IntegerText(NS_INT number, char* end, size_t
 {
     char* begin = end;
     NS_UINT magnitude = number < 0 ? NS_UINT(0) - NS_UINT(number) : NS_UINT(number);
-    do { *--begin = char('0' + magnitude % 10); magnitude /= 10; } while (magnitude);
+    // 긴 숫자를 누적할 때 나눗셈 횟수를 줄인다. 끝의 두 자리는 0까지 함께 쓴다.
+    static const char pairs[] =
+        "00010203040506070809101112131415161718192021222324"
+        "25262728293031323334353637383940414243444546474849"
+        "50515253545556575859606162636465666768697071727374"
+        "75767778798081828384858687888990919293949596979899";
+    while (magnitude >= 100)
+    {
+        const unsigned pair = static_cast<unsigned>(magnitude % 100);
+        magnitude /= 100;
+        begin -= 2;
+        std::memcpy(begin, pairs + 2 * pair, 2);
+    }
+    if (magnitude < 10) *--begin = char('0' + magnitude);
+    else
+    {
+        begin -= 2;
+        std::memcpy(begin, pairs + 2 * magnitude, 2);
+    }
     if (number < 0) *--begin = '-';
     size = static_cast<size_t>(end - begin);
     chars = static_cast<int>(size);
@@ -75,8 +93,24 @@ NEOS_FORCEINLINE void WriteConcat(VarInfo* result, StringInfo* own, bool append,
 }
 
 NEOS_NOINLINE bool handle_STR_ADD(const SVMOperation& op) {
-    VarInfo *dst, *first, *second;
-    GetVarRaw123(op, dst, first, second);
+    VarInfo* first = GetVarRaw2(op);
+    VarInfo* dst;
+    // 지역 목적지는 왼쪽이 상수여도 같은 경로를 쓴다. 보존한 임시는 따로 처리한다.
+    if ((op.argFlag & (NEOS_ARG_N1_LOCAL | NEOS_OP_CONCAT_SNAPSHOT)) == NEOS_ARG_N1_LOCAL)
+        dst = GetVarRaw_L(op.n1);
+    else
+    {
+        dst = GetVarRawF1(op);
+        // 호출 전 보존한 임시의 마지막 사용이다. 두 슬롯만 같은 문자열을 가리키면
+        // 임시를 비우고 대상을 읽는다. 대상이 바뀌었으면 보존한 원문을 쓴다.
+        if ((op.argFlag & NEOS_OP_CONCAT_SNAPSHOT) && first->_str && first->_str == dst->_str && first->_str->_refCount == 2)
+        {
+            --first->_str->_refCount;
+            first->_str = nullptr;
+            first = dst;
+        }
+    }
+    const VarInfo* second = GetVarRaw3(op);
     const auto path = static_cast<ConcatPath>(op.argFlag & NEOS_OP_SUB_MASK);
     const bool prepend = path >= ConcatPath::PrependInt;
     const VarInfo* number = prepend ? first : second;

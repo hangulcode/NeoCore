@@ -224,10 +224,24 @@ right operand is not that string: `s = s .. x` appends in place, and any other
 destination, and the character count of the result is the sum of the operands'
 counts unless the right operand starts with a UTF-8 continuation byte, in which
 case it is recounted. Aliases, arguments, captures and constants hold their own
-references, so they never see an in-place change. The compiler additionally rewrites
-a statement `s = s .. a .. b ...` whose links are consecutive instructions and whose
-right operands are not `s` so that every link writes `s` directly; the intermediate
-temporaries disappear and long accumulations no longer copy the growing string.
+references, so they never see an in-place change.
+
+For a statement `s = s .. a .. b ...`, consecutive joins can write directly
+to `s` when no right operand reads `s`. A branch may enter at the first join.
+Entry into a later join prevents this rewrite. With intervening calculations,
+the compiler can build the suffix separately and append it once. Operands
+still evaluate from left to right and a failing operand leaves the final
+assignment undone.
+
+Simple list and map reads, vector components and enum formatting need no
+extra reference to the accumulator. The same applies to `string.upper`,
+`string.lower`, `string.len` and `math.fixed` when evaluating the receiver
+and arguments cannot change it. Calls that might change the variable keep
+the original value in a temporary. A flag on the final `SADD` marks that
+temporary's last use. If the destination and temporary still own the same
+string exclusively, the VM releases the temporary and applies the ordinary
+append rules. Otherwise it reads the saved value. Both execution modes use
+the same handler. The flag survives saving and loading an image.
 
 Each VM string stores one code point index and the corresponding byte
 offset. [String operations](API.md#strings) share that position. Equal byte

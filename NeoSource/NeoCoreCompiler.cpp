@@ -2339,7 +2339,7 @@ class StatementStream final : public IRStatementSource
     enum Flags
     {
         HasSymbol = 1, HasTarget = 2, HasFunction = 4, HasText = 8, HasLegacy = 16, HasOutputs = 32,
-        HasName = 64, Discard = 128, LegacyCall = 256, LegacyMap = 512
+        HasName = 64, Discard = 128, LegacyCall = 256, LegacyMap = 512, LegacyReadOnly = 1024
     };
     static void Write(Bytes& data, const IRNode& n, std::size_t id, std::size_t& previous)
     {
@@ -2358,7 +2358,8 @@ class StatementStream final : public IRStatementSource
             | (n.functionIndex != std::size_t(-1) ? HasFunction : 0) | (!n.text.empty() ? HasText : 0)
             | (!n.legacySource.empty() ? HasLegacy : 0) | (!n.outputs.empty() ? HasOutputs : 0)
             | (!n.symbolId && !n.backendName.empty() ? HasName : 0) | (n.discardResult ? Discard : 0)
-            | (n.legacyCall ? LegacyCall : 0) | (n.legacyMap ? LegacyMap : 0);
+            | (n.legacyCall ? LegacyCall : 0) | (n.legacyMap ? LegacyMap : 0)
+            | (n.legacyReadOnly ? LegacyReadOnly : 0);
         Put(data, flags);
         if (flags & HasSymbol) Put(data, n.symbolId);
         if (flags & HasTarget) WriteStorage(data, n.storage);
@@ -2422,6 +2423,7 @@ class StatementStream final : public IRStatementSource
             n.discardResult = (flags & Discard) != 0;
             n.legacyCall = (flags & LegacyCall) != 0;
             n.legacyMap = (flags & LegacyMap) != 0;
+            n.legacyReadOnly = (flags & LegacyReadOnly) != 0;
             if (flags & HasSymbol)
             {
                 n.symbolId = Get(p);
@@ -5551,6 +5553,30 @@ private:
         return owner == TypeKind::List || owner == TypeKind::Map || owner == TypeKind::Array || owner == TypeKind::Array32;
     }
 
+    // 이전 표현식이라도 단순 슬롯을 읽는 경우에는 연결 중인 문자열을 바꿀 수 없다.
+    // 인덱스나 수신자가 호출·대입·호스트 속성이면 일반 보존 규칙을 따른다.
+    bool ReadOnlyLegacyOperand(const Expr& expression) const
+    {
+        const auto simple = [](const Expr& value)
+        {
+            return value.kind == ExprKind::Literal ||
+                (value.kind == ExprKind::Name && value.symbol && !value.symbol->hostGlobal);
+        };
+        if (expression.kind == ExprKind::Index)
+        {
+            const auto owner = types_.Get(expression.children[0]->type).kind;
+            return (owner == TypeKind::List || owner == TypeKind::Map) &&
+                simple(*expression.children[0]) && simple(*expression.children[1]);
+        }
+        if (expression.vectorComponent) return simple(*expression.children[0]);
+        if (expression.kind == ExprKind::Call && expression.children.size() == 2)
+        {
+            const auto& value = *expression.children[1];
+            return simple(value) && IsEnum(value.type) && expression.callName == Helper("enumtext", value.type);
+        }
+        return false;
+    }
+
     bool DirectBuiltinCall(const Expr& expression) const
     {
         // 특수 서명과 Out 복사본은 각자의 호출 규약을 유지한다.
@@ -5847,6 +5873,7 @@ private:
             node.source.column = static_cast<int>(expression.begin - (newline == std::string::npos ? 0 : newline + 1) + 1);
             node.legacyCall = expression.kind == ExprKind::Call;
             node.legacyMap = expression.kind == ExprKind::Map;
+            node.legacyReadOnly = ReadOnlyLegacyOperand(expression);
             node.legacySource = RenderExpr(expression, false, false);
         }
         if (indexedElement)

@@ -122,6 +122,8 @@ struct IRNode
     bool legacyCall = false;
     // legacySource 전체가 맵 리터럴 하나이고 그 값이 이 노드의 값이다.
     bool legacyMap = false;
+    // 연결 왼쪽의 문자열을 변경할 수 없는 단순 읽기다. 호출 창의 효과는 유지한다.
+    bool legacyReadOnly = false;
     IRStorageTarget storage;
     std::vector<IROutput> outputs;
     // 호출 종류에 따라 스크립트 서명, 내장 API 등록부, 호스트 바인딩 서명의 색인이다.

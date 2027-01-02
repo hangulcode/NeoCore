@@ -1796,6 +1796,13 @@ bool CNeoVMProgram::VerifyFunction(const SFunctionTable& fun, const std::vector<
             if (local && slot >= fun._localAddCount) return true;
             return (local ? fun.Declaration(slot) : GlobalDeclaration(LogicalSlot(slot))) == expected;
         };
+        if (op.op == NOP_STR_ADD && (op.argFlag & NEOS_OP_CONCAT_SNAPSHOT))
+        {
+            if (!(op.argFlag & L2) || op.n2 <= 0 || op.n2 >= fun._localAddCount ||
+                !matches(op.n2, true, VAR_STRING) || !matches(op.n1, (op.argFlag & L1) != 0, VAR_STRING) ||
+                ((op.argFlag & L1) && op.n1 == op.n2) || ((op.argFlag & L3) && op.n3 == op.n2))
+                return reject("Invalid string concatenation snapshot");
+        }
         if (op.op == NOP_CLT_READ || op.op == NOP_CLT_MOV)
         {
             const bool local = (op.argFlag & L1) != 0;

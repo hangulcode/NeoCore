@@ -125,6 +125,7 @@ typedef u8	ArgFlag;
 #define NEOS_ARG_N3_LOCAL        0x20
 // 제어 비트는 명령마다 의미가 다르며 서로 다른 의미를 동시에 쓰지 않는다.
 #define NEOS_OP_CALL_NORESULT    NEOS_OP_MODIFIER
+#define NEOS_OP_CONCAT_SNAPSHOT  NEOS_OP_MODIFIER
 #define NEOS_OP_COMPARE_INVERT   NEOS_OP_MODIFIER
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER
 // 검증한 뒤 로더가 foreach 하위 비트에 넣는다. 저장 이미지의 하위 비트는 0이다.

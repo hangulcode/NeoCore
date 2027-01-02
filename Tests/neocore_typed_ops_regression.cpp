@@ -1333,6 +1333,192 @@ static void ReferenceCleanup(IRuntime* runtime, bool debug)
     }
 }
 
+static void StringAccumulationShapes(IRuntime* runtime, bool debug)
+{
+    // 결과만 같고 반복마다 긴 접두사를 복사하는 회귀를 명령의 입출력 슬롯으로 구분한다.
+    const char* source = R"NC(
+import math;
+string g="";
+string Name(){return "n";}
+export string Probe(list<string> parts, int i, string a){
+    string s="";
+    s=s..a..(i%10).."x";
+    s=s..(parts[i]..",");
+    g=g..a.upper();
+    g=g..math.fixed(i*0.25,1);
+    g=g..a.len();
+    g=g..Name();
+    return s;
+}
+)NC";
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(source, checked), "concat shape frontend: " + checked.errorMessage);
+    if (!checked.success) return;
+    CompileDesc desc;
+    desc.source = checked.loweredSource;
+    desc.coreIntrinsicPrefix = checked.backendIntrinsicPrefix;
+    desc.coreTypedIR = &checked.typedIR;
+    desc.includeDebugInfo = debug;
+    std::vector<uint8_t> bytes;
+    Check(runtime->CompileToBytecode(desc, bytes).ok(), "concat shape image");
+    const auto ops = Operations(bytes);
+    int local = 0, global = 0, snapshots = 0;
+    for (std::size_t i = 0; i < ops.size(); ++i)
+    {
+        const auto& op = ops[i];
+        if (op.op != NOP_STR_ADD) continue;
+        if (op.n1 == op.n2 && bool(op.argFlag & NEOS_ARG_N1_LOCAL) == bool(op.argFlag & NEOS_ARG_N2_LOCAL))
+        {
+            if (op.argFlag & NEOS_ARG_N1_LOCAL) ++local;
+            else ++global;
+        }
+        if (!(op.argFlag & NEOS_OP_CONCAT_SNAPSHOT)) continue;
+        ++snapshots;
+        auto invalid = bytes;
+        SVMOperation changed = op;
+        changed.argFlag &= ~NEOS_ARG_N2_LOCAL;
+        changed.n2 = changed.n1;
+        std::memcpy(invalid.data() + sizeof(SNeoVMHeader) + i * sizeof(op), &changed, sizeof(op));
+        Error error;
+        auto program = runtime->LoadProgram(invalid, &error);
+        Check(!program && !error.ok(), "concat snapshot cannot consume a global");
+        if (program) runtime->DestroyProgram(program);
+    }
+    Check(local == 2, "computed and nested suffixes append once each");
+    Check(global == 3 && snapshots == 1, "only the script call preserves the global");
+}
+
+static void StringAccumulation(bool debug, bool jit)
+{
+    using NeoCore::Program;
+    const char* source = R"NC(
+import math;
+enum Step { Ready, Done };
+struct Row { string name; int score; };
+string g="";
+string Name(int i){return "abc";}
+string Change(){g="X";return "b";}
+int Index(){g="Y";return 0;}
+string Echo(){return g;}
+export string Branch(){
+    string s=""; string a="abc";
+    for(int i in 0,64){if(i>0)s=s..",";s=s..a.."x";}
+    return s;
+}
+export string Reads(){
+    list<string> parts=["ab"]; map<string,string> m={"k":"c"};
+    Step step=Step.Ready; Vector3 v=Vector3(1,2,3);
+    string s="";
+    for(int i in 0,64){s=s..parts[0];s=s..m["k"];s=s..step;s=s..v.x;}
+    return s;
+}
+export string Global(){
+    g="";
+    for(int i in 0,64)g=g..Name(i);
+    return g;
+}
+export string Complex(){
+    list<Row> rows=[Row("A",7),Row("B",-8)];
+    string s=">微";
+    for(int i in 0,2)s=s..i..","..rows[i].name..","..rows[i].score.."\n";
+    s=s..3..(1+2)..true;
+    return s;
+}
+export string Numbers(){
+    int lo=-9223372036854775808;
+    int hi=9223372036854775807;
+    string s=lo.."/"..hi;
+    s=s..":"..0..","..9..","..10..","..99..","..100..","..(-10001);
+    return s;
+}
+export string Aliases(){
+    g="A";g=g..Name(0);
+    string saved=g;
+    g=g..Name(1);
+    if(saved!="Aabc")return "alias";
+    g=g..Echo();
+    string s="x";s=s.."_"..s;
+    return g..s;
+}
+export string Changes(){
+    list<string> parts=["p"];
+    g="A";g=g..Change();
+    g=g..parts[Index()];
+    g=g..Change().upper();
+    g=g..math.fixed(float(Index()),1);
+    g=g..":"..Change()..g;
+    return g;
+}
+export string Nested(){
+    list<string> parts=["한",null];
+    string s;
+    for(int i in 0,2)s=s..(parts[i]..",");
+    g=">";g=g..s.upper();g=g..s.len();
+    return g;
+}
+export string Capture(){
+    string s="start";
+    fn()->string f=fn()->string{s="changed";return "end";};
+    s=s.."/"..f();
+    return s;
+}
+export string Fail(){
+    list<string> parts=[];
+    g="intact";
+    g=g.."first"..parts[0];
+    return g;
+}
+export string ReadGlobal(){return g;}
+)NC";
+    NeoCore::CompileOptions options;
+    options.enableJit = jit;
+    for (bool image : {false, true})
+    {
+        NeoCore::Error error;
+        std::unique_ptr<Program> program;
+        if (image)
+        {
+            std::vector<std::uint8_t> bytes;
+            if (Program::CompileImage(source, bytes, error, "concat.nc", debug, options))
+                program = Program::LoadImage(bytes, error, options);
+        }
+        else program = Program::Compile(source, error, "concat.nc", debug, options);
+        Check(program != nullptr, "concat compile/load: " + error.message);
+        if (!program) continue;
+        Check(program->Run().ok(), "concat initialization");
+        const auto expect = [&](const char* name, const std::string& expected, bool singleBuffer)
+        {
+            const auto before = program->GetObjectStats().strings.created;
+            const auto result = program->Call(name);
+            const auto created = program->GetObjectStats().strings.created - before;
+            Check(result.ok() && result.value.asString() == expected,
+                std::string(name) + " concat result: " + (result.ok() ? result.value.asString() : result.error.message));
+            if (singleBuffer)
+                Check(created == 1, std::string(name) + " reuses accumulator, strings created: " + std::to_string(created));
+        };
+        std::string branch, reads, global;
+        for (int i = 0; i < 64; ++i)
+        {
+            branch += i ? ",abcx" : "abcx";
+            reads += "abcReady1";
+            global += "abc";
+        }
+        expect("Branch", branch, true);
+        expect("Reads", reads, !debug);
+        expect("Global", global, true);
+        expect("Complex", ">微0,A,7\n1,B,-8\n33true", false);
+        expect("Numbers", "-9223372036854775808/9223372036854775807:0,9,10,99,100,-10001", false);
+        expect("Aliases", "AabcabcAabcabcx_x", false);
+        expect("Changes", "AbpB0.0:bX", false);
+        expect("Nested", ">NULL한,NULL,11", false);
+        expect("Capture", "start/end", false);
+        const auto failed = program->Call("Fail");
+        Check(!failed.ok() && failed.error.message.find("list index out of range") != std::string::npos,
+            "later operand reports its own error");
+        expect("ReadGlobal", "intact", false);
+    }
+}
+
 static void StringConversionShapes(IRuntime* runtime, bool debug)
 {
     struct Shape { const char* source; int optimizedConversions; bool appendInteger; };
@@ -1585,6 +1771,9 @@ int main()
         ComparisonShapes(runtime, debug);
         ReferenceCleanup(runtime, debug);
         StringConversionShapes(runtime, debug);
+        StringAccumulationShapes(runtime, debug);
+        StringAccumulation(debug, false);
+        if (!debug && NeoCore::Runtime::IsJitAvailable()) StringAccumulation(false, true);
         EnumStorage(runtime, debug);
     }
     DestroyRuntime(runtime);

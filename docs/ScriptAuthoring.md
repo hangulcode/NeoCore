@@ -256,6 +256,25 @@ left to right. The compiler rejects two non-string operands and struct, vector,
 collection, function or host object operands. Use `string(value)` explicitly when
 assigning a number, bool or enum to a string or passing it to a string parameter.
 
+For repeated appends, keep the accumulated string on the left. You can read
+a list element directly and include computed fields in the same statement.
+
+```nc
+list<string> names = ["Ada", "Lin"];
+string text = "";
+for (int i in 0, names.len()) {
+    if (i > 0) text = text .. ", ";
+    text = text .. names[i] .. "#" .. (i + 1);
+}
+print(text); // Ada#1, Lin#2
+```
+
+A variable that still shares its text with another value may need a copy.
+In `log = log .. Name(i)`, the left operand is read before `Name` runs.
+If `Name` changes `log`, the assignment still combines the original text
+with the return value. If evaluating an operand fails, the assignment
+does not publish a partial result. Side effects of earlier calls remain.
+
 Use `print("score " .. score)` for a complete line. In `print(score, " ")`
 the space replaces the console newline. A host receives each
 [`print` call](API.md#language-intrinsics) as one message.

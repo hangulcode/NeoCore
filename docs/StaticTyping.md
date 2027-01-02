@@ -165,8 +165,8 @@ dispatch while the later instructions stay in place for incoming branches; a gro
 whose leading array access fails stops there with that access's error. Debug images
 are not grouped. A statement `x += c[k];` on a list or map of
 `int` or `float` compiles to one accumulating read instruction instead of a read
-and an in-place add, and a statement `s = s .. a .. b` writes every concatenation
-link into `s` so the runtime can append in place. Disassembly maps runtime opcodes
+and an in-place add. A statement `s = s .. a .. b` with consecutive joins and
+no later read of `s` can write each link directly into `s`. Disassembly maps runtime opcodes
 back to the image form. Combined operation keys remain compiler and validation metadata.
 Invalid sub-operations are rejected when loading an image. Existing images must
 be regenerated: this transition introduced image version `0163`, and version
@@ -339,8 +339,10 @@ script-implemented host bindings retain their existing calling conventions.
 The [console host](HeadlessHost.md) resolves a literal `Headless.Bind` path
 to a member ID and checks the named function against its precomputed callback
 type during compilation. The declaration adds no runtime event or path lookup.
-A left-associated string concatenation chain is one ordered IR node. Each join finishes
-before the next operand is evaluated; a parenthesized right-hand chain evaluates as a unit.
+A left-associated string concatenation chain is one ordered IR node. Operands
+are evaluated once from left to right. A parenthesized right-hand chain evaluates
+as a unit. For `s = s .. ...`, the compiler can assemble a computed suffix
+separately and append it to the original value of `s` after evaluation.
 
 Named script calls carry resolved function signatures and ordered argument nodes.
 Arguments finish left to right before being moved to the shared call window.
