@@ -213,6 +213,33 @@ An ordinary `array<float>` stores binary64 and `array<int>` stores int64.
 Compact storage remains a separate array type; it does not introduce public
 32-bit scalar declarations.
 
+### Reading struct rows
+
+Use a local value when you need a field from before a call. This example
+prints `10` and then `7`.
+
+```nc
+struct Unit { int hp; float x; };
+void Damage(list<Unit> units) { units[0].hp -= 3; }
+
+int PreviousHealth(list<Unit> units)
+{
+    Unit before = units[0];
+    Damage(units);
+    return before.hp;
+}
+
+list<Unit> units = [Unit(10, 4.0)];
+print(PreviousHealth(units));
+print(units[0].hp);
+```
+
+Reading `units[i].hp` directly gets the current value. A local struct or a
+`foreach` variable keeps its earlier value. Collection fields still share
+their contents. Recompiled scripts can avoid copying a whole row for field
+reads, including vector arithmetic and math built-ins. Passing the whole
+row or editing the local can still require a copy.
+
 ## Numeric literals
 
 | Form | Examples | Meaning |

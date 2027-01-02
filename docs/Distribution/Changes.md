@@ -1,5 +1,15 @@
 # Runtime changes
 
+## Reading struct rows
+
+Indexed list reads into local structs and more `foreach` loops can avoid
+allocating a record for each row. A call that edits the source list still
+leaves previously read values intact. See the [row example](Examples/rows.nc).
+
+Recompile scripts to use this optimization in the interpreter and JIT.
+Existing images remain compatible. Debug compilation keeps full local
+structs for inspection.
+
 ## Read-only struct arguments
 
 A direct call such as `IsAlive(unit)` can now avoid copying a local struct

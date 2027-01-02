@@ -154,6 +154,23 @@ export int Descend(int n) { if(n<3) return n; return Descend(n-1)+1; }
 struct UnitRow {int value; float weight; bool active;};
 list<UnitRow> units=[UnitRow(1,2.5,true),UnitRow(2,0.25,false)];
 int ReadScore(UnitRow a,int b) { return a.value*100+b; }
+int MutateRow(list<UnitRow> alias) { alias[0].value=90; return 1; }
+export int RowSnapshots() {
+    UnitRow saved=units[0];
+    int result=MutateRow(units)+saved.value;
+    if(units[0].value!=90) return -1;
+    units[0].value=1;
+    foreach(UnitRow u in units) {
+        MutateRow(units);
+        result+=u.value;
+    }
+    for(int j in 0,64) {
+        UnitRow local=units[j&1];
+        result+=local.value;
+    }
+    units[0].value=1;
+    return result;
+}
 export int ArgumentSnapshots() {
     UnitRow a=UnitRow(10,0,true);
     int result=ReadScore(a,a.value=7);
@@ -1083,6 +1100,11 @@ void Run()
     for (auto* vm : {plain.get(), program.get()})
     {
         const auto start = vm->GetObjectStats().plainRecords.created;
+        const auto rows = vm->Call("RowSnapshots");
+        Check(rows.ok() && rows.value.asInt() == 5 + 32*92,
+            "indexed and foreach snapshots precede alias writes");
+        Check(vm->GetObjectStats().plainRecords.created == start,
+            "reading selected row fields creates no temporary records");
         const auto snapshots = vm->Call("ArgumentSnapshots");
         Check(snapshots.ok() && snapshots.value.asInt() == 1007 + 64*700 + 63*32,
             "later writes preserve the first argument and update the caller");

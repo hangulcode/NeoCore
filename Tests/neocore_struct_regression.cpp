@@ -129,6 +129,70 @@ static void CheckArgumentSnapshots(bool debug)
     Check(result.ok() && result.value.asInt() == 19, "argument snapshots after image reload");
 }
 
+static void CheckRowSnapshots(bool debug)
+{
+    const char* source = R"nc(
+        import math;
+        struct Part { int hp; };
+        struct Row { int id; float x; Vector3 pos; string label; Part part; list<int> ids; };
+        int Index(list<int> calls) { calls[0]++; return 0; }
+        int Change(list<Row> alias) {
+            alias[0].id=90;
+            alias[0].pos.x=88.0;
+            alias[0].label="changed";
+            alias[0].part.hp=99;
+            alias[0].ids[0]=17;
+            return 1;
+        }
+        export int Probe(){
+            list<Row> rows=[Row(7,4,Vector3(3,4,5),"old",Part(5),[6])];
+            list<int> calls=[0];
+            Row saved=rows[Index(calls)];
+            if(Change(rows)+saved.id!=8 || saved.pos.x!=3.0 || saved.label!="old") return -1;
+            if(calls[0]!=1 || rows[0].id!=90 || saved.id!=7) return -2;
+            rows[0].id=7;
+            foreach(Row r in rows) {
+                Change(rows);
+                if(r.id!=7 || rows[0].id!=90) return -3;
+            }
+            rows[0].part.hp=3;
+            rows[0].ids[0]=4;
+            Row nested=rows[0];
+            Change(rows);
+            if(nested.part.hp!=3 || nested.ids[0]!=17) return -4;
+            Row writable=rows[0];
+            writable.id++;
+            if(rows[0].id!=90 || writable.id!=91) return -5;
+            Row captured=rows[0];
+            fn()->int get=fn()->int{return captured.id;};
+            rows[0].id=22;
+            if(get()!=90) return -6;
+            array<float> output=array<float>(0,0.0);
+            Vector3 total;
+            foreach(Row r in rows){
+                total=total+r.pos;
+                output.append(math.sqrt(r.x));
+                output.append(r.part.hp);
+                output.append(r.ids.len());
+                output[0]=output[0]+r.pos.y;
+            }
+            if(total.x!=88.0 || output[0]!=6.0 || output[1]!=99.0 || output[2]!=1.0) return -7;
+            Row last=rows[0];
+            rows.clear();
+            return last.id+int(last.pos.x);
+        }
+    )nc";
+    ExpectInt(source, 110, "list row field snapshots", debug);
+    NeoCore::Error error;
+    std::vector<std::uint8_t> image;
+    Check(NeoCore::Program::CompileImage(source, image, error, "rows.nc", debug), "save list row snapshots");
+    auto program = NeoCore::Program::LoadImage(image, error);
+    Check(program != nullptr, "load list row snapshots: " + error.message);
+    if (!program) return;
+    const auto result = program->Call("Probe");
+    Check(result.ok() && result.value.asInt() == 110, "list row snapshots after image reload");
+}
+
 static void CheckExecution(bool debug)
 {
     ExpectFloat("struct S{int x;float y;};export float Probe(){S s=S(2,3);return s.x+s.y;}",
@@ -418,6 +482,7 @@ int main()
         CheckExecution(debug);
         CheckReturnedRecords(debug);
         CheckArgumentSnapshots(debug);
+        CheckRowSnapshots(debug);
         CheckConditionalFieldDefaults(debug);
         CheckRejections(debug);
         CheckHostBoundary(debug);

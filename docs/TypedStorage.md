@@ -944,11 +944,28 @@ nested records. Collection fields keep their original storage. A host
 
 ### Read-only row iteration
 
-The checker omits the per-iteration struct clone for list and map loops
-whose body only uses the row through direct scalar field reads. It keeps
-the copy for calls, captures, suspension, non-scalar writes and nested
-loops. A store through another collection alias also retains the snapshot.
-The VM still retains the row during iteration and checks structural changes.
+A list or map `foreach` can read fields from the current record without a
+clone. The checker allows scalar, vector and nested field reads, numeric
+conversions, math built-ins, collection lengths and writes to typed arrays.
+It also checks receivers, indices and arguments. For example, an argument
+that calls script code prevents borrowing even inside `math.sqrt`. The VM
+still retains the row and checks structural changes during iteration.
+
+When borrowing is unsafe, a non-debug loop can save individual field values
+at the start of the iteration. A local declaration such as `Unit u = units[i];`
+inside a function can use the same storage plan. The initializer evaluates
+the list and index once. The compiler saves the distinct scalar and vector
+fields before later expressions can change the source, even if the first
+read follows a call. These values occupy typed frame slots. There is no
+additional test on writes in the VM or JIT.
+
+For streamed function bodies the layout pass records the field indices by
+declaration position before the emitter releases each statement. A write to
+the variable, a capture, a whole-record use, a field requiring a nested
+record or collection, or more than 16 distinct fields keeps the normal copy
+when borrowing is unsafe. The field limit bounds extra frame storage per
+row. Debug builds keep the full local visible to the debugger. Nested structs
+retain value semantics and collection fields retain their shared storage.
 
 ### List growth
 

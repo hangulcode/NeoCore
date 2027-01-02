@@ -1609,18 +1609,51 @@ void StructArgumentCopies()
     }
 }
 
+void IndexedRowFields()
+{
+    const char* prefix = "struct R{int n;Vector3 v;};int Change(list<R> a){a[0].n=9;return 1;}"
+        "export int Probe(list<R> a){R r=a[0];";
+    const struct { const char* body; int copies; } cases[] = {
+        {"return Change(a)+r.n+r.n+int(r.v.x);", 0},
+        {"if(r.n>0)return r.n;return 0;", 0},
+        {"r.n++;return r.n;", 1},
+        {"r.v.x=3.0;return int(r.v.x);", 1},
+        {"fn()->int read=fn()->int{return r.n;};return read();", 1},
+        {"R b=r;return b.n;", 1}
+    };
+    for (const auto& test : cases)
+    {
+        NeoCore::StaticCompileResult result;
+        const std::string source = std::string(prefix) + test.body + "}";
+        Check(NeoCore::CompileStaticSource(source, result, nullptr, nullptr, 100, nullptr, {},
+            nullptr, nullptr, nullptr, false, false), "indexed row: " + source);
+        // 이름 자체의 복사는 기존 텍스트 경로다. 여기서는 색인 식의 IR 복사만 센다.
+        int copies = 0;
+        for (const auto& node : result.typedIR.nodes)
+            if (node.op == NeoCore::IROp::CopyStruct) ++copies;
+        Check(copies == test.copies, std::string("indexed row copies: ") + test.body);
+    }
+}
+
 void BorrowedRows()
 {
     const auto clones = [](const std::string& body) {
         NeoCore::StaticCompileResult checked;
-        const std::string source = "struct Row{int n;};int Read(Row r){return r.n;}"
-            "export int Probe(list<Row> a){int s=0;foreach(Row r in a){" + body + "}return s;}";
+        const std::string source = "import math;struct Part{int hp;};"
+            "struct Row{int n;Vector3 pos;Part part;list<int> ids;};int Read(Row r){return r.n;}"
+            "export int Probe(list<Row> a){int s=0;Vector3 v;array<float> outData=array<float>(0,0.0);"
+            "foreach(Row r in a){" + body + "}return s;}";
         Check(NeoCore::CompileStaticSource(source, checked), "row loop frontend " + body);
         const auto start = checked.loweredSource.find("foreach(");
         const auto stop = checked.loweredSource.find("return ", start);
         return checked.loweredSource.find("_clone_", start) < stop;
     };
     Check(!clones("s+=r.n;"), "read-only loop borrows its row");
+    Check(!clones("s+=int(math.sqrt(float(r.n)));"), "math reads borrow the row");
+    Check(!clones("outData.append(r.n);outData[0]=r.n;"), "numeric array writes cannot replace a row");
+    Check(!clones("v=v+r.pos;s+=r.part.hp+r.ids.len();"), "vector, nested and length reads borrow the row");
+    Check(clones("r.pos.x++;"), "vector writes keep the copy");
+    Check(clones("r.part.hp++;"), "nested writes keep the copy");
     Check(clones("r.n++;"), "field increment keeps the copy");
     Check(clones("a[0].n=9;s+=r.n;"), "alias writes keep the copy");
     Check(clones("s+=Read(r);"), "passing the row keeps the copy");
@@ -2021,6 +2054,7 @@ int main()
     StorageStructure();
     FreshRecordCopies();
     StructArgumentCopies();
+    IndexedRowFields();
     BorrowedRows();
     CallStructure();
     ScriptHostSignatures();

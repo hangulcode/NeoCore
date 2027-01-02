@@ -887,20 +887,22 @@ struct SourcePass
     struct Body
     {
         Token close;
-        bool vector2, wide, closure;
+        bool vector2, wide, closure, indexedRow;
     };
     enum class Phase { Layout, Diagnostics, Emit };
     Phase phase = Phase::Emit;
     bool skippedBodies = false;
     bool defaults = false;
-    std::size_t lastVector2 = 0, lastWide = 0, lastClosure = 0;
+    std::size_t lastVector2 = 0, lastWide = 0, lastClosure = 0, lastRow = 0;
+    // 문장별 방출 전에 지역 행의 마지막 사용까지 확인한다. 키는 선언 이름의 원본 위치다.
+    std::unordered_map<std::size_t, std::vector<std::size_t>> rowFields;
     bool Emitting() const { return phase == Phase::Emit; }
     std::unordered_set<std::size_t> boxed;
     std::map<std::size_t, ConstantValue> initializers;
     std::map<HostBindingId, std::string> implementations;
     std::function<void(const Statement&, const Statement*)> observe;
 
-    bool CheckWrites() const { return lastVector2 || (lastClosure && lastWide); }
+    bool CheckWrites() const { return lastVector2 || (lastClosure && lastWide) || lastRow; }
     std::unordered_map<std::size_t, Body> blocks;
 
     // 두 슬롯 벡터는 같은 함수 안의 람다가 지역 변수를 캡처할 때만 셀이 필요하다.
@@ -911,7 +913,7 @@ struct SourcePass
         const auto found = blocks.find(function.children[0]->token.begin);
         if (found == blocks.end()) return true;
         const Body& body = found->second;
-        if (body.vector2 || (body.wide && body.closure)) return true;
+        if (body.vector2 || (body.wide && body.closure) || body.indexedRow) return true;
         for (const auto& parameter : function.parameters)
         {
             const TypeId type = parameter.type.type;
@@ -924,14 +926,16 @@ struct SourcePass
     SourcePass(const std::string& s, TokenTexts& t) : source(s), texts(t) {}
 
     // 선언 선등록에는 파일 범위의 타입 이름과 jobs만 필요하다. 본문은 위치로 찾는다.
-    std::vector<Token> Scan()
+    std::vector<Token> Scan(bool checkRows)
     {
         Lexer lexer(source, texts);
         std::vector<Token> names;
         std::vector<std::size_t> opens;
         Token token;
         bool nextName = false, nextVector2Name = false;
-        std::unordered_set<NameRef, NameHash, NameEqual> globalVector2Names;
+        std::unordered_set<NameRef, NameHash, NameEqual> globalVector2Names, records;
+        NameRef lastWord = {}, previousWord = {};
+        bool rowDeclaration = false;
         int parentheses = 0;
         while (lexer.Next(token, false))
         {
@@ -953,6 +957,8 @@ struct SourcePass
                 if (nextName || keyword)
                 {
                     token.text = texts.Intern(word, n);
+                    if (checkRows && nextName && names.back().text == "struct")
+                        records.insert(NameRef{word, n});
                     names.push_back(token);
                 }
                 nextName = keyword;
@@ -983,12 +989,25 @@ struct SourcePass
                 else if (!globalVector2Names.empty() && !opens.empty() && globalVector2Names.count(NameRef{word, n}))
                     lastVector2 = token.end;
             }
+            // T 이름 = ... [ 형태에만 사전 검사를 추가한다. 실제 타입과 쓰기는 본문에서 확인한다.
+            if (!records.empty() && !opens.empty())
+            {
+                if (n == 1 && *word == '=' && lastWord.size && previousWord.size && records.count(previousWord))
+                    rowDeclaration = true;
+                if (rowDeclaration && n == 1)
+                {
+                    if (*word == '[') lastRow = token.end;
+                    if (*word == ';' || *word == '{' || *word == '}' || *word == '[') rowDeclaration = false;
+                }
+                previousWord = lastWord;
+                lastWord = token.kind == TokenKind::Identifier ? NameRef{word, n} : NameRef{};
+            }
             if (n == 1 && *word == '{') opens.push_back(token.begin);
             if (n == 1 && *word == '}' && !opens.empty())
             {
                 const std::size_t open = opens.back();
                 opens.pop_back();
-                blocks.emplace(open, Body{token, lastVector2 > open, lastWide > open, lastClosure > open});
+                blocks.emplace(open, Body{token, lastVector2 > open, lastWide > open, lastClosure > open, lastRow > open});
             }
         }
         names.push_back(token);
@@ -2201,6 +2220,28 @@ struct Edit
     Edit(std::size_t first, std::size_t last, const std::string& value) : begin(first), end(last), text(value) {}
 };
 
+// 구조체 이름의 사용마다 하나를 더하고, 직접 읽는 값 필드마다 뺀다.
+// 행 전체가 필요하거나 필드가 많으면 한 번만 복사하는 기존 경로로 남긴다.
+struct RowReads
+{
+    // 큰 레코드 전체를 지역 슬롯으로 펼쳐 스택 사용량을 키우지 않는다.
+    enum : std::size_t { MaxSavedFields = 16 };
+    std::size_t unmatched = 0;
+    std::vector<std::size_t> fields;
+    std::size_t firstSlot = 0;
+
+    void Read(std::size_t field)
+    {
+        if (std::find(fields.begin(), fields.end(), field) == fields.end())
+        {
+            if (fields.size() == MaxSavedFields) return;
+            fields.push_back(field);
+        }
+        assert(unmatched);
+        --unmatched;
+    }
+};
+
 struct Symbol
 {
     TypeId type;
@@ -2212,6 +2253,7 @@ struct Symbol
     bool hostGlobal = false;
     bool fileGlobal = false;
     std::size_t lastWriteEnd = 0;
+    std::unique_ptr<RowReads> row;
     std::size_t hostGlobalIndex = 0;
     Token name;
     std::size_t storageId = 0;
@@ -2220,6 +2262,10 @@ struct Symbol
     std::size_t functionBody = 0;
     std::string defaultValue;
     int functionDepth = 0;
+    bool CanSplitRow() const
+    {
+        return row && !row->unmatched && !row->fields.empty() && !lastWriteEnd && !captured && !boxed;
+    }
     std::string BoxedInputName() const { return backendName + (foreachVariable ? "_input" : "$input"); }
     Symbol(TypeId t, bool c, const Token& n) : type(t), constant(c), name(n) {}
 };
@@ -2628,8 +2674,13 @@ public:
                 retired_ += symbols_.size() - locals;
                 while (symbols_.size() > locals)
                 {
-                    if (pass_->phase == SourcePass::Phase::Layout && symbols_.back().boxed)
-                        pass_->boxed.insert(symbols_.back().name.begin);
+                    Symbol& symbol = symbols_.back();
+                    if (pass_->phase == SourcePass::Phase::Layout)
+                    {
+                        if (symbol.boxed) pass_->boxed.insert(symbol.name.begin);
+                        if (!symbol.foreachVariable && symbol.CanSplitRow())
+                            pass_->rowFields.emplace(symbol.name.begin, std::move(symbol.row->fields));
+                    }
                     symbols_.pop_back();
                 }
                 stored_ = locals;
@@ -3427,6 +3478,35 @@ private:
         catch (const Diagnostic&) { return false; }
     }
 
+    // 원본과 색인은 한 번만 계산하고, 이후 호출이나 별칭 쓰기 전에 필요한 값만 고정한다.
+    std::string SaveRowFields(Symbol& symbol)
+    {
+        auto& slots = result_.typedIR.storageSymbols;
+        symbol.row->firstSlot = slots.size() + 1;
+        std::string code;
+        for (std::size_t field : symbol.row->fields)
+        {
+            IRStorageSymbol slot;
+            slot.backendName = symbol.backendName + "_f" + std::to_string(field);
+            slot.type = types_.Get(symbol.type).fields[field].type;
+            slot.boxed = slot.parameter = false;
+            slots.push_back(slot);
+            code += "var " + slot.backendName + "=" + symbol.backendName + "[" + std::to_string(field) + "];";
+        }
+        return code;
+    }
+
+    std::size_t SavedRowSlot(const Expr& member) const
+    {
+        if (member.kind != ExprKind::Member) return 0;
+        const Symbol* symbol = member.children[0]->symbol;
+        if (!symbol || !symbol->row || !symbol->row->firstSlot) return 0;
+        const auto& fields = symbol->row->fields;
+        const auto found = std::find(fields.begin(), fields.end(), member.fieldIndex);
+        assert(found != fields.end());
+        return symbol->row->firstSlot + (found - fields.begin());
+    }
+
     // 벡터 성분 쓰기의 내부 저장 셀과 기본 초기값만 준비한다. 구조체 필드는 직접 저장한다.
     void FinishStorage()
     {
@@ -3496,6 +3576,14 @@ private:
             }
             if (!symbol.declaration) continue;
             Statement& declaration = *symbol.declaration;
+            if (symbol.CanSplitRow())
+            {
+                Expr& value = *declaration.expressions.front();
+                value.clone = false;
+                std::string fields = SaveRowFields(symbol);
+                fields.pop_back(); // 원래 선언을 끝내는 세미콜론은 남아 있다.
+                edits_.push_back(Edit(value.end, value.end, ";" + fields));
+            }
             if (!symbol.defaultValue.empty())
             {
                 const std::string value = symbol.boxed ? Intrinsic("cellnew", symbol.name.line) + "(" + symbol.defaultValue + ")" : symbol.defaultValue;
@@ -4406,6 +4494,7 @@ private:
         expression.type = symbol->type;
         expression.constant = symbol->constant;
         expression.symbol = symbol;
+        if (symbol->row && !symbol->row->firstSlot) ++symbol->row->unmatched;
         if (!symbol->fileGlobal && !symbol->hostGlobal)
             for (std::size_t i = 0; i < activeLambdas_.size(); ++i)
             {
@@ -4591,6 +4680,9 @@ private:
         const StructField* field = types_.FindStructField(owner.type, expression.op, &expression.fieldIndex);
         if (!field) Fail(expression.token, "unknown structure field '" + expression.op + "'");
         expression.type = field->type;
+        if (owner.symbol && owner.symbol->row && !owner.symbol->row->firstSlot &&
+            (IsScalarValue(field->type) || IsVector(field->type)))
+            owner.symbol->row->Read(expression.fieldIndex);
     }
 
     void CheckIndex(Expr& expression)
@@ -5068,8 +5160,21 @@ private:
         edits_.push_back(Edit(statement.token.begin, statement.end, Lines(statement.token.begin, statement.end)));
     }
 
-    // 반복 변수가 스칼라 필드 읽기에만 쓰이고 원본을 바꿀 수 있는 동작이 없을 때만
-    // 원소를 공유한다. 별칭을 통한 쓰기, 호출, 캡처, 실행 중단은 기존 사본을 유지한다.
+    // 등록된 내장 연산만 허용한다. 수신자와 인자 안의 호출·쓰기는 별도로 검사한다.
+    static bool SafeRowCall(const Expr& call)
+    {
+        if (call.outCall || call.indirectCall) return false;
+        if (call.api == NoApi)
+            return call.enumCast || call.vectorConstructor ||
+                (call.children[0]->kind == ExprKind::Name &&
+                 (call.children[0]->op == "int" || call.children[0]->op == "float"));
+        const auto& api = CoreApi()[call.api];
+        return api.owner == "math" || (api.owner == "array" && api.name == "append") ||
+            (api.name == "len" && (api.owner == "list" || api.owner == "array" ||
+                api.owner == "map" || api.owner == "set" || api.owner == "string"));
+    }
+
+    // 값 필드와 중첩 구조체를 읽기만 하고 원본에 쓸 수 없을 때만 원소를 공유한다.
     bool CanBorrowRow(const Statement& body, const Symbol& row) const
     {
         std::vector<const Statement*> statements(1, &body);
@@ -5089,16 +5194,24 @@ private:
         {
             const Expr& e = *expressions.back();
             expressions.pop_back();
-            if (e.hostProperty || e.hostBinding || e.outTarget || e.kind == ExprKind::Call ||
-                e.kind == ExprKind::Lambda || (e.symbol && e.symbol->hostGlobal)) return false;
-            if (e.kind == ExprKind::Member && IsScalarValue(e.type) && e.children[0]->symbol == &row)
-                continue;
+            if (e.hostProperty || e.hostBinding || e.outTarget || (e.kind == ExprKind::Call && !SafeRowCall(e)) ||
+                e.kind == ExprKind::Lambda || (e.symbol && e.symbol->hostGlobal) ||
+                (e.kind == ExprKind::Unary && e.constructorType != InvalidType)) return false;
+            if (e.kind == ExprKind::Member && e.children[0]->symbol == &row)
+            {
+                const auto kind = types_.Get(e.type).kind;
+                if (IsScalarValue(e.type) || IsVector(e.type) || kind == TypeKind::Struct ||
+                    kind == TypeKind::List || kind == TypeKind::Array || kind == TypeKind::Array32 ||
+                    kind == TypeKind::Map || kind == TypeKind::Set) continue;
+            }
             if (e.symbol == &row) return false;
             if (e.kind == ExprKind::Assignment || (e.kind == ExprKind::Unary &&
                 (e.op == "++" || e.op == "--" || e.op == "post++" || e.op == "post--")))
             {
                 const Expr& target = *e.children[0];
-                if (target.kind != ExprKind::Name || !IsScalarValue(target.type)) return false;
+                const bool local = target.kind == ExprKind::Name && (IsScalarValue(target.type) || IsVector(target.type));
+                const bool array = target.kind == ExprKind::Index && IsArray(target.children[0]->type);
+                if (!local && !array) return false;
             }
             for (const auto& child : e.children) if (child) expressions.push_back(child.get());
         }
@@ -5159,6 +5272,22 @@ private:
             checkingConstant_ = savedConstant;
             Symbol& symbol = Define(statement.name, statement.declared.type, statement.isConst);
             symbol.declaration = &statement;
+            if (!includeDebugInfo_ && functionDepth_ && activeLambdas_.empty() && IsStruct(symbol.type) &&
+                !statement.expressions.empty() && statement.expressions[0]->kind == ExprKind::Index &&
+                types_.Get(statement.expressions[0]->children[0]->type).kind == TypeKind::List)
+            {
+                if (!pass_ || pass_->phase == SourcePass::Phase::Layout)
+                    symbol.row.reset(new RowReads());
+                else if (pass_->Emitting())
+                {
+                    auto found = pass_->rowFields.find(symbol.name.begin);
+                    if (found != pass_->rowFields.end())
+                    {
+                        symbol.row.reset(new RowReads());
+                        symbol.row->fields = std::move(found->second);
+                    }
+                }
+            }
             if (statement.isConst) symbol.constantValue = statement.expressions[0]->evaluatedConstant.get();
             symbol.defaultValue = initial;
             ReplaceType(statement.declared, statement.isConst ? "" : "var");
@@ -5312,6 +5441,8 @@ private:
                 if (parameter.type.type != expected[i]) Fail(parameter.name, "foreach variable type must exactly match the element type");
                 Symbol& variable = Define(parameter.name, expected[i], false);
                 variable.foreachVariable = true;
+                if (!includeDebugInfo_ && IsStruct(variable.type) && (!pass_ || pass_->Emitting()))
+                    variable.row.reset(new RowReads());
                 variables.push_back(&variable);
                 ReplaceType(parameter.type, i == 0 ? "var" : "");
             }
@@ -5324,7 +5455,10 @@ private:
                 std::string value;
                 if (source == types_.String()) value = "string(" + symbol->backendName + ")";
                 else if (IsStruct(symbol->type) && !CanBorrowRow(*statement.children[0], *symbol))
-                    value = Helper("clone", symbol->type) + "(" + symbol->backendName + ")";
+                {
+                    if (symbol->CanSplitRow()) initialization += SaveRowFields(*symbol);
+                    else value = Helper("clone", symbol->type) + "(" + symbol->backendName + ")";
+                }
                 if (symbol->boxed)
                 {
                     // 반복 명령은 원소 타입의 입력 슬롯에 쓴다. 성분 쓰기용 셀은 본문의 별도 지역 변수다.
@@ -5652,7 +5786,13 @@ private:
         node.source.line = expression.token.line;
         node.source.column = expression.token.column;
         const Expr* indexedElement = nullptr;
-        if (expression.kind == ExprKind::DefaultArgument &&
+        if (const std::size_t saved = SavedRowSlot(expression))
+        {
+            node.op = IROp::Symbol;
+            node.symbolId = saved;
+            node.backendName = result_.typedIR.storageSymbols[saved - 1].backendName;
+        }
+        else if (expression.kind == ExprKind::DefaultArgument &&
             (node.type == IRValueType::Int || node.type == IRValueType::Float || node.type == IRValueType::Bool))
         {
             const ConstantValue& value = *expression.evaluatedConstant;
@@ -6135,6 +6275,8 @@ private:
 
     std::string RenderMember(const Expr& expression) const
     {
+        if (const std::size_t saved = SavedRowSlot(expression))
+            return result_.typedIR.storageSymbols[saved - 1].backendName + Lines(expression.begin, expression.end);
         std::string text;
         const Expr& owner = *expression.children[0];
         if (expression.hostProperty)
@@ -6891,10 +7033,10 @@ static bool CompileStaticSourceImpl(const std::string& input, StaticCompileResul
         std::vector<Token> tokens;
         if (streaming)
         {
-            tokens = pass.Scan();
+            tokens = pass.Scan(!includeDebugInfo);
             streamed = true;
-            // 뒤의 성분 쓰기와 캡처가 선언의 저장 방식을 바꿀 수 있다. 이러한 타입이 있을 때만
-            // 선언 단계에서 쓰기를 조사한다. 기본값은 선언 위치의 상수와 함께 한 번 확정한다.
+            // 뒤의 성분 쓰기, 캡처, 행 전체 사용이 앞선 선언의 저장 방식을 결정한다.
+            // 기본값은 선언 위치의 상수와 함께 한 번 확정한다.
             if (pass.CheckWrites() || pass.defaults || scriptHost)
             {
                 StaticCompileResult layout;
@@ -6974,7 +7116,7 @@ static bool CompileStaticSourceImpl(const std::string& input, StaticCompileResul
             prepareTypes(types);
             SourcePass syntax(source, texts);
             NodeArena scratch;
-            Parser(syntax.Scan(), types, &recovery, &scratch, Parser::Mode::SyntaxOnly).Read(&syntax);
+            Parser(syntax.Scan(false), types, &recovery, &scratch, Parser::Mode::SyntaxOnly).Read(&syntax);
             for (const auto& diagnostic : previous) recovery.Add(diagnostic);
         }
         catch (const DiagnosticLimit&) {}

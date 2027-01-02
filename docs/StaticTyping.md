@@ -1225,6 +1225,13 @@ the same variable. For example, given `Item a = Item(10);`, a call to
 argument of `7`. The caller's `a.hp` is then `7`. The compiler can
 [share read-only arguments](TypedStorage.md#read-only-struct-arguments) when
 these rules are preserved.
+
+An indexed list read into a local struct and each `foreach` iteration
+observe the field values at the time of the read. A later call that changes
+the original record cannot change those values. A collection inside the
+record still refers to the same collection. The compiler can
+[save just the fields used](TypedStorage.md#read-only-row-iteration).
+
 Different struct names remain incompatible even when their fields have identical
 names and types. Whole-struct assignment completes its right-hand value evaluation
 before replacing the destination value.
