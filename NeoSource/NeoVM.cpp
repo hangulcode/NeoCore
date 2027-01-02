@@ -6,6 +6,7 @@
 #include <chrono>
 #include <cmath>
 #include <limits>
+#include <memory>
 #include <new>
 #include <stdexcept>
 #include "NeoVMInternal.h"
@@ -478,6 +479,18 @@ static NEOS_FORCEINLINE bool CycleList_Remove(T*& head, T*& tail, T* p)
 	state._cycleNext = nullptr;
 	state._cyclePrev = p;
 	return true;
+}
+// 중단 중 참조가 줄어 이미 재등록된 루트는 개수를 늘리지 않고 앞으로 옮긴다.
+template<typename T>
+static bool CycleList_RestoreFront(T*& head, T*& tail, T* p)
+{
+	const bool queued = CycleList_Remove(head, tail, p);
+	p->_cycleState._cyclePrev = nullptr;
+	p->_cycleState._cycleNext = head;
+	if (head) head->_cycleState._cyclePrev = p;
+	else      tail = p;
+	head = p;
+	return !queued;
 }
 template<typename T>
 static NEOS_FORCEINLINE T* CycleList_PopFront(T*& head, T*& tail)
@@ -2100,6 +2113,9 @@ void CNeoVM::CancelCycleCandidate(VAR_TYPE type, void* object)
 		--_cycleCandidateCount;
 }
 
+// 작은 묶음으로 재시도할 때도 처음 꺼냈던 타입부터 순회한다.
+enum { CycleMap, CycleList, CycleSet, CycleModule, CycleClosure, CycleQueueCount };
+
 bool CNeoVM::PopCycleCandidate(VAR_TYPE& type, void*& object, CycleRoots roots)
 {
 	if (!_cycleCandidateCount) return false;
@@ -2108,17 +2124,17 @@ bool CNeoVM::PopCycleCandidate(VAR_TYPE& type, void*& object, CycleRoots roots)
 	// 순서를 따로 기억해야 작업량이 한 단위여도 특정 타입이 계속 밀리지 않는다.
 	if (roots != CycleRoots::Native)
 	{
-		for (int checked = 0; checked < 5; ++checked)
+		for (int checked = 0; checked < CycleQueueCount; ++checked)
 		{
 			const int queue = _cycleQueueRoundRobin;
-			_cycleQueueRoundRobin = (queue + 1) % 5;
+			_cycleQueueRoundRobin = (queue + 1) % CycleQueueCount;
 			switch (queue)
 			{
-			case 0: type = VAR_MAP; object = CycleList_PopFront(_sCycleMapHead, _sCycleMapTail); break;
-			case 1: type = VAR_LIST; object = CycleList_PopFront(_sCycleListHead, _sCycleListTail); break;
-			case 2: type = VAR_SET; object = CycleList_PopFront(_sCycleSetHead, _sCycleSetTail); break;
-			case 3: type = VAR_MODULE; object = CycleList_PopFront(_sCycleModuleHead, _sCycleModuleTail); break;
-			case 4: type = VAR_CLOSURE; object = CycleList_PopFront(_sCycleClosureHead, _sCycleClosureTail); break;
+			case CycleMap:     type = VAR_MAP; object = CycleList_PopFront(_sCycleMapHead, _sCycleMapTail); break;
+			case CycleList:    type = VAR_LIST; object = CycleList_PopFront(_sCycleListHead, _sCycleListTail); break;
+			case CycleSet:     type = VAR_SET; object = CycleList_PopFront(_sCycleSetHead, _sCycleSetTail); break;
+			case CycleModule:  type = VAR_MODULE; object = CycleList_PopFront(_sCycleModuleHead, _sCycleModuleTail); break;
+			case CycleClosure: type = VAR_CLOSURE; object = CycleList_PopFront(_sCycleClosureHead, _sCycleClosureTail); break;
 			}
 			if (object) { --_cycleCandidateCount; return true; }
 		}
@@ -2163,7 +2179,7 @@ void CNeoVM::CycleWorkList::Grow()
 }
 // 멈춘 탐색은 약한 포인터만 가진다. 집계한 간선이 사라지거나 객체가 해제되기
 // 전에 취소하여 풀 재사용과 이전 내부 간선 수가 다음 호출에 섞이지 않게 한다.
-void CNeoVM::AbortCyclePass()
+void CNeoVM::AbortCyclePass(bool retrySmaller, const BoundaryValue* popped)
 {
 	const size_t roots = _pass.roots;
 	_pass = CyclePass();
@@ -2174,7 +2190,54 @@ void CNeoVM::AbortCyclePass()
 		GetCycleColor(value.GetType(), p) = CYCLE_COLOR_NONE;
 		GetCycleScratchRefCount(value.GetType(), p) = 0;
 	}
-	for (size_t i = 0; i < roots; ++i) QueueContainerForCycleCheck(_cycleWorkList[i]);
+	if (retrySmaller)
+	{
+		// 뒤에 붙이면 매번 같은 루트들이 실패한 묶음에만 들어갈 수 있다.
+		// 마지막에 꺼냈으나 아직 목록에 넣지 못한 루트부터 역순으로 복원한다.
+		auto restore = [&](const BoundaryValue& value)
+		{
+			const auto type = value.GetType();
+			if (!NeedsCycleScan(type, GetContainerObject(value))) return;
+			bool added;
+			switch (type)
+			{
+			case VAR_MAP:
+				_cycleQueueRoundRobin = CycleMap;
+				added = CycleList_RestoreFront(_sCycleMapHead, _sCycleMapTail, value._tbl);
+				break;
+			case VAR_LIST:
+				_cycleQueueRoundRobin = CycleList;
+				added = CycleList_RestoreFront(_sCycleListHead, _sCycleListTail, value._lst);
+				break;
+			case VAR_SET:
+				_cycleQueueRoundRobin = CycleSet;
+				added = CycleList_RestoreFront(_sCycleSetHead, _sCycleSetTail, value._set);
+				break;
+			case VAR_COROUTINE:
+				_preferAsyncRoot = false;
+				added = CycleList_RestoreFront(_sCycleCoroutineHead, _sCycleCoroutineTail, value._cor);
+				break;
+			case VAR_ASYNC:
+				_preferAsyncRoot = true;
+				added = CycleList_RestoreFront(_sCycleAsyncHead, _sCycleAsyncTail, value._async);
+				break;
+			case VAR_CLOSURE:
+				_cycleQueueRoundRobin = CycleClosure;
+				added = CycleList_RestoreFront(_sCycleClosureHead, _sCycleClosureTail, value._closure);
+				break;
+			default: return;
+			}
+			if (added) ++_cycleCandidateCount;
+		};
+		if (popped) restore(*popped);
+		for (size_t i = roots; i; --i) restore(_cycleWorkList[i - 1]);
+	}
+	else
+	{
+		// 단일 루트도 공간이 부족하거나 탐색 자체가 무효화되면 다른 후보에 차례를 넘긴다.
+		for (size_t i = 0; i < roots; ++i) QueueContainerForCycleCheck(_cycleWorkList[i]);
+		if (popped) QueueContainerForCycleCheck(*popped);
+	}
 	_cycleWorkList.clear();
 }
 
@@ -2265,11 +2328,10 @@ retry_batch:
 	int processed = 0;
 	size_t touchedCount = 0, whiteBegin = 0, whiteEnd = 0;
 	BoundaryValue popped;
-	auto rollback = [&]()
+	auto rollback = [&](bool retrySmaller)
 	{
 		if (activeCoroutineRootsMarked) setActiveCoroutineNativeRoot(false);
-		AbortCyclePass();
-		if (popped.IsContainerType()) QueueContainerForCycleCheck(popped);
+		AbortCyclePass(retrySmaller, popped.IsContainerType() ? std::addressof(popped) : nullptr);
 	};
 	try
 	{
@@ -2404,7 +2466,7 @@ retry_batch:
 	{
 		// 중단된 탐색은 현재 큐가 비었어도 이미 선택한 루트가 있다.
 		const size_t attempted = _pass.roots + (popped.IsContainerType() ? 1 : 0);
-		rollback();
+		rollback(attempted > 1);
 		// 단일 연결 그래프를 더 나눌 수 없으면 불완전한 상태로 회수하지 않는다.
 		if (attempted <= 1) throw;
 		// 분류 도중에는 작업 목록만 확장한다. 이미 소비한 작업량은 돌려주지 않는다.
@@ -2416,7 +2478,7 @@ retry_batch:
 	}
 	catch (...)
 	{
-		rollback();
+		rollback(false);
 		throw;
 	}
 

@@ -1710,7 +1710,7 @@ private:
 	};
 	CyclePass _pass;
 	bool Sweeping() const { return _pass.phase == CyclePass::Edges || _pass.phase == CyclePass::Holds; }
-	void AbortCyclePass();
+	void AbortCyclePass(bool retrySmaller = false, const BoundaryValue* popped = nullptr);
 	u32 _dwLastIDVMWorker = 0;
 
 

@@ -1314,13 +1314,20 @@ void SharedCycleRecovery(bool force)
         "release the shared graph after dropping owners");
 }
 
+template<size_t N>
+void MakeRetryRing(CNeoVM& vm, BoundaryValue (&ring)[N])
+{
+    for (auto& item : ring) item = List(vm);
+    for (size_t i = 0; i < N; ++i)
+        Check(ring[i]._lst->InsertLast(&ring[(i + 1) % N]), "link shared ring for allocation retry");
+}
+
 void FrameRetryBatches()
 {
     CNeoVM vm;
     // 내장 배열 16칸에 루트 하나와 공통 순환 7개를 두 번씩 기록할 수 있다.
     BoundaryValue ring[7];
-    for (auto& value : ring) value = List(vm);
-    for (int i = 0; i < 7; ++i) Check(ring[i]._lst->InsertLast(&ring[(i + 1) % 7]), "link small ring");
+    MakeRetryRing(vm, ring);
     BoundaryValue roots[32];
     for (auto& root : roots) {
         root = List(vm);
@@ -1344,6 +1351,107 @@ void FrameRetryBatches()
     for (auto& value : ring) vm.Var_Release(&value);
     vm.CollectCycles(true);
     Check(!vm.GetObjectStats().lists.Outstanding(), "release small ring");
+}
+
+// 한 프레임에 같은 후보가 16개씩 다시 들어오면, 실패한 묶음을 뒤에 붙일 때
+// 앞의 31개는 매번 17, 8, 4, 2개짜리 실패 묶음에만 들어간다.
+void FrameRetryOrder()
+{
+    CNeoVM vm;
+    BoundaryValue ring[7], roots[46];
+    MakeRetryRing(vm, ring);
+    for (auto& root : roots) {
+        root = List(vm);
+        Check(root._lst->InsertLast(&ring[0]), "share ring on retry");
+    }
+    auto repeat = [&]() {
+        for (int i = 30; i < 46; ++i) {
+            BoundaryValue alias;
+            vm.Move(&alias, &roots[i]);
+            vm.Var_Release(&alias);
+        }
+        vm.CollectForFrame(0);
+    };
+    auto dead = List(vm);
+    Check(dead._lst->InsertLast(&dead), "self cycle before recurring candidates");
+    rejectFrom = 1;
+    for (int i = 0; i < 16; ++i) repeat();
+    const auto before = vm.GetCollectionStats();
+    vm.Var_Release(&dead);
+    for (int i = 0; i < 30; ++i) vm.QueueContainerForCycleCheck(roots[i]);
+    repeat();
+    const auto first = vm.GetCollectionStats();
+    Check(first.restarts > before.restarts && first.unreachable == before.unreachable + 1 &&
+        first.pendingCandidates == 31 && vm.GetObjectStats().lists.Outstanding() == 53,
+        "retry the oldest cycle before recurring live candidates");
+    for (int i = 0; i < 16; ++i) repeat();
+    rejectFrom = 0;
+    Check(!vm.GetCollectionStats().HasPendingWork() && !vm.GetCollectionStats().scratchBytes,
+        "drain the original backlog without allocating");
+    for (auto& root : roots) vm.Var_Release(&root);
+    for (auto& item : ring) vm.Var_Release(&item);
+    vm.CollectCycles(true);
+    Check(!vm.GetObjectStats().lists.Outstanding(), "release recurring candidates and their shared ring");
+}
+
+// 하나로 줄여도 분류할 수 없는 루트는 뒤로 보내 다음 호출에서 작은 순환을 먼저 회수한다.
+void IndivisibleRetryOrder()
+{
+    CNeoVM vm;
+    BoundaryValue ring[9];
+    MakeRetryRing(vm, ring);
+    vm.QueueContainerForCycleCheck(ring[0]);
+    auto dead = List(vm);
+    Check(dead._lst->InsertLast(&dead), "small cycle behind large ring");
+    vm.Var_Release(&dead);
+    rejectFrom = 1;
+    for (unsigned i = 0; i < 2; ++i) {
+        bool failed = false;
+        try { vm.CollectCycles(true); } catch (const std::bad_alloc&) { failed = true; }
+        const auto stats = vm.GetCollectionStats();
+        Check(failed && !stats.inProgress && stats.pendingCandidates == 2u - i &&
+            stats.unreachable == i, "an indivisible root yields to the next candidate");
+    }
+    rejectFrom = 0;
+    for (auto& item : ring) vm.Var_Release(&item);
+    vm.CollectCycles(true);
+    Check(!vm.GetObjectStats().lists.Outstanding() && !vm.GetCollectionStats().HasPendingWork(),
+        "reclaim the large ring when memory returns");
+}
+
+// 맵, 목록, 맵을 꺼낸 뒤 중단한다. 마지막 맵이 중단 중에 다시 등록되어도
+// 재시도는 첫 맵부터 시작하고, 다시 등록된 맵은 큐에 한 번만 남아야 한다.
+void ResumedRetryOrder()
+{
+    CNeoVM vm;
+    BoundaryValue maps[2], key(NS_INT(1));
+    for (auto& value : maps) {
+        value = BoundaryValue(VAR_MAP);
+        value._tbl = vm.TableAlloc(4, MapLayout(VAR_INT, VAR_MAP));
+        ++value._tbl->_refCount;
+        Check(value._tbl->Insert(&key, &value), "link retry map");
+    }
+    vm.Var_Release(&maps[0]);
+    vm.QueueContainerForCycleCheck(maps[1]);
+    BoundaryValue ring[9];
+    MakeRetryRing(vm, ring);
+    vm.QueueContainerForCycleCheck(ring[0]);
+    CollectionTestAccess::Step(vm, 3);
+    Check(vm.GetCollectionStats().inProgress && !vm.GetCollectionStats().pendingCandidates,
+        "pause after selecting mixed candidates");
+    vm.QueueContainerForCycleCheck(maps[1], CNeoVM::ReleaseSource::WorkerSlot);
+    rejectFrom = 1;
+    bool failed = false;
+    try { vm.CollectCycles(true); } catch (const std::bad_alloc&) { failed = true; }
+    rejectFrom = 0;
+    const auto stats = vm.GetCollectionStats();
+    Check(failed && stats.unreachable == 1 && stats.pendingCandidates == 2 && !stats.inProgress &&
+        vm.GetObjectStats().maps.Outstanding() == 1, "restore the original queue turn without duplicating a live map");
+    vm.Var_Release(&maps[1]);
+    for (auto& item : ring) vm.Var_Release(&item);
+    vm.CollectCycles(true);
+    Check(!vm.GetObjectStats().maps.Outstanding() && !vm.GetObjectStats().lists.Outstanding() &&
+        !vm.GetCollectionStats().HasPendingWork(), "release mixed retry graph");
 }
 
 void FailedContinuation()
@@ -3444,6 +3552,9 @@ int main()
     SharedCycleRecovery(true);
     SharedCycleRecovery(false);
     FrameRetryBatches();
+    FrameRetryOrder();
+    IndivisibleRetryOrder();
+    ResumedRetryOrder();
     FailedContinuation();
     ReadDuringPass();
     MoveDuringPass();

@@ -20,6 +20,11 @@ tries the normal group size again. A forced collection can do this within
 the same call, reducing repeated visits to live objects after memory
 becomes available.
 
+When a batch must shrink, the collector retries its oldest candidates first.
+This prevents recurring candidates from indefinitely delaying small cycles
+during frame collection. A root that still needs more memory on its own
+moves to the back of its queue.
+
 If a single graph still needs more space, C++ collection calls can throw
 `std::bad_alloc`. Release host memory before retrying. No script or API
 changes are required.

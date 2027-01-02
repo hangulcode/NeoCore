@@ -70,6 +70,10 @@ can need two entries during classification. Larger scans reuse a heap buffer.
 If the buffer cannot grow, the collector restores the uncommitted scan,
 including any candidate it just removed from the queue. It retries with at
 most half as many roots and at most half the current entry capacity.
+When splitting a batch, the collector puts the selected roots back at the
+front of their queues in their original order. The smaller scan starts with
+the oldest candidates, even when the same live objects reenter the queue
+every frame.
 
 Ordinary calls can process several smaller batches within the existing root
 and work limits. Failed attempts still consume work. After 16 successfully
@@ -86,7 +90,8 @@ the batch size again. Returning empty pool pages requires no extra allocation.
 One root can reach a graph larger than the available buffer. If the collector
 still cannot classify it, `CollectGarbage()`, `CollectGarbage(true)` and
 `CollectGarbageForFrame()` can throw `std::bad_alloc` in C++. The unfinished
-graph stays queued and previously completed batches stay collected. Release
+root moves to the back of its queue so other candidates can make progress
+on the next call. Previously completed batches stay collected. Release
 host memory before trying again. A host with a reserve can use this pattern
 at a scene boundary (include `<new>`).
 
