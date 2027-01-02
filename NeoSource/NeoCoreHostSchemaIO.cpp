@@ -20,6 +20,14 @@ using Doc = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
 using MutDoc = std::unique_ptr<yyjson_mut_doc, decltype(&yyjson_mut_doc_free)>;
 void Require(bool condition, const std::string& error)
 { if (!condition) throw std::runtime_error(error); }
+void Require(bool condition, const char* error)
+{ if (!condition) throw std::runtime_error(error); }
+bool ExportError(std::string& error, const char* message)
+{
+    try { error = message; }
+    catch (const std::bad_alloc&) { error.clear(); }
+    return false;
+}
 PredefinedSymbols ValidateSymbols(const HostSchemaDocument& document)
 {
     std::string error;
@@ -73,39 +81,51 @@ void Put(yyjson_mut_doc* doc, yyjson_mut_val* object, const char* name, std::uin
 { Require(yyjson_mut_obj_add_uint(doc, object, name, value), "cannot write host schema integer"); }
 void Put(yyjson_mut_doc* doc, yyjson_mut_val* object, const char* name, bool value)
 { Require(yyjson_mut_obj_add_bool(doc, object, name, value), "cannot write host schema bool"); }
+yyjson_mut_val* AddArray(yyjson_mut_doc* doc, yyjson_mut_val* object, const char* name)
+{
+    auto* array = yyjson_mut_obj_add_arr(doc, object, name);
+    Require(array != nullptr, "cannot add host schema array");
+    return array;
+}
+yyjson_mut_val* AppendObject(yyjson_mut_doc* doc, yyjson_mut_val* array)
+{
+    auto* object = yyjson_mut_arr_add_obj(doc, array);
+    Require(object != nullptr, "cannot append host schema object");
+    return object;
+}
+void Append(yyjson_mut_doc* doc, yyjson_mut_val* array, std::uint32_t value)
+{ Require(yyjson_mut_arr_add_uint(doc, array, value), "cannot append host schema integer"); }
+void Append(yyjson_mut_doc* doc, yyjson_mut_val* array, const std::string& value)
+{ Require(yyjson_mut_arr_add_strncpy(doc, array, value.data(), value.size()), "cannot append host schema string"); }
 void WriteTypes(yyjson_mut_doc* doc, yyjson_mut_val* array, const TypeRegistry& types)
 {
     const std::size_t count = TypeCount(types);
     for (TypeId id = 0; id < count; ++id)
     {
         const TypeDesc& type = types.Get(id);
-        yyjson_mut_val* item = yyjson_mut_obj(doc);
+        auto* item = AppendObject(doc, array);
         const unsigned kind = static_cast<unsigned>(type.kind);
         Require(kind < sizeof(KindNames)/sizeof(KindNames[0]), "unsupported host schema type kind");
         Put(doc,item,"kind",std::string(KindNames[kind]));
         Put(doc,item,"name",type.name); Put(doc,item,"element",type.element); Put(doc,item,"key",type.key);
         Put(doc,item,"value",type.value); Put(doc,item,"returnType",type.returnType); Put(doc,item,"defined",type.fieldsDefined);
-        yyjson_mut_val* parameters = yyjson_mut_arr(doc);
-        yyjson_mut_obj_add_val(doc,item,"parameters",parameters);
-        for (TypeId parameter : type.parameters) yyjson_mut_arr_add_uint(doc,parameters,parameter);
-        yyjson_mut_val* fields = yyjson_mut_arr(doc);
-        yyjson_mut_obj_add_val(doc,item,"fields",fields);
+        auto* parameters = AddArray(doc, item, "parameters");
+        for (TypeId parameter : type.parameters) Append(doc,parameters,parameter);
+        auto* fields = AddArray(doc, item, "fields");
         for (const StructField& field : type.fields)
         {
-            yyjson_mut_val* f = yyjson_mut_obj(doc);
+            auto* f = AppendObject(doc, fields);
             Put(doc,f,"name",field.name); Put(doc,f,"type",field.type); Put(doc,f,"hasDefault",field.hasDefault);
             if (field.hasDefault)
             {
-                yyjson_mut_obj_add_sint(doc,f,"integer",field.defaultInteger);
+                Require(yyjson_mut_obj_add_sint(doc,f,"integer",field.defaultInteger), "cannot write host schema integer");
                 std::uint64_t number; std::memcpy(&number,&field.defaultNumber,sizeof(number));
                 Put(doc,f,"numberBits",Bits(number)); Put(doc,f,"text",field.defaultText);
-                yyjson_mut_val* vector = yyjson_mut_arr(doc); yyjson_mut_obj_add_val(doc,f,"vectorBits",vector);
+                auto* vector = AddArray(doc, f, "vectorBits");
                 for (float component : field.defaultVector)
-                { std::uint32_t bits; std::memcpy(&bits,&component,sizeof(bits)); yyjson_mut_arr_add_uint(doc,vector,bits); }
+                { std::uint32_t bits; std::memcpy(&bits,&component,sizeof(bits)); Append(doc,vector,bits); }
             }
-            yyjson_mut_arr_append(fields,f);
         }
-        yyjson_mut_arr_append(array,item);
     }
 }
 void ReadTypes(yyjson_val* array, HostSchema& schema, const PredefinedSymbols& symbols, std::uint32_t version)
@@ -273,7 +293,9 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
         Require(schema.CheckStructDefinitions(error) && schema.Validate(error),error);
         ValidateSymbols(*this);
         MutDoc doc(yyjson_mut_doc_new(nullptr),&yyjson_mut_doc_free); Require(bool(doc),"cannot allocate host schema document");
-        yyjson_mut_val* root = yyjson_mut_obj(doc.get()); yyjson_mut_doc_set_root(doc.get(),root);
+        yyjson_mut_val* root = yyjson_mut_obj(doc.get());
+        Require(root != nullptr, "cannot allocate host schema root");
+        yyjson_mut_doc_set_root(doc.get(),root);
         bool typedEnums = false;
         for (const auto& named : schema.Types().NamedTypes())
             if (schema.Types().Get(named.second).kind == TypeKind::Enum) typedEnums = true;
@@ -283,13 +305,14 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
         for (const auto& named : schema.Types().NamedTypes())
             if (schema.Types().NativeBase(named.second) != InvalidType) inheritance = true;
         Put(doc.get(),root,"format",std::string("NeoCore.HostSchema")); Put(doc.get(),root,"version",std::uint32_t(inheritance ? 5 : typedEnums ? 4 : !enums.empty() ? 3 : defaults ? 2 : 1));
-        yyjson_mut_val* types = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"types",types); WriteTypes(doc.get(),types,schema.Types());
-        yyjson_mut_val* members = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"members",members);
+        auto* types = AddArray(doc.get(), root, "types");
+        WriteTypes(doc.get(), types, schema.Types());
+        auto* members = AddArray(doc.get(), root, "members");
         for (const HostBinding& binding : schema.Bindings())
         {
             const HostProperty* property = schema.FindProperty(binding.ownerType,binding.name);
             if(property && binding.id != (property->getter ? property->getter : property->setter)) continue;
-            yyjson_mut_val* member = yyjson_mut_obj(doc.get());
+            auto* member = AppendObject(doc.get(), members);
             Put(doc.get(),member,"owner",binding.ownerType); Put(doc.get(),member,"name",binding.name);
             if(property)
             {
@@ -300,60 +323,59 @@ bool HostSchemaDocument::ToJson(std::string& json, std::string& error) const
             {
                 Put(doc.get(),member,"kind",std::string(binding.eventName.empty()?"method":"event"));
                 Put(doc.get(),member,"returnType",binding.returnType); Put(doc.get(),member,"event",binding.eventName);
-                yyjson_mut_val* args=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),member,"parameters",args);
-                for(TypeId type:binding.parameters) yyjson_mut_arr_add_uint(doc.get(),args,type);
+                auto* args = AddArray(doc.get(), member, "parameters");
+                for(TypeId type:binding.parameters) Append(doc.get(),args,type);
                 if(!binding.parameterNames.empty())
                 {
-                    yyjson_mut_val* names=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),member,"parameterNames",names);
-                    for(const std::string& parameterName:binding.parameterNames) yyjson_mut_arr_add_strncpy(doc.get(),names,parameterName.data(),parameterName.size());
+                    auto* names = AddArray(doc.get(), member, "parameterNames");
+                    for(const std::string& parameterName:binding.parameterNames) Append(doc.get(), names, parameterName);
                 }
                 if(!binding.parameterDefaults.empty())
                 {
-                    yyjson_mut_val* values=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),member,"parameterDefaults",values);
-                    for(const std::string& value:binding.parameterDefaults) yyjson_mut_arr_add_strncpy(doc.get(),values,value.data(),value.size());
+                    auto* values = AddArray(doc.get(), member, "parameterDefaults");
+                    for(const std::string& value:binding.parameterDefaults) Append(doc.get(), values, value);
                 }
                 if(!binding.parameterEnums.empty())
                 {
-                    auto* names = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),member,"parameterEnums",names);
-                    for(const auto& name : binding.parameterEnums) yyjson_mut_arr_add_strncpy(doc.get(),names,name.data(),name.size());
+                    auto* names = AddArray(doc.get(), member, "parameterEnums");
+                    for(const auto& name : binding.parameterEnums) Append(doc.get(), names, name);
                 }
                 if(!binding.parameterModes.empty())
                 {
                     // 0 = in, 1 = out
-                    yyjson_mut_val* modes=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),member,"parameterModes",modes);
-                    for(ApiParameterMode mode:binding.parameterModes) yyjson_mut_arr_add_uint(doc.get(),modes,mode==ApiParameterMode::Out?1u:0u);
+                    auto* modes = AddArray(doc.get(), member, "parameterModes");
+                    for(ApiParameterMode mode:binding.parameterModes) Append(doc.get(),modes,mode==ApiParameterMode::Out?1u:0u);
                 }
             }
-            yyjson_mut_arr_append(members,member);
         }
-        yyjson_mut_val* globals=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"globals",globals);
+        auto* globals = AddArray(doc.get(), root, "globals");
         for(const HostGlobal& global:schema.Globals())
-        { yyjson_mut_val* item=yyjson_mut_obj(doc.get()); Put(doc.get(),item,"name",global.name); Put(doc.get(),item,"type",global.type); yyjson_mut_arr_append(globals,item); }
-        yyjson_mut_val* values=yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),root,"defines",values);
+        { auto* item = AppendObject(doc.get(), globals); Put(doc.get(),item,"name",global.name); Put(doc.get(),item,"type",global.type); }
+        auto* values = AddArray(doc.get(), root, "defines");
         for(const CompileDefine& define:defines)
-        { yyjson_mut_val* item=yyjson_mut_obj(doc.get()); Put(doc.get(),item,"name",define.name); Put(doc.get(),item,"kind",static_cast<std::uint32_t>(define.kind)); Put(doc.get(),item,"text",define.text); yyjson_mut_arr_append(values,item); }
+        { auto* item = AppendObject(doc.get(), values); Put(doc.get(),item,"name",define.name); Put(doc.get(),item,"kind",static_cast<std::uint32_t>(define.kind)); Put(doc.get(),item,"text",define.text); }
         if (!enums.empty())
         {
-            auto* enumTypes = yyjson_mut_arr(doc.get());
-            yyjson_mut_obj_add_val(doc.get(),root,"enums",enumTypes);
+            auto* enumTypes = AddArray(doc.get(), root, "enums");
             for (const auto& type : enums)
             {
-                auto* item = yyjson_mut_obj(doc.get()); Put(doc.get(),item,"name",type.name);
-                auto* entries = yyjson_mut_arr(doc.get()); yyjson_mut_obj_add_val(doc.get(),item,"members",entries);
+                auto* item = AppendObject(doc.get(), enumTypes); Put(doc.get(),item,"name",type.name);
+                auto* entries = AddArray(doc.get(), item, "members");
                 for (const auto& member : type.members)
                 {
-                    auto* entry = yyjson_mut_obj(doc.get()); Put(doc.get(),entry,"name",member.name);
-                    yyjson_mut_obj_add_sint(doc.get(),entry,"value",member.value);
-                    yyjson_mut_arr_append(entries,entry);
+                    auto* entry = AppendObject(doc.get(), entries); Put(doc.get(),entry,"name",member.name);
+                    Require(yyjson_mut_obj_add_sint(doc.get(),entry,"value",member.value), "cannot write host schema integer");
                 }
-                yyjson_mut_arr_append(enumTypes,item);
             }
         }
-        std::size_t length=0; char* text=yyjson_mut_write(doc.get(),YYJSON_WRITE_PRETTY,&length);
-        Require(text!=nullptr,"cannot encode host schema JSON");
-        std::unique_ptr<char,decltype(&std::free)> output(text,&std::free); json.assign(text,length); return true;
+        std::size_t length = 0;
+        std::unique_ptr<char, decltype(&std::free)> output(
+            yyjson_mut_write(doc.get(), YYJSON_WRITE_PRETTY, &length), &std::free);
+        Require(output != nullptr, "cannot encode host schema JSON");
+        json.assign(output.get(), length);
+        return true;
     }
-    catch(const std::exception& failure) { error=failure.what(); return false; }
+    catch (const std::exception& failure) { return ExportError(error, failure.what()); }
 }
 
 bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& output, std::string& error, PredefinedSymbols* symbols)
@@ -467,7 +489,14 @@ bool HostSchemaDocument::FromJson(const std::string& json, HostSchemaDocument& o
     catch(const std::exception& failure) { error=failure.what(); return false; }
 }
 bool HostSchemaDocument::SaveFile(const std::string& path, std::string& error) const
-{ std::string json; return ToJson(json,error) && TextFile::Write(path,json,error); }
+{
+    try
+    {
+        std::string json;
+        return ToJson(json, error) && TextFile::Write(path, json, error);
+    }
+    catch (const std::bad_alloc& failure) { return ExportError(error, failure.what()); }
+}
 bool HostSchemaDocument::LoadFile(const std::string& path, HostSchemaDocument& output, std::string& error, PredefinedSymbols* symbols)
 {
     std::string json;

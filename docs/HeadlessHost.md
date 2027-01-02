@@ -26,7 +26,10 @@ if (!document.SaveFile("host.json", error)) {
 ```
 
 `HostSchemaDocument::ToJson` and `FromJson` operate on strings. `SaveFile` and
-`LoadFile` use UTF-8 paths. Failed reads leave the output document unchanged.
+`LoadFile` use UTF-8 paths. If memory runs out while building or encoding
+the schema, `ToJson` and `SaveFile` return `false`. The previous JSON string
+or file stays intact because the writer opens the file only after encoding
+the complete schema. Failed reads leave the output document unchanged.
 
 Finish every struct declaration before exporting, even if no member uses
 the type. `HostSchema::Validate` permits forward declarations during

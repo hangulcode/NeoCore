@@ -196,12 +196,17 @@ if(NEOCORE_BUILD_TESTS)
     find_package(Threads REQUIRED)
 
     add_executable(neocore_types Tests/neocore_types.cpp)
-    foreach(library_test editor math builtin_contracts vendor_link global_runtime json_script jobs constants large_operands default_arguments conditionals unused error_locations host_schema_io diagnostics time nesting_limits)
+    foreach(library_test editor math builtin_contracts vendor_link global_runtime json_script jobs constants large_operands default_arguments conditionals unused error_locations host_schema_io host_schema_oom diagnostics time nesting_limits)
         add_executable(neocore_${library_test} Tests/neocore_${library_test}.cpp)
         target_link_libraries(neocore_${library_test} PRIVATE NeoCore::Runtime)
         add_test(NAME neocore_${library_test} COMMAND neocore_${library_test})
         set_tests_properties(neocore_${library_test} PROPERTIES TIMEOUT 60)
     endforeach()
+    # Only this test supplies a fault-injecting allocator to the bundled JSON implementation.
+    target_sources(neocore_host_schema_oom PRIVATE NeoSource/NeoJsonVendor.cpp)
+    target_compile_definitions(neocore_host_schema_oom PRIVATE
+        neocore_yyjson_mut_doc_new=SchemaTestNewDocument
+        neocore_yyjson_mut_write_opts=SchemaTestWriteDocument)
     target_link_libraries(neocore_global_runtime PRIVATE Threads::Threads)
     # 전역 객체의 최초 사용 순서마다 프로세스를 분리한다. 종료 중 교착도 테스트 실패로 판정한다.
     foreach(stage compile_main runtime_main pool_ctor pool_main)

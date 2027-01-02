@@ -1,5 +1,11 @@
 # Runtime changes
 
+## Host schema export
+
+If memory runs out while encoding a host schema, `HostSchemaDocument::SaveFile`
+reports failure and preserves the existing file. Previously an export could
+report success with missing method parameters or parameter names.
+
 ## Vector array transfers
 
 C++ hosts can copy `array<Vector2>` and `array<Vector4>` slices using their

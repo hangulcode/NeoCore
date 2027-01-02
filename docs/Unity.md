@@ -187,8 +187,9 @@ Export again when registrations or compile defines change. If the file path
 stays the same, run **NeoCore: Restart Language Server** and start a new
 debug session. Export is explicit and does no work during normal execution.
 The directory must exist. The writer validates the schema before opening
-the file and replaces the file on success. Invalid registrations and file
-errors raise `InvalidOperationException`.
+the file. If the native writer runs out of memory while encoding the schema,
+`ExportSchema` raises `InvalidOperationException` and the existing file stays
+intact. Invalid registrations and file errors also raise `InvalidOperationException`.
 
 For each `var type = options.Struct("Half")` declaration, call
 `options.DefineFields(type, ...)` before exporting. For an empty struct,
