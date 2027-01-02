@@ -258,6 +258,13 @@ type is created, even if no script uses it. In the C API, `NcTypeCollection`
 returns zero and `NcOptionsError` supplies the compiler diagnostic.
 
 Register native object types, properties, methods and globals before compilation.
+If you call `CompileOptions.Object`, also call `SetResolver` before compiling a
+script, creating an image or loading one. This applies even to a type with
+no members or globals. C hosts pair `NcSchemaObject` with `NcOptionsSetResolver`.
+Omitting the resolver fails program creation with
+`host bindings require an object resolver`. Exporting the schema alone does
+not require a resolver.
+
 `CompileOptions` also supplies module loading and an optional HTTP transport.
 The VM checks [request headers](API.md#http-and-asynchronous-requests) at
 `add_header`. The supplied `HttpClientTransport` repeats these checks before

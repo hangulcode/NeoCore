@@ -293,6 +293,30 @@ Options Schema(Host& host)
     Check(NcSchemaGlobal(options.get(), "Host", 4, object, 7) != 0, "schema global"); return options;
 }
 
+void ObjectTypeOnly(bool debug)
+{
+    Host host;
+    Options options(NcOptionsCreate(), &NcOptionsDestroy);
+    Check(NcSchemaObject(options.get(), "Actor", 5) != 0, "register just an object type");
+    const char* source = "export int Probe(Actor a){return (a is Actor && (a as Actor)==a) ? 1 : 0;}";
+    NcResult* raw = nullptr;
+    Program rejected(NcCompileWithOptions(source, Length(source), "actor.nc", 8, debug, options.get(), &raw),
+        &NcProgramDestroy);
+    Result result(raw, &NcResultDestroy);
+    Status(result.get(), NC_FAILED, "reject object type without resolver");
+    Check(!rejected && Error(result.get()) == "host bindings require an object resolver",
+        "C API reports the missing resolver before execution");
+
+    Check(NcOptionsSetResolver(options.get(), Resolve, &host, nullptr) != 0, "set object type resolver");
+    Program program = Compile(source, debug, options.get());
+    Instance instance = Create(program.get());
+    Arguments args(NcArgumentsCreate(), &NcArgumentsDestroy);
+    Check(NcArgumentsObject(args.get(), "Actor", 5, 7) != 0, "pass live actor");
+    Int(Call(instance.get(), "Probe", args.get()), 1, "C API resolves is and as");
+    host.valid = false;
+    Int(Call(instance.get(), "Probe", args.get()), 0, "C API rejects stale actor");
+}
+
 void BindingsAndImages(bool debug)
 {
     Host host; Options options = Schema(host);
@@ -873,7 +897,7 @@ void OwnershipPreflight()
 
 int main()
 {
-    try { PrintMessages(); CollectionTypes(); for (bool debug : { false, true }) { Collections(debug); BindingsAndImages(debug); OutParameters(debug); LimitedReentry(debug); RefusedReentry(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
+    try { PrintMessages(); CollectionTypes(); for (bool debug : { false, true }) { Collections(debug); ObjectTypeOnly(debug); BindingsAndImages(debug); OutParameters(debug); LimitedReentry(debug); RefusedReentry(debug); Events(debug); ModulesAndHttp(debug); JsonAndValueCopies(debug); ScriptJsonAndHostReturn(debug); HostStructObjects(debug); } HttpCancellation(); BulkArrays(); OwnershipPreflight(); }
     catch (const std::exception& error) { std::fprintf(stderr, "NeoCore Unity integration: %s\n", error.what()); return 1; }
     std::printf("NeoCore Unity integration: %d checks passed\n", checks); return 0;
 }

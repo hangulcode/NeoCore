@@ -30,6 +30,10 @@ replacing a loaded plugin.
 
 ## Host binding example
 
+When you register a type with `options.Object`, supply `options.SetResolver`
+before compilation or image loading, even if scripts only pass IDs. The
+resolver checks whether the ID is live and matches the requested type.
+
 ```csharp
 using (var options = new NeoCore.Unity.CompileOptions())
 {

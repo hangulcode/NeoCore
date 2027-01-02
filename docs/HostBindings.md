@@ -15,6 +15,16 @@ property types with separate read/write permissions. `HostBindings` adds callabl
 C++ adapters, an object resolver, resolver user data, and initial global IDs.
 The schema contains no live object pointers or executable function addresses.
 
+If the schema declares any native object type, pass a resolver to
+`HostBindings` even if you only store or forward IDs. NeoCore registers
+`is` and `as` for each object type, including types without members or globals.
+`HostBindings::Validate` and `Runtime::Create` report
+`host bindings require an object resolver` if it is missing. The same check
+runs before the standalone `Program::Compile`, `CompileImage` and `LoadImage`
+helpers create a program. Schemas containing only value types such as structs
+and enums need no resolver. You can also prepare or export a schema for
+tooling without creating any runtime bindings.
+
 During registration the schema indexes each object's declared methods, events
 and properties by name. Global names have a separate index. `Prepare` reuses
 these tables for root types and merges inherited entries for derived types.

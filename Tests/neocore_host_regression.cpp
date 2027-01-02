@@ -956,6 +956,60 @@ void CheckLargeHost()
     Check(result.ok() && result.value.asInt() == 110000, "large host keeps registration order");
 }
 
+void CheckObjectTypeOnly(bool debug)
+{
+    using namespace NeoCore;
+    HostSchema schema;
+    const TypeId actor = schema.AddObject("Actor");
+    const TypeId mover = schema.AddObject("Mover", actor);
+    std::string diagnostic;
+    Check(schema.Prepare(diagnostic), "prepare object types without members or globals");
+
+    const char* expected = "host bindings require an object resolver";
+    HostBindings missing(schema, nullptr);
+    Error error;
+    Check(!missing.Validate(diagnostic) && diagnostic == expected, "object types alone require a resolver");
+    Check(!Runtime::Create(missing, error) && error.message == expected, "reject missing resolver at runtime creation");
+    Check(!Program::Compile("export int Probe(){return 1;}", missing, error, "unused.nc", debug) &&
+        error.message == expected, "reject even unused object types before compilation");
+
+    struct State { const TypeRegistry& types; TypeId actor, mover; int calls; };
+    State state = {schema.Types(), actor, mover, 0};
+    HostBindings bindings(schema, [](void* data, TypeId requested, ObjectHandle id) -> void* {
+        State& s = *static_cast<State*>(data);
+        ++s.calls;
+        const TypeId actual = id.value == 5 ? s.mover : id.value == 6 ? s.actor : InvalidType;
+        return s.types.IsNativeSubtype(actual, requested) ? &s : nullptr;
+    }, &state);
+    const char* source =
+        "export bool IsMover(Actor a){return a is Mover;}\n"
+        "export Mover Cast(Actor a){return a as Mover;}";
+    auto program = Program::Compile(source, bindings, error, "casts.nc", debug);
+    Check(bool(program), "compile object casts without members: " + error.message);
+    std::vector<std::uint8_t> image;
+    Check(!Program::CompileImage(source, missing, image, error, "casts.nc", debug) && error.message == expected,
+        "image compilation requires a resolver");
+    Check(Program::CompileImage(source, bindings, image, error, "casts.nc", debug), "compile object cast image");
+    Check(!Program::LoadImage(image, missing, error) && error.message == expected, "image load requires a resolver");
+    auto loaded = Program::LoadImage(image, bindings, error);
+    Check(bool(loaded), "load object cast image: " + error.message);
+    for (auto* current : {program.get(), loaded.get()})
+    {
+        if (!current) continue;
+        state.calls = 0;
+        for (int id : {5, 6, 99, 0})
+        {
+            const Scalar a = id ? Scalar::Object("Actor", id) : Scalar::Null();
+            const auto test = current->Call("IsMover", {a});
+            const auto cast = current->Call("Cast", {a});
+            Check(test.ok() && test.value.asBool() == (id == 5), "is checks the live object type");
+            Check(cast.ok() && (id == 5 ? cast.value.asObject() == 5 : cast.value.kind() == Scalar::Kind::Null),
+                "as preserves a matching ID and rejects incompatible, stale and null handles");
+        }
+        Check(state.calls == 6, "is and as resolve each non-null handle once");
+    }
+}
+
 void CheckInheritance(bool debug)
 {
     using namespace NeoCore;
@@ -1094,6 +1148,7 @@ int main()
         CheckErrorLocations(debug);
         CheckSchemaStructures(debug);
         CheckStructPropertyWrites(debug);
+        CheckObjectTypeOnly(debug);
         CheckInheritance(debug);
         CheckRejectedSource(debug);
     }

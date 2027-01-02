@@ -1,5 +1,13 @@
 # Runtime changes
 
+## Object resolver required for native types
+
+Hosts that register even one native object type now need an
+[object resolver](Runtime.md#native-object-types) before runtime creation,
+compilation or image loading. This includes hosts that only pass object IDs.
+The check prevents a later `is` or `as` expression from calling a missing
+resolver. Schema export and hosts with only value types are unaffected.
+
 ## Entry file names during module loading
 
 C++ hosts can grow the file cache in `CompileOptions::moduleLoader` even when

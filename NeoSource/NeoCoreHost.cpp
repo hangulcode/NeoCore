@@ -49,10 +49,16 @@ bool HostBindings::BindGlobal(const std::string& name, ObjectHandle object)
 bool HostBindings::Validate(std::string& error) const
 {
     if (!schema_.Validate(error)) return false;
-    if ((!schema_.Bindings().empty() || !schema_.Globals().empty()) && !resolver_)
+    if (!resolver_)
     {
-        error = "host bindings require an object resolver";
-        return false;
+        // 멤버나 전역이 없어도 Link는 모든 호스트 객체 타입에 is와 as를 등록한다.
+        const TypeRegistry& types = schema_.Types();
+        for (const auto& named : types.NamedTypes())
+        {
+            if (types.Get(named.second).kind != TypeKind::Native) continue;
+            error = "host bindings require an object resolver";
+            return false;
+        }
     }
     for (std::size_t i = 0; i < functions_.size(); ++i)
         if (!functions_[i])
