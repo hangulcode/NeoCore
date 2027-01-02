@@ -72,10 +72,16 @@ including any candidate it just removed from the queue. It retries with at
 most half as many roots and at most half the current entry capacity.
 
 Ordinary calls can process several smaller batches within the existing root
-and work limits. Failed attempts still consume work. The collector tries the
-usual batch size again after 16 uninterrupted graph updates or when the queue
-drains. Forced calls keep draining smaller batches in the same call.
-Returning empty pool pages requires no extra allocation.
+and work limits. Failed attempts still consume work. After 16 successfully
+classified batches, the collector tries the normal batch size again. Draining
+the queue also clears the limit. Several batches can count in one frame.
+A batch that spans frames counts once, when classification finishes. Failed
+attempts and separate single-root coroutine or async scans do not count.
+
+Forced and emergency collection can resume normal batches within the same
+call. This avoids repeatedly visiting a shared live graph after memory
+becomes available. If the buffer still cannot grow, the collector reduces
+the batch size again. Returning empty pool pages requires no extra allocation.
 
 One root can reach a graph larger than the available buffer. If the collector
 still cannot classify it, `CollectGarbage()`, `CollectGarbage(true)` and
@@ -730,8 +736,10 @@ two quantities independently of deferred release and page trimming.
 - **Traversal work.** Start at 1,024 units. Each root selection, object visit,
   seed check, list element, potential record edge, capture or hash bucket
   costs one unit. Save the phase, object and slot across calls. After doing
-  graph work, double the allowance if a pass remains unfinished, restarts
-  during the call or uses the entire allowance with roots still waiting.
+  graph work, double the allowance if an unrestricted pass remains unfinished
+  or restarts during the call. Retrying smaller batches after an allocation
+  failure does not by itself increase the allowance. Using the entire
+  allowance with roots still waiting also triggers an increase.
   Growth saturates at `SIZE_MAX - 1` because `SIZE_MAX` denotes forced work.
   Completing a pass preserves the learned allowance. When no roots or pass
   remain and at least 20% was unused, reduce it by 10% toward 1,024.

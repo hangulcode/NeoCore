@@ -15,8 +15,10 @@ scripts never use quaternions. The container version remains 7.
 The runtime can reclaim small independent cycles even when the traversal
 buffer cannot grow. It retries smaller groups, keeps a small buffer in each
 VM and returns empty pool pages without allocating more memory. Ordinary
-collection keeps its work budget. Forced collection drains all groups in one
-call when they fit individually.
+collection keeps its work budget. After 16 successful batches, the collector
+tries the normal group size again. A forced collection can do this within
+the same call, reducing repeated visits to live objects after memory
+becomes available.
 
 If a single graph still needs more space, C++ collection calls can throw
 `std::bad_alloc`. Release host memory before retrying. No script or API
@@ -37,6 +39,14 @@ When a host method calls a script that runs out of memory, the runtime releases 
 ## Cycle collection between frames
 
 Fixed a leak when a script creates a cycle after the collector has visited an object and then drops its last external reference between collection steps. The collector can now revisit that object on a later pass. The fix applies to interpreter and JIT runtimes. Existing scripts and hosts need no changes.
+
+## Debug compilation on JIT runtimes
+
+On a JIT runtime, `Runtime::Prepare` and `Runtime::Compile` reject
+`debug = true` before resolving imports or compiling source. Both return
+a null program and report `JIT does not support debugging`. The runtime
+can still run programs with debugging disabled. Use an interpreter
+runtime to debug scripts.
 
 ## JIT preparation timing
 

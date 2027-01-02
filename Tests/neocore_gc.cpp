@@ -49,6 +49,7 @@ struct CollectionTestAccess
     { return vm.ReleaseSlice(owner, cursor, work); }
     static int Step(CNeoVM& vm, size_t work) { return vm.CollectStep(false, work, nullptr); }
     static size_t GraphBudget(const CNeoVM& vm) { return vm._graphPolicy.budget; }
+    static unsigned RetryBatches(const CNeoVM& vm) { return vm._graphPolicy.retryBatches; }
     static bool ReleaseOpportunities()
     {
         // 매 프레임 1,000단위가 들어오지만 두 프레임에 한 번만 해제할 수 있다.
@@ -1266,6 +1267,83 @@ void PersistentCollectionPressure(const NeoCore::RuntimeOptions& options)
                 "restore ordinary batches after pressure subsides");
         }
     }
+}
+
+// 서로 다른 후보가 같은 생존 순환을 가리킨다. 작은 묶음마다 순환 전체를 다시 방문하게 된다.
+void SharedCycleRecovery(bool force)
+{
+    CNeoVM vm;
+    const int count = 128;
+    std::vector<BoundaryValue> live;
+    for (int i = 0; i < 2 * count; ++i) live.push_back(List(vm));
+    for (int i = 0; i < count; ++i) {
+        Check(live[i]._lst->InsertLast(&live[(i + 1) % count]), "link live ring");
+        Check(live[count + i]._lst->InsertLast(&live[0]), "point to shared ring");
+        vm.QueueContainerForCycleCheck(live[count + i]);
+    }
+    bool failed = false;
+    rejectFrom = 1;
+    try { vm.CollectCycles(true); } catch (const std::bad_alloc&) { failed = true; }
+    rejectFrom = 0;
+    const auto before = vm.GetCollectionStats();
+    Check(failed && before.pendingCandidates == count && !before.inProgress &&
+        CollectionTestAccess::RetryBatches(vm) == 16, "preserve candidates and retry limit after failed forced scan");
+
+    if (force) vm.CollectCycles(true);
+    else {
+        // 첫 묶음을 여러 번 중단한 뒤 나머지를 프레임 수집으로 처리한다.
+        CollectionTestAccess::Step(vm, 1);
+        CollectionTestAccess::Step(vm, 1);
+        Check(vm.GetCollectionStats().inProgress && CollectionTestAccess::RetryBatches(vm) == 16,
+            "paused scans do not count as completed batches");
+        vm.CollectForFrame(0);
+        Check(CollectionTestAccess::RetryBatches(vm) == 15, "count a resumed batch exactly once");
+        for (int i = 0; i < count && vm.GetCollectionStats().HasPendingWork(); ++i)
+            vm.CollectForFrame(0);
+    }
+    const auto after = vm.GetCollectionStats();
+    Check(!after.HasPendingWork() && after.unreachable == before.unreachable &&
+        vm.GetObjectStats().lists.Outstanding() == 2 * count, "keep the live shared graph");
+    // 16개 묶음 뒤 강제 회수는 한 번, 프레임 회수는 최소 16개 후보씩 모아 순환을 방문한다.
+    const int maxScans = 16 + (force ? 1 : count / 16);
+    Check(after.objects - before.objects <= static_cast<unsigned>(count * (1 + maxScans)),
+        force ? "bound forced visits after pressure" : "bound frame visits after pressure");
+    for (auto& value : live) vm.Var_Release(&value);
+    vm.CollectCycles(true);
+    Check(!vm.GetObjectStats().lists.Outstanding() && !vm.GetCollectionStats().HasPendingWork(),
+        "release the shared graph after dropping owners");
+}
+
+void FrameRetryBatches()
+{
+    CNeoVM vm;
+    // 내장 배열 16칸에 루트 하나와 공통 순환 7개를 두 번씩 기록할 수 있다.
+    BoundaryValue ring[7];
+    for (auto& value : ring) value = List(vm);
+    for (int i = 0; i < 7; ++i) Check(ring[i]._lst->InsertLast(&ring[(i + 1) % 7]), "link small ring");
+    BoundaryValue roots[32];
+    for (auto& root : roots) {
+        root = List(vm);
+        Check(root._lst->InsertLast(&ring[0]), "share small ring");
+        vm.QueueContainerForCycleCheck(root);
+    }
+    const auto budget = CollectionTestAccess::GraphBudget(vm);
+    rejectFrom = 1;
+    vm.CollectForFrame(0);
+    rejectFrom = 0;
+    const auto first = vm.GetCollectionStats();
+    Check(first.restarts && first.pendingCandidates == 16 && !first.inProgress && !first.scratchBytes,
+        "finish sixteen small batches in one frame within the original allowances");
+    Check(!CollectionTestAccess::RetryBatches(vm), "restore normal batches within one frame");
+    Check(CollectionTestAccess::GraphBudget(vm) == budget, "allocation retries alone do not grow the frame budget");
+    vm.CollectForFrame(0);
+    const auto second = vm.GetCollectionStats();
+    Check(!second.HasPendingWork() && second.objects - first.objects == 16 + 7,
+        "visit the shared ring only once in the next frame");
+    for (auto& root : roots) vm.Var_Release(&root);
+    for (auto& value : ring) vm.Var_Release(&value);
+    vm.CollectCycles(true);
+    Check(!vm.GetObjectStats().lists.Outstanding(), "release small ring");
 }
 
 void FailedContinuation()
@@ -3363,6 +3441,9 @@ int main()
     CoroutineTeardown();
     CloseWaitingAncestor();
     DeferredCoroutineFrames();
+    SharedCycleRecovery(true);
+    SharedCycleRecovery(false);
+    FrameRetryBatches();
     FailedContinuation();
     ReadDuringPass();
     MoveDuringPass();

@@ -1,6 +1,9 @@
 # NeoCore scripting
 
-Start with [language basics](Language.md), [running scripts](Runtime.md) and the [built-in reference](../API/NeoCore.md). Examples are UTF-8 `.nc` files. Run the commands from the installed tools directory.
+Start with [language basics](Language.md), [running scripts](Runtime.md) and the [built-in reference](../API/NeoCore.md).
+SDK packaging generates the language guide and built-in reference. Those two links work in the installed SDK. In the source repository, see `docs/ScriptAuthoring.md` and `docs/API.md`.
+
+Examples are UTF-8 `.nc` files. Run the commands from the installed tools directory.
 
 ```powershell
 .\Tools\neocore.exe --check .\Docs\NeoCore\Examples\lookup.nc
