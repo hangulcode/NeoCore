@@ -138,8 +138,9 @@ real change.
 1. Run the full protocol (five rounds) with the current tree, the previous readme
    commit's console (built in a worktree with the same options), NeoScript, Lua and C++.
 2. Replace the table in `ReadMe.md` under "Performance test results" with the first
-   NeoCore build's row values: integer milliseconds, one decimal for C++, ratios with
-   two decimals. Update the bullets below it only with facts the session shows (which
+   NeoCore build's row values. Use integer milliseconds for NeoCore, NeoCore JIT
+   and Lua, and one decimal for C++. Keep only the `Lua vs NeoCore` ratio in the
+   readme table, with two decimals. Update the bullets only with facts the session shows (which
    cases are faster, which ranges overlap).
 3. Rewrite [`docs/FourWayBenchmark.md`](FourWayBenchmark.md) as the record of that
    session: method, environment, executables with hashes and dispatch offsets, medians,

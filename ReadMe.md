@@ -198,26 +198,26 @@ Lua       : Lua 5.5.0 (official Win64 binary)
 C++       : MSVC 19.51 /O2 /std:c++17 (x64)
 ```
 
-Lower is better. **ms** is the median of five rotated serial rounds after a warmup;
-each process reports the best of five in-process repetitions. The `vs NeoCore`
-columns give NeoCore's time divided by that language's time, so `0.49x` means the
-language needed about twice NeoCore's time. **NeoCore** is the bytecode interpreter,
+Lower times are better. **ms** is the median of five rotated serial rounds after a warmup.
+Each process reports the best of five in-process repetitions. The `Lua vs NeoCore`
+column gives NeoCore's time divided by Lua's time, so `0.49x` means Lua
+took about twice as long as NeoCore. **NeoCore** is the bytecode interpreter,
 the default. [NeoCore JIT](docs/Jit.md) compiles the script while loading it, and that
 time is not part of the results. Per-round ranges, executable hashes and
 the dispatch-loop position are in [docs/FourWayBenchmark.md](docs/FourWayBenchmark.md);
 the procedure and its rules are in [docs/Benchmarking.md](docs/Benchmarking.md).
 
-| Benchmark | What it stresses | NeoCore (ms) | NeoCore JIT (ms) | Lua (ms) | C++ (ms) | JIT vs NeoCore | Lua vs NeoCore | C++ vs NeoCore |
-| :-------- | :--------------- | -----------: | ---------------: | -------: | -------: | -------------: | -------------: | -------------: |
-| `loop_sum` | integer loop, VM dispatch floor | **133** | 23 | 198 | 13.0 | 5.88x | 0.67x | 10.23x |
-| `float_math` | float mul/add/sub chain | **152** | 85 | 317 | 59.4 | 1.80x | 0.48x | 2.56x |
-| `func_call` | script function call overhead | **77** | 15 | 159 | 4.4 | 5.19x | 0.49x | 17.62x |
-| `fib_recursive` | recursion, fib(32) | **76** | 39 | 92 | 7.0 | 1.95x | 0.83x | 10.86x |
-| `array_rw` | sequential list write + read | **29** | 10 | 48 | 2.5 | 2.81x | 0.60x | 11.56x |
-| `map_str` | string-key hash lookup | **34** | 16 | 42 | 61.9 | 2.13x | 0.80x | 0.54x |
-| `string_ops` | string build + length | **34** | 26 | 146 | 13.9 | 1.29x | 0.23x | 2.44x |
-| `particles` | game-style float + list sim | **42** | 7 | 50 | 3.6 | 5.71x | 0.84x | 11.76x |
-| **total** | | **577** | 221 | 1052 | 165.7 | 2.61x | 0.55x | 3.48x |
+| Benchmark | What it stresses | NeoCore (ms) | NeoCore JIT (ms) | Lua (ms) | C++ (ms) | Lua vs NeoCore |
+| :-------- | :--------------- | -----------: | ---------------: | -------: | -------: | -------------: |
+| `loop_sum` | integer loop, VM dispatch floor | **133** | 23 | 198 | 13.0 | 0.67x |
+| `float_math` | float mul/add/sub chain | **152** | 85 | 317 | 59.4 | 0.48x |
+| `func_call` | script function call overhead | **77** | 15 | 159 | 4.4 | 0.49x |
+| `fib_recursive` | recursion, fib(32) | **76** | 39 | 92 | 7.0 | 0.83x |
+| `array_rw` | sequential list write + read | **29** | 10 | 48 | 2.5 | 0.60x |
+| `map_str` | string-key hash lookup | **34** | 16 | 42 | 61.9 | 0.80x |
+| `string_ops` | string build + length | **34** | 26 | 146 | 13.9 | 0.23x |
+| `particles` | game-style float + list sim | **42** | 7 | 50 | 3.6 | 0.84x |
+| **total** | | **577** | 221 | 1052 | 165.7 | 0.55x |
 
 - NeoCore is faster than Lua in all eight cases, with separated per-round ranges.
   The sum of case medians is 45% below Lua, and 79% below Lua with the JIT.
