@@ -600,6 +600,12 @@ timestamps and invalid formats raise runtime errors. Both formatters limit outpu
 to 79 UTF-8 bytes. Use `utc_date` for portable UTC formatting, including pre-epoch
 timestamps on Windows.
 
+Emscripten builds format individual directives with `strftime` and copy UTF-8
+literals unchanged. For example, `system.utc_date("년 %Y %% %z %Z", 0)`
+returns `"년 1970 % +0000 UTC"`. Local zone names and localized calendar
+text depend on the host. The byte limit includes both literals and expanded
+directives.
+
 ## HTTP and asynchronous requests
 
 `system.async_create()` creates an `AsyncRequest`. The legacy spelling
@@ -633,6 +639,13 @@ Queue time counts against the timeout. The host receives only the remaining
 milliseconds, rounded up. `-1` means unlimited, `0` expires immediately and a
 value below `-1` is a runtime error. Values above `2147483647` retain the
 existing cap of `2147483647` milliseconds.
+
+On [WebAssembly without pthreads](Embedding.md#webassembly-with-emscripten),
+creating and closing a request still works. A positive timeout or `-1` makes
+`get` and `post` report `AsyncRequest requires thread support` at the call
+site. The request stays ready and the VM retains no callback. A timeout of
+`0` still expires immediately without a transfer. The first `wait()` returns
+`false` and dispatches the timeout callback once.
 
 ### Waiting for one request
 

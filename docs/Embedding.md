@@ -67,6 +67,37 @@ compilation check NeoCore source first; neither exposes dynamic compilation as a
 fallback. A host schema and callbacks are supplied through the `Runtime::Create`
 overload taking `HostBindings`; see [HostBindings.md](HostBindings.md).
 
+## WebAssembly with Emscripten
+
+Use the interpreter. The CMake build enables C++ exceptions for compilation
+and linking and compiles `NeoJsonVendor.cpp` with `-O2` even in Debug.
+At `-O0` the generated JSON reader can exceed the WebAssembly local variable
+limit. When building the sources yourself, apply the same optimization to
+that file and pass `-fexceptions` to the C++ compiler and final linker.
+Keep exceptions enabled in the host so script errors can return to the caller.
+
+The Emscripten build defaults to tests and examples off. With an active
+Emscripten SDK and Node.js, build and run the focused checks from the
+repository root.
+
+```sh
+emcmake cmake -S . -B Build/wasm -DCMAKE_BUILD_TYPE=Release -DNEOCORE_BUILD_TESTS=ON
+cmake --build Build/wasm --target neocore neocore_time neocore_wasm
+ctest --test-dir Build/wasm -R "^neocore_(time|wasm|compiler_error_cli|debug_compiler_error_cli)$" --output-on-failure
+```
+
+CTest starts separate Node processes in UTC and America/Los_Angeles to
+check the local calendar and daylight saving time. Use the same commands
+with a separate Debug build directory to check unoptimized builds.
+
+Without pthreads the [default job executor](Jobs.md#embedding-and-migration)
+and [HTTP transfers](API.md#http-and-asynchronous-requests) are unavailable.
+The `jobs` and `http` console samples require threads. For a threaded host,
+compile and link consistently with `-pthread` and arrange for worker threads
+to run in the target environment. A host must also supply an HTTP transport.
+The WebAssembly checks cover the core under Node.js. The [Unity package](Unity.md#supported-editors-and-players)
+does not ship a WebGL player plug-in.
+
 ## Script output
 
 Install `NeoCore::SetLogHandler(onPrint, onError)` before running scripts

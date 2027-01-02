@@ -20,6 +20,7 @@ void Check(bool condition,const std::string& label)
     if(!condition) throw std::runtime_error(label);
 }
 
+#ifndef __EMSCRIPTEN__
 void SetZone(const char* zone)
 {
 #ifdef _WIN32
@@ -47,6 +48,7 @@ struct ZoneScope
 #endif
     }
 };
+#endif
 
 void Text(NeoCore::Program& program,const char* function,std::int64_t time,const char* expected)
 {
@@ -128,7 +130,8 @@ void Run(bool debug)
     const std::string imageSource = "import system;\n"
         "export string Local(int seconds){return system.date(\"%Y-%m-%d %H:%M:%S\",seconds);}\n"
         "export string Utc(int seconds){return system.utc_date(\"%Y-%m-%d %H:%M:%S\",seconds);}\n"
-        "export string Format(string format,int seconds){return system.date(format,seconds);}\n";
+        "export string Format(string format,int seconds){return system.date(format,seconds);}\n"
+        "export string Universal(string format,int seconds){return system.utc_date(format,seconds);}\n";
     auto program=NeoCore::Program::Compile(
         imageSource,
         error,"local-date.nc",debug);
@@ -139,6 +142,7 @@ void Run(bool debug)
     {
         if(pass) program=NeoCore::Program::LoadImage(image,error);
         Check(bool(program),"load date image: "+error.message);
+#ifndef __EMSCRIPTEN__
         SetZone("UTC0");
         Text(*program,"Local",1704067200,"2024-01-01 00:00:00");
         Text(*program,"Utc",1704067200,"2024-01-01 00:00:00");
@@ -148,9 +152,25 @@ void Run(bool debug)
         Check(!program->Call("Local",{NeoCore::Scalar::Int(32535216000LL)}).ok(),"first second of 3001 exceeds the Windows range");
 #endif
         SetZone("PST8PDT");
+#endif
+        // WebAssembly에서는 CTest가 Node를 미국 서부 시간대로 시작한다.
         Text(*program,"Local",1704067200,"2023-12-31 16:00:00");
         Text(*program,"Local",1719792000,"2024-06-30 17:00:00");
         Text(*program,"Utc",1719792000,"2024-07-01 00:00:00");
+        const auto utc=program->Call("Universal",{NeoCore::Scalar::String("한글 %Y-%m-%d %H:%M:%S %% %z %Z"),NeoCore::Scalar::Int(-1)});
+        Check(utc.ok() && utc.value.asString()=="한글 1969-12-31 23:59:59 % +0000 UTC","UTC directives preserve UTF-8 and bypass local zone");
+        for(const char* name:{"Format","Universal"})
+        {
+            const std::string prefix=std::string(72,'x')+"년";
+            const auto exact=program->Call(name,{NeoCore::Scalar::String(prefix+"%Y"),NeoCore::Scalar::Int(1719792000)});
+            Check(exact.ok() && exact.value.asString()==prefix+"2024","79 UTF-8 bytes including directive");
+            const auto tooLong=program->Call(name,{NeoCore::Scalar::String(prefix+"x%Y"),NeoCore::Scalar::Int(1719792000)});
+            Check(!tooLong.ok() && tooLong.error.message.find("output exceeds 79 bytes")!=std::string::npos,
+                "80 UTF-8 bytes rejected at directive");
+        }
+        const auto badUtc=program->Call("Universal",{NeoCore::Scalar::String("%Q"),NeoCore::Scalar::Int(0)});
+        Check(!badUtc.ok() && badUtc.error.message.find("invalid system.utc_date format")!=std::string::npos &&
+            (!debug || badUtc.error.line==5),"invalid UTC format reports an error at the caller");
         const auto empty=program->Call("Format",{NeoCore::Scalar::String(""),NeoCore::Scalar::Int(0)});
         Check(empty.ok() && empty.value.asString().empty(),"empty local date format");
         const auto zone=program->Call("Format",{NeoCore::Scalar::String("%z %Z"),NeoCore::Scalar::Int(1704067200)});
@@ -176,7 +196,9 @@ void Run(bool debug)
 
 int main()
 {
+#ifndef __EMSCRIPTEN__
     ZoneScope restore;
+#endif
     try
     {
         CheckLongIntervals();

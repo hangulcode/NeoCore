@@ -193,6 +193,12 @@ or constants used only by the worker or its imports.
 
 ## Embedding and migration
 
+On [WebAssembly without pthreads](Embedding.md#webassembly-with-emscripten),
+`jobs.open` with the default executor reports `jobs.open requires thread support`
+before loading the worker module. This applies even with one worker. A host
+that supplies `RuntimeOptions::jobExecutor` still uses that executor and must
+meet its scheduling contract. The owning program still needs a module loader.
+
 Instances share a default executor. Each instance retains it from its first
 use until reset or destruction. The shared registry holds a weak reference.
 Its mutex is used when acquiring the executor for an instance. Posting work

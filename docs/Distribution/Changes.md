@@ -1,5 +1,16 @@
 # Runtime changes
 
+## WebAssembly runtime compatibility
+
+Emscripten builds can use `system.date` and `system.utc_date` without
+`wcsftime`. The 79-byte UTF-8 limit and UTC zone formatting are unchanged.
+CMake enables C++ exceptions and optimizes the JSON reader in Debug builds.
+
+Without pthreads, `jobs.open` reports the missing thread support when
+selecting the default executor. `AsyncRequest.get` and `post` reject transfers
+before retaining callbacks. A timeout of zero still expires immediately.
+The Unity package does not include a WebGL player plug-in.
+
 ## Repeated string concatenation
 
 Recompile scripts to use the improved handling of `s = s .. ...` in the

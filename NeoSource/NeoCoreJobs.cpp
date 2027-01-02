@@ -116,6 +116,10 @@ private:
 
 std::shared_ptr<IJobExecutor> DefaultExecutor()
 {
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+    // 첫 작업을 제출할 때까지 미루지 않고 jobs.open에서 워커 모듈을 읽기 전에 거부한다.
+    throw std::runtime_error("jobs.open requires thread support");
+#else
     // main에서 처음 만든 실행기를 static으로 소유하면 전역 호스트보다 먼저
     // 소멸하면서 아직 중단 신호를 받지 못한 작업의 종료를 기다리게 된다.
     // 공유 지점에는 약한 참조만 두고 한 인스턴스가 처음 풀을 열 때만 잠근다.
@@ -134,6 +138,7 @@ std::shared_ptr<IJobExecutor> DefaultExecutor()
         registry.current = executor;
     }
     return executor;
+#endif
 }
 
 std::string Describe(const Error& error)

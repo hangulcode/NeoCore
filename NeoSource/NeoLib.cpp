@@ -1993,6 +1993,20 @@ struct neo_libs
 		worker->SetError("AsyncRequest belongs to another instance or was created before reset");
 		return false;
 	}
+	static bool CheckHttpCallback(CNeoVMWorker* worker, ValueRef callback, const char* method)
+	{
+		assert(callback.GetType() == VAR_NONE || callback.GetType() == VAR_FUN || callback.GetType() == VAR_CLOSURE);
+		if (callback.GetType() == VAR_NONE) return worker->NullArgumentError(method, "callback");
+#if defined(__EMSCRIPTEN__) && !defined(__EMSCRIPTEN_PTHREADS__)
+		// 0은 전송 없이 즉시 만료된다. 나머지는 콜백과 요청을 보관하기 전에 거부한다.
+		if (worker->GetStack(1)->_int != 0)
+		{
+			worker->SetError("AsyncRequest requires thread support");
+			return false;
+		}
+#endif
+		return true;
+	}
 	static bool async_get(CNeoVMWorker* pN, ValueRef pVar, short args)
 	{
 		if (pN->IsNativeScriptCallActive())
@@ -2014,8 +2028,7 @@ struct neo_libs
 		if (v2.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.get", "url");
 
 		ValueRef v3 = pN->GetStack(3);
-		assert(v3.GetType() == VAR_NONE || v3.GetType() == VAR_FUN || v3.GetType() == VAR_CLOSURE);
-		if (v3.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.get", "callback");
+		if (!CheckHttpCallback(pN, v3, "AsyncRequest.get")) return false;
 
 		pAsync->_type = ASYNC_GET;
 		pAsync->_request = v2->_str->_str;
@@ -2053,8 +2066,7 @@ struct neo_libs
 		if (v3.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.post", "body");
 
 		ValueRef v4 = pN->GetStack(4);
-		assert(v4.GetType() == VAR_NONE || v4.GetType() == VAR_FUN || v4.GetType() == VAR_CLOSURE);
-		if (v4.GetType() == VAR_NONE) return pN->NullArgumentError("AsyncRequest.post", "callback");
+		if (!CheckHttpCallback(pN, v4, "AsyncRequest.post")) return false;
 
 		pAsync->_type = ASYNC_POST;
 		pAsync->_request = v2->_str->_str;
@@ -2240,8 +2252,12 @@ struct neo_libs
 	}
 	static bool DateFormat(const std::string& format, const std::tm& timeinfo, std::string& result, bool utc = false)
 	{
-		// Keep literal UTF-8 bytes out of locale-dependent narrow strftime.
-		// Wide directive output also preserves localized month/time-zone names.
+		// UTF-8 리터럴은 그대로 복사한다. 일부 Emscripten 버전에는 wcsftime이 없다.
+#ifdef __EMSCRIPTEN__
+		using DateChar = char;
+#else
+		using DateChar = wchar_t;
+#endif
 		for (size_t pos = 0; pos < format.size();)
 		{
 			if (format[pos] != '%')
@@ -2263,12 +2279,18 @@ struct neo_libs
 				result += zone;
 				continue;
 			}
-			wchar_t directive[5] = {L'!', L'%', 0, 0, 0};
+			// 앞에 !를 붙여 빈 시간대 표기와 버퍼 초과를 구분한다.
+			DateChar directive[5] = {'!', '%', 0, 0, 0};
 			int end = 2;
-			if (modifier) directive[end++] = static_cast<wchar_t>(modifier);
-			directive[end] = static_cast<wchar_t>(format[pos++]);
-			wchar_t buffer[81];
-			// A sentinel distinguishes valid empty %z/%Z output from overflow.
+			if (modifier) directive[end++] = modifier;
+			directive[end] = format[pos++];
+			DateChar buffer[81];
+#ifdef __EMSCRIPTEN__
+			const size_t count = std::strftime(buffer, sizeof(buffer), directive, &timeinfo);
+			if (count == 0 || count - 1 > 79 - result.size()) return false;
+			result.append(buffer + 1, count - 1);
+#else
+			// 호스트 로캘의 월·시간대 이름은 와이드 문자로 받아 UTF-8로 변환한다.
 			const size_t count = std::wcsftime(buffer, 81, directive, &timeinfo);
 			if (count == 0) return false;
 			std::u16string utf16;
@@ -2287,6 +2309,7 @@ struct neo_libs
 			if (utf_string::UNICODE_UTF8(utf16.data(), static_cast<int>(utf16.size()), text) < 0 ||
 				text.size() > 79 - result.size()) return false;
 			result += text;
+#endif
 		}
 		return true;
 	}

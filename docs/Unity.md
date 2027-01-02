@@ -19,6 +19,11 @@ Editor or standalone player. Building the iOS archive on a Mac supplies the
 device library only. Play Mode on that Mac still needs a macOS library
 and matching Unity import settings.
 
+The package does not include a Unity WebGL player plug-in. The
+[Emscripten build](Embedding.md#webassembly-with-emscripten) covers the
+standalone core and Node.js tests. It does not configure Unity's plug-in
+importer or managed imports for WebGL.
+
 ## Script output
 
 To route `print` and runtime errors to the Unity Console, install one

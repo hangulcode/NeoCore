@@ -17,6 +17,13 @@ elseif(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     # 상위 빌드의 -ffast-math가 링크 시 부동소수점 초기화 코드를 추가하지 않도록 한다.
     add_link_options(-fno-fast-math)
 endif()
+if(EMSCRIPTEN)
+    # 오류 전달과 콜백 정리에 필요한 예외 처리를 컴파일과 최종 링크에 모두 적용한다.
+    add_compile_options("$<$<COMPILE_LANGUAGE:CXX>:-fexceptions>")
+    add_link_options(-fexceptions)
+    # 최적화하지 않은 yyjson 읽기 함수는 WebAssembly의 지역 변수 한도를 초과한다.
+    set_source_files_properties(NeoSource/NeoJsonVendor.cpp PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>")
+endif()
 # PCRE2 공급 소스는 C99이며, C++ 코어의 언어 표준은 바꾸지 않는다.
 set_source_files_properties(NeoSource/NeoRegexVendor.c PROPERTIES LANGUAGE C)
 if(NOT DEFINED CMAKE_C_STANDARD)
@@ -33,7 +40,7 @@ if(NOT CMAKE_CONFIGURATION_TYPES AND NOT CMAKE_BUILD_TYPE)
 endif()
 
 set(NEOCORE_DESKTOP_DEFAULT ON)
-if(ANDROID OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+if(ANDROID OR EMSCRIPTEN OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
     set(NEOCORE_DESKTOP_DEFAULT OFF)
 endif()
 option(NEOCORE_BUILD_TESTS "Build NeoCore compiler, runtime and sample regressions" ${NEOCORE_DESKTOP_DEFAULT})
@@ -202,6 +209,14 @@ if(NEOCORE_BUILD_TESTS)
         add_test(NAME neocore_${library_test} COMMAND neocore_${library_test})
         set_tests_properties(neocore_${library_test} PROPERTIES TIMEOUT 60)
     endforeach()
+    if(EMSCRIPTEN)
+        # Node의 시간대는 프로세스를 시작할 때 지정한다.
+        set_tests_properties(neocore_time PROPERTIES ENVIRONMENT "TZ=America/Los_Angeles")
+        add_executable(neocore_wasm Tests/neocore_wasm.cpp)
+        target_link_libraries(neocore_wasm PRIVATE NeoCore::Runtime)
+        add_test(NAME neocore_wasm COMMAND neocore_wasm)
+        set_tests_properties(neocore_wasm PROPERTIES ENVIRONMENT "TZ=UTC" TIMEOUT 60)
+    endif()
     # Only this test supplies a fault-injecting allocator to the bundled JSON implementation.
     target_sources(neocore_host_schema_oom PRIVATE NeoSource/NeoJsonVendor.cpp)
     target_compile_definitions(neocore_host_schema_oom PRIVATE
