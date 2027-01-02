@@ -1674,10 +1674,11 @@ private:
 	struct GraphPolicy
 	{
 		size_t budget = 1024, previous = 0, arrivals = 0;
+		size_t deferredArrivals = 0; // 해제 차례에 밀린 순환 후보 유입량
 		size_t retryLimit = SIZE_MAX; // 작업 목록 확장 실패 후에만 루트 묶음을 제한한다.
 		unsigned retryBatches = 0;
 		size_t RootLimit(size_t pending) const;
-		void Observe(size_t before, size_t pending, size_t spent, bool interrupted);
+		void Observe(size_t before, size_t pending, size_t spent, bool interrupted, bool skippedForRelease);
 	};
 	GraphPolicy _graphPolicy;
 	// 같은 런타임을 쓰는 인스턴스가 여러 개여도 프레임당 한 번만 긴급 회수를 허용한다.

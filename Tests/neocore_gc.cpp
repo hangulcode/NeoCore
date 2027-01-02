@@ -70,19 +70,33 @@ struct CollectionTestAccess
         alternating.Observe(0, 16000);
         return alternating.budget == 4800;
     }
+    static bool GraphOpportunities()
+    {
+        CNeoVM::GraphPolicy mixed, direct;
+        for (int i = 0; i < 128; ++i) {
+            mixed.Observe(200, 200, 0, false, true);
+            mixed.Observe(400, 0, 100, false, false);
+            direct.Observe(200, 0, 100, false, false);
+        }
+        // 두 호출의 유입만 합산한다. 같은 후보나 이전 차례를 다시 더하지 않는다.
+        if (mixed.RootLimit(0) != 480 || direct.RootLimit(0) != 240) return false;
+        for (int i = 0; i < 128; ++i) mixed.Observe(200, 0, 100, false, false);
+        return mixed.RootLimit(0) == direct.RootLimit(0);
+    }
     static bool BudgetArithmetic()
     {
         // 수십억 개를 할당하지 않고 두 제어기의 정수 경계와 복귀 동작을 확인한다.
         CNeoVM::GraphPolicy graph;
         CNeoVM::ReleasePolicy release;
         for (int i = 0; i < 80; ++i) {
-            graph.Observe(SIZE_MAX, 0, graph.budget, true);
+            graph.Observe(SIZE_MAX / 2 + 1, 1, 0, false, true);
+            graph.Observe(SIZE_MAX / 2 + 2, 0, graph.budget, true, false);
             release.Observe(UINT32_MAX, 1);
         }
         if (graph.budget != SIZE_MAX - 1 || graph.RootLimit(SIZE_MAX) != SIZE_MAX ||
             release.budget != UINT32_MAX || release.ceiling != UINT32_MAX) return false;
         for (int i = 0; i < 1024; ++i) {
-            graph.Observe(0, 0, 0, false);
+            graph.Observe(0, 0, 0, false, false);
             release.Observe(0, 0);
         }
         return graph.budget == 1024 && graph.RootLimit(0) == 16 &&
@@ -1898,6 +1912,62 @@ void CoroutineRootLookup(const NeoCore::RuntimeOptions& options)
     }
 }
 
+// 일반 목록 하나가 해제 차례를 차지해도 순환 후보가 수십 프레임씩 밀리지 않아야 한다.
+void DeferredCycleProgress(int count, bool deferred, bool dropList, bool frameApi)
+{
+    NeoCore::Error error;
+    auto runtime = NeoCore::Runtime::Create(error);
+    Check(!!runtime, error.message.c_str());
+    runtime->SetDeferredDestruction(deferred);
+    auto program = runtime->Compile(R"NC(
+        void Make() {
+            list<fn()->int> items = [];
+            array<float> data = array<float>(128);
+            items.append(fn()->int { return items.len() + data.len(); });
+        }
+        export int Frame(int count, bool dropList) {
+            for (int i in 0,count) Make();
+            if (dropList) {
+                list<int> temp = [1];
+                return temp.len();
+            }
+            return 0;
+        }
+    )NC", error);
+    Check(program && program->Run().ok(), "prepare mixed deferred destruction and cycles");
+    runtime->CollectGarbage(true);
+    const auto base = runtime->GetObjectStats();
+    const auto collect = [&]() {
+        if (frameApi) runtime->CollectGarbageForFrame();
+        else runtime->CollectGarbage();
+    };
+    const int frames = 320;
+    const std::uint64_t limit = deferred && dropList ? 2u * count : 0;
+    std::uint64_t warm = 0;
+    for (int i = 0; i < frames; ++i) {
+        const auto result = program->Call("Frame", {NeoCore::Scalar::Int(count), NeoCore::Scalar::Bool(dropList)});
+        Check(result.ok() && result.value.asInt() == int(dropList), "create cycles and optional temporary list");
+        collect();
+        if (i == 255) warm = runtime->GetCollectionStats().emergencyCollections;
+        if (i < 256) continue;
+        const auto live = runtime->GetObjectStats();
+        const auto stats = runtime->GetCollectionStats();
+        Check(live.closures.Outstanding() <= base.closures.Outstanding() + limit &&
+            live.arrays.Outstanding() <= base.arrays.Outstanding() + limit &&
+            stats.pendingCandidates <= 2 * limit, "cycle backlog stays within two frames across release turns");
+        Check(stats.emergencyCollections == warm, "steady cycle arrivals need no repeated emergency collection");
+    }
+    for (int i = 0; i < 32 && runtime->GetCollectionStats().HasPendingWork(); ++i) collect();
+    const auto end = runtime->GetObjectStats();
+    const std::uint64_t created = frames * count;
+    Check(end.closures.created == base.closures.created + created &&
+        end.arrays.created == base.arrays.created + created, "one closure and captured array per cycle");
+    Check(!runtime->GetCollectionStats().HasPendingWork() &&
+        end.closures.Outstanding() == base.closures.Outstanding() &&
+        end.lists.Outstanding() == base.lists.Outstanding() &&
+        end.arrays.Outstanding() == base.arrays.Outstanding(), "drain mixed work without forced collection");
+}
+
 void MixedRootProgress()
 {
     NeoCore::Error error;
@@ -3097,6 +3167,7 @@ void DefaultSlices()
     for (int i = 0; i < 100; ++i) vm.CollectCycles();
     Check(CollectionTestAccess::GraphBudget(vm) == 1024, "idle graph budget recovers");
     Check(CollectionTestAccess::BudgetArithmetic(), "adaptive budgets saturate without wrapping");
+    Check(CollectionTestAccess::GraphOpportunities(), "estimate cycle arrivals per graph turn");
     Check(CollectionTestAccess::ReleaseOpportunities(), "blocked and idle frames have different release capacity");
 
     BoundaryValue m(VAR_MAP), key(NS_INT(1));
@@ -3654,6 +3725,11 @@ int main()
     Deferred();
     SweepLifetime();
     CoroutineCallOwners();
+    DeferredCycleProgress(20, true, true, true);
+    DeferredCycleProgress(100, true, true, false);
+    DeferredCycleProgress(500, true, true, true);
+    DeferredCycleProgress(20, false, true, true);
+    DeferredCycleProgress(20, true, false, true);
     MixedRootProgress();
     CapturedCoroutineProgress();
     MixedRootBudgets();

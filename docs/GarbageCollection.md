@@ -738,11 +738,18 @@ two quantities independently of deferred release and page trimming.
 - **Root count.** Before each call, compare the waiting roots, including
   those held by a suspended pass, with the total remaining after the last
   call. Count positive growth as arrivals. This avoids counting roots
-  returned by a cancelled scan twice. Move the estimate 1/16 of the way
-  toward this sample, rounding the change up in magnitude. The next batch
-  uses the largest of 16, 2% of queued roots and 120% of estimated arrivals,
-  rounded up. This lets ordinary collection follow a steady stream of small
-  cycles without waiting for a large backlog.
+  returned by a cancelled scan twice. If deferred destruction takes the
+  turn while candidates are waiting, carry that call's arrivals into the
+  next graph sample. Still record the remaining roots after each call so
+  the next sample counts only new arrivals. An idle call with no arrivals
+  contributes a zero sample.
+  Move the estimate 1/16 of the way toward each sample, rounding the change
+  up in magnitude. The next batch uses the largest of 16, 2% of queued roots
+  and 120% of estimated arrivals per graph turn, rounded up.
+  For example, at 200 new roots per frame with alternating release and
+  graph turns, the estimate converges to 400 roots per graph turn. The
+  arrival target then allows 480 roots, subject to the traversal allowance.
+  A frame that only releases objects still does no graph traversal.
 - **Traversal work.** Start at 1,024 units. Each root selection, object visit,
   seed check, list element, potential record edge, capture or hash bucket
   costs one unit. Save the phase, object and slot across calls. After doing

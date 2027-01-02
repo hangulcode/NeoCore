@@ -2772,14 +2772,25 @@ size_t CNeoVM::GraphPolicy::RootLimit(size_t pending) const
 	return std::max(target, std::max<size_t>(16, CeilUnits(pending, 50)));
 }
 
-void CNeoVM::GraphPolicy::Observe(size_t before, size_t pending, size_t spent, bool interrupted)
+void CNeoVM::GraphPolicy::Observe(size_t before, size_t pending, size_t spent, bool interrupted,
+	bool skippedForRelease)
 {
 	// 중단된 탐색이 이미 가져간 루트도 잔량에 포함한다. 취소로 다시 큐에 들어간
 	// 같은 후보를 새 유입으로 세지 않는다. 쉬는 프레임의 유입량은 0이다.
 	const size_t incoming = before > previous ? before - previous : 0;
-	if (incoming > arrivals) arrivals += CeilUnits(incoming - arrivals, 16);
-	else arrivals -= CeilUnits(arrivals - incoming, 16);
 	previous = pending;
+
+	// 해제 때문에 순환 후보를 기다리게 한 호출의 유입량은 다음 탐색 차례에 함께 반영한다.
+	// 매번 잔량을 갱신해야 기다리는 후보를 두 번 세지 않는다.
+	const size_t sample = incoming + std::min(deferredArrivals, SIZE_MAX - incoming);
+	if (skippedForRelease)
+		deferredArrivals = sample;
+	else
+	{
+		deferredArrivals = 0;
+		if (sample > arrivals) arrivals += CeilUnits(sample - arrivals, 16);
+		else arrivals -= CeilUnits(arrivals - sample, 16);
+	}
 
 	// 탐색이 끊기거나 예산을 다 쓴 채 후보가 남으면 다음 기회에 더 많이 처리한다.
 	// 완료 직후에도 여유가 적으면 유지한다. 다른 큐를 처리한 호출은 정체로 보지 않는다.
@@ -2829,8 +2840,9 @@ int CNeoVM::CollectAdaptive(NeoCore::FrameCollectionStats& frame, std::uint32_t 
 	size_t spent = 0;
 	const int result = CollectStep(false, _graphPolicy.budget, &frame, availableMicros,
 		clock ? clock : SteadyMicros, &spent);
+	const bool skippedForRelease = frame.processedUnits && waiting && _cycleCandidateCount;
 	_graphPolicy.Observe(before, _cycleCandidateCount + _pass.roots, spent,
-		_pass.phase != CyclePass::Idle || _collectionStats.restarts != restarts);
+		_pass.phase != CyclePass::Idle || _collectionStats.restarts != restarts, skippedForRelease);
 	frame.pendingUnits = _pendingUnits;
 	_releasePolicy.Observe(_pendingUnits, frame.processedUnits + _emergencyUnits);
 	_emergencyRoots = 0;

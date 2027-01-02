@@ -565,6 +565,9 @@ Read `GetCollectionStats().emergencyCollections` for the cumulative count.
 `SetEmptyPageHoldSeconds` and
 `SetTrimPagesPerCall` control page return. Enable `SetDeferredDestruction(true)`
 only if the host calls the collector regularly and can delay resource release.
+When releases and cycle scans alternate, the [cycle collector](GarbageCollection.md#6-resumable-graph-traversal)
+includes candidates that arrived on the release turn in its next estimate.
+Keep calling either ordinary API once per frame, including idle frames.
 At scene unload, release host subscriptions, retained values and instances
 before calling `runtime->CollectGarbage(true)`. Forced cleanup preserves live
 owners in other programs.

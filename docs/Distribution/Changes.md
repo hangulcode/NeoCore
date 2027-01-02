@@ -1,5 +1,15 @@
 # Runtime changes
 
+## Cycle collection with deferred destruction
+
+When deferred destruction and cycle scans alternate, the VM now counts
+arrivals from both frames when sizing the next cycle batch. This reduces
+the number of unreachable cycles retained when a game drops ordinary
+containers every frame. The traversal work limit still applies.
+
+Deferred destruction remains off by default. Hosts that enable it can keep
+calling `CollectGarbageForFrame()` or `CollectGarbage()` once per frame.
+
 ## WebAssembly runtime compatibility
 
 Emscripten builds can use `system.date` and `system.utc_date` without
