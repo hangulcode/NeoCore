@@ -2689,10 +2689,9 @@ bool CNeoVMWorker::TryMapLookup(int index, MapInfo& map, int args, VarInfo* wind
 }
 
 // 재진입이나 오류 반환 없이 인자와 결과 슬롯만 쓰는 내장 함수에 한정한다.
-// 등록된 본체를 그대로 실행하므로 수학 연산과 정밀도 규칙은 한 곳에서 유지된다.
-bool CNeoVMWorker::TryMathCall(int index, short args, VarInfo* window)
+// 등록된 본체가 GetStack과 ReturnValue로 준비된 창을 쓰게 한다. 할당 예외가 나도 호출자 포인터를 복원한다.
+bool CNeoVMWorker::CallApiInWindow(int index, ValueRef receiver, short args, VarInfo* window)
 {
-	if (index < 0 || index >= CNeoVM::ApiCount() || g_sMathLeaf[index] == MathLeaf::None) return false;
 	struct RestoreWindow
 	{
 		VarInfo*& slot;
@@ -2700,7 +2699,14 @@ bool CNeoVMWorker::TryMathCall(int index, short args, VarInfo* window)
 		~RestoreWindow() { slot = saved; }
 	} restore = { m_pVarStack_Pointer, m_pVarStack_Pointer };
 	m_pVarStack_Pointer = window;
-	const bool ok = g_sApiBodies[index](this, ValueRef(nullptr), args);
+	return g_sApiBodies[index](this, receiver, args);
+}
+
+// 등록된 본체를 그대로 실행하므로 수학 연산과 정밀도 규칙은 한 곳에서 유지된다.
+bool CNeoVMWorker::TryMathCall(int index, short args, VarInfo* window)
+{
+	if (index < 0 || index >= CNeoVM::ApiCount() || g_sMathLeaf[index] == MathLeaf::None) return false;
+	const bool ok = CallApiInWindow(index, ValueRef(nullptr), args, window);
 	assert(ok);
 	return ok;
 }

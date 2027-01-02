@@ -8,6 +8,7 @@
 #include "Jit/NeoC1.h"
 #endif
 #include "NeoCoreTypes.h"
+#include "NeoCoreApi.h"
 #include "NeoCoreIR.h"
 #include "NeoVMInternal.h"
 #include "NeoArchive.h"
@@ -2059,6 +2060,7 @@ bool CNeoVMProgram::PatchNativeCalls(const SFunctionTable& fun, std::string* err
 			if (index < 0 || index > SHRT_MAX) return reject(*name);
 			op.SetCode(NOP_APICALL);
 			op.n2 = (short)index;
+			if (NeoCore::CoreApi()[index].Is(NeoCore::ApiLeaf)) op.argFlag |= NEOS_OP_API_LEAF;
 		}
 	}
 	return true;

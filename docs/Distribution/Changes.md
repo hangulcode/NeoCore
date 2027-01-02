@@ -1,5 +1,13 @@
 # Runtime changes
 
+## List length, insertion and removal
+
+The interpreter and JIT skip the native call frame for `list.len()`,
+`list.append(value)`, `list.append(value, index)` and `list.pop()` across
+all element types. The methods still handle growth, struct values and ownership
+of returned elements. Invalid insertion positions and empty pops still
+raise runtime errors. Existing images benefit without recompilation.
+
 ## Swapping and removing list rows
 
 Use `items.swap(i, j)` to exchange two valid positions in place without

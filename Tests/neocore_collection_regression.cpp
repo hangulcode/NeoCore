@@ -109,6 +109,11 @@ static void CheckListIndexDiagnostics(bool debug)
         {"list<int> x=[];print(x[0]);", "list index out of range on read"},
         {"list<string> x=[];print(x[0]);", "list index out of range on read"},
         {"list<int> x=[9];x.append(1,2);", "list append index out of range"},
+        {"list<int> x=null;x.append(1);", "cannot call 'list.append' on a null list"},
+        {"list<int> x=null;x.pop();", "cannot call 'list.pop' on a null list"},
+        {"list<int> x=[];x.pop();", "cannot pop an empty list"},
+        {"list<int> x=[1,2];foreach(int i in x)x.append(i);", "collection was modified during foreach"},
+        {"list<int> x=[1,2];foreach(int i in x)x.pop();", "collection was modified during foreach"},
         {"list<int> x=[9];x.insert(-1,1);", "list insert index out of range"},
         {"list<int> x=[];x.swap(0,0);", "list swap index out of range"},
         {"list<int> x=[9];x.swap(-1,-1);", "list swap index out of range"},
@@ -124,6 +129,27 @@ static void CheckListIndexDiagnostics(bool debug)
         Check(!r.ok() && r.error.message.find(test.reason) != std::string::npos && (!debug || r.error.line == 2),
             std::string(test.statement) + ": " + r.error.message);
     }
+}
+
+static void CheckIntegerListEnds(bool debug)
+{
+    ExpectInt(R"nc(
+        list<int> values=[1,2,3,4];
+        int calls=0;
+        list<int> Get(){calls+=1;return values;}
+        export int Probe(){
+            list<int> alias=values;
+            Get().append(alias[0]+4294967296);
+            if(alias.pop()!=4294967297 || calls!=1)return -1;
+            for(int i in 0,1025)alias.append(-4294967296-i);
+            for(int i in 0,1025)if(values.pop()!=-4294967296-1024+i)return -2;
+            values.append(alias.pop());
+            alias.pop();
+            values.append(8,1);
+            if(values.len()!=4 || values[1]!=8)return -3;
+            return alias.pop()*100+values.pop()*10+alias.pop();
+        }
+    )nc", 328, "integer list growth, alias, nested and discarded pop, indexed append", debug);
 }
 
 static void CheckListSwap(bool debug)
@@ -991,6 +1017,7 @@ int main()
         const bool debug = mode != 0;
         CheckDeclarationSpacing(debug);
         CheckLists(debug);
+        CheckIntegerListEnds(debug);
         CheckListSwap(debug);
         CheckSortChanges(debug);
         ExpectInt(R"(

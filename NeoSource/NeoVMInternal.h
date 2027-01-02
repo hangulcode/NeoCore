@@ -125,6 +125,8 @@ typedef u8	ArgFlag;
 #define NEOS_ARG_N3_LOCAL        0x20
 // 제어 비트는 명령마다 의미가 다르며 서로 다른 의미를 동시에 쓰지 않는다.
 #define NEOS_OP_CALL_NORESULT    NEOS_OP_MODIFIER
+// 로드 후의 APICALL에서 n2는 API 번호이므로 위치 비트를 경량 호출 표시에 쓴다.
+#define NEOS_OP_API_LEAF         NEOS_ARG_N2_LOCAL
 #define NEOS_OP_CONCAT_SNAPSHOT  NEOS_OP_MODIFIER
 #define NEOS_OP_COMPARE_INVERT   NEOS_OP_MODIFIER
 #define NEOS_OP_FOREACH_TWOVAR      NEOS_OP_MODIFIER

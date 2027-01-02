@@ -12,6 +12,10 @@ Examples are UTF-8 `.nc` files. Run the commands from the installed tools direct
 
 The [lookup example](Examples/lookup.nc) prints 42 twice. `map.try_get` returns false on the second call and leaves the previous output unchanged. This distinguishes a missing key from a stored zero. Pass an existing writable variable with `out`.
 
+For an integer stack, use `list<int> pending = [];`, then
+`pending.append(42);` and `int value = pending.pop();`. Check that
+`pending.len() > 0` before popping when the stack may be empty.
+
 The [list swap example](Examples/list_swap.nc) exchanges two rows, removes
 two elements and decodes a struct. It prints 2, 1, 3 and 4.
 

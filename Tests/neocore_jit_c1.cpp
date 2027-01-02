@@ -1073,6 +1073,23 @@ void CheckListTransfers()
         import system;
         struct Row { int n; };
         list<Row> rows=[Row(11),Row(22),Row(33),Row(44)];
+        list<int> stack=[];
+        export int Stack(int n){
+            for(int i in 0,n)stack.append(i+4294967296);
+            stack.append(stack[0],1);
+            stack.pop();
+            int sum=0;
+            while(stack.len()>0)sum+=stack.pop()-4294967296;
+            return sum;
+        }
+        export int Empty(){return stack.pop();}
+        export int Owned(int index){
+            list<list<int>> groups=[];
+            groups.append([1,2],index);
+            groups.append(groups[0]);
+            groups.pop();
+            return groups.pop()[1];
+        }
         export int Exchange(int a,int b){
             rows.swap(a,b);
             return rows[0].n*100+rows[3].n;
@@ -1099,6 +1116,20 @@ void CheckListTransfers()
     {
         auto p=Program::LoadImage(image, error, jit ? JitOptions() : CompileOptions());
         Check(p && p->Run().ok(), "load list transfers " + error.message);
+        const auto stack=p->Call("Stack",{Scalar::Int(1025)});
+        Check(stack.ok() && stack.value.asInt()==1023*1024/2, "integer list growth and pop from image");
+        const auto empty=p->Call("Empty");
+        Check(!empty.ok() && empty.error.message.find("cannot pop an empty list")!=std::string::npos,
+            "empty integer pop keeps the method error");
+        const auto again=p->Call("Stack",{Scalar::Int(4)});
+        Check(again.ok() && again.value.asInt()==3, "integer list reuse after failed pop");
+        const auto live=p->GetObjectStats().lists.Outstanding();
+        const auto invalid=p->Call("Owned",{Scalar::Int(1)});
+        Check(!invalid.ok() && invalid.error.message.find("list append index out of range")!=std::string::npos &&
+            p->GetObjectStats().lists.Outstanding()==live, "failed leaf append releases the owned argument");
+        const auto valid=p->Call("Owned",{Scalar::Int(0)});
+        Check(valid.ok() && valid.value.asInt()==2 && p->GetObjectStats().lists.Outstanding()==live,
+            "used and discarded list results are released after a failed append");
         const auto before=p->GetObjectStats().plainRecords.created;
         const auto calls=p->GetJitStats().nativeCalls;
         for (const auto& indices : {Args{Scalar::Int(-1),Scalar::Int(2)}, Args{Scalar::Int(0),Scalar::Int(4)},

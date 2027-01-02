@@ -155,7 +155,25 @@ a prepared window, the worker temporarily points at it, runs the registered
 body and restores the caller on exit. Only functions that read their arguments,
 write their result and always succeed without calling script or switching
 contexts qualify.
-Other API calls retain the full native frame for reentry and error cleanup.
+For methods marked `ApiLeaf` in the built-in table, the loader marks the
+linked `APICALL` using the slot-location bit freed by replacing the method
+name with its API index. The bit comes from the running library and is
+absent from the image. Both the interpreter and JIT run the registered
+body once with the prepared window as its argument and result base.
+The worker restores the caller's pointer even if allocation throws.
+Normal window cleanup releases discarded results and arguments. A failed
+call keeps its plan for error cleanup and never retries the method.
+
+`list.append` (both forms), `list.pop` and `list.len` use this path for all
+element types. The JIT can still read the length directly. A leaf method
+may allocate or report an error but must never reenter script, suspend,
+switch coroutines or move the VM stack. Methods that invoke script, such
+as `list.sort`, retain the native frame.
+
+Functions and methods have separate entry points. The direct
+[map and set lookups](#maps-and-sets) run before method dispatch.
+These lookups and leaf methods skip window cleanup only when the plan
+has no owned slots. Both paths always clear the active plan.
 
 Image version 0170 introduced direct access to an `int`, `float` or `bool` field of
 a script struct in a list. Enum fields use the same storage as `int`. For

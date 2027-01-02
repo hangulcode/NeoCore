@@ -294,7 +294,7 @@ NEOS_FORCEINLINE bool handle_NATIVECALL(const SVMOperation& OP) {
     short n2 = OP.n2;
     // API가 코루틴을 전환하기 전에 호출자 스택의 사용 범위를 기록한다.
     if (!ReserveCallSlots(1 + n2)) return false;
-    CallApi(OP.n1, nullptr, n2, OP);
+    CallApiFunction(OP);
     return false;
 }
 
@@ -320,12 +320,11 @@ NEOS_FORCEINLINE bool handle_APICALL(const SVMOperation& OP) {
         !TryMapLookup(OP.n2, *owner->_tbl, n3, window))
     {
         const ValueRef receiver(owner, receivers[path]);
-        CallApi(OP.n2, std::addressof(receiver), n3, OP);
+        CallApiMethod(OP, receiver);
         return false;
     }
     // 직접 조회는 스택을 전환하지 않는다. out 슬롯은 뒤따르는 MOV가 가져간다.
-    ReleaseCallWindow(*_activePlan, window, (OP.argFlag & NEOS_OP_CALL_NORESULT) != 0);
-    _activePlan = nullptr;
+    FinishApiWindow(window, OP);
     return false;
 }
 

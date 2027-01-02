@@ -413,6 +413,13 @@ private:
     // 창 슬롯을 계획의 정책으로 놓는다. 네이티브 호출이 끝난 뒤와 코루틴 복귀가 쓴다.
     // 계획의 keepMask 가 선 슬롯(Out 인자)은 놓지 않는다. 호출 뒤의 MOV 가 가져간다.
     void ReleaseCallWindow(const CallStoragePlan& plan, VarInfo* window, bool includeResult);
+    // 직접 조회와 경량 메서드의 공통 정리. 소유 슬롯이 없으면 해제 함수에 들어갈 필요가 없다.
+    NEOS_FORCEINLINE void FinishApiWindow(VarInfo* window, const SVMOperation& op)
+    {
+        if (_activePlan->zeroEnd != 0)
+            ReleaseCallWindow(*_activePlan, window, (op.argFlag & NEOS_OP_CALL_NORESULT) != 0);
+        _activePlan = nullptr;
+    }
     // 정책 기반 소유 전달. 태그를 읽지 않고 명령·배치표가 준 정책만 쓴다.
     // 전역 슬롯은 워커 수명 동안 움직이지 않는다. 다른 할당의 포인터끼리
     // 빼지 않고 바이트 주소의 부호 없는 차이로 한 번에 범위를 검사한다.
@@ -653,8 +660,12 @@ private:
 	bool CallNative(Neo_NativeFunction func, void* pUserData, StringInfo *pStr, int n3, bool keepResult);
 	// 수신자가 없는 내장 호출은 op의 세 번째 피연산자가 목적지다. 재진입한
 	// 스크립트가 스택을 옮길 수 있으므로 호출 전의 목적지 포인터를 넘기지 않는다.
-	bool CallApi(int index, const ValueRef* receiver, int argc, const SVMOperation& op);
+	bool CallApiFunction(const SVMOperation& op);
+	bool CallApiMethod(const SVMOperation& op, const ValueRef& receiver);
+	bool CallApiWithFrame(int index, const ValueRef* receiver, int argc, const SVMOperation& op);
 	void CallBorrowedMath(const SVMOperation* copies, const SVMOperation& call);
+	bool CallApiInWindow(int index, ValueRef receiver, short args, VarInfo* window);
+	bool FailApiCall(int index);
 	bool TryMathCall(int index, short args, VarInfo* window);
 	bool TryMapLookup(int index, MapInfo& map, int args, VarInfo* window);
 	static std::string ToString(ValueRef v1);

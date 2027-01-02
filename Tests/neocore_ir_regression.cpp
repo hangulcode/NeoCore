@@ -650,6 +650,38 @@ void ScalarRowArguments(IRuntime& runtime, bool debug)
     Check(false, "three direct row loads followed by call without MOV");
 }
 
+void LeafMethodMetadata(IRuntime& runtime, bool debug)
+{
+    NeoCore::StaticCompileResult checked;
+    Check(NeoCore::CompileStaticSource(
+        "export int Probe(list<int> a){a.append(4);a.append(2,0);"
+        "a.sort(fn(int x,int y)->bool{return x<y;});return a.pop()+a.len();}", checked),
+        "leaf method frontend");
+    if (!checked.success) return;
+    std::vector<uint8_t> bytes;
+    const Error compiled = runtime.CompileToBytecode(Description(checked, debug), bytes);
+    Check(compiled.ok(), "leaf method image: " + compiled.message);
+    if (!compiled.ok()) return;
+    std::string message;
+    CNeoVMProgram* program = CNeoVMProgram::Create(bytes.data(), static_cast<int>(bytes.size()), &message);
+    Check(program != nullptr, "leaf method load: " + message);
+    if (!program) return;
+    int append = 0, pop = 0, length = 0, sort = 0;
+    for (const auto& op : program->code)
+    {
+        if (op.op != NOP_APICALL) continue;
+        const std::string name = CNeoVM::ApiName(op.n2);
+        const bool leaf = (op.argFlag & NEOS_OP_API_LEAF) != 0;
+        if (name == "list.append" && leaf) ++append;
+        if (name == "list.pop" && leaf) ++pop;
+        if (name == "list.len" && leaf) ++length;
+        if (name == "list.sort" && !leaf) ++sort;
+    }
+    Check(append == 2 && pop == 1 && length == 1 && sort == 1,
+        "link both append forms, pop and len as leaf methods, keep sort reentrant");
+    program->Release();
+}
+
 void IndexedFieldMetadata(IRuntime& runtime, bool debug)
 {
     NeoCore::StaticCompileResult valid;
@@ -2096,6 +2128,7 @@ int main()
         ScalarRowImage(*runtime, debug);
         WideRowUpdates(*runtime, debug);
         ScalarRowArguments(*runtime, debug);
+        LeafMethodMetadata(*runtime, debug);
         IndexedFieldMetadata(*runtime, debug);
         InvalidStorageMetadata(*runtime, debug);
         InvalidCallMetadata(*runtime, debug);

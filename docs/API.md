@@ -402,6 +402,12 @@ Their supported operations include size/membership queries, typed mutation,
 removal, copies and iteration. Lists provide append, insert, resize, reserve
 and sorting where supported by their comparator contract.
 
+- `void list.append(T value)` adds one element at the end, growing the
+  backing storage as needed. `list.append(value, index)` inserts before
+  the given position. Use an index in `[0, len()]` to insert at the
+  beginning, between elements or at the end.
+  To use a list as a stack, call `items.append(value)` and then
+  `items.pop()`. Discarding the result still removes the last element.
 - `void list.swap(int first, int second)` exchanges two positions in place
   for every list element type. Both indices must be in `[0, len())`.
   An invalid index raises a runtime error before either position changes.

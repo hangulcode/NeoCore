@@ -64,7 +64,9 @@ enum ApiFlags : std::uint32_t
     // 컬렉션 원소끼리 동등 비교할 수 없으므로 목록에서 검색할 수 없다.
     ApiNoCollectionElement = 1u << 4,
     // 네이티브에서 스크립트로 동기 재진입할 때 VM이 거부하므로 호스트 구현에서도 금지한다.
-    ApiNoSynchronousReentry = 1u << 5
+    ApiNoSynchronousReentry = 1u << 5,
+    // 호출 창에서 바로 실행할 메서드. 스크립트 재진입, 대기, 코루틴 전환, VM 스택 이동이 없어야 한다.
+    ApiLeaf = 1u << 6
 };
 
 struct ApiParameter

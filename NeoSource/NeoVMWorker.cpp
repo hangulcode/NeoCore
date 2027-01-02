@@ -3619,11 +3619,20 @@ bool CNeoVMWorker::CallNative(Neo_NativeFunction func, void* pUserData, StringIn
 	}
 	return true;
 }
-bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, const SVMOperation& op)
+bool CNeoVMWorker::FailApiCall(int index)
 {
-	const bool keepResult = !(op.argFlag & NEOS_OP_CALL_NORESULT);
+	if (HasHandledError())
+		SetOpIndex(0);
+	else
+		SetErrorFormat(RTE_CALL_NAMED, CNeoVM::ApiName(index));
+	return false;
+}
+
+// 함수와 메서드의 경량 경로를 분리하고 재진입이 가능한 본체만 공통 프레임을 만든다.
+bool CNeoVMWorker::CallApiFunction(const SVMOperation& op)
+{
 	// 실패나 재진입이 없는 수학 함수는 네이티브 복원 프레임 없이 같은 본체를 실행한다.
-	if (!receiver && _activePlan && keepResult && TryMathCall(index, static_cast<short>(n3), m_pVarStackData + _iSP_VarsMax))
+	if (_activePlan && !(op.argFlag & NEOS_OP_CALL_NORESULT) && TryMathCall(op.n1, op.n2, m_pVarStackData + _iSP_VarsMax))
 	{
 		VarInfo* window = m_pVarStackData + _iSP_VarsMax;
 		VarInfo* pRet = GetVarRaw3(op);
@@ -3633,15 +3642,33 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, const SV
 		_activePlan = nullptr;
 		return true;
 	}
+	return CallApiWithFrame(op.n1, nullptr, op.n2, op);
+}
+
+bool CNeoVMWorker::CallApiMethod(const SVMOperation& op, const ValueRef& receiver)
+{
 	// 수신자 타입은 컴파일러가 서명으로 확정했다. 실행 중에는 null 만 검사한다.
-	if (receiver && receiver->GetType() == VAR_NONE)
+	if (receiver.GetType() == VAR_NONE)
 	{
-		const std::string name = CNeoVM::ApiName(index);
+		const std::string name = CNeoVM::ApiName(op.n2);
 		// 생성 도우미의 내부 호출보다 스크립트에서 사용한 메서드와 연산자를 우선한다.
 		if ((name == "list.len" || name == "list.clone") && TryReportNullCollectionOperand(false)) return false;
 		SetErrorFormat("cannot call '%s' on a null %s", name.c_str(), name.substr(0, name.find('.')).c_str());
 		return false;
 	}
+	if (!(op.argFlag & NEOS_OP_API_LEAF) || !_activePlan)
+		return CallApiWithFrame(op.n2, std::addressof(receiver), op.n3, op);
+
+	VarInfo* window = m_pVarStackData + _iSP_VarsMax;
+	// 실패한 본체를 다시 실행하지 않는다. 오류 정리에 필요한 호출 계획도 그대로 둔다.
+	if (!CallApiInWindow(op.n2, receiver, op.n3, window)) return FailApiCall(op.n2);
+	FinishApiWindow(window, op);
+	return true;
+}
+
+bool CNeoVMWorker::CallApiWithFrame(int index, const ValueRef* receiver, int n3, const SVMOperation& op)
+{
+	const bool keepResult = !(op.argFlag & NEOS_OP_CALL_NORESULT);
 	NativeFrameScope frame(*this);
 	const CallStoragePlan* plan = _activePlan;
 	CoroutineInfo* context = m_pCur;
@@ -3654,11 +3681,7 @@ bool CNeoVMWorker::CallApi(int index, const ValueRef* receiver, int n3, const SV
 	if (nativeResult == false)
 	{
 		frame.Restore();
-		if (HasHandledError())
-			SetOpIndex(0);
-		else
-			SetErrorFormat(RTE_CALL_NAMED, CNeoVM::ApiName(index));
-		return false;
+		return FailApiCall(index);
 	}
 	// 재진입으로 값 스택이 이동했을 수 있다. 호출자 프레임 복원 후 명령의
 	// 지역·전역 구분과 오프셋으로 목적지를 다시 구한다. 메서드 결과는 창에 남긴다.
